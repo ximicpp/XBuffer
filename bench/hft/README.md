@@ -101,6 +101,8 @@ feed, byte for byte: the digests and every result below stand.
 | `run.sh` | build everything and run every case (`--time`, `--lat`, `--ir`, `--replica`, `--ckpt`, `--ring`, `--l6`) |
 | `tools/itch_extract.cpp`, `tools/summarize.py` | the window cutter; the tables and the digest check |
 | `scorecard.sh`, `tools/scorecard.py` | the trading scorecard: the cases its cells read, then the card ([docs/PERFORMANCE.md](../../docs/PERFORMANCE.md) section 5) |
+| `v6_bench.cpp`, `include/hft/v6_*.hpp` | trading plan V6, a million option contracts: a synthetic OPRA-shaped stream (`v6_gen.hpp`), the quote table and order books of one shard (`v6_model.hpp`), the cases (`v6_cases.hpp`) |
+| `v6.sh`, `tools/v6_summarize.py` | build V6 and run its cases (`--time`, `--clone`, `--ir`); the tables and the digest check |
 
 ## Run
 
@@ -164,6 +166,311 @@ Needs the P2996 toolchain, cista v0.16, zpp_bits v4.7.6, FlatBuffers
 v25.12.19 (headers and `flatc`) and SBE 1.41.0 (`sbe-all` jar, Java); paths
 are environment variables (see `run.sh`). Without `flatc` or Java the codec
 code already in `OUT/gen` is used. The tables below are its `summary.md`.
+
+Trading plan V6 (a million option contracts) needs no feed file: its
+stream is synthetic and has the shape of OPRA, the US options feed (about
+1.5 million contracts on 5,000 underlyings; quotes almost all of it,
+concentrated on the near expiries and the strikes near the money of a few
+underlyings), from a fixed seed, so every machine replays the same
+messages and reaches the same digests:
+
+    bench/hft/v6.sh --out build/hft_v6 --time --clone --ir --reps 3
+
+The market is split into shards by message rate, one `XBuffer` per shard
+(the quote table, an `XIdIndex` from contract id to quote, the order books
+of the busiest 5% of contracts in the `xo_pool_x19` form and their order
+index), against the same state in `std::vector`s with hand-written
+indexes (`pool`). `--time` runs, per shard and for the whole market in one
+buffer: replay of the window (`replay`), a compact snapshot taken in the
+middle and a receiver that reloads it into a prefaulted buffer until a
+contract can be found by id, against zpp_bits whose receiver rebuilds the
+indexes (`snapshot`), a touched_only delta every 1 ms to a reader that
+keeps no book logic (`delta`, also from a buffer reserved 512 or 1,536 MiB
+larger) and the resident memory and page tables of every shard in one
+process (`rss`). `--clone` copies the whole market's buffer while the
+stream goes on, made 1 or 2 GiB with unused room: `save_compact_into`,
+`clone()`, `clone_into()` a prefaulted standby, or `fork()` with the child
+writing the snapshot (`clone`). `--ir` counts instructions with callgrind.
+Needs the P2996 toolchain and zpp_bits v4.7.6 (`ZPP_BITS_INCLUDE`), zstd
+for the compressed sizes (`ZSTD_ROOT`, not timed). The tables are its
+`tables.md`.
+
+## 2026-12-07, trading plan V6 (a million option contracts), cloud x86_64 (4 vCPU Xeon 2.1 GHz) and Apple M4 (16 GB, macOS 27.2.1), P2996 d77eff1 -O2 libc++
+
+`v6.sh --time --clone --ir --reps 3` in the cloud (valgrind 3.22, timed runs
+pinned to one CPU) and `v6.sh --time --clone --reps 3` on the M4, both on
+commit `3905983` (the M4 from the same tree; the padded buffers' touch counts
+were added after). Report only: no line is judged. Both machines generate the
+same stream and reach the same digests (whole market `f25dd9b4ffc88c2f` after
+the window, `b8daaa236faebe61` and `02289b0bce65355d` at the clone cases'
+snapshots).
+
+Reading them:
+
+- **Size.** The whole market, 1.5 million contracts, 75,000 books and 1.43
+  million resting orders, fits one buffer of 367 MiB, far under the 2 GiB
+  limit; page tables add 0.2%. What splits it into shards is the message
+  rate: one replica of the whole market is 74% busy on a cloud core
+  (period p99 1.8 ms), 20% on the M4.
+- **Replay.** XBuffer spends 1.73-1.77 times the pool's instructions per
+  message: a quote update is cheap (46-54 Ir with the pool), so the cost of
+  an `XIdIndex` lookup shows (35-41 Ir more per message: the table's offset
+  decode, the shift and mask from its length, the checks, the probe loop).
+  On the M4 the times are equal (9.7-13.8 ns per message either way).
+- **Snapshot to ready.** Ready costs 0.23-0.52 times the instructions of
+  zpp_bits plus its contract index, 0.16 times with the order index a
+  receiver that applies book messages needs; on the M4 0.35-0.75 ms per
+  shard against 0.42-1.57 ms plus 0.80-3.47 ms. The snapshot is 1.3-1.6 times
+  zpp_bits' bytes (1.2-1.4 times at slack 0, 1.3 times after zstd-3).
+- **touched_only deltas.** Their cost follows the changes: about 408-431 Ir
+  per changed block in every shard, and the same instruction counts (touch
+  and encode) from buffers 512 and 1,536 MiB larger. What grows with the
+  buffer: the key delta and the first touched_only delta (compares
+  everything: 292 ms for 1.6 GiB in the cloud), and the copy baseline's
+  memory. A delta is 15.7 B per message against 56 B messages. The replica
+  that serves them spends 3.2-4.6 times the replay's instructions applying
+  (the touch log; touching the sequence number once per period instead of
+  per message saves 117 Ir per message), and encoding another 5.9-6.5 times.
+- **Snapshot stall.** `clone_into()` a prefaulted standby stalls the replica
+  45 ms (cloud) / 10.5 ms (M4) for the whole market without a page fault;
+  `clone()` 0.64 s / 19 ms; `fork()` 22 ms / 3.4 ms, but while the child
+  writes the snapshot every page the replica writes first faults: a 1 ms
+  period takes 7.1 ms instead of 0.59 (cloud) / 1.5 ms instead of 0.19 (M4)
+  for 0.6 s / 38 ms. On the M4 the 1,951 MiB standby was paged out again
+  under memory pressure (16 GB).
+
+### Cloud x86_64
+
+#### Market (8 shards)
+
+| shard | underlyings | contracts | books | resting orders | msgs/s (M) | peak msgs per 1 ms | book msgs % | stream digest |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 1 | 37,360 | 15,284 | 382,240 | 2.50 | 12,846 | 10.1 | 1b5034f58b76d48d |
+| 1 | 1 | 22,976 | 7,804 | 175,332 | 0.94 | 5,033 | 10.6 | 0851e9000cd52159 |
+| 2 | 827 | 219,804 | 7,102 | 134,968 | 0.89 | 4,939 | 7.3 | 25081d23455a2347 |
+| 3 | 833 | 237,620 | 8,362 | 143,302 | 0.90 | 3,627 | 6.6 | f27e0ac58680a9e0 |
+| 4 | 834 | 242,420 | 8,858 | 147,476 | 0.89 | 3,585 | 6.6 | 9661d24cb72ae264 |
+| 5 | 835 | 245,980 | 9,106 | 149,028 | 0.89 | 2,980 | 6.4 | a7595c44132c7980 |
+| 6 | 834 | 246,784 | 9,214 | 149,968 | 0.88 | 3,038 | 6.4 | d44ddbda87a61b11 |
+| 7 | 835 | 247,052 | 9,270 | 150,512 | 0.88 | 2,611 | 6.4 | 5b6db2a657802302 |
+
+Whole market: 1,499,996 contracts of 5,000 underlyings (largest chain 37,360), 75,000 order books holding 1,432,826 orders after the seed; window 17,515,986 messages, 8.76 M/s; the busiest underlying sends 28.5% of them, the 10 busiest 63.7%, the 100 busiest 85.4%.
+
+#### Replay: the replica keeps up
+
+| shard | xo Ir/msg | pool Ir/msg | xo / pool | xo ns/msg | pool ns/msg | xo busy % | xo period p99 us | xo period max us | growths |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 95.0 | 53.6 | 1.772 | 46.5 | 40.0 | 11.6 | 292 | 2,310 | 1 |
+| 1 | 93.2 | 53.3 | 1.747 | 38.1 | 35.1 | 3.6 | 99 | 3,185 | 0 |
+| 2 | 84.0 | 48.0 | 1.752 | 57.2 | 31.0 | 5.1 | 129 | 207 | 0 |
+| 3 | 82.4 | 46.9 | 1.756 | 51.5 | 31.0 | 4.6 | 124 | 517 | 0 |
+| 4 | 82.0 | 46.7 | 1.755 | 39.1 | 31.3 | 3.5 | 80 | 130 | 1 |
+| 5 | 81.4 | 46.4 | 1.755 | 39.8 | 30.6 | 3.5 | 82 | 140 | 0 |
+| 6 | 81.6 | 46.5 | 1.753 | 42.6 | 35.6 | 3.8 | 90 | 289 | 0 |
+| 7 | 81.9 | 46.6 | 1.758 | 44.6 | 34.7 | 3.9 | 96 | 1,971 | 1 |
+| whole market | 84.1 | 48.7 | 1.729 | 84.9 | 64.6 | 74.3 | 1,777 | 6,315 | 3 |
+
+Ir: cloud x86-64, callgrind, the whole window. Times: the median of the runs (on a cloud VM a reference only). Busy: apply time over feed time on one core.
+
+#### Snapshot bytes and snapshot to ready
+
+| shard | xo MiB (slack 0) | xo MiB | xo zstd-3 | zpp MiB | zpp zstd-3 | xo ready MIr | zpp ready MIr | zpp order index MIr | xo / zpp | xo / (zpp + order index) | xo ready ms | zpp ready ms | zpp order index ms | xo cold ms | zpp cold ms | xo snapshot ms | zpp snapshot ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 30.9 | 34.8 | 7.6 | 22.3 | 5.7 | 3.1 | 6.1 | 13.1 | 0.518 | 0.164 | 4.32 | 4.85 | 14.80 | 18.5 | 7.9 | 6.60 | 6.87 |
+| 1 | 15.1 | 16.9 | 3.5 | 10.6 | 2.6 | 1.5 | 3.1 | 6.1 | 0.490 | 0.167 | 1.62 | 1.63 | 4.65 | 11.3 | 2.9 | 2.34 | 1.98 |
+| 2 | 24.8 | 27.9 | 5.7 | 20.6 | 4.4 | 2.5 | 10.7 | 4.9 | 0.235 | 0.162 | 2.59 | 6.59 | 4.21 | 16.8 | 9.9 | 3.38 | 4.73 |
+| 3 | 26.4 | 29.7 | 6.2 | 22.2 | 4.7 | 2.7 | 11.6 | 5.2 | 0.231 | 0.160 | 3.87 | 6.31 | 4.06 | 17.7 | 9.2 | 4.88 | 4.88 |
+| 4 | 27.0 | 30.3 | 6.3 | 22.8 | 4.9 | 2.7 | 12.1 | 5.4 | 0.228 | 0.158 | 3.76 | 7.27 | 4.58 | 18.0 | 10.8 | 4.65 | 5.58 |
+| 5 | 27.3 | 30.7 | 6.4 | 23.1 | 4.9 | 2.8 | 12.3 | 5.4 | 0.226 | 0.157 | 3.33 | 7.17 | 4.14 | 17.0 | 11.4 | 4.10 | 5.28 |
+| 6 | 27.4 | 30.8 | 6.4 | 23.2 | 5.0 | 2.8 | 12.1 | 5.5 | 0.230 | 0.158 | 3.04 | 6.95 | 4.29 | 16.9 | 10.5 | 3.80 | 5.47 |
+| 7 | 27.5 | 30.9 | 6.4 | 23.2 | 5.0 | 2.8 | 12.4 | 5.5 | 0.225 | 0.156 | 3.05 | 7.15 | 4.33 | 17.1 | 11.1 | 3.94 | 5.40 |
+| whole market | 218.0 | 245.0 | 49.3 | 168.0 | 36.6 | - | - | - | - | - | 32.24 | 81.50 | 73.52 | 539.6 | 221.1 | 51.09 | 64.43 |
+
+xo: save_compact_into (default slack 1/8; slack 0 for a read-only receiver), reload (admit) into a buffer sized and prefaulted before, then a lookup by contract id. zpp: zpp_bits into the objects of the previous repetition, the contract index rebuilt. 'Order index': the order index rebuilt after that, its own cost (what a receiver that applies book messages needs; xo's ready already has it). Ready ms: warm median of 10; cold: into fresh memory. MIr: one warm repetition.
+
+#### touched_only deltas to a reader, per 1 ms period
+
+| shard | baseline | seq touched | pad MiB | buffer MiB | msgs | delta KiB | zstd KiB | blocks | compared KiB p50 | replay kIr | apply+touch kIr | encode kIr | encode Ir/block | reader kIr | encode us p50 | encode us p99 | baseline+log MiB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | copy | msg | 0 | 70 | 2,501 | 38.3 | 28.6 | 3,445 | 349 | 237.5 | 1,049.0 | 1,404.5 | 408 | 770.7 | 309.7 | 827.6 | 163 |
+| 0 | copy | period | 0 | 70 | 2,501 | 38.3 | 28.6 | 3,445 | 349 | - | 756.5 | 1,404.5 | 408 | 770.7 | 249.6 | 651.0 | 163 |
+| 0 | touches | msg | 0 | 70 | 2,501 | 356.9 | 115.6 | 2,254 | 0 | - | - | 518.6 | 230 | - | 106.3 | 235.4 | 96 |
+| 1 | copy | msg | 0 | 34 | 938 | 15.0 | 11.2 | 1,354 | 130 | 87.3 | 397.1 | 562.2 | 415 | 303.7 | 76.5 | 211.6 | 66 |
+| 2 | copy | msg | 0 | 39 | 887 | 13.7 | 10.4 | 1,131 | 118 | 74.5 | 344.4 | 481.5 | 426 | 257.0 | 71.3 | 200.6 | 87 |
+| 2 | copy | period | 0 | 39 | 887 | 13.7 | 10.4 | 1,131 | 118 | - | 240.8 | 481.5 | 426 | 257.0 | 81.5 | 224.9 | 87 |
+| 2 | copy | msg | 512 | 567 | 887 | 13.7 | 10.4 | 1,131 | 118 | - | 344.4 | 481.5 | 426 | - | 71.9 | 210.9 | 596 |
+| 2 | copy | msg | 1536 | 1,623 | 887 | 13.7 | 10.4 | 1,131 | 118 | - | 344.4 | 481.5 | 426 | - | 73.4 | 205.3 | 1,620 |
+| 2 | touches | msg | 0 | 39 | 887 | 124.7 | 41.6 | 837 | 0 | - | - | 190.9 | 228 | - | 39.6 | 129.4 | 50 |
+| 3 | copy | msg | 0 | 41 | 897 | 13.9 | 10.6 | 1,127 | 115 | 73.9 | 342.8 | 482.3 | 428 | 256.8 | 77.3 | 276.4 | 96 |
+| 4 | copy | msg | 0 | 42 | 886 | 13.8 | 10.5 | 1,113 | 112 | 72.7 | 337.9 | 477.8 | 429 | 254.0 | 75.5 | 242.4 | 97 |
+| 5 | copy | msg | 0 | 43 | 888 | 13.8 | 10.5 | 1,112 | 112 | 72.3 | 337.5 | 477.8 | 430 | 253.8 | 79.2 | 219.2 | 99 |
+| 6 | copy | msg | 0 | 43 | 880 | 13.7 | 10.5 | 1,099 | 111 | 71.8 | 334.2 | 473.4 | 431 | 251.3 | 75.1 | 239.9 | 99 |
+| 7 | copy | msg | 0 | 43 | 881 | 13.8 | 10.5 | 1,099 | 111 | 72.2 | 335.1 | 473.4 | 431 | 251.3 | 77.0 | 187.4 | 99 |
+| whole market | copy | msg | 0 | 367 | 8,758 | 139.3 | 104.8 | 11,488 | 1,127 | 736.6 | - | - | - | - | 1,273.8 | 3,612.7 | 977 |
+
+Per period means over the window. The first touched_only delta after the key compares everything; it is written before the window and not in these rows. 'replay kIr': the same periods without touches (case replay). 'baseline+log MiB': resident memory added by the key delta and the first touched_only delta (the copy baseline and the touch log).
+
+#### Resident memory
+
+| shard | prefault | buffer MiB | RSS + sized and prefaulted MiB | + seed MiB | + window MiB | window faults | growths | prefault ms | page tables + KiB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | yes | 70.0 | 70.1 | 0.0 | 0.0 | 0 | 1 | 16.4 | 156 |
+| 1 | yes | 33.6 | 33.6 | 0.0 | 0.0 | 0 | 0 | 9.9 | 72 |
+| 2 | yes | 39.1 | 39.1 | 0.0 | 0.0 | 0 | 0 | 5.8 | 84 |
+| 3 | yes | 41.5 | 41.5 | 0.0 | 0.0 | 0 | 0 | 6.1 | 88 |
+| 4 | yes | 42.3 | 42.3 | 0.0 | 0.0 | 0 | 1 | 6.1 | 92 |
+| 5 | yes | 42.7 | 42.7 | 0.0 | 0.0 | 0 | 0 | 9.7 | 92 |
+| 6 | yes | 42.8 | 42.8 | 0.0 | 0.0 | 0 | 0 | 6.2 | 92 |
+| 7 | yes | 42.9 | 42.9 | 0.0 | 0.0 | 0 | 1 | 6.0 | 92 |
+| 0 | no | 70.0 | 11.5 | 55.9 | 0.0 | 0 | 1 | 0.0 | 144 |
+| 1 | no | 33.6 | 6.1 | 26.1 | 0.0 | 0 | 0 | 0.0 | 72 |
+| 2 | no | 39.1 | 17.8 | 19.8 | 0.0 | 0 | 0 | 0.0 | 80 |
+| 3 | no | 41.5 | 19.0 | 20.9 | 0.0 | 0 | 0 | 0.0 | 84 |
+| 4 | no | 42.3 | 19.3 | 21.4 | 0.0 | 1 | 1 | 0.0 | 88 |
+| 5 | no | 42.7 | 19.5 | 21.5 | 0.0 | 0 | 0 | 0.0 | 88 |
+| 6 | no | 42.8 | 19.6 | 21.5 | 0.0 | 0 | 0 | 0.0 | 88 |
+| 7 | no | 42.9 | 19.6 | 21.6 | 0.0 | 0 | 1 | 0.0 | 88 |
+| whole market | yes | 366.7 | 366.8 | 0.0 | 0.0 | 0 | 3 | 61.4 | 748 |
+
+Total (8 shard(s), prefault on): buffers 355 MiB; process RSS 72 -> 488 MiB, peak 669 MiB (the peak includes one shard's message stream).
+
+Total (8 shard(s), prefault off): buffers 355 MiB; process RSS 72 -> 473 MiB, peak 656 MiB (the peak includes one shard's message stream).
+
+Total (1 shard(s), prefault on): buffers 367 MiB; process RSS 72 -> 528 MiB, peak 1,952 MiB (the peak includes one shard's message stream).
+
+#### Snapshot stall of one buffer: copy against fork
+
+| state | buffer MiB | mode | stall ms | stall faults | child ms | periods while child lives | period p50 us (child) | period max us (child) | COW faults | period p50 us after | period p99 us after | baseline p50 us |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| whole market | 367 | none | 0.00 | 0 | - | - | - | - | - | 589 | 946 | 589 |
+| whole market | 367 | save | 173.51 | 61,389 | - | - | - | - | - | 525 | 823 | 589 |
+| whole market | 367 | clone | 642.19 | 90,160 | - | - | - | - | - | 560 | 1,050 | 589 |
+| whole market | 367 | clone_into | 44.65 | 0 | - | - | - | - | - | 534 | 897 | 589 |
+| whole market | 367 | fork | 22.05 | 3 | 629 | 63 | 7,086 | 62,089 | 56,895 | 624 | 2,321 | 589 |
+| whole market | 1,027 | none | 0.00 | 0 | - | - | - | - | - | 634 | 964 | 634 |
+| whole market | 1,027 | save | 437.60 | 61,388 | - | - | - | - | - | 589 | 911 | 634 |
+| whole market | 1,027 | clone | 1,637.96 | 254,001 | - | - | - | - | - | 801 | 1,179 | 634 |
+| whole market | 1,027 | clone_into | 197.88 | 0 | - | - | - | - | - | 689 | 1,300 | 634 |
+| whole market | 1,027 | fork | 32.95 | 4 | 478 | 67 | 6,967 | 33,129 | 58,258 | 690 | 1,822 | 634 |
+| whole market | 1,951 | none | 0.00 | 0 | - | - | - | - | - | 614 | 1,203 | 614 |
+| whole market | 1,951 | save | 288.78 | 61,388 | - | - | - | - | - | 579 | 941 | 614 |
+| whole market | 1,951 | clone | 2,737.02 | 483,377 | - | - | - | - | - | 711 | 1,399 | 614 |
+| whole market | 1,951 | clone_into | 283.23 | 0 | - | - | - | - | - | 806 | 1,468 | 614 |
+| whole market | 1,951 | fork | 39.00 | 3 | 387 | 82 | 3,565 | 17,204 | 62,794 | 753 | 3,842 | 614 |
+| shard 0 | 70 | none | 0.00 | 0 | - | - | - | - | - | 127 | 348 | 127 |
+| shard 0 | 70 | save | 23.68 | 8,595 | - | - | - | - | - | 150 | 414 | 127 |
+| shard 0 | 70 | clone | 39.84 | 17,205 | - | - | - | - | - | 131 | 308 | 127 |
+| shard 0 | 70 | clone_into | 11.66 | 0 | - | - | - | - | - | 149 | 395 | 127 |
+| shard 0 | 70 | fork | 8.67 | 3 | 49 | 61 | 234 | 5,332 | 12,567 | 148 | 403 | 127 |
+
+The replica runs to a quarter of a 1 s window, takes the snapshot, then runs 500 more periods. save: save_compact_into on the replica, into a new string (its pages fault; into memory written before, the snapshot table's 'xo snapshot ms'); clone: clone(); clone_into: into a standby buffer created and prefaulted before the open; fork: the child encodes and exits, the replica pays a copy-on-write fault per page it writes first while the child lives. Times on a cloud VM are a reference only.
+
+Digest checks: all agree.
+
+### Apple M4 (times only)
+
+#### Market (8 shards)
+
+Same stream and digests as the cloud (1b5034f58b76d48d ... 5b6db2a657802302); 17,515,986 messages, 8.76 M/s.
+
+#### Replay: the replica keeps up
+
+| shard | xo ns/msg | pool ns/msg | xo busy % | xo period p99 us | xo period max us | growths |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 13.8 | 13.3 | 3.5 | 82 | 123 | 1 |
+| 1 | 11.0 | 10.9 | 1.0 | 27 | 39 | 0 |
+| 2 | 10.1 | 10.2 | 0.9 | 20 | 32 | 0 |
+| 3 | 9.8 | 9.8 | 0.9 | 19 | 30 | 0 |
+| 4 | 9.9 | 10.0 | 0.9 | 18 | 72 | 1 |
+| 5 | 9.7 | 10.0 | 0.9 | 18 | 28 | 0 |
+| 6 | 9.9 | 10.0 | 0.9 | 19 | 37 | 0 |
+| 7 | 10.2 | 10.0 | 0.9 | 18 | 23 | 1 |
+| whole market | 22.3 | 22.9 | 19.6 | 404 | 511 | 3 |
+
+#### Snapshot bytes and snapshot to ready
+
+| shard | xo MiB (slack 0) | xo MiB | xo zstd-3 | zpp MiB | zpp zstd-3 | xo ready ms | zpp ready ms | zpp order index ms | xo cold ms | zpp cold ms | xo snapshot ms | zpp snapshot ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 30.9 | 34.8 | 7.6 | 22.3 | 5.7 | 0.75 | 0.99 | 3.47 | 2.0 | 2.6 | 1.99 | 2.10 |
+| 1 | 15.1 | 16.9 | 3.5 | 10.6 | 2.6 | 0.35 | 0.42 | 0.85 | 1.2 | 1.2 | 0.69 | 0.82 |
+| 2 | 24.8 | 27.9 | 5.7 | 20.6 | 4.4 | 0.59 | 1.28 | 0.80 | 1.7 | 2.6 | 0.85 | 1.14 |
+| 3 | 26.4 | 29.7 | 6.2 | 22.2 | 4.7 | 0.64 | 1.44 | 0.90 | 1.8 | 2.9 | 0.95 | 1.24 |
+| 4 | 27.0 | 30.3 | 6.3 | 22.8 | 4.9 | 0.65 | 1.57 | 1.02 | 1.8 | 3.0 | 0.90 | 1.33 |
+| 5 | 27.3 | 30.7 | 6.4 | 23.1 | 4.9 | 0.65 | 1.55 | 0.99 | 1.8 | 3.1 | 0.87 | 1.29 |
+| 6 | 27.4 | 30.8 | 6.4 | 23.2 | 5.0 | 0.66 | 1.53 | 1.12 | 1.8 | 3.0 | 0.97 | 1.31 |
+| 7 | 27.5 | 30.9 | 6.4 | 23.2 | 5.0 | 0.66 | 1.55 | 1.01 | 1.9 | 3.1 | 0.91 | 1.31 |
+| whole market | 218.0 | 245.0 | 49.3 | 168.0 | 36.6 | 5.90 | 17.75 | 17.11 | 12.9 | 26.6 | 10.84 | 11.03 |
+
+#### touched_only deltas to a reader, per 1 ms period
+
+| shard | baseline | seq touched | pad MiB | buffer MiB | msgs | delta KiB | zstd KiB | blocks | compared KiB p50 | encode us p50 | encode us p99 | baseline+log MiB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | copy | msg | 0 | 70 | 2,501 | 38.3 | 28.6 | 3,445 | 349 | 74.8 | 160.8 | 89 |
+| 0 | copy | period | 0 | 70 | 2,501 | 38.3 | 28.6 | 3,445 | 349 | 74.1 | 152.7 | 89 |
+| 0 | touches | msg | 0 | 70 | 2,501 | 356.9 | 115.6 | 2,254 | 0 | 43.3 | 88.9 | 89 |
+| 1 | copy | msg | 0 | 34 | 938 | 15.0 | 11.2 | 1,354 | 130 | 26.4 | 66.4 | 47 |
+| 2 | copy | msg | 0 | 39 | 887 | 13.7 | 10.4 | 1,131 | 118 | 23.8 | 58.5 | 64 |
+| 2 | copy | period | 0 | 39 | 887 | 13.7 | 10.4 | 1,131 | 118 | 24.2 | 57.7 | 64 |
+| 2 | copy | msg | 512 | 567 | 887 | 13.7 | 10.4 | 1,131 | 118 | 24.3 | 58.8 | 610 |
+| 2 | copy | msg | 1536 | 1,623 | 887 | 13.7 | 10.4 | 1,131 | 118 | 29.2 | 76.5 | 1,050 |
+| 2 | touches | msg | 0 | 39 | 887 | 124.7 | 41.6 | 837 | 0 | 14.5 | 31.5 | 64 |
+| 3 | copy | msg | 0 | 41 | 897 | 13.9 | 10.6 | 1,127 | 115 | 24.8 | 58.3 | 58 |
+| 4 | copy | msg | 0 | 42 | 886 | 13.8 | 10.5 | 1,113 | 112 | 23.3 | 56.4 | 62 |
+| 5 | copy | msg | 0 | 43 | 888 | 13.8 | 10.5 | 1,112 | 112 | 23.2 | 56.4 | 63 |
+| 6 | copy | msg | 0 | 43 | 880 | 13.7 | 10.5 | 1,099 | 111 | 23.3 | 56.9 | 63 |
+| 7 | copy | msg | 0 | 43 | 881 | 13.8 | 10.5 | 1,099 | 111 | 23.2 | 54.8 | 63 |
+| whole market | copy | msg | 0 | 367 | 8,758 | 139.3 | 104.8 | 11,488 | 1,127 | 317.2 | 742.8 | 977 |
+
+#### Resident memory
+
+| shard | prefault | buffer MiB | RSS + sized and prefaulted MiB | + seed MiB | + window MiB | window faults | growths | prefault ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | yes | 70.0 | 70.1 | 0.0 | 0.0 | 0 | 1 | 2.4 |
+| 1 | yes | 33.6 | 33.6 | 0.0 | 0.0 | 0 | 0 | 1.2 |
+| 2 | yes | 39.1 | 39.1 | 0.0 | 0.0 | 0 | 0 | 0.9 |
+| 3 | yes | 41.5 | 41.5 | 0.0 | 0.0 | 0 | 0 | 1.0 |
+| 4 | yes | 42.3 | 42.3 | 0.0 | 0.0 | 0 | 1 | 1.0 |
+| 5 | yes | 42.7 | 42.7 | 0.0 | 0.0 | 0 | 0 | 1.0 |
+| 6 | yes | 42.8 | 42.8 | 0.0 | 0.0 | 0 | 0 | 1.0 |
+| 7 | yes | 42.9 | 42.9 | 0.0 | 0.0 | 0 | 1 | 1.0 |
+| 0 | no | 70.0 | 11.5 | 55.8 | 0.0 | 0 | 1 | 0.0 |
+| 1 | no | 33.6 | 6.1 | 26.1 | 0.0 | 0 | 0 | 0.0 |
+| 2 | no | 39.1 | 17.8 | 19.8 | 0.0 | 0 | 0 | 0.0 |
+| 3 | no | 41.5 | 19.0 | 20.9 | 0.0 | 0 | 0 | 0.0 |
+| 4 | no | 42.3 | 19.3 | 21.3 | 0.0 | 1 | 1 | 0.0 |
+| 5 | no | 42.7 | 19.5 | 21.5 | 0.0 | 0 | 0 | 0.0 |
+| 6 | no | 42.8 | 19.6 | 21.5 | 0.0 | 0 | 0 | 0.0 |
+| 7 | no | 42.9 | 19.6 | 21.6 | 0.0 | 0 | 1 | 0.0 |
+| whole market | yes | 366.7 | 366.8 | 0.0 | 0.0 | 0 | 3 | 8.9 |
+
+Total (8 shards, prefault on): buffers 355 MiB; process RSS 143 -> 1,254 MiB, peak 1,254 MiB. Prefault off: 143 -> 1,239 MiB. Whole market: 143 -> 1,813 MiB, peak 3,249 MiB (peaks include the message stream).
+
+#### Snapshot stall of one buffer: copy against fork
+
+| state | buffer MiB | mode | stall ms | stall faults | child ms | periods while child lives | period p50 us (child) | period max us (child) | COW faults | period p50 us after | period p99 us after | baseline p50 us |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| whole market | 367 | none | 0.00 | 0 | - | - | - | - | - | 190 | 261 | 190 |
+| whole market | 367 | save | 19.06 | 15,350 | - | - | - | - | - | 174 | 244 | 190 |
+| whole market | 367 | clone | 19.12 | 22,541 | - | - | - | - | - | 173 | 239 | 190 |
+| whole market | 367 | clone_into | 10.48 | 0 | - | - | - | - | - | 174 | 248 | 190 |
+| whole market | 367 | fork | 3.41 | 37 | 38 | 23 | 1,472 | 4,750 | 15,134 | 173 | 432 | 190 |
+| whole market | 1,027 | none | 0.00 | 0 | - | - | - | - | - | 172 | 237 | 172 |
+| whole market | 1,027 | save | 19.77 | 15,350 | - | - | - | - | - | 175 | 238 | 172 |
+| whole market | 1,027 | clone | 61.19 | 63,501 | - | - | - | - | - | 171 | 239 | 172 |
+| whole market | 1,027 | clone_into | 38.39 | 0 | - | - | - | - | - | 186 | 264 | 172 |
+| whole market | 1,027 | fork | 4.44 | 37 | 39 | 22 | 1,519 | 6,094 | 14,864 | 179 | 600 | 172 |
+| whole market | 1,951 | none | 0.00 | 0 | - | - | - | - | - | 170 | 242 | 170 |
+| whole market | 1,951 | save | 19.23 | 15,350 | - | - | - | - | - | 172 | 238 | 170 |
+| whole market | 1,951 | clone | 264.80 | 147,219 | - | - | - | - | - | 208 | 303 | 170 |
+| whole market | 1,951 | clone_into | 266.74 | 171,082 | - | - | - | - | - | 251 | 374 | 170 |
+| whole market | 1,951 | fork | 5.51 | 37 | 39 | 23 | 1,482 | 8,458 | 15,134 | 180 | 576 | 170 |
+| shard 0 | 70 | none | 0.00 | 0 | - | - | - | - | - | 41 | 98 | 41 |
+| shard 0 | 70 | save | 2.17 | 2 | - | - | - | - | - | 41 | 96 | 41 |
+| shard 0 | 70 | clone | 4.18 | 4,302 | - | - | - | - | - | 43 | 98 | 41 |
+| shard 0 | 70 | clone_into | 2.31 | 0 | - | - | - | - | - | 41 | 97 | 41 |
+| shard 0 | 70 | fork | 2.25 | 37 | 9 | 23 | 315 | 1,789 | 3,338 | 51 | 128 | 41 |
+
+Digest checks: all agree. Page size 16 KiB. The 1,951 MiB clone_into standby (prefaulted, 187 ms) faulted again at the copy (171,082 faults): the run held about 3.7 GB resident on a 16 GB machine with about 650 MB free at the start.
 
 ## 2026-12-04, trading scorecard round 3 (cell 6 after the fixed-message fast path), cloud x86_64 (4 vCPU Xeon 2.1 GHz), P2996 d77eff1 -O2 libc++
 
