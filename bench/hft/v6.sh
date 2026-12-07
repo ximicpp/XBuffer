@@ -134,7 +134,9 @@ if [ "$IR" = 1 ]; then
       for ph in apply_touch encode reader; do echo "delta.s$s $ph --case delta --shard $s"; done
     done
     for f in xo pool; do echo "replay.all.$f apply --case replay --form $f $WHOLE"; done
-    for pad in 512 1536; do echo "delta.s2.pad$pad encode --case delta --shard 2 --pad-mb $pad"; done
+    for pad in 512 1536; do
+      for ph in apply_touch encode; do echo "delta.s2.pad$pad $ph --case delta --shard 2 --pad-mb $pad"; done
+    done
     for s in 0 2; do
       echo "delta.s$s.touches encode --case delta --shard $s --record touches"
       for ph in apply_touch encode reader; do echo "delta.s$s.seqperiod $ph --case delta --shard $s --seq-touch period"; done

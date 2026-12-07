@@ -113,8 +113,8 @@ def main():
         out.append("### Replay: the replica keeps up\n")
         out.append(table(["shard", "xo Ir/msg", "pool Ir/msg", "xo / pool", "xo ns/msg", "pool ns/msg",
                           "xo busy %", "xo period p99 us", "xo period max us", "growths"], rows))
-        out.append("\nIr: cloud x86-64, callgrind, the whole window. Times: the median of the runs, cloud VM, a "
-                   "reference only. Busy: apply time over feed time on one core.\n")
+        out.append("\nIr: cloud x86-64, callgrind, the whole window. Times: the median of the runs (on a cloud VM a "
+                   "reference only). Busy: apply time over feed time on one core.\n")
 
     # ---- snapshot
     snap = [r for r in time if r["case"] == "v6_snapshot"]
@@ -146,13 +146,14 @@ def main():
                          fmt(None if not x else x["snapshot_p50_ns"] / 1e6, 2), fmt(None if not z else z["snapshot_p50_ns"] / 1e6, 2)])
         out.append("### Snapshot bytes and snapshot to ready\n")
         out.append(table(["shard", "xo MiB (slack 0)", "xo MiB", "xo zstd-3", "zpp MiB", "zpp zstd-3",
-                          "xo ready MIr", "zpp ready MIr", "zpp +orders MIr", "xo / zpp", "xo / zpp+orders",
-                          "xo ready ms", "zpp ready ms", "zpp +orders ms", "xo cold ms", "zpp cold ms",
+                          "xo ready MIr", "zpp ready MIr", "zpp order index MIr", "xo / zpp", "xo / (zpp + order index)",
+                          "xo ready ms", "zpp ready ms", "zpp order index ms", "xo cold ms", "zpp cold ms",
                           "xo snapshot ms", "zpp snapshot ms"], rows))
         out.append("\nxo: save_compact_into (default slack 1/8; slack 0 for a read-only receiver), reload (admit) "
                    "into a buffer sized and prefaulted before, then a lookup by contract id. zpp: zpp_bits into the "
-                   "objects of the previous repetition, the contract index rebuilt; '+orders' rebuilds the order "
-                   "index too (what a receiver that applies book messages needs). Ready ms: warm median of 10; cold: "
+                   "objects of the previous repetition, the contract index rebuilt. 'Order index': the order index "
+                   "rebuilt after that, its own cost (what a receiver that applies book messages needs; xo's ready "
+                   "already has it). Ready ms: warm median of 10; cold: "
                    "into fresh memory. MIr: one warm repetition.\n")
 
     # ---- delta
@@ -242,9 +243,10 @@ def main():
                           "period p50 us (child)", "period max us (child)", "COW faults", "period p50 us after",
                           "period p99 us after", "baseline p50 us"], rows))
         out.append("\nThe replica runs to a quarter of a 1 s window, takes the snapshot, then runs 500 more periods. "
-                   "save: save_compact_into on the replica; clone: clone(); clone_into: into a standby buffer created "
-                   "and prefaulted before the open; fork: the child encodes and exits, the replica pays a "
-                   "copy-on-write fault per page it writes first while the child lives. Cloud VM times are a reference.\n")
+                   "save: save_compact_into on the replica, into a new string (its pages fault; into memory written "
+                   "before, the snapshot table's 'xo snapshot ms'); clone: clone(); clone_into: into a standby buffer "
+                   "created and prefaulted before the open; fork: the child encodes and exits, the replica pays a "
+                   "copy-on-write fault per page it writes first while the child lives. Times on a cloud VM are a reference only.\n")
 
     out.append("Digest checks: " + ("all agree." if not problems else "PROBLEMS: " + "; ".join(problems)))
     text = "\n".join(out)
