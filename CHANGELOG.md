@@ -5,6 +5,11 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Docs: `docs/TRADING.md` section 3 tells how to shard a large market (by message rate, sized for the
+  replica that serves deltas where there is one, position bits for the number of books, shard-wide
+  fields touched once per period, snapshots on the replica and never by `fork()`), from the trading
+  plan's V6 bench (`bench/hft/v6.sh`: a synthetic market shaped like OPRA, 1.5 million option
+  contracts in shards of one buffer each; results in `bench/hft/README.md`).
 - Added (experimental, section 4.3 of the user guide): `XBuffer<T>::stop_delta_tracking()` ends delta
   tracking of a buffer that sent `touched_only` deltas and will send none again, such as a replica's
   buffer handed to a new primary: its touch log and the log's memory go, so `touch()`, `touch_set()`,

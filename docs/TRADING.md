@@ -64,8 +64,8 @@ copy on another thread: the copy is another buffer, so the one-thread rule (sect
 order-id index and its quotes in one `XBuffer`, updated by one thread. Do not give each book a
 buffer of its own: the roots of separate buffers sit at the same offset within their mappings and
 compete for the same cache sets; one buffer per book took 1.7 to 2.2 times the time of a
-hand-written pool ([DEPLOYMENT.md](DEPLOYMENT.md) section 5). A buffer holds at most 2 GiB; a market
-larger than that is more shards. Reference data (instrument definitions, limits) that changes
+hand-written pool ([DEPLOYMENT.md](DEPLOYMENT.md) section 5). A buffer holds at most 2 GiB; how to
+shard a large market is at the end of this section. Reference data (instrument definitions, limits) that changes
 rarely is a shard of its own: a joiner takes it whole, and its changes reach the replica like any
 other shard's.
 
@@ -91,6 +91,46 @@ against 6.4 ms) and so does a promoted replica (18 to 29 ms against 0.01 ms)
 A nested layout (each level an `XVector<Order>`) is smaller on the wire, but it needs the price and
 side of an order to find it, which the exchange does not send with a cancel. Use it for state that
 is not looked up by order number.
+
+**Sharding a large market.** The trading plan's V6 bench (`bench/hft/v6.sh`, results in
+`bench/hft/README.md`) runs a synthetic market shaped like the US options feed OPRA: 1.5 million
+contracts on 5,000 underlyings, order books for the busiest 5% (75,000 books, 1.4 million resting
+orders), 8.8 million messages a second, most of them quotes on a few underlyings' near expiries and
+strikes near the money. Instruction counts below are from a cloud VM, times from an Apple M4.
+
+1. **Shard by message rate, not by size.** The whole market fits one buffer: 367 MiB, far under
+   the 2 GiB limit, with page tables 0.2% of its resident memory. What one buffer cannot give is
+   more than one thread: a replica of the whole market replaying it is 20% busy on the M4 at the
+   average rate, before any burst.
+2. **Size the shards for the busiest process that follows them.** Without readers that take
+   deltas, that is the replica that replays (section 6). With them, it is the replica that serves
+   them: it touches what each message changes and encodes a delta every period, 7 to 10 times the
+   instructions of replaying (touches 3.2 to 4.6 times, encoding 5.9 to 6.5 times). On the M4 the
+   encode of the busiest shard (one underlying, 2.5 million messages a second) took 75 us per 1 ms
+   period at the median; of the whole market in one buffer, 317 us.
+3. **The busiest underlyings get a shard each; the quiet tail shares.** In V6 the busiest
+   underlying sends 28.5% of the messages and the 100 busiest 85%. Split an underlying that is
+   still too busy by expiry; put the tail, hundreds of underlyings, in a few shards.
+4. **Choose the bits of an order position for the number of books in a shard.** The pool layout
+   above (`book << 24 | slot`) holds 256 books of 2^24 slots, enough for an equity shard. A V6
+   shard holds up to 15,284 books, so it uses `book << 12 | slot`: 2^20 books of up to 4,096 slots,
+   each book's pool reserved for twice its usual depth.
+5. **Touch shard-wide fields once per period.** On a buffer that serves deltas every write is
+   recorded; the shard's sequence number touched on every message cost 117 instructions per
+   message in V6, against once at the end of each period.
+6. **Do not inflate a buffer with room it will not use.** What a `touched_only` delta costs follows
+   the changes: 408 to 431 instructions per changed block in every V6 shard, and the same counts from
+   a buffer 512 or 1,536 MiB larger. What grows with the buffer is the key delta, the first
+   `touched_only` delta (it compares everything) and the memory of a copy baseline.
+7. **Snapshots on the replica, never by `fork()`.** `save_compact_into` into a string kept between
+   snapshots, or `clone_into()` a standby buffer created and prefaulted before the open when a
+   writable copy is needed: the whole V6 market took 10.8 ms and 10.5 ms on the M4, a shard of
+   70 MiB about 2 ms. A forked child holds the replica back: the fork itself took 3.4 ms, but until
+   the child had written the snapshot every page the replica wrote first faulted, and its 1 ms
+   periods took 1.5 ms instead of 0.19. A read-only receiver can take the snapshot with
+   `XCompactOptions{.slack_div = 0}`, about 11% fewer bytes.
+8. **Readers across a network take deltas against a copy baseline.** A `touches` baseline keeps no
+   copy, but its deltas were 9 times the bytes.
 
 ## 4. Sizing before the open
 
@@ -327,7 +367,7 @@ fails to compile.
 
 ## 12. Limits and pitfalls
 
-- **2 GiB per buffer**: shard the market.
+- **2 GiB per buffer**: shard the market (by message rate first, section 3).
 - **The order-id hash is fixed and public**: an untrusted sender can choose ids that collide and
   slow lookups down. Use received indexes only from trusted links; rebuild the others.
 - **Digests cost a pass over the state** (section 6); bytes are not a digest (section 8).
