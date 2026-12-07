@@ -24,7 +24,8 @@
 // many steps, and count_ is never trusted for an index. A found position may
 // be any value, so key_of must take any pos (for example pos < pool.size() ?
 // pool[pos].id : no_id); content from a link that is not trusted is rebuilt
-// locally (rebuild).
+// locally (rebuild). A Finder (a lookup handle for a run of finds) takes
+// two preconditions instead: see Finder.
 //
 // The index touches what it writes, for deltas with
 // XDeltaOptions::touched_only (docs/DELTA_SYNC.md): an insert one entry, an
@@ -78,12 +79,84 @@ namespace xbuffer {
             return npos;
         }
 
+        // A lookup handle (experimental): the table's address, shift and mask
+        // taken once, for a run of finds with no change of this index in
+        // between, such as a period's quote lookups in a table of ids that
+        // the session does not add or remove. Its find answers as find does,
+        // for one or many finds, with two preconditions that find does not
+        // have:
+        // - the id is not no_id (as for insert). Only a key_of that answers
+        //   no_id for some position (a filter of another book's) could then
+        //   return a wrong position; an id taken from an outside message is
+        //   checked against its range before the lookup.
+        // - the table has an empty entry, which every table this index writes
+        //   keeps (inserts stop at 7/8 load, and a buffer out of room never
+        //   takes the last one); content from a link that is not trusted is
+        //   rebuilt first (rebuild). Its probe does not count its steps, so a
+        //   table without an empty entry would never end it.
+        // It is valid until this index changes (insert, try_insert, erase,
+        // reserve, rebuild, clear, a delta applied to its buffer) or the
+        // payload moves, which it never does inside one edit(). Debug builds
+        // assert the preconditions, a bound on the probe's steps, and that the
+        // table has not moved or changed length since finder(). A Finder made
+        // by its default constructor finds nothing.
+        class Finder {
+        public:
+            Finder() noexcept = default;
+            template <class KeyOf>
+            XBUFFER_DETAIL_INLINE std::uint32_t find(std::uint64_t id, KeyOf&& key_of) const noexcept {
+                assert(id != no_id && "XIdIndex::Finder::find: the id ~0 is no_id");
+                assert(current() && "XIdIndex::Finder: the table moved or changed length since finder()");
+                std::size_t i = home(id, sh_);
+#if !defined(NDEBUG)
+                std::size_t steps = 0;
+#endif
+                for (;;) {
+                    const std::uint32_t e = t_[i];
+                    if (e == 0) return npos;
+                    if (key_of(e - 1u) == id) return e - 1u;
+#if !defined(NDEBUG)
+                    assert(++steps <= mask_ && "XIdIndex::Finder::find: a table without an empty entry");
+#endif
+                    i = (i + 1) & mask_;
+                }
+            }
+
+        private:
+            friend struct XIdIndex;
+            const std::uint32_t* t_ = empty_entries_;  // two empty entries when the table holds nothing
+            std::size_t mask_ = 1;
+            unsigned sh_ = 63;
+            // For the debug check (kept in every build: one layout).
+            const XIdIndex* owner_ = nullptr;
+            const std::uint32_t* data_ = nullptr;
+            std::uint64_t len_ = 0;
+            bool current() const noexcept {
+                return owner_ == nullptr || (owner_->table_.data() == data_ && owner_->table_.size() == len_);
+            }
+        };
+        // A Finder for the table as it is now (see Finder).
+        Finder finder() const noexcept {
+            Finder f;
+            const std::uint64_t len = table_.size();
+            f.owner_ = this;
+            f.data_ = table_.data();
+            f.len_ = len;
+            if (len < 2) [[unlikely]] return f;  // holds nothing: the empty entries
+            f.sh_ = shift_of(len);
+            f.mask_ = std::size_t(~std::uint64_t(0) >> f.sh_);
+            f.t_ = f.data_;
+            return f;
+        }
+
         // Adds id -> pos; the id must be absent and not no_id (debug builds
         // assert both).
         // Past 7/8 load it grows: twice the length and every id placed again,
         // a stall that reserve(n, key_of) before the busy hours avoids. A
-        // buffer out of room (without exceptions: the operation's failure is
-        // recorded) leaves the index as it was.
+        // buffer out of room fails the operation and leaves the table as it
+        // was; without exceptions (the failure recorded, the scope going on)
+        // the id still takes an empty entry past the load limit, but never
+        // the last one.
         template <class KeyOf>
         XBUFFER_DETAIL_INLINE void insert(std::uint64_t id, std::uint32_t pos, KeyOf&& key_of) {
             assert(pos != npos && "XIdIndex::insert: pos 0xFFFFFFFF is npos");
@@ -194,6 +267,8 @@ namespace xbuffer {
         std::uint32_t capacity() const noexcept { return static_cast<std::uint32_t>(table_.size()); }
 
     private:
+        // What a Finder of a table of fewer than 2 entries probes.
+        static constexpr std::uint32_t empty_entries_[2] = {0u, 0u};
         // For a length of 2^b..2^(b+1)-1 entries (b >= 1): 64 - b, so that
         // ~0 >> shift is the mask 2^b - 1 and the top b bits of a hash are
         // hash >> shift.
@@ -261,7 +336,9 @@ namespace xbuffer {
             rehash(to, key_of);
             if (place(id, pos)) [[likely]] return;
             // A buffer without room left the old table: an empty entry
-            // still takes the id, past the load limit.
+            // still takes the id, past the load limit, but one stays empty
+            // (a Finder's probe ends only at an empty entry).
+            if (len < 2 || std::uint64_t(count_) + 2u > len) [[unlikely]] return;
             const std::size_t i = place_quiet(id, pos);
             if (i != std::size_t(-1)) touch_entries(i, i, ~std::size_t(0));
         }

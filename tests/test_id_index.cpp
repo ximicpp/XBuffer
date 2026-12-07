@@ -17,7 +17,13 @@
 //           with the source;
 //   schema: the wire signature names the hash function (a record of the same
 //           layout is another type) and is pinned; the field list matches
-//           reflection (test_schema_describe in a C++26 build).
+//           reflection (test_schema_describe in a C++26 build);
+//   finder: the lookup handle (Finder) answers as find at every lookup of
+//           the cases above and through a run of finds; a default one and
+//           one of an empty index find nothing; a buffer out of room keeps
+//           an empty entry (the handle's probe ends there); debug builds
+//           stop a stale handle, no_id and a table without an empty entry
+//           (POSIX: in a child process).
 #include "../xbuffer.hpp"
 #include "../xbuffer_receiver.hpp"
 
@@ -32,6 +38,13 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace xo = xbuffer;
 
@@ -188,9 +201,11 @@ void model_case(std::uint64_t seed, std::size_t ops, Kind kind) {
                      } else if (op < 15 && !held.empty()) {  // find a held id
                          const std::uint64_t id = held[rng() % held.size()];
                          need(b.index.find(id, key_of) == model.at(id), name + ": find of a held id");
+                         need(b.index.finder().find(id, key_of) == model.at(id), name + ": a handle's find of a held id");
                      } else {  // find an absent id
                          const std::uint64_t id = next_id + 1 + rng() % 1000;
                          need(b.index.find(id, key_of) == Ix::npos, name + ": find of an absent id");
+                         need(b.index.finder().find(id, key_of) == Ix::npos, name + ": a handle's find of an absent id");
                      }
                      need(b.index.size() == model.size(), name + ": size");
                      if (b.index.capacity() != last_capacity) {
@@ -199,7 +214,9 @@ void model_case(std::uint64_t seed, std::size_t ops, Kind kind) {
                      }
                  }
                  // Every held id, and the load the index promises.
-                 for (const auto& [id, pos] : model) need(b.index.find(id, key_of) == pos, name + ": sweep");
+                 const auto f = b.index.finder();  // one handle for the whole sweep
+                 for (const auto& [id, pos] : model)
+                     need(b.index.find(id, key_of) == pos && f.find(id, key_of) == pos, name + ": sweep");
                  need(std::uint64_t(b.index.size()) * 8 <= std::uint64_t(b.index.capacity()) * 7, name + ": load past 7/8");
              }),
              name + ": edit");
@@ -276,6 +293,9 @@ void books_case(std::uint64_t seed, std::size_t ops) {
                      const std::uint32_t r = model.at(id);
                      need(s.index.find(id, in_book(r >> 24)) == r, "books: find in its book");
                      need(s.index.find(id, in_book((r >> 24) ^ 1u)) == Ix::npos, "books: not in the other book");
+                     const auto f = s.index.finder();
+                     need(f.find(id, in_book(r >> 24)) == r && f.find(id, in_book((r >> 24) ^ 1u)) == Ix::npos,
+                          "books: a handle's find through the filter");
                      ++finds;
                  }
                  need(s.index.find(Ix::no_id, in_book(book)) == Ix::npos, "books: no_id is never found");
@@ -312,6 +332,13 @@ void shift_case() {
              const std::uint32_t p0 = add(at15[0]), p1 = add(at15[1]), p2 = add(at15[2]), p3 = add(at0[0]);
              auto t = table_of(b);
              need(t[15] == p0 + 1 && t[0] == p1 + 1 && t[1] == p2 + 1 && t[2] == p3 + 1, "shift: wrapped cluster placed");
+             {
+                 // A handle probes across the end too, and stops at the empty entry 3.
+                 const auto f = b.index.finder();
+                 need(f.find(at15[0], key_of) == p0 && f.find(at15[1], key_of) == p1 && f.find(at15[2], key_of) == p2 &&
+                          f.find(at0[0], key_of) == p3 && f.find(ids_at(15, len, 4)[3], key_of) == Ix::npos,
+                      "shift: a handle across the end");
+             }
              // Erasing the first moves each later one back, across the end.
              need(b.index.erase(at15[0], key_of) == p0, "shift: erase across the end");
              t = table_of(b);
@@ -337,7 +364,9 @@ void shift_case() {
                  for (std::size_t k = 0; k < order.size(); ++k) {
                      need(b.index.erase(at9[std::size_t(order[k])], key_of) == std::uint32_t(order[k]), "shift: cluster erase");
                      for (std::size_t r = k + 1; r < order.size(); ++r)
-                         need(b.index.find(at9[std::size_t(order[r])], key_of) == std::uint32_t(order[r]), "shift: cluster find");
+                         need(b.index.find(at9[std::size_t(order[r])], key_of) == std::uint32_t(order[r]) &&
+                                  b.index.finder().find(at9[std::size_t(order[r])], key_of) == std::uint32_t(order[r]),
+                              "shift: cluster find");
                  }
                  need(b.index.size() == 0 && table_of(b) == std::vector<std::uint32_t>(len, 0u), "shift: cluster gone");
                  ++perms;
@@ -386,14 +415,18 @@ void sizes_case() {
              need(b.index.capacity() == 512 && b.index.size() == 15, "sizes: reserve(n, key_of)");
              for (std::uint32_t p = 0; p <= pos; ++p) need(b.index.find(100 + p, key_of) == p, "sizes: found after reserve");
              b.index.clear();
-             need(b.index.size() == 0 && b.index.capacity() == 512 && b.index.find(100, key_of) == Ix::npos, "sizes: clear");
+             need(b.index.size() == 0 && b.index.capacity() == 512 && b.index.find(100, key_of) == Ix::npos &&
+                      b.index.finder().find(100, key_of) == Ix::npos,
+                  "sizes: clear");
              // rebuild from the pool (positions 0..14 live), into a length
              // that is not a power of two: a power of two again.
              b.index.table_.resize(100);
              b.index.count_ = 7;
              b.index.rebuild(64, key_of, [&](std::uint32_t p) { return b.pool[p].id != 0; });
              need(b.index.size() == 15 && b.index.capacity() == 64, "sizes: rebuild");
-             for (std::uint32_t p = 0; p <= pos; ++p) need(b.index.find(100 + p, key_of) == p, "sizes: found after rebuild");
+             const auto f = b.index.finder();
+             for (std::uint32_t p = 0; p <= pos; ++p)
+                 need(b.index.find(100 + p, key_of) == p && f.find(100 + p, key_of) == p, "sizes: found after rebuild");
          }),
          "sizes: small");
 }
@@ -408,13 +441,16 @@ template <class T> std::string payload_of(const xo::XBuffer<T>& b) { return payl
 // Every id of the source's pool is found at the same position in other.
 void same_lookups(const Book& src, const Book& other, const std::string& what) {
     const auto ks = Pool::key_of(src), ko = Pool::key_of(other);
+    const auto fo = other.index.finder();  // the table as it arrived (a delta, a load, a clone)
     need(other.index.size() == src.index.size() && other.pool.size() == src.pool.size(), what + ": sizes");
     for (std::uint32_t p = 0; p < src.pool.size(); ++p) {
         const std::uint64_t id = src.pool[p].id;
         if (id == 0) continue;
-        need(src.index.find(id, ks) == p && other.index.find(id, ko) == p, what + ": a lookup differs");
+        need(src.index.find(id, ks) == p && other.index.find(id, ko) == p && fo.find(id, ko) == p,
+             what + ": a lookup differs");
     }
-    need(other.index.find(~std::uint64_t(0) - 1, ko) == Ix::npos, what + ": an absent id");
+    need(other.index.find(~std::uint64_t(0) - 1, ko) == Ix::npos && fo.find(~std::uint64_t(0) - 1, ko) == Ix::npos,
+         what + ": an absent id");
 }
 
 void paths_case(std::uint64_t seed) {
@@ -503,6 +539,141 @@ void paths_case(std::uint64_t seed) {
     std::printf("  %s: %zu deltas to the replica, %u ids, table %u\n", name.c_str(), deltas, src.plain_root().index.size(),
                 src.plain_root().index.capacity());
 }
+// ---- finder -------------------------------------------------------------------
+#if !defined(_WIN32) && !defined(NDEBUG)
+// Runs f in a child process (its stderr closed): true when an assert ended it.
+template <class F>
+bool aborts(F&& f) {
+    std::fflush(nullptr);
+    const pid_t child = ::fork();
+    need(child >= 0, "finder: fork");
+    if (child == 0) {
+        const int devnull = ::open("/dev/null", O_WRONLY);
+        if (devnull >= 0) (void)::dup2(devnull, 2);
+        f();
+        ::_exit(0);
+    }
+    int status = 0;
+    return ::waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+}
+#endif
+
+void finder_case() {
+    const auto cap = xo::maximum_capacity(std::size_t(1) << 28).with_growth(xo::XGrowPolicy::Automatic);
+    auto buf = xo::XBuffer<Book>::create(std::size_t(1) << 16, cap);
+    std::size_t run = 0;
+    need(buf.edit([&](Book& b) {
+             const auto key_of = Pool::key_of(b);
+             const Ix::Finder none{};
+             need(none.find(1, key_of) == Ix::npos && none.find(12345, key_of) == Ix::npos,
+                  "finder: a default one finds nothing");
+             need(b.index.finder().find(1, key_of) == Ix::npos, "finder: one of an empty index finds nothing");
+             // One handle through a run of finds (held ids and the gaps between them).
+             b.pool.resize(4096);
+             for (std::uint32_t p = 0; p < 3000; ++p) {
+                 b.pool[p].id = 1000 + std::uint64_t(p) * 7;
+                 b.index.insert(b.pool[p].id, p, key_of);
+             }
+             const auto f = b.index.finder();
+             for (std::uint64_t id = 1; id < 1000 + 3000 * 7 + 100; ++id, ++run)
+                 need(f.find(id, key_of) == b.index.find(id, key_of), "finder: a run of finds");
+         }),
+         "finder: edit");
+
+    // A buffer out of room: the table cannot grow past its length, and the
+    // inserts that follow (without exceptions the scope goes on) never take
+    // the last empty entry. The ids live outside the buffer.
+    std::vector<std::uint64_t> ids;
+    const auto key_of = [&ids](std::uint32_t pos) noexcept { return pos < ids.size() ? ids[pos] : Ix::no_id; };
+    auto tight = xo::XBuffer<Book>::create(std::size_t(1) << 12, xo::maximum_capacity(std::size_t(1) << 12));
+    std::uint32_t before = 0;  // the table length when the buffer ran out of room
+    const bool all = tight.edit([&](Book& b) {
+        for (std::uint32_t pos = 0; pos < 4000; ++pos) {
+            before = b.index.capacity();
+            ids.push_back(5'000'000'000ull + pos * 3);
+            b.index.insert(ids.back(), pos, key_of);
+            need(b.index.finder().find(1, key_of) == Ix::npos, "finder: out of room, an absent id");
+        }
+    });
+    need(!all, "finder: the tight buffer never ran out of room");
+    const Book& t = tight.plain_root();
+    const auto table = table_of(t);
+    const auto empty = std::size_t(std::count(table.begin(), table.end(), 0u));
+    need(t.index.capacity() == before && empty >= 1, "finder: out of room, the table keeps an empty entry");
+    need(t.index.size() + empty == t.index.capacity(), "finder: out of room, the counter");
+    const auto f = t.index.finder();
+    std::size_t found = 0;
+    for (std::uint32_t pos = 0; pos < ids.size(); ++pos) {
+        const std::uint32_t at = f.find(ids[pos], key_of);
+        need(at == t.index.find(ids[pos], key_of) && (at == Ix::npos || at == pos), "finder: out of room, a lookup");
+        found += at != Ix::npos;
+    }
+    need(found == t.index.size() && f.find(1, key_of) == Ix::npos, "finder: out of room, the ids held");
+    std::printf("  finder: a run of %zu finds; out of room at %u entries: %u ids held, %zu empty\n", run, before,
+                t.index.size(), empty);
+
+#if !defined(_WIN32) && !defined(NDEBUG)
+    // Debug builds: a stale handle, no_id and a table without an empty entry
+    // end in an assert; a valid handle runs to the end.
+    const auto stale = [] {
+        auto b = xo::XBuffer<Book>::create(std::size_t(1) << 16, xo::maximum_capacity(std::size_t(1) << 24).with_growth(xo::XGrowPolicy::Automatic));
+        (void)b.edit([&](Book& k) {
+            const auto ko = Pool::key_of(k);
+            k.pool.resize(64);
+            k.index.reserve(1, ko);
+            const auto f = k.index.finder();
+            for (std::uint32_t p = 0; p < 15; ++p) {  // the 15th grows the table
+                k.pool[p].id = 100 + p;
+                k.index.insert(100 + p, p, ko);
+            }
+            (void)f.find(100, ko);
+        });
+    };
+    const auto bad_id = [] {
+        auto b = xo::XBuffer<Book>::create(std::size_t(1) << 16);
+        (void)b.edit([&](Book& k) {
+            k.pool.resize(4);
+            k.index.reserve(1, Pool::key_of(k));
+            (void)k.index.finder().find(Ix::no_id, Pool::key_of(k));
+        });
+    };
+    const auto no_empty = [] {
+        auto b = xo::XBuffer<Book>::create(std::size_t(1) << 16);
+        (void)b.edit([&](Book& k) {
+            k.pool.resize(16);
+            k.index.table_.resize(16);
+            for (std::uint32_t p = 0; p < 16; ++p) {  // any bytes: every entry taken
+                k.pool[p].id = 100 + p;
+                k.index.table_[p] = p + 1u;
+            }
+            (void)k.index.finder().find(1, Pool::key_of(k));
+        });
+    };
+    const auto valid = [] {
+        auto b = xo::XBuffer<Book>::create(std::size_t(1) << 16);
+        (void)b.edit([&](Book& k) {
+            const auto ko = Pool::key_of(k);
+            k.pool.resize(64);
+            k.index.reserve(1, ko);
+            for (std::uint32_t p = 0; p < 14; ++p) {
+                k.pool[p].id = 100 + p;
+                k.index.insert(100 + p, p, ko);
+            }
+            const auto f = k.index.finder();
+            for (std::uint32_t p = 0; p < 14; ++p)
+                if (f.find(100 + p, ko) != p) std::abort();
+            if (f.find(1, ko) != Ix::npos) std::abort();
+        });
+    };
+    need(!aborts(valid), "finder: a valid handle ended in an assert");
+    need(aborts(stale), "finder: a stale handle (the table grew) ran");
+    need(aborts(bad_id), "finder: a find of no_id ran");
+    need(aborts(no_empty), "finder: a table without an empty entry ran");
+    std::printf("  finder: debug asserts stop a stale handle, no_id and a table without an empty entry\n");
+#else
+    std::printf("  finder: debug asserts not checked (NDEBUG or no fork)\n");
+#endif
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -517,6 +688,7 @@ int main(int argc, char** argv) {
     books_case(4, (std::max)(ops / 50, std::size_t(1000)));
     paths_case(7);
     paths_case(8);
+    finder_case();
     std::printf("all passed\n");
     return 0;
 }

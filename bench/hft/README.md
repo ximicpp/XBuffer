@@ -472,6 +472,33 @@ Total (8 shards, prefault on): buffers 355 MiB; process RSS 143 -> 1,254 MiB, pe
 
 Digest checks: all agree. Page size 16 KiB. The 1,951 MiB clone_into standby (prefaulted, 187 ms) faulted again at the copy (171,082 faults): the run held about 3.7 GB resident on a 16 GB machine with about 650 MB free at the start.
 
+### Cloud x86_64: replay through the lookup handle (L11, library)
+
+With the library's lookup handle (`XIdIndex::Finder`, experimental), the
+XBuffer form looks its quotes up through a handle taken once per edit (the
+contract index does not change during the session, and the payload does not
+move inside an edit). Callgrind, the whole window, both forms from one build;
+the digests are those above.
+
+| shard | xo Ir/msg | pool Ir/msg | xo / pool | xo / pool with `find` |
+| --- | --- | --- | --- | --- |
+| 0 | 77.7 | 53.6 | 1.449 | 1.772 |
+| 1 | 76.3 | 53.3 | 1.431 | 1.747 |
+| 2 | 67.5 | 48.0 | 1.408 | 1.752 |
+| 3 | 65.9 | 46.9 | 1.405 | 1.756 |
+| 4 | 65.6 | 46.7 | 1.403 | 1.755 |
+| 5 | 65.1 | 46.4 | 1.402 | 1.755 |
+| 6 | 65.2 | 46.5 | 1.401 | 1.753 |
+| 7 | 65.5 | 46.6 | 1.405 | 1.758 |
+
+The handle saves 16-17 Ir per message: the table's offset decode, shift and
+mask once per edit instead of per lookup, and no length or `no_id` check or
+step count in the probe. What stays over the pool is the quote path's 13-16
+Ir per message (an entry holds a position only, so a probe reads the id from
+the quote record, through a bounds check) and, in shards 0 and 1 where more
+messages are book messages, the book path (84 Ir more per book message in
+shard 0, half of it the offset decode of the order pools' vectors).
+
 ## 2026-12-04, trading scorecard round 3 (cell 6 after the fixed-message fast path), cloud x86_64 (4 vCPU Xeon 2.1 GHz), P2996 d77eff1 -O2 libc++
 
 `scorecard.sh --ir` on main `2fb0f74`, which has the library's fast path for

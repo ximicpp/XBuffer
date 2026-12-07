@@ -92,6 +92,11 @@ A nested layout (each level an `XVector<Order>`) is smaller on the wire, but it 
 side of an order to find it, which the exchange does not send with a cancel. Use it for state that
 is not looked up by order number.
 
+Lookups in an index that does not change during the session, such as quotes by contract id, can go
+through a lookup handle taken once per edit (`XIdIndex::finder()`, experimental,
+[USER_GUIDE.md](USER_GUIDE.md) section 9). In the V6 replay below it brought XBuffer from 1.73-1.77
+to 1.40-1.45 times the hand-written pool's instructions per message.
+
 **Sharding a large market.** The trading plan's V6 bench (`bench/hft/v6.sh`, results in
 `bench/hft/README.md`) runs a synthetic market shaped like the US options feed OPRA: 1.5 million
 contracts on 5,000 underlyings, order books for the busiest 5% (75,000 books, 1.4 million resting

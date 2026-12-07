@@ -5,6 +5,21 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Added (experimental, section 9 of the user guide): `XIdIndex::finder()` returns a lookup handle,
+  `XIdIndex::Finder`, that takes the table's address, length and mask once for a run of lookups
+  while the index does not change. Its `find(id, key_of)` answers as `find` does, without the length
+  and `no_id` checks and without counting the probe's steps, given two preconditions: the id is not
+  `no_id`, and the table has an empty entry (every table the index writes keeps one; content from a
+  link that is not trusted is rebuilt first). A handle is valid until the index changes or the payload
+  moves, which it never does inside one `edit()`; debug builds assert the preconditions, a bound on
+  the probe's steps and that the table has not moved or changed length. `find` itself is unchanged.
+  In the trading plan's V6 replay (`bench/hft/v6.sh`, quotes looked up through a handle taken once
+  per edit), the XBuffer form takes 1.40x to 1.45x the instructions per message of the hand-written
+  pool, from 1.73x to 1.77x with `find`.
+- Changed: an `XIdIndex::insert` in a buffer out of room, without exceptions (the failure recorded,
+  the scope going on), still places the id past the load limit but no longer takes the table's last
+  empty entry, so every table the index writes keeps one.
+
 - Docs: `docs/TRADING.md` section 3 tells how to shard a large market (by message rate, sized for the
   replica that serves deltas where there is one, position bits for the number of books, shard-wide
   fields touched once per period, snapshots on the replica and never by `fork()`), from the trading

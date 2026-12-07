@@ -2,7 +2,11 @@
 // table and counter, then any sequence of operations. Nothing may read or
 // write out of bounds or loop without end (ASan, UBSan), whatever the bytes;
 // a find never returns a position whose key differs; a rebuild leaves an
-// index that finds every live id of the pool.
+// index that finds every live id of the pool. A lookup handle (Finder) runs
+// only on a table the index wrote (since a rebuild or a clear: its
+// precondition, an empty entry), never on the input's bytes: there it answers
+// every find as find does, one taken for each find and one held until the
+// index changes.
 //
 // Input: byte 0 picks the table length class and whether the buffer keeps a
 // touch log (a touched_only delta before and after, so the index's touches
@@ -103,8 +107,14 @@ void run(Bytes in) {
                 return (pos & 1u) == parity ? key_of(pos) : xo::XIdIndex::no_id;
             };
         };
+        // The index's own table from the first rebuild or clear on: every
+        // write keeps an empty entry from then on.
+        bool own = false;
+        xo::XIdIndex::Finder held;  // taken at a find, dropped when the index changes
+        bool holding = false;
         for (int ops = 0; ops < 2048 && in.n != 0; ++ops) {
             const std::uint8_t op = in.u8();
+            if (op % 8 != 0 && op % 8 != 7) holding = false;  // the index may change
             switch (op % 8) {
             case 0: {  // find: npos or a position holding the id
                 const std::uint8_t c = in.u8();
@@ -115,9 +125,18 @@ void run(Bytes in) {
                     if (at != xo::XIdIndex::npos && (key_of(at) != id || (at & 1u) != parity))
                         fail("a filtered find returned a position it does not take");
                     if (s.index.find(xo::XIdIndex::no_id, key_in(parity)) != xo::XIdIndex::npos) fail("no_id found");
+                    if (own && (s.index.finder().find(id, key_in(parity)) != at ||
+                                (holding && held.find(id, key_in(parity)) != at)))
+                        fail("a handle's filtered find differs from find");
                 } else {
                     const std::uint32_t at = s.index.find(id, key_of);
                     if (at != xo::XIdIndex::npos && key_of(at) != id) fail("find returned a position of another id");
+                    if (own && (s.index.finder().find(id, key_of) != at || (holding && held.find(id, key_of) != at)))
+                        fail("a handle's find differs from find");
+                }
+                if (own && !holding) {
+                    held = s.index.finder();
+                    holding = true;
                 }
             } break;
             case 1:  // insert an id no entry can name (no pool record holds it)
@@ -157,9 +176,17 @@ void run(Bytes in) {
                 if (s.index.size() != live) fail("rebuild counted wrong");
                 if (s.index.capacity() != 0 && s.index.capacity() != std::bit_floor(s.index.capacity()))
                     fail("rebuild left a length that is not a power of two");
+                own = true;
+                const auto f = s.index.finder();
+                for (std::uint32_t i = 0; i < s.pool.size(); ++i)
+                    if (s.pool[i].id != 0 && f.find(s.pool[i].id, key_of) != s.index.find(s.pool[i].id, key_of))
+                        fail("a handle's find after a rebuild differs from find");
             } break;
             case 6:
-                if ((op & 0x30) == 0) s.index.clear();
+                if ((op & 0x30) == 0) {
+                    s.index.clear();
+                    own = true;  // (any length: the load limit counts its power of two)
+                }
                 break;
             case 7:  // the pool changes under the index (now stale)
                 if (!s.pool.empty()) s.pool[in.u8() % s.pool.size()].id = in.u8() % 26u;
