@@ -101,6 +101,8 @@ feed, byte for byte: the digests and every result below stand.
 | `run.sh` | build everything and run every case (`--time`, `--lat`, `--ir`, `--replica`, `--ckpt`, `--ring`, `--l6`) |
 | `tools/itch_extract.cpp`, `tools/summarize.py` | the window cutter; the tables and the digest check |
 | `scorecard.sh`, `tools/scorecard.py` | the trading scorecard: the cases its cells read, then the card ([docs/PERFORMANCE.md](../../docs/PERFORMANCE.md) section 5) |
+| `v6_bench.cpp`, `include/hft/v6_*.hpp` | trading plan V6, a million option contracts: a synthetic OPRA-shaped stream (`v6_gen.hpp`), the quote table and order books of one shard (`v6_model.hpp`), the cases (`v6_cases.hpp`) |
+| `v6.sh`, `tools/v6_summarize.py` | build V6 and run its cases (`--time`, `--clone`, `--ir`); the tables and the digest check |
 
 ## Run
 
@@ -164,6 +166,34 @@ Needs the P2996 toolchain, cista v0.16, zpp_bits v4.7.6, FlatBuffers
 v25.12.19 (headers and `flatc`) and SBE 1.41.0 (`sbe-all` jar, Java); paths
 are environment variables (see `run.sh`). Without `flatc` or Java the codec
 code already in `OUT/gen` is used. The tables below are its `summary.md`.
+
+Trading plan V6 (a million option contracts) needs no feed file: its
+stream is synthetic and has the shape of OPRA, the US options feed (about
+1.5 million contracts on 5,000 underlyings; quotes almost all of it,
+concentrated on the near expiries and the strikes near the money of a few
+underlyings), from a fixed seed, so every machine replays the same
+messages and reaches the same digests:
+
+    bench/hft/v6.sh --out build/hft_v6 --time --clone --ir --reps 3
+
+The market is split into shards by message rate, one `XBuffer` per shard
+(the quote table, an `XIdIndex` from contract id to quote, the order books
+of the busiest 5% of contracts in the `xo_pool_x19` form and their order
+index), against the same state in `std::vector`s with hand-written
+indexes (`pool`). `--time` runs, per shard and for the whole market in one
+buffer: replay of the window (`replay`), a compact snapshot taken in the
+middle and a receiver that reloads it into a prefaulted buffer until a
+contract can be found by id, against zpp_bits whose receiver rebuilds the
+indexes (`snapshot`), a touched_only delta every 1 ms to a reader that
+keeps no book logic (`delta`, also from a buffer reserved 512 or 1,536 MiB
+larger) and the resident memory and page tables of every shard in one
+process (`rss`). `--clone` copies the whole market's buffer while the
+stream goes on, made 1 or 2 GiB with unused room: `save_compact_into`,
+`clone()`, `clone_into()` a prefaulted standby, or `fork()` with the child
+writing the snapshot (`clone`). `--ir` counts instructions with callgrind.
+Needs the P2996 toolchain and zpp_bits v4.7.6 (`ZPP_BITS_INCLUDE`), zstd
+for the compressed sizes (`ZSTD_ROOT`, not timed). The tables are its
+`tables.md`.
 
 ## 2026-12-04, trading scorecard round 3 (cell 6 after the fixed-message fast path), cloud x86_64 (4 vCPU Xeon 2.1 GHz), P2996 d77eff1 -O2 libc++
 
