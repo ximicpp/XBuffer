@@ -5,6 +5,17 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Moved out of the library (experimental, section 9 of the user guide): the id index
+  (`xbuffer_id_index.hpp`), the shared memory publication (`xbuffer_shm_publish.hpp`) and the
+  fixed-message fast path (`xbuffer_fixed_message.hpp`) are now in `contrib/trading/`. They are not
+  part of the library: not included by `xbuffer.hpp`, not installed, no stability promise, and they
+  use library internals. Include them by path, for example
+  `#include "contrib/trading/xbuffer_id_index.hpp"`; `contrib/trading/README.md` has the id index and
+  shared memory sections that were in the user guide. Their tests stay in `tests/` and the trading
+  example, demo and benches build from the new paths. The wire format no longer names the id index:
+  a record that carries a `static constexpr char xbuffer_signature_tag[]` has that string before its
+  wire signature, which keeps an id index's schema hash as it was (`test_id_index` pins it).
+  Library headers: 32,317 lines in 30 files to 31,080 lines in 27 files.
 - Removed (low-level interface, section 11 of the user guide): the unverified load
   (`XUntypedBuffer::load_unverified`, the untyped `XUntypedBuffer::load(bytes)`), `unsafe_root<T>()`,
   `unsafe_has_root<T>()` and the direct receive (`begin_verified_reload<T>`,

@@ -7,6 +7,7 @@
 //     and round-trip through save_verified/load_verified.
 
 #include "xbuffer.hpp"
+#include "contrib/trading/xbuffer_id_index.hpp"
 #include "schema_describe/dump_cases.hpp"
 
 #include <array>

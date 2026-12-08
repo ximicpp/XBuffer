@@ -1,7 +1,7 @@
 # Fixed-size messages: sent as their own bytes, without a buffer
 
-An add-on (experimental: it may change or go in any 2.x release; [USER_GUIDE.md](USER_GUIDE.md)
-section 9). Header: `xbuffer_fixed_message.hpp`.
+Contrib, not part of the library ([contrib/trading](../contrib/trading/README.md): it may change or
+go in any release). Header: `contrib/trading/xbuffer_fixed_message.hpp`.
 
 A type that contains only scalars, enums, arrays and records made of them, with no arena container
 inside (`XString`, `XVector`, `XSet`, `XMap`, `XBlob`) and no implicit padding, is a fixed-size
@@ -10,7 +10,7 @@ reports. Its bytes contain no offsets, so it needs no arena, root or wire header
 `xbuffer_fixed_message.hpp` sends and receives it directly as its own bytes:
 
 ```cpp
-#include "xbuffer_fixed_message.hpp"
+#include "contrib/trading/xbuffer_fixed_message.hpp"
 
 struct alignas(8) Quote { std::uint64_t ts; std::int64_t price; std::uint32_t qty, instrument;
                           Side side; std::uint8_t flags; std::uint8_t reserved[6]; };

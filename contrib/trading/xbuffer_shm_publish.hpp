@@ -2,11 +2,12 @@
 // XShmPublisher and XShmReader: one writer process publishes an XBuffer's
 // state to reader processes on the same machine through shared memory;
 // readers read the latest complete publication in place (a lease) or copy
-// it out. Experimental add-on (docs/USER_GUIDE.md section 9, "Shared memory
-// publication"), not included by xbuffer.hpp. Linux and Apple systems (POSIX
-// shared memory): XBUFFER_SHM_PUBLISH is 1 there; elsewhere (Windows,
-// Android) it is 0 and the header declares nothing else. A region's name is
-// at most 30 characters on macOS (its shm_open limit).
+// it out. Contrib, not part of the library (contrib/trading/README.md,
+// "Shared memory publication"); it uses library internals of its version.
+// Linux and Apple systems (POSIX shared memory): XBUFFER_SHM_PUBLISH is 1
+// there; elsewhere (Windows, Android) it is 0 and the header declares nothing
+// else. A region's name is at most 30 characters on macOS (its shm_open
+// limit).
 //
 // The region: a header line (magic, layout version, the root type's id and
 // schema hash as in the handshake, slot count K, reader count R, slot

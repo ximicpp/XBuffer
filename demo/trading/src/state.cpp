@@ -48,7 +48,7 @@
 #include "td/checkpoints.hpp"
 #include "td/link.hpp"
 #include "xbuffer_receiver.hpp"
-#include "xbuffer_shm_publish.hpp"
+#include "contrib/trading/xbuffer_shm_publish.hpp"
 
 #include <cstdarg>
 #include <cstdio>

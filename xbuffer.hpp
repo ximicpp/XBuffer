@@ -17,6 +17,5 @@
 #include "xbuffer_verified_paths.hpp"
 #include "xbuffer_core_lifetime.hpp"
 #include "xbuffer_delta.hpp"
-#include "xbuffer_id_index.hpp"
 
 #endif

@@ -13,10 +13,11 @@ deltas).
 
 Read [GETTING_STARTED.md](GETTING_STARTED.md) first (server-to-server and server-to-client use) and
 [GAME_SERVER_ARCHITECTURE.md](GAME_SERVER_ARCHITECTURE.md) for the same ideas in a game back end.
-Three parts used here are experimental add-ons that may change in any 2.x release
-([USER_GUIDE.md](USER_GUIDE.md) section 9): the order-id index `XIdIndex`, shared memory
-publication (`xbuffer_shm_publish.hpp`) and `XBuffer<T>::prefault()`. Fixed-size messages
-([FIXED_MESSAGE.md](FIXED_MESSAGE.md)) are an add-on as well.
+The order-id index `XIdIndex`, shared memory publication (`xbuffer_shm_publish.hpp`) and
+fixed-size messages ([FIXED_MESSAGE.md](FIXED_MESSAGE.md)) are not part of the library: they are in
+[contrib/trading](../contrib/trading/README.md), with no stability promise. `XBuffer<T>::prefault()`
+is an experimental add-on of the library that may change in any 2.x release
+([USER_GUIDE.md](USER_GUIDE.md) section 9).
 
 ## 1. Where it fits, and where it does not
 
@@ -93,8 +94,8 @@ side of an order to find it, which the exchange does not send with a cancel. Use
 is not looked up by order number.
 
 Lookups in an index that does not change during the session, such as quotes by contract id, can go
-through a lookup handle taken once per edit (`XIdIndex::finder()`, experimental,
-[USER_GUIDE.md](USER_GUIDE.md) section 9). In the V6 replay below it brought XBuffer from 1.73-1.77
+through a lookup handle taken once per edit (`XIdIndex::finder()`,
+[contrib/trading](../contrib/trading/README.md#id-index)). In the V6 replay below it brought XBuffer from 1.73-1.77
 to 1.40-1.45 times the hand-written pool's instructions per message.
 
 **Sharding a large market.** The trading plan's V6 bench (`bench/hft/v6.sh`, results in

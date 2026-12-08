@@ -1,5 +1,5 @@
-// XShmPublisher / XShmReader (xbuffer_shm_publish.hpp; docs/USER_GUIDE.md
-// section 9, "Shared memory publication"). Linux and macOS.
+// XShmPublisher / XShmReader (contrib/trading/xbuffer_shm_publish.hpp; its
+// README, "Shared memory publication"). Linux and macOS.
 //
 //   basic:     publish, a lease read and a copy read see the state; nothing
 //              published yet is no_root; a wire larger than a slot is refused;
@@ -21,7 +21,8 @@
 //              copy) for a few thousand publications: every read sees one
 //              publication whole (built for ThreadSanitizer too).
 #include "../xbuffer.hpp"
-#include "../xbuffer_shm_publish.hpp"
+#include "../contrib/trading/xbuffer_id_index.hpp"
+#include "../contrib/trading/xbuffer_shm_publish.hpp"
 
 #if defined(_WIN32)
 int main() { return 0; }

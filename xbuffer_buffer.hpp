@@ -1192,7 +1192,7 @@ namespace xbuffer {
         bool touch_set(T& field, const V& value);
         /// Experimental: ends delta tracking of this buffer. Its touch log
         /// (kept once a touched_only delta from it paired with a baseline)
-        /// and the log's memory go, so touch(), touch_set(), XIdIndex's own
+        /// and the log's memory go, so touch(), touch_set(), a record's own
         /// touches and the allocator's writes record nothing again (one null
         /// check each), as in a buffer that never sent a delta. For a buffer
         /// that sent deltas and will not again, such as a replica's handed to

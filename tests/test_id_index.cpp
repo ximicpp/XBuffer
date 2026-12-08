@@ -1,4 +1,4 @@
-// XIdIndex (xbuffer_id_index.hpp; docs/USER_GUIDE.md section 9): an
+// XIdIndex (contrib/trading/xbuffer_id_index.hpp and its README): an
 // index from 64-bit ids to pool positions, kept in the buffer.
 //
 //   model:  random inserts, erases and finds (10 million by default; argv[1]
@@ -25,6 +25,7 @@
 //           stop a stale handle, no_id and a table without an empty entry
 //           (POSIX: in a child process).
 #include "../xbuffer.hpp"
+#include "../contrib/trading/xbuffer_id_index.hpp"
 #include "../xbuffer_receiver.hpp"
 
 #include <algorithm>

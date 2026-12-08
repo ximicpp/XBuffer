@@ -23,7 +23,7 @@
 // Records use field lists, so this runs in every build; no try/catch: also
 // built as test_xvariant_noexc.
 #include "../xbuffer_receiver.hpp"
-#include "../xbuffer_fixed_message.hpp"
+#include "../contrib/trading/xbuffer_fixed_message.hpp"
 #include "../xbuffer_schema_names.hpp"
 #include "../xbuffer_shared_delta.hpp"
 

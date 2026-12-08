@@ -18,7 +18,7 @@
 #if TD_SCHEMA_V2
 #include "td/schema_v2.hpp"
 #endif
-#include "xbuffer_fixed_message.hpp"
+#include "contrib/trading/xbuffer_fixed_message.hpp"
 #include "td/protocol.hpp"
 
 #include <algorithm>

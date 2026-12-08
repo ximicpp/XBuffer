@@ -14,7 +14,7 @@
 // it with the session's end).
 #include "td/book.hpp"
 #include "td/net.hpp"
-#include "xbuffer_shm_publish.hpp"
+#include "contrib/trading/xbuffer_shm_publish.hpp"
 
 #include <cstdio>
 #include <optional>

@@ -2415,8 +2415,8 @@ namespace xbuffer {
                 core.touch_log_.reset();
             }
             // The buffer whose payload holds p, when it keeps a touch log
-            // (else null): the library's records that touch what they write
-            // (XIdIndex) look it up once per operation.
+            // (else null): records that touch what they write (contrib's
+            // XIdIndex) look it up once per operation.
             XBUFFER_DETAIL_INLINE static XBufferCore* touch_owner(const void* p) noexcept {
                 char* const payload = OwnerMap::payload_of(p);
                 if (payload == nullptr) [[unlikely]] return nullptr;

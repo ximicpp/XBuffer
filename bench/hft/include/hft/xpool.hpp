@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "contrib/trading/xbuffer_id_index.hpp"
 #include "hft/apply.hpp"
 #include "hft/model.hpp"
 #include "hft/pool.hpp"

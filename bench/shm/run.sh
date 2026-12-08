@@ -1,5 +1,5 @@
 #!/bin/bash
-# Trading plan V4: shared memory publication (xbuffer_shm_publish.hpp).
+# Trading plan V4: shared memory publication (contrib/trading/xbuffer_shm_publish.hpp).
 # Builds bench/shm/shm_stress.cpp and tests/test_shm_publish.cpp with the
 # P2996 toolchain (-O2, libc++), runs the test (and, where the host compiler
 # has ThreadSanitizer, its thread case under it), then the stress runs, one

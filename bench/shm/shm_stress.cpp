@@ -25,7 +25,8 @@
 // taken again all the time, under leases. Prints one JSON line; exit 1 on a
 // failure.
 #include "xbuffer.hpp"
-#include "xbuffer_shm_publish.hpp"
+#include "contrib/trading/xbuffer_id_index.hpp"
+#include "contrib/trading/xbuffer_shm_publish.hpp"
 
 #include <algorithm>
 #include <atomic>

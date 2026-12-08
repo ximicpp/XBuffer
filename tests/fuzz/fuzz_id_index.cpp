@@ -16,6 +16,7 @@
 // Built as fuzz_id_index (libFuzzer) and as fuzz_id_index_replay
 // (replay_main.cpp, any compiler; regressions/id_index/).
 #include "../../xbuffer.hpp"
+#include "../../contrib/trading/xbuffer_id_index.hpp"
 
 #include <bit>
 #include <cstddef>
