@@ -26,6 +26,7 @@
 #include <string_view>
 #include "../xbuffer.hpp"
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
+#include "zero_run_wire.hpp"        // a 2.0.0 sender's zero-run form (tests/support)
 using namespace xbuffer;
 
 struct NoExcRoot {
@@ -513,11 +514,9 @@ void save_delta_and_compact_entries(const std::string& good) {
     }
 }
 
-// Zero-run saves (experimental emission): the owning and reused-output try_
-// forms write the wire the throwing form writes and that wire loads; a
-// buffer without typed root access is refused with no_root and the output
-// is left as it was.
-void zero_run_entries() {
+// A zero-run wire (the form a 2.0.0 sender emits, built by
+// tests/support/zero_run_wire.hpp) loads through the try_ form.
+void zero_run_wire_loads() {
     auto big = XBuffer<NoExcRoot>::try_create(4096, cap());
     need(bool(big), "zero-run setup");
     if (!big) return;
@@ -526,28 +525,13 @@ void zero_run_entries() {
         r.values.resize(16384);
         for (std::uint32_t i = 0; i < 16; ++i) r.values[i] = i + 1;
     });
-    const XSaveOptions elide{.emission = XWireEmission::zero_runs};
-    const auto expected = big->save_verified(elide);
-    const auto h = header_of(expected);
-    need(edited && h.extent_count != 0 && expected.size() < h.used_bytes, "zero-run fixture is not sparse");
-    auto owned = big->try_save_verified(elide);
-    need(bool(owned) && *owned == expected, "XBuffer::try_save_verified zero runs");
-    std::string into = "previous";
-    const XStatus written = big->try_save_verified_into(into, elide);
-    need(bool(written) && into == expected, "XBuffer::try_save_verified_into zero runs");
-    const XStatus again = big->try_save_verified_into(into, elide);
-    need(bool(again) && into == expected, "XBuffer::try_save_verified_into zero runs (reused output)");
-    auto loaded = XBuffer<NoExcRoot>::try_load(expected, cap());
+    const auto wire = xbuffer_test::save_zero_runs(*big);
+    const auto h = header_of(wire);
+    need(edited && h.extent_count != 0 && wire.size() < h.used_bytes, "zero-run fixture is not sparse");
+    auto loaded = XBuffer<NoExcRoot>::try_load(wire, cap());
     need(bool(loaded) && loaded->plain_root().id == 5 && loaded->plain_root().values.size() == 16384 &&
              loaded->plain_root().values[15] == 16 && loaded->plain_root().values[16383] == 0,
          "zero-run wire loads");
-    auto unverified = XUntypedBuffer::load_unverified(big->save_verified({.emission = XWireEmission::dense}), cap());
-    auto refused = unverified.try_save_verified<NoExcRoot>(elide);
-    need(!refused && refused.code() == XErrc::no_root, "unverified zero-run try_save_verified: " + describe(refused.error()));
-    std::string keep = "keep";
-    const XStatus refused_into = unverified.try_save_verified_into<NoExcRoot>(keep, elide);
-    need(!refused_into && refused_into.code() == XErrc::no_root && keep == "keep",
-         "unverified zero-run try_save_verified_into: " + describe(refused_into.error()));
 }
 
 [[noreturn]] void print_fatal(XErrc code, const char* message) {
@@ -759,7 +743,7 @@ int main(int argc, char** argv) {
     limit_entries();
     create_and_clone_entries(good);
     save_delta_and_compact_entries(good);
-    zero_run_entries();
+    zero_run_wire_loads();
 
     // A loaded result of another root type is refused like load_verified.
     {

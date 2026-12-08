@@ -355,8 +355,7 @@ void load_failures() {
 // save_verified_into emits, for every emission and buffer state.
 void save_equivalence() {
     const XSaveOptions options[] = {XSaveOptions{}, XSaveOptions{.emission = XWireEmission::dense},
-                                    XSaveOptions{.emission = XWireEmission::free_runs},
-                                    XSaveOptions{.emission = XWireEmission::zero_runs}};
+                                    XSaveOptions{.emission = XWireEmission::free_runs}};
     std::vector<XUntypedBuffer> buffers;
     for (std::uint64_t seed = 1; seed <= 12; ++seed) {
         buffers.push_back(make_source(seed, 60 * seed, false));        // no free bytes
@@ -398,7 +397,7 @@ void save_equivalence() {
             ++checked;
         }
     }
-    need(checked == buffers.size() * 4, "every buffer and emission checked");
+    need(checked == buffers.size() * std::size(options), "every buffer and emission checked");
 }
 
 // 4. Typed root access across the state changes that drop or restore it.

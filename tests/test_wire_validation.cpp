@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 #include "../xbuffer.hpp"
+#include "zero_run_wire.hpp"
 using namespace xbuffer;
 
 struct CheckedRoot {
@@ -508,9 +509,10 @@ int main() {
     }
 
     // ---- Sparse wire (extent_count != 0) -----------------------------------
-    // Zero-run elision skips zero runs (here the retired 8 KiB block and the
-    // slack of the values block): header | extent table | concatenated
-    // extents. Gap bytes load as zero wherever they lie. A gap is never by
+    // Zero-run elision (the form a 2.0.0 sender emits, built by
+    // tests/support/zero_run_wire.hpp) skips zero runs (here the retired
+    // 8 KiB block and the slack of the values block): header | extent table |
+    // concatenated extents. Gap bytes load as zero wherever they lie. A gap is never by
     // itself a reason to reject: this is a relaxed encoding rule, not a
     // relaxed payload check (K4). A sparse wire is accepted exactly when the
     // dense wire of the same loaded image is, with the same error.
@@ -524,10 +526,9 @@ int main() {
         s.map.try_emplace(1, 11);
         s.map.try_emplace(2, 22);
         s.values.reserve(4096);  // retires the 8 KiB block
-        const XSaveOptions elide{.emission = XWireEmission::zero_runs};
         const XSaveOptions dense_only{.emission = XWireEmission::dense};
         const auto dense = sbuf.save_verified<CheckedRoot>(dense_only);
-        const auto wire = sbuf.save_verified<CheckedRoot>(elide);
+        const auto wire = xbuffer_test::zero_run_wire(dense);
         const auto sh = read<XWireHeader>(dense, 0);
         const auto wh = read<XWireHeader>(wire, 0);
         // The end of the retired block hosts the free directory; the rest is
@@ -588,11 +589,8 @@ int main() {
             const auto& v = b.root<CheckedRoot>();
             need(v.values.size() == 1 && v.values[0] == 5 && v.map.size() == 2 && v.map.find(2)->second == 22,
                  "sparse wire values differ");
-            need(b.save_verified<CheckedRoot>(elide) == wire, "sparse write-read-write is not byte-stable");
             need(b.save_verified<CheckedRoot>(dense_only) == dense, "sparse load -> dense save differs from the dense wire");
-            std::string into;
-            b.save_verified_into<CheckedRoot>(into, elide);
-            need(into == wire, "save_verified_into differs from save_verified for a sparse wire");
+            need(xbuffer_test::save_zero_runs<CheckedRoot>(b) == wire, "sparse write-read-write is not byte-stable");
         }
         auto with_extent = [&](std::size_t index, Hole e) {
             auto bytes = wire;

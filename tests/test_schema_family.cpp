@@ -23,6 +23,7 @@
 #include "schema_family/player_versions.hpp"
 #include "../xbuffer_handshake.hpp"
 #include "../xbuffer_receiver.hpp"
+#include "zero_run_wire.hpp"
 
 #include <array>
 #include <cstdint>
@@ -242,8 +243,9 @@ void whole_wires_pair() {
     for (std::uint32_t seed = 1; seed <= 4; ++seed) {
         auto src = make<W>(seed);
         std::vector<std::string> wires;
-        for (auto e : {XWireEmission::dense, XWireEmission::free_runs, XWireEmission::zero_runs})
+        for (auto e : {XWireEmission::dense, XWireEmission::free_runs})
             wires.push_back(src.save_verified(XSaveOptions{e}));
+        wires.push_back(xbuffer_test::zero_run_wire(wires.front())); // a 2.0.0 sender's zero-run form
         wires.push_back(src.save_compact());
         for (const auto& wire : wires) {
             auto full = XBuffer<R>::try_load(wire, cap());

@@ -10,6 +10,7 @@
 #define XBUFFER_FORCE_FULL_CHECK 0
 #include "../xbuffer_receiver.hpp"
 #include "../xbuffer_shared_delta.hpp"
+#include "zero_run_wire.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -154,10 +155,12 @@ bool newer_bytes_kept(const sp::Root& r) {
 // other fields keeps them.
 void opaque_on_every_tier() {
     auto src = newer_image();
-    const XWireEmission emissions[] = {XWireEmission::dense, XWireEmission::free_runs, XWireEmission::zero_runs};
+    const std::string dense = src.save_verified(XSaveOptions{XWireEmission::dense});
+    // The zero-run form is a 2.0.0 sender's (tests/support/zero_run_wire.hpp).
+    const std::string wires[] = {dense, src.save_verified(XSaveOptions{XWireEmission::free_runs}),
+                                 xbuffer_test::zero_run_wire(dense)};
     XReceiver<XLink::server_peer> peer(cap());
-    for (auto e : emissions) {
-        const std::string wire = src.save_verified(XSaveOptions{e});
+    for (const std::string& wire : wires) {
         auto full = XBuffer<sp::Root>::try_load(wire, cap());
         CHECK(full.has_value());
         if (!full) continue;

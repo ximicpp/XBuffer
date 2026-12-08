@@ -1,8 +1,10 @@
 // Golden wire gate (N4): a deterministic model must serialize to the pinned
 // bytes (size + FNV-1a fingerprint), and write-read-write must be
-// byte-stable for dense and zero-run-elided (sparse) emissions. The default
-// (free-run) emission must equal an independent build of its rule and load
-// to the same image. V1 and V2.0 wire headers are rejected with an explicit
+// byte-stable for dense and zero-run-elided (sparse) wires. The zero-run
+// form is the one a 2.0.0 sender emits (tests/support/zero_run_wire.hpp; the
+// sender option left the library after 2.0.0, receivers accept it). The
+// default (free-run) emission must equal an independent build of its rule and
+// load to the same image. V1 and V2.0 wire headers are rejected with an explicit
 // format version error.
 //
 // The pinned bytes are those of a build that zeroes what containers vacate
@@ -13,6 +15,7 @@
 #define XBUFFER_HARDENED 1
 #endif
 #include "xbuffer.hpp"
+#include "zero_run_wire.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -78,6 +81,8 @@ XBUFFER_REGISTER_SCHEMA_NAME(golden::Model, "golden.v2.model")
 // 2026-11-19: the default emission is automatic (compact wire once the free
 // blocks reach 1/8 of the image and 512 bytes); the pins name free_runs
 // explicitly and are unchanged.
+// 2026-12-08: XWireEmission::zero_runs left the library; the zero-run pin is
+// built by the 2.0.0 writer in tests/support/zero_run_wire.hpp (same bytes).
 #define GOLDEN_DENSE_SIZE 1632u
 #define GOLDEN_DENSE_FNV 0xe82fdc351fa701d3ull
 #define GOLDEN_LARGE_DENSE_SIZE 9824u
@@ -138,14 +143,25 @@ Buffer make(bool large) {
     return buf;
 }
 
-std::string build(bool large, xo::XSaveOptions options) { return make(large).save_verified(options); }
+// A wire form: an emission, or (elide) the zero-run form of the dense wire.
+struct Form {
+    xo::XSaveOptions options;
+    bool elide = false;
+};
+std::string save(Buffer& buf, Form form) {
+    return form.elide ? xbuffer_test::save_zero_runs(buf) : buf.save_verified(form.options);
+}
+std::string build(bool large, Form form) {
+    auto buf = make(large);
+    return save(buf, form);
+}
 
-constexpr xo::XSaveOptions kRuns{.emission = xo::XWireEmission::free_runs};
-constexpr xo::XSaveOptions kElide{.emission = xo::XWireEmission::zero_runs};
-constexpr xo::XSaveOptions kDense{.emission = xo::XWireEmission::dense};
+constexpr Form kRuns{{.emission = xo::XWireEmission::free_runs}};
+constexpr Form kElide{{}, true};
+constexpr Form kDense{{.emission = xo::XWireEmission::dense}};
 
 void check(const std::string& wire, bool expect_sparse, std::size_t pinned_size, std::uint64_t pinned_hash,
-           xo::XSaveOptions options) {
+           Form form) {
     xo::XWireHeader h;
     std::memcpy(&h, wire.data(), sizeof(h));
     if ((h.extent_count != 0) != expect_sparse) fail("unexpected dense/sparse emission");
@@ -155,11 +171,11 @@ void check(const std::string& wire, bool expect_sparse, std::size_t pinned_size,
         fail("golden bytes changed");
     }
     auto loaded = Buffer(xo::XUntypedBuffer::load_verified<golden::Model>(wire));
-    if (loaded.save_verified(options) != wire) fail("write-read-write not byte stable");
+    if (save(loaded, form) != wire) fail("write-read-write not byte stable");
     // Again through a growable reload and a no-op mutation cycle.
     auto again = Buffer(xo::XUntypedBuffer::load_verified<golden::Model>(
         wire, xo::XUntypedBuffer::maximum_capacity(1u << 20).with_growth(xo::XGrowPolicy::Automatic)));
-    if (again.plain_root().entries.size() == 0 || again.save_verified(options) != wire) fail("second rewrite differs");
+    if (again.plain_root().entries.size() == 0 || save(again, form) != wire) fail("second rewrite differs");
 }
 
 struct Hole { std::uint32_t offset, bytes; };
@@ -222,8 +238,8 @@ int main() {
         fail("a payload without a free run, or below 4 KiB, must stay dense");
     // The default (automatic) emission sends the image while the free blocks
     // are a small share of it, and the compact wire once they are not.
-    if (build(false, {}) != dense) fail("automatic emission of the small model is not its image");
-    if (build(true, {}) != make(true).save_compact()) fail("automatic emission of the large model is not compact");
+    if (build(false, Form{}) != dense) fail("automatic emission of the small model is not its image");
+    if (build(true, Form{}) != make(true).save_compact()) fail("automatic emission of the large model is not compact");
     check(dense, false, GOLDEN_DENSE_SIZE, GOLDEN_DENSE_FNV, kRuns);
     check(large, true, GOLDEN_N10_SIZE, GOLDEN_N10_FNV, kRuns);
     check(large_dense, false, GOLDEN_LARGE_DENSE_SIZE, GOLDEN_LARGE_DENSE_FNV, kDense);
@@ -233,7 +249,7 @@ int main() {
         if (free_run_wire(large_dense) != large) fail("free-run emission differs from its rule on the golden model");
         for (const auto* wire : {&large, &sparse}) {
             auto loaded = Buffer(xo::XUntypedBuffer::load_verified<golden::Model>(*wire));
-            if (loaded.save_verified(kDense) != large_dense) fail("sparse wire does not load the dense payload");
+            if (loaded.save_verified(kDense.options) != large_dense) fail("sparse wire does not load the dense payload");
         }
     }
 

@@ -133,9 +133,7 @@ held.read([](const WorldView& v) { draw(v); });       // read plain members in p
   moves), loops and bulk changes with `edit()` (plain references while pinned, as fast as a plain struct).
 - Sending: `save_verified_into` reuses the same string and stops allocating once it is large enough.
   Keep the default emission: a buffer that churn has left with much free space or spare capacity goes
-  out compact, any other buffer as its image. `XWireEmission::zero_runs` keeps the churned image and
-  scans it, so on a churned buffer it is slower than the default
-  ([PERFORMANCE.md section 2](PERFORMANCE.md#2-where-the-lead-holds)).
+  out compact, any other buffer as its image.
 - Each message gets its own length frame, and frames that are too long are rejected by the limit before
   copying (the library does not define a frame format).
 - Client: `reload` reuses `held`'s mapping, so no new mapping per message; on failure `held` becomes

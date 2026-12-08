@@ -219,7 +219,7 @@ def dirt_sections(ns, info, res, zpp_bytes, procs):
                    "admit_zpp": a_z, "admit_strongest": a_s, "full_zpp": f_z, "full_strongest": f_s, "zero_runs_zpp": zr, "compact_zpp": cp,
                    "admit_ns": median(list(ns[k("xo_admit")].values()))}
             res["dirt"][s][d] = row
-            print(f"| {d} | {inf['bytes']:.0f} | {row['r']:.2f} | {inf['bytes_z']:.0f} | {inf.get('bytes_zero_runs', 0):.0f} | {cell(a_z)} | {cell(a_s)} | {cell(f_z)} | {cell(f_s)} | "
+            print(f"| {d} | {inf['bytes']:.0f} | {row['r']:.2f} | {inf['bytes_z']:.0f} | {inf['bytes_zero_runs'] if 'bytes_zero_runs' in inf else '-'} | {cell(a_z)} | {cell(a_s)} | {cell(f_z)} | {cell(f_s)} | "
                   f"{cell(zr) if zr else '-'} | {cell(cp)} | {fmt_ns(row['admit_ns'])} |")
         print()
         # linear fit XO ns = a + b * wire over dirt points, per process; crossover wire bytes
@@ -279,7 +279,8 @@ def dirt_sections(ns, info, res, zpp_bytes, procs):
             a_s = summarize(ratio_series(ns, x("xo_admit"), [k(r) for r in TRUSTED]))
             f_z = summarize(ratio_series(ns, x("xo_full"), zk))
             f_s = summarize(ratio_series(ns, x("xo_full"), [k(r) for r in CHECKED]))
-            zr = summarize(ratio_series(ns, x("xo_admit_zero_runs"), zk))
+            # xo_admit_zero_runs: results before 2026-12-08 only (the sender option left the library).
+            zr = summarize(ratio_series(ns, x("xo_admit_zero_runs"), zk)) if x("xo_admit_zero_runs") in ns else None
             cp = summarize(ratio_series(ns, x("xo_compact_admit"), zk))
             row = {"wire": inf["bytes"], "compact0": inf["bytes_compact0"], "r": inf["bytes"] / inf["bytes_compact0"], "zstd": inf["bytes_z"],
                    "zpp_bytes": info[k("zpp_bits")]["bytes"], "admit_zpp": a_z, "admit_strongest": a_s, "full_zpp": f_z, "full_strongest": f_s,
@@ -288,7 +289,7 @@ def dirt_sections(ns, info, res, zpp_bytes, procs):
                    "strongest_checked": min(CHECKED, key=lambda r: median(list(ns[k(r)].values())))}
             res["churn"][s if d == "churn100000" else s + "+relayout"] = row
             print(f"| {s} | {d} | {inf['bytes']:.0f} | {inf['bytes_compact0']:.0f} | {inf['bytes'] / inf['bytes_compact0']:.2f} | {inf['bytes_z']:.0f} | {inf['bytes_compact_z']:.0f} | "
-                  f"{info[k('zpp_bits')]['bytes']:.0f} | {cell(a_z)} | {cell(a_s)} ({SHORT[row['strongest_trusted']]}) | {cell(f_z)} | {cell(f_s)} ({SHORT[row['strongest_checked']]}) | {cell(zr)} | {cell(cp)} |")
+                  f"{info[k('zpp_bits')]['bytes']:.0f} | {cell(a_z)} | {cell(a_s)} ({SHORT[row['strongest_trusted']]}) | {cell(f_z)} | {cell(f_s)} ({SHORT[row['strongest_checked']]}) | {cell(zr) if zr else '-'} | {cell(cp)} |")
     print()
 
 

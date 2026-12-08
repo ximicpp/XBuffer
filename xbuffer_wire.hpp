@@ -1722,20 +1722,12 @@ namespace xbuffer {
         free_runs,
         // One copy of the whole payload.
         dense,
-        // Skips every zero run of at least 64 bytes (capacity slack, holes,
-        // zero fields), for cross-machine sends. Costs a scan of the payload.
-        // Payloads below 4 KiB, or where it would save less than max(256 B,
-        // 1/16 of the payload), stay dense.
-        zero_runs,
     };
-    struct XSaveOptions {
+    // alignas: 2 bytes here, 4 for XDeltaOptions, so each is passed and
+    // stored as one word; GCC 16 builds an odd-sized aggregate piecewise
+    // (a 3-byte XDeltaOptions: family.delta.same +60 Ir per tick).
+    struct alignas(2) XSaveOptions {
         XWireEmission emission = XWireEmission::automatic;
-        // Experimental. Builds with pin quarantine (XBUFFER_HARDENED): this
-        // save may run inside a pin scope, where ordinary saves are refused;
-        // the wire is the image as the scope will leave it (the blocks it
-        // retired so far free), the buffer is not changed. Other builds: no
-        // effect.
-        bool scoped_checkpoint = false;
     };
 
     // Options of save_compact / save_compact_into.
@@ -1756,7 +1748,7 @@ namespace xbuffer {
     class XDeltaBaseline;
     class XDeltaCursor;
     // Options of save_delta / save_delta_into.
-    struct XDeltaOptions {
+    struct alignas(4) XDeltaOptions {
         // Carry the digest of the whole resulting payload; the receiver
         // rejects (and rolls back) a delta whose result differs, which also
         // catches a replica changed locally since the last delta. Costs one
@@ -1777,13 +1769,6 @@ namespace xbuffer {
         // delta that the receiver applies with one copy per block. For key
         // deltas to receivers where apply time counts more than bytes.
         bool whole_blocks = false;
-        // Experimental. Builds with pin quarantine (XBUFFER_HARDENED): this
-        // delta may be taken inside a pin scope, from the image as the scope
-        // will leave it (XSaveOptions::scoped_checkpoint). While the scope
-        // holds retired blocks such a delta encodes from a copy of the
-        // buffer, and the baseline's next delta compares everything (from a
-        // touches baseline: a key delta). Other builds: no effect.
-        bool scoped_checkpoint = false;
     };
     // What one save_delta_into wrote.
     struct XDeltaStats {
@@ -2237,77 +2222,10 @@ namespace xbuffer {
             return static_cast<std::size_t>(used - gaps.skipped) + gaps.extent_count * 8u;
         }
 
-        // ---- Zero-run elision (XWireEmission::zero_runs) ---------------
-        // Payloads below wire_zero_scan_min_payload are not scanned. A run is
-        // found from a 64-byte aligned all-zero block and extended word by
-        // word on both sides; every skipped run is at least
-        // wire_zero_run_min bytes. The sparse form is used only when it saves
-        // at least max(wire_zero_min_saving, used / 16) bytes.
-        inline constexpr std::size_t wire_zero_run_min = 64;
-        inline constexpr std::size_t wire_zero_scan_min_payload = 4096;
-        inline constexpr std::size_t wire_zero_min_saving = 256;
-
-        struct WireZeroLayout {
-            std::size_t extents;
-            std::size_t bytes;
-        };
-
-        // Finds the zero runs of `image` (8-aligned, `used` a multiple of 8)
-        // to omit and returns the extent count and stored wire size ({0,
-        // used}: dense). `emit_entry(index, entry)` sees every entry of the
-        // candidate table in order, also when the saving selects the dense
-        // form. Every omitted run is at least 64 bytes and every extent but
-        // the first holds at least one nonzero word, so the table never
-        // exceeds `used` - 40 bytes. Block 0 holds the header (whose magic is
-        // never zero), so no run starts in it.
-        template<class Emit>
-        inline WireZeroLayout scan_wire_zero_runs(const char* image, std::size_t used, Emit emit_entry) noexcept {
-            if (used < wire_zero_scan_min_payload) return {0, used};
-            auto word = [&](std::size_t at) noexcept {
-                std::uint64_t w;
-                std::memcpy(&w, image + at, sizeof(w));
-                return w;
-            };
-            auto block_zero = [&](std::size_t block) noexcept {
-                std::uint64_t w[8];
-                std::memcpy(w, image + block * 64u, sizeof(w));
-                return ((w[0] | w[1]) | (w[2] | w[3]) | (w[4] | w[5]) | (w[6] | w[7])) == 0;
-            };
-            std::size_t count = 0, cursor = XWIRE_PAYLOAD_BEGIN;
-            auto emit = [&](std::size_t begin, std::size_t end) noexcept {
-                const std::uint32_t entry[2] = {static_cast<std::uint32_t>(begin),
-                                                static_cast<std::uint32_t>(end - begin)};
-                emit_entry(count, entry);
-                ++count;
-            };
-            std::uint64_t skipped = 0;
-            const std::size_t blocks = used / 64u;
-            for (std::size_t b = 0; b < blocks;) {
-                if (word(b * 64u) != 0 || !block_zero(b)) { ++b; continue; }
-                std::size_t start = b * 64u;
-                while (start > cursor && word(start - 8u) == 0) start -= 8u;
-                std::size_t e = b + 1u;
-                while (e < blocks && block_zero(e)) ++e;
-                std::size_t stop = e * 64u;
-                while (stop < used && word(stop) == 0) stop += 8u;
-                if (start < XWIRE_PAYLOAD_BEGIN + 8u) start = XWIRE_PAYLOAD_BEGIN + 8u;
-                if (stop - start >= wire_zero_run_min) {
-                    emit(cursor, start);
-                    skipped += stop - start;
-                    cursor = stop;
-                }
-                // The block holding `stop` has a nonzero word at `stop`.
-                b = stop / 64u + 1u;
-            }
-            if (!count) return {0, used};
-            if (cursor < used) emit(cursor, used);
-            const auto stored = used - static_cast<std::size_t>(skipped) + count * 8u;
-            if (used - stored < (std::max)(wire_zero_min_saving, used / 16u)) return {0, used};
-            return {count, stored};
-        }
-
-        // The extent table, when present, is already in the destination.
-        inline std::size_t write_wire_body(char* out, XWireHeader header, const char* image,
+        // The extent table, when present, is already in the destination. Out
+        // of line on GCC: inlined into write_wire, its only caller, it stops
+        // inlining WireCopier::copy (GCC 16: formal.emit_after +880 Ir).
+        XBUFFER_DETAIL_NOINLINE_GCC std::size_t write_wire_body(char* out, XWireHeader header, const char* image,
                                            std::size_t extents, [[maybe_unused]] std::size_t stored) noexcept {
             const auto used = static_cast<std::size_t>(header.used_bytes);
             char* at = out + sizeof(XWireHeader);
@@ -2331,10 +2249,9 @@ namespace xbuffer {
 
         // Writes the wire of the image at `image` (`header`: its header with
         // the sender's fingerprint; extent_count is set here) into `out`,
-        // which holds at least wire_free_run_size(used, gaps) bytes, or
-        // used bytes for zero_runs, and returns the bytes written. `gaps`
-        // comes from wire_free_runs (free_runs) or is empty. No allocation
-        // and no callback.
+        // which holds at least wire_free_run_size(used, gaps) bytes, and
+        // returns the bytes written. `gaps` comes from wire_free_runs
+        // (free_runs) or is empty. No allocation and no callback.
         inline std::size_t write_wire(char* out, XWireHeader header, const char* image,
                                       XWireEmission emission, const WireGaps& gaps) noexcept {
             const auto used = static_cast<std::size_t>(header.used_bytes);
@@ -2355,129 +2272,17 @@ namespace xbuffer {
                     const std::uint32_t entry[2] = {begin, static_cast<std::uint32_t>(used - begin)};
                     std::memcpy(at, entry, sizeof(entry));
                 }
-            } else if (emission == XWireEmission::zero_runs && used >= wire_zero_scan_min_payload) {
-                const auto layout = scan_wire_zero_runs(image, used, [&](std::size_t i, const auto& entry) {
-                    std::memcpy(at + i * sizeof(entry), entry, sizeof(entry));
-                });
-                return write_wire_body(out, header, image, layout.extents, layout.bytes);
             }
             return write_wire_body(out, header, image, extents,
                                    extents ? used - static_cast<std::size_t>(skipped) + extents * 8u : used);
         }
 
-        // Estimate only the first reservation. A sample may miss an entire live
-        // region; the complete scan determines both the wire size and all offsets.
-        inline std::size_t first_zero_wire_reservation(const char* image, std::size_t used) noexcept {
-            if (used < wire_zero_scan_min_payload) return used;
-            const auto blocks = used / 64u;
-            const auto samples = (std::min)(std::size_t(256), blocks / 8u);
-            std::size_t nonzero = 0;
-            for (std::uint32_t i = 0; i < samples; ++i) {
-                const auto first = std::uint64_t(i) * blocks / samples;
-                const auto end = std::uint64_t(i + 1u) * blocks / samples;
-                // Vary the sampled cache line within each stratum for periodic layouts.
-                const auto block = first + ((i + 1u) * 2654435761u) % (end - first);
-                std::uint64_t words[8];
-                std::memcpy(words, image + static_cast<std::size_t>(block) * 64u, sizeof(words));
-                nonzero += (words[0] | words[1] | words[2] | words[3] |
-                            words[4] | words[5] | words[6] | words[7]) != 0;
-            }
-            if (!nonzero) return 128;
-            // Allow for extent entries and two additional sampled lines.
-            const auto estimate = std::uint64_t(used) * (nonzero + 2u) * 9u / (samples * 8u);
-            return static_cast<std::size_t>((std::min)(std::uint64_t(used), estimate + 128u));
-        }
-
-        template<class Write>
-        inline void resize_zero_wire(std::string& out, std::size_t size, Write write) {
-#if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
-            out.resize_and_overwrite(size, write);
-#else
-            out.resize(size);
-            out.resize(write(out.data(), size));
-#endif
-        }
-
-        // A miss writes only to an uncommitted string, then reports the exact
-        // capacity needed. All accepted entries fit in the published wire. A
-        // limit below the header holds no entry (and no wire: a miss).
-        inline std::size_t write_zero_wire_reserved(std::string& out, XWireHeader header, const char* image) {
-            const auto used = static_cast<std::size_t>(header.used_bytes);
-            const auto limit = (std::min)(out.capacity(), used);
-            std::size_t needed = used;
-            auto write = [&](char* dest, std::size_t) noexcept -> std::size_t {
-                const auto slots = limit > sizeof(header) ? (limit - sizeof(header)) / 8u : 0u;
-                const auto layout = scan_wire_zero_runs(image, used, [&](std::size_t i, const auto& entry) {
-                    if (i < slots) std::memcpy(dest + sizeof(header) + i * sizeof(entry), entry, sizeof(entry));
-                });
-                needed = layout.bytes;
-                if (needed > limit) return 0;
-                return write_wire_body(dest, header, image, layout.extents, needed);
-            };
-            resize_zero_wire(out, limit, write);
-            return needed;
-        }
-
-        // Inspect a caller's existing string without changing it before a possible
-        // allocation. Repeated saves can keep even a large table if every entry
-        // matches. On a different layout, keep small tables on the stack.
-        inline std::size_t try_reuse_zero_wire(std::string& out, XWireHeader header, const char* image) {
-            std::array<char, 64 * 8> table;
-            const auto previous_slots = out.size() >= sizeof(header) ? (out.size() - sizeof(header)) / 8u : 0u;
-            std::uint64_t difference = 0;
-            const auto layout = scan_wire_zero_runs(image, header.used_bytes, [&](std::size_t i, const auto& entry) {
-                const auto offset = sizeof(header) + i * sizeof(entry);
-                if (i < table.size() / sizeof(entry))
-                    std::memcpy(table.data() + i * sizeof(entry), entry, sizeof(entry));
-                if (i < previous_slots) {
-                    std::uint64_t previous, next;
-                    std::memcpy(&previous, out.data() + offset, sizeof(previous));
-                    std::memcpy(&next, entry, sizeof(next));
-                    difference |= previous ^ next;
-                } else {
-                    difference |= 1u;
-                }
-            });
-            if (layout.bytes > out.capacity()) return layout.bytes;
-            auto write = [&](char* dest, std::size_t) noexcept {
-                if (layout.extents && difference != 0) {
-                    if (layout.extents > table.size() / 8u)
-                        return write_wire(dest, header, image, XWireEmission::zero_runs, {});
-                    std::memcpy(dest + sizeof(header), table.data(), layout.extents * 8u);
-                }
-                return write_wire_body(dest, header, image, layout.extents, layout.bytes);
-            };
-            resize_zero_wire(out, layout.bytes, write);
-            return layout.bytes;
-        }
-
 #if !defined(__cpp_lib_string_resize_and_overwrite) || __cpp_lib_string_resize_and_overwrite < 202110L
-        // The caller already has capacity for the dense image. Grow the
-        // writable prefix only when an extent needs space, then resize to the
-        // stored wire size. Every extent carries at least one 8-byte word of
-        // payload, so doubling the table space fits within the final wire.
-        inline void write_zero_wire_reused_cxx20(std::string& out, XWireHeader header, const char* image) {
-            auto writable = out.size();
-            auto* destination = out.data();
-            const auto layout = scan_wire_zero_runs(image, header.used_bytes, [&](std::size_t i, const auto& entry) {
-                const auto table_bytes = (i + 1u) * sizeof(entry);
-                if (sizeof(header) + table_bytes > writable) {
-                    writable = sizeof(header) + 2u * table_bytes;
-                    out.resize(writable);
-                    destination = out.data();
-                }
-                std::memcpy(destination + sizeof(header) + table_bytes - sizeof(entry), entry, sizeof(entry));
-            });
-            out.resize(layout.bytes);
-            write_wire_body(out.data(), header, image, layout.extents, layout.bytes);
-        }
-
         // In C++20 resize() initializes the new characters. A known dense
         // image can initialize them directly from the source in one copy.
         inline void write_wire_string_cxx20(std::string& out, std::size_t output_size, XWireHeader header,
                                             const char* image, XWireEmission emission, const WireGaps& gaps) {
-            if (gaps.extent_count == 0 &&
-                (emission != XWireEmission::zero_runs || output_size < wire_zero_scan_min_payload)) {
+            if (gaps.extent_count == 0) {
                 out.assign(image, output_size);
                 header.extent_count = 0;
                 std::memcpy(out.data(), &header, sizeof(header));

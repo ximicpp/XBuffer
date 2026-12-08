@@ -60,7 +60,7 @@ xo::XBufferCore::MaximumCapacity cap() {
 }
 
 // Retires blocks that held recognizable contents; `sparse` adds a 64 KiB run
-// (skipped by the default and the zero-run emission).
+// (skipped by the free-run emission).
 // Every allocation that could reuse the secret's block happens before it is
 // retired, so the secret's block is still a hole when the wire is emitted.
 Buffer make(bool sparse) {
@@ -173,7 +173,7 @@ void check_emitted(std::string_view wire, const char* arena, const char* what) {
 
 void emitted_holes_are_zero() {
     for (bool sparse : {false, true})
-    for (auto emission : {xo::XWireEmission::free_runs, xo::XWireEmission::dense, xo::XWireEmission::zero_runs}) {
+    for (auto emission : {xo::XWireEmission::free_runs, xo::XWireEmission::dense}) {
         auto b = make(sparse);
         const xo::XSaveOptions options{.emission = emission};
         const auto wire = b.save_verified(options);

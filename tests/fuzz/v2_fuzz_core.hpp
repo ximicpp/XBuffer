@@ -846,7 +846,7 @@ std::string build_wire(std::mt19937_64& rng) {
     // sends it (sparse after a large freed block; the default would send
     // such a buffer compact), dense, and zero-run elision. The last two are
     // byte operations; test_v2_fuzz checks them against the library's own
-    // dense and zero_runs emissions.
+    // dense emission and the 2.0.0 sender's zero-run writer.
     const auto w = buf.save_verified(xo::XSaveOptions{xo::XWireEmission::free_runs});
     const auto form = rng() % 3;
     if (g_dense_pool || form == 1) return dense_of(w);
@@ -964,7 +964,7 @@ std::string sparsify(const std::string& dense, const std::vector<Range>& gaps) {
     return out + table + data;
 }
 
-// The library's zero_runs rule on a dense wire (the image): images of at
+// The 2.0.0 sender's zero_runs rule on a dense wire (the image): images of at
 // least 4 KiB; a run grows from a 64-byte aligned zero block (aligned in
 // image offsets) word by word on both sides, never starts before offset 48
 // (the header and the first word after it stay), and is skipped when at

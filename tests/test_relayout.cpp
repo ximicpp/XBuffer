@@ -19,6 +19,7 @@
 //     (reload, swap, clone).
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
+#include "zero_run_wire.hpp"
 
 #if !XBUFFER_NO_EXCEPTIONS
 #include "host_failpoint.hpp"
@@ -410,8 +411,11 @@ void tail() {
     }
     need(used_of(sx) > old_used, "tail: growth did not reach past the old image");
     need(s.save_compact(kPlain) == mirror.save_compact(kPlain), "tail: values after growth");
-    for (auto emission : {xo::XWireEmission::dense, xo::XWireEmission::zero_runs, xo::XWireEmission::free_runs}) {
-        auto loaded = Buffer::load(s.save_verified({.emission = emission}), cap());
+    const auto dense = s.save_verified({.emission = xo::XWireEmission::dense});
+    // The zero-run form is a 2.0.0 sender's (tests/support/zero_run_wire.hpp).
+    for (const auto& wire : {dense, xbuffer_test::zero_run_wire(dense),
+                             s.save_verified({.emission = xo::XWireEmission::free_runs})}) {
+        auto loaded = Buffer::load(wire, cap());
         need(loaded.save_compact(kPlain) == mirror.save_compact(kPlain), "tail: wire after growth");
     }
 }

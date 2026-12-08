@@ -606,9 +606,8 @@ touch log.
   empty. An exception that leaves `f` is recorded by `edit()` like any failure inside the scope
   (section 3.5), so catch it
   there or, better, save after the scope returns; a delta stream simply continues with the next
-  call. `save_compact` writes a new layout and works inside a scope. A save, delta or copy that is
-  needed inside the scope can be asked for as a scoped checkpoint (experimental, section 9). Default
-  builds are not affected.
+  call. `save_compact` writes a new layout and works inside a scope. Default builds are not
+  affected.
 
 Several threads reading one buffer at the same time is not supported in 2.0.0.
 
@@ -642,8 +641,8 @@ in.read([](const Profile& r) { print(r.name.view()); });   // read plain members
   is copied in one go.
   `XSaveOptions{.emission = XWireEmission::free_runs}` always sends the image, and
   `XSaveOptions{.emission = XWireEmission::dense}` forces a full copy of it.
-- A fourth emission, `XWireEmission::zero_runs`, is an experimental sender option (section 9). The
-  receiver needs no setting and accepts every wire kind.
+- The receiver needs no setting and accepts every wire kind, also the zero-run wires a 2.0.0 sender
+  can emit (`XWireEmission::zero_runs`, removed after 2.0.0).
 - To make the wire smaller, use `save_compact()` (or `save_compact_into(out)`): it walks the object
   graph in validation order and writes a compact wire (no holes) directly, without a temporary
   buffer, and leaves the source buffer unchanged. By default containers (except strings) with at
@@ -754,8 +753,7 @@ elements and zero the newly exposed part; every new message starts over.
   containers (except strings) with at least 8 elements get size/8+1), so the receiver's first insert
   does not move; read-only or archiving receivers use `slack_div = 0` for the smallest wire.
 - When sending state across machines, keep the default emission (section 4): a churned buffer goes
-  out compact with slack kept for the receiver's edits. `XWireEmission::zero_runs` (section 9) keeps
-  the churned image and is slower there.
+  out compact with slack kept for the receiver's edits.
 - When the receiver reuses buffers, after a reload growth within the previously used range is
   4 KiB at a time (section 3), with zeroing done on demand.
 
@@ -1111,9 +1109,8 @@ above. They are experimental: they may change or go in any 2.x release (section 
 | Viewport publisher: the sender side of shared deltas | `xbuffer_shared_publisher.hpp` (the `xsync` classes) | [SHARED_DELTA.md](SHARED_DELTA.md) |
 | Fixed-size messages, sent as their own bytes | `xbuffer_fixed_message.hpp` | [FIXED_MESSAGE.md](FIXED_MESSAGE.md) |
 | Storage tuning | `XBufferPool`, `XStorage`, `SLOT_MAX`, `trim_slot_storage()`, `slot_storage_stats()`, and on `XBuffer<T>`: `reserved_bytes()`, `accessible_bytes()`, `reclaim_tail_pages()`, `prefault()` | below, section 3.4 |
-| Two sender options | `XWireEmission::zero_runs`; the composing `save_compact_into(out, options, xassign(...)...)` | below |
+| Composing sender option | the composing `save_compact_into(out, options, xassign(...)...)` | below |
 | Compact wires into caller storage | `save_compact_into(std::span<char>, options, xassign(...)...)`, `save_compact_at(out, offset, options, xassign(...)...)` and their `try_` forms | below, [BUFFER_REUSE.md](BUFFER_REUSE.md) |
-| Scoped checkpoints (builds with pin quarantine) | `XSaveOptions::scoped_checkpoint`, `XDeltaOptions::scoped_checkpoint`, `try_checkpoint()`, `try_checkpoint_into(dst)` | below, [DELTA_SYNC.md](DELTA_SYNC.md), [BUFFER_REUSE.md](BUFFER_REUSE.md) |
 | Shared-delta receive on a worker | `xsync::XSyncStreamState`, `xsync::XSyncScratch`, `XReceiver::apply_sync(msg, state, target, scratch)`, `try_reserve_operations` (also on an `XSyncCursor`), `XSyncStreamState::unbind()` | [SHARED_DELTA.md](SHARED_DELTA.md) section 1 |
 | Viewport publisher additions | `xsync::XSyncSparse` with `erase(id)`, `xsync::XSyncTrackedDirtyTable` (`published_changes`), `xsync::XSyncConn<>`, the slot-aware `release(pub, cold, i, slot)`, a publication's retry and `abandon_publication(pub)`, `XSyncPublisher::interrupted()` | [SHARED_DELTA.md](SHARED_DELTA.md) |
 | Id index: 64-bit ids to pool positions, in the buffer | `XIdIndex` (`xbuffer_id_index.hpp`, part of `xbuffer.hpp`) | below |
@@ -1206,22 +1203,8 @@ unchanged. The price is the whole storage resident from the open (28 to 39 MiB m
 and the call itself (2 to 19 ms there). The longest stall left, up to about 0.1 ms on the M4, is a
 pool's copy when it outgrows its reservation, which only a larger reservation per book removes.
 
-**Sender options.** `XSaveOptions{.emission = XWireEmission::zero_runs}` (also for
-`save_verified_into`) skips all-zero runs of at least 64 bytes (container slack, holes, zero
-fields); the receiver fills zeros at the original offsets and the loaded payload is byte-identical
-to a dense wire. The output string has the stored size, not the image's: a new string starts from
-a sampled reservation, the encoder measures the whole image and reserves once more at the measured
-size if the sample was short, and a reused string that holds the wire keeps its capacity. If the
-reservation fails, the previous content of the output is left as it was. It costs one extra scan
-when sending, falls back to dense under 4 KiB or when the
-saving is less than max(256 B, 1/16 of the payload), and never compacts a churned buffer: after
-churn, send plus trusted receive took 1.0–9.5 times zpp::bits's time where the default took
-0.32–0.60, and its wire was up to 8 times the default's
-([PERFORMANCE.md section 2](PERFORMANCE.md#2-where-the-lead-holds)). Use it only on an uncompressed
-link where a buffer as filled holds much zeroed spare and bytes matter more than time.
-
-The composing overload of `save_compact_into` writes one message from several pieces of existing
-state without assigning them into the draft first:
+**Composing sender option.** The composing overload of `save_compact_into` writes one message from
+several pieces of existing state without assigning them into the draft first:
 
 ```cpp
 auto& msg = req.plain_root();               // req: XBuffer<BattleMsg> on storage that never moves; the draft
@@ -1252,25 +1235,6 @@ under the same rules; an output that meets the draft, an assignment descriptor o
 refused (`invalid_state`) and left as it was, and a failed offset form keeps the bytes before
 `offset` and leaves no partial wire after it. The `try_` forms return the error in every build. An
 untyped buffer names the root (`save_compact_at<Msg>`). Usage: [BUFFER_REUSE.md](BUFFER_REUSE.md).
-
-**Scoped checkpoints.** With `XBUFFER_HARDENED=1` or `XBUFFER_PIN_QUARANTINE=1` the save, delta and
-clone calls refuse inside a pin scope (section 3.6). A checkpoint is allowed there: pass
-`{.scoped_checkpoint = true}` in `XSaveOptions` to `save_verified`, `save_verified_into` or their
-`try_` forms, or in `XDeltaOptions` to `save_delta` / `save_delta_into` (both overloads), or call
-`try_checkpoint()` / `try_checkpoint_into(dst)` for an independent buffer. The output is the buffer
-as the scope will leave it: the blocks the scope freed so far are free in it (exactly as they will
-be after the scope closes), while the buffer itself keeps them untouched until then, and the edit
-goes on. A dense or otherwise unchanged image whose free directory needs neither to move nor to grow
-is written straight into a reused output that holds it; anything else (a new or larger directory, a
-sparse or compact emission, an output too small) is saved from a temporary copy of the buffer, and a
-delta encodes from such a copy whenever blocks are held (its cost: [DELTA_SYNC.md](DELTA_SYNC.md)
-section 5). The
-buffer is not changed by any of them. Every failure is returned by the `try_` forms, without
-exceptions too: no room for the free directory the image needs (`capacity_exceeded`, as the same
-save after the scope would report), the copy's storage or an owner record the save registers
-(`out_of_storage`). In builds without pin
-quarantine the option changes nothing and `try_checkpoint` / `try_checkpoint_into` copy as
-`try_clone` / `try_clone_into`. `save_compact` needs no option: it walks the live objects.
 
 **Id index.** `XIdIndex` maps 64-bit ids (an exchange's order numbers) to positions in a pool
 the record keeps (an `XVector` of orders, or positions the program packs itself, such as

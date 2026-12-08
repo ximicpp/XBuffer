@@ -37,7 +37,8 @@ def main():
             xi = info[k]
             zk = ("churn", "zpp_bits", s, "churn100000") if g == "churn" else ("size", "zpp_bits", s, "clean")
             zz = info[zk]["bytes_z"]
-            print(f"| {s} | {d} | {xi['bytes']:.0f} | {xi['bytes_z']:.0f} | {xi['bytes_zero_runs']:.0f} | {xi['bytes_compact_z']:.0f} | {zz:.0f} | {xi['bytes_z'] / zz:.2f} | {xi['bytes_compact_z'] / zz:.2f} |")
+            zero_runs = f"{xi['bytes_zero_runs']:.0f}" if "bytes_zero_runs" in xi else "-"  # results before 2026-12-08
+            print(f"| {s} | {d} | {xi['bytes']:.0f} | {xi['bytes_z']:.0f} | {zero_runs} | {xi['bytes_compact_z']:.0f} | {zz:.0f} | {xi['bytes_z'] / zz:.2f} | {xi['bytes_compact_z'] / zz:.2f} |")
     print()
 
     # XBuffer cost as a function of wire bytes (all clean and dirty points)
