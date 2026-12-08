@@ -1,34 +1,48 @@
 # Portable hosts (contrib)
 
 XBuffer's own platform is 64-bit little-endian: Linux, Windows, macOS, iOS and Android on x86-64 and
-arm64. This page covers 32-bit little-endian hosts (Android armeabi-v7a, Linux armhf, Windows x86,
-MinGW i686). The image does not depend on the pointer width, so these hosts use the library as it
-is: the image in memory is the wire, zero-copy, delta sync and shared deltas included. They need no
-code from this directory, only the switch below.
+arm64. This page covers the other two kinds of host:
+
+- **32-bit little-endian** (Android armeabi-v7a, Linux armhf, Windows x86, MinGW i686): the image does
+  not depend on the pointer width, so these hosts use the library as it is, zero-copy, delta sync and
+  shared deltas included. Build with `XBUFFER_PORTABLE=1`.
+- **Big-endian** (IBM Z s390x, POWER ppc64 big-endian): the wire stays little-endian; a big-endian
+  host keeps its images in host order and converts at the boundary with `xbuffer_portable.hpp`. Build
+  with `XBUFFER_PORTABLE=1`.
+
+The header is not part of the library: `xbuffer.hpp` does not include it and the CMake package does
+not install it. It uses library internals, so take it from the same XBuffer version as the library,
+with the XBuffer source root on the include path:
+
+```cpp
+#include "contrib/portable/xbuffer_portable.hpp"
+```
 
 ## The switch
 
-Without `XBUFFER_PORTABLE=1` the library refuses a 32-bit target at compile time (the message names
-this page). On a 64-bit little-endian target the switch changes nothing. In CMake:
-`-DXBUFFER_PORTABLE=ON` (the toolchain files `cmake/toolchains/linux-armhf.cmake` and
-`mingw-w64-i686.cmake` turn it on), or `target_compile_definitions(app PRIVATE XBUFFER_PORTABLE=1)`.
+Without `XBUFFER_PORTABLE=1` the library refuses a 32-bit or big-endian target at compile time (the
+message names this page). On a 64-bit little-endian target the switch changes nothing. In CMake:
+`-DXBUFFER_PORTABLE=ON` (the toolchain files `cmake/toolchains/linux-armhf.cmake`,
+`mingw-w64-i686.cmake` and `linux-s390x.cmake` turn it on), or
+`target_compile_definitions(app PRIVATE XBUFFER_PORTABLE=1)`.
 
 ## Support
 
 | Host | Image in memory | Zero-copy | Delta sync, shared deltas | Checked by |
 | --- | --- | --- | --- | --- |
 | 64-bit little-endian | the wire | yes | yes | every validation tier |
-| 32-bit little-endian | the wire | yes | yes | `armhf-c++20` (qemu-arm), `mingw-i686-c++20` (wine) columns of `tools/local_validate.sh` |
+| 32-bit little-endian | the wire | yes | yes | `armhf-c++20` (qemu-arm), `mingw-i686-c++20` (wine) columns |
+| big-endian | host order | no: one reversal per send and per receive | no (refused at compile time) | `s390x-c++20` (qemu-s390x) column |
 
-Both 32-bit columns run the full CTest and read the corpus the 64-bit reference build writes: every
-wire is accepted and saves back to the same bytes, the edits are the same bytes, and the corpus they
-write is byte-identical to the reference ([CLIENT_TARGETS.md](../../docs/CLIENT_TARGETS.md)).
+The columns are those of `tools/local_validate.sh`. Each runs the full CTest and reads the corpus the
+64-bit reference build writes ([CLIENT_TARGETS.md](../../docs/CLIENT_TARGETS.md)): every wire is
+accepted and saves back to the same bytes, and the edits are the same bytes as the reference's.
 
 What 32-bit hosts need to know:
 
 - Each 8-byte scalar must be 8-byte aligned in a struct. armv7, Windows x86 (MSVC, clang-cl) and
-  MinGW i686 are; i386 System V (Linux x86-32, Android x86) is not without `-malign-double`, which
-  the build refuses. Build i386 with `-malign-double -msse2 -mfpmath=sse`, and MinGW i686 with
+  MinGW i686 are; i386 System V (Linux x86-32, Android x86) is not without `-malign-double`, which the
+  build refuses. Build i386 with `-malign-double -msse2 -mfpmath=sse`, and MinGW i686 with
   `-msse2 -mfpmath=sse` (its toolchain file does): x87 excess precision changes float results, not
   bytes.
 - The address space is 4 GiB in all: the defaults for 32-bit targets are a 16 MiB maximum per buffer
@@ -41,3 +55,68 @@ What 32-bit hosts need to know:
   (MSVC `/LARGEADDRESSAWARE`, MinGW `-Wl,--large-address-aware`), which gives it 4 GiB under 64-bit
   Windows. The MinGW i686 toolchain file links that way; the test suite needs it.
 - wasm32 has the same bytes but no virtual memory reservations: not supported.
+
+## Big-endian hosts
+
+A big-endian host converts each wire it receives to host order and each wire it sends to
+little-endian. Received bytes are not trusted: the conversion checks every range it follows, refuses a
+block reached twice, and leaves what it lets through to the receive check that follows.
+
+```cpp
+namespace portable = xbuffer::portable;
+
+// Receive: convert in place, then any core receive.
+std::span<std::byte> wire = ...;                     // a dense wire from the network
+if (auto s = portable::to_host<State>(wire); !s) return s;
+auto loaded = receiver.load<State>(wire);            // or reload, view, XBuffer<State>::try_load
+
+// Send: any core save, then convert in place.
+std::string out;
+if (auto s = buffer.try_save_verified_into(out); !s) return s;
+if (auto s = portable::to_wire<State>(out); !s) return s;
+```
+
+Or in one call each:
+
+| Call | Does |
+| --- | --- |
+| `portable::try_load<T>(wire, cap)` | copies a wire (dense or sparse), converts it, `XBuffer<T>::try_load` |
+| `portable::try_save_verified(buffer, options)` / `_into(buffer, out, options)` | core save, then `to_wire` |
+| `portable::try_save_compact(buffer, options)` / `_into(buffer, out, options)` | core compact save, then `to_wire` |
+| `portable::to_host<T>(span)`, `portable::to_wire<T>(span or string)` | the conversion in place |
+| `portable::densify(wire)` | a sparse wire (an extent table) as the dense image |
+| `portable::peek_wire_fingerprint(wire)` | the little-endian header's fingerprint |
+| `portable::make_schema_hello`, `accept_schema_hello`, `read_schema_ack` | the handshake, little-endian on the wire |
+
+On a little-endian host every call forwards to the core and the conversions do nothing, so code
+written once against `xbuffer::portable` costs nothing there.
+
+What converts:
+
+- The header's fields, the free directory and the first two words of each free block.
+- Every scalar and enum of 2, 4 or 8 bytes, array elements, the heads of strings and containers and
+  the elements of containers, the alternative an `XVariant` holds, the value of an `XOptional`
+  whatever its state.
+- A container's capacity slack, as elements: `erase` and `pop_back` leave the old elements' bytes
+  there, and both byte orders must send the same wire. Their heads are reversed but not followed.
+- Nothing else: characters, one-byte values, `std::byte`, `XSpare` and `XVariantSpare` room,
+  padding, the bodies of free blocks, and an `XVariant` whose index this program does not know (a
+  later version's alternative, kept as the sender wrote it). An `XString`'s capacity word is
+  little-endian on every host, so an inline string is the same 12 bytes everywhere.
+
+Limits of big-endian hosts:
+
+- Delta sync, shared deltas and the publisher are little-endian only. Their template entries
+  (`save_delta`, `apply_delta`, `touch`, `touch_set`, `XRecordBody`, `XSyncWriter`, `XSyncMessage`,
+  the tables, `XReceiver::apply_sync`) fail to compile there with a message that names this page;
+  `key_delta_into`, `try_key_delta_into` and `XSyncPublisher::begin_tick` refuse with
+  `invalid_state`; `touch(p, bytes)` and `stop_delta_tracking` do nothing. The headers themselves
+  compile. Send full images (dense or compact).
+- A big-endian sender emits dense or compact wires; `XWireEmission::free_runs` is sent dense (it
+  loads as the same image).
+- A receive costs a copy and a walk of the image more than on a little-endian host, a send a walk.
+- `to_host` takes dense wires; `try_load` also takes sparse ones (it densifies them first).
+
+The tests: `tests/test_portable.cpp` (the conversion on every host), the `--portable` mode of
+`tests/test_cross_compiler_wire.cpp` (the corpus that x86-64 writes, read, edited and written on
+s390x) and the fuzz target `tests/fuzz/fuzz_portable_reverse.cpp`.
