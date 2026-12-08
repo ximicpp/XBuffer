@@ -180,3 +180,23 @@ add_test(NAME fuzz_id_index_smoke
             -rss_limit_mb=2048 -timeout=30 "${XBUFFER_FUZZ_ID_INDEX_SEEDS}")
 set_tests_properties(fuzz_id_index_smoke PROPERTIES
     LABELS "fuzz" FIXTURES_REQUIRED fuzz_id_index_seeds)
+
+# contrib/portable (xbuffer_portable.hpp): any bytes as a wire to reverse from either byte order;
+# the first byte picks the schema and the order. Reversing twice must restore the bytes, and a
+# reversed wire must load and save back to itself. The seeds come from its replay build.
+add_executable(fuzz_portable_reverse fuzz_portable_reverse.cpp)
+configure_xbuffer_target(fuzz_portable_reverse)
+xbuffer_enable_test_assertions(fuzz_portable_reverse)
+target_compile_options(fuzz_portable_reverse PRIVATE -fsanitize=fuzzer)
+target_link_options(fuzz_portable_reverse PRIVATE -fsanitize=fuzzer)
+target_link_libraries(fuzz_portable_reverse PRIVATE ${XBUFFER_FUZZER_LINK_LIBS})
+set(XBUFFER_FUZZ_PORTABLE_SEEDS "${CMAKE_CURRENT_BINARY_DIR}/seeds/portable_reverse")
+add_test(NAME fuzz_portable_reverse_seeds
+    COMMAND $<TARGET_FILE:fuzz_portable_reverse_replay> --write-seeds "${XBUFFER_FUZZ_PORTABLE_SEEDS}")
+set_tests_properties(fuzz_portable_reverse_seeds PROPERTIES
+    LABELS "fuzz" FIXTURES_SETUP fuzz_portable_reverse_seeds)
+add_test(NAME fuzz_portable_reverse_smoke
+    COMMAND $<TARGET_FILE:fuzz_portable_reverse> -seed=1 -runs=20000 -max_len=65536
+            -rss_limit_mb=2048 -timeout=30 "${XBUFFER_FUZZ_PORTABLE_SEEDS}")
+set_tests_properties(fuzz_portable_reverse_smoke PROPERTIES
+    LABELS "fuzz" FIXTURES_REQUIRED fuzz_portable_reverse_seeds)

@@ -17,7 +17,9 @@
 // must write the same bytes as the writer would.
 //
 // usage:
-//   test_cross_compiler_wire                  write and read in memory
+//   test_cross_compiler_wire                  write and read in memory, also
+//                                             through contrib/portable (the
+//                                             wire in little-endian and back)
 //   test_cross_compiler_wire --write <dir>    write <dir>/<case>.xwire and the
 //                                             two edited wires of each case
 //   test_cross_compiler_wire --read <dir>     load each case from <dir>, then
@@ -29,6 +31,25 @@
 //                                             load each case from <ref>, edit
 //                                             it and write the two edited
 //                                             wires to <out> (diff with <ref>)
+//   test_cross_compiler_wire --write-portable <dir>
+//                                             --write, plus each case's dense
+//                                             image in both byte orders
+//                                             (<case>.image-le, .image-be: the
+//                                             wire reversed by
+//                                             contrib/portable) and a schema
+//                                             hello and this build's ack to it
+//   test_cross_compiler_wire --portable <dir>
+//                                             through contrib/portable (any
+//                                             host, the point being a
+//                                             big-endian one): load each case
+//                                             of <dir>, require the image in
+//                                             memory to equal <dir>'s image in
+//                                             this host's order, the re-save to
+//                                             equal the wire and the edits to
+//                                             equal <dir>'s (a sparse wire as
+//                                             its dense image: a big-endian
+//                                             host sends dense); the hello and
+//                                             ack must be byte-identical
 //
 // A second root holds optional values (XOptional of scalars, a string, a
 // record and a vector, and vectors of records and of optionals), present and
@@ -41,8 +62,10 @@
 // Each draw is a separate statement, never two arguments of one call.
 #include "xbuffer.hpp"
 #include "zero_run_wire.hpp"
+#include "../contrib/portable/xbuffer_portable.hpp"
 
 #include <array>
+#include <bit>
 #include <compare>
 #include <cstdint>
 #include <cstdio>
@@ -53,6 +76,7 @@
 #include <iostream>
 #include <iterator>
 #include <random>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -337,6 +361,7 @@ void edit(cw::VarRoot& r) {
 }
 
 constexpr xo::XSaveOptions kRuns{.emission = xo::XWireEmission::free_runs};
+constexpr xo::XSaveOptions kDense{.emission = xo::XWireEmission::dense};
 constexpr xo::XCompactOptions kTight{.slack_div = 0};
 constexpr xo::XCompactOptions kSlack8{.slack_div = 8};
 
@@ -352,6 +377,61 @@ Edited edited_as(const std::string& wire) {
     return {b.save_verified(kRuns), b.save_compact(kTight)};
 }
 
+// The same steps through contrib/portable: the loaded image in host order (a
+// dense save, not converted), the re-save of the case and the two edited
+// wires, converted to the wire.
+struct Portable {
+    std::string image;
+    std::string resaved;
+    Edited edited;
+};
+
+template <class R>
+void to_wire_or_fail(std::string& image) {
+    if (auto s = xo::portable::to_wire<R>(image); !s) fail("portable::to_wire: " + s.error().message);
+}
+
+template <class R>
+Portable portable_as(const std::string& wire, const std::function<std::string(xo::XBuffer<R>&)>& resave) {
+    auto loaded = xo::portable::try_load<R>(wire, cap());
+    if (!loaded) fail("portable::try_load rejected the wire: " + loaded.error().message);
+    auto& b = *loaded;
+    Portable out;
+    out.image = b.save_verified(kDense);
+    out.resaved = resave ? resave(b) : b.save_verified(kRuns);
+    to_wire_or_fail<R>(out.resaved);
+    edit(b.plain_root());
+    out.edited = {b.save_verified(kRuns), b.save_compact(kTight)};
+    to_wire_or_fail<R>(out.edited.verified);
+    to_wire_or_fail<R>(out.edited.compact);
+    return out;
+}
+
+// A dense image of a wire (densify on a little-endian header) in byte order
+// `order`. The big-endian one must reverse back to the little-endian one.
+template <class R>
+std::string image_in(const std::string& wire, std::endian order) {
+    auto dense = xo::portable::densify(
+        std::span<const std::byte>(reinterpret_cast<const std::byte*>(wire.data()), wire.size()));
+    if (!dense) fail("portable::densify: " + dense.error().message);
+    const std::string little(reinterpret_cast<const char*>(dense->data()), dense->size());
+    if (order == std::endian::little) return little;
+    if (auto s = xo::portable::detail::reverse_image<R>(*dense, std::endian::little); !s)
+        fail("portable reverse: " + s.error().message);
+    std::string big(reinterpret_cast<const char*>(dense->data()), dense->size());
+    if (auto s = xo::portable::detail::reverse_image<R>(*dense, std::endian::big); !s)
+        fail("portable reverse back: " + s.error().message);
+    if (std::memcmp(dense->data(), little.data(), little.size()) != 0) fail("reversing twice changed the image");
+    return big;
+}
+
+// A core save of this host as the wire (nothing on a little-endian host).
+template <class R>
+std::string wire_of(std::string image) {
+    to_wire_or_fail<R>(image);
+    return image;
+}
+
 struct Case {
     const char* name;
     std::function<std::string()> make;
@@ -364,6 +444,11 @@ struct Case {
     std::function<bool(const std::string&)> resaves_identically;
     std::function<Edited(const std::string&)> edited;
     std::function<void(const std::string&)> load;
+    // portable_as, image_in and wire_of for the case's root type. Empty:
+    // cw::Root.
+    std::function<Portable(const std::string&)> portable;
+    std::function<std::string(const std::string&, std::endian)> image;
+    std::function<std::string(const std::string&)> wire;
 };
 
 template <class R>
@@ -385,11 +470,26 @@ Case root_case(const char* name, std::function<std::string()> make,
     c.resaves_identically = [resave](const std::string& wire) { return resaves_identically<R>(wire, resave); };
     c.edited = [](const std::string& wire) { return edited_as<R>(wire); };
     c.load = [](const std::string& wire) { (void)xo::XBuffer<R>::load(wire, cap()); };
+    c.portable = [resave](const std::string& wire) { return portable_as<R>(wire, resave); };
+    c.image = [](const std::string& wire, std::endian order) { return image_in<R>(wire, order); };
+    c.wire = [](const std::string& image) { return wire_of<R>(image); };
     return c;
 }
 
 Edited edited(const Case& c, const std::string& wire) {
     return c.edited ? c.edited(wire) : edited_as<cw::Root>(wire);
+}
+
+Portable portable(const Case& c, const std::string& wire) {
+    return c.portable ? c.portable(wire) : portable_as<cw::Root>(wire, c.resave);
+}
+
+std::string image(const Case& c, const std::string& wire, std::endian order) {
+    return c.image ? c.image(wire, order) : image_in<cw::Root>(wire, order);
+}
+
+std::string as_wire(const Case& c, const std::string& image) {
+    return c.wire ? c.wire(image) : wire_of<cw::Root>(image);
 }
 
 std::vector<Case> cases() {
@@ -547,6 +647,51 @@ void write_file(const std::filesystem::path& path, const std::string& wire) {
 std::filesystem::path edit_path(const std::filesystem::path& dir, const Case& c, bool compact) {
     return dir / (std::string(c.name) + (compact ? ".edit-compact.xwire" : ".edit.xwire"));
 }
+
+std::filesystem::path image_path(const std::filesystem::path& dir, const Case& c, std::endian order) {
+    return dir / (std::string(c.name) + (order == std::endian::big ? ".image-be" : ".image-le"));
+}
+
+bool is_sparse(const std::string& wire) {
+    // extent_count, little-endian at byte 28
+    return wire.size() >= 32 && (wire[28] != 0 || wire[29] != 0 || wire[30] != 0 || wire[31] != 0);
+}
+
+// A wire as its dense image when it is sparse (little-endian header).
+std::string dense_form(const Case& c, const std::string& wire) {
+    return is_sparse(wire) ? image(c, wire, std::endian::little) : wire;
+}
+
+// `got` came from this host through contrib/portable, `expected` from the
+// writer: the same bytes, or the same dense image when either is sparse.
+void require_same_wire(const Case& c, const std::string& name, const std::string& got, const std::string& expected) {
+    if (is_sparse(got) || is_sparse(expected)) require_same(name + " (dense)", dense_form(c, got), dense_form(c, expected));
+    else require_same(name, got, expected);
+}
+
+// A wire through contrib/portable: the image it loads as must equal `image`
+// (this host's order), the re-save the wire and the edits `edits`.
+void check_portable(const Case& c, const std::string& wire, const std::string& image, const Edited& edits) {
+    const std::string name = c.name;
+    const auto got = portable(c, wire);
+    require_same(name + " portable image", got.image, image);
+    require_same_wire(c, name + " portable re-save", got.resaved, wire);
+    require_same_wire(c, name + " portable .edit", got.edited.verified, edits.verified);
+    require_same(name + " portable .edit-compact", got.edited.compact, edits.compact);
+}
+
+constexpr const char* kHelloLabel = "cross_compiler";
+
+std::string hello_of_corpus() {
+    return xo::portable::make_schema_hello<cw::Root, cw::OptRoot, cw::VarRoot>(kHelloLabel, xo::XSchemaRole::client);
+}
+
+std::string ack_to(const std::string& hello) {
+    std::string ack;
+    const auto r = xo::portable::accept_schema_hello<cw::Root, cw::OptRoot, cw::VarRoot>(hello, ack, kHelloLabel);
+    if (!r.accepted()) fail("portable::accept_schema_hello rejected the hello: " + r.message);
+    return ack;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -576,6 +721,46 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    if (argc == 3 && std::string_view(argv[1]) == "--write-portable") {
+        if constexpr (std::endian::native != std::endian::little)
+            fail("--write-portable writes the little-endian reference: run it on a little-endian host");
+        const std::filesystem::path dir = argv[2];
+        std::filesystem::create_directories(dir);
+        for (const auto& c : all) {
+            const auto wire = c.make();
+            const auto e = edited(c, wire);
+            write_file(dir / (std::string(c.name) + ".xwire"), wire);
+            write_file(edit_path(dir, c, false), e.verified);
+            write_file(edit_path(dir, c, true), e.compact);
+            write_file(image_path(dir, c, std::endian::little), image(c, wire, std::endian::little));
+            write_file(image_path(dir, c, std::endian::big), image(c, wire, std::endian::big));
+        }
+        const auto hello = hello_of_corpus();
+        write_file(dir / "hello.xwire", hello);
+        write_file(dir / "ack.xwire", ack_to(hello));
+        std::cout << all.size() << " cases, both image orders, hello and ack written to " << dir.string() << "\n";
+        return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--portable") {
+        const std::filesystem::path dir = argv[2];
+        const char* order = std::endian::native == std::endian::big ? "big" : "little";
+        for (const auto& c : all) {
+            const std::string name = c.name;
+            const auto wire = read_file(dir / (name + ".xwire"));
+            check_portable(c, wire, read_file(image_path(dir, c, std::endian::native)),
+                           {read_file(edit_path(dir, c, false)), read_file(edit_path(dir, c, true))});
+            std::cout << c.name << " loaded through contrib/portable on a " << order
+                      << "-endian host: image, re-save and edits byte-identical\n";
+        }
+        const auto hello = read_file(dir / "hello.xwire");
+        require_same("hello", hello_of_corpus(), hello);
+        const auto ack = read_file(dir / "ack.xwire");
+        require_same("ack", ack_to(hello), ack);
+        if (!xo::portable::read_schema_ack<cw::Root, cw::OptRoot, cw::VarRoot>(ack))
+            fail("portable::read_schema_ack rejected the writer's ack");
+        std::cout << "handshake: hello and ack byte-identical, the writer's ack accepted\n";
+        return 0;
+    }
     if (argc == 4 && std::string_view(argv[1]) == "--mutate-ref") {
         const std::filesystem::path ref = argv[2], out = argv[3];
         std::filesystem::create_directories(out);
@@ -589,7 +774,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc != 1)
-        fail("usage: test_cross_compiler_wire [--write <dir> | --read <dir> | --mutate-ref <ref> <out>]");
+        fail("usage: test_cross_compiler_wire [--write <dir> | --read <dir> | --mutate-ref <ref> <out> |"
+             " --write-portable <dir> | --portable <dir>]");
     int sparse_seen = 0;
     for (const auto& c : all) {
         const auto wire = c.make();
@@ -602,6 +788,17 @@ int main(int argc, char** argv) {
         std::memcpy(&header, wire.data(), sizeof(header));
         const std::string_view name(c.name);
         sparse_seen += (name == "sparse" || name == "elided") && header.extent_count != 0;
+        // The same through contrib/portable, from this host's wire to the
+        // little-endian one and back. to_wire takes dense images: a
+        // big-endian host's sparse wire (the elided case, a cw::Root) goes as
+        // its dense image.
+        std::string host = wire;
+        if (XBUFFER_DETAIL_BIG_ENDIAN && header.extent_count != 0) {
+            if (name != "elided") fail(std::string(c.name) + ": a sparse wire on a big-endian host");
+            host = Buffer::load(wire, cap()).save_verified(kDense);
+        }
+        const auto le = as_wire(c, host);
+        check_portable(c, le, image(c, le, std::endian::native), {as_wire(c, e.verified), as_wire(c, e.compact)});
     }
     // A big-endian host emits free_runs dense (contrib/portable/README.md): only the elided case.
     if (sparse_seen != (XBUFFER_DETAIL_BIG_ENDIAN ? 1 : 2)) fail("the sparse or elided case produced a dense wire");

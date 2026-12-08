@@ -96,6 +96,9 @@
 #                           (wine32:i386 and a prefix made after it), XBUFFER_PORTABLE
 #   armhf-c++20             32-bit ARMv7 GCC (g++-arm-linux-gnueabihf), static programs under
 #                           qemu-arm, XBUFFER_PORTABLE
+#   s390x-c++20             big-endian IBM Z GCC (g++-s390x-linux-gnu), static programs under
+#                           qemu-s390x, XBUFFER_PORTABLE; reads the --write-portable corpus through
+#                           contrib/portable instead of the plain one
 #   ndk29-c++20, ndk30-c++20  Android NDK r29 / r30 ($XBUFFER_NDK_R29, $XBUFFER_NDK_R30, default
 #                           /opt/android-ndk-r29, -r30), static arm64 programs under qemu-aarch64
 #   client-c++20            the rule that every PR runs at least one C++20 client column: the
@@ -131,7 +134,7 @@ CACHE=${XO_VALIDATE_CACHE:-$HOME/.cache/xo-validate}
 SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 CLASSIC_STEPS="meta gcc asan tsan fuzz diff smoke ir p2996 p2996-ir asm demo gameserver trading"
 ASM_STRICT=0
-CLIENT_STEPS="msvc-c++20 msvc-c++23 clang-cl-c++20 mingw-c++20 ndk29-c++20 ndk30-c++20 mingw-i686-c++20 armhf-c++20"
+CLIENT_STEPS="msvc-c++20 msvc-c++23 clang-cl-c++20 mingw-c++20 ndk29-c++20 ndk30-c++20 mingw-i686-c++20 armhf-c++20 s390x-c++20"
 # client-c++20 picks the first of these the host can run.
 CLIENT_CXX20_ORDER="msvc-c++20 clang-cl-c++20 ndk29-c++20 ndk30-c++20 mingw-c++20"
 MATRIX_GROUP="gcc13-c++20 gcc13-c++20-asan clang18-c++20 clang18-c++20-asan gcc16-c++20 gcc16-c++23 gcc16-c++26d p2996-c++20 diff-c++20"
@@ -227,7 +230,7 @@ for s in $STEPS; do
     # The GCC 16 matrix columns report "not run" without docker; the classic steps need it.
     # The client columns need the GCC 16 image only for the reference corpus.
     case $s in p2996*) need_p2996=1 ;; meta|gcc13-*|clang18-*) ;; gcc16-c++*|diff-c++20|wire-matrix) want_gcc=1 ;;
-        msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*|client-*) want_gcc=1 ;; asm) need_gcc=1; need_p2996=1 ;; *) need_gcc=1 ;; esac
+        msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*|s390x-*|client-*) want_gcc=1 ;; asm) need_gcc=1; need_p2996=1 ;; *) need_gcc=1 ;; esac
 done
 
 log "head $HEAD_SHA (uncommitted tracked changes: $DIRTY), base $BASE_SHA, tier $TIER, work $WORK"
@@ -531,6 +534,11 @@ matrix_blocker() {
             command -v qemu-arm-static >/dev/null || command -v qemu-arm >/dev/null ||
                 { echo "no qemu-arm (apt-get install qemu-user-static)"; return; }
             (( GCC_OK )) || echo "no GCC 16 image for the reference corpus (docker or $IMG unavailable)" ;;
+        s390x-*)
+            command -v s390x-linux-gnu-g++ >/dev/null || { echo "no s390x-linux-gnu-g++ (apt-get install g++-s390x-linux-gnu)"; return; }
+            command -v qemu-s390x-static >/dev/null || command -v qemu-s390x >/dev/null ||
+                { echo "no qemu-s390x (apt-get install qemu-user-static)"; return; }
+            (( GCC_OK )) || echo "no GCC 16 image for the reference corpus (docker or $IMG unavailable)" ;;
         ndk*)
             local ndk=$NDK_R29; [[ $s == ndk30-* ]] && ndk=$NDK_R30
             [[ -f $ndk/build/cmake/android.toolchain.cmake ]] || { echo "no NDK at $ndk"; return; }
@@ -550,15 +558,19 @@ client_reference() {
             cmake --build '$WORK/gcc' --target test_cross_compiler_wire --parallel $JOBS" || return 1
     fi
     bin=$(find "$WORK/gcc" -name test_cross_compiler_wire -type f -perm -u+x | head -n 1)
-    rm -rf "$WORK/client-ref"
-    docker run --rm -v "$WORK:$WORK" "$IMG" "$bin" --write "$WORK/client-ref"
+    rm -rf "$WORK/client-ref" "$WORK/client-ref-portable"
+    docker run --rm -v "$WORK:$WORK" "$IMG" "$bin" --write "$WORK/client-ref" &&
+    docker run --rm -v "$WORK:$WORK" "$IMG" "$bin" --write-portable "$WORK/client-ref-portable"
 }
 
-# A native client column: tools/native_targets.sh <target> --std <std> against the reference.
+# A native client column: tools/native_targets.sh <target> --std <std> against the reference
+# (a big-endian target against the portable one).
 client_column() {
-    local dir=$1 target=$2 std=$3 ndk=${4:-}
+    local dir=$1 target=$2 std=$3 ndk=${4:-} portable=()
+    [[ $target == linux-s390x ]] && portable=(--portable-ref "$WORK/client-ref-portable")
     env ${ndk:+ANDROID_NDK=$ndk} XBUFFER_MSVC_ROOT="$MSVC_ROOT" WINEDEBUG=-all PATH="$CMAKE_BIN:$PATH" \
-        tools/native_targets.sh "$target" --std "$std" --build "$dir" --ref "$WORK/client-ref" -j "$COL_JOBS"
+        tools/native_targets.sh "$target" --std "$std" --build "$dir" --ref "$WORK/client-ref" ${portable[@]+"${portable[@]}"} \
+        -j "$COL_JOBS"
 }
 
 # Configure, build and CTest one column on the host: <dir> <cxx> <std> <type> <cxxflags> <ldflags>.
@@ -599,6 +611,7 @@ step_matrix() {
         mingw-c++20) client_column "$WORK/c-$s" mingw-x64 20 ;;
         mingw-i686-c++20) client_column "$WORK/c-$s" mingw-i686 20 ;;
         armhf-c++20) client_column "$WORK/c-$s" linux-armhf 20 ;;
+        s390x-c++20) client_column "$WORK/c-$s" linux-s390x 20 ;;
         ndk29-c++20) client_column "$WORK/c-$s" android-arm64 20 "$NDK_R29" ;;
         ndk30-c++20) client_column "$WORK/c-$s" android-arm64 20 "$NDK_R30" ;;
         diff-c++20)
@@ -644,7 +657,7 @@ detail_of() {
         gcc|asan|tsan) ctest_line "$f" ;;
         diff-c++20) grep -E '^seed [0-9]+:' "$f" | sed 's/^/C++26 vs C++20 /' | paste -sd ';' ;;
         wire-matrix) grep -E '^wire matrix:' "$f" | tail -n 1 ;;
-        msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*)
+        msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*|s390x-*)
             { if grep -qE "tests passed|tests failed" "$WORK/c-$s/native-logs/ctest.log" 2>/dev/null; then
                   ctest_line "$WORK/c-$s/native-logs/ctest.log"
                   echo "$(grep -cE 'Test +#[0-9]+: [A-Za-z0-9_]+_noexc[A-Za-z0-9_]* .*Passed' "$WORK/c-$s/native-logs/ctest.log") no-exceptions tests passed"
@@ -767,14 +780,14 @@ for s in $MATRIX_STEPS; do
 done
 # The client columns' reference corpus, once, before they start.
 for s in "${cols[@]}"; do
-    case $s in msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*) ;; *) continue ;; esac
+    case $s in msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*|s390x-*) ;; *) continue ;; esac
     log "client reference corpus: start"
     if ! client_reference > "$WORK/logs/client-reference.log" 2>&1; then
         log "client reference corpus: FAILED (logs/client-reference.log)"
         keep=()
         for c in "${cols[@]}"; do
             case $c in
-                msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*)
+                msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*|s390x-*)
                     printf '%s\tFAIL\t0\t%s\n' "$c" "the reference corpus could not be written (logs/client-reference.log)" > "$WORK/col-$c.tsv"
                     overall=1 ;;
                 *) keep+=("$c") ;;

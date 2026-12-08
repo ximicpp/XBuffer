@@ -251,6 +251,7 @@ set(REFLECTION_TESTS
     test_delta_small
     test_delta_touch_levels
     test_id_index
+    test_portable
     test_prefault
     test_stop_delta_tracking
     test_delta_format
@@ -557,6 +558,7 @@ set(NO_EXCEPTIONS_TESTS
     test_delta_small
     test_delta_touch_levels
     test_id_index
+    test_portable
     test_prefault
     test_stop_delta_tracking
     test_relayout
@@ -746,7 +748,8 @@ set_tests_properties(test_no_exceptions_noexc_fatal_default PROPERTIES
 #   fuzz_<target>_replay_corpus   replays the harness's own seed corpus, written
 #                                 by fuzz_<target>_replay_seeds
 # Names start with the target name so tools/validate_vm.py --targets selects all three.
-set(XBUFFER_REPLAY_TARGETS v2_wire wire_schemas delta_sync shared_delta schema_family schema_handshake id_index)
+set(XBUFFER_REPLAY_TARGETS v2_wire wire_schemas delta_sync shared_delta schema_family schema_handshake id_index
+    portable_reverse)
 foreach(fuzz_target ${XBUFFER_REPLAY_TARGETS})
     set(replay fuzz_${fuzz_target}_replay)
     xbuffer_little_endian_only(fuzz_${fuzz_target} ${replay} skip)
