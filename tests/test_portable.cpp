@@ -627,6 +627,21 @@ void test_reject() {
     put_le32(b, words + 8, 2);
     put_le32(b, words + 4, 1);
     CHECK(reverse_code<pt::Root>(b) == xo::XErrc::invalid_payload);
+    // A cycle: the first inner vector of `nested` names the block that holds
+    // it (wire admission refuses recursive types, so a cycle takes a head
+    // whose block contains the head). Also one that names its own outer
+    // vector's block as a block of u16.
+    const std::size_t nested = root + offsetof(pt::Root, nested);
+    const std::size_t inner0 = block_of(w, nested);
+    b = w;
+    put_le32(b, inner0, 0);  // data_delta 0: the head's own address
+    put_le32(b, inner0 + 4, 1);
+    put_le32(b, inner0 + 8, 6);
+    CHECK(reverse_code<pt::Root>(b) == xo::XErrc::invalid_payload);
+    b = w;
+    const std::size_t inner1 = inner0 + 12;
+    put_le32(b, inner1, std::uint32_t(std::int32_t(inner0) - std::int32_t(inner1)));
+    CHECK(reverse_code<pt::Root>(b) == xo::XErrc::invalid_payload);
 
     // The free state.
     const std::uint32_t dir = le32(w, 32);
