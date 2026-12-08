@@ -1,4 +1,7 @@
-// A prepared receiver must accept its first message without growing its scratch.
+// The full check's scratch on an XSyncCursor: a large section grows it at most
+// twice; a hostile section count takes at most six times the message; a
+// message of leaves, accepted or rejected, keeps at most 14 times its size (10
+// at a power of two); release_scratch() returns every block.
 #include "xbuffer_receiver.hpp"
 #include "validation_global_new_failure.hpp"
 
@@ -42,42 +45,17 @@ void check(bool ok, const char* what) {
     if (!ok) { std::fprintf(stderr, "test_shared_delta_scratch: %s\n", what); std::abort(); }
 }
 
-template <bool shared>
-void first_receive(unsigned n, unsigned per_section, bool inject) {
+// A receive through a cursor, then release_scratch(): the cursor keeps no
+// block of the full check's scratch.
+void receive_and_release(unsigned n, unsigned per_section) {
     xo::XReceiver<xo::XLink::from_server> rx(xo::XUntypedBuffer::maximum_capacity(1u << 20));
     xs::XSyncCursor cursor;
-    xs::XSyncStreamState state;
-    xs::XSyncScratch scratch;
     Target t;
-    auto reserve = [&](std::size_t count) {
-        if constexpr (shared) return scratch.try_reserve_operations(count);
-        else return cursor.try_reserve_operations(count);
-    };
-    auto apply = [&](const xs::XSyncOut& out) {
-        if constexpr (shared) return rx.apply_sync<xo::XCheck::full>(out.view(), state, t, scratch);
-        else return rx.apply_sync<xo::XCheck::full>(out.view(), cursor, t);
-    };
+    auto apply = [&](const xs::XSyncOut& out) { return rx.apply_sync<xo::XCheck::full>(out.view(), cursor, t); };
     xs::XSyncOut out;
     { xs::XSyncWriter key(out, Sample{4}, 4, 71); key.finish(); }
     check(bool(apply(out)), "establish stream");
     const auto initial_blocks = fail_new::live();
-    if (inject) {
-        // Fail each allocation in turn. Keep the partially prepared object and retry.
-        for (long site = 0;; ++site) {
-            if constexpr (shared) scratch.release(); else cursor.release_scratch();
-            bool succeeded;
-            {
-                fail_new::Arm arm(site);
-                auto status = reserve(n);
-                succeeded = bool(status);
-                if (!succeeded) check(status.code() == xo::XErrc::host_allocation_failed, "allocation error");
-            }
-            check((shared ? state.version() : cursor.version()) == 4 && t.head.value == 4, "reservation altered the stream");
-            if (succeeded) break;
-            check(bool(reserve(n)), "retry the failed reservation");
-        }
-    } else check(bool(reserve(n)), "prepare");
-    check(reserve(std::numeric_limits<std::size_t>::max()).code() == xo::XErrc::length_error, "impossible count");
     {
         xs::XSyncWriter delta(out, Sample{5}, 5);
         for (unsigned i = 0; i < n; ++i) {
@@ -88,15 +66,11 @@ void first_receive(unsigned n, unsigned per_section, bool inject) {
         }
         delta.finish();
     }
-    {
-        fail_new::Arm arm(0);
-        check(bool(reserve(n)) && bool(reserve(n / 2)), "repeat reservation");
-        check(bool(apply(out)) && fail_new::attempts == 0, "first in-range receive allocated");
-    }
-    check((shared ? state.version() : cursor.version()) == 5 && t.head.value == 5, "receive state");
+    check(bool(apply(out)), "receive");
+    check(cursor.version() == 5 && t.head.value == 5, "receive state");
     for (unsigned i = 0; i < slots; ++i)
         check(t.entries[(173 * i) % slots].value == (i < n ? i + 1 : 0), "receive contents");
-    if constexpr (shared) scratch.release(); else cursor.release_scratch();
+    cursor.release_scratch();
     // Constructing the delta above can change the message capacity, but the writer owns one block throughout.
     check(fail_new::live() == initial_blocks, "release retained scratch allocations");
 }
@@ -256,10 +230,6 @@ int main() {
     large_section();
     hostile_section_count();
     accepted_leaves();
-    for (unsigned n : {0u, 1u, 16u, 17u, 63u, 64u, 65u, 127u, 128u, 129u, 257u, 512u}) {
-        for (unsigned per_section : {1u, 17u, slots}) {
-            first_receive<false>(n, per_section, n == slots && per_section == slots);
-            first_receive<true>(n, per_section, n == slots && per_section == slots);
-        }
-    }
+    for (unsigned n : {0u, 1u, 16u, 17u, 63u, 64u, 65u, 127u, 128u, 129u, 257u, 512u})
+        for (unsigned per_section : {1u, 17u, slots}) receive_and_release(n, per_section);
 }

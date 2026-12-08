@@ -98,14 +98,13 @@ struct OrderedTarget : Target {
     }
 };
 
-void reserved_runs() {
+// Sections of one table and kind in a row, and mixed runs, under the full
+// check: the callbacks come in message order.
+void split_and_mixed_runs() {
     Replica storage;
     OrderedTarget target;
     target.buf = &storage.buf;
-    xs::XSyncScratch scratch;
-    xs::XSyncStreamState state;
-    for (std::size_t n : {0, 16, 17, 64, 65, 140, 1})
-        expect(scratch.try_reserve_operations(n), XErrc::ok, "prepare worker", int(n));
+    xs::XSyncCursor cursor;
     Server source;
     source.v().units.resize(1);
     Unit& u = source.v().units[0];
@@ -129,9 +128,8 @@ void reserved_runs() {
         expected.push_back({kCell, 0});
         key.finish();
     }
-    expect(receiver().apply_sync<xo::XCheck::full>(out.view(), state, target, scratch), XErrc::ok, "apply split key", 7);
+    expect(receiver().apply_sync<xo::XCheck::full>(out.view(), cursor, target), XErrc::ok, "apply split key", 7);
     if (target.events != expected || target.idx.size() != 130) fail("split key callback order", 7);
-    expect(scratch.try_reserve_operations(std::numeric_limits<std::size_t>::max()), XErrc::length_error, "worker count limit", 7);
 
     target.events.clear();
     {
@@ -154,92 +152,43 @@ void reserved_runs() {
         delta.end();
         delta.finish();
     }
-    expect(receiver().apply_sync<xo::XCheck::full>(out.view(), state, target, scratch), XErrc::ok, "apply mixed runs", 8);
+    expect(receiver().apply_sync<xo::XCheck::full>(out.view(), cursor, target), XErrc::ok, "apply mixed runs", 8);
     expected = {{kHead, 0}, {kUnit, highest, true}, {kUnit, highest - 1, true},
                 {kCell, 0}, {kUnit, highest - 2}, {kUnit, 10}};
-    if (target.events != expected || state.stream() != 42 || state.version() != 8 ||
+    if (target.events != expected || cursor.stream() != 42 || cursor.version() != 8 ||
         target.view().cells[0].terrain != 9 || target.idx.size() != 129 ||
         target.record<kUnit>(target.find<kUnit>(highest - 2)).hp != 89)
         fail("mixed run result or order", 8);
 }
 
 
-// A fanout worker visits independent streams and may hand a stream to another
-// worker for the next tick. Keys and changes reuse operation IDs across streams.
-void shared_scratch() {
-    constexpr std::size_t counts[] = {15, 65, 137};
-    Server servers[3];
-    Replica clients[3], reference[3];
-    xs::XSyncStreamState states[3];
-    xs::XSyncScratch workers[2];
-    expect(reference[1].cur.try_reserve_operations(counts[1]), XErrc::ok, "prepare cursor", -1);
-    for (unsigned i = 0; i < 3; ++i) {
-        auto& s = servers[i];
-        s.stream += i;
-        s.version = 100 * i;
-        s.v().units.resize(counts[i]);
-        s.b().units.resize(counts[i]);
-        for (std::size_t k = 0; k < counts[i]; ++k) {
-            s.ids.push_back(std::uint32_t(k + 1));
-            auto& u = s.v().units[k];
-            u.id = s.ids.back();
-            u.hp = std::int32_t(1000 * i + k);
-        }
+// A valid message that its target runs out of slots for while applying its
+// key: rejected, the cursor empty; another stream goes on.
+void target_at_capacity() {
+    Server servers[2];
+    constexpr std::size_t count = 137;
+    auto& s = servers[1];
+    s.v().units.resize(count);
+    s.b().units.resize(count);
+    for (std::size_t k = 0; k < count; ++k) {
+        s.ids.push_back(std::uint32_t(k + 1));
+        s.v().units[k].id = s.ids.back();
+        s.v().units[k].hp = std::int32_t(k);
     }
-    for (unsigned tick = 0; tick < 9; ++tick) {
-        if (tick == 4) workers[0].release();
-        for (unsigned i = 0; i < 3; ++i) {
-            auto& s = servers[i];
-            bool key = tick == 0 || (tick == 6 && i == 1);
-            if (key) {
-                states[i].clear();
-                clients[i].reset();
-                reference[i].reset();
-            }
-            s.v().head.tick = tick;
-            for (std::size_t k = 0; k < counts[i]; k += (tick % 3 == 1 ? 11 : 1))
-                s.v().units[k].hp += std::int32_t(i + tick);
-            const std::string_view msg = key ? s.key() : s.delta();
-            auto& worker = workers[tick == 0 ? 0 : (tick + i) % 2];
-            auto result = tick % 3 == 1
-                ? receiver().apply_sync<xo::XCheck::admit>(msg, states[i], clients[i].t, worker)
-                : receiver().apply_sync<xo::XCheck::full>(std::as_bytes(std::span(msg.data(), msg.size())),
-                                                         states[i], clients[i].t, worker);
-            expect(result, XErrc::ok, "worker scratch receive", int(tick));
-            expect(apply_full(reference[i], msg), XErrc::ok, "cursor receive", int(tick));
-            if (states[i].empty() || states[i].stream() != s.stream || states[i].version() != s.version ||
-                !s.matches(clients[i]) || !s.matches(reference[i]) ||
-                clients[i].t.applied_ops != reference[i].t.applied_ops)
-                fail("independent stream state or target", int(tick));
-            if (tick == 3) {
-                auto& cursor = reference[i].cur;
-                expect(cursor.try_reserve_operations(std::numeric_limits<std::size_t>::max()), XErrc::length_error, "cursor count limit", int(tick));
-                if (cursor.empty() || cursor.stream() != s.stream || cursor.version() != s.version) fail("reservation changed cursor", int(tick));
-                expect(receiver().apply_sync<xo::XCheck::full>(msg, states[i], clients[i].t, worker),
-                       XErrc::delta_base_mismatch, "redelivery on worker", int(tick));
-                if (states[i].version() != s.version || !s.matches(clients[i]) ||
-                    clients[i].t.applied_ops != reference[i].t.applied_ops)
-                    fail("redelivery changed the replica", int(tick));
-            }
-        }
-    }
-
-    // The message is valid, but this target runs out of slots while applying
-    // its key. The worker remains usable by an unrelated, current stream.
     Replica limited_view;
     SlotLimitedTarget limited;
     limited.buf = &limited_view.buf;
-    xs::XSyncStreamState limited_state;
+    xs::XSyncCursor limited_cursor;
     Server empty;
-    expect(receiver().apply_sync<xo::XCheck::full>(empty.key(), limited_state, limited, workers[0]),
-           XErrc::ok, "initialize limited target", -1);
-    expect(receiver().apply_sync<xo::XCheck::full>(servers[2].key(), limited_state, limited, workers[0]),
-           XErrc::invalid_payload, "target at capacity", -1);
-    if (!limited_state.empty() || limited.idx.size() != 20) fail("partial apply on limited target", -1);
-    expect(receiver().apply_sync<xo::XCheck::full>(servers[0].delta(), states[0], clients[0].t, workers[0]),
-           XErrc::ok, "reuse worker after target refusal", -1);
-    if (!servers[0].matches(clients[0]) || states[0].version() != servers[0].version)
-        fail("worker after target refusal", -1);
+    expect(receiver().apply_sync<xo::XCheck::full>(empty.key(), limited_cursor, limited), XErrc::ok,
+           "initialize limited target", -1);
+    expect(receiver().apply_sync<xo::XCheck::full>(s.key(), limited_cursor, limited), XErrc::invalid_payload,
+           "target at capacity", -1);
+    if (!limited_cursor.empty() || limited.idx.size() != 20) fail("partial apply on limited target", -1);
+    Replica client;
+    expect(apply_full(client, servers[0].key()), XErrc::ok, "another stream after a target refusal", -1);
+    expect(apply_full(client, servers[0].delta()), XErrc::ok, "another stream's delta", -1);
+    if (!servers[0].matches(client)) fail("another stream after a target refusal", -1);
 }
 
 void rules() {
@@ -562,25 +511,23 @@ void cursor_takes_a_target_at_any_address() {
 
 #if XBUFFER_SYNC_CHECKS
 // With XBUFFER_SYNC_CHECKS (on without NDEBUG): an apply nested in another
-// apply's callback on the same XSyncScratch is refused and changes nothing,
-// and the outer apply completes; a stream state that holds a stream is
-// refused for another target until clear() or a copy unbinds it.
+// apply's callback on the same cursor is refused and changes nothing, and the
+// outer apply completes.
 struct NestingTarget : Target {
-    xs::XSyncScratch* scratch = nullptr;
-    xs::XSyncStreamState* inner_state = nullptr;
+    xs::XSyncCursor* cursor = nullptr;
     Target* inner = nullptr;
     std::string inner_msg;
     xo::XStatus inner_result;
     bool nested = false;
     template <unsigned K> void applied(std::uint32_t id, std::int64_t h) {
         Target::template applied<K>(id, h);
-        if (K == kUnit && !nested && scratch) {
+        if (K == kUnit && !nested && cursor) {
             nested = true;
-            inner_result = receiver().apply_sync<xo::XCheck::full>(inner_msg, *inner_state, *inner, *scratch);
+            inner_result = receiver().apply_sync<xo::XCheck::full>(inner_msg, *cursor, *inner);
         }
     }
 };
-void scratch_and_state_misuse() {
+void nested_apply_refused() {
     Server servers[2];
     for (unsigned i = 0; i < 2; ++i) {
         auto& s = servers[i];
@@ -598,89 +545,43 @@ void scratch_and_state_misuse() {
     Replica outer, inner, reference;
     NestingTarget nesting;
     nesting.buf = &outer.buf;
-    xs::XSyncScratch scratch;
-    xs::XSyncStreamState outer_state, inner_state;
-    nesting.scratch = &scratch;
-    nesting.inner_state = &inner_state;
+    xs::XSyncCursor cursor;
+    nesting.cursor = &cursor;
     nesting.inner = &inner.t;
     nesting.inner_msg = inner_key;
-    expect(receiver().apply_sync<xo::XCheck::full>(outer_key, outer_state, nesting, scratch), XErrc::ok,
+    expect(receiver().apply_sync<xo::XCheck::full>(outer_key, cursor, nesting), XErrc::ok,
            "outer apply with a nested apply", -1);
-    expect(nesting.inner_result, XErrc::invalid_state, "nested apply on a scratch in use", -1);
+    expect(nesting.inner_result, XErrc::invalid_state, "nested apply on a cursor in use", -1);
     expect(apply_full(reference, outer_key), XErrc::ok, "reference key", -1);
-    if (!nesting.nested || !inner_state.empty() || !inner.t.idx.empty() ||
-        nesting.idx.size() != reference.t.idx.size() || outer_state.version() != reference.cur.version())
+    if (!nesting.nested || !inner.t.idx.empty() || nesting.idx.size() != reference.t.idx.size() ||
+        cursor.stream() != reference.cur.stream() || cursor.version() != reference.cur.version())
         fail("nested apply refusal changed a stream or the outer apply", -1);
-    nesting.scratch = nullptr;
-    expect(receiver().apply_sync<xo::XCheck::full>(inner_key, inner_state, inner.t, scratch), XErrc::ok,
-           "scratch free after the outer apply", -1);
-
-    // outer_state holds stream 0 for `nesting`: another target is refused.
-    const std::string delta(servers[0].delta());
-    for (const bool full : {true, false}) {
-        auto result = full ? receiver().apply_sync<xo::XCheck::full>(delta, outer_state, inner.t, scratch)
-                           : receiver().apply_sync<xo::XCheck::admit>(delta, outer_state, inner.t, scratch);
-        expect(result, XErrc::invalid_argument, "stream state with another target", -1);
-        if (outer_state.empty() || outer_state.version() != reference.cur.version())
-            fail("refused target changed the stream state", -1);
-    }
-    expect(receiver().apply_sync<xo::XCheck::full>(delta, outer_state, nesting, scratch), XErrc::ok,
-           "stream state with its own target", -1);
-    // A copy is bound to no target; clear() lets a key bind it again.
-    Replica twin, other;
-    xs::XSyncStreamState copy(outer_state);
-    expect(receiver().apply_sync<xo::XCheck::full>(outer_key, copy, twin.t, scratch), XErrc::ok,
-           "copied state takes another target", -1);
-    outer_state.clear();
-    expect(receiver().apply_sync<xo::XCheck::full>(outer_key, outer_state, other.t, scratch), XErrc::ok,
-           "cleared state binds to a new target", -1);
-    expect(receiver().apply_sync<xo::XCheck::full>(servers[0].delta(), outer_state, nesting, scratch),
-           XErrc::invalid_argument, "rebound state with its old target", -1);
-    // unbind() keeps the stream and lets the next message bind the state: a
-    // target copied without its state.
-    std::mt19937 rng(7);
-    auto pick = [&](unsigned n) { return unsigned(rng() % n); };
-    Server s;
-    for (int k = 0; k < 10; ++k) s.step(pick);
-    Replica first;
-    xs::XSyncStreamState state;
-    expect(receiver().apply_sync<xo::XCheck::full>(s.key(), state, first.t, scratch), XErrc::ok, "unbind: key", -1);
-    Replica second(first);
-    s.step(pick);
-    const std::string next(s.delta());
-    expect(receiver().apply_sync<xo::XCheck::full>(next, state, second.t, scratch), XErrc::invalid_argument,
-           "unbind: target copied without its state", -1);
-    const std::uint32_t at = state.version();
-    state.unbind();
-    expect(receiver().apply_sync<xo::XCheck::full>(next, state, second.t, scratch), XErrc::ok,
-           "unbind: the copied target", -1);
-    if (state.version() != at + 1 || !s.matches(second)) fail("unbind() changed the stream", -1);
+    nesting.cursor = nullptr;
+    expect(receiver().apply_sync<xo::XCheck::full>(servers[0].delta(), cursor, nesting), XErrc::ok,
+           "cursor free after the outer apply", -1);
 }
 
-// With XBUFFER_SYNC_CHECKS: replicas that keep their target and their stream
-// position together are moved by a std::vector that reallocates between
-// messages and swapped with std::swap, with no call from the application.
-template <class Position> struct MovableClient {
+#endif
+
+// Replicas that keep their target and their stream position together are
+// moved by a std::vector that reallocates between messages and swapped with
+// std::swap, with no call from the application.
+struct MovableClient {
     std::unique_ptr<xo::XUntypedBuffer> buf = std::make_unique<xo::XUntypedBuffer>(make_view());
     Target t;
-    Position at;
+    xs::XSyncCursor at;
     std::size_t server = 0;
     MovableClient() { t.buf = buf.get(); }
 };
-template <class Position> void replicas_move_with_their_position() {
-    using Client = MovableClient<Position>;
+void replicas_move_with_their_position() {
+    using Client = MovableClient;
     std::mt19937 rng(20261201);
     auto pick = [&](unsigned n) { return unsigned(rng() % n); };
     constexpr std::size_t n = 9;   // reallocations at 2, 3, 5 and 9 clients with doubling
     std::vector<Server> servers(n);
-    xs::XSyncScratch scratch;
     auto apply = [&](Client& c, std::string_view msg, bool full) {
-        if constexpr (std::is_same_v<Position, xs::XSyncCursor>)
-            return full ? receiver().apply_sync<xo::XCheck::full>(msg, c.at, c.t)
-                        : receiver().apply_sync<xo::XCheck::admit>(msg, c.at, c.t);
-        else
-            return full ? receiver().apply_sync<xo::XCheck::full>(msg, c.at, c.t, scratch)
-                        : receiver().apply_sync<xo::XCheck::admit>(msg, c.at, c.t, scratch);
+        return full ? receiver().apply_sync<xo::XCheck::full>(msg, c.at, c.t)
+                    : receiver().apply_sync<xo::XCheck::admit>(msg, c.at, c.t);
     };
     std::vector<Client> clients;
     int step = 0;
@@ -713,17 +614,15 @@ template <class Position> void replicas_move_with_their_position() {
     tick();
     tick();
 }
-#endif
 
 int main() {
-    reserved_runs();
-    shared_scratch();
+    split_and_mixed_runs();
+    target_at_capacity();
     cursor_takes_a_target_at_any_address();
 #if XBUFFER_SYNC_CHECKS
-    scratch_and_state_misuse();
-    replicas_move_with_their_position<xs::XSyncStreamState>();
-    replicas_move_with_their_position<xs::XSyncCursor>();
+    nested_apply_refused();
 #endif
+    replicas_move_with_their_position();
     rules();
     fixed_only();
     std::mt19937 rng(20261110);

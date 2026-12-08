@@ -298,8 +298,8 @@
 // ---- Debug checks -------------------------------------------------------------
 // On by default in builds without NDEBUG.
 //   XBUFFER_SYNC_CHECKS           the shared publisher's internal consistency checks,
-//                                 and on the receiver a stream state used with
-//                                 another target or a scratch used by two applies.
+//                                 and on the receiver a cursor used by two
+//                                 applies at once.
 //   XBUFFER_MOVE_OWNERSHIP_CHECKS a move assignment that steals a container's
 //                                 tree first excludes that either head lies
 //                                 inside the other's tree; release builds rely

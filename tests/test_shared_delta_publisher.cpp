@@ -517,201 +517,14 @@ void ring() {
     if (s.ring.capacity() != 8) fail("the ring did not double", 3);
 }
 
-// A sharded world can keep IDs with the same low bits and IDs at either
-// end of the uint32_t range alive together.
-struct SparseWorld {
+// A world of mobs whose ids the image table reads through id(ref).
+struct IdWorld {
     std::vector<Mob> mobs;
     std::size_t loads = 0;
     std::uint32_t min_live() const { return 0; }
     std::uint32_t id(std::uint32_t ref) const { return std::uint32_t(mobs[ref].id); }
     void load(std::uint32_t ref, Mob& out) { out = mobs[ref]; ++loads; }
 };
-
-void sparse_images() {
-    using Conn = xs::XSyncConn<xs::XSyncFreeSlots<kMob, 4>>;
-    using Table = xs::XSyncImageTable<kMob, Mob, xs::XSyncSparse, true, 64>;
-    struct Link {
-        Conn hot{};
-        Conn::cold_type cold;
-        Client<true> full;
-        Client<false> admit;
-    };
-    Link links[2];
-    Table table;
-    table.resize(1);
-    SparseWorld world{{Mob{0, 10, 11, 12}, Mob{std::numeric_limits<std::int32_t>::min(), 20, 21, 22},
-                       Mob{-1, 30, 31, 32}}};
-    xs::XSyncPublisher pub;
-    xs::XSyncOut out;
-    const std::int32_t all[] = {0, 1, 2};
-    const std::int32_t mid[] = {1};
-    const auto apply = [&](Link& l) {
-        if (!receiver().apply_sync<xo::XCheck::full>(out.view(), l.full.cur, l.full.t) ||
-            !receiver().apply_sync<xo::XCheck::admit>(out.view(), l.admit.cur, l.admit.t))
-            fail("sparse image message rejected", 0);
-    };
-    const auto check = [&](Link& l) {
-        for (const auto i : all) {
-            const Mob& now = world.mobs[std::size_t(i)];
-            if (!xs::XRecordBody<Mob>::same(now, l.full.t.v().mobs[std::size_t(i)]) ||
-                !xs::XRecordBody<Mob>::same(now, l.admit.t.v().mobs[std::size_t(i)]))
-                fail("sparse image differs from its replicas", i);
-        }
-    };
-
-    pub.begin_tick(1);
-    table.prefetch(world.id(0));
-    for (auto& l : links) {
-        xs::XSyncMessage<Conn> m(pub, l.hot, l.cold, out, Root{}, 1);
-        table.enters(m, world, all, [&](std::size_t i, std::uint32_t slot) {
-            if (i != slot) fail("sparse initial slot", i);
-        });
-        m.finish();
-        apply(l);
-        check(l);
-    }
-    if (table.capacity() != 3 || world.loads != 3) fail("sparse images depend on ID spacing", 1);
-    const auto resident_bytes = table.bytes();
-
-    pub.begin_tick(2);
-    for (auto& mob : world.mobs) mob.x += 100;
-    for (auto& l : links) {
-        xs::XSyncMessage<Conn> m(pub, l.hot, l.cold, out, Root{});
-        table.changes(m, world, all, all);
-        m.finish();
-        apply(l);
-        check(l);
-    }
-    if (world.loads != 6) fail("sparse change body was built per recipient", 2);
-
-    // erase as stated for a keyed table: every connection has left the id.
-    // The id comes back with a fresh image and the replicas agree.
-    for (std::uint32_t i = 0; i < 40; ++i) {
-        pub.begin_tick(3 + 2 * i);
-        for (auto& l : links) {
-            xs::XSyncMessage<Conn> m(pub, l.hot, l.cold, out, Root{});
-            table.leaves(m, mid);
-            m.finish();
-            apply(l);
-        }
-        const auto retired = world.id(1);
-        if (!table.erase(retired) || table.erase(retired)) fail("sparse erase failed", i);
-
-        pub.begin_tick(4 + 2 * i);
-        // Reintroduce the same ID once, then cycle through new shard IDs.
-        world.mobs[1] = Mob{i == 0 ? std::int32_t(retired) : std::int32_t(i * (1u << 22)), 44 + int(i), 55, 66};
-        for (auto& l : links) {
-            xs::XSyncMessage<Conn> m(pub, l.hot, l.cold, out, Root{});
-            table.enters(m, world, mid, [&](std::size_t, std::uint32_t slot) {
-                if (slot != 1) fail("sparse client slot was not reused", i);
-            });
-            m.finish();
-            apply(l);
-            check(l);
-        }
-        if (table.capacity() != 3 || table.bytes() != resident_bytes) fail("sparse churn grew the index", i);
-    }
-    table.resize(2);
-    if (table.capacity() != 2 || table.erase(world.id(1))) fail("sparse resize kept old images", 3);
-}
-
-// A fixed table's client: every id it is sent exists (it starts from a
-// default record); a key message starts it over.
-struct FixedMobs {
-    using tables = std::tuple<Root, Unit, Mob, Cell>;
-    template <unsigned K> static constexpr bool keyed = false;
-    Root root{};
-    Unit unit{};
-    Cell cell{};
-    std::map<std::uint32_t, std::size_t> at;
-    std::vector<Mob> mobs;
-    template <unsigned K> std::int64_t find(std::uint32_t id) {
-        if constexpr (K == kRoot) return id == 0 ? 0 : -1;
-        else if constexpr (K == kMob) {
-            const auto [it, fresh] = at.try_emplace(id, mobs.size());
-            if (fresh) mobs.emplace_back();
-            return std::int64_t(it->second);
-        } else return -1;
-    }
-    template <unsigned K> auto& record(std::int64_t h) {
-        if constexpr (K == kRoot) return root;
-        else if constexpr (K == kUnit) return unit;
-        else if constexpr (K == kMob) return mobs[std::size_t(h)];
-        else return cell;
-    }
-    void reset() { at.clear(); mobs.clear(); }
-};
-
-// erase as stated for a fixed table: the id is not used again by a stream
-// that began before the erase. Every connection starts a new stream, then
-// the id comes back (a fixed table takes a new id in a key message) and the
-// replicas agree, in that message and in the changes after it.
-void sparse_fixed_erase() {
-    using Conn = xs::XSyncConn<>;
-    using Table = xs::XSyncImageTable<kMob, Mob, xs::XSyncSparse, false>;
-    struct Link {
-        Conn hot{};
-        Conn::cold_type cold;
-        FixedMobs full, admit;
-        xs::XSyncCursor fcur, acur;
-    };
-    Link links[2];
-    Table table;
-    table.resize(2);
-    SparseWorld world{{Mob{-1, 10, 11, 12}, Mob{std::int32_t(3u << 28), 20, 21, 22}, Mob{7, 30, 31, 32}}};
-    xs::XSyncPublisher pub;
-    xs::XSyncOut out;
-    std::uint32_t tick = 0;
-    std::uint64_t stream = 40;
-    const auto send = [&](Link& l, bool key, std::span<const std::int32_t> refs) {
-        if (key) {
-            l.full.reset();
-            l.admit.reset();
-            xs::XSyncMessage<Conn> m(pub, l.hot, l.cold, out, Root{}, stream);
-            table.enters(m, world, refs);
-            m.finish();
-        } else {
-            xs::XSyncMessage<Conn> m(pub, l.hot, l.cold, out, Root{});
-            table.changes(m, world, refs);
-            m.finish();
-        }
-        if (!receiver().apply_sync<xo::XCheck::full>(out.view(), l.fcur, l.full) ||
-            !receiver().apply_sync<xo::XCheck::admit>(out.view(), l.acur, l.admit))
-            fail("fixed sparse message rejected", int(tick));
-    };
-    const auto check = [&](Link& l, std::span<const std::int32_t> refs) {
-        for (const FixedMobs* t : {&l.full, &l.admit}) {
-            if (t->mobs.size() != refs.size()) fail("a fixed replica holds other ids", int(tick));
-            for (const auto r : refs) {
-                const auto it = t->at.find(world.id(std::uint32_t(r)));
-                if (it == t->at.end() || !same(t->mobs[it->second], world.mobs[std::size_t(r)]))
-                    fail("a fixed replica differs from the world", int(tick));
-            }
-        }
-    };
-    const std::int32_t all[] = {0, 1, 2}, rest[] = {0, 2};
-    pub.begin_tick(++tick);
-    for (auto& l : links) { send(l, true, all); check(l, all); }
-    pub.begin_tick(++tick);
-    world.mobs[1].x += 5;
-    world.mobs[2].y = 0;
-    for (auto& l : links) { send(l, false, all); check(l, all); }
-    // The entity of ref 1 is gone: erase it, then every connection starts a new stream.
-    const std::uint32_t gone = world.id(1);
-    if (!table.erase(gone) || table.erase(gone)) fail("fixed sparse erase", int(tick));
-    ++stream;
-    pub.begin_tick(++tick);
-    for (auto& l : links) { send(l, true, rest); check(l, rest); }
-    // The id comes back with other values.
-    world.mobs[1] = Mob{std::int32_t(gone), 0, 41, 42};
-    ++stream;
-    pub.begin_tick(++tick);
-    for (auto& l : links) { send(l, true, all); check(l, all); }
-    world.mobs[1].t = 9;
-    world.mobs[0].x = 3;
-    pub.begin_tick(++tick);
-    for (auto& l : links) { send(l, false, all); check(l, all); }
-}
 
 // Two map subscriptions share the same tile images and keep independent streams.
 void published_dirty_bodies() {
@@ -830,7 +643,7 @@ template <class Index> void fixed_images(std::int32_t id) {
     using Conn = xs::XSyncConn<>;
     xs::XSyncImageTable<kMob, Mob, Index, false> table;
     table.resize(4);
-    SparseWorld world{{Mob{id, 10, 20, 30}}};
+    IdWorld world{{Mob{id, 10, 20, 30}}};
     xs::XSyncPublisher pub;
     xs::XSyncOut out, expected;
     Conn conn{};
@@ -869,11 +682,8 @@ template <class Index> void fixed_images(std::int32_t id) {
 int main() {
     pinned();
     ring();
-    sparse_images();
-    sparse_fixed_erase();
     fixed_subscriptions();
     published_dirty_bodies();
-    fixed_images<xs::XSyncSparse>(-1);
     fixed_images<xs::XSyncRing<&Mob::id>>(3);
     {   // hot stacks large enough
         using Conn = xs::XSyncConn<xs::XSyncFreeSlots<kUnit, 48>, xs::XSyncFreeSlots<kMob, 64>>;
