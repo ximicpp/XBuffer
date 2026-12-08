@@ -31,7 +31,7 @@ XBUFFER_RECORD_DERIVED(SmallData, (), id, value, name, numbers)
 bool test_default_reservation() {
     std::cout << "\n[TEST] Default virtual address reservation\n";
     constexpr auto default_limit = XBufferCore::DEFAULT_MAXIMUM_CAPACITY;
-    static_assert(default_limit == 64ULL * 1024 * 1024);
+    static_assert(default_limit == (sizeof(void*) == 8 ? 64ULL : 16ULL) * 1024 * 1024);  // 32-bit: 16 MiB
 
     // An initial size above SLOT_MAX (or a Pinned request) reserves the
     // whole maximum; a smaller one starts on a movable slot (R1).

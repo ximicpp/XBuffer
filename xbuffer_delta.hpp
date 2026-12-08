@@ -1616,7 +1616,7 @@ namespace xbuffer {
         const void* checks_base_ = nullptr;
         std::uint64_t checks_epoch_ = 0;
         std::uint64_t checks_used_ = 0;
-        std::size_t checks_free_ = 0;
+        std::uint64_t checks_free_ = 0;
         bool checks_free_complete_ = false;
         bool checks_valid_ = false;  // the recorded state is a verified one
         bool checks_built_ = false;  // checks_, nodes_ and ranges_ describe it (built when first needed)
@@ -2284,6 +2284,13 @@ namespace xbuffer {
                 return vok();
             }
 
+            template <typename T>
+            static XDeltaStats encode(XUntypedBuffer& xbuf, std::string& out, XDeltaBaseline& b, XDeltaOptions options) {
+                XDeltaStats stats{};
+                XBUFFER_VREQUIRE(encode_v<T>(xbuf, out, b, options, stats));
+                return stats;
+            }
+
             // Whether the log describes the content and holds what was touched
             // since b's last delta (list, or stamps kept since).
             static bool touches_known(const XBufferCore& core, const XDeltaBaseline& b) noexcept {
@@ -2923,8 +2930,8 @@ namespace xbuffer {
             // replica is not changed in place between deltas:
             // docs/DELTA_SYNC.md). The free blocks as of the map: directory
             // offset and bytes.
-            static XBUFFER_DETAIL_INLINE std::size_t checks_free_key(const XBufferCore& core) noexcept {
-                return (std::size_t(core.inband_dir()) << 32) | std::size_t(core.inband_free_bytes());
+            static XBUFFER_DETAIL_INLINE std::uint64_t checks_free_key(const XBufferCore& core) noexcept {
+                return (std::uint64_t(core.inband_dir()) << 32) | std::uint64_t(core.inband_free_bytes());
             }
             static bool checks_match(const XDeltaCursor& c, const XBufferCore& core) noexcept {
                 const XArena* sm = core.arena();
@@ -4342,9 +4349,20 @@ namespace xbuffer {
     template <typename T>
     XBUFFER_DETAIL_NOINLINE XDeltaStats XUntypedBuffer::save_delta_into_general(std::string& out, XDeltaBaseline& baseline,
                                                                          XDeltaOptions options) {
-        XDeltaStats stats{};
-        XBUFFER_VREQUIRE(save_delta_into_general_v<T>(out, baseline, options, stats));
-        return stats;
+        if (refuse_failed_emit(out)) return XDeltaStats{};
+        if (detail::DeltaAccess::has_pending(baseline)) [[unlikely]] return detail::DeltaAccess::take_pending(baseline, out);
+        T* root_ptr;
+        if (this->template root_is<T>()) [[likely]] {
+            // The root key is T's: the checks below hold (root<T>()).
+            root_ptr = detail::image_root<T>(*this);
+        } else {
+            require_typed_root_access("save_delta<T>(): unverified payload cannot be relabeled as verified");
+            require_schema_match<T>("save_delta<T>(): schema mismatch for requested root type");
+            root_ptr = detail::find_root<T>(*this);
+            if (!root_ptr) XBUFFER_THROW(XException(XErrc::no_root, "save_delta<T>(): no root object of requested type"));
+        }
+        ensure_hole_table(*root_ptr);
+        return detail::DeltaAccess::encode<T>(*this, out, baseline, options);
     }
 
     template <typename T>

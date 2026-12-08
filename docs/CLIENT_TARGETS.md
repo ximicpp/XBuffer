@@ -1,6 +1,8 @@
 # Client targets (K8)
 
-Servers are Linux; clients are Windows, iOS and Android; all are 64-bit little-endian. Server and
+Servers are Linux; clients are Windows, iOS and Android; all are 64-bit little-endian (32-bit
+little-endian clients build with `XBUFFER_PORTABLE=1`, [contrib/portable](../contrib/portable/README.md)
+and the two 32-bit rows below). Server and
 clients build from one schema header. Versions that only add fields in reserved `XSpare` bytes talk with
 no conversion and update in any order; any other schema change is a new generation, released to servers
 and clients together ([DEPLOYMENT.md](DEPLOYMENT.md) section 2). The library has two build paths that
@@ -47,7 +49,7 @@ the CTest command inventory and a JUnit report under its build directory. Some C
 host-side compile checks. The command inventory identifies which tests run on the target.
 
 In a Git checkout, `tools/local_validate.sh` has the client columns `msvc-c++20`, `msvc-c++23`, `clang-cl-c++20`,
-`mingw-c++20`, `ndk29-c++20`, `ndk30-c++20`. Every PR tier runs at least one of them (the first that can
+`mingw-c++20`, `ndk29-c++20`, `ndk30-c++20`, and the 32-bit `mingw-i686-c++20` and `armhf-c++20`. Every PR tier runs at least one of them (the first that can
 run locally); `--clients`, `--tier daily` and `--release` run all. To install MSVC in a fresh cloud
 container: `tools/msvc-wine/fetch_msvc.py /opt/msvc`, then `tools/msvc-wine/case_links.py /opt/msvc`
 for clang-cl.
@@ -62,6 +64,8 @@ with `clang-cl`, `lld-link`, `llvm-lib`, `llvm-rc` and `llvm-mt`.
 | Windows x64 | MSVC 19.44 (VS 2022 17.14), `/MT` | C++20, C++23 | `cmake/toolchains/msvc-wine-x86_64.cmake`, CTest under wine |
 | Windows x64 | clang-cl 19 with the same STL and SDK | C++20 | `cmake/toolchains/clang-cl-x86_64.cmake`, CTest under wine |
 | Windows x64 | MinGW-w64 GCC 13.2, `-static` | C++20 | CTest under wine |
+| Windows x86 (32-bit) | MinGW-w64 GCC 13.2 i686, `-static -msse2 -mfpmath=sse`, `XBUFFER_PORTABLE` | C++20 | `cmake/toolchains/mingw-w64-i686.cmake`, CTest under wine (32-bit DLLs: `wine32:i386`) |
+| Linux armhf (32-bit ARMv7) | GCC 13.3 `arm-linux-gnueabihf`, `-static`, `XBUFFER_PORTABLE` | C++20 | `cmake/toolchains/linux-armhf.cmake`, CTest under `qemu-arm-static` |
 | macOS arm64 | Apple clang 21, deployment target macOS 12.0+ (`XBUFFER_USE_PMR=0` below 14.0) | C++20, C++23 | Native on a Mac, `tools/native_targets.sh macos` |
 | iOS simulator | Apple clang 21, default deployment target iOS 15.0 (`XBUFFER_USE_PMR=0` below 17.0) | C++20 | `ios-simulator.cmake`, CTest via `simctl spawn` |
 | Linux x86-64 | GCC 13 / 16, Clang 18, P2996 Clang | C++20, C++23 | Matrix and ASan columns of `tools/local_validate.sh` |

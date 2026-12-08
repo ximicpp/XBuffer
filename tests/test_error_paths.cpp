@@ -138,7 +138,9 @@ bool test_payload_limit() {
     std::cout << "\n[TEST] maximum capacity above the 2 GiB payload limit\n";
     std::cout << std::string(50, '-') << "\n";
     const std::size_t gib = std::size_t(1) << 30;
-    for (std::size_t bytes : {2 * gib, 4 * gib, std::size_t(XBufferCore::MAX_PAYLOAD) + 1}) {
+    // 4 GiB does not fit a 32-bit size_t: the largest size stands for it.
+    const std::size_t four_gib = sizeof(std::size_t) == 8 ? std::size_t(std::uint64_t(4) << 30) : SIZE_MAX;
+    for (std::size_t bytes : {2 * gib, four_gib, std::size_t(XBufferCore::MAX_PAYLOAD) + 1}) {
         for (auto growth : {XGrowPolicy::Explicit, XGrowPolicy::Automatic}) {
             bool rejected = false;
             try {
@@ -160,11 +162,18 @@ bool test_payload_limit() {
         if (!legacy) return false;
         std::cout << "  " << (bytes >> 20) << " MiB rejected at create ... [OK]\n";
     }
-    auto b = XUntypedBuffer::create<SimpleData>(4096, XUntypedBuffer::maximum_capacity(XBufferCore::MAX_PAYLOAD)
-                                                  .with_growth(XGrowPolicy::Automatic));
-    b.root<SimpleData>().name.assign(std::string(1u << 20, 'x'));
-    assert(b.root<SimpleData>().name.size() == (1u << 20));
-    std::cout << "  MAX_PAYLOAD accepted and grows ... [OK]\n";
+    // Automatic growth reserves the whole maximum up front. A 32-bit host may
+    // have no 2 GiB of address space left: the create then fails cleanly.
+    try {
+        auto b = XUntypedBuffer::create<SimpleData>(4096, XUntypedBuffer::maximum_capacity(XBufferCore::MAX_PAYLOAD)
+                                                      .with_growth(XGrowPolicy::Automatic));
+        b.root<SimpleData>().name.assign(std::string(1u << 20, 'x'));
+        assert(b.root<SimpleData>().name.size() == (1u << 20));
+        std::cout << "  MAX_PAYLOAD accepted and grows ... [OK]\n";
+    } catch (const XBadAlloc&) {
+        if (sizeof(void*) == 8) throw;
+        std::cout << "  MAX_PAYLOAD refused for want of address space (32-bit host) ... [OK]\n";
+    }
     return true;
 }
 

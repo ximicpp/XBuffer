@@ -337,7 +337,8 @@ void actual_addresses_honor_large_alignment() {
     // sizeof(T) must be checked before conversion to the arena's uint32_t byte
     // count. This type is never instantiated and requires no large reservation.
     // (MSVC caps a type at 0x7fffffff bytes, so there it cannot be declared.)
-    struct OversizedRoot { char bytes[std::size_t{1} << 32]; };
+    // (A 32-bit target caps a type below 2 GiB: there it is the largest one, past MAX_PAYLOAD.)
+    struct OversizedRoot { char bytes[std::size_t(sizeof(std::size_t) == 8 ? std::uint64_t(1) << 32 : 0x7fffffffu)]; };
     require_rejection([&] { limited.construct_root_storage<OversizedRoot>(); });
     assert(std::memcmp(limited.arena(), &before, sizeof(before)) == 0);
     assert(limited.arena()->used_end == XBufferCore::root_at);

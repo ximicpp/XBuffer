@@ -19,9 +19,13 @@
 #endif
 
 // ---- Platform ---------------------------------------------------------------
-// 64-bit little-endian only, with the scalar representation every supported ABI
-// shares: xbuffer_arena.hpp refuses anything else at compile time, and there is no
-// switch that turns the check off.
+// 64-bit little-endian, with the scalar representation every supported ABI
+// shares: xbuffer_arena.hpp refuses anything else at compile time. A 32-bit
+// little-endian host builds with XBUFFER_PORTABLE=1 (contrib/portable/README.md);
+// on a 64-bit little-endian host the switch changes nothing.
+#ifndef XBUFFER_PORTABLE
+#  define XBUFFER_PORTABLE 0
+#endif
 
 #if defined(_WIN32)
 // The lean <windows.h>, without min/max: no rpcndr.h (`small`, `hyper`), winsock.h or
@@ -115,16 +119,6 @@
 #define XBUFFER_DETAIL_INLINE_CLANG XBUFFER_DETAIL_INLINE
 #else
 #define XBUFFER_DETAIL_INLINE_CLANG inline
-#endif
-
-// Forced inlining for GCC only, where a member function called out of line
-// keeps its object on the stack in the caller's loop (StableEraseOwnerWitness
-// in stable_erase_if: GCC 16 slg.C.ticks +3.4%); forced on Clang, the same
-// loop runs more instructions (P2996 slg.C.ticks +4.9%).
-#if defined(__GNUC__) && !defined(__clang__)
-#define XBUFFER_DETAIL_INLINE_GCC XBUFFER_DETAIL_INLINE
-#else
-#define XBUFFER_DETAIL_INLINE_GCC inline
 #endif
 
 // Kept out of line for Clang only, where inlining a function can make Clang
@@ -412,9 +406,11 @@
 // Where a relocating buffer goes when its first reservation is full: 0 is
 // its whole maximum (servers: one move), otherwise that many bytes, then
 // doubling (phones: iOS without the extended virtual addressing entitlement
-// has about 7 GiB).
+// has about 7 GiB; 32-bit hosts have 4 GiB of address space in all).
 #ifndef XBUFFER_RELOCATE_STEP_BYTES
-#  if defined(__ANDROID__)
+#  if (defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 4) || (defined(_WIN32) && !defined(_WIN64))
+#    define XBUFFER_RELOCATE_STEP_BYTES (4u * 1024u * 1024u)
+#  elif defined(__ANDROID__)
 #    define XBUFFER_RELOCATE_STEP_BYTES (64u * 1024u * 1024u)
 #  elif defined(__APPLE__)
 #    include <TargetConditionals.h>
