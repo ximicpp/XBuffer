@@ -925,7 +925,7 @@ namespace xbuffer {
             if (!buffer_.is_slot()) return XStorageKind::Vm;
             return buffer_.movable() ? XStorageKind::MovableSlot : XStorageKind::PinnedSlot;
         }
-        // False only on a movable slot, whose payload address can change.
+        // False on a movable slot or a Relocating buffer, whose payload address can change.
         bool address_stable() const noexcept {
             return !buffer_.movable() && packed_.growth_policy != XGrowPolicy::Relocating;
         }
