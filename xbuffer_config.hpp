@@ -128,6 +128,16 @@
 #define XBUFFER_DETAIL_NOINLINE_CLANG inline
 #endif
 
+// Kept out of line for GCC only, where inlining a function into its one
+// caller can stop GCC inlining a callee it inlined before (write_wire_body);
+// forced out of line, Clang runs more instructions (P2996 slg.C.snapshot
+// +164 Ir).
+#if defined(__GNUC__) && !defined(__clang__)
+#define XBUFFER_DETAIL_NOINLINE_GCC XBUFFER_DETAIL_NOINLINE inline
+#else
+#define XBUFFER_DETAIL_NOINLINE_GCC inline
+#endif
+
 // Forced inlining for MSVC only, where its inline cost model stops at flat-map
 // insert/erase helpers that GCC and Clang already inline.
 #if defined(_MSC_VER) && !defined(__clang__)
