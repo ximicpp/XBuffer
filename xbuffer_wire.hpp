@@ -1716,7 +1716,10 @@ namespace xbuffer {
         // One copy of the whole payload.
         dense,
     };
-    struct XSaveOptions {
+    // alignas: 2 bytes here, 4 for XDeltaOptions, so each is passed and
+    // stored as one word; GCC 16 builds an odd-sized aggregate piecewise
+    // (a 3-byte XDeltaOptions: family.delta.same +60 Ir per tick).
+    struct alignas(2) XSaveOptions {
         XWireEmission emission = XWireEmission::automatic;
     };
 
@@ -1738,7 +1741,7 @@ namespace xbuffer {
     class XDeltaBaseline;
     class XDeltaCursor;
     // Options of save_delta / save_delta_into.
-    struct XDeltaOptions {
+    struct alignas(4) XDeltaOptions {
         // Carry the digest of the whole resulting payload; the receiver
         // rejects (and rolls back) a delta whose result differs, which also
         // catches a replica changed locally since the last delta. Costs one
@@ -2212,8 +2215,10 @@ namespace xbuffer {
             return static_cast<std::size_t>(used - gaps.skipped) + gaps.extent_count * 8u;
         }
 
-        // The extent table, when present, is already in the destination.
-        inline std::size_t write_wire_body(char* out, XWireHeader header, const char* image,
+        // The extent table, when present, is already in the destination. Out
+        // of line: inlined into write_wire, its only caller, it stops inlining
+        // WireCopier::copy (GCC 16: formal.emit_after +880 Ir).
+        XBUFFER_DETAIL_NOINLINE inline std::size_t write_wire_body(char* out, XWireHeader header, const char* image,
                                            std::size_t extents, [[maybe_unused]] std::size_t stored) noexcept {
             const auto used = static_cast<std::size_t>(header.used_bytes);
             char* at = out + sizeof(XWireHeader);
