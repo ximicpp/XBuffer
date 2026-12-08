@@ -35,11 +35,9 @@ strength:
 
 - `XBuffer<T>::load` / `try_load`, and the full tier of `XReceiver` (`load`, `reload`, `apply_delta`;
   the tiers are described below);
-- Schema evolution: `evolve_load_verified<W>` for stored data of an older generation (picks the
-  generation from the wire header, then runs the same full check), `accept_schema_hello` and
-  `read_schema_ack` (handshake messages, also fully checked, with additional 64 KiB and entry count
-  limits). Network messages of an older generation have no entry point: the handshake refuses the
-  peer, and a wire of another fingerprint fails the full check.
+- Schema handshake: `accept_schema_hello` and `read_schema_ack` (handshake messages, fully checked, with
+  additional 64 KiB and entry count limits). Messages of an older generation have no entry point: the
+  handshake refuses the peer, and a wire of another fingerprint fails the full check.
 
 - The low-level interface (USER_GUIDE section 11, reached through `raw()`), which the typed entry points
   above call: `XUntypedBuffer::load_verified<T>` / `try_load_verified<T>`, including the form with an
@@ -87,7 +85,7 @@ in section 5.
 | T5 | Old bytes of deleted data sent with the wire (A4) | **Partly protected** (since 2026-11-16, performance first); essentially protected with `XBUFFER_HARDENED=1`, or with `save_compact` for types without implicit padding | Freed blocks are still zeroed (P1, M3). The default build does not zero bytes vacated by containers (P2) or padding bytes (P3), and `save_verified` and delta sync send them as they are; since 2026-11-17 `reset` does not zero either, so a reused buffer carries bytes of its previous content into the slack and padding of the next (P4). `XBUFFER_HARDENED=1` turns on M4 and M6 (the default behavior in internal-4.0.0 and earlier); `save_compact` never carries old bytes from holes, container slack or string tails in any build, but copies the implicit padding of records as it is (P3, P4). See 3.2 and 4.1 |
 | T6 | Different compilers interpret the same wire differently | One case found and fixed | When an enum key defines only `operator<=>`, Clang and GCC order sets oppositely and reject each other's wires; the fix is in the GCC 16 port PR, and the `wire-matrix` step of `tools/local_validate.sh` (daily and release tiers) has every compiler load every other compiler's wire corpus |
 | T7 | Invalid business values (negative gold and the like) | **Not protected** | Not part of structural validation; check them as ordinary business input |
-| T8 | Amplifying cost with old-generation images (schema evolution) | **Bounded** | Only stored data converts (`evolve_load_verified`); no message from a peer does. An image of the oldest generation of a lineage costs one more full validation plus one conversion per step; the converted object can be larger than the image (new fields, wider types). The conversion target buffer's limit defaults to the `maximum_capacity` passed to the load, and exceeding it fails. Estimate the amplification from the lineage length and shorten it if needed. `fuzz_schema_evolution` covers this entry point |
+| T8 | Amplifying cost with old-generation images (schema evolution) | **Not applicable since 2026-12-08** | The library converts nothing between generations (the stored-data converter was removed); an image of another generation fails the full check like any other wire of another fingerprint |
 
 ### 3.1 Resource exhaustion (T4)
 
@@ -282,7 +280,7 @@ every entry point of section 2, and a release ships only with no findings. Entry
 | --- | --- |
 | `XBuffer<T>::load` / `try_load`; low level: `load_verified` (with and without `upstream`), `try_load_verified` | `fuzz_v2_wire`, `fuzz_wire_schemas` (libFuzzer); `test_v2_fuzz` (GCC 16 differential, with an independent oracle) |
 | `XReceiver::reload`; low level: `reload_verified`, `begin_verified_reload`; movable slot storage | Same as above (the reload, direct and slot columns, compared byte for byte with loading into a new buffer) |
-| Schema evolution: `evolve_load_verified`, `accept_schema_hello`, `read_schema_ack` | `fuzz_schema_evolution` |
+| Schema handshake: `accept_schema_hello`, `read_schema_ack` | `fuzz_schema_handshake` (both reflection and field-list builds; replaced `fuzz_schema_evolution` on 2026-12-08): any bytes as a hello and as an ack; never throws, an invalid hello gets no ack, no retired verdict, only the program's own root type and fingerprint answered `same` |
 | Delta apply: `XReceiver::apply_delta` (full tier); low level: `try_apply_delta_verified` / `apply_delta_verified` (3.3) | `fuzz_delta_sync` (both reflection and field-list builds): the fast paths (none, in_place) are compared with full validation on a cloned copy for verdict, error and result; on rejection the copy and cursor are unchanged; accepted results can be validated and loaded again |
 | Trusted tier (3.4): `reload`, `load`, `apply_delta` (admit) of `XReceiver<server_peer / from_server>` | Whole buffer: column 6 of `v2_fuzz_core.hpp` (`fuzz_v2_wire`, `test_v2_fuzz`): what the full tier accepts must be accepted with byte-identical results, and what the oracle rejects at the header stage must be rejected. Deltas: `fuzz_delta_sync` runs admit on another clone: what the full tier accepts must be accepted with the same result, parse-stage errors must be the same, and on rejection the copy and cursor are unchanged. Inputs admit additionally accepts are not read |
 | Shared deltas (3.5): `XReceiver<server_peer / from_server>::apply_sync` (XS 2.0 since 4.0, full and admit) | `fuzz_shared_delta` (both reflection and field-list builds): four kinds of input, raw root records and operation sections, real message streams with tampering, whole messages, and key messages; each first goes through full, which on rejection leaves records and cursor unchanged and whose accepted results can be validated and loaded again; what full accepts then goes through admit on a copy, and records and cursor must be the same. Admit does not read inputs full rejects (the message body trusts the sender) |

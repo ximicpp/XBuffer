@@ -92,7 +92,6 @@
 
 #include "../xbuffer.hpp"
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
-#include "../xbuffer_dump.hpp"
 #include "../xbuffer_fixed_message.hpp"
 #include "../xbuffer_handshake.hpp"
 #include "../xbuffer_receiver.hpp"

@@ -16,19 +16,13 @@
 //     loads in an older one, is edited and saved again, and the newer version
 //     finds its fields;
 //   - handshake: earlier and later versions accept each other; two versions
-//     that add other fields to one version, and another family, are rejected;
-//   - with reflection and exceptions (the server side), the freeze check
-//     accepts the family too.
+//     that add other fields to one version, and another family, are rejected.
 // Field lists, so every build runs it; no try/catch: also built without
-// exceptions (then without the server side, which needs them).
+// exceptions.
 #define XBUFFER_FORCE_FULL_CHECK 0
 #include "schema_family/player_versions.hpp"
 #include "../xbuffer_handshake.hpp"
 #include "../xbuffer_receiver.hpp"
-#define TEST_SERVER_SIDE (XBUFFER_SCHEMA_REFLECTION && !XBUFFER_NO_EXCEPTIONS)
-#if TEST_SERVER_SIDE
-#include "../xbuffer_schema_freeze.hpp"
-#endif
 
 #include <array>
 #include <cstdint>
@@ -447,31 +441,6 @@ void handshake() {
     CHECK((verdict<V3, other::Player>() == XSchemaVerdict::reject_unknown));
 }
 
-#if TEST_SERVER_SIDE
-// The server side: the freeze check.
-void server_side() {
-    namespace fz = detail::freeze;
-    auto root = [](auto type, const char* version) {
-        using R = typename decltype(type)::type;
-        return fz::LockRoot{version, std::string(schema_name<R>::value), "frozen", wire_schema_hash_v<R>(),
-                            schema_name_digest_v<R>, std::string(std::string_view(wire_abi_signature<R>()))};
-    };
-    fz::Lock lock;
-    lock.roots.push_back(root(std::type_identity<V1>{}, "1.0"));
-    lock.roots.push_back(root(std::type_identity<V2>{}, "1.1"));
-    std::string report;
-    CHECK(fz::check_root<V3>(lock, report));
-    CHECK(report.find("adds fields to 1.1") != std::string::npos);
-    report.clear();
-    CHECK(fz::check_root<V2>(lock, report));
-    CHECK(report.find("equals 1.1") != std::string::npos);
-    report.clear();
-    // v2b adds other fields to v1: the frozen v2 is not an earlier version of it.
-    CHECK(!fz::check_root<V2b>(lock, report));
-    CHECK(report.find("other field names") != std::string::npos);
-}
-#endif
-
 } // namespace
 
 int main() {
@@ -487,9 +456,6 @@ int main() {
     saved_images<V1, V3>();
     saved_images<V2, V3>();
     handshake();
-#if TEST_SERVER_SIDE
-    server_side();
-#endif
     if (failures) {
         std::fprintf(stderr, "test_schema_family: %d failure(s)\n", failures);
         return 1;

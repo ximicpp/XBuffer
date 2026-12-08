@@ -12,11 +12,10 @@
 //     erase, delta sync, save_compact, clone, relayout, a fixed message, a
 //     shared-delta record body;
 //   - the add-only family: an XOptional of a plain type taken from XSpare;
-//   - proxies and JSON.
+//   - proxies.
 // Records use field lists, so this runs in every build; no try/catch: also
 // built as test_xoptional_noexc.
 #include "../xbuffer_receiver.hpp"
-#include "../xbuffer_dump.hpp"
 #include "../xbuffer_fixed_message.hpp"
 #include "../xbuffer_schema_names.hpp"
 #include "../xbuffer_shared_delta.hpp"
@@ -428,7 +427,7 @@ void family() {
     }
 }
 
-void proxies_and_json() {
+void proxies() {
     auto w = world();
     auto root = w.raw().ref<World>();
     auto boss = root.boss();
@@ -478,19 +477,6 @@ void proxies_and_json() {
     CHECK(!held.has_value() && !held.set(3));
     CHECK(w.error() == XErrc::stale);
     w.clear_error();
-
-    auto j = world();
-    j.read([](const World& v) {
-        const std::string s = to_json(v);
-        CHECK(s.find("\"boss\":42") != std::string::npos);
-        CHECK(s.find("{\"id\":0,\"hp\":null,\"nick\":null,\"stat\":null}") != std::string::npos);
-        CHECK(s.find("\"nick\":\"inline\"") != std::string::npos);
-        CHECK(s.find("\"stat\":{\"hp\":5,\"mp\":6}") != std::string::npos);
-        CHECK(s.find("\"xs\":[null,7]") != std::string::npos);
-        CHECK(s.find("\"list\":[11,12]") != std::string::npos);
-        CHECK(s.find("\"flag\":true") != std::string::npos && s.find("\"triple\":[1,2,3]") != std::string::npos);
-        CHECK(s.find("head_") == std::string::npos && s.find("value_") == std::string::npos);
-    });
 }
 
 } // namespace
@@ -502,7 +488,7 @@ int main() {
     reset_delta_compact_clone_relayout();
     fixed_message_and_shared_delta();
     family();
-    proxies_and_json();
+    proxies();
     if (failures) {
         std::fprintf(stderr, "test_xoptional: %d failure(s)\n", failures);
         return 1;

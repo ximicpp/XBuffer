@@ -1,11 +1,11 @@
-// A frozen schema snapshot (tools/schema_freeze output) used by a client: only
-// the snapshot headers and the handshake, no reflection needed. Built in every
-// configuration, so a C++20 field-list build proves that the generated
-// XBUFFER_RECORD lines are complete, and that the client computes the
-// schema_hash and field-name digest the server's lock file recorded.
-#include "schema_freeze/game_v2.hpp"
-#include "schema_freeze/optional_v1.hpp"
-#include "schema_freeze/variant_v1.hpp"
+// A frozen schema snapshot used by a client: only the snapshot headers (written
+// by the schema freeze tool before its removal) and the handshake, no
+// reflection needed. Built in every configuration, so a C++20 field-list build
+// proves that the XBUFFER_RECORD lines are complete, and that the client
+// computes the schema_hash and field-name digest a C++26 build recorded.
+#include "schema_snapshot/game_v2.hpp"
+#include "schema_snapshot/optional_v1.hpp"
+#include "schema_snapshot/variant_v1.hpp"
 #include "../xbuffer_handshake.hpp"
 
 #include <cstdint>
@@ -24,13 +24,13 @@ int failures = 0;
         }                                                                          \
     } while (0)
 
-// The root lines of tests/schema_freeze/schema.lock (written by a C++26 build).
+// The root lines a C++26 build recorded (the former tests/schema_freeze/schema.lock).
 constexpr std::uint64_t v1_hash = 0x3a2d14bca3ed4d8cull, v1_digest = 0x38258b0366f6944eull;
 constexpr std::uint64_t v2_hash = 0x3f97b5b93fc5601full, v2_digest = 0xa731926e9a4a8adeull;
-// The root line of tests/schema_freeze/optional.lock (optional fields).
+// The root line of the former tests/schema_freeze/optional.lock (optional fields).
 static_assert(wire_schema_hash_v<optional_v1::Hero>() == 0x131afd90c1274cd3ull);
 static_assert(schema_name_digest_v<optional_v1::Hero> == 0xa512035205e13e28ull);
-// The root line of tests/schema_freeze/variant.lock (one-of fields, reserves).
+// The root line of the former tests/schema_freeze/variant.lock (one-of fields, reserves).
 static_assert(wire_schema_hash_v<variant_v1::Hero>() == 0x056c6972e37f9821ull);
 static_assert(schema_name_digest_v<variant_v1::Hero> == 0x3aab851118544185ull);
 

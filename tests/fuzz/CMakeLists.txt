@@ -134,6 +134,34 @@ add_test(NAME fuzz_shared_delta_smoke
 set_tests_properties(fuzz_shared_delta_smoke PROPERTIES
     LABELS "fuzz" FIXTURES_REQUIRED fuzz_shared_delta_seeds)
 
+# Schema handshake (xbuffer_handshake.hpp): any bytes as a hello and as an ack,
+# for a program in version 3 of an add-only family. Both backends.
+add_executable(fuzz_schema_handshake fuzz_schema_handshake.cpp)
+configure_xbuffer_target(fuzz_schema_handshake)
+xbuffer_enable_test_assertions(fuzz_schema_handshake)
+target_compile_options(fuzz_schema_handshake PRIVATE -fsanitize=fuzzer)
+target_link_options(fuzz_schema_handshake PRIVATE -fsanitize=fuzzer)
+target_link_libraries(fuzz_schema_handshake PRIVATE ${XBUFFER_FUZZER_LINK_LIBS})
+if(XBUFFER_FUZZ_INJECT_CRASH)
+    target_compile_definitions(fuzz_schema_handshake PRIVATE XBUFFER_FUZZ_INJECT_CRASH)
+endif()
+
+add_executable(fuzz_schema_handshake_seeds fuzz_schema_handshake.cpp)
+configure_xbuffer_target(fuzz_schema_handshake_seeds)
+xbuffer_enable_test_assertions(fuzz_schema_handshake_seeds)
+target_compile_definitions(fuzz_schema_handshake_seeds PRIVATE XBUFFER_FUZZ_SEED_MAIN)
+
+set(XBUFFER_FUZZ_HANDSHAKE_SEEDS "${CMAKE_CURRENT_BINARY_DIR}/seeds/schema_handshake")
+add_test(NAME fuzz_schema_handshake_seeds
+    COMMAND $<TARGET_FILE:fuzz_schema_handshake_seeds> "${XBUFFER_FUZZ_HANDSHAKE_SEEDS}")
+set_tests_properties(fuzz_schema_handshake_seeds PROPERTIES
+    LABELS "fuzz" FIXTURES_SETUP fuzz_schema_handshake_seeds)
+add_test(NAME fuzz_schema_handshake_smoke
+    COMMAND $<TARGET_FILE:fuzz_schema_handshake> -seed=1 -runs=20000 -max_len=8192
+            -rss_limit_mb=2048 -timeout=30 "${XBUFFER_FUZZ_HANDSHAKE_SEEDS}")
+set_tests_properties(fuzz_schema_handshake_smoke PROPERTIES
+    LABELS "fuzz" FIXTURES_REQUIRED fuzz_schema_handshake_seeds)
+
 # XIdIndex (xbuffer_id_index.hpp): any bytes as its table and counter, then any
 # operations; the seeds come from its replay build.
 add_executable(fuzz_id_index fuzz_id_index.cpp)
@@ -152,34 +180,3 @@ add_test(NAME fuzz_id_index_smoke
             -rss_limit_mb=2048 -timeout=30 "${XBUFFER_FUZZ_ID_INDEX_SEEDS}")
 set_tests_properties(fuzz_id_index_smoke PROPERTIES
     LABELS "fuzz" FIXTURES_REQUIRED fuzz_id_index_seeds)
-
-# Schema evolution (xbuffer_evolution.hpp): receive of every lineage version,
-# send to every version, handshake; the first input byte picks the mode.
-# Server side: reflection backend only.
-if(XBUFFER_TESTS_REFLECTION)
-    add_executable(fuzz_schema_evolution fuzz_schema_evolution.cpp)
-    configure_xbuffer_target(fuzz_schema_evolution)
-    xbuffer_enable_test_assertions(fuzz_schema_evolution)
-    target_compile_options(fuzz_schema_evolution PRIVATE -fsanitize=fuzzer)
-    target_link_options(fuzz_schema_evolution PRIVATE -fsanitize=fuzzer)
-    target_link_libraries(fuzz_schema_evolution PRIVATE ${XBUFFER_FUZZER_LINK_LIBS})
-    if(XBUFFER_FUZZ_INJECT_CRASH)
-        target_compile_definitions(fuzz_schema_evolution PRIVATE XBUFFER_FUZZ_INJECT_CRASH)
-    endif()
-
-    add_executable(fuzz_schema_evolution_seeds fuzz_schema_evolution.cpp)
-    configure_xbuffer_target(fuzz_schema_evolution_seeds)
-    xbuffer_enable_test_assertions(fuzz_schema_evolution_seeds)
-    target_compile_definitions(fuzz_schema_evolution_seeds PRIVATE XBUFFER_FUZZ_SEED_MAIN)
-
-    set(XBUFFER_FUZZ_EVOLUTION_SEEDS "${CMAKE_CURRENT_BINARY_DIR}/seeds/schema_evolution")
-    add_test(NAME fuzz_schema_evolution_seeds
-        COMMAND $<TARGET_FILE:fuzz_schema_evolution_seeds> "${XBUFFER_FUZZ_EVOLUTION_SEEDS}")
-    set_tests_properties(fuzz_schema_evolution_seeds PROPERTIES
-        LABELS "fuzz" FIXTURES_SETUP fuzz_schema_evolution_seeds)
-    add_test(NAME fuzz_schema_evolution_smoke
-        COMMAND $<TARGET_FILE:fuzz_schema_evolution> -seed=1 -runs=20000 -max_len=65536
-                -rss_limit_mb=2048 -timeout=30 "${XBUFFER_FUZZ_EVOLUTION_SEEDS}")
-    set_tests_properties(fuzz_schema_evolution_smoke PROPERTIES
-        LABELS "fuzz" FIXTURES_REQUIRED fuzz_schema_evolution_seeds)
-endif()

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Map state demo: self-test, the schema lock check, the three tiers (1 / 100
+# Map state demo: self-test, the three tiers (1 / 100
 # / 10000 units x 500 steps, checks on) in both buffer modes, the --evil
 # online failure-input test in both modes, then summarize.py.
 #
@@ -16,10 +16,10 @@
 # --evil to MAPDEMO_CLIENT_ARGS), MAPDEMO_CLIENT2 / MAPDEMO_CLIENT2_ARGS (a
 # second client in every tier, at the same time; not in the evil run),
 # MAPDEMO_EDITS (run_tier.sh: write-back every Nth normal snapshot, default
-# 10; the evil run sends its own bad write-backs), MAPDEMO_SKIP_SELFTEST=1 (the self-test and schema lock check of the
+# 10; the evil run sends its own bad write-backs), MAPDEMO_SKIP_SELFTEST=1 (the self-test of the
 # servers already ran for these binaries).
 #
-# OUT_ROOT (default ./mapdemo-results) gets selftest/, schema_check/,
+# OUT_ROOT (default ./mapdemo-results) gets selftest/,
 # tier_<N>_<mode>/, evil_<mode>/, RESULT_TABLES.md and summary.json. Exit 0 only when every run
 # and every check passed. Portable to macOS bash 3.2.
 set -u
@@ -49,18 +49,6 @@ if [ "${MAPDEMO_SKIP_SELFTEST:-0}" != 1 ]; then
     RC=$?
     echo "selftest=$RC" > "$OUT_ROOT/selftest/exit_codes.txt"
     echo "selftest: exit $RC"
-    [ "$RC" = 0 ] || FAILED=1
-
-    # The root types still match demo/mapstate/schema.lock: the same
-    # fingerprint as the last frozen version, under field names of its
-    # add-only family (schema_freeze.cpp).
-    echo "== schema lock check"
-    mkdir -p "$OUT_ROOT/schema_check"
-    rm -f "$OUT_ROOT/schema_check"/*
-    "$BIN/mapdemo_schema_freeze" check "$HERE/../schema.lock" > "$OUT_ROOT/schema_check/check.log" 2>&1
-    RC=$?
-    echo "schema_check=$RC" > "$OUT_ROOT/schema_check/exit_codes.txt"
-    echo "schema lock check: exit $RC"
     [ "$RC" = 0 ] || FAILED=1
 fi
 

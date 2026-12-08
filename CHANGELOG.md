@@ -5,6 +5,15 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Removed (experimental, section 9 of the user guide): the JSON dump (`xbuffer_dump.hpp`: `to_json`,
+  `dump_json_into`, `XDumpOptions`), the stored-data converter between generations
+  (`xbuffer_evolution.hpp`: `XBUFFER_SCHEMA_LINEAGE`, `evolve_load_verified`, `evolve`, `evolve_into`,
+  `xevolve` hooks, `evolve_plan`) and the schema freeze tool (`xbuffer_schema_freeze.hpp`). Add-only
+  versions (`XSpare`, `XBUFFER_SCHEMA_FAMILY`) and the handshake stay: SCHEMA_EVOLUTION.md section 6 says
+  how an application converts stored data of an older generation, section 7 how to pin a released
+  version. The handshake keeps its fuzz target (`fuzz_schema_handshake`, both builds), which took over
+  from `fuzz_schema_evolution`; `demo/mapstate` checks its version-1 fingerprints at compile time instead
+  of with the lock tool. Library headers: 35,458 to 33,420 lines.
 - Docs (user guide sections 3, 3.2, 3.4, 3.5 and 5): a buffer on a movable slot, the default for
   `create(n)`, also moves when a container operation through a proxy or an `edit()` entry needs more
   room than the slot has, not only at `grow()`, reload and receive; the guide said container

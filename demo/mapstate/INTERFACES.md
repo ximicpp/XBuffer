@@ -55,9 +55,9 @@ as before.
 Old-version client iteration (10-28, branch `claude/mapdemo-old-client-20261028`
 on the small-message branch, one thread, 3.2 plan M2 item 7; reworked 11-25
 for add-only versions): two schema versions on one A. Version 1 is the
-schema as of the small-message iteration, frozen by `mapdemo_schema_freeze`
-into `include/mapdemo/schema_v1.hpp` (namespace `mapdemo_v1`, generated,
-never edited) and `schema.lock`; since 11-25 its `ViewSnapshot` ends in
+schema as of the small-message iteration, frozen (by the schema freeze tool,
+removed on 2026-12-08) into `include/mapdemo/schema_v1.hpp` (namespace
+`mapdemo_v1`, pinned, never edited); since 11-25 its `ViewSnapshot` ends in
 `XSpare<8> spare`, the bytes a release reserves for later fields. Version 2
 (`schema.hpp`) takes `scene_units` from those bytes and keeps `XSpare<4>`;
 `XBUFFER_SCHEMA_FAMILY(mapdemo::ViewSnapshot, mapdemo_v1::ViewSnapshot)`
@@ -77,8 +77,8 @@ A converted every snapshot for a version-1 client (`XPeerSchemas`,
 `convert_us`); the library no longer converts per peer
 (docs/SCHEMA_EVOLUTION.md). Also from 10-28: client `--first-request-id`,
 three evil cases, A's `schema_versions` check, `run_tier.sh`
-`MAPDEMO_CLIENT2` (two clients at once), `run_e2e.sh` `MAPDEMO_CLIENT2_OF`,
-and the schema lock check in `run_all_tiers.sh`. Step wires and the event
+`MAPDEMO_CLIENT2` (two clients at once) and `run_e2e.sh` `MAPDEMO_CLIENT2_OF`;
+the schema lock check is compile-time since 2026-12-08 (end of `schema.hpp`). Step wires and the event
 stream are unchanged.
 
 | Owner thread | Files |
@@ -86,14 +86,14 @@ stream are unchanged.
 | Common library | `include/mapdemo/rules_impl.hpp`, `src/net.cpp`, `src/metrics.cpp`, `src/checks.cpp` (+ optional `include/mapdemo/checks_impl.hpp`), `src/codec.cpp`, `src/selftest.cpp` |
 | Servers | `src/server_a.cpp`, `src/server_b.cpp` (+ optional `src/server_*.hpp`) |
 | Client | `src/client_main.cpp`, `src/client_core.cpp`, `src/client_core.hpp`, `src/client_offline.cpp`, `src/client_gui.cpp` |
-| Integration | `CMakeLists.txt`, top-level `CMakeLists.txt` hook, `README.md`, `tools/*`, `.github/workflows/*` demo job, `RESULT.md`, Mac step files, `dict/*.xozd`, `src/schema_freeze.cpp`, `schema.lock` and `include/mapdemo/schema_v1.hpp` (both written by `mapdemo_schema_freeze freeze`), `include_v1/` |
+| Integration | `CMakeLists.txt`, top-level `CMakeLists.txt` hook, `README.md`, `tools/*`, `.github/workflows/*` demo job, `RESULT.md`, Mac step files, `dict/*.xozd`, `include/mapdemo/schema_v1.hpp`, `include_v1/` |
 
 Frozen headers (`schema.hpp`, `std_model.hpp`, `rules.hpp`, `net.hpp`,
 `handshake.hpp`, `metrics.hpp`, `checks.hpp`, `codec.hpp`, `result.hpp`) change only with a note to every demo thread
 (through the coordinator); additive helpers are fine. A change to a root
-type in `schema.hpp` is a new schema version: freeze the released one first
-(section 2) and only add fields in its `XSpare` bytes, declared with
-`XBUFFER_SCHEMA_FAMILY`, so `mapdemo_schema_freeze check` keeps passing and
+type in `schema.hpp` is a new schema version: copy the released one into a
+pinned `schema_v<N>.hpp` first (README.md "Schema versions") and only add fields in its `XSpare` bytes, declared with
+`XBUFFER_SCHEMA_FAMILY`, so the checks at the end of `schema.hpp` keep passing and
 clients of the released version keep working. Any other change starts a new
 generation, which A refuses to clients of the old one.
 
@@ -117,12 +117,6 @@ needs it to run), then `rules_impl.hpp`, `metrics.cpp`, `checks.cpp`, `selftest.
   sources compiled against `include_v1/mapdemo/schema.hpp`, which takes the
   types from the frozen `schema_v1.hpp` and keeps version 1's constants.
   Code that differs between versions tests `MAPDEMO_SCHEMA_VERSION`.
-- `mapdemo_schema_freeze` (built with the servers, C++26): `freeze VERSION
-  NAMESPACE HEADER LOCK`, run from `include/` at a release, writes the
-  snapshot header and the lock entry; `check LOCK` fails when a root type
-  has another fingerprint than the last frozen version without declaring a
-  family or a new generation, or keeps the fingerprint under field names of
-  no version of its family.
 - zstd 1.5.7 is built from its release tarball (SHA-256 pinned;
   `-DMAPDEMO_ZSTD_URL=<local copy>` builds offline; `-DMAPDEMO_WITH_ZSTD=OFF`
   leaves dense and compact only, and the raw event encoding).
@@ -152,7 +146,6 @@ mapdemo_client --self-check [--csv-dir DIR]
 mapdemo_client --replay CORPUS_DIR [--buffers reuse|fresh] [--csv-dir DIR]
 mapdemo_client_v1 (the same options; schema version 1)
 mapdemo_selftest [--csv-dir DIR]
-mapdemo_schema_freeze freeze VERSION NAMESPACE HEADER LOCK | check LOCK
 ```
 
 - Client `--first-request-id` (default 1): the first `ViewRequest` id, so a
@@ -459,5 +452,5 @@ them per request id.
 | Client | headless sampling and `--evil` pass against A; window client builds on the Mac and shows units moving, state changes and other areas after a drag (screenshots) |
 | Integration | `tools/run_all_tiers.sh` runs the three tiers + `--evil` and `tools/summarize.py` writes the result tables; local validation (GitHub CI is not used); Mac step file; `RESULT.md`; PR to next_cpp26 |
 | Write-back (10-28) | with `--edits 10` on both clients of every tier: each client's edits are acknowledged, A's `a_edits.csv` equals the senders' rows (wire bytes, wire digest, content digest), every `Forward` arrives at the other client with A's rebuilt bytes and the sender's content; `--evil` refuses the three bad write-backs; `mapdemo_selftest` `writeback` and client `--self-check` `edit_round_trip` pass |
-| Old-version client (10-28) | `mapdemo_client_v1` passes the three tiers on every client target while the version-2 client of the same target is connected to the same A (`MAPDEMO_CLIENT2_OF`), both PASS; it replays a version-1 corpus; its evil run refuses the renamed schema and the other generation; `mapdemo_schema_freeze check` passes |
+| Old-version client (10-28) | `mapdemo_client_v1` passes the three tiers on every client target while the version-2 client of the same target is connected to the same A (`MAPDEMO_CLIENT2_OF`), both PASS; it replays a version-1 corpus; its evil run refuses the renamed schema and the other generation |
 | End to end (10-27) | `tools/run_e2e.sh` passes for every client target (Linux, Windows MinGW and MSVC, Android emulator, iOS Simulator): self-check, replay of one corpus, the three tiers with `--encoding cycle`, evil; `tools/e2e_report.py` writes `E2E_RESULT.md` |
