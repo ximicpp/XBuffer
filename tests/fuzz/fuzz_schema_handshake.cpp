@@ -79,7 +79,7 @@ extern "C" int XBufferFuzzWriteSeeds(const char* dir) {
     const int n = write_handshake_seeds(dir);
     // Every seed must pass the harness itself.
     for (const auto& entry : std::filesystem::directory_iterator(dir)) {
-        std::FILE* f = std::fopen(entry.path().c_str(), "rb");
+        std::FILE* f = std::fopen(entry.path().string().c_str(), "rb");
         std::string bytes;
         for (int c; f && (c = std::fgetc(f)) != EOF;) bytes.push_back(char(c));
         if (f) std::fclose(f);
