@@ -2166,9 +2166,9 @@ namespace xbuffer {
         }
 
         // The extent table, when present, is already in the destination. Out
-        // of line: inlined into write_wire, its only caller, it stops inlining
-        // WireCopier::copy (GCC 16: formal.emit_after +880 Ir).
-        XBUFFER_DETAIL_NOINLINE inline std::size_t write_wire_body(char* out, XWireHeader header, const char* image,
+        // of line on GCC: inlined into write_wire, its only caller, it stops
+        // inlining WireCopier::copy (GCC 16: formal.emit_after +880 Ir).
+        XBUFFER_DETAIL_NOINLINE_GCC std::size_t write_wire_body(char* out, XWireHeader header, const char* image,
                                            std::size_t extents, [[maybe_unused]] std::size_t stored) noexcept {
             const auto used = static_cast<std::size_t>(header.used_bytes);
             char* at = out + sizeof(XWireHeader);
