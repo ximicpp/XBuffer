@@ -157,6 +157,25 @@ struct XIx {
     }
     void rebuild(const XShard&) {}  // comes with the snapshot
     std::size_t bytes() const { return 0; }  // in the buffer
+
+    // The quote path through a lookup handle, taken at the start of each
+    // edit: the contract index does not change during the session, and the
+    // payload does not move inside an edit (a book message that grows the
+    // buffer included).
+    XIdIndex::Finder contracts_finder;
+    Quote* quotes_at = nullptr;
+    std::uint32_t quotes_n = 0;
+    void begin(XShard& s) {
+        contracts_finder = s.contracts.finder();
+        quotes_at = s.quotes.data();
+        quotes_n = s.quotes.size();
+    }
+    [[gnu::always_inline]] std::uint32_t quote_fast(std::uint64_t id) const {
+        return contracts_finder.find(id, [q = quotes_at, n = quotes_n](std::uint32_t r) {
+            return r < n ? q[r].contract : XIdIndex::no_id;
+        });
+    }
+    [[gnu::always_inline]] Quote& quote_ref(XShard&, std::uint32_t qi) const { return quotes_at[qi]; }
 };
 
 // The hand-written pool's hash (pool.hpp's IdIndex: key and value per
@@ -276,10 +295,23 @@ struct Applier {
     // as xpool.hpp does) or leave it to the caller, once per period (false).
     bool touch_seq = true;
 
+    // Before a run of messages (the XBuffer form takes its lookup handle).
+    void begin(S& s) {
+        if constexpr (requires { ix.begin(s); }) ix.begin(s);
+    }
+
     template <class T = NoTouch>
     [[gnu::always_inline]] void apply(S& s, const Msg& m, const T& touch = {}) {
-        const std::uint32_t qi = ix.quote(s, m.contract);
-        Quote& q = s.quotes.data()[qi];
+        std::uint32_t qi;
+        Quote* qp;
+        if constexpr (requires { ix.quote_fast(m.contract); }) {
+            qi = ix.quote_fast(m.contract);
+            qp = &ix.quote_ref(s, qi);
+        } else {
+            qi = ix.quote(s, m.contract);
+            qp = &s.quotes.data()[qi];
+        }
+        Quote& q = *qp;
         switch (m.action) {
         case 'Q':
             q.bid_px = m.px;
@@ -294,14 +326,14 @@ struct Applier {
         default:
             apply_book(s, std::uint32_t(q.book), m, touch);
             if (m.action == 'F') {
-                q.last_px = m.px;
-                q.volume += m.qty;
+                qp->last_px = m.px;
+                qp->volume += m.qty;
             }
             break;
         }
-        q.seq = m.seq;
-        q.ts = m.ts;
-        touch(q);
+        qp->seq = m.seq;
+        qp->ts = m.ts;
+        touch(*qp);
         s.seq = m.seq;
         if constexpr (!std::is_same_v<T, NoTouch>) {
             if (touch_seq) touch.bytes(&s.seq, sizeof s.seq);

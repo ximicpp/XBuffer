@@ -141,6 +141,7 @@ inline Opened open_x(const Stream& st, XBuffer<XShard>& buf, Applier<XShard, XIx
     }
     t0 = std::chrono::steady_clock::now();
     if (!buf.edit([&](XShard& s) {
+            ap.begin(s);
             for (std::size_t i = 0; i < st.seed_end; ++i) ap.apply(s, st.msgs[i]);
         }))
         std::abort();
@@ -154,6 +155,7 @@ inline Opened open_std(const Stream& st, StdShard& s, Applier<StdShard, StdIx>& 
     size_for_the_day(s, ap.ix, st);
     o.size_ns = ns_since(t0);
     t0 = std::chrono::steady_clock::now();
+    ap.begin(s);
     for (std::size_t i = 0; i < st.seed_end; ++i) ap.apply(s, st.msgs[i]);
     o.seed_ns = ns_since(t0);
     return o;
@@ -268,6 +270,7 @@ inline int run_replay(const Args& a) {
             bool ok = false;
             win.time([&] {
                 ok = buf.edit([&](XShard& s) {
+                    ap.begin(s);
                     for (std::size_t i = b; i < e; ++i) ap.apply(s, st.msgs[i]);
                 });
             });
@@ -286,6 +289,7 @@ inline int run_replay(const Args& a) {
         for_periods(st, 0, np, [&](std::size_t b, std::size_t e) {
             const auto t0 = std::chrono::steady_clock::now();
             win.time([&] {
+                ap.begin(s);
                 for (std::size_t i = b; i < e; ++i) ap.apply(s, st.msgs[i]);
             });
             period.add(ns_since(t0));
@@ -338,6 +342,7 @@ inline int run_snapshot(const Args& a) {
         Applier<XShard, XIx> ap;
         open_x(st, server, ap, initial_bytes(a, st));
         if (!server.edit([&](XShard& s) {
+                ap.begin(s);
                 for (std::size_t i = st.seed_end; i < st.period_begin[at]; ++i) ap.apply(s, st.msgs[i]);
             }))
             std::abort();
@@ -383,6 +388,7 @@ inline int run_snapshot(const Args& a) {
         StdShard server;
         Applier<StdShard, StdIx> ap;
         open_std(st, server, ap);
+        ap.begin(server);
         for (std::size_t i = st.seed_end; i < st.period_begin[at]; ++i) ap.apply(server, st.msgs[i]);
         ds = digest(server);
         probe_px_server = server.quotes[ap.ix.quote(server, probe_id)].bid_px;
@@ -489,6 +495,7 @@ inline int run_delta(const Args& a) {
         r_apply.time([&] {
             ok = rep.edit([&](XShard& s) {
                 const BufTouch<XBuffer<XShard>> touch{&rep};
+                ap.begin(s);
                 for (std::size_t i = b; i < e; ++i) ap.apply(s, st.msgs[i], touch);
                 if (!ap.touch_seq) touch.bytes(&s.seq, sizeof s.seq);
             });
@@ -554,6 +561,7 @@ inline int run_rss(const Args& a) {
         const Mem sized = Mem::now();
         const std::size_t size_open = bufs[s].get_size();
         if (!bufs[s].edit([&](XShard& x) {
+                ap.begin(x);
                 for (std::size_t i = 0; i < st->seed_end; ++i) ap.apply(x, st->msgs[i]);
             }))
             std::abort();
@@ -561,6 +569,7 @@ inline int run_rss(const Args& a) {
         const long f0 = Usage::now().minflt;
         for_periods(*st, 0, st->periods(), [&](std::size_t b, std::size_t e) {
             if (!bufs[s].edit([&](XShard& x) {
+                    ap.begin(x);
                     for (std::size_t i = b; i < e; ++i) ap.apply(x, st->msgs[i]);
                 }))
                 std::abort();
@@ -620,6 +629,7 @@ inline int run_clone(const Args& a) {
             const long f0 = Usage::now().minflt;
             const auto t0 = std::chrono::steady_clock::now();
             if (!rep.edit([&](XShard& s) {
+                    ap.begin(s);
                     for (std::size_t i = b; i < e; ++i) ap.apply(s, st.msgs[i]);
                 }))
                 std::abort();

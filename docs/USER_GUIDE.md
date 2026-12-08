@@ -1337,6 +1337,24 @@ buf.edit([&](Market& m) {
   id is not it. That makes it the filter's answer for a position that cannot hold the id. Only
   `find`'s `key_of` and erase's `holds` may filter; erase's `key_of` must not, since it places the
   entries that move back by their ids (a filtered one corrupts the table).
+- **A lookup handle (experimental).** `XIdIndex::Finder f = index.finder();` takes the table's
+  address, length and mask once, for a run of lookups while the index does not change, such as a
+  period's quote lookups in a table of contract ids the session does not add or remove:
+  `f.find(id, key_of)` answers as `find` does, in fewer instructions (it checks no length and no
+  `no_id`, and its probe does not count its steps). It has two preconditions that `find` does not:
+  - The id is not `no_id`, as for `insert`. Only a `key_of` that answers `no_id` for some position
+    (another book's, as above) could then return a wrong position. An id taken from an outside
+    message is checked against its range before the lookup.
+  - The table has an empty entry. Every table the index writes keeps one (inserts stop at 7/8 load,
+    and a buffer out of room never takes the last one), and so does what a delta, a compact load or
+    a clone brings from it. Content from a link that is not trusted is rebuilt first (`rebuild`), as
+    above: a table without an empty entry would never end the probe.
+
+  A handle is valid until the index changes (`insert`, `try_insert`, `erase`, `reserve`, `rebuild`,
+  `clear`, a delta applied to the buffer) or the payload moves, which it never does inside one
+  `edit()` (section 3.5); take a new one after. Debug builds
+  assert both preconditions, a bound on the probe's steps, and that the table has not moved or
+  changed length since `finder()`. A default-constructed `Finder` finds nothing.
 - **Deltas.** The index touches what it writes (one entry and the counter for an insert, the run
   that moved for an erase, the whole table for a growth), so `touched_only` deltas
   ([DELTA_SYNC.md](DELTA_SYNC.md)) carry it without touches of yours; the pool records you change
