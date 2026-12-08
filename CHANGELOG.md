@@ -6,10 +6,11 @@ of this file and in the pull requests.
 ## Unreleased
 
 - Portable hosts, opt-in (`XBUFFER_PORTABLE=1`, CMake `-DXBUFFER_PORTABLE=ON`;
-  [contrib/portable](contrib/portable/README.md)). 32-bit little-endian hosts (Android armeabi-v7a,
-  Linux armhf, Windows x86, MinGW i686) use the library as it is: the image never depended on the
-  pointer width; four places that assumed a 64-bit `size_t` are fixed, and 32-bit targets default to a
-  16 MiB maximum and 4 MiB relocation steps. Big-endian hosts (IBM Z s390x) keep images in host order
+  [contrib/portable](contrib/portable/README.md)). 32-bit little-endian hosts use the library as it
+  is: the image never depended on the pointer width; four places that assumed a 64-bit `size_t` are
+  fixed, and 32-bit targets default to a 16 MiB maximum and 4 MiB relocation steps. Linux armhf and
+  MinGW i686 are checked by validation columns; Android armeabi-v7a and Windows x86 with MSVC or
+  clang-cl are unchecked and follow the same ABI rules. Big-endian hosts (IBM Z s390x) keep images in host order
   and convert at the boundary with `contrib/portable/xbuffer_portable.hpp` (`portable::to_host`,
   `to_wire`, `try_load`, `try_save_verified`, `try_save_compact`, `densify`, `peek_wire_fingerprint`
   and the schema handshake): the wire stays little-endian and byte-identical to a little-endian
