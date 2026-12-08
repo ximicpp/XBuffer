@@ -25,7 +25,9 @@ The image is one storage region (a slot or a VM reservation). It starts with a
 | 32 | `free_dir` | u32 | offset of the free directory, 0 for none |
 | 36 | `free_bytes` | u32 | bytes in free blocks (the directory block excluded) |
 
-All fields are little-endian. Creating the root (`XBuffer<T>::create`) writes T's fingerprint
+All fields are little-endian. (A big-endian host, built with `XBUFFER_PORTABLE=1`, keeps its images in
+host order in memory and converts every wire it sends or receives:
+[contrib/portable](../contrib/portable/README.md). The wire is the same.) Creating the root (`XBuffer<T>::create`) writes T's fingerprint
 (`schema_hash`, `root_type_id`); a load, a clone or a key delta brings the sender's.
 
 **Root.** The root object is the first block, at offset 40. An image has a root
@@ -58,13 +60,14 @@ a string's, but a type that int and unsigned element stores cannot alias, so a
 0..10 instead of a block:
 
 - Bit 31 of `capacity_` (head byte 11) marks the inline form. A heap capacity is
-  below 2^31, so it never sets this bit.
+  below 2^31, so it never sets this bit. A string's `capacity_` is little-endian
+  in memory on every host, so an inline string is the same 12 bytes everywhere.
 - Bits 24..30 hold the length.
 - The byte after the last character and every unused inline byte are 0.
 
 **Owner by address.** A head does not name the image it belongs to; that is
 the image it lies in. `detail::OwnerMap` keeps one byte per 4 MiB granule of
-the 48-bit address space: 0 for no XBuffer region, otherwise bit 7 is set and
+the 48-bit address space (32-bit on a 32-bit host): 0 for no XBuffer region, otherwise bit 7 is set and
 bits 0..5 give k, the region's alignment exponent. Every region (a slot, or a
 VM mapping) starts at a 2^k boundary with the 64-byte host header, and its
 image of at most 2^k bytes follows, so the image base of an image address

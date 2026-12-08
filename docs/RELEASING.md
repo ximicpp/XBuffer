@@ -131,7 +131,11 @@ and the schema version-1 clients over TCP, every tier in both buffer modes and t
 [demo/mapstate](../demo/mapstate/README.md)), the whole C++20/C++23 matrix and all client columns to
 the PR tier.
 Every step must pass; the Ir gates are judged per section 2. Client columns reported "not run" (no
-toolchain) are stated in the release PR. Paste `REPORT.md` into the release PR. Run it in parallel with
+toolchain) are stated in the release PR. The portable columns (`mingw-i686-c++20`, `armhf-c++20`,
+`s390x-c++20`, [contrib/portable](../contrib/portable/README.md)) have no other check, so a missing
+toolchain fails them instead: `apt-get install g++-mingw-w64-i686-posix g++-arm-linux-gnueabihf
+g++-s390x-linux-gnu qemu-user-static`, and `wine32:i386` (after `dpkg --add-architecture i386`) with a
+wine prefix made after it. Paste `REPORT.md` into the release PR. Run it in parallel with
 section 3.1.
 
 ### 3.1 Pre-release fuzzing (K4)

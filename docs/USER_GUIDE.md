@@ -104,7 +104,9 @@ XBUFFER_RECORD_DERIVED(Player, (Entity), level, items)   // bases in parentheses
 ### 2.2 Portable scalars
 
 To exchange data between Linux, Windows, Android, iOS and macOS (all 64-bit little-endian), use
-only the types in the left column in a schema.
+only the types in the left column in a schema. 32-bit little-endian and big-endian hosts take part
+through the opt-in `XBUFFER_PORTABLE` build ([contrib/portable](../contrib/portable/README.md)); a
+big-endian host converts each wire at the boundary and has no delta sync.
 
 | Use | Do not use | Why |
 | --- | --- | --- |
