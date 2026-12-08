@@ -64,12 +64,13 @@ in internal-4.2.0 (details in [CLIENT_TARGETS.md](CLIENT_TARGETS.md)):
    client prompts for an update, and the connection closes. Release such a change with the clients, or
    run the old and the new service side by side until the old clients are gone. Nothing converts
    messages per peer.
-3. **Stored data of an older generation** loads once through `XBUFFER_SCHEMA_LINEAGE` and
-   `evolve_load_verified` and is saved in the new generation; keep a backup of the old images until then.
+3. **Stored data of an older generation** is converted by the application: load it with the old
+   generation's types, write the new ones, save; keep a backup of the old images until then
+   ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md) section 6).
 
-At release, freeze the current version with `schema_freeze freeze` and put `schema_freeze check` in
-CTest, to catch renaming fields without a layout change, or a fingerprint change declared neither as an
-added field nor as a new generation.
+At release, pin the current version in a snapshot header and compare the working root types with it at
+compile time ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md) section 7), to catch renaming fields without a
+layout change, or a fingerprint change declared neither as an added field nor as a new generation.
 
 ## 3. Build consistency
 

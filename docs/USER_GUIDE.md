@@ -198,7 +198,6 @@ u.nick.reset();                    // absent; the string's block is freed
   (the value's proxy; it never changes the state), `emplace()` and `emplace(v)` (they return the value's
   proxy), `set(v)`, `= v` and `reset()`. A proxy that names nothing reads absent and records its writes
   as misses, as other proxies do.
-- **JSON** (section 9): `null` when absent, otherwise the value.
 - **Schema evolution.** An `XOptional` of a type without containers can be taken from `XSpare`
   bytes: zero bytes are an absent optional ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md), section 3).
 
@@ -256,12 +255,9 @@ e.what.reset();                          // empty
 - **Proxies** (section 3.5): the field's proxy has `index()`, `empty()`, `holds<T>()`, `get<T>()` (the
   alternative's proxy, or one that names nothing when T is not held, like a missing map key),
   `emplace<T>(args...)` (returns the alternative's proxy) and `reset()`.
-- **JSON** (section 9): `null` when empty, `{"index":i,"value":...}` when held, `{"index":i}` when
-  unknown.
 - **Schema evolution.** Alternatives can be appended in a later version of a family, and an `XVariant`
-  can be taken from `XSpare` bytes (zero bytes are empty). Across generations, `evolve` converts it
-  alternative by alternative, by position, and the freeze tool writes it with its alternatives and
-  reserves ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md), sections 6 and 7).
+  can be taken from `XSpare` bytes (zero bytes are empty); a pinned snapshot of a released version
+  lists its alternatives and reserves ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md), sections 3 and 7).
 
 ## 3. Building and modifying
 
@@ -956,8 +952,8 @@ its type. One change keeps the identity: a field added in bytes the previous ver
 `XSpare<N>`, declared with `XBUFFER_SCHEMA_FAMILY`; old and new programs then read each other's data as
 it is, in both directions. Any other change (removing, reordering, renaming or retyping a field, a
 field outside reserved bytes) is a new generation and needs both ends updated together: the handshake
-refuses a peer of another generation, and stored data of an older one loads through a lineage, an
-add-on (section 9, [SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md)). Pin shared types with
+refuses a peer of another generation, and the application converts stored data of an older one
+([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md) section 6). Pin shared types with
 `XBUFFER_PIN_SCHEMA` ([SCHEMA_PINS.md](SCHEMA_PINS.md)) so a compiler that lays one out differently
 fails to compile.
 
@@ -1113,9 +1109,7 @@ above. They are experimental: they may change or go in any 2.x release (section 
 | Add-on | Header or interface | Page |
 | --- | --- | --- |
 | Viewport publisher: the sender side of shared deltas | `xbuffer_shared_publisher.hpp` (the `xsync` classes) | [SHARED_DELTA.md](SHARED_DELTA.md) |
-| Stored data of older generations, and the freeze tool | `xbuffer_evolution.hpp` (lineage, `evolve`, `evolve_load_verified`), `xbuffer_schema_freeze.hpp` | [SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md) |
 | Fixed-size messages, sent as their own bytes | `xbuffer_fixed_message.hpp` | [FIXED_MESSAGE.md](FIXED_MESSAGE.md) |
-| JSON diagnostics | `xbuffer_dump.hpp` | below |
 | Storage tuning | `XBufferPool`, `XStorage`, `SLOT_MAX`, `trim_slot_storage()`, `slot_storage_stats()`, and on `XBuffer<T>`: `reserved_bytes()`, `accessible_bytes()`, `reclaim_tail_pages()`, `prefault()` | below, section 3.4 |
 | Two sender options | `XWireEmission::zero_runs`; the composing `save_compact_into(out, options, xassign(...)...)` | below |
 | Compact wires into caller storage | `save_compact_into(std::span<char>, options, xassign(...)...)`, `save_compact_at(out, offset, options, xassign(...)...)` and their `try_` forms | below, [BUFFER_REUSE.md](BUFFER_REUSE.md) |
@@ -1150,28 +1144,10 @@ the four-argument form refuses a state used with a target other than the one its
 to (a state copied or moved with its target needs nothing; `unbind()` covers a target moved on its
 own): [SHARED_DELTA.md](SHARED_DELTA.md), "Receiving many streams on a worker".
 
-**Stored data of older generations.** Add-only versions of one family need no conversion (K10).
-Data saved by an older generation converts once on load through a lineage, and the freeze tool
-writes the field list of a generation that is about to change: [SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md).
-
 **Fixed-size messages.** A type with only scalars, enums, arrays and records made of them, no arena
 container and no implicit padding needs no arena, root or wire header: it is sent and received as
 its own bytes, one record or a batch, with no copy on the receiving side:
 [FIXED_MESSAGE.md](FIXED_MESSAGE.md).
-
-**JSON diagnostics.** For human-readable logging and offline wire inspection, with field lists or
-reflection, with or without exceptions:
-
-```cpp
-#include "xbuffer_dump.hpp"
-
-std::string json = to_json(profile, XDumpOptions{.indent = 2, .max_elements = 16});
-std::string hdr  = dump_wire_header_json(wire);   // safe 40-byte header summary without touching payload
-```
-
-`to_json` formats scalars, enums (underlying integer), `XString` (JSON-escaped), `XVector`, `XSet`,
-`XMap`, `XOptional`, `XVariant`, fixed arrays and nested/derived records; non-finite floats serialize
-as `null`. `dump_json_into` appends into a caller-owned `std::string`.
 
 **Storage tuning.** Small messages with Explicit growth (the default) land on slots (section 3.4)
 and need no system call per buffer. A VM-backed buffer (Automatic growth with a large limit)

@@ -264,4 +264,4 @@ player.save_verified_into(out);
 - [DELTA_SYNC.md](DELTA_SYNC.md), [SHARED_DELTA.md](SHARED_DELTA.md): format, checks and guarantees of
   the two kinds of delta.
 - [SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md): the handshake, adding fields in reserved bytes so old and
-  new versions keep talking, and loading stored data of an older generation.
+  new versions keep talking, and pinning a released version.

@@ -3,7 +3,7 @@
 // here changes every wire; coordinate with all demo threads first.
 //
 // This is version 2 of the schema. Version 1 is frozen in schema_v1.hpp
-// (tools: src/schema_freeze.cpp, lock file ../../schema.lock), and
+// (written by the schema freeze tool before its removal, pinned there), and
 // mapdemo_client_v1 is a client built from that snapshot
 // (include_v1/mapdemo/schema.hpp). Version 2 only added a field, in bytes
 // version 1 reserved (ViewSnapshot::scene_units, from XSpare): the two
@@ -11,11 +11,12 @@
 // file), with one fingerprint and the same bytes, so A sends a version-1
 // client the very wire it sends any other, deltas included. Any other change
 // to a root type's layout starts a new generation, which A refuses at the
-// handshake; `mapdemo_schema_freeze check` fails on one that is not declared.
+// handshake; the checks at the end of this file fail the build on one.
 #pragma once
 #include <cstddef>
 #include <cstdint>
 #include "xbuffer.hpp"
+#include "xbuffer_schema_names.hpp"
 #include "mapdemo/schema_v1.hpp"
 
 // The schema version these headers describe; code the version-1 client
@@ -204,3 +205,27 @@ static_assert(xbuffer::detail::shift_relocate_supported<mapdemo::UnitState>());
 // version 1's fingerprint, and the handshake knows the field names of both,
 // so a version-1 client and A (version 2) answer each other `same`.
 XBUFFER_SCHEMA_FAMILY(mapdemo::ViewSnapshot, mapdemo_v1::ViewSnapshot)
+
+// The other root types are those of version 1: the same fingerprint (layout
+// and name) and the same field names, so the handshake answers `same` and a
+// version-1 client reads every wire. A change to one fails the build here;
+// declare it as the next version of an add-only family instead (or start a
+// new generation on purpose and change these lines).
+#define MAPDEMO_SAME_AS_V1(T)                                                                   \
+    static_assert(::xbuffer::wire_schema_hash_v<mapdemo::T>() ==                                \
+                      ::xbuffer::wire_schema_hash_v<mapdemo_v1::T>() &&                         \
+                  ::xbuffer::wire_root_type_id_v<mapdemo::T>() ==                               \
+                      ::xbuffer::wire_root_type_id_v<mapdemo_v1::T>() &&                        \
+                  ::xbuffer::schema_name_digest_v<mapdemo::T> ==                                \
+                      ::xbuffer::schema_name_digest_v<mapdemo_v1::T>,                           \
+                  #T " is no longer version 1's: same layout, name and field names expected")
+MAPDEMO_SAME_AS_V1(MapCatalog);
+MAPDEMO_SAME_AS_V1(UnitStateBatch);
+MAPDEMO_SAME_AS_V1(ViewRequest);
+MAPDEMO_SAME_AS_V1(UnitEvent);
+#undef MAPDEMO_SAME_AS_V1
+static_assert(::xbuffer::wire_schema_hash_v<mapdemo::ViewSnapshot>() ==
+                  ::xbuffer::wire_schema_hash_v<mapdemo_v1::ViewSnapshot>() &&
+              ::xbuffer::wire_root_type_id_v<mapdemo::ViewSnapshot>() ==
+                  ::xbuffer::wire_root_type_id_v<mapdemo_v1::ViewSnapshot>(),
+              "ViewSnapshot is no longer in version 1's family fingerprint");

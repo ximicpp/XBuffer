@@ -118,11 +118,6 @@ if(NOT MAPDEMO_CLIENT_ONLY)
     mapdemo_executable(mapdemo_b mapdemo_common src/server_b.cpp)
     mapdemo_executable(mapdemo_a mapdemo_common src/server_a.cpp)
     mapdemo_executable(mapdemo_selftest mapdemo_common src/selftest.cpp)
-    # Server side only (reflection): freeze a schema version, check the lock.
-    # The field-list builds (C++20/C++23, or the describe backend) have no tool.
-    if(XBUFFER_CXX_STANDARD STREQUAL "26" AND NOT XBUFFER_SCHEMA_BACKEND STREQUAL "describe")
-        mapdemo_executable(mapdemo_schema_freeze mapdemo_common src/schema_freeze.cpp)
-    endif()
 endif()
 
 # Window client: raylib 5.5 (commit c1ab645ca298a2801097931d1079b10ff7eb9df8),

@@ -89,9 +89,9 @@ minimum and stay C++17. Do not apply full-library settings globally.
   UPPER_SNAKE_CASE constants.
 - Library namespace `xbuffer`; TypeLayout APIs live in
   `boost::typelayout`.
-- `XBUFFER_RECORD`, `XBUFFER_REGISTER_SCHEMA_NAME`, `XBUFFER_ORDINARY_RECORDS`,
-  `XBUFFER_SCHEMA_FAMILY` and `XBUFFER_SCHEMA_LINEAGE` must be used at
-  global scope; inside a namespace they fail a `static_assert`.
+- `XBUFFER_RECORD`, `XBUFFER_REGISTER_SCHEMA_NAME`, `XBUFFER_ORDINARY_RECORDS`
+  and `XBUFFER_SCHEMA_FAMILY` must be used at global scope; inside a
+  namespace they fail a `static_assert`.
 - English only: documents, comments, strings and tool output. No CJK
   characters in tracked text files (they get garbled under other code pages);
   test data that needs such bytes writes them as escapes. `tools/check_no_cjk.py`

@@ -46,7 +46,7 @@ folder (`slg-demo-20261022/MAP_DEMO_DESIGN_20261022.md`). Results:
 | Path | Contents |
 | --- | --- |
 | `include/mapdemo/schema.hpp` | XBuffer types (`UnitStateBatch`, `ViewSnapshot`, `MapCatalog`, ...), receive caps, no-padding asserts; schema version 2, declared the next version of version 1 (`XBUFFER_SCHEMA_FAMILY`) |
-| `include/mapdemo/schema_v1.hpp`, `schema.lock` | schema version 1 as frozen by `mapdemo_schema_freeze` (namespace `mapdemo_v1`; generated, never edited) and the lock the check compares against |
+| `include/mapdemo/schema_v1.hpp` | schema version 1 as frozen at its release (namespace `mapdemo_v1`; pinned with `XBUFFER_PIN_SCHEMA`, never edited); `schema.hpp` checks at compile time that version 2 keeps its fingerprint |
 | `include_v1/mapdemo/schema.hpp` | the version-1 schema header for `mapdemo_client_v1`: the frozen types under their usual names, version 1's constants |
 | `include/mapdemo/handshake.hpp` | the client's Hello and ack reading, on both ends |
 | `include/mapdemo/schema_probes.hpp` | types for the evil handshake cases: a renamed field, another generation |
@@ -63,7 +63,6 @@ folder (`slg-demo-20261022/MAP_DEMO_DESIGN_20261022.md`). Results:
 | `src/client_core.*`, `src/client_main.cpp`, `src/client_gui.cpp` | client network, snapshot holder, headless sampling, `--evil`, raylib window |
 | `src/client_offline.cpp` | client `--self-check` (no network: every encoding verifies, refusal cases refused) and `--replay` (a snapshot corpus written by A, checked against A's digests) |
 | `src/selftest.cpp` | allocation / free / reuse across save + load and reload, both buffer modes byte for byte, independent output, failure inputs, rect rule, handshake verdicts and the version-1 conversion |
-| `src/schema_freeze.cpp` | `mapdemo_schema_freeze`: `freeze` a release, `check` the lock (run by `run_all_tiers.sh`) |
 | `tools/run_tier.sh`, `tools/run_all_tiers.sh`, `tools/summarize.py` | one tier, all tiers + evil in both modes, result tables, cross-run digest comparison |
 | `tools/run_e2e.sh`, `tools/e2e_report.py` | one Linux A/B against several client builds (native, wine, qemu, emulator): self-check, corpus replay, tiers, evil; `E2E_RESULT.md` |
 
@@ -71,8 +70,8 @@ folder (`slg-demo-20261022/MAP_DEMO_DESIGN_20261022.md`). Results:
 
 The demo is off by default; it needs the same toolchain as the library.
 
-C++20 and C++23 builds can run the servers, clients and self-test. The schema lock tool
-(`mapdemo_schema_freeze`) and the complete `run_all_tiers.sh` check need a C++26 reflection build.
+C++20, C++23 and C++26 builds can run the servers, clients, self-test and the complete
+`run_all_tiers.sh` check.
 
 **Linux, GCC 16 (Docker; the project's local validation)**
 
@@ -180,7 +179,7 @@ Automatic checks and the three tiers (no window, same types and network path):
 demo/mapstate/tools/run_all_tiers.sh build-demo/bin/Release mapdemo-results
 ```
 
-This runs `mapdemo_selftest` and `mapdemo_schema_freeze check`, then 1, 100 and 10000 units x 500 steps (seed 1,
+This runs `mapdemo_selftest`, then 1, 100 and 10000 units x 500 steps (seed 1,
 A and the headless client with `--check`) in both buffer modes, then the
 `--evil` online failure-input run (100 units, 200 steps) in both modes, each on
 its own port pair, and finally `tools/summarize.py`. Output:
@@ -214,7 +213,7 @@ metrics in `reuse`); write-back (below): every edit and every forward equal
 by digest. Across tiers: `fresh` and `reuse` with the same unit
 count send identical step wires over at least 500 common ticks; with
 `--compare`, every tier matches the other run. Self-test: exit 0, every row
-passing; the schema lock check exits 0. Evil: all three processes exit 0, A logged at least fifteen `rejected:`
+passing. Evil: all three processes exit 0, A logged at least fifteen `rejected:`
 lines and every row of the evil client's `client_checks.csv` passes. Snapshot
 rows also agree on encoding, bytes sent and wire digest; a client run with
 `--encoding cycle` must have received every encoding.
@@ -317,8 +316,7 @@ clients holding the old id are refused at Subscribe.
 
 ### Schema versions: the old-version client
 
-Version 1 of the schema is frozen in `include/mapdemo/schema_v1.hpp` and
-`schema.lock`; its `ViewSnapshot` ends in reserved bytes (`XSpare<8>`).
+Version 1 of the schema is frozen in `include/mapdemo/schema_v1.hpp`; its `ViewSnapshot` ends in reserved bytes (`XSpare<8>`).
 Version 2 (`schema.hpp`) takes `scene_units` from them, which the window
 client shows as "visible N of M", and keeps `XSpare<4>` for later. It
 declares itself the next version of version 1
@@ -347,18 +345,13 @@ and per client platform with `run_e2e.sh` and
 checks that every client read A's snapshots, and compares each client's
 digests with A's.
 
-A release that changes a root type: freeze the released schema first, from
-`demo/mapstate/include`,
-
-```bash
-mapdemo_schema_freeze freeze v2 mapdemo_v2 mapdemo/schema_v2.hpp ../schema.lock
-```
-
-then add the new fields in the reserved bytes of `schema.hpp`, declare
+A release that changes a root type: copy the released types into
+`include/mapdemo/schema_v2.hpp` (namespace `mapdemo_v2`, with their field lists and
+`XBUFFER_PIN_SCHEMA` lines from `schema_pin<T>()`, docs/SCHEMA_PINS.md), then add
+the new fields in the reserved bytes of `schema.hpp`, declare
 `XBUFFER_SCHEMA_FAMILY(mapdemo::ViewSnapshot, mapdemo_v2::ViewSnapshot)`
-and add an `include_v2/` client. `run_all_tiers.sh` runs
-`mapdemo_schema_freeze check` and fails when a root type changed its
-fingerprint without such a declaration. A change that does not fit in the
+and add an `include_v2/` client. The checks at the end of `schema.hpp` fail the
+build when a root type changed its fingerprint without such a declaration. A change that does not fit in the
 reserved bytes is a new generation: clients of the old one are refused
 until they update (docs/SCHEMA_EVOLUTION.md).
 

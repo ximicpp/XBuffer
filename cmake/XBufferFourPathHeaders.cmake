@@ -17,14 +17,11 @@ set(XBUFFER_FULL_OWN_HEADERS
     xbuffer_schema_names.hpp
     xbuffer_handshake.hpp
     xbuffer_fixed_message.hpp
-    xbuffer_evolution.hpp
-    xbuffer_schema_freeze.hpp
     xbuffer_delta.hpp
     xbuffer_receiver.hpp
     xbuffer_shared_delta.hpp
     xbuffer_shared_publisher.hpp
     xbuffer_proxy.hpp
-    xbuffer_dump.hpp
     xbuffer_id_index.hpp
     xbuffer_shm_publish.hpp
 )

@@ -19,11 +19,10 @@
 //     relayed unchanged (the add-only family below appends an alternative);
 //   - the add-only family: an alternative appended into room reserved with
 //     XVariantSpare, an XVariant taken from XSpare;
-//   - proxies and JSON.
+//   - proxies.
 // Records use field lists, so this runs in every build; no try/catch: also
 // built as test_xvariant_noexc.
 #include "../xbuffer_receiver.hpp"
-#include "../xbuffer_dump.hpp"
 #include "../xbuffer_fixed_message.hpp"
 #include "../xbuffer_schema_names.hpp"
 #include "../xbuffer_shared_delta.hpp"
@@ -481,7 +480,7 @@ void family() {
     }
 }
 
-void proxies_and_json() {
+void proxies() {
     auto w = world();
     auto root = w.raw().ref<World>();
     auto ev = root.ev();
@@ -524,21 +523,6 @@ void proxies_and_json() {
     CHECK(held.empty() && !held.holds<Buff>() && !held.emplace<Heal>(1).valid());
     CHECK(w.error() == XErrc::stale);
     w.clear_error();
-
-    auto j = world();
-    j.edit([](World& v) { v.units[5].ev.bytes_[Event::storage_size] = std::byte{7}; });
-    j.read([](const World& v) {
-        const std::string s = to_json(v);
-        CHECK(s.find("\"ev\":{\"index\":2,\"value\":{\"amount\":42}}") != std::string::npos);
-        CHECK(s.find("{\"id\":0,\"hp\":0,\"ev\":null,") != std::string::npos);
-        CHECK(s.find("\"ev\":{\"index\":3,\"value\":{\"id\":2,\"x\":4,\"y\":6}}") != std::string::npos);
-        CHECK(s.find("\"ev\":{\"index\":7}") != std::string::npos);
-        CHECK(s.find("\"events\":[null,{\"index\":3,") != std::string::npos);
-        CHECK(s.find("\"maybe\":{\"index\":1,\"value\":{\"amount\":3,\"source\":4}}") != std::string::npos);
-        CHECK(s.find("\"nested\":{\"index\":1,\"value\":{\"mode\":1,\"level\":[1,2,3],\"target\":5}}") !=
-              std::string::npos);
-        CHECK(s.find("bytes_") == std::string::npos);
-    });
 }
 
 } // namespace
@@ -550,7 +534,7 @@ int main() {
     delta_compact_clone_relayout();
     fixed_message_and_shared_delta();
     family();
-    proxies_and_json();
+    proxies();
     if (failures) {
         std::fprintf(stderr, "test_xvariant: %d failure(s)\n", failures);
         return 1;

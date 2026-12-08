@@ -49,9 +49,6 @@ Evil (each mode): a, b, client exited 0, A logged at least 15 "rejected:"
 lines (one per evil case A refuses: 6 requests, 3 subscriptions, 3
 handshakes, 3 write-backs) and every row of the evil client's
 client_checks.csv passes.
-Schema lock (schema_check/, run_all_tiers.sh): mapdemo_schema_freeze check
-exited 0, so every root type keeps the fingerprint of the last frozen
-version, under field names of its add-only family.
 Client offline runs (run_e2e.sh), when present: selfcheck/ (client
 --self-check) and replay/ (client --replay of a corpus) exited 0 with every
 client_checks.csv row "pass".
@@ -932,9 +929,6 @@ def main():
         exit_code_verdicts(overall, "selftest", st_codes, ("selftest",))
         st_rows = read_csv(os.path.join(root, "selftest", "selftest_checks.csv"))
         check_rows(overall, "selftest", "selftest_checks", st_rows)
-        if os.path.isdir(os.path.join(root, "schema_check")):
-            exit_code_verdicts(overall, "schema lock", read_kv(os.path.join(root, "schema_check", "exit_codes.txt")),
-                               ("schema_check",))
 
     for offline in ("selfcheck", "replay"):
         d = os.path.join(root, offline)

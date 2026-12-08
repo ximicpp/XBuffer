@@ -4,8 +4,8 @@
 // (create, edit, save_verified, load, save_delta_into, apply_delta, clone,
 // save_compact, the schema handshake, stable_erase_if on a record with an
 // XString, the shared publisher with apply_sync, a shared memory publication
-// where there is one), and writes, loads, reads
-// through proxies and dumps optional and one-of values. tests/CMakeLists.txt
+// where there is one), and writes, loads and reads
+// optional and one-of values through proxies. tests/CMakeLists.txt
 // compiles it with -Wall -Wextra on GCC and Clang and /W3 on MSVC, warnings
 // as errors, so a header change that makes every user translation unit warn
 // (-Wclass-memaccess, -Wc++26-extensions, -Wnontrivial-memcall,
@@ -34,14 +34,9 @@
 #include "../xbuffer_shared_delta.hpp"
 #include "../xbuffer_shared_publisher.hpp"
 #include "../xbuffer_proxy.hpp"
-#include "../xbuffer_dump.hpp"
 #include "../xbuffer_id_index.hpp"
 #include "../xbuffer_schema_names.hpp"
 #include "../xbuffer_shm_publish.hpp"
-#if XBUFFER_SCHEMA_REFLECTION
-#include "../xbuffer_evolution.hpp"
-#include "../xbuffer_schema_freeze.hpp"
-#endif
 
 using namespace xbuffer;
 
@@ -359,7 +354,6 @@ int main() {
         for (const auto& m : e.marks) m.visit([&](const auto& v) { sum += static_cast<std::int64_t>(v); });
         return e.bonus.value_or(0) == 5 && e.title && e.event.holds<warn_guard::Hit>() && sum == -1;
     }), "load optional and one-of values");
-    need(extras_back.read([](const Extras& e) { return !to_json(e).empty(); }), "dump optional and one-of values");
 
     if (failures != 0) return 1;
     std::puts("test_public_headers_warnings: passed");

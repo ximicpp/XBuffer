@@ -19,9 +19,7 @@ set(XBUFFER_CXX26_ONLY_TESTS
     test_field_limit_fix
     test_reflection_advanced
     test_reflection_core
-    test_schema_evolution
     test_schema_guard_slg_values
-    test_schema_lineage
     test_subtree_copy
     test_type_safety
     test_type_signatures
@@ -207,7 +205,6 @@ set(REFLECTION_TESTS
     test_shared_delta_publisher
     test_shared_delta_publisher_errors
     test_shared_delta_publisher_abandon
-    test_dump
     test_engine_macros
     test_xoptional
     test_xvariant
@@ -235,16 +232,14 @@ if(TARGET test_relocating_storage)
     set_tests_properties(test_relocating_storage_step PROPERTIES LABELS "reflection")
 endif()
 
-# Schema handshake (xbuffer_handshake.hpp) and schema evolution
-# (xbuffer_evolution.hpp, server side).
+# Schema handshake (xbuffer_handshake.hpp) and add-only type evolution
+# (xbuffer_schema_family.hpp).
 set(EVOLUTION_TESTS
     test_xspare            # reserved bytes of later versions (every build)
     test_schema_family     # add-only versions: one family, every pair both ways (every build)
     test_schema_family_xs  # add-only versions: shared deltas in the first version's numbering (every build)
     test_schema_handshake
     test_schema_snapshot   # a frozen snapshot used by a client (every build)
-    test_schema_evolution
-    test_schema_lineage
 )
 foreach(test_name ${EVOLUTION_TESTS})
     add_xbuffer_test(${test_name} "reflection;evolution")
@@ -427,54 +422,6 @@ set_tests_properties(receiver_view_write_fail PROPERTIES
 # container, sent as their own bytes and read in place.
 add_xbuffer_test(test_fixed_message reflection)
 
-# Server side (xbuffer_evolution.hpp, xbuffer_schema_freeze.hpp): reflection
-# backend only.
-if(XBUFFER_TESTS_REFLECTION)
-    # tools/schema_freeze: snapshots and lock file against the checked-in copies.
-    add_executable(test_schema_freeze test_schema_freeze.cpp)
-    configure_xbuffer_target(test_schema_freeze)
-    xbuffer_enable_test_assertions(test_schema_freeze)
-    add_test(NAME test_schema_freeze COMMAND test_schema_freeze "${CMAKE_CURRENT_SOURCE_DIR}/schema_freeze")
-    set_tests_properties(test_schema_freeze PROPERTIES LABELS "reflection;evolution")
-
-    # Schema evolution: conversions the default rules do not cover, hooks that
-    # name a field neither version has, and lineages whose versions share a
-    # schema_hash must fail the build, naming the field or the versions.
-    foreach(variant type_change container_kind unknown_handle lineage_same_hash)
-        add_executable(schema_evolution_${variant}_fail EXCLUDE_FROM_ALL schema_evolution/${variant}_fail.cpp)
-        configure_xbuffer_target(schema_evolution_${variant}_fail)
-        add_test(NAME schema_evolution_${variant}_fail
-            COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target schema_evolution_${variant}_fail --config $<CONFIG>)
-    endforeach()
-    set_tests_properties(schema_evolution_type_change_fail PROPERTIES
-        LABELS "reflection;evolution"
-        PASS_REGULAR_EXPRESSION "field 'gold' changed type from int to long")
-    set_tests_properties(schema_evolution_container_kind_fail PROPERTIES
-        LABELS "reflection;evolution"
-        PASS_REGULAR_EXPRESSION "field 'items' changed type from [A-Za-z:]*XVector<int> to [A-Za-z:]*XSet<int>")
-    set_tests_properties(schema_evolution_unknown_handle_fail PROPERTIES
-        LABELS "reflection;evolution"
-        PASS_REGULAR_EXPRESSION "handles names 'glod', which neither version has")
-    set_tests_properties(schema_evolution_lineage_same_hash_fail PROPERTIES
-        LABELS "reflection;evolution"
-        PASS_REGULAR_EXPRESSION "v1::Stats and v2::Stats have the same schema_hash")
-    # XVariant alternatives convert by position: reordered scalar alternatives
-    # need a hook, and the message names the field.
-    add_executable(xvariant_lineage_reorder_fail EXCLUDE_FROM_ALL xvariant/lineage_fail.cpp)
-    configure_xbuffer_target(xvariant_lineage_reorder_fail)
-    add_test(NAME xvariant_lineage_reorder_fail
-        COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target xvariant_lineage_reorder_fail --config $<CONFIG>)
-    set_tests_properties(xvariant_lineage_reorder_fail PROPERTIES
-        LABELS "reflection;evolution"
-        PASS_REGULAR_EXPRESSION "field 'ev' changed type from")
-else()
-    xbuffer_cxx26_only(test_schema_freeze)
-    foreach(variant type_change container_kind unknown_handle lineage_same_hash)
-        xbuffer_cxx26_only(schema_evolution_${variant}_fail)
-    endforeach()
-    xbuffer_cxx26_only(xvariant_lineage_reorder_fail)
-endif()
-
 # SC-8: the library without exceptions. test_no_exceptions checks the
 # non-throwing receive entries against the throwing ones; it and every test
 # program that needs no exception of its own are built a second time with
@@ -539,7 +486,6 @@ set(NO_EXCEPTIONS_TESTS
     test_scoped_checkpoint
     test_retire_discard
     test_proxy_fuzz
-    test_dump
     test_engine_macros
     test_xoptional
     test_xvariant
@@ -700,12 +646,7 @@ set_tests_properties(test_no_exceptions_noexc_fatal_default PROPERTIES
 #   fuzz_<target>_replay_corpus   replays the harness's own seed corpus, written
 #                                 by fuzz_<target>_replay_seeds
 # Names start with the target name so tools/validate_vm.py --targets selects all three.
-set(XBUFFER_REPLAY_TARGETS v2_wire wire_schemas delta_sync shared_delta schema_family id_index)
-if(XBUFFER_TESTS_REFLECTION)
-    list(APPEND XBUFFER_REPLAY_TARGETS schema_evolution)  # server side, reflection only
-else()
-    xbuffer_cxx26_only(fuzz_schema_evolution_replay)
-endif()
+set(XBUFFER_REPLAY_TARGETS v2_wire wire_schemas delta_sync shared_delta schema_family schema_handshake id_index)
 foreach(fuzz_target ${XBUFFER_REPLAY_TARGETS})
     set(replay fuzz_${fuzz_target}_replay)
     add_executable(${replay} fuzz/fuzz_${fuzz_target}.cpp fuzz/replay_main.cpp)

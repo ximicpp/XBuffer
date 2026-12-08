@@ -8,7 +8,7 @@ A type changes over releases in one of two ways, and the library treats them dif
   images). Servers and clients update in any order.
 - Any other change starts a **new generation** with a new fingerprint. Programs of different generations
   do not talk: the handshake refuses the peer, and both ends update together. Stored data of an older
-  generation is upgraded once, when it is loaded.
+  generation is converted by the application (section 6).
 
 Nothing converts messages per peer. The wire format (3.0) is the same for every version: an old version's
 wire is simply the wire written by the old program.
@@ -17,13 +17,12 @@ wire is simply the wire written by the old program.
 | --- | --- | --- |
 | `xbuffer_schema_family.hpp` (in `xbuffer.hpp`) | Both | `XSpare<N>`, `XBUFFER_SCHEMA_FAMILY` (sections 2 to 5) |
 | `xbuffer_handshake.hpp` | Both | Handshake messages `XSchemaHello` / `XSchemaHelloAck`, `make_schema_hello`, `accept_schema_hello`, `read_schema_ack`, `peek_wire_fingerprint` |
-| `xbuffer_evolution.hpp` | Server or offline tool | Loading stored data of an older generation: `XBUFFER_SCHEMA_LINEAGE`, `evolve_load_verified`, `evolve`, hooks, `evolve_plan` (section 6) |
-| `xbuffer_schema_freeze.hpp` | Server build | Optional: freezing a version at release, checking the lock file in CTest (section 7) |
 
-The first two compile in the C++20 field-list build (`XBUFFER_RECORD`) and the reflection build, with and
-without exceptions; the field-name digest and every check are the same under both backends.
-`xbuffer_evolution.hpp` and `xbuffer_schema_freeze.hpp` need the C++26 reflection backend (GCC 16, P2996
-Clang); including them under the field-list backend fails to compile.
+Both compile in the C++20 field-list build (`XBUFFER_RECORD`) and the reflection build, with and without
+exceptions; the field-name digest and every check are the same under both backends. The stored-data
+converter (`xbuffer_evolution.hpp`: `XBUFFER_SCHEMA_LINEAGE`, `evolve_load_verified`, `evolve`) and the
+freeze tool (`xbuffer_schema_freeze.hpp`) were removed on 2026-12-08; the last commit that has them is
+`1af2bfa` ([ARCHIVED_EVIDENCE.md](ARCHIVED_EVIDENCE.md)).
 
 ## 1. The rule
 
@@ -40,7 +39,7 @@ A later version only adds fields, and only inside bytes the previous version res
 | Spare bytes that become padding | New generation: they stay a field or `XSpare` |
 
 A compatible change needs one declaration and nothing else (section 3). A new generation needs both ends
-updated together on the network, and a lineage for stored data (section 6).
+updated together on the network, and a conversion of stored data by the application (section 6).
 
 ## 2. The first release: reserve and handshake
 
@@ -96,8 +95,8 @@ if (!peer.accepted()) close();            // the ack names the refused root type
 
 ## 3. Adding a field
 
-1. At release, keep the released version's types in the code: by hand, or as a snapshot header written by
-   the freeze tool (section 7), for example `game_v1::Player`.
+1. At release, keep the released version's types in the code as a pinned snapshot header (section 7), for
+   example `game_v1::Player`.
 2. In the working version, take the new field from spare bytes.
 3. Declare the working version the next version of the released one, at global scope, after the field
    lists:
@@ -132,7 +131,6 @@ XBUFFER_SCHEMA_FAMILY(game::Player, game_v1::Player)
   `XBUFFER_SCHEMA_FAMILY: a field of the previous version moved to another offset; fields keep their place
   (at stats.def)` (C++26; C++20 and MSVC report each rule in its own `static_assert`).
   `schema_family_successor_v<New, Prev>` asks the same question without failing.
-- The versions of one family are one generation: never list two of them in one lineage (section 6).
 - **An optional field from spare.** A field taken from spare bytes may be an `XOptional<T>` whose `T`
   holds no container (`XOptional<std::int32_t> star;` from `XSpare<8>`). Zero bytes are an absent
   optional, so data written by an earlier version reads absent, not 0 (section 5, item 1). An
@@ -166,8 +164,6 @@ XBUFFER_SCHEMA_FAMILY(game::Player, game_v1::Player)
   family: an earlier one (its digest is in this program's family) or a later one (its hello lists this
   program's digest as `known`). Two branches of one version and another family under the same layout are
   `reject_names`. The hello and ack formats do not change.
-- **Freeze tool.** `check` reports an added field inside a family as such, not as a layout under other
-  names.
 - **Shared deltas.** A change body names the members of the family's first version: a spare region and
   every field later taken from it are one member, sent as its bytes. Every mask a program passes or gets
   (`changed()`, `put_change`, `XSyncWriter::change`, the publisher's dirty bits) counts the program's own
@@ -204,133 +200,48 @@ XBUFFER_SCHEMA_FAMILY(game::Player, game_v1::Player)
 
 **Network.** Programs of different generations do not exchange messages: the handshake answers
 `reject_unknown`, the client shows its update prompt, and the connection closes. Update both ends together,
-or run the old and the new service side by side until the old clients are gone. A server that must still
-serve a peer of the old generation can convert each message itself (`evolve<Old>(buffer)` below, then
-`save_compact`); the library keeps no per-peer state for it.
+or run the old and the new service side by side until the old clients are gone. The library keeps no
+per-peer state and converts nothing.
 
-**Stored data.** A program that loads saved images of older generations lists them in a lineage and loads
-through it:
+**Stored data.** The library has no converter between generations. A program that must keep saved images
+across a generation change keeps the old generation's types (a pinned snapshot header, section 7, under
+the same registered schema name), loads each image with them (`XBuffer<game_g1::Player>::load`, the full
+check), writes the new types field by field in its own code, saves the result, and keeps a backup of the
+old image until then. `peek_wire_fingerprint` (in `xbuffer_handshake.hpp`) reads an image's root type id
+and fingerprint without loading it, to pick the old or the new type. Images of the working generation, and
+of earlier versions of its add-only family, need nothing: they load as they are.
 
-```cpp
-// Global scope: the older generations whose stored data still loads, oldest first.
-XBUFFER_SCHEMA_LINEAGE(game::Player, game_g1::Player, game_g2::Player)
+## 7. Pinning a released version
 
-XBuffer<game::Player> p = evolve_load_verified<game::Player>(stored, maximum_capacity(1 << 24));
-```
-
-- Each entry is the **last** version of that generation's family (it names every field the generation
-  ever had); images of its earlier versions have the same fingerprint and load as it. The working version
-  goes last when it is not listed. Every entry registers the same schema name and their fingerprints
-  differ pairwise, checked at compile time.
-- `evolve_load_verified<W>` verifies an image as its own generation (the full check of a load of that type,
-  with the cap), then upgrades it step by step to `W`. An image of `W`'s own generation is a plain
-  `XBuffer<W>::load`; an image of no listed generation is refused with that load's message.
-- **One-way.** The upgraded object is saved as the working generation; nothing writes the old one again.
-  Keep a backup of the old image until the upgraded one is saved.
-
-Each step converts field by field; fields correspond by **name**, regardless of offset and declaration
-order:
-
-| Change | Default behavior |
-| --- | --- |
-| Added field | Takes the value it has in a new root (`XBuffer<T>::create`) |
-| Removed field | Dropped |
-| Reordered, inserted in the middle | Matched by name |
-| Renamed | Equals a removal plus an addition; needs a hook |
-| Same name, different type (including int32 → int64) | Compile error unless a hook handles it |
-| Enum value | Copied if the target enum has that enumerator, otherwise conversion fails |
-| Container element type | Converted element by element |
-| Set / map keys | Inserted directly for the same type; enum keys checked by value; duplicate keys after conversion fail |
-| Container kind, array length, string to/from other types | Compile error unless a hook handles it |
-| `XSpare<N>` bytes | Never copied: spare members of the target stay zero, and a field of the target that was spare in the source starts at its initial value |
-| `XVariant` field | Same type: copied as it is (an unknown index included). Otherwise by position: empty stays empty, alternative K converts into alternative K of the target by these rules (the index is written at the target's storage size, the rest of the storage is zero); an alternative the target lacks, or an index the source does not know, fails the conversion. Alternatives that do not convert by position (reordered, another scalar type) fail to compile unless a hook `xevolve<OldVariant, NewVariant>` converts the value |
-
-Fields the default rules cannot handle get a hook, one per pair of adjacent generations:
+At release, copy the released types into a snapshot header of their own namespace (for example
+`game_v1`), with their `XBUFFER_RECORD` field lists, the same `XBUFFER_REGISTER_SCHEMA_NAME` and an
+`XBUFFER_PIN_SCHEMA` line per root type from `schema_pin<T>()` ([SCHEMA_PINS.md](SCHEMA_PINS.md)). A
+change to a frozen type then fails to compile, clients without reflection (the C++20 field-list build) can
+include the snapshot and work in that version, and the working version declares itself the next version
+(`XBUFFER_SCHEMA_FAMILY`, section 3). To catch a root type that changed without such a declaration,
+compare its fingerprint with the snapshot's at compile time:
 
 ```cpp
-template <> struct xbuffer::xevolve<game_g2::Player, game::Player> {
-    static constexpr std::string_view handles[] = {"gold", "nick", "display_name"};
-    static void upgrade(const game_g2::Player& from, game::Player& to, XEvolveContext& ctx) {
-        to.gold = ctx.widen<std::int64_t>(from.gold);
-        to.display_name.assign(from.nick.view());
-    }
-};
+static_assert(xbuffer::wire_schema_hash_v<game::Chat>() == xbuffer::wire_schema_hash_v<game_v1::Chat>() &&
+              xbuffer::schema_name_digest_v<game::Chat> == xbuffer::schema_name_digest_v<game_v1::Chat>,
+              "game::Chat is no longer version 1's");
 ```
 
-The default copy runs first, skipping the fields in `handles`, then the hook is called. A name in
-`handles` that neither version has fails to compile. Nested records can have their own hooks too; a hook
-may also define `downgrade`, which only `evolve<Older>` uses. Commit the output of
-`evolve_plan<game_g2::Player, game::Player>()` (for each field: copy, convert, enum (checked), init
-(added), drop (removed), hook, spare (not copied); for an `XVariant`, convert (index checked) and a row
-per alternative of the source, `fail (no counterpart)` for one the target lacks) with the new generation, so reviewers see which values a
-step drops.
-
-`evolve<To>(buffer, options)` converts an already verified buffer to another version on its own (offline
-migration, a server converting for one old peer). Failures (an enum value that does not exist,
-`checked_narrow` out of range, duplicate keys, the target buffer exceeding its limit, a hook calling
-`ctx.fail`) throw `XException` with the field path in the message, and no half-built result is produced.
-The target buffer's limit defaults to the source's `maximum_capacity` and can be set with
-`XEvolveOptions::maximum_capacity`; `XEvolveOptions::with_base(&obj)` hands an object of the target version
-to the hooks of the last step (`ctx.base<T>()`).
-
-Cost: one full verification of the old generation, plus one conversion per step (reading the source
-object, building in a new buffer); records with the same shape, same field names, no padding and no enums
-are copied as a whole. In `bench/evolution` an upgrade costs two to three same-version loads, once per
-image.
-
-## 7. The freeze tool and the lock file (optional)
-
-The tool writes the released version as a snapshot header and checks on every build that the working
-types still fit what was released. The project links a small program of its own:
-
-```cpp
-#include "game_schema.hpp"
-#include "xbuffer_schema_freeze.hpp"
-int main(int argc, char** argv) {
-    return xbuffer::schema_freeze_main<game::Player, game::Chat>(argc, argv);
-}
-```
-
-- `schema_freeze freeze <label> <namespace> <header> <lock>`: run at release; it writes the snapshot
-  header (with schema name registration and `XBUFFER_PIN_SCHEMA`, so changing a frozen type fails to
-  compile) and appends this version to the end of the lock file. Records and enums that did not change
-  are not copied: the snapshot writes `using Item = game_v1::Item;`. Every record newly defined in the
-  snapshot has an `XBUFFER_RECORD` line, so clients without reflection (the C++20 field-list build) can
-  include the snapshot directly and work in that version; C++26 builds check these lines with reflection.
-  `tests/test_schema_snapshot.cpp` checks this in every build and verifies that the fingerprint and
-  field-name digest computed by the client match the lock file.
-- `schema_freeze check <lock>`: put it in CTest so it runs on every build. It fails when a root type has a
-  frozen fingerprint under field names of no version of its family (a rename), and when its fingerprint
-  changed since the last frozen version while it declares neither a family with that version
-  (`XBUFFER_SCHEMA_FAMILY`) nor a new generation after it (`XBUFFER_SCHEMA_LINEAGE`). It reports each root
-  as equal to, adding fields to, or a new generation after the last frozen version.
-- An `XVariant` field is written with every alternative and every `XVariantSpare<N, A>` reserve, in the
-  declared order, so the snapshot has the same signature.
-
-Paths in the lock file and the `#include` lines of snapshots are written as given on the command line: run
-the tool from the directory the project's include paths start at. The lock file is text, one line per
-item, tab-separated, oldest version first:
-
-```
-version <label> <namespace> <header>
-root    <schema name> <snapshot type> <schema_hash> <name_digest> <wire signature>
-record  <snapshot type> <name> <wire signature> <name signature>
-enum    <snapshot type> <name> <definition>
-```
-
-A complete example in the tests: `tests/schema_freeze/`; a project using it: `demo/mapstate`
-(`src/schema_freeze.cpp`, `schema.lock`).
+`tests/schema_snapshot/` holds snapshots of this kind, and `tests/test_schema_snapshot.cpp` checks in every
+build that a client computes the fingerprint and field-name digest a C++26 build recorded; `demo/mapstate`
+pins its version 1 (`include/mapdemo/schema_v1.hpp`) and checks its root types at the end of
+`include/mapdemo/schema.hpp`.
 
 ## 8. Field-name digest
 
 `schema_hash` covers only the layout, not field names. When two versions only swap the names of two fields
-of the same type, `schema_hash` is the same, and reading by bytes would read hp as mp. Three things stop
+of the same type, `schema_hash` is the same, and reading by bytes would read hp as mp. Two things stop
 this:
 
 - The handshake compares `name_digest` (`schema_name_digest_v<T>`) with the digests of every version of
   its family, and answers `reject_names` when none matches;
-- A lineage requires pairwise different fingerprints (at compile time);
-- The lock file check (section 7).
+- A compile-time comparison with a pinned snapshot of the released version (section 7) includes the
+  digest.
 
 The digest is fnv1a of a name signature that lists, for every record reachable from the root in the order
 `wire_abi_signature()` walks it, each member as `name:offset`. The text is part of the handshake
@@ -354,14 +265,11 @@ appear.
 | Test | Contents |
 | --- | --- |
 | `test_xspare` | `XSpare<N>`: layout, signature token, opaque on every tier, plain bytes in shared deltas |
-| `test_schema_family` | Three versions of one type tree and a branch, every pair both ways: whole wires (full check and admit, every emission), an earlier program's edits and resends (compact, relayout), image deltas (byte-identical), stored images, handshake verdicts, the freeze check |
+| `test_schema_family` | Three versions of one type tree and a branch, every pair both ways: whole wires (full check and admit, every emission), an earlier program's edits and resends (compact, relayout), image deltas (byte-identical), stored images, handshake verdicts |
 | `test_schema_family_xs` | Shared deltas between three versions: whole and change bodies byte-identical both ways, own-numbered masks, bool checks per version, diff ops, whole key and delta messages on clients of every version (full and admit) |
 | `schema_family_<rule>_fail` | One declaration per rule that must not compile, and its message |
 | `test_xvariant` | `XVariant` in a family: an appended alternative both ways, one appended into a reserve, one taken from spare, unknown indexes relayed; `xvariant_family_<rule>_fail` for reorder, remove, replace and a changed storage size |
 | `test_schema_handshake` | Hello / ack encoding and decoding, every verdict (the retired `convert` read as a rejection), malformed input |
-| `test_schema_evolution` | Default rules, hooks, enums, containers, optional and one-of fields (an index that moves, empty, no counterpart, unknown, a hook), capacity limits, `evolve_plan` |
-| `test_schema_lineage` | Stored data of every generation (each with an add-only family inside) loaded as the working one, spare bytes never copied, rejections, capacity, handshake verdicts across generations, plans |
-| `test_schema_freeze` | The freeze tool's snapshots and lock files are byte-identical to the committed versions; every failure of check and its text |
-| `tests/schema_evolution/*_fail.cpp` | Code that must fail to compile, and its error messages |
+| `test_schema_snapshot` | Pinned snapshot headers of released versions (`tests/schema_snapshot/`) in every build: the field lists are complete, and the client computes the fingerprints and field-name digests a C++26 build recorded |
 | `fuzz_schema_family` | libFuzzer, both backends: every input read by three versions of one family; a later version accepts nothing an earlier one rejects, and versions that accept an input hold the same bytes |
-| `fuzz_schema_evolution` | libFuzzer: loading arbitrary stored images through the lineage, converting random objects between generations, arbitrary handshake bytes (see `tests/fuzz/regressions/README.md`) |
+| `fuzz_schema_handshake` | libFuzzer, both backends: arbitrary bytes as a hello and as an ack for a program in the third version of a family (see `tests/fuzz/regressions/README.md`) |
