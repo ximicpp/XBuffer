@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 #include "../xbuffer_receiver.hpp"
+#include "zero_run_wire.hpp"
 using namespace xbuffer;
 
 struct RxItem {
@@ -159,7 +160,7 @@ std::span<const std::byte> bytes_of(const std::string& s) {
 // payload bytes, free table, typed root, re-save and behaviour under edits.
 void admit_matches_full() {
     XReceiver<XLink::server_peer> rx(cap());
-    const XWireEmission emissions[] = {XWireEmission::dense, XWireEmission::free_runs, XWireEmission::zero_runs};
+    const XWireEmission emissions[] = {XWireEmission::dense, XWireEmission::free_runs};
     auto admitted = XUntypedBuffer::create<RxRoot>(4096, cap());
     auto verified = XUntypedBuffer::create<RxRoot>(4096, cap());
     std::size_t cases = 0;
@@ -168,6 +169,7 @@ void admit_matches_full() {
         auto src = make_source(seed, scale);
         std::vector<std::string> wires;
         for (auto e : emissions) wires.push_back(src.save_verified<RxRoot>(XSaveOptions{e}));
+        wires.push_back(xbuffer_test::zero_run_wire(wires.front())); // a 2.0.0 sender's zero-run form
         wires.push_back(src.save_compact<RxRoot>());
         for (const auto& wire : wires) {
             ++cases;

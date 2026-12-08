@@ -40,6 +40,7 @@
 // the standard, while the distributions differ between standard libraries.
 // Each draw is a separate statement, never two arguments of one call.
 #include "xbuffer.hpp"
+#include "zero_run_wire.hpp"
 
 #include <array>
 #include <compare>
@@ -373,7 +374,7 @@ bool resaves_identically(const std::string& wire, const std::function<std::strin
     if (resave) return resave(loaded) == wire;
     return loaded.save_verified(kRuns) == wire ||
            (header.extent_count != 0 &&
-            loaded.save_verified(xo::XSaveOptions{.emission = xo::XWireEmission::zero_runs}) == wire);
+            xbuffer_test::save_zero_runs(loaded) == wire);
 }
 
 // A case of another root type R.
@@ -440,7 +441,7 @@ std::vector<Case> cases() {
             r.items.emplace_back().name = "after the large block";
             r.labels.pop_back();
             r.items.reserve(r.items.size() * 4); // zero slack outside holes too
-            return b.save_verified(xo::XSaveOptions{.emission = xo::XWireEmission::zero_runs});
+            return xbuffer_test::save_zero_runs(b); // a 2.0.0 sender's zero-run form
         }},
         {"automatic", [] { // the default emission of a churned buffer: compact
             Source in(0x5eed0008);

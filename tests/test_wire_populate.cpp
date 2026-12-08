@@ -103,99 +103,12 @@ void check_independent_outputs(Buffer& source) {
          Buffer::load(next).plain_root().data[last] == values[last], "independent dense values changed");
     values[last] = original;
 }
-// Keep two independent wires from a large zero-filled array. Exercise both a
-// stale destination table and more entries than fit in the encoder's local table.
-void check_zero_outputs() {
-    auto buffer = make(1u << 17);
-    auto& values = buffer.plain_root().data;
-    std::fill(values.begin(), values.end(), 0);
-    const xo::XSaveOptions options{.emission = xo::XWireEmission::zero_runs};
-    auto zero = buffer.save_verified(options);
-    auto checked = buffer.try_save_verified(options);
-    need(checked && *checked == zero && zero.size() < 256 && zero.capacity() < 4096 &&
-         checked->capacity() < 4096, "tiny zero wire retained the full image");
-    std::string reused, reference;
-    reference.reserve(buffer.raw().arena()->used_end);
-    for (unsigned parity : {0u, 1u}) {
-        for (std::size_t i = 0; i < values.size(); ++i)
-            values[i] = (i / 16u) % 2u == parity ? i + 1u : 0u;
-        buffer.save_verified_into(reference, options);
-        auto written = buffer.try_save_verified_into(reused, options);
-        need(written && reused == reference && buffer.save_verified(options) == reference,
-             "changed zero-run table or owning output differs");
-        const auto capacity = reused.capacity();
-        buffer.save_verified_into(reused, options);
-        need(reused == reference && reused.capacity() == capacity, "hot zero-run output changed");
-    }
-    auto old = Buffer::load(zero);
-    const auto& cells = old.plain_root().data;
-    need(cells.size() == values.size() && std::all_of(cells.begin(), cells.end(), [](auto v) { return v == 0; }),
-         "subsequent edits changed the held zero snapshot");
-}
-// Reuse the same dense-capacity string as the extent table grows from a
-// cleared string or a tiny wire, then moves without changing payload size.
-void check_highwater_zero_outputs() {
-    auto buffer = make(1u << 15);
-    auto& values = buffer.plain_root().data;
-    const xo::XSaveOptions options{.emission = xo::XWireEmission::zero_runs};
-    auto out = buffer.save_verified({.emission = xo::XWireEmission::dense});
-    const auto capacity = out.capacity();
-    out.clear();
-    std::string first;
-    for (unsigned phase : {0u, 1u, 2u, 0u, 3u}) {
-        for (std::size_t i = 0; i < values.size(); ++i)
-            values[i] = phase != 0u && (i / 16u) % 4u == phase ? i + 1u : 0u;
-        auto expected = buffer.save_verified(options);
-        auto status = buffer.try_save_verified_into(out, options);
-        need(status && out.size() >= sizeof(xo::XWireHeader) && out == expected &&
-             out.capacity() == capacity && out.c_str()[out.size()] == '\0',
-             "high-water zero-run output or capacity differs");
-        xo::XWireHeader header{};
-        std::memcpy(&header, out.data(), sizeof(header));
-        need(phase == 0u ? out.size() < 256 : header.extent_count > 64u,
-             "high-water fixture did not exercise a tiny wire or a large extent table");
-        if (first.empty()) first = out;
-    }
-    auto received = Buffer::load(out);
-    auto original = Buffer::load(first);
-    const auto& current = received.plain_root().data;
-    const auto& before = original.plain_root().data;
-    need(std::equal(values.begin(), values.end(), current.begin(), current.end()) &&
-         before.size() == values.size() && std::all_of(before.begin(), before.end(), [](auto v) { return v == 0; }),
-         "high-water snapshots did not survive source edits");
-}
-// The zero-run encoder given a string whose capacity is below the 40-byte
-// header records no extent: nothing is written past that capacity, the
-// string is left empty and the size the wire needs is returned.
-void check_reserved_below_header() {
-    auto buffer = make(1u << 12);
-    auto& values = buffer.plain_root().data;
-    for (std::size_t i = 0; i < values.size(); ++i) values[i] = (i / 16u) % 2u ? i + 1u : 0u;
-    const auto expected = buffer.save_verified({.emission = xo::XWireEmission::zero_runs});
-    xo::XWireHeader header{};
-    std::memcpy(&header, expected.data(), sizeof(header));
-    need(header.extent_count > 1, "below-header fixture has no zero run");
-    struct Guarded {
-        std::string out;
-        unsigned char guard[4096];
-    } g{};
-    std::memset(g.guard, 0xa5, sizeof(g.guard));
-    need(g.out.capacity() < sizeof(xo::XWireHeader), "the string's inline capacity is not below the header");
-    const auto needed = xo::detail::write_zero_wire_reserved(
-        g.out, header, static_cast<const char*>(buffer.raw().get_address()));
-    need(needed == expected.size() && g.out.empty() &&
-         std::all_of(std::begin(g.guard), std::end(g.guard), [](unsigned char c) { return c == 0xa5; }),
-         "zero-run encoder wrote past a capacity below the header");
-}
 } // namespace
 
 int main() {
     auto big = make(3u << 17);  // 3 MiB of payload
     auto small = make(1u << 15); // 256 KiB
     check_independent_outputs(big);
-    check_zero_outputs();
-    check_highwater_zero_outputs();
-    check_reserved_below_header();
 #if defined(__linux__)
     // Every output of at least 1 MiB is a fresh mapping: glibc without its
     // dynamic threshold; sanitizer allocators map large blocks anyway (and

@@ -261,12 +261,12 @@ static std::vector<Cell> g_cells;
 static double zbytes(const void* p, size_t n) { return double(zstd3(p, n)); }
 
 // XBuffer variants on a given sender buffer.
-enum class XoV { admit, full, view_admit, view_bounds, admit_zero_runs, compact_admit, compact0_admit };
+enum class XoV { admit, full, view_admit, view_bounds, compact_admit, compact0_admit };
 static const char* xo_name(XoV v) {
   switch (v) {
     case XoV::admit: return "xo_admit"; case XoV::full: return "xo_full";
     case XoV::view_admit: return "xo_view_admit"; case XoV::view_bounds: return "xo_view_bounds";
-    case XoV::admit_zero_runs: return "xo_admit_zero_runs"; case XoV::compact_admit: return "xo_compact_admit";
+    case XoV::compact_admit: return "xo_compact_admit";
     case XoV::compact0_admit: return "xo_compact0_admit";
   }
   return "?";
@@ -283,10 +283,8 @@ static Prepared prep_xo(XBuffer<C> src, XoV v) {
   Prepared p; p.keep = st;
   p.want = cc24::checksum(s.src.plain_root());
   {
-    const auto zr = s.src.save_verified(XSaveOptions{XWireEmission::zero_runs});
     const auto c8 = s.src.save_compact(), c0 = s.src.save_compact(XCompactOptions{0});
     p.info["bytes"] = double(w0.size()); p.info["bytes_z"] = zbytes(w0.data(), w0.size());
-    p.info["bytes_zero_runs"] = double(zr.size());
     p.info["bytes_compact"] = double(c8.size()); p.info["bytes_compact_z"] = zbytes(c8.data(), c8.size());
     p.info["bytes_compact0"] = double(c0.size());
   }
@@ -297,9 +295,6 @@ static Prepared prep_xo(XBuffer<C> src, XoV v) {
       break;
     case XoV::full:
       p.op = [&s, id_of_held] { s.src.save_verified_into(s.w); s.held.raw().reload_verified<C>(s.w); if (!s.held.ok()) throw std::runtime_error("full"); return id_of_held(); };
-      break;
-    case XoV::admit_zero_runs:
-      p.op = [&s, id_of_held] { s.src.save_verified_into(s.w, XSaveOptions{XWireEmission::zero_runs}); if (!s.rx.reload(s.held, s.w)) throw std::runtime_error("zr"); return id_of_held(); };
       break;
     case XoV::compact_admit:
       p.op = [&s, id_of_held] { s.src.save_compact_into(s.w); if (!s.rx.reload(s.held, s.w)) throw std::runtime_error("compact"); return id_of_held(); };
@@ -444,16 +439,16 @@ static void build_cells() {
         auto b = make_xo(make_scaled(k));
         if (d.kind == 'g') dirty_grow(b, d.g); else dirty_rw(b, d.n);
         return b;
-      }, {XoV::admit, XoV::full, XoV::admit_zero_runs, XoV::compact_admit, XoV::compact0_admit});
+      }, {XoV::admit, XoV::full, XoV::compact_admit, XoV::compact0_admit});
     }
     add_xo("dirt", sz, "g8+relayout", [k] { auto b = make_xo(make_scaled(k)); dirty_grow(b, 8); relayout_once(b); return b; },
-           {XoV::admit, XoV::full, XoV::admit_zero_runs, XoV::compact_admit, XoV::compact0_admit});
+           {XoV::admit, XoV::full, XoV::compact_admit, XoV::compact0_admit});
     // 3. random churn: the logical state changes, so every rival runs on the same final state.
     add_xo("churn", sz, "churn100000", [k] { auto b = make_xo(make_scaled(k)); dirty_churn(b, k, 100000); return b; },
-           {XoV::admit, XoV::full, XoV::admit_zero_runs, XoV::compact_admit, XoV::compact0_admit});
+           {XoV::admit, XoV::full, XoV::compact_admit, XoV::compact0_admit});
     add_rivals("churn", sz, "churn100000", [k] { auto b = make_xo(make_scaled(k)); dirty_churn(b, k, 100000); return to_std(b.plain_root()); });
     add_xo("churn", sz, "churn100000+relayout", [k] { auto b = make_xo(make_scaled(k)); dirty_churn(b, k, 100000); relayout_once(b); return b; },
-           {XoV::admit, XoV::full, XoV::admit_zero_runs, XoV::compact_admit, XoV::compact0_admit});
+           {XoV::admit, XoV::full, XoV::compact_admit, XoV::compact0_admit});
   }
 }
 

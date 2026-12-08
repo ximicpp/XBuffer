@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 #include "../xbuffer_receiver.hpp"
+#include "zero_run_wire.hpp"
 using namespace xbuffer;
 
 struct VwItem {
@@ -254,7 +255,7 @@ void rejects_framing() {
         auto& r = big.root<VwRoot>();
         for (int i = 0; i < 4000; ++i) r.values.push_back(std::uint32_t(i));
         r.values.clear();
-        const auto sparse = big.save_verified<VwRoot>(XSaveOptions{XWireEmission::zero_runs});
+        const auto sparse = xbuffer_test::save_zero_runs<VwRoot>(big);
         need(header_of(sparse).extent_count != 0, "test wire is sparse");
         const Exact exact(sparse);
         auto v = rx.view<VwRoot, XCheck::bounds>(exact.span());

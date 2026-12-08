@@ -19,6 +19,7 @@
 // XBUFFER_FUZZ_DUMP_DIR=<dir>: a failing case writes its input wire and report
 // there before aborting.
 #include "fuzz/v2_fuzz_core.hpp"
+#include "zero_run_wire.hpp"
 
 #include <charconv>
 
@@ -48,8 +49,9 @@ Inputs make_inputs(std::uint64_t seed) {
 }
 
 // The core builds its dense and zero-run forms by byte operations; they must
-// be the library's own dense and zero_runs emissions of the loaded buffer.
-// Returns how many pool wires the library sends with skipped zero runs.
+// be the library's own dense emission of the loaded buffer and the zero-run
+// form of the 2.0.0 sender's writer (tests/support/zero_run_wire.hpp).
+// Returns how many pool wires that writer sends with skipped zero runs.
 std::size_t check_library_emissions(const std::vector<std::string>& pool) {
     std::size_t elided = 0;
     for (std::size_t i = 0; i < pool.size(); ++i) {
@@ -66,8 +68,8 @@ std::size_t check_library_emissions(const std::vector<std::string>& pool) {
                               ? b->save_compact()
                               : b->save_verified(xo::XSaveOptions{.emission = xo::XWireEmission::free_runs})))
             fail("pool wire " + std::to_string(i) + ": automatic emission differs from its rule");
-        const auto zero = b->save_verified(xo::XSaveOptions{.emission = xo::XWireEmission::zero_runs});
-        if (zero != elide_zero_runs(dense)) fail("pool wire " + std::to_string(i) + ": zero_runs emission differs");
+        const auto zero = xbuffer_test::zero_run_wire(dense);
+        if (zero != elide_zero_runs(dense)) fail("pool wire " + std::to_string(i) + ": zero-run form differs");
         elided += zero != dense;
     }
     return elided;

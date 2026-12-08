@@ -47,9 +47,6 @@ namespace xbuffer {
         struct VerifiedPathsAccess {
             using Identity = XBufferCore::OwnerRecordPtr;
             static Identity identity(XBufferCore& source) { return source.owner_identity(); }
-            // A template like owner_identity_v: instantiated only where it is called.
-            template <class Core>
-            static vstatus identity_v(Core& source, Identity& out) { return source.owner_identity_v(out); }
             static XBufferCore& owner(const Identity& value) { return XBufferCore::require_record_owner(value); }
             static vstatus owner_v(const Identity& value, XBufferCore*& out) {
                 return XBufferCore::require_record_owner_v(value, out);
@@ -63,12 +60,9 @@ namespace xbuffer {
             static constexpr bool compact_rebuilds_directory = !pin_quarantine;
             template<class T> static void save_into(XBufferCore&, std::string&, XSaveOptions);
             template<class T> static vstatus save_into_v(XBufferCore&, std::string&, XSaveOptions);
-            template<class T> static vstatus save_quarantined_into_v(XBufferCore&, std::string&, XSaveOptions);
-            template<class T> static bool write_reserved_checkpoint(XBufferCore&, std::string&, XWireEmission);
             template<class T, bool Band> static bool save_small_into(XBufferCore&, std::string&, XWireEmission);
             template<class T> static void save_into_general(XBufferCore&, std::string&, XSaveOptions);
             template<class T> static vstatus save_into_general_v(XBufferCore&, std::string&, XSaveOptions);
-            template<class T> static vstatus save_zero_into_v(XBufferCore&, std::string&, bool);
             template<class T> static bool save_watched_into(XBufferCore&, std::string&);
             template<class T> static vstatus save_watched_into_v(XBufferCore&, std::string&, bool&);
             template<class T> static bool save_root_spare_into(XBufferCore&, std::string&);
@@ -622,7 +616,7 @@ namespace xbuffer {
 
         template <typename T>
         void save_verified_into(std::string& out, XSaveOptions options = {}) {
-            this->refuse_pinned_emit("save_verified<T>()", &out, options.scoped_checkpoint);
+            this->refuse_pinned_emit("save_verified<T>()", &out);
             if (refuse_failed_emit(out)) return;
             detail::VerifiedPathsAccess::save_into<T>(*this, out, options);
         }
@@ -631,7 +625,7 @@ namespace xbuffer {
         template <typename T>
         XStatus try_save_verified_into(std::string& out, XSaveOptions options = {}) {
             return detail::try_v([&]() -> detail::vstatus {
-                XBUFFER_VTRY(this->refuse_pinned_emit_v("save_verified<T>()", &out, options.scoped_checkpoint));
+                XBUFFER_VTRY(this->refuse_pinned_emit_v("save_verified<T>()", &out));
                 XBUFFER_VTRY(refuse_failed_emit_v(out));
                 return detail::VerifiedPathsAccess::save_into_v<T>(*this, out, options);
             });
@@ -642,7 +636,7 @@ namespace xbuffer {
         XResult<std::string> try_save_verified(XSaveOptions options = {}) {
             std::string out;
             return detail::try_v_into(out, [&]() -> detail::vstatus {
-                XBUFFER_VTRY(this->refuse_pinned_emit_v("save_verified<T>()", &out, options.scoped_checkpoint));
+                XBUFFER_VTRY(this->refuse_pinned_emit_v("save_verified<T>()", &out));
                 XBUFFER_VTRY(refuse_failed_emit_v(out));
                 return detail::VerifiedPathsAccess::save_into_v<T>(*this, out, options);
             });
@@ -816,9 +810,8 @@ namespace xbuffer {
             static_assert(!has_implicit_padding_v<T>,
                 "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
 #endif
-            this->refuse_pinned_emit("save_verified<T>()", nullptr, options.scoped_checkpoint);
-            if (!this->emit_failed() && this->template root_is<T>() && this->send_flags_clear() &&
-                !this->has_deferred_frees()) [[likely]] {
+            this->refuse_pinned_emit("save_verified<T>()");
+            if (!this->emit_failed() && this->template root_is<T>() && this->send_flags_clear()) [[likely]] {
                 const auto* image = static_cast<const char*>(this->get_address());
                 const auto* arena = std::launder(reinterpret_cast<const arena_header*>(image));
                 const std::size_t used = arena->used_end;
@@ -834,8 +827,6 @@ namespace xbuffer {
                         }
                     } else if (options.emission == XWireEmission::free_runs) {
                         direct = arena->free_bytes < detail::wire_auto_compact_min_free;
-                    } else if (options.emission == XWireEmission::zero_runs) {
-                        direct = used < detail::wire_zero_scan_min_payload;
                     }
                 }
                 if (direct) [[likely]] {
@@ -942,20 +933,6 @@ namespace xbuffer {
             if (!root_ptr) {
                 XBUFFER_THROW(XException(XErrc::no_root, "save_verified<T>(): no root object of requested type"));
             }
-            // A scope holds retired blocks (scoped_checkpoint): the image as
-            // the scope will leave it; the source is not changed.
-            if (this->has_deferred_frees()) [[unlikely]] {
-                std::string out;
-                XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::save_quarantined_into_v<T>(*this, out, options));
-                return out;
-            }
-            // A large zero-run save writes a staged string of the stored size.
-            if (options.emission == XWireEmission::zero_runs &&
-                this->arena()->used_end >= detail::wire_zero_scan_min_payload) {
-                std::string out;
-                XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::save_zero_into_v<T>(*this, out, false));
-                return out;
-            }
             ensure_hole_table(*root_ptr);
             const char* base = static_cast<const char*>(this->get_address());
             const auto header = image_wire_header<T>();
@@ -971,9 +948,7 @@ namespace xbuffer {
             }
             detail::WireGaps gaps;
             if (options.emission == XWireEmission::free_runs) gaps = detail::wire_free_runs(*this, header.used_bytes);
-            const auto output_size = options.emission == XWireEmission::zero_runs
-                ? std::size_t(header.used_bytes)
-                : detail::wire_free_run_size(header.used_bytes, gaps);
+            const auto output_size = detail::wire_free_run_size(header.used_bytes, gaps);
             std::string out;
             if (output_size > out.max_size())
                 XBUFFER_THROW(std::length_error("save_verified<T>(): output size exceeds string limit"));
@@ -1442,22 +1417,6 @@ namespace xbuffer {
                 XBUFFER_VTRY(this->refuse_pinned_emit_v("clone_into()"));
                 return dst.clone_state_from_v(*this);
             });
-        }
-
-        /// Experimental. try_clone() and try_clone_into() that may run inside
-        /// a pin scope (edit, read, build) of a build with pin quarantine
-        /// (XBUFFER_HARDENED): the copy is this buffer as the scope will leave
-        /// it, the blocks the scope retired so far free in it (they stay
-        /// untouched here until the scope closes). In other builds, or with
-        /// no block held, they copy as try_clone() and try_clone_into(). The
-        /// copy is independent of the scope. Every failure is returned.
-        XResult<XUntypedBuffer> try_checkpoint() const {
-            XUntypedBuffer out;
-            return detail::try_v_into(out, [&]() -> detail::vstatus { return this->checkpoint_fresh_v(out); });
-        }
-
-        XStatus try_checkpoint_into(XUntypedBuffer& dst) const {
-            return detail::try_v([&]() -> detail::vstatus { return dst.checkpoint_state_from_v(*this); });
         }
 
         /// Relayout of a sender that edits its content in place across ticks:
@@ -2157,13 +2116,6 @@ namespace xbuffer {
             return XResult<XBuffer>(XBuffer(std::move(*cloned)));
         }
         XStatus try_clone_into(XBuffer& dst) const { return XUntypedBuffer::try_clone_into(dst); }
-        /// Experimental: see XUntypedBuffer::try_checkpoint.
-        XResult<XBuffer> try_checkpoint() const {
-            auto copy = XUntypedBuffer::try_checkpoint();
-            if (!copy) return copy.error();
-            return XResult<XBuffer>(XBuffer(std::move(*copy)));
-        }
-        XStatus try_checkpoint_into(XBuffer& dst) const { return XUntypedBuffer::try_checkpoint_into(dst); }
         /// Relayout of a sender's content in place (see XUntypedBuffer::relayout).
         [[nodiscard]] XStatus relayout() { return XUntypedBuffer::relayout<T>(); }
         bool relayout_advised() noexcept { return XUntypedBuffer::relayout_advised<T>(); }

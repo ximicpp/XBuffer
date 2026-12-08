@@ -155,7 +155,7 @@ set(REFLECTION_TESTS
     test_relocating_storage
     test_proxy_scopes
     test_pin_scope_emit
-    test_scoped_checkpoint
+    test_pin_quarantine
     test_retire_discard
     test_proxy_fuzz
     test_ordinary_records
@@ -483,7 +483,7 @@ set(NO_EXCEPTIONS_TESTS
     test_relocating_storage
     test_proxy_scopes
     test_pin_scope_emit
-    test_scoped_checkpoint
+    test_pin_quarantine
     test_retire_discard
     test_proxy_fuzz
     test_engine_macros
@@ -537,7 +537,7 @@ set(HARDENED_TESTS
     test_assign_range
     test_proxy_scopes
     test_pin_scope_emit
-    test_scoped_checkpoint
+    test_pin_quarantine
     test_runtime_regressions
     test_resize_growth
     test_string_append
@@ -571,10 +571,10 @@ if(NOT XBUFFER_HARDENED)
         set_tests_properties(${test_name}_hardened PROPERTIES LABELS "reflection;hardened")
     endforeach()
 endif()
-# The try_* entries' refusal inside a pin scope, and the scoped checkpoints'
+# The try_* entries' refusal inside a pin scope, and the pin quarantine's
 # returned failures, with the pin quarantine and without exceptions (a build
 # configured with XBUFFER_HARDENED=ON has them as <name>_noexc already).
-foreach(test_name test_pin_scope_emit test_scoped_checkpoint)
+foreach(test_name test_pin_scope_emit test_pin_quarantine)
     if(NOT XBUFFER_HARDENED AND TARGET ${test_name}_hardened)
         add_executable(${test_name}_hardened_noexc ${test_name}.cpp)
         configure_xbuffer_target(${test_name}_hardened_noexc)

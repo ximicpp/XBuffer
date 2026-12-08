@@ -14,6 +14,7 @@
 //     its block reused): no crash, and every wire passes the checked load
 //     with the source's contents.
 #include "xbuffer.hpp"
+#include "zero_run_wire.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -62,7 +63,6 @@ void need(bool ok, const std::string& what) { if (!ok) fail(what); }
 
 constexpr xo::XSaveOptions kRuns{.emission = xo::XWireEmission::free_runs};
 constexpr xo::XSaveOptions kDense{.emission = xo::XWireEmission::dense};
-constexpr xo::XSaveOptions kElide{.emission = xo::XWireEmission::zero_runs};
 
 Buffer fresh() {
     auto b = Buffer::create(1u << 14, xo::XUntypedBuffer::maximum_capacity(1u << 22).with_growth(xo::XGrowPolicy::Automatic));
@@ -149,7 +149,7 @@ void expect_spare_compact(Buffer& b, const std::string& where) {
     const auto dense = b.save_verified(kDense);
     need(header_of(dense).used_bytes == dense.size(), where + ": dense emission is not the image");
     need(Buffer::load(b.save_verified(kRuns)).save_verified(kDense) == dense, where + ": free-run wire");
-    need(Buffer::load(b.save_verified(kElide)).save_verified(kDense) == dense, where + ": zero-run wire");
+    need(Buffer::load(xbuffer_test::zero_run_wire(dense)).save_verified(kDense) == dense, where + ": zero-run wire");
 }
 
 // The default sends the image, as free_runs does.

@@ -10,9 +10,10 @@
 //     reused, too small and exactly sized outputs;
 //   - random layouts on both sides of the threshold follow the rule;
 //   - a compact wire loads with no free block, its default re-save is the
-//     same bytes, and the explicit forms (free_runs, dense, zero_runs) still
-//     send the image.
+//     same bytes, and the explicit forms (free_runs, dense) still send the
+//     image, which a zero-run wire of it (a 2.0.0 sender's form) also loads.
 #include "xbuffer.hpp"
+#include "zero_run_wire.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -53,7 +54,6 @@ void need(bool ok, const std::string& what) { if (!ok) fail(what); }
 
 constexpr xo::XSaveOptions kRuns{.emission = xo::XWireEmission::free_runs};
 constexpr xo::XSaveOptions kDense{.emission = xo::XWireEmission::dense};
-constexpr xo::XSaveOptions kElide{.emission = xo::XWireEmission::zero_runs};
 static_assert(xo::XSaveOptions{}.emission == xo::XWireEmission::automatic);
 
 // Blobs whose blocks hold `sizes` bytes, allocated back to back, then a live
@@ -132,7 +132,7 @@ void expect_compact(Buffer& b, const std::string& where) {
     need(header_of(dense).used_bytes == dense.size() && header_of(dense).free_bytes != 0,
          where + ": dense emission is not the image");
     need(Buffer::load(b.save_verified(kRuns)).save_verified(kDense) == dense, where + ": free-run wire");
-    need(Buffer::load(b.save_verified(kElide)).save_verified(kDense) == dense, where + ": zero-run wire");
+    need(Buffer::load(xbuffer_test::zero_run_wire(dense)).save_verified(kDense) == dense, where + ": zero-run wire");
 }
 } // namespace
 

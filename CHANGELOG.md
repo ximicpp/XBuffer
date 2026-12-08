@@ -5,6 +5,19 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Removed (experimental, section 9 of the user guide): the sender option `XWireEmission::zero_runs`
+  and the scoped checkpoints of builds with pin quarantine (`XSaveOptions::scoped_checkpoint`,
+  `XDeltaOptions::scoped_checkpoint`, `try_checkpoint()`, `try_checkpoint_into(dst)`). Receivers keep
+  accepting zero-run wires, which a 2.0.0 sender can emit: the tests build them with that sender's
+  writer (`tests/support/zero_run_wire.hpp`), the golden and cross-compiler corpus bytes are
+  unchanged, and the premises bench drops its `xo_admit_zero_runs` row. Inside a pin scope of a
+  hardened build the image, delta and clone entries refuse with `borrowed`, as in 2.0.0; save after
+  the scope returns. The fixes that came with the checkpoints stay: a block
+  whose quarantine listing fails marks the free state for recovery, replacing the content inside a
+  bare scope drops the old held blocks, a compact save inside a scope does not recompute the free
+  directory, and the `try_` saves return `capacity_exceeded` when a recomputed free state has no room
+  for its directory, also without exceptions (`test_pin_quarantine`). Library headers: 33,420 to
+  32,674 lines.
 - Removed (experimental, section 9 of the user guide): the JSON dump (`xbuffer_dump.hpp`: `to_json`,
   `dump_json_into`, `XDumpOptions`), the stored-data converter between generations
   (`xbuffer_evolution.hpp`: `XBUFFER_SCHEMA_LINEAGE`, `evolve_load_verified`, `evolve`, `evolve_into`,

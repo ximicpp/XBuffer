@@ -142,11 +142,11 @@ is measured on the same final state; the strongest rival is zpp::bits in every c
   bytes, containers grown by 0.25 to 1 times their size and shrunk back leave a 2.2 KB image
   (2.45–2.48x compact) that is sent as it is: full validation ties there (0.94–1.00), the trusted
   tier wins (0.40–0.42).
-- **`XWireEmission::zero_runs` is the slow choice on churned buffers.** It always sends the image and
-  scans it for zero runs, so from 2.9 KB up a churned sender took 0.99–9.5 times zpp::bits's time on the
-  trusted tier, where the default took 0.32–0.60 (6,727 instructions against the default's 2,119 at
-  2.9 KB after one pass), and after growth and shrinking its wire was up to 8 times the default's. Keep
-  the default between machines.
+- **A zero-run sender was the slow choice on churned buffers.** `XWireEmission::zero_runs` (removed
+  after 2.0.0) always sent the image and scanned it for zero runs, so from 2.9 KB up a churned sender
+  took 0.99–9.5 times zpp::bits's time on the trusted tier, where the default took 0.32–0.60 (6,727
+  instructions against the default's 2,119 at 2.9 KB after one pass), and after growth and shrinking
+  its wire was up to 8 times the default's.
 - **Bytes after zstd-3** (report only): 1.45x zpp::bits at 68 bytes (the 40-byte header weighs most
   there), 1.09x at 780 bytes, 1.00–1.03x from 2.9 KB up. A churned buffer goes out compact,
   so after zstd it is the same size as the state sent clean (1.02–1.06x zpp::bits after random edits
