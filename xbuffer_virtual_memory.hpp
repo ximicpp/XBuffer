@@ -142,19 +142,16 @@ private:
     friend class VirtualMemoryStorage;
 };
 
-// OS storage. V2: a region starts with a 64-byte host header, laid out as a
-// slot's (SlotHeader); its last pointer-sized word names the current owner
-// (host_owner), and the payload starts right after it, on the same page. The
-// header is never part of the payload, so it is never copied, emitted or
-// exposed by data()/size(). Accessible means payload page permissions are read/write; it
-// does not measure resident physical memory or promise future fault-free
+// OS storage. A region starts with a 64-byte host header laid out as a slot's
+// (SlotHeader); its last word names the owner (host_owner) and the payload follows on
+// the same page. The header is never copied, emitted or exposed by data()/size().
+// Accessible means read/write page permissions, not residency or fault-free future
 // allocation.
 class VirtualMemoryStorage {
 public:
-    // Bytes in front of every payload: the host header (a slot's, or a VM
-    // region's first 64 bytes). host_owner is its last word. A VM owner's
-    // accessible and reserved bytes count from the payload, so they are whole
-    // pages minus this header.
+    // Bytes before every payload: the host header. A VM owner's accessible
+    // and reserved bytes count from the payload, so they are whole pages
+    // minus this header.
     static constexpr std::size_t host_header = SlotGeometry::header_bytes;
     VirtualMemoryStorage() noexcept = default;
 
@@ -173,10 +170,10 @@ private:
         XBUFFER_VREQUIRE(reserve_v(logical_bytes, maximum_capacity, pool, full_copy));
     }
 
-    // The constructor's work on an empty owner. Functions named *_v report a
-    // failure as detail::vstatus: they throw when exceptions are on and
-    // return false (the failure recorded) when they are off. A failed
-    // reserve_v leaves an owner that its destructor releases.
+    // The constructor's work on an empty owner. *_v functions report failure
+    // as detail::vstatus (throw with exceptions, else return false with the
+    // failure recorded). A failed reserve_v leaves an owner its destructor
+    // releases.
     vstatus reserve_v(std::size_t logical_bytes, std::size_t maximum_capacity,
                       const VmStoragePool& pool, [[maybe_unused]] bool full_copy) {
         if (logical_bytes > maximum_capacity) {
@@ -202,13 +199,12 @@ private:
         if (consume_vm_failure(VmOperation::Reserve)) XBUFFER_VFAIL_BAD_ALLOC();
         pool_ = pool;
         if (!acquire_from_pool()) {
-            // V2.1 owner lookup: the region (host header, then payload) starts
-            // at a 2^k boundary, k = max(22, ceil(log2 maximum)), and the
-            // mapping covers whole 4 MiB granules, so OwnerMap finds the
-            // payload (64 bytes past the boundary, as for a slot) from any
-            // payload byte and no other mapping shares a granule with it. A
-            // maximum of exactly 2^k (the 64 MiB default) keeps 2^k: its last
-            // payload bytes and page rounding take one granule past 2^k,
+            // Owner lookup: the region starts at a 2^k boundary, k = max(22,
+            // ceil(log2 maximum)), and the mapping covers whole 4 MiB
+            // granules, so OwnerMap finds the payload (64 bytes past the
+            // boundary, as for a slot) from any payload byte and no other
+            // mapping shares a granule. A maximum of exactly 2^k (the 64 MiB
+            // default) keeps 2^k: page rounding takes one granule past it,
             // mapped with the same entry, and no payload byte reaches past
             // region + 64 + 2^k.
             const std::size_t region_bytes = reserved + host_header;
@@ -330,11 +326,10 @@ public:
         return vok();
     }
 
-    // V2 sparse load: `stored` holds the concatenated extents; extent i is
-    // {u32 offset, u32 bytes} at extents + 8*i (unaligned allowed), ascending
-    // and validated by the caller to tile [0, length) with gaps. Gap bytes
-    // read as zero (fresh pages, or explicitly cleared if previously exposed),
-    // [0, first offset) included.
+    // Sparse load: `stored` holds the concatenated extents; extent i is {u32
+    // offset, u32 bytes} at extents + 8*i (unaligned), ascending, validated by
+    // the caller to tile [0, length) with gaps, which read as zero ([0, first
+    // offset) included).
     static VirtualMemoryStorage from_extents(const char* stored, const void* extents,
                                              std::size_t count, std::size_t length,
                                              std::size_t maximum_capacity,
@@ -376,11 +371,11 @@ public:
         return vok();
     }
 
-    // Slot owner: an empty owner on a slot of class `cls`. The slot's
-    // payload capacity is accessible_bytes(); maximum_capacity may exceed it
-    // only for a movable owner, whose growth past the slot is the caller's
-    // relocation. A slot has no OS step, so the owner never fails to grow
-    // inside it except by failure injection.
+    // Slot owner: an empty owner on a slot of class `cls` with
+    // accessible_bytes() capacity; maximum_capacity may exceed it only for a
+    // movable owner (growth past the slot is the caller's relocation). No OS
+    // step, so it never fails to grow inside the slot except by failure
+    // injection.
     static VirtualMemoryStorage for_slot(std::size_t cls, std::size_t maximum_capacity, bool movable) {
         VirtualMemoryStorage owner;
         XBUFFER_VREQUIRE(for_slot_v(owner, cls, maximum_capacity, movable));
@@ -469,12 +464,10 @@ public:
         if (!is_slot() && !pool_.enabled() && maximum > maximum_capacity_) maximum_capacity_ = maximum;
     }
 
-    // In-place reload: replace the logical content of this owner with
-    // `length` bytes, keeping the reservation, its accessible pages and the
-    // payload address. Bytes beyond `length` that the old content exposed
-    // stay below zero_from_, so every later growth zeroes them. A failure
-    // leaves the old bytes and length unchanged.
-    // `at` as in from_bytes.
+    // In-place reload: `length` bytes replace the content, keeping the
+    // reservation, accessible pages and payload address. Old bytes past
+    // `length` stay below zero_from_, so later growth zeroes them. A
+    // failure leaves the old bytes and length. `at` as in from_bytes.
     void assign_bytes(const char* bytes, std::size_t length, std::size_t at = 0) {
         XBUFFER_VREQUIRE(assign_bytes_v(bytes, length, at));
     }
@@ -558,11 +551,11 @@ public:
         return vok();
     }
 
-    // In-place direct receive: makes [0, length) the logical content for a
-    // writer that overwrites it, keeping the reservation and payload address.
-    // Nothing is cleared here. Returns the previous zero_from_: bytes at or
-    // beyond it are still zero, so a writer that skips ranges (sparse gaps)
-    // clears only below it. A failure leaves the old bytes and length.
+    // In-place direct receive: [0, length) becomes the content for a writer
+    // that overwrites it, keeping the reservation and address; nothing is
+    // cleared. Returns the previous zero_from_ (bytes from there are zero),
+    // so a writer skipping ranges clears only below it. A failure leaves the
+    // old bytes and length.
     vstatus expose_for_overwrite_v(std::size_t length, std::size_t& clean_from) {
         if (length > maximum_capacity_) {
             XBUFFER_VFAIL_STD(std::invalid_argument, XErrc::invalid_argument,
@@ -627,11 +620,10 @@ public:
         if (from < logical_bytes_) from = logical_bytes_;
         if (from < zero_from_) zero_from_ = from;
     }
-    // Only as the owner's last step before release: every reserved byte at
-    // or past `from` is zero, below the logical length too. The slot (its
-    // dirty_end) or the pooled mapping then hands its next owner a watermark
-    // at `from`, so that owner clears only [0, from) as it grows. This is the
-    // one place zero_from_ may drop below logical_bytes_.
+    // Only as the owner's last step before release: every reserved byte from
+    // `from` is zero. The slot or pooled mapping hands its next owner that
+    // watermark, so it clears only [0, from). The one place zero_from_ may
+    // drop below logical_bytes_.
     void note_clean_tail_for_release(std::size_t from) noexcept {
         if (from < zero_from_) zero_from_ = from;
     }
@@ -677,10 +669,9 @@ public:
         }
     }
 
-    // Explicitly discard only complete pages beyond the current logical end.
-    // The partial last page remains accessible; regrowth still zeroes every
-    // newly exposed byte, including stale bytes in that retained partial page.
-    // No caller may independently map, unmap, or protect any owned address.
+    // Discards only whole pages past the logical end; the partial last page
+    // stays accessible and regrowth zeroes every newly exposed byte. No caller
+    // may map, unmap or protect an owned address.
     VmReclaimResult reclaim_tail() noexcept {
         if (!base_ || accessible_bytes_ == 0 || is_slot()) return {};
         std::size_t retained = 0;
@@ -765,11 +756,10 @@ private:
                                              MEM_COMMIT, PAGE_READWRITE);
             if (!committed) return false;
 #else
-            // This owner keeps a read/write prefix and one contiguous PROT_NONE
-            // tail. Enabling its prefix does not traverse multiple VMAs with
-            // different attributes. External protection or mapping changes to
-            // this reservation are unsupported; mprotect over arbitrary VMAs
-            // need not roll back earlier VMA changes when a later one fails.
+            // This owner keeps a read/write prefix and one PROT_NONE tail, so
+            // enabling the prefix crosses no VMAs with different attributes.
+            // External changes to this reservation are unsupported; mprotect
+            // over several VMAs need not roll back on a later failure.
             if (::mprotect(base_ + accessible_bytes_, extra,
                            PROT_READ | PROT_WRITE) != 0) return false;
 #endif

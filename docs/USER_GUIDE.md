@@ -558,7 +558,8 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
   operations fail immediately and the buffer refuses to send until `clear_error()`.
 - **Pinned scope** `edit(f)` / `read(f)`: f gets plain references and runs as fast as a plain
   struct. The buffer does not move inside the scope (operations that would need to move fail and
-  record `borrowed`). `edit(f, expected_growth)` makes room for that many bytes before the scope
+  record `borrowed`; on an Explicit buffer, which does not grow inside the scope, they record
+  `out_of_storage`). `edit(f, expected_growth)` makes room for that many bytes before the scope
   opens, on every kind of storage, because a buffer that may move cannot move inside the scope and an
   Explicit buffer does not grow inside it: pass the most the batch can add. Making that room may
   move the buffer, and so may `edit(f)` when more than half of a movable reservation is used:

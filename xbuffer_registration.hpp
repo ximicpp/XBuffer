@@ -72,19 +72,15 @@ struct _XBuffer_NS_Sentinel {};
         "only for an intended schema change")
 #endif
 
-// XBUFFER_ORDINARY_RECORDS(A, B, ...): declares that each record type has
-// only ordinary non-static data members: no bases, unions, bit-fields or
-// [[no_unique_address]], members never overlap. It specializes
-// wire_record_layout<T>::ordinary_members and StableEraseOrdinaryMembers<T>,
-// which turns on the shift path (XVector insert/erase/growth move records with
-// one memmove/memcpy plus an inline-head rebase), stable_erase_if and raw
-// receive for these types. The wire bytes are the same with or without it.
-// Each type is checked at compile time: a class (not a union) without bases
-// or bit-fields whose members are physically disjoint. A [[no_unique_address]]
-// member that happens not to overlap passes the check, so declaring such a type
-// is still undefined behavior; the library never infers the declaration.
-// Use at global scope after the type definitions and before any use of the
-// types in containers. Use an alias for a type name containing commas.
+// XBUFFER_ORDINARY_RECORDS(A, B, ...): each record has only ordinary members
+// (no bases, unions, bit-fields or [[no_unique_address]]; members never
+// overlap). Specializes wire_record_layout<T>::ordinary_members and
+// StableEraseOrdinaryMembers<T>, turning on the shift path (one memmove plus an
+// inline-head rebase), stable_erase_if and raw receive; wire bytes are
+// unchanged. Checked at compile time: a class without bases or bit-fields with
+// physically disjoint members (a non-overlapping [[no_unique_address]] member
+// still passes, so declaring it is undefined behavior). At global scope after
+// the definitions, before use in containers.
 #define XBUFFER_ORDINARY_RECORDS(...)                                          \
     XBUFFER_CHECK_GLOBAL_NAMESPACE_("XBUFFER_ORDINARY_RECORDS")                \
     XBUFFER_SCHEMA_DETAIL_FOR_EACH_PLAIN(XBUFFER_DETAIL_ORDINARY_RECORD, , __VA_ARGS__)

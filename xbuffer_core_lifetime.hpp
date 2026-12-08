@@ -1,8 +1,8 @@
 #pragma once
-// Object lifetime inside the arena: the compile-time domain of types whose
-// lifetime the library restarts in place (implicit-lifetime ordinary records,
-// scalars, arrays and container heads), and the helpers that begin arrays,
-// restart inline heads after a move, and shift or copy runs of elements.
+// Object lifetime inside the arena: the domain of types whose lifetime the
+// library restarts in place (implicit-lifetime ordinary records, scalars,
+// arrays, container heads), and the helpers that begin arrays, restart inline
+// heads after a move, and shift or copy element runs.
 #include "xbuffer.hpp"
 #include <cassert>
 #include <cstring>
@@ -38,7 +38,7 @@ template<class... Ts> struct wire_record_layout<XVariant<Ts...>> {
 
 namespace xbuffer::detail {
 
-// V2.1 container head: {data_delta, size, capacity}, 12 bytes, 4-aligned. The
+// Container head: {data_delta, size, capacity}, 12 bytes, 4-aligned. The
 // data rel32 (and an inline string's bytes) start at the head's address.
 struct OwningHeadBytes {
     std::int32_t data_delta;
@@ -53,9 +53,9 @@ template<class T> consteval bool implicit_lifetime_record() {
     if constexpr (std::is_const_v<T> || std::is_volatile_v<T>) return false;
     if constexpr (fixed_detail::std_implicit_lifetime<T>()) return true;
     // Independent [class.prop] branch, needed by the fixed SDK whose trait can
-    // return false for an aggregate with an implicit nontrivial destructor.
-    // No std specialization or constructor call. The explicit ordinary source
-    // attestation remains necessary; a user-provided destructor is rejected.
+    // return false for an aggregate with an implicit nontrivial destructor. No
+    // std specialization or constructor call; the ordinary source attestation
+    // stays necessary and a user-provided destructor is rejected.
     if constexpr (std::is_class_v<T> && std::is_aggregate_v<T> &&
                   wire_record_layout<T>::ordinary_members) {
         return schema::implicit_lifetime_aggregate<T>();
@@ -222,19 +222,19 @@ void restart_inline_prefix(T* data, std::size_t live_count) noexcept {
             restart_inline_heads<T>(reinterpret_cast<char*>(data + i));
 }
 
-// Private preconditions are established BEFORE the allocator call at every
-// entry: checked nonzero element count, multiplication fits the actual checked
-// allocation byte count, alignment and entire storage extent. No allocator,
-// callback, value initialization, dirty-spare typed read or retirement here.
+// Preconditions are established BEFORE the allocator call at every entry:
+// nonzero count, the multiplication fits the checked byte count, alignment and
+// storage extent. No allocator, callback, value initialization, dirty-spare
+// typed read or retirement here.
 template<class T>
 T* begin_dynamic_array(void* storage, std::size_t capacity) noexcept {
     if (capacity == 0) return nullptr;
     assert(storage && capacity <= (std::numeric_limits<std::size_t>::max)() / sizeof(T));
     assert(reinterpret_cast<std::uintptr_t>(storage) % alignof(T) == 0);
-    // An explicit nonallocating allocation-function invocation implicitly
-    // creates the ARRAY, even when its element is nonimplicit-lifetime.
-    // Unknown-bound array pointer conversion/decay preserves that array
-    // provenance instead of assuming void* directly names a live first T.
+    // A nonallocating allocation-function call implicitly creates the
+    // ARRAY, even of a nonimplicit-lifetime element; the unknown-bound
+    // array conversion keeps that provenance instead of assuming void*
+    // names a live T.
     auto* first = *static_cast<T(*)[]>(::operator new(capacity * sizeof(T), storage));
     (void)(first + capacity); // require the whole capacity, including spare slots
     return first;
@@ -292,12 +292,11 @@ T* begin_relocated_ordinary_outer(T* destination, const T& source) noexcept {
     } else return destination;
 }
 
-// SHIFT: XVectorCore erase/insert move a contiguous run of live elements by
-// one slot. The caller memmoves the run, which supplies implicit object
-// creation of the ordinary outers and scalars as in rebuild_dynamic_array.
-// Only the INLINE heads of the moved run are then restarted, with every
-// self-relative delta rebased by the known displacement. Out-of-line payloads
-// keep their addresses and are neither scanned nor restarted.
+// SHIFT: XVectorCore erase/insert move a run of live elements by one slot.
+// The caller memmoves it (implicit object creation of ordinary outers and
+// scalars); only the moved run's INLINE heads are restarted, each
+// self-relative delta rebased by the displacement. Out-of-line payloads stay
+// and are not scanned.
 template<class T> consteval bool shift_rebase_domain();
 // Per member, as a function template: a lambda nested in the pack expansion
 // crashes Clang 18, and consteval calls from a lambda need P2564 (C++23).
@@ -330,14 +329,12 @@ consteval bool shift_relocate_supported() {
     else return ordinary_outer_lifetime_supported<T>() && shift_rebase_domain<T>();
 }
 
-// Heads live in one bounded arena, so a rebased delta stays in rel32 range;
-// an impossible overflow ends the program as set_rel32 in a noexcept relocation does.
-// A null delta stays null; otherwise the exact int32 sum, without a branch on
-// null (heads mix bound and empty containers). One moved run shares one shift.
-// Clang vectorizes the run when the overflow test is a compare against fixed
-// bounds (a non-null delta outside [low, high] would overflow), collected and
-// checked once after the run, so the wrapped sums are never used. GCC and MSVC
-// keep scalar code, where a checked add per delta is shorter.
+// Heads live in one bounded arena, so a rebased delta stays in rel32 range; an
+// impossible overflow ends the program as set_rel32 does in a noexcept relocation. A
+// null delta stays null, otherwise the exact sum, with no branch on null; one run
+// shares one shift. Clang vectorizes the run when the overflow test compares against
+// fixed bounds, collected and checked once after the run (wrapped sums are never
+// used); GCC and MSVC keep scalar code, where a checked add per delta is shorter.
 #if defined(__clang__)
 #define XBUFFER_DETAIL_SHIFT_RUN_BOUNDS 1
 #else
@@ -469,17 +466,14 @@ void empty_vacated_slot(T* slot) noexcept {
     }
 }
 
-// A destroyed element's container heads release their blocks and empty
-// themselves, but those stores precede the end of the element's lifetime, so
-// the optimizer may drop them (GCC's lifetime dead store elimination does,
-// depending on inlining) and the spare bytes a save emits would differ
-// between builds of one program (test_cross_compiler_wire,
+// A destroyed element's heads release their blocks and empty themselves
+// before its lifetime ends, so the optimizer may drop those stores (GCC's
+// lifetime DSE does, depending on inlining) and saved spare bytes would
+// differ between builds (test_cross_compiler_wire,
 // tools/no_exceptions_differential.sh). XVectorCore empties them again with
-// empty_vacated_slot once the lifetime has ended (pop_back, scrub): heads
-// empty, every other byte as the element left it. (Decided without
-// inplace_lifetime_supported, whose wire admission of a record that holds a
-// vector of itself is still open when that vector's members are
-// instantiated.)
+// empty_vacated_slot after the lifetime ended (pop_back, scrub). Decided
+// without inplace_lifetime_supported, whose answer for a record holding a
+// vector of itself is still open when that vector is instantiated.
 template<class T>
 consteval bool settles_vacated_heads() {
     if constexpr (std::is_trivially_destructible_v<T>) return false;
@@ -491,12 +485,11 @@ consteval bool settles_vacated_heads() {
 }
 
 
-// Subtree copy: copy assignment of a container copies its source subtree
-// (its block plus every block reachable from its live elements) into one
-// fresh segment: one memcpy plus a fix-up walk when the source tiles one byte
-// range, otherwise a compacting preorder walk. The domain is the SHIFT domain
-// extended into container elements: plain heads, scalars, arrays and ordinary
-// records, every alignment <= 8.
+// Subtree copy: copy assignment of a container copies its source subtree (its
+// block plus every block its live elements reach) into one fresh segment: one
+// memcpy plus a fix-up walk when the source tiles one range, else a
+// compacting preorder walk. Domain: SHIFT extended into elements (plain
+// heads, scalars, arrays, ordinary records, alignment <= 8).
 template<class T> consteval bool subtree_copy_domain();
 // Per member, as a function template: a lambda nested in the pack expansion
 // crashes Clang 18, and consteval calls from a lambda need P2564 (C++23).
@@ -674,14 +667,12 @@ void subtree_release(fixed_detail::allocator_ref alloc, T* old, std::uint32_t si
     }
 }
 
-// COMPACT: copies the source subtree in preorder into one fresh segment of
-// SubtreeExtent::exact bytes, whatever the source layout. Each block holds
-// only its live prefix (capacity = size), strings of at most inline_max bytes
-// become inline, and empty containers own no block: the element-wise copy's
-// shape, packed with no holes. Block tails are not cleared: the segment is a
-// fresh tail or a hole zeroed on retirement (M3); a hole a loaded wire
-// brought in, or a tail that a reset without XBUFFER_SCRUB_RESET left, can
-// hold other bytes, so string terminators are written.
+// COMPACT: copies the source subtree in preorder into one fresh
+// SubtreeExtent::exact segment: live prefixes only (capacity = size), short
+// strings inline, empty containers without a block, no holes. Tails are not
+// cleared (a fresh tail or a hole zeroed on retirement, M3), but a loaded
+// wire's hole or a tail left by a reset without XBUFFER_SCRUB_RESET may hold
+// other bytes, so string terminators are written.
 template<class E>
 char* subtree_compact_elements(const E* source, std::uint32_t size,
                                char*& cursor) noexcept;
@@ -766,15 +757,14 @@ char* subtree_compact_elements(const E* source, std::uint32_t size,
     return block;
 }
 
-// Returns false, with nothing changed, only when the new segment does not fit
+// Returns false, nothing changed, only when the new segment does not fit
 // (XBadAlloc); the caller then copies element-wise, which may still fit in
-// smaller holes or fails exactly as it did before this path existed. A source
-// whose blocks tile one range with bounded spare bytes is copied whole (one
-// memcpy plus a fix-up walk, source capacities kept); any other source is
-// compacted. Strong guarantee: past the allocation only an impossible rel32
-// overflow can throw, and it retires the fresh segment first. The source is
-// fully copied before the destination is published or its old content
-// released, so the source may live inside the destination's old content.
+// smaller holes. A source tiling one range with bounded spare is copied whole
+// (memcpy plus fix-up, capacities kept), any other compacted. Strong
+// guarantee: past the allocation only an impossible rel32 overflow throws,
+// after retiring the segment. The source is copied before the destination is
+// published or its old content released, so it may live inside that old
+// content.
 template<class T>
 bool subtree_copy_assign(XVectorCore<T>& dst, const XVectorCore<T>& src) {
     static_assert(subtree_copy_supported<T>() && !std::is_trivially_copyable_v<T>);

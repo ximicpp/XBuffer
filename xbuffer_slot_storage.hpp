@@ -1,14 +1,14 @@
 #pragma once
 
-// Slot storage: the library slab for small XUntypedBuffer payloads (user rules:
-// docs/USER_GUIDE.md section 3.4). A 4 MiB chunk serves one power-of-two class
-// and is carved on demand. A slot is aligned to its size; its 64-byte header
-// ends with the owner word at payload - 8 (as in a VM region) and records
-// dirty_end, the offset from which the payload is known zero. Free slots go
-// to bounded per-thread lists that spill to one global list per class. Slots
-// are never unmapped: free slots above the retention budget have their pages
-// discarded (slot_trim() discards all). Classes above XBUFFER_SLOT_MAX_BYTES
-// avoid transparent huge pages. No atfork handlers.
+// Slot storage: the library slab for small payloads (docs/USER_GUIDE.md section
+// 3.4). A 4 MiB chunk serves one power-of-two class, carved on demand. A slot
+// is aligned to its size; its 64-byte header ends with the owner word at
+// payload - 8 (as in a VM region) and records dirty_end, from which the payload
+// is known zero. Free slots go to bounded per-thread lists that spill to one
+// global list per class. Slots are never unmapped: free slots above the
+// retention budget have their pages discarded (slot_trim() discards all).
+// Classes above XBUFFER_SLOT_MAX_BYTES avoid transparent huge pages. No atfork
+// handlers.
 
 #include "xbuffer_config.hpp"
 
@@ -58,20 +58,15 @@ constexpr std::size_t slot_log2(std::size_t value) noexcept {
     return shift;
 }
 
-// V2.1 owner lookup: the payload base of an address (a head names no owner).
-// One byte per 4 MiB granule of a 48-bit address space. 0: no XBuffer region.
-// Otherwise bit 7 is set and bits 0..5 are k: the region (a slot, or a VM
-// mapping) starts at a 2^k boundary with the 64-byte host header, and its
-// payload of at most 2^k bytes follows. For every payload byte a, a - 64 lies
-// in [region, region + 2^k), so masking it with ~(2^k - 1) finds the region
-// and the payload is 64 bytes past it. A VM payload whose maximum is 2^k (the
-// 64 MiB default) ends up to 64 bytes into the granule past 2^k; that granule
-// belongs to the mapping and carries the same entry. Slot chunks set their entry once; a VM payload
-// is aligned to 2^k and sets the entries of its granules while it is mapped.
-// Entries change only while no head lives in the region. One granule's entry
-// can still be written by two threads: one clears it and unmaps the range,
-// another maps the range again and sets it. The kernel orders the two, C++
-// does not, so every access is a relaxed atomic (a plain byte load or store).
+// Owner lookup: the payload base of an address (a head names no owner). One byte per 4 MiB granule
+// of a 48-bit address space: 0 no region, else bit 7 set and bits 0..5 k: the region (slot or VM
+// mapping) starts at a 2^k boundary with the 64-byte host header and a payload of at most 2^k
+// bytes. For every payload byte a, a - 64 lies in [region, region + 2^k), so masking finds the
+// region. A VM payload whose maximum is 2^k (the 64 MiB default) ends up to 64 bytes into the next
+// granule, which belongs to the mapping and has the same entry. Slot chunks set their entry once; a
+// VM payload sets its granules' entries while mapped. Entries change only while no head lives in
+// the region, but one granule's entry can be written by two threads (one unmaps, another maps
+// again): the kernel orders them, C++ does not, so every access is relaxed atomic.
 struct OwnerMap {
     static constexpr std::size_t granule_shift = 22;
     static constexpr std::size_t granule_bytes = std::size_t(1) << granule_shift;
@@ -123,18 +118,15 @@ struct OwnerMap {
 };
 
 #if defined(_WIN32) || defined(XBUFFER_OWNER_MAP_SHARED)
-// A PE image stores zero-initialized COMDAT data in the file (MinGW GCC puts
-// this table in .data: a 64 MiB executable), so on Windows the table is
-// committed at the first registration. While it is null no region exists and
-// every lookup finds no owner. The pointer is set once and never changes; a
-// thread that holds a head in a region has synchronized with the region's
-// registration, so relaxed loads see it.
+// A PE image stores zero-initialized COMDAT data in the file (MinGW GCC: a
+// 64 MiB executable), so on Windows the table is committed at the first
+// registration; while null no region exists. Set once; a thread holding a head
+// has synchronized with the registration, so relaxed loads see it.
 //
-// XBUFFER_OWNER_MAP_SHARED (Linux, Apple): the same, for a process that loads
-// many shared libraries built with this header (the phone test host,
-// tools/test_host). Each library would map its own 64 MiB table, and about 50
-// fill an iPhone process's address space; with it they take the one table the
-// executable exports as xbuffer_owner_map_shared(bytes), or else map their own.
+// XBUFFER_OWNER_MAP_SHARED (Linux, Apple): for a process loading many shared
+// libraries built with this header (the phone test host): about 50 own 64 MiB
+// tables fill an iPhone process's address space, so they take the one the
+// executable exports as xbuffer_owner_map_shared(bytes), else map their own.
 inline std::atomic<std::uint8_t*> owner_map_table{nullptr};
 
 inline bool OwnerMap::ready() noexcept {
@@ -175,10 +167,9 @@ XBUFFER_DETAIL_INLINE const std::uint8_t* OwnerMap::entry_address(std::uintptr_t
     return table ? table + index(address) : nullptr;
 }
 #else
-// Zero-initialized (BSS): pages the program never touches cost no memory.
-// Mach-O compilers put a weak (inline) zero-initialized variable in
-// __DATA,__data, which stores all 64 MiB in the executable; the zero-fill
-// section keeps it out of the file (the linker still merges the copies).
+// Zero-initialized (BSS): untouched pages cost no memory. Mach-O puts a
+// weak zero-initialized variable in __DATA,__data (all 64 MiB in the
+// file); the zero-fill section keeps it out.
 #if defined(__APPLE__)
 __attribute__((section("__DATA,__bss")))
 #endif
@@ -615,11 +606,9 @@ inline bool discard_retired_pages(void* p, std::size_t n) noexcept {
 #endif
 }
 
-// Makes the whole pages over [p, p + n) resident and writable without
-// changing a byte, in one call (Linux 5.14+, MADV_POPULATE_WRITE; the range
-// lies in one mapping of the caller's). Returns false where that is not
-// available (not Linux, an older kernel, or madvise refused): the caller
-// touches the pages itself (XBufferCore::prefault).
+// Makes the pages over [p, p + n) resident and writable without changing a
+// byte, in one call (Linux 5.14+, MADV_POPULATE_WRITE; one mapping). False
+// where unavailable: the caller touches the pages (XBufferCore::prefault).
 #if defined(__linux__) && !defined(MADV_POPULATE_WRITE)
 #define MADV_POPULATE_WRITE 23
 #endif

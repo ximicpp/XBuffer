@@ -2,15 +2,14 @@
 #define XBUFFER_PROXY_HPP
 
 // Proxies (XRef) and pin scopes (read / edit) for buffers that move
-// (docs/USER_GUIDE.md section 3.5). A proxy holds the buffer's control block,
-// a cached base and version, and a path (root offset; container + index; map
-// + key); every access compares one version word, and an allocating operation
-// that would outgrow the reservation moves the buffer first. Container proxies
-// keep the size in a register and only compare it with memory. Failure is
-// soft: the operation has no effect, returns false or an empty proxy, and the
-// buffer records the first failure and refuses to emit a wire until
-// clear_error(). With exceptions an allocating operation runs in place first
-// and makes room only when the arena throws; without, it checks the room first.
+// (docs/USER_GUIDE.md section 3.5). A proxy holds the control block, a cached
+// base and version, and a path (root offset; container + index; map + key);
+// every access compares one version word, and an allocating operation that
+// would outgrow the reservation moves the buffer first. Failure is soft: no
+// effect, false or an empty proxy, and the buffer records the first failure and
+// refuses to emit until clear_error(). With exceptions an allocating operation
+// runs in place first and makes room only when the arena throws; without, it
+// checks the room first.
 
 namespace xbuffer {
 
@@ -61,13 +60,12 @@ namespace proxy_detail {
         // A copy built from the fields (see copy() of the paths).
         XBUFFER_DETAIL_INLINE Anchor copy() const noexcept { return make(ctl, version); }
 
-        // Two words, passed and returned in registers. The out-of-line
-        // helpers take the anchor and the path by value and return values,
-        // never `this` or a member's address: a proxy whose address never
-        // escapes lives in registers (GCC keeps a whole proxy in memory once
-        // a member's address reaches a call). The base is read from
-        // the block (same cache line as the version) rather than carried:
-        // a loop then carries only the version.
+        // Two words, passed and returned in registers. Out-of-line helpers
+        // take anchor and path by value and return values, never `this` or a
+        // member's address: a proxy whose address never escapes lives in
+        // registers (GCC keeps a whole proxy in memory once a member's
+        // address reaches a call). The base is read from the block (the
+        // version's cache line), so a loop carries only the version.
 
         // The payload base, or null when the lineage is gone or replaced
         // (or the proxy is empty).
@@ -117,9 +115,8 @@ namespace proxy_detail {
             return !(ctl->version & 1u) && ctl->base && version >= ctl->acquired && version < ctl->birth;
         }
         // A write through a proxy that names nothing: out_of_range; stale
-        // when the proxy is of the buffer's replaced content (so the
-        // dropped write is not silent: the buffer refuses to send until
-        // clear_error()); nothing recorded when its buffer is gone.
+        // for replaced content (so the dropped write is not silent);
+        // nothing recorded when the buffer is gone.
         static XBUFFER_DETAIL_NOINLINE void miss_at(detail::XCtl* ctl, std::uint64_t version) noexcept {
             XErrc code;
             if (live_at(ctl, version)) code = XErrc::out_of_range;
@@ -225,12 +222,11 @@ namespace proxy_detail {
         XBUFFER_DETAIL_INLINE IndexPath copy() const noexcept { return {parent.copy(), index, sub}; }
     };
 
-    // Where a container proxy's container is now. A container at a fixed
-    // payload offset (a member of the root) caches its address with the
-    // version it was computed at, so a loop on it compares one word and
-    // carries the address in a register; any other path resolves on every
-    // access. Null with `absent` false: the proxy is stale; with `absent`
-    // true: the path names nothing (out of range, missing key).
+    // Where a container proxy's container is now. One at a fixed payload
+    // offset (a root member) caches its address with the version, so a
+    // loop compares one word and keeps the address in a register; other
+    // paths resolve per access. Null with `absent` false: stale; with
+    // `absent` true: the path names nothing.
     template <class T, class Path>
     struct Head {
         XBUFFER_DETAIL_INLINE T* find(Anchor& a, const Path& path, bool& absent) noexcept {
@@ -422,11 +418,9 @@ template <class T, class Path = proxy_detail::RootPath,
           proxy_detail::Kind K = proxy_detail::kind_of<std::remove_cv_t<T>>()>
 class XRef;
 
-// Named field accessors (declared in
-// xbuffer_schema_describe.hpp): XBUFFER_RECORD and XBUFFER_RECORD_DERIVED
-// specialize XRecordAccess<T, Self, Next> with one accessor per field. A
-// record without a field list (described by reflection only) has none: use
-// field<&T::m>().
+// Named field accessors (xbuffer_schema_describe.hpp): XBUFFER_RECORD and
+// XBUFFER_RECORD_DERIVED specialize XRecordAccess<T, Self, Next> with one
+// accessor per field; without a field list use field<&T::m>().
 template <class T, class Self, class Next>
 struct XRecordAccess : Next {
     using Next::Next;
@@ -461,14 +455,12 @@ namespace proxy_detail {
             return XRef<M, Path>(a, path.plus(offset));
         }
 
-        // Batch scope over this object: f(T&) with a
-        // plain reference, the path resolved once. Room for `expected_growth`
-        // bytes is made first (the buffer may move then, while no reference
-        // exists); while f runs the payload is pinned as in XUntypedBuffer::edit
-        // (an operation that would move it fails with `borrowed`; retired
-        // blocks wait). False when the proxy names nothing, the buffer has a
-        // recorded failure, or an operation inside failed (the first failure
-        // is error()). f must return void.
+        // Batch scope: f(T&) with a plain reference, the path resolved once.
+        // Room for `expected_growth` is made first (the buffer may move then,
+        // while no reference exists); while f runs the payload is pinned as in
+        // XUntypedBuffer::edit. False when the proxy names nothing, the buffer
+        // has a recorded failure, or an operation inside failed (error()). f
+        // must return void.
         template <class F>
         bool batch(F&& f, std::size_t expected_growth = 0) {
             static_assert(std::is_void_v<std::invoke_result_t<F&, T&>>,
@@ -613,10 +605,10 @@ private:
 };
 
 // ---- records: members by member pointer or by name ------------------------
-// A record with a field list (XBUFFER_RECORD) has one accessor per field:
-// u.hp() is u.field<&Unit::hp>(). The proxy's own functions (get, set,
-// field, member, valid, error) keep their meaning; a field named like one of
-// them is reached with field<&T::m>().
+// With a field list each field has an accessor: u.hp() is
+// u.field<&Unit::hp>(). The proxy's own functions (get, set, field, member,
+// valid, error) keep their meaning; a field named like one is reached with
+// field<&T::m>().
 template <class T, class Path>
 class XRef<T, Path, proxy_detail::Kind::record>
     : public proxy_detail::access_chain<T, XRef<T, Path, proxy_detail::Kind::record>,
@@ -662,14 +654,12 @@ public:
 };
 
 // ---- XOptional ----------------------------------------------------------------
-// has_value() and `if (proxy)` read the state; value() is the proxy of the
-// value (T{} when absent) and never changes the state. emplace() makes the
-// optional present with a fresh T{} and returns the value's proxy; emplace(v),
-// set(v) and `= v` are emplace() followed by the value proxy's assignment.
-// The optional proxy itself never allocates: what can grow the buffer (a
-// string or container value) is done by the value proxy, which handles a move
-// of the buffer as usual. A proxy that names nothing reports has_value() ==
-// false, and its writes record the miss.
+// has_value() and `if (proxy)` read the state; value() is the value's proxy (T{}
+// when absent) and never changes the state. emplace() makes it present with T{}
+// and returns the value proxy; emplace(v), set(v) and `= v` assign through it.
+// The optional proxy never allocates (the value proxy does, handling moves as
+// usual). A proxy naming nothing reports has_value() == false and its writes
+// record the miss.
 template <class T, class Path>
 class XRef<T, Path, proxy_detail::Kind::optional> : public proxy_detail::RefBase<T, Path> {
     using Base = proxy_detail::RefBase<T, Path>;
@@ -749,11 +739,10 @@ public:
 };
 
 // ---- XVariant -----------------------------------------------------------------
-// index(), empty() and holds<A>() read the index; get<A>() is the
-// proxy of the alternative A at the start of the storage when A is held, and
-// a proxy that names nothing otherwise (as a missing map key). emplace<A>()
-// holds A{args...} and returns its proxy; reset() empties it. An XVariant
-// owns no block, so none of these allocates or moves the buffer.
+// index(), empty() and holds<A>() read the index; get<A>() is the proxy of A when
+// held, else one naming nothing. emplace<A>() holds A{args...} and returns its
+// proxy; reset() empties. An XVariant owns no block, so none of these allocates
+// or moves the buffer.
 template <class T, class Path>
 class XRef<T, Path, proxy_detail::Kind::variant> : public proxy_detail::RefBase<T, Path> {
     using Base = proxy_detail::RefBase<T, Path>;
@@ -1074,10 +1063,10 @@ public:
     iterator begin() const noexcept { return iterator(*this, 0); }
     proxy_detail::IterEnd end() const noexcept { return {}; }
 
-    // Appends a plain value. The size stays in a register: memory's size is
-    // only compared (another proxy may have changed it).
-    // The value is taken by value and the full case is one out-of-line call
-    // (growth is rare), so the caller's value never has its address taken.
+    // Appends a plain value. The size stays in a register; memory's size is
+    // only compared (another proxy may have changed it). The value is taken
+    // by value and the full case is one out-of-line call, so its address is
+    // never taken.
     XBUFFER_DETAIL_INLINE bool push_back(E value) noexcept requires plain {
         bool absent;
         T* const v = head_.find(Base::a, Base::path, absent);
@@ -1620,11 +1609,10 @@ public:
         }
         return inserted;
     }
-    // Batch insert: every key -> value pair whose key
-    // is absent (pairs of any type with .first and .second, e.g. std::pair or
-    // this map's entries; any order, ascending is fastest). One resolve and
-    // at most one regrow. The number inserted; on failure nothing is
-    // inserted (error() tells).
+    // Batch insert of every pair (.first, .second: std::pair, this map's
+    // entries) whose key is absent; any order, ascending fastest. One
+    // resolve, at most one regrow. Returns the number inserted; on failure
+    // none (error()).
     template <class Pair>
     std::uint32_t insert(std::span<const Pair> entries) noexcept
         requires plain && requires(const Pair& e) { K(e.first); V(e.second); } {

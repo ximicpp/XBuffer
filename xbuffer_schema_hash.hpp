@@ -77,9 +77,9 @@ namespace xbuffer {
 
         // Does a set or map key order by plain char? char is signed on x86-64,
         // Apple arm64 and Windows and unsigned on Linux and Android arm64, so
-        // the two sides sort such keys differently and each rejects the other's
-        // wire while the schema hash is the same. XString compares as unsigned
-        // char everywhere and is portable.
+        // the sides sort such keys differently and reject each other's wire
+        // under the same schema hash. XString compares as unsigned char
+        // everywhere.
         template <typename T>
         consteval bool key_orders_by_plain_char();
 
@@ -661,11 +661,10 @@ namespace xbuffer {
         return detail::wire_abi_signature<T>();
     }
 
-    // M6 (threat model T5/P3): implicit padding inside a wire type is copied
-    // into the arena as whatever bytes the source object held, and from there
-    // into every emitted wire. has_implicit_padding_v<T> is true when T, or any
-    // record, array element or container element type reachable from it, has
-    // bytes not covered by a field.
+    // M6 (threat model T5/P3): implicit padding is copied into the arena as the
+    // source held it, and from there into every wire.
+    // has_implicit_padding_v<T>: T, or a record, array or container element
+    // type reachable from it, has bytes no field covers.
     namespace detail {
         template <typename T>
         consteval bool has_implicit_padding();
@@ -713,9 +712,8 @@ namespace xbuffer {
 
     // M6: the library zeroes implicit padding of every container element it
     // constructs or relocates, so neither stale arena bytes nor the caller's
-    // stack (a copied temporary) reach the wire through padding. Covers
-    // records, arrays and XKeyValue (map entries); padding of a record that
-    // the caller assigns directly is outside the library's reach.
+    // stack reach the wire (records, arrays, XKeyValue); padding of a record
+    // the caller assigns directly is out of its reach.
     namespace detail {
         // `count` runs of `bytes` padding bytes, `stride` apart from `offset`.
         // An array contributes its element's ranges once, repeated by count,
