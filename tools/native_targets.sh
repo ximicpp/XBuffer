@@ -3,7 +3,8 @@
 # wire corpus against a reference written by the Linux x86-64 server build. Writes
 # <build>/NATIVE_RESULT.md saying what actually ran.
 #
-#   tools/native_targets.sh TARGET [--std 20|23|26] [--build DIR] [--ref DIR] [-j N] [--] [cmake args]
+#   tools/native_targets.sh TARGET [--std 20|23|26] [--build DIR] [--ref DIR] [--portable-ref DIR] [-j N]
+#                           [--] [cmake args]
 #
 # TARGET (toolchain files in cmake/toolchains/):
 #   macos          host Apple clang, system libc++ (deployment target: the CMake default, 12.0 for C++20/23)
@@ -16,6 +17,8 @@
 #                  (its prefix needs the 32-bit DLLs: wine32:i386)
 #   linux-armhf    32-bit ARMv7 GCC (g++-arm-linux-gnueabihf, XBUFFER_PORTABLE), static;
 #                  CTest through qemu-arm
+#   linux-s390x    64-bit big-endian IBM Z GCC (g++-s390x-linux-gnu, XBUFFER_PORTABLE), static;
+#                  CTest through qemu-s390x
 #   msvc-x64       MSVC (cl, link) under wine, static CRT ($XBUFFER_MSVC_ROOT); CTest through wine
 #   clang-cl-x64   clang-cl + lld-link with the MSVC STL and Windows SDK; CTest through wine
 #   host           the host compiler, no toolchain file (e.g. writing the reference)
@@ -23,6 +26,10 @@
 # --ref DIR: corpus from `test_cross_compiler_wire --write` on the reference build
 # (Linux x86-64, GCC 16, C++26 reflection). This build must accept every reference wire
 # (--read) and write the same bytes (diff -r). Without --ref only the corpus is written.
+# --portable-ref DIR: corpus from `test_cross_compiler_wire --write-portable` on a little-endian
+# build. Each wire must load through contrib/portable as the reference's image and the re-save
+# and the edits must be the reference's bytes (--portable). A big-endian target (linux-s390x)
+# keeps its images in host order, so it writes no corpus and checks only this one.
 # Requires Bash, CMake/CTest 3.21+, Ninja, Python 3.10+ and the target toolchain and runner.
 # Parallelism: the build uses -j N (default: every online processor). CTest uses -j N when it
 # is given; otherwise CTEST_PARALLEL_LEVEL when the environment sets it; otherwise the default.
@@ -41,18 +48,20 @@ shift
 STD=20
 BUILD=""
 REF=""
+PORTABLE_REF=""
 JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 JOBS_GIVEN=0
 EXTRA=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --std|--build|--ref|-j)
+        --std|--build|--ref|--portable-ref|-j)
             [[ -n "${2:-}" ]] || { echo "$1 requires an argument" >&2; exit 2; } ;;
     esac
     case "$1" in
         --std) STD=$2; shift 2 ;;
         --build) BUILD=$2; shift 2 ;;
         --ref) REF=$(cd "$2" && pwd -P) || exit 2; shift 2 ;;
+        --portable-ref) PORTABLE_REF=$(cd "$2" && pwd -P) || exit 2; shift 2 ;;
         -j) JOBS=$2; JOBS_GIVEN=1; shift 2 ;;
         --) shift; EXTRA+=("$@"); break ;;
         *) EXTRA+=("$1"); shift ;;
@@ -68,6 +77,7 @@ case "$TARGET" in
     mingw-x64) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/mingw-w64-x86_64.cmake") ;;
     mingw-i686) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/mingw-w64-i686.cmake") ;;
     linux-armhf) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/linux-armhf.cmake") ;;
+    linux-s390x) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/linux-s390x.cmake") ;;
     msvc-x64) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/msvc-wine-x86_64.cmake") ;;
     clang-cl-x64) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/clang-cl-x86_64.cmake") ;;
     host) ;;
@@ -153,12 +163,23 @@ write_wire() {
 EMU=""
 if [[ $BUILT -eq 0 ]]; then
     if EMU=$(wire 2>"$LOG/corpus-command.log"); then
-        step "corpus write" "$LOG/corpus-write.log" write_wire
-        if [[ -n "$REF" ]]; then
-            step "corpus read (reference wires accepted, same bytes)" "$LOG/corpus-read.log" wire --read "$REF"
-            step "corpus diff -r against reference" "$LOG/corpus-diff.log" diff -r "$REF" "$CORPUS"
+        if [[ "$TARGET" == linux-s390x ]]; then
+            rows+=("| corpus write / read / diff | not run: a big-endian host's images are in host order (--portable below) | |")
         else
-            rows+=("| corpus read / diff | not run: no --ref | |")
+            step "corpus write" "$LOG/corpus-write.log" write_wire
+            if [[ -n "$REF" ]]; then
+                step "corpus read (reference wires accepted, same bytes)" "$LOG/corpus-read.log" wire --read "$REF"
+                step "corpus diff -r against reference" "$LOG/corpus-diff.log" diff -r "$REF" "$CORPUS"
+            else
+                rows+=("| corpus read / diff | not run: no --ref | |")
+            fi
+        fi
+        if [[ -n "$PORTABLE_REF" ]]; then
+            step "portable corpus read (contrib/portable: same images, re-saves and edits)" \
+                "$LOG/corpus-portable.log" wire --portable "$PORTABLE_REF"
+        elif [[ "$TARGET" == linux-s390x ]]; then
+            rows+=("| portable corpus read | **failed**: a big-endian target needs --portable-ref | |")
+            STATUS=1
         fi
     else
         rows+=("| corpus | **failed**: CTest wire command unavailable | \`native-logs/corpus-command.log\` |")
@@ -185,6 +206,7 @@ CXX=$(sed -n 's/^set(CMAKE_CXX_COMPILER "\(.*\)")$/\1/p' "$BUILD"/CMakeFiles/*/C
     echo "- CTest wire runner: ${EMU:-unavailable}"
     echo "- extra CMake arguments: ${EXTRA[*]+${EXTRA[*]}}"
     [[ -n "$REF" ]] && echo "- reference corpus: \`$REF\` ($(ls "$REF" | wc -l) files)"
+    [[ -n "$PORTABLE_REF" ]] && echo "- portable reference corpus: \`$PORTABLE_REF\` ($(ls "$PORTABLE_REF" | wc -l) files)"
     echo
     echo "| step | result | log |"
     echo "| --- | --- | --- |"

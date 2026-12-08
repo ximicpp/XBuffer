@@ -784,14 +784,21 @@ int main(int argc, char** argv) {
         const auto e = edited(c, wire);
         check_edited(c, edited(c, wire), e);
         if (e.verified == wire) fail(std::string(c.name) + ": edit() changed nothing");
-        // The same through contrib/portable, from this host's wire to the
-        // little-endian one and back.
-        const auto le = as_wire(c, wire);
-        check_portable(c, le, image(c, le, std::endian::native), {as_wire(c, e.verified), as_wire(c, e.compact)});
         xo::XWireHeader header{};
         std::memcpy(&header, wire.data(), sizeof(header));
         const std::string_view name(c.name);
         sparse_seen += (name == "sparse" || name == "elided") && header.extent_count != 0;
+        // The same through contrib/portable, from this host's wire to the
+        // little-endian one and back. to_wire takes dense images: a
+        // big-endian host's sparse wire (the elided case, a cw::Root) goes as
+        // its dense image.
+        std::string host = wire;
+        if (XBUFFER_DETAIL_BIG_ENDIAN && header.extent_count != 0) {
+            if (name != "elided") fail(std::string(c.name) + ": a sparse wire on a big-endian host");
+            host = Buffer::load(wire, cap()).save_verified(kDense);
+        }
+        const auto le = as_wire(c, host);
+        check_portable(c, le, image(c, le, std::endian::native), {as_wire(c, e.verified), as_wire(c, e.compact)});
     }
     // A big-endian host emits free_runs dense (contrib/portable/README.md): only the elided case.
     if (sparse_seen != (XBUFFER_DETAIL_BIG_ENDIAN ? 1 : 2)) fail("the sparse or elided case produced a dense wire");
