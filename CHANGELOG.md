@@ -12,7 +12,7 @@ of this file and in the pull requests.
   moves any buffer that may move when more than half of its reservation is used. User guide 3.5: an
   operation inside a pin scope on an Explicit buffer fails with `out_of_storage` (`borrowed` is for a
   buffer that would have to move). No code changes: the headers' comment-stripped text is identical.
-  Library headers: 31,054 to 30,287 lines.
+  Library headers: 31,106 to 30,339 lines.
 - Moved out of the library (experimental, section 9 of the user guide): the id index
   (`xbuffer_id_index.hpp`), the shared memory publication (`xbuffer_shm_publish.hpp`) and the
   fixed-message fast path (`xbuffer_fixed_message.hpp`) are now in `contrib/trading/`. They are not

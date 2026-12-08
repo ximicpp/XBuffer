@@ -2284,6 +2284,13 @@ namespace xbuffer {
                 return vok();
             }
 
+            template <typename T>
+            static XDeltaStats encode(XUntypedBuffer& xbuf, std::string& out, XDeltaBaseline& b, XDeltaOptions options) {
+                XDeltaStats stats{};
+                XBUFFER_VREQUIRE(encode_v<T>(xbuf, out, b, options, stats));
+                return stats;
+            }
+
             // Whether the log describes the content and holds what was touched
             // since b's last delta (list, or stamps kept since).
             static bool touches_known(const XBufferCore& core, const XDeltaBaseline& b) noexcept {
@@ -4342,9 +4349,20 @@ namespace xbuffer {
     template <typename T>
     XBUFFER_DETAIL_NOINLINE XDeltaStats XUntypedBuffer::save_delta_into_general(std::string& out, XDeltaBaseline& baseline,
                                                                          XDeltaOptions options) {
-        XDeltaStats stats{};
-        XBUFFER_VREQUIRE(save_delta_into_general_v<T>(out, baseline, options, stats));
-        return stats;
+        if (refuse_failed_emit(out)) return XDeltaStats{};
+        if (detail::DeltaAccess::has_pending(baseline)) [[unlikely]] return detail::DeltaAccess::take_pending(baseline, out);
+        T* root_ptr;
+        if (this->template root_is<T>()) [[likely]] {
+            // The root key is T's: the checks below hold (root<T>()).
+            root_ptr = detail::image_root<T>(*this);
+        } else {
+            require_typed_root_access("save_delta<T>(): unverified payload cannot be relabeled as verified");
+            require_schema_match<T>("save_delta<T>(): schema mismatch for requested root type");
+            root_ptr = detail::find_root<T>(*this);
+            if (!root_ptr) XBUFFER_THROW(XException(XErrc::no_root, "save_delta<T>(): no root object of requested type"));
+        }
+        ensure_hole_table(*root_ptr);
+        return detail::DeltaAccess::encode<T>(*this, out, baseline, options);
     }
 
     template <typename T>
