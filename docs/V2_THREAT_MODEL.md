@@ -43,13 +43,9 @@ strength:
   above call: `XUntypedBuffer::load_verified<T>` / `try_load_verified<T>`, including the form with an
   `upstream` argument (the validation bitmap comes from a memory resource supplied by the caller;
   validation itself is the same), reloading into an existing buffer with `reload_verified` /
-  `try_reload_verified` and `begin_verified_reload` (receives directly into an existing buffer's
-  storage), and the same entry points on movable slot storage (R1);
+  `try_reload_verified`, and the same entry points on movable slot storage (R1);
 - Client builds: each of the entry points above is separately compiled code in the C++20 field-list
   build and in the no-exception build (`try_` entry points).
-
-The low-level unverified load (`XUntypedBuffer::load_unverified`) does not validate and is **not** an
-entry point for untrusted input.
 
 Receive checks have three tiers (decided 2026-11-04; the trusted and bounds tier interfaces were added
 in 3.4): the trusted tier checks only wire header admission and the image bounds, and is for server to
@@ -279,7 +275,7 @@ every entry point of section 2, and a release ships only with no findings. Entry
 | Entry point | Harness (ASan+UBSan) |
 | --- | --- |
 | `XBuffer<T>::load` / `try_load`; low level: `load_verified` (with and without `upstream`), `try_load_verified` | `fuzz_v2_wire`, `fuzz_wire_schemas` (libFuzzer); `test_v2_fuzz` (GCC 16 differential, with an independent oracle) |
-| `XReceiver::reload`; low level: `reload_verified`, `begin_verified_reload`; movable slot storage | Same as above (the reload, direct and slot columns, compared byte for byte with loading into a new buffer) |
+| `XReceiver::reload`; low level: `reload_verified`; movable slot storage | Same as above (the reload and slot columns, compared byte for byte with loading into a new buffer) |
 | Schema handshake: `accept_schema_hello`, `read_schema_ack` | `fuzz_schema_handshake` (both reflection and field-list builds; replaced `fuzz_schema_evolution` on 2026-12-08): any bytes as a hello and as an ack; never throws, an invalid hello gets no ack, no retired verdict, only the program's own root type and fingerprint answered `same` |
 | Delta apply: `XReceiver::apply_delta` (full tier); low level: `try_apply_delta_verified` / `apply_delta_verified` (3.3) | `fuzz_delta_sync` (both reflection and field-list builds): the fast paths (none, in_place) are compared with full validation on a cloned copy for verdict, error and result; on rejection the copy and cursor are unchanged; accepted results can be validated and loaded again |
 | Trusted tier (3.4): `reload`, `load`, `apply_delta` (admit) of `XReceiver<server_peer / from_server>` | Whole buffer: column 6 of `v2_fuzz_core.hpp` (`fuzz_v2_wire`, `test_v2_fuzz`): what the full tier accepts must be accepted with byte-identical results, and what the oracle rejects at the header stage must be rejected. Deltas: `fuzz_delta_sync` runs admit on another clone: what the full tier accepts must be accepted with the same result, parse-stage errors must be the same, and on rejection the copy and cursor are unchanged. Inputs admit additionally accepts are not read |

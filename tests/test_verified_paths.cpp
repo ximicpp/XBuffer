@@ -1,4 +1,5 @@
 #include "xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include "xbuffer_receiver.hpp"
 #include "zero_run_wire.hpp"
 #include <algorithm>
@@ -193,7 +194,7 @@ void into_alias_and_unverified() {
         rejects([&]{source.save_verified_into(external);});
         need(external.empty() && source.raw().copy_bytes()==before,"capacity-only alias changed source/output");
     }
-    auto unverified=xo::XUntypedBuffer::load_unverified(source.raw().bytes());std::string out="keep";
+    auto unverified=xbuffer_test::load_raw(source.raw().bytes());std::string out="keep";
     rejects([&]{unverified.save_verified_into<PathsRoot>(out);});need(out=="keep","unverified changed output");
 }
 

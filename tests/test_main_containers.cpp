@@ -11,6 +11,7 @@
 
 #include "test_allocator_ctors.hpp"
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 using namespace xbuffer;
 
@@ -196,8 +197,8 @@ bool test_main_containers_round_trip() {
     auto* root = xbuf.make<BridgeRoot>();
     populate_root(*root);
 
-    XUntypedBuffer raw_loaded = XUntypedBuffer::load_unverified(xbuf.save());
-    assert_base_shape(raw_loaded.unsafe_root<BridgeRoot>());
+    XUntypedBuffer raw_loaded = xbuffer_test::load_raw(xbuf.save());
+    assert_base_shape(xbuffer_test::raw_root<BridgeRoot>(raw_loaded));
 
     auto verified_loaded = XBuffer<BridgeRoot>::load(
         xbuf.save_verified<BridgeRoot>());

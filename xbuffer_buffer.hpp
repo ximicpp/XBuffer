@@ -86,7 +86,6 @@ namespace xbuffer {
         };
     }
 
-    template <typename T> class VerifiedReloadToken;
 } // namespace xbuffer
 
 #include "xbuffer_proxy.hpp"
@@ -158,7 +157,6 @@ namespace xbuffer {
             if (this == &other) return;
             XBufferCore::swap(other);
             reload_scratch_.swap(other.reload_scratch_);
-            std::swap(direct_reload_open_, other.direct_reload_open_);
         }
 
         friend void swap(XUntypedBuffer& a, XUntypedBuffer& b) noexcept { a.swap(b); }
@@ -333,8 +331,7 @@ namespace xbuffer {
         template<typename T>
         XBUFFER_DETAIL_NOINLINE T& root_checked() {
             require_typed_root_access(
-                "root<T>(): typed root access requires local construction or load_verified<T>(); "
-                "use unsafe_root<T>() only for trusted raw payloads");
+                "root<T>(): typed root access requires local construction or load_verified<T>()");
             require_schema_match<T>("root<T>(): schema mismatch for requested root type");
             T* ptr = detail::find_root<T>(*this);
             if (!ptr) {
@@ -563,20 +560,6 @@ namespace xbuffer {
         template<typename T>
         bool has_root() {
             if (this->root_named() && !matches_schema<T>()) return false;
-            return detail::find_root<T>(*this) != nullptr;
-        }
-
-        template<typename T>
-        T& unsafe_root() {
-            T* ptr = detail::find_root<T>(*this);
-            if (!ptr) {
-                XBUFFER_THROW(XException(XErrc::no_root, "unsafe_root<T>(): no root object in buffer"));
-            }
-            return *ptr;
-        }
-
-        template<typename T>
-        bool unsafe_has_root() {
             return detail::find_root<T>(*this) != nullptr;
         }
 
@@ -841,20 +824,6 @@ namespace xbuffer {
             return save_verified_general<T>(options);
         }
 
-        static XUntypedBuffer load_unverified(XByteView bytes,
-                                       std::optional<MaximumCapacity> cap = std::nullopt) {
-            const std::span<const std::byte> data = bytes;
-            XUntypedBuffer xbuf = cap
-                ? XUntypedBuffer(reinterpret_cast<const char*>(data.data()), data.size_bytes(), *cap)
-                : XUntypedBuffer(reinterpret_cast<const char*>(data.data()), data.size_bytes());
-            xbuf.typed_root_access_allowed_ = false;
-            return xbuf;
-        }
-
-        static XUntypedBuffer load(XByteView data, std::optional<MaximumCapacity> cap = std::nullopt) {
-            return load_unverified(data, cap);
-        }
-
         template <typename T>
         static XUntypedBuffer load(XByteView data, std::optional<MaximumCapacity> cap = std::nullopt) {
             return load_verified<T>(data, cap);
@@ -916,8 +885,7 @@ namespace xbuffer {
 
         /// Returns the retained reload scratch words to the host allocator.
         void release_reload_scratch() noexcept {
-            // An open direct reload keeps its tables until it finishes.
-            if (reload_scratch_) reload_scratch_->release(!direct_reload_open_);
+            if (reload_scratch_) reload_scratch_->release();
         }
 
     private:
@@ -1162,9 +1130,7 @@ namespace xbuffer {
         }
 
         std::unique_ptr<detail::WireValidationScratch> reload_scratch_;
-        // direct_reload_open_ is in XBufferCore's padding (see there).
         template <typename> friend class XBuffer;
-        template <typename> friend class VerifiedReloadToken;
         friend class XCompactor;
         friend struct detail::DeltaAccess;
         friend struct detail::ReceiverAccess;
@@ -1257,67 +1223,6 @@ namespace xbuffer {
         XStatus try_apply_delta_verified(XByteView delta, XDeltaCursor& cursor);
 
     private:
-
-    public:
-        /// Direct receive into this buffer: reload_verified<T>() without the
-        /// library copy. The transport writes the wire into the token's
-        /// spans: the image (its 40-byte header as on the wire, then the
-        /// image bytes, densely or each extent at its offset with gaps
-        /// untouched) and, for a sparse wire, the extent table. It calls
-        /// complete() with the byte counts it wrote (the image's counts the
-        /// gaps), then finish(). `used_bytes` and `extents` are the header's
-        /// used_bytes and extent_count. Admission, verification, rejection
-        /// and the result are exactly those of reload_verified<T>() on the
-        /// same wire; a length that disagrees with the header, an incomplete
-        /// transfer, or a token dropped before finish() rejects. From begin
-        /// until finish() succeeds the buffer has no typed root access, and
-        /// after any failure it is left empty as after a failed reload.
-        /// The buffer must not be used, moved or destroyed while the token is
-        /// open; one token per buffer at a time. No host allocation per
-        /// message once the retained scratch has grown (sparse wires excepted).
-        template <typename T>
-        VerifiedReloadToken<T> begin_verified_reload(std::size_t used_bytes, std::size_t extents = 0) {
-            std::byte* table = nullptr;
-            std::size_t clean_from = 0;
-            XBUFFER_VREQUIRE(begin_verified_reload_v<T>(used_bytes, extents, table, clean_from));
-            return VerifiedReloadToken<T>(*this, table, used_bytes, extents, clean_from);
-        }
-
-        /// begin_verified_reload without exceptions: the token, or the code
-        /// and message begin_verified_reload would have thrown.
-        template <typename T>
-        XResult<VerifiedReloadToken<T>> try_begin_verified_reload(std::size_t used_bytes, std::size_t extents = 0) {
-            std::byte* table = nullptr;
-            std::size_t clean_from = 0;
-            XStatus status = detail::try_v([&] {
-                return begin_verified_reload_v<T>(used_bytes, extents, table, clean_from);
-            });
-            if (!status) return std::move(status).error();
-            return XResult<VerifiedReloadToken<T>>(
-                VerifiedReloadToken<T>(*this, table, used_bytes, extents, clean_from));
-        }
-
-    private:
-        template <typename T>
-        detail::vstatus begin_verified_reload_v(std::size_t used_bytes, std::size_t extents,
-                                                std::byte*& table, std::size_t& clean_from) {
-            static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
-                "begin_verified_reload<T>() requires an admitted fixed-schema wire type.");
-            if (direct_reload_open_)
-                XBUFFER_VFAIL(XException, XErrc::invalid_state,
-                              "begin_verified_reload<T>(): a direct reload is already open");
-            XBUFFER_ROLLBACK_BEGIN
-                // Extents are disjoint, non-empty 8-byte multiples inside the
-                // image, so larger counts never verify; they are refused
-                // before the table is sized.
-                if (extents > used_bytes / 8u)
-                    XBUFFER_VFAIL(XException, XErrc::size_mismatch, "reload_verified<T>(): used size mismatch");
-                XBUFFER_VTRY(reinit_for_overwrite(used_bytes, clean_from));
-                table = retained_reload_scratch().tables(extents * 8u + 8u);
-                direct_reload_open_ = true;
-            XBUFFER_ROLLBACK_END(reset_arena(0))
-            return detail::vok();
-        }
 
     public:
 
@@ -1796,103 +1701,6 @@ namespace xbuffer {
     static_assert(alignof(XBufferCore) == 64 && sizeof(XBufferCore) == 256, "XBufferCore: four 64-byte lines");
     static_assert(sizeof(XUntypedBuffer) == sizeof(XBufferCore) || sizeof(XUntypedBuffer) == sizeof(XBufferCore) + 64,
                   "XUntypedBuffer grew: put the new field into XBufferCore's padding");
-
-    // Open direct reload of one XUntypedBuffer (XUntypedBuffer::begin_verified_reload).
-    template <typename T>
-    class VerifiedReloadToken {
-    public:
-        VerifiedReloadToken(VerifiedReloadToken&& other) noexcept
-            : buffer_(std::exchange(other.buffer_, nullptr)), table_(other.table_), used_(other.used_),
-              extents_(other.extents_), clean_from_(other.clean_from_), received_(other.received_),
-              complete_(other.complete_) {}
-        VerifiedReloadToken& operator=(VerifiedReloadToken&&) = delete;
-        VerifiedReloadToken(const VerifiedReloadToken&) = delete;
-        VerifiedReloadToken& operator=(const VerifiedReloadToken&) = delete;
-        ~VerifiedReloadToken() { if (buffer_) abort(); }
-
-        explicit operator bool() const noexcept { return buffer_ != nullptr; }
-        // The image: [0, used_bytes) of the buffer, its header first.
-        std::span<std::byte> image_bytes() const noexcept {
-            return buffer_ ? std::span<std::byte>(reinterpret_cast<std::byte*>(buffer_->data()), used_)
-                           : std::span<std::byte>{};
-        }
-        std::span<std::byte> extent_bytes() const noexcept {
-            return buffer_ ? std::span<std::byte>(table_, extents_ * 8u) : std::span<std::byte>{};
-        }
-        // image_bytes counts the image's bytes including sparse gaps
-        // (used_bytes).
-        void complete(std::size_t image_bytes, std::size_t extent_bytes = 0) noexcept {
-            received_ = {image_bytes, extent_bytes};
-            complete_ = true;
-        }
-
-        /// Verifies and publishes the received wire; consumes the token.
-        void finish() {
-            XBUFFER_VREQUIRE(finish_v());
-        }
-
-        /// finish() without exceptions: ok, or the code and message finish()
-        /// would have thrown. Consumes the token either way.
-        XStatus try_finish() {
-            return detail::try_v([&] { return finish_v(); });
-        }
-
-    private:
-        detail::vstatus finish_v() {
-            constexpr const char* who = "reload_verified<T>()";
-            auto* buffer = std::exchange(buffer_, nullptr);
-            if (!buffer) XBUFFER_VFAIL(XException, XErrc::invalid_state, "verified reload: token consumed");
-            struct Close { XUntypedBuffer& b; ~Close() { b.direct_reload_open_ = false; } } close{*buffer};
-            XBUFFER_ROLLBACK_BEGIN
-                if (!complete_ || received_[0] != used_ || received_[1] != extents_ * 8u)
-                    XBUFFER_VFAIL(XException, XErrc::incomplete_input, "verified reload: incomplete input");
-                // admit_wire_header and parse_wire_layout, with the lengths
-                // fixed by begin instead of read from one wire.
-                auto* base = buffer->data();
-                XWireHeader header;
-                XBUFFER_VTRY(detail::read_wire_header(base, used_, who, header));
-                if (header.root_type_id != detail::wire_root_type_id<T>())
-                    XBUFFER_VFAIL(XException, XErrc::root_type_mismatch, std::string(who) + ": root type id mismatch");
-                if (header.schema_hash != detail::wire_schema_hash<T>())
-                    XBUFFER_VFAIL(XException, XErrc::schema_mismatch, std::string(who) + ": schema hash mismatch");
-                XBUFFER_VTRY(detail::check_wire_extent(header, who));
-                if (header.used_bytes != used_ || header.extent_count != extents_)
-                    XBUFFER_VFAIL(XException, XErrc::size_mismatch, std::string(who) + ": used size mismatch");
-                std::vector<XBufferCore::WireHole> gaps;
-                std::uint64_t stored;
-                XBUFFER_VTRY(detail::parse_extent_table(reinterpret_cast<const char*>(table_), extents_,
-                                                        header.used_bytes, who, gaps, stored));
-                // Gaps read as zero, as in assign_extents: clear what an
-                // earlier content may have left below clean_from_.
-                for (const auto& gap : gaps) {
-                    const auto end = std::min<std::size_t>(std::size_t(gap.offset) + gap.bytes, clean_from_);
-                    if (gap.offset < end) std::memset(base + gap.offset, 0, end - gap.offset);
-                }
-                buffer->arena()->extent_count = 0;
-                buffer->take_loaded_free_state();
-                XBUFFER_VTRY(buffer->check_reinit_payload());
-                XBUFFER_VTRY(buffer->template finish_verified_load<T>(used_, default_memory_resource(),
-                                                                      who, &buffer->retained_reload_scratch()));
-            XBUFFER_ROLLBACK_END(buffer->reset_arena(0))
-            return detail::vok();
-        }
-
-        friend class XUntypedBuffer;
-        VerifiedReloadToken(XUntypedBuffer& buffer, std::byte* table, std::size_t used, std::size_t extents,
-                            std::size_t clean_from) noexcept
-            : buffer_(&buffer), table_(table), used_(used), extents_(extents), clean_from_(clean_from) {}
-        void abort() noexcept {
-            auto* buffer = std::exchange(buffer_, nullptr);
-            buffer->reset_arena(0);
-            buffer->direct_reload_open_ = false;
-        }
-
-        XUntypedBuffer* buffer_;
-        std::byte* table_;
-        std::size_t used_, extents_, clean_from_;
-        std::array<std::size_t, 2> received_{};
-        bool complete_ = false;
-    };
 
     // The capacity of a buffer (tier 1 code never names the low-level classes):
     // xbuffer::maximum_capacity(bytes) and xbuffer::relocating(maximum), each with

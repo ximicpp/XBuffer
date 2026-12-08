@@ -1406,12 +1406,6 @@ except where they say so. What it holds, for orientation:
   `try_load_verified<T>()`, `reload_verified<T>()` / `try_reload_verified<T>()`,
   `apply_delta_verified<T>()`, `relayout<T>()` and `build<T>(f)` (a pin scope for a root under
   construction).
-- Unverified access for bytes the caller already trusts: `load_unverified(wire)`,
-  `unsafe_root<T>()`, `unsafe_has_root<T>()`. Such a buffer refuses `root<T>()` and `ref<T>()`, and
-  a clone of it stays unverified.
-- Receiving straight into the final arena: `begin_verified_reload<T>(used, extents)` returns a
-  token; the caller writes `image_bytes()` and `extent_bytes()` and `finish()` validates
-  ([BUFFER_REUSE.md](BUFFER_REUSE.md)).
 - The allocator, free-table, statistics and diagnostic members (`allocator<T>()`, `arena()`,
   `epoch()`, `storage_kind()`, `get_address()`, `free_block_count()`, ...).
 - The `XReceiver` overloads that take an `XUntypedBuffer&`, and `XReceiver::load_untyped<T>`.

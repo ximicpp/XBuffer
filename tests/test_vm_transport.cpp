@@ -14,6 +14,7 @@
 #include <string_view>
 
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 namespace {
 thread_local bool fail_next_allocation = false;
@@ -109,11 +110,11 @@ void check_transport(std::size_t length, const std::filesystem::path& fixture_di
 
     // A different live reservation is valid input, as is the replacement's own
     // old reservation: complete the copy before assignment releases its source.
-    auto direct = XUntypedBuffer::load_unverified(source.bytes());
+    auto direct = xbuffer_test::load_raw(source.bytes());
     assert(direct.copy_bytes() == payload);
     require_rejection([&] { (void)direct.root<TransportRoot>(); });
-    check_root(direct.unsafe_root<TransportRoot>(), length);
-    direct = XUntypedBuffer::load_unverified(direct.bytes());
+    check_root(xbuffer_test::raw_root<TransportRoot>(direct), length);
+    direct = xbuffer_test::load_raw(direct.bytes());
     assert(direct.copy_bytes() == payload);
 
     auto* loaded_root = &loaded.root<TransportRoot>();

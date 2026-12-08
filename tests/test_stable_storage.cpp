@@ -23,6 +23,7 @@
 #endif
 
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
 
 using namespace xbuffer;
@@ -427,13 +428,13 @@ void shrink_regrow_and_transport() {
 
     const auto grow_preserving_storage = [](XUntypedBuffer& storage, std::size_t extra) {
         const auto* prior_base = storage.get_address();
-        auto* prior_root = &storage.unsafe_root<StableRoot>();
+        auto* prior_root = &xbuffer_test::raw_root<StableRoot>(storage);
         const auto allocator_before = allocator_snapshot(storage);
         const auto payload_before = storage.copy_bytes();
         const auto prior_epoch = storage.epoch();
         assert(storage.grow(extra));
         assert(storage.get_address() == prior_base);
-        assert(&storage.unsafe_root<StableRoot>() == prior_root);
+        assert(&xbuffer_test::raw_root<StableRoot>(storage) == prior_root);
         assert(same_allocator_state(storage, allocator_before));
         assert(std::memcmp(storage.data(), payload_before.data(), payload_before.size()) == 0);
         assert(storage.epoch() == prior_epoch);
@@ -454,9 +455,9 @@ void shrink_regrow_and_transport() {
 
             const auto limit = stable_capacity(page * 32 + 17);
             auto loaded = verified_path ? XUntypedBuffer::load_verified<StableRoot>(frame, limit)
-                : XUntypedBuffer::load_unverified(frame, limit);
+                : xbuffer_test::load_raw(frame, limit);
             const auto* round_base = loaded.get_address();
-            auto* round_root = &loaded.unsafe_root<StableRoot>();
+            auto* round_root = &xbuffer_test::raw_root<StableRoot>(loaded);
             // A proxy needs a verified root: empty on the unverified path.
             auto round_proxy = loaded.ref<StableRoot>();
             assert(round_proxy.valid() == verified_path);
@@ -470,14 +471,14 @@ void shrink_regrow_and_transport() {
             const auto repeated_frame = verified_path ? loaded.save_verified<StableRoot>()
                 : loaded.save();
             assert(loaded.get_address() == round_base);
-            assert(&loaded.unsafe_root<StableRoot>() == round_root);
+            assert(&xbuffer_test::raw_root<StableRoot>(loaded) == round_root);
             assert(!verified_path || round_proxy.get_ptr() == round_root);
             if (verified_path) (void)check_verified_frame(repeated_frame, loaded);
             else assert(repeated_frame.size() == loaded.get_size());
 
             auto reloaded = verified_path ? XUntypedBuffer::load_verified<StableRoot>(repeated_frame, limit)
-                : XUntypedBuffer::load_unverified(repeated_frame, limit);
-            auto* reloaded_root = &reloaded.unsafe_root<StableRoot>();
+                : xbuffer_test::load_raw(repeated_frame, limit);
+            auto* reloaded_root = &xbuffer_test::raw_root<StableRoot>(reloaded);
             assert(reloaded_root->numbers.size() == 33 && reloaded_root->numbers.back() == marker);
             grow_preserving_storage(reloaded, page + round + 1);
             assert(reloaded_root->numbers.back() == marker);
@@ -499,25 +500,25 @@ void shrink_regrow_and_transport() {
     assert(buffer.grow(page * 2));
     check_root(*root, 91);
 
-    auto raw_loaded = XUntypedBuffer::load_unverified(raw, stable_capacity(XUntypedBuffer::DEFAULT_MAXIMUM_CAPACITY));
+    auto raw_loaded = xbuffer_test::load_raw(raw, stable_capacity(XUntypedBuffer::DEFAULT_MAXIMUM_CAPACITY));
     const auto* loaded_base = raw_loaded.get_address();
-    auto* loaded_root = &raw_loaded.unsafe_root<StableRoot>();
+    auto* loaded_root = &xbuffer_test::raw_root<StableRoot>(raw_loaded);
     const auto loaded_epoch = raw_loaded.epoch();
     assert(raw_loaded.get_size() == raw.size());
     assert(raw_loaded.grow(page * 2 + 1));
     assert(raw_loaded.get_address() == loaded_base);
-    assert(&raw_loaded.unsafe_root<StableRoot>() == loaded_root);
+    assert(&xbuffer_test::raw_root<StableRoot>(raw_loaded) == loaded_root);
     assert(raw_loaded.epoch() == loaded_epoch);
     check_root(*loaded_root, 91);
 
-    auto bounded_raw = XUntypedBuffer::load_unverified(raw, stable_capacity(raw.size() + 19));
+    auto bounded_raw = xbuffer_test::load_raw(raw, stable_capacity(raw.size() + 19));
     const auto* bounded_raw_base = bounded_raw.get_address();
     assert(bounded_raw.grow(19));
     assert(!bounded_raw.grow(1));
     assert(bounded_raw.get_address() == bounded_raw_base);
-    check_root(bounded_raw.unsafe_root<StableRoot>(), 91);
+    check_root(xbuffer_test::raw_root<StableRoot>(bounded_raw), 91);
     require_rejection([&] {
-        (void)XUntypedBuffer::load_unverified(raw, stable_capacity(raw.size() - 1));
+        (void)xbuffer_test::load_raw(raw, stable_capacity(raw.size() - 1));
     });
 
     auto verified = buffer.save_verified<StableRoot>();
@@ -709,9 +710,9 @@ void root_types_follow_swaps_and_moves() {
 
     const auto raw = first.save();
     const auto verified = first.save_verified<StableRoot>();
-    first = XUntypedBuffer::load_unverified(raw);
+    first = xbuffer_test::load_raw(raw);
     require_rejection([&] { (void)first.root<StableRoot>(); });
-    assert(first.unsafe_root<StableRoot>().id == 303);
+    assert(xbuffer_test::raw_root<StableRoot>(first).id == 303);
     first = XUntypedBuffer::load_verified<StableRoot>(verified);
     assert(first.root<StableRoot>().id == 303);
 
@@ -727,11 +728,11 @@ void root_types_follow_swaps_and_moves() {
     assert(first.root<OtherStableRoot>().id == 404);
     assert(second.root<StableRoot>().id == 303);
 
-    auto raw_source = XUntypedBuffer::load_unverified(raw);
+    auto raw_source = xbuffer_test::load_raw(raw);
     second_core = std::move(static_cast<XBufferCore&>(raw_source));
     require_rejection([&] { (void)second.root<StableRoot>(); });
-    assert(second.unsafe_root<StableRoot>().id == 303);
-    assert(!raw_source.unsafe_has_root<StableRoot>());
+    assert(xbuffer_test::raw_root<StableRoot>(second).id == 303);
+    assert(!xbuffer_test::raw_has_root<StableRoot>(raw_source));
 }
 
 void independent_buffer_threads() {

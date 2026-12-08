@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 using namespace xbuffer;
 
 // Counts host allocations, so a test can see whether a bin kept its storage.
@@ -153,9 +154,9 @@ void free_table_and_allocation_match() {
         auto* b = static_cast<char*>(c.arena()->allocate_aligned(bytes, 8));
         need(a - src.data() == b - c.data(), "raw allocation offset differs after clone");
     }
-    // An incomplete table (load_unverified) stays incomplete in the copy.
-    auto raw = XUntypedBuffer::load_unverified(src.save(), cap());
-    need(!raw.free_table_complete(), "load_unverified fixture has a complete table");
+    // An incomplete table (an unverified load) stays incomplete in the copy.
+    auto raw = xbuffer_test::load_raw(src.save(), cap());
+    need(!raw.free_table_complete(), "unverified fixture has a complete table");
     auto rc = raw.clone();
     need(!rc.free_table_complete(), "clone completed an unknown free table");
     auto rt = XUntypedBuffer::create<CloneRoot>(4096, cap());
@@ -228,10 +229,10 @@ void wire_identical_and_round_trip() {
     need(again.save_verified<CloneRoot>() == wire, "round trip through a clone");
     // Typed access and schema binding come along; untrusted payloads stay untrusted.
     need(c.has_root<CloneRoot>() && !c.has_root<CloneOtherRoot>(), "clone schema binding");
-    auto raw = XUntypedBuffer::load_unverified(src.save(), cap());
+    auto raw = xbuffer_test::load_raw(src.save(), cap());
     auto rc = raw.clone();
     need(root_refused(rc), "clone of an unverified payload allowed typed access");
-    need(rc.unsafe_root<CloneRoot>().id == 4, "clone of an unverified payload content");
+    need(xbuffer_test::raw_root<CloneRoot>(rc).id == 4, "clone of an unverified payload content");
     // An empty arena (no root yet) clones to an empty arena.
     XUntypedBuffer empty(4096, cap());
     auto ec = empty.clone();

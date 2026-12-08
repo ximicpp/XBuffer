@@ -7,6 +7,7 @@
 #include <cassert>
 #include "test_allocator_ctors.hpp"
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 using namespace xbuffer;
 
@@ -76,7 +77,7 @@ bool test_memory_compaction() {
     
     // Test 5: Verify data integrity after compaction
     std::cout << "Test 5: Verify data integrity... ";
-    auto* compact_obj = &compact_buf.unsafe_root<CompactTestType>();
+    auto* compact_obj = &xbuffer_test::raw_root<CompactTestType>(compact_buf);
     assert(compact_obj->value == 999);
     assert(compact_obj->data.size() == 100);
     assert(compact_obj->strings.size() == 20);

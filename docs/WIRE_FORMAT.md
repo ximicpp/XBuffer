@@ -301,8 +301,3 @@ with everything else. `hole_count` is gone from the header.
 
 **Free runs.** Emission skips the bodies of the free blocks in a run (their
 first word, the link, is sent) instead of whole blocks.
-
-**Direct reload.** `begin_verified_reload<T>(used_bytes, extent_count)`:
-`image_bytes()` spans the image `[0, used_bytes)` (a dense wire goes there
-whole, header included) and `extent_bytes()` holds a sparse wire's extent
-table; `complete(image_bytes, extent_bytes)` takes the counts written.

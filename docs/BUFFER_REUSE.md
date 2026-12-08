@@ -88,48 +88,6 @@ precondition on its output. Builds with `XBUFFER_SAVE_SELF_CHECK` (part of `XBUF
 check all of it and read the inputs before the string grows, as the offset form always does; other
 builds check the output against the draft only.
 
-## Receiving directly into a reused slot (low-level interface)
-
-A reload needs one contiguous wire first, and the library then copies the payload into the buffer. A
-transport layer can skip this copy and write received bytes straight into the buffer. This is part of the
-low-level interface (USER_GUIDE section 11, reached through `raw()`): it carries no stability promise.
-
-```cpp
-XWireHeader h = read_header(conn);           // receive the 40-byte wire header first: used size, extent count
-auto t = in.raw().begin_verified_reload<Msg>(h.used_bytes, h.extent_count);
-auto image = t.image_bytes();                // the image [0, used_bytes), header first
-std::memcpy(image.data(), &h, sizeof h);
-if (h.extent_count == 0) {
-    recv_exact(conn, image.subspan(sizeof h));   // dense: the rest of the image in one piece
-} else {
-    recv_exact(conn, t.extent_bytes());          // sparse: the extent table, then each extent at its offset
-    for_each_extent(t.extent_bytes(), [&](std::uint32_t o, std::uint32_t n) { recv_exact(conn, image.subspan(o, n)); });
-}
-t.complete(image.size(), t.extent_bytes().size());
-t.finish();                                  // the full check, the same validator as XBuffer<T>::load
-in.read([](const Msg& m) { handle(m); });
-```
-
-- Acceptance, validation, the rejection set and the result are exactly the same as a full-check reload
-  of the same wire.
-- `image_bytes()` is the image `[0, used_bytes)`, the wire header included: a dense wire goes there whole.
-  Offsets in a sparse wire's extent table are image offsets; the extent at offset `o` goes to `o` of
-  `image_bytes()`.
-- `complete()` reports the bytes actually written; for a sparse wire the image count includes the gaps,
-  that is, the image's length after all extents have landed (`used_bytes`). A message shorter or longer
-  than its header declares, not calling `complete()`, mismatched counts, or declared lengths that disagree
-  with the header are all rejected.
-- Destroying the token before `finish()` (for example when the connection drops midway) equals a failed
-  reload: the buffer becomes empty, with no usable root.
-- From begin until `finish()` succeeds, the buffer has no usable root; during that time the buffer must
-  not be used, moved or destroyed, and a buffer can have only one token at a time.
-- begin does not zero: a dense image is overwritten in full by the transport layer; for a sparse wire,
-  finish clears only the parts of the gaps dirtied by old content (pages never exposed are zero anyway).
-- The extent table goes into scratch kept by the buffer (returned together with the validation bitmaps by
-  the low-level `release_reload_scratch()`), so dense wires request no host memory per message.
-- A transport layer writing according to the unvalidated extent table must check itself that each extent
-  falls inside `image_bytes()`; an out-of-range table is always rejected at finish.
-
 ## Semantics
 
 - `XBuffer<Msg> in;` has no storage until the first reload, which gives it storage as

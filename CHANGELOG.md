@@ -5,6 +5,15 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Removed (low-level interface, section 11 of the user guide): the unverified load
+  (`XUntypedBuffer::load_unverified`, the untyped `XUntypedBuffer::load(bytes)`), `unsafe_root<T>()`,
+  `unsafe_has_root<T>()` and the direct receive (`begin_verified_reload<T>`,
+  `try_begin_verified_reload<T>`, `VerifiedReloadToken`). A reload (`XReceiver::reload`,
+  `reload_verified`) receives into a reused buffer. The build switch `XBUFFER_RELOCATING_RESERVE_BYTES`
+  goes: a relocating buffer's largest first reservation is 1 MiB. `XBUFFER_RELOCATE_STEP_BYTES` stays:
+  `test_relocating_storage_step` sets it to build the phones' step rule on Linux. The tests that check
+  what an unverified buffer refuses read its root through `tests/support/raw_root.hpp`; `test_v2_fuzz`
+  drops its direct-receive column. Library headers: 32,531 to 32,317 lines.
 - Removed (experimental, section 9 of the user guide): the shared-delta receive on a worker
   (`xsync::XSyncStreamState`, `xsync::XSyncScratch`, the four-argument
   `XReceiver::apply_sync(msg, state, target, scratch)`, `try_reserve_operations` on a scratch and on

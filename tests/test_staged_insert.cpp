@@ -6,6 +6,7 @@
 // valid: an argument that refers to an element of the full container, whose
 // block the growth retires and zeroes.
 #include "xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 #include <cstdint>
 #include <cstdlib>
@@ -189,7 +190,7 @@ int main() {
     // The content survives a save and a load.
     const auto bytes = buffer.get_buffer();
     xo::XUntypedBuffer loaded(bytes.data(), bytes.size());
-    const auto& copy = loaded.unsafe_root<si::Root>();
+    const auto& copy = xbuffer_test::raw_root<si::Root>(loaded);
     check(copy.items.size() == root->items.size() && copy.bigs.size() == root->bigs.size(), "reload sizes");
     auto it = root->items.begin();
     for (const auto& e : copy.items) { check(e.first == it->first && e.second == it->second, "reload entry"); ++it; }

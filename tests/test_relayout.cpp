@@ -18,6 +18,7 @@
 //     compact size, false after a relayout, measured again for new content
 //     (reload, swap, clone).
 #include "xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include "xbuffer_receiver.hpp"
 #include "zero_run_wire.hpp"
 
@@ -313,7 +314,7 @@ void refusals() {
     need(sx.relayout<rl::Other>().code() == xo::XErrc::no_root, "relayout<Other> of a Hero buffer");
     unchanged("wrong type");
     {
-        auto u = xo::XUntypedBuffer::load_unverified(s.save_verified(), cap());
+        auto u = xbuffer_test::load_raw(s.save_verified(), cap());
         need(u.relayout<Hero>().code() == xo::XErrc::no_root, "relayout of an unverified load");
         need(!u.relayout_advised<Hero>(), "relayout_advised of an unverified load");
         xo::XUntypedBuffer none;

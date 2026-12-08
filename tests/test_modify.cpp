@@ -6,6 +6,7 @@
 #include <iostream>
 #include <cassert>
 #include "test_allocator_ctors.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 using namespace xbuffer;
 
@@ -391,8 +392,8 @@ bool test_modify_mixed_operations() {
     std::cout << "Test 5: Serialize to memory... ";
     std::string buffer = xbuf.save();
 
-    XUntypedBuffer new_xbuf = XUntypedBuffer::load_unverified(buffer);
-    auto& new_data = new_xbuf.unsafe_root<ModifyTestData>(); bool new_found = new_xbuf.unsafe_has_root<ModifyTestData>();
+    XUntypedBuffer new_xbuf = xbuffer_test::load_raw(buffer);
+    auto& new_data = xbuffer_test::raw_root<ModifyTestData>(new_xbuf); bool new_found = xbuffer_test::raw_has_root<ModifyTestData>(new_xbuf);
     assert(new_found);
     assert(new_data.counter == 100);
     assert(new_data.numbers[0] == 1998);

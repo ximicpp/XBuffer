@@ -6,6 +6,7 @@
 #include <iostream>
 #include <cassert>
 #include "test_allocator_ctors.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 using namespace xbuffer;
 
@@ -119,7 +120,7 @@ bool test_nested_structures() {
     std::cout << "Test 5: Persistence of nested structures... ";
     auto buffer = xbuf.get_buffer();
     XUntypedBuffer loaded_buf(buffer.data(), buffer.size());
-    auto& loaded = loaded_buf.unsafe_root<OuterObject>();
+    auto& loaded = xbuffer_test::raw_root<OuterObject>(loaded_buf);
     
     assert(loaded.title == "OuterTitle");
     assert(loaded.middle.name == "MiddleName");

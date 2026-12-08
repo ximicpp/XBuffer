@@ -425,9 +425,9 @@ add_xbuffer_test(test_fixed_message reflection)
 # SC-8: the library without exceptions. test_no_exceptions checks the
 # non-throwing receive entries against the throwing ones; it and every test
 # program that needs no exception of its own are built a second time with
-# exceptions off as <name>_noexc (test_v2_fuzz then runs typed load, reload
-# and direct reload through the non-throwing entries; raw and verified
-# receive have none yet).
+# exceptions off as <name>_noexc (test_v2_fuzz then runs typed load and
+# reload through the non-throwing entries; raw and verified receive have
+# none yet).
 add_xbuffer_test(test_no_exceptions reflection)
 set(NO_EXCEPTIONS_TESTS
     test_no_exceptions

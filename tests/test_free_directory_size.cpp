@@ -208,20 +208,6 @@ void full_check_refuses(const std::string& w, const std::string& what) {
         need(!st && invalid_free_blocks(st.error()) && !dst.has_root<FdRoot>(), what + ": try_reload_verified<T>");
     }
     {
-        // Direct reload: the wire written into the buffer in place.
-        auto dst = XUntypedBuffer::create<FdRoot>(4096, cap());
-        auto begun = dst.try_begin_verified_reload<FdRoot>(get32(w, kUsedAt), get32(w, kExtentsAt));
-        need(bool(begun), what + ": try_begin_verified_reload");
-        if (begun) {
-            auto image = begun->image_bytes();
-            need(image.size() == w.size(), what + ": direct reload image size");
-            std::memcpy(image.data(), w.data(), image.size());
-            begun->complete(image.size(), 0);
-            auto st = begun->try_finish();
-            need(!st && invalid_free_blocks(st.error()) && !dst.has_root<FdRoot>(), what + ": direct reload");
-        }
-    }
-    {
         // admit (a trusted link) takes the free state as the sender's
         // promise and does not read it: accepted, as before (the buffer is
         // not edited).

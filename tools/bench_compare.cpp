@@ -1,5 +1,6 @@
 #include "xbuffer.hpp"
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
+#include "raw_root.hpp"            // load_raw (tests/support)
 
 #include <algorithm>
 #include <array>
@@ -414,7 +415,7 @@ int main(int argc, char** argv) {
             std::uint64_t checksum = 0;
             std::size_t used_bytes = 0;
             for (std::size_t i = 0; i < kLoadBatch; ++i) {
-                XUntypedBuffer xbuf = XUntypedBuffer::load(snapshot_bytes);
+                XUntypedBuffer xbuf = xbuffer_test::load_raw(snapshot_bytes);
                 checksum += static_cast<std::uint64_t>(xbuf.get_size());
                 if (i == 0) {
                     used_bytes = xbuf.stats().used_size;

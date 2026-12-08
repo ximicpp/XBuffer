@@ -13,6 +13,7 @@
 
 #include "test_allocator_ctors.hpp"
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 using namespace xbuffer;
 
@@ -150,15 +151,15 @@ bool test_v1_admission_round_trip() {
     return true;
 }
 
-bool test_raw_load_requires_unsafe_root() {
-    std::cout << "\n[TEST] raw load requires unsafe_root()\n";
+bool test_raw_load_refuses_root() {
+    std::cout << "\n[TEST] raw load refuses root<T>()\n";
 
     XBuffer<WireRoot> xbuf{XUntypedBuffer(4096)};
     auto* root = xbuf.raw().make<WireRoot>();
     root->id = 99;
     root->title = "raw";
 
-    XUntypedBuffer loaded = XUntypedBuffer::load_unverified(xbuf.raw().save());
+    XUntypedBuffer loaded = xbuffer_test::load_raw(xbuf.raw().save());
     assert(!loaded.matches_schema<WireRoot>());
 
     bool threw = false;
@@ -168,14 +169,14 @@ bool test_raw_load_requires_unsafe_root() {
         threw = true;
     }
     assert(threw);
-    assert(loaded.unsafe_root<WireRoot>().id == 99);
+    assert(xbuffer_test::raw_root<WireRoot>(loaded).id == 99);
 
     std::cout << "  [OK]\n";
     return true;
 }
 
-bool test_raw_span_load_requires_unsafe_root() {
-    std::cout << "\n[TEST] raw span load requires unsafe_root()\n";
+bool test_raw_span_load_refuses_root() {
+    std::cout << "\n[TEST] raw span load refuses root<T>()\n";
 
     XBuffer<WireRoot> xbuf{XUntypedBuffer(4096)};
     auto* root = xbuf.raw().make<WireRoot>();
@@ -185,7 +186,7 @@ bool test_raw_span_load_requires_unsafe_root() {
     std::string data = xbuf.raw().save();
     auto bytes = std::span<const std::byte>(
         reinterpret_cast<const std::byte*>(data.data()), data.size());
-    XUntypedBuffer loaded = XUntypedBuffer::load_unverified(bytes);
+    XUntypedBuffer loaded = xbuffer_test::load_raw(bytes);
 
     bool threw = false;
     try {
@@ -194,8 +195,8 @@ bool test_raw_span_load_requires_unsafe_root() {
         threw = true;
     }
     assert(threw);
-    assert(loaded.unsafe_root<WireRoot>().id == 1234);
-    assert(loaded.unsafe_root<WireRoot>().title == "span-raw");
+    assert(xbuffer_test::raw_root<WireRoot>(loaded).id == 1234);
+    assert(xbuffer_test::raw_root<WireRoot>(loaded).title == "span-raw");
 
     std::cout << "  [OK]\n";
     return true;
@@ -206,8 +207,8 @@ int main() {
 
     bool all = true;
     all &= test_v1_admission_round_trip();
-    all &= test_raw_load_requires_unsafe_root();
-    all &= test_raw_span_load_requires_unsafe_root();
+    all &= test_raw_load_refuses_root();
+    all &= test_raw_span_load_refuses_root();
 
     std::cout << "\n" << (all ? "[PASS] All v1 wire admission tests passed"
                                : "[FAIL] Some v1 wire admission tests failed")

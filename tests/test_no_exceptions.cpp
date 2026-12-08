@@ -1,6 +1,5 @@
 // SC-8: the non-throwing receive entries (try_load_verified,
-// try_reload_verified, try_begin_verified_reload / try_finish and their
-// XBuffer forms). Built twice: as test_no_exceptions with exceptions on,
+// try_reload_verified and their XBuffer forms). Built twice: as test_no_exceptions with exceptions on,
 // where every rejection must equal what the throwing entry throws (code and
 // message), and as test_no_exceptions_noexc with -fno-exceptions (MSVC
 // /EHs-c-), where the same rejections must come back with the same codes and
@@ -25,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
 #include "zero_run_wire.hpp"        // a 2.0.0 sender's zero-run form (tests/support)
 using namespace xbuffer;
@@ -160,46 +160,6 @@ void reload_rejections(const std::vector<Rejection>& cases, const std::string& g
     need(bool(typed.raw().try_reload_verified<NoExcRoot>(good)) && holds(typed, 7, 300), "XBuffer::try_reload_verified");
     need(!typed.raw().try_reload_verified<NoExcRoot>(cases.front().wire) && !typed.has_root(),
          "XBuffer::try_reload_verified refusal");
-}
-
-// Direct reload delivered from a whole wire (dense: the image, no extent
-// table).
-XStatus direct(XUntypedBuffer& target, const std::string& w, bool complete_all = true) {
-    const auto h = header_of(w);
-    auto begun = target.try_begin_verified_reload<NoExcRoot>(h.used_bytes, h.extent_count);
-    if (!begun) return begun.error();
-    auto& token = *begun;
-    const auto image = token.image_bytes();
-    if (image.size() != w.size()) return XError{XErrc::size_mismatch, "test: wire length"};
-    std::memcpy(image.data(), w.data(), image.size());
-    token.complete(complete_all ? image.size() : image.size() - 8, 0);
-    return token.try_finish();
-}
-
-void direct_reload(const std::string& good, const std::string& corrupt) {
-    auto target = XUntypedBuffer::create<NoExcRoot>(4096, cap());
-    need(bool(direct(target, good)) && holds(target, 7, 300), "direct reload of the good wire");
-    const auto refused = direct(target, corrupt);
-    need(!refused && refused.code() == XErrc::invalid_payload, "direct reload of a corrupt payload: " +
-                                                                   describe(refused.error()));
-    need(!target.has_root<NoExcRoot>(), "root after a refused direct reload");
-    const auto incomplete = direct(target, good, false);
-    need(!incomplete && incomplete.code() == XErrc::incomplete_input &&
-             incomplete.error().message == "verified reload: incomplete input",
-         "direct reload with a short delivery: " + describe(incomplete.error()));
-    need(bool(direct(target, good)) && holds(target, 7, 300), "direct reload after refusals");
-    // Counts that cannot fit the payload are refused by begin.
-    auto begun = target.try_begin_verified_reload<NoExcRoot>(64, 9);
-    need(!begun && begun.code() == XErrc::size_mismatch &&
-             begun.error().message == "reload_verified<T>(): used size mismatch",
-         "try_begin_verified_reload with too many extents");
-    {
-        auto open = target.try_begin_verified_reload<NoExcRoot>(64);
-        need(bool(open), "try_begin_verified_reload");
-        auto again = target.try_begin_verified_reload<NoExcRoot>(64);
-        need(!again && again.code() == XErrc::invalid_state, "a second open direct reload");
-    } // the token is dropped: the reload is abandoned
-    need(!target.has_root<NoExcRoot>(), "root after an abandoned direct reload");
 }
 
 void create_and_clone_entries(const std::string& good) {
@@ -472,7 +432,7 @@ void save_delta_and_compact_entries(const std::string& good) {
 
     // Unverified buffer and sticky-error buffer must be rejected cleanly by try_save_* / try_save_delta_*.
     {
-        auto unverified = XUntypedBuffer::load_unverified(good, cap());
+        auto unverified = xbuffer_test::load_raw(good, cap());
         auto s1 = unverified.try_save_verified<NoExcRoot>();
         need(!s1 && s1.code() == XErrc::no_root, "unverified try_save_verified: " + describe(s1.error()));
         auto s2 = unverified.try_save_compact<NoExcRoot>();
@@ -739,7 +699,6 @@ int main(int argc, char** argv) {
         reload_cases.push_back(c);
     }
     reload_rejections(reload_cases, good);
-    direct_reload(good, corrupt);
     limit_entries();
     create_and_clone_entries(good);
     save_delta_and_compact_entries(good);
@@ -782,6 +741,6 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::cout << "test_no_exceptions: " << cases.size() << " load rejections, " << reload_cases.size()
-              << " reload rejections, direct reload: ok\n";
+              << " reload rejections: ok\n";
     return 0;
 }

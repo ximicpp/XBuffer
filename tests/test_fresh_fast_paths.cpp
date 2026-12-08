@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 #include "../xbuffer_receiver.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 using namespace xbuffer;
 
 struct FpItem {
@@ -432,14 +433,14 @@ void typed_access_states() {
     const auto bytes = std::span<const std::byte>(reinterpret_cast<const std::byte*>(wire.data()), wire.size());
 
     // Unverified loads: no typed access.
-    auto unverified = XUntypedBuffer::load_unverified(bytes);
-    need(refused(unverified), "load_unverified: refused");
+    auto unverified = xbuffer_test::load_raw(bytes);
+    need(refused(unverified), "load_raw: refused");
     XUntypedBuffer constructed(wire.data(), wire.size());
     need(refused(constructed), "XUntypedBuffer(data, size): refused");
     XUntypedBuffer constructed_cap(wire.data(), wire.size(), XUntypedBuffer::maximum_capacity(std::size_t(1) << 16));
     need(refused(constructed_cap), "XUntypedBuffer(data, size, cap): refused");
-    XBuffer<FpRoot> typed_unverified(XUntypedBuffer::load_unverified(bytes));
-    need(refused(typed_unverified.raw()), "XBuffer(XUntypedBuffer::load_unverified): refused");
+    XBuffer<FpRoot> typed_unverified(xbuffer_test::load_raw(bytes));
+    need(refused(typed_unverified.raw()), "XBuffer(load_raw): refused");
 
     // A clone keeps the source's access.
     auto clone_unverified = unverified.clone();
@@ -448,20 +449,20 @@ void typed_access_states() {
     need(saves_agree(clone_typed), "clone of a typed buffer: saves agree");
 
     // Move and swap carry the access with the content.
-    auto moved_into = XUntypedBuffer::load_unverified(bytes);
+    auto moved_into = xbuffer_test::load_raw(bytes);
     auto typed = source.clone();
     moved_into = std::move(typed);
     need(saves_agree(moved_into), "typed content moved over an unverified buffer: saves agree");
-    auto left = XUntypedBuffer::load_unverified(bytes);
+    auto left = xbuffer_test::load_raw(bytes);
     auto right = source.clone();
     std::swap(left, right);
     need(saves_agree(left) && refused(right), "swap carries typed access with the content");
     auto unverified_moved_over = source.clone();
-    unverified_moved_over = XUntypedBuffer::load_unverified(bytes);
+    unverified_moved_over = xbuffer_test::load_raw(bytes);
     need(refused(unverified_moved_over), "unverified content moved over a typed buffer: refused");
 
     // A verified reload restores typed access; a failed one leaves none.
-    auto reloaded = XUntypedBuffer::load_unverified(bytes);
+    auto reloaded = xbuffer_test::load_raw(bytes);
     need(bool(reloaded.try_reload_verified<FpRoot>(wire)), "verified reload of an unverified buffer");
     need(saves_agree(reloaded) && image_is(reloaded, wire), "verified reload: saves agree");
     std::string bad_bool = wire;

@@ -3,8 +3,8 @@
 # checkout twice, with exceptions (throwing entries wrapped by the try_*
 # entries) and with -fno-exceptions (the try_* entries return failures up the
 # receive path), and requires, per
-# seed, the same typed load, reload and direct reload outcome for every
-# mutated wire, exact error messages included.
+# seed, the same typed load and reload outcome for every mutated wire, exact
+# error messages included.
 #
 # usage: tools/no_exceptions_differential.sh <dir> <cases> <seed>...
 # Compiler: $CXX (default g++) with $XBUFFER_DIFF_FLAGS, as in

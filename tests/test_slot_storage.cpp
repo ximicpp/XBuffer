@@ -1,5 +1,5 @@
-// R1 slot storage: the storage rule, movable grow(), reload and direct
-// reload onto slots, owners without storage, zeroing of reused slots, wire
+// R1 slot storage: the storage rule, movable grow(), reload onto slots,
+// owners without storage, zeroing of reused slots, wire
 // equality with VM storage, failure atomicity and cross-thread release.
 #include <cstdint>
 #include <cstring>
@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
 using namespace xbuffer;
 
@@ -74,33 +75,6 @@ void fill_explicit(XUntypedBuffer& b, std::uint64_t id, std::size_t n) {
     }
 }
 
-// The transport side of begin_verified_reload: the header into the image's
-// first bytes, the extent table, then the rest of a dense image or each
-// extent at its image offset.
-void direct_reload(XUntypedBuffer& b, const std::string& w) {
-    XWireHeader h{};
-    std::memcpy(&h, w.data(), sizeof(h));
-    auto t = b.begin_verified_reload<SlotRoot>(h.used_bytes, h.extent_count);
-    std::size_t at = 0;
-    auto take = [&](std::byte* to, std::size_t n) { std::memcpy(to, w.data() + at, n); at += n; };
-    const auto image = t.image_bytes();
-    take(image.data(), sizeof(XWireHeader));
-    const auto table = t.extent_bytes();
-    if (!table.empty()) take(table.data(), table.size());
-    if (table.empty()) {
-        take(image.data() + sizeof(XWireHeader), image.size() - sizeof(XWireHeader));
-    } else {
-        for (std::size_t i = 0; i < table.size() / 8; ++i) {
-            std::uint32_t e[2];
-            std::memcpy(e, table.data() + i * 8, 8);
-            take(image.data() + e[0], e[1]);
-        }
-    }
-    need(at == w.size(), "test transport framing");
-    t.complete(image.size(), table.size());
-    t.finish();
-}
-
 void storage_rule() {
     XUntypedBuffer by_size(4096);
     need(by_size.storage_kind() == XStorageKind::MovableSlot && !by_size.address_stable(), "default -> movable slot");
@@ -145,7 +119,7 @@ void storage_rule() {
     auto loaded_auto = XUntypedBuffer::load_verified<SlotRoot>(wire,
         XUntypedBuffer::maximum_capacity(256u << 20).with_growth(XGrowPolicy::Automatic));
     need(loaded_auto.storage_kind() == XStorageKind::Vm, "Automatic load -> VM");
-    auto raw = XUntypedBuffer::load_unverified(XUntypedBuffer::create<SlotRoot>(4096).save());
+    auto raw = xbuffer_test::load_raw(XUntypedBuffer::create<SlotRoot>(4096).save());
     need(raw.storage_kind() == XStorageKind::MovableSlot, "unverified load -> movable slot");
 }
 
@@ -275,16 +249,6 @@ void reload_onto_slots() {
     p.reload_verified<SlotRoot>(mid);
     need(p.get_address() == p_address, "pinned slot reload stays");
     check(p, 2, 5000);
-
-    // Direct reload: begin moves a too-small slot before handing out spans.
-    auto d = XUntypedBuffer::load_verified<SlotRoot>(small);
-    const auto* d_address = d.get_address();
-    for (const auto* wire : {&mid, &small, &mid}) {
-        direct_reload(d, *wire);
-        need(d.save_verified<SlotRoot>() == *wire, "direct reload on slot re-emits");
-    }
-    need(d.get_address() != d_address, "direct reload moved to a larger slot");
-    check(d, 2, 5000);
 }
 
 void owners_without_storage() {
@@ -294,24 +258,11 @@ void owners_without_storage() {
     need(empty.storage_kind() == XStorageKind::MovableSlot && empty.maximum_capacity() == kDefault, "storage on demand");
     check(empty, 9, 30);
 
-    XUntypedBuffer direct;
-    direct_reload(direct, wire);
-    check(direct, 9, 30);
-    need(direct.save_verified<SlotRoot>() == wire, "direct reload on a new owner re-emits");
-
     // A moved-from buffer has no storage either.
-    XUntypedBuffer moved(std::move(direct));
-    direct.reload_verified<SlotRoot>(wire);
-    check(direct, 9, 30);
+    XUntypedBuffer moved(std::move(empty));
+    empty.reload_verified<SlotRoot>(wire);
+    check(empty, 9, 30);
     check(moved, 9, 30);
-
-    // Without a maximum the M1 default limit applies.
-    bool refused = false;
-    try {
-        XUntypedBuffer none;
-        (void)none.begin_verified_reload<SlotRoot>(kDefault + 8);
-    } catch (const XBadAlloc&) { refused = true; }
-    need(refused, "on-demand storage keeps the default maximum");
 }
 
 // Nonzero bytes written the way the library writes them: in blocks below

@@ -11,6 +11,7 @@
 #include <cassert>
 #include <string>
 #include "test_allocator_ctors.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 using namespace xbuffer;
 
@@ -92,9 +93,9 @@ bool test_save_compact() {
     std::cout << "  [OK] save() output is compact (< 8192 original)\n";
 
     // Verify round-trip
-    XUntypedBuffer loaded = XUntypedBuffer::load_unverified(compact);
-    assert(loaded.unsafe_has_root<SimpleData>());
-    auto& r = loaded.unsafe_root<SimpleData>();
+    XUntypedBuffer loaded = xbuffer_test::load_raw(compact);
+    assert(xbuffer_test::raw_has_root<SimpleData>(loaded));
+    auto& r = xbuffer_test::raw_root<SimpleData>(loaded);
     assert(r.id == 99);
     assert(std::string(r.name.c_str()) == "CompactTest");
     std::cout << "  [OK] Round-trip verified\n";

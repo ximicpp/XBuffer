@@ -413,13 +413,11 @@
 #endif
 
 // ---- Storage sizes -----------------------------------------------------------
-// The slot slab, the relocating reservation and the retired-block discard
-// (xbuffer_slot_storage.hpp, xbuffer_arena.hpp; docs/USER_GUIDE.md 3.4).
+// The slot slab, the relocating buffer's later reservations and the
+// retired-block discard (xbuffer_slot_storage.hpp, xbuffer_arena.hpp;
+// docs/USER_GUIDE.md 3.4).
 #ifndef XBUFFER_SLOT_MAX_BYTES
 #  define XBUFFER_SLOT_MAX_BYTES (256u * 1024u)
-#endif
-#ifndef XBUFFER_RELOCATING_RESERVE_BYTES
-#  define XBUFFER_RELOCATING_RESERVE_BYTES (1024u * 1024u)
 #endif
 // Where a relocating buffer goes when its first reservation is full: 0 is a
 // reservation of its whole maximum (servers: one move), otherwise that many
@@ -517,8 +515,8 @@ inline constexpr bool check_sorted = XBUFFER_CHECK_SORTED != 0;
     XBUFFER_SCRUB_POPPED != 0, XBUFFER_SCRUB_ERASED != 0, XBUFFER_SCRUB_PADDING != 0,        \
     XBUFFER_PIN_QUARANTINE != 0, XBUFFER_SAVE_SELF_CHECK != 0, XBUFFER_SCRUB_RESET != 0,     \
     XBUFFER_CHECK_UPLINK != 0, XBUFFER_USE_PMR != 0, XBUFFER_NO_EXCEPTIONS != 0,             \
-    XBUFFER_THREAD_CACHES != 0, XBUFFER_SLOT_MAX_BYTES, XBUFFER_RELOCATING_RESERVE_BYTES,    \
-    XBUFFER_RELOCATE_STEP_BYTES, XBUFFER_SLOT_RETAIN_BYTES, XBUFFER_RETIRE_DISCARD_BYTES,    \
+    XBUFFER_THREAD_CACHES != 0, XBUFFER_SLOT_MAX_BYTES, XBUFFER_RELOCATE_STEP_BYTES,         \
+    XBUFFER_SLOT_RETAIN_BYTES, XBUFFER_RETIRE_DISCARD_BYTES,                                 \
     XBUFFER_VERSION_MAJOR, XBUFFER_VERSION_MINOR, XBUFFER_VERSION_PATCH,                    \
     XBUFFER_DETAIL_VERSION_PRERELEASE_CODE
 #if !XBUFFER_NO_CONFIG_CHECK
@@ -534,7 +532,6 @@ inline constexpr bool check_sorted = XBUFFER_CHECK_SORTED != 0;
 #    pragma detect_mismatch("XBUFFER_NO_EXCEPTIONS", XBUFFER_DETAIL_STR(XBUFFER_NO_EXCEPTIONS))
 #    pragma detect_mismatch("XBUFFER_THREAD_CACHES", XBUFFER_DETAIL_STR(XBUFFER_THREAD_CACHES))
 #    pragma detect_mismatch("XBUFFER_SLOT_MAX_BYTES", XBUFFER_DETAIL_STR(XBUFFER_SLOT_MAX_BYTES))
-#    pragma detect_mismatch("XBUFFER_RELOCATING_RESERVE_BYTES", XBUFFER_DETAIL_STR(XBUFFER_RELOCATING_RESERVE_BYTES))
 #    pragma detect_mismatch("XBUFFER_RELOCATE_STEP_BYTES", XBUFFER_DETAIL_STR(XBUFFER_RELOCATE_STEP_BYTES))
 #    pragma detect_mismatch("XBUFFER_SLOT_RETAIN_BYTES", XBUFFER_DETAIL_STR(XBUFFER_SLOT_RETAIN_BYTES))
 #    pragma detect_mismatch("XBUFFER_RETIRE_DISCARD_BYTES", XBUFFER_DETAIL_STR(XBUFFER_RETIRE_DISCARD_BYTES))

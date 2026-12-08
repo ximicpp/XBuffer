@@ -6,6 +6,7 @@
 // XBUFFER_CHECK_SORTED (on in these test builds, which keep assertions), that
 // an unsorted or duplicated input throws and leaves the container unchanged.
 #include "xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 #include <cstdint>
 #include <cstdlib>
@@ -173,7 +174,7 @@ int main() {
 
     const auto bytes = buffer.get_buffer();
     xo::XUntypedBuffer loaded(bytes.data(), bytes.size());
-    const auto& copy = loaded.unsafe_root<as::Root>();
+    const auto& copy = xbuffer_test::raw_root<as::Root>(loaded);
     check(copy.items.size() == root->items.size() && copy.names.size() == root->names.size(), "reload sizes");
 
     std::cout << "test_assign_sorted: OK\n";

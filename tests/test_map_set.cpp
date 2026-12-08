@@ -11,6 +11,7 @@
 #include <set>
 #include <string>
 #include "test_allocator_ctors.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 using namespace xbuffer;
 
@@ -114,7 +115,7 @@ bool test_map_set_operations() {
     std::cout << "Test 8: Persistence test... ";
     auto buffer = xbuf.get_buffer();
     XUntypedBuffer loaded_buf(buffer.data(), buffer.size());
-    auto& loaded_obj = loaded_buf.unsafe_root<MapSetTest>();
+    auto& loaded_obj = xbuffer_test::raw_root<MapSetTest>(loaded_buf);
     assert(loaded_obj.intSet.size() == 50);
     assert(loaded_obj.intMap.size() == 20);
     assert(loaded_obj.stringMap.size() == 15);
