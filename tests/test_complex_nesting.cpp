@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cstring>
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
 
 using namespace xbuffer;
@@ -179,8 +180,8 @@ bool test_deep_nesting() {
 
     // Persistence test
     auto saved = xbuf.save();
-    auto loaded = XUntypedBuffer::load_unverified(saved);
-    auto& w = loaded.unsafe_root<World>();
+    auto loaded = xbuffer_test::load_raw(saved);
+    auto& w = xbuffer_test::raw_root<World>(loaded);
 
     assert(w.world_name == "Azeroth");
     assert(w.guilds.size() == 3);
@@ -320,8 +321,8 @@ bool test_container_only_struct() {
     assert(root->unique_ids.size() == 2);
 
     auto saved = xbuf.save();
-    auto loaded = XUntypedBuffer::load_unverified(saved);
-    auto& l = loaded.unsafe_root<ContainerOnly>();
+    auto loaded = xbuffer_test::load_raw(saved);
+    auto& l = xbuffer_test::raw_root<ContainerOnly>(loaded);
     assert(l.name == "ContainerStruct");
     assert(l.data[2] == 3);
     assert(l.unique_ids.size() == 2);
@@ -338,8 +339,8 @@ bool test_pod_only_struct() {
     p->a = 1; p->b = 2; p->c = 3.14f; p->d = 2.718; p->e = 'X'; p->f = true;
 
     auto saved = xbuf.save();
-    auto loaded = XUntypedBuffer::load_unverified(saved);
-    auto& l = loaded.unsafe_root<PodOnly>();
+    auto loaded = xbuffer_test::load_raw(saved);
+    auto& l = xbuffer_test::raw_root<PodOnly>(loaded);
     assert(l.a == 1 && l.b == 2);
     assert(l.c == 3.14f && l.d == 2.718);
     assert(l.e == 'X' && l.f == true);
@@ -474,8 +475,8 @@ bool test_direct_composite_member() {
 
     // Persistence round-trip
     auto saved = xbuf.save();
-    auto loaded = XUntypedBuffer::load_unverified(saved);
-    auto& l = loaded.unsafe_root<PersonRecord>();
+    auto loaded = xbuffer_test::load_raw(saved);
+    auto& l = xbuffer_test::raw_root<PersonRecord>(loaded);
 
     assert(l.id == 1);
     assert(l.name == "Alice");

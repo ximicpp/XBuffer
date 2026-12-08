@@ -12,6 +12,7 @@
 #include <vector>
 #include "test_allocator_ctors.hpp"
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 using namespace xbuffer;
 
@@ -627,8 +628,8 @@ bool test_profile_endgame() {
               << (double)serialized.size() / est_proto(logical) << "x\n";
 
     // Verify
-    auto loaded = XUntypedBuffer::load_unverified(serialized);
-    auto& v = loaded.unsafe_root<CharacterEndGame>();
+    auto loaded = xbuffer_test::load_raw(serialized);
+    auto& v = xbuffer_test::raw_root<CharacterEndGame>(loaded);
     assert(v.player_id == 7);
     assert(v.level == 100);
     assert(std::string(v.name.c_str()) == "Legendary_Hero_XYZ");

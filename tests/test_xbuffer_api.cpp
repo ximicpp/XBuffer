@@ -8,6 +8,7 @@
 #include <cassert>
 #include <string>
 #include "test_allocator_ctors.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 using namespace xbuffer;
 
@@ -62,7 +63,7 @@ bool test_make_and_root() {
 // Test 2: Serialization round-trip
 // ============================================================================
 bool test_serialization() {
-    std::cout << "\n[TEST] save / load_unverified\n";
+    std::cout << "\n[TEST] save / load_raw\n";
     std::cout << std::string(50, '-') << "\n";
 
     XUntypedBuffer xbuf(4096);
@@ -76,9 +77,9 @@ bool test_serialization() {
     std::string data = xbuf.save();
     std::cout << "  Serialized: " << data.size() << " bytes ... [OK]\n";
 
-    XUntypedBuffer loaded = XUntypedBuffer::load_unverified(data);
-    assert(loaded.unsafe_has_root<TestData>());
-    auto& r = loaded.unsafe_root<TestData>();
+    XUntypedBuffer loaded = xbuffer_test::load_raw(data);
+    assert(xbuffer_test::raw_has_root<TestData>(loaded));
+    auto& r = xbuffer_test::raw_root<TestData>(loaded);
     assert(r.id == 99);
     assert(r.score == 1000);
     assert(std::string(r.name.c_str()) == "Serialized");

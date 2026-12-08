@@ -1,6 +1,6 @@
-// In-place reuse of one XUntypedBuffer: reload_verified<T>, begin_verified_reload<T>,
-// reset<T> and save_verified_into<T>. (Accept/reject equivalence with
-// load_verified over mutated wires is covered by test_v2_fuzz acceptors 5, 6.)
+// In-place reuse of one XUntypedBuffer: reload_verified<T>, reset<T> and
+// save_verified_into<T>. (Accept/reject equivalence with load_verified over
+// mutated wires is covered by test_v2_fuzz acceptor 5.)
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 using namespace xbuffer;
 
 struct ReloadRoot {
@@ -188,7 +189,7 @@ void reload_scratch_survives_release_and_swap() {
 // its checked path would.
 void expect_root(XUntypedBuffer& b, std::uint64_t id, const char* what) {
     auto& r = b.root<ReloadRoot>();
-    need(&r == &b.unsafe_root<ReloadRoot>() && r.id == id, what);
+    need(&r == &xbuffer_test::raw_root<ReloadRoot>(b) && r.id == id, what);
 }
 
 void root_follows_reloads() {
@@ -248,7 +249,7 @@ void root_follows_reloads() {
     expect_root(d, 2, "root after clone_into");
     auto e = a.clone();
     expect_root(e, 2, "root after clone");
-    auto raw = XUntypedBuffer::load_unverified(std::as_bytes(std::span(a.data(), a.get_size())));
+    auto raw = xbuffer_test::load_raw(std::as_bytes(std::span(a.data(), a.get_size())));
     need(root_refused(raw), "root served for an unverified payload");
 
     // A movable slot that outgrows its owner moves: new address, new epoch.
@@ -258,7 +259,7 @@ void root_follows_reloads() {
     const auto* before = &s.root<ReloadRoot>();
     const auto epoch = s.epoch();
     need(s.grow(1u << 20), "movable slot did not grow");
-    need(s.epoch() != epoch && &s.unsafe_root<ReloadRoot>() != before, "slot storage did not move");
+    need(s.epoch() != epoch && &xbuffer_test::raw_root<ReloadRoot>(s) != before, "slot storage did not move");
     expect_root(s, 5, "root after the storage moved");
 
     // Owners moved by a growing std::vector: the move clears the cache, the
@@ -392,41 +393,10 @@ void small_reload_matches_general_path() {
     }
 }
 
-// Transport stand-in: the header into the image's first bytes, the extent
-// table, then each extent at its image offset (or the rest of a dense image);
-// `image_limit` stops the image bytes early.
-template <class Token>
-void deliver(Token& t, const std::string& w, std::size_t image_limit = SIZE_MAX) {
-    std::size_t at = 0;
-    auto take = [&](std::byte* to, std::size_t n) { std::memcpy(to, w.data() + at, n); at += n; };
-    const auto image = t.image_bytes();
-    take(image.data(), sizeof(XWireHeader));
-    const auto table = t.extent_bytes();
-    if (!table.empty()) take(table.data(), table.size());
-    if (table.empty()) {
-        take(image.data() + sizeof(XWireHeader), std::min(image_limit, image.size()) - sizeof(XWireHeader));
-    } else {
-        for (std::size_t i = 0; i < table.size() / 8; ++i) {
-            std::uint32_t e[2];
-            std::memcpy(e, table.data() + i * 8, 8);
-            take(image.data() + e[0], e[1]);
-        }
-    }
-    if (image_limit == SIZE_MAX) need(at == w.size(), "test transport framing");
-}
-
 XWireHeader header_of(const std::string& w) {
     XWireHeader h{};
     std::memcpy(&h, w.data(), sizeof(h));
     return h;
-}
-
-void direct_reload(XUntypedBuffer& in, const std::string& w) {
-    const auto h = header_of(w);
-    auto t = in.begin_verified_reload<ReloadRoot>(h.used_bytes, h.extent_count);
-    deliver(t, w);
-    t.complete(t.image_bytes().size(), t.extent_bytes().size());
-    t.finish();
 }
 
 // A wire with one large hole: emitted sparse (free-run emission skips it).
@@ -441,132 +411,61 @@ std::string gap_wire(std::uint64_t id) {
     return b.save_verified<ReloadRoot>(kImage);
 }
 
-void direct_reload_equals_reload() {
+void reload_equals_load() {
     const auto big = make_wire(1, 50000, 8), small = make_wire(2, 3, 2), gaps = gap_wire(6);
     auto in = XUntypedBuffer::create<ReloadRoot>(4096, cap());
     const auto* address = in.get_address();
     for (const std::string* w : {&small, &big, &small, &big, &gaps, &small, &gaps}) {
         const auto epoch = in.epoch();
-        direct_reload(in, *w);
-        need(in.epoch() != epoch, "direct reload did not invalidate typed references");
-        need(in.get_address() == address, "direct reload changed the payload address");
+        in.reload_verified<ReloadRoot>(*w);
+        need(in.epoch() != epoch, "reload did not invalidate typed references");
+        need(in.get_address() == address, "reload changed the payload address");
         auto fresh = XUntypedBuffer::load_verified<ReloadRoot>(*w, cap());
-        need(payload_equal(in, fresh), "direct reload payload differs from load_verified (stale bytes?)");
-        need(in.free_block_count() == fresh.free_block_count(), "direct reload free table");
-        need(in.save_verified<ReloadRoot>(kImage) == *w, "direct reload re-save not byte stable");
+        need(payload_equal(in, fresh), "reload payload differs from load_verified (stale bytes?)");
+        need(in.free_block_count() == fresh.free_block_count(), "reload free table");
+        need(in.save_verified<ReloadRoot>(kImage) == *w, "reload re-save not byte stable");
     }
     // Sparse gaps were dirty from the big content and still read as zero.
     need(header_of(gaps).extent_count != 0, "gap wire has no gap");
     const auto size = in.get_size();
-    need(in.grow(1u << 20), "grow after direct reload");
+    need(in.grow(1u << 20), "grow after reload");
     for (std::size_t i = size; i < in.get_size(); ++i) need(in.data()[i] == 0, "stale byte after growth");
     in.root<ReloadRoot>().values.push_back(7);
     auto out = XUntypedBuffer::load_verified<ReloadRoot>(in.save_verified<ReloadRoot>(kImage), cap());
-    need(out.root<ReloadRoot>().values.back() == 7, "mutate after direct reload");
+    need(out.root<ReloadRoot>().values.back() == 7, "mutate after reload");
     XBuffer<ReloadRoot> typed = XBuffer<ReloadRoot>::create(4096, cap());
-    direct_reload(typed.raw(), small);
-    need(typed.plain_root().id == 2, "XBuffer direct reload");
+    typed.raw().reload_verified<ReloadRoot>(small);
+    need(typed.plain_root().id == 2, "XBuffer reload");
 }
 
-// N2 on the direct path (#70 with #50): after a direct reload every logical
-// byte at or past used_end reads zero, so growth exposes only zero bytes and
-// the reset that follows, which clears just [header, used_end), still equals
-// a fresh buffer. A verified direct reload exposes exactly used_end bytes, so
-// this holds today even without the zeroing in check_reinit_payload; it
-// fails if either path starts to leave bytes past used_end.
-void direct_reload_keeps_n2() {
+// N2 on the reload path (#70 with #50): after a reload of a smaller wire
+// every logical byte at or past used_end reads zero, so growth exposes only
+// zero bytes and the reset that follows, which clears just
+// [header, used_end), still equals a fresh buffer. It fails if the reload
+// starts to leave bytes past used_end.
+void reload_keeps_n2() {
     const auto big = make_wire(3, 40000, 6), small = make_wire(4, 5, 3);
     auto in = XUntypedBuffer::create<ReloadRoot>(4096, cap());
     for (int round = 0; round < 3; ++round) {
-        direct_reload(in, big);
-        direct_reload(in, small);
+        in.reload_verified<ReloadRoot>(big);
+        in.reload_verified<ReloadRoot>(small);
         const auto used = static_cast<std::size_t>(in.arena()->used_end);
         for (std::size_t i = used; i < in.get_size(); ++i)
-            need(in.data()[i] == 0, "direct reload left bytes past used_end");
-        need(in.grow(1u << 18), "grow after direct reload");
+            need(in.data()[i] == 0, "reload left bytes past used_end");
+        need(in.grow(1u << 18), "grow after reload");
         for (std::size_t i = used; i < in.get_size(); ++i)
-            need(in.data()[i] == 0, "growth after direct reload exposed stale bytes");
+            need(in.data()[i] == 0, "growth after reload exposed stale bytes");
         (void)in.reset<ReloadRoot>();
 #if XBUFFER_SCRUB_RESET
         for (std::size_t i = static_cast<std::size_t>(in.arena()->used_end); i < in.get_size(); ++i)
-            need(in.data()[i] == 0, "reset after direct reload left stale bytes");
+            need(in.data()[i] == 0, "reset after reload left stale bytes");
 #endif
         auto fresh = XUntypedBuffer::create<ReloadRoot>(4096, cap());
         need(in.save_verified<ReloadRoot>(kImage) == fresh.save_verified<ReloadRoot>(kImage),
-             "reset after direct reload differs from create");
+             "reset after reload differs from create");
     }
 }
 
-void direct_reload_rejects_interrupted_input() {
-    const auto good = make_wire(3, 100, 3);
-    const auto h = header_of(good);
-    auto in = XUntypedBuffer::create<ReloadRoot>(4096, cap());
-    auto rejects = [&](auto&& attempt, const char* what) {
-        bool threw = false;
-        try { attempt(); } catch (const XException&) { threw = true; }
-        need(threw, what);
-        need(root_refused(in) && !in.has_root<ReloadRoot>(), "root after a rejected direct reload");
-        direct_reload(in, good);
-        need(in.save_verified<ReloadRoot>(kImage) == good, "direct reload after a reject");
-    };
-    // Dropped half-way: the token's destructor leaves the buffer rootless.
-    rejects([&] {
-        { auto t = in.begin_verified_reload<ReloadRoot>(h.used_bytes, h.extent_count);
-          deliver(t, good, h.used_bytes / 2); }
-        (void)in.root<ReloadRoot>();
-    }, "dropped direct reload left a root");
-    // Received counts disagree with the declared sections.
-    for (int k = 0; k < 2; ++k)
-        rejects([&] {
-            auto t = in.begin_verified_reload<ReloadRoot>(h.used_bytes, h.extent_count);
-            deliver(t, good);
-            std::size_t n[2] = {t.image_bytes().size(), t.extent_bytes().size()};
-            n[k] = n[k] ? n[k] - 1 : 8;
-            t.complete(n[0], n[1]);
-            t.finish();
-        }, "short count accepted");
-    rejects([&] {
-        auto t = in.begin_verified_reload<ReloadRoot>(h.used_bytes, h.extent_count);
-        deliver(t, good);
-        t.finish(); // no complete()
-    }, "finish without complete accepted");
-    // Declared lengths other than the header's.
-    rejects([&] {
-        auto t = in.begin_verified_reload<ReloadRoot>(h.used_bytes, h.extent_count + 1);
-        std::memcpy(t.image_bytes().data(), good.data(), good.size()); // the dense image
-        t.complete(t.image_bytes().size(), t.extent_bytes().size());
-        t.finish();
-    }, "extent_count mismatch accepted");
-    rejects([&] {
-        auto t = in.begin_verified_reload<ReloadRoot>(h.used_bytes + 8, h.extent_count);
-        deliver(t, good, h.used_bytes);
-        t.complete(t.image_bytes().size(), t.extent_bytes().size());
-        t.finish();
-    }, "used_bytes mismatch accepted");
-    rejects([&] { (void)in.begin_verified_reload<ReloadRoot>(h.used_bytes, h.used_bytes); },
-            "impossible extent count accepted");
-    // One token at a time; a consumed token cannot finish again.
-    {
-        auto t = in.begin_verified_reload<ReloadRoot>(h.used_bytes, h.extent_count);
-        bool second = false;
-        try { (void)in.begin_verified_reload<ReloadRoot>(h.used_bytes); } catch (const XException&) { second = true; }
-        need(second, "second open direct reload allowed");
-        deliver(t, good);
-        in.release_reload_scratch(); // keeps the open token's tables
-        t.complete(t.image_bytes().size(), t.extent_bytes().size());
-        t.finish();
-        need(!t, "token still open after finish");
-        bool again = false;
-        try { t.finish(); } catch (const XException&) { again = true; }
-        need(again && in.save_verified<ReloadRoot>(kImage) == good, "finish on a consumed token");
-    }
-    // Over the buffer's maximum: XBadAlloc at begin, like reload_verified.
-    auto tiny = XUntypedBuffer::create<ReloadRoot>(
-        4096, XUntypedBuffer::maximum_capacity(8192).with_growth(XGrowPolicy::Automatic));
-    bool too_big = false;
-    try { (void)tiny.begin_verified_reload<ReloadRoot>(1u << 16); } catch (const XBadAlloc&) { too_big = true; }
-    need(too_big && root_refused(tiny), "direct reload above maximum_capacity not rejected with XBadAlloc");
-}
 } // namespace
 
 int main() {
@@ -578,9 +477,8 @@ int main() {
         reload_scratch_survives_release_and_swap();
         root_follows_reloads();
         small_reload_matches_general_path();
-        direct_reload_equals_reload();
-        direct_reload_rejects_interrupted_input();
-        direct_reload_keeps_n2();
+        reload_equals_load();
+        reload_keeps_n2();
         std::cout << "test_reload_reset passed\n";
         return 0;
     } catch (const std::exception& e) {

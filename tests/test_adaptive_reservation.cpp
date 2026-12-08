@@ -9,6 +9,7 @@
 #include <vector>
 #include <memory>
 #include "test_allocator_ctors.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 using namespace xbuffer;
 
@@ -173,8 +174,8 @@ bool test_stable_growth_and_round_trip() {
     assert(buf.get_address() == base);
     assert(buf.epoch() == epoch);
     assert(proxy.get_ptr() == data);
-    XUntypedBuffer loaded = XUntypedBuffer::load_unverified(saved);
-    auto& loaded_data = loaded.unsafe_root<SmallData>();
+    XUntypedBuffer loaded = xbuffer_test::load_raw(saved);
+    auto& loaded_data = xbuffer_test::raw_root<SmallData>(loaded);
     assert(loaded_data.id == 42);
     assert(loaded_data.value == 12.5);
     assert(loaded_data.name == "stable_growth_test");

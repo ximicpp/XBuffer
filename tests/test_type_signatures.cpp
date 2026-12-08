@@ -10,6 +10,7 @@
 // ============================================================================
 
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include <boost/typelayout.hpp>
 #include <boost/typelayout/tools/safety_level.hpp>  // compat::classify_signature, SafetyLevel
 #include <iostream>
@@ -206,8 +207,8 @@ void test_reflection_signature_consistency() {
     obj->a = 42; obj->b = 3.14; obj->c = "Test"; obj->d.push_back(1);
 
     std::string bin = xbuf.save();
-    XUntypedBuffer xbuf2 = XUntypedBuffer::load_unverified(bin);
-    auto& loaded = xbuf2.unsafe_root<TypeSigTest>();
+    XUntypedBuffer xbuf2 = xbuffer_test::load_raw(bin);
+    auto& loaded = xbuffer_test::raw_root<TypeSigTest>(xbuf2);
     assert(loaded.a == 42 && loaded.b == 3.14);
     assert(loaded.d.size() == 1 && loaded.d[0] == 1);
     std::cout << "  Serialize round-trip: a=" << loaded.a

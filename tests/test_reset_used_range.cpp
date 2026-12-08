@@ -19,6 +19,7 @@
 #include <string_view>
 
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 using namespace xbuffer;
 
@@ -115,7 +116,7 @@ int main() {
         std::string bytes = src.save();
         const auto used = bytes.size();
         bytes.append(std::string(5000, '\xcd'));
-        auto b = XUntypedBuffer::load_unverified(bytes, cap());
+        auto b = xbuffer_test::load_raw(bytes, cap());
         assert(b.get_size() == bytes.size());
         for (std::size_t i = used; i < b.get_size(); ++i) assert(b.data()[i] == 0);
         auto& root = b.reset<ResetRoot>();

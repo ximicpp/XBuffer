@@ -8,6 +8,7 @@
 // to its placement oracle). Retired blocks read as zero, and lists that grow
 // past their block keep every element.
 #include "xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 #include <algorithm>
 #include <cstdint>
@@ -173,7 +174,7 @@ int main() {
                 r.points.resize(48);
                 r.bytes.resize(48);
             }), "build");
-            root = &buffer.unsafe_root<fb::Root>();
+            root = &xbuffer_test::raw_root<fb::Root>(buffer);
         }
     }
     check(counts.assign > 200 && counts.reserve > 200 && counts.push > 200, "every first-block entry ran");

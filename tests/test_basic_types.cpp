@@ -6,6 +6,7 @@
 #include <iostream>
 #include <cassert>
 #include "test_allocator_ctors.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 using namespace xbuffer;
 
@@ -54,7 +55,7 @@ bool test_basic_types() {
     // Test persistence
     auto buffer = xbuf.get_buffer();
     XUntypedBuffer loaded_buf(buffer.data(), buffer.size());
-    auto& loaded_obj = loaded_buf.unsafe_root<BasicTypes>();
+    auto& loaded_obj = xbuffer_test::raw_root<BasicTypes>(loaded_buf);
     
     assert(loaded_obj.mInt == 42);
     assert(loaded_obj.mFloat == 3.14f);

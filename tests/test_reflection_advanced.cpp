@@ -9,6 +9,7 @@
 // ============================================================================
 
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include <iostream>
 #if __has_include(<meta>)
 #include <meta>
@@ -110,8 +111,8 @@ void test_binary_serialization() {
     std::string binary = xbuf.save();
     std::cout << "  Serialized: " << binary.size() << " bytes\n";
 
-    XUntypedBuffer xbuf2 = XUntypedBuffer::load_unverified(binary);
-    auto& loaded = xbuf2.unsafe_root<SerializableData>();
+    XUntypedBuffer xbuf2 = xbuffer_test::load_raw(binary);
+    auto& loaded = xbuffer_test::raw_root<SerializableData>(xbuf2);
 
     assert(loaded.id    == 999);
     assert(loaded.value == 123.456);
@@ -149,8 +150,8 @@ void test_complex_structure() {
 
     // Serialize and reload
     std::string bin = xbuf.save();
-    XUntypedBuffer xbuf2 = XUntypedBuffer::load_unverified(bin);
-    auto& loaded = xbuf2.unsafe_root<ComplexData>();
+    XUntypedBuffer xbuf2 = xbuffer_test::load_raw(bin);
+    auto& loaded = xbuffer_test::raw_root<ComplexData>(xbuf2);
     assert(loaded.type == 100);
     assert(loaded.items.size() == 3);
     std::cout << "  Round-trip: type=" << loaded.type

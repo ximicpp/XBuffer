@@ -8,6 +8,7 @@
 #include <cassert>
 #include <string>
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 using namespace xbuffer;
 
@@ -70,8 +71,8 @@ bool test_pod() {
     assert(obj->x == 0 && obj->y == 0);
     obj->x = 42; obj->y = -1; obj->z = 3.14f; obj->w = 2.718;
 
-    auto loaded = XUntypedBuffer::load_unverified(xbuf.save());
-    auto& l = loaded.unsafe_root<PodData>();
+    auto loaded = xbuffer_test::load_raw(xbuf.save());
+    auto& l = xbuffer_test::raw_root<PodData>(loaded);
     assert(l.x == 42 && l.z == 3.14f && l.w == 2.718);
     fprintf(stderr, "  [OK]\n");
     return true;
@@ -85,8 +86,8 @@ bool test_simple_player() {
     p->scores.push_back(100); p->scores.push_back(200); p->scores.push_back(300);
     assert(p->name == "Alice" && p->scores.size() == 3);
 
-    auto loaded = XUntypedBuffer::load_unverified(xbuf.save());
-    auto& l = loaded.unsafe_root<SimplePlayer>();
+    auto loaded = xbuffer_test::load_raw(xbuf.save());
+    auto& l = xbuffer_test::raw_root<SimplePlayer>(loaded);
     assert(l.id == 1 && l.name == "Alice" && l.scores[1] == 200);
     fprintf(stderr, "  [OK]\n");
     return true;
@@ -101,8 +102,8 @@ bool test_game_state() {
     g->score_map[1] = 500; g->score_map[2] = 300;
     g->active_set.insert(1); g->active_set.insert(5);
 
-    auto loaded = XUntypedBuffer::load_unverified(xbuf.save());
-    auto& l = loaded.unsafe_root<GameState>();
+    auto loaded = xbuffer_test::load_raw(xbuf.save());
+    auto& l = xbuffer_test::raw_root<GameState>(loaded);
     assert(l.round == 5 && l.title == "Championship");
     assert(l.player_ids.size() == 10 && l.score_map.size() == 2 && l.active_set.size() == 2);
     fprintf(stderr, "  [OK]\n");
@@ -115,8 +116,8 @@ bool test_legacy_compat() {
     auto* obj = xbuf.make<LegacyPlayer>();
     obj->id = 7; obj->name = "Legacy"; obj->items.push_back(42);
 
-    auto loaded = XUntypedBuffer::load_unverified(xbuf.save());
-    auto& l = loaded.unsafe_root<LegacyPlayer>();
+    auto loaded = xbuffer_test::load_raw(xbuf.save());
+    auto& l = xbuffer_test::raw_root<LegacyPlayer>(loaded);
     assert(l.id == 7 && l.name == "Legacy" && l.items[0] == 42);
     fprintf(stderr, "  [OK]\n");
     return true;
@@ -201,8 +202,8 @@ bool test_vector_persistence() {
     inv->items.emplace_back(); inv->items[0].id = 1; inv->items[0].name = "MagicWand";
     inv->items.emplace_back(); inv->items[1].id = 2; inv->items[1].name = "HealthPotion";
 
-    auto loaded = XUntypedBuffer::load_unverified(xbuf.save());
-    auto& l = loaded.unsafe_root<Inventory>();
+    auto loaded = xbuffer_test::load_raw(xbuf.save());
+    auto& l = xbuffer_test::raw_root<Inventory>(loaded);
     assert(l.owner_id == 99 && l.items.size() == 2);
     assert(l.items[0].name == "MagicWand" && l.items[1].name == "HealthPotion");
     fprintf(stderr, "  [OK]\n");
@@ -223,8 +224,8 @@ bool test_deeply_nested() {
     }
     assert(team->members.size() == 10);
 
-    auto loaded = XUntypedBuffer::load_unverified(xbuf.save());
-    auto& lt = loaded.unsafe_root<Team>();
+    auto loaded = xbuffer_test::load_raw(xbuf.save());
+    auto& lt = xbuffer_test::raw_root<Team>(loaded);
     assert(lt.team_name == "AlphaSquad" && lt.members.size() == 10);
     assert(lt.members[5].role == "defender" && lt.members[9].stats.size() == 10);
     fprintf(stderr, "  [OK]\n");

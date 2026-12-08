@@ -4,6 +4,7 @@
 // ============================================================================
 
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include <boost/typelayout.hpp>
 #include <iostream>
 #include <cassert>
@@ -125,8 +126,8 @@ void test_serialization_with_large_struct() {
     std::cout << "\n  Serialized size: " << binary.size() << " bytes\n";
     
     // Deserialize
-    XUntypedBuffer xbuf2 = XUntypedBuffer::load_unverified(binary);
-    auto& data2 = xbuf2.unsafe_root<LargeStruct>();
+    XUntypedBuffer xbuf2 = xbuffer_test::load_raw(binary);
+    auto& data2 = xbuffer_test::raw_root<LargeStruct>(xbuf2);
     
     std::cout << "\n  After deserialization:\n";
     std::cout << "    field01: " << data2.field01 << "\n";

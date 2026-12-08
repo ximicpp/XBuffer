@@ -242,11 +242,8 @@ struct SlotGeometry {
                   ((max_slot_bytes & (max_slot_bytes - 1)) == 0 &&
                    max_slot_bytes >= (std::size_t(1) << min_shift) && max_slot_bytes <= chunk_bytes),
                   "XBUFFER_SLOT_MAX_BYTES must be 0 or a power of two from 1 KiB to 4 MiB");
-    // A relocating buffer's first reservation (its slot, payload + 64).
-    static constexpr std::size_t relocating_slot_bytes = XBUFFER_RELOCATING_RESERVE_BYTES;
-    static_assert((relocating_slot_bytes & (relocating_slot_bytes - 1)) == 0 &&
-                  relocating_slot_bytes >= (std::size_t(1) << min_shift) && relocating_slot_bytes <= chunk_bytes,
-                  "XBUFFER_RELOCATING_RESERVE_BYTES must be a power of two from 1 KiB to 4 MiB");
+    // A relocating buffer's largest first reservation (its slot, payload + 64).
+    static constexpr std::size_t relocating_slot_bytes = std::size_t(1) << 20;
     // The slab's largest slot: both of the above (none without slots).
     static constexpr std::size_t slab_slot_bytes =
         !enabled ? 0 : max_slot_bytes > relocating_slot_bytes ? max_slot_bytes : relocating_slot_bytes;

@@ -257,27 +257,20 @@ namespace xbuffer {
             std::uint64_t* words(std::size_t count) {
                 if (count > capacity_) {
                     auto* fresh = new std::uint64_t[count];
-                    delete[] words_; // the tables may be in use (direct reload)
+                    delete[] words_;
                     words_ = fresh;
                     capacity_ = count;
                 }
                 return words_;
             }
-            // The extent table of a direct reload.
-            std::byte* tables(std::size_t bytes) {
-                if (bytes > tables_.size()) tables_.resize(bytes);
-                return tables_.data();
-            }
-            void release(bool tables = true) noexcept {
+            void release() noexcept {
                 delete[] words_;
                 words_ = nullptr;
                 capacity_ = 0;
-                if (tables) std::vector<std::byte>().swap(tables_);
             }
         private:
             std::uint64_t* words_ = nullptr;
             std::size_t capacity_ = 0;
-            std::vector<std::byte> tables_;
         };
 
         // Validation index: one bit per 8-byte granule of the payload, one
@@ -1200,7 +1193,7 @@ namespace xbuffer {
 
         // The graph walk of an image loaded with its in-band free state: the
         // directory and its stacks are checked and tile the image with the
-        // live blocks (load_verified, reload_verified, a direct reload).
+        // live blocks (load_verified, reload_verified, a delta key).
         template <typename T>
         vstatus verify_loaded_image(const T& root, XBufferCore& xbuf, XMemoryResource* upstream,
                                     WireValidationScratch* retained, const char* who) {

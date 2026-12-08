@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 using namespace xbuffer;
 
@@ -70,7 +71,7 @@ static_assert(std::is_same_v<decltype(std::declval<XUntypedBuffer&>().root<const
 void expect_root(XUntypedBuffer& buffer, const LifecycleRoot* root, std::int64_t value) {
     assert(&buffer.root<const LifecycleRoot>() == root);
     assert(buffer.root<const LifecycleRoot>().value == value);
-    assert(buffer.unsafe_root<const LifecycleRoot>().value == value);
+    assert(xbuffer_test::raw_root<const LifecycleRoot>(buffer).value == value);
 }
 
 void const_roots_grow_and_save() {
@@ -125,9 +126,9 @@ void roots_follow_replacements(bool through_core) {
     assign_first(make_buffer(55));
     expect_root(first, &first.root<LifecycleRoot>(), 55);
     const auto raw_bytes = first.save();
-    assign_first(XUntypedBuffer::load_unverified(raw_bytes));
+    assign_first(xbuffer_test::load_raw(raw_bytes));
     // Trusted entry points intentionally remain available for raw payloads.
-    assert(first.unsafe_root<const LifecycleRoot>().value == 55);
+    assert(xbuffer_test::raw_root<const LifecycleRoot>(first).value == 55);
     bool rejected = false;
     try { (void)first.root<const LifecycleRoot>(); }
     catch (const XException&) { rejected = true; }

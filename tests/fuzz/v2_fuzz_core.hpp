@@ -11,28 +11,26 @@
 //      accepted reload must hold byte-identical payload (in particular gap and
 //      tail bytes left by every earlier reload read as zero) and re-save
 //      byte-identically; after a reject typed root access must throw.
-//   4. the direct reload (begin_verified_reload) into one long-lived buffer,
-//      plus interrupted deliveries that must all reject;
-//   5. (R1) the same on slot storage: a fresh load, a reload and a direct
-//      reload on movable slots must equal the VM load byte for byte, and the
-//      same mutations on a pinned slot must re-save the same wire.
-//   6. (trust tier P1) XReceiver<server_peer>::reload with XCheck::admit into
+//   4. (R1) the same on slot storage: a fresh load and a reload on movable
+//      slots must equal the VM load byte for byte, and the same mutations on
+//      a pinned slot must re-save the same wire.
+//   5. (trust tier P1) XReceiver<server_peer>::reload with XCheck::admit into
 //      ONE long-lived buffer. It skips the graph walk, so it is not one more
 //      vote: it must accept every wire load_verified accepts, with the same
 //      payload, free table and re-save (as acceptor 3), and reject every wire
 //      the oracle rejects at the header stage; a wire it accepts beyond those
 //      is not read (the payload is the sender's on a trusted link). Its own
 //      parse must stay in bounds on any input (ASan).
-//   7. (client uplink, 3.5) XReceiver<from_client>::view with XCheck::bounds,
+//   6. (client uplink, 3.5) XReceiver<from_client>::view with XCheck::bounds,
 //      over a copy of the wire in a heap block of exactly its size. Not one
 //      more vote either: it must accept every dense wire load_verified accepts
 //      and read the same fields, refuse every sparse wire (a view needs the
 //      payload in one piece) and every wire the oracle rejects at the header
 //      stage; a wire it accepts beyond those is read whole through the view,
 //      in bounds (ASan): the walk does not look for overlap or key order.
-// Every acceptor must agree on accept/reject. Acceptors 2, 3, 4 and 5 go
-// through the non-throwing entries (try_load_verified, try_reload_verified,
-// try_begin_verified_reload / try_finish); with exceptions on, typed_load
+// Every acceptor must agree on accept/reject. Acceptors 2, 3 and 4 go
+// through the non-throwing entries (try_load_verified, try_reload_verified);
+// with exceptions on, typed_load
 // also runs the throwing load_verified and requires the same outcome, error
 // code and message. Without exceptions (XBUFFER_NO_EXCEPTIONS) the "root()
 // throws after a reject" check is skipped. Accepted inputs are then read, mutated and
@@ -41,7 +39,7 @@
 // ONE long-lived buffer: both copies must hold its bytes and free table,
 // re-save identically and stay identical to it under the same next mutation.
 #pragma once
-// Acceptor 6 runs the real admit, also under ASan and without NDEBUG, where
+// Acceptor 5 runs the real admit, also under ASan and without NDEBUG, where
 // XBUFFER_FORCE_FULL_CHECK would otherwise make it the full check.
 #ifndef XBUFFER_FORCE_FULL_CHECK
 #define XBUFFER_FORCE_FULL_CHECK 0
@@ -551,7 +549,7 @@ bool reload_accepts(Buffer& target, const std::string& wire, std::string* error)
 }
 bool reload_accepts(const std::string& wire, std::string* error) { return reload_accepts(reloader(), wire, error); }
 
-// Accepted reload (or direct reload) vs fresh load of the same wire.
+// Accepted reload vs fresh load of the same wire.
 void compare_reload(Buffer& fresh, Buffer& again, const char* who) {
     const auto a = raw_of(fresh).get_buffer(), b = raw_of(again).get_buffer();
     if (a.size() != b.size() || std::memcmp(a.data(), b.data(), a.size()) != 0)
@@ -569,12 +567,12 @@ void compare_reload(Buffer& fresh, Buffer& again, const char* who) {
 }
 void compare_reload(Buffer& fresh) { compare_reload(fresh, reloader(), "reload_verified"); }
 
-// Acceptor 8: admit into one buffer reused for every case (same maximum as typed_load).
+// Acceptor 7: admit into one buffer reused for every case (same maximum as typed_load).
 void check_admit(const std::string& w, const Oracle& o, Buffer* typed, const std::string& id) {
     static Buffer target = Buffer::create(
         4096, xo::XUntypedBuffer::maximum_capacity(kLimit).with_growth(xo::XGrowPolicy::Automatic));
     static xo::XReceiver<xo::XLink::server_peer> rx(xo::XUntypedBuffer::maximum_capacity(kLimit));
-    static_assert(!xo::detail::force_full_check, "acceptor 6 needs the real admit");
+    static_assert(!xo::detail::force_full_check, "acceptor 5 needs the real admit");
     const xo::XStatus st = rx.reload(target, w);
     if (typed) {
         if (!st) fail(id + ": admit rejected a wire load_verified accepts (" + st.error().message + ")");
@@ -587,10 +585,10 @@ void check_admit(const std::string& w, const Oracle& o, Buffer* typed, const std
 }
 
 std::string dump(const fz::Root& r);
-// Acceptor 9: the bounds-checked view of a client uplink.
+// Acceptor 8: the bounds-checked view of a client uplink.
 void check_view(const std::string& w, const Oracle& o, Buffer* typed, const std::string& id) {
     static const xo::XReceiver<xo::XLink::from_client> rx(xo::XUntypedBuffer::maximum_capacity(kLimit));
-    static_assert(!xo::detail::force_full_check, "acceptor 7 needs the real bounds walk");
+    static_assert(!xo::detail::force_full_check, "acceptor 6 needs the real bounds walk");
     // Exactly the wire's bytes on the heap (8-aligned): a read past them is an ASan error.
     const std::unique_ptr<std::byte[]> exact(new std::byte[w.size() ? w.size() : 1]);
     if (!w.empty()) std::memcpy(exact.get(), w.data(), w.size());
@@ -609,137 +607,12 @@ void check_view(const std::string& w, const Oracle& o, Buffer* typed, const std:
     if (v) (void)dump(v->root());  // every const access stays in the wire
 }
 
-// Acceptor 6: direct reload (XUntypedBuffer::begin_verified_reload) into ONE
-// long-lived buffer, delivered the way a transport would: the section lengths
-// come from the wire header, the header goes to the image's first 40 bytes,
-// each extent lands at the offset its (not yet verified) table entry names,
-// and a message the header does not frame exactly is dropped or completed
-// with the counts actually written. It must accept exactly what load_verified
-// accepts. The other modes must reject:
-//   Abort:    the token is dropped after half the image;
-//   Short:    complete() reports one image granule less than written;
-//   Mismatch: begin declares a used or extent count other than the header's.
-// After every reject the buffer has no root.
-enum class DirectMode { Whole, Abort, Short, Mismatch };
-
-Buffer& direct_slot() {
-    static Buffer buffer = Buffer::create(
-        4096, xo::XUntypedBuffer::maximum_capacity(kLimit).with_growth(xo::XGrowPolicy::Automatic));
-    return buffer;
-}
-
-using DirectToken = xo::VerifiedReloadToken<fz::Root>;
-std::optional<DirectToken> direct_begin(Buffer& target, std::size_t used, std::size_t extents, std::string* error) {
-    auto begun = raw_of(target).template try_begin_verified_reload<fz::Root>(used, extents);
-    if (begun) return std::optional<DirectToken>(std::move(*begun));
-    if (error) *error = begun.error().message;
-    return std::nullopt;
-}
-bool direct_finish(DirectToken& token, std::string* error) {
-    const auto finished = token.try_finish();
-    if (finished) return true;
-    if (error) *error = finished.error().message;
-    return false;
-}
-
-bool direct_deliver(Buffer& target, const std::string& wire, DirectMode mode, std::string* error) {
-    if (wire.size() < kHeader) { if (error) *error = "transport: short header"; return false; }
-    xo::XWireHeader h{};
-    std::memcpy(&h, wire.data(), kHeader);
-    std::size_t used = h.used_bytes, extents = h.extent_count;
-    if (mode == DirectMode::Mismatch) {
-        switch (wire.size() % 3) {
-        case 0: used = used ? used - 8 : 8; break;
-        case 1: used += 8; break;
-        default: extents = extents ? extents - 1 : 1; break;
-        }
-    }
-    {
-        auto begun = direct_begin(target, used, extents, error);
-        if (!begun) return false;
-        auto& token = *begun;
-        std::size_t at = 0;
-        // Copies up to n bytes of the message into to[off, off + n) as far
-        // as both reach; returns the bytes copied.
-        auto take = [&](std::span<std::byte> to, std::size_t off, std::size_t n) {
-            n = std::min(n, wire.size() - at);
-            n = off <= to.size() ? std::min(n, to.size() - off) : 0;
-            if (n) std::memcpy(to.data() + off, wire.data() + at, n);
-            at += n;
-            return n;
-        };
-        const auto image = token.image_bytes();
-        std::size_t ib = take(image, 0, kHeader);
-        const auto table = token.extent_bytes();
-        const auto eb = extents == 0 ? 0 : take(table, 0, table.size());
-        if (extents == 0) {
-            const auto rest = image.size() > kHeader ? image.size() - kHeader : 0;
-            const auto n = mode == DirectMode::Abort ? rest / 2 : rest;
-            ib += take(image, kHeader, n);
-            if (mode == DirectMode::Abort) {
-                if (error) *error = "transport: aborted";
-                return false; // token dropped mid-image
-            }
-        } else {
-            bool landed = ib == kHeader && eb == table.size();
-            for (std::size_t i = 0; landed && i < eb / 8u; ++i) {
-                std::uint32_t e[2];
-                std::memcpy(e, table.data() + i * 8u, sizeof(e));
-                landed = e[0] >= kBegin && e[0] <= image.size() && e[1] <= image.size() - e[0] &&
-                         take(image, e[0], e[1]) == e[1];
-                if (mode == DirectMode::Abort && i * 2 + 1 >= eb / 8u) {
-                    if (error) *error = "transport: aborted";
-                    return false;
-                }
-            }
-            ib = landed ? image.size() : 0;
-        }
-        if (at != wire.size()) {
-            if (error) *error = "transport: message length differs from its header";
-            return false; // token dropped
-        }
-        if (mode == DirectMode::Short) ib = ib >= 8 ? ib - 8 : ib + 8;
-        token.complete(ib, eb);
-        return direct_finish(token, error);
-    }
-}
-
-bool direct_accepts(Buffer& target, const std::string& wire, std::string* error,
-                    DirectMode mode = DirectMode::Whole) {
-    const bool ok = direct_deliver(target, wire, mode, error);
-    // A wire shorter than the header is refused by the transport before a
-    // reload begins, so the target keeps whatever it held (#130).
-    if (!ok && wire.size() >= kHeader) require_no_root(target, "direct reload");
-    return ok;
-}
-bool direct_accepts(const std::string& wire, std::string* error, DirectMode mode = DirectMode::Whole) {
-    return direct_accepts(direct_slot(), wire, error, mode);
-}
-
-// Every interrupted form rejects; then the whole wire must match `accepted`
-// (load_verified's outcome), and an accepted payload must equal `fresh`.
-void check_direct(const std::string& w, bool accepted, Buffer* fresh, const std::string& where) {
-    for (auto mode : {DirectMode::Abort, DirectMode::Mismatch, DirectMode::Short})
-        if (direct_accepts(w, nullptr, mode))
-            fail(where + ": interrupted direct reload (mode " +
-                 std::to_string(int(mode)) + ") accepted");
-    std::string derr;
-    if (direct_accepts(w, &derr) != accepted)
-        fail(where + ": direct=" + (accepted ? "reject(" + derr + ")" : "accept") +
-             " typed=" + (accepted ? "accept" : "reject"));
-    if (fresh) compare_reload(*fresh, direct_slot(), "direct reload");
-}
-
-// Acceptor 7 (R1). Movable slots: Explicit growth, maximum kLimit, starting
+// Acceptor 6 (R1). Movable slots: Explicit growth, maximum kLimit, starting
 // in the smallest class, so reloads keep moving the owner to larger slots
 // (and to VM above SLOT_MAX). Each accepted payload must equal `fresh` (a VM
 // load) byte for byte, including the free table, the zero tail exposed by
 // growth (which may move it again) and the re-save.
 Buffer& slot_reloader() {
-    static Buffer buffer = Buffer::create(512, xo::XUntypedBuffer::maximum_capacity(kLimit));
-    return buffer;
-}
-Buffer& slot_direct() {
     static Buffer buffer = Buffer::create(512, xo::XUntypedBuffer::maximum_capacity(kLimit));
     return buffer;
 }
@@ -760,11 +633,6 @@ void check_slots(const std::string& w, bool accepted, Buffer* fresh, const std::
     if (reload_accepts(slot_reloader(), w, &error) != accepted)
         fail(where + ": slot reload=" + (accepted ? "reject(" + error + ")" : "accept"));
     if (accepted) compare_reload(*fresh, slot_reloader(), "slot reload");
-    if (direct_accepts(slot_direct(), w, nullptr, DirectMode::Mismatch))
-        fail(where + ": interrupted direct reload on a slot accepted");
-    if (direct_accepts(slot_direct(), w, &error) != accepted)
-        fail(where + ": slot direct=" + (accepted ? "reject(" + error + ")" : "accept"));
-    if (accepted) compare_reload(*fresh, slot_direct(), "slot direct reload");
 }
 
 // Semantic dump of a root (for round-trip comparison).
@@ -1289,7 +1157,6 @@ Outcome check_case(const std::string& w, std::mt19937_64& rng, const std::string
         fail("case " + id + ": reload=" + (typed ? "reject(" + lerr + ")" : "accept") +
              " typed=" + (typed ? "accept" : "reject(" + terr + ")"));
     if (typed) compare_reload(*typed);
-    check_direct(w, bool(typed), typed ? &*typed : nullptr, "case " + id);
     check_admit(w, o, typed ? &*typed : nullptr, "case " + id);
     check_view(w, o, typed ? &*typed : nullptr, "case " + id);
     compare_inflated(w, typed, terr, o, "case " + id);
@@ -1358,7 +1225,6 @@ void check_golden(const std::string& w, const std::string& where) {
     if (!loaded) fail(where + ": typed load rejects a library-generated wire");
     if (!reload_accepts(w, nullptr)) fail(where + ": reload_verified rejects a library-generated wire");
     compare_reload(*loaded);
-    check_direct(w, true, &*loaded, where);
     check_slots(w, true, &*loaded, where);
     // w may be any of the three forms; the free-run re-save carries the same
     // image and is itself byte stable.

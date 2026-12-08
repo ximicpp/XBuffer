@@ -21,6 +21,7 @@
 #include <cassert>
 #include <cstring>
 #include "test_allocator_ctors.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include "../examples/player.hpp"
 
 using namespace xbuffer;
@@ -99,8 +100,8 @@ bool test_serialization_roundtrip() {
     data->title = "ArchMage";
 
     std::string binary = xbuf.save();
-    XUntypedBuffer loaded = XUntypedBuffer::load_unverified(binary);
-    assert(loaded.unsafe_has_root<StringTestData>()); auto& loaded_data = loaded.unsafe_root<StringTestData>();
+    XUntypedBuffer loaded = xbuffer_test::load_raw(binary);
+    assert(xbuffer_test::raw_has_root<StringTestData>(loaded)); auto& loaded_data = xbuffer_test::raw_root<StringTestData>(loaded);
     assert(std::string(loaded_data.name.c_str()) == "SerializedAlice");
     assert(std::string(loaded_data.title.c_str()) == "ArchMage");
     std::cout << "[OK]\n";
@@ -114,8 +115,8 @@ bool test_serialization_roundtrip() {
     // Test 7: Re-serialize and verify
     std::cout << "Test 7: Re-serialize and verify... ";
     std::string binary2 = loaded.save();
-    XUntypedBuffer loaded2 = XUntypedBuffer::load_unverified(binary2);
-    assert(loaded2.unsafe_has_root<StringTestData>()); auto& loaded_data2 = loaded2.unsafe_root<StringTestData>();
+    XUntypedBuffer loaded2 = xbuffer_test::load_raw(binary2);
+    assert(xbuffer_test::raw_has_root<StringTestData>(loaded2)); auto& loaded_data2 = xbuffer_test::raw_root<StringTestData>(loaded2);
     assert(std::string(loaded_data2.name.c_str()) == "ModifiedBob");
     assert(std::string(loaded_data2.title.c_str()) == "ArchMage");
     std::cout << "[OK]\n";
@@ -151,8 +152,8 @@ bool test_vector_of_strings() {
     // Test 10: Verify through serialization
     std::cout << "Test 10: Serialize vector of strings... ";
     std::string binary = xbuf.save();
-    XUntypedBuffer loaded = XUntypedBuffer::load_unverified(binary);
-    assert(loaded.unsafe_has_root<StringTestData>()); auto& loaded_data = loaded.unsafe_root<StringTestData>();
+    XUntypedBuffer loaded = xbuffer_test::load_raw(binary);
+    assert(xbuffer_test::raw_has_root<StringTestData>(loaded)); auto& loaded_data = xbuffer_test::raw_root<StringTestData>(loaded);
     assert(loaded_data.names.size() == 3);
     assert(std::string(loaded_data.names[0].c_str()) == "Modified1");
     assert(std::string(loaded_data.names[1].c_str()) == "Modified2");
@@ -185,8 +186,8 @@ bool test_player_direct_assign() {
     // Test 12: Verify serialization
     std::cout << "Test 12: Serialize Player... ";
     std::string binary = xbuf.save();
-    XUntypedBuffer loaded = XUntypedBuffer::load_unverified(binary);
-    assert(loaded.unsafe_has_root<Player>()); auto& loaded_player = loaded.unsafe_root<Player>();
+    XUntypedBuffer loaded = xbuffer_test::load_raw(binary);
+    assert(xbuffer_test::raw_has_root<Player>(loaded)); auto& loaded_player = xbuffer_test::raw_root<Player>(loaded);
     assert(std::string(loaded_player.name.c_str()) == "Alice");
     assert(loaded_player.id == 1);
     assert(loaded_player.level == 10);
@@ -197,8 +198,8 @@ bool test_player_direct_assign() {
     player = &xbuf.root<Player>();  // re-acquire after save shrink
     player->name = "Bob";
     binary = xbuf.save();
-    XUntypedBuffer loaded2 = XUntypedBuffer::load_unverified(binary);
-    assert(loaded2.unsafe_has_root<Player>()); auto& loaded_player2 = loaded2.unsafe_root<Player>();
+    XUntypedBuffer loaded2 = xbuffer_test::load_raw(binary);
+    assert(xbuffer_test::raw_has_root<Player>(loaded2)); auto& loaded_player2 = xbuffer_test::raw_root<Player>(loaded2);
     assert(std::string(loaded_player2.name.c_str()) == "Bob");
     std::cout << "[OK]\n";
 
@@ -362,8 +363,8 @@ bool test_assign_general_paths() {
             if (before <= 10 && length != 0 && length <= 10) assert(data->name.is_inline());
             if (length > 10) assert(!data->name.is_inline());
             const std::string binary = xbuf.save();
-            XUntypedBuffer loaded = XUntypedBuffer::load_unverified(binary);
-            assert(loaded.unsafe_root<StringTestData>().name.view() == want);
+            XUntypedBuffer loaded = xbuffer_test::load_raw(binary);
+            assert(xbuffer_test::raw_root<StringTestData>(loaded).name.view() == want);
             ++cases;
         }
     }
@@ -402,8 +403,8 @@ bool test_copy_assign() {
             data->names[1] = data->name;  // into a head bound after the copy above
             assert(data->names[1].view() == data->title.view());
             const std::string binary = xbuf.save();
-            XUntypedBuffer loaded = XUntypedBuffer::load_unverified(binary);
-            assert(loaded.unsafe_root<StringTestData>().name.view() == data->title.view());
+            XUntypedBuffer loaded = xbuffer_test::load_raw(binary);
+            assert(xbuffer_test::raw_root<StringTestData>(loaded).name.view() == data->title.view());
             ++cases;
         }
     }

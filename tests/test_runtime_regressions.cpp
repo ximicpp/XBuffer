@@ -3,6 +3,7 @@
 #include <iostream>
 #include <limits>
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
 using namespace xbuffer;
 
@@ -142,7 +143,7 @@ void limits_and_schema() {
     must_reject([&] { (void)buf.save_verified<OtherRoot>(); });
     must_reject([&] { (void)buf.make<OtherRoot>(); });
     assert(buf.matches_schema<RuntimeRoot>());
-    auto raw = XUntypedBuffer::load_unverified(buf.save());
+    auto raw = xbuffer_test::load_raw(buf.save());
     must_reject([&] { (void)raw.save_verified<RuntimeRoot>(); });
 }
 

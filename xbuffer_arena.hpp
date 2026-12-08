@@ -294,7 +294,7 @@ namespace xbuffer {
     // cannot give one.
     enum class XStorage { Auto, Pinned, Movable };
     // Storage an owner is on. Only MovableSlot changes address, and only at
-    // grow(), reload_verified, begin_verified_reload or reset.
+    // grow(), reload_verified or reset.
     enum class XStorageKind { Vm, PinnedSlot, MovableSlot };
     using XSlotStorageStats = detail::SlotStorageStats;
 
@@ -913,14 +913,10 @@ namespace xbuffer {
         static MaximumCapacity maximum_capacity(size_type bytes) noexcept { return {bytes}; }
         size_type maximum_capacity() const noexcept { return buffer_.maximum_capacity(); }
         // The largest default first reservation of a relocating buffer: a
-        // 1 MiB slot's payload (XBUFFER_RELOCATING_RESERVE_BYTES).
+        // 1 MiB slot's payload.
         static constexpr size_type RELOCATING_RESERVE = detail::SlotGeometry::relocating_payload;
-        // The smallest: a 64 KiB slot's payload (or RELOCATING_RESERVE when
-        // that is smaller).
-        static constexpr size_type RELOCATING_RESERVE_MIN =
-            detail::SlotGeometry::relocating_slot_bytes < (size_type(64) << 10)
-                ? RELOCATING_RESERVE
-                : (size_type(64) << 10) - detail::SlotGeometry::header_bytes;
+        // The smallest: a 64 KiB slot's payload.
+        static constexpr size_type RELOCATING_RESERVE_MIN = (size_type(64) << 10) - detail::SlotGeometry::header_bytes;
         // A relocating buffer's first reservation (payload bytes) when it
         // starts with `bytes` of content (create's initial size, or the
         // payload it loads) and has no with_reserve: a slot of twice the
@@ -3229,7 +3225,7 @@ namespace xbuffer {
 
         // Same admission as init_from_storage, against this owner's maximum.
         // The two halves are forced inline so that reload_verified compiles
-        // as it did before begin_verified_reload shared them.
+        // as one function.
         template <typename Assign>
         detail::vstatus reinit_from_storage(const char* data, size_type size, Assign&& assign) {
             if (shrinks_by_page(size)) [[unlikely]] return reinit_from_storage_shrinking(data, size, assign);
@@ -3334,7 +3330,7 @@ namespace xbuffer {
             return reinit_from_storage(data, size, [&] { return buffer_.assign_bytes_v(data, size); });
         }
 
-        // A wire written into the storage in place (a direct reload) carries
+        // An image written into the storage in place (a delta key) carries
         // its free blocks: the caller's check takes them.
         void take_loaded_free_state() noexcept { send_flags_.free_table_lost = false; }
 
@@ -3418,9 +3414,8 @@ namespace xbuffer {
             return true;
         }
 
-        // In-place direct receive (XUntypedBuffer::begin_verified_reload): the
-        // admission of reinit, then [0, size) exposed to the writer without
-        // clearing. Sets `clean_from` to the offset from which bytes are
+        // An image written in place (a delta key, apply_key): the admission
+        // of reinit, then [0, size) exposed to the writer without clearing. Sets `clean_from` to the offset from which bytes are
         // still zero.
         detail::vstatus reinit_for_overwrite(size_type size, std::size_t& clean_from) {
             XBUFFER_VTRY(admit_reinit(size));
@@ -3783,15 +3778,15 @@ namespace xbuffer {
         alignas(64) SendFlags send_flags_;
 
     protected:
-        // XUntypedBuffer's flag for an open direct reload (VerifiedReloadToken),
-        // kept here in padding so that XUntypedBuffer adds only its two pointers
-        // (see the static_assert after XUntypedBuffer).
-        bool direct_reload_open_ = false;
         // Storage-associated access/schema state belongs to the owner so even
         // transfers through XBufferCore cannot leave derived flags behind.
         bool typed_root_access_allowed_ = true;
 
     private:
+        // Fills the byte before dirty_step_, so that the first eight bytes
+        // have no padding and Clang sets them with one store (without it,
+        // P2996 swap<XUntypedBuffer> runs one more instruction per call).
+        [[maybe_unused]] std::uint8_t first_word_fill_ = 0;
         // Next growth step below zero_from() (ensure_allocation_extent).
         std::uint32_t dirty_step_ = first_dirty_step;
         std::uint64_t m_epoch = 0;

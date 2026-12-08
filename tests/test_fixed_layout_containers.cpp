@@ -9,6 +9,7 @@
 #include <iostream>
 
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
 
 using namespace xbuffer;
@@ -119,8 +120,8 @@ bool test_round_trip() {
     for (int i = 0; i < 5; ++i) root->values.push_back(i * 11);
 
     std::string data = xbuf.save();
-    XUntypedBuffer loaded = XUntypedBuffer::load_unverified(data);
-    auto& restored = loaded.unsafe_root<FixedRoot>();
+    XUntypedBuffer loaded = xbuffer_test::load_raw(data);
+    auto& restored = xbuffer_test::raw_root<FixedRoot>(loaded);
 
     assert(restored.id == 7);
     assert(restored.name == "RoundTrip");

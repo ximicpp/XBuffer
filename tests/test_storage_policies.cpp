@@ -1,4 +1,5 @@
 #include "../xbuffer.hpp"
+#include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 
 #include <cassert>
 #include <cstdint>
@@ -70,7 +71,7 @@ void automatic_growth_and_limits() {
     explicit_load.set_growth_policy(XGrowPolicy::Automatic);
     explicit_load.plain_root().text = std::string(60'000, 'x');
 
-    auto raw = XUntypedBuffer::load_unverified(buffer.raw().copy_bytes(), automatic);
+    auto raw = xbuffer_test::load_raw(buffer.raw().copy_bytes(), automatic);
     assert(raw.growth_policy() == XGrowPolicy::Automatic);
     auto* raw_allocation = raw.arena()->allocate_aligned(32'768, 8);
     assert(raw_allocation);
