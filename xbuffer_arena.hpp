@@ -3783,6 +3783,10 @@ namespace xbuffer {
         bool typed_root_access_allowed_ = true;
 
     private:
+        // Fills the byte before dirty_step_, so that the first eight bytes
+        // have no padding and Clang sets them with one store (without it,
+        // P2996 swap<XUntypedBuffer> runs one more instruction per call).
+        [[maybe_unused]] std::uint8_t first_word_fill_ = 0;
         // Next growth step below zero_from() (ensure_allocation_extent).
         std::uint32_t dirty_step_ = first_dirty_step;
         std::uint64_t m_epoch = 0;
