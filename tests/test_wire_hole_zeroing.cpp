@@ -286,17 +286,19 @@ void declared_size_limits() {
     if (what.find("exceeds maximum_capacity 1048576") == std::string::npos)
         fail("explicit limit message: " + what);
     // Within the default limit a claim is still accepted, and free-run
-    // emission skips the claimed free run again.
-    const auto ok = inflate_sparse(base, 32u << 20);
+    // emission skips the claimed free run again. Half the default maximum:
+    // 32 MiB on 64-bit hosts, 8 MiB on 32-bit hosts.
+    constexpr std::uint32_t within = xo::XBufferCore::DEFAULT_MAXIMUM_CAPACITY / 2;
+    const auto ok = inflate_sparse(base, within);
     auto loaded = Buffer::load(ok);
     const auto resent = loaded.save_verified(xo::XSaveOptions{.emission = xo::XWireEmission::free_runs});
     // The resent wire also carries the free block's link word.
-    if (resent.size() > ok.size() + 64 || Buffer::load(resent).raw().arena()->used_end != (32u << 20))
-        fail("a 32 MiB sparse claim did not round-trip sparsely");
+    if (resent.size() > ok.size() + 64 || Buffer::load(resent).raw().arena()->used_end != within)
+        fail("a sparse claim within the default limit did not round-trip sparsely");
     // The default (automatic) emission sends it compact: no free block at all.
     const auto automatic = loaded.save_verified();
     if (automatic.size() > base.size() + 64 || parse(automatic).header.free_dir != 0)
-        fail("the default emission of a 32 MiB free claim is not compact");
+        fail("the default emission of a large free claim is not compact");
     // An explicit limit admits larger wires.
     auto large = Buffer::load(inflate_sparse(base, 96u << 20), xo::XUntypedBuffer::maximum_capacity(128u << 20));
     if (large.raw().arena()->used_end != (96u << 20)) fail("explicit limit did not admit 96 MiB");

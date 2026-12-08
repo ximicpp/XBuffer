@@ -79,6 +79,9 @@ function(xbuffer_configure_full_interface target_name)
     if(XBUFFER_SCHEMA_BACKEND STREQUAL "describe")
         target_compile_definitions(${target_name} INTERFACE XBUFFER_SCHEMA_BACKEND_DESCRIBE=1)
     endif()
+    if(XBUFFER_PORTABLE)
+        target_compile_definitions(${target_name} INTERFACE XBUFFER_PORTABLE=1)
+    endif()
     if(NOT XBUFFER_CXX_STANDARD STREQUAL "26")
         # No reflection flags, no <meta> and no TypeLayout include path: a
         # header that still reaches for either fails to compile here.

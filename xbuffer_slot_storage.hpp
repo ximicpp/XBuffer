@@ -70,7 +70,7 @@ constexpr std::size_t slot_log2(std::size_t value) noexcept {
 struct OwnerMap {
     static constexpr std::size_t granule_shift = 22;
     static constexpr std::size_t granule_bytes = std::size_t(1) << granule_shift;
-    static constexpr std::size_t address_bits = 48;
+    static constexpr std::size_t address_bits = sizeof(void*) == 8 ? 48 : 32;
     static constexpr std::size_t entries = std::size_t(1) << (address_bits - granule_shift);
     static constexpr std::uint8_t slot_bit = 0x80;   // a region: payload 64 bytes in
     static constexpr std::uintptr_t header_bytes = 64;
@@ -112,8 +112,12 @@ struct OwnerMap {
     static void set(const void* begin, std::size_t bytes, std::uint8_t value) noexcept;
     static bool reachable(const void* begin, std::size_t bytes) noexcept {
         const auto a = reinterpret_cast<std::uintptr_t>(begin);
-        return bytes != 0 && (a >> address_bits) == 0 &&
-               bytes <= (std::uintptr_t(1) << address_bits) - a;
+        if constexpr (sizeof(std::uintptr_t) == 8) {
+            return bytes != 0 && (a >> address_bits) == 0 &&
+                   bytes <= (std::uintptr_t(1) << address_bits) - a;
+        } else {
+            return bytes != 0 && std::uint64_t(bytes) <= (std::uint64_t(1) << address_bits) - a;  // every address
+        }
     }
 };
 

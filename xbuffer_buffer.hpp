@@ -1643,7 +1643,8 @@ namespace xbuffer {
     // into XBufferCore's padding), so vectors and optionals of it keep their size.
     // Itanium puts the pointers in the 64-byte aligned core's tail padding; MSVC
     // takes one more 64-byte unit.
-    static_assert(alignof(XBufferCore) == 64 && sizeof(XBufferCore) == 256, "XBufferCore: four 64-byte lines");
+    static_assert(alignof(XBufferCore) == 64 && (sizeof(void*) != 8 || sizeof(XBufferCore) == 256),
+                  "XBufferCore: four 64-byte lines");
     static_assert(sizeof(XUntypedBuffer) == sizeof(XBufferCore) || sizeof(XUntypedBuffer) == sizeof(XBufferCore) + 64,
                   "XUntypedBuffer grew: put the new field into XBufferCore's padding");
 

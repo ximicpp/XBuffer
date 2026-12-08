@@ -261,8 +261,14 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE void set_rel32_in_payload(std::int32_t& field, const void* origin,
                                                              const void* target) noexcept {
             static_assert(XBufferCore::MAX_PAYLOAD <= std::size_t(std::numeric_limits<std::int32_t>::max()));
-            field = static_cast<std::int32_t>(reinterpret_cast<std::intptr_t>(target) -
-                                              reinterpret_cast<std::intptr_t>(origin));
+            if constexpr (sizeof(std::intptr_t) == 8) {
+                field = static_cast<std::int32_t>(reinterpret_cast<std::intptr_t>(target) -
+                                                  reinterpret_cast<std::intptr_t>(origin));
+            } else {
+                // Unsigned: the two may lie on either side of 2 GiB.
+                field = static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(target) -
+                                                  reinterpret_cast<std::uintptr_t>(origin));
+            }
         }
 
         inline std::uint32_t round_up_to_alignment(std::uint32_t value,
@@ -458,7 +464,11 @@ namespace xbuffer {
         template <class E>
         constexpr std::size_t array_bytes(std::size_t count) noexcept {
             // Saturates past the payload limit (any such request fails).
-            if (count > (std::size_t(1) << 32)) return std::size_t(1) << 40;
+            if constexpr (sizeof(std::size_t) == 8) {
+                if (std::uint64_t(count) > (std::uint64_t(1) << 32)) return static_cast<std::size_t>(std::uint64_t(1) << 40);
+            } else {
+                if (count > (XBufferCore::MAX_PAYLOAD - alignof(E) - 24u) / sizeof(E)) return std::size_t(0x80000000u);
+            }
             return count * sizeof(E) + alignof(E) + 24u;
         }
         // Capacity of an empty vector's first append: 4 elements and at

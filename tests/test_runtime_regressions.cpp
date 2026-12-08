@@ -128,12 +128,14 @@ void mid_insert_erase() {
 void limits_and_schema() {
     auto buf = XUntypedBuffer::create<RuntimeRoot>(4096);
     auto& r = buf.root<RuntimeRoot>();
+    // 2^32 elements: the largest size_t on a 32-bit host.
+    constexpr std::size_t huge = sizeof(std::size_t) == 8 ? std::size_t(1ull << 32) : SIZE_MAX;
     must_reject([&] { r.first.reserve(1u << 30); });
-    must_reject([&] { r.first.reserve(1ull << 32); });
-    must_reject([&] { r.first.resize(1ull << 32); });
-    must_reject([&] { r.first.assign(1ull << 32, 42); });
+    must_reject([&] { r.first.reserve(huge); });
+    must_reject([&] { r.first.resize(huge); });
+    must_reject([&] { r.first.assign(huge, 42); });
     must_reject([&] { r.name.reserve(UINT32_MAX); });
-    must_reject([&] { r.name.reserve(1ull << 32); });
+    must_reject([&] { r.name.reserve(huge); });
     must_reject([&] { (void)buf.allocator<int64_t>().allocate(SIZE_MAX); });
     assert(r.first.capacity() == 0 && r.name.capacity() == 0);
     const auto size = buf.get_size();
