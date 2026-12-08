@@ -133,16 +133,23 @@ namespace xbuffer {
                 validate();
             }
 
-            XBUFFER_DETAIL_INLINE_GCC void validate() const {
+            // Small, with its throws out of line, so that GCC inlines it into
+            // the stable_erase_if loop: called out of line, the witness stays
+            // on the stack there (GCC 16 slg.C.ticks +3.4%). Clang runs that
+            // loop faster with it out of line (inlined: P2996 slg.C.ticks +4.9%).
+            XBUFFER_DETAIL_NOINLINE_CLANG void validate() const {
                 // A record stays owned while its payload is the owner's
                 // storage (replaced storage gets a new record), so the
                 // owner field alone says the payload is live.
-                if (!record->owner.load(std::memory_order_acquire))
-                    XBUFFER_THROW(XException(XErrc::invalid_state, "stable_erase_if owner is no longer live"));
+                if (!record->owner.load(std::memory_order_acquire)) throw_stale("stable_erase_if owner is no longer live");
                 if (!head_in_payload) return;
                 const auto size = XBufferCore::owned_record_owner(*record)->buffer_.size();
                 if (head_offset > size || head_bytes > size - head_offset)
-                    XBUFFER_THROW(XException(XErrc::invalid_state, "stable_erase_if target is no longer in storage"));
+                    throw_stale("stable_erase_if target is no longer in storage");
+            }
+
+            [[noreturn]] XBUFFER_DETAIL_COLD static void throw_stale(const char* what) {
+                XBUFFER_THROW(XException(XErrc::invalid_state, what));
             }
         };
 

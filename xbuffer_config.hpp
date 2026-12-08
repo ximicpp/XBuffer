@@ -117,16 +117,6 @@
 #define XBUFFER_DETAIL_INLINE_CLANG inline
 #endif
 
-// Forced inlining for GCC only, where a member function called out of line
-// keeps its object on the stack in the caller's loop (StableEraseOwnerWitness
-// in stable_erase_if: GCC 16 slg.C.ticks +3.4%); forced on Clang, the same
-// loop runs more instructions (P2996 slg.C.ticks +4.9%).
-#if defined(__GNUC__) && !defined(__clang__)
-#define XBUFFER_DETAIL_INLINE_GCC XBUFFER_DETAIL_INLINE
-#else
-#define XBUFFER_DETAIL_INLINE_GCC inline
-#endif
-
 // Kept out of line for Clang only, where inlining a function can make Clang
 // keep its caller out of line in turn (assign_trivial_copy); GCC inlines both.
 #if defined(__clang__)
