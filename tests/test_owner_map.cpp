@@ -147,15 +147,18 @@ void reuse_and_unmap() {
     need(base_of(again) == first && pool.stats().hits == 1, "pool did not reuse the mapping");
     require_maps(first, maximum, "reused mapping granules");
     need(again.root<OwnerRoot>().name.binding().segment == again.arena(), "reused mapping head unbound");
-    // An unpooled mapping is unmapped and its entries cleared.
+    // An unpooled mapping is unmapped and its entries cleared. 1 GiB on a
+    // 64-bit host; 64 MiB on a 32-bit one, whose address space may not hold
+    // the aligned reservation of 1 GiB.
+    constexpr std::size_t large = sizeof(void*) == 8 ? std::size_t(1) << 30 : std::size_t(64) << 20;
     char* gone = nullptr;
     {
         auto b = xo::XUntypedBuffer::create<OwnerRoot>(1u << 20,
-            xo::XUntypedBuffer::maximum_capacity(std::size_t(1) << 30).with_storage(xo::XStorage::Pinned));
+            xo::XUntypedBuffer::maximum_capacity(large).with_storage(xo::XStorage::Pinned));
         gone = base_of(b);
-        require_maps(gone, std::size_t(1) << 30, "1 GiB payload granules");
+        require_maps(gone, large, "large payload granules");
     }
-    need(OwnerMap::payload_of(gone) == nullptr && OwnerMap::payload_of(gone + (std::size_t(1) << 30) - 1) == nullptr,
+    need(OwnerMap::payload_of(gone) == nullptr && OwnerMap::payload_of(gone + large - 1) == nullptr,
          "an unmapped payload keeps its entries");
     ++cases;
 }

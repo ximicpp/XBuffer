@@ -1616,7 +1616,7 @@ namespace xbuffer {
         const void* checks_base_ = nullptr;
         std::uint64_t checks_epoch_ = 0;
         std::uint64_t checks_used_ = 0;
-        std::size_t checks_free_ = 0;
+        std::uint64_t checks_free_ = 0;
         bool checks_free_complete_ = false;
         bool checks_valid_ = false;  // the recorded state is a verified one
         bool checks_built_ = false;  // checks_, nodes_ and ranges_ describe it (built when first needed)
@@ -2930,8 +2930,8 @@ namespace xbuffer {
             // replica is not changed in place between deltas:
             // docs/DELTA_SYNC.md). The free blocks as of the map: directory
             // offset and bytes.
-            static XBUFFER_DETAIL_INLINE std::size_t checks_free_key(const XBufferCore& core) noexcept {
-                return (std::size_t(core.inband_dir()) << 32) | std::size_t(core.inband_free_bytes());
+            static XBUFFER_DETAIL_INLINE std::uint64_t checks_free_key(const XBufferCore& core) noexcept {
+                return (std::uint64_t(core.inband_dir()) << 32) | std::uint64_t(core.inband_free_bytes());
             }
             static bool checks_match(const XDeltaCursor& c, const XBufferCore& core) noexcept {
                 const XArena* sm = core.arena();

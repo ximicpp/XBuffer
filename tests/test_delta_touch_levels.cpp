@@ -158,7 +158,10 @@ struct StreamTotals {
 void stream_case(std::uint64_t seed, int mode, int periods) {
     const std::string name = "stream seed " + std::to_string(seed) + " mode " + std::to_string(mode);
     const bool shared = (mode & 1) != 0, touches = (mode & 2) != 0;
-    const auto cap = xo::maximum_capacity(std::size_t(1) << 30).with_growth(xo::XGrowPolicy::Automatic);
+    // 1 GiB; 128 MiB on a 32-bit host, whose address space cannot reserve
+    // the two buffers' gigabytes next to everything else.
+    const auto cap = xo::maximum_capacity(std::size_t(1) << (sizeof(void*) == 8 ? 30 : 27))
+                         .with_growth(xo::XGrowPolicy::Automatic);
     constexpr std::size_t n = (std::size_t(9) << 20) / sizeof(LvRec);
     // Two sources edited identically: a gets the touched_only (or touches)
     // deltas, w the whole comparison.

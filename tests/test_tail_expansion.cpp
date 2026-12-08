@@ -283,7 +283,7 @@ void bounds_alignment_and_failure_atomicity() {
     // The alignment-checked entry point rejects invalid alignments; V2 blocks
     // are 8-aligned, so a stricter in-place expansion request is refused too.
     const auto ref = fixed_detail::allocator_ref_of(buffer.arena());
-    for (const auto alignment : {std::size_t(0), std::size_t(3), std::size_t(1) << 32})
+    for (const auto alignment : {std::size_t(0), std::size_t(3), std::size_t(1) << (sizeof(std::size_t) == 8 ? 32 : 31)})
         reject_without_change(buffer, [&] { return fixed_detail::try_expand_dynamic_bytes(ref, tail, 64, 128, alignment); });
     reject_without_change(buffer, [&] {
         return buffer.arena()->try_expand(tail, 64, std::numeric_limits<std::uint32_t>::max());

@@ -56,8 +56,9 @@
 // 754 float and double, each fixed-width scalar aligned to its size. A wire type that
 // compiles then has the same bytes everywhere. No switch turns these checks off. Type safety:
 // K0 admission (xbuffer_admission.hpp, is_byte_copy_safe_v<T>).
-static_assert(sizeof(void*) == 8,
-    "XBuffer requires a 64-bit platform (sizeof(void*) must be 8)");
+static_assert(sizeof(void*) == 8 || (XBUFFER_PORTABLE && sizeof(void*) == 4),
+    "XBuffer requires a 64-bit platform; a 32-bit little-endian host builds with XBUFFER_PORTABLE=1 "
+    "(contrib/portable/README.md)");
 static_assert(std::endian::native == std::endian::little,
     "XBuffer requires a little-endian platform");
 static_assert(CHAR_BIT == 8 && sizeof(bool) == 1,
@@ -834,7 +835,8 @@ namespace xbuffer {
 #ifdef XBUFFER_DEFAULT_MAXIMUM_CAPACITY
         static constexpr std::size_t DEFAULT_MAXIMUM_CAPACITY = XBUFFER_DEFAULT_MAXIMUM_CAPACITY;
 #else
-        static constexpr std::size_t DEFAULT_MAXIMUM_CAPACITY = 64ULL * 1024 * 1024;
+        // 32-bit hosts: 16 MiB, a quarter, for their 4 GiB of address space.
+        static constexpr std::size_t DEFAULT_MAXIMUM_CAPACITY = (sizeof(void*) == 8 ? 64ULL : 16ULL) * 1024 * 1024;
 #endif
         static_assert(DEFAULT_MAXIMUM_CAPACITY >= sizeof(arena_header) &&
                       DEFAULT_MAXIMUM_CAPACITY <= MAX_PAYLOAD);
