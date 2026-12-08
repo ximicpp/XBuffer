@@ -109,7 +109,8 @@
 # The matrix columns run in parallel after the other steps, at most K at a time (--columns,
 # default min(4, columns)), each with -j max(1, N/K), or -j N when there are at most two
 # columns. A column whose compiler, sanitizer runtime or image is missing, or a tree
-# without the C++20 build, is reported as "not run".
+# without the C++20 build, is reported as "not run"; the portable columns (mingw-i686-c++20,
+# armhf-c++20, s390x-c++20) fail instead.
 #
 # The GCC steps run in the pinned gcc:16 image (the digest the CI used). The P2996 steps
 # run on the host with the toolchain at $P2996_ROOT (default /opt/p2996-toolchain): if it
@@ -135,6 +136,9 @@ SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit
 CLASSIC_STEPS="meta gcc asan tsan fuzz diff smoke ir p2996 p2996-ir asm demo gameserver trading"
 ASM_STRICT=0
 CLIENT_STEPS="msvc-c++20 msvc-c++23 clang-cl-c++20 mingw-c++20 ndk29-c++20 ndk30-c++20 mingw-i686-c++20 armhf-c++20 s390x-c++20"
+# The portable columns (contrib/portable/README.md): no other column checks these hosts, so a
+# missing toolchain fails them instead of "not run".
+PORTABLE_STEPS="mingw-i686-c++20 armhf-c++20 s390x-c++20"
 # client-c++20 picks the first of these the host can run.
 CLIENT_CXX20_ORDER="msvc-c++20 clang-cl-c++20 ndk29-c++20 ndk30-c++20 mingw-c++20"
 MATRIX_GROUP="gcc13-c++20 gcc13-c++20-asan clang18-c++20 clang18-c++20-asan gcc16-c++20 gcc16-c++23 gcc16-c++26d p2996-c++20 diff-c++20"
@@ -665,6 +669,9 @@ detail_of() {
               if grep -q '^| corpus diff -r against reference | passed' "$WORK/c-$s/NATIVE_RESULT.md" 2>/dev/null &&
                  grep -q '^| corpus read (reference wires accepted, same bytes) | passed' "$WORK/c-$s/NATIVE_RESULT.md"; then
                   echo "corpus read and same bytes as the GCC 16 C++26 build"
+              elif grep -q '^| portable corpus read (contrib/portable[^|]*| passed' "$WORK/c-$s/NATIVE_RESULT.md" 2>/dev/null; then
+                  # A big-endian host: its images are in host order, so it reads the portable corpus.
+                  echo "portable corpus read through contrib/portable, same bytes as the GCC 16 C++26 build"
               else echo "corpus check FAILED or not run"; fi; } | paste -sd ';' ;;
         gcc13-*|clang18-*|gcc16-c++*|p2996-c++*)
             { if grep -qE "tests passed|tests failed" "$f"; then ctest_line "$f"
@@ -771,7 +778,11 @@ for s in $MATRIX_STEPS; do
     (( stopped )) && break
     [[ $s == wire-matrix ]] && continue
     why=$(matrix_blocker "$s")
-    if [[ -n $why ]]; then
+    if [[ -n $why && " $PORTABLE_STEPS " == *" $s "* ]]; then
+        printf '%s\tFAIL\t0\t%s\n' "$s" "no toolchain: $why" > "$WORK/col-$s.tsv"
+        log "$s: FAIL (no toolchain: $why)"
+        overall=1
+    elif [[ -n $why ]]; then
         printf '%s\tnot run\t0\t%s\n' "$s" "$why" > "$WORK/col-$s.tsv"
         log "$s: not run ($why)"
     else

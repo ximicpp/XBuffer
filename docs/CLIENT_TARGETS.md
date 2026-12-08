@@ -152,9 +152,10 @@ mutated wires.
 
 ## Scope
 
-64-bit little-endian only: Windows x64, Android arm64-v8a, iOS arm64 (device and simulator) and macOS
-arm64 clients; Linux x86-64 and arm64 servers. 32-bit and big-endian targets are out of scope;
-big-endian support is deferred with a decided approach ([ROADMAP.md](ROADMAP.md)).
+64-bit little-endian: Windows x64, Android arm64-v8a, iOS arm64 (device and simulator) and macOS
+arm64 clients; Linux x86-64 and arm64 servers. 32-bit little-endian and big-endian targets are an
+opt-in extension (`XBUFFER_PORTABLE=1`, [contrib/portable](../contrib/portable/README.md)): the
+MinGW i686, armhf and s390x rows above.
 
 ## Running on phones: the test host
 

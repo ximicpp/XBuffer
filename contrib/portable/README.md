@@ -3,9 +3,10 @@
 XBuffer's own platform is 64-bit little-endian: Linux, Windows, macOS, iOS and Android on x86-64 and
 arm64. This page covers the other two kinds of host:
 
-- **32-bit little-endian** (Android armeabi-v7a, Linux armhf, Windows x86, MinGW i686): the image does
-  not depend on the pointer width, so these hosts use the library as it is, zero-copy, delta sync and
-  shared deltas included. Build with `XBUFFER_PORTABLE=1`.
+- **32-bit little-endian** (Linux armhf and MinGW i686, checked; Android armeabi-v7a and Windows x86
+  with MSVC or clang-cl, unchecked): the image does not depend on the pointer width, so these hosts use
+  the library as it is, zero-copy, delta sync and shared deltas included. Build with
+  `XBUFFER_PORTABLE=1`.
 - **Big-endian** (IBM Z s390x, POWER ppc64 big-endian): the wire stays little-endian; a big-endian
   host keeps its images in host order and converts at the boundary with `xbuffer_portable.hpp`. Build
   with `XBUFFER_PORTABLE=1`.
@@ -37,12 +38,15 @@ message names this page). On a 64-bit little-endian target the switch changes no
 The columns are those of `tools/local_validate.sh`. Each runs the full CTest and reads the corpus the
 64-bit reference build writes ([CLIENT_TARGETS.md](../../docs/CLIENT_TARGETS.md)): every wire is
 accepted and saves back to the same bytes, and the edits are the same bytes as the reference's.
+No column builds Android armeabi-v7a or Windows x86 with MSVC or clang-cl: those targets are
+unchecked. They follow the same ABI rules as armhf and MinGW i686 (below), so the same code and bytes
+are expected there.
 
 What 32-bit hosts need to know:
 
 - Each 8-byte scalar must be 8-byte aligned in a struct. armv7, Windows x86 (MSVC, clang-cl) and
-  MinGW i686 are; i386 System V (Linux x86-32, Android x86) is not without `-malign-double`, which the
-  build refuses. Build i386 with `-malign-double -msse2 -mfpmath=sse`, and MinGW i686 with
+  MinGW i686 are; i386 System V (Linux x86-32, Android x86) is not, and the build refuses i386 without
+  `-malign-double`. Build i386 with `-malign-double -msse2 -mfpmath=sse`, and MinGW i686 with
   `-msse2 -mfpmath=sse` (its toolchain file does): x87 excess precision changes float results, not
   bytes.
 - The address space is 4 GiB in all: the defaults for 32-bit targets are a 16 MiB maximum per buffer

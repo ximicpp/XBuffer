@@ -5,6 +5,23 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Portable hosts, opt-in (`XBUFFER_PORTABLE=1`, CMake `-DXBUFFER_PORTABLE=ON`;
+  [contrib/portable](contrib/portable/README.md)). 32-bit little-endian hosts use the library as it
+  is: the image never depended on the pointer width; four places that assumed a 64-bit `size_t` are
+  fixed, and 32-bit targets default to a 16 MiB maximum and 4 MiB relocation steps. Linux armhf and
+  MinGW i686 are checked by validation columns; Android armeabi-v7a and Windows x86 with MSVC or
+  clang-cl are unchecked and follow the same ABI rules. Big-endian hosts (IBM Z s390x) keep images in host order
+  and convert at the boundary with `contrib/portable/xbuffer_portable.hpp` (`portable::to_host`,
+  `to_wire`, `try_load`, `try_save_verified`, `try_save_compact`, `densify`, `peek_wire_fingerprint`
+  and the schema handshake): the wire stays little-endian and byte-identical to a little-endian
+  host's, the edits too. The conversion checks every range it follows, refuses a block reached twice,
+  and reverses a container's capacity slack as elements (heads there are reversed, not followed), so
+  an edited image is the same wire on both byte orders. On a big-endian host `free_runs` emission is
+  sent dense, and delta sync, shared deltas and the publisher do not compile (their entries that are
+  not templates refuse at run time). An `XString`'s capacity word is little-endian in memory on every
+  host. A 64-bit little-endian build is unchanged: the same code (Ir 1.0000, `asm` step) and no new
+  switch. New validation columns `mingw-i686-c++20`, `armhf-c++20` and `s390x-c++20` (a missing
+  toolchain fails them), and the fuzz target `portable_reverse`.
 - Library comments condensed under the comment rules of `CONTRIBUTING.md` (file headers at most 10
   lines, details in `docs/`; every performance-shape reason and measurement kept). The comments on
   when a buffer moves now match the user guide: a movable slot moves at a proxy operation or `edit()`
