@@ -669,6 +669,9 @@ detail_of() {
               if grep -q '^| corpus diff -r against reference | passed' "$WORK/c-$s/NATIVE_RESULT.md" 2>/dev/null &&
                  grep -q '^| corpus read (reference wires accepted, same bytes) | passed' "$WORK/c-$s/NATIVE_RESULT.md"; then
                   echo "corpus read and same bytes as the GCC 16 C++26 build"
+              elif grep -q '^| portable corpus read (contrib/portable[^|]*| passed' "$WORK/c-$s/NATIVE_RESULT.md" 2>/dev/null; then
+                  # A big-endian host: its images are in host order, so it reads the portable corpus.
+                  echo "portable corpus read through contrib/portable, same bytes as the GCC 16 C++26 build"
               else echo "corpus check FAILED or not run"; fi; } | paste -sd ';' ;;
         gcc13-*|clang18-*|gcc16-c++*|p2996-c++*)
             { if grep -qE "tests passed|tests failed" "$f"; then ctest_line "$f"
