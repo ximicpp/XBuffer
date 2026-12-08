@@ -133,7 +133,7 @@ namespace xbuffer {
                 validate();
             }
 
-            void validate() const {
+            XBUFFER_DETAIL_INLINE_GCC void validate() const {
                 // A record stays owned while its payload is the owner's
                 // storage (replaced storage gets a new record), so the
                 // owner field alone says the payload is live.
