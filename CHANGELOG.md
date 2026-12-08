@@ -5,6 +5,20 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Removed (experimental, section 9 of the user guide): the shared-delta receive on a worker
+  (`xsync::XSyncStreamState`, `xsync::XSyncScratch`, the four-argument
+  `XReceiver::apply_sync(msg, state, target, scratch)`, `try_reserve_operations` on a scratch and on
+  an `XSyncCursor`, `XSyncStreamState::unbind()`) and the sparse image-table index
+  (`xsync::XSyncSparse` with `erase(id)`). The stable three-argument `apply_sync` on an `XSyncCursor`
+  keeps everything the worker change brought it: short messages' operations on the stack, operation
+  storage sized by what a message's bytes can hold (at most 14 times a message left in the cursor),
+  one dispatch per run of operations, the field-mask table for change bodies, and with
+  `XBUFFER_SYNC_CHECKS` a nested apply on a cursor in use refused. The cursor's state and scratch
+  are internal now (`sd_detail`), and the cursor is 8 bytes smaller (no target binding). The
+  publisher keeps `XSyncConn<>`, `XSyncTrackedDirtyTable` / `published_changes`, the slot-aware
+  `release` and the retry or abandon of an interrupted publication with
+  `XSyncPublisher::interrupted()`: without them a publish that throws would leave the publisher
+  unable to start another tick. Library headers: 32,674 to 32,531 lines.
 - Removed (experimental, section 9 of the user guide): the sender option `XWireEmission::zero_runs`
   and the scoped checkpoints of builds with pin quarantine (`XSaveOptions::scoped_checkpoint`,
   `XDeltaOptions::scoped_checkpoint`, `try_checkpoint()`, `try_checkpoint_into(dst)`). Receivers keep

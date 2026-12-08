@@ -2,9 +2,9 @@
 // Compile time only (C++20 requires-expressions):
 //   - every member of the public list exists on XBuffer<T>, with the documented
 //     result types;
-//   - the storage-tuning group, the shared-delta worker receive group, the
-//     viewport publisher additions and the compact wires into caller storage
-//     (all experimental) exist as their own groups;
+//   - the storage-tuning group, the viewport publisher additions and the
+//     compact wires into caller storage (all experimental) exist as their
+//     own groups;
 //   - low-level names of XUntypedBuffer / XBufferCore are not reachable on
 //     XBuffer<T> (each is checked on XUntypedBuffer too, so a misspelt name
 //     cannot pass as "absent");
@@ -182,44 +182,16 @@ static_assert(requires(Rx& rx, B& b, const std::string& wire, XDeltaCursor& curs
     { rx.template load_untyped<SurfaceRoot>(wire) } -> std::same_as<XResult<U>>;
 });
 
-// ---- Shared-delta receive on a worker (experimental, its own group) ------------------------------
-// Only the declarations are checked: the target type is not instantiated.
-struct SyncTargetProbe {};
-static_assert(std::is_nothrow_copy_constructible_v<xsync::XSyncStreamState> &&
-              std::is_nothrow_copy_assignable_v<xsync::XSyncStreamState>);
-static_assert(std::is_default_constructible_v<xsync::XSyncScratch>);
-static_assert(requires(Rx& rx, xsync::XSyncStreamState& state, xsync::XSyncScratch& scratch,
-                       xsync::XSyncCursor& cursor, SyncTargetProbe& target, std::string_view msg,
-                       std::span<const std::byte> bytes) {
-    { rx.apply_sync(msg, state, target, scratch) } -> std::same_as<XStatus>;
-    { rx.template apply_sync<XCheck::full>(msg, state, target, scratch) } -> std::same_as<XStatus>;
-    { rx.template apply_sync<XCheck::full>(bytes, state, target, scratch) } -> std::same_as<XStatus>;
-    { state.empty() } -> std::same_as<bool>;
-    { state.stream() } -> std::same_as<std::uint64_t>;
-    { state.version() } -> std::same_as<std::uint32_t>;
-    state.clear();
-    state.unbind();
-    { scratch.try_reserve_operations(std::size_t{64}) } -> std::same_as<XStatus>;
-    scratch.release();
-    { cursor.try_reserve_operations(std::size_t{64}) } -> std::same_as<XStatus>;
-});
-static_assert(noexcept(std::declval<xsync::XSyncStreamState&>().unbind()));
-
 // ---- Viewport publisher additions (experimental, its own group) ----------------------------------
-// Sparse 32-bit ids in image tables, the tracked dirty table, the fixed-table
-// connection, the slot-aware release, and a publication's retry or abandon.
-using SparseKeyed = xsync::XSyncImageTable<1, SurfaceEntity, xsync::XSyncSparse, true>;
-using SparseFixed = xsync::XSyncImageTable<2, SurfaceEntity, xsync::XSyncSparse, false>;
+// The tracked dirty table, the fixed-table connection, the slot-aware
+// release, and a publication's retry or abandon.
 using Dirty = xsync::XSyncDirtyTable<3, SurfaceEntity>;
 using Tracked = xsync::XSyncTrackedDirtyTable<4, SurfaceEntity>;
 static_assert(sizeof(xsync::XSyncConn<>) == sizeof(std::uint32_t) &&
               sizeof(xsync::XSyncConn<>::cold_type) == sizeof(std::uint64_t));
 using DirtyConn = xsync::XSyncConn<xsync::XSyncFreeSlots<3, 4>>;
-static_assert(requires(SparseKeyed& keyed, SparseFixed& fixed, Dirty& dirty, Tracked& tracked,
-                       xsync::XSyncPublisher& pub, DirtyConn::cold_type& cold) {
+static_assert(requires(Dirty& dirty, Tracked& tracked, xsync::XSyncPublisher& pub, DirtyConn::cold_type& cold) {
     dirty.release(pub, cold, std::uint32_t{}, std::uint32_t{});
-    { keyed.erase(std::uint32_t{}) } -> std::same_as<bool>;
-    { fixed.erase(std::uint32_t{}) } -> std::same_as<bool>;
     { dirty.abandon_publication(pub) } -> std::same_as<std::span<const std::uint32_t>>;
     { tracked.abandon_publication(pub) } -> std::same_as<std::span<const std::uint32_t>>;
     { tracked.published_changes(pub) } -> std::same_as<std::span<const std::uint32_t>>;

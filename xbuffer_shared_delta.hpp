@@ -1375,97 +1375,56 @@ namespace xbuffer::xsync {
         };
     } // namespace sd_detail
 
-    /// Position of one replica in its XS stream (experimental). Keep one per
-    /// target when several replicas take turns using the same XSyncScratch: a
-    /// state that holds a stream is used with the target its messages were
-    /// applied to (with XBUFFER_SYNC_CHECKS the four-argument apply_sync
-    /// refuses another target; an XSyncCursor is not bound). An
-    /// empty state (clear(), or a message that empties it), a copy, a moved
-    /// state and an unbind() state bind to the target of the next message
-    /// they apply, so a replica moved or swapped together with its state
-    /// needs no call.
-    class XSyncStreamState {
-    public:
-        XSyncStreamState() = default;
-        /// A copy holds the same stream and is bound to no target yet: a
-        /// replica copied with its target applies its next message to either.
-        XSyncStreamState(const XSyncStreamState& other) noexcept
-            : stream_(other.stream_), version_(other.version_), keyed_(other.keyed_) {}
-        XSyncStreamState& operator=(const XSyncStreamState& other) noexcept {
-            stream_ = other.stream_;
-            version_ = other.version_;
-            keyed_ = other.keyed_;
-            target_ = nullptr;
-            return *this;
-        }
-        bool empty() const noexcept { return !keyed_; }
-        std::uint64_t stream() const noexcept { return stream_; }
-        std::uint32_t version() const noexcept { return version_; }
-        /// Forget the stream. A key message is required to resume.
-        void clear() noexcept { stream_ = 0; version_ = 0; keyed_ = false; target_ = nullptr; }
-        /// Keep the stream and let the next message bind the state to its
-        /// target: call it after the target moved without its state. Without
-        /// XBUFFER_SYNC_CHECKS no apply reads the binding.
-        void unbind() noexcept { target_ = nullptr; }
+    namespace sd_detail {
+        // A cursor's stream position: the stream and version of the last
+        // message applied.
+        class SyncStreamState {
+        public:
+            bool empty() const noexcept { return !keyed_; }
+            std::uint64_t stream() const noexcept { return stream_; }
+            std::uint32_t version() const noexcept { return version_; }
+            void clear() noexcept { stream_ = 0; version_ = 0; keyed_ = false; }
 
-    private:
-        friend struct sd_detail::SyncAccess;
-        std::uint64_t stream_ = 0;
-        std::uint32_t version_ = 0;
-        bool keyed_ = false;
-        const void* target_ = nullptr;   // set and checked with XBUFFER_SYNC_CHECKS
-    };
+        private:
+            friend struct SyncAccess;
+            std::uint64_t stream_ = 0;
+            std::uint32_t version_ = 0;
+            bool keyed_ = false;
+        };
 
-    /// Temporary storage for one full apply (experimental). Reuse it across streams and
-    /// record types after the preceding apply returns. Concurrent or nested
-    /// calls need separate scratch (with XBUFFER_SYNC_CHECKS a nested apply on
-    /// a scratch in use is refused). It holds no replica or stream position.
-    class XSyncScratch {
-    public:
-        XSyncScratch() = default;
-        /// A copy (of a cursor, say, made inside a target's callback) is not
-        /// in use, whatever the original is doing.
-        XSyncScratch(const XSyncScratch& other) : stamp_(other.stamp_), ops_(other.ops_), seen_(other.seen_) {}
-        XSyncScratch& operator=(const XSyncScratch& other) {
-            if (this != &other) { ops_ = other.ops_; seen_ = other.seen_; stamp_ = other.stamp_; }
-            return *this;
-        }
-        XSyncScratch(XSyncScratch&& other) noexcept
-            : stamp_(other.stamp_), ops_(std::move(other.ops_)), seen_(std::move(other.seen_)) {}
-        XSyncScratch& operator=(XSyncScratch&& other) noexcept {
-            if (this != &other) { ops_ = std::move(other.ops_); seen_ = std::move(other.seen_); stamp_ = other.stamp_; }
-            return *this;
-        }
+        // A cursor's storage for the full check, kept so that applying
+        // messages does not allocate once it has grown.
+        class SyncScratch {
+        public:
+            SyncScratch() = default;
+            // A copy (of a cursor, say, made inside a target's callback) is
+            // not in use, whatever the original is doing.
+            SyncScratch(const SyncScratch& other) : stamp_(other.stamp_), ops_(other.ops_), seen_(other.seen_) {}
+            SyncScratch& operator=(const SyncScratch& other) {
+                if (this != &other) { ops_ = other.ops_; seen_ = other.seen_; stamp_ = other.stamp_; }
+                return *this;
+            }
+            SyncScratch(SyncScratch&& other) noexcept
+                : stamp_(other.stamp_), ops_(std::move(other.ops_)), seen_(std::move(other.seen_)) {}
+            SyncScratch& operator=(SyncScratch&& other) noexcept {
+                if (this != &other) { ops_ = std::move(other.ops_); seen_ = std::move(other.seen_); stamp_ = other.stamp_; }
+                return *this;
+            }
 
-        /// Prepare full-check storage for up to max_ops non-root operations per
-        /// message. Smaller reservations keep the existing storage. Larger
-        /// messages still grow it on demand. The target manages its own memory.
-        [[nodiscard]] XStatus try_reserve_operations(std::size_t max_ops) {
-            return ::xbuffer::detail::try_v([&]() -> ::xbuffer::detail::vstatus {
-                if (max_ops > ops_.max_size() || max_ops > std::bit_floor(seen_.max_size()) / 2)
-                    XBUFFER_VFAIL_STD(std::length_error, XErrc::length_error, "xsync: too many operations to reserve");
-                if (max_ops > sd_detail::kLocalOps && ops_.size() < max_ops) ops_.resize(max_ops);
-                if (max_ops > sd_detail::kFilterOps) {
-                    const auto cells = sd_detail::seen_capacity(max_ops);
-                    if (seen_.size() < cells) seen_.resize(cells);
-                }
-                return ::xbuffer::detail::vok();
-            });
-        }
+            void release() noexcept {
+                std::vector<SyncOp>().swap(ops_);
+                std::vector<std::uint64_t>().swap(seen_);
+                stamp_ = 0;
+            }
 
-        void release() noexcept {
-            std::vector<sd_detail::SyncOp>().swap(ops_);
-            std::vector<std::uint64_t>().swap(seen_);
-            stamp_ = 0;
-        }
-
-    private:
-        friend struct sd_detail::SyncAccess;
-        std::uint32_t stamp_ = 0;
-        bool in_use_ = false;                  // set and checked with XBUFFER_SYNC_CHECKS
-        std::vector<sd_detail::SyncOp> ops_;
-        std::vector<std::uint64_t> seen_;      // (stamp << 38) | (table << 32) | id
-    };
+        private:
+            friend struct SyncAccess;
+            std::uint32_t stamp_ = 0;
+            bool in_use_ = false;                  // set and checked with XBUFFER_SYNC_CHECKS
+            std::vector<SyncOp> ops_;
+            std::vector<std::uint64_t> seen_;      // (stamp << 38) | (table << 32) | id
+        };
+    } // namespace sd_detail
 
     /// Receiver side of one XS stream: the stream and version of the last
     /// message applied, and the scratch the full check uses (kept, so applying
@@ -1482,14 +1441,12 @@ namespace xbuffer::xsync {
         std::uint32_t version() const noexcept { return state_.version(); }
         /// Forget the state: only a key message applies next.
         void clear() noexcept { state_.clear(); }
-        /// Experimental: XSyncScratch::try_reserve_operations on this cursor's scratch.
-        [[nodiscard]] XStatus try_reserve_operations(std::size_t max_ops) { return scratch_.try_reserve_operations(max_ops); }
         void release_scratch() noexcept { scratch_.release(); }
 
     private:
         friend struct sd_detail::SyncAccess;
-        XSyncStreamState state_;
-        XSyncScratch scratch_;
+        sd_detail::SyncStreamState state_;
+        sd_detail::SyncScratch scratch_;
     };
 
     /// Whether msg is a key message: an XS 2.0 head with the KEY flag. A
@@ -1755,25 +1712,18 @@ namespace xbuffer::xsync {
         struct SyncAccess {
             using vstatus = ::xbuffer::detail::vstatus;
 
-            static XSyncStreamState& state(XSyncCursor& cur) noexcept { return cur.state_; }
-            static XSyncScratch& scratch(XSyncCursor& cur) noexcept { return cur.scratch_; }
+            static SyncStreamState& state(XSyncCursor& cur) noexcept { return cur.state_; }
+            static SyncScratch& scratch(XSyncCursor& cur) noexcept { return cur.scratch_; }
 
 #if XBUFFER_SYNC_CHECKS
-            // A state that holds a stream belongs to the target its messages
-            // were applied to.
-            static bool other_target(const XSyncStreamState& cur, const void* t) noexcept {
-                return cur.keyed_ && cur.target_ && cur.target_ != t;
-            }
             // Marks a scratch in use for one full apply.
             struct ScratchUse {
-                XSyncScratch& s;
-                explicit ScratchUse(XSyncScratch& scratch) noexcept : s(scratch) { s.in_use_ = true; }
+                SyncScratch& s;
+                explicit ScratchUse(SyncScratch& scratch) noexcept : s(scratch) { s.in_use_ = true; }
                 ~ScratchUse() { s.in_use_ = false; }
                 ScratchUse(const ScratchUse&) = delete;
                 ScratchUse& operator=(const ScratchUse&) = delete;
             };
-            static constexpr const char* kOtherTarget =
-                "shared delta: the stream state holds a stream of another target (after moving a target without its state, call unbind())";
 #endif
 
             XBUFFER_DETAIL_COLD static vstatus fail(XErrc code, const char* why) {
@@ -1792,7 +1742,7 @@ namespace xbuffer::xsync {
             // The head and the stream and version rules against cur, with
             // room for the root (root bytes): where the root starts, or
             // nullptr (head_error() says why).
-            XBUFFER_DETAIL_INLINE static const char* head(const char* p, const char* end, const XSyncStreamState& cur, SyncHead& h,
+            XBUFFER_DETAIL_INLINE static const char* head(const char* p, const char* end, const SyncStreamState& cur, SyncHead& h,
                                                         std::size_t root) noexcept {
                 if (std::size_t(end - p) < kSyncHead + root || p[0] != 'X' || p[1] != 'S' ||
                     static_cast<unsigned char>(p[2]) != kFormat) return nullptr;
@@ -1807,7 +1757,7 @@ namespace xbuffer::xsync {
                 } else if (!cur.keyed_ || h.version != std::uint32_t(cur.version_ + 1)) return nullptr;
                 return p;
             }
-            XBUFFER_DETAIL_COLD static vstatus head_error(const char* p, const char* end, const XSyncStreamState& cur, std::size_t root) {
+            XBUFFER_DETAIL_COLD static vstatus head_error(const char* p, const char* end, const SyncStreamState& cur, std::size_t root) {
                 const std::size_t n = std::size_t(end - p);
                 if ((n >= 1 && p[0] != 'X') || (n >= 2 && p[1] != 'S'))
                     return fail(XErrc::bad_magic, "shared delta: not an XS message");
@@ -1825,7 +1775,7 @@ namespace xbuffer::xsync {
                 return fail(XErrc::truncated, "shared delta: message ends inside its head or root record");
             }
 
-            static void done(XSyncStreamState& cur, const SyncHead& h) noexcept {
+            static void done(SyncStreamState& cur, const SyncHead& h) noexcept {
                 cur.stream_ = h.stream;
                 cur.version_ = h.version;
                 cur.keyed_ = true;
@@ -1841,15 +1791,9 @@ namespace xbuffer::xsync {
             // of a keyed table asks enter()), each op's id within the message.
             // Bodies are the sender's. A message rejected after its head may
             // be partly applied: the cursor is then empty (ask for a key).
-            // Bound: cur is an XSyncStreamState of the four-argument form,
-            // bound to its target with XBUFFER_SYNC_CHECKS (a cursor is not).
-            template <bool Bound, class Target>
-            static vstatus admit(const char* const begin, const char* const end, XSyncStreamState& cur, Target& t) {
+            template <class Target>
+            static vstatus admit(const char* const begin, const char* const end, SyncStreamState& cur, Target& t) {
                 check_target<Target>();
-#if XBUFFER_SYNC_CHECKS
-                if constexpr (Bound)
-                    if (other_target(cur, &t)) [[unlikely]] return fail(XErrc::invalid_argument, kOtherTarget);
-#endif
                 using R0 = sync_record_t<Target, 0>;
                 constexpr std::size_t root = XRecordBody<R0>::whole_body::fixed;
                 SyncHead h;
@@ -1918,9 +1862,6 @@ namespace xbuffer::xsync {
                     });
                     if (e) [[unlikely]] return fail_op(e);
                 }
-#if XBUFFER_SYNC_CHECKS
-                if constexpr (Bound) cur.target_ = &t;
-#endif
                 done(cur, h);
                 return ::xbuffer::detail::vok();
             }
@@ -1952,7 +1893,7 @@ namespace xbuffer::xsync {
             // section_end: the ops this message can hold up to the end of the
             // current section (its count, bounded by its bytes); bytes: the
             // message's size.
-            XBUFFER_DETAIL_NOINLINE static void seen_grow(XSyncScratch& scratch, Seen& s, const SyncOp* ops, std::size_t n,
+            XBUFFER_DETAIL_NOINLINE static void seen_grow(SyncScratch& scratch, Seen& s, const SyncOp* ops, std::size_t n,
                                                          std::size_t section_end, std::size_t bytes) {
                 if (s.size == 0) {
                     // This message's first use: a new stamp.
@@ -1976,7 +1917,7 @@ namespace xbuffer::xsync {
                 for (std::size_t k = 0; k < n; ++k) (void)seen_add(s, op_key(ops[k]));
             }
             // Whether entry key, op n's, is one of ops 0..n-1's; notes it.
-            XBUFFER_DETAIL_INLINE static bool seen_before(XSyncScratch& scratch, Seen& s, const SyncOp* ops, std::size_t n,
+            XBUFFER_DETAIL_INLINE static bool seen_before(SyncScratch& scratch, Seen& s, const SyncOp* ops, std::size_t n,
                                                            std::uint64_t key, std::size_t section_end, std::size_t bytes) {
                 if (n < kFilterOps) {
                     const unsigned bit = unsigned((key * 0x9E3779B97F4A7C15ull) >> 56);
@@ -2028,14 +1969,12 @@ namespace xbuffer::xsync {
             // rejected message changes nothing. A failure while the checked
             // ops apply (the receiver could not add an entry, out of storage)
             // leaves the ops before it applied and the cursor empty.
-            template <bool Bound, class Target>
-            static vstatus full(const char* const begin, const char* const end, XSyncStreamState& cur, Target& t, XSyncScratch& scratch) {
+            template <class Target>
+            static vstatus full(const char* const begin, const char* const end, SyncStreamState& cur, Target& t, SyncScratch& scratch) {
                 check_target<Target>();
 #if XBUFFER_SYNC_CHECKS
-                if constexpr (Bound)
-                    if (other_target(cur, &t)) [[unlikely]] return fail(XErrc::invalid_argument, kOtherTarget);
                 if (scratch.in_use_) [[unlikely]]
-                    return fail(XErrc::invalid_state, "shared delta: the XSyncScratch is in use by another apply (a nested apply needs its own)");
+                    return fail(XErrc::invalid_state, "shared delta: the cursor is in use by another apply (a nested apply needs its own)");
                 const ScratchUse in_use(scratch);
 #endif
                 using R0 = sync_record_t<Target, 0>;
@@ -2120,9 +2059,6 @@ namespace xbuffer::xsync {
                     });
                     if (e) [[unlikely]] return fail(XErrc::invalid_payload, e);
                 }
-#if XBUFFER_SYNC_CHECKS
-                if constexpr (Bound) cur.target_ = &t;
-#endif
                 done(cur, h);
                 return ::xbuffer::detail::vok();
             }

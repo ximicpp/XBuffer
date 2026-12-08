@@ -1088,12 +1088,8 @@ namespace xbuffer::xsync {
     /// wants, the ring doubles; a holder whose id is below Src::min_live()
     /// has left the world and its place is reused.
     template <auto Id> struct XSyncRing {};
-    /// Images indexed by the full 32-bit id, using a slot for each live id.
-    /// The application erases an id once its entity is gone.
-    struct XSyncSparse {};
 
     namespace sd_detail {
-        struct NoSparseIndex {};
         template <class Index> struct ring_id { static constexpr bool ring = false; };
         template <auto Id> struct ring_id<XSyncRing<Id>> {
             static constexpr bool ring = true;
@@ -1110,23 +1106,19 @@ namespace xbuffer::xsync {
     ///
     /// Keyed (enters and leaves, slots from the connection) or not (a fixed
     /// table: changes, and enters in key messages; ops carry the id).
-    /// Index is XSyncDense (the ref is the id), XSyncRing<&T::id> (growing,
-    /// nearby ids), or XSyncSparse (arbitrary 32-bit ids). Align is the
-    /// entry's alignment (64 fits one cache line).
+    /// Index is XSyncDense (the ref is the id) or XSyncRing<&T::id> (growing,
+    /// nearby ids). Align is the entry's alignment (64 fits one cache line).
     ///
-    /// Src provides load(ref, record). For ring and sparse indexes, id(ref)
-    /// maps an application handle to a uint32_t id. Only the ring also asks
-    /// for min_live(), the lowest id in the world, at most once per tick.
+    /// Src provides load(ref, record). For a ring index, id(ref) maps an
+    /// application handle to a uint32_t id and min_live() gives the lowest id
+    /// in the world (asked at most once per tick).
     template <unsigned K, class T, class Index, bool Keyed, std::size_t Align = alignof(T)>
     class XSyncImageTable {
         static_assert(K >= 1 && K < kSyncTables, "xsync: tables 1 to 63");
         static_assert(XRecordBody<T>::plain, "xsync: an image table holds records without containers");
         using RI = sd_detail::ring_id<Index>;
         static constexpr bool kRing = RI::ring;
-        static constexpr bool kSparse = std::is_same_v<Index, XSyncSparse>;
-        static_assert(kRing || kSparse || std::is_same_v<Index, XSyncDense>,
-                      "xsync: Index is XSyncDense, XSyncRing<&T::id> or XSyncSparse");
-        static constexpr std::size_t kMaxSparseImages = std::numeric_limits<std::int32_t>::max();
+        static_assert(kRing || std::is_same_v<Index, XSyncDense>, "xsync: Index is XSyncDense or XSyncRing<&T::id>");
 
     public:
         struct alignas(Align) Entry : sd_detail::EntryHead {
@@ -1137,46 +1129,16 @@ namespace xbuffer::xsync {
 
         /// Start over with room for n entries (rounded up for a ring).
         void resize(std::size_t n) {
-            if constexpr (kSparse) {
-                if (n > kMaxSparseImages) XBUFFER_THROW(std::length_error("xsync: too many sparse images"));
-                XSyncSlots slots;
-                slots.reserve(n);
-                e_.assign(n, Entry{});
-                sparse_ = std::move(slots);
-            } else {
-                if constexpr (kRing) n = std::bit_ceil(std::max<std::size_t>(n, 1));
-                e_.assign(n, Entry{});
-                ml_tick_ = kSyncNever;
-            }
+            if constexpr (kRing) n = std::bit_ceil(std::max<std::size_t>(n, 1));
+            e_.assign(n, Entry{});
+            ml_tick_ = kSyncNever;
         }
         std::size_t capacity() const noexcept { return e_.size(); }
-        std::size_t bytes() const noexcept {
-            const std::size_t images = e_.capacity() * sizeof(Entry);
-            if constexpr (kSparse) return images + sparse_.capacity_bytes();
-            else return images;
-        }
+        std::size_t bytes() const noexcept { return e_.capacity() * sizeof(Entry); }
         /// The entity's first lookup is fetched now.
         void prefetch(std::uint32_t id) const noexcept {
-            if constexpr (kSparse) sparse_.prefetch(id);
-            else if constexpr (kRing) XBUFFER_DETAIL_PREFETCH_WITH_MSVC(&e_[id & (e_.size() - 1)], 1);
+            if constexpr (kRing) XBUFFER_DETAIL_PREFETCH_WITH_MSVC(&e_[id & (e_.size() - 1)], 1);
             else XBUFFER_DETAIL_PREFETCH_WITH_MSVC(&e_[id], 1);
-        }
-        /// Forget an entity, to reclaim its storage. The next use of its id
-        /// starts with a fresh image and reuses a vacant slot. Returns whether
-        /// the table held the id.
-        ///
-        /// Precondition (the table keeps no holder count and cannot check
-        /// it): in a keyed table every connection has left the entity, has
-        /// closed, or has started a new stream; in a fixed table the id is not
-        /// used again by a stream that began before the erase. Otherwise a
-        /// holder keeps the old image while the table starts from the fresh
-        /// one, and that holder stays out of date for good.
-        bool erase(std::uint32_t id) requires kSparse {
-            const std::int64_t slot = sparse_.find(id);
-            if (slot < 0) return false;
-            sparse_.leave(id, slot);
-            e_[std::size_t(slot)] = Entry{};
-            return true;
         }
 
         /// A leave section (keyed tables): the slots that leave.
@@ -1337,7 +1299,7 @@ namespace xbuffer::xsync {
         static constexpr std::size_t kEnterRoom = 4 + XRecordBody<T>::whole_body::fixed + kSyncSlack;
 
         template <class Src> static std::uint32_t id_of(Src& src, std::uint32_t ref) {
-            if constexpr (kRing || kSparse) return std::uint32_t(src.id(ref));
+            if constexpr (kRing) return std::uint32_t(src.id(ref));
             else return ref;
         }
         // The entry of ref, used this tick: the hot test inline, the rest not.
@@ -1352,16 +1314,6 @@ namespace xbuffer::xsync {
                     mk = e_.size() - 1;
                 }
                 return e;
-            } else if constexpr (kSparse) {
-                const std::uint32_t id = id_of(src, ref);
-                const std::int64_t slot = sparse_.find(id);
-                if (slot >= 0) [[likely]] {
-                    Entry* e = &es[std::size_t(slot)];
-                    if (e->tick == tick) [[likely]] return e;
-                }
-                Entry& e = fill_sparse<sd_detail::src_arg<Src&>>(ref, id, slot, pub, src);
-                es = e_.data();
-                return &e;
             } else {
                 Entry* e = &es[ref];
                 if (e->tick != tick) [[unlikely]] fill<sd_detail::src_arg<Src&>>(ref, ref, pub, src);
@@ -1381,20 +1333,6 @@ namespace xbuffer::xsync {
             } else e = &e_[id];
             if (e->tick != pub.tick_) update_image(*e, ref, id, pub, src);
             return *e;
-        }
-
-        template <class Src> XBUFFER_DETAIL_NOINLINE Entry& fill_sparse(
-            std::uint32_t ref, std::uint32_t id, std::int64_t slot, XSyncPublisher& pub, Src src) requires kSparse {
-            if (slot < 0) {
-                slot = sparse_.enter(id, [&](std::int64_t next) {
-                    const std::size_t i = std::size_t(next);
-                    if (i >= kMaxSparseImages) XBUFFER_THROW(std::length_error("xsync: too many sparse images"));
-                    if (i >= e_.size()) e_.resize(i + 1);
-                });
-            }
-            Entry& e = e_[std::size_t(slot)];
-            update_image(e, ref, id, pub, src);
-            return e;
         }
 
         template <class Src> XBUFFER_DETAIL_INLINE static void update_image(
@@ -1437,7 +1375,6 @@ namespace xbuffer::xsync {
         std::vector<Entry> e_;
         std::uint32_t ml_tick_ = kSyncNever;
         std::conditional_t<kRing, std::int64_t, std::uint32_t> ml_ = 0;
-        XBUFFER_DETAIL_NO_UNIQUE_ADDRESS std::conditional_t<kSparse, XSyncSlots, sd_detail::NoSparseIndex> sparse_;
     };
 
 } // namespace xbuffer::xsync

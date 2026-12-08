@@ -374,27 +374,12 @@ public:
     template <XCheck C = default_mutable_check<L>, class Target>
     [[nodiscard]] XStatus apply_sync(std::span<const std::byte> msg, xsync::XSyncCursor& cursor, Target& target) {
         using Access = xsync::sd_detail::SyncAccess;
-        return sync_apply<C, false>(msg, Access::state(cursor), target, Access::scratch(cursor));
+        return sync_apply<C>(msg, Access::state(cursor), target, Access::scratch(cursor));
     }
 
     template <XCheck C = default_mutable_check<L>, class Target>
     [[nodiscard]] XStatus apply_sync(std::string_view msg, xsync::XSyncCursor& cursor, Target& target) {
         return apply_sync<C>(detail::as_wire(msg), cursor, target);
-    }
-
-    /// Keep a position per replica and reuse one worker's scratch for
-    /// successive applies. Scratch is used only when the effective check
-    /// is full. The records and state belong to the supplied target.
-    template <XCheck C = default_mutable_check<L>, class Target>
-    [[nodiscard]] XStatus apply_sync(std::span<const std::byte> msg, xsync::XSyncStreamState& state, Target& target,
-                                     xsync::XSyncScratch& scratch) {
-        return sync_apply<C, true>(msg, state, target, scratch);
-    }
-
-    template <XCheck C = default_mutable_check<L>, class Target>
-    [[nodiscard]] XStatus apply_sync(std::string_view msg, xsync::XSyncStreamState& state, Target& target,
-                                     xsync::XSyncScratch& scratch) {
-        return apply_sync<C>(detail::as_wire(msg), state, target, scratch);
     }
 
     /// A read-only view of `wire`'s root in the wire's own bytes, without a
@@ -504,12 +489,11 @@ private:
                       "use XCheck::full");
     }
 
-    // The three- and four-argument apply_sync. Bound: the state is bound to
-    // its target with XBUFFER_SYNC_CHECKS (the four-argument form); a cursor's
-    // state is not, so its target may be at another address for each message.
-    template <XCheck C, bool Bound, class Target>
-    XStatus sync_apply(std::span<const std::byte> msg, xsync::XSyncStreamState& state, Target& target,
-                       xsync::XSyncScratch& scratch) {
+    // apply_sync on a cursor's state and scratch. A cursor is not bound to
+    // its target: the target may be at another address for each message.
+    template <XCheck C, class Target>
+    XStatus sync_apply(std::span<const std::byte> msg, xsync::sd_detail::SyncStreamState& state, Target& target,
+                       xsync::sd_detail::SyncScratch& scratch) {
         static_assert(L != XLink::from_client,
                       "XReceiver<XLink::from_client>::apply_sync: shared deltas go from a server to its clients "
                       "and between servers; a client's uplink is not read as one");
@@ -518,9 +502,9 @@ private:
         const char* const end = p + msg.size();
         return detail::try_v([&] {
             if constexpr (C == XCheck::full || detail::force_full_check)
-                return xsync::sd_detail::SyncAccess::full<Bound>(p, end, state, target, scratch);
+                return xsync::sd_detail::SyncAccess::full(p, end, state, target, scratch);
             else
-                return xsync::sd_detail::SyncAccess::admit<Bound>(p, end, state, target);
+                return xsync::sd_detail::SyncAccess::admit(p, end, state, target);
         });
     }
 

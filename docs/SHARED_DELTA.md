@@ -64,9 +64,7 @@ Conn::prefetch(&conns[c] + 1);                          // the connection served
   application's (`Src::image(i)`, `Src::load(i, image, mask)`).
   `XSyncImageTable<K, T, Index, Keyed>`: plain records diffed against an
   image the table keeps; `XSyncRing<&T::id>` finds entries by the record's
-  id for nearby, growing IDs. Use `XSyncSparse` for 32-bit IDs from
-  different shards, across large gaps, or with different lifetimes.
-  `XSyncDense` uses a fixed array index. Keyed tables have enters, leaves
+  id for nearby, growing IDs. `XSyncDense` uses a fixed array index. Keyed tables have enters, leaves
   and slots. Fixed tables send changes and enter on key messages.
 - **Dirty-table dispatch.** After `publish`, `changes(m, indices, slots)` copies the captured
   bodies. It needs no access to the game world. The overload that takes `src`, the form of
@@ -166,32 +164,6 @@ grow, publishing after a message, or a broken contract in a checks build) throw 
 more than 2^24 - 1 ops throws `std::length_error`. Without
 exceptions they terminate. An error while constructing a message requires closing the connection
 or sending it a new key message. A source error during publication follows the retry procedure above.
-
-### Sparse entity IDs
-
-Use `XSyncImageTable<K, Record, XSyncSparse, Keyed>` with plain records.
-`Src::id(ref)` supplies the entity's 32-bit ID and `Src::load(ref, record)`
-loads its state. Fixed tables send this ID in both key and change messages.
-Keyed tables still send the client slot assigned by `enters`.
-
-Call `erase(id)` for a despawned entity to reclaim its storage. It returns
-whether the table held that ID. A later use of the same ID starts with a
-fresh image. Erasing makes the slot available for reuse, and the table
-retains memory up to its peak number of stored images.
-
-`erase` has a precondition the table cannot check, because image tables
-keep no holder count:
-
-- In a keyed table, every connection has left the entity, has closed, or has
-  started a new stream (a key message).
-- In a fixed table, the ID is not used again by a stream that began before
-  the erase. A fixed table takes a new ID only in a key message, so after the
-  erase every connection that may see the ID again starts a new stream.
-
-If it does not hold, a holder keeps the old image while the table starts
-from the fresh one, and that holder stays out of date for good. `resize(n)`
-clears the table and prepares space for n images. The ID range imposes no
-allocation cost.
 
 ### Sender by hand
 
@@ -300,61 +272,20 @@ server does not read a client's uplink as a shared delta). The tier follows
 the link (admit by default, section 3); `apply_sync<XCheck::full>` checks
 every body first.
 
-### Receiving many streams on a worker (experimental)
+### The cursor's scratch
 
-Keep one `xs::XSyncStreamState` with each replica and one `xs::XSyncScratch` on each
-worker that runs full checks. Route each message to its own replica and position.
-These classes and the four-argument `apply_sync` are experimental ([USER_GUIDE.md](USER_GUIDE.md)
-section 9); the three-argument form above is the stable one.
-
-```cpp
-xs::XSyncScratch scratch;
-if (auto result = scratch.try_reserve_operations(max_ops_per_tick); !result) return result;
-for (auto& delivery : ready) {
-    auto& client = clients[delivery.client_id];
-    auto result = rx.apply_sync<XCheck::full>(delivery.wire, client.state, client.target, scratch);
-    if (!result) request_key(client);
-}
-```
-
-The worker can reuse its scratch after each call, including calls that return an error.
-A stream can use another worker's scratch for its next message. Keep exclusive access
-to the target and state throughout an apply. A scratch serves one full apply at a time:
-overlapping applies, and an apply nested in another one (started from a target callback,
-for example), need their own scratch. Each active worker retains room for its largest
-full check; a message's operations are counted by what its bytes can hold, so a message
-that declares more takes no more. A message, accepted or rejected, leaves at most 14 times
-its size; the most is left by a message of only leaves (a 24-byte checked operation and up
-to 32 bytes of duplicate index per 4-byte leave). `scratch.release()` returns that memory
-without clearing any stream. The three-argument overload with `XSyncCursor` keeps a
-position and scratch together for a single replica. Both forms accept a string view or a
-byte span and use the same wire and checks.
-
-In the four-argument form, a state that holds a stream is used with the target its
-messages were applied to. The binding is the target's address. A state that is empty
-(after `clear()`, or after a message that leaves it empty: below, under streams and key
-messages), a copied or moved state, and a state after `unbind()` bind to the target of the
-next message they apply. So a replica that keeps its target and its state together can be
-copied, moved by a growing `std::vector` or swapped with no call; after a target moves
-without its state, call `state.unbind()`, which keeps the stream. With
-`XBUFFER_SYNC_CHECKS` (on by default without `NDEBUG`) a state used with another target is
-refused with `XErrc::invalid_argument`, and a full apply on a scratch that is in use with
-`XErrc::invalid_state`; neither changes the target or the stream. Release builds do not
-check either precondition. A cursor is not bound to a target: the three-argument form
-takes its target at any address for each message, in every build (a replica moved by a
-growing `std::vector` while its cursor stays elsewhere, or an adapter made for each
-message). A full apply nested in another on the same cursor uses a scratch in use and is
-refused with the checks.
-
-Call `try_reserve_operations(n)` on the scratch or on the owning cursor during
-setup to prepare for messages with up to `n` non-root operations across all
-sections. Count each enter, change and leave once. A successful reservation
-covers the receiver's temporary allocations even on the first full check.
-Target storage, including record containers and application callbacks, is managed
-separately. Larger messages can grow the scratch during receive. Repeating a
-smaller reservation keeps its capacity. A reservation that returns an error
-leaves stream positions intact and can be retried. See section 6.2 of the [user guide](USER_GUIDE.md)
-for host allocation failure behavior in no-exceptions builds.
+The full check keeps its working storage in the cursor, so applying messages
+does not allocate once it has grown. A message's operations are counted by what
+its bytes can hold, so a message that declares more takes no more. A message,
+accepted or rejected, leaves at most 14 times its size; the most is left by a
+message of only leaves (a 24-byte checked operation and up to 32 bytes of
+duplicate index per 4-byte leave). `cursor.release_scratch()` returns that
+memory without clearing the stream. A cursor is not bound to a target: it takes
+its target at any address for each message (a replica moved by a growing
+`std::vector` while its cursor stays elsewhere, or an adapter made for each
+message). A full apply nested in another on the same cursor (started from a
+target callback) is refused with `XErrc::invalid_state` when
+`XBUFFER_SYNC_CHECKS` is on (the default without `NDEBUG`) and changes nothing.
 
 ### The target
 
