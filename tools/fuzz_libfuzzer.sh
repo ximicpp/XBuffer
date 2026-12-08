@@ -15,15 +15,15 @@
 #
 #   tools/fuzz_report.py --repo ximicpp/XOffsetDatastructure report \
 #     --findings-dir OUT --needs-json OUT/needs.json \
-#     --expect gcc16-diff,gcc16-replay,libfuzzer-v2_wire,libfuzzer-wire_schemas,libfuzzer-schema_evolution,libfuzzer-delta_sync,libfuzzer-shared_delta,libfuzzer-schema_family ...
+#     --expect gcc16-diff,gcc16-replay,libfuzzer-v2_wire,libfuzzer-wire_schemas,libfuzzer-schema_evolution,libfuzzer-delta_sync,libfuzzer-shared_delta,libfuzzer-schema_family,libfuzzer-id_index ...
 #
 # --inject is the drill: builds with XBUFFER_FUZZ_INJECT_CRASH=ON, runs an
 # XBUFFER-INJECT input on v2_wire (one finding expected) and keeps the corpus
 # out of the store.
 #
 # --backend fieldlist fuzzes the build clients use: C++20 with XBUFFER_RECORD
-# field lists instead of reflection (same compiler and sanitizers; targets
-# v2_wire and wire_schemas, schema evolution is server side). Its jobs are
+# field lists instead of reflection (same compiler and sanitizers; every
+# target but schema_evolution, which is server side). Its jobs are
 # libfuzzer-fieldlist-<target> under the needs key `libfuzzer-fieldlist`, its
 # corpus fieldlist-<target>.tar.gz (started from <target>.tar.gz), its notes
 # libfuzzer-fieldlist-meta.json.
@@ -55,8 +55,8 @@ if [ -z "$OUT" ] || ! [[ "$SECS" =~ ^[0-9]+$ ]] || [ "$SECS" -lt 10 ]; then
   echo "usage: $0 --out DIR [--seconds N>=10] [--corpus-dir DIR] [--targets a,b] [--backend reflection|fieldlist] [--inject]" >&2; exit 2
 fi
 case "$BACKEND" in
-  reflection) KNOWN='v2_wire wire_schemas schema_evolution delta_sync shared_delta schema_family' JOB=libfuzzer STD=26 ;;
-  fieldlist) KNOWN='v2_wire wire_schemas delta_sync shared_delta schema_family' JOB=libfuzzer-fieldlist STD=20 ;;
+  reflection) KNOWN='v2_wire wire_schemas schema_evolution delta_sync shared_delta schema_family id_index' JOB=libfuzzer STD=26 ;;
+  fieldlist) KNOWN='v2_wire wire_schemas delta_sync shared_delta schema_family id_index' JOB=libfuzzer-fieldlist STD=20 ;;
   *) echo "unknown backend '$BACKEND'" >&2; exit 2 ;;
 esac
 TARGETS=${TARGETS:-$KNOWN}
@@ -142,7 +142,7 @@ EOF
 chmod +x build/xo-native
 
 BUILD=build/$JOB
-BUILD_TARGETS="test_v2_fuzz fuzz_v2_wire fuzz_wire_schemas fuzz_wire_schemas_seeds fuzz_delta_sync fuzz_delta_sync_replay fuzz_shared_delta fuzz_shared_delta_replay fuzz_schema_family fuzz_schema_family_seeds"
+BUILD_TARGETS="test_v2_fuzz fuzz_v2_wire fuzz_wire_schemas fuzz_wire_schemas_seeds fuzz_delta_sync fuzz_delta_sync_replay fuzz_shared_delta fuzz_shared_delta_replay fuzz_schema_family fuzz_schema_family_seeds fuzz_id_index fuzz_id_index_replay"
 [ "$BACKEND" = reflection ] && BUILD_TARGETS="$BUILD_TARGETS fuzz_schema_evolution fuzz_schema_evolution_seeds"
 { "$CMAKE" -S . -B $BUILD -DCMAKE_BUILD_TYPE=Debug -DXBUFFER_CXX_STANDARD=$STD -DCMAKE_CXX_COMPILER="$P2996_ROOT/bin/clang++" \
     "-DCMAKE_CXX_FLAGS=-O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -ffile-prefix-map=$ROOT=/workspace" \
@@ -164,6 +164,7 @@ for T in $TARGETS; do
     delta_sync) $BIN/fuzz_delta_sync_replay --write-seeds "$W/seeds" > "$R/seeds.log" 2>&1 ;;
     shared_delta) $BIN/fuzz_shared_delta_replay --write-seeds "$W/seeds" > "$R/seeds.log" 2>&1 ;;
     schema_family) $BIN/fuzz_schema_family_seeds "$W/seeds" > "$R/seeds.log" 2>&1 ;;
+    id_index) $BIN/fuzz_id_index_replay --write-seeds "$W/seeds" > "$R/seeds.log" 2>&1 ;;
   esac
   SOURCE=none FROM=$STORE
   # A new field-list corpus starts from the reflection one (same wires).

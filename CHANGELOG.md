@@ -5,6 +5,13 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Docs (user guide sections 3, 3.2, 3.4, 3.5 and 5): a buffer on a movable slot, the default for
+  `create(n)`, also moves when a container operation through a proxy or an `edit()` entry needs more
+  room than the slot has, not only at `grow()`, reload and receive; the guide said container
+  operations never move it, so a `plain_root()` reference kept across them could dangle. Measured:
+  a `create(4096)` buffer given 20,000 `int64` `push_back` calls through `root()` moves 6 times;
+  `edit(f, expected_growth)` and `edit(f)` with more than half the slot used move it on entry.
+  `relocating()` starts in a reservation sized from its first content (64 KiB to 1 MiB), not 1 MiB.
 - Added (experimental, section 9 of the user guide): `XIdIndex::finder()` returns a lookup handle,
   `XIdIndex::Finder`, that takes the table's address, length and mask once for a run of lookups
   while the index does not change. Its `find(id, key_of)` answers as `find` does, without the length
