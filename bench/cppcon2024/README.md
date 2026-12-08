@@ -212,7 +212,7 @@ classic 2024 run [`results/2026-11-26-realistic/classic_summary.md`](results/202
 
 The other 2024 demo (`demo/xdemo.cpp`: one platform writes `data.bin`, another reads it and keeps
 modifying it) corresponds in 4.0 to `examples/demo.cpp`, `examples/helloworld.cpp` and the cross-device
-mesh demo. This directory's `character_demo.cpp` writes, modifies and reads back the same Character
+mesh demo (`demo/mesh`, archived on 2026-12-08: [ARCHIVED_EVIDENCE.md](../../docs/ARCHIVED_EVIDENCE.md)). This directory's `character_demo.cpp` writes, modifies and reads back the same Character
 (compiling needs only the library headers, C++20):
 
 ```sh

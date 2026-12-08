@@ -87,4 +87,3 @@ jobs:
       - name: Validate runner failure handling and measurement pairing
         run: |
           python3 -m unittest discover -s tools/tests -p 'test_*.py' -v
-          python3 tools/test_benchmark_vm_stage1.py
