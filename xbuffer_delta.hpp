@@ -2337,13 +2337,6 @@ namespace xbuffer {
                 return vok();
             }
 
-            template <typename T>
-            static XDeltaStats encode(XUntypedBuffer& xbuf, std::string& out, XDeltaBaseline& b, XDeltaOptions options) {
-                XDeltaStats stats{};
-                XBUFFER_VREQUIRE(encode_v<T>(xbuf, out, b, options, stats));
-                return stats;
-            }
-
             // Whether the buffer's touch log describes its content and holds
             // what was touched since the baseline's last delta from it (in its
             // list, or in stamps kept since then).
@@ -4442,20 +4435,9 @@ namespace xbuffer {
     template <typename T>
     XBUFFER_DETAIL_NOINLINE XDeltaStats XUntypedBuffer::save_delta_into_general(std::string& out, XDeltaBaseline& baseline,
                                                                          XDeltaOptions options) {
-        if (refuse_failed_emit(out)) return XDeltaStats{};
-        if (detail::DeltaAccess::has_pending(baseline)) [[unlikely]] return detail::DeltaAccess::take_pending(baseline, out);
-        T* root_ptr;
-        if (this->template root_is<T>()) [[likely]] {
-            // The root key is T's: the checks below hold (root<T>()).
-            root_ptr = detail::image_root<T>(*this);
-        } else {
-            require_typed_root_access("save_delta<T>(): unverified payload cannot be relabeled as verified");
-            require_schema_match<T>("save_delta<T>(): schema mismatch for requested root type");
-            root_ptr = detail::find_root<T>(*this);
-            if (!root_ptr) XBUFFER_THROW(XException(XErrc::no_root, "save_delta<T>(): no root object of requested type"));
-        }
-        ensure_hole_table(*root_ptr);
-        return detail::DeltaAccess::encode<T>(*this, out, baseline, options);
+        XDeltaStats stats{};
+        XBUFFER_VREQUIRE(save_delta_into_general_v<T>(out, baseline, options, stats));
+        return stats;
     }
 
     template <typename T>

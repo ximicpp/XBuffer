@@ -642,12 +642,7 @@ namespace xbuffer {
         /// Non-throwing save_compact_into (safe in -fno-exceptions builds).
         template <typename T>
         XStatus try_save_compact_into(std::string& out, XCompactOptions options = {}) {
-            return detail::try_v([&]() -> detail::vstatus {
-                XBUFFER_VTRY(refuse_failed_emit_v(out));
-                if (detail::VerifiedPathsAccess::try_save_compact_into<T>(*this, out, options.slack_div)) [[likely]]
-                    return detail::vok();
-                return save_compact_into_checked_v<T>(out, options);
-            });
+            return detail::try_v([&] { return compact_into_v<T>(out, options); });
         }
 
         // Composes a wire from parts: writes the wire save_compact_into would
@@ -663,26 +658,14 @@ namespace xbuffer {
         template <typename T, typename A0, typename... A>
         void save_compact_into(std::string& out, XCompactOptions options, const XAssign<A0>& first,
                                const XAssign<A>&... rest) {
-            if constexpr (detail::save_self_check) {
-                XBUFFER_VREQUIRE(save_compact_at_checked_v<false, T>(out, 0, options, first, rest...));
-            } else {
-                if (refuse_failed_emit(out)) return;
-                XBUFFER_VREQUIRE(save_composed_into_checked_v<T>(out, options, first, rest...));
-            }
+            XBUFFER_VREQUIRE(composed_into_v<T>(out, options, first, rest...));
         }
 
         /// Non-throwing composed save_compact_into (safe in -fno-exceptions builds).
         template <typename T, typename A0, typename... A>
         XStatus try_save_compact_into(std::string& out, XCompactOptions options, const XAssign<A0>& first,
                                       const XAssign<A>&... rest) {
-            return detail::try_v([&]() -> detail::vstatus {
-                if constexpr (detail::save_self_check) {
-                    return save_compact_at_checked_v<false, T>(out, 0, options, first, rest...);
-                } else {
-                    XBUFFER_VTRY(refuse_failed_emit_v(out));
-                    return save_composed_into_checked_v<T>(out, options, first, rest...);
-                }
-            });
+            return detail::try_v([&] { return composed_into_v<T>(out, options, first, rest...); });
         }
 
         /// Writes the compact wire save_compact_into would write (after the
@@ -749,12 +732,7 @@ namespace xbuffer {
         template <typename T>
         XResult<std::string> try_save_compact(XCompactOptions options = {}) {
             std::string out;
-            return detail::try_v_into(out, [&]() -> detail::vstatus {
-                XBUFFER_VTRY(refuse_failed_emit_v(out));
-                if (detail::VerifiedPathsAccess::try_save_compact_into<T>(*this, out, options.slack_div)) [[likely]]
-                    return detail::vok();
-                return save_compact_into_checked_v<T>(out, options);
-            });
+            return detail::try_v_into(out, [&] { return compact_into_v<T>(out, options); });
         }
 
         // If a host allocation failure (or an unverified load) left the free
@@ -944,6 +922,29 @@ namespace xbuffer {
             if (!detail::find_root<T>(*this))
                 XBUFFER_VFAIL(XException, XErrc::no_root, "save_compact<T>(): no root object of requested type");
             return detail::VerifiedPathsAccess::save_compact_into_v<T>(*this, out, options);
+        }
+
+        // save_compact_into as one receive-path call (the try_ forms).
+        template <typename T>
+        XBUFFER_DETAIL_INLINE detail::vstatus compact_into_v(std::string& out, XCompactOptions options) {
+            XBUFFER_VTRY(refuse_failed_emit_v(out));
+            if (detail::VerifiedPathsAccess::try_save_compact_into<T>(*this, out, options.slack_div)) [[likely]]
+                return detail::vok();
+            return save_compact_into_checked_v<T>(out, options);
+        }
+
+        // The composing save_compact_into; with XBUFFER_SAVE_SELF_CHECK it
+        // is save_compact_at at offset 0, which also refuses an output that
+        // meets an input.
+        template <typename T, typename A0, typename... A>
+        XBUFFER_DETAIL_INLINE detail::vstatus composed_into_v(std::string& out, XCompactOptions options,
+                                                              const XAssign<A0>& first, const XAssign<A>&... rest) {
+            if constexpr (detail::save_self_check) {
+                return save_compact_at_checked_v<false, T>(out, 0, options, first, rest...);
+            } else {
+                XBUFFER_VTRY(refuse_failed_emit_v(out));
+                return save_composed_into_checked_v<T>(out, options, first, rest...);
+            }
         }
 
         // The typed-root checks of save_compact<T>(), past the fast test.
@@ -1221,10 +1222,6 @@ namespace xbuffer {
         /// message it would have thrown (same buffer and cursor state).
         template <typename T>
         XStatus try_apply_delta_verified(XByteView delta, XDeltaCursor& cursor);
-
-    private:
-
-    public:
 
         /// Empties this buffer and constructs a fresh root of type T in it,
         /// reusing the mapping and owner registration; equivalent to
@@ -1642,9 +1639,7 @@ namespace xbuffer {
         }
 
         void require_typed_root_access(const char* message) const {
-            if (!typed_root_access_allowed_) {
-                XBUFFER_THROW(XException(XErrc::no_root, message));
-            }
+            XBUFFER_VREQUIRE(require_typed_root_access_v(message));
         }
 
         detail::vstatus require_typed_root_access_v(const char* message) const {
@@ -1678,9 +1673,7 @@ namespace xbuffer {
 
         template <typename T>
         void require_schema_match(const char* message) const {
-            if (this->root_named() && !matches_schema<T>()) {
-                XBUFFER_THROW(XException(XErrc::schema_mismatch, message));
-            }
+            XBUFFER_VREQUIRE(require_schema_match_v<T>(message));
         }
 
         template <typename T>

@@ -1144,14 +1144,8 @@ namespace xbuffer {
         }
         XBUFFER_DETAIL_INLINE bool emit_failed() const noexcept { return ctl_ && ctl_->sticky != XErrc::ok; }
         XBUFFER_DETAIL_NOINLINE bool refuse_failed_emit_slow(std::string& out) {
-            out.clear();
-            const std::string message = std::string("the buffer has a recorded failure (") +
-                to_string(ctl_->sticky) + "); it emits no wire until clear_error()";
-#if XBUFFER_NO_EXCEPTIONS
-            detail::fatal(ctl_->sticky, message.c_str());
-#else
-            throw XException(ctl_->sticky, message);
-#endif
+            XBUFFER_VREQUIRE(refuse_failed_emit_v_slow(out));
+            return true;
         }
         XBUFFER_DETAIL_INLINE detail::vstatus refuse_failed_emit_v(std::string& out) {
             if (!emit_failed()) [[likely]] return detail::vok();
