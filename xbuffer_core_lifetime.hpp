@@ -197,7 +197,7 @@ void restart_inline_heads(char* address) noexcept {
         OwningHeadBytes saved;
         std::memcpy(&saved, address, sizeof(saved));
         // XString::capacity_ is little-endian on every host
-        if constexpr (is_fixed_string_v<T>) saved.capacity = le32(saved.capacity);
+        if constexpr (host_big_endian && is_fixed_string_v<T>) saved.capacity = byteswap32(saved.capacity);
         auto* object = ::new (static_cast<void*>(address)) T;
         object->data_delta=saved.data_delta;
         object->size_=saved.size; object->capacity_=saved.capacity;
@@ -396,7 +396,7 @@ XBUFFER_DETAIL_INLINE void shift_rebase_inline_value(char* address, ShiftRun& ru
         std::memcpy(&data_delta, address, 4);
         std::memcpy(&size, address + 4, 4);
         std::memcpy(&capacity, address + 8, 4);
-        if constexpr (is_fixed_string_v<T>) capacity = le32(capacity);  // little-endian on every host
+        if constexpr (host_big_endian && is_fixed_string_v<T>) capacity = byteswap32(capacity);  // little-endian everywhere
         bool inline_bytes = false;
         if constexpr (is_fixed_string_v<T>) inline_bytes = (capacity & XString::inline_flag) != 0;
         // The checked sum comes first: with no call between the new head and
@@ -626,7 +626,7 @@ void subtree_fix_value(char* address) noexcept {
         std::memcpy(&data_delta, address, 4);
         std::memcpy(&size, address + 4, 4);
         std::memcpy(&capacity, address + 8, 4);
-        if constexpr (is_fixed_string_v<T>) capacity = le32(capacity);  // little-endian on every host
+        if constexpr (host_big_endian && is_fixed_string_v<T>) capacity = byteswap32(capacity);  // little-endian everywhere
         auto* object = ::new (static_cast<void*>(address)) T;
         object->data_delta = data_delta;
         object->size_ = size;

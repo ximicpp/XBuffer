@@ -146,7 +146,7 @@ namespace xbuffer {
         // Two u32 that lie one after the other at an 8-aligned offset, as the
         // u64 that reads both.
         constexpr std::uint64_t word_of(std::uint32_t first, std::uint32_t second) noexcept {
-            return host_big_endian ? (std::uint64_t(first) << 32) | second : (std::uint64_t(second) << 32) | first;
+            return host_big_endian ? (std::uint64_t(first) << 32) | second : std::uint64_t(first) | (std::uint64_t(second) << 32);
         }
         // The first k (1..7) bytes in memory of a u64, as a mask.
         constexpr std::uint64_t first_bytes_mask(std::size_t k) noexcept {
@@ -1280,7 +1280,8 @@ namespace xbuffer {
         std::uint32_t packed_low_word() const noexcept {
             std::uint32_t word;
             std::memcpy(&word, &packed_, sizeof(word));
-            return detail::le32(word);
+            if constexpr (detail::host_big_endian) word = detail::byteswap32(word);
+            return word;
         }
         std::uint16_t scope_marks() const noexcept {
             std::uint16_t marks;
