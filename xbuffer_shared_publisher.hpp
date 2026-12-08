@@ -1,14 +1,14 @@
 #ifndef XBUFFER_SHARED_PUBLISHER_HPP
 #define XBUFFER_SHARED_PUBLISHER_HPP
 
-// The server side of shared deltas: XSyncPublisher (the tick and its body
-// store), XSyncDirtyTable and XSyncImageTable, per-connection state
-// (XSyncConn hot, XSyncConnCold cold) and XSyncMessage (one message for one
-// connection). Each entity's body is written once per tick and copied into
-// every message that carries it; a keyed table sends each client the slot the
-// server gave it for the entity. Usage and the four contracts (checked under
-// XBUFFER_SYNC_CHECKS): docs/SHARED_DELTA.md. Clients do not need this
-// header. A publisher and its tables are used from one thread.
+// The server side of shared deltas: XSyncPublisher (tick and body store),
+// XSyncDirtyTable and XSyncImageTable, per-connection state (XSyncConn hot,
+// XSyncConnCold cold) and XSyncMessage (one message for one connection). Each
+// entity's body is written once per tick and copied into every message
+// carrying it; a keyed table sends each client the slot the server gave it.
+// Usage and the four contracts (checked under XBUFFER_SYNC_CHECKS):
+// docs/SHARED_DELTA.md. Clients do not need this header. One thread per
+// publisher.
 
 #include "xbuffer_shared_delta.hpp"
 
@@ -52,10 +52,9 @@ namespace xbuffer::xsync {
         constexpr std::uint32_t section(std::size_t n, unsigned table, XSyncKind kind) noexcept {
             return std::uint32_t(n) << 8 | std::uint32_t(table << 2 | unsigned(kind));
         }
-        // How the slow paths take the application's Src: a light view by value
-        // when it fits in registers on the platform ABI (2 pointers on SysV/ARM64,
-        // 1 pointer on Windows x64 MSVC), otherwise by reference to avoid stack
-        // copies and callee-saved XMM spills in hot dispatchers.
+        // How slow paths take the application's Src: by value when it fits in
+        // registers (2 pointers on SysV/ARM64, 1 on Windows x64), else by
+        // reference, avoiding stack copies and XMM spills in hot dispatchers.
         template <class S, class B = std::remove_cvref_t<S>>
 #if defined(_WIN64) && defined(_MSC_VER) && !defined(__clang__)
         using src_arg = std::conditional_t<std::is_trivially_copyable_v<B> && sizeof(B) <= sizeof(void*), B, std::remove_reference_t<S>&>;
@@ -134,14 +133,13 @@ namespace xbuffer::xsync {
         /// Whether a message of this tick has been started (no publish after that).
         bool dispatching() const noexcept { return phase_ == Phase::dispatching; }
         /// Experimental: whether a table's publication is interrupted: its
-        /// publish threw while reading the source or writing a body, and that
-        /// table's publish is retried or its publication abandoned before
-        /// anything else of the tick. false after a publish that threw while
-        /// its range was being copied: the table took nothing of it, the
-        /// source is unread and the publisher is ready; pass the range again,
-        /// in this tick or a later one. It describes the publication, not the
-        /// range of the call that threw: a retry that threw may not have
-        /// taken its range (see the dirty tables' publish).
+        /// publish threw reading the source or writing a body, and it must be
+        /// retried or abandoned before anything else of the tick. false after
+        /// a publish that threw while copying its range: the table took
+        /// nothing, the source is unread and the publisher is ready; pass the
+        /// range again, this tick or later. It describes the publication, not
+        /// the call: a retry that threw may not have taken its range (see
+        /// publish).
         bool interrupted() const noexcept { return phase_ == Phase::interrupted; }
         const XSyncOut& bodies() const noexcept { return bodies_; }
         std::size_t bytes() const noexcept { return bodies_.capacity(); }
@@ -193,10 +191,10 @@ namespace xbuffer::xsync {
 
     // ---- connections ---------------------------------------------------------------
 
-    /// The free slots of table K (with enters and leaves) in a connection's hot
-    /// part: a stack of Hot one-byte slots, the last freed taken first. Slots
-    /// that do not fit (the stack full, or a slot past 255) go to the cold
-    /// part's spill list; taking a slot never fails. Hot is tuning, not a limit.
+    /// The free slots of table K in a connection's hot part: a stack of Hot
+    /// one-byte slots, last freed first. Slots that do not fit (stack full, slot
+    /// past 255) spill to the cold part; taking a slot never fails. Hot is
+    /// tuning, not a limit.
     template <unsigned K, std::size_t Hot> struct XSyncFreeSlots {
         static_assert(K >= 1 && K < kSyncTables, "xsync: tables 1 to 63");
         static_assert(Hot >= 1 && Hot <= 255, "xsync: a hot stack has 1 to 255 slots");
@@ -206,10 +204,10 @@ namespace xbuffer::xsync {
 
     template <class... F> struct XSyncConnCold;
 
-    /// A connection's hot part: the message version and, for each table with
-    /// enters and leaves, its free-slot stack. Messages touch it in three
-    /// places: a prefetch at construction, enters (slots taken) and finish()
-    /// (slots given back, version). Aligned to its size (64 or 128 bytes).
+    /// A connection's hot part: the message version and each enter/leave
+    /// table's free-slot stack. Messages touch it at construction
+    /// (prefetch), enters and finish(). Aligned to its size (64 or
+    /// 128 bytes).
     template <class... F>
     struct alignas(sd_detail::conn_bytes<F...>() <= 64 ? 64 : 128) XSyncConn {
         static constexpr std::size_t keyed = sizeof...(F);
@@ -285,10 +283,10 @@ namespace xbuffer::xsync {
 
     // ---- message ---------------------------------------------------------------------
 
-    /// One message for one connection, built in out: the head and the root
-    /// record at construction, the tables' sections, then finish(). Its
-    /// members are forced inline and its address never leaves the caller, so
-    /// its cursor stays in registers.
+    /// One message for one connection, built in out: head and root at
+    /// construction, the sections, then finish(). Members are forced inline
+    /// and its address never leaves the caller, so its cursor stays in
+    /// registers.
     template <class Conn>
     class XSyncMessage {
     public:
@@ -506,11 +504,9 @@ namespace xbuffer::xsync {
         };
     }
 
-    /// Entities with enters and leaves whose changes the application marks
-    /// member by member (a dirty bit per member of T, declaration order). The
-    /// images (what every holder has) are the application's: Src gives them.
-    /// An entry per index (dense): two bodies, the dirty bits not yet used,
-    /// and the number of connections holding the entity.
+    /// Entities with enters and leaves whose changes the application marks per member (a dirty bit per member of
+    /// T, declaration order). The images (what every holder has) are the application's, given by Src. One entry
+    /// per index: two bodies, unused dirty bits, and the number of connections holding the entity.
     ///
     /// Src:
     ///   std::uint64_t dirty(std::uint32_t i);              this tick's dirty bits of entity i
@@ -518,15 +514,10 @@ namespace xbuffer::xsync {
     ///   void load(std::uint32_t i, T& image, std::uint64_t mask);   copies the members in mask in
     ///   (optional) T* images();                            the images as one array (publish prefetches them)
     ///
-    /// ChangeOp tunes the inline change-body copy. EnterOp is the room an
-    /// enter section reserves per op before it falls back to growth.
-    ///
-    /// State per entity and tick: the first use (publish, for entities held;
-    /// else the tick's first enter) takes the dirty bits.
-    /// Bits of earlier ticks that no first use took mean nobody held the
-    /// entity then: the image catches up and no body is written. Otherwise
-    /// the members in this tick's bits are loaded and their change body is
-    /// written once for every holder.
+    /// ChangeOp tunes the inline change-body copy; EnterOp is the room an enter section reserves per op before
+    /// growing. Per entity and tick the first use (publish for held entities, else the first enter) takes the
+    /// dirty bits. Earlier bits nobody took mean nobody held it: the image catches up, no body is written.
+    /// Otherwise this tick's members are loaded and one change body is written for every holder.
     template <unsigned K, class T, std::size_t ChangeOp = 256, std::size_t EnterOp = 1024>
     class XSyncDirtyTable {
         template <unsigned, class, std::size_t, std::size_t> friend class XSyncTrackedDirtyTable;
@@ -543,10 +534,10 @@ namespace xbuffer::xsync {
             // Cold group (publish / fill only).
             std::uint64_t now = 0, old = 0;          // bits of tick ptick; bits of earlier ticks no first use took
             std::uint32_t ptick = kSyncNever;        // the tick of now (its bits taken from the source)
-            // kOwed: an abandoned publication left now and old owed to the
+            // kOwed: an abandoned publication left now and old owed to
             // holders; kLast: the entity's own work threw, so the next publish
-            // does it last; kThrew: it threw on an attempt of this batch
-            // (kListing, kListed: abandon_publication is listing it).
+            // does it last; kThrew: it threw in this batch (kListing, kListed:
+            // being listed by abandon_publication).
             std::uint8_t owed = 0;
 #if XBUFFER_SYNC_CHECKS
             // h0 excludes identified departures before delivery. A slot is counted once in sent.
@@ -576,46 +567,36 @@ namespace xbuffer::xsync {
         }
         std::int32_t holders(std::uint32_t i) const noexcept { return e_[i].hold; }
 
-        /// Once per tick, before its first message (contract 1): the dirty
-        /// bits of every index in changed are taken, and every changed entity
-        /// some connection holds is loaded and encoded (once, for all of them).
-        /// Three passes, so the misses of different entities overlap. If it
-        /// throws, pub.interrupted() tells the two cases apart. true: a
-        /// source read or a body allocation threw; call publish again (the
-        /// pending indices go first) or abandon_publication(pub). false: the
-        /// copy of the range threw (std::bad_alloc, or the range's own
-        /// iteration); the table took nothing of it, the source is unread,
-        /// the publisher is ready, and the range is passed again, in this
-        /// tick or a later one. A call made with no publication pending took
-        /// its range when it returns, or throws with pub.interrupted() true.
-        /// A retry took its range when it returns; after a retry that threw
-        /// it is not known (the pending indices go first, and a throw there
-        /// leaves the range untaken), so the range is passed again with the
-        /// table's next call: the next retry, or after abandon_publication the
-        /// next publish (the carried list does not hold it). Keep a range
-        /// until publish returns; passing it again is always allowed.
+        /// Once per tick, before its first message (contract 1): takes the
+        /// dirty bits of every index in changed and loads and encodes each held
+        /// changed entity once for all holders, in three passes so misses
+        /// overlap. If it throws, pub.interrupted() says which case. true: a
+        /// source read or body allocation threw; call publish again (pending
+        /// indices first) or abandon_publication(pub). false: copying the range
+        /// threw (bad_alloc or the range's own iteration); nothing was taken,
+        /// the publisher is ready, pass the range again, this tick or later. A
+        /// call with no publication pending took its range when it returns, or
+        /// throws with interrupted() true. A retry took its range when it
+        /// returns; after a retry that threw it is not known, so pass the range
+        /// again with the table's next call (the next retry, or the next
+        /// publish after abandon_publication). Keep a range until publish
+        /// returns; passing it again is always allowed.
         template <class Range, class Src> void publish(XSyncPublisher& pub, const Range& changed, Src&& src) {
             publish_batch(pub, changed, src, nullptr);
         }
 
-        /// After this table's publish threw (a source read or a body
-        /// allocation: pub.interrupted() is true) and is not to be retried
-        /// this tick: entities an earlier attempt captured keep their bodies
-        /// and go out this tick as usual;
-        /// every other entity of the batch is carried, its taken dirty bits
-        /// owed to the connections that hold it, and the table's next publish
-        /// sends it without the caller listing it again. That publish takes
-        /// first the carried entities whose own work did not throw, then its
-        /// range, then, one by one with their dirty read and body, the
-        /// entities whose own work threw (an entity in both is done once), so
-        /// an entity that keeps failing delays no other. A carried entity
-        /// leaves the list once its dirty bits are taken and nobody holds it.
-        /// The publisher is ready again: this tick's messages, begin_tick and
-        /// other tables work. Returns the carried indices for logging, the
-        /// entity whose work threw last; valid until this table's next
-        /// publish or resize. After a publish that threw while copying its
-        /// range (pub.interrupted() is false) there is nothing to abandon:
-        /// invalid_state.
+        /// After this table's publish threw (interrupted() true) and is not
+        /// to be retried this tick: entities already captured keep their
+        /// bodies and go out this tick; every other entity of the batch is
+        /// carried, its taken dirty bits owed to its holders, and the next
+        /// publish sends it unlisted. That publish takes the carried entities
+        /// whose own work did not throw, then its range, then one by one the
+        /// entities whose work threw (each once), so a failing entity delays
+        /// no other. A carried entity leaves the list once its bits are taken
+        /// and nobody holds it. The publisher is ready again. Returns the
+        /// carried indices (the one that threw last), valid until the next
+        /// publish or resize. After a publish that threw copying its range
+        /// (interrupted() false) there is nothing to abandon: invalid_state.
         std::span<const std::uint32_t> abandon_publication(XSyncPublisher& pub) {
             if (pub.phase_ != XSyncPublisher::Phase::interrupted || pending_.empty() || pub.pending_batch_ != pending_.data())
                 sd_detail::sync_fail("xsync: abandon_publication needs this table's interrupted publication");
@@ -774,10 +755,9 @@ namespace xbuffer::xsync {
         }
 
         /// An enter section: each entity at index enters the client's view
-        /// with its whole body (written once per tick, on first use), at a
-        /// free slot; out(r, slot) gets the slot the r-th one takes (store it
-        /// with the application's record, contract 4). Each entity has one
-        /// holder more.
+        /// with its whole body (written once per tick) at a free slot; out(r,
+        /// slot) gets the r-th one's slot (store it with the record, contract
+        /// 4). Each entity gains a holder.
         template <class Msg, class Src, class Out>
         XBUFFER_DETAIL_INLINE void enters(Msg& m, Src&& src, std::span<const std::int32_t> index, Out&& out) {
             constexpr std::size_t J = Msg::conn_type::template index<K>;
@@ -1082,11 +1062,10 @@ namespace xbuffer::xsync {
 
     /// Entries by id, the id the index (0 to size - 1).
     struct XSyncDense {};
-    /// Entries in a ring of a power-of-two size, at id & (size - 1), for ids
-    /// that only grow (entities with similar lives): the image's member Id
-    /// says which id an entry holds. When a live entity holds the place an id
-    /// wants, the ring doubles; a holder whose id is below Src::min_live()
-    /// has left the world and its place is reused.
+    /// Entries in a power-of-two ring at id & (size - 1), for ids that only
+    /// grow; the image's member Id says which id an entry holds. A live
+    /// entity in an id's place doubles the ring; a holder below
+    /// Src::min_live() has left and its place is reused.
     template <auto Id> struct XSyncRing {};
 
     namespace sd_detail {
@@ -1098,20 +1077,16 @@ namespace xbuffer::xsync {
         constexpr std::size_t round16(std::size_t n) noexcept { return (n + 15) & ~std::size_t(15); }
     } // namespace sd_detail
 
-    /// Plain records (no containers) compared whole: the image every holder
-    /// has sits in the entry, and the tick's first use of an entity compares
-    /// it with the record Src loads and writes the members that differ. An
-    /// entity nobody uses in a tick keeps its old image; the next use catches
-    /// up in one comparison (so every holder must get every body: contract 2).
-    ///
-    /// Keyed (enters and leaves, slots from the connection) or not (a fixed
-    /// table: changes, and enters in key messages; ops carry the id).
-    /// Index is XSyncDense (the ref is the id) or XSyncRing<&T::id> (growing,
-    /// nearby ids). Align is the entry's alignment (64 fits one cache line).
-    ///
-    /// Src provides load(ref, record). For a ring index, id(ref) maps an
-    /// application handle to a uint32_t id and min_live() gives the lowest id
-    /// in the world (asked at most once per tick).
+    /// Plain records (no containers) compared whole: every holder's image sits
+    /// in the entry, and the tick's first use compares it with the record Src
+    /// loads and writes the differing members. An unused entity keeps its old
+    /// image and the next use catches up in one comparison (so every holder
+    /// must get every body: contract 2). Keyed (enters and leaves, slots from
+    /// the connection) or not (a fixed table; ops carry the id). Index is
+    /// XSyncDense (the ref is the id) or XSyncRing<&T::id> (growing, nearby
+    /// ids); Align is the entry's alignment (64: one cache line). Src provides
+    /// load(ref, record); for a ring, id(ref) and min_live() (asked at most
+    /// once per tick).
     template <unsigned K, class T, class Index, bool Keyed, std::size_t Align = alignof(T)>
     class XSyncImageTable {
         static_assert(K >= 1 && K < kSyncTables, "xsync: tables 1 to 63");
@@ -1188,10 +1163,10 @@ namespace xbuffer::xsync {
             Entry* es = e_.data();
             std::size_t mk = e_.size() - 1;
             std::uint32_t k = 0;
-            // The sections of this table keep few values live (bodies read per
-            // op, no list prefetch): they inline into the caller's send, and one
-            // more live value here moves the caller's own pointers to the stack
-            // (GCC: about 13 more loads and stores per message, peace delta).
+            // These sections keep few values live (bodies read per op, no list
+            // prefetch): they inline into the caller's send, and one more live
+            // value moves the caller's pointers to the stack (GCC: about 13 more
+            // loads and stores per message, peace delta).
             for (std::size_t r = 0; r < n; ++r) {
                 const std::uint32_t rr = std::uint32_t(rf[r]);
                 Entry* e = find(es, mk, rr, tick, *m.pub_, src);

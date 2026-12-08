@@ -1,10 +1,10 @@
 #ifndef XBUFFER_WIRE_HPP
 #define XBUFFER_WIRE_HPP
 
-// The wire: its header and extent table, the emission forms, the save and
-// delta options, and validation of a received wire against its type. Part
-// of xbuffer.hpp; include that header. Format: docs/WIRE_FORMAT.md;
-// what validation guarantees: docs/V2_THREAT_MODEL.md.
+// The wire: header and extent table, emission forms, save and delta
+// options, and validation of a received wire against its type. Part of
+// xbuffer.hpp; include that. Format: docs/WIRE_FORMAT.md; guarantees:
+// docs/V2_THREAT_MODEL.md.
 
 #include "xbuffer_containers.hpp"
 
@@ -66,10 +66,10 @@ namespace xbuffer {
         template <typename T>
         inline constexpr bool is_xoptional_v = is_xoptional<std::remove_cv_t<T>>::value;
 
-        // A record whose wire signature names what its fields do not show
-        // (a hash table's hash function): T::xbuffer_signature_tag, a string
-        // literal, goes before the record's signature, so a record with
-        // another tag is another type (contrib/trading/xbuffer_id_index.hpp).
+        // A record whose signature names what its fields do not show (a hash
+        // table's hash function): T::xbuffer_signature_tag, a string literal,
+        // goes before its signature, so another tag is another type
+        // (contrib/trading/xbuffer_id_index.hpp).
         template <typename T>
         concept has_signature_tag = requires { T::xbuffer_signature_tag; };
 
@@ -110,21 +110,17 @@ namespace xbuffer {
             return reflected_members_wire_admitted_impl<T>();
         }
 
-        // Natural layout: each member at the first offset after the one before
-        // it that the member type's alignment allows, and the size the members'
-        // end rounded up to the record's alignment (an empty record: its
-        // alignment). Every 64-bit little-endian ABI the library supports
-        // (x86-64 System V and Windows, AArch64 Linux, Android and Apple) lays
-        // out such a record of admitted members the same way, so a wire type
-        // that compiles has one layout on every peer. #pragma pack, /Zp,
-        // -fpack-struct, alignas on a member, [[no_unique_address]] and an
-        // unnamed bit-field each move a member or change the size, and
-        // compilers or flags disagree about them, so a record with any of them
-        // is not admitted. alignas on the record itself (at most 8) is standard
-        // and is kept: it only raises the alignment and the rounded size.
-        // False only when T's field list does not name every member in
-        // order (XBUFFER_RECORD reports that; the layout check would then
-        // fail too and only repeat it with a misleading reason).
+        // Natural layout: each member at the first offset its alignment allows
+        // after the one before, the size rounded up to the record's alignment
+        // (empty: its alignment). Every supported 64-bit little-endian ABI
+        // (x86-64 System V and Windows, AArch64 Linux, Android, Apple) lays out
+        // such a record the same way, so a wire type that compiles has one
+        // layout on every peer. #pragma pack, /Zp, -fpack-struct, member
+        // alignas, [[no_unique_address]] and unnamed bit-fields move members,
+        // and compilers disagree about them, so they are not admitted; alignas
+        // on the record (at most 8) only raises alignment and size and is kept.
+        // False only when the field list does not name every member in order
+        // (XBUFFER_RECORD reports that better).
         template <typename T>
         consteval bool field_list_complete() {
 #if !XBUFFER_SCHEMA_REFLECTION
@@ -165,12 +161,11 @@ namespace xbuffer {
         template <typename E>
         inline constexpr bool is_empty_std_array_v<std::array<E, 0>> = true;
 
-        // A function template rather than a lambda in the static member's
-        // initializer: MSVC instantiates the discarded if-constexpr branches of
-        // a non-generic lambda (C2825 on CleanT::key_type for CleanT = char).
-        // An XVariant alternative: admitted, and every byte pattern valid (no
-        // container or bool at any depth), so no walk needs the index. A
-        // reserve (XVariantSpare) is only room.
+        // A function template, not a lambda in the static member's initializer:
+        // MSVC instantiates discarded if-constexpr branches of a non-generic
+        // lambda (C2825). An XVariant alternative is admitted and valid for
+        // every byte pattern (no container or bool at any depth), so no walk
+        // needs the index; XVariantSpare is room.
         template <typename A>
         consteval bool xvariant_alternative_admitted() {
             if constexpr (is_xvariant_spare_v<A>) return true;
@@ -240,13 +235,12 @@ namespace xbuffer {
             XBUFFER_VFAIL(XException, XErrc::invalid_payload, what);
         }
 
-        // Retained validation words of one long-lived reload buffer: the
-        // bitmaps of payloads above WireGranuleIndex::inline_extent reuse
-        // them message after message instead of a fresh host block. They grow
-        // to the largest payload validated and are released with the buffer
-        // that owns them (or by XUntypedBuffer::release_reload_scratch()). The
-        // validator clears every word it reads, exactly as on fresh memory,
-        // and the words never reach the payload or the wire.
+        // Retained validation words of a long-lived reload buffer: bitmaps of
+        // payloads above inline_extent reuse them instead of a fresh host
+        // block. They grow to the largest payload validated and go with the
+        // buffer (or release_reload_scratch()). The validator clears every
+        // word it reads, as on fresh memory; they never reach the payload or
+        // wire.
         class WireValidationScratch {
         public:
             WireValidationScratch() = default;
@@ -273,20 +267,16 @@ namespace xbuffer {
             std::size_t capacity_ = 0;
         };
 
-        // Validation index: one bit per 8-byte granule of the payload, one
-        // bitmap for live blocks and one for holes. Every range the validator
-        // registers is granule aligned: a block is 8-byte aligned with its
-        // length rounded up to 8 (register_allocation), and the arena header
-        // and every hole are multiples of 8 at multiples of 8. A granule bit
-        // therefore records exactly the byte membership that a byte index
-        // would, and every overlap, coverage and gap answer is the same.
+        // Validation index: one bit per 8-byte granule, one bitmap for live
+        // blocks and one for holes. Every registered range is granule aligned
+        // (blocks 8-aligned with 8-rounded length, header and holes multiples
+        // of 8), so a granule bit records exactly what a byte index would.
         //
-        // Payloads up to inline_extent use words inside the index (no host
-        // memory). Larger ones use a reload buffer's retained words or one
-        // block from the upstream resource, returned when the index dies.
-        // The size follows the payload extent, which the caller has already
-        // bounded by its maximum capacity, never a wire count. Both bitmaps
-        // are cleared once, on the first registration.
+        // Payloads up to inline_extent use words inside the index; larger
+        // ones a reload buffer's retained words or one upstream block,
+        // returned when the index dies. Size follows the payload extent,
+        // already bounded by the maximum capacity, never a wire count. Both
+        // bitmaps are cleared once, on the first registration.
         class WireGranuleIndex {
         public:
             static constexpr std::size_t inline_words = 64;              // per bitmap
@@ -377,10 +367,9 @@ namespace xbuffer {
                 return true;
             }
 
-            // [g0, g1) nonempty, g1 <= granules(). 0 none, 1 live, 2 free. A
-            // live hit anywhere in the range wins over a free hit (a free
-            // region's check). One word inline, more out of line (the callers
-            // stay small).
+            // [g0, g1) nonempty, g1 <= granules(). 0 none, 1 live, 2 free; a
+            // live hit wins (a free region's check). One word inline, more
+            // out of line.
             XBUFFER_DETAIL_INLINE unsigned overlap(std::size_t g0, std::size_t g1) noexcept {
                 std::uint64_t* const fbits = ensure_free();
                 const auto w0 = g0 / 64u, w1 = (g1 - 1u) / 64u;
@@ -391,10 +380,9 @@ namespace xbuffer {
                 }
                 return overlap_words(g0, g1);
             }
-            // True when a granule of [g0, g1) (nonempty, g1 <= granules()) is
-            // live. A live block is checked against the live blocks only: the
-            // free regions are registered after every live block, each checked
-            // against both (verify_structural_wire_graph_with).
+            // True when a granule of [g0, g1) is live. A live block is checked
+            // against live blocks only: free regions are registered after
+            // every live block, each checked against both.
             XBUFFER_DETAIL_INLINE bool live_hit(std::size_t g0, std::size_t g1) const noexcept {
                 const auto w0 = g0 / 64u, w1 = (g1 - 1u) / 64u;
                 if (w0 == w1) [[likely]]
@@ -504,13 +492,11 @@ namespace xbuffer {
         }
 
 #if defined(XBUFFER_VALIDATION_LAYOUT_STATS)
-        // Diagnostic build only: layout classes, per root type, of the wires
-        // that pass verified validation, printed to stderr at exit.
-        // canonical: the cursor path validated the whole graph. ascending:
-        // live blocks in visiting order at rising offsets, with holes between
-        // them. out_of_order: some block starts below the end of the previous
-        // one (first_offset_sum adds the payload offset of the first such
-        // block, out_of_order_blocks counts them all).
+        // Diagnostic build only: per root type, layout classes of wires that
+        // pass, printed to stderr at exit. canonical: the cursor path
+        // validated the whole graph; ascending: blocks at rising offsets with
+        // holes between; out_of_order: a block starts below the previous end
+        // (first_offset_sum, out_of_order_blocks).
         struct WireLayoutStats {
             const char* type = nullptr;
             WireLayoutStats* next = nullptr;
@@ -557,12 +543,11 @@ namespace xbuffer {
             XMemoryResource* upstream = default_wire_upstream();
             WireValidationScratch* retained = nullptr;
             // Cursor path: while no hole is registered and every live block
-            // starts where the previous one ended (canonical preorder), the
-            // live set is exactly [0, cursor) and no bitmap is touched. At the
-            // first block elsewhere, or the first hole, the live bitmap is set
-            // to [0, cursor) (the state the bitmaps would have reached) and
-            // validation continues on the bitmaps, so accept/reject and the
-            // first error are unchanged. no_cursor: bitmaps only.
+            // starts where the previous ended (canonical preorder), the live
+            // set is [0, cursor) and no bitmap is touched. At the first block
+            // elsewhere or the first hole the live bitmap is set to [0,
+            // cursor) and validation continues on the bitmaps, with the same
+            // result and first error. no_cursor: bitmaps only.
             std::size_t cursor = wire_validation_cursor ? 0 : no_cursor;
             WireGranuleIndex granules{};
 #if defined(XBUFFER_VALIDATION_LAYOUT_STATS)
@@ -610,12 +595,11 @@ namespace xbuffer {
 
         vstatus register_owned_general(std::size_t begin, std::size_t bytes, WireValidationContext& ctx);
 
-        // Registers granules [begin, begin + bytes) of a range that is already
-        // known to lie in the payload on 8-byte granules (bytes >= 8).
-        // Canonical preorder hits the 3-instruction cursor path; non-canonical
-        // single-word spans hit the inline single-pass bitmap check+mark without
-        // an out-of-line call; multi-word spans and first transition go to
-        // register_owned_general (which handles 2-word crossings directly).
+        // Registers granules [begin, begin + bytes) of a range known to lie in
+        // the payload on granules (bytes >= 8). Canonical preorder takes the
+        // 3-instruction cursor path, non-canonical single-word spans the inline
+        // bitmap check and mark, multi-word spans and the first transition
+        // register_owned_general.
         XBUFFER_DETAIL_INLINE vstatus register_owned_granules(std::size_t begin, std::size_t bytes,
                                                                  WireValidationContext& ctx) {
 #if defined(XBUFFER_VALIDATION_LAYOUT_STATS)
@@ -712,13 +696,12 @@ namespace xbuffer {
             return validate_storage_range(ptr, 1, 1, ctx, "wire validation: relative pointer out of bounds");
         }
 
-        // One check for a head's out-of-line block: data_delta resolves to an
-        // 8-byte aligned address with [data, data + block) inside the payload
-        // (block >= 1 is the head's 8-rounded extent). When it holds, every
-        // check of the full sequence (checked_relative, the payload range,
-        // register_allocation's block range) passes, so the block is
-        // registered directly; otherwise `data` is nullptr and the caller runs
-        // that sequence, which rejects with its own first error.
+        // One check for a head's block: data_delta resolves to an 8-aligned
+        // address with [data, data + block) in the payload. When it holds,
+        // every check of the full sequence (checked_relative, payload range,
+        // register_allocation) passes and the block is registered directly;
+        // otherwise `data` is nullptr and the caller runs that sequence, which
+        // reports its own first error.
         XBUFFER_DETAIL_INLINE vstatus checked_block(const std::int32_t& delta, std::size_t block,
                                                        WireValidationContext& ctx, const char*& data) {
             const auto address = static_cast<std::uintptr_t>(
@@ -768,11 +751,10 @@ namespace xbuffer {
         // the image.
         inline vstatus register_wire_holes(const void* holes, std::size_t count,
                                            WireValidationContext& ctx) {
-            // A valid entry is a nonempty range on 8-byte granules inside the
-            // payload, so register_free_range's own checks would pass: each
-            // hole goes to the bitmaps directly, with its errors in its order.
-            // The bitmaps are prepared after the first entry's check (an
-            // invalid first entry is rejected with no host words taken).
+            // A valid entry is a nonempty granule range inside the payload, so
+            // each hole goes to the bitmaps directly, errors in order. The
+            // bitmaps are prepared after the first entry's check (an invalid
+            // first entry takes no host words).
             const auto used = static_cast<std::uint64_t>(ctx.end - ctx.base);
             const auto entry = [&](std::size_t i, XBufferCore::WireHole& hole) {
                 std::memcpy(&hole, static_cast<const char*>(holes) + i * sizeof(hole), sizeof(hole));
@@ -794,16 +776,14 @@ namespace xbuffer {
             XBUFFER_VFAIL(XException, XErrc::invalid_payload, std::string(who) + ": invalid free blocks");
         }
 
-        // The full check of a loaded image's free state, after the graph
-        // walk registered the live blocks, each region registered in ctx's
-        // bitmaps as the walk reaches it: the directory and every stack hold
-        // what the allocator relies on (at least two entries, blocks inside
-        // the image, aligned, each stack of one size, the sizes ascending,
-        // the unused entries unused, a second word of zero in every free
-        // block, the free bytes the header names), and no region overlaps a
-        // live block or another region (a stack that loops comes back to a
-        // marked block, so every walk ends). The coverage check then requires
-        // that they tile the image with the live blocks.
+        // The full check of a loaded image's free state after the walk
+        // registered the live blocks: the directory and every stack hold what
+        // the allocator relies on (at least two entries, blocks inside and
+        // aligned, one size per stack, sizes ascending, unused entries
+        // unused, a zero second word in every free block, the header's free
+        // bytes), and no region overlaps a live block or another region (a
+        // looping stack meets a marked block, so every walk ends). Coverage
+        // then requires they tile the image with the live blocks.
         XBUFFER_DETAIL_NOINLINE inline vstatus register_inband_free_regions_slow(
             const XBufferCore& xbuf, WireValidationContext& ctx, const char* who) {
             const auto* const sm = xbuf.arena();
@@ -1006,13 +986,12 @@ namespace xbuffer {
         }
 
         // A member, array element or vector element. Without exceptions the
-        // reject paths return a status instead of ending in a noreturn call,
-        // and Clang then kept a record element's check out of the element
-        // loop (a call per element: P2996 Clang, the demo's ViewSnapshot,
-        // 1.2x to 1.45x the instructions of a full check). There a record
-        // element's members are checked in the loop (validate_record, forced
-        // inline; a vector member is still a call, so a record that holds a
-        // vector of itself ends the inlining).
+        // reject paths return a status, and Clang then kept a record
+        // element's check out of the element loop (a call per element: P2996
+        // Clang, demo ViewSnapshot, 1.2x to 1.45x the instructions of a full
+        // check). So a record element's members are checked in the loop
+        // (validate_record, forced inline; a vector member is still a call,
+        // ending recursion).
         template <typename T>
         XBUFFER_DETAIL_INLINE vstatus validate_wire_element(const T& value, WireValidationContext& ctx) {
 #if XBUFFER_NO_EXCEPTIONS
@@ -1220,11 +1199,11 @@ namespace xbuffer {
             if (used > xbuf.get_size())
                 return wire_reject("wire validation: payload extent out of bounds");
             const char* validated_end = static_cast<const char*>(xbuf.get_address()) + used;
-            // Default-initialized, then assigned: the granule index's inline
-            // words are written by prepare() before any read. GCC 16 zeroes
-            // the whole 1 KiB context for an aggregate initializer, with or
-            // without [[indeterminate]], and for a default-initialized one
-            // without the attribute.
+            // Default-initialized, then assigned: prepare() writes the
+            // index's inline words before any read. GCC 16 zeroes the whole
+            // 1 KiB context for an aggregate initializer (with or without
+            // [[indeterminate]]) and for a default-initialized one without
+            // the attribute.
 #if defined(__APPLE__) && defined(__clang__)
             // Initialize the supplied resource directly rather than looking up
             // the default and immediately replacing it.
@@ -1321,9 +1300,9 @@ namespace xbuffer {
         template <typename K, typename V> struct is_owning_head<XMap<K, V>> : std::true_type {};
 
         // Whether default_construct<T> passes its allocator to anything that
-        // reads it: a custom lifetime policy, or a constructor taking the
-        // allocator other than a head's (which ignores it). Aggregates built
-        // member by member read it when a base or member does.
+        // reads it: a custom lifetime policy, or a non-head constructor
+        // taking the allocator. Aggregates read it when a base or member
+        // does.
         template <typename T, std::size_t... B, std::size_t... M>
         consteval bool default_construct_reads_binding_parts(std::index_sequence<B...>, std::index_sequence<M...>) {
             return (false || ... || default_construct_reads_binding<schema::base_t<T, B>>()) ||
@@ -1347,10 +1326,9 @@ namespace xbuffer {
             }
         }
 
-        // MV: for a string head, or a vector head whose elements are trivially
-        // copyable, the generic function evaluates exactly one containment
-        // test (no recursion); this is that test, inline. Every other type
-        // calls the generic function, so results are identical for all T.
+        // For a string head, or a vector head of trivially copyable elements,
+        // the generic function evaluates one containment test (no recursion);
+        // this is that test, inline. Other types call the generic function.
         template <typename T>
         XBUFFER_DETAIL_INLINE bool move_assignment_owns_address_fast(
                 const T& value, const void* address) noexcept {
@@ -1483,17 +1461,17 @@ namespace xbuffer {
         }
     } // namespace fixed_detail
 
-    // Customization is opt-in only. It must explicitly begin the COMPLETE T
-    // lifetime at a dead destination, transfer/rebase all inline ownership
-    // heads without allocating, and empty source ownership before destruction.
-    // Both slots belong to the same bounded arena. Nothrow syntax is checked;
-    // the semantic lifetime/ownership obligations remain the author's contract.
+    // Opt-in customization. It must begin the COMPLETE T lifetime at a dead
+    // destination, transfer or rebase all inline ownership heads without
+    // allocating, and empty source ownership before destruction; both slots are
+    // in one arena. Nothrow syntax is checked; the rest is the author's
+    // contract.
     template<class T> struct StableEraseRelocator { static constexpr bool enabled = false; };
     // Explicit SOURCE contract, not a reflection guess: T has only ordinary
     // non-overlapping members, no [[no_unique_address]], union or bases. The
-    // mechanical gate also requires aggregate/implicit/standard layout, no
-    // bases/bit-fields and recursive support. Do not specialize for a type
-    // whose source layout has not been audited against these obligations.
+    // mechanical gate also requires aggregate/standard layout, no bit-fields
+    // and recursive support. Specialize only for a type audited against
+    // these.
     template<class T> struct StableEraseOrdinaryMembers : std::false_type {};
     template<std::size_t N> struct StableEraseOrdinaryMembers<XSpare<N>> : std::true_type {};
     template<class T> struct StableEraseOrdinaryMembers<XOptional<T>> : std::true_type {};
@@ -1532,13 +1510,12 @@ namespace xbuffer {
     namespace fixed_detail {
         // [class.prop]: an aggregate whose destructor is not user-provided is
         // implicit-lifetime, even when that destructor is nontrivial because a
-        // member owns storage. This independent standard branch does not
-        // specialize std traits or alter V1/K0 admission. The fixed
-        // SDK's std trait is not used as a necessary condition for this branch.
-        // Without std::is_implicit_lifetime (C++23) or the compiler's builtin
-        // (C++20 on GCC 13, Clang 18): scalars, arrays, and classes with a
-        // trivial destructor and a trivial default, copy or move constructor.
-        // Callers handle aggregates with an implicit nontrivial destructor.
+        // member owns storage. This branch does not specialize std traits or
+        // alter V1/K0 admission. Without std::is_implicit_lifetime (C++23) or
+        // the builtin (C++20 on GCC 13, Clang 18): scalars, arrays, and classes
+        // with a trivial destructor and a trivial default, copy or move
+        // constructor. Callers handle aggregates with an implicit nontrivial
+        // destructor.
         template<class T> consteval bool cxx20_implicit_lifetime() {
             using U = std::remove_cv_t<T>;
             if constexpr (std::is_scalar_v<U> || std::is_array_v<U>) return true;
@@ -1641,11 +1618,10 @@ namespace xbuffer {
                 source.data_delta = 0; source.size_ = 0; source.capacity_ = 0;
             } else {
                 static_assert(stable_erase_implicit_lifetime<T>());
-                // This copies only sizeof(T) INLINE bytes, never its dynamic
-                // payload. memcpy explicitly supplies implicit object creation;
-                // member-only construction would not begin a nonimplicit T.
-                // The void* cast marks the raw copy of a record that is not
-                // trivially copyable as deliberate (Clang -Wnontrivial-memcall).
+                // Copies only sizeof(T) inline bytes, never the dynamic payload;
+                // memcpy gives implicit object creation. The void* cast marks
+                // the raw copy of a non-trivially-copyable record as deliberate
+                // (Clang -Wnontrivial-memcall).
                 std::memcpy(static_cast<void*>(destination), &source, sizeof(T));
                 stable_erase_rebase_subobjects(destination, source);
             }
@@ -1663,18 +1639,17 @@ namespace xbuffer {
         return { xbuf.get_size(), xbuf.get_free_memory(), xbuf.get_size() - xbuf.get_free_memory() };
     }
 
-    // Wire 3.0 (docs/WIRE_FORMAT.md). A buffer's image is its payload
-    // bytes [0, used_bytes): this 40-byte header, the root object at offset
-    // 40 (XWIRE_PAYLOAD_BEGIN), then the other blocks. Blocks have no
-    // headers; the allocator's state is in the image too: free blocks of one
-    // size are linked through their first word, and a directory block holds
-    // one list head per size (free_dir). Live blocks, free blocks and the
-    // directory tile [40, used_bytes) exactly. A dense wire is the image
-    // itself (extent_count 0). A sparse wire is the header with extent_count
-    // > 0, the extent table (extent_count x {u32 offset, u32 bytes}:
-    // ascending, disjoint, 8-byte multiples, the first at offset 40, inside
-    // the image), then the extents' bytes; the gaps between extents load as
-    // zero bytes, and the loaded image's extent_count is 0. Little-endian.
+    // Wire 3.0 (docs/WIRE_FORMAT.md), little-endian. An image is payload
+    // bytes [0, used_bytes): this 40-byte header, the root at offset 40
+    // (XWIRE_PAYLOAD_BEGIN), then the other blocks, which have no headers.
+    // Free blocks of one size are linked through their first word, a
+    // directory block holds one list head per size (free_dir), and live
+    // blocks, free blocks and the directory tile [40, used_bytes). A dense
+    // wire is the image (extent_count 0). A sparse wire is the header, the
+    // extent table (extent_count x {u32 offset, u32 bytes}: ascending,
+    // disjoint, 8-byte multiples, the first at 40, inside the image), then
+    // the extents' bytes; gaps load as zeros and the loaded image's
+    // extent_count is 0.
     struct alignas(8) XWireHeader {
         std::uint32_t magic;         // 'X' 'O' major minor (XWIRE_MAGIC)
         std::uint32_t header_bytes;  // 40
@@ -1698,20 +1673,18 @@ namespace xbuffer {
     // accept every form. Every form but `automatic` loads as the sender's
     // image, byte for byte.
     enum class XWireEmission : std::uint8_t {
-        // Default. An image whose dead bytes make up at least an eighth of
-        // it (and at least 512 bytes) goes as the compact wire of
-        // save_compact (default slack): the receiver gets the same contents
-        // in fewer bytes, laid out afresh. Dead bytes are the free blocks
-        // (from the header: no walk), the spare capacity of the containers
-        // the spare watch holds (up to 8 that shrank) and, from 16 KiB of
-        // image, the spare capacity of the root object's own containers
-        // beyond the slack the compact wire keeps (detail::wire_spare_scan_min).
-        // Any other image goes as with free_runs.
+        // Default. An image whose dead bytes are at least an eighth of it (and
+        // 512 bytes) goes as save_compact's wire (default slack): the same
+        // contents in fewer bytes, laid out afresh. Dead bytes: free blocks
+        // (from the header, no walk), spare capacity of up to 8 shrunk
+        // containers the spare watch holds, and from 16 KiB of image the root's
+        // own containers' spare beyond the compact slack
+        // (detail::wire_spare_scan_min). Any other image goes as free_runs.
         automatic,
         // Skips each run of at least 4 KiB of adjacent free blocks of at
-        // least 1 KiB (one large deletion, for example); everything else is
-        // copied (the link word of each skipped block too). Skipped bytes are
-        // zero free-block bodies, so every receiver accepts it.
+        // least 1 KiB (one large deletion); the rest, each skipped block's
+        // link word too, is copied. Skipped bytes are zero free-block bodies,
+        // so every receiver accepts it.
         free_runs,
         // One copy of the whole payload.
         dense,
@@ -1725,42 +1698,38 @@ namespace xbuffer {
 
     // Options of save_compact / save_compact_into.
     struct XCompactOptions {
-        // Vectors of at least 8 elements (not strings) keep size / slack_div
-        // + 1 zeroed spare elements, so a receiver that edits them does not
-        // relocate on the first insert. 0: capacity == size, byte-identical
-        // to a member-by-member compaction followed by save_verified (for stored or
-        // read-only receivers).
+        // Vectors of at least 8 elements (not strings) keep size / slack_div + 1
+        // zeroed spare elements, so an editing receiver does not relocate on the
+        // first insert. 0: capacity == size, byte-identical to member-by-member
+        // compaction plus save_verified (stored or read-only receivers).
         std::uint32_t slack_div = 8;
     };
 
     // Delta sync (xbuffer_delta.hpp, docs/DELTA_SYNC.md): a sender keeps an
-    // XDeltaBaseline per receiver (the state that receiver holds) and sends
-    // only the payload bytes that changed since; the receiver patches its
-    // copy in place, verifies it as load_verified would and keeps an
-    // XDeltaCursor (which state it holds).
+    // XDeltaBaseline per receiver and sends only the changed payload bytes;
+    // the receiver patches in place, verifies as load_verified would and
+    // keeps an XDeltaCursor.
     class XDeltaBaseline;
     class XDeltaCursor;
     // Options of save_delta / save_delta_into.
     struct alignas(4) XDeltaOptions {
-        // Carry the digest of the whole resulting payload; the receiver
-        // rejects (and rolls back) a delta whose result differs, which also
-        // catches a replica changed locally since the last delta. Costs one
-        // hash pass over the payload on each side.
+        // Carry the digest of the resulting payload; the receiver rejects
+        // (and rolls back) a mismatch, which also catches a replica changed
+        // locally. One hash pass over the payload on each side.
         bool digest = false;
-        // Compare only what changed by this buffer's touch() marks: the
-        // 64-byte blocks touched since the baseline's last delta from this
-        // buffer (the allocator's own writes are touches too), plus the
-        // bytes past the baseline's used size, instead of the whole image.
-        // The sender touches everything it changes (a change it does not
-        // touch is not sent). A baseline's first such delta from a buffer
-        // (unless a key delta from a buffer already keeping touches came
-        // before), and any after the buffer's content was replaced (reload,
-        // reset, swap, a move of its storage), compares everything.
+        // Compare only what this buffer's touch() marks changed (64-byte
+        // blocks touched since the baseline's last delta, allocator writes
+        // included) plus bytes past the baseline's used size. The sender
+        // touches everything it changes (an untouched change is not sent).
+        // A baseline's first such delta from a buffer (unless a key delta
+        // from a buffer already keeping touches came first), and any after
+        // the content was replaced (reload, reset, swap, storage move),
+        // compares everything.
         bool touched_only = false;
-        // Send each changed 64-byte block whole instead of its changed bytes
-        // (a block that ends past used_end still goes by its mask): a larger
-        // delta that the receiver applies with one copy per block. For key
-        // deltas to receivers where apply time counts more than bytes.
+        // Send each changed 64-byte block whole (a block ending past
+        // used_end still goes by its mask): a larger delta applied with one
+        // copy per block, for key deltas where apply time counts more than
+        // bytes.
         bool whole_blocks = false;
     };
     // What one save_delta_into wrote.
@@ -1775,10 +1744,9 @@ namespace xbuffer {
 
     // One assignment of save_compact_into(out, options, xassign(target,
     // source)...): the wire is written as if `*target = *source` had been
-    // done first, without doing it. target: a member subobject (any depth,
-    // scalars and array elements included) of the saved buffer's root, not
-    // inside a container; source: a valid value of the same type (one with
-    // container heads lives in an XBuffer buffer).
+    // done. target: a member subobject of the root (any depth, not inside
+    // a container); source: a valid value of the same type (one with
+    // container heads lives in an XBuffer).
     template <class M>
     struct XAssign {
         using value_type = M;
@@ -1804,10 +1772,9 @@ namespace xbuffer {
             XBUFFER_VFAIL(XException, code, std::string(who) + what);
         }
 
-        // Reads the header at the front of a wire of `size` bytes and checks
-        // its version. The version is told apart first, so a short or older
-        // wire gets the message that names it. V1 and V2.0 wires begin
-        // "XOFFV1" / "XOFFV2"; 'F' is no version byte.
+        // Reads and version-checks the header of a `size`-byte wire. The
+        // version is told apart first, so a short or older wire gets a
+        // message naming it. V1 and V2.0 wires begin "XOFFV1" / "XOFFV2".
         inline vstatus read_wire_header(const void* data, std::size_t size, const char* who,
                                         XWireHeader& header) {
             const auto* b = static_cast<const unsigned char*>(data);
@@ -1924,13 +1891,12 @@ namespace xbuffer {
         // On Darwin, outputs of at least 1 MiB are copied in 256 KiB
         // chunks, each preceded by madvise(MADV_WILLNEED) on its pages.
 #if defined(__linux__)
-        // E-2: on Linux, in an output of at least 1 MiB, each copy of at least
-        // 256 KiB whose next-to-last page is not resident (a fresh mapping, not
-        // a reused string) goes in 256 KiB chunks, each preceded by
-        // madvise(MADV_POPULATE_WRITE), so the kernel faults the chunk's pages
-        // in one call instead of one trap per page.
-        // A kernel without it (before 5.14) answers EINVAL once; the output
-        // is then copied as before for the rest of the process.
+        // On Linux, in an output of at least 1 MiB, each copy of at least
+        // 256 KiB whose next-to-last page is not resident (a fresh mapping)
+        // goes in 256 KiB chunks, each after madvise(MADV_POPULATE_WRITE), so
+        // the kernel faults a chunk in one call instead of a trap per page. A
+        // kernel before 5.14 answers EINVAL once; then plain copies for the
+        // rest of the process.
 #ifndef MADV_POPULATE_WRITE
 #define MADV_POPULATE_WRITE 23
 #endif
@@ -1959,9 +1925,8 @@ namespace xbuffer {
                 constexpr std::size_t chunk = std::size_t(256) << 10;
                 unsigned char probe_page = 1;
                 // Not the last page: libc++'s resize_and_overwrite writes the
-                // terminator before the output is filled, which makes that page
-                // resident in a fresh mapping too. n >= 256 KiB, so the page
-                // before it is still inside the copy.
+                // terminator first, making that page resident. n >= 256 KiB, so
+                // the page before it is inside the copy.
                 if (prefault && n >= chunk && !wire_populate_unsupported.load(std::memory_order_relaxed) &&
                     ::mincore(reinterpret_cast<void*>((reinterpret_cast<std::uintptr_t>(dst + n - 1u) & ~(page - 1u)) - page),
                               page, &probe_page) == 0 && (probe_page & 1u) == 0) {
@@ -2005,62 +1970,49 @@ namespace xbuffer {
         }
 
         // ---- Free-run emission (XWireEmission::free_runs) -------------------
-        // Candidates are free blocks of at least wire_free_run_min_block
-        // bytes; sorted by offset, adjacent candidates form runs, and in every
-        // run of at least wire_free_run_min_gap bytes each block's body (all
-        // of it but its first word, which links it to the next free block of
-        // its size) is skipped: the gaps load as zero, which is what a free
-        // block's body holds. A save looks for runs only when the image's
-        // free bytes reach one run (the header's free_bytes: no walk). Up to
-        // wire_free_run_local candidates (sorted by insertion) and
-        // wire_free_run_local_runs gaps stay in local storage, so such a save
-        // allocates nothing for them; more go to the heap, and the
-        // candidates are then sorted with one counting pass.
-        // A skipped body costs an extent (its table entry, a copy split in
-        // two on both sides); below 1 KiB that costs more than the copy it
-        // saves, and a free block keeps its link word, so smaller blocks in
-        // a run would each add one.
+        // Candidates are free blocks of at least wire_free_run_min_block bytes;
+        // sorted by offset, adjacent ones form runs, and in every run of at
+        // least wire_free_run_min_gap bytes each body (all but the link word)
+        // is skipped: it loads as zero, which a free body holds. A save looks
+        // for runs only when the header's free_bytes reach one run. Up to
+        // wire_free_run_local candidates and wire_free_run_local_runs gaps stay
+        // local (no allocation); more go to the heap and are sorted with one
+        // counting pass. A skipped body costs an extent (a table entry, a split
+        // copy); below 1 KiB that costs more than it saves.
         inline constexpr std::uint32_t wire_free_run_min_block = 1024;
         inline constexpr std::uint32_t wire_free_run_min_gap = 4096;
 
         // ---- Automatic emission (XWireEmission::automatic, the default) ----
-        // The compact walk costs about its blocks plus the live bytes, the
-        // image copy the used bytes, on both ends. Premises sweep (Character,
-        // images of 1 KB to 400 KB, GCC 16), churned senders: the compact
-        // wire took 0.10 to 0.75 of the image's send and checked receive time
-        // at every size, and 0.08 to 0.77 of send and trusted receive from
-        // 12 KB up; below that the trusted pair took 0.85 to 1.17 (a copy that
-        // stays in L1 costs about as much as the walk). Senders whose
-        // containers are filled to capacity (no dead bytes): 1.3 to 2.1. The
-        // header's free bytes tell the two apart without a walk. Below 512
-        // free bytes the walk's fixed cost is not worth it.
+        // The compact walk costs about its blocks plus live bytes, the image
+        // copy the used bytes, on both ends. Premises sweep (Character, 1 KB
+        // to 400 KB images, GCC 16), churned senders: compact took 0.10 to
+        // 0.75 of the image's send and checked receive time at every size,
+        // 0.08 to 0.77 with trusted receive from 12 KB up; below that 0.85 to
+        // 1.17 (an L1-resident copy costs about the walk). Containers filled
+        // to capacity: 1.3 to 2.1. The header's free bytes tell these apart
+        // without a walk; below 512 the walk's fixed cost does not pay.
         inline constexpr std::uint32_t wire_auto_compact_min_free = 512;
         inline constexpr std::uint32_t wire_auto_compact_share = 8; // free >= used / 8
         constexpr bool wire_prefers_compact(std::uint64_t used, std::uint64_t free_bytes) noexcept {
             return free_bytes >= wire_auto_compact_min_free && free_bytes * wire_auto_compact_share >= used;
         }
-        // Spare capacity is dead bytes too, but no free block: push_back
-        // doubles a vector in place, so a freshly built message can carry up
-        // to half of each block as spare. From wire_spare_scan_min used bytes
-        // the choice also counts the spare of the root object's own container
-        // heads (its members, records held by value, fixed arrays; not the
-        // heads inside container elements): each adds (capacity - size -
-        // size / 8 - 1) elements, signed, the bytes the compact wire would
-        // not send (it keeps size / 8 + 1 spare elements). A root type with
-        // more than wire_spare_scan_max_heads such heads is not read.
-        // Character built by push_back, every count times k (cloud x86,
-        // 48 KiB L1d, GCC 16, compact / image time of send and trusted
-        // receive): k = 2.5 and 3 (11.5 KB, compact 0.74 and 0.87 of the
-        // bytes) 1.36 and 1.79, so below 16 KiB the image copy, which stays
-        // in L1 on both ends, wins; k = 5, 6, 10, 12, 17, 24, 40, 48, 96
-        // (23 to 373 KB, 0.61 to 0.87 of the bytes) 0.37 to 1.02; k = 7, 8,
-        // 14, 28, 64 (0.98 to 1.14 of the bytes) 0.99 to 1.28. From 16 KiB
-        // the time ratio is about 1.13 times the byte ratio: compact wins
-        // from about 1/8 dead, the share above. 120 random Character shapes
-        // (1 to 340 KB), geometric mean against always the image: 0.931
-        // with this floor and share (0.927 picking the faster wire each
-        // time; floors 0, 12 KiB and 24 KiB 0.984, 0.946, 0.951; shares 1/6
-        // and 1/10 0.935, 0.934).
+        // Spare capacity is dead too: push_back doubles in place, so a fresh
+        // message can carry half of each block as spare. From
+        // wire_spare_scan_min used bytes the choice counts the spare of the
+        // root's own container heads (members, by-value records, fixed
+        // arrays; not heads inside elements): each adds (capacity - size -
+        // size / 8 - 1) elements, signed, what the compact wire would not
+        // send. Roots with more than wire_spare_scan_max_heads heads are not
+        // read. Character by push_back, counts times k (cloud x86, 48 KiB
+        // L1d, GCC 16, compact / image time of send and trusted receive): k =
+        // 2.5, 3 (11.5 KB, 0.74 and 0.87 of the bytes) 1.36, 1.79, so below
+        // 16 KiB the L1-resident copy wins; larger k (23 to 373 KB) at 0.61
+        // to 0.87 of the bytes 0.37 to 1.02, at 0.98 to 1.14 of the bytes
+        // 0.99 to 1.28. From 16 KiB time is about 1.13x the byte ratio:
+        // compact wins from about 1/8 dead. 120 random shapes (1 to 340 KB),
+        // geometric mean vs always the image: 0.931 (0.927 picking the faster
+        // each time; floors 0, 12, 24 KiB 0.984, 0.946, 0.951; shares 1/6,
+        // 1/10 0.935, 0.934).
         inline constexpr std::uint64_t wire_spare_scan_min = 16384;
         inline constexpr std::size_t wire_spare_scan_max_heads = 64;
         inline constexpr std::size_t wire_free_run_local = 64;
@@ -2117,11 +2069,9 @@ namespace xbuffer {
         }
 
         // Sorts in[0, count) by offset into a new buffer with one counting
-        // pass. Candidates are disjoint and at least 256 bytes, so a bucket
-        // 2^shift >= 256 bytes wide holds at most 2^shift / 256 of them:
-        // about four buckets per candidate over [low, high] usually leaves
-        // one per bucket (a bucket that gets more is sorted by insertion, or
-        // std::sort over 32). Offsets are distinct.
+        // pass. Candidates are disjoint and at least 256 bytes, so about
+        // four buckets per candidate usually leaves one per bucket (more:
+        // insertion sort, or std::sort over 32). Offsets are distinct.
         inline std::unique_ptr<WireCandidate[]> wire_bucket_sort(const WireCandidate* in, std::size_t count,
                                                                  std::uint32_t low, std::uint32_t high) {
             std::size_t limit = 4;
@@ -2240,11 +2190,11 @@ namespace xbuffer {
             return static_cast<std::size_t>(at - out);
         }
 
-        // Writes the wire of the image at `image` (`header`: its header with
-        // the sender's fingerprint; extent_count is set here) into `out`,
-        // which holds at least wire_free_run_size(used, gaps) bytes, and
-        // returns the bytes written. `gaps` comes from wire_free_runs
-        // (free_runs) or is empty. No allocation and no callback.
+        // Writes the wire of `image` (`header` with the sender's
+        // fingerprint; extent_count set here) into `out`, which holds at
+        // least wire_free_run_size(used, gaps) bytes, and returns the bytes
+        // written. `gaps` comes from wire_free_runs or is empty. No
+        // allocation, no callback.
         inline std::size_t write_wire(char* out, XWireHeader header, const char* image,
                                       XWireEmission emission, const WireGaps& gaps) noexcept {
             const auto used = static_cast<std::size_t>(header.used_bytes);
@@ -2288,12 +2238,11 @@ namespace xbuffer {
     }
 
     namespace detail {
-        // Walks the members (and container elements) of a type about to be
-        // put in an arena or on the wire, and fails at the first member of
-        // a std or pointer type with a message that names the replacement;
-        // the instantiation context names the member. ::value is true.
-        // Seen holds the records on the current path, so a recursive local
-        // type (a record holding an XVector of itself) ends the walk.
+        // Walks the members (and elements) of a type about to go in an
+        // arena or on the wire and fails at the first std or pointer
+        // member with a message naming the replacement; the instantiation
+        // context names the member. Seen holds the records on the path, so
+        // a recursive type ends the walk.
         template <typename... Seen>
         struct explain_seen {};
         template <typename T, typename Seen>
@@ -2395,11 +2344,10 @@ namespace xbuffer {
             return (explain_xvariant_alternative<As>() && ...);
         }
 
-        // The compile-time diagnostic of the send and receive entry points:
-        // true for an admitted wire type; otherwise a static_assert naming the
-        // first rule of compute_wire_admitted that T (or a member, element,
-        // key or value, at any depth) breaks. The instantiation context names
-        // the type. Constant evaluation only: no code is emitted.
+        // The compile-time diagnostic of the send and receive entries: true
+        // for an admitted wire type, else a static_assert naming the first
+        // rule of compute_wire_admitted that T (or a member, element, key or
+        // value at any depth) breaks. Constant evaluation only.
         template <typename T>
         consteval bool explain_wire_admission() {
             using U = std::remove_cv_t<T>;

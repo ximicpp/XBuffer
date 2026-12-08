@@ -5,12 +5,11 @@
 // for (docs/USER_GUIDE.md section 8, docs/V2_THREAT_MODEL.md). server_peer
 // and from_server default to XCheck::admit; from_client checks what a client
 // sends (bounds for a view, full for a mutable result) and admit does not
-// compile there, unless the build sets XBUFFER_CHECK_UPLINK=0. Building a
-// client connection's receiver as server_peer is not caught by the types.
-// XBUFFER_FORCE_FULL_CHECK=1 (the default without NDEBUG and under
-// sanitizers) runs the full check wherever admit was chosen. The input is a
-// wire 3.0 image: admit runs the same parse and copy as full and skips the
-// graph walk and the check of the free blocks.
+// compile there unless XBUFFER_CHECK_UPLINK=0. A client connection built as
+// server_peer is not caught by the types. XBUFFER_FORCE_FULL_CHECK=1
+// (default without NDEBUG and under sanitizers) runs the full check wherever
+// admit was chosen. Admit runs the full check's parse and copy and skips the
+// graph walk and free-block check.
 
 #include "xbuffer.hpp"
 #include "xbuffer_shared_delta.hpp"
@@ -19,20 +18,19 @@ namespace xbuffer {
 
 enum class XLink : std::uint8_t { server_peer, from_server, from_client };
 enum class XCheck : std::uint8_t {
-    // The wire framing only: magic, header size, root type id and schema
-    // hash, used_bytes within the maximum capacity, the extent table and the
-    // length, the root object inside the image; no walk of the object graph,
-    // and the free blocks are taken as they are. A delta: its framing,
-    // stream and version, every run or block inside [32, used) of the
-    // image, the root inside it. For a sender that is our own code over a protected
-    // transport with the same schema. The result is mutable.
+    // The wire framing only: magic, header size, root type id and schema hash,
+    // used_bytes within the maximum, the extent table and length, the root inside
+    // the image; no graph walk, free blocks taken as they are. A delta: its
+    // framing, stream and version, every run or block inside [32, used), the root
+    // inside. For a sender that is our own code over a protected transport with the
+    // same schema. The result is mutable.
     admit,
-    // Read-only: admit's framing, then one walk from the root over every
-    // container head it reaches: each block inside the used payload past
-    // the header and aligned, size <= capacity, a heap string ends in NUL,
-    // an inline string is at most 10 bytes, a bool is 0 or 1, and the bytes
-    // walked add up to at most the payload (blocks may overlap). Not checked:
-    // overlap, coverage, key order, padding. The result is an XView.
+    // Read-only: admit's framing, then one walk from the root over every head
+    // it reaches: each block inside the used payload and aligned, size <=
+    // capacity, heap strings end in NUL, inline strings at most 10 bytes,
+    // bools 0 or 1, walked bytes at most the payload (blocks may overlap).
+    // Not checked: overlap, coverage, key order, padding. The result is an
+    // XView.
     bounds,
     // load_verified / reload_verified: every check.
     full
@@ -48,11 +46,10 @@ template <XLink L>
 inline constexpr XCheck default_view_check =
     XBUFFER_CHECK_UPLINK && L == XLink::from_client ? XCheck::bounds : XCheck::admit;
 
-/// A read-only view of a wire's root, in the wire's own bytes (XReceiver::view):
-/// nothing is copied. Only const access is given, so no write compiles; to
-/// change the data, receive it into an XUntypedBuffer with reload() (on from_client
-/// that is the full check). The view refers to the wire: the bytes must stay
-/// alive and unchanged while it is used.
+/// A read-only view of a wire's root in the wire's own bytes (XReceiver::view):
+/// nothing copied, only const access compiles; to change data, reload() it into a
+/// buffer (the full check on from_client). The bytes must stay alive and unchanged
+/// while it is used.
 template <typename T>
 class XView {
 public:
@@ -101,13 +98,11 @@ namespace detail {
     }
 
     // ---- XCheck::bounds (views of client uplinks) -------------------------
-    // One walk from the root over the container heads it reaches, in the
-    // wire's bytes. Addresses are image offsets: `base` is the address of
-    // the wire's first byte (a dense wire is the image), held as an integer.
-    // Every block a head names must lie in [40, used) and be aligned;
-    // nothing else in the image is read before it is checked. Blocks may overlap (a view only reads), so
-    // the element bytes walked are counted against `budget` (the payload
-    // size): one small wire cannot make the walk revisit one block many times.
+    // One walk from the root over the heads it reaches, in the wire's bytes; addresses are image offsets
+    // from `base`, held as an integer. Every block a head names must lie in [40, used) and be aligned;
+    // nothing is read before it is checked. Blocks may overlap (a view only reads), so walked element
+    // bytes count against `budget` (the payload size): a small wire cannot make the walk revisit one
+    // block many times.
     struct BoundsWalk {
         std::uintptr_t base;
         std::uint64_t used;
@@ -244,23 +239,20 @@ public:
     static constexpr XLink link = L;
 
     /// `cap` describes every buffer this receiver gives storage to: load(),
-    /// and reload() or a key delta in apply_delta() into a destination
-    /// without storage (default constructed or moved from), which get the
-    /// limit, growth policy, pool and storage kind of `cap`; a wire or key
-    /// delta above it is refused with capacity_exceeded. A destination that
-    /// has storage is bounded by its own maximum capacity.
+    /// and reload() or a key delta into a destination without storage,
+    /// which get its limit, growth policy, pool and storage kind; a wire or
+    /// key delta above it is refused (capacity_exceeded). A destination
+    /// with storage keeps its own maximum.
     explicit XReceiver(MaximumCapacity cap) noexcept : cap_(cap) {}
 
     MaximumCapacity maximum_capacity() const noexcept { return cap_; }
 
-    /// Loads `wire` into `dst`, reusing its mapping (low level: an
-    /// XUntypedBuffer with the root type given, like reload_verified<T>):
-    /// on success dst holds the sender's payload with typed root access; on
-    /// failure dst is left empty without typed root access. Every reference
-    /// into dst's previous content is invalidated. No host allocation per
-    /// message for dense wires once dst's free table has its size. A dst
-    /// without storage is loaded as load() would (this receiver's capacity);
-    /// a dst with storage keeps its own maximum capacity.
+    /// Loads `wire` into `dst`, reusing its mapping (low level, like
+    /// reload_verified<T>): on success dst holds the sender's payload with
+    /// typed root access; on failure it is empty without it. References into
+    /// dst are invalidated. Dense wires allocate nothing per message once
+    /// dst's free table has its size. A dst without storage is loaded as
+    /// load() would; one with storage keeps its own maximum.
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XStatus reload(XUntypedBuffer& dst, std::span<const std::byte> wire) {
         check_mutable<C>();
@@ -321,18 +313,15 @@ public:
 
     /// Applies `delta` to `dst`, the replica `cursor` follows, like
     /// apply_delta_verified<T> (docs/DELTA_SYNC.md): a key delta replaces the
-    /// content, the others patch it in place. With admit (the default on
-    /// server_peer and from_server) the delta's framing is checked as for the
-    /// full check (format, stream and version against the cursor, root type
-    /// and schema fingerprint, every run or block inside [32, used) of the image)
-    /// plus the root object inside the used payload; what the bytes say is the
-    /// sender's. No map of checked bytes is kept, so a full apply that later
-    /// follows admits on the same cursor verifies the whole payload once. On
-    /// failure dst keeps its content (a failed key delta leaves it empty), as
-    /// with apply_delta_verified<T>. A key delta into a dst without storage
-    /// creates it with this receiver's capacity (refused with
-    /// capacity_exceeded above it, changing nothing); a dst with storage keeps
-    /// its own maximum capacity.
+    /// content, others patch in place. With admit (default on server_peer and
+    /// from_server) the framing is checked as for full (format, stream and
+    /// version against the cursor, root type and fingerprint, every run or block
+    /// inside [32, used)) plus the root inside the payload; the bytes are the
+    /// sender's. No map of checked bytes is kept, so a later full apply verifies
+    /// the whole payload once. On failure dst keeps its content (a failed key
+    /// delta leaves it empty). A key delta into a dst without storage creates it
+    /// with this receiver's capacity (above it: capacity_exceeded, nothing
+    /// changed); a dst with storage keeps its own maximum.
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XStatus apply_delta(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor) {
         check_mutable<C>();
@@ -359,17 +348,14 @@ public:
         return apply_delta<T, C>(dst.raw(), detail::as_wire(delta), cursor);
     }
 
-    /// Applies the shared delta `msg` (an XS 2.0 message) to the records
-    /// `target` keeps for the stream `cursor` follows. The Target contract
-    /// (tables, keyed, find, record, enter, leave, applied) and the apply
-    /// rules are in docs/SHARED_DELTA.md ("The target", section 3).
-    ///
-    /// admit (the default) checks the head, the stream and version, every
-    /// section's table and kind, and every op's id; bodies are the sender's,
-    /// and a message rejected after the head may be partly applied (the
-    /// cursor is then empty). full checks every body against its record type
-    /// and every id before anything applies, so a rejected message changes
-    /// nothing, and what it accepts keeps the records' buffer one that
+    /// Applies the shared delta `msg` (XS 2.0) to the records `target` keeps
+    /// for the stream `cursor` follows. The Target contract and apply rules:
+    /// docs/SHARED_DELTA.md ("The target", section 3). admit (default)
+    /// checks the head, stream and version, every section's table and kind
+    /// and every op's id; bodies are the sender's, and a message rejected
+    /// after the head may be partly applied (the cursor is then empty). full
+    /// checks every body and id before anything applies, so a rejected
+    /// message changes nothing and the records' buffer stays one
     /// load_verified<T> accepts.
     template <XCheck C = default_mutable_check<L>, class Target>
     [[nodiscard]] XStatus apply_sync(std::span<const std::byte> msg, xsync::XSyncCursor& cursor, Target& target) {
@@ -382,19 +368,15 @@ public:
         return apply_sync<C>(detail::as_wire(msg), cursor, target);
     }
 
-    /// A read-only view of `wire`'s root in the wire's own bytes, without a
-    /// copy (XView<T>). XCheck::bounds (the default on from_client, unless the
-    /// build sets XBUFFER_CHECK_UPLINK=0) walks the containers once so that no
-    /// const access reads outside the payload; XCheck::admit (the default
-    /// otherwise) checks the framing and that the root lies in the payload.
-    /// Either way the framing is checked as for reload (magic, header size, root type and schema
-    /// fingerprint, used_bytes within maximum_capacity() and equal to the wire's
-    /// length). The wire must be dense (no extent table: the default emission
-    /// sends an image whose free blocks hold less than 4 KiB, or a churned
-    /// image's compact wire, dense, and XWireEmission::dense always does),
-    /// start on an 8-byte boundary, and
-    /// outlive the view. With XBUFFER_FORCE_FULL_CHECK
-    /// the full check also runs on a copy, and what it rejects is rejected.
+    /// A read-only view of `wire`'s root in its own bytes (XView<T>). XCheck::bounds (default on
+    /// from_client unless XBUFFER_CHECK_UPLINK=0) walks the containers once so no const access
+    /// reads outside the payload; XCheck::admit (default otherwise) checks that the root lies in
+    /// the payload. Either way the framing is checked as for reload (magic, header size, root
+    /// type and fingerprint, used_bytes within maximum_capacity() and equal to the length). The
+    /// wire must be dense, without an extent table (the default emission is dense unless it
+    /// skips free runs of 4 KiB or more; XWireEmission::dense always is), 8-byte aligned, and
+    /// outlive the view. With XBUFFER_FORCE_FULL_CHECK the full check also runs on a copy and
+    /// what it rejects is rejected.
     template <typename T, XCheck C = default_view_check<L>>
     [[nodiscard]] XBUFFER_DETAIL_INLINE XResult<XView<T>> view(std::span<const std::byte> wire) const {
         check_view<C>();
@@ -405,12 +387,11 @@ public:
         if (wire.size_bytes() < head) [[unlikely]] return framing_error<T>(wire, who);
         const std::byte* const raw = wire.data();
         const std::uint64_t used = wire.size_bytes();
-        // A view copies nothing, so the first read of each line of the wire
-        // falls in the caller's use of the view, one miss after another
-        // inside its loops. A small wire (one message, a few lines) has all
-        // its lines requested here, so those misses overlap each other and
-        // the checks below. Larger wires are left to the hardware's
-        // sequential prefetch.
+        // A view copies nothing, so each line's first read falls in the
+        // caller's loops, one miss after another. A small wire (a few
+        // lines) has all its lines requested here, so the misses overlap
+        // each other and the checks; larger wires are left to the hardware
+        // prefetcher.
         if (used <= view_prefetch_bytes) {
             // Every line after the first (the header read below loads it).
             const auto first = reinterpret_cast<std::uintptr_t>(raw) & ~std::uintptr_t(63);

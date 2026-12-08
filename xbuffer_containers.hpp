@@ -1,16 +1,13 @@
 #ifndef XBUFFER_CONTAINERS_HPP
 #define XBUFFER_CONTAINERS_HPP
 
-// The containers that live in an arena: XString, XVector, XSet, XMap, their
-// shared core XVectorCore, and their field lists for the schema. Part of
-// xbuffer.hpp; include that header. Semantics: docs/USER_GUIDE.md.
+// XString, XVector, XSet, XMap, their core XVectorCore and their field
+// lists. Part of xbuffer.hpp; include that. Semantics: docs/USER_GUIDE.md.
 
 #include "xbuffer_arena.hpp"
 
 namespace xbuffer {
-    // ========================================================================
-    // Container implementation details.
-    // ========================================================================
+    // ---- Container implementation details.
     namespace detail {
 
         // Container concepts (the tests' XCompactor oracle dispatches on them).
@@ -113,10 +110,9 @@ namespace xbuffer {
             XArena* arena() const noexcept { return segment; }
         };
 
-        // A host identity lease detects a dead/replaced reservation after host
-        // allocation or a predicate callback. It does not pin the VM mapping or
-        // authorize concurrent mutation, target destruction or callback reentry
-        // into this container during the destructive commit.
+        // Detects a dead or replaced reservation after host allocation or a
+        // predicate callback. It does not pin the mapping or allow concurrent
+        // mutation, destruction or reentry during the destructive commit.
         struct StableEraseOwnerWitness {
             XBufferCore::OwnerRecordPtr record;
             const void* head{};
@@ -143,9 +139,8 @@ namespace xbuffer {
             // loop faster with it out of line (inlined: P2996 slg.C.ticks +4.9%).
             XBUFFER_DETAIL_NOINLINE_CLANG void validate() const {
                 // A record stays owned while its payload is the owner's
-                // storage (a replaced storage gets a new record), so the
-                // owner field alone says the payload is live, and the host
-                // word names its owner.
+                // storage (replaced storage gets a new record), so the
+                // owner field alone says the payload is live.
                 if (!record->owner.load(std::memory_order_acquire)) throw_stale("stable_erase_if owner is no longer live");
                 if (!head_in_payload) return;
                 const auto size = XBufferCore::owned_record_owner(*record)->buffer_.size();
@@ -177,7 +172,7 @@ namespace xbuffer {
 
         template <typename T>
         bool move_assignment_owns_address(const T& value, const void* address) noexcept;
-        // MV: result-identical to move_assignment_owns_address; leaf heads are
+        // Result-identical to move_assignment_owns_address; leaf heads are
         // evaluated inline at the move-assignment call site.
         template <typename T>
         XBUFFER_DETAIL_INLINE bool move_assignment_owns_address_fast(
@@ -244,7 +239,7 @@ namespace xbuffer {
             XBUFFER_THROW(XException(XErrc::capacity_exceeded, "relative offset exceeds rel32 range"));
         }
 
-        // MV: identical checks and store; only the throw is out of line, so
+        // Identical checks and store; only the throw is out of line, so
         // the range test inlines at every call site.
         XBUFFER_DETAIL_INLINE void set_rel32(std::int32_t& field, const void* origin, const void* target) {
             if (!target) {
@@ -260,11 +255,9 @@ namespace xbuffer {
             field = static_cast<std::int32_t>(delta);
         }
 
-        // set_rel32 for a head and a block of the same payload: a payload is
-        // at most MAX_PAYLOAD (< 2^31) bytes, so the offset is always in range
-        // and needs no check. Every block a head allocates comes from the
-        // payload that holds the head (its binding), and allocation grows a
-        // payload in place, never moving it.
+        // set_rel32 within one payload: a payload is below 2^31 bytes, so the
+        // offset needs no check. A head's blocks come from the payload holding
+        // it, which grows in place and never moves.
         XBUFFER_DETAIL_INLINE void set_rel32_in_payload(std::int32_t& field, const void* origin,
                                                              const void* target) noexcept {
             static_assert(XBufferCore::MAX_PAYLOAD <= std::size_t(std::numeric_limits<std::int32_t>::max()));
@@ -277,11 +270,10 @@ namespace xbuffer {
             return (value + alignment - 1u) & ~(alignment - 1u);
         }
 
-        // V2 block size of a logical byte count (a nonzero multiple of 8).
-        // Invariant relied on by save_compact_into with assignments: a heap
-        // string of capacity c owns block_bytes_of(c + 1) bytes, so its
-        // characters and terminator can be read in whole 8-byte words
-        // (test_save_composed checks it).
+        // V2 block size of a byte count (a nonzero multiple of 8).
+        // save_compact_into with assignments relies on it: a heap string of
+        // capacity c owns block_bytes_of(c + 1) bytes, readable in whole
+        // words (test_save_composed).
         inline std::uint32_t block_bytes_of(std::uint32_t bytes) noexcept {
             return XArena::block_size(bytes);
         }
@@ -302,11 +294,10 @@ namespace xbuffer {
             return XBufferCore::owner_from_arena(arena).allocate_block(block_bytes_of(bytes), alignment);
         }
 
-        // allocate_dynamic_bytes for an alignment known at compile time, of
-        // at most 8 (every element type that takes the first-storage path of
-        // XVectorCore::reserve): the same checks, errors and placement, with
-        // the alignment tests folded away and allocate_block inlined at the
-        // caller. Anything else takes allocate_dynamic_bytes.
+        // allocate_dynamic_bytes for a compile-time alignment of at most 8
+        // (the first-storage path of XVectorCore::reserve): same checks,
+        // errors and placement, alignment tests folded, allocate_block
+        // inlined.
         template <std::size_t Alignment>
         XBUFFER_DETAIL_INLINE void* allocate_dynamic_bytes_aligned(const allocator_ref& alloc_ref,
                                                                         std::uint32_t bytes) {
@@ -321,16 +312,11 @@ namespace xbuffer {
             }
         }
 
-        // An empty vector's first block (a vector filled anew, as after a
-        // reset) for elements aligned to at most 8: `bytes` (nonzero) from
-        // the payload holding the head whose offset field is `data_delta`,
-        // published there, with the checks, errors and placement of
-        // allocate_dynamic_bytes_aligned (alignments up to 8 place a block
-        // alike: every block is 8-aligned). Out of line and one copy for
-        // every element type, so a message that fills vectors of several
-        // types runs the same instructions for each. The common outcomes
-        // (allocate_block's inline ones) call nothing and keep no frame;
-        // any other request takes publish_first_block_general.
+        // An empty vector's first block (alignment <= 8, every block is
+        // 8-aligned): `bytes` from the payload holding the head at
+        // `data_delta`, published there. Out of line, one copy for all
+        // element types; the common outcomes call nothing and keep no
+        // frame, the rest take publish_first_block_general.
         [[noreturn]] XBUFFER_DETAIL_COLD inline void throw_vector_unbound() {
             XBUFFER_THROW(XException(XErrc::invalid_state, "XVector needs a block but lies outside every XBuffer payload"));
         }
@@ -356,9 +342,9 @@ namespace xbuffer {
             auto* const segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(&data_delta));
             auto* const owner = segment ? XBufferCore::owner_from_arena_noexcept(segment) : nullptr;
             // bytes - 1 < small_block_max is both request checks (bytes is
-            // nonzero, so its block is (bytes + 7) & ~7). A payload with no
-            // free block (each message built anew after a reset) bumps here
-            // without a frame; any other takes allocate_block.
+            // nonzero). A payload with no free block (a message built anew
+            // after a reset) bumps here without a frame; any other takes
+            // allocate_block.
             if (!owner || bytes - 1u >= XBufferCore::small_block_max) [[unlikely]]
                 return publish_first_block_general(data_delta, bytes);
             void* const block = owner->try_bump_first_at(reinterpret_cast<char*>(segment), (bytes + 7u) & ~7u);
@@ -368,11 +354,9 @@ namespace xbuffer {
             return block;
         }
 
-        // The same for a string's first out-of-line block (XString::
-        // move_to_heap, alignment 1), whose head already holds its binding.
-        // Inlined into move_to_heap, so a string's first block costs no call
-        // (with a call here reloc str.assign_long took one more instruction
-        // per assign, when GCC still inlined assign_general at every caller).
+        // The same for a string's first heap block (alignment 1; the head
+        // holds its binding). Inlined into move_to_heap: a call here cost
+        // reloc str.assign_long one instruction per assign.
         XBUFFER_DETAIL_INLINE void* allocate_first_chars(const allocator_ref& alloc_ref, std::uint32_t bytes) {
             auto* owner = XBufferCore::owner_from_arena_noexcept(alloc_ref.segment);
             if (!owner || bytes > XBufferCore::MAX_PAYLOAD - 8u) [[unlikely]]
@@ -382,10 +366,9 @@ namespace xbuffer {
             return owner->allocate_block(block, alignof(char));
         }
 
-        // Live block of old_bytes grows in place to new_bytes (tail only).
-        // Only a block that ends at used_end can (try_expand_block tests the
-        // same sum), so that is tested first: most regrowths after a reload
-        // are of other blocks and skip the checks and the owner lookup.
+        // Grows a live block in place to new_bytes. Only a block ending at
+        // used_end can, so that is tested first: most regrowths after a
+        // reload are of other blocks and skip the owner lookup.
         inline bool try_expand_dynamic_bytes(const allocator_ref& alloc_ref,
                                              void* ptr, std::uint32_t old_bytes,
                                              std::uint32_t new_bytes,
@@ -408,12 +391,11 @@ namespace xbuffer {
                 owner->retire_block(ptr, block_bytes_of(bytes));
         }
 
-        // Fused regrowth: a fresh block of
-        // new_bytes, `fill` (moves the live run in, publishes the block and
-        // returns the old one; must not throw), then the old block retired.
-        // The binding and size checks run once; the owner is read again for
-        // the retirement, since allocation may run new_handler, which may move
-        // the owning Core. Placement equals allocate, then retire.
+        // Fused regrowth: a fresh block, `fill` (moves the live run in,
+        // publishes, returns the old block; must not throw), then the old
+        // block retired. Checks run once; the owner is read again for the
+        // retirement, since new_handler may move the Core. Placement equals
+        // allocate, then retire.
         template <typename Fill>
         XBUFFER_DETAIL_INLINE void regrow_dynamic_bytes(const allocator_ref& alloc_ref,
                                                              std::uint32_t old_bytes, std::uint32_t new_bytes,
@@ -479,14 +461,11 @@ namespace xbuffer {
             if (count > (std::size_t(1) << 32)) return std::size_t(1) << 40;
             return count * sizeof(E) + alignof(E) + 24u;
         }
-        // The capacity an empty vector takes when its first element is
-        // appended: 4 elements, and at least 32 bytes. Elements smaller than
-        // 8 bytes (scalars: a float, an id) so start with room for 32 bytes
-        // of them, and the usual handful (5 to 8 floats) is appended without
-        // moving to a second block: that second block cost an allocation, a
-        // copy and a retirement per vector (CppCon 2024 read/write loop: 692
-        // -> 398 instructions per equipment appended and removed). reserve()
-        // and the range assignments size their block exactly, as before.
+        // Capacity of an empty vector's first append: 4 elements and at
+        // least 32 bytes, so the usual 5 to 8 small scalars fit without a
+        // second block (allocation, copy, retirement: CppCon 2024 read/write
+        // loop 692 -> 398 instructions per equipment). reserve() and range
+        // assigns size exactly.
         template <class E>
         constexpr std::uint32_t first_capacity() noexcept {
             return sizeof(E) >= 8u ? 4u : static_cast<std::uint32_t>(32u / sizeof(E));
@@ -498,12 +477,11 @@ namespace xbuffer {
         }
 
 #if XBUFFER_NO_EXCEPTIONS
-        // Inside a fail-soft region (a pin scope or a proxy operation, builds
-        // without exceptions) an allocating container operation first makes
-        // sure its allocations fit without moving the payload. When they do
-        // not, the failure is recorded and the operation returns without
-        // effect (a reference-returning one returns soft_sink<T>()) instead of
-        // calling the fatal handler. Outside a region nothing changes.
+        // In a fail-soft region (pin scope or proxy operation, no-exception
+        // builds) an allocating operation first checks that its allocations
+        // fit without moving the payload; if not, it records the failure and
+        // returns without effect (a reference return gives soft_sink<T>())
+        // instead of calling the fatal handler.
         XBUFFER_DETAIL_NOINLINE inline bool soft_preflight_slow(const void* head, std::size_t bytes) noexcept {
             auto* segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(head));
             auto* owner = segment ? XBufferCore::owner_from_arena_noexcept(segment) : nullptr;
@@ -520,8 +498,8 @@ namespace xbuffer {
             return !detail::soft_fail_active() || soft_preflight_slow(head, bytes);
         }
         // Where a failed reference-returning operation points: a
-        // value-initialized T in host memory, per thread. Its containers lie
-        // outside every payload, so operations on them fail softly too.
+        // value-initialized T in host memory, per thread; operations on its
+        // containers fail softly too.
         template <class T>
         T& soft_sink() noexcept {
             alignas(T) static thread_local unsigned char storage[sizeof(T)];
@@ -561,10 +539,9 @@ namespace xbuffer {
             }
         }
 
-        // Owner lookup rule 5 (WIRE_FORMAT section 2): a container that destroys its
-        // elements passes its own binding down, so the element heads, and the
-        // heads nested in aggregate elements, retire their blocks without a
-        // lookup each. The destructors that run afterwards see empty heads.
+        // Owner lookup rule 5 (WIRE_FORMAT section 2): a container destroying its
+        // elements passes its binding down, so nested heads retire their blocks
+        // without a lookup each.
         template <typename Alloc, typename T>
         void release_in(const Alloc& alloc, T& value) noexcept {
             if constexpr (requires { value.release_in(alloc); }) {
@@ -596,13 +573,10 @@ namespace xbuffer {
         }
 #if defined(__linux__)
 
-        // A shift erase (ordinary records) from the middle moves the tail of records down by one
-        // element: an overlapping memmove with the destination just below the
-        // source. On x86-64 glibc, one call over a tail of tens of KiB is
-        // about a third slower than the same copy in 4 KiB chunks (SLG
-        // S.ticks_middle on a cloud Xeon); tails up to 16 KiB stay one call.
-        // Chunks go from low to high addresses, so none overwrites source
-        // bytes still to be read. The loop is out of line so that the erase
+        // A shift erase moves the tail down one element (overlapping memmove, destination below
+        // source). On x86-64 glibc one call over tens of KiB is about a third slower than 4 KiB
+        // chunks (SLG S.ticks_middle, cloud Xeon); tails up to 16 KiB stay one call. Chunks go
+        // low to high, so none overwrites unread bytes. The loop is out of line so the erase
         // body keeps its inlining.
 #if defined(__GLIBC__) && defined(__x86_64__)
         XBUFFER_DETAIL_NOINLINE inline void overlap_move_down_chunked(
@@ -810,11 +784,10 @@ namespace xbuffer {
             }
         }
 
-        // A NaN key of a set or map with floating-point keys: every
-        // comparison with it is false, so the flat array can neither place
-        // it, find it nor keep its strict order (a receiver's full check
-        // rejects such a wire). Tested on the bits, so -ffast-math cannot
-        // fold it away. Other key types never get here.
+        // A NaN floating-point key: every comparison with it is false, so
+        // the flat array cannot place, find or order it (a receiver's full
+        // check rejects such a wire). Tested on the bits, so -ffast-math
+        // cannot fold it.
         template <typename K, typename Arg>
         XBUFFER_DETAIL_INLINE bool nan_key(const Arg& key) noexcept {
             static_assert(std::is_floating_point_v<K>);
@@ -830,10 +803,9 @@ namespace xbuffer {
                 }
             }
         }
-        // Refuses a NaN key: XException with invalid_argument, or in a
-        // fail-soft region of a build without exceptions (proxies, pin
-        // scopes) the recorded code, after which the insertion returns
-        // without effect.
+        // Refuses a NaN key: XException invalid_argument, or in a
+        // fail-soft region without exceptions the recorded code, and
+        // the insertion returns without effect.
         XBUFFER_DETAIL_COLD inline void reject_nan_key() {
 #if XBUFFER_NO_EXCEPTIONS
             if (detail::soft_fail(XErrc::invalid_argument)) return;
@@ -902,12 +874,10 @@ namespace xbuffer {
         }
 
         // Where a sorted insert of `key` goes when key <= the last of `size`
-        // (>= 1) elements: in [0, size - 1]. Its inserts append a key greater
-        // than the last (ascending keys: a copy, a decode) after one compare,
-        // so the found check needs no bound and the insert no append check.
-        // Scalar keys halve over all `size` elements (the final compare is
-        // false at the last); other keys search the first size - 1. The
-        // inserts are always inlined: else Clang stops inlining XSet::insert.
+        // (>= 1) elements: [0, size - 1]. Ascending inserts (a copy, a
+        // decode) append after one compare, so the search needs no bound
+        // check. Scalar keys halve over all `size`, others over size - 1.
+        // Always inlined: else Clang stops inlining XSet::insert.
         template <typename Elem, typename KeyLike, typename KeyFn>
         std::uint32_t insert_index_below_last(const Elem* data, std::uint32_t size,
                                               const KeyLike& key, KeyFn&& key_fn) {
@@ -966,12 +936,10 @@ namespace xbuffer {
         V second{};
     };
 
-    // N bytes a record keeps for fields of its later versions (type
-    // evolution: docs/SCHEMA_EVOLUTION.md). A program writes only
-    // zero into its own spare bytes (the default member initializer) and never
-    // reads them; a newer peer keeps fields there, so no check requires them
-    // to be zero. Alignment 1; its own token in the wire signature, so
-    // XSpare<8> and std::uint8_t[8] are different layouts.
+    // N bytes a record keeps for fields of later versions
+    // (docs/SCHEMA_EVOLUTION.md). A program writes zeros and never reads them;
+    // a newer peer keeps fields there, so nothing checks them. Alignment 1,
+    // its own signature token: XSpare<8> and std::uint8_t[8] differ.
     template <std::size_t N>
     struct XSpare {
         static_assert(N > 0, "XSpare<N>: reserve at least one byte");
@@ -983,19 +951,15 @@ namespace xbuffer {
     // enclosing record (Unit{1, 100}) do not compile.
     enum class XOptionalState : std::uint8_t { absent = 0, present = 1 };
 
-    // An optional value of T in place: { head_[alignof(T)], value_ },
-    // sizeof(T) + alignof(T) bytes, alignment alignof(T), no implicit
-    // padding (docs/WIRE_FORMAT.md). head_[0] is the state; every value other
-    // than `present` reads as absent, so the byte needs no validation; the
-    // other head bytes are 0. value_ always holds a valid T: T{} when absent
-    // (all-zero bytes from XSpare or a fresh object, T{} after reset()), and
-    // every walk of the library (validation, delta, compaction, relocation)
-    // walks it whatever the state. All-zero bytes are an absent optional, so
-    // a later version may take an XOptional of a plain type from XSpare bytes.
-    // An aggregate with a library field list: it uses only sizeof and alignof
-    // of T, so a record holding XOptional<T> may be listed after it.
-    // Writes go through emplace() or assignment; writing through operator*
-    // or operator-> does not change the state.
+    // An optional T in place: { head_[alignof(T)], value_ }, sizeof(T) +
+    // alignof(T) bytes, no implicit padding (docs/WIRE_FORMAT.md). head_[0] is
+    // the state; any value but `present` reads as absent, so it needs no
+    // validation. value_ always holds a valid T (T{} when absent) and every
+    // library walk visits it whatever the state. All-zero bytes are absent, so
+    // a later version may take an XOptional from XSpare bytes. Its field list
+    // uses only sizeof and alignof of T, so a record holding XOptional<T> may
+    // be listed after it. Write through emplace() or assignment; writing
+    // through operator* does not change the state.
     template <class T>
     struct XOptional {
         static_assert(!std::is_array_v<T>,
@@ -1127,23 +1091,18 @@ namespace xbuffer {
     } // namespace variant_detail
 
     // One of several alternatives in place (docs/WIRE_FORMAT.md):
-    //   bytes_[0, storage_size)   the value of the alternative held; unused bytes are 0
-    //   bytes_[storage_size]      the index: 0 empty, i + 1 the i-th alternative
+    //   bytes_[0, storage_size)   the value held; unused bytes are 0
+    //   bytes_[storage_size]      index: 0 empty, i + 1 the i-th alternative
     //                             (XVariantSpare entries are not counted)
     //   the rest                  0
-    // storage_size is the largest sizeof of the alternatives and reserves,
-    // the alignment the largest alignof (at most 8), the size storage_size + 1
-    // rounded up to it. An alternative is an admitted wire type every byte
-    // pattern of which is valid and that owns no block: scalars (not bool),
-    // enums, std::array, records of those, XOptional of such a type and a
-    // nested XVariant; no XString, XVector, XSet, XMap or bool at any depth.
-    // So every byte pattern of an XVariant is valid and it owns no block:
-    // nothing validates the index or the unused bytes, and no walk of the
-    // library needs to know which alternative is held. An index above
-    // alternative_count (an alternative a later version appended) is
-    // accepted as opaque bytes: unknown() is true, holds, get_if and visit
-    // miss, and a relay sends the bytes on unchanged. An aggregate with a
-    // library field list (field bytes_); XVariant<...>{7} does not compile.
+    // storage_size is the largest sizeof of alternatives and reserves, the
+    // alignment the largest alignof (<= 8). An alternative is an admitted type
+    // valid for every byte pattern that owns no block: scalars but bool, enums,
+    // std::array, records of those, XOptional of such, a nested XVariant. So
+    // nothing validates the bytes and no walk needs the alternative held. An
+    // index above alternative_count (appended later) is opaque: unknown() is
+    // true, holds/get_if/visit miss, a relay forwards the bytes. Field list:
+    // bytes_; XVariant<...>{7} does not compile.
     template <class... Ts>
     struct alignas(variant_detail::storage_align<Ts...>) XVariant {
         static_assert(variant_detail::count<Ts...> >= 1 && variant_detail::count<Ts...> <= 255,
@@ -1260,7 +1219,7 @@ namespace xbuffer {
         }
     };
 
-    // V2.1: a container head is {data_delta, size_, capacity_}, 12 bytes,
+    // A container head is {data_delta, size_, capacity_}, 12 bytes,
     // 4-aligned. It belongs to the payload it lies in: the owner is found from
     // the head's address (detail::OwnerMap), never stored in the head.
     class XString {
@@ -1268,10 +1227,9 @@ namespace xbuffer {
         using allocator_type = fixed_detail::allocator_ref;
         using stored_allocator_type = fixed_detail::stored_allocator_proxy;
 
-        // A string of at most inline_max bytes may live in bytes 0..10 of
-        // this head. Inline is marked by bit 31 of capacity_ (byte 11, which a
-        // heap capacity < 2^31 never sets); bits 24..30 hold the length. The
-        // byte after the last character and every unused inline byte are 0.
+        // A string of at most inline_max bytes may live in bytes 0..10 of the
+        // head. Bit 31 of capacity_ marks inline (a heap capacity < 2^31 never
+        // sets it); bits 24..30 hold the length. Unused inline bytes are 0.
         static constexpr std::uint32_t inline_flag = 0x80000000u;
         static constexpr std::uint32_t inline_max = 10;
 
@@ -1280,7 +1238,7 @@ namespace xbuffer {
         std::uint32_t capacity_ = 0;
 
         XString() = default;
-        // The allocator names the payload this head lies in; V2.1 reads that
+        // The allocator names the payload this head lies in; the library reads that
         // from the head's address, so the argument is not stored.
         template <typename Alloc>
         explicit XString(const Alloc& alloc) noexcept(noexcept(fixed_detail::allocator_ref_of(alloc))) {
@@ -1319,10 +1277,8 @@ namespace xbuffer {
         XString& operator=(const XString& other) {
             if (this == &other) return *this;
             if (other.is_inline() && is_inline()) [[likely]] {
-                // Inline into an inline head: the 12 inline bytes are the
-                // whole value (characters, zero padding, length and flag), as
-                // store_inline would write them from other.view(). Inline
-                // storage needs no binding.
+                // Inline into inline: the 12 bytes are the whole value, as
+                // store_inline would write them.
                 std::memcpy(inline_bytes(), other.inline_bytes(), 12);
                 return *this;
             }
@@ -1346,12 +1302,10 @@ namespace xbuffer {
                     fixed_detail::set_rel32(incoming_delta, &data_delta, other.data());
                     const auto incoming_size = other.size_;
                     const auto incoming_capacity = other.capacity_;
-                    // Potentially throwing work precedes the ownership commit.
-                    // release() is noexcept; both heads remain in live storage.
-                    // MV: release()'s empty-destination case inline (data() is
-                    // null exactly when data_delta == 0, and release() then only
-                    // clears the descriptor); otherwise release() with the
-                    // binding just looked up.
+                    // Throwing work precedes the ownership commit; release() is
+                    // noexcept. Empty destination inline (data_delta == 0:
+                    // release() only clears the head); otherwise release() with
+                    // the binding just looked up.
                     if (!is_inline() && data_delta == 0) {
                         size_ = 0;
                         capacity_ = 0;
@@ -1490,10 +1444,10 @@ namespace xbuffer {
             bool inline_head = is_inline();
             if (!inline_head) {
                 if (rhs.size() - 1u < capacity_) [[likely]] {
-                    // Nonempty and fits the out-of-line block. capacity_ != 0
-                    // without the inline flag implies a bound head with a live
-                    // block, and capacity_ < MAX_PAYLOAD: the checks below are
-                    // implied. rhs may alias the block (memmove).
+                    // Nonempty and fits the heap block: capacity_ != 0 without
+                    // the inline flag implies a bound head, a live block and
+                    // capacity_ < MAX_PAYLOAD. rhs may alias the block
+                    // (memmove).
                     auto* const chars = fixed_detail::resolve_rel32_live<char>(&data_delta, data_delta);
                     const auto new_size = static_cast<std::uint32_t>(rhs.size());
                     [[maybe_unused]] const auto old_size = size_;
@@ -1678,12 +1632,11 @@ namespace xbuffer {
             capacity_ = 0;
         }
 
-        // src may alias these inline bytes: every source byte is loaded before
-        // the head is written. The 12 bytes are assembled in two registers
-        // (little-endian) and written with two stores; a byte-filled stack
-        // buffer reloaded as words stalled store forwarding. Always inline:
-        // it is assign()'s short-value copy, and GCC called it out of line at
-        // some callers once assign() was inlined there.
+        // src may alias these bytes: all are loaded before the head is
+        // written, assembled in two registers and stored twice (a byte-filled
+        // stack buffer stalled store forwarding). Always inline: it is
+        // assign()'s short copy, and GCC called it out of line at some
+        // callers.
         XBUFFER_DETAIL_INLINE void store_inline(const char* src, std::uint32_t count) noexcept {
             std::uint64_t lo;
             std::uint32_t hi;
@@ -1707,9 +1660,8 @@ namespace xbuffer {
                 return;
             }
             // rhs may view the current characters, which reserve() may move
-            // (and retire, zeroed). The new storage repeats the old extent:
-            // the characters, the terminator, then zero bytes (inline
-            // padding, M4 spare capacity). Read from there after the move.
+            // (and zero). The new storage repeats the old extent, so read
+            // from there after the move.
             const char* const old_chars = data();
             const std::size_t extent = is_inline() ? 11u : std::size_t(capacity_) + 1u;
             const auto offset = reinterpret_cast<std::uintptr_t>(rhs.data()) -
@@ -1777,11 +1729,10 @@ namespace xbuffer {
     };
 
     namespace fixed_detail {
-        // XVectorCore's iterator: a pointer whose operator* returns T&. The
-        // reference return tells the optimizer each element is dereferenceable,
-        // so a user loop over a container can load fields unconditionally
-        // (select, vectorization) as it does over std::vector or std::span; a
-        // raw T* iterator keeps every conditional field load behind a branch.
+        // XVectorCore's iterator: a pointer whose operator* returns T&, which
+        // tells the optimizer every element is dereferenceable, so user loops
+        // load fields unconditionally (select, vectorization) as over
+        // std::span; a raw T* keeps conditional loads behind a branch.
         template <typename T>
         class contiguous_iterator {
             T* p_ = nullptr;
@@ -1834,10 +1785,10 @@ namespace xbuffer {
         using iterator = fixed_detail::contiguous_iterator<T>;
         using const_iterator = fixed_detail::contiguous_iterator<const T>;
 
-        // size_ and capacity_ are char32_t (32-bit unsigned, converts like
-        // std::uint32_t) because it is a distinct type for type-based alias
-        // analysis: a store to an int or unsigned element cannot alias them,
-        // so a push_back loop keeps capacity_ in a register.
+        // size_ and capacity_ are char32_t (converts like std::uint32_t), a
+        // distinct type for alias analysis: a store to an int or unsigned
+        // element cannot alias them, so a push_back loop keeps capacity_ in
+        // a register.
         std::int32_t data_delta = 0;
         char32_t size_ = 0;
         char32_t capacity_ = 0;
@@ -1894,10 +1845,9 @@ namespace xbuffer {
             // An empty source keeps the capacity and needs no binding.
             if (other.size_ == 0) { clear(); return *this; }
             XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::deep_bytes(other) + fixed_detail::array_bytes<T>(other.size_), *this);
-            // A trivially copyable element is one range copy; any other
-            // admitted subtree is copied into one fresh segment.
-            // The range copy looks the binding up only when it regrows;
-            // rebuild() checks it for the other paths.
+            // Trivially copyable: one range copy (binding looked up
+            // only to regrow); any other admitted subtree goes into one
+            // fresh segment (rebuild() checks the binding).
             if constexpr (detail::subtree_copy_supported<T>()) {
                 if (detail::subtree_copy_enabled()) {
                     if constexpr (std::is_trivially_copyable_v<T>) {
@@ -1929,12 +1879,9 @@ namespace xbuffer {
                         fixed_detail::set_rel32(incoming_delta, &data_delta, other.data());
                         const auto incoming_size = other.size_;
                         const auto incoming_capacity = other.capacity_;
-                        // Out-of-line elements keep their addresses and bindings.
-                        // Ancestor/descendant ownership has already been excluded.
-                        // MV: release()'s empty-destination case inline (data()
-                        // is null exactly when data_delta == 0, and release()
-                        // then only clears the descriptor); otherwise release()
-                        // with the binding just looked up.
+                        // Out-of-line elements keep their addresses and bindings;
+                        // ancestor/descendant ownership is excluded. Empty
+                        // destination inline, as in XString.
                         if (data_delta == 0) {
                             size_ = 0;
                             capacity_ = 0;
@@ -1988,10 +1935,8 @@ namespace xbuffer {
             else return binding();
         }
         // Default construction reads the binding only through a user
-        // allocator constructor or a custom lifetime policy; the heads'
-        // own allocator constructors ignore it (the head's address names its
-        // payload). Without either, appending an empty element does no
-        // owner lookup.
+        // allocator constructor or a custom lifetime policy (heads ignore
+        // it), so appending an empty element does no owner lookup.
         allocator_type default_binding() const noexcept {
             if constexpr (std::is_trivially_copyable_v<T> ||
                           !fixed_detail::default_construct_reads_binding<T>()) return {};
@@ -2066,11 +2011,10 @@ namespace xbuffer {
             scrub(count, old_size);
         }
 
-        // The no-op case inline at the caller (capacity_ <= max_size(), so
-        // checked_count would not throw for it). An empty vector's first
-        // storage (a vector filled anew, as after a reset) takes the
-        // allocation with its alignment checks folded; every other growth
-        // is reserve_grow, the body reserve had, unchanged.
+        // The no-op case inline (capacity_ <= max_size(), so checked_count
+        // would not throw). An empty vector's first storage takes the
+        // allocation with alignment checks folded; other growth is
+        // reserve_grow.
         XBUFFER_DETAIL_INLINE void reserve(std::size_t requested) {
             if (requested <= capacity_) return;
             XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::array_bytes<T>(requested), );
@@ -2139,11 +2083,11 @@ namespace xbuffer {
         }
 
     public:
-        // Replaces all elements from stable live T objects. Self/subrange and
-        // other live containers (including another arena) may overlap. Private
-        // allocator control bytes that allocation itself mutates are not a
-        // stable source range. No default construction or old-prefix copy is
-        // needed for these implicit-lifetime, trivially destructible objects.
+        // Replaces all elements from stable live T objects. Self, subrange and
+        // other live containers may overlap; allocator control bytes are not a
+        // stable source. These objects are implicit-lifetime and trivially
+        // destructible, so no default construction or old-prefix copy is
+        // needed.
         XBUFFER_DETAIL_INLINE void assign_range(std::span<const T> values)
             requires (!std::is_const_v<T> && !std::is_volatile_v<T> &&
                       std::is_trivially_copyable_v<T> &&
@@ -2190,10 +2134,9 @@ namespace xbuffer {
             });
         }
 
-        // assign_range from the object representations of count elements at
-        // src, which need not be aligned for T (a message or file buffer): the
-        // bytes are copied as they are (memmove) and no T* to src is formed.
-        // The same overlap rules as assign_range.
+        // assign_range from the bytes of count elements at src, which need not
+        // be aligned for T (a message or file buffer): copied by memmove, no
+        // T* to src formed. Same overlap rules.
         XBUFFER_DETAIL_INLINE void assign_bytes(const void* src, std::size_t count)
             requires (!std::is_const_v<T> && !std::is_volatile_v<T> &&
                       std::is_trivially_copyable_v<T> &&
@@ -2247,10 +2190,8 @@ namespace xbuffer {
             assign_range_regrow(src, n, bytes);
         }
 
-        // assign_bytes into a fresh block. Inline in assign_bytes_slow, its
-        // only caller, which already keeps it off the inline path above: a
-        // second call level cost each regrowth ~7 instructions (formal.mutate,
-        // slg.A.apply).
+        // Inline in assign_bytes_slow, its only caller: a second call level
+        // cost each regrowth ~7 instructions (formal.mutate, slg.A.apply).
         XBUFFER_DETAIL_INLINE void assign_range_regrow(const void* src, size_type count,
                                                          std::uint32_t bytes) {
             const auto alloc = bound_binding();
@@ -2276,11 +2217,10 @@ namespace xbuffer {
             });
         }
 
-        // Replaces all elements with [first, last). A contiguous range of
-        // trivially copyable T takes the assign_range path (one exact block,
-        // aliasing-safe, no default fill). Other forward ranges are built in a
-        // fresh exact block before the old storage is released, so the source
-        // may alias this container or its children.
+        // Replaces all elements with [first, last). Contiguous trivially
+        // copyable ranges take assign_range; other forward ranges are built in
+        // a fresh exact block before the old is released, so the source may
+        // alias this container or its children.
         template <std::forward_iterator It, std::sentinel_for<It> S>
             requires std::constructible_from<T, std::iter_reference_t<It>> ||
                      requires(T* dst, It it, allocator_type alloc) {
@@ -2319,10 +2259,8 @@ namespace xbuffer {
             }
             XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::grow_bytes<T>(capacity_) + fixed_detail::deep_bytes(value), );
             const Grown grown = push_back_full(value);
-            // The general path appended exactly one element. Restating the
-            // head here makes it known on both paths, so a caller's push_back
-            // loop keeps size_ and capacity_ in registers instead of
-            // reloading them through memory.
+            // Restating the head here makes it known on both paths, so a
+            // caller's push_back loop keeps size_ and capacity_ in registers.
             data_delta = grown.data_delta;
             capacity_ = grown.capacity;
             size_ = n + 1u;
@@ -2332,15 +2270,12 @@ namespace xbuffer {
             push_back(static_cast<const T&>(value));
         }
 
-        // Stable, decision-first deletion. Predicate receives const T& exactly
-        // once in original order. It may throw, but must not structurally mutate
-        // this target, end its/its elements' lifetime or release its reservation.
-        // This quiescence covers ALL callbacks from the operation's entry,
-        // including bitmap new_handler, predicates, destructors and deallocation
-        // callbacks. An enclosing vector must not relocate this head meanwhile.
-        // Core move retaining the reservation/head address is permitted.
-        // This does not enlarge erase_index's destructive reentry contract.
-        // User side effects through external aliases are not rolled back.
+        // Stable, decision-first deletion. Predicate gets const T& once per
+        // element in order; it may throw but must not mutate, destroy or release
+        // this target. That quiescence covers every callback from entry
+        // (new_handler, predicates, destructors, deallocation), and an enclosing
+        // vector must not relocate this head meanwhile; a Core move keeping the
+        // head address is fine. External side effects are not rolled back.
         template <typename Predicate>
             requires (fixed_detail::stable_erase_supported<T>() &&
                       std::is_invocable_r_v<bool, Predicate&, const T&>)
@@ -2394,12 +2329,10 @@ namespace xbuffer {
             return removed;
         }
 
-        // pop_back() leaves the removed element's bytes in spare capacity,
-        // its container heads empty (a send copies them as they are; the
-        // next append there constructs over them). Its owned blocks are
-        // still retired and zeroed (M3). XBUFFER_SCRUB_POPPED=1 zeroes the slot too (M4, for
-        // buffers sent to readers that must not see removed elements;
-        // save_compact also rewrites spare capacity as zero).
+        // pop_back() leaves the removed bytes in spare capacity with empty container heads
+        // (the next append constructs over them); owned blocks are still retired and zeroed
+        // (M3). XBUFFER_SCRUB_POPPED=1 zeroes the slot too (M4); save_compact also zeroes
+        // spare capacity.
         XBUFFER_DETAIL_INLINE void pop_back() {
             if (size_ == 0) return;
             // size_ > 0 names a live block: no null test.
@@ -2454,10 +2387,10 @@ namespace xbuffer {
         }
 
     protected:
-        // Only a full vector (or an unbound head) gets here, so insert_body
-        // directly: through insert_construct, Clang called insert_general from
-        // here, a second call level and the append and insert fast paths
-        // tested again on each growth (slg.A.simulate +2.3%, slg.C +0.5%).
+        // Only a full vector (or unbound head) gets here, so insert_body
+        // directly: through insert_construct Clang added a call level and
+        // retested the fast paths per growth (slg.A.simulate +2.3%, slg.C
+        // +0.5%).
         XBUFFER_DETAIL_NOINLINE T& emplace_back_general() {
             auto construct = [&](T* dst) {
                 fixed_detail::default_construct(dst, default_binding());
@@ -2470,15 +2403,12 @@ namespace xbuffer {
         };
 
     public:
-        // push_back's full case for a fast proxy, which keeps the size in a
-        // register: it restates the head from the result (as push_back does)
-        // and needs no extra call level on each growth. Declared with its
-        // return type so that walking the members of a recursive element
-        // type does not instantiate the body.
-        // A larger trivially copyable value is staged here, before the
-        // growth (it may lie in the block the growth retires), and copied
-        // into the new slot after it: with a reference to it passed out of
-        // line, a temporary the caller built would have to live in memory
+        // push_back's full case for a fast proxy: it restates the head from
+        // the result, with no extra call level per growth. Declared with its
+        // return type so walking a recursive element type does not
+        // instantiate the body. A larger trivially copyable value is staged
+        // before the growth (it may lie in the retired block); passed by
+        // reference out of line, the caller's temporary would live in memory
         // on the in-capacity path too (Staged).
         Grown push_back_full(const T& value) {
             if constexpr (std::is_trivially_copyable_v<T> && sizeof(T) <= 16) {
@@ -2498,16 +2428,15 @@ namespace xbuffer {
     protected:
 
         // push_back beyond capacity or on an unbound head. A small trivially
-        // copyable value arrives by value (registers), not by reference. The
-        // head fields it changed come back in registers for push_back to
-        // restate.
+        // copyable value arrives in registers; the changed head fields come
+        // back in registers for push_back to restate.
         template <typename V>
         XBUFFER_DETAIL_NOINLINE Grown push_back_general(V value) {
             if constexpr (std::is_same_v<V, T> && std::is_trivially_copyable_v<T> && !std::is_array_v<T>) {
-                // The value arrived by value, so it cannot lie in the block
-                // this growth retires: grow, then store, with no staged copy
-                // and none of the insert checks. An empty vector takes its
-                // first block through reserve's first-storage path.
+                // The value arrived by value, so it cannot lie in the
+                // retired block: grow, then store, with no staging or insert
+                // checks. An empty vector takes reserve's first-storage
+                // path.
                 const size_type n = size_;
                 if (n >= capacity_) [[likely]] reserve_first_or_grow(grown_capacity());
                 T* const slot = fixed_detail::resolve_rel32_live<T>(&data_delta, data_delta) + n;
@@ -2573,12 +2502,11 @@ namespace xbuffer {
             fixed_detail::retire_dynamic_bytes(alloc, old, static_cast<std::uint32_t>(old_cap * sizeof(T)));
         }
 
-        // Replaces all elements with count elements built in order by
-        // construct(dst, *it) from [first, last): the sorted bulk fills of
-        // XSet and XMap (one exact block, no lookup). An
-        // empty vector builds in place, growing first if needed; otherwise a
-        // fresh exact block is built before the old one is released, so the
-        // source may alias this container, as for assign().
+        // Replaces all elements with count elements built by construct(dst,
+        // *it) (XSet/XMap sorted bulk fills: one exact block, no lookup). An
+        // empty vector builds in place; otherwise a fresh block is built
+        // before the old is released, so the source may alias this
+        // container.
         template <typename It, typename S, typename Construct>
         void fill_construct(It first, S /*last*/, std::size_t count, Construct&& construct) {
             XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::array_bytes<T>(count), );
@@ -2603,12 +2531,10 @@ namespace xbuffer {
             size_ = n;
         }
 
-        // Appends (emplace_back with arguments, push_back_general) keep the
-        // general path in the same function: under Clang a call to it there
-        // costs more than it saves (slg.A). GCC and MSVC take insert_construct
-        // as before. emplace_back() without arguments differs on every
-        // compiler: its fast path is at the caller and a full vector grows in
-        // emplace_back_general.
+        // Appends with arguments keep the general path inline: under Clang a
+        // call costs more than it saves (slg.A). GCC and MSVC take
+        // insert_construct. emplace_back() without arguments has its fast path
+        // at the caller and grows in emplace_back_general.
         template <typename Construct>
 #if defined(__clang__)
         iterator append_construct(Construct&& construct) {
@@ -2668,28 +2594,22 @@ namespace xbuffer {
 #endif
         }
 
-        // A trivially copyable element staged at the caller. The single-
-        // element inserts build it inline, call out of line only to grow
-        // (grow_back_slot, grow_gap_slot: no element argument), then copy it
-        // into the slot the growth returns. No reference to the caller's
-        // arguments reaches a function that is not inlined, so a temporary
-        // the caller passed (an Item{...} built field by field) stays in
-        // registers, on the in-capacity path and across the growth call.
-        // Taken by reference, it had to live in memory on every call, and
-        // the element copy then waited on the narrower stores that built it
-        // (store-to-load forwarding); passed by value above 16 bytes, it is
-        // stored to the argument area and reloaded the same way. Staging
-        // before the growth keeps an argument that aliases an old element
-        // valid: the growth retires (and zeroes) the old block.
+        // A trivially copyable element staged at the caller. Single-element
+        // inserts build it inline, call out only to grow (grow_back_slot,
+        // grow_gap_slot), then copy it into the returned slot. No reference
+        // to the caller's arguments leaves inline code, so a temporary (an
+        // Item{...} built field by field) stays in registers; by reference
+        // it lived in memory and the copy stalled on store forwarding, and
+        // by value above 16 bytes it was reloaded the same way. Staging
+        // before the growth keeps an argument aliasing an old element valid.
         struct Staged {
             alignas(T) std::byte bytes[sizeof(T)];
             T* get() noexcept { return reinterpret_cast<T*>(bytes); }
         };
 
-        // One more element at size_ in a full (or unbound) vector: grows,
-        // counts the new element and returns its slot for the caller to fill
-        // without a throw in between. An empty vector takes its first block
-        // through reserve's first-storage path.
+        // One more element in a full (or unbound) vector: grows, counts it
+        // and returns its slot for the caller to fill without a throw
+        // between. An empty vector takes reserve's first-storage path.
         XBUFFER_DETAIL_NOINLINE T* grow_back_slot() {
             const size_type n = size_;
             if (n >= capacity_) [[likely]] reserve_first_or_grow(grown_capacity());
@@ -2896,14 +2816,12 @@ namespace xbuffer {
             }
         }
 
-        // Append to a full vector without a staged element: grow the block
-        // (in place at the arena tail, else a fresh block), build the new
-        // element directly at its final slot, then relocate the old run.
-        // The new element is built while the old run is still intact, so
-        // arguments that alias old elements stay valid. If construct
-        // throws, a fresh block is retired and the old run is untouched; a
-        // tail expansion stays, as after a successful reserve. Returns false
-        // for types that keep the general paths in insert_construct.
+        // Append to a full vector without staging: grow (in place at the
+        // arena tail, else a fresh block), build the element at its final
+        // slot, then relocate the old run, so arguments aliasing old
+        // elements stay valid. If construct throws, a fresh block is retired
+        // and the old run is untouched (a tail expansion stays). Returns
+        // false for types that keep the general paths.
         template <typename Construct>
         bool append_grow(Construct& construct) {
             if constexpr (std::is_trivially_copyable_v<T> ||
@@ -2942,10 +2860,9 @@ namespace xbuffer {
             }
         }
 
-        // Moves the size_ live elements from `old` into the separate fresh
-        // block and ends their lifetimes in `old` (left emptied, bindings
-        // kept). Ordinary records: one memcpy plus an inline-head rebase by the
-        // block distance; same bytes and deltas as the per-element loop.
+        // Moves the size_ live elements from `old` into the fresh block,
+        // leaving `old` emptied with bindings kept. Ordinary records: one
+        // memcpy plus an inline-head rebase by the block distance.
         void relocate_live_run(T* fresh, T* old) noexcept
             requires (fixed_detail::can_relocate_without_allocation<T>()) {
             if (size_ == 0) return;
@@ -2957,12 +2874,10 @@ namespace xbuffer {
                 for (size_type i = 0; i < size_; ++i) detail::empty_vacated_slot(old + i);
             } else if constexpr (std::is_trivially_copyable_v<T> && !std::is_array_v<T> &&
                                  sizeof(T) <= 16) {
-                // Small plain elements (a float, an id, a 12-byte point): one
-                // block copy, the bytes relocate_construct copies one element
-                // at a time. The loop below reloads size_ on every iteration
-                // (a store through `fresh` may alias the head) and takes 5
-                // instructions per 4-byte element. Larger elements keep the
-                // loop: no measured cell gained from lifting the limit.
+                // Small plain elements: one block copy. The loop reloads
+                // size_ every iteration (a store through `fresh` may alias
+                // the head), 5 instructions per 4-byte element. Larger
+                // elements keep it: no cell gained.
                 std::memcpy(static_cast<void*>(fresh), static_cast<const void*>(old),
                             std::size_t(size_) * sizeof(T));
             } else {
@@ -3016,13 +2931,10 @@ namespace xbuffer {
             return false;
         }
 
-        // The default resize of scalar T (T{} and destruction run no user code;
-        // fill/custom construction keeps the general transactional path below).
-        // Within capacity it is inline at the caller: one compare, then shrink or
-        // value-fill. Growth is out of line and goes straight to the new block:
-        // its caller already knows count > capacity_ (a vector filled anew, as
-        // the formal harness's assign_sequence does, pays one compare and the
-        // call, not a second round of the size and capacity tests).
+        // Default resize of scalar T (no user code runs). Within capacity inline:
+        // one compare, then shrink or fill. Growth goes out of line straight to
+        // the new block, since the caller knows count > capacity_ (the formal
+        // harness's assign_sequence pays one compare and the call).
         XBUFFER_DETAIL_INLINE void resize_default_scalar(std::size_t count) requires std::is_scalar_v<T> {
             if (count > capacity_) [[unlikely]] {
                 resize_default_scalar_grow(count);
@@ -3101,10 +3013,9 @@ namespace xbuffer {
                     fixed_detail::retire_dynamic_bytes(alloc, fresh, bytes);
                     XBUFFER_RETHROW;
                 }
-                // Existing bounded-arena relocation rebases inline heads,
-                // retains their bindings, and empties source ownership. Its
-                // trait also requires nonthrowing destruction. No fill argument
-                // is read after this point.
+                // Bounded-arena relocation rebases inline heads, keeps bindings
+                // and empties the source; its trait also requires nonthrowing
+                // destruction. No fill argument is read after this point.
                 for (size_type i = 0; i < old_size; ++i)
                     fixed_detail::relocate_construct(fresh + i, old[i]);
                 fixed_detail::destroy_n(old, old_size);
@@ -3123,16 +3034,12 @@ namespace xbuffer {
         }
 
     private:
-        // Spare watch (XBufferCore::note_spare_head): a shrink in place that
-        // takes the size from above a quarter of the capacity to a quarter or
-        // below registers the head, when the capacity holds at least
-        // spare_watch_min_bytes. Growth leaves the size above half of the
-        // capacity, so the crossing follows a real shrink. Inline, each hook
-        // is one compare (the capacity, or the old size) and a branch; the
-        // rest is one more compare (one element removed) or out of line.
-        // A function, not a data member: MSVC evaluates a static data
-        // member's initializer when the class is instantiated, where T may
-        // still be incomplete (a node holding an XVector of itself).
+        // Spare watch (XBufferCore::note_spare_head): a shrink in place from
+        // above a quarter of capacity to a quarter or below registers the
+        // head when capacity >= spare_watch_min_bytes. Growth leaves the size
+        // above half, so the crossing follows a real shrink. Each inline hook
+        // is one compare and a branch. A function, not a data member: MSVC
+        // evaluates a static member's initializer where T may be incomplete.
         static constexpr size_type spare_watch_min_capacity() noexcept {
             return static_cast<size_type>((XBufferCore::spare_watch_min_bytes + sizeof(T) - 1u) / sizeof(T));
         }
@@ -3147,11 +3054,9 @@ namespace xbuffer {
             else if constexpr (detail::settles_vacated_heads<T>()) detail::empty_vacated_slot(slot);
             return last;
         }
-        // One element removed (pop_back, erase): the size passes every value,
-        // so the crossing is the size reaching a quarter. The compiler fence
-        // makes the quarter test read the capacity again, so the capacity test
-        // compares memory directly instead of loading a register for both
-        // (one instruction fewer on every pop of a small container).
+        // One element removed: the crossing is the size reaching a quarter.
+        // The compiler fence makes the capacity test compare memory directly
+        // (one instruction fewer per pop of a small container).
         XBUFFER_DETAIL_INLINE void note_popped(size_type new_size) const noexcept {
             if (capacity_ >= spare_watch_min_capacity()) [[unlikely]] {
                 std::atomic_signal_fence(std::memory_order_seq_cst);
@@ -3164,11 +3069,9 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE void note_shrunk(size_type old_size, size_type new_size) const noexcept {
             if (capacity_ >= spare_watch_min_capacity()) [[unlikely]] note_shrunk_cold(old_size, new_size);
         }
-        // All removed (clear): a crossing needs the old size, which is in a
-        // register, above a quarter of the minimum capacity, so the inline
-        // test reads no memory (a capacity load there is one a refill loop
-        // after the clear may keep, which cost reloc's push_back loop an
-        // instruction per element).
+        // All removed (clear): the inline test uses the old size, in a
+        // register, and reads no memory (a capacity load cost reloc's
+        // refill loop an instruction per element).
         XBUFFER_DETAIL_INLINE void note_cleared(size_type old_size) const noexcept {
             if (old_size > spare_watch_min_capacity() / 4u) [[unlikely]] note_shrunk_cold(old_size, 0);
         }
@@ -3178,11 +3081,9 @@ namespace xbuffer {
             if (new_size <= quarter && old_size > quarter)
                 XBufferCore::note_spare_head(this, static_cast<std::uint32_t>(sizeof(T)));
         }
-        // An assign in place (any new size), after the copy and before the
-        // size is stored: the capacity test inline, compared with memory
-        // after the copy; out of line the old size is read from the head, so
-        // no register holds it across the copy. The out-of-line part stores
-        // the new size itself before it registers (the caller stores the same).
+        // An assign in place: the capacity test inline after the copy; out of
+        // line the old size is read from the head, so no register holds it
+        // across the copy, and the new size is stored before registering.
         XBUFFER_DETAIL_INLINE void note_shrinking(size_type new_size) noexcept {
             if (capacity_ >= spare_watch_min_capacity()) [[unlikely]] note_shrinking_cold(new_size);
         }
@@ -3194,10 +3095,10 @@ namespace xbuffer {
             }
         }
 
-        // M4 (threat model T5/P2, XBUFFER_SCRUB_ERASED): storage of destroyed
-        // elements is zeroed, so a later save does not emit the old values as
-        // spare capacity. Without it the bytes stay until an append
-        // constructs over them, with their container heads empty (settle).
+        // M4 (threat model T5/P2, XBUFFER_SCRUB_ERASED): destroyed elements'
+        // storage is zeroed so a save does not emit old values as spare
+        // capacity. Without it the bytes stay, container heads empty, until
+        // overwritten.
         XBUFFER_DETAIL_INLINE void scrub([[maybe_unused]] size_type from,
                                               [[maybe_unused]] size_type to) noexcept {
             if constexpr (detail::scrub_erased) {
@@ -3242,13 +3143,11 @@ namespace xbuffer {
             size_ = other.size_;
         }
 
-        // POD: assign_range (in place when the capacity suffices, else one
-        // exact block), then the M6 padding zeroing transfer_construct does.
-        // Out of line under Clang: with assign_bytes inline in it, Clang
-        // inlined it into assign_general and then kept assign_general out of
-        // assign_general_out_of_line, whose empty-source path then paid the
-        // larger body's register saves (+4.4k instructions on slg.A.apply).
-        // GCC inlines both and is faster that way.
+        // POD: assign_range, then the M6 padding zeroing. Out of line under
+        // Clang: inlined, Clang kept assign_general out of
+        // assign_general_out_of_line, whose empty-source path paid the
+        // larger register saves (+4.4k instructions on slg.A.apply). GCC
+        // inlines both and is faster.
         XBUFFER_DETAIL_NOINLINE_CLANG void assign_trivial_copy(const XVectorCore& other) {
             assign_range(std::span<const T>(other.data(), other.size_));
             auto* items = data();
@@ -3345,13 +3244,11 @@ namespace xbuffer {
             return find(key) != Base::end();
         }
 
-        // Sorted bulk fill: replaces the contents with the values of
-        // [first, last), which must be strictly ascending (the contract of
-        // std::sorted_unique). One exact block and no lookup: each value is
-        // built in place, in order; a contiguous range of trivially copyable
-        // T is one copy. The order is checked only under
-        // XBUFFER_CHECK_SORTED: an input that is not strictly ascending then
-        // throws XErrc::invalid_argument and leaves the set unchanged.
+        // Sorted bulk fill from strictly ascending [first, last)
+        // (std::sorted_unique): one exact block, no lookup; contiguous
+        // trivially copyable ranges are one copy. Under XBUFFER_CHECK_SORTED
+        // an unordered input throws invalid_argument and leaves the set
+        // unchanged.
         template <std::forward_iterator It, std::sentinel_for<It> S>
             requires requires(T* dst, It it, allocator_type alloc) { fixed_detail::construct_bound(dst, alloc, *it); }
         void assign_sorted(It first, S last) {
@@ -3572,15 +3469,11 @@ namespace xbuffer {
             return try_emplace(std::forward<KeyArg>(key), std::forward<ValueArg>(value));
         }
 
-        // Sorted bulk fill: replaces the contents with the entries of
-        // [first, last), each a pair-like element (e.first the key, e.second
-        // the value: std::pair, XKeyValue, the elements of a std::map), whose
-        // keys must be strictly ascending (the contract of std::sorted_unique).
-        // One exact block and no lookup: each entry is built in place, in
-        // order; a contiguous range of trivially copyable value_type is one
-        // copy. The order is checked only under XBUFFER_CHECK_SORTED: an
-        // input that is not strictly ascending then throws
-        // XErrc::invalid_argument and leaves the map unchanged.
+        // Sorted bulk fill from pair-like entries (e.first key, e.second value)
+        // with strictly ascending keys (std::sorted_unique): one exact block,
+        // no lookup; contiguous trivially copyable ranges are one copy. Under
+        // XBUFFER_CHECK_SORTED an unordered input throws invalid_argument and
+        // leaves the map unchanged.
         template <std::forward_iterator It, std::sentinel_for<It> S>
             requires requires(It it) { (*it).first; (*it).second; }
         void assign_sorted(It first, S last) {
@@ -3868,10 +3761,10 @@ namespace xbuffer {
     using XBlob = XVector<std::byte>;
 } // namespace xbuffer
 
-// Field lists of the library's own types, for the field-list backend (a C++26
-// build compares them with reflection in test_schema_describe). The containers
-// are not aggregates, so they carry no completeness proof; XKeyValue and
-// std::array keep the XBUFFER_RECORD promise, as reflection finds.
+// Field lists of the library's own types for the field-list backend (C++26
+// compares them with reflection in test_schema_describe). Containers are not
+// aggregates and carry no completeness proof; XKeyValue and std::array keep
+// the XBUFFER_RECORD promise.
 namespace xbuffer::schema {
     namespace describe_detail {
         template <class H>

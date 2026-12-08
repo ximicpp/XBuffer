@@ -1,13 +1,10 @@
 #pragma once
-// Delta sync: send only what changed to a receiver that already holds a copy.
-// Format and rules: docs/DELTA_SYNC.md.
-//
-// The sender keeps one XDeltaBaseline per receiver (a copy of the payload as
-// the receiver holds it); save_delta_into<T> writes, per changed 64-byte
-// block, a byte mask and the changed bytes, then advances the baseline. The
-// receiver's apply_delta_verified<T> patches its buffer, verifies the result
-// as load_verified<T> verifies a wire, and rolls back if it is rejected. The
-// first delta of a baseline is a key delta against an all-zero payload.
+// Delta sync: send only what changed to a receiver that holds a copy
+// (docs/DELTA_SYNC.md). The sender keeps one XDeltaBaseline per receiver;
+// save_delta_into<T> writes, per changed 64-byte block, a byte mask and the
+// changed bytes, and advances the baseline. apply_delta_verified<T> patches
+// the receiver, verifies the result as load_verified<T> does, and rolls back
+// on rejection. A baseline's first delta is a key delta against zeros.
 // Included at the end of xbuffer.hpp.
 
 #include <algorithm>
@@ -42,26 +39,20 @@
 #endif
 
 
-// XBUFFER_DETAIL_PREFETCH_WITH_MSVC(p, 1) brings in a line about to be
-// written: a delta touches a few lines scattered over large buffers, and
-// fetching them all at once overlaps their misses.
+// Prefetch for write: a delta touches a few lines scattered over a large
+// buffer; fetching them at once overlaps the misses.
 
 namespace xbuffer {
 
-    // Delta format 2.0 (docs/DELTA_SYNC.md). Little-endian. A delta writes
-    // image bytes [32, used_end): the header's free_dir and free_bytes, then
-    // the payload; [0, 32) never changes. Two frames:
-    // - A block frame (a key delta, and a delta found by comparing): 'X' 'D',
-    //   the format byte (major << 4 | minor), the flags byte, the stream
-    //   (u64), then varints: the version, with EXTENT (used_end - 40) / 8,
-    //   and the block count. Block k of the block section is image bytes
-    //   [64k, 64k + 64) (block 0 writes only its bytes from 32 on).
-    // - A run frame (RUNS: a delta from an XDeltaRecord::touches baseline's
-    //   touch marks): 'X' 'D', the format byte, the flags byte, the stream
-    //   (u64), the version (u32), with EXTENT a varint (used_end - 40) / 8,
-    //   with DIGEST the digest, then runs to the end: a varint gap, a varint
-    //   length (nonzero) and that many bytes. A run starts `gap` bytes past
-    //   the end of the run before it (the first: past offset 32).
+    // Delta format 2.0 (docs/DELTA_SYNC.md), little-endian. A delta writes image bytes [32, used_end): the
+    // header's free_dir and free_bytes, then the payload; [0, 32) never changes. Two frames:
+    // - Block frame (key deltas, deltas found by comparing): 'X' 'D', format byte (major << 4 | minor),
+    //   flags byte, stream (u64), then varints: version, with EXTENT (used_end - 40) / 8, block count.
+    //   Block k is image bytes [64k, 64k + 64) (block 0 only from 32 on).
+    // - Run frame (RUNS: from an XDeltaRecord::touches baseline's touch marks): 'X' 'D', format, flags,
+    //   stream (u64), version (u32), with EXTENT a varint (used_end - 40) / 8, with DIGEST the digest,
+    //   then runs to the end: varint gap (from the previous run's end; the first from 32), varint
+    //   nonzero length, the bytes.
     inline constexpr std::uint32_t XDELTA_FORMAT_MAJOR = 2;
     inline constexpr std::uint32_t XDELTA_FORMAT_MINOR = 0;
     inline constexpr std::uint32_t XDELTA_FLAG_KEY = 1u;    // apply to an all-zero image; carries the fingerprint
@@ -89,10 +80,10 @@ namespace xbuffer {
     namespace detail {
         inline constexpr std::size_t delta_block = 64;  // block size of the block section
 
-        // A baseline's copy of the payload: 64-byte aligned (each block in
-        // one cache line, like the payload it copies), zero-filled as it
-        // grows, with room to grow (a key delta reserves a quarter more, and
-        // growth past the room doubles it), moved with memcpy.
+        // A baseline's copy of the payload: 64-byte aligned (a block per
+        // cache line), zero-filled as it grows, with room (a key delta
+        // reserves a quarter more; growth past it doubles), moved with
+        // memcpy.
         class DeltaCopy {
         public:
             DeltaCopy() noexcept = default;
@@ -167,9 +158,9 @@ namespace xbuffer {
             std::uint32_t whole;
             std::uint64_t mask;
         };
-        // A block of a received delta: payload offset, where its bytes start
-        // in the delta, and the mask of the bytes it writes. (Of a run frame:
-        // the blocks its runs write, src unused.)
+        // A received block: payload offset, where its bytes start in the
+        // delta, its byte mask. (Run frame: the blocks its runs write, src
+        // unused.)
         struct DeltaBlockRef {
             std::uint32_t offset;
             std::uint32_t src;
@@ -364,8 +355,8 @@ namespace xbuffer {
             const uint8x16_t e3 = vceqq_u8(load(a + 48), load(b + 48));
             if (vminvq_u8(vandq_u8(vandq_u8(e0, e1), vandq_u8(e2, e3))) == 0xFF) return 0;
             // Each equal byte keeps its bit weight within its group of eight;
-            // three pairwise additions sum each group into one byte, and the
-            // first eight bytes are then the 64-bit equality mask.
+            // three pairwise additions sum each group into a byte, giving the
+            // 64-bit equality mask.
             alignas(16) static constexpr std::uint8_t weights[16] = {1, 2, 4, 8, 16, 32, 64, 128,
                                                                      1, 2, 4, 8, 16, 32, 64, 128};
             const uint8x16_t w = vld1q_u8(weights);
@@ -425,9 +416,9 @@ namespace xbuffer {
             std::size_t size_ = 0, cap_ = 0;
         };
 
-        // Bits set in x. Without a population count instruction (baseline
-        // x86-64 builds) std::popcount is a library routine or a long
-        // sequence; this is one multiply.
+        // Bits set in x: one multiply (without a popcount instruction,
+        // baseline x86-64, std::popcount is a library call or a long
+        // sequence).
         inline unsigned delta_popcount(std::uint64_t x) noexcept {
 #if defined(__POPCNT__) || defined(__aarch64__) || defined(_M_ARM64)
             return static_cast<unsigned>(std::popcount(x));
@@ -438,10 +429,9 @@ namespace xbuffer {
             return static_cast<unsigned>((x * 0x0101010101010101ull) >> 56);
 #endif
         }
-        // A block inside the payload goes whole (no mask) when the mask form
-        // would not be shorter: mask bytes plus changed bytes of at least 64.
-        // Its encoded size after its skip varint: the selector byte, the
-        // nonzero mask bytes, the changed bytes (or 64 bytes whole).
+        // A block goes whole (no mask) when mask bytes plus changed bytes
+        // reach 64. Its size after the skip varint: selector, nonzero mask
+        // bytes, changed bytes (or 64).
         struct DeltaBlockForm {
             bool whole;
             std::size_t size;     // encoded, after the skip varint
@@ -463,9 +453,8 @@ namespace xbuffer {
             const std::uint64_t below_hi = hi == delta_block ? ~std::uint64_t(0) : (std::uint64_t(1) << hi) - 1u;
             return below_hi & (~std::uint64_t(0) << lo);
         }
-        // The bytes of the 8-byte words of block `index` that lie in both
-        // [at, end) and [0, old_used) and that src (the bytes for [at, end))
-        // holds as the image does already.
+        // Bytes of block `index`'s words in both [at, end) and [0, old_used)
+        // that src already holds as the image does.
         inline std::uint64_t delta_unchanged_words(const char* image, const char* src, std::size_t at, std::size_t end,
                                                    std::size_t index, std::size_t old_used) noexcept {
             const std::size_t start = index * delta_block;
@@ -477,9 +466,8 @@ namespace xbuffer {
             }
             return same;
         }
-        // Appends block `index` with the bytes `mask` (of [from, n)) to the
-        // blocks at w, adding its encoded size (its skip from `next`, the
-        // index after the last block appended) to totals.
+        // Appends block `index` with mask bytes `mask` (of [from, n)),
+        // adding its encoded size (skip from `next`) to totals.
         inline void delta_append_block(DeltaBlock*& w, DeltaBlockTotals& totals, std::size_t& next, std::size_t index,
                                        std::uint64_t mask, std::size_t from, std::size_t n, bool whole_blocks) noexcept {
             const std::size_t start = index * delta_block;
@@ -492,17 +480,13 @@ namespace xbuffer {
             next = index + 1;
         }
 
-        // The blocks (block k: payload bytes [64k, 64k + 64), one cache line
-        // of a line-aligned payload) holding bytes of [from, n) where cur
-        // differs from base (Update) or from zero (!Update, base unused),
-        // with the masks of those bytes (bytes below from or past n are
-        // never in a mask), among the blocks next_run picks (next_run(k):
-        // the next run of picked block indexes as a pair [first, last) with
-        // first >= k and last > first, or first past the blocks when none is
-        // left; last may run past them). With Update, each block that
-        // differs is copied into base on the way, so base equals cur on the
-        // selected bytes afterwards. whole_blocks: every block that differs
-        // and lies inside [from, n) goes whole.
+        // The blocks (block k: payload bytes [64k, 64k + 64)) holding bytes
+        // of [from, n) where cur differs from base (Update) or from zero
+        // (!Update), with their masks, among the runs next_run picks
+        // (next_run(k): the next [first, last) with first >= k, or first
+        // past the blocks when none is left). With Update each differing
+        // block is copied into base on the way. whole_blocks: a differing
+        // block inside [from, n) goes whole.
         template <bool Update, typename NextRun>
         DeltaBlockTotals delta_scan(const char* cur, char* base, std::size_t from, std::size_t n,
                                     DeltaBlockBuffer& blocks, NextRun&& next_run, bool whole_blocks = false) {
@@ -590,9 +574,8 @@ namespace xbuffer {
 
         // Byte shuffles per mask byte m (bit j: byte j of a word): `gather`
         // byte i is the position of the i-th set bit (0x80 past popcount(m),
-        // which reads as zero); `scatter` byte j is the rank of bit j among
-        // the set bits when it is set, else 8 + j (the old byte, from the
-        // upper half of the shuffled pair).
+        // read as zero); `scatter` byte j is bit j's rank among the set
+        // bits, else 8 + j (the old byte, from the upper half).
         struct DeltaShuffleTables {
             std::uint64_t gather[256];
             std::uint64_t scatter[256];
@@ -663,10 +646,10 @@ namespace xbuffer {
             return src;
         }
 
-        // Shuffle versions, one shuffle per word with a changed byte. The
+        // Shuffle versions, one shuffle per word with a changed byte: the
         // gather stores 8 bytes per word (the output has 8 bytes of room past
-        // its end); the scatter loads 8 bytes per word (src has 8 readable
-        // bytes past the block's bytes).
+        // its end), the scatter loads 8 (src has 8 readable bytes past the
+        // block's).
 #if defined(XBUFFER_DELTA_SHUFFLE_X86)
 #if defined(_MSC_VER) && !defined(__clang__)
 #define XBUFFER_DELTA_SSSE3
@@ -727,9 +710,8 @@ namespace xbuffer {
             }
             return src;
         }
-        // The mask of a block from its selector and the popcount(sel) mask
-        // bytes at q (8 readable), and its bit count; false when one of the
-        // mask bytes is zero.
+        // A block's mask from its selector and the mask bytes at q (8
+        // readable), and its bit count; false when a mask byte is zero.
         XBUFFER_DELTA_SSSE3 inline bool delta_expand_mask_shuffle(const unsigned char* q, unsigned sel,
                                                                   std::uint64_t& mask, std::size_t& bits) noexcept {
             const __m128i zeros = _mm_setzero_si128();
@@ -855,19 +837,16 @@ namespace xbuffer {
         }
 
         // ---- receiver: the bytes that verification reads --------------------
-        // Per 64-byte block of the payload (block i: offsets 64 i to
-        // 64 i + 63), bit k stands for byte 64 i + k. `checked`: the
-        // verification of load_verified reads the byte: container heads,
-        // string terminators, set and map keys with everything they reach,
-        // bools, the length and padding of inline strings. Every other byte of
-        // a verified payload may take any value without changing what
-        // verification visits or decides. `local`: the checked bytes that are
-        // checked again in place (bools; the length and padding of inline
-        // string heads; the size of the heads of vectors whose elements hold
-        // nothing verification reads, whose block and capacity stay while
-        // their other head bytes stay). `heads`: the first byte of each
-        // inline or empty string head and of each such vector head; the last
-        // byte of a string head is local, that of a vector head is not.
+        // Per 64-byte block, bit k is byte 64 i + k. `checked`: load_verified's
+        // verification reads it (container heads, string terminators, set and
+        // map keys with all they reach, bools, inline strings' length and
+        // padding); any other byte may take any value without changing what
+        // verification decides. `local`: checked bytes re-checked in place
+        // (bools, inline string heads' length and padding, the size of vector
+        // heads whose elements hold nothing verified, whose block and capacity
+        // stay while their other bytes do). `heads`: the first byte of each
+        // inline or empty string head and each such vector head; a string
+        // head's last byte is local, a vector head's is not.
         struct DeltaCheckBits {
             std::uint64_t checked = 0;
             std::uint64_t local = 0;
@@ -876,15 +855,13 @@ namespace xbuffer {
         static_assert(sizeof(XString) == 12, "inline string head layout");
         static_assert(sizeof(XVectorCore<std::uint32_t>) == 12, "vector head layout");
 
-        // A container whose change is checked on its own: a heap string, a
-        // set or map whose elements hold nothing verification reads but their
-        // keys, or a vector whose elements hold nothing verification reads.
-        // Its checked bytes are its head and bytes of its block (the
-        // terminator, the keys); a change of them is checked against the
-        // container alone. When its capacity or block changes (it moved, was
-        // allocated or was freed), its new block is checked against the
-        // receiver's map of live blocks, and the hole table against both, so
-        // the payload's coverage is checked without the whole verification.
+        // A container checked on its own: a heap string, a set or map whose
+        // elements hold nothing verified but their keys, or a vector whose
+        // elements hold nothing verified. Its checked bytes are its head and
+        // parts of its block (terminator, keys), checked against it alone.
+        // When its capacity or block changes, the new block is checked
+        // against the receiver's live-block map and the hole table against
+        // both, so coverage holds without the whole verification.
         enum DeltaNodeKind : std::uint32_t {
             delta_node_string,
             delta_node_set,
@@ -911,9 +888,9 @@ namespace xbuffer {
             // marks them (DeltaVerifyContext).
             bool (*grow)(DeltaVerifyContext& v, std::size_t data, std::uint32_t from, std::uint32_t to) = nullptr;
         };
-        // A block that a delta freed and one that it made live (bytes rounded
-        // to 8; 0: none), for node `node` (none: a string head that left the
-        // inline or empty form).
+        // A block a delta freed and one it made live (bytes rounded to 8; 0:
+        // none) for `node` (none: a string head that left the inline or empty
+        // form).
         struct DeltaMove {
             static constexpr std::uint32_t new_node = ~std::uint32_t(0);
             std::uint32_t node = new_node;
@@ -1026,9 +1003,9 @@ namespace xbuffer {
                 clear_at(offset, sizeof(XString));
                 bits_[offset / delta_block].heads &= ~(std::uint64_t(1) << (offset % delta_block));
             }
-            // The head of a vector whose elements hold nothing verification
-            // reads: its size is checked in place (against its capacity); its
-            // block and capacity are checked by the whole verification.
+            // A vector head whose elements hold nothing verified: its size is
+            // checked in place (against capacity); block and capacity by the
+            // whole verification.
             void vector_head_at(std::size_t offset) noexcept {
                 const std::size_t i = offset;
                 const std::size_t bit = i % delta_block;
@@ -1042,9 +1019,9 @@ namespace xbuffer {
                 mark_at(offset, sizeof(XString), false);
                 mark_at(offset + 4, 4, true);
             }
-            // An inline string head: its length and padding are checked in
-            // place, its characters are free. An empty head (no block, all
-            // zero) reads as length 0: all its bytes are checked in place.
+            // An inline string head: length and padding checked in place,
+            // characters free. An empty head (all zero) is checked in
+            // place whole.
             void inline_head_at(std::size_t offset) noexcept {
                 const unsigned length = static_cast<unsigned char>(base_[offset + 11]) & 0x7Fu;  // at most 10
                 const std::size_t i = offset;
@@ -1197,9 +1174,8 @@ namespace xbuffer {
                 const Elem* data = delta_heap_data<Elem>(v.data_delta);
                 m.live(data, std::size_t(v.capacity_) * sizeof(Elem));
                 for (std::uint32_t i = 0; i < v.size_; ++i) {
-                    // Keys are compared with each other: everything they reach
-                    // is checked as a whole (which covers what verifying them
-                    // reads), with no part checked in place or on its own.
+                    // Keys are compared with each other: all they reach is
+                    // checked as a whole, no part in place.
                     if constexpr (is_fixed_flat_set_v<CleanT>) {
                         delta_mark_pinned(data[i], m);
                     } else if constexpr (is_fixed_flat_map_v<CleanT>) {
@@ -1265,12 +1241,11 @@ namespace xbuffer {
             }
         }
 
-        // Verifies values a delta brought into a verified payload (the new
-        // elements of a vector of records), as validate_wire_value does, with
-        // every block they own claimed in the map of live blocks (it must be
-        // free; the delta's freed blocks are out of the map already). A
-        // failure only sends the delta to the whole verification, which then
-        // decides (and gives the error).
+        // Verifies values a delta brought into a verified payload (new
+        // elements of a vector of records), as validate_wire_value does, each
+        // owned block claimed in the live-block map (it must be free). A
+        // failure only sends the delta to the whole verification, which
+        // decides.
         struct DeltaVerifyContext {
             const char* base;
             std::size_t used;
@@ -1384,9 +1359,8 @@ namespace xbuffer {
             return true;
         }
 
-        // What writing one delta needs only while it runs: the blocks that
-        // changed, for a run frame its runs. A thread writes one delta at a time, so its baselines
-        // share one (see DeltaReceiveScratch).
+        // What writing one delta needs while it runs (changed blocks; a run frame's runs). One
+        // delta per thread at a time, so the thread's baselines share one.
         struct DeltaSendScratch {
             DeltaBlockBuffer blocks;
             std::vector<DeltaTouchRun> runs;  // XDeltaRecord::touches: the runs to send
@@ -1395,13 +1369,12 @@ namespace xbuffer {
                 std::vector<DeltaTouchRun>().swap(runs);
             }
         };
-        // What applying one delta needs only while it runs: the delta copied
-        // with room past its end, the old bytes it overwrites, and its
-        // blocks or runs. A thread applies one delta at a time, so its
-        // cursors share one: a replica's next delta finds it in cache, and a
-        // thousand replicas do not keep a thousand copies.
-        // Storage of a std::vector of a trivial type as a list: count kept
-        // by the caller, grown (doubled, at least 16) when full, never shrunk.
+        // What applying one delta needs while it runs: the delta with room
+        // past its end, the bytes it overwrites, its blocks or runs. One per
+        // thread, shared by its cursors: the next delta finds it in cache and
+        // a thousand replicas keep one copy. List storage: a std::vector of a
+        // trivial type, count kept by the caller, doubled (at least 16) when
+        // full, never shrunk.
         template <typename V>
         XBUFFER_DETAIL_NOINLINE typename V::value_type* delta_scratch_grow(V& v, std::size_t& cap) {
             v.resize((std::max)(std::size_t(16u), 2u * cap));
@@ -1447,9 +1420,8 @@ namespace xbuffer {
             DeltaReceiveScratch receive;
             ~DeltaThreadScratch() { delta_thread_scratch_available() = false; }
         };
-        // Null once the thread's scratch is destroyed (a delta written or
-        // applied from a later thread_local destructor uses its baseline's or
-        // cursor's own).
+        // Null once the thread's scratch is destroyed (a later thread_local
+        // destructor uses its baseline's or cursor's own).
         inline DeltaThreadScratch* delta_thread_scratch() noexcept {
             if (!delta_thread_scratch_available()) return nullptr;
             static thread_local DeltaThreadScratch scratch;
@@ -1466,29 +1438,25 @@ namespace xbuffer {
 
     /// What a baseline records of the state its receiver holds.
     enum class XDeltaRecord : std::uint8_t {
-        /// A copy of the payload. A delta carries exactly the bytes that
-        /// differ from it (found by comparing, or among the touched blocks
-        /// with XDeltaOptions::touched_only). Memory: one copy of the
-        /// payload's used bytes.
+        /// A copy of the payload: a delta carries exactly the bytes that
+        /// differ from it (by comparing, or among the touched blocks with
+        /// XDeltaOptions::touched_only). Memory: one copy of the used
+        /// bytes.
         copy,
         /// No copy: a delta carries every byte the buffer's touch() marks
-        /// name since the baseline's last delta from it (touched_only is
-        /// implied; the allocator's own writes are touches too), plus the
-        /// nonzero bytes past the receiver's used size, compared with
-        /// nothing, as runs of bytes (a run frame). The sender touches
-        /// everything it changes; bytes touched but unchanged are sent too.
-        /// Where the touches do not say what changed (the first delta, a
-        /// buffer whose content was replaced, a touch log that started
-        /// over), the delta is a key delta. For senders whose changes are
-        /// few and touched exactly: no copy to keep or read.
+        /// name since this baseline's last delta (touched_only implied; the
+        /// allocator's writes count), plus the nonzero bytes past the
+        /// receiver's used size, as runs (a run frame). Touched but
+        /// unchanged bytes go too. Where the touches cannot say (first
+        /// delta, replaced content, a restarted log), the delta is a key
+        /// delta. For senders whose few changes are touched exactly.
         touches,
     };
 
     namespace detail {
-        // XDeltaBaseline's short path token: a copy or a move of a baseline
-        // starts without one, and a moved-from baseline loses its own, so the
-        // short path stays with the one baseline that paired with a touch
-        // log (two would each send the same touches, once).
+        // The short path token: a copied or moved baseline starts without one
+        // and a moved-from one loses it, so the token stays with the one
+        // baseline that paired (two would each send the same touches once).
         struct DeltaToken {
             std::uint64_t v = 0;
             DeltaToken() = default;
@@ -1506,9 +1474,9 @@ namespace xbuffer {
         };
     }
 
-    /// Sender side of one delta stream: the state one receiver (or a group of
-    /// receivers that always get the same deltas) holds, by default as a copy
-    /// of its payload (see XDeltaRecord).
+    /// Sender side of one delta stream: the state one receiver (or a group
+    /// that always gets the same deltas) holds, by default as a copy of its
+    /// payload (XDeltaRecord).
     class XDeltaBaseline {
     public:
         XDeltaBaseline() = default;
@@ -1526,9 +1494,9 @@ namespace xbuffer {
         std::uint32_t version() const noexcept { return version_; }
         /// Bytes of the recorded payload copy (0 for XDeltaRecord::touches).
         std::size_t recorded_bytes() const noexcept { return payload_.size(); }
-        /// Forget the recorded state (the receiver lost it or asks for a
-        /// resync): the next delta is a key delta. The version keeps counting,
-        /// so deltas written before the reset never apply after it.
+        /// Forget the recorded state (the receiver asks for a resync): the
+        /// next delta is a key delta. The version keeps counting, so earlier
+        /// deltas never apply after it.
         void reset() noexcept {
             payload_.clear();
             touch_log_ = 0;
@@ -1537,12 +1505,10 @@ namespace xbuffer {
             pending_stats_ = XDeltaStats{};
             used_ = 0;
         }
-        /// A key delta of the recorded state, at this stream and version, for a
-        /// receiver that joins late (one baseline shared by several
-        /// receivers): applied to any buffer, it makes the receiver hold what
-        /// the others hold, so it accepts this baseline's next delta. The
-        /// baseline is not advanced. Requires !empty() and
-        /// XDeltaRecord::copy.
+        /// A key delta of the recorded state at this stream and version, for a
+        /// late joiner of a shared baseline: applied to any buffer it makes the
+        /// receiver hold what the others hold. The baseline does not advance.
+        /// Requires !empty() and XDeltaRecord::copy.
         void key_delta_into(std::string& out, XDeltaOptions options = {}) const;
         std::string key_delta(XDeltaOptions options = {}) const {
             std::string out;
@@ -1569,9 +1535,8 @@ namespace xbuffer {
 
     private:
         friend struct detail::DeltaAccess;
-        // The short path's token: the paired touch log's, mixed with the
-        // buffer's epoch and the root type (DeltaAccess::publish_touches;
-        // 0: none). First, with what that path reads.
+        // The short path token (the paired log's, mixed with epoch and
+        // root type; 0: none). First, with what that path reads.
         detail::DeltaToken token_;
         std::uint64_t stream_ = 0;
         std::uint32_t version_ = 0;
@@ -1592,11 +1557,10 @@ namespace xbuffer {
         detail::DeltaSendScratch own_scratch_;
     };
 
-    /// Receiver side of one delta stream: which state the buffer next to it
-    /// holds (stream, version, root type) and the map of bytes its checks
-    /// read. The scratch a delta needs while it is applied is shared by the
-    /// thread's cursors and kept, so applying deltas does not allocate per
-    /// message once it has grown.
+    /// Receiver side of one delta stream: the state the buffer holds
+    /// (stream, version, root type) and the map of bytes its checks read.
+    /// Apply scratch is shared by the thread's cursors and kept, so
+    /// applying does not allocate per message once grown.
     class XDeltaCursor {
     public:
         /// No key delta applied yet (or the last one was rejected): only a key
@@ -1614,9 +1578,8 @@ namespace xbuffer {
             root_type_id_ = 0;
             checks_valid_ = false;
         }
-        /// Frees the map of checked bytes (the next delta is then verified in
-        /// full, which rebuilds the map) and the scratch, including the one
-        /// the calling thread's cursors share.
+        /// Frees the checked-byte map (the next delta is verified in full,
+        /// rebuilding it) and the scratch, including the thread's shared one.
         void release_scratch() noexcept {
             own_scratch_.release();
             if (detail::DeltaThreadScratch* s = detail::delta_thread_scratch()) s->receive.release();
@@ -1680,22 +1643,19 @@ namespace xbuffer {
             static constexpr std::size_t delta_padding = delta_block + 8;
 
             // ---- short paths --------------------------------------------------
-            // A delta from an XDeltaRecord::touches baseline whose buffer's
-            // touch log lists every touch since its last delta, with nothing
-            // else to send, takes a short path on the sender
-            // (publish_touches). On an admitting receiver, a run frame with no
-            // other flag and at most delta_small_runs runs takes one
-            // (apply_runs_small), and so does a block frame with no flags and
-            // at most delta_small_blocks blocks (apply_small). Each writes and
-            // accepts exactly what the general path does
+            // Sender: a delta from a touches baseline whose log lists every touch
+            // since its last delta, nothing else to send (publish_touches).
+            // Admitting receiver: a run frame with no other flag and at most
+            // delta_small_runs runs (apply_runs_small), a block frame with no
+            // flags and at most delta_small_blocks blocks (apply_small). Each
+            // writes and accepts exactly what the general path does
             // (tests/test_delta_small.cpp compares them byte for byte).
             static constexpr std::uint32_t delta_small_blocks = 8;
             static constexpr std::uint32_t delta_small_runs = 16;
 #if defined(XBUFFER_TEST_DELTA_GENERAL)
-            // Test hooks (tests/test_delta_small.cpp only): while set, deltas
-            // on this thread take the general path on both ends; the deltas
-            // the sender's short path wrote ([0]) and the receiver's short
-            // paths applied ([1]) on it.
+            // Test hooks (test_delta_small.cpp): while set, this thread's
+            // deltas take the general path on both ends; counts of what the
+            // sender's ([0]) and receiver's ([1]) short paths did.
             static bool& test_general_path() noexcept {
                 static thread_local bool general = false;
                 return general;
@@ -1713,10 +1673,9 @@ namespace xbuffer {
             // free_bytes, then the payload ([0, 32) never changes).
             static constexpr std::size_t delta_begin = XDELTA_IMAGE_BEGIN;
             static_assert(delta_begin == XBufferCore::inband_dir_at && payload_begin == 40);
-            // A stream's root type, folded into the one compare of the short
-            // path (XDeltaBaseline::token_). Its top bit is set, and an
-            // epoch has it clear, so a log without a token (0) never matches
-            // a baseline without one (0).
+            // A stream's root type, folded into the short path's one
+            // compare. Its top bit is set and an epoch's is clear, so a log
+            // without a token never matches a baseline without one.
             template <typename T>
             static constexpr std::uint64_t type_mix =
                 ((wire_schema_hash<T>() * 0x9E3779B97F4A7C15ull) ^ wire_root_type_id<T>()) | (std::uint64_t(1) << 63);
@@ -1783,15 +1742,12 @@ namespace xbuffer {
                 }
             }
 
-            // The run frame of touches baseline b when its buffer's touch log
-            // lists every touch since b's last delta and nothing else is to
-            // be sent (the used size as b recorded it; no digest or whole
-            // blocks asked for, which the callers check): written into
-            // [out, out + room) when it fits, its size in n (0: nothing was
-            // touched, no delta, the version stays). False, with nothing
-            // sent, when this path does not apply or the frame may not fit
-            // (the general path then writes the delta). With stats: its runs
-            // and bytes there.
+            // The run frame of touches baseline b when its log lists every
+            // touch since b's last delta and nothing else is to be sent (no
+            // digest or whole blocks; the callers check): written into [out,
+            // out + room) when it fits, size in n (0: nothing touched,
+            // version stays). False, nothing sent, when the path does not
+            // apply or the frame may not fit. With stats: runs and bytes.
             template <typename T>
             XBUFFER_DETAIL_INLINE static bool publish_touches(XBufferCore& core, XDeltaBaseline& b, char* out,
                                                               std::size_t room, std::size_t& n,
@@ -1800,10 +1756,9 @@ namespace xbuffer {
                 if (test_general_path()) return false;
 #endif
                 DeltaTouchLog* const log = core.touch_log_.get();
-                // One compare: the log is paired with b alone (this baseline,
-                // not a copy of it), for this content and type, lists
-                // everything touched since, and the buffer has no recorded
-                // failure (XBufferCore::failure_recorded).
+                // One compare: the log is paired with b alone, for this
+                // content and type, lists everything touched since, and the
+                // buffer has no recorded failure.
                 if (log == nullptr || token_of<T>(core, *log) != b.token_.v) [[unlikely]] return false;
                 const std::uint32_t listed = log->listed;
                 const char* const image = core.data();
@@ -1812,9 +1767,8 @@ namespace xbuffer {
                     n = listed == 0 ? 0 : publish_list(*log, b, image, out, room, stats);
                     return n != SIZE_MAX;
                 }
-                // One run (the common case: one field set): it lies inside
-                // [32, used), as every listed run does (touches are cut at
-                // used, and the allocator writes inside it).
+                // One run (one field set): inside [32, used), as every
+                // listed run is.
                 const DeltaTouchRun run = log->runs[0];
                 if (XDELTA_RUN_HEADER + 10u + run.bytes > room) [[unlikely]] return false;
                 const std::uint32_t version = b.version_ + 1u;
@@ -1846,9 +1800,8 @@ namespace xbuffer {
                 log.next_listed_period();
                 XBUFFER_DELTA_TEST_COUNT_SMALL(0);
             }
-            // publish_touches for a list of more than one run: by offset,
-            // merged where they meet (in the log: the bytes they stand for
-            // stay the same), then written as one run is.
+            // More than one run: sorted, merged where they meet (in the
+            // log too), then written as one run is.
             XBUFFER_DETAIL_NOINLINE static std::size_t publish_list(DeltaTouchLog& log, XDeltaBaseline& b,
                                                                     const char* image, char* out, std::size_t room,
                                                                     XDeltaStats* stats) noexcept {
@@ -1924,9 +1877,9 @@ namespace xbuffer {
                 return true;
             }
 
-            // A delta that did not fit the caller's buffer: kept by the
-            // baseline, given by its next save_delta_into before anything
-            // else (its short path is off meanwhile).
+            // A delta that did not fit the caller's buffer: kept, and
+            // given first by the next save_delta_into (short path off
+            // meanwhile).
             static bool has_pending(const XDeltaBaseline& b) noexcept { return !b.pending_.empty(); }
             static XDeltaStats take_pending(XDeltaBaseline& b, std::string& out) {
                 out.swap(b.pending_);
@@ -1935,9 +1888,9 @@ namespace xbuffer {
                 b.pending_stats_ = XDeltaStats{};
                 return stats;
             }
-            // XDeltaOptions as one word for the calls a short path falls
-            // back to (an aggregate argument is built in memory by some
-            // compilers, ahead of the short path).
+            // XDeltaOptions as one word for the fallback calls (some
+            // compilers build an aggregate argument in memory ahead of
+            // the short path).
             XBUFFER_DETAIL_INLINE static std::uint32_t options_word(XDeltaOptions o) noexcept {
                 return std::uint32_t(o.digest) | std::uint32_t(o.touched_only) << 1 | std::uint32_t(o.whole_blocks) << 2;
             }
@@ -1997,12 +1950,11 @@ namespace xbuffer {
                 return n;
             }
 
-            // The runs a delta of touches baseline b sends: the bytes touched
-            // since its last delta (from the list, or whole 64-byte blocks
-            // from the stamps) below its used size and the current one, and
-            // past its used size the nonzero bytes, by offset, merged where
-            // they meet, inside [32, used). whole_blocks: each run widened to
-            // the blocks it touches (within [32, used)). Returns the bytes.
+            // The runs a delta of touches baseline b sends: bytes touched
+            // since its last delta (from the list, or whole blocks from the
+            // stamps) below both used sizes, and the nonzero bytes past its
+            // used size, sorted, merged, inside [32, used). whole_blocks
+            // widens each run to its blocks. Returns the bytes.
             static std::uint64_t touched_runs(const XDeltaBaseline& b, const DeltaTouchLog& log, const char* cur,
                                               std::size_t base_used, std::size_t used, bool whole_blocks,
                                               std::vector<DeltaTouchRun>& runs) {
@@ -2063,9 +2015,9 @@ namespace xbuffer {
                 return bytes;
             }
 
-            // Writes a run frame: the header, with EXTENT the used size, with
-            // DIGEST the digest of src's image [32, used), and the runs (by
-            // offset, disjoint, inside [32, used)) with their bytes from src.
+            // Writes a run frame: header (EXTENT the used size, DIGEST of
+            // src's [32, used)), then the runs (sorted, disjoint, inside [32,
+            // used)) with their bytes from src.
             static vstatus write_run_frame_v(std::string& out, std::uint32_t flags, std::uint64_t stream,
                                              std::uint32_t version, std::size_t used, const char* src,
                                              std::span<const DeltaTouchRun> runs, std::uint64_t bytes) {
@@ -2115,10 +2067,9 @@ namespace xbuffer {
                 return vok();
             }
 
-            // The block ranges [first, last) of the runs listed in the log,
-            // below block `below`, by block, merged, into r (room for the
-            // list's run_capacity); returns their count (a touched_only delta
-            // of a copy baseline compares them).
+            // Block ranges of the log's runs below block `below`, merged,
+            // into r (room for run_capacity); returns their count (a
+            // touched_only delta of a copy baseline compares them).
             struct DeltaBlockRange { std::size_t first, second; };
             static std::size_t listed_block_ranges(const DeltaTouchLog& log, std::size_t below,
                                                    DeltaBlockRange* r) noexcept {
@@ -2183,9 +2134,8 @@ namespace xbuffer {
                 XBUFFER_DETAIL_PREFETCH_WITH_MSVC(out.data(), 1);
                 DeltaSendScratch& scratch = send_scratch(b);
 
-                // The receiver's bytes past its used_end read as zero, so the
-                // recorded copy grows with zeros (a key delta compares against
-                // an all-zero image).
+                // The receiver's bytes past used_end read as zero, so the copy
+                // grows with zeros.
                 const std::size_t base_used = b.used_;
                 auto& base = b.payload_;
                 if (!touches) {
@@ -2193,9 +2143,9 @@ namespace xbuffer {
                     else if (used > base.size()) base.resize(used);
                 }
 
-                // The comparison brings the recorded copy up to date as it goes.
-                // If anything fails before the delta is complete, the baseline
-                // is dropped, so the next delta is a key delta.
+                // The comparison updates the copy as it goes: on failure before
+                // the delta is complete the baseline is dropped (next: a key
+                // delta).
                 struct DropOnFailure {
                     XDeltaBaseline* b;
                     ~DropOnFailure() {
@@ -2236,9 +2186,8 @@ namespace xbuffer {
                         const std::size_t count = (used + delta_block - 1) / delta_block;
                         const std::size_t grown =
                             used > base_used ? std::max(base_used, delta_begin) / delta_block : count;
-                        // Blocks the touches decide (below both used sizes):
-                        // by the list, or by the stamps (none past them was
-                        // stamped); from `grown` on, every block.
+                        // Blocks below both used sizes come from the touches
+                        // (list or stamps); from `grown` on, every block.
                         const std::size_t below =
                             std::min((std::min(base_used, used) + delta_block - 1) / delta_block, grown);
                         if (listed_since(*log, b.touch_stamp_)) {
@@ -2256,10 +2205,9 @@ namespace xbuffer {
                                 },
                                 options.whole_blocks);
                         } else {
-                            // The blocks stamped since the baseline's last
-                            // delta, as runs (first block, blocks) in the
-                            // scratch's run list, which a copy baseline does
-                            // not use otherwise.
+                            // Blocks stamped since the last delta, as runs
+                            // in the scratch's run list (unused otherwise by
+                            // a copy baseline).
                             auto& runs = scratch.runs;
                             runs.clear();
                             log->for_each_stamped(std::min(below, log->stamps.size()), b.touch_stamp_,
@@ -2295,11 +2243,10 @@ namespace xbuffer {
                         out_stats = stats;
                         return vok();
                     }
-                    // One changed block whose changed bytes are one run (a
-                    // field set): a run frame, which the receiver copies
-                    // instead of applying a masked block. Adding the lowest
-                    // bit of a mask of one run carries through it and leaves
-                    // no bit of the mask set.
+                    // One changed block whose changes are one run (a field
+                    // set): a run frame, which the receiver copies. Adding a
+                    // one-run mask's lowest bit carries through it and
+                    // leaves no bit set.
                     std::uint64_t one = 0;
                     if (blocks.size() == 1u && !key && used == base_used && !options.digest && !options.whole_blocks)
                         one = blocks[0].whole ? ~std::uint64_t(0) : blocks[0].mask;
@@ -2327,9 +2274,9 @@ namespace xbuffer {
                 if (used < base.size()) base.resize(used); // shrinking never allocates
                 b.used_ = used;
                 b.version_ = version;
-                // A key delta also pairs with a touch log the buffer already
-                // keeps, so the baseline's next touched_only delta compares
-                // only what was touched since.
+                // A key delta also pairs with a log the buffer keeps, so the
+                // next touched_only delta compares only what was touched
+                // since.
                 if (pair || (key && log)) pair_touch_log(core, b, type_mix<T>);
                 drop.b = nullptr;
                 stats.delta_bytes = out.size();
@@ -2344,9 +2291,8 @@ namespace xbuffer {
                 return stats;
             }
 
-            // Whether the buffer's touch log describes its content and holds
-            // what was touched since the baseline's last delta from it (in its
-            // list, or in stamps kept since then).
+            // Whether the log describes the content and holds what was touched
+            // since b's last delta (list, or stamps kept since).
             static bool touches_known(const XBufferCore& core, const XDeltaBaseline& b) noexcept {
                 const DeltaTouchLog* log = core.touch_log_.get();
                 return log && !log->lost && log->epoch == core.epoch() && b.touch_log_ == log->id &&
@@ -2363,9 +2309,9 @@ namespace xbuffer {
             }
 
             // ---- sender: touch marks (XDeltaOptions::touched_only) -----------
-            // The buffer's touch log, made or started over when it no longer
+            // The buffer's touch log, made or restarted when it no longer
             // describes the content (or lost a touch); null when it cannot be
-            // made (then every delta compares everything).
+            // made (every delta then compares everything).
             static DeltaTouchLog* touch_log_for(XBufferCore& core) noexcept {
                 auto& log = core.touch_log_;
                 if (!log) {
@@ -2378,11 +2324,10 @@ namespace xbuffer {
                 }
                 return log.get();
             }
-            // A touch of image bytes [at, at + bytes) of the buffer (an
-            // address into its storage): inside [40, used) it is recorded,
-            // past used it is cut there (the bytes past a receiver's used
-            // size go by themselves), and outside the payload it cannot be
-            // recorded (the next delta compares everything).
+            // A touch of image bytes [at, at + bytes): recorded inside
+            // [40, used), cut at used (bytes past a receiver's used size
+            // go anyway); outside the payload it cannot be recorded (the
+            // next delta compares everything).
             XBUFFER_DETAIL_INLINE static void touch_range(XBufferCore& core, DeltaTouchLog& log, const void* p,
                                                           std::size_t bytes) noexcept {
                 const auto* sm = core.arena();
@@ -2406,17 +2351,16 @@ namespace xbuffer {
                 XBufferCore& core = xbuf;
                 if (DeltaTouchLog* log = core.touch_log_.get()) touch_range(core, *log, p, bytes);
             }
-            // stop_delta_tracking(): the log goes with its memory. The
-            // baselines that paired with it keep its id, which no log has
-            // any more (touch_log_for gives a new log a new one): their next
+            // stop_delta_tracking(): the log and its memory go. Paired
+            // baselines keep its id, which no new log gets, so their next
             // delta finds the touches unknown, as after lose().
             XBUFFER_DETAIL_COLD static void stop_tracking(XUntypedBuffer& xbuf) noexcept {
                 XBufferCore& core = xbuf;
                 core.touch_log_.reset();
             }
-            // The buffer whose payload holds p, when it keeps a touch log
-            // (else null): records that touch what they write (contrib's
-            // XIdIndex) look it up once per operation.
+            // The buffer holding p when it keeps a touch log (else null):
+            // records that touch what they write look it up once per
+            // operation.
             XBUFFER_DETAIL_INLINE static XBufferCore* touch_owner(const void* p) noexcept {
                 char* const payload = OwnerMap::payload_of(p);
                 if (payload == nullptr) [[unlikely]] return nullptr;
@@ -2431,10 +2375,10 @@ namespace xbuffer {
                 touch_range(core, *core.touch_log_, &value, sizeof(T));
                 touch_reached(core, *core.touch_log_, value);
             }
-            // A touch of the bytes of a scalar at p (at most 8 bytes) that
-            // changed: x is its old bytes xor its new ones (nonzero, in a
-            // word, little endian), the bytes from the first changed one to
-            // the last. touch_range's checks, for one to eight bytes.
+            // A touch of a changed scalar at p (at most 8 bytes): x is old
+            // xor new (nonzero, little endian); the bytes from the first
+            // changed to the last. touch_range's checks for one to eight
+            // bytes.
             XBUFFER_DETAIL_INLINE static void touch_changed(XUntypedBuffer& xbuf, const void* p, std::uint64_t x) noexcept {
                 XBufferCore& core = xbuf;
                 DeltaTouchLog* const log = core.touch_log_.get();
@@ -2504,10 +2448,10 @@ namespace xbuffer {
                         });
                 }
             }
-            // After a delta from the buffer: the baseline holds what the
-            // buffer held at the log's current period; later touches are
-            // newer. A touches baseline that pairs alone gets the token of
-            // the short path (mix: its root type's).
+            // After a delta: the baseline holds the buffer as of the log's
+            // current period; later touches are newer. A touches baseline
+            // pairing alone gets the short path token (mix: its root
+            // type's).
             static void pair_touch_log(XBufferCore& core, XDeltaBaseline& b, std::uint64_t mix) noexcept {
                 b.token_.v = 0;
                 DeltaTouchLog* log = touch_log_for(core);
@@ -2544,9 +2488,9 @@ namespace xbuffer {
                 }
             }
 
-            // Writes the block frame `header` announces: the fingerprint (KEY),
-            // the digest of src's image [32, used) (DIGEST), the blocks with
-            // their bytes from src (`totals` is their encoded size).
+            // Writes the block frame `header` announces: fingerprint (KEY),
+            // digest of src's [32, used) (DIGEST), the blocks with their bytes
+            // (`totals`: their encoded size).
             static std::size_t header_size(const DeltaHeader& h) noexcept {
                 std::size_t size = XDELTA_HEADER_FIXED + delta_varint_size(h.version) + delta_varint_size(h.block_count);
                 if (h.flags & XDELTA_FLAG_EXTENT) size += delta_varint_size((h.used_bytes - payload_begin) / 8u);
@@ -2663,13 +2607,13 @@ namespace xbuffer {
                 return std::string(who) + ": " + what;
             }
 
-            // Header and blocks or runs; nothing is written to the buffer.
-            // room: readable bytes past the end of data. old_used: the
-            // replica's current used_end (0 when it holds no verified root of
-            // T). replica: the image a non-key delta will patch (null: none);
-            // its lines and those of the cursor's check map that the delta
-            // needs are fetched while the rest is parsed. block_masks: a run
-            // frame's blocks are wanted too (the in-place checks read them).
+            // Header and blocks or runs; nothing written to the buffer. room:
+            // readable bytes past data's end. old_used: the replica's
+            // used_end (0 without a verified root of T). replica: the image a
+            // non-key delta patches (null: none); its lines and the check
+            // map's that the delta needs are prefetched during the parse.
+            // block_masks: a run frame's blocks are wanted too (in-place
+            // checks read them).
             template <typename T>
             static vstatus parse(std::span<const std::byte> data, std::size_t room, const XDeltaCursor& cursor,
                                  std::size_t old_used, std::vector<DeltaBlockRef>& blocks,
@@ -2763,10 +2707,9 @@ namespace xbuffer {
                 std::size_t undo = 0;
 
                 if (out.run_frame) {
-                    // Runs: each one past the end of the one before (the
-                    // first past 32), nonempty, inside [32, used).
-                    // runs and blocks are storage here (grown, never shrunk):
-                    // rn and bn count what this delta put in them.
+                    // Runs: each past the previous one's end (the first past
+                    // 32), nonempty, inside [32, used). runs and blocks are
+                    // kept storage; rn and bn count this delta's.
                     std::size_t rn = 0, bn = 0;
                     XBUFFER_TRY {
                         DeltaRunRef* rr = runs.data();
@@ -2796,7 +2739,7 @@ namespace xbuffer {
                                     for (std::uint64_t i = first; i * delta_block < at + bytes; ++i) {
                                         std::uint64_t mask = delta_range_mask(i, at, at + bytes);
                                         // The checks need only the bytes the
-                                        // run changes (whole blocks sent from
+                                        // run changes (blocks sent whole from
                                         // stamps rewrite slack and free bytes
                                         // as they were).
                                         if (fetch) {
@@ -2955,9 +2898,8 @@ namespace xbuffer {
                     delta_get_masked(base + offset, bytes, mask, src_end);
                 });
             }
-            // A buffer that also sends deltas (touched_only) gets the bytes a
-            // delta wrote as touches (log: its touch log, current before the
-            // delta's epoch).
+            // A buffer that also sends deltas gets the bytes a delta wrote as
+            // touches (log current before the delta's epoch).
             static void touch_written(DeltaTouchLog& log, const Parsed& parsed) noexcept {
                 if (parsed.run_frame) {
                     for (std::size_t k = 0; k < parsed.run_count; ++k) log.add(parsed.runs[k].offset, parsed.runs[k].bytes);
@@ -2982,13 +2924,12 @@ namespace xbuffer {
             }
 
             // ---- receiver: the map of checked bytes --------------------------
-            // The map holds for the buffer state recorded with it. A buffer that
-            // was moved, reloaded, reset, swapped, grown into new storage, or
-            // that allocated or freed since, no longer matches, and the next
-            // delta is verified in full. (A replica is not changed in place
-            // between deltas: docs/DELTA_SYNC.md.)
-            // The free blocks as of the map: the directory's offset and their
-            // bytes.
+            // The map holds for the state recorded with it: a buffer moved,
+            // reloaded, reset, swapped, regrown or that allocated or freed since
+            // no longer matches, and the next delta is verified in full (a
+            // replica is not changed in place between deltas:
+            // docs/DELTA_SYNC.md). The free blocks as of the map: directory
+            // offset and bytes.
             static XBUFFER_DETAIL_INLINE std::size_t checks_free_key(const XBufferCore& core) noexcept {
                 return (std::size_t(core.inband_dir()) << 32) | std::size_t(core.inband_free_bytes());
             }
@@ -3008,16 +2949,14 @@ namespace xbuffer {
                 c.checks_free_complete_ = core.free_table_complete();
                 c.checks_valid_ = true;
             }
-            // Room for at least n elements, growing by half again at least: a
-            // map that grows a little with each delta reallocates (and copies
-            // itself) only now and then, not at every growth.
+            // Room for at least n elements, growing by half at least, so a
+            // map growing a little per delta rarely reallocates.
             template <typename V>
             static void reserve_room(V& v, std::size_t n) {
                 if (v.capacity() < n) v.reserve(std::max(n, v.capacity() + v.capacity() / 2));
             }
-            // Room for the map of a payload of `used` bytes (before the payload
-            // changes, so that rebuilding it cannot fail), with a quarter more
-            // for the payload to grow into.
+            // Room for the map of a `used`-byte payload with a quarter to grow,
+            // reserved before the payload changes so the rebuild cannot fail.
             static vstatus size_checks(XDeltaCursor& c, std::size_t used) {
                 c.checks_valid_ = false;
                 XBUFFER_TRY {
@@ -3051,17 +2990,16 @@ namespace xbuffer {
             }
             // Words of the map of live blocks of a payload of `used` bytes.
             static constexpr std::size_t live_words(std::size_t used) noexcept { return (used + 511u) / 512u; }
-            // After a whole verification of an incremental delta: the state is
-            // recorded; the map is built when a delta first needs it (a
-            // replica whose deltas keep needing the whole verification, like
-            // a store that receives saves, does not build it each time).
+            // After a whole verification of an incremental delta: record the
+            // state; build the map when a delta first needs it (a replica that
+            // keeps needing the whole verification does not build it each
+            // time).
             static void defer_checks(XDeltaCursor& c, const XBufferCore& core) noexcept {
                 c.checks_built_ = false;
                 note_checks(c, core);
             }
-            // The map of the recorded state (which the buffer still holds);
-            // false when it cannot be built (the delta is then verified in
-            // full).
+            // The map of the recorded state; false when it cannot be built
+            // (full verification).
             template <typename T>
             static bool ensure_checks(XDeltaCursor& c, XBufferCore& core) {
                 if (c.checks_built_) return true;
@@ -3092,9 +3030,8 @@ namespace xbuffer {
                 c.checks_built_ = true;
                 return true;
             }
-            // For tests: the map kept from delta to delta equals the one built
-            // afresh for the buffer's current state (marks, live blocks and
-            // nodes); true when no map is kept. what: the first difference.
+            // For tests: the kept map equals one built afresh (marks, live
+            // blocks, nodes); true without a map. what: the first difference.
             template <typename T>
             static bool checks_agree(const XDeltaCursor& c, XBufferCore& core, const char*& what) {
                 what = "";
@@ -3145,10 +3082,9 @@ namespace xbuffer {
                     if (hr[r] != wr[r]) return (what = "node ranges differ"), false;
                 return true;
             }
-            // Sorts the node ranges by begin (they do not overlap), by block
-            // first (a counting sort; then the few in one block), and indexes
-            // them: range_index_[b] = the number of ranges that begin before
-            // block b of the map.
+            // Sorts the non-overlapping node ranges by begin (a counting sort
+            // by block, then within the block) and indexes them:
+            // range_index_[b] = ranges that begin before block b.
             static void index_ranges(XDeltaCursor& c) {
                 const std::size_t blocks = c.checks_.size();
                 auto& index = c.range_index_;
@@ -3180,9 +3116,9 @@ namespace xbuffer {
                 for (; k < e && r[k].begin <= offset; ++k) hit = &r[k];
                 return hit && offset < hit->end ? hit : nullptr;
             }
-            // Before the patch: the nodes owning the checked bytes outside
-            // bools and inline string heads that the delta writes; false when
-            // some byte belongs to none (the whole verification is needed).
+            // Before the patch: the nodes owning the checked bytes (beyond
+            // bools and inline string heads) the delta writes; false when a
+            // byte belongs to none (whole verification).
             static bool collect_nodes(XDeltaCursor& c, const Parsed& parsed) noexcept {
                 c.touched_.clear();
                 if (++c.stamp_ == 0) {
@@ -3226,10 +3162,9 @@ namespace xbuffer {
                     kind == delta_node_string ? std::size_t(capacity) + 1u : std::size_t(capacity) * element;
                 return (raw + 7u) & ~std::size_t(7u);
             }
-            // The head of a heap string, vector, set or map at `head` after the
-            // patch, checked as verification checks it (its block in
-            // [0, used), 8-aligned; a string's terminator), not counting
-            // overlaps: false when it fails. bytes: its block (0: none).
+            // A heap string, vector, set or map head at `head` after the patch,
+            // checked as verification does (block in [0, used), 8-aligned; a
+            // string's terminator), overlaps aside. bytes: its block (0: none).
             static bool head_block(const char* base, std::size_t used, std::size_t head, DeltaNodeKind kind,
                                    std::uint32_t element, std::size_t& begin, std::size_t& bytes) noexcept {
                 std::int32_t data_delta;
@@ -3250,16 +3185,15 @@ namespace xbuffer {
                 bytes = block;
                 return kind != delta_node_string || base[begin + size] == '\0';
             }
-            // After the patch: 0 when touched node `n` fails what verification
-            // checks of it, 1 when it passes with the same capacity and block,
-            // 2 when its capacity or block changed (it moved, was allocated or
-            // freed, or a heap string became inline or empty) and its head and
-            // new block pass on their own (mv: the block freed and the block
-            // made live; overlaps are checked against the map later). A vector
-            // of records: 2 when it grew within its block (its new elements
-            // are verified by cover), 3 when it moved or shrank and its head
-            // and new block pass (all its elements are verified again, and
-            // what its old elements owned is freed: drop_old_elements).
+            // After the patch, touched node `n`: 0 fails verification's
+            // checks; 1 passes with the same capacity and block; 2 its
+            // capacity or block changed (moved, allocated, freed, or a heap
+            // string became inline or empty) and head and new block pass (mv:
+            // freed and new block; overlaps checked later against the map). A
+            // vector of records: 2 grew within its block (cover verifies the
+            // new elements), 3 moved or shrank with head and new block passing
+            // (all elements verified again, the old ones' blocks freed:
+            // drop_old_elements).
             static int node_check(const char* base, std::size_t used, const DeltaCheckNode& n, DeltaMove& mv) noexcept {
                 const char* head = base + n.head;
                 std::int32_t data_delta;
@@ -3313,9 +3247,8 @@ namespace xbuffer {
                         m.clear_at(data + n.size, 1);
                         m.mark_at(data + size, 1, false);
                     } else {
-                        // The keys of elements [0, size) are marked (at fixed
-                        // places in the same block): only those that came or
-                        // went change.
+                        // Keys of elements [0, size) are marked in place:
+                        // only those that came or went change.
                         for (std::uint32_t i = n.size; i < size; ++i)
                             m.mark_at(data + std::size_t(i) * n.element, n.key_size, false);
                         for (std::uint32_t i = size; i < n.size; ++i)
@@ -3324,9 +3257,9 @@ namespace xbuffer {
                 }
                 n.size = size;
             }
-            // The start of the head (a bit of DeltaCheckBits::*Which) that holds
-            // checked byte `offset`, at most `reach` bytes before it, or 0.
-            // Heads do not overlap: at most one starts that close.
+            // The start of the head (bit of DeltaCheckBits::*Which) holding
+            // checked byte `offset`, at most `reach` before it, or 0 (heads do
+            // not overlap).
             template <std::uint64_t DeltaCheckBits::*Which>
             static std::size_t head_before(const DeltaCheckBits* bits, std::size_t offset, std::size_t reach) noexcept {
                 const std::size_t block = offset / delta_block, bit = offset % delta_block;  // reach < 64
@@ -3342,10 +3275,10 @@ namespace xbuffer {
                 }
                 return 0;
             }
-            // Calls on_vector(offset of the head) once for each vector head
-            // whose size the delta wrote, on_head(offset of the head) once for
-            // each inline string head it wrote checked bytes of, and
-            // on_bool(offset) for each bool it wrote; stops at the first false.
+            // Calls on_vector(head) once per vector head whose size the delta
+            // wrote, on_head(head) once per inline string head with written
+            // checked bytes, on_bool(offset) per written bool; stops at the
+            // first false.
             template <typename VectorFn, typename HeadFn, typename BoolFn>
             static bool for_each_checked_write(const Parsed& parsed, const DeltaCheckBits* bits, VectorFn&& on_vector,
                                                HeadFn&& on_head, BoolFn&& on_bool) noexcept {
@@ -3375,13 +3308,12 @@ namespace xbuffer {
                 }
                 return true;
             }
-            // After the patch, with the moves of the delta found: their freed
-            // blocks leave the map of live blocks, their new blocks enter it
-            // (each must have been free), no live block lies past used_end,
-            // and the image's free directory and blocks, as patched, tile the
-            // rest (free_regions_cover). This is the coverage that the whole
-            // verification checks. False: it does not hold (the map is then
-            // rebuilt by the whole verification).
+            // After the patch, with the delta's moves found: freed blocks
+            // leave the live-block map, new ones enter it (each must have
+            // been free), no live block lies past used_end, and the patched
+            // free directory and blocks tile the rest (free_regions_cover):
+            // the whole verification's coverage. False: it does not hold
+            // (whole verification rebuilds the map).
             static bool cover(XDeltaCursor& c, const char* base, std::size_t used, std::size_t old_used) {
                 std::uint64_t* live = c.live_.data();
                 std::size_t count = c.live_granules_;
@@ -3398,9 +3330,8 @@ namespace xbuffer {
                     delta_bits_set(live, mv.new_begin / 8u, mv.new_bytes / 8u);
                     count += mv.new_bytes / 8u;
                 }
-                // The checked bytes of the blocks moved nodes freed are
-                // cleared first: a new element's block may lie where one of
-                // them was, and its marks come next.
+                // Clear the checked bytes of blocks moved nodes freed
+                // first: a new element's block may lie there.
                 {
                     DeltaCheckMarker m(base, c.checks_.data());
                     for (const DeltaMove& mv : c.moves_) {
@@ -3416,9 +3347,9 @@ namespace xbuffer {
                         }
                     }
                 }
-                // New elements of vectors of records, and all the elements
-                // of rebuilt ones: verified, their blocks claimed, and marked
-                // (nodes appended; the ranges are rebuilt after the commit).
+                // New elements of vectors of records, and all of rebuilt
+                // ones: verified, blocks claimed, marked (ranges rebuilt
+                // after the commit).
                 bool grew = false;
                 XBUFFER_TRY {
                     DeltaCheckMarker m(base, c.checks_.data(), &c.nodes_, &c.ranges_, live);
@@ -3452,13 +3383,12 @@ namespace xbuffer {
                 c.live_granules_ = count;
                 return true;
             }
-            // Calls fn(offset, bytes) for the image's free directory, then
-            // for each block of its stacks, checked as the whole verification
-            // checks them (register_inband_free_regions): the directory of at
-            // least two entries, each block inside [40, used) and aligned,
-            // the stacks' sizes ascending, the unused entries unused, a free
-            // block's second word zero, the header's free bytes their total.
-            // False at the first that fails, or when fn returns false.
+            // Calls fn(offset, bytes) for the free directory and each block
+            // of its stacks, checked as the whole verification checks them
+            // (register_inband_free_regions): at least two entries, blocks
+            // inside [40, used) and aligned, sizes ascending, unused entries
+            // unused, second words zero, the header's free bytes their total.
+            // False at the first failure or when fn returns false.
             template <typename Fn>
             static bool walk_free_regions(const char* base, std::size_t used, Fn&& fn) noexcept {
                 const auto word = [&](std::uint64_t at) noexcept { return XBufferCore::inband_word(base + at); };
@@ -3491,10 +3421,10 @@ namespace xbuffer {
                 }
                 return total == word(XBufferCore::inband_bytes_at);
             }
-            // The free regions (walk_free_regions) in no live block and no
-            // other region; free: their bytes. Each is marked in `live` while
-            // the walk goes on (a stack that loops comes back to a marked
-            // block, so the walk ends), and cleared by a second walk.
+            // The free regions lie in no live block and no other region
+            // (free: their bytes). Each is marked in `live` during the walk
+            // (a looping stack meets a marked block and ends), then cleared
+            // by a second walk.
             static bool free_regions_cover(std::uint64_t* live, const char* base, std::size_t used,
                                            std::uint64_t& free) noexcept {
                 std::size_t claimed = 0;
@@ -3513,15 +3443,13 @@ namespace xbuffer {
                 });
                 return ok;
             }
-            // A vector of records that moved or shrank (a rebuild move): the
-            // nodes inside its old elements, and inside theirs, become dead,
-            // their marks cleared and their blocks freed (moves with
-            // `dropped`); its old elements are unmarked. cover then verifies
-            // all its elements in the new block as it verifies new elements,
-            // which claims their blocks and marks them again. A rebuilt
-            // vector inside another one is dropped with it. (Before cover
-            // marks anything; a check that fails after this sends the delta
-            // to the whole verification, which rebuilds the map.)
+            // A vector of records that moved or shrank: the nodes inside its
+            // old elements (and theirs) die, marks cleared, blocks freed
+            // (moves with `dropped`), old elements unmarked; cover then
+            // verifies all its elements in the new block, claiming and
+            // marking them again. A rebuilt vector inside another goes with
+            // it. Runs before cover marks anything; a later failure sends
+            // the delta to the whole verification.
             static void drop_old_elements(XDeltaCursor& c) {
                 DeltaCheckMarker m(nullptr, c.checks_.data());
                 auto& regions = c.range_scratch_;  // old elements, [begin, end)
@@ -3585,25 +3513,22 @@ namespace xbuffer {
                     if (n.capacity != 0) m.clear_all_at(elements(n), std::size_t(n.size) * n.element);
                 }
             }
-            // The in-place checks: the containers, vector sizes, bools and inline
-            // or empty string heads the delta wrote pass what verification
-            // checks of them; a container whose capacity or block changed, and
-            // a string head that left the inline or empty form, has its head
-            // and new block checked on its own and the coverage checked
-            // against the map of live blocks (cover). `structural`: the delta
-            // changes used_end or may change the free blocks. False when a
-            // check does not hold, or the delta changes something these
-            // checks do not cover: the whole verification then decides (so a
-            // delta is accepted or rejected, with the same error, as the whole
-            // verification would).
+            // The in-place checks: containers, vector sizes, bools and inline or
+            // empty string heads the delta wrote pass verification's checks of
+            // them; a container whose capacity or block changed (or a head that
+            // left the inline or empty form) has head and new block checked alone
+            // and coverage checked against the live-block map (cover).
+            // `structural`: used_end or the free blocks may change. False when a
+            // check fails or the delta changes something these checks do not
+            // cover: the whole verification then decides, so the outcome and
+            // error are the same.
             static bool holds_incremental(XDeltaCursor& c, const char* base, const Parsed& parsed, std::size_t used,
                                           std::size_t old_used, bool structural) {
                 c.moves_.clear();
                 XBUFFER_TRY {
-                    // Vectors of records first: what the old elements of one
-                    // that moved or shrank owned is dropped before the other
-                    // nodes are checked (the nodes inside are verified again
-                    // with it).
+                    // Vectors of records first: drop what the old elements
+                    // of a moved or shrunk one owned before the other nodes
+                    // are checked.
                     bool rebuilt = false;
                     for (const std::uint32_t index : c.touched_) {
                         DeltaCheckNode& n = c.nodes_[index];
@@ -3689,10 +3614,9 @@ namespace xbuffer {
                 }
                 index_ranges(c);  // within the room reserved by holds_incremental
             }
-            // After the commit: the containers and heads it checked, marked for
-            // their new sizes and blocks. (Iterating while marking is safe: a
-            // head is re-marked from its own bytes, and marking it twice gives
-            // the same bits.)
+            // After the commit: re-mark the checked containers and heads for
+            // their new sizes and blocks (safe while iterating: a head is
+            // re-marked from its own bytes).
             static void remark_in_place(XDeltaCursor& c, const char* base, const Parsed& parsed,
                                         std::size_t used) noexcept {
                 if (c.checks_.size() > (used + delta_block - 1) / delta_block) {  // used_end came down
@@ -3768,19 +3692,17 @@ namespace xbuffer {
                     [](std::size_t) { return true; });
                 if (ranges_changed) rebuild_ranges(c);
             }
-            // The touch log of a buffer that also sends deltas (touched_only),
-            // when it describes the buffer's content: the bytes a delta writes
-            // are added to it as touches.
+            // The touch log of a buffer that also sends deltas, when it
+            // describes the content: a delta's written bytes become touches.
             static DeltaTouchLog* relay_log(XBufferCore& core) noexcept {
                 DeltaTouchLog* const log = core.touch_log_.get();
                 return log && log->epoch == core.epoch() ? log : nullptr;
             }
 
-            // Admit: the key delta's payload is taken like XReceiver::reload<T,
-            // admit> takes a wire (finish_admitted_load: the root object inside
-            // the used payload), and no map of checked bytes is built. Its
-            // free blocks are the image's (the sender's directory and links),
-            // checked by the whole verification unless admitted.
+            // Admit: the key delta's payload is taken as XReceiver::reload<T,
+            // admit> takes a wire (root inside the used payload), no
+            // checked-byte map is built, and its free blocks are the sender's,
+            // checked only by the whole verification.
             template <typename T, bool Admit = false>
             static vstatus apply_key(XUntypedBuffer& xbuf, const Parsed& parsed, XDeltaCursor& cursor, const char* who) {
                 XBufferCore& core = xbuf;
@@ -3793,10 +3715,9 @@ namespace xbuffer {
                     char* base = core.data();
                     // The header first: the delta writes from byte 32 on.
                     XBufferCore::write_image_header(base, used, wire_schema_hash<T>(), wire_root_type_id<T>());
-                    // The bytes a key delta leaves out are zero. Bytes from
-                    // clean_from on are zero already; below, each byte is
-                    // written once (a block's words with their zeros, the
-                    // gaps between blocks zeroed).
+                    // Bytes a key delta leaves out are zero: from
+                    // clean_from on already; below, each byte written once
+                    // (blocks' words with their zeros, gaps zeroed).
                     const std::size_t stale_end = std::min(clean_from, used);
                     std::size_t written = delta_begin;
                     const char* const src_end = reinterpret_cast<const char*>(parsed.readable_end);
@@ -3869,11 +3790,10 @@ namespace xbuffer {
                 core.arena()->used_end = static_cast<std::uint32_t>(old_used);
             }
 
-            // Whether the delta writes a byte in no live block (one of a free
-            // block or of the free directory) or the header's free_dir or
-            // free_bytes. A change of the free blocks writes one of those
-            // bytes or changes used_end: a delta that does neither keeps
-            // them.
+            // Whether the delta writes a byte in no live block (free block or
+            // directory) or the header's free_dir or free_bytes. A free-block
+            // change does one of those or changes used_end; a delta that does
+            // neither keeps them.
             static bool writes_free_state(const XDeltaCursor& c, const Parsed& parsed) noexcept {
                 const std::uint64_t* const live = c.live_.data();
                 for (std::size_t k = 0; k < parsed.block_count; ++k) {
@@ -3896,12 +3816,11 @@ namespace xbuffer {
                 DeltaTouchLog* const relay = relay_log(core);
 
                 // What the result needs: no check when the delta writes only
-                // bytes that verification does not read and changes neither
-                // used_end nor the free blocks; the in-place checks when it
-                // writes bools, inline string heads, vector sizes or containers
-                // checked on their own, or may change used_end or the free
-                // blocks (the coverage is then checked against the map of live
-                // blocks); else the whole verification.
+                // unverified bytes and keeps used_end and the free blocks; the
+                // in-place checks when it writes bools, inline string heads,
+                // vector sizes or self-checked containers, or may change
+                // used_end or free blocks (coverage against the live-block
+                // map); else the whole verification.
                 bool structural = used != old_used;
                 XDeltaCheck check = XDeltaCheck::full;
                 if (checks_match(cursor, core) && ensure_checks<T>(cursor, core)) {
@@ -3917,9 +3836,9 @@ namespace xbuffer {
                     }
                 }
 
-                // Everything that can fail without verification fails first,
-                // before a byte changes. Nothing can fail after an unchecked
-                // delta without a digest, so it keeps no undo copy.
+                // Everything that can fail without verification fails before
+                // a byte changes. Nothing can fail after an unchecked delta
+                // without a digest, so it keeps no undo copy.
                 auto& undo = scratch.undo;
                 const bool keep_undo = check != XDeltaCheck::none || parsed.digest_present;
                 if (keep_undo) {
@@ -3989,16 +3908,14 @@ namespace xbuffer {
             }
 
             // Trust tier admit of a non-key delta (XReceiver<L>::apply_delta<T,
-            // admit>). What the parse checks stays (format, stream and
-            // version, root type and fingerprint, every byte written inside
-            // [32, used), the root below used) and the root object must lie
-            // inside the used payload; the payload itself, its free blocks
-            // included, is the sender's promise. No map of checked bytes is
-            // kept: the cursor's map no longer matches, so a later verified
-            // delta on this cursor verifies the whole payload (and rebuilds
-            // the map), and the map is never rebuilt over a payload that was
-            // only admitted. An undo copy is kept only for a digest, the one
-            // step that can fail after the patch.
+            // admit>): the parse's checks stay (format, stream and version,
+            // root type and fingerprint, every write inside [32, used), root
+            // below used) and the root must lie in the used payload; the
+            // payload and its free blocks are the sender's promise. No
+            // checked-byte map: a later verified delta on the cursor verifies
+            // the whole payload, and the map is never built over an admitted
+            // payload. An undo copy only for a digest (the one check after the
+            // patch).
             template <typename T>
             static vstatus apply_incremental_admit(XUntypedBuffer& xbuf, const Parsed& parsed, XDeltaCursor& cursor,
                                                    DeltaReceiveScratch& scratch, const char* who) {
@@ -4051,11 +3968,10 @@ namespace xbuffer {
                 return vok();
             }
 
-            // Whether the buffer holds an admitted root of T that the
-            // cursor's stream patches with this version: what the short
-            // paths below need (they keep the used size, so the root stays
-            // where it is). A version past 1 that follows the cursor's: the
-            // cursor holds a key delta (version at least 1, stream nonzero).
+            // Whether the buffer holds an admitted root of T that this
+            // version of the cursor's stream patches (the short paths keep
+            // the used size, so the root stays). A version past 1 following
+            // the cursor's means the cursor holds a key delta.
             template <typename T>
             static XBUFFER_DETAIL_INLINE bool small_base_ok(const XBufferCore& core, const XDeltaCursor& cursor,
                                                             std::uint64_t stream, std::uint32_t version) noexcept {
@@ -4070,9 +3986,9 @@ namespace xbuffer {
                 const std::size_t used = static_cast<std::size_t>(sm->used_end);
                 return used <= core.get_size() && used >= XBufferCore::root_at + sizeof(Storage);
             }
-            // The end of a short path's apply, after its bytes are written: a
-            // new epoch (the root and its key stay), the bytes as touches of
-            // a relay (touches(log)), the cursor at `version`.
+            // A short path's end after the bytes are written: new epoch (root
+            // and key stay), bytes as touches of a relay, cursor at
+            // `version`.
             template <typename Touches>
             static XBUFFER_DETAIL_INLINE void finish_small(XBufferCore& core, XDeltaCursor& cursor, std::uint32_t version,
                                                            DeltaTouchLog* relay, Touches&& touches) noexcept {
@@ -4087,12 +4003,11 @@ namespace xbuffer {
             }
 
             // Trust tier admit: a block frame with no flags and at most
-            // delta_small_blocks blocks to a buffer that holds a root of T,
-            // read in place in one pass (no padded copy, no block table) with
-            // the checks parse and apply_incremental_admit make, then applied
-            // as apply_incremental_admit applies it. False, with nothing
-            // changed, for any other delta and for one a check fails on: the
-            // general path then applies it or says why not.
+            // delta_small_blocks blocks to a buffer holding a root of T, read
+            // in place in one pass (no padded copy or block table) with the
+            // checks of parse and apply_incremental_admit, then applied as
+            // that applies it. False, nothing changed, for any other delta or
+            // a failed check: the general path decides.
             template <typename T>
             static bool apply_small(XUntypedBuffer& xbuf, std::span<const std::byte> data, XDeltaCursor& cursor) {
 #if defined(XBUFFER_TEST_DELTA_GENERAL)
@@ -4189,12 +4104,8 @@ namespace xbuffer {
             }
 
             // Trust tier admit: a run frame with no other flag and at most
-            // delta_small_runs runs to a buffer that holds a root of T, read
-            // in place with the checks parse and apply_incremental_admit
-            // make, then applied as apply_incremental_admit applies it (one
-            // run here, more in apply_runs_list). False, with nothing changed,
-            // for any other delta and for one a check fails on: the general
-            // path then applies it or says why not.
+            // delta_small_runs runs, likewise (one run here, more in
+            // apply_runs_list). False, nothing changed, otherwise.
             template <typename T>
             static XBUFFER_DETAIL_INLINE bool apply_runs_small(XUntypedBuffer& xbuf, std::span<const std::byte> data,
                                                                XDeltaCursor& cursor) {
@@ -4204,9 +4115,9 @@ namespace xbuffer {
                 XBufferCore& core = xbuf;
                 const auto* const p = reinterpret_cast<const unsigned char*>(data.data());
                 const auto* const end = p + data.size();
-                // Header: magic, format and the run flag (one word), the stream
-                // and the next version of the cursor's; the used size stays.
-                // Then at least one run (a gap, a length, a byte).
+                // Header: magic, format and run flag (one word), stream, the
+                // cursor's next version; used size unchanged. Then at least one
+                // run.
                 std::uint32_t word, version;
                 std::uint64_t stream;
                 if (data.size() < XDELTA_RUN_HEADER + 3u) return false;
@@ -4264,10 +4175,9 @@ namespace xbuffer {
                 return true;
             }
 
-            // Admit selects the trust tier admit (apply_incremental_admit,
-            // apply_key<T, true>); false is apply_delta_verified<T>. `fresh`:
-            // an XReceiver's capacity (empty for apply_delta_verified<T>), for
-            // a key delta into a buffer without storage.
+            // Admit: trust tier admit (apply_incremental_admit, apply_key<T,
+            // true>); false: apply_delta_verified<T>. `fresh`: an XReceiver's
+            // capacity, for a key delta into a buffer without storage.
             template <typename T, bool Admit = false, typename... Fresh>
             static vstatus apply(XUntypedBuffer& xbuf, std::span<const std::byte> data, XDeltaCursor& cursor,
                                  const Fresh&... fresh) {
@@ -4293,12 +4203,10 @@ namespace xbuffer {
                     return apply_into_empty<T, Admit>(xbuf, data, cursor, fresh);
                 return apply_general<T, Admit>(xbuf, data, cursor);
             }
-            // A receiver's delta into a buffer without storage (default
-            // constructed or moved from): storage with the receiver's
-            // MaximumCapacity, as the receiver's load gives, then the existing
-            // path (a key delta above the limit: capacity_exceeded before
-            // anything is written). On failure the buffer is as before:
-            // without storage, its own growth policy.
+            // A receiver's delta into a buffer without storage: storage with
+            // the receiver's MaximumCapacity, then the usual path (a key delta
+            // above the limit: capacity_exceeded before any write). On failure
+            // the buffer is as before.
             template <typename T, bool Admit>
             XBUFFER_DETAIL_COLD static vstatus apply_into_empty(XUntypedBuffer& xbuf, std::span<const std::byte> data,
                                                                 XDeltaCursor& cursor,
@@ -4345,10 +4253,9 @@ namespace xbuffer {
                 // The in-place checks read a run frame's blocks too.
                 XBUFFER_VTRY(parse<T>(data, room, cursor, old_used, scratch.blocks, scratch.runs, parsed, who,
                                       has_state ? static_cast<const char*>(core.get_address()) : nullptr, !Admit));
-                // A payload past the replica's maximum capacity is refused before
-                // anything is sized for it: the map of checked bytes (about a
-                // third of the payload) and the undo copy would otherwise be
-                // allocated first and the arena's growth refused only after.
+                // A payload past the replica's maximum is refused before the
+                // checked-byte map (about a third of the payload) and the undo
+                // copy are allocated.
                 if (const std::size_t cap = core.maximum_capacity(); cap != 0 && parsed.header.used_bytes > cap)
                     [[unlikely]] XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
                 if (parsed.key) return apply_key<T, Admit>(xbuf, parsed, cursor, who);
@@ -4406,9 +4313,9 @@ namespace xbuffer {
 #endif
         refuse_pinned_emit("save_delta<T>()", &out);
         // The short path first: its token holds only for this content and a
-        // root of T that passed the general path's checks when the baseline
-        // paired, and a recorded failure drops it (the general path then
-        // refuses), as for the span overload.
+        // root of T that passed the general checks when the baseline
+        // paired; a recorded failure drops it (the general path then
+        // refuses).
         if (!options.digest && !options.whole_blocks) [[likely]] {
             if (XDeltaStats stats; detail::DeltaAccess::publish_touches<T>(*this, baseline, out, stats)) [[likely]]
                 return stats;

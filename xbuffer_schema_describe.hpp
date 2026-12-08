@@ -8,51 +8,16 @@
 #error "XBuffer field lists need MSVC's conforming preprocessor: compile with /Zc:preprocessor"
 #endif
 
-// Field-list backend of the schema field interface (see xbuffer_schema.hpp),
-// and the XBUFFER_RECORD macros that write the field lists.
-//
-//   XBUFFER_RECORD(T, m1, m2, ...)
-//   XBUFFER_RECORD_DERIVED(T, (Base1, Base2), m1, m2, ...)
-//
-// One line per record, at global scope, after the definition of T and before
-// T is first used in a container or buffer. List every non-static data member
-// of T, in declaration order; use an alias for a type name with commas.
-// tools/describe_dump prints these lines with reflection.
-//
-// Each field is named through a member pointer plus offsetof, so a misspelt
-// member does not compile, and the list is proven complete at compile time:
-//   - offsets strictly ascending and members not overlapping (no duplicates,
-//     declaration order);
-//   - aggregate initialization count: T{x1..xE} is valid and T{x1..xE+1} is
-//     not, where E counts the bases plus one initializer per member (a C array
-//     member takes one per element). A size or tiling check is not enough: a
-//     forgotten one-byte member can look like padding.
-// T must therefore be an aggregate (no user-declared constructors, no private
-// or protected members, no virtual functions).
-//
-// XBUFFER_RECORD also declares T an ordinary record, as
-// XBUFFER_ORDINARY_RECORDS does (no bases, unions, bit-fields or
-// [[no_unique_address]]; members never overlap), which turns on the SHIFT
-// path, stable erase and raw receive for T. Without reflection the ordinary
-// declaration (by either macro or a wire_record_layout specialization) also
-// promises that T declares no special member function (destructor, copy/move
-// constructor or assignment): the library cannot check that part, a C++26
-// build checks all of it. XBUFFER_RECORD_DERIVED declares nothing; with an
-// empty base list it describes a record without the ordinary declaration, so
-// XVector<T> insert, erase and growth move such elements one at a time (an order
-// book measured about 1,000 instructions per inserted price level) instead of
-// by SHIFT. For a record that makes the promise, write XBUFFER_RECORD(T, ...)
-// (or add XBUFFER_ORDINARY_RECORDS(T)); keep XBUFFER_RECORD_DERIVED(T, (), ...)
-// for records that declare a destructor, copy/move constructor or assignment.
-//
-// Under C++26 reflection stays the backend: a record written with
-// XBUFFER_RECORD is checked against reflection (members, order, offsets,
-// types, bases, promise) and otherwise described by reflection as before.
-// XBUFFER_SCHEMA_BACKEND_DESCRIBE=1 forces this backend on a C++26 compiler.
-//
-// Enums: without reflection the enumerators of an enum are unknown, so an
-// enum used in raw receive must have a fixed underlying type
-// (enum class, or enum E : std::uint8_t {...}).
+// Field-list backend of the schema field interface (xbuffer_schema.hpp) and the
+// macros that write the lists: XBUFFER_RECORD(T, m1, ...) and
+// XBUFFER_RECORD_DERIVED(T, (Base1, ...), m1, ...). Rules, the compile-time
+// completeness proof and the ordinary promise: docs/USER_GUIDE.md section 2.1.
+// XBUFFER_RECORD also declares T ordinary (SHIFT path, stable erase, raw
+// receive); XBUFFER_RECORD_DERIVED does not, so an XVector of such a record
+// moves elements one at a time (an order book: about 1,000 instructions per
+// inserted price level). Under C++26 reflection stays the backend and checks a
+// written list against it; XBUFFER_SCHEMA_BACKEND_DESCRIBE=1 forces this backend
+// there.
 
 #include <array>
 #include <cstddef>
@@ -182,10 +147,9 @@ namespace xbuffer::schema {
         }
 
         // One readable error per member of a type that cannot be in an
-        // arena; the compiler names the member in the instantiation context
-        // (fields<Record>::field_<member>). Checked where a type enters an
-        // arena or the wire (explain_member_types in xbuffer_wire.hpp), not
-        // by XBUFFER_RECORD: a field list alone may describe any record.
+        // arena (the instantiation context names it). Checked where a type
+        // enters an arena or the wire (explain_member_types), not by
+        // XBUFFER_RECORD.
         template <class Field, member_hint H>
         struct member_type_check {
             static_assert(H != member_hint::pointer,
@@ -249,15 +213,12 @@ namespace xbuffer::schema {
 } // namespace xbuffer::schema
 
 namespace xbuffer {
-    // Named field accessors of a record proxy (the
-    // proxies are in xbuffer_proxy.hpp): XBUFFER_RECORD and
-    // XBUFFER_RECORD_DERIVED specialize it for their record T with one
-    // member function per listed field, so that for a proxy `u` of T,
-    // `u.hp()` is `u.field<&T::hp>()`. Self is the record proxy (XRef<T, ...>),
-    // Next the rest of the chain (the accessors of T's bases, then the
+    // Named field accessors of a record proxy (xbuffer_proxy.hpp):
+    // XBUFFER_RECORD and XBUFFER_RECORD_DERIVED specialize it with one member
+    // function per field, so `u.hp()` is `u.field<&T::hp>()`. Self is the
+    // record proxy, Next the rest of the chain (base accessors, then the
     // proxy's state); each level derives from Next, so a nearer name hides a
-    // farther one and nothing is ambiguous. No macros or reflection are
-    // needed at the call: the accessors work on MSVC and without exceptions.
+    // farther one. Works on MSVC and without exceptions.
     template <class T, class Self, class Next>
     struct XRecordAccess;
 } // namespace xbuffer
@@ -451,15 +412,12 @@ namespace xbuffer::schema {
         }
     } // namespace describe_detail
 
-    // Without reflection these are promises, checked where the traits can
-    // tell. The library asks them only for a record declared ordinary
-    // (XBUFFER_RECORD, XBUFFER_ORDINARY_RECORDS or a wire_record_layout
-    // specialization), and that declaration promises a destructor that is not
-    // user-provided and no user-declared special member function. An aggregate
-    // has no user-declared constructor; a user-provided destructor or
-    // assignment is caught when every base and member is trivial for it (T is
-    // then not), and stays a promise when some member (an XString, say)
-    // is not trivial itself.
+    // Without reflection these are promises, checked where traits can tell.
+    // Asked only for a record declared ordinary, which promises no
+    // user-provided destructor and no user-declared special member. A
+    // user-provided destructor or assignment is caught when every base and
+    // member is trivial for it, and stays a promise when one is not (an
+    // XString, say).
     template <class T>
     consteval bool implicit_lifetime_aggregate() {
         if constexpr (!std::is_aggregate_v<T> || !is_described_v<T>) return false;

@@ -5,9 +5,8 @@
 #include "xbuffer_version.hpp"
 
 // ---- Old switch names -----------------------------------------------------------
-// The library was XOffsetDatastructure before 2.0.0, and its switches were spelled
-// XOFFSET_*. An old -DXOFFSET_...= would now be ignored without a word, so a build that
-// still defines one of the documented switches under its old name stops here.
+// Before 2.0.0 the switches were XOFFSET_*. An old -DXOFFSET_...= would be ignored
+// silently, so a build that defines a documented switch under its old name stops here.
 #if defined(XOFFSET_CHECK_SORTED) || defined(XOFFSET_CHECK_UPLINK) || defined(XOFFSET_FORCE_FULL_CHECK) || \
     defined(XOFFSET_HARDENED) || defined(XOFFSET_NO_CONFIG_CHECK) || defined(XOFFSET_NO_EXCEPTIONS) || \
     defined(XOFFSET_PIN_QUARANTINE) || defined(XOFFSET_SAVE_SELF_CHECK) || defined(XOFFSET_SCRUB_ERASED) || \
@@ -48,11 +47,10 @@
 #endif
 
 // ---- Exceptions ---------------------------------------------------------------
-// On (the default when the compiler has them): every failure throws; the try_*
-// receive entries catch and return the same code and message. Off
-// (-fno-exceptions, MSVC /EHs-c-, or -DXBUFFER_NO_EXCEPTIONS=1): the receive
-// path returns its first failure up to the try_* entry, and any other failure
-// calls the fatal handler.
+// On (the default when available): every failure throws; the try_* receive
+// entries return the code and message. Off (-fno-exceptions, /EHs-c-,
+// -DXBUFFER_NO_EXCEPTIONS=1): the receive path returns its first failure to the
+// try_* entry and any other failure calls the fatal handler.
 #if !defined(XBUFFER_NO_EXCEPTIONS)
 #  if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #    define XBUFFER_NO_EXCEPTIONS 0
@@ -85,9 +83,8 @@
 #define XBUFFER_DETAIL_LAMBDA_INLINE
 #endif
 // An empty member that takes no storage. Every compiler on the MSVC ABI (cl,
-// and clang-cl or clang with --target=*-windows-msvc) ignores the standard
-// spelling and warns about it; they take only the msvc:: one, so both lay the
-// member out alike. Keyed on _MSC_VER alone for that reason.
+// clang-cl, clang --target=*-windows-msvc) ignores the standard spelling and
+// takes only msvc::, so key on _MSC_VER alone.
 #if defined(_MSC_VER)
 #define XBUFFER_DETAIL_NO_UNIQUE_ADDRESS [[msvc::no_unique_address]]
 #else
@@ -184,11 +181,9 @@
 #define XBUFFER_DETAIL_ASSUME(x) ((void)0)
 #endif
 
-// Branch hints for the headers of the C++17 OS layer (XBuffer::storage:
-// this header, xbuffer_version.hpp, xbuffer_error.hpp, xbuffer_slot_storage.hpp,
-// xbuffer_virtual_memory.hpp). C++17 compilers warn about the C++20
-// attributes (MSVC C5051, Clang -Wc++20-attribute-extensions), so those
-// headers spell them through these macros, never raw.
+// Branch hints for the C++17 OS layer headers (version, error, slot_storage,
+// virtual_memory, this one). C++17 compilers warn on the C++20 attributes (MSVC
+// C5051, Clang -Wc++20-attribute-extensions), so those headers use these macros.
 #if defined(__cplusplus) && __cplusplus >= 202002L
 #  define XBUFFER_DETAIL_LIKELY [[likely]]
 #  define XBUFFER_DETAIL_UNLIKELY [[unlikely]]
@@ -224,55 +219,37 @@
 #endif
 
 // ---- Hardening switches (docs/V2_THREAT_MODEL.md, section 4.1) -----------
-// The measures below cost time on the mutate and send paths and guard only
-// against stale bytes on the wire (threat T5) or against a caller's own
-// mistake, so each is OFF unless a build asks for it: -DXBUFFER_<NAME>=1 for
-// one, -DXBUFFER_HARDENED=1 for every one the build does not set itself.
-// They change inline functions: define them the same way in every
-// translation unit of a program (a program that does not fails to link:
-// see "Configuration check" at the end of this file).
-// save_compact writes no holes and zeroes container slack and string tails,
-// with or without them; it copies the implicit padding of records as it is
-// (docs/V2_THREAT_MODEL.md, T5).
+// These cost time on the mutate and send paths and guard only against stale bytes on the wire (T5) or a
+// caller's own mistake, so each is OFF unless asked: -DXBUFFER_<NAME>=1, or -DXBUFFER_HARDENED=1 for every one
+// not set. They change inline functions: define them alike in every TU (else the program fails to link, see
+// "Configuration check" below). save_compact writes no holes and zeroes slack and string tails regardless; it
+// copies records' implicit padding as is (T5).
 //   XBUFFER_SCRUB_POPPED     M4: pop_back() zeroes the removed element.
-//   XBUFFER_SCRUB_ERASED     M4: clear(), a shrinking resize(), erase and a
-//                            shorter assignment zero the bytes they vacate.
-//   XBUFFER_SCRUB_PADDING    M6: implicit padding inside stored elements is
-//                            zeroed when the library constructs or copies them.
-//   XBUFFER_PIN_QUARANTINE   a block retired inside an edit() / read() scope
-//                            is not reused before the scope closes, so a plain
-//                            reference the operation invalidated still reads
-//                            its old bytes. Inside any pin scope the image,
-//                            delta and clone entries refuse with borrowed
-//                            (XBufferCore::refuse_pinned_emit); save_compact
-//                            is allowed.
-//   XBUFFER_SAVE_SELF_CHECK  save_verified(_into) re-checks the arena header
-//                            and that the output does not overlap the source.
-//   XBUFFER_SCRUB_RESET      reset() zeroes the payload it discards. Off: the
-//                            old bytes stay past the new used_end and the next
-//                            content's blocks start with them (a block's slack
-//                            and padding then carry the previous content).
-// Not a switch, because deltas rely on it (a hole's bytes are zero on both
-// sides): a retired block is always zeroed (M3).
+//   XBUFFER_SCRUB_ERASED     M4: clear(), shrinking resize(), erase and shorter assignments zero what
+//                            they vacate.
+//   XBUFFER_SCRUB_PADDING    M6: padding inside stored elements is zeroed when constructed or copied.
+//   XBUFFER_PIN_QUARANTINE   a block retired inside an edit() / read() scope is not reused before it
+//                            closes, so an invalidated plain reference still reads old bytes. In any pin
+//                            scope the image, delta and clone entries refuse with borrowed
+//                            (XBufferCore::refuse_pinned_emit); save_compact is allowed.
+//   XBUFFER_SAVE_SELF_CHECK  save_verified(_into) re-checks the arena header and that the output does not
+//                            overlap the source.
+//   XBUFFER_SCRUB_RESET      reset() zeroes the payload it discards. Off: old bytes stay past the new
+//                            used_end and the next blocks' slack and padding carry them.
+// Not a switch, because deltas rely on it (holes are zero on both sides): a retired block is always zeroed
+// (M3).
 //
-// A precondition check, off by default for the same reason, on in builds
-// without NDEBUG as well:
-//   XBUFFER_CHECK_SORTED     XMap / XSet assign_sorted() check that their
-//                            input is strictly ascending and throw
-//                            XErrc::invalid_argument, the container unchanged,
-//                            when it is not. Off: an unsorted input gives a
-//                            container whose lookups miss.
+// A precondition check, off for the same reason, on without NDEBUG too:
+//   XBUFFER_CHECK_SORTED     XMap / XSet assign_sorted() throw invalid_argument, the container unchanged,
+//                            on input that is not strictly ascending. Off: lookups of such a container miss.
 //
-// One check is a switch that is ON by default, because without
-// it any client can make a server read or write outside the wire:
-//   XBUFFER_CHECK_UPLINK     XReceiver<XLink::from_client> checks by default
-//                            (bounds for view(), full for a mutable result)
-//                            and refuses XCheck::admit. -DXBUFFER_CHECK_UPLINK=0,
-//                            for a deployment whose clients are its own code
-//                            over a protected transport: a client link
-//                            defaults to XCheck::admit like the trusted links;
-//                            XCheck::bounds and XCheck::full remain per call.
-//                            XBUFFER_HARDENED does not change it.
+// One check is ON by default, because without it any client can make a server read or write outside the
+// wire:
+//   XBUFFER_CHECK_UPLINK     XReceiver<XLink::from_client> checks by default (bounds for view(), full for
+//                            a mutable result) and refuses XCheck::admit. =0, for clients that are the
+//                            deployment's own code over a protected transport: a client link defaults to
+//                            admit like trusted links; bounds and full remain per call. XBUFFER_HARDENED
+//                            does not change it.
 #ifndef XBUFFER_HARDENED
 #  define XBUFFER_HARDENED 0
 #endif
@@ -306,15 +283,12 @@
 #endif
 
 // ---- Debug checks -------------------------------------------------------------
-// On by default in builds without NDEBUG.
-//   XBUFFER_SYNC_CHECKS           the shared publisher's internal consistency checks,
-//                                 and on the receiver a cursor used by two
-//                                 applies at once.
-//   XBUFFER_MOVE_OWNERSHIP_CHECKS a move assignment that steals a container's
-//                                 tree first excludes that either head lies
-//                                 inside the other's tree; release builds rely
-//                                 on the caller not moving a container into
-//                                 (or out of) its own subobject.
+// On by default without NDEBUG.
+//   XBUFFER_SYNC_CHECKS           the shared publisher's consistency checks, and a receiver cursor used
+//                                 by two applies at once.
+//   XBUFFER_MOVE_OWNERSHIP_CHECKS a move assignment stealing a container's tree first excludes that
+//                                 either head lies inside the other's tree; release builds rely on the
+//                                 caller not moving a container into or out of its own subobject.
 #if !defined(XBUFFER_SYNC_CHECKS)
 #  if defined(NDEBUG)
 #    define XBUFFER_SYNC_CHECKS 0
@@ -345,15 +319,12 @@
 #endif
 
 // ---- Per-thread caches -----------------------------------------------------
-// Per-thread caches (this slab's free lists and the owner cache in
-// xbuffer.hpp). Each keeps a trivial thread_local
-// flag that its nontrivial cache clears on thread exit, so late destructors
-// take the global path. GCC on MinGW and Cygwin emulates TLS (emutls): a
-// thread's TLS blocks can be freed before its thread_local destructors run,
-// and a TLS access from such a destructor gets a fresh block, so neither the
-// cache nor the flag is reliable there. Those targets get no per-thread
-// caches; every path uses the global structures. Clang on MinGW uses native
-// TLS and keeps them.
+// The slab's free lists and the owner cache each keep a trivial thread_local
+// flag their cache clears on thread exit, so late destructors take the global
+// path. GCC on MinGW and Cygwin emulates TLS: blocks can be freed before
+// thread_local destructors run and a late access gets a fresh block, so
+// neither is reliable and those targets use only the global structures. Clang
+// on MinGW has native TLS and keeps them.
 #ifndef XBUFFER_THREAD_CACHES
 #  if (defined(__MINGW32__) || defined(__CYGWIN__)) && defined(__GNUC__) && !defined(__clang__)
 #    define XBUFFER_THREAD_CACHES 0
@@ -363,12 +334,11 @@
 #endif
 
 // ---- Validation scratch memory resource (optional std::pmr) ----------------
-// Wire verification only needs a polymorphic allocate/deallocate hook when a
-// payload exceeds the 32 KiB inline granule bitmap and no retained scratch is
-// passed. Apple's system libc++ exports std::pmr symbols only from macOS 14 /
-// iOS 17 / tvOS 17 / watchOS 10; on older Apple deployment targets (or when
-// -DXBUFFER_USE_PMR=0 is set), XBuffer uses a header-only XMemoryResource
-// backed by global operator new/delete with no <memory_resource> dependency.
+// Verification needs an allocate/deallocate hook only for payloads past the
+// 32 KiB inline bitmap without retained scratch. Apple's libc++ exports
+// std::pmr only from macOS 14 / iOS 17 / tvOS 17 / watchOS 10; below that (or
+// with -DXBUFFER_USE_PMR=0) a header-only XMemoryResource over operator
+// new/delete is used.
 #if defined(__APPLE__)
 #  include <version>
 #  if defined(_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS)
@@ -429,10 +399,10 @@
 #ifndef XBUFFER_SLOT_MAX_BYTES
 #  define XBUFFER_SLOT_MAX_BYTES (256u * 1024u)
 #endif
-// Where a relocating buffer goes when its first reservation is full: 0 is a
-// reservation of its whole maximum (servers: one move), otherwise that many
-// bytes and then doubling (phones, whose address space is small: iOS
-// without the extended virtual addressing entitlement has about 7 GiB).
+// Where a relocating buffer goes when its first reservation is full: 0 is
+// its whole maximum (servers: one move), otherwise that many bytes, then
+// doubling (phones: iOS without the extended virtual addressing entitlement
+// has about 7 GiB).
 #ifndef XBUFFER_RELOCATE_STEP_BYTES
 #  if defined(__ANDROID__)
 #    define XBUFFER_RELOCATE_STEP_BYTES (64u * 1024u * 1024u)
@@ -470,48 +440,29 @@ inline constexpr bool check_sorted = XBUFFER_CHECK_SORTED != 0;
 } // namespace xbuffer::detail
 
 // ---- Configuration check ------------------------------------------------------
-// The switches and sizes above change inline functions and the layout of the
-// storage they share, so every translation unit of a program must see the same
-// values: when two disagree, the linker keeps one copy of each inline function
-// and the other unit silently runs code built for the other configuration (a
-// scrub it asked for skipped, a slot freed to the wrong class). The same holds
-// for two XBuffer versions in one program (an ODR violation: the headers of two
-// versions define the same inline functions differently), so the version
-// (xbuffer_version.hpp: major, minor, patch and the prerelease) is one of the
-// values. A program whose units disagree on any of these is refused:
-//   ELF (Linux, Android), GCC and Clang: it does not link. Each unit
-//     instantiates config_guard<values...>, which defines the hidden symbol
+// The switches and sizes above change inline functions and shared storage layout, so every TU must see the
+// same values: otherwise the linker keeps one copy of each inline function and a unit silently runs code
+// built for another configuration (a scrub skipped, a slot freed to the wrong class). Two XBuffer versions in
+// one program are the same ODR violation, so the version (major, minor, patch, prerelease) is one of the
+// values. A program whose units disagree is refused:
+//   ELF (Linux, Android), GCC and Clang: no link. Each unit instantiates config_guard<values...>, defining
+//     the hidden symbol
 //     XBUFFER_CONFIG_MISMATCH__same_XBuffer_version_and_XBUFFER_switches_in_every_translation_unit
-//     inside the instantiation's COMDAT group. Units that agree share one
-//     group (the linker keeps one); units that disagree bring two, and the
-//     linker reports a duplicate symbol (with LTO: the assembler reports it
-//     already defined). The values are template arguments, so 262144u and
-//     (256u * 1024u) agree. Costs a one-instruction function and a pointer.
-//   MSVC and clang-cl: it does not link. #pragma detect_mismatch, linker
-//     error LNK2038 naming the setting (XBUFFER_VERSION for the version). It
-//     compares the macro text, so spell a value the same way in every unit.
-//     Costs nothing.
-//   Mach-O (Apple), whose linker has no COMDAT groups: it stops at startup.
-//     Each unit runs one static initializer that compares the address of
-//     config_tag<values...>::id with the first unit's and, when they differ,
-//     writes "XBuffer configuration mismatch" to stderr and aborts before
-//     main.
-// Mixed versions are found the same way and with the same message (on ELF:
-// the same duplicate symbol).
-// Frozen from 2.0.0: every release defines these three names unchanged, the
-// ELF symbol above, the MSVC detect_mismatch key "XBUFFER_VERSION" and, on
-// Apple, detail::config_first (a hidden inline const char*). Two releases in
-// one program are checked against each other only through them: a release
-// that renamed one would silently no longer be checked against the others,
-// and no test inside one header set can see that (config_check_version_fail
-// skews the version within one set).
-// Nothing on any data path changes. The check is per linked image (hidden
-// symbols): a shared library may use a configuration of its own as long as no
-// XBuffer object crosses its boundary. NDEBUG-only checks
-// (XBUFFER_CHECK_SORTED, XBUFFER_SYNC_CHECKS, XBUFFER_MOVE_OWNERSHIP_CHECKS,
-// XBUFFER_FORCE_FULL_CHECK) are not part of it, so a debug unit may link with
-// release units. -DXBUFFER_NO_CONFIG_CHECK=1 leaves it out (GCC on MinGW and
-// Cygwin always does).
+//     in its COMDAT group; disagreeing units bring two groups and a duplicate symbol (with LTO the
+//     assembler reports it). Values are template arguments, so 262144u and (256u * 1024u) agree. Costs a
+//     one-instruction function and a pointer.
+//   MSVC and clang-cl: no link. #pragma detect_mismatch, LNK2038 naming the setting (XBUFFER_VERSION for the
+//     version). It compares macro text, so spell values alike. Costs nothing.
+//   Mach-O (Apple), no COMDAT groups: stops at startup. Each unit's static initializer compares
+//     config_tag<values...>::id with the first unit's and, if they differ, writes "XBuffer configuration
+//     mismatch" to stderr and aborts before main.
+// Frozen from 2.0.0: the ELF symbol, the detect_mismatch key "XBUFFER_VERSION" and, on Apple,
+// detail::config_first (a hidden inline const char*). Releases in one program are checked against each other
+// only through them; a rename would silently end that, which no test within one header set can see.
+// No data path changes. The check is per linked image: a shared library may have its own configuration if
+// no XBuffer object crosses its boundary. NDEBUG-only checks (CHECK_SORTED, SYNC_CHECKS,
+// MOVE_OWNERSHIP_CHECKS, FORCE_FULL_CHECK) are not part of it, so debug and release units may link.
+// -DXBUFFER_NO_CONFIG_CHECK=1 leaves it out (GCC on MinGW and Cygwin always does).
 #define XBUFFER_DETAIL_STR2(...) #__VA_ARGS__
 #define XBUFFER_DETAIL_STR(x) XBUFFER_DETAIL_STR2(x)
 #if !defined(XBUFFER_NO_CONFIG_CHECK)

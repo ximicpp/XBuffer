@@ -53,9 +53,9 @@ namespace detail {
             "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
 #endif
         // A root key of T is what root<T>() reads: make<T>() or a verified
-        // load of T admitted it, so typed access and the schema binding are
-        // as the checks below find them and the root is at root_at. Any
-        // other key runs those checks and the lookup.
+        // load of T admitted it, so typed access and schema binding hold
+        // and the root is at root_at. Any other key runs the checks and the
+        // lookup.
         T* root = source.template root_is<T>() ? image_root<T>(source) : nullptr;
         if (!root) {
             if (!source.typed_root_access_allowed_)
@@ -108,9 +108,9 @@ namespace detail {
     }
 
     // A dense wire into a reused output (each message of a stream) is
-    // written by save_small_into, inline in this function's small frame;
-    // every other save takes save_into_general, whose locals (gap list,
-    // reserve path) a message written here does not touch.
+    // written by save_small_into, inline in this small frame; every
+    // other save takes save_into_general, whose locals (gap list,
+    // reserve path) this path does not touch.
     template<class T>
     void VerifiedPathsAccess::save_into(XBufferCore& source, std::string& out, XSaveOptions options) {
         if (save_small_into<T, false>(source, out, options.emission)) [[likely]] return;
@@ -147,15 +147,14 @@ namespace detail {
     // prefaults larger outputs).
     inline constexpr std::size_t save_small_max = std::size_t(1) << 20;
 
-    // save_into_general's fast path for an image that goes as it is: no
-    // emission skips a byte of it or sends it compact, it is below
-    // save_small_max (automatic, for a root whose own spare counts:
-    // wire_spare_scan_min) and the reused output holds it. The wire is the image,
-    // fingerprint included: one copy, written inline. False (nothing done)
-    // for anything else. From the header: dense always; automatic and
-    // free_runs below 512 free bytes (one compare), and with `Band`
-    // (save_into_general's first step) also with more, as long as automatic
-    // is below the compact share and free_runs below one run.
+    // save_into_general's fast path for an image that goes as it is: no emission
+    // skips or compacts it, it is below save_small_max (for a root whose own
+    // spare counts: wire_spare_scan_min) and the reused output holds it. The wire
+    // is the image, fingerprint included: one inline copy. False (nothing done)
+    // otherwise. From the header: dense always; automatic and free_runs below 512
+    // free bytes (one compare), and with `Band` (the general path's first step)
+    // also above, while automatic is below the compact share and free_runs below
+    // one run.
     template<class T, bool Band>
     XBUFFER_DETAIL_INLINE bool VerifiedPathsAccess::save_small_into(XBufferCore& source, std::string& out,
                                                                         XWireEmission emission) {
@@ -166,14 +165,12 @@ namespace detail {
         static_assert(!has_implicit_padding_v<T>,
             "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
 #endif
-        // header's checks for the state this path admits: a root key of T
-        // (typed access and schema binding as make<T>() or a verified load
-        // of T left them, and T's fingerprint in the image header), a
-        // complete free state, and a used end below save_small_max. Anything
-        // else takes save_into_general, which runs them all.
-        // Without Band (each message's first test) one load tests the free
-        // state and the spare watch together; a buffer whose watch holds
-        // heads sends with automatic emission through save_watched_into.
+        // The header's checks for the state this path admits: a root key of
+        // T, a complete free state, a used end below save_small_max;
+        // anything else takes save_into_general. Without Band (each
+        // message's first test) one load tests the free state and the spare
+        // watch together; a buffer with watched heads goes through
+        // save_watched_into.
         if (!source.template root_is<T>()) return false;
         if constexpr (Band) {
             if (!source.free_table_complete()) return false;
@@ -185,10 +182,9 @@ namespace detail {
         const auto* image = static_cast<const char*>(source.get_address());
         const auto* arena = std::launder(reinterpret_cast<const XBufferCore::arena_header*>(image));
         const std::size_t used = arena->used_end;
-        // From wire_spare_scan_min used bytes the automatic emission also
-        // counts the spare capacity of the root's own containers: such a
-        // message is sent out of line (save_root_spare_into) from the
-        // compare below.
+        // From wire_spare_scan_min used bytes automatic emission also
+        // counts the root's own spare: such a message goes out of line
+        // (save_root_spare_into) from the compare below.
         std::size_t small_max = save_small_max;
         if constexpr (!Band && root_spare_scanned<T>())
             if (emission == XWireEmission::automatic) small_max = wire_spare_scan_min;
@@ -213,10 +209,9 @@ namespace detail {
         // ends at `used`. Otherwise its storage must already hold it.
         const bool overwrite = used <= out.size();
         if (!overwrite && used > out.capacity()) return false;
-        // The sender's own state, checked again per message: the arena
-        // header is intact and `out` is not this buffer's storage. Off by
-        // default (save_into_general, the path of every larger save, keeps
-        // both checks).
+        // The sender's own state, checked per message: the arena header is
+        // intact and `out` is not this buffer's storage. Off by default
+        // (save_into_general keeps both checks).
         if constexpr (detail::save_self_check) {
 #if XBUFFER_NO_EXCEPTIONS
             if (arena->magic != XBufferCore::image_magic || used < XBufferCore::root_at || used > source.get_size())
@@ -256,13 +251,12 @@ namespace detail {
         return true;
     }
 
-    // The automatic emission of a buffer whose spare watch holds heads
+    // Automatic emission of a buffer whose spare watch holds heads
     // (save_into's small path): the watched spare counts with the free bytes
-    // (watched_spare_bytes, read only when the free bytes alone keep the
-    // image), from wire_spare_scan_min used bytes the root's own spare too
-    // (root_spare_compact), and a churned image goes compact as for any
-    // buffer. An image that stays the image takes the band copy; false:
-    // save_into_general sends it (the free bytes alone keep it there).
+    // (read only when the free bytes alone keep the image), from
+    // wire_spare_scan_min the root's own spare too, and a churned image goes
+    // compact. An image that stays the image takes the band copy; false:
+    // save_into_general sends it.
     template<class T>
     XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::save_watched_into_v(XBufferCore& source, std::string& out,
                                                                              bool& handled) {
@@ -306,10 +300,9 @@ namespace detail {
             save_small_into<T, true>(source, out, options.emission))
             return vok();
         // automatic: a churned image goes compact, decided from the header's
-        // free bytes (an incomplete free state is recomputed first, as
-        // save_verified does; from wire_spare_scan_min used bytes a T root
-        // is then sent as save_into's small path sends it, by
-        // save_root_spare_into); anything else as with free_runs.
+        // free bytes (an incomplete free state is recomputed first; from
+        // wire_spare_scan_min a T root goes by save_root_spare_into); else
+        // as free_runs.
         if (options.emission == XWireEmission::automatic) {
             if constexpr (compact_direct_supported<T>()) {
                 if (!source.free_table_complete()) [[unlikely]] {
@@ -343,11 +336,11 @@ namespace detail {
         XBufferCore* current = nullptr;
         XBUFFER_VTRY(owner_v(token, current));
         XBUFFER_VTRY(check_alias(*current));
-        // Host allocations (the free-run list, reserve) are the callback
-        // boundaries: the owner is re-resolved after them, and the source
-        // must be unchanged when the wire is written. A reused output that
-        // already holds the image (which bounds every emission) needs no
-        // reserve, so the source is examined once.
+        // Host allocations (free-run list, reserve) are the callback
+        // boundaries: the owner is re-resolved after them and the source
+        // must be unchanged when the wire is written. A reused output
+        // already holding the image needs no reserve, so the source is
+        // examined once.
         auto size_of = [&](const XWireHeader& h, const WireGaps& g) {
             return wire_free_run_size(h.used_bytes, g);
         };
@@ -414,11 +407,10 @@ namespace detail {
 
 namespace detail {
     // ---- save_compact: canonical wire by direct traversal ----------------
-    // Canonical layout: image header, root at offset 40, then every block in
-    // validation (pre)order, each starting where the previous one ends:
-    // capacity == size, strings of at most 10 bytes inline, empty containers
-    // without storage, no holes (the tests' XCompactor oracle builds the same), written
-    // straight from the source graph into the output string.
+    // Canonical layout: header, root at 40, then every block in validation preorder,
+    // each where the previous ends: capacity == size, strings of at most 10 bytes
+    // inline, empty containers without storage, no holes (the tests' XCompactor oracle
+    // builds the same), written straight from the source graph.
     template <class U> consteval bool compact_has_heads();
     template <class U> consteval bool compact_direct_supported();
 
@@ -461,14 +453,12 @@ namespace detail {
         else return true;
     }
 
-    // The head writers of DirectWriter (below), the one place the canonical
-    // head layout is written: a 12-byte container head at payload offset
-    // `at` (data_delta is relative to the head's own address), and the inline
-    // form of a string of 1..inline_max bytes (store_inline: bytes 0..10 the
-    // characters then zeros, byte 11 = 0x80 | length). Both write two words
-    // built in registers (little-endian): a head assembled in a stack array
-    // and copied out is read back across smaller stores, a store-forwarding
-    // stall per head.
+    // DirectWriter's head writers, the one place the canonical head layout is
+    // written: a 12-byte container head at payload offset `at` (data_delta
+    // relative to the head), and the inline form of a 1..inline_max byte
+    // string (bytes 0..10 characters then zeros, byte 11 = 0x80 | length).
+    // Both write two register-built words: a head built in a stack array and
+    // copied out stalls store forwarding per head.
     XBUFFER_DETAIL_INLINE void write_container_head(char* base, std::size_t at, std::int32_t data_delta,
                                                          std::uint32_t size, std::uint32_t capacity) noexcept {
         const std::uint64_t low = std::uint64_t(static_cast<std::uint32_t>(data_delta)) | (std::uint64_t(size) << 32);
@@ -574,10 +564,9 @@ namespace detail {
     }
 
     // ---- Spare capacity of the root's own containers (automatic emission) ----
-    // The vector, map and set heads that lie inside the root object: its
-    // members, records held by value, fixed arrays; not the heads inside
-    // container elements, and no string. Their positions are known at
-    // compile time, so reading them needs no hook and no state.
+    // The vector, map and set heads inside the root object (members, by-value
+    // records, fixed arrays; not heads inside elements, no string). Their
+    // positions are known at compile time: no hook, no state.
     template <class U> consteval std::size_t root_head_count();
     template <class U, std::size_t N = 0>
     consteval std::size_t root_member_head_count() {
@@ -602,11 +591,10 @@ namespace detail {
         else return root_head_count<T>() != 0 && root_head_count<T>() <= wire_spare_scan_max_heads;
     }
 
-    // The bytes the compact wire does not send of the heads in `src` (see
-    // root_head_count): capacity - size - (size / 8 + 1) elements each, the
-    // compact wire keeping size / 8 + 1 spare elements (compact_capacity),
-    // signed, so that a vector filled to capacity counts the slack the
-    // compact wire adds to it. Two loads per head.
+    // The bytes the compact wire does not send of the heads in `src`:
+    // capacity - size - (size / 8 + 1) elements each (compact_capacity),
+    // signed, so a full vector counts the slack compact adds. Two loads per
+    // head.
     template <class U>
     XBUFFER_DETAIL_INLINE std::int64_t root_spare_value(const U& src) noexcept {
         using C = std::remove_cv_t<U>;
@@ -642,12 +630,10 @@ namespace detail {
         return dead > 0 && wire_prefers_compact(used, std::uint64_t(dead));
     }
 
-    // The last step of the automatic emission's choice (the free bytes and
-    // the watched heads alone keep the image): from wire_spare_scan_min used
-    // bytes, for a T root whose heads are read (root_spare_scanned), the
-    // dead bytes are the free bytes, the root's own spare and the spare of
-    // the watched heads outside the root object (as watched_spare_bytes
-    // last read them).
+    // The last step of automatic emission's choice (free bytes and watched
+    // heads alone keep the image): from wire_spare_scan_min, for a T root
+    // whose heads are read, dead bytes are the free bytes, the root's spare
+    // and the watched heads' spare outside the root (as last read).
     template <class T>
     XBUFFER_DETAIL_INLINE bool root_spare_compact(XBufferCore& source, std::uint64_t used,
                                                   std::uint64_t free_bytes) noexcept {
@@ -661,13 +647,9 @@ namespace detail {
         return false;
     }
 
-    // The automatic emission's choice for a source with a complete free
-    // state: compact when its dead bytes reach the compact share
-    // (wire_prefers_compact), tried in this order:
-    //   1. the free bytes of the header;
-    //   2. with watched heads, the free bytes and their spare (spare watch);
-    //   3. root_spare_compact.
-    // Otherwise the image.
+    // Automatic emission's choice for a complete free state: compact when dead bytes reach the compact share
+    // (wire_prefers_compact), tried in order: 1. the header's free bytes; 2. with watched heads, free bytes
+    // plus their spare; 3. root_spare_compact. Otherwise the image.
     template<class T>
     XBUFFER_DETAIL_INLINE bool auto_compact_choice(XBufferCore& source) noexcept {
         const auto* arena = source.arena();
@@ -682,12 +664,11 @@ namespace detail {
         return auto_compact_choice<T>(source);
     }
 
-    // The automatic emission from wire_spare_scan_min used bytes of a T
-    // root (root_spare_scanned) with a complete free state (save_into's
-    // small path, without watched heads; save_into_general after
-    // recomputing the free state): compact when auto_compact_choice says
-    // so, else the image as free_runs sends it (the small path's copy when
-    // it can). Always sends; true for save_small_into's return.
+    // Automatic emission from wire_spare_scan_min of a T root with a
+    // complete free state (save_into's small path without watched heads,
+    // or save_into_general after recomputing): compact when
+    // auto_compact_choice says so, else the image as free_runs sends it.
+    // Always sends; true for save_small_into's return.
     template<class T>
     XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::save_root_spare_into_v(XBufferCore& source, std::string& out,
                                                                                 bool& handled) {
@@ -712,12 +693,10 @@ namespace detail {
 
 namespace detail {
     // ---- direct writer: the write pass of save_compact, write-only ------
-    // Writes the canonical layout (see above) that CompactMeasure measures:
-    // one 12-byte store per head, small blocks copied in 8-byte words.
-    // Plain: capacity == size (slack_div == 0), decided once per save.
-    // Offsets (cursor, limit, `at`) count from `base`, the first payload byte
-    // on the wire after the header (offset 40); heads hold differences of offsets, so
-    // they come out as in the payload.
+    // Writes the canonical layout CompactMeasure measures: one 12-byte store per
+    // head, small blocks copied in words. Plain: capacity == size (slack_div == 0),
+    // decided once per save. Offsets count from `base`, the first payload byte after
+    // the header; heads hold offset differences, so they come out as in the payload.
     template <bool Plain>
     struct DirectWriter {
         char* base;
@@ -812,11 +791,9 @@ namespace detail {
         if (n == 0) { write_container_head(w.base, at, 0, 0, 0); return; }
         if (n <= XString::inline_max) { write_inline_string(w.base, at, text.data(), n); return; }
         // Block of n + 1 bytes padded to 8. The source block holds at least
-        // that many bytes (capacity + 1 padded to 8, see block_bytes_of), so
-        // it is copied in words and the bytes from n on are cleared
-        // (little-endian, as store_inline).
-        // The last word is taken from the source and stored after the copy
-        // (not read back from the output just written).
+        // that (block_bytes_of), so it is copied in words and bytes from n
+        // on cleared; the last word comes from the source, not read back
+        // from the output.
         const std::size_t padded = (std::size_t(n) + 8u) & ~std::size_t(7u);
         std::size_t data;
         if (!w.take(padded, data)) return;
@@ -843,10 +820,9 @@ namespace detail {
         char* dst = w.base + data;
         const E* elements = src.data();
         const auto* from = reinterpret_cast<const char*>(elements);
-        // The live bytes padded to 8 are in the source block (its capacity is
-        // at least n; blocks are padded to 8): copied in words, the bytes
-        // past `live` in the last word cleared (that word is taken from the
-        // source), then spare capacity zeroed.
+        // The live bytes padded to 8 are in the source block: copied in
+        // words, bytes past `live` in the last (source) word cleared, then
+        // spare capacity zeroed.
         const std::size_t words = (live + 7u) & ~std::size_t(7u);
         direct_copy_words(dst, from, words);
         if constexpr (sizeof(E) % 8u != 0) {
@@ -902,10 +878,9 @@ namespace detail {
 
 namespace detail {
     // ---- save_compact with assignments: compose a wire from parts ---------
-    // The wire of the root after `*target = *source` for every assignment,
-    // written as save_compact would write it, without changing the root or
-    // any source: the root's own bytes, except that each target takes the
-    // source's bytes (implicit padding zeroed) and the source's subtree.
+    // The wire of the root after `*target = *source` for every assignment, as
+    // save_compact writes it, without changing root or sources: each target
+    // takes the source's bytes (padding zeroed) and subtree.
     template <class C, class... M>
     consteval bool compose_targets() {
         return (std::is_same_v<C, std::remove_cv_t<M>> || ...);
@@ -1058,10 +1033,9 @@ namespace detail {
                           std::size_t(XBufferCore::MAX_PAYLOAD));
     }
 
-    // Writes the canonical wire of `root` (with the assignments of `set`)
-    // into `out`, which holds at least `limit` bytes (sizeof(XWireHeader) is 40)
-    // bytes; returns the bytes written, or 0 if the payload would end past
-    // `limit`. No allocation.
+    // Writes the canonical wire of `root` (with the assignments of `set`) into
+    // `out`, which holds at least `limit` bytes; returns the bytes written, or 0
+    // if the payload would end past `limit`. No allocation.
     template <bool Plain, class T, class Set>
     std::size_t write_compact_wire(char* out, std::size_t limit, const T& root, std::uint32_t slack_div,
                                     const Set& set) noexcept {
@@ -1262,15 +1236,12 @@ namespace detail {
         }
     };
 
-    // save_compact_into's path for a reused output (each message of a
-    // stream): a root key of T (so the checks of the general path hold, as
-    // in save_small_into) and an output whose storage holds the wire. Plain:
-    // the wire is never longer than the source's used bytes, so those bound
-    // it; with slack the write stops at the output's capacity. One walk of
-    // the source writes the wire into the output: no host allocation, no
-    // owner identity. False for anything else (out is then rewritten by the
-    // general path).
-    // The output must not alias the source's storage (or hold it).
+    // save_compact_into's path for a reused output: a root key of T and an
+    // output whose storage holds the wire. Plain: the wire is never longer
+    // than the source's used bytes; with slack the write stops at the
+    // output's capacity. One walk writes the wire: no host allocation, no
+    // owner identity. False otherwise (the general path rewrites out). The
+    // output must not alias or hold the source's storage.
     XBUFFER_DETAIL_INLINE vstatus compact_check_alias_v(const std::string& out, const XBufferCore& candidate) {
         if (out.capacity() == (std::numeric_limits<std::size_t>::max)())
             XBUFFER_VFAIL_STD(std::length_error, XErrc::length_error,
@@ -1371,10 +1342,10 @@ namespace detail {
 #endif
             return written;
         };
-        // The tight payload is never larger than the source's used bytes:
-        // each live block shrinks to its size, holes vanish. With slack it
-        // can be larger: an output with room is written without measuring,
-        // otherwise the payload is measured first (a walk of the heads).
+        // The tight payload is never larger than the used bytes (blocks
+        // shrink, holes vanish). With slack it can be: an output with room
+        // is written without measuring, else the payload is measured
+        // first.
         auto bound = std::size_t(h.used_bytes);
         if (options.slack_div != 0 || sizeof(XWireHeader) + bound - XWIRE_PAYLOAD_BEGIN <= out.capacity()) {
             if (write(*current, out.capacity()) != 0) return vok();
@@ -1533,10 +1504,10 @@ namespace detail {
     }
 
     // ---- Compact wires into caller storage: save_compact_into(std::span<char>)
-    // and save_compact_at (experimental), and the composing
-    // save_compact_into of self-check builds. Unlike the string forms above
-    // they check every input against the output: the writer reads the
-    // draft, each assignment, its source and every block below the source.
+    // and save_compact_at (experimental), and the composing save_compact_into of
+    // self-check builds. Unlike the string forms they check every input against
+    // the output: the draft, each assignment, its source and every block below
+    // it.
 
     // Whether a block the compact writer reads below `src` meets the n
     // bytes at p: a heap string's n + 1 bytes and a vector's live bytes,
@@ -1704,9 +1675,9 @@ namespace detail {
         const auto slack = options.slack_div;
         const auto limit = compact_wire_limit(out.size());
         // Nothing is written before the wire is known to fit. Without
-        // assigned containers the blocks are the draft's: a tight block is
-        // at most its source block, a slack one at most twice it (three
-        // times with divisor 1), so a span of that bound needs no measure.
+        // assigned containers a tight block is at most its source block, a
+        // slack one at most twice (three times with divisor 1), so such a
+        // span needs no measure.
         bool fits = false;
         if constexpr (!(compact_has_heads<M>() || ...)) {
             const std::uint64_t factor = slack == 0 ? 1u : (slack == 1 ? 3u : 2u);
@@ -1725,11 +1696,11 @@ namespace detail {
         return vok();
     }
 
-    // Writes at `offset` of out (the caller cut it to offset on failure).
-    // First into the storage out already has, without an allocation; on a
-    // miss the wire is captured (on the stack, or in a block of its
-    // measured size from malloc, which runs no host callback) before out
-    // grows, so an allocation callback cannot change what is sent.
+    // Writes at `offset` of out (the caller cuts it back on failure).
+    // First into the storage out has, without allocating; on a miss the
+    // wire is captured (stack, or a malloc block of its measured size, no
+    // host callback) before out grows, so an allocation callback cannot
+    // change what is sent.
     template<bool At, class T, class... M>
     vstatus VerifiedPathsAccess::save_compact_at_v(XBufferCore& source, std::string& out, std::size_t offset,
                                                    XCompactOptions options, const XAssign<M>&... assigns) {

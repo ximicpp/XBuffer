@@ -163,11 +163,10 @@ template <class E>
 } // namespace detail
 
 namespace detail {
-// Fail-soft region (proxies and pin scopes in builds
-// without exceptions). While one is open on this thread, an arena
-// allocation that fails records its code here and returns null instead of
-// calling the fatal handler; the container operation that asked for it then
-// returns without effect.
+// Fail-soft region (proxies and pin scopes without exceptions): while one
+// is open on this thread, a failed arena allocation records its code here
+// and returns null instead of calling the fatal handler; the container
+// operation then returns without effect.
 struct SoftFailState {
     int depth = 0;
     XErrc code = XErrc::ok;
@@ -212,12 +211,11 @@ private:
 };
 } // namespace detail
 
-// expected-style result of a try_* entry: a value or an XError.
-// Discriminated union storage avoids constructing/destroying XError::message
-// (std::string) on the hot success path (notably XReceiver::view on MSVC).
-// Value constructors take references (T&& / const T&) so heavy non-trivial
-// values like XUntypedBuffer incur only a single move into the union, and forced
-// destructor inlining is restricted to trivially destructible T (e.g. XView).
+// expected-style result of a try_* entry: a value or an XError. Union storage
+// avoids constructing XError::message (std::string) on the success path
+// (XReceiver::view on MSVC). Value constructors take references so a heavy value
+// like XUntypedBuffer is moved once; forced destructor inlining only for
+// trivially destructible T (XView).
 namespace detail {
 struct xresult_value_tag {};
 struct xresult_emplace_tag {};
@@ -529,11 +527,9 @@ using vstatus = void;
 constexpr void vok() noexcept {}
 #endif
 
-// The first failure of the current receive call (no-exceptions builds). A
-// function-local thread_local: for a namespace-scope inline thread_local of a
-// type with a destructor, MinGW GCC emits the TLS init function as a strong
-// symbol in every translation unit, so a program with two translation units
-// that include this header fails to link.
+// The first failure of the current receive call (no-exceptions builds).
+// Function-local: for a namespace-scope inline thread_local with a destructor
+// MinGW GCC emits a strong TLS init symbol per TU, so two TUs fail to link.
 inline XError& pending_error() noexcept {
     static thread_local XError error;
     return error;
@@ -697,11 +693,11 @@ XBUFFER_DETAIL_INLINE XErrc run_fail_soft(F&& f) {
 #endif
 
 namespace detail {
-// The cold throw of a request past maximum_capacity or the payload limit: a
-// container, string or block that cannot exist in any payload, or a payload
-// that would have to grow past its maximum. XBadAlloc with
-// capacity_exceeded, as the proxies and the fail-soft preflight report it;
-// out_of_storage stays for storage the policy or the OS cannot provide.
+// The cold throw of a request past maximum_capacity or the payload limit (a
+// container, string or block that cannot exist in any payload, or growth
+// past the maximum): XBadAlloc with capacity_exceeded, as proxies and the
+// preflight report it; out_of_storage is for storage the policy or OS
+// cannot provide.
 [[noreturn]] XBUFFER_DETAIL_COLD inline void throw_capacity_exceeded() {
     XBUFFER_THROW(XBadAlloc(XErrc::capacity_exceeded, capacity_failure_message));
 }

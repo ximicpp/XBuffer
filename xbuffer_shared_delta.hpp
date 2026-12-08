@@ -3,13 +3,11 @@
 
 // Shared deltas (XS 2.0): record bodies a server writes once per entity and
 // tick and copies into every message whose connection holds the entity. A
-// body is relative to its record, so it applies to a copy of that record held
-// anywhere: the receiver keeps its own layout (a delta of xbuffer_delta.hpp
-// needs the sender's). This header has the sender side, the record codec and
-// the receive engine of XReceiver::apply_sync. Format, supported records and
-// checks: docs/SHARED_DELTA.md; tests/test_shared_delta_format.cpp pins the
-// bytes. A body source (XSyncOut) and every message under construction keep
-// kSyncSlack bytes past their end, so a short body is two 16-byte moves.
+// body is relative to its record, so the receiver keeps its own layout.
+// Sender side, record codec and the receive engine of XReceiver::apply_sync.
+// Format and checks: docs/SHARED_DELTA.md; tests/test_shared_delta_format.cpp
+// pins the bytes. Body sources and messages keep kSyncSlack bytes past their
+// end, so a short body is two 16-byte moves.
 
 #include "xbuffer.hpp"
 
@@ -58,11 +56,10 @@ namespace xbuffer::xsync {
         }
         template <class M> XBUFFER_DETAIL_INLINE void store(char* p, M v) noexcept { std::memcpy(p, &v, sizeof v); }
 
-        // n bytes from s to d. Up to 32 bytes it moves 32 (d keeps kSyncSlack
-        // writable and s kSyncSlack readable past n); up to 64 bytes two
-        // overlapping 32-byte copies stay strictly within [0, n) and avoid
-        // out-of-line memcpy calls. Larger bodies call std::memcpy directly
-        // (not cold-wrapped, since conflict/combat deltas frequently exceed 64B).
+        // n bytes from s to d. Up to 32 bytes it moves 32 (kSyncSlack past n on
+        // both sides); up to 64 two overlapping 32-byte copies within [0, n), no
+        // memcpy call. Larger bodies call std::memcpy directly (not cold:
+        // conflict and combat deltas often exceed 64 B).
         XBUFFER_DETAIL_INLINE void copy_body(char* d, const char* s, std::size_t n) noexcept {
             if (n <= 32) {
                 std::memcpy(d, s, 16);
@@ -97,9 +94,8 @@ namespace xbuffer::xsync {
     // ---- output buffer ---------------------------------------------------------
 
     // The bytes an encoder appends to. Storage only grows and is never zero
-    // filled; clear() keeps it for the next message, so a server that reuses
-    // one buffer per message pays one capacity check per write and no
-    // allocation once it has grown.
+    // filled; clear() keeps it, so a reused buffer pays one capacity check
+    // per write and no allocation once grown.
     class XSyncOut {
     public:
         XSyncOut() = default;
@@ -507,11 +503,10 @@ namespace xbuffer::xsync {
         enum : std::uint8_t { kMemberPlain = 0, kMemberStr = 1, kMemberVec = 2, kMemberWhole = 3 };
 
         // Member K of F (the first version of T's add-only family) as T
-        // holds it: plain bytes (F's member type: its size; a spare region
-        // of F is one member, whatever fields T took from it), or T's
-        // member of the same name (a container, or a nested record that
-        // holds containers: the family keeps both at their place). For a
-        // type without a family, T's member K.
+        // holds it: plain bytes (F's member size; a spare region of F is
+        // one member whatever T took from it), or T's member of the same
+        // name (a container, or a nested record holding containers, which
+        // the family keeps in place). Without a family, T's member K.
         template <class T, class F, std::size_t K>
         struct numbered_member {
             using first_type = std::remove_cv_t<typename schema::member_t<F, K>::type>;
@@ -534,10 +529,9 @@ namespace xbuffer::xsync {
             using type = std::remove_cv_t<typename schema::member_t<T, K>::type>;
         };
 
-        // The members of T a change body names: those of the first version
-        // of T's add-only family (docs/SCHEMA_EVOLUTION.md section 4), so the
-        // versions of a family read each other's change bodies; T's own for
-        // a type without a family.
+        // The members a change body names: the first version's of T's
+        // add-only family (docs/SCHEMA_EVOLUTION.md section 4), so versions
+        // read each other's bodies; T's own without a family.
         template <class T> struct Members {
             using First = std::conditional_t<in_schema_family_v<T>, schema_family_first_t<T>, T>;
             static constexpr std::size_t N = schema::member_count_v<First>;
@@ -708,11 +702,10 @@ namespace xbuffer::xsync {
         };
     } // namespace sd_detail
 
-    /// Record codec for T (static functions): whole bodies (enter) and change
-    /// bodies (the members a mask names), as the message format above has
-    /// them. A server encodes a body once per entity and tick and copies it
-    /// into every message that carries the entity (put_whole_op and friends
-    /// below); XSyncWriter can also encode in place.
+    /// Record codec for T: whole bodies (enter) and change bodies (the
+    /// members a mask names). A server encodes a body once per entity and
+    /// tick and copies it into every message carrying the entity
+    /// (put_whole_op and friends); XSyncWriter can also encode in place.
     template <class T>
     struct XRecordBody {
         using whole_body = sd_detail::Whole<T>;
@@ -736,9 +729,9 @@ namespace xbuffer::xsync {
 
         using members = sd_detail::Members<T>;
         /// T is a later version of an add-only family: a change body names
-        /// the members of the first version (members), a mask passed to
-        /// change_room, put_change and put_change_op or returned by changed()
-        /// names T's own members (bit i: member i of T, declaration order).
+        /// the first version's members; a mask passed to change_room,
+        /// put_change, put_change_op or returned by changed() names T's own
+        /// (bit i: member i).
         static constexpr bool in_family = !std::is_same_v<typename members::First, T>;
         static_assert(!in_family || [] {
             using F = sd_detail::Info<typename members::First>;
@@ -834,8 +827,8 @@ namespace xbuffer::xsync {
         static constexpr std::size_t diff_room = sizeof(typename members::Mask) + sizeof(T);
         /// Records without containers: the change body of the members of now
         /// that differ from prev, written at d (diff_room bytes), and prev
-        /// takes them. Returns the end, or nullptr when nothing differs (then
-        /// prev is unchanged and d holds nothing).
+        /// takes them. The end, or nullptr when nothing differs (prev
+        /// unchanged).
         XBUFFER_DETAIL_INLINE static char* put_diff(char* d, const T& now, T& prev) noexcept requires plain {
             using M = members;
             char* const md = d;
@@ -1140,11 +1133,9 @@ namespace xbuffer::xsync {
     };
 
     // ---- shared ops: a server's body store ----------------------------------------
-    //
-    // An op (u32 id, then the body) appended to out, which keeps kSyncSlack
-    // bytes past it: XSyncWriter::op copies it into a message under the id a
-    // receiver knows the entity by. Each returns the op's length (where it
-    // starts: out.size() before the call).
+    // An op (u32 id, then the body) appended to out, which keeps kSyncSlack bytes
+    // past it; XSyncWriter::op copies it into a message under the receiver's id. Each
+    // returns the op's length (it starts at out.size() before the call).
 
     /// An enter op: id and the whole body of r.
     template <class T> std::size_t put_whole_op(XSyncOut& out, std::uint32_t id, const T& r) {
@@ -1175,10 +1166,9 @@ namespace xbuffer::xsync {
 
     // ---- writer -----------------------------------------------------------------
 
-    /// Builds one message in out: the head and the root record, then
-    /// sections (begin, ops, end; an empty section is dropped), then
-    /// finish(). The write cursor stays in the writer (a local of the
-    /// encoding function): one capacity check per op, or one per section
+    /// Builds one message in out: head and root record, sections (begin,
+    /// ops, end; empty ones dropped), then finish(). The cursor stays in
+    /// the writer (a local): one capacity check per op, or per section
     /// after reserve().
     class XSyncWriter {
     public:
@@ -1426,12 +1416,11 @@ namespace xbuffer::xsync {
         };
     } // namespace sd_detail
 
-    /// Receiver side of one XS stream: the stream and version of the last
-    /// message applied, and the scratch the full check uses (kept, so applying
-    /// messages does not allocate once it has grown). One cursor per stream,
-    /// next to the records it keeps. A cursor is not bound to a target: the
-    /// target passed with it may be at another address for each message (a
-    /// replica moved by a growing std::vector, an adapter made per message).
+    /// Receiver side of one XS stream: stream and version of the last message
+    /// applied, and the full check's scratch (kept: no allocation once grown).
+    /// One cursor per stream. It is not bound to a target, which may be at
+    /// another address for each message (a replica in a growing std::vector,
+    /// an adapter made per message).
     class XSyncCursor {
     public:
         /// No key message applied yet, or the last message failed while it
@@ -1466,21 +1455,16 @@ namespace xbuffer::xsync {
     /// at the front, which keeps a per-client delta of the slots small).
     enum class XSlotReuse : std::uint8_t { last, lowest };
 
-    /// A receiver's id -> slot index for one keyed table: the slot is where the
-    /// receiver keeps the entry (an element of its own vector). Open
-    /// addressing with linear probing and backward-shift erase, at most half
-    /// full, so an id that enters or leaves allocates and frees nothing once
-    /// the index has grown; a slot that leaves is reused before a new one is
-    /// taken. Every 32-bit id is valid (an empty cell is marked by its slot).
+    /// A receiver's id -> slot index for one keyed table (the slot: an element of the receiver's own vector).
+    /// Linear probing, backward-shift erase, at most half full: entering and leaving ids allocate nothing once
+    /// grown, and freed slots are reused first. Every 32-bit id is valid.
     ///
     /// A target of XReceiver::apply_sync keeps one per keyed table:
     ///   find<K>(id)     -> slots.find(id)
     ///   enter<K>(id)    -> slots.enter(id, [&](std::int64_t s) { records.resize(s + 1); })   // s == records.size()
     ///   leave<K>(id, h) -> clear the record if the target wants that, then slots.leave(id, h)
-    /// and calls clear() before it applies a key message. The calls are forced
-    /// inline; a target's own find / enter / leave should be too (a large
-    /// translation unit can reach the compiler's inline growth limit, past
-    /// which whether they inline depends on unrelated code).
+    /// and calls clear() before a key message. These are forced inline, and a target's own find / enter / leave
+    /// should be too (past the inline growth limit of a large TU, inlining depends on unrelated code).
     template <XSlotReuse Reuse = XSlotReuse::last>
     class XBasicSyncSlots {
     public:
@@ -1501,11 +1485,9 @@ namespace xbuffer::xsync {
 #endif
         }
 
-        /// Gives id a slot and returns it, or -1 when id is already held (its
-        /// slot unchanged). A free slot is reused first; with none,
-        /// grow(new_slot) is called with the next unused slot (size() before
-        /// the call; new_slot + 1 slots are given out after it), so the caller
-        /// can make room for it.
+        /// Gives id a slot and returns it, or -1 when id is held. A free slot
+        /// is reused first; else grow(new_slot) is called with the next unused
+        /// slot (size() before the call) so the caller can make room.
         template <class Grow>
         XBUFFER_DETAIL_INLINE std::int64_t enter(std::uint32_t id, Grow&& grow) {
             bool added;
@@ -1695,11 +1677,9 @@ namespace xbuffer::xsync {
         XBUFFER_DETAIL_INLINE void sync_applied(Target& t, std::uint32_t id, std::int64_t h) {
             if constexpr (requires { t.template applied<K>(id, h); }) t.template applied<K>(id, h);
         }
-        // The target's type, written so that it depends on the table number K. In a generic lambda
-        // over K inside a template over Target, `t` has its type before K is known, and Clang and
-        // MSVC look a member of it up in an `if constexpr` branch that is not discarded yet: a
-        // target whose tables are all fixed has no enter<K> or leave<K>, and the code is refused.
-        // Through a type that depends on K, the lookup waits until K is known.
+        // The target's type, dependent on K. In a generic lambda over K, Clang and MSVC look
+        // members of `t` up in a not-yet-discarded if constexpr branch, refusing a target with
+        // only fixed tables (no enter<K>/leave<K>); a K-dependent type delays the lookup.
         template <unsigned K, class Target> struct sync_target { using type = Target; };
 
         // The head, as read.
@@ -1785,12 +1765,11 @@ namespace xbuffer::xsync {
             template <unsigned K, class Target>
             static constexpr unsigned last_kind = Target::template keyed<K> ? unsigned(XSyncKind::leave) : unsigned(XSyncKind::change);
 
-            // XCheck::admit: the head and the stream rules, then every
-            // section in one pass: tables and kinds checked, ids looked up (an
-            // op on an entry the receiver does not hold is rejected, an enter
-            // of a keyed table asks enter()), each op's id within the message.
-            // Bodies are the sender's. A message rejected after its head may
-            // be partly applied: the cursor is then empty (ask for a key).
+            // XCheck::admit: the head and stream rules, then every section in
+            // one pass: tables and kinds, ids looked up (an op on an entry not
+            // held is rejected, a keyed enter asks enter()), each id once per
+            // message. Bodies are the sender's. A message rejected after its
+            // head may be partly applied: the cursor is then empty.
             template <class Target>
             static vstatus admit(const char* const begin, const char* const end, SyncStreamState& cur, Target& t) {
                 check_target<Target>();
@@ -1866,11 +1845,10 @@ namespace xbuffer::xsync {
                 return ::xbuffer::detail::vok();
             }
 
-            // Entries seen in this message. The first 64 ops: a 256-bit
-            // filter on the stack, and an op whose bit is set is compared with
-            // the ops before it. Past them: open addressing over (table, id)
-            // in the scratch, marked with the message's stamp (no clearing per
-            // message).
+            // Entries seen in this message. First 64 ops: a 256-bit stack
+            // filter, a set bit compared with earlier ops. Past them: open
+            // addressing over (table, id) in the scratch, stamped per message
+            // (no clearing).
             struct Seen {
                 std::uint64_t filter[4] = {0, 0, 0, 0};
                 std::uint64_t* cells = nullptr;
@@ -1905,9 +1883,9 @@ namespace xbuffer::xsync {
                 }
                 // Room for the ops checked so far (at most half full). When
                 // the rest of the section fits in cells of at most twice the
-                // message's bytes, one allocation takes it all; otherwise the
-                // table grows with the ops checked, so a section that declares
-                // more ops than it holds does not size it.
+                // message's bytes, one allocation; else the table grows with
+                // the checked ops, so a section that declares more ops than it
+                // holds does not size it.
                 std::size_t size = std::max<std::size_t>(scratch.seen_.size(), 256);
                 while (size < 2 * (n + 1)) size *= 2;
                 if (const std::size_t whole = seen_capacity(section_end); whole > size && whole <= bytes / 4) size = whole;
@@ -1962,13 +1940,12 @@ namespace xbuffer::xsync {
                 return nullptr;
             }
 
-            // XCheck::full: the head, the root and every op are checked
-            // against the records as they are before any applies: tables and
-            // kinds, ids held (a keyed enter: not held), every body against
-            // its record type, each entry at most once per message. A
-            // rejected message changes nothing. A failure while the checked
-            // ops apply (the receiver could not add an entry, out of storage)
-            // leaves the ops before it applied and the cursor empty.
+            // XCheck::full: head, root and every op checked against the
+            // records before any applies (tables, kinds, ids held, a keyed
+            // enter not held, each body against its type, each entry once). A
+            // rejected message changes nothing. A failure while applying (an
+            // entry could not be added, out of storage) leaves earlier ops
+            // applied and the cursor empty.
             template <class Target>
             static vstatus full(const char* const begin, const char* const end, SyncStreamState& cur, Target& t, SyncScratch& scratch) {
                 check_target<Target>();

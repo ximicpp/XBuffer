@@ -284,12 +284,11 @@ namespace xbuffer {
             return false;
         }
 
-        // The field names of the peer's working version e of T's fingerprint
-        // are T's, or those of another version of T's family: the peer works
-        // in an earlier version (its digest is in T's family) or in a later
-        // one (its hello lists T's digest among its family's). Two versions
-        // that each add other fields to one version, or the same layout
-        // under other names, are not.
+        // The peer's working version of T's fingerprint has T's field names
+        // or another family version's: an earlier one (its digest is in T's
+        // family) or a later one (its hello lists T's digest). Two versions
+        // adding other fields to one version, or the same layout under other
+        // names, are not.
         template <typename T>
         bool family_names_match(const XSchemaEntry& e, const XSchemaHello& hello) noexcept {
             return schema_family_has_digest<T>(e.name_digest) || hello_lists(hello, e, schema_name_digest_v<T>);
@@ -304,12 +303,11 @@ namespace xbuffer {
         }
     } // namespace detail::handshake
 
-    // Accepting side: each root type the peer works in is `same` when its
-    // fingerprint and field-name digest equal this program's, or when it works
-    // in another version of the root's add-only family (XBUFFER_SCHEMA_FAMILY);
-    // otherwise it is rejected and the peer shows its update prompt. Writes
-    // the ack into `ack_out` (empty when the hello is not valid). Never throws,
-    // except std::bad_alloc.
+    // Accepting side: a root the peer works in is `same` when its fingerprint
+    // and field-name digest equal ours or it works in another version of the
+    // root's family; otherwise rejected (the peer shows its update prompt).
+    // Writes the ack into `ack_out` (empty for an invalid hello). Throws only
+    // std::bad_alloc.
     template <typename... Roots>
     XSchemaHelloResult accept_schema_hello(const void* data, std::size_t size, std::string& ack_out,
                                            std::string_view label = {}) {
@@ -355,10 +353,9 @@ namespace xbuffer {
         });
     }
 
-    // Reads the peer's ack to a hello of make_schema_hello<Roots...>(): ok when
-    // every root type is same (an ack of release 4.2 or earlier may say
-    // convert, which is read as a rejection). Never throws (except
-    // std::bad_alloc for the message text).
+    // Reads the peer's ack to make_schema_hello<Roots...>(): ok when every root
+    // is same (an old ack's convert is a rejection). Throws only
+    // std::bad_alloc.
     template <typename... Roots>
     XSchemaAckResult read_schema_ack(const void* data, std::size_t size) {
         XSchemaAckResult r;

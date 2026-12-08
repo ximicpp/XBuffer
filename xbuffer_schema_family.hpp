@@ -1,31 +1,16 @@
 #ifndef XBUFFER_SCHEMA_FAMILY_HPP
 #define XBUFFER_SCHEMA_FAMILY_HPP
 
-// Add-only type evolution (docs/SCHEMA_EVOLUTION.md). A later
-// version of a type only adds fields, and only in bytes the previous version
-// reserved with XSpare<N>. Such versions have the same image bytes, so they
-// form one family under the fingerprint of the first version, and a program
-// of any version reads and writes the images of any other with no run-time
-// step. XBUFFER_SCHEMA_FAMILY(New, Prev) declares New the next version of
-// Prev and checks, at compile time, that New is one:
-//   - the same sizeof;
-//   - every field of Prev that is not spare is in New under the same name, at
-//     the same offset, with a related type: scalars the same type, enums the
-//     same underlying type, arrays the same extent and related elements,
-//     containers the same kind with elements of the same size that are
-//     related (an element or mapped type XSpare<N> may become a plain type of
-//     N bytes), set and map keys the same type, nested records related by
-//     these rules, recursively;
-//   - every other field of New is plain (no container anywhere inside) and
-//     lies wholly inside spare bytes of Prev;
-//   - every spare byte of Prev is a field or spare in New, never padding;
-//   - an XVariant keeps its sizeof, alignment and storage size, and its
-//     alternatives only grow at the end: Prev's are a prefix of New's, each
-//     pair related by these rules (reserves, XVariantSpare, do not count). An
-//     XVariant is plain (all its bytes valid, no block), so it may be taken
-//     from spare bytes: all-zero bytes are an empty one.
-// The relation asks the schema field interface only, so it is the same under
-// the reflection backend and the XBUFFER_RECORD field lists (clients too).
+// Add-only type evolution (docs/SCHEMA_EVOLUTION.md sections 1 and 3): a
+// later version only adds fields in bytes the previous one reserved with
+// XSpare<N>, so the versions share image bytes and the first version's
+// fingerprint. XBUFFER_SCHEMA_FAMILY(New, Prev) checks at compile time: same
+// sizeof; every non-spare field of Prev in New under its name and offset with
+// a related type (recursively; an XSpare<N> element may become a plain N-byte
+// type); every other field of New plain and inside Prev's spare; no spare
+// byte becomes padding; an XVariant keeps sizes and only appends
+// alternatives. The relation asks only the schema field interface, so it is
+// the same under reflection and field lists.
 
 #include "xbuffer_schema_hash.hpp"
 #include "xbuffer_registration.hpp"
@@ -430,15 +415,12 @@ namespace xbuffer {
         detail::family::error_v<Prev, New> == detail::family::Error::none;
 } // namespace xbuffer
 
-// XBUFFER_SCHEMA_FAMILY(New, Prev): New is the next version of Prev, which it
-// only adds fields to (from Prev's XSpare bytes). New's fingerprint becomes the
-// first version's, so every version of the family exchanges images, deltas
-// and shared deltas with every other one. One line at global scope, after the
-// records' XBUFFER_RECORD lines and schema name registrations, before New is
-// first used. Declare it on every type whose fingerprint travels (root types)
-// and on every record type of a shared-delta table; nested records need none.
-// The whole previous type tree must stay in the code (by hand or as a
-// snapshot of tools/schema_freeze).
+// XBUFFER_SCHEMA_FAMILY(New, Prev): New is the next version of Prev, adding
+// fields only from Prev's XSpare bytes; New's fingerprint becomes the first
+// version's. One line at global scope after the field lists and schema names,
+// before New is used, on every type whose fingerprint travels (roots) and every
+// shared-delta record type. The previous type tree stays in the code (a pinned
+// snapshot header, docs/SCHEMA_EVOLUTION.md section 7).
 #define XBUFFER_SCHEMA_FAMILY(New, Prev)                                       \
     XBUFFER_CHECK_GLOBAL_NAMESPACE_("XBUFFER_SCHEMA_FAMILY")                   \
     static_assert(!::std::is_same_v<New, Prev>,                                \

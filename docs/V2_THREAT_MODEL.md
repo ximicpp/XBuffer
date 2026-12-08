@@ -285,7 +285,7 @@ every entry point of section 2, and a release ships only with no findings. Entry
 | Bounds tier (3.5): `XReceiver<from_client>::view` (bounds) | Column 9 of `v2_fuzz_core.hpp` (`fuzz_v2_wire`, `test_v2_fuzz`): the wire is copied into a heap block of exactly its size; dense wires the full tier accepts must be accepted and every field read must be the same; sparse wires and wires the oracle rejects at the header stage must be rejected; inputs additionally accepted are read completely through the view and must stay in bounds (ASan). `test_receiver_view`: crafted out-of-bounds blocks, overlong inline strings, missing NUL, bool 2, overlap amplification and random mutation |
 | Client field-list build, no-exception build | The C++20 field-list builds of `fuzz_v2_wire` and `fuzz_wire_schemas` (libFuzzer), and `tools/fuzz_outcome_diff.sh` (compares results and error text one by one across three builds) |
 
-Stages and budgets are described at the top of the script; one release fuzz round takes about 5 hours
+Stages and budgets are described at the top of the script; one release fuzz round takes about 5.5 hours
 (GCC 45 minutes, 20 minutes per libFuzzer target per build). Earlier records follow.
 
 Status (0.3.0-beta.1): F1–F3 were implemented and F4's short PR runs ran in CI; the daily long-run
