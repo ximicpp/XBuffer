@@ -913,6 +913,14 @@ namespace xbuffer {
         // byte-filled stack buffer reloaded as words stalls store forwarding.
         XBUFFER_DETAIL_INLINE void inline_string_words(const char* src, std::uint32_t count, std::uint64_t& lo,
                                                        std::uint32_t& hi) noexcept {
+            if constexpr (detail::host_big_endian) {
+                unsigned char bytes[12] = {};
+                std::memcpy(bytes, src, count);
+                bytes[11] = static_cast<unsigned char>(0x80u | count);
+                std::memcpy(&lo, bytes, 8);
+                std::memcpy(&hi, bytes + 8, 4);
+                return;
+            }
             lo = 0;
             hi = 0;
             if (count >= 8) {
@@ -1229,6 +1237,23 @@ namespace xbuffer {
         }
     };
 
+    namespace detail {
+        // XString::capacity_ on a big-endian host: the value stored
+        // little-endian, so bit 31 (the inline flag) is head byte 11 on every
+        // host and an inline string is the same 12 bytes everywhere
+        // (contrib/portable converts the rest). Little-endian hosts use
+        // std::uint32_t itself.
+        struct le_capacity {
+            std::uint32_t bytes = 0;
+            le_capacity() = default;
+            constexpr le_capacity(std::uint32_t v) noexcept : bytes(byteswap32(v)) {}
+            constexpr operator std::uint32_t() const noexcept { return byteswap32(bytes); }
+            constexpr le_capacity& operator=(std::uint32_t v) noexcept { bytes = byteswap32(v); return *this; }
+        };
+        using xstring_capacity_t = std::conditional_t<host_big_endian, le_capacity, std::uint32_t>;
+        static_assert(sizeof(xstring_capacity_t) == 4 && alignof(xstring_capacity_t) == 4);
+    } // namespace detail
+
     // A container head is {data_delta, size_, capacity_}, 12 bytes,
     // 4-aligned. It belongs to the payload it lies in: the owner is found from
     // the head's address (detail::OwnerMap), never stored in the head.
@@ -1245,7 +1270,7 @@ namespace xbuffer {
 
         std::int32_t data_delta = 0;
         std::uint32_t size_ = 0;
-        std::uint32_t capacity_ = 0;
+        detail::xstring_capacity_t capacity_ = 0;   // std::uint32_t; little-endian on every host
 
         XString() = default;
         // The allocator names the payload this head lies in; the library reads that
@@ -1379,7 +1404,7 @@ namespace xbuffer {
         }
 
         std::uint32_t size() const noexcept { return is_inline() ? inline_size() : size_; }
-        std::uint32_t capacity() const noexcept { return is_inline() ? inline_max : capacity_; }
+        std::uint32_t capacity() const noexcept { return is_inline() ? inline_max : std::uint32_t(capacity_); }
         bool empty() const noexcept { return size() == 0; }
 
         std::string_view view() const noexcept {
@@ -3788,6 +3813,11 @@ namespace xbuffer::schema {
                                    typename F::field_data_delta, typename F::field_size_,
                                    typename F::field_capacity_>;
 
+        struct le_capacity_fields {
+            using C = xbuffer::detail::le_capacity;
+            XBUFFER_SCHEMA_DETAIL_NAMED_FIELD(C, bytes)
+        };
+
         template <class K, class V>
         struct key_value_fields {
             using C = XKeyValue<K, V>;
@@ -3797,6 +3827,10 @@ namespace xbuffer::schema {
     } // namespace describe_detail
 
     template <> struct description<XString> : describe_detail::head_record<XString> {};
+    // XString::capacity_ on a big-endian host (a u32 stored little-endian).
+    template <> struct description<xbuffer::detail::le_capacity>
+        : describe_detail::record<xbuffer::detail::le_capacity, false, describe_detail::bases<>,
+                                  describe_detail::le_capacity_fields::field_bytes> {};
     template <class T> struct description<XVectorCore<T>> : describe_detail::head_record<XVectorCore<T>> {};
     template <class T> struct description<XVector<T>>
         : describe_detail::record<XVector<T>, false, describe_detail::bases<XVectorCore<T>>> {};

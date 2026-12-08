@@ -219,11 +219,15 @@ void rejects_framing() {
         if (code != XErrc::invalid_argument) need(!full && full.code() == code, "the full check agrees");
     };
     rejects(wire.substr(0, 20), XErrc::truncated, "truncated header");
+    // Byte k of the magic ('X' 'O' major minor): the image is in host order.
+    const auto magic_byte = [](std::size_t k) {
+        return offsetof(XWireHeader, magic) + (XBUFFER_DETAIL_BIG_ENDIAN ? 3 - k : k);
+    };
     std::string bad = wire;
-    bad[0] = 'Y';
+    bad[magic_byte(0)] = 'Y';
     rejects(bad, XErrc::bad_magic, "bad magic");
     bad = wire;
-    bad[3] = char(bad[3] + 1);
+    bad[magic_byte(3)] = char(bad[magic_byte(3)] + 1);
     rejects(bad, XErrc::unsupported_version, "other version");
     bad = wire;
     put<std::uint32_t>(bad, offsetof(XWireHeader, header_bytes), 48);

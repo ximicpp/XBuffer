@@ -57,10 +57,13 @@
 // compiles then has the same bytes everywhere. No switch turns these checks off. Type safety:
 // K0 admission (xbuffer_admission.hpp, is_byte_copy_safe_v<T>).
 static_assert(sizeof(void*) == 8 || (XBUFFER_PORTABLE && sizeof(void*) == 4),
-    "XBuffer requires a 64-bit platform; a 32-bit little-endian host builds with XBUFFER_PORTABLE=1 "
-    "(contrib/portable/README.md)");
-static_assert(std::endian::native == std::endian::little,
-    "XBuffer requires a little-endian platform");
+    "XBuffer requires a 64-bit platform (sizeof(void*) must be 8); a 32-bit host builds with "
+    "XBUFFER_PORTABLE=1 (contrib/portable/README.md)");
+static_assert(std::endian::native == std::endian::little || XBUFFER_PORTABLE,
+    "XBuffer requires a little-endian platform; a big-endian host builds with XBUFFER_PORTABLE=1 "
+    "and converts at the boundary (contrib/portable/README.md)");
+static_assert((std::endian::native == std::endian::big) == (XBUFFER_DETAIL_BIG_ENDIAN != 0),
+    "XBuffer: the preprocessor and std::endian disagree about the byte order");
 static_assert(CHAR_BIT == 8 && sizeof(bool) == 1,
     "XBuffer requires 8-bit bytes and a one-byte bool");
 static_assert(std::numeric_limits<float>::is_iec559 && std::numeric_limits<double>::is_iec559,
@@ -127,6 +130,29 @@ namespace xbuffer {
     template <typename T> struct XVectorCore;
 
     namespace detail {
+        // Big-endian hosts (XBUFFER_PORTABLE) keep images in host order; the
+        // few places that compose or split a word of image bytes, or read a
+        // string's capacity word (little-endian everywhere), branch on this.
+        inline constexpr bool host_big_endian = std::endian::native == std::endian::big;
+        constexpr std::uint32_t byteswap32(std::uint32_t v) noexcept {
+            return ((v & 0x000000FFu) << 24) | ((v & 0x0000FF00u) << 8) | ((v >> 8) & 0x0000FF00u) | (v >> 24);
+        }
+        constexpr std::uint64_t byteswap64(std::uint64_t v) noexcept {
+            return (std::uint64_t(byteswap32(static_cast<std::uint32_t>(v))) << 32) |
+                   byteswap32(static_cast<std::uint32_t>(v >> 32));
+        }
+        // A u32 in little-endian order (the value on a little-endian host).
+        constexpr std::uint32_t le32(std::uint32_t v) noexcept { return host_big_endian ? byteswap32(v) : v; }
+        // Two u32 that lie one after the other at an 8-aligned offset, as the
+        // u64 that reads both.
+        constexpr std::uint64_t word_of(std::uint32_t first, std::uint32_t second) noexcept {
+            return host_big_endian ? (std::uint64_t(first) << 32) | second : (std::uint64_t(second) << 32) | first;
+        }
+        // The first k (1..7) bytes in memory of a u64, as a mask.
+        constexpr std::uint64_t first_bytes_mask(std::size_t k) noexcept {
+            return host_big_endian ? ~std::uint64_t(0) << (64u - 8u * k) : ~std::uint64_t(0) >> (64u - 8u * k);
+        }
+
         template<class T> T* begin_dynamic_array(void*, std::size_t) noexcept;
         template<class T> T* rebuild_dynamic_array(void*, std::size_t, std::uint32_t) noexcept;
         template<class T> T* begin_fresh_ordinary_outer(void*) noexcept;
@@ -1254,7 +1280,7 @@ namespace xbuffer {
         std::uint32_t packed_low_word() const noexcept {
             std::uint32_t word;
             std::memcpy(&word, &packed_, sizeof(word));
-            return word;
+            return detail::le32(word);
         }
         std::uint16_t scope_marks() const noexcept {
             std::uint16_t marks;
@@ -1739,7 +1765,7 @@ namespace xbuffer {
         static void inband_dir_init(char* at, std::uint32_t n, std::uint32_t cap) noexcept {
             inband_set(at, n);
             inband_set(at + 4, cap);
-            constexpr std::uint64_t unused = inband_end;  // {inband_end, 0}, little-endian
+            constexpr std::uint64_t unused = detail::word_of(inband_end, 0);  // {inband_end, 0}
             for (std::uint32_t k = n; k < cap; ++k) std::memcpy(at + 8u + 8u * k, &unused, sizeof(unused));
         }
 

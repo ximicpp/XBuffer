@@ -353,8 +353,10 @@ void hole_table_paths() {
     // The 8 KiB block, less the free directory at its end; the emission
     // sends the block's link word.
     std::uint32_t freed=0;large.raw().for_each_free_block([&](xo::XBufferCore::WireHole h){freed=std::max(freed,h.bytes);});
-    need(freed+large.raw().free_directory().bytes>=8192&&header_of(runs).extent_count==2&&
-         runs.size()==dense_saved.size()-(freed-8)+16,
+    // (A big-endian host emits free_runs dense: contrib/portable/README.md.)
+    need(freed+large.raw().free_directory().bytes>=8192&&
+         (XBUFFER_DETAIL_BIG_ENDIAN?runs==dense_saved:
+          header_of(runs).extent_count==2&&runs.size()==dense_saved.size()-(freed-8)+16),
          "free-run emission did not skip the 8 KiB free block's body");
     std::string runs_into;large.save_verified_into(runs_into,free_runs);
     need(runs_into==runs,"save_verified_into differs from save_verified for free-run emission");

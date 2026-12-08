@@ -312,6 +312,7 @@ void two_entries_accepted(const std::string& w, const std::string& what) {
 }
 
 // ---- Deltas ---------------------------------------------------------------
+#if !XBUFFER_DETAIL_BIG_ENDIAN   // delta sync is little-endian only
 std::string varint(std::uint32_t v) {
     std::string out;
     for (; v >= 0x80; v >>= 7) out += char(0x80 | (v & 0x7F));
@@ -443,6 +444,7 @@ void deltas() {
         need(bool(again) && holds(*again, e), "the replica's saved result passes the full check");
     }
 }
+#endif
 
 // ---- A checked table of free blocks ------------------------------------------
 void checked_table() {
@@ -564,7 +566,9 @@ std::string values_of(XBuffer<NzRoot>& b) {
     return s;
 }
 
+#if !XBUFFER_DETAIL_BIG_ENDIAN
 std::string image_of(XBuffer<NzRoot>& b) { return payload_of(b.raw()); }
+#endif
 
 // Values, compact wire and the outcome of every step for one fill.
 std::string nonzero_bodies(unsigned char fill) {
@@ -589,6 +593,7 @@ std::string nonzero_bodies(unsigned char fill) {
     // digest: the replica's image is the sender's.
     for (const bool touched : {false, true}) {
         XBuffer<NzRoot> s = b.clone();
+#if !XBUFFER_DETAIL_BIG_ENDIAN
         XDeltaBaseline base;
         XDeltaCursor cur;
         XDeltaOptions opt;
@@ -606,6 +611,10 @@ std::string nonzero_bodies(unsigned char fill) {
         need(bool(st), what + ": delta after the edits" + (st ? "" : ": " + st.error().message));
         need(image_of(rep) == image_of(s), what + ": replica image after the delta");
         need(values_of(rep) == values_of(s), what + ": replica values");
+#else
+        need(s.edit([](NzRoot& m) { nested_edits(m); }), what + ": edits");
+        (void)touched;
+#endif
         // The default save, through the full check again.
         auto again = client.load<NzRoot, XCheck::full>(s.save_verified());
         need(bool(again) && values_of(*again) == values_of(s), what + ": the saved result passes the full check");
@@ -629,7 +638,9 @@ int main() {
     full_check_refuses(directory_inside(1), "one-entry directory inside the image");
     two_entries_accepted(directory_at_end(2), "two-entry directory at the end");
     two_entries_accepted(directory_inside(2), "two-entry directory inside the image");
+#if !XBUFFER_DETAIL_BIG_ENDIAN
     deltas();
+#endif
     checked_table();
     nonzero_free_block_bodies();
     if (failures) {

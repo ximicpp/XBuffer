@@ -227,8 +227,10 @@ void page_boundaries_and_capacity() {
     auto copy = buffer.copy_bytes();
     assert(copy.size() == buffer.get_size());
     assert(std::memcmp(copy.data(), buffer.data(), copy.size()) == 0);
-    copy[0] = 'Q';
-    assert(buffer.data()[0] == 'X');
+    // The magic's 'X' (the image is in host order).
+    const std::size_t x_at = XBUFFER_DETAIL_BIG_ENDIAN ? 7 : 0;
+    copy[x_at] = 'Q';
+    assert(buffer.data()[x_at] == 'X');
 
     require_rejection([&] {
         XUntypedBuffer invalid(maximum + 1, stable_capacity(maximum));
@@ -552,7 +554,9 @@ void shrink_regrow_and_transport() {
 
     // V1 frames carried a historic reservation hint (reserved_bytes). Format
     // 3.0 has no such field: V1 input is rejected outright and the header
-    // size must be 40.
+    // size must be 40. A V1 frame is little-endian bytes: a big-endian host
+    // reads wires through contrib/portable, so the case is little-endian only.
+#if !XBUFFER_DETAIL_BIG_ENDIAN
     auto v1_frame = verified;
     std::memcpy(v1_frame.data(), "XOFFV1\0\0", 8);
     bool v1_rejected = false;
@@ -561,6 +565,7 @@ void shrink_regrow_and_transport() {
         v1_rejected = std::string(error.what()).find("wire format 1 is not supported") != std::string::npos;
     }
     assert(v1_rejected);
+#endif
     auto reserved_frame = verified;
     auto reserved_header = header;
     reserved_header.header_bytes = static_cast<std::uint32_t>(page * 32);

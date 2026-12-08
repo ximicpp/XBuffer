@@ -341,6 +341,7 @@ void older_edits_and_resends() {
 
 // ---- image deltas -------------------------------------------------------------
 
+#if !XBUFFER_DETAIL_BIG_ENDIAN   // delta sync is little-endian only
 template <class A, class B>
 void deltas_pair() {
     const std::uint32_t seed = 9;
@@ -367,6 +368,7 @@ void deltas_pair() {
     }
     CHECK(edited_keeps_newer(rx_b.plain_root(), seed, 4));
 }
+#endif
 
 // ---- saved images ------------------------------------------------------------
 
@@ -450,10 +452,12 @@ int main() {
     older_edits_and_resends<V1, V2>();
     older_edits_and_resends<V1, V3>();
     older_edits_and_resends<V2, V3>();
+#if !XBUFFER_DETAIL_BIG_ENDIAN
     deltas_pair<V1, V3>();
     deltas_pair<V3, V1>();
     deltas_pair<V2, V3>();
     deltas_pair<V1, V2>();
+#endif
     saved_images<V1, V2>();
     saved_images<V1, V3>();
     saved_images<V2, V3>();

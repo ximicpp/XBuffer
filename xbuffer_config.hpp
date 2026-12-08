@@ -20,11 +20,19 @@
 
 // ---- Platform ---------------------------------------------------------------
 // 64-bit little-endian, with the scalar representation every supported ABI
-// shares: xbuffer_arena.hpp refuses anything else at compile time. A 32-bit
-// little-endian host builds with XBUFFER_PORTABLE=1 (contrib/portable/README.md);
+// shares: xbuffer_arena.hpp refuses anything else at compile time. 32-bit and
+// big-endian hosts build only with XBUFFER_PORTABLE=1 (contrib/portable/README.md);
 // on a 64-bit little-endian host the switch changes nothing.
 #ifndef XBUFFER_PORTABLE
 #  define XBUFFER_PORTABLE 0
+#endif
+// A big-endian host keeps its images in host order (contrib/portable converts
+// at the boundary). GCC and Clang name the byte order; MSVC targets are
+// little-endian.
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#  define XBUFFER_DETAIL_BIG_ENDIAN 1
+#else
+#  define XBUFFER_DETAIL_BIG_ENDIAN 0
 #endif
 
 #if defined(_WIN32)

@@ -371,7 +371,7 @@ void save_delta_and_compact_entries(const std::string& good) {
             auto empty_key = base.try_key_delta();
             need(!empty_key && empty_key.code() == XErrc::invalid_state,
                  "empty baseline try_key_delta: " + describe(empty_key.error()));
-
+#if !XBUFFER_DETAIL_BIG_ENDIAN   // delta sync is little-endian only (a big-endian host refuses the key delta above)
             auto wrong_delta = buf->raw().try_save_delta<NoExcOther>(base);
             need(!wrong_delta && wrong_delta.code() == XErrc::schema_mismatch,
                  "try_save_delta wrong type: " + describe(wrong_delta.error()));
@@ -401,6 +401,9 @@ void save_delta_and_compact_entries(const std::string& good) {
                     need(holds(*rx, 123, 300), "rx holds updated state");
                 }
             }
+#else
+            buf->edit([](NoExcRoot& r) { r.id = 123; });
+#endif
 
             // XCompactor::try_compact and compact (must not abort in -fno-exceptions builds).
             // Fragment the buffer first by replacing string/vector repeatedly.
@@ -442,9 +445,11 @@ void save_delta_and_compact_entries(const std::string& good) {
         auto raw_span = unverified.try_save_compact_into<NoExcRoot>(span);
         need(!raw_span && raw_span.code() == XErrc::no_root && std::string_view(packet, 4) == "keep",
              "unverified compact packet");
+#if !XBUFFER_DETAIL_BIG_ENDIAN
         XDeltaBaseline b;
         auto s3 = unverified.try_save_delta<NoExcRoot>(b);
         need(!s3 && s3.code() == XErrc::no_root, "unverified try_save_delta: " + describe(s3.error()));
+#endif
 
         auto tight = XBuffer<NoExcRoot>::try_create(256, XUntypedBuffer::maximum_capacity(512));
         need(bool(tight), "tight try_create");
@@ -466,10 +471,12 @@ void save_delta_and_compact_entries(const std::string& good) {
             auto failed_at = tight->try_save_compact_at(out, 2);
             need(!failed_at && failed_at.code() == tight->error() && out == "ke",
                  "sticky error cuts a framed output to its offset");
+#if !XBUFFER_DETAIL_BIG_ENDIAN
             out = "keep";
             auto sd = tight->try_save_delta_into(out, b);
             need(!sd && sd.code() == tight->error() && out.empty(),
                  "sticky-error try_save_delta_into: " + describe(sd.error()));
+#endif
         }
     }
 }
@@ -667,8 +674,8 @@ int main(int argc, char** argv) {
         const auto at = XWIRE_PAYLOAD_BEGIN + 8;
         std::memset(corrupt.data() + at, 0x7f, 16);
     }
-    auto magic = good; magic[0] = 'Q';
-    auto v1 = good; std::memcpy(v1.data(), "XOFFV1\0\0", 8);
+    auto magic = good; magic[offsetof(XWireHeader, magic) + (XBUFFER_DETAIL_BIG_ENDIAN ? 3 : 0)] = 'Q';   // host order
+    [[maybe_unused]] auto v1 = good; std::memcpy(v1.data(), "XOFFV1\0\0", 8);
     auto size = h; size.header_bytes = 48;
     auto used = h; used.used_bytes += 4;
     auto root = h; root.used_bytes = XWIRE_PAYLOAD_BEGIN;
@@ -678,8 +685,10 @@ int main(int argc, char** argv) {
     const std::vector<Rejection> cases = {
         {"truncated", good.substr(0, 20), XErrc::truncated, "load_verified<T>(): truncated wire header"},
         {"bad magic", magic, XErrc::bad_magic, "load_verified<T>(): not an XBuffer wire (bad magic)"},
+#if !XBUFFER_DETAIL_BIG_ENDIAN   // a big-endian host never held a format 1 image: bad magic there
         {"format 1", v1, XErrc::unsupported_version,
          "load_verified<T>(): wire format 1 is not supported; this build reads 3.0"},
+#endif
         {"header size", with_header(good, size), XErrc::unsupported_flags,
          "load_verified<T>(): unsupported header size 0x00000030"},
         {"used size", with_header(good, used), XErrc::size_mismatch, "load_verified<T>(): used size mismatch"},

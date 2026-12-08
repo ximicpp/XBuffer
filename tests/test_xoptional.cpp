@@ -322,6 +322,7 @@ void shift_paths() {
 void reset_delta_compact_clone_relayout() {
     auto w = world();
     const std::size_t before = w.save_compact().size();
+#if !XBUFFER_DETAIL_BIG_ENDIAN   // delta sync is little-endian only
     XDeltaBaseline base;
     XUntypedBuffer held(4096, cap());
     XDeltaCursor cur;
@@ -329,6 +330,7 @@ void reset_delta_compact_clone_relayout() {
     std::string delta;
     w.save_delta_into(delta, base);
     CHECK(bool(rx.apply_delta<World>(held, delta, cur)));
+#endif
     w.edit([](World& v) {
         v.units[3].nick.reset();
         v.units[4].nick.reset();
@@ -340,19 +342,23 @@ void reset_delta_compact_clone_relayout() {
     });
     const std::size_t after = w.save_compact().size();
     CHECK(after < before);
+#if !XBUFFER_DETAIL_BIG_ENDIAN
     w.save_delta_into(delta, base);
     CHECK(bool(rx.apply_delta<World>(held, delta, cur)));
     const World& h = held.root<World>();
     CHECK(!h.units[3].nick && h.units[3].nick->size() == 0 && *h.units[0].hp == 5 && !h.boss &&
           h.boss.value_ == 0 && !h.list && h.list->empty() && h.units[2].stat->hp == 77);
+#endif
     // An emplace after a reset.
     w.edit([](World& v) {
         v.units[3].nick = kLong;
         v.list.emplace().push_back(1);
     });
+#if !XBUFFER_DETAIL_BIG_ENDIAN
     w.save_delta_into(delta, base);
     CHECK(bool(rx.apply_delta<World>(held, delta, cur)));
     CHECK(held.root<World>().units[3].nick->view() == kLong && held.root<World>().list->size() == 1);
+#endif
 
     auto compact = XBuffer<World>::try_load(w.save_compact(), cap());
     CHECK(compact.has_value());
@@ -380,6 +386,7 @@ void fixed_message_and_shared_delta() {
     CHECK(v.record != nullptr);
     if (v.record) CHECK(v.record->hp && *v.record->hp == 30 && !v.record->stat);
 
+#if !XBUFFER_DETAIL_BIG_ENDIAN   // shared deltas are little-endian only
     // A shared-delta record body: the optionals are plain members.
     xopt::Tick a{};
     a.id = 5;
@@ -398,6 +405,7 @@ void fixed_message_and_shared_delta() {
     CHECK(xs::XRecordBody<xopt::Tick>::check_change(body, end) == end);
     CHECK(xs::XRecordBody<xopt::Tick>::apply_change(body, c) == end);
     CHECK(c.hp && *c.hp == 4 && c.id == 0 && !c.stat);
+#endif
 }
 
 void family() {

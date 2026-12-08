@@ -324,6 +324,7 @@ public:
     /// changed); a dst with storage keeps its own maximum.
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XStatus apply_delta(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         check_mutable<C>();
         if constexpr (C == XCheck::full || detail::force_full_check) {
             return detail::try_v([&] { return detail::DeltaAccess::apply<T, false>(dst, delta, cursor, cap_); });
@@ -334,17 +335,20 @@ public:
 
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XStatus apply_delta(XUntypedBuffer& dst, const std::string& delta, XDeltaCursor& cursor) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         return apply_delta<T, C>(dst, detail::as_wire(delta), cursor);
     }
 
     /// The same for a typed buffer: rx.apply_delta(buffer, delta, cursor).
     template <XCheck C = default_mutable_check<L>, typename T>
     [[nodiscard]] XStatus apply_delta(XBuffer<T>& dst, std::span<const std::byte> delta, XDeltaCursor& cursor) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         return apply_delta<T, C>(dst.raw(), delta, cursor);
     }
 
     template <XCheck C = default_mutable_check<L>, typename T>
     [[nodiscard]] XStatus apply_delta(XBuffer<T>& dst, const std::string& delta, XDeltaCursor& cursor) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         return apply_delta<T, C>(dst.raw(), detail::as_wire(delta), cursor);
     }
 
@@ -359,12 +363,14 @@ public:
     /// load_verified<T> accepts.
     template <XCheck C = default_mutable_check<L>, class Target>
     [[nodiscard]] XStatus apply_sync(std::span<const std::byte> msg, xsync::XSyncCursor& cursor, Target& target) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Target);
         using Access = xsync::sd_detail::SyncAccess;
         return sync_apply<C>(msg, Access::state(cursor), target, Access::scratch(cursor));
     }
 
     template <XCheck C = default_mutable_check<L>, class Target>
     [[nodiscard]] XStatus apply_sync(std::string_view msg, xsync::XSyncCursor& cursor, Target& target) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Target);
         return apply_sync<C>(detail::as_wire(msg), cursor, target);
     }
 
@@ -407,7 +413,10 @@ public:
         std::memcpy(&w3, raw + 24, 8);
         // Words 0..2: magic and header size, fingerprint; word 3: used_bytes
         // and extent_count (0: dense), the wire's size with nothing else.
-        const std::uint64_t diff = (w0 ^ image[0]) | (w1 ^ image[1]) | (w2 ^ image[2]) | (w3 ^ used);
+        // (Big-endian: used_bytes is the high half of the host-order word.)
+        const std::uint64_t used_word =
+            detail::host_big_endian ? detail::word_of(static_cast<std::uint32_t>(used), 0) : used;
+        const std::uint64_t diff = (w0 ^ image[0]) | (w1 ^ image[1]) | (w2 ^ image[2]) | (w3 ^ used_word);
         if (diff != 0 || used <= XWIRE_PAYLOAD_BEGIN || used > cap_.value || (used & 7u) != 0) [[unlikely]]
             return framing_error<T>(wire, who);
         if ((reinterpret_cast<std::uintptr_t>(raw) & 7u) != 0) [[unlikely]]
