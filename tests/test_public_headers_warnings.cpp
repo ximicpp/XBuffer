@@ -28,15 +28,15 @@
 #include "../xbuffer.hpp"
 #include "../xbuffer_receiver.hpp"
 #include "../xbuffer_handshake.hpp"
-#include "../xbuffer_fixed_message.hpp"
+#include "../contrib/trading/xbuffer_fixed_message.hpp"
 #include "../xbuffer_fixed_string.hpp"
 #include "../xbuffer_delta.hpp"
 #include "../xbuffer_shared_delta.hpp"
 #include "../xbuffer_shared_publisher.hpp"
 #include "../xbuffer_proxy.hpp"
-#include "../xbuffer_id_index.hpp"
+#include "../contrib/trading/xbuffer_id_index.hpp"
 #include "../xbuffer_schema_names.hpp"
-#include "../xbuffer_shm_publish.hpp"
+#include "../contrib/trading/xbuffer_shm_publish.hpp"
 
 using namespace xbuffer;
 

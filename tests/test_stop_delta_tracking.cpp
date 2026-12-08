@@ -21,6 +21,7 @@
 //            --toggle-collect='*run_updates*' ./test_stop_delta_tracking ir
 //            stopped).
 #include "../xbuffer.hpp"
+#include "../contrib/trading/xbuffer_id_index.hpp"
 #include "../xbuffer_receiver.hpp"
 
 #include <cstdint>

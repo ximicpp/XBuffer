@@ -1,7 +1,7 @@
 # Shared memory publication under load (record only)
 
-`shm_stress.cpp` is the trading plan's V4 for `xbuffer_shm_publish.hpp`
-([USER_GUIDE.md](../../docs/USER_GUIDE.md) section 9, "Shared memory
+`shm_stress.cpp` is the trading plan's V4 for `contrib/trading/xbuffer_shm_publish.hpp`
+([contrib/trading/README.md](../../contrib/trading/README.md), "Shared memory
 publication"). One writer process keeps an order book state, 280,000 orders
 in a pool of 350,000 32-byte records and their `XIdIndex` (2^20 entries),
 17.3 MB of compact wire, and every 10 ms changes 2,000 orders (a cancel and

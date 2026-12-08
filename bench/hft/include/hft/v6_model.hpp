@@ -33,7 +33,7 @@
 #include "hft/model.hpp"
 #include "hft/pool.hpp"
 #include "hft/xpool.hpp"
-#include "xbuffer_id_index.hpp"
+#include "contrib/trading/xbuffer_id_index.hpp"
 
 namespace hft::v6 {
 

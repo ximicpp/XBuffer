@@ -2,14 +2,17 @@
 // XIdIndex: an index from a 64-bit id to a position in a pool the user keeps
 // (for example the slot of an order in an XVector<Order>), stored in the
 // buffer next to the pool, so a replica, a late joiner and a clone have it
-// without rebuilding it. Experimental (docs/USER_GUIDE.md section 9, "Id index").
+// without rebuilding it. Contrib, not part of the library (contrib/trading/
+// README.md, "Id index"); it uses library internals (detail::DeltaAccess for
+// its touches, schema::describe_detail for its field list), so it moves with
+// the library version it ships with.
 //
-// It is a record of the library, not a container kind: an XVector of
-// entries and two counters, so validation, compact saves, deltas, clones and
-// the schema hash take the paths of any record. The hash function is part of
-// the wire content (both ends must agree on it, or every lookup misses), so
-// the schema hash names it: a different hash function will be a different
-// type (XIdIndex2), which a handshake refuses.
+// It is a record, not a container kind: an XVector of entries and two
+// counters, so validation, compact saves, deltas, clones and the schema hash
+// take the paths of any record. The hash function is part of the wire
+// content (both ends must agree on it, or every lookup misses), so the
+// schema hash names it (xbuffer_signature_tag): a different hash function
+// will be a different type (XIdIndex2), which a handshake refuses.
 //
 // Open addressing with linear probing and backward-shift deletion (no
 // tombstones). An entry holds a position plus one; 0 is empty, so all-zero
@@ -52,6 +55,8 @@ namespace xbuffer {
         static constexpr std::uint64_t multiplier = 0x9e3779b97f4a7c15ull;
         // The shortest table a growth or reserve makes.
         static constexpr std::uint32_t min_capacity = 16;
+        // Goes before the record's wire signature: the hash function.
+        static constexpr char xbuffer_signature_tag[] = "xidindex[h:fib64]";
 
         XVector<std::uint32_t> table_;  // length a power of two; an entry holds pos + 1, 0 is empty
         std::uint32_t count_;           // ids held

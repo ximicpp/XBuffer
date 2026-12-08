@@ -4,7 +4,7 @@
 // branch against the checks made one by one, tag dispatch over one
 // connection, binding the types through the schema handshake, and the same
 // records as elements of an ordinary XBuffer root.
-#include "../xbuffer_fixed_message.hpp"
+#include "../contrib/trading/xbuffer_fixed_message.hpp"
 #include "../xbuffer_handshake.hpp"
 
 #include <array>

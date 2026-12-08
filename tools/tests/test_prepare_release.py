@@ -35,6 +35,7 @@ class ReleaseArchiveTests(unittest.TestCase):
         self.write(A.VERSION_HEADER, version_header())
         self.write("tests/CMakeLists.txt", b"# fixture\n")
         self.write("examples/CMakeLists.txt", b"# fixture\n")
+        self.write("contrib/trading/README.md", b"# fixture\n")
         trees = {}
         self.tree_members = {}
         for tree in A.DEPENDENCY_TREES:

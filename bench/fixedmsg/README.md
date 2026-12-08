@@ -11,7 +11,7 @@ and receiving and reading it (read) are counted. Not a gate.
 | Path | What a packet is |
 | --- | --- |
 | raw | a hand-written struct: header {seq_first, count} + records; the reader casts in place |
-| fixed | `xbuffer_fixed_message.hpp`: `write_fixed_batch` / `view_fixed_batch` (8-byte header {count, tag}) |
+| fixed | `contrib/trading/xbuffer_fixed_message.hpp`: `write_fixed_batch` / `view_fixed_batch` (8-byte header {count, tag}) |
 | copy_floor | raw, but each reader first copies the packet into its own buffer: the floor of any copy-in receive |
 | xo | an XBuffer root {seq_first, XVector of records}: `reset`, `assign_range`, `save_verified_into`; each reader `reload_verified` into its own buffer |
 | xo_root | k = 0 only: the record itself is the XBuffer root |

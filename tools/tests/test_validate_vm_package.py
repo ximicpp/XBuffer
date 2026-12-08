@@ -279,7 +279,7 @@ class PackageAuditTests(unittest.TestCase):
                     MODULE.check_ctest_xml(path)
 
     def test_output_inside_copied_tree_rejected(self):
-        for directory in ("cmake", "tests", "tools", "examples", "include", "external"):
+        for directory in ("cmake", "tests", "tools", "examples", "contrib", "include", "external"):
             with self.subTest(directory=directory):
                 with self.assertRaisesRegex(ValueError, "outside copied source"):
                     MODULE.validate_output_location(self.source, self.source / directory / "output")

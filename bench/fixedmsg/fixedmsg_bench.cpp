@@ -24,7 +24,7 @@
 #include <random>
 #include <string>
 #include <vector>
-#include "xbuffer_fixed_message.hpp"
+#include "contrib/trading/xbuffer_fixed_message.hpp"
 #include "xbuffer.hpp"
 #if defined(FIXEDMSG_IR)
 #include <valgrind/callgrind.h>

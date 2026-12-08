@@ -1,5 +1,5 @@
 // A trading state service built on XBuffer, in one process (the trading
-// plan's example E1; docs/USER_GUIDE.md section 9: "Id index" and "Shared
+// plan's example E1; contrib/trading/README.md: "Id index" and "Shared
 // memory publication").
 //
 // The processes of a trading system's state layer run here as objects in one
@@ -54,10 +54,10 @@
 // after it, the dashboard and the publisher moved to it), and the final
 // checks.
 #include "trading_schema.hpp"
-#include "../../xbuffer_fixed_message.hpp"
+#include "../../contrib/trading/xbuffer_fixed_message.hpp"
 #include "../../xbuffer_handshake.hpp"
 #include "../../xbuffer_receiver.hpp"
-#include "../../xbuffer_shm_publish.hpp"
+#include "../../contrib/trading/xbuffer_shm_publish.hpp"
 
 #include <algorithm>
 #include <cstddef>

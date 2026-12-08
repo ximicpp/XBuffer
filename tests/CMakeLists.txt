@@ -418,7 +418,7 @@ set_tests_properties(receiver_view_write_fail PROPERTIES
     LABELS reflection
     PASS_REGULAR_EXPRESSION "VIEW_WRITE_MARKER|C2662|C3490|C3892")
 
-# Fixed messages (xbuffer_fixed_message.hpp): records with no arena
+# Fixed messages (contrib/trading/xbuffer_fixed_message.hpp): records with no arena
 # container, sent as their own bytes and read in place.
 add_xbuffer_test(test_fixed_message reflection)
 
@@ -502,7 +502,7 @@ foreach(test_name ${NO_EXCEPTIONS_TESTS})
     add_test(NAME ${test_name}_noexc COMMAND ${test_name}_noexc)
     set_tests_properties(${test_name}_noexc PROPERTIES LABELS "reflection;no-exceptions")
 endforeach()
-# Shared memory publication (xbuffer_shm_publish.hpp): Linux and macOS only
+# Shared memory publication (contrib/trading/xbuffer_shm_publish.hpp): Linux and macOS only
 # (POSIX shared memory, fork). A writer and readers in processes and in
 # threads; the thread case is the one the tsan step checks.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")

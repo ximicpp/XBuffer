@@ -22,6 +22,7 @@
 #define XBUFFER_EXAMPLES_TRADING_SCHEMA_HPP
 
 #include "../../xbuffer.hpp"
+#include "../../contrib/trading/xbuffer_id_index.hpp"
 
 #include <cstdint>
 

@@ -162,7 +162,7 @@ add_test(NAME fuzz_schema_handshake_smoke
 set_tests_properties(fuzz_schema_handshake_smoke PROPERTIES
     LABELS "fuzz" FIXTURES_REQUIRED fuzz_schema_handshake_seeds)
 
-# XIdIndex (xbuffer_id_index.hpp): any bytes as its table and counter, then any
+# XIdIndex (contrib/trading/xbuffer_id_index.hpp): any bytes as its table and counter, then any
 # operations; the seeds come from its replay build.
 add_executable(fuzz_id_index fuzz_id_index.cpp)
 configure_xbuffer_target(fuzz_id_index)
