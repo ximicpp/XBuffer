@@ -1433,7 +1433,9 @@ namespace xbuffer {
             std::memcpy(words, at, sizeof(words));
             // Compared word by word with T's constants (immediates).
             constexpr auto image = image_words<T>();
-            return words[0] == image[0] && words[1] == image[1] && words[2] == image[2] && words[3] == size;
+            // (Big-endian: used_bytes is the high half of the host-order word.)
+            return words[0] == image[0] && words[1] == image[1] && words[2] == image[2] &&
+                   words[3] == (detail::host_big_endian ? detail::word_of(static_cast<std::uint32_t>(size), 0) : size);
         }
 
         // Wire admission shared by load_verified and reload_verified.

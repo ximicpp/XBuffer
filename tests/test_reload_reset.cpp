@@ -426,7 +426,8 @@ void reload_equals_load() {
         need(in.save_verified<ReloadRoot>(kImage) == *w, "reload re-save not byte stable");
     }
     // Sparse gaps were dirty from the big content and still read as zero.
-    need(header_of(gaps).extent_count != 0, "gap wire has no gap");
+    // (A big-endian host emits free_runs dense: contrib/portable/README.md.)
+    need(XBUFFER_DETAIL_BIG_ENDIAN || header_of(gaps).extent_count != 0, "gap wire has no gap");
     const auto size = in.get_size();
     need(in.grow(1u << 20), "grow after reload");
     for (std::size_t i = size; i < in.get_size(); ++i) need(in.data()[i] == 0, "stale byte after growth");

@@ -51,10 +51,12 @@ void peek() {
     CHECK(peek_wire_fingerprint(std::span<const std::byte>(reinterpret_cast<const std::byte*>(wire.data()), wire.size())));
 
     CHECK(peek_wire_fingerprint(std::string_view{}).status == XPeekStatus::bad_magic);
+#if !XBUFFER_DETAIL_BIG_ENDIAN   // a big-endian host never held a format 2.0 image: bad magic there
     CHECK(peek_wire_fingerprint(std::string_view("XOFFV2 old wire")).status == XPeekStatus::unsupported_version);
+#endif
     CHECK(peek_wire_fingerprint(std::string_view(wire.data(), 39)).status == XPeekStatus::truncated);
     std::string flagged = wire;
-    flagged[7] = char(0x80);  // header size 0x80000028: not 40
+    flagged[XBUFFER_DETAIL_BIG_ENDIAN ? 0 : 7] = char(0x80);  // header size 0x80000028: not 40 (host order)
     CHECK(peek_wire_fingerprint(flagged).status == XPeekStatus::unsupported_flags);
     // A wire whose payload is garbage still peeks: the peek only selects the
     // version, load_verified decides.

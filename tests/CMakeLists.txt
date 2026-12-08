@@ -30,11 +30,69 @@ function(xbuffer_cxx26_only name)
     set_property(GLOBAL APPEND PROPERTY XBUFFER_CXX26_ONLY_NOT_BUILT ${name})
 endfunction()
 
+# Big-endian hosts (XBUFFER_PORTABLE=1, contrib/portable/README.md): delta
+# sync, shared deltas and the publisher do not compile there, and the stored
+# golden bytes and the reference parser of support/v2_fuzz_core.hpp read
+# little-endian wires. These programs (by source name) are not built on a
+# big-endian host and are listed in test-inventory.json as
+# little_endian_only_not_built; test_portable and test_cross_compiler_wire
+# --portable cover the format there. Tests that use deltas only in part keep
+# those parts under #if !XBUFFER_DETAIL_BIG_ENDIAN.
+if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
+    set(XBUFFER_TESTS_BIG_ENDIAN ON)
+else()
+    set(XBUFFER_TESTS_BIG_ENDIAN OFF)
+endif()
+set(XBUFFER_LITTLE_ENDIAN_ONLY_TESTS
+    test_delta_capacity
+    test_delta_format
+    test_delta_small
+    test_delta_sync
+    test_delta_touch_levels
+    test_id_index
+    test_public_headers_warnings
+    test_public_surface
+    test_relayout
+    test_save_compact
+    test_schema_family_xs
+    test_shared_delta
+    test_shared_delta_format
+    test_shared_delta_publisher
+    test_shared_delta_publisher_abandon
+    test_shared_delta_publisher_errors
+    test_shared_delta_scratch
+    test_shared_delta_slots
+    test_shared_delta_sync
+    test_stop_delta_tracking
+    test_v2_fuzz
+    test_v2_golden
+    fuzz_delta_sync
+    fuzz_id_index
+    fuzz_schema_family
+    fuzz_shared_delta
+    fuzz_v2_wire
+    receiver_from_client_sync_fail
+)
+
+# Sets result to TRUE (and lists target_name) when source_name is not built here.
+function(xbuffer_little_endian_only source_name target_name result)
+    if(XBUFFER_TESTS_BIG_ENDIAN AND source_name IN_LIST XBUFFER_LITTLE_ENDIAN_ONLY_TESTS)
+        set_property(GLOBAL APPEND PROPERTY XBUFFER_LITTLE_ENDIAN_ONLY_NOT_BUILT ${target_name})
+        set(${result} TRUE PARENT_SCOPE)
+    else()
+        set(${result} FALSE PARENT_SCOPE)
+    endif()
+endfunction()
+
 # Tests name their target as COMMAND (not $<TARGET_FILE:...>): only then does CTest
 # prefix CMAKE_CROSSCOMPILING_EMULATOR (qemu-aarch64, wine) in cross builds.
 function(add_xbuffer_test test_name test_label)
     if(NOT XBUFFER_TESTS_REFLECTION AND test_name IN_LIST XBUFFER_CXX26_ONLY_TESTS)
         xbuffer_cxx26_only(${test_name})
+        return()
+    endif()
+    xbuffer_little_endian_only(${test_name} ${test_name} skip)
+    if(skip)
         return()
     endif()
     add_executable(${test_name} ${test_name}.cpp)
@@ -214,6 +272,35 @@ foreach(test_name ${REFLECTION_TESTS})
     add_xbuffer_test(${test_name} reflection)
 endforeach()
 
+# Delta sync and the publisher on a big-endian host (XBUFFER_PORTABLE=1): the
+# entries that are not templates refuse there (every host builds this one),
+# and each family of template entries must stop at the little-endian-only
+# static assertion (big_endian_refuses_<family>_fail, big-endian hosts only;
+# big_endian_whole_image_build is the positive control).
+add_xbuffer_test(test_big_endian_refusals reflection)
+if(XBUFFER_TESTS_BIG_ENDIAN)
+    foreach(entry
+            "whole_image|0" "delta|1" "delta_apply|2" "shared_delta|3" "shared_delta_apply|4" "publisher|5")
+        string(REGEX REPLACE "\\|.*$" "" family "${entry}")
+        string(REGEX REPLACE "^[^|]*\\|" "" index "${entry}")
+        set(name big_endian_refuses_${family}_fail)
+        if(index STREQUAL "0")
+            set(name big_endian_whole_image_build)
+        endif()
+        add_executable(${name} EXCLUDE_FROM_ALL big_endian/refusal_fail.cpp)
+        configure_xbuffer_target(${name})
+        target_compile_definitions(${name} PRIVATE REFUSAL_FAMILY=${index})
+        add_test(NAME ${name}
+            COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target ${name} --config $<CONFIG>)
+        if(index STREQUAL "0")
+            set_tests_properties(${name} PROPERTIES LABELS "reflection")
+        else()
+            set_tests_properties(${name} PROPERTIES LABELS "reflection"
+                PASS_REGULAR_EXPRESSION "static(_assert| assertion) failed[^\n]*little-endian only")
+        endif()
+    endforeach()
+endif()
+
 # The pre-C++26 schema pin must compile without the message extension.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND XBUFFER_CXX_STANDARD LESS 26 AND TARGET test_schema_pin)
     target_compile_options(test_schema_pin PRIVATE -Werror=c++26-extensions)
@@ -379,13 +466,17 @@ set_tests_properties(receiver_from_client_admit_fail PROPERTIES
     LABELS reflection
     PASS_REGULAR_EXPRESSION "data from a client is never admitted unchecked")
 # Shared deltas (XReceiver::apply_sync) do not compile on a client uplink.
-add_executable(receiver_from_client_sync_fail EXCLUDE_FROM_ALL receiver/from_client_sync_fail.cpp)
-configure_xbuffer_target(receiver_from_client_sync_fail)
-add_test(NAME receiver_from_client_sync_fail
-    COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target receiver_from_client_sync_fail --config $<CONFIG>)
-set_tests_properties(receiver_from_client_sync_fail PROPERTIES
-    LABELS reflection
-    PASS_REGULAR_EXPRESSION "a client's uplink is not read as one")
+# A big-endian host refuses apply_sync before the uplink check.
+xbuffer_little_endian_only(receiver_from_client_sync_fail receiver_from_client_sync_fail skip)
+if(NOT skip)
+    add_executable(receiver_from_client_sync_fail EXCLUDE_FROM_ALL receiver/from_client_sync_fail.cpp)
+    configure_xbuffer_target(receiver_from_client_sync_fail)
+    add_test(NAME receiver_from_client_sync_fail
+        COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target receiver_from_client_sync_fail --config $<CONFIG>)
+    set_tests_properties(receiver_from_client_sync_fail PROPERTIES
+        LABELS reflection
+        PASS_REGULAR_EXPRESSION "a client's uplink is not read as one")
+endif()
 # Client uplinks (3.5 W4): the bounds-checked read-only view, and two programs
 # that must not compile: an admit view on a client uplink, and a write
 # through a view.
@@ -431,6 +522,7 @@ add_xbuffer_test(test_fixed_message reflection)
 add_xbuffer_test(test_no_exceptions reflection)
 set(NO_EXCEPTIONS_TESTS
     test_no_exceptions
+    test_big_endian_refusals
     test_automatic_emission
     test_spare_watch
     test_root_spare
@@ -493,6 +585,10 @@ set(NO_EXCEPTIONS_TESTS
 foreach(test_name ${NO_EXCEPTIONS_TESTS})
     if(NOT XBUFFER_TESTS_REFLECTION AND test_name IN_LIST XBUFFER_CXX26_ONLY_TESTS)
         xbuffer_cxx26_only(${test_name}_noexc)
+        continue()
+    endif()
+    xbuffer_little_endian_only(${test_name} ${test_name}_noexc skip)
+    if(skip)
         continue()
     endif()
     add_executable(${test_name}_noexc ${test_name}.cpp)
@@ -561,6 +657,10 @@ if(NOT XBUFFER_HARDENED)
     foreach(test_name ${HARDENED_TESTS})
         if(NOT XBUFFER_TESTS_REFLECTION AND test_name IN_LIST XBUFFER_CXX26_ONLY_TESTS)
             xbuffer_cxx26_only(${test_name}_hardened)
+            continue()
+        endif()
+        xbuffer_little_endian_only(${test_name} ${test_name}_hardened skip)
+        if(skip)
             continue()
         endif()
         add_executable(${test_name}_hardened ${test_name}.cpp)
@@ -649,6 +749,10 @@ set_tests_properties(test_no_exceptions_noexc_fatal_default PROPERTIES
 set(XBUFFER_REPLAY_TARGETS v2_wire wire_schemas delta_sync shared_delta schema_family schema_handshake id_index)
 foreach(fuzz_target ${XBUFFER_REPLAY_TARGETS})
     set(replay fuzz_${fuzz_target}_replay)
+    xbuffer_little_endian_only(fuzz_${fuzz_target} ${replay} skip)
+    if(skip)
+        continue()
+    endif()
     add_executable(${replay} fuzz/fuzz_${fuzz_target}.cpp fuzz/replay_main.cpp)
     configure_xbuffer_target(${replay})
     xbuffer_enable_test_assertions(${replay})
@@ -669,6 +773,10 @@ endforeach()
 # the build with exceptions.
 foreach(fuzz_target v2_wire wire_schemas)
     set(replay fuzz_${fuzz_target}_replay_noexc)
+    xbuffer_little_endian_only(fuzz_${fuzz_target} ${replay} skip)
+    if(skip)
+        continue()
+    endif()
     add_executable(${replay} fuzz/fuzz_${fuzz_target}.cpp fuzz/replay_main.cpp)
     configure_xbuffer_target(${replay})
     xbuffer_enable_test_assertions(${replay})
@@ -681,9 +789,11 @@ foreach(fuzz_target v2_wire wire_schemas)
 endforeach()
 
 # test_v2_fuzz --replay reruns one case alone; it must match the full run.
-add_test(NAME test_v2_fuzz_replay COMMAND test_v2_fuzz --replay 20261021 17)
-add_test(NAME test_v2_fuzz_replay_boundary COMMAND test_v2_fuzz --replay 20261021 b302)
-set_tests_properties(test_v2_fuzz_replay test_v2_fuzz_replay_boundary PROPERTIES LABELS "reflection")
+if(TARGET test_v2_fuzz)
+    add_test(NAME test_v2_fuzz_replay COMMAND test_v2_fuzz --replay 20261021 17)
+    add_test(NAME test_v2_fuzz_replay_boundary COMMAND test_v2_fuzz --replay 20261021 b302)
+    set_tests_properties(test_v2_fuzz_replay test_v2_fuzz_replay_boundary PROPERTIES LABELS "reflection")
+endif()
 
 # Observe process exit after main() returns: these exercise global/static
 # destructor order, which an ordinary in-process assertion cannot cover.

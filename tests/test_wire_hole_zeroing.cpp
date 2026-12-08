@@ -177,7 +177,9 @@ void emitted_holes_are_zero() {
         auto b = make(sparse);
         const xo::XSaveOptions options{.emission = emission};
         const auto wire = b.save_verified(options);
-        if ((parse(wire).header.extent_count != 0) != (sparse && emission != xo::XWireEmission::dense))
+        // A big-endian host emits free_runs dense (contrib/portable/README.md).
+        if ((parse(wire).header.extent_count != 0) !=
+            (sparse && emission != xo::XWireEmission::dense && !XBUFFER_DETAIL_BIG_ENDIAN))
             fail("unexpected dense/sparse emission");
         const char* arena = static_cast<const char*>(b.raw().get_address());
         if (std::string_view(arena, b.raw().arena()->used_end).find(kSecret.substr(0, 12)) != std::string_view::npos)
@@ -292,8 +294,10 @@ void declared_size_limits() {
     const auto ok = inflate_sparse(base, within);
     auto loaded = Buffer::load(ok);
     const auto resent = loaded.save_verified(xo::XSaveOptions{.emission = xo::XWireEmission::free_runs});
-    // The resent wire also carries the free block's link word.
-    if (resent.size() > ok.size() + 64 || Buffer::load(resent).raw().arena()->used_end != within)
+    // The resent wire also carries the free block's link word. A big-endian
+    // host emits free_runs dense (contrib/portable/README.md).
+    if ((!XBUFFER_DETAIL_BIG_ENDIAN && resent.size() > ok.size() + 64) ||
+        Buffer::load(resent).raw().arena()->used_end != within)
         fail("a sparse claim within the default limit did not round-trip sparsely");
     // The default (automatic) emission sends it compact: no free block at all.
     const auto automatic = loaded.save_verified();

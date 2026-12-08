@@ -200,6 +200,15 @@ std::uint32_t offset_of_block(Buffer& b, std::size_t i) {
 } // namespace
 
 int main() {
+    if (XBUFFER_DETAIL_BIG_ENDIAN) {
+        // A big-endian host emits free_runs as the dense image
+        // (contrib/portable/README.md): nothing is skipped.
+        auto b = make({64 * 1024}, {});
+        release(b, {0});
+        need(b.save_verified(kRuns) == b.save_verified(kDense), "big-endian host: free_runs must be dense");
+        std::cout << "test_free_run_emission: big-endian host, free_runs dense\n";
+        return 0;
+    }
     {   // 64 B | 2 KiB | 2 KiB | 64 B, all freed: only the two 2 KiB blocks
         // (at least kMinBlock each) form the run; the small neighbours are sent
         // (the last, freed first, holds the free directory).

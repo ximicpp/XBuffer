@@ -50,6 +50,18 @@ namespace xbuffer {
     inline XWirePeek peek_wire_fingerprint(const void* data, std::size_t size) noexcept {
         XWirePeek out;
         const auto* b = static_cast<const unsigned char*>(data);
+        if constexpr (detail::host_big_endian) {
+            // A host-order image (read_wire_header's checks on the u64 magic).
+            if (size < sizeof(XWireHeader)) { out.status = size < 8 ? XPeekStatus::bad_magic : XPeekStatus::truncated; return out; }
+            XWireHeader header;
+            std::memcpy(&header, data, sizeof(header));
+            if ((header.magic & 0xFFFFu) != 0x4F58u) { out.status = XPeekStatus::bad_magic; return out; }
+            if (header.magic != XWIRE_MAGIC) { out.status = XPeekStatus::unsupported_version; return out; }
+            if (header.header_bytes != sizeof(XWireHeader)) { out.status = XPeekStatus::unsupported_flags; return out; }
+            out.status = XPeekStatus::ok;
+            out.fingerprint = {header.root_type_id, header.schema_hash};
+            return out;
+        }
         if (size < 4 || b[0] != 'X' || b[1] != 'O') { out.status = XPeekStatus::bad_magic; return out; }
         if (b[2] != XWIRE_FORMAT_MAJOR || b[3] != XWIRE_FORMAT_MINOR) {
             out.status = XPeekStatus::unsupported_version;

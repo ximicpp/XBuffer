@@ -83,7 +83,9 @@ XBUFFER_PIN_SCHEMA(sp::Item, "record[s:8,a:4]{@0:i32,@4:bool,@5:u8char,@6:spare[
 // A shared delta sees a spare member as one plain member.
 static_assert(xs::sd_detail::Members<sp::Item>::kind<3> == xs::sd_detail::kMemberPlain);
 static_assert(xs::sd_detail::Members<sp::Item>::size<3> == 2);
+#if !XBUFFER_DETAIL_BIG_ENDIAN
 static_assert(xs::XRecordBody<sp::Item>::whole_body::flat);
+#endif
 static_assert(xs::sd_detail::Info<sp::Root>::plain_bytes == 8 + 4 + 4 + 12);
 
 namespace {
@@ -186,8 +188,9 @@ void opaque_on_every_tier() {
     }
 }
 
+#if !XBUFFER_DETAIL_BIG_ENDIAN
 // A shared delta: the whole body carries spare bytes, a change body names a
-// spare member as one plain member of its sizeof bytes.
+// spare member as one plain member of its sizeof bytes. Little-endian only.
 void shared_delta_bodies() {
     sp::Item a;
     a.id = 5;
@@ -211,13 +214,16 @@ void shared_delta_bodies() {
     CHECK(xs::XRecordBody<sp::Item>::apply_change(body, c) == end);
     CHECK(filled(c.spare, 3) && c.id == 0 && !c.on);
 }
+#endif
 
 } // namespace
 
 int main() {
     defaults();
     opaque_on_every_tier();
+#if !XBUFFER_DETAIL_BIG_ENDIAN
     shared_delta_bodies();
+#endif
     if (failures) {
         std::fprintf(stderr, "test_xspare: %d failure(s)\n", failures);
         return 1;

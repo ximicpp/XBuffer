@@ -212,7 +212,7 @@ void admit_rejects_framing() {
         need(rx.reload<RxRoot>(dst, wire).has_value(), "admit after a rejection");
     };
     std::string w = wire;
-    w[0] ^= 1;
+    w[XBUFFER_DETAIL_BIG_ENDIAN ? 7 : 0] ^= 1;   // the magic's low byte (the image is in host order)
     rejects(w, XErrc::bad_magic, "bad magic");
     rejects(wire.substr(0, 20), XErrc::truncated, "truncated header");
     rejects(wire.substr(0, wire.size() - 8), XErrc::size_mismatch, "short body");
@@ -422,6 +422,7 @@ void reload_reuses_buffer() {
     need(dst.epoch() != epoch, "admit reload did not invalidate typed references");
 }
 // ---- P2: deltas -----------------------------------------------------------
+#if !XBUFFER_DETAIL_BIG_ENDIAN   // delta sync is little-endian only
 
 std::string varint(std::uint32_t v) {
     std::string out;
@@ -667,6 +668,7 @@ void delta_admit_skips_graph() {
     need(!st && st.code() != XErrc::delta_base_mismatch, "full after a bad admitted delta accepted the payload");
     need(cur.version() == 2, "a rejected full apply moved the cursor");
 }
+#endif
 
 // ---- The receiver's limit for a destination without storage --------------
 // XReceiver::reload, and a key delta in apply_delta, into a buffer with no
@@ -753,6 +755,7 @@ void reload_into_empty_uses_receiver_limit() {
          "untyped destination within the limit");
 }
 
+#if !XBUFFER_DETAIL_BIG_ENDIAN
 template <XCheck C>
 void key_delta_into_empty_uses_receiver_limit() {
     XReceiver<XLink::from_server> rx(small_cap());
@@ -773,6 +776,7 @@ void key_delta_into_empty_uses_receiver_limit() {
         need(refused_for_capacity(apply_with<C>(rx, dst, large_key, other)), "its own limit refuses the large key delta");
     });
 }
+#endif
 
 // A destination that has storage is bounded by its own limit, not the
 // receiver's: a larger own limit still accepts a wire above the receiver's.
@@ -805,10 +809,12 @@ void failed_receive_keeps_own_growth_policy() {
     auto large_src = make_large_source();
     const auto small_wire = small_src.save_verified<RxRoot>();
     const auto large_wire = large_src.save_verified<RxRoot>();
+#if !XBUFFER_DETAIL_BIG_ENDIAN
     XDeltaBaseline small_base(7), large_base(8);
     std::string small_key, large_key;
     need(small_src.save_delta_into<RxRoot>(small_key, small_base).key, "a first delta is a key delta");
     need(large_src.save_delta_into<RxRoot>(large_key, large_base).key, "a first delta is a key delta (large)");
+#endif
     for (const XGrowPolicy own : {XGrowPolicy::Explicit, XGrowPolicy::Automatic}) {
         XBuffer<RxRoot> dst;
         dst.set_growth_policy(own);
@@ -817,11 +823,13 @@ void failed_receive_keeps_own_growth_policy() {
         need(as_before(), "reload: no storage, the buffer's own growth policy");
         need(refused_for_capacity(reload_with<C>(rx, dst, large_wire)), "reload above the limit");
         need(as_before(), "a refused reload keeps the buffer's own growth policy");
+#if !XBUFFER_DETAIL_BIG_ENDIAN
         XDeltaCursor cursor;
         need(!apply_with<C>(impossible, dst, small_key, cursor).has_value(), "key delta: storage that cannot be made");
         need(as_before() && cursor.version() == 0, "key delta: no storage, the buffer's own growth policy");
         need(refused_for_capacity(apply_with<C>(rx, dst, large_key, cursor)), "key delta above the limit");
         need(as_before() && cursor.version() == 0, "a refused key delta keeps the buffer's own growth policy");
+#endif
         // Accepted: the receiver's policy, as its load gives.
         need(reload_with<C>(rx, dst, small_wire).has_value() && dst.growth_policy() == XGrowPolicy::Explicit,
              "an accepted reload takes the receiver's growth policy");
@@ -831,8 +839,10 @@ void failed_receive_keeps_own_growth_policy() {
 void receiver_limit_for_empty_destinations() {
     reload_into_empty_uses_receiver_limit<XCheck::admit>();
     reload_into_empty_uses_receiver_limit<XCheck::full>();
+#if !XBUFFER_DETAIL_BIG_ENDIAN
     key_delta_into_empty_uses_receiver_limit<XCheck::admit>();
     key_delta_into_empty_uses_receiver_limit<XCheck::full>();
+#endif
     destination_with_storage_keeps_own_limit<XCheck::admit>();
     destination_with_storage_keeps_own_limit<XCheck::full>();
     failed_receive_keeps_own_growth_policy<XCheck::admit>();
@@ -847,9 +857,11 @@ int main() {
     admit_skips_graph();
     typed_and_links();
     reload_reuses_buffer();
+#if !XBUFFER_DETAIL_BIG_ENDIAN
     delta_admit_matches_full();
     delta_admit_rejects();
     delta_admit_skips_graph();
+#endif
     receiver_limit_for_empty_destinations();
     if (failures) {
         std::fprintf(stderr, "test_receiver: %d failure(s)\n", failures);

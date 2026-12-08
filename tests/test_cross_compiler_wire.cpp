@@ -603,7 +603,8 @@ int main(int argc, char** argv) {
         const std::string_view name(c.name);
         sparse_seen += (name == "sparse" || name == "elided") && header.extent_count != 0;
     }
-    if (sparse_seen != 2) fail("the sparse or elided case produced a dense wire");
+    // A big-endian host emits free_runs dense (contrib/portable/README.md): only the elided case.
+    if (sparse_seen != (XBUFFER_DETAIL_BIG_ENDIAN ? 1 : 2)) fail("the sparse or elided case produced a dense wire");
     std::cout << "cross-compiler wire corpus: " << all.size() << " cases deterministic and self-consistent\n";
     return 0;
 }

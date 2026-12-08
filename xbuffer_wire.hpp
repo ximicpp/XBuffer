@@ -937,6 +937,11 @@ namespace xbuffer {
             std::uint32_t high;  // head bytes 8..11
             std::memcpy(&low, head, sizeof(low));
             std::memcpy(&high, head + 8, sizeof(high));
+            if constexpr (host_big_endian) {
+                // The masks read the head as little-endian words.
+                low = byteswap64(low);
+                high = byteswap32(high);
+            }
             const unsigned length = (high >> 24) & 0x7fu;
             if (length > XString::inline_max)
                 return wire_reject("wire validation failed: inline XString length exceeds 10");
@@ -1651,8 +1656,15 @@ namespace xbuffer {
     // the extents' bytes; gaps load as zeros and the loaded image's
     // extent_count is 0.
     struct alignas(8) XWireHeader {
+#if XBUFFER_DETAIL_BIG_ENDIAN
+        // A big-endian host's image holds the u64 image_magic in host order:
+        // its high half (the header size) comes first.
+        std::uint32_t header_bytes;  // 40
+        std::uint32_t magic;         // XWIRE_MAGIC
+#else
         std::uint32_t magic;         // 'X' 'O' major minor (XWIRE_MAGIC)
         std::uint32_t header_bytes;  // 40
+#endif
         std::uint64_t schema_hash;   // fingerprint: type name and ABI signature
         std::uint64_t root_type_id;  // fingerprint: type name
         std::uint32_t used_bytes;    // bytes of the image, this header included
@@ -1778,6 +1790,28 @@ namespace xbuffer {
         inline vstatus read_wire_header(const void* data, std::size_t size, const char* who,
                                         XWireHeader& header) {
             const auto* b = static_cast<const unsigned char*>(data);
+            if constexpr (host_big_endian) {
+                // A host-order image: the u64 magic word (a little-endian
+                // wire reads as bad magic; contrib/portable converts it).
+                if (size < sizeof(XWireHeader))
+                    return wire_reject(size < 8 ? XErrc::bad_magic : XErrc::truncated, who,
+                                       size < 8 ? ": not an XBuffer wire (bad magic)" : ": truncated wire header");
+                std::memcpy(&header, data, sizeof(header));
+                if ((header.magic & 0xFFFFu) != 0x4F58u)
+                    return wire_reject(XErrc::bad_magic, who, ": not an XBuffer wire (bad magic)");
+                if (header.magic != XWIRE_MAGIC)
+                    XBUFFER_VFAIL(XException, XErrc::unsupported_version, std::string(who) + ": wire format " +
+                                  std::to_string((header.magic >> 16) & 0xFFu) + "." +
+                                  std::to_string(header.magic >> 24) +
+                                  " is not supported; this build reads 3.0 (sender and receiver must upgrade together)");
+                if (header.header_bytes != sizeof(XWireHeader)) {
+                    std::string hex = "0x";
+                    for (int shift = 28; shift >= 0; shift -= 4)
+                        hex += "0123456789abcdef"[(header.header_bytes >> shift) & 15u];
+                    XBUFFER_VFAIL(XException, XErrc::unsupported_flags, std::string(who) + ": unsupported header size " + hex);
+                }
+                return vok();
+            }
             if (size < 4 || b[0] != 'X' || b[1] != 'O')
                 return wire_reject(XErrc::bad_magic, who, ": not an XBuffer wire (bad magic)");
             if (b[2] != XWIRE_FORMAT_MAJOR || b[3] != XWIRE_FORMAT_MINOR) {
@@ -2104,6 +2138,9 @@ namespace xbuffer {
 
         inline WireGaps wire_free_runs(const XBufferCore& core, std::uint64_t used) {
             WireGaps gaps;
+            // A big-endian host emits dense wires only (contrib/portable
+            // reverses them in place); the free-run form loads as the same image.
+            if constexpr (host_big_endian) return gaps;
             if (core.free_block_bytes() < wire_free_run_min_gap || used == 0) return gaps;
             // The candidates fill the local array first and move to a heap
             // buffer (doubled as needed) only past wire_free_run_local of

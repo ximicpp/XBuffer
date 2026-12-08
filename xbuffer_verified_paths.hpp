@@ -461,9 +461,14 @@ namespace detail {
     // copied out stalls store forwarding per head.
     XBUFFER_DETAIL_INLINE void write_container_head(char* base, std::size_t at, std::int32_t data_delta,
                                                          std::uint32_t size, std::uint32_t capacity) noexcept {
-        const std::uint64_t low = std::uint64_t(static_cast<std::uint32_t>(data_delta)) | (std::uint64_t(size) << 32);
+        const std::uint64_t low = word_of(static_cast<std::uint32_t>(data_delta), size);
         std::memcpy(base + at, &low, 8);
         std::memcpy(base + at + 8, &capacity, 4);
+    }
+    // A string's head: its capacity word is little-endian on every host.
+    XBUFFER_DETAIL_INLINE void write_string_head(char* base, std::size_t at, std::int32_t data_delta,
+                                                      std::uint32_t size, std::uint32_t capacity) noexcept {
+        write_container_head(base, at, data_delta, size, le32(capacity));
     }
     XBUFFER_DETAIL_INLINE void write_inline_string(char* base, std::size_t at, const char* text,
                                                         std::uint32_t n) noexcept {
@@ -788,7 +793,7 @@ namespace detail {
     XBUFFER_DETAIL_INLINE void direct_string(const XString& src, std::size_t at, DirectWriter<P>& w) noexcept {
         const auto text = src.view();
         const auto n = static_cast<std::uint32_t>(text.size());
-        if (n == 0) { write_container_head(w.base, at, 0, 0, 0); return; }
+        if (n == 0) { write_string_head(w.base, at, 0, 0, 0); return; }
         if (n <= XString::inline_max) { write_inline_string(w.base, at, text.data(), n); return; }
         // Block of n + 1 bytes padded to 8. The source block holds at least
         // that (block_bytes_of), so it is copied in words and bytes from n
@@ -802,10 +807,10 @@ namespace detail {
         const auto keep = n - (padded - 8u); // 0..7 bytes of the last word
         std::uint64_t last;
         std::memcpy(&last, from + padded - 8u, 8);
-        last &= keep == 0 ? 0 : (~std::uint64_t(0) >> (64u - 8u * keep));
+        last &= keep == 0 ? 0 : first_bytes_mask(keep);
         direct_copy_words(dst, from, padded);
         std::memcpy(dst + padded - 8u, &last, 8);
-        write_container_head(w.base, at, static_cast<std::int32_t>(data - at), n, n);
+        write_string_head(w.base, at, static_cast<std::int32_t>(data - at), n, n);
     }
 
     template <class E, bool P>
@@ -829,7 +834,7 @@ namespace detail {
             if (const auto keep = live & 7u) { // live bytes of the last word
                 std::uint64_t last;
                 std::memcpy(&last, from + words - 8u, 8);
-                last &= ~std::uint64_t(0) >> (64u - 8u * keep);
+                last &= first_bytes_mask(keep);
                 std::memcpy(dst + words - 8u, &last, 8);
             }
         }

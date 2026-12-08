@@ -44,6 +44,20 @@
 
 namespace xbuffer {
 
+    namespace detail {
+        // Delta sync, shared deltas and the publisher read and write images
+        // as little-endian bytes. A big-endian host (XBUFFER_PORTABLE) sends
+        // whole images instead (contrib/portable/README.md): each template
+        // entry asserts this one, so only a call fails to compile, and the
+        // entries that are not templates refuse when called.
+        template <class...> inline constexpr bool little_endian_delta_host = !XBUFFER_DETAIL_BIG_ENDIAN;
+    } // namespace detail
+
+#define XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(...)                                                          \
+    static_assert(::xbuffer::detail::little_endian_delta_host<__VA_ARGS__>,                          \
+                  "XBuffer: delta sync, shared deltas and the publisher are little-endian only; a "  \
+                  "big-endian host sends whole images (contrib/portable/README.md)")
+
     // Delta format 2.0 (docs/DELTA_SYNC.md), little-endian. A delta writes image bytes [32, used_end): the
     // header's free_dir and free_bytes, then the payload; [0, 32) never changes. Two frames:
     // - Block frame (key deltas, deltas found by comparing): 'X' 'D', format byte (major << 4 | minor),
@@ -4270,13 +4284,22 @@ namespace xbuffer {
 
     template <typename T>
     void XUntypedBuffer::touch(const T& value) noexcept {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         static_assert(!std::is_pointer_v<T>, "touch(value) marks the object itself; use touch(p, bytes) for raw bytes");
         detail::DeltaAccess::touch_value(*this, value);
     }
-    inline void XUntypedBuffer::touch(const void* p, std::size_t bytes) noexcept { detail::DeltaAccess::touch(*this, p, bytes); }
-    inline void XUntypedBuffer::stop_delta_tracking() noexcept { detail::DeltaAccess::stop_tracking(*this); }
+    // A big-endian host never tracks (no delta starts there): both do nothing.
+    inline void XUntypedBuffer::touch(const void* p, std::size_t bytes) noexcept {
+        if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) return;
+        detail::DeltaAccess::touch(*this, p, bytes);
+    }
+    inline void XUntypedBuffer::stop_delta_tracking() noexcept {
+        if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) return;
+        detail::DeltaAccess::stop_tracking(*this);
+    }
     template <typename T, typename V>
     XBUFFER_DETAIL_INLINE bool XUntypedBuffer::touch_set(T& field, const V& value) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T, V);
         if (field == value) return false;
         if constexpr (std::is_trivially_copyable_v<T> && !std::is_class_v<T> && !std::is_array_v<T> &&
                       sizeof(T) <= 8) {
@@ -4296,16 +4319,23 @@ namespace xbuffer {
     }
 
     inline void XDeltaBaseline::key_delta_into(std::string& out, XDeltaOptions options) const {
+        if constexpr (XBUFFER_DETAIL_BIG_ENDIAN)
+            XBUFFER_THROW(XException(XErrc::invalid_state, "key_delta_into(): delta sync is little-endian only "
+                                                           "(contrib/portable/README.md)"));
         detail::DeltaAccess::key_delta_into(*this, out, options);
     }
 
     inline XStatus XDeltaBaseline::try_key_delta_into(std::string& out, XDeltaOptions options) const {
+        if constexpr (XBUFFER_DETAIL_BIG_ENDIAN)
+            return XStatus(XError{XErrc::invalid_state, "try_key_delta_into(): delta sync is little-endian only "
+                                                        "(contrib/portable/README.md)"});
         return detail::try_v([&] { return detail::DeltaAccess::key_delta_into_v(*this, out, options); });
     }
 
     template <typename T>
     XBUFFER_DETAIL_INLINE XDeltaStats XUntypedBuffer::save_delta_into(std::string& out, XDeltaBaseline& baseline,
                                                                XDeltaOptions options) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
 #ifdef XBUFFER_REJECT_IMPLICIT_PADDING
         static_assert(!has_implicit_padding_v<T>,
@@ -4368,6 +4398,7 @@ namespace xbuffer {
     template <typename T>
     XResult<XDeltaStats> XUntypedBuffer::try_save_delta_into(std::string& out, XDeltaBaseline& baseline,
                                                       XDeltaOptions options) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
 #ifdef XBUFFER_REJECT_IMPLICIT_PADDING
         static_assert(!has_implicit_padding_v<T>,
@@ -4387,6 +4418,7 @@ namespace xbuffer {
     template <typename T>
     XBUFFER_DETAIL_INLINE std::size_t XUntypedBuffer::save_delta_into(std::span<char> out, XDeltaBaseline& baseline,
                                                                XDeltaOptions options) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         // (A recorded failure drops the touch log's token: the short path
         // does not apply then, and the general one refuses.)
         refuse_pinned_emit("save_delta<T>()");
@@ -4400,6 +4432,7 @@ namespace xbuffer {
     template <typename T>
     XResult<std::size_t> XUntypedBuffer::try_save_delta_into(std::span<char> out, XDeltaBaseline& baseline,
                                                       XDeltaOptions options) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
 #ifdef XBUFFER_REJECT_IMPLICIT_PADDING
         static_assert(!has_implicit_padding_v<T>,
@@ -4418,6 +4451,7 @@ namespace xbuffer {
 
     template <typename T>
     std::string XUntypedBuffer::save_delta(XDeltaBaseline& baseline, XDeltaOptions options) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         std::string out;
         (void)save_delta_into<T>(out, baseline, options);
         return out;
@@ -4425,6 +4459,7 @@ namespace xbuffer {
 
     template <typename T>
     XResult<std::string> XUntypedBuffer::try_save_delta(XDeltaBaseline& baseline, XDeltaOptions options) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         std::string out;
         auto stats = try_save_delta_into<T>(out, baseline, options);
         if (!stats) return std::move(stats).error();
@@ -4433,11 +4468,13 @@ namespace xbuffer {
 
     template <typename T>
     void XUntypedBuffer::apply_delta_verified(XByteView delta, XDeltaCursor& cursor) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         XBUFFER_VREQUIRE(detail::DeltaAccess::apply<T>(*this, delta, cursor));
     }
 
     template <typename T>
     XStatus XUntypedBuffer::try_apply_delta_verified(XByteView delta, XDeltaCursor& cursor) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         return detail::try_v([&] { return detail::DeltaAccess::apply<T>(*this, delta, cursor); });
     }
 

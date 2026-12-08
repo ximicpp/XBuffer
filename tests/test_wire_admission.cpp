@@ -116,7 +116,8 @@ bool test_v1_admission_round_trip() {
     // gates is format 3.0 (the image: 'X' 'O' 3 0 header, then the root).
     XWireHeader wire_header{};
     std::memcpy(&wire_header, data.data(), sizeof(wire_header));
-    assert(wire_header.magic == XWIRE_MAGIC && std::memcmp(data.data(), "XO\x03\x00", 4) == 0);
+    assert(wire_header.magic == XWIRE_MAGIC &&
+           (XBUFFER_DETAIL_BIG_ENDIAN || std::memcmp(data.data(), "XO\x03\x00", 4) == 0));   // host order
     assert(wire_header.extent_count == 0); // small buffer without a >= 4 KiB free run: dense
     assert(data.size() == wire_header.used_bytes);
     XUntypedBuffer loaded = XUntypedBuffer::load_verified<WireRoot>(data);

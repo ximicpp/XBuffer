@@ -7,11 +7,22 @@ configure_xbuffer_target(stable_storage)
 add_executable(schema_handshake schema_handshake.cpp)
 configure_xbuffer_target(schema_handshake)
 
-add_executable(delta_sync_example delta_sync.cpp)
-configure_xbuffer_target(delta_sync_example)
+# Delta sync, shared deltas and the publisher are little-endian only
+# (contrib/portable/README.md): a big-endian build leaves out the examples
+# that use them.
+if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
+    set(xbuffer_examples_little_endian OFF)
+else()
+    set(xbuffer_examples_little_endian ON)
+endif()
 
-add_executable(shared_delta_example shared_delta.cpp)
-configure_xbuffer_target(shared_delta_example)
+if(xbuffer_examples_little_endian)
+    add_executable(delta_sync_example delta_sync.cpp)
+    configure_xbuffer_target(delta_sync_example)
+
+    add_executable(shared_delta_example shared_delta.cpp)
+    configure_xbuffer_target(shared_delta_example)
+endif()
 
 # The demo prints std::meta and TypeLayout signatures and has no field lists:
 # C++26 with the reflection backend only.
@@ -23,8 +34,10 @@ endif()
 # The examples above run under CTest too, with assert() on, so an example that
 # no longer matches the library fails the test run instead of going unnoticed.
 if(XBUFFER_BUILD_TESTS)
-    set(xbuffer_example_programs helloworld stable_storage schema_handshake
-        delta_sync_example shared_delta_example)
+    set(xbuffer_example_programs helloworld stable_storage schema_handshake)
+    if(xbuffer_examples_little_endian)
+        list(APPEND xbuffer_example_programs delta_sync_example shared_delta_example)
+    endif()
     if(TARGET xbuffer_demo)
         list(APPEND xbuffer_example_programs xbuffer_demo)
     endif()
@@ -53,28 +66,32 @@ endforeach()
 
 # A game server in one process: gateway, logic shards on their own threads,
 # storage and clients (docs/GAME_SERVER_ARCHITECTURE.md).
-add_executable(game_server game_server/game_server.cpp)
-configure_xbuffer_target(game_server)
-if(XBUFFER_BUILD_TESTS)
-    add_test(NAME example_game_server COMMAND game_server)
-    set_tests_properties(example_game_server PROPERTIES LABELS "examples")
+if(xbuffer_examples_little_endian)
+    add_executable(game_server game_server/game_server.cpp)
+    configure_xbuffer_target(game_server)
+    if(XBUFFER_BUILD_TESTS)
+        add_test(NAME example_game_server COMMAND game_server)
+        set_tests_properties(example_game_server PROPERTIES LABELS "examples")
+    endif()
 endif()
 
 # A trading state service in one process: feed gateway, state primary,
 # replica, a shared memory reader and a late joiner (examples/trading).
 # The shared memory publication runs on Linux and macOS; elsewhere the
 # example leaves it out (XBUFFER_SHM_PUBLISH=0).
-add_executable(trading_state trading/trading_state.cpp)
-configure_xbuffer_target(trading_state)
-xbuffer_enable_test_assertions(trading_state)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_libraries(trading_state PRIVATE rt)  # shm_open before glibc 2.34
-elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    target_compile_definitions(trading_state PRIVATE XBUFFER_SHM_PUBLISH=0)
-endif()
-if(XBUFFER_BUILD_TESTS)
-    add_test(NAME example_trading_state COMMAND trading_state)
-    set_tests_properties(example_trading_state PROPERTIES LABELS "examples")
+if(xbuffer_examples_little_endian)
+    add_executable(trading_state trading/trading_state.cpp)
+    configure_xbuffer_target(trading_state)
+    xbuffer_enable_test_assertions(trading_state)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_libraries(trading_state PRIVATE rt)  # shm_open before glibc 2.34
+    elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        target_compile_definitions(trading_state PRIVATE XBUFFER_SHM_PUBLISH=0)
+    endif()
+    if(XBUFFER_BUILD_TESTS)
+        add_test(NAME example_trading_state COMMAND trading_state)
+        set_tests_properties(example_trading_state PROPERTIES LABELS "examples")
+    endif()
 endif()
 
 # Test host builds (XBUFFER_TEST_HOST): the examples also become test host modules.

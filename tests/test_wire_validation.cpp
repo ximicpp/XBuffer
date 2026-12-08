@@ -50,6 +50,11 @@ template <typename T> void write(std::string& bytes, std::size_t pos, const T& v
     need(pos <= bytes.size() && sizeof(T) <= bytes.size() - pos, "fixture write out of bounds");
     std::memcpy(bytes.data() + pos, &value, sizeof(T));
 }
+// XString::capacity_ is little-endian on every host (docs/WIRE_FORMAT.md).
+void write_string_capacity(std::string& bytes, std::size_t pos, std::uint32_t value) {
+    need(pos <= bytes.size() && 4 <= bytes.size() - pos, "fixture write out of bounds");
+    for (int i = 0; i < 4; ++i) bytes[pos + i] = static_cast<char>(value >> (8 * i));
+}
 
 // A dense wire: its header and its image [0, used_bytes), indexed by image
 // offset (the image's first 40 bytes are the header, rewritten by build()).
@@ -171,6 +176,7 @@ int main() {
 
     // ---- Wire header -------------------------------------------------------
     {   // V1, V2.0 and 2.1 input are rejected by version, not as a bad magic.
+#if !XBUFFER_DETAIL_BIG_ENDIAN   // a big-endian host never held a V1 or V2.0 image: bad magic there
         auto bytes = original;
         std::memcpy(bytes.data(), "XOFFV1\0\0", 8);
         reject(bytes, "wire format 1 is not supported; this build reads 3.0");
@@ -195,6 +201,7 @@ int main() {
         write(v20, 12, std::uint32_t(96));
         reject(v20 + base.image, "wire format 2.0 is not supported; this build reads 3.0 "
                                  "(sender and receiver must upgrade together)");
+#endif
         // A 2.1 wire (4.1 and earlier): 'X' 'O' 2 1.
         auto p = base;
         p.header.magic = 0x4F58u | (2u << 16) | (1u << 24);
@@ -386,7 +393,7 @@ int main() {
         const auto label2_head = head_target(base.image, proot + offsetof(CheckedRoot, labels)) + 2 * sizeof(XString);
         auto p = base; // name now shares the heap label's block
         set_head_target(p.image, name_head, head_target(p.image, label2_head));
-        write(p.image, name_head + offsetof(XString, capacity_), uint32_t(20));
+        write_string_capacity(p.image, name_head + offsetof(XString, capacity_), 20);
         write(p.image, name_head + offsetof(XString, size_), uint32_t(20));
         reject(build(p), kLiveLive);
         p = base; // values moved onto the free block (derived extent: 16 * 4 bytes,
@@ -437,10 +444,10 @@ int main() {
         write(p.image, values_head + offsetof(XVectorCore<int32_t>, size_), uint32_t(0));
         reject(build(p), "wire validation failed: empty XVector has invalid payload");
         p = base; // string capacity 30 -> 17: block 32 -> 24 bytes, 8 bytes unaccounted
-        write(p.image, name_head + offsetof(XString, capacity_), uint32_t(17));
+        write_string_capacity(p.image, name_head + offsetof(XString, capacity_), 17);
         reject(build(p), kCoverage);
         p = base; // string capacity 30 -> 24: round8(25) == round8(31) == 32
-        write(p.image, name_head + offsetof(XString, capacity_), uint32_t(24));
+        write_string_capacity(p.image, name_head + offsetof(XString, capacity_), 24);
         accept(build(p), "string capacity with an identical derived extent must be valid");
         p = base;
         write(p.image, name_head + offsetof(XString, size_), uint32_t(31));
@@ -449,10 +456,10 @@ int main() {
         write(p.image, name_head + offsetof(XString, size_), uint32_t(16));
         reject(build(p), "wire validation failed: XString missing terminator");
         p = base;
-        write(p.image, name_head + offsetof(XString, capacity_), uint32_t(0x7ffffff8));
+        write_string_capacity(p.image, name_head + offsetof(XString, capacity_), 0x7ffffff8);
         reject(build(p), "wire validation failed: XString size exceeds capacity");
         p = base;
-        write(p.image, name_head + offsetof(XString, capacity_), uint32_t(0));
+        write_string_capacity(p.image, name_head + offsetof(XString, capacity_), 0);
         write(p.image, name_head + offsetof(XString, size_), uint32_t(0));
         reject(build(p), "wire validation failed: empty XString has invalid payload");
     }
@@ -579,7 +586,10 @@ int main() {
             // link word.
             const auto runs = sbuf.save_verified<CheckedRoot>(XSaveOptions{.emission = XWireEmission::free_runs});
             const auto rh = read<XWireHeader>(runs, 0);
-            need(rh.extent_count == 2 && runs.size() == dense.size() - (freed - 8) + 16 && inflate(runs) == dense,
+            // (A big-endian host emits free_runs dense: contrib/portable/README.md.)
+            need(XBUFFER_DETAIL_BIG_ENDIAN ? runs == dense
+                                           : rh.extent_count == 2 && runs.size() == dense.size() - (freed - 8) + 16 &&
+                                                 inflate(runs) == dense,
                  "free-run emission did not skip exactly the free block's body");
             accept(runs, "free-run wire must load");
         }

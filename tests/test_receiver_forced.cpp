@@ -38,6 +38,7 @@ int main() {
     if (!rx.reload<ForcedRoot>(dst, wire)) { std::fputs("FAIL: forced admit of a valid wire\n", stderr); ++failures; }
     if (rx.reload<ForcedRoot>(dst, bad)) { std::fputs("FAIL: forced admit accepted a bad graph\n", stderr); ++failures; }
     if (rx.load_untyped<ForcedRoot>(bad)) { std::fputs("FAIL: forced admit load accepted a bad graph\n", stderr); ++failures; }
+#if !XBUFFER_DETAIL_BIG_ENDIAN   // delta sync is little-endian only
     // Deltas: a forced admit is apply_delta_verified (key, then a checked delta).
     XDeltaBaseline base(5);
     auto replica = XUntypedBuffer::create<ForcedRoot>(4096, cap);
@@ -53,6 +54,7 @@ int main() {
         std::fputs("FAIL: forced admit of a delta was not checked\n", stderr);
         ++failures;
     }
+#endif
     // A free directory of one entry (docs/WIRE_FORMAT.md section 4) after the
     // compact image: the forced full check refuses it on every entry, the
     // view included (it checks a copy); the twin with two entries passes.
