@@ -73,9 +73,6 @@ ALLOWED_LINES = [
     ("tools/validation_differential.sh", re.compile(r"xoffsetdatastructure\.hpp")),
     # archived runs (bench/cppcon2024/results/) name the library by its old bench id
     ("bench/cppcon2024/summarize.py", re.compile(r'"xoffset"')),
-    # the frozen F header inside an archived tarball (docs/validation/) keeps its file name
-    ("tools/tests/test_stage3_wire_generator.py", re.compile(r'"final/xoffsetdatastructure\.hpp"')),
-    ("tools/tests/test_stage3_candidates_index.py", re.compile(r'"final/xoffsetdatastructure\.hpp"')),
 ]
 
 

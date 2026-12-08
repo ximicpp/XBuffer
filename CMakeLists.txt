@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.13)
 # given under its old name XOFFSET_* would be ignored, so it stops the configure. Before
 # project(), so the check needs no compiler.
 foreach(xbuffer_setting STORAGE_ONLY BUILD_TESTS BUILD_TOOLS BUILD_EXAMPLES BUILD_DEMOS
-        BUILD_MESH_DEMO BUILD_GAMESERVER_DEMO BUILD_TRADING_DEMO INSTALL BUILD_FUZZERS FUZZ_INJECT_CRASH
+        BUILD_GAMESERVER_DEMO BUILD_TRADING_DEMO INSTALL BUILD_FUZZERS FUZZ_INJECT_CRASH
         STRESS_RELOCATE HARDENED CXX_STANDARD SCHEMA_BACKEND TEST_HOST PHONE_PROGRAMS
         ANDROID_QEMU IOS_SIM_DEVICE FUZZER_LINK_LIBS)
     if(DEFINED XOFFSET_${xbuffer_setting})
@@ -24,7 +24,6 @@ option(XBUFFER_BUILD_TESTS "Build and register XBuffer tests" ${XBUFFER_TOP_LEVE
 option(XBUFFER_BUILD_TOOLS "Build XBuffer signature and benchmark tools" ${XBUFFER_TOP_LEVEL})
 option(XBUFFER_BUILD_EXAMPLES "Build XBuffer examples" ${XBUFFER_TOP_LEVEL})
 option(XBUFFER_BUILD_DEMOS "Build the map state demo (demo/mapstate)" OFF)
-option(XBUFFER_BUILD_MESH_DEMO "Build the device mesh demo (demo/mesh)" OFF)
 option(XBUFFER_BUILD_GAMESERVER_DEMO "Build the multi-process game server demo (demo/gameserver: servers on Linux and macOS, the client also on Windows)" OFF)
 option(XBUFFER_BUILD_TRADING_DEMO "Build the multi-process trading demo (demo/trading: Linux and macOS)" OFF)
 option(XBUFFER_INSTALL "Generate XBuffer install/export rules" ${XBUFFER_TOP_LEVEL})
@@ -162,9 +161,6 @@ if(NOT XBUFFER_STORAGE_ONLY)
     endif()
     if(XBUFFER_BUILD_DEMOS)
         add_subdirectory(demo/mapstate)
-    endif()
-    if(XBUFFER_BUILD_MESH_DEMO)
-        add_subdirectory(demo/mesh)
     endif()
     if(XBUFFER_BUILD_GAMESERVER_DEMO)
         add_subdirectory(demo/gameserver)
