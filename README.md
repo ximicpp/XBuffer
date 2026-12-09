@@ -1,6 +1,6 @@
 # XBuffer
 
-**2.0.0** · C++20 / C++26 · header-only · 64-bit little-endian
+**2.0.0** · C++20 / C++26 · header-only · little-endian, 64- and 32-bit (big-endian hosts: [opt-in extension](contrib/portable/README.md))
 
 C++ structs, strings, vectors and maps live in one buffer that uses relative offsets.
 **The buffer is the message:** change the data in place, send the bytes, and the receiver

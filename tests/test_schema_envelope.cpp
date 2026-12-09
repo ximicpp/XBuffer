@@ -100,8 +100,9 @@ bool test_schema_rejection() {
     return true;
 }
 
-// Format 3.0 has no endian tag (little-endian 64-bit only, checked at
-// compile time) and no flags; a header size other than 40 is rejected.
+// Format 3.0 has no endian tag (the wire is little-endian on every host; a
+// big-endian one converts at the boundary) and no flags; a header size other
+// than 40 is rejected.
 bool test_flags_rejection() {
     std::cout << "\n[TEST] unsupported header size rejected\n";
 

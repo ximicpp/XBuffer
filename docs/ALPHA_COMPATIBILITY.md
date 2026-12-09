@@ -36,7 +36,8 @@ Storage consumers use `COMPONENTS storage` and `XBuffer::storage` instead. Stabl
 version-range lookups so a prerelease is never taken for a stable version. In source builds the full
 version variable is `XBUFFER_VERSION_FULL`.
 
-All full-library targets require 64-bit little-endian and provide two build paths that write
+All full-library targets are little-endian, 64-bit or 32-bit (big-endian hosts only through the opt-in
+`XBUFFER_PORTABLE` extension, `contrib/portable`), and provide two build paths that write
 byte-identical wire format 3.0 outputs (`docs/CLIENT_TARGETS.md`):
 
 - **C++20 / C++23 field-list builds** (`-DXBUFFER_CXX_STANDARD=20|23`): require only a standard

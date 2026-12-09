@@ -7,6 +7,21 @@ extension: the wire stays little-endian; a big-endian host keeps its images in h
 converts at the boundary with `xbuffer_portable.hpp`, which also gives it delta sync, shared deltas
 and the publisher. Build with `XBUFFER_PORTABLE=1`.
 
+**A big-endian host in a deployment** ([DEPLOYMENT.md section 3.1](../../docs/DEPLOYMENT.md#31-a-big-endian-host-in-the-deployment)):
+
+- It interoperates: it sends and receives the same little-endian wires, image deltas, key deltas and
+  shared delta messages as every other host, byte for byte.
+- Nothing changes for the little-endian hosts: the same code, bytes and speed.
+- The cost stays on the big-endian host: no zero-copy, one conversion per send and per receive. A
+  trusted receive or send of a 1 MiB game state takes about 5 times as long as on a little-endian host
+  (4.8-5.6x; measured on Apple M4 by running the same conversion walk, no big-endian hardware timed);
+  each image delta copies and converts the whole image on both sides.
+- Mistakes fail closed: a big-endian build without `XBUFFER_PORTABLE=1` does not compile, nor does
+  delta sync without this header first; an image sent in host order by mistake is refused by the
+  receiver's magic check (`bad_magic`).
+- Fixed-size messages (`contrib/trading/xbuffer_fixed_message.hpp`) fail to compile on a big-endian
+  host: they are host-order bytes with nothing to convert them by.
+
 The header is not part of the library: `xbuffer.hpp` does not include it and the CMake package does
 not install it. It uses library internals, so take it from the same XBuffer version as the library,
 with the XBuffer source root on the include path:

@@ -103,7 +103,9 @@ server to client (`server_to_client.cpp`), deltas (`delta_sync.cpp`,
    capacity. Short strings (up to 10 bytes) sit inside the head. The root is
    the first block, at offset 40. Nothing in the payload is
    an absolute address, so the bytes mean the same thing at any address, in
-   any process, on any 64-bit little-endian machine.
+   any process, on any little-endian machine, 64-bit or 32-bit. (A big-endian
+   host, an opt-in extension, keeps its image in host order and converts it
+   at the boundary, contrib/portable.)
 2. **An allocator inside the arena.** Containers allocate 8-byte aligned blocks
    from the arena itself. A freed block becomes a free block; free blocks of
    one size are linked through their first word, and a directory block in the
