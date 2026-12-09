@@ -595,8 +595,8 @@ private:
         // A buffer touches the pages of its slot it writes (relocating-only
         // classes: a page or two). With transparent huge pages "always", a
         // huge page would make up to 2 MiB of a chunk resident for them
-        // (measured under 4 KiB pages: 64 KiB per relocating small buffer
-        // instead of 4 KiB, 7.6 KiB per default small buffer instead of 4.3).
+        // (measured under 4 KiB pages: 65.5 KiB per relocating small buffer
+        // instead of 4.0 KiB, 7.4 KiB per default small buffer instead of 4.2).
         (void)::madvise(reinterpret_cast<void*>(aligned), bytes, MADV_NOHUGEPAGE);
 #endif
         return reinterpret_cast<char*>(aligned);

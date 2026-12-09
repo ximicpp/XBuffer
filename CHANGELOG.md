@@ -10,8 +10,8 @@ of this file and in the pull requests.
   (`MADV_NOHUGEPAGE`). Before, only relocating-only classes did, and the owner table only on kernels
   with pages over 4 KiB. A huge page made up to 2 MiB of a chunk resident for buffers that touch a
   page or two of it. Measured on a 4 KiB-page arm64 kernel set to `always`: a default small buffer
-  7.6 KiB of RSS to 4.3 KiB, a relocating small buffer 64 KiB to 4 KiB, the first buffer of a process
-  2 MiB to 128 KiB (the owner table's huge page); the same as with `never`, and as on the hosts the
+  7.4 KiB of RSS to 4.2 KiB, a relocating small buffer 65.5 KiB to 4.0 KiB, the first buffer of a
+  process 2 MiB to 128 KiB (the owner table's huge page); the same as with `never`, and as on the hosts the
   gates and benchmarks run on (`madvise`). VM storage keeps huge pages. The calls run when a 4 MiB
   chunk is mapped and once per process, before the owner table's first entry: instruction counts
   1.0000 on every gated row; a VM buffer's release runs 6 more instructions (the once-only check).
