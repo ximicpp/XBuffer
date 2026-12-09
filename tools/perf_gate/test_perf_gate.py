@@ -397,6 +397,19 @@ def main():
     expect("cache-sim asked but the head has no cache data: a cache warning, not a failure",
            rc == 0 and out["cache"]["verdict"] == "warn" and out["cache"]["note"])
 
+    # build: a head without one of the benchmark sources stops before compiling anything.
+    with tempfile.TemporaryDirectory() as d:
+        w = Path(d)
+        (w / "bench" / "evolution").mkdir(parents=True)
+        (w / "bench" / "reloc").mkdir(parents=True)
+        (w / "bench" / "reloc" / "reloc_bench.cpp").write_text("")
+        pg.dump_json(w / "plan.json", {"roles": {"anchor": A, "base": B, "head": H}, "trees": {}, "bench_root": str(w)})
+        try:
+            pg.cmd_build(argparse.Namespace(work=str(w), compiler="gcc16", cxx=None))
+            expect("build refuses a head without bench/evolution/family_ir.cpp", False)
+        except SystemExit as e:
+            expect("build refuses a head without bench/evolution/family_ir.cpp", "family_ir.cpp" in str(e))
+
     print(f"{len(failures)} failures")
     return 1 if failures else 0
 

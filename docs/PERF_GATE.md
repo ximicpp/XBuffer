@@ -55,7 +55,8 @@ both judged:
    cover it. `reloc_bench` is optional: when base or anchor cannot compile it, only the `reloc.*`
    comparisons are missing (warning); when head cannot compile it, the build fails. `family_ir`
    (`bench/evolution/family_ir.cpp`) is optional the same way: a base or anchor tree without `XSpare` and
-   `XBUFFER_SCHEMA_FAMILY` only loses `family.*`.
+   `XBUFFER_SCHEMA_FAMILY` only loses `family.*`. The head itself must have both sources: without one,
+   the build stops (base and anchor build with the head's bench, so its rows would vanish on both sides).
 3. Correctness is checked before counting: SLG `--mode verify --scale S` (xbuffer agrees with cereal,
    once with the reuse protocol and once with the per-message protocol); the formal harness generates S
    and M input wires with its own `encode` and `validate`s S and M; `reloc_bench --mode verify` (each

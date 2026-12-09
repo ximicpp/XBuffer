@@ -273,6 +273,11 @@ def compile_log(cmd, r):
 def cmd_build(a):
     work = Path(a.work).resolve()
     plan = load_json(work / "plan.json")
+    # Base and anchor build with the head's benchmarks when they can, so a benchmark source
+    # missing from the head drops its rows on both sides and no row reports it.
+    for rel in (FAMILY_SRC, f"{plan.get('reloc_dir', RELOC_DIR)}/reloc_bench.cpp"):
+        if not (Path(plan["bench_root"]) / rel).is_file():
+            raise SystemExit(f"the head has no {rel}: the gate would lose its rows without a failure")
     prof = compiler_profile(a.compiler, a.cxx)
     extra = shlex.split(a.extra_flags or "")
     # Per-role language standard and flags (the build matrix: one tree built two ways).
