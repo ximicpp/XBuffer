@@ -7,7 +7,10 @@ the payload bytes that changed and patches the receiver's copy in place.
 Nothing is encoded per field: a delta carries raw payload bytes at payload
 offsets, which mean the same thing on every 64-bit little-endian target (the
 wire rule of [WIRE_FORMAT.md](WIRE_FORMAT.md)). After a delta applies, the
-receiver's payload is the sender's payload byte for byte.
+receiver's payload is the sender's payload byte for byte. A big-endian host
+sends and reads the same little-endian deltas through contrib/portable, at a
+cost proportional to the image per delta
+([contrib/portable](../contrib/portable/README.md)).
 
 Header: `xbuffer_delta.hpp` (included by `xbuffer.hpp`). Both schema backends (C++26 reflection,
 C++20 `XBUFFER_RECORD` field lists) and builds without exceptions.
@@ -492,7 +495,9 @@ replica (`XDeltaCursor::release_scratch()` frees it); likewise the scratch
 of writing one (the changed blocks, the runs, the blocks to compare) is
 shared by a thread's baselines (`XDeltaBaseline::release()`). Where
 `XBUFFER_THREAD_CACHES` is 0 (GCC on MinGW and Cygwin) each cursor and
-baseline keeps its own.
+baseline keeps its own. A big-endian host adds a copy and a conversion of the
+whole image per delta on both sides, and its receiver verifies every delta in
+full or admits it ([contrib/portable](../contrib/portable/README.md)).
 
 Viewport-like model in `tests/test_delta_sync.cpp` (120 units in 128 stable
 slots, each tick 30% move a few cells, 5% lose hp, 2 leave and 2 enter):

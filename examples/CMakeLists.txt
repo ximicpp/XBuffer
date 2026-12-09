@@ -7,9 +7,10 @@ configure_xbuffer_target(stable_storage)
 add_executable(schema_handshake schema_handshake.cpp)
 configure_xbuffer_target(schema_handshake)
 
-# Delta sync, shared deltas and the publisher are little-endian only
-# (contrib/portable/README.md): a big-endian build leaves out the examples
-# that use them.
+# On a big-endian host delta sync, shared deltas and the publisher need
+# contrib/portable/xbuffer_portable.hpp included first
+# (contrib/portable/README.md); these examples include the library alone, so
+# a big-endian build leaves them out.
 if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
     set(xbuffer_examples_little_endian OFF)
 else()

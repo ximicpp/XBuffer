@@ -68,7 +68,7 @@ with `clang-cl`, `lld-link`, `llvm-lib`, `llvm-rc` and `llvm-mt`.
 | Windows x64 | MinGW-w64 GCC 13.2, `-static` | C++20 | CTest under wine |
 | Windows x86 (32-bit) | MinGW-w64 GCC 13.2 i686, `-static -msse2 -mfpmath=sse`, `XBUFFER_PORTABLE` | C++20 | `cmake/toolchains/mingw-w64-i686.cmake`, CTest under wine (32-bit DLLs: `wine32:i386`) |
 | Linux armhf (32-bit ARMv7) | GCC 13.3 `arm-linux-gnueabihf`, `-static`, `XBUFFER_PORTABLE` | C++20 | `cmake/toolchains/linux-armhf.cmake`, CTest under `qemu-arm-static` |
-| Linux s390x (big-endian) | GCC 13.3 `s390x-linux-gnu`, `-static`, `XBUFFER_PORTABLE` | C++20 | `cmake/toolchains/linux-s390x.cmake`, CTest under `qemu-s390x-static`; no delta sync or shared deltas |
+| Linux s390x (big-endian) | GCC 13.3 `s390x-linux-gnu`, `-static`, `XBUFFER_PORTABLE` | C++20 | `cmake/toolchains/linux-s390x.cmake`, CTest under `qemu-s390x-static`; deltas through contrib/portable |
 | macOS arm64 | Apple clang 21, deployment target macOS 12.0+ (`XBUFFER_USE_PMR=0` below 14.0) | C++20, C++23 | Native on a Mac, `tools/native_targets.sh macos` |
 | iOS simulator | Apple clang 21, default deployment target iOS 15.0 (`XBUFFER_USE_PMR=0` below 17.0) | C++20 | `ios-simulator.cmake`, CTest via `simctl spawn` |
 | Linux x86-64 | GCC 13 / 16, Clang 18, P2996 Clang | C++20, C++23 | Matrix and ASan columns of `tools/local_validate.sh` |

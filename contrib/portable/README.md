@@ -8,8 +8,8 @@ arm64. This page covers the other two kinds of host:
   width, so these hosts use the library as it is, zero-copy, delta sync and shared deltas included.
   Build with `XBUFFER_PORTABLE=1`.
 - **Big-endian** (IBM Z s390x, POWER ppc64 big-endian): the wire stays little-endian; a big-endian
-  host keeps its images in host order and converts at the boundary with `xbuffer_portable.hpp`. Build
-  with `XBUFFER_PORTABLE=1`.
+  host keeps its images in host order and converts at the boundary with `xbuffer_portable.hpp`, which
+  also gives it delta sync, shared deltas and the publisher. Build with `XBUFFER_PORTABLE=1`.
 
 The header is not part of the library: `xbuffer.hpp` does not include it and the CMake package does
 not install it. It uses library internals, so take it from the same XBuffer version as the library,
@@ -18,6 +18,11 @@ with the XBuffer source root on the include path:
 ```cpp
 #include "contrib/portable/xbuffer_portable.hpp"
 ```
+
+On a big-endian host this header comes before any XBuffer header in every translation unit that uses
+delta sync, shared deltas or the publisher (it includes the library itself). If an XBuffer header
+came first, the header stops the build with `#error`; without the header, those calls fail to compile
+with a message that names this page.
 
 ## The switch
 
@@ -33,7 +38,7 @@ message names this page). On a 64-bit little-endian target the switch changes no
 | --- | --- | --- | --- | --- |
 | 64-bit little-endian | the wire | yes | yes | every validation tier |
 | 32-bit little-endian | the wire | yes | yes | `armhf-c++20` (qemu-arm), `mingw-i686-c++20` (wine) columns |
-| big-endian | host order | no: one reversal per send and per receive | no (refused at compile time) | `s390x-c++20` (qemu-s390x) column |
+| big-endian | host order | no: one reversal per send and per receive | yes, with this header first (below) | `s390x-c++20` (qemu-s390x) column |
 
 The columns are those of `tools/local_validate.sh`. Each runs the full CTest and reads the corpus the
 64-bit reference build writes ([CLIENT_TARGETS.md](../../docs/CLIENT_TARGETS.md)): every wire is
@@ -112,17 +117,44 @@ What converts:
 
 Limits of big-endian hosts:
 
-- Delta sync, shared deltas and the publisher are little-endian only. Their template entries
-  (`save_delta`, `apply_delta`, `touch`, `touch_set`, `XRecordBody`, `XSyncWriter`, `XSyncMessage`,
-  the tables, `XReceiver::apply_sync`) fail to compile there with a message that names this page;
-  `key_delta_into`, `try_key_delta_into` and `XSyncPublisher::begin_tick` refuse with
-  `invalid_state`; `touch(p, bytes)` and `stop_delta_tracking` do nothing. The headers themselves
-  compile. Send full images (dense or compact).
 - A big-endian sender emits dense or compact wires; `XWireEmission::free_runs` is sent dense (it
   loads as the same image).
 - A receive costs a copy and a walk of the image more than on a little-endian host, a send a walk.
 - `to_host` takes dense wires; `try_load` also takes sparse ones (it densifies them first).
 
+## Delta sync, shared deltas and the publisher on big-endian hosts
+
+With this header first, a big-endian host has the same calls as a little-endian one
+([DELTA_SYNC.md](../../docs/DELTA_SYNC.md), [SHARED_DELTA.md](../../docs/SHARED_DELTA.md)), and they
+write and read the same bytes: image deltas, key deltas and shared delta messages are little-endian,
+and for the same edits a big-endian sender's delta is the little-endian sender's delta byte for byte
+(except after `touch(p, bytes)`, below).
+The conversions are inside the calls; there is nothing to convert by hand. What differs:
+
+- Image delta, sender: the baseline keeps a little-endian copy of the image, so each delta copies and
+  converts the whole image before it compares (a cost proportional to the used bytes, on top of the
+  comparison). `touched_only` still sends only the touched blocks; it saves bytes, not this walk.
+- Image delta, receiver: each delta converts the replica to little-endian in scratch, patches it,
+  checks the digest, converts it back and verifies the result in full (or admits it, on the trusted
+  tier); a rejected delta leaves the replica as it leaves a little-endian one. So `last_check()` is
+  `key`, `full` or `admit`, never `none` or `in_place`, and each delta costs a copy and two walks of
+  the image and a full verification. The walk back to host order checks every range it follows, so
+  admit there also refuses a result whose heads point outside the image, which admit on a
+  little-endian host does not look at.
+- `touch(p, bytes)` widens to the 8-byte words it meets (a scalar's changed bytes sit elsewhere in its
+  little-endian form), so its delta may carry a few more bytes; `touch_set` and `touch(value)` touch
+  what a little-endian host touches.
+- Shared deltas and the publisher: the framing is read and written little-endian, and each record's
+  bytes are converted as they are written or applied (an `XVariant`'s held alternative included). The
+  cost is a copy and a reversal per changed record.
+
 The tests: `tests/test_portable.cpp` (the conversion on every host), the `--portable` mode of
 `tests/test_cross_compiler_wire.cpp` (the corpus that x86-64 writes, read, edited and written on
-s390x) and the fuzz target `tests/fuzz/fuzz_portable_reverse.cpp`.
+s390x; delta streams that x86-64 writes give s390x the same replica images, and s390x writes the
+same delta bytes) and the fuzz target `tests/fuzz/fuzz_portable_reverse.cpp`. The s390x column runs
+the whole delta and shared delta suite, the format tests that pin their bytes included, and every
+big-endian test program compares each received image delta's result with the sender's little-endian
+image byte for byte (`XBUFFER_TEST_DELTA_SNAPSHOTS`). The fuzz target
+`tests/fuzz/fuzz_delta_sync.cpp` built as `fuzz_delta_wire_path` runs the big-endian receive path on a
+little-endian host next to the usual one and requires the same verdict, error, payload and cursor (the
+conversions do nothing there; `fuzz_portable_reverse` fuzzes them).

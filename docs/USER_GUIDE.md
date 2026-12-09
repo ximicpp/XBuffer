@@ -106,7 +106,7 @@ XBUFFER_RECORD_DERIVED(Player, (Entity), level, items)   // bases in parentheses
 To exchange data between Linux, Windows, Android, iOS and macOS (all 64-bit little-endian), use
 only the types in the left column in a schema. 32-bit little-endian and big-endian hosts take part
 through the opt-in `XBUFFER_PORTABLE` build ([contrib/portable](../contrib/portable/README.md)); a
-big-endian host converts each wire at the boundary and has no delta sync.
+big-endian host converts each wire at the boundary, and its deltas through the same header.
 
 | Use | Do not use | Why |
 | --- | --- | --- |
