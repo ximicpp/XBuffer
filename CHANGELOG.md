@@ -18,11 +18,17 @@ of this file and in the pull requests.
   host's, the edits too. The conversion checks every range it follows, refuses a block reached twice,
   and reverses a container's capacity slack as elements (heads there are reversed, not followed), so
   an edited image is the same wire on both byte orders. On a big-endian host `free_runs` emission is
-  sent dense, and delta sync, shared deltas and the publisher do not compile (their entries that are
-  not templates refuse at run time). An `XString`'s capacity word is little-endian in memory on every
-  host. A 64-bit little-endian build is unchanged: the same code (Ir 1.0000, `asm` step) and no new
-  switch. New validation columns `mingw-i686-c++20`, `armhf-c++20` and `s390x-c++20` (a missing
-  toolchain fails them), and the fuzz target `portable_reverse`.
+  sent dense. Delta sync, shared deltas and the publisher work on a big-endian host too, with the
+  same header included before any XBuffer header (without it their template entries do not
+  compile): image deltas, key deltas and shared delta messages stay little-endian, and for the same
+  edits they are a little-endian sender's bytes (a raw `touch(p, bytes)` widens to 8-byte words). A
+  big-endian image delta costs a copy and a conversion of the whole image on each side, and the
+  receiver verifies each one in full or admits it (`last_check()` is never `none` or `in_place`).
+  An `XString`'s capacity word is little-endian in memory on every host. A 64-bit little-endian
+  build is unchanged: the same code (Ir 1.0000, `asm` step) and no new switch. New validation
+  columns `mingw-i686-c++20`, `armhf-c++20` and `s390x-c++20` (a missing toolchain fails them), and
+  the fuzz targets `portable_reverse` and `delta_wire_path` (the big-endian delta receive path
+  against the usual one, run on a little-endian host).
 - Library comments condensed under the comment rules of `CONTRIBUTING.md` (file headers at most 10
   lines, details in `docs/`; every performance-shape reason and measurement kept). The comments on
   when a buffer moves now match the user guide: a movable slot moves at a proxy operation or `edit()`

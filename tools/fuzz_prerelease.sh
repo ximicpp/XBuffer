@@ -19,12 +19,12 @@
 #             no-exceptions builds; outcomes must be identical)
 #   verdict   reads the phases' needs.json files and writes VERDICT.md:
 #             PASS only when every expected job finished with no finding
-#   all       the four in order (about 6.2 h at the release budget; a cloud
+#   all       the four in order (about 6.9 h at the release budget; a cloud
 #             background task is stopped after 2 h, so there run the phases
 #             one per task: gcc, libfuzzer, client, then verdict)
 #
 # --budget release (default): gcc 2700 s, libFuzzer 1200 s per target per
-# backend (about 6.2 h). --budget hour: gcc 900 s, libFuzzer 300 s per target per
+# backend (about 6.9 h). --budget hour: gcc 900 s, libFuzzer 300 s per target per
 # backend, about 105 min of fuzzing over all eighteen targets plus builds (susu
 # 2026-11-10: pre-release fuzz about 1 h; schema_family, the add-only
 # evolution pair, added 10 min on 2026-11-24; on 2026-12-08 id_index added

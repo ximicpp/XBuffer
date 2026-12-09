@@ -8,4 +8,4 @@ keeps its images in host order and converts each wire at the boundary, and the w
 little-endian. The approach this page planned (one little-endian image on every host, with byte-order
 wrapper types in user records) was not taken: it would change how every record is declared on every
 host, and no current target needs big-endian peers to read in place. Delta sync, shared deltas and the
-publisher stay little-endian only.
+publisher work there through the same extension, with little-endian bytes.

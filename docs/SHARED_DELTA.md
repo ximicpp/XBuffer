@@ -17,7 +17,9 @@ state and one message per connection and tick), `xbuffer_shared_delta.hpp`
 (the record codec and the low-level writer) and `xbuffer_receiver.hpp`
 (`XReceiver::apply_sync`). Both schema backends (C++26 reflection, C++20
 `XBUFFER_RECORD` field lists) and builds without exceptions. Example:
-`examples/shared_delta.cpp`.
+`examples/shared_delta.cpp`. A big-endian host writes and reads the same
+little-endian messages with contrib/portable/xbuffer_portable.hpp included
+first ([contrib/portable](../contrib/portable/README.md)).
 
 ## 1. Use
 

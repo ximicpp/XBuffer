@@ -27,7 +27,7 @@ The image is one storage region (a slot or a VM reservation). It starts with a
 
 All fields are little-endian. (A big-endian host, built with `XBUFFER_PORTABLE=1`, keeps its images in
 host order in memory and converts every wire it sends or receives:
-[contrib/portable](../contrib/portable/README.md). The wire is the same.) Creating the root (`XBuffer<T>::create`) writes T's fingerprint
+[contrib/portable](../contrib/portable/README.md). The wire is the same, and so are its deltas.) Creating the root (`XBuffer<T>::create`) writes T's fingerprint
 (`schema_hash`, `root_type_id`); a load, a clone or a key delta brings the sender's.
 
 **Root.** The root object is the first block, at offset 40. An image has a root
