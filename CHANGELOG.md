@@ -15,17 +15,26 @@ of this file and in the pull requests.
   gates and benchmarks run on (`madvise`). VM storage keeps huge pages. The calls run when a 4 MiB
   chunk is mapped and once per process, before the owner table's first entry: instruction counts
   1.0000 on every gated row; a VM buffer's release runs 6 more instructions (the once-only check).
-- Portable hosts, opt-in (`XBUFFER_PORTABLE=1`, CMake `-DXBUFFER_PORTABLE=ON`;
-  [contrib/portable](contrib/portable/README.md)). 32-bit little-endian hosts use the library as it
-  is: the image never depended on the pointer width; four places that assumed a 64-bit `size_t` are
-  fixed, and 32-bit targets default to a 16 MiB maximum and 4 MiB relocation steps. Linux armhf and
-  MinGW i686 are checked by validation columns; Android armeabi-v7a and Windows x86 with MSVC or
-  clang-cl were checked once by hand and follow the same ABI rules (a 32-bit MSVC build no longer
-  warns in the library headers: C4293 and C4244, which failed `/WX` builds). Big-endian hosts (IBM Z s390x) keep images in host order
+- 32-bit little-endian hosts, with no switch. The image never depended on the pointer width: the
+  library now accepts `sizeof(void*) == 4` as it is, zero-copy, delta sync and shared deltas included;
+  four places that assumed a 64-bit `size_t` are fixed, 32-bit targets default to a 16 MiB maximum and
+  4 MiB relocation steps, and a 32-bit MSVC build no longer warns in the library headers (C4293 and
+  C4244, which failed `/WX` builds). The alignment check stays: i386 System V (Linux x86-32, Android
+  x86) builds with `-malign-double -msse2 -mfpmath=sse`, and the message says so. Checked by the
+  validation columns `msvc-x86-c++20` (MSVC x86 under wine), `ndk-armv7-c++20` (Android armeabi-v7a
+  under qemu-arm), `mingw-i686-c++20` and `armhf-c++20`; clang-cl x86 was checked once by hand. New
+  toolchain files `msvc-wine-x86.cmake` and `android-armv7.cmake`; `tools/msvc-wine/fetch_msvc.py`
+  fetches the x86 target too ([BUILD_AND_PLATFORMS.md](docs/BUILD_AND_PLATFORMS.md#32-bit-hosts)).
+- Big-endian hosts, an opt-in extension (`XBUFFER_PORTABLE=1`, CMake `-DXBUFFER_PORTABLE=ON`;
+  [contrib/portable](contrib/portable/README.md); [DEPLOYMENT.md section 3.1](docs/DEPLOYMENT.md#31-a-big-endian-host-in-the-deployment)
+  says what one costs in a deployment). Big-endian hosts (IBM Z s390x) keep images in host order
   and convert at the boundary with `contrib/portable/xbuffer_portable.hpp` (`portable::to_host`,
   `to_wire`, `try_load`, `try_save_verified`, `try_save_compact`, `densify`, `peek_wire_fingerprint`
   and the schema handshake): the wire stays little-endian and byte-identical to a little-endian
-  host's, the edits too. The conversion checks every range it follows, refuses a block reached twice,
+  host's, the edits too, so a big-endian host interoperates with every other and nothing changes for
+  the little-endian ones; the cost (no zero-copy: about 5x a little-endian host's trusted receive or
+  send of a 1 MiB game state, Apple M4 measurement of the conversion walk) stays on the big-endian
+  host. The conversion checks every range it follows, refuses a block reached twice,
   and reverses a container's capacity slack as elements (heads there are reversed, not followed), so
   an edited image is the same wire on both byte orders. On a big-endian host `free_runs` emission is
   sent dense. Delta sync, shared deltas and the publisher work on a big-endian host too, with the
@@ -34,11 +43,14 @@ of this file and in the pull requests.
   edits they are a little-endian sender's bytes (a raw `touch(p, bytes)` widens to 8-byte words). A
   big-endian image delta costs a copy and a conversion of the whole image on each side, and the
   receiver verifies each one in full or admits it (`last_check()` is never `none` or `in_place`).
-  An `XString`'s capacity word is little-endian in memory on every host. A 64-bit little-endian
-  build is unchanged: the same code (Ir 1.0000, `asm` step) and no new switch. New validation
-  columns `mingw-i686-c++20`, `armhf-c++20` and `s390x-c++20` (a missing toolchain fails them), and
-  the fuzz targets `portable_reverse` and `delta_wire_path` (the big-endian delta receive path
-  against the usual one, run on a little-endian host).
+  Fixed messages (`contrib/trading/xbuffer_fixed_message.hpp`) are a record's host-order bytes with
+  nothing to convert them by, so their entries refuse a big-endian host at compile time. A big-endian
+  build without the switch does not compile, and a host-order image sent by mistake is refused by the
+  receiver's magic check. An `XString`'s capacity word is little-endian in memory on every host. A
+  64-bit little-endian build is unchanged: the same code (Ir 1.0000, `asm` step) and no new switch.
+  New validation column `s390x-c++20` (a missing toolchain fails it), and the fuzz targets
+  `portable_reverse` and `delta_wire_path` (the big-endian delta receive path against the usual one,
+  run on a little-endian host).
 - Library comments condensed under the comment rules of `CONTRIBUTING.md` (file headers at most 10
   lines, details in `docs/`; every performance-shape reason and measurement kept). The comments on
   when a buffer moves now match the user guide: a movable slot moves at a proxy operation or `edit()`

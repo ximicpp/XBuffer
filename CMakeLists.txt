@@ -38,10 +38,11 @@ option(XBUFFER_STRESS_RELOCATE "Test builds only: force moves at pin scope exit,
 # re-check the sender's own state per save. Off by default (speed first); ON
 # defines XBUFFER_HARDENED=1 for every target that links XBuffer::xbuffer.
 option(XBUFFER_HARDENED "Turn on every hardening switch (XBUFFER_HARDENED=1)" OFF)
-# 32-bit and big-endian hosts (contrib/portable/README.md): ON defines
+# Big-endian hosts (contrib/portable/README.md): ON defines
 # XBUFFER_PORTABLE=1 for every target that links XBuffer::xbuffer (and the
-# configure probes). Changes nothing on a 64-bit little-endian host.
-option(XBUFFER_PORTABLE "Accept 32-bit and big-endian hosts (XBUFFER_PORTABLE=1, contrib/portable/README.md)" OFF)
+# configure probes). Changes nothing on a little-endian host; 32-bit
+# little-endian hosts build without it.
+option(XBUFFER_PORTABLE "Accept big-endian hosts (XBUFFER_PORTABLE=1, contrib/portable/README.md)" OFF)
 # 26: P2996 reflection describes every record (no boilerplate). 20 and 23: one
 # XBUFFER_RECORD line per record; no <meta>, no -freflection, no TypeLayout.
 # Not given on the first configure: 26 when the toolchain has C++26 reflection,

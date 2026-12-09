@@ -7,8 +7,8 @@ the full API description is in the [user guide](USER_GUIDE.md).
 
 ## 1. What problem this library solves
 
-Servers (Linux) and clients (Windows, iOS, Android, all 64-bit little-endian) exchange data using the
-same C++ type definitions:
+Servers (Linux) and clients (Windows, iOS, Android; little-endian, 64-bit or 32-bit) exchange data
+using the same C++ type definitions:
 
 - Objects are built directly in one contiguous arena and read and modified in place (including
   variable-length changes).
@@ -228,8 +228,12 @@ player.save_verified_into(out);
   running out of space while modifying, call the handler set with `set_fatal_handler` and then terminate
   ([user guide section 6.2](USER_GUIDE.md#62-no-exception-builds--fno-exceptions-msvc-ehs-c-)). All three
   use-case examples are also compiled without exceptions as `*_noexc` and run in CTest.
-- Only 64-bit little-endian is supported; Apple deployment targets below macOS 14 / iOS 17
-  automatically disable `std::pmr` (`XBUFFER_USE_PMR=0`) and use header-only `XMemoryResource`
+- Little-endian platforms, 64-bit or 32-bit ([32-bit hosts](BUILD_AND_PLATFORMS.md#32-bit-hosts));
+  a big-endian host joins only through the opt-in extension, which converts at the boundary and costs
+  that host a conversion per send and per receive
+  ([DEPLOYMENT.md section 3.1](DEPLOYMENT.md#31-a-big-endian-host-in-the-deployment)). Apple
+  deployment targets below macOS 14 / iOS 17 automatically disable `std::pmr`
+  (`XBUFFER_USE_PMR=0`) and use header-only `XMemoryResource`
   ([user guide section 5](USER_GUIDE.md#5-constraints-you-must-follow)).
 
 ## 8. Recommended pattern checklist

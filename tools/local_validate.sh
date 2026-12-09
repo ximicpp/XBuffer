@@ -89,16 +89,19 @@
 # GCC 16 C++26 build of HEAD writes):
 #   msvc-c++20, msvc-c++23  MSVC (cl, link) under wine, $XBUFFER_MSVC_ROOT (default /opt/msvc,
 #                           made by tools/msvc-wine/fetch_msvc.py)
+#   msvc-x86-c++20          32-bit Windows x86 with the same MSVC (its x86 compiler and libraries,
+#                           which fetch_msvc.py also fetches), under wine (wine32:i386)
 #   clang-cl-c++20          clang-cl + lld-link with the same MSVC STL and SDK, under wine
 #                           (also tools/msvc-wine/case_links.py once)
 #   mingw-c++20             MinGW-w64 GCC (g++-mingw-w64-x86-64-posix) under wine
 #   mingw-i686-c++20        32-bit MinGW-w64 GCC (g++-mingw-w64-i686-posix) under wine
-#                           (wine32:i386 and a prefix made after it), XBUFFER_PORTABLE
+#                           (wine32:i386 and a prefix made after it)
 #   armhf-c++20             32-bit ARMv7 GCC (g++-arm-linux-gnueabihf), static programs under
-#                           qemu-arm, XBUFFER_PORTABLE
+#                           qemu-arm
 #   s390x-c++20             big-endian IBM Z GCC (g++-s390x-linux-gnu), static programs under
 #                           qemu-s390x, XBUFFER_PORTABLE; reads the --write-portable corpus through
 #                           contrib/portable instead of the plain one
+#   ndk-armv7-c++20         Android NDK r29, 32-bit armeabi-v7a, static programs under qemu-arm
 #   ndk29-c++20, ndk30-c++20  Android NDK r29 / r30 ($XBUFFER_NDK_R29, $XBUFFER_NDK_R30, default
 #                           /opt/android-ndk-r29, -r30), static arm64 programs under qemu-aarch64
 #   client-c++20            the rule that every PR runs at least one C++20 client column: the
@@ -109,8 +112,8 @@
 # The matrix columns run in parallel after the other steps, at most K at a time (--columns,
 # default min(4, columns)), each with -j max(1, N/K), or -j N when there are at most two
 # columns. A column whose compiler, sanitizer runtime or image is missing, or a tree
-# without the C++20 build, is reported as "not run"; the portable columns (mingw-i686-c++20,
-# armhf-c++20, s390x-c++20) fail instead.
+# without the C++20 build, is reported as "not run"; the portable columns (msvc-x86-c++20,
+# ndk-armv7-c++20, mingw-i686-c++20, armhf-c++20, s390x-c++20) fail instead.
 #
 # The GCC steps run in the pinned gcc:16 image (the digest the CI used). The P2996 steps
 # run on the host with the toolchain at $P2996_ROOT (default /opt/p2996-toolchain): if it
@@ -135,10 +138,10 @@ CACHE=${XO_VALIDATE_CACHE:-$HOME/.cache/xo-validate}
 SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 CLASSIC_STEPS="meta gcc asan tsan fuzz diff smoke ir p2996 p2996-ir asm demo gameserver trading"
 ASM_STRICT=0
-CLIENT_STEPS="msvc-c++20 msvc-c++23 clang-cl-c++20 mingw-c++20 ndk29-c++20 ndk30-c++20 mingw-i686-c++20 armhf-c++20 s390x-c++20"
-# The portable columns (contrib/portable/README.md): no other column checks these hosts, so a
-# missing toolchain fails them instead of "not run".
-PORTABLE_STEPS="mingw-i686-c++20 armhf-c++20 s390x-c++20"
+CLIENT_STEPS="msvc-c++20 msvc-c++23 clang-cl-c++20 mingw-c++20 ndk29-c++20 ndk30-c++20 msvc-x86-c++20 ndk-armv7-c++20 mingw-i686-c++20 armhf-c++20 s390x-c++20"
+# The portable columns (32-bit: docs/BUILD_AND_PLATFORMS.md, big-endian: contrib/portable/README.md):
+# no other column checks these hosts, so a missing toolchain fails them instead of "not run".
+PORTABLE_STEPS="msvc-x86-c++20 ndk-armv7-c++20 mingw-i686-c++20 armhf-c++20 s390x-c++20"
 # client-c++20 picks the first of these the host can run.
 CLIENT_CXX20_ORDER="msvc-c++20 clang-cl-c++20 ndk29-c++20 ndk30-c++20 mingw-c++20"
 MATRIX_GROUP="gcc13-c++20 gcc13-c++20-asan clang18-c++20 clang18-c++20-asan gcc16-c++20 gcc16-c++23 gcc16-c++26d p2996-c++20 diff-c++20"
@@ -520,6 +523,12 @@ matrix_blocker() {
         msvc-*|clang-cl-*|mingw-*)
             command -v wine >/dev/null || { echo "no wine"; return; }
             case $s in
+                msvc-x86-*)
+                    compgen -G "$MSVC_ROOT/VC/Tools/MSVC/*/bin/Hostx64/x86/cl.exe" >/dev/null &&
+                    compgen -G "$MSVC_ROOT/Windows Kits/10/Lib/*/um/x86/[Kk]ernel32.[Ll]ib" >/dev/null ||
+                        { echo "no MSVC for x86 at $MSVC_ROOT (tools/msvc-wine/fetch_msvc.py $MSVC_ROOT)"; return; }
+                    [[ -n $(find /usr/lib/wine /usr/lib/i386-linux-gnu/wine -name kernel32.dll -path '*i386-windows*' 2>/dev/null | head -n 1) ]] ||
+                        { echo "no 32-bit wine (dpkg --add-architecture i386; apt-get install wine32:i386)"; return; } ;;
                 msvc-*|clang-cl-*)
                     compgen -G "$MSVC_ROOT/VC/Tools/MSVC/*/bin/Hostx64/x64/cl.exe" >/dev/null ||
                         { echo "no MSVC at $MSVC_ROOT (tools/msvc-wine/fetch_msvc.py $MSVC_ROOT)"; return; }
@@ -544,10 +553,10 @@ matrix_blocker() {
                 { echo "no qemu-s390x (apt-get install qemu-user-static)"; return; }
             (( GCC_OK )) || echo "no GCC 16 image for the reference corpus (docker or $IMG unavailable)" ;;
         ndk*)
-            local ndk=$NDK_R29; [[ $s == ndk30-* ]] && ndk=$NDK_R30
+            local ndk=$NDK_R29 qemu=qemu-aarch64; [[ $s == ndk30-* ]] && ndk=$NDK_R30; [[ $s == ndk-armv7-* ]] && qemu=qemu-arm
             [[ -f $ndk/build/cmake/android.toolchain.cmake ]] || { echo "no NDK at $ndk"; return; }
-            command -v qemu-aarch64-static >/dev/null || command -v qemu-aarch64 >/dev/null ||
-                { echo "no qemu-aarch64 (apt-get install qemu-user-static)"; return; }
+            command -v $qemu-static >/dev/null || command -v $qemu >/dev/null ||
+                { echo "no $qemu (apt-get install qemu-user-static)"; return; }
             (( GCC_OK )) || echo "no GCC 16 image for the reference corpus (docker or $IMG unavailable)" ;;
         *) (( GCC_OK )) || echo "no GCC 16 image (docker or $IMG unavailable)" ;;
     esac
@@ -611,6 +620,7 @@ step_matrix() {
                          "-stdlib=libc++ -Wl,-rpath,$lib" ;;
         msvc-c++20) client_column "$WORK/c-$s" msvc-x64 20 ;;
         msvc-c++23) client_column "$WORK/c-$s" msvc-x64 23 ;;
+        msvc-x86-c++20) client_column "$WORK/c-$s" msvc-x86 20 ;;
         clang-cl-c++20) client_column "$WORK/c-$s" clang-cl-x64 20 ;;
         mingw-c++20) client_column "$WORK/c-$s" mingw-x64 20 ;;
         mingw-i686-c++20) client_column "$WORK/c-$s" mingw-i686 20 ;;
@@ -618,6 +628,7 @@ step_matrix() {
         s390x-c++20) client_column "$WORK/c-$s" linux-s390x 20 ;;
         ndk29-c++20) client_column "$WORK/c-$s" android-arm64 20 "$NDK_R29" ;;
         ndk30-c++20) client_column "$WORK/c-$s" android-arm64 20 "$NDK_R30" ;;
+        ndk-armv7-c++20) client_column "$WORK/c-$s" android-armv7 20 "$NDK_R29" ;;
         diff-c++20)
             # Both builds scrub popped and erased slots: with the default (no
             # scrub) a vacated slot keeps whatever bytes the destructor left,

@@ -112,13 +112,14 @@ namespace xbuffer {
 
         // Natural layout: each member at the first offset its alignment allows
         // after the one before, the size rounded up to the record's alignment
-        // (empty: its alignment). Every supported 64-bit little-endian ABI
-        // (x86-64 System V and Windows, AArch64 Linux, Android, Apple) lays out
-        // such a record the same way, so a wire type that compiles has one
-        // layout on every peer. #pragma pack, /Zp, -fpack-struct, member
-        // alignas, [[no_unique_address]] and unnamed bit-fields move members,
-        // and compilers disagree about them, so they are not admitted; alignas
-        // on the record (at most 8) only raises alignment and size and is kept.
+        // (empty: its alignment). Every supported ABI (x86-64 System V and
+        // Windows, AArch64 Linux, Android, Apple, ARMv7, Windows x86; i386 with
+        // -malign-double) lays out such a record the same way, so a wire type
+        // that compiles has one layout on every peer. #pragma pack, /Zp,
+        // -fpack-struct, member alignas, [[no_unique_address]] and unnamed
+        // bit-fields move members, and compilers disagree about them, so they
+        // are not admitted; alignas on the record (at most 8) only raises
+        // alignment and size and is kept.
         // False only when the field list does not name every member in order
         // (XBUFFER_RECORD reports that better).
         template <typename T>

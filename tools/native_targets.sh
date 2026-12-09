@@ -12,14 +12,17 @@
 #                  (boot a device first; -DXBUFFER_IOS_SIM_DEVICE=<udid> picks one)
 #   android-arm64  NDK Clang + static libc++ ($ANDROID_NDK); CTest through qemu-aarch64
 #                  by default; an ADB wrapper can run the programs on an emulator or device
+#   android-armv7  the same for 32-bit armeabi-v7a; CTest through qemu-arm
 #   mingw-x64      MinGW-w64 GCC on Linux; CTest through wine
-#   mingw-i686     32-bit MinGW-w64 GCC on Linux (XBUFFER_PORTABLE); CTest through wine
+#   mingw-i686     32-bit MinGW-w64 GCC on Linux; CTest through wine
 #                  (its prefix needs the 32-bit DLLs: wine32:i386)
-#   linux-armhf    32-bit ARMv7 GCC (g++-arm-linux-gnueabihf, XBUFFER_PORTABLE), static;
+#   linux-armhf    32-bit ARMv7 GCC (g++-arm-linux-gnueabihf), static;
 #                  CTest through qemu-arm
 #   linux-s390x    64-bit big-endian IBM Z GCC (g++-s390x-linux-gnu, XBUFFER_PORTABLE), static;
 #                  CTest through qemu-s390x
 #   msvc-x64       MSVC (cl, link) under wine, static CRT ($XBUFFER_MSVC_ROOT); CTest through wine
+#   msvc-x86       the same for 32-bit Windows x86 (the x86 compiler and libraries, linked
+#                  large-address-aware); CTest through wine (32-bit: wine32:i386)
 #   clang-cl-x64   clang-cl + lld-link with the MSVC STL and Windows SDK; CTest through wine
 #   host           the host compiler, no toolchain file (e.g. writing the reference)
 #
@@ -74,11 +77,13 @@ case "$TARGET" in
     macos) ;;
     ios-sim) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/ios-simulator.cmake") ;;
     android-arm64) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/android-arm64.cmake" -DXBUFFER_ANDROID_QEMU=ON) ;;
+    android-armv7) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/android-armv7.cmake" -DXBUFFER_ANDROID_QEMU=ON) ;;
     mingw-x64) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/mingw-w64-x86_64.cmake") ;;
     mingw-i686) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/mingw-w64-i686.cmake") ;;
     linux-armhf) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/linux-armhf.cmake") ;;
     linux-s390x) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/linux-s390x.cmake") ;;
     msvc-x64) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/msvc-wine-x86_64.cmake") ;;
+    msvc-x86) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/msvc-wine-x86.cmake") ;;
     clang-cl-x64) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/clang-cl-x86_64.cmake") ;;
     host) ;;
     *) echo "unknown target: $TARGET" >&2; exit 2 ;;
@@ -86,7 +91,7 @@ esac
 # Ubuntu 24.04's wine 9.0 aborts at startup ("free(): invalid pointer") whenever TMPDIR
 # is set, even to /tmp (cloud containers set TMPDIR=/tmp; first seen 2026-11-18). Every wine
 # run below (the MSVC tools, CTest's emulator) inherits this shell's environment.
-case "$TARGET" in mingw-x64|mingw-i686|msvc-x64|clang-cl-x64) unset TMPDIR ;; esac
+case "$TARGET" in mingw-x64|mingw-i686|msvc-x64|msvc-x86|clang-cl-x64) unset TMPDIR ;; esac
 mkdir -p "$BUILD" || exit 2
 BUILD=$(cd "$BUILD" && pwd -P) || exit 2
 CORPUS=$BUILD/corpus

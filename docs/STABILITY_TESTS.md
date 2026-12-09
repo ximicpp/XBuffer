@@ -45,7 +45,7 @@ There are two builds: the server's C++26 reflection build and the client's C++20
 
 ## K8 (core promise, since 2026-11-04)
 
-Clients (iOS, Android, Windows, 64-bit little-endian) build with the field-list backend on each platform's
+Clients (iOS, Android, Windows; little-endian, 64-bit or 32-bit) build with the field-list backend on each platform's
 native compiler, using the same library and the same wire as the server. It is not a CTest item; each
 client target runs [tools/native_targets.sh](../tools/native_targets.sh) once. The
 [source archive instructions](CLIENT_TARGETS.md) cover the runtime and server corpus inputs.

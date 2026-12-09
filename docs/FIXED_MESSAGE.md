@@ -44,6 +44,12 @@ if (auto v = view_fixed_batch<Quote>(recv_bytes))
 - The same type can also be an element in an ordinary root (for example `XVector<Quote>` in a
   snapshot); the record bytes are the same in both.
 - No exceptions, no allocation.
+- Little-endian hosts only (64-bit or 32-bit). A fixed message is the record's bytes as the host
+  holds them, with no header or walk to convert them, so a big-endian host (the opt-in extension,
+  [contrib/portable](../contrib/portable/README.md)) could neither send the little-endian bytes the
+  others expect nor tell a wrong one apart: every function here that writes or reads a message
+  fails to compile there, with a message that says why. A big-endian host exchanges the same
+  records in an `XBuffer` image instead, which contrib/portable converts at the boundary.
 
 Cost: a few instructions more than a hand-written struct, several times fewer than the same record
 in an `XBuffer<T>` root (`bench/fixedmsg/README.md`).

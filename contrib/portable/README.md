@@ -1,15 +1,28 @@
-# Portable hosts (contrib)
+# Big-endian hosts (contrib/portable)
 
-XBuffer's own platform is 64-bit little-endian: Linux, Windows, macOS, iOS and Android on x86-64 and
-arm64. This page covers the other two kinds of host:
+XBuffer's own platform is little-endian, 64-bit or 32-bit: Linux, Windows, macOS, iOS and Android on
+x86-64, arm64, ARMv7 and x86 ([32-bit hosts](../../docs/BUILD_AND_PLATFORMS.md#32-bit-hosts) need no
+switch). This page covers the big-endian hosts (IBM Z s390x, POWER ppc64 big-endian), an opt-in
+extension: the wire stays little-endian; a big-endian host keeps its images in host order and
+converts at the boundary with `xbuffer_portable.hpp`, which also gives it delta sync, shared deltas
+and the publisher. Build with `XBUFFER_PORTABLE=1`.
 
-- **32-bit little-endian** (Linux armhf and MinGW i686, checked by columns; Android armeabi-v7a and
-  Windows x86 with MSVC or clang-cl, checked once by hand): the image does not depend on the pointer
-  width, so these hosts use the library as it is, zero-copy, delta sync and shared deltas included.
-  Build with `XBUFFER_PORTABLE=1`.
-- **Big-endian** (IBM Z s390x, POWER ppc64 big-endian): the wire stays little-endian; a big-endian
-  host keeps its images in host order and converts at the boundary with `xbuffer_portable.hpp`, which
-  also gives it delta sync, shared deltas and the publisher. Build with `XBUFFER_PORTABLE=1`.
+**A big-endian host in a deployment** ([DEPLOYMENT.md section 3.1](../../docs/DEPLOYMENT.md#31-a-big-endian-host-in-the-deployment)):
+
+- It interoperates: it sends and receives the same little-endian wires, image deltas, key deltas and
+  shared delta messages as every other host, byte for byte for the same edits (a raw
+  `touch(p, bytes)` can make a big-endian image delta a few bytes longer, and `free_runs` emission is
+  sent dense; both give the same image).
+- Nothing changes for the little-endian hosts: the same code, bytes and speed.
+- The cost stays on the big-endian host: no zero-copy, one conversion per send and per receive. A
+  trusted receive or send of a 1 MiB game state takes about 5 times as long as on a little-endian host
+  (4.8-5.6x; measured on Apple M4 by running the same conversion walk, no big-endian hardware timed);
+  each image delta copies and converts the whole image on both sides.
+- Mistakes fail closed: a big-endian build without `XBUFFER_PORTABLE=1` does not compile, nor does
+  delta sync without this header first; an image sent in host order by mistake is refused by the
+  receiver's magic check (`bad_magic`).
+- Fixed-size messages (`contrib/trading/xbuffer_fixed_message.hpp`) fail to compile on a big-endian
+  host: they are host-order bytes with nothing to convert them by.
 
 The header is not part of the library: `xbuffer.hpp` does not include it and the CMake package does
 not install it. It uses library internals, so take it from the same XBuffer version as the library,
@@ -26,48 +39,24 @@ with a message that names this page.
 
 ## The switch
 
-Without `XBUFFER_PORTABLE=1` the library refuses a 32-bit or big-endian target at compile time (the
-message names this page). On a 64-bit little-endian target the switch changes nothing. In CMake:
-`-DXBUFFER_PORTABLE=ON` (the toolchain files `cmake/toolchains/linux-armhf.cmake`,
-`mingw-w64-i686.cmake` and `linux-s390x.cmake` turn it on), or
+Without `XBUFFER_PORTABLE=1` the library refuses a big-endian target at compile time (the message
+names this page). On a little-endian target the switch changes nothing. In CMake:
+`-DXBUFFER_PORTABLE=ON` (the toolchain file `cmake/toolchains/linux-s390x.cmake` turns it on), or
 `target_compile_definitions(app PRIVATE XBUFFER_PORTABLE=1)`.
 
 ## Support
 
 | Host | Image in memory | Zero-copy | Delta sync, shared deltas | Checked by |
 | --- | --- | --- | --- | --- |
-| 64-bit little-endian | the wire | yes | yes | every validation tier |
-| 32-bit little-endian | the wire | yes | yes | `armhf-c++20` (qemu-arm), `mingw-i686-c++20` (wine) columns |
+| little-endian, 64-bit or 32-bit | the wire | yes | yes | every validation tier; 32-bit: [32-bit hosts](../../docs/BUILD_AND_PLATFORMS.md#32-bit-hosts) |
 | big-endian | host order | no: one reversal per send and per receive | yes, with this header first (below) | `s390x-c++20` (qemu-s390x) column |
 
-The columns are those of `tools/local_validate.sh`. Each runs the full CTest and reads the corpus the
-64-bit reference build writes ([CLIENT_TARGETS.md](../../docs/CLIENT_TARGETS.md)): every wire is
-accepted and saves back to the same bytes, and the edits are the same bytes as the reference's.
-No column builds Android armeabi-v7a or Windows x86 with MSVC or clang-cl. They were checked once by
-hand (NDK r29 under qemu-arm; MSVC 14.44 and clang-cl 19 under wine, linked large-address-aware): the
-full CTest passed and both corpora read back to the reference bytes. Nothing checks them after that.
-They follow the same ABI rules as armhf and MinGW i686 (below), so the same code and bytes
-are expected there.
+The `s390x-c++20` column of `tools/local_validate.sh` runs the full CTest and reads the corpus the
+little-endian reference build writes through this header ([CLIENT_TARGETS.md](../../docs/CLIENT_TARGETS.md)):
+every wire is accepted and saves back to the same bytes, and the edits are the same bytes as the
+reference's.
 
-What 32-bit hosts need to know:
-
-- Each 8-byte scalar must be 8-byte aligned in a struct. armv7, Windows x86 (MSVC, clang-cl) and
-  MinGW i686 are; i386 System V (Linux x86-32, Android x86) is not, and the build refuses i386 without
-  `-malign-double`. Build i386 with `-malign-double -msse2 -mfpmath=sse`, and MinGW i686 with
-  `-msse2 -mfpmath=sse` (its toolchain file does): x87 excess precision changes float results, not
-  bytes.
-- The address space is 4 GiB in all: the defaults for 32-bit targets are a 16 MiB maximum per buffer
-  (`XBUFFER_DEFAULT_MAXIMUM_CAPACITY`) and 4 MiB first steps for relocating storage
-  (`XBUFFER_RELOCATE_STEP_BYTES`, then doubling). A larger maximum is a request like any other:
-  it fails cleanly (`capacity_exceeded` or `out_of_storage`) when the address space has no room.
-  Virtual-memory storage aligns its reservation to the maximum's next power of two, so it briefly
-  reserves about twice the maximum while it looks for an aligned range.
-- A 32-bit Windows process has 2 GiB of address space unless it is linked large-address-aware
-  (MSVC `/LARGEADDRESSAWARE`, MinGW `-Wl,--large-address-aware`), which gives it 4 GiB under 64-bit
-  Windows. The MinGW i686 toolchain file links that way; the test suite needs it.
-- wasm32 has the same bytes but no virtual memory reservations: not supported.
-
-## Big-endian hosts
+## Converting at the boundary
 
 A big-endian host converts each wire it receives to host order and each wire it sends to
 little-endian. Received bytes are not trusted: the conversion checks every range it follows, refuses a

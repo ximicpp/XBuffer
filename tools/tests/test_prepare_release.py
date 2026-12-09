@@ -220,6 +220,7 @@ class ReleaseArchiveTests(unittest.TestCase):
     def test_native_source_archive_contains_executable_runners(self):
         scripts = ("tools/native_targets.sh", "tools/device/adb_run.sh",
                    "tools/msvc-wine/cl", "tools/msvc-wine/link", "tools/msvc-wine/lib",
+                   "tools/msvc-wine/x86/cl", "tools/msvc-wine/x86/link", "tools/msvc-wine/x86/lib",
                    "tools/msvc-wine/msvc_wine.py", "tools/msvc-wine/fetch_msvc.py", "tools/msvc-wine/case_links.py",
                    "tools/test_host/xo_host_run.py", "tools/test_host/sign_ios_app.sh")
         _, archive = self.create()

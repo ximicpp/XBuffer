@@ -28,7 +28,7 @@ is an experimental add-on of the library that may change in any 2.x release
 | Hot path: feed gateway to state, strategy to order gateway | Only the fixed-size messages | Records sent as their own bytes, as fast as a hand-written struct (section 5) |
 | Exchange protocols (ITCH, OUCH, FIX, SBE, MDP3) | No | Decode once at the edge into your own records; encode once on the way out |
 | Network transport (multicast, reliable UDP, kernel bypass) and message rings | No | Yours; XBuffer gives the bytes to send |
-| Processes written in Python or Java, big-endian machines | No | Convert at the boundary; XBuffer is C++ on 64-bit little-endian machines |
+| Processes written in Python or Java, big-endian machines | No | Convert at the boundary; XBuffer is C++ on little-endian machines (64-bit or 32-bit). A big-endian host can exchange XBuffer images through the opt-in extension ([contrib/portable](../contrib/portable/README.md), a conversion per send and per receive), but not fixed messages: they refuse big-endian hosts at compile time |
 
 The conversion at the exchange edge is the one every format pays. What XBuffer removes is the
 conversions inside the system: the state is never turned into a snapshot format and back, because

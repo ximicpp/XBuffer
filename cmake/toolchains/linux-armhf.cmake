@@ -1,7 +1,7 @@
 # Linux armhf (32-bit ARMv7, hard float) cross build on Linux with the
 # distribution's GCC (g++-arm-linux-gnueabihf), static, CTest through
-# qemu-arm. A 32-bit host builds with XBUFFER_PORTABLE (contrib/portable/README.md),
-# which this file turns on. The field-list build only (XBUFFER_CXX_STANDARD=20 or 23).
+# qemu-arm. A 32-bit little-endian host needs no switch (docs/BUILD_AND_PLATFORMS.md,
+# 32-bit hosts). The field-list build only (XBUFFER_CXX_STANDARD=20 or 23).
 #
 #   cmake -S . -B build/armhf -G Ninja -DXBUFFER_CXX_STANDARD=20 \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-armhf.cmake
@@ -22,4 +22,3 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
-set(XBUFFER_PORTABLE ON CACHE BOOL "Accept 32-bit hosts (XBUFFER_PORTABLE=1, contrib/portable/README.md)")

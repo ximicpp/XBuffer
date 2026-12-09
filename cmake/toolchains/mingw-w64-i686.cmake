@@ -1,8 +1,8 @@
 # Windows x86 (32-bit) cross build on Linux with MinGW-w64 GCC (posix threads,
 # libstdc++), the field-list build (XBUFFER_CXX_STANDARD=20 or 23). A 32-bit
-# host builds with XBUFFER_PORTABLE (contrib/portable/README.md), which this
-# file turns on, and with SSE2 floating point (x87 excess precision changes
-# float results, not bytes). The top-level build links programs statically on
+# little-endian host needs no switch (docs/BUILD_AND_PLATFORMS.md, 32-bit
+# hosts); this file builds with SSE2 floating point (x87 excess precision
+# changes float results, not bytes). The top-level build links programs statically on
 # MinGW, so CTest runs them through wine, whose prefix needs the 32-bit DLLs
 # (Debian and Ubuntu: wine32:i386, then a fresh prefix).
 #
@@ -41,4 +41,3 @@ set(CMAKE_CXX_FLAGS_INIT "-msse2 -mfpmath=sse")
 # Large-address-aware: 4 GiB of address space under 64-bit Windows (and wine)
 # instead of 2 GiB; tests reserve pinned buffers of a few hundred MiB.
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-Wl,--large-address-aware")
-set(XBUFFER_PORTABLE ON CACHE BOOL "Accept 32-bit hosts (XBUFFER_PORTABLE=1, contrib/portable/README.md)")

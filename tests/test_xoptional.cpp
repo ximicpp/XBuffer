@@ -372,6 +372,7 @@ void reset_delta_compact_clone_relayout() {
 }
 
 void fixed_message_and_shared_delta() {
+#if !XBUFFER_DETAIL_BIG_ENDIAN  // fixed messages refuse big-endian hosts at compile time
     xopt::Tick t{};
     t.id = 1;
     t.seq = 2;
@@ -381,6 +382,7 @@ void fixed_message_and_shared_delta() {
     auto v = view_fixed_message<xopt::Tick>(std::span<const std::byte>(bytes, sizeof(xopt::Tick)));
     CHECK(v.record != nullptr);
     if (v.record) CHECK(v.record->hp && *v.record->hp == 30 && !v.record->stat);
+#endif
 
     // A shared-delta record body: the optionals are plain members.
     xopt::Tick a{};

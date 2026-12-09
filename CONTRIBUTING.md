@@ -8,9 +8,9 @@ library, the platform matrix and storage rules are in
 
 ### C++20 / C++23 field-list build (zero submodules)
 
-Any modern 64-bit little-endian C++20/C++23 compiler (GCC 13+, Clang 18+, Apple
-clang 21+ for macOS 12+ / iOS 15+, Android NDK r27+ Clang, MSVC 19.44+, clang-cl) can
-build and run the full test suite with no submodules initialized:
+Any modern C++20/C++23 compiler for a little-endian target, 64-bit or 32-bit (GCC 13+,
+Clang 18+, Apple clang 21+ for macOS 12+ / iOS 15+, Android NDK r27+ Clang, MSVC 19.44+,
+clang-cl) can build and run the full test suite with no submodules initialized:
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DXBUFFER_CXX_STANDARD=20
