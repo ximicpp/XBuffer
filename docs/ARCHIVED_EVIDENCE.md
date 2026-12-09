@@ -7,6 +7,9 @@ without switching branches, run `git checkout <commit> -- <paths>`; to only read
 
 | Removed | Last present at | Paths |
 | --- | --- | --- |
+| 2026-12-09: 2026-10-15 VM validation evidence (the follow-up wire bundle and the Stage 2 source pair; the runner's test now builds its own archive) | `f37b5141e0127c54403ee1fbc8c205d89bb514f5` (main) | `docs/validation/2026-10-15-vm-followup/`, `docs/validation/2026-10-15-vm-stage2/` |
+| 2026-12-09: superseded premises results (the 2026-11-25 run replaces them) | `f37b5141e0127c54403ee1fbc8c205d89bb514f5` (main) | `bench/premises/results/2026-11-17/` |
+| 2026-12-09: Mac batch queue scripts (the queue was stopped on 2026-11-27; Mac runs go through a remote session) | `f37b5141e0127c54403ee1fbc8c205d89bb514f5` (main) | `tools/perf_gate/mac_queue.sh`, `tools/perf_gate/mac_publish_git.sh`, `tools/perf_gate/xo_export.sh` |
 | 2026-12-08: experimental add-ons in their own headers: JSON dump, stored-data evolution (lineage, `evolve`), schema freeze tool, with their tests, fuzz target, bench and the map demo's lock tool | `1af2bfae889503bf1778324dd456353106ced8de` (main) | `xbuffer_dump.hpp`, `xbuffer_evolution.hpp`, `xbuffer_schema_freeze.hpp`, `tests/test_dump.cpp`, `tests/test_schema_evolution.cpp`, `tests/test_schema_lineage.cpp`, `tests/test_schema_freeze.cpp`, `tests/schema_evolution/`, `tests/schema_freeze/` (its snapshot headers moved to `tests/schema_snapshot/`), `tests/xvariant/lineage_fail.cpp`, `tests/fuzz/fuzz_schema_evolution.cpp`, `tests/fuzz/regressions/schema_evolution/`, `bench/evolution/evolution_ir.cpp` and `run_ir.sh`, `demo/mapstate/src/schema_freeze.cpp`, `demo/mapstate/schema.lock` |
 | 2026-12-08: device mesh demo (off by default, built by no validation step) | `1af2bfae889503bf1778324dd456353106ced8de` (main) | `demo/mesh/` and its CMake option `XBUFFER_BUILD_MESH_DEMO` |
 | 2026-12-08: tools no script, CMake file or release step uses: VM-allocator stage scripts and benches, stage 3 candidate generators, dated handoff scripts and their tests | `1af2bfae889503bf1778324dd456353106ced8de` (main) | `tools/audit_vm_allocator.py`, `tools/bench_proxy.cpp`, `tools/bench_relocating_storage.cpp`, `tools/bench_vm_*.cpp`, `tools/benchmark_vm_stage1.py`, `tools/collect_vm_allocator_diagnostics.py`, `tools/describe_tests.py`, `tools/restore_handoff_20261019.py`, `tools/run_perf_compare.sh`, `tools/run_vm_*.py`, `tools/stage3-preregister.json`, `tools/stage3_candidates_*.py`, `tools/test_benchmark_vm_stage1.py`, `tools/test_vm_allocator_*.cpp`, `tools/test_vm_automatic_tail_candidate.cpp`, `tools/verify_vm_handoff.py`, `tools/verify_mac_handoff_20261020.py`, `tools/verify_c14_evidence_bundle_20261020.py`, `tools/tests/test_audit_vm_allocator.py`, `tools/tests/test_stage3_*.py`, `tools/tests/test_vm_allocator*.py`, `tools/tests/test_vm_automatic_trace.py`, `tools/tests/test_vm_pool_matrix.py`, `tools/tests/test_verify_vm_handoff.py` |
@@ -18,8 +21,7 @@ without switching branches, run `git checkout <commit> -- <paths>`; to only read
 
 For the tag, fetch it first (`git fetch origin --tags`). The scripts that read the handoff paths of
 the last row (`verify_mac_handoff_20261020.py`, `verify_c14_evidence_bundle_20261020.py`,
-`restore_handoff_20261019.py`, `verify_vm_handoff.py`) were removed on 2026-12-08 (second row).
+`restore_handoff_20261019.py`, `verify_vm_handoff.py`) were removed on 2026-12-08 (the 2026-12-08 tools row).
 
-Kept in the tree because tests read them: `docs/validation/2026-10-15-vm-followup/` and
-`docs/validation/2026-10-15-vm-stage2/`. Files under `docs/validation/` are frozen records and may still
-name removed paths.
+`docs/validation/` keeps only the 2026-10-28 RC1 platform record, which the device and client docs
+link to. It is a frozen record and may still name removed paths.

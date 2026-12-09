@@ -23,17 +23,19 @@ native performance measurements.
 Choose exactly one of `--source-dir` and `--source-archive`. The current source
 snapshot includes top-level non-hidden files and the `tests`, `tools`,
 `examples`, `cmake` and `include` directories. Dependencies are a separate input.
-The archive can have a flat root (as the preserved F archive does) or one wrapper
-directory. Symlinks, hardlinks, special files, duplicate paths and path escapes
+The archive can have a flat root or one wrapper directory. Symlinks, hardlinks, special files, duplicate paths and path escapes
 in archives are rejected. Archives containing dependencies must first be
 separated into source and explicit dependency inputs.
 
-For the historical F archive, add its exact manifest to verify every source file:
+For an archive with a recorded manifest, add the manifest to verify every source file. The
+preserved 2026-10-15 Stage 2 pair is archived (`docs/validation/2026-10-15-vm-stage2/final-source/`
+at commit `f37b5141e012`, see [ARCHIVED_EVIDENCE.md](ARCHIVED_EVIDENCE.md)); restore it with
+`git checkout <commit> -- <path>` first:
 
 ```sh
 python3 tools/validate_vm.py native \
-  --source-archive docs/validation/2026-10-15-vm-followup/final-source.tar.gz \
-  --source-manifest docs/validation/2026-10-15-vm-followup/final-source-manifest.json \
+  --source-archive /path/to/source.tar.gz \
+  --source-manifest /path/to/source-manifest.json \
   --deps /path/to/external --compiler /path/to/p2996/bin/clang++ \
   --sdk /path/to/MacOSX26.5.sdk --library-dir /path/to/p2996/lib \
   --jobs 2 --out /path/to/new-frozen-full-result
@@ -149,7 +151,8 @@ LSan claim. Any sanitizer build/runtime failure remains a failed validation.
 ## Historical wire interchange
 
 Wire validation uses the semantic C++ harness extracted from the explicit
-historical bundle. It compiles V0/V1/D plus the chosen source (labelled
+historical bundle (`docs/validation/2026-10-15-vm-followup/wire-inputs-and-versions.tar.gz`, archived
+at commit `f37b5141e012`; restore it with `git checkout <commit> -- <path>`). It compiles V0/V1/D plus the chosen source (labelled
 `current`), checks every preserved phase-0/1/2 frame with `current`, then runs
 the two-round cross-version mutation matrix:
 
@@ -157,7 +160,7 @@ the two-round cross-version mutation matrix:
 python3 tools/validate_vm.py wire --source-dir . --deps /path/to/external \
   --compiler /path/to/p2996/bin/clang++ --sdk /path/to/MacOSX26.5.sdk \
   --library-dir /path/to/p2996/lib \
-  --wire-bundle docs/validation/2026-10-15-vm-followup/wire-inputs-and-versions.tar.gz \
+  --wire-bundle /path/to/wire-inputs-and-versions.tar.gz \
   --out /path/to/new-wire-result
 ```
 
@@ -197,6 +200,6 @@ Run the runner's focused prerequisite and evidence-integrity checks with:
 python3 -m unittest discover -s tools/tests -p 'test_validate_vm.py' -v
 ```
 
-Historical `docs/validation/2026-10-15-vm-followup/validate.py`,
-`final_validate.sh` and their results remain immutable evidence. New runs use
-this maintained entry point and new output directories.
+The historical 2026-10-15 scripts and their results are archived
+([ARCHIVED_EVIDENCE.md](ARCHIVED_EVIDENCE.md)). New runs use this maintained entry point and new
+output directories.

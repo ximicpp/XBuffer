@@ -243,13 +243,16 @@ class ValidationInputs(unittest.TestCase):
         self.assertEqual(run.returncode, 2)
         self.assertIn("outside source directories", report["reason"])
 
-    def test_preserved_source_manifest_matches_archive(self):
-        # The follow-up F source archive was never published; Stage 2's preserved pair is.
-        evidence = RUNNER.parents[1] / "docs/validation/2026-10-15-vm-stage2/final-source"
-        archive = evidence / "source.tar.gz"
+    def test_extracted_archive_matches_source_manifest(self):
+        # An archive of a source tree extracts to exactly that tree's files and bytes.
+        source = self.source()
+        archive = self.root / "source.tar.gz"
+        with tarfile.open(archive, "w:gz") as bundle:
+            for path in sorted(source.rglob("*")):
+                if path.is_file():
+                    bundle.add(path, arcname=path.relative_to(source).as_posix())
         vm.extract_archive(archive, self.root / "frozen")
-        expected = json.loads((evidence / "source-manifest.json").read_text())
-        self.assertEqual(vm.file_manifest(self.root / "frozen"), expected)
+        self.assertEqual(vm.file_manifest(self.root / "frozen"), vm.file_manifest(source))
 
     def test_zero_skipped_failed_and_wrong_test_results_never_pass(self):
         path = self.root / "ctest.xml"
