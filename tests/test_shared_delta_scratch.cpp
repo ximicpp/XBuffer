@@ -2,6 +2,8 @@
 // twice; a hostile section count takes at most six times the message; a
 // message of leaves, accepted or rejected, keeps at most 14 times its size (10
 // at a power of two); release_scratch() returns every block.
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
+#include "le_bytes.hpp"
 #include "xbuffer_receiver.hpp"
 #include "validation_global_new_failure.hpp"
 
@@ -122,19 +124,19 @@ void hostile_section_count() {
             m += char(xs::kFormat);
             m += char(0);
             const std::uint32_t version = 2;
-            m.append(reinterpret_cast<const char*>(&version), 4);
+            m += xbuffer_test::le_bytes(version);
             const std::uint32_t root = 2;
-            m.append(reinterpret_cast<const char*>(&root), 4);
+            m += xbuffer_test::le_bytes(root);
             const std::size_t section = m.size();
             m.append(4, '\0');
             for (std::uint32_t id = 0; id < 65; ++id) {
-                m.append(reinterpret_cast<const char*>(&id), 4);
+                m += xbuffer_test::le_bytes(id);
                 if (kind == xs::change) m += char(1);
-                m.append(reinterpret_cast<const char*>(&id), 4);
+                m += xbuffer_test::le_bytes(id);
             }
             m.resize(total, '\0');
             const std::uint32_t head = std::uint32_t((total - section - 4) / 4) << 8 | 1u << 2 | kind;
-            std::memcpy(&m[section], &head, 4);
+            xbuffer_test::le_store(&m[section], head);
             std::size_t requested = 0;
             {
                 fail_new::Arm arm(-1);

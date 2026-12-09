@@ -45,34 +45,28 @@
 namespace xbuffer {
 
     namespace detail {
-        // Delta sync reads and writes little-endian bytes. A big-endian host
-        // (XBUFFER_PORTABLE) converts between its host-order images and those
-        // bytes through portable_codec<T>, which
-        // contrib/portable/xbuffer_portable.hpp defines
-        // (contrib/portable/README.md): to_wire and to_host of a whole image.
-        // That header comes before any XBuffer header there (it sets
-        // XBUFFER_DETAIL_PORTABLE_CODEC, then includes the library); without
-        // it each template entry refuses to compile. A little-endian host
-        // never names it. Shared deltas and the publisher are little-endian
-        // only: their template entries assert little_endian_shared_host.
+        // Delta sync, shared deltas and the publisher read and write
+        // little-endian bytes. A big-endian host (XBUFFER_PORTABLE) converts
+        // between its host-order images and records and those bytes through
+        // portable_codec<T>, which contrib/portable/xbuffer_portable.hpp
+        // defines (contrib/portable/README.md): to_wire and to_host of a whole
+        // image, reverse_slice of a record's bytes. That header comes before
+        // any XBuffer header there (it sets XBUFFER_DETAIL_PORTABLE_CODEC,
+        // then includes the library); without it each template entry refuses
+        // to compile. A little-endian host never names it.
         template <class T> struct portable_codec;
         template <class...> inline constexpr bool delta_host_refused = false;
-        template <class...> inline constexpr bool little_endian_shared_host = !XBUFFER_DETAIL_BIG_ENDIAN;
     } // namespace detail
 
 #if XBUFFER_DETAIL_BIG_ENDIAN && !defined(XBUFFER_DETAIL_PORTABLE_CODEC)
 #  define XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(...)                                                        \
     static_assert(::xbuffer::detail::delta_host_refused<__VA_ARGS__>,                                \
-                  "XBuffer: on a big-endian host, delta sync needs "                                  \
+                  "XBuffer: on a big-endian host, delta sync, shared deltas and the publisher need "  \
                   "contrib/portable/xbuffer_portable.hpp, included before any XBuffer header "        \
                   "(contrib/portable/README.md)")
 #else
 #  define XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(...) static_assert(true)
 #endif
-#define XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(...)                                                   \
-    static_assert(::xbuffer::detail::little_endian_shared_host<__VA_ARGS__>,                         \
-                  "XBuffer: shared deltas and the publisher are little-endian only; a big-endian "   \
-                  "host sends whole images or image deltas (contrib/portable/README.md)")
 
     // Delta format 2.0 (docs/DELTA_SYNC.md), little-endian. A delta writes image bytes [32, used_end): the
     // header's free_dir and free_bytes, then the payload; [0, 32) never changes. Two frames:

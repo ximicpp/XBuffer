@@ -8,6 +8,7 @@
 // whose copy of the range throws std::bad_alloc (nothing taken), and a
 // retry with a new range that throws before it takes that range.
 #define XBUFFER_SYNC_CHECKS 1
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer_shared_publisher.hpp"
 #include "validation_global_new_failure.hpp"
 

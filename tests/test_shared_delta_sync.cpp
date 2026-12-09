@@ -16,6 +16,7 @@
 // Built with XBUFFER_FORCE_FULL_CHECK=0 so admit is the real admit path. No
 // exception of its own: also built as test_shared_delta_sync_noexc.
 #define XBUFFER_FORCE_FULL_CHECK 0
+#include "le_bytes.hpp"
 #include "fuzz/shared_delta_model.hpp"
 
 #include <cstdio>
@@ -45,7 +46,7 @@ void expect(const xo::XStatus& r, XErrc code, const char* what, int step) {
     }
 }
 
-std::string u32(std::uint32_t v) { return std::string(reinterpret_cast<const char*>(&v), 4); }
+std::string u32(std::uint32_t v) { return xbuffer_test::le_bytes(v); }
 std::string section(unsigned table, unsigned kind, std::uint32_t count) { return u32(count << 8 | table << 2 | kind); }
 // The head record's whole body.
 std::string root(const Head& h) {
@@ -58,7 +59,7 @@ std::string next_delta(const Replica& r, std::string_view sections, const Head& 
     return std::string("XS\x02\x00", 4) + u32(r.cur.version() + 1) + root(h) + std::string(sections);
 }
 std::string key_head(std::uint64_t stream, std::uint32_t version) {
-    return std::string("XS\x02\x01", 4) + u32(version) + std::string(reinterpret_cast<const char*>(&stream), 8) + root(Head{});
+    return std::string("XS\x02\x01", 4) + u32(version) + xbuffer_test::le_bytes(stream) + root(Head{});
 }
 // Unit u's whole body and the change body of the members in mask.
 std::string whole(const Unit& u) {

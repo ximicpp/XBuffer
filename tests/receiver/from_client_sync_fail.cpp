@@ -1,4 +1,5 @@
 // Must not compile: shared deltas are not read from a client's uplink.
+#include "../support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../../xbuffer_receiver.hpp"
 using namespace xbuffer;
 

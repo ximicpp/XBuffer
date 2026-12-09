@@ -1,11 +1,10 @@
-// The entries of delta sync and the publisher that are not templates. Delta
-// sync's behave the same on every host (a big-endian one included,
-// XBUFFER_PORTABLE=1): they never depend on whether contrib/portable is
-// included (the template entries refuse without it there:
-// tests/big_endian/refusal_fail.cpp). key_delta_into and try_key_delta_into
-// of an empty baseline report invalid_state, and touch(p, bytes) and
-// stop_delta_tracking change no byte. XSyncPublisher::begin_tick refuses on a
-// big-endian host and starts a tick on a little-endian one.
+// The entries of delta sync and the publisher that are not templates behave
+// the same on every host (a big-endian one included, XBUFFER_PORTABLE=1):
+// they never depend on whether contrib/portable is included (the template
+// entries refuse without it there: tests/big_endian/refusal_fail.cpp).
+// key_delta_into and try_key_delta_into of an empty baseline report
+// invalid_state, touch(p, bytes) and stop_delta_tracking change no byte, and
+// XSyncPublisher::begin_tick starts a tick.
 #include "../xbuffer_shared_publisher.hpp"
 
 #include <cstdint>
@@ -59,17 +58,16 @@ int main() {
     bool refused = false;
     try {
         publisher.begin_tick(1);
-    } catch (const XException& e) {
-        refused = e.code() == XErrc::invalid_state &&
-                  std::string(e.what()).find("little-endian only") != std::string::npos;
+    } catch (const XException&) {
+        refused = true;
     }
-    need(refused == bool(XBUFFER_DETAIL_BIG_ENDIAN), "begin_tick: refused exactly on a big-endian host");
+    need(!refused && publisher.tick() == 1, "begin_tick: a first tick");
 #endif
     if (failures) {
         std::fprintf(stderr, "test_big_endian_refusals: %d failure(s)\n", failures);
         return 1;
     }
-    std::puts(XBUFFER_DETAIL_BIG_ENDIAN ? "test_big_endian_refusals: big-endian host, entries and refusal ok"
+    std::puts(XBUFFER_DETAIL_BIG_ENDIAN ? "test_big_endian_refusals: big-endian host, entries ok"
                                         : "test_big_endian_refusals: little-endian host, entries ok");
     return 0;
 }

@@ -20,6 +20,7 @@
 #include "../contrib/trading/xbuffer_fixed_message.hpp"
 #include "../xbuffer_schema_names.hpp"
 #include "../xbuffer_shared_delta.hpp"
+#include "support/le_bytes.hpp"
 
 #include <array>
 #include <cstdint>
@@ -381,7 +382,6 @@ void fixed_message_and_shared_delta() {
     CHECK(v.record != nullptr);
     if (v.record) CHECK(v.record->hp && *v.record->hp == 30 && !v.record->stat);
 
-#if !XBUFFER_DETAIL_BIG_ENDIAN   // shared deltas are little-endian only
     // A shared-delta record body: the optionals are plain members.
     xopt::Tick a{};
     a.id = 5;
@@ -390,6 +390,12 @@ void fixed_message_and_shared_delta() {
     char body[128];
     char* end = xs::XRecordBody<xopt::Tick>::put_whole(body, a);
     CHECK(xs::XRecordBody<xopt::Tick>::check_whole(body, end) == end);
+    {
+        // Little-endian on every host, the optionals' values too.
+        const auto at = [&](const void* f) { return body + (static_cast<const char*>(f) - reinterpret_cast<const char*>(&a)); };
+        CHECK(std::string(at(&*a.hp), 4) == xbuffer_test::le_bytes(std::int32_t(4)));
+        CHECK(std::string(at(&a.stat->mp), 4) == xbuffer_test::le_bytes(std::int32_t(8)));
+    }
     xopt::Tick b{};
     CHECK(xs::XRecordBody<xopt::Tick>::apply_whole(body, b) == end);
     CHECK(std::memcmp(&a, &b, sizeof a) == 0 && b.stat->mp == 8);
@@ -400,7 +406,6 @@ void fixed_message_and_shared_delta() {
     CHECK(xs::XRecordBody<xopt::Tick>::check_change(body, end) == end);
     CHECK(xs::XRecordBody<xopt::Tick>::apply_change(body, c) == end);
     CHECK(c.hp && *c.hp == 4 && c.id == 0 && !c.stat);
-#endif
 }
 
 void family() {

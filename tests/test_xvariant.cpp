@@ -27,6 +27,7 @@
 #include "../contrib/trading/xbuffer_fixed_message.hpp"
 #include "../xbuffer_schema_names.hpp"
 #include "../xbuffer_shared_delta.hpp"
+#include "support/le_bytes.hpp"
 
 #include <array>
 #include <cstdint>
@@ -409,7 +410,6 @@ void fixed_message_and_shared_delta() {
     CHECK(u.record != nullptr);
     if (u.record) CHECK(u.record->ev.unknown());
 
-#if !XBUFFER_DETAIL_BIG_ENDIAN   // shared deltas are little-endian only
     // A shared-delta record body: the variant is one plain member.
     xvar::Tick a{};
     a.id = 5;
@@ -417,6 +417,12 @@ void fixed_message_and_shared_delta() {
     char body[128];
     char* end = xs::XRecordBody<xvar::Tick>::put_whole(body, a);
     CHECK(xs::XRecordBody<xvar::Tick>::check_whole(body, end) == end);
+    {
+        // Little-endian on every host, the held alternative's value too.
+        const auto at = [&](const void* f) { return body + (static_cast<const char*>(f) - reinterpret_cast<const char*>(&a)); };
+        CHECK(std::string(at(&a.id), 4) == xbuffer_test::le_bytes(std::uint32_t(5)));
+        CHECK(std::string(at(a.ev.get_if<Heal>()), 8) == xbuffer_test::le_bytes(std::int64_t(4)));
+    }
     xvar::Tick b{};
     CHECK(xs::XRecordBody<xvar::Tick>::apply_whole(body, b) == end);
     CHECK(std::memcmp(&a, &b, sizeof a) == 0 && b.ev.get_if<Heal>()->amount == 4);
@@ -427,7 +433,6 @@ void fixed_message_and_shared_delta() {
     CHECK(xs::XRecordBody<xvar::Tick>::check_change(body, end) == end);
     CHECK(xs::XRecordBody<xvar::Tick>::apply_change(body, c) == end);
     CHECK(c.ev.get_if<Heal>() && c.ev.get_if<Heal>()->amount == 4 && c.id == 0);
-#endif
 }
 
 // A newer writer appends an alternative (Buff) into the room the older
