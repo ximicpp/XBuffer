@@ -44,24 +44,10 @@ else()
     set(XBUFFER_TESTS_BIG_ENDIAN OFF)
 endif()
 set(XBUFFER_LITTLE_ENDIAN_ONLY_TESTS
-    test_public_headers_warnings
-    test_public_surface
     test_save_compact
-    test_schema_family_xs
-    test_shared_delta
-    test_shared_delta_format
-    test_shared_delta_publisher
-    test_shared_delta_publisher_abandon
-    test_shared_delta_publisher_errors
-    test_shared_delta_scratch
-    test_shared_delta_slots
-    test_shared_delta_sync
     test_v2_fuzz
     test_v2_golden
-    fuzz_schema_family
-    fuzz_shared_delta
     fuzz_v2_wire
-    receiver_from_client_sync_fail
 )
 
 # Sets result to TRUE (and lists target_name) when source_name is not built here.
@@ -285,12 +271,9 @@ if(XBUFFER_TESTS_BIG_ENDIAN)
             COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target ${name} --config $<CONFIG>)
         if(index STREQUAL "0")
             set_tests_properties(${name} PROPERTIES LABELS "reflection")
-        elseif(index LESS 3)
-            set_tests_properties(${name} PROPERTIES LABELS "reflection"
-                PASS_REGULAR_EXPRESSION "static(_assert| assertion) failed[^\n]*need[^\n]*contrib/portable")
         else()
             set_tests_properties(${name} PROPERTIES LABELS "reflection"
-                PASS_REGULAR_EXPRESSION "static(_assert| assertion) failed[^\n]*little-endian only")
+                PASS_REGULAR_EXPRESSION "static(_assert| assertion) failed[^\n]*need[^\n]*contrib/portable")
         endif()
     endforeach()
 endif()

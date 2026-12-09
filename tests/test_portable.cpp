@@ -119,6 +119,14 @@ XBUFFER_RECORD(pt::Plain, a, text, blob)
 XBUFFER_REGISTER_SCHEMA_NAME(pt::Root, "test.portable.root")
 XBUFFER_REGISTER_SCHEMA_NAME(pt::Plain, "test.portable.plain")
 
+// A slice of a record that cuts a multi-byte value is refused (the shared
+// delta's big-endian reversal checks each of its slices with this).
+using ScalarsCodec = xbuffer::detail::portable_codec<pt::Scalars>;
+static_assert(ScalarsCodec::slice_is_whole(0, sizeof(pt::Scalars)));
+static_assert(ScalarsCodec::slice_is_whole(offsetof(pt::Scalars, u16), offsetof(pt::Scalars, u64) - offsetof(pt::Scalars, u16)));
+static_assert(!ScalarsCodec::slice_is_whole(offsetof(pt::Scalars, u16) + 1, offsetof(pt::Scalars, u64) - offsetof(pt::Scalars, u16) - 1));
+static_assert(!ScalarsCodec::slice_is_whole(offsetof(pt::Scalars, u32), offsetof(pt::Scalars, u64) - offsetof(pt::Scalars, u32) + 2));
+
 namespace {
 using Bytes = std::vector<std::byte>;
 

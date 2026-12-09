@@ -7,6 +7,8 @@
 // Built with XBUFFER_FORCE_FULL_CHECK=0 so admit is the real admit path. No
 // exception of its own: also built as test_shared_delta_format_noexc.
 #define XBUFFER_FORCE_FULL_CHECK 0
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
+#include "le_bytes.hpp"
 #include "../xbuffer_receiver.hpp"
 
 #include <array>
@@ -66,9 +68,7 @@ void same_bytes(std::string_view got, std::string_view want, const char* what) {
 void check_fixed_change_masks() {
     using Body = xs::XRecordBody<sdf::FixedChange>;
     const sdf::FixedChange value{1, 2, 3, 4, 5, 6};
-    const auto bytes_of = [](const auto& field) {
-        return std::string_view(reinterpret_cast<const char*>(&field), sizeof(field));
-    };
+    const auto bytes_of = [](const auto& field) { return xbuffer_test::le_bytes(field); };
     const std::array fields{bytes_of(value.id), bytes_of(value.flags), bytes_of(value.owner),
                             bytes_of(value.first), bytes_of(value.second), bytes_of(value.third)};
     for (unsigned mask = 1; mask < (1u << fields.size()); ++mask) {

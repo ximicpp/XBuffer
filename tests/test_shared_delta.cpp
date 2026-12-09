@@ -16,6 +16,8 @@
 // of a message (head, root, sections; ops copied, under another id, up to N
 // bytes, in reserved room; encoded in place). No try/catch: also built as
 // test_shared_delta_noexc.
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
+#include "le_bytes.hpp"
 #include "xbuffer.hpp"
 #include "xbuffer_shared_delta.hpp"
 
@@ -299,19 +301,19 @@ void writer() {
         if (m.finish() != msg.size()) fail("writer length", -1);
     }
     std::string want("XS\x02\x01", 4);
-    auto u32 = [&](std::uint32_t v) { want.append(reinterpret_cast<const char*>(&v), 4); };
+    auto u32 = [&](std::uint32_t v) { want += xbuffer_test::le_bytes(v); };
     auto bytes = [&](const void* p, std::size_t n) { want.append(static_cast<const char*>(p), n); };
-    auto inner = [&](const sdt::Inner& x) { bytes(&x.a, 4); bytes(&x.f, 1); bytes(&x.b, 8); };   // plain runs, no padding
+    auto inner = [&](const sdt::Inner& x) { want += xbuffer_test::le_bytes(x.a); bytes(&x.f, 1); want += xbuffer_test::le_bytes(x.b); };   // plain runs, no padding
     u32(42);
     const std::uint64_t stream = 0x1122334455667788ull;
-    bytes(&stream, 8);
+    want += xbuffer_test::le_bytes(stream);
     inner(root);
     u32(2u << 8 | 1u << 2 | xs::leave); u32(5); u32(6);
     u32(2u << 8 | 2u << 2 | xs::enter); u32(100); inner(e1); u32(9); inner(e2);
     u32(2u << 8 | 2u << 2 | xs::change); u32(11); inner(e1); u32(12); inner(e2);
     u32(1u << 8 | 4u << 2 | xs::enter); u32(77); inner(e2);
     u32(2u << 8 | 4u << 2 | xs::change);
-    u32(78); want += char(0x05); bytes(&e1.a, 4); bytes(&e1.b, 8);   // a and b differ from zero, f does not (mask u8)
+    u32(78); want += char(0x05); want += xbuffer_test::le_bytes(e1.a); want += xbuffer_test::le_bytes(e1.b);   // a and b differ from zero, f does not (mask u8)
     u32(81); want += char(0x02); want += char(e2.f);
     if (msg.view() != want) fail("writer bytes", -1);
     if (!xs::is_key(msg.view())) fail("is_key on the writer's key", -1);

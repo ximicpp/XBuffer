@@ -30,6 +30,7 @@
 // without them. With XBUFFER_SYNC_CHECKS (on without NDEBUG) contract 2 is
 // verified every tick.
 #define XBUFFER_FORCE_FULL_CHECK 0
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer_receiver.hpp"
 #include "xbuffer_shared_publisher.hpp"
 #if !XBUFFER_NO_EXCEPTIONS

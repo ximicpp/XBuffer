@@ -49,12 +49,37 @@ namespace xbuffer::xsync {
     enum XSyncKind : std::uint8_t { enter = 0, change = 1, leave = 2 };
 
     namespace sd_detail {
+        // Integers of a message are little-endian: a big-endian host
+        // reverses them here, and a record's bytes through
+        // portable_codec<R>::reverse_slice (wire_order, contrib/portable).
+        template <class M> XBUFFER_DETAIL_INLINE M le(M v) noexcept {
+            if constexpr (sizeof(M) == 2) return M(std::uint16_t(std::uint16_t(v) >> 8 | std::uint16_t(v) << 8));
+            else if constexpr (sizeof(M) == 4) return M(::xbuffer::detail::byteswap32(std::uint32_t(v)));
+            else if constexpr (sizeof(M) == 8) return M(::xbuffer::detail::byteswap64(std::uint64_t(v)));
+            else return v;
+        }
         template <class M> XBUFFER_DETAIL_INLINE M load(const char* p) noexcept {
             M v;
             std::memcpy(&v, p, sizeof v);
+            if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) v = le(v);
             return v;
         }
-        template <class M> XBUFFER_DETAIL_INLINE void store(char* p, M v) noexcept { std::memcpy(p, &v, sizeof v); }
+        template <class M> XBUFFER_DETAIL_INLINE void store(char* p, M v) noexcept {
+            if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) v = le(v);
+            std::memcpy(p, &v, sizeof v);
+        }
+        // Bytes [At, At + Len) of a record of R, at p: their multi-byte
+        // values reversed (between host order and the message's). The slice
+        // may not cut a value (checked at compile time).
+        template <class R, std::size_t At, std::size_t Len> XBUFFER_DETAIL_INLINE void wire_order(char* p) noexcept {
+            static_assert(::xbuffer::detail::portable_codec<R>::slice_is_whole(At, Len),
+                          "XBuffer: a slice of a record cuts a multi-byte value (big-endian shared delta)");
+            ::xbuffer::detail::portable_codec<R>::reverse_slice(p, At, Len);
+        }
+        // n elements of E at p, each reversed.
+        template <class E> XBUFFER_DETAIL_INLINE void wire_order_each(char* p, std::size_t n) noexcept {
+            for (std::size_t e = 0; e < n; ++e) wire_order<E, 0, sizeof(E)>(p + e * sizeof(E));
+        }
 
         // n bytes from s to d. Up to 32 bytes it moves 32 (kSyncSlack past n on
         // both sides); up to 64 two overlapping 32-byte copies within [0, n), no
@@ -334,6 +359,7 @@ namespace xbuffer::xsync {
                 const std::size_t b = c.size() * sizeof(typename C::value_type);
                 store<std::uint32_t>(d, std::uint32_t(c.size()));
                 if (b) std::memcpy(d + 4, c.data(), b);
+                if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) wire_order_each<typename C::value_type>(d + 4, c.size());
                 return d + 4 + b;
             }
         }
@@ -347,6 +373,7 @@ namespace xbuffer::xsync {
             } else {
                 using E = typename C::value_type;
                 c.assign_bytes(p, n);   // the wire's bytes need not be aligned for E: no E* to them
+                if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) wire_order_each<E>(reinterpret_cast<char*>(c.data()), n);
                 return p + std::size_t(n) * sizeof(E);
             }
         }
@@ -420,11 +447,19 @@ namespace xbuffer::xsync {
                     } else {
                         std::memcpy(d, s, sizeof(T));
                     }
+                    if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) wire_order<T, 0, sizeof(T)>(d);
                     return d + sizeof(T);
                 } else {
+                    if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
+                        [&]<std::size_t... K>(std::index_sequence<K...>) XBUFFER_DETAIL_LAMBDA_INLINE {
+                            ((std::memcpy(d, s + I::runs[K].at, I::runs[K].len),
+                              wire_order<T, I::runs[K].at, I::runs[K].len>(d), d += I::runs[K].len), ...);
+                        }(std::make_index_sequence<I::run_count>{});
+                    } else {
                     [&]<std::size_t... K>(std::index_sequence<K...>) XBUFFER_DETAIL_LAMBDA_INLINE {
                         ((std::memcpy(d, s + I::runs[K].at, I::runs[K].len), d += I::runs[K].len), ...);
                     }(std::make_index_sequence<I::run_count>{});
+                    }
                     if constexpr (C > 0) {
                         char* const cm = d;
                         d += sizeof(CMask);
@@ -445,11 +480,19 @@ namespace xbuffer::xsync {
                 auto* d = reinterpret_cast<char*>(&r);
                 if constexpr (flat) {
                     std::memcpy(d, p, sizeof(T));
+                    if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) wire_order<T, 0, sizeof(T)>(d);
                     return p + sizeof(T);
                 } else {
+                    if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
+                        [&]<std::size_t... K>(std::index_sequence<K...>) XBUFFER_DETAIL_LAMBDA_INLINE {
+                            ((std::memcpy(d + I::runs[K].at, p, I::runs[K].len),
+                              wire_order<T, I::runs[K].at, I::runs[K].len>(d + I::runs[K].at), p += I::runs[K].len), ...);
+                        }(std::make_index_sequence<I::run_count>{});
+                    } else {
                     [&]<std::size_t... K>(std::index_sequence<K...>) XBUFFER_DETAIL_LAMBDA_INLINE {
                         ((std::memcpy(d + I::runs[K].at, p, I::runs[K].len), p += I::runs[K].len), ...);
                     }(std::make_index_sequence<I::run_count>{});
+                    }
                     if constexpr (C > 0) {
                         const CMask m = load<CMask>(p);
                         p += sizeof(CMask);
@@ -708,7 +751,7 @@ namespace xbuffer::xsync {
     /// (put_whole_op and friends); XSyncWriter can also encode in place.
     template <class T>
     struct XRecordBody {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(T);
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         using whole_body = sd_detail::Whole<T>;
         static constexpr std::size_t container_count = whole_body::C;
         /// No containers: diff() and put_diff apply.
@@ -782,6 +825,9 @@ namespace xbuffer::xsync {
         /// members ignored) of r at d (change_room(r, mask) writable bytes);
         /// returns its end.
         XBUFFER_DETAIL_INLINE static char* put_change(char* d, const T& r, std::uint64_t mask) noexcept {
+#if XBUFFER_DETAIL_BIG_ENDIAN
+            return put_change_be(d, r, mask);
+#endif
             using M = members;
             if constexpr (in_family) mask = numbered_mask(mask);
             mask &= M::all;
@@ -831,6 +877,9 @@ namespace xbuffer::xsync {
         /// takes them. The end, or nullptr when nothing differs (prev
         /// unchanged).
         XBUFFER_DETAIL_INLINE static char* put_diff(char* d, const T& now, T& prev) noexcept requires plain {
+#if XBUFFER_DETAIL_BIG_ENDIAN
+            return put_diff_be(d, now, prev);
+#endif
             using M = members;
             char* const md = d;
             d += sizeof(typename M::Mask);
@@ -852,6 +901,9 @@ namespace xbuffer::xsync {
         /// Sets the members the change body at p names (checked, or the
         /// sender's); returns the body's end.
         XBUFFER_DETAIL_INLINE static const char* apply_change(const char* p, T& r) {
+#if XBUFFER_DETAIL_BIG_ENDIAN
+            return apply_change_be(p, r);
+#endif
             using M = members;
             const std::uint64_t mask = sd_detail::load<typename M::Mask>(p);
             p += sizeof(typename M::Mask);
@@ -912,6 +964,80 @@ namespace xbuffer::xsync {
     private:
         template <std::size_t K> using member_t = typename members::template type<K>;
         template <std::size_t K> static constexpr std::size_t member_off = members::template offset<K>;
+
+#if XBUFFER_DETAIL_BIG_ENDIAN
+        // ---- big-endian host: change bodies read and write a little-endian
+        // copy of the record's plain bytes (T's own layout throughout, so a
+        // later version's field over adjacent spare members of the first
+        // goes whole) ----
+        // A copy of r with its plain values reversed (heads as they are).
+        struct WireCopy {
+            alignas(T) char bytes[sizeof(T)];
+            explicit WireCopy(const T& r) noexcept {
+                std::memcpy(bytes, static_cast<const void*>(&r), sizeof(T));
+                sd_detail::wire_order<T, 0, sizeof(T)>(bytes);
+            }
+            // Its plain bytes, back in host order, into r (heads stay r's).
+            void store_plain(T& r) noexcept {
+                sd_detail::wire_order<T, 0, sizeof(T)>(bytes);
+                auto* d = reinterpret_cast<char*>(&r);
+                for (const auto& run : sd_detail::Info<T>::runs) std::memcpy(d + run.at, bytes + run.at, run.len);
+            }
+        };
+        static char* put_change_be(char* d, const T& r, std::uint64_t mask) noexcept {
+            using M = members;
+            if constexpr (in_family) mask = numbered_mask(mask);
+            mask &= M::all;
+            sd_detail::store<typename M::Mask>(d, typename M::Mask(mask));
+            d += sizeof(typename M::Mask);
+            const WireCopy wire(r);
+            const char* s = wire.bytes;
+            [&]<std::size_t... G>(std::index_sequence<G...>) {
+                (put_plain_group<G>(d, s, mask), ...);
+            }(std::make_index_sequence<M::plain_group_count>{});
+            if constexpr (M::container_mask != 0) {
+                for (std::uint64_t m = mask & M::container_mask; m; m &= m - 1)
+                    M::container_member(unsigned(std::countr_zero(m)), [&]<std::size_t K>() { d = put_member<K>(d, r); });
+            }
+            return d;
+        }
+        static const char* apply_change_be(const char* p, T& r) {
+            using M = members;
+            const std::uint64_t mask = sd_detail::load<typename M::Mask>(p);
+            p += sizeof(typename M::Mask);
+            WireCopy wire(r);
+            [&]<std::size_t... G>(std::index_sequence<G...>) {
+                (apply_plain_group<G>(wire.bytes, p, mask), ...);
+            }(std::make_index_sequence<M::plain_group_count>{});
+            wire.store_plain(r);
+            if constexpr (M::container_mask != 0) {
+                for (std::uint64_t m = mask & M::container_mask; m; m &= m - 1)
+                    M::container_member(unsigned(std::countr_zero(m)), [&]<std::size_t K>() { p = apply_member<K>(p, r); });
+            }
+            return p;
+        }
+        static char* put_diff_be(char* d, const T& now, T& prev) noexcept {
+            using M = members;
+            char* const md = d;
+            d += sizeof(typename M::Mask);
+            typename M::Mask mask = 0;
+            const WireCopy n(now);
+            WireCopy o(prev);
+            const char* s = n.bytes;
+            [&]<std::size_t... K>(std::index_sequence<K...>) {
+                ((std::memcmp(s + M::template offset<K>, o.bytes + M::template offset<K>, M::template size<K>) != 0
+                      ? (void)(std::memcpy(d, s + M::template offset<K>, M::template size<K>),
+                               std::memcpy(o.bytes + M::template offset<K>, s + M::template offset<K>, M::template size<K>),
+                               d += M::template size<K>, mask = typename M::Mask(mask | (typename M::Mask(1) << K)))
+                      : (void)0),
+                 ...);
+            }(std::make_index_sequence<M::N>{});
+            if (!mask) return nullptr;
+            o.store_plain(prev);
+            sd_detail::store<typename M::Mask>(md, mask);
+            return d;
+        }
+#endif
 
         // ---- a later version of a family: T's members to the first version's ----
 
@@ -1140,7 +1266,7 @@ namespace xbuffer::xsync {
 
     /// An enter op: id and the whole body of r.
     template <class T> std::size_t put_whole_op(XSyncOut& out, std::uint32_t id, const T& r) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(T);
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         char* const q = out.tail(4 + XRecordBody<T>::whole_room(r) + kSyncSlack);
         sd_detail::store<std::uint32_t>(q, id);
         const std::size_t n = std::size_t(XRecordBody<T>::put_whole(q + 4, r) - q);
@@ -1149,7 +1275,7 @@ namespace xbuffer::xsync {
     }
     /// A change op: id and the change body of the members in mask of r.
     template <class T> std::size_t put_change_op(XSyncOut& out, std::uint32_t id, const T& r, std::uint64_t mask) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(T);
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         char* const q = out.tail(4 + XRecordBody<T>::change_room(r, mask) + kSyncSlack);
         sd_detail::store<std::uint32_t>(q, id);
         const std::size_t n = std::size_t(XRecordBody<T>::put_change(q + 4, r, mask) - q);
@@ -1159,7 +1285,7 @@ namespace xbuffer::xsync {
     /// Records without containers: a change op of the members of now that
     /// differ from prev (prev takes them), or nothing (returns 0) when none do.
     template <class T> std::size_t put_diff_op(XSyncOut& out, std::uint32_t id, const T& now, T& prev) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(T);
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         char* const q = out.tail(4 + XRecordBody<T>::diff_room + kSyncSlack);
         sd_detail::store<std::uint32_t>(q, id);
         const char* const e = XRecordBody<T>::put_diff(q + 4, now, prev);
@@ -1179,13 +1305,13 @@ namespace xbuffer::xsync {
         /// A delta: the stream's next version (the receiver's cursor holds the stream).
         template <class Root>
         XSyncWriter(XSyncOut& out, const Root& root, std::uint32_t version) : out_(&out) {
-            XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(Root);
+            XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Root);
             start(out, root, version, 0, nullptr);
         }
         /// A key message of stream: every entry the receiver keeps enters.
         template <class Root>
         XSyncWriter(XSyncOut& out, const Root& root, std::uint32_t version, std::uint64_t stream) : out_(&out) {
-            XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(Root);
+            XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Root);
             start(out, root, version, kFlagKey, &stream);
         }
         XSyncWriter(const XSyncWriter&) = delete;

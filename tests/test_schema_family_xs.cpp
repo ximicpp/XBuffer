@@ -21,6 +21,7 @@
 // XBUFFER_FORCE_FULL_CHECK=0 so admit is the real admit path. No exception
 // of its own: also built as test_schema_family_xs_noexc.
 #define XBUFFER_FORCE_FULL_CHECK 0
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer_receiver.hpp"
 #include "../xbuffer_shared_delta.hpp"
 

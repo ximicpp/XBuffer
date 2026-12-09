@@ -363,14 +363,14 @@ public:
     /// load_verified<T> accepts.
     template <XCheck C = default_mutable_check<L>, class Target>
     [[nodiscard]] XStatus apply_sync(std::span<const std::byte> msg, xsync::XSyncCursor& cursor, Target& target) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(Target);
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Target);
         using Access = xsync::sd_detail::SyncAccess;
         return sync_apply<C>(msg, Access::state(cursor), target, Access::scratch(cursor));
     }
 
     template <XCheck C = default_mutable_check<L>, class Target>
     [[nodiscard]] XStatus apply_sync(std::string_view msg, xsync::XSyncCursor& cursor, Target& target) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(Target);
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Target);
         return apply_sync<C>(detail::as_wire(msg), cursor, target);
     }
 

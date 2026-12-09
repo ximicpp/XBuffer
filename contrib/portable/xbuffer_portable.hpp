@@ -43,14 +43,14 @@
 // them. What it lets through is checked again by the core receive that
 // follows, on host-order bytes.
 //
-// Delta sync takes its conversions from this header too
-// (xbuffer::detail::portable_codec, at the end): delta bytes are
-// little-endian on every host, and a big-endian host converts an image
-// before it computes or applies an image delta. So on a big-endian host this
-// header comes before any XBuffer header (it includes the library itself);
-// the core refuses delta calls at compile time without it. Shared deltas and
-// the publisher are not available on big-endian hosts. A big-endian sender's
-// full-image emission is dense or compact.
+// Delta sync, shared deltas and the publisher take their conversions from
+// this header too (xbuffer::detail::portable_codec, at the end): their bytes
+// are little-endian on every host, and a big-endian host converts an image
+// before it computes or applies an image delta, and each record's bytes as
+// it writes or reads a shared delta. So on a big-endian host this header
+// comes before any XBuffer header (it includes the library itself); the
+// core refuses those calls at compile time without it. A big-endian
+// sender's full-image emission is dense or compact.
 
 #if !defined(XBUFFER_DETAIL_PORTABLE_CODEC)
 #  if defined(XBUFFER_DETAIL_BIG_ENDIAN) && XBUFFER_DETAIL_BIG_ENDIAN
@@ -62,6 +62,8 @@
 #include "xbuffer.hpp"
 #include "xbuffer_handshake.hpp"
 
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -425,6 +427,160 @@ namespace xbuffer::portable {
             return {};
         }
 
+        // ---- A record's bytes (shared deltas) ------------------------------
+
+        // The multi-byte values of a record of T, by offset: scalars and
+        // enums of 2, 4 or 8 bytes, in arrays, nested records and XOptional
+        // values. A shared delta carries container heads only through
+        // container operations, so they are left out, as are spare bytes; an
+        // XVariant is one plain member whose held alternative decides what
+        // to reverse (SliceVariant).
+        struct SliceScalar {
+            std::uint32_t at;
+            std::uint32_t size;
+        };
+        template <class T>
+        constexpr void collect_slice_scalars(SliceScalar* out, std::size_t& n, std::size_t base) {
+            using C = std::remove_cv_t<T>;
+            if constexpr (!needs_reverse<C>()) {
+                static_cast<void>(out);
+                static_cast<void>(base);
+            } else if constexpr (std::is_enum_v<C> || fixed_size_scalar<C>) {
+                if (out) out[n] = {static_cast<std::uint32_t>(base), static_cast<std::uint32_t>(sizeof(C))};
+                ++n;
+            } else if constexpr (std::is_array_v<C>) {
+                using E = std::remove_extent_t<C>;
+                for (std::size_t i = 0; i < std::extent_v<C>; ++i) collect_slice_scalars<E>(out, n, base + i * sizeof(E));
+            } else if constexpr (is_fixed_string_v<C> || is_fixed_vector_v<C> || is_fixed_flat_set_v<C> ||
+                                 is_fixed_flat_map_v<C> || is_xvariant_v<C>) {
+                // A head (written through container operations) or an
+                // XVariant (collect_slice_variants): no scalars of its own.
+                static_cast<void>(out);
+                static_cast<void>(base);
+            } else {
+                [&]<std::size_t... I>(std::index_sequence<I...>) {
+                    (collect_slice_scalars<schema::member_type_t<C, I>>(out, n, base + schema::member_t<C, I>::offset), ...);
+                }(std::make_index_sequence<schema::member_count_v<C>>{});
+            }
+        }
+
+        template <class T>
+        void reverse_slice(char* p, std::size_t at, std::size_t len) noexcept;
+
+        // An XVariant of a record, by offset, with the reversal of the
+        // alternative it holds (the index byte at storage_size, the same in
+        // either order; an empty or unknown index leaves the bytes).
+        struct SliceVariant {
+            std::uint32_t at;
+            std::uint32_t size;
+            void (*reverse)(char* p) noexcept;
+        };
+        template <class V, class... As>
+        void reverse_held(char* p, variant_detail::list<As...>*) noexcept {
+            const auto index = static_cast<std::uint8_t>(p[V::storage_size]);
+            std::size_t position = 0;
+            auto visit = [&]<class A>(A*) {
+                if constexpr (!is_xvariant_spare_v<A>) {
+                    ++position;
+                    if (position == index) reverse_slice<A>(p, 0, sizeof(A));
+                }
+            };
+            (visit(static_cast<As*>(nullptr)), ...);
+        }
+        template <class V>
+        void reverse_variant_slice(char* p) noexcept {
+            reverse_held<V>(p, static_cast<typename V::alternatives*>(nullptr));
+        }
+        template <class T>
+        constexpr void collect_slice_variants(SliceVariant* out, std::size_t& n, std::size_t base) {
+            using C = std::remove_cv_t<T>;
+            if constexpr (!needs_reverse<C>() || std::is_enum_v<C> || fixed_size_scalar<C> || is_fixed_string_v<C> ||
+                          is_fixed_vector_v<C> || is_fixed_flat_set_v<C> || is_fixed_flat_map_v<C>) {
+                static_cast<void>(out);
+                static_cast<void>(base);
+            } else if constexpr (is_xvariant_v<C>) {
+                if (out) out[n] = {static_cast<std::uint32_t>(base), static_cast<std::uint32_t>(sizeof(C)), &reverse_variant_slice<C>};
+                ++n;
+            } else if constexpr (std::is_array_v<C>) {
+                using E = std::remove_extent_t<C>;
+                for (std::size_t i = 0; i < std::extent_v<C>; ++i) collect_slice_variants<E>(out, n, base + i * sizeof(E));
+            } else {
+                [&]<std::size_t... I>(std::index_sequence<I...>) {
+                    (collect_slice_variants<schema::member_type_t<C, I>>(out, n, base + schema::member_t<C, I>::offset), ...);
+                }(std::make_index_sequence<schema::member_count_v<C>>{});
+            }
+        }
+        template <class T>
+        inline constexpr std::size_t slice_variant_count = [] {
+            std::size_t n = 0;
+            collect_slice_variants<T>(nullptr, n, 0);
+            return n;
+        }();
+        template <class T>
+        inline constexpr auto slice_variants = [] {
+            std::array<SliceVariant, slice_variant_count<T>> a{};
+            std::size_t n = 0;
+            collect_slice_variants<T>(a.data(), n, 0);
+            return a;
+        }();
+        template <class T>
+        inline constexpr std::size_t slice_scalar_count = [] {
+            std::size_t n = 0;
+            collect_slice_scalars<T>(nullptr, n, 0);
+            return n;
+        }();
+        template <class T>
+        inline constexpr auto slice_scalars = [] {
+            std::array<SliceScalar, slice_scalar_count<T>> a{};
+            std::size_t n = 0;
+            collect_slice_scalars<T>(a.data(), n, 0);
+            std::sort(a.begin(), a.end(), [](const SliceScalar& x, const SliceScalar& y) { return x.at < y.at; });
+            return a;
+        }();
+
+        // Bytes [at, at + len) of a record of T, at p: each multi-byte value
+        // and XVariant that lies in them reversed in place (the same either
+        // way).
+        template <class T>
+        void reverse_slice(char* p, std::size_t at, std::size_t len) noexcept {
+            for (const SliceVariant& v : slice_variants<T>)
+                if (v.at >= at && v.at + v.size <= at + len) v.reverse(p + (v.at - at));
+            constexpr auto& scalars = slice_scalars<T>;
+            if constexpr (scalars.size() != 0) {
+                const SliceScalar* s = std::lower_bound(scalars.begin(), scalars.end(), at,
+                                                        [](const SliceScalar& x, std::size_t a) { return x.at < a; });
+                auto* const b = reinterpret_cast<std::byte*>(p);
+                for (; s != scalars.end() && s->at + s->size <= at + len; ++s) {
+                    std::byte* const q = b + (s->at - at);
+                    switch (s->size) {
+                    case 2: reverse_bytes<2>(q); break;
+                    case 4: reverse_bytes<4>(q); break;
+                    default: reverse_bytes<8>(q); break;
+                    }
+                }
+            } else {
+                static_cast<void>(p);
+                static_cast<void>(at);
+                static_cast<void>(len);
+            }
+        }
+
+        // True when every multi-byte value and XVariant of T lies wholly
+        // inside bytes [at, at + len) or wholly outside them: reverse_slice
+        // reverses only those inside, so a cut one would go out in swapped
+        // halves.
+        constexpr bool slice_cuts(std::size_t v_at, std::size_t v_size, std::size_t at, std::size_t len) noexcept {
+            return v_at < at + len && at < v_at + v_size && (v_at < at || v_at + v_size > at + len);
+        }
+        template <class T>
+        constexpr bool slice_is_whole(std::size_t at, std::size_t len) noexcept {
+            for (const SliceScalar& s : slice_scalars<T>)
+                if (slice_cuts(s.at, s.size, at, len)) return false;
+            for (const SliceVariant& v : slice_variants<T>)
+                if (slice_cuts(v.at, v.size, at, len)) return false;
+            return true;
+        }
+
         inline std::span<std::byte> bytes_of(std::string& s) noexcept {
             return {reinterpret_cast<std::byte*>(s.data()), s.size()};
         }
@@ -691,13 +847,20 @@ namespace xbuffer::portable {
 
 namespace xbuffer::detail {
 
-    // The conversions delta sync makes on a big-endian host (declared by the
-    // core, xbuffer_delta.hpp): a whole image of T to little-endian and back
-    // (the image checked as portable::to_host checks a wire).
+    // The conversions delta sync, shared deltas and the publisher make on a
+    // big-endian host (declared by the core, xbuffer_delta.hpp): a whole
+    // image of T to little-endian and back (the image checked as
+    // portable::to_host checks a wire), and a slice of a record's bytes.
     template <class T>
     struct portable_codec {
         static XStatus to_wire(std::span<std::byte> image) { return portable::to_wire<T>(image); }
         static XStatus to_host(std::span<std::byte> image) { return portable::to_host<T>(image); }
+        static void reverse_slice(char* p, std::size_t at, std::size_t len) noexcept {
+            portable::detail::reverse_slice<T>(p, at, len);
+        }
+        static constexpr bool slice_is_whole(std::size_t at, std::size_t len) noexcept {
+            return portable::detail::slice_is_whole<T>(at, len);
+        }
     };
 
 } // namespace xbuffer::detail

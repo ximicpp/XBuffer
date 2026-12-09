@@ -11,6 +11,7 @@
 #ifndef XBUFFER_TESTS_SHARED_DELTA_MODEL_HPP
 #define XBUFFER_TESTS_SHARED_DELTA_MODEL_HPP
 
+#include "../support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../../xbuffer_receiver.hpp"
 
 #include <algorithm>
