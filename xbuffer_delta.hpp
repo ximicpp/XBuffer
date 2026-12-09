@@ -1842,7 +1842,7 @@ namespace xbuffer {
                 std::size_t bound = XDELTA_RUN_HEADER;
                 std::uint64_t bytes = 0;
                 for (std::uint32_t k = 0; k < w; ++k) bytes += r[k].bytes;
-                bound += 10u * std::size_t(w) + bytes;
+                bound += 10u * std::size_t(w) + static_cast<std::size_t>(bytes);
                 if (bound > room) return SIZE_MAX;
                 const std::uint32_t version = b.version_ + 1u;
                 write_run_header(out, b.stream_, version);
@@ -2035,7 +2035,7 @@ namespace xbuffer {
             static vstatus write_run_frame_v(std::string& out, std::uint32_t flags, std::uint64_t stream,
                                              std::uint32_t version, std::size_t used, const char* src,
                                              std::span<const DeltaTouchRun> runs, std::uint64_t bytes) {
-                std::size_t size = XDELTA_RUN_HEADER + bytes;
+                std::size_t size = XDELTA_RUN_HEADER + static_cast<std::size_t>(bytes);
                 if (flags & XDELTA_FLAG_EXTENT)
                     size += delta_varint_size(static_cast<std::uint32_t>((used - payload_begin) / 8u));
                 if (flags & XDELTA_FLAG_DIGEST) size += 8u;
@@ -2751,14 +2751,19 @@ namespace xbuffer {
                                     if (fetch && first < check_count) XBUFFER_DETAIL_PREFETCH_WITH_MSVC(checks + first, 1);
                                 } else {
                                     for (std::uint64_t i = first; i * delta_block < at + bytes; ++i) {
-                                        std::uint64_t mask = delta_range_mask(i, at, at + bytes);
+                                        // Offsets inside [32, used): size_t on every host.
+                                        std::uint64_t mask = delta_range_mask(static_cast<std::size_t>(i),
+                                                                              static_cast<std::size_t>(at),
+                                                                              static_cast<std::size_t>(at + bytes));
                                         // The checks need only the bytes the
                                         // run changes (blocks sent whole from
                                         // stamps rewrite slack and free bytes
                                         // as they were).
                                         if (fetch) {
                                             mask &= ~delta_unchanged_words(replica, reinterpret_cast<const char*>(q),
-                                                                           at, at + bytes, i, old_used);
+                                                                           static_cast<std::size_t>(at),
+                                                                           static_cast<std::size_t>(at + bytes),
+                                                                           static_cast<std::size_t>(i), old_used);
                                             if (mask == 0) continue;
                                         }
                                         bl.add(bn, i, mask);
@@ -3443,8 +3448,9 @@ namespace xbuffer {
                                            std::uint64_t& free) noexcept {
                 std::size_t claimed = 0;
                 const bool ok = walk_free_regions(base, used, [&](std::uint64_t at, std::uint64_t bytes) noexcept {
-                    if (delta_bits_any(live, at / 8u, bytes / 8u)) return false;
-                    delta_bits_set(live, at / 8u, bytes / 8u);
+                    if (delta_bits_any(live, static_cast<std::size_t>(at / 8u), static_cast<std::size_t>(bytes / 8u)))
+                        return false;
+                    delta_bits_set(live, static_cast<std::size_t>(at / 8u), static_cast<std::size_t>(bytes / 8u));
                     ++claimed;
                     free += bytes;
                     return true;
@@ -3452,7 +3458,7 @@ namespace xbuffer {
                 (void)walk_free_regions(base, used, [&](std::uint64_t at, std::uint64_t bytes) noexcept {
                     if (claimed == 0) return false;
                     --claimed;
-                    delta_bits_clear(live, at / 8u, bytes / 8u);
+                    delta_bits_clear(live, static_cast<std::size_t>(at / 8u), static_cast<std::size_t>(bytes / 8u));
                     return true;
                 });
                 return ok;

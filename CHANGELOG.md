@@ -10,7 +10,8 @@ of this file and in the pull requests.
   is: the image never depended on the pointer width; four places that assumed a 64-bit `size_t` are
   fixed, and 32-bit targets default to a 16 MiB maximum and 4 MiB relocation steps. Linux armhf and
   MinGW i686 are checked by validation columns; Android armeabi-v7a and Windows x86 with MSVC or
-  clang-cl are unchecked and follow the same ABI rules. Big-endian hosts (IBM Z s390x) keep images in host order
+  clang-cl were checked once by hand and follow the same ABI rules (a 32-bit MSVC build no longer
+  warns in the library headers: C4293 and C4244, which failed `/WX` builds). Big-endian hosts (IBM Z s390x) keep images in host order
   and convert at the boundary with `contrib/portable/xbuffer_portable.hpp` (`portable::to_host`,
   `to_wire`, `try_load`, `try_save_verified`, `try_save_compact`, `densify`, `peek_wire_fingerprint`
   and the schema handshake): the wire stays little-endian and byte-identical to a little-endian

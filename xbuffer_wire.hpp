@@ -799,7 +799,8 @@ namespace xbuffer {
             if (cap < XBufferCore::inband_dir_cap_min || n >= cap || dir + dir_bytes > used) [[unlikely]]
                 return reject_free_blocks(who);
             auto& index = ctx.general();
-            if (!index.mark_free_disjoint(dir / 8u, (dir + dir_bytes) / 8u)) [[unlikely]] return reject_free_blocks(who);
+            if (!index.mark_free_disjoint(dir / 8u, static_cast<std::size_t>((dir + dir_bytes) / 8u))) [[unlikely]]
+                return reject_free_blocks(who);
             std::uint64_t total = 0;
             std::uint32_t previous = 0;
             for (std::uint32_t i = 0; i < cap; ++i) {
@@ -818,7 +819,8 @@ namespace xbuffer {
                 const std::size_t granules = bytes / 8u;
                 for (std::uint64_t at = head; at != 0; at = word(at)) {
                     if ((at & 7u) != 0 || at < XBufferCore::root_at || at > last || word(at + 4u) != 0 ||
-                        !index.mark_free_disjoint(at / 8u, at / 8u + granules)) [[unlikely]]
+                        !index.mark_free_disjoint(static_cast<std::size_t>(at / 8u),
+                                                  static_cast<std::size_t>(at / 8u) + granules)) [[unlikely]]
                         return reject_free_blocks(who);
                     total += bytes;
                 }

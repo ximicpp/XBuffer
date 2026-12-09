@@ -207,8 +207,9 @@ namespace xbuffer::portable {
                     const unsigned hi = (last >> 6) == word ? static_cast<unsigned>(last & 63u) : 63u;
                     const std::uint64_t mask = (hi - lo == 63u ? ~std::uint64_t(0)
                                                                : ((std::uint64_t(1) << (hi - lo + 1)) - 1)) << lo;
-                    if (claimed[word] & mask) return fail("portable: a block is reached twice or overlaps another");
-                    claimed[word] |= mask;
+                    std::uint64_t& bits = claimed[static_cast<std::size_t>(word)];
+                    if (bits & mask) return fail("portable: a block is reached twice or overlaps another");
+                    bits |= mask;
                     g = (word + 1) << 6;
                 }
                 return true;
