@@ -11,8 +11,10 @@ header/library MSIs with their cabs, checks every payload's sha256 and unpacks:
   DEST/Windows Kits/10/{Include,Lib}/<sdk ver>/...
 Each target of --targets (default both) adds its compiler, CRT and SDK libraries: x64 for
 msvc-wine-x86_64.cmake and clang-cl-x86_64.cmake, x86 for msvc-wine-x86.cmake. Running it
-again on an existing DEST adds what is missing (downloads are cached in DEST/.cache).
-Afterwards run tools/msvc-wine/case_links.py DEST (clang-cl on a case-sensitive file system).
+again on an existing DEST adds what is missing (downloads are cached in DEST/.cache; the
+SDK files are merged into the existing DEST/Windows Kits).
+Afterwards run tools/msvc-wine/case_links.py DEST (clang-cl on a case-sensitive file system),
+also after a rerun, so the new files get their aliases.
 clang-cl from Ubuntu's llvm-19 packages needs a clang-cl link to clang
 (ln -s /usr/lib/llvm-19/bin/clang /usr/local/bin/clang-cl); the real-MSVC
 toolchain (msvc-wine-x86_64.cmake) needs wine only.
@@ -94,10 +96,24 @@ for n in msis:
             fetch(by_name[cab]["url"], "sdk/" + cab, by_name[cab].get("sha256"))
     subprocess.run(["msiextract", "-C", dest, path], check=True, stdout=subprocess.DEVNULL)
 # msiextract keeps the MSI's "Program Files" prefix; the toolchain files expect
-# DEST/Windows Kits (the Visual Studio layout).
+# DEST/Windows Kits (the Visual Studio layout). On a DEST that already has one (a rerun,
+# for example to add the x86 target), merge the new tree into it file by file.
 kits = os.path.join(dest, "Program Files", "Windows Kits")
-if os.path.isdir(kits) and not os.path.exists(os.path.join(dest, "Windows Kits")):
-    shutil.move(kits, os.path.join(dest, "Windows Kits"))
+into = os.path.join(dest, "Windows Kits")
+if os.path.isdir(kits):
+    if not os.path.exists(into):
+        shutil.move(kits, into)
+    else:
+        for dp, dn, fn in os.walk(kits):
+            out = os.path.join(into, os.path.relpath(dp, kits))
+            os.makedirs(out, exist_ok=True)
+            for f in fn:
+                os.replace(os.path.join(dp, f), os.path.join(out, f))
+        shutil.rmtree(kits)
+    try:
+        os.rmdir(os.path.join(dest, "Program Files"))
+    except OSError:
+        pass
 print("done:", dest)
 print("next: python3 tools/msvc-wine/case_links.py", dest, "(lowercase aliases for clang-cl);")
 print("clang-cl: Ubuntu's clang-19 package has no clang-cl-19; link one to clang-19:")
