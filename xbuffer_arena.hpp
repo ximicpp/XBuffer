@@ -51,14 +51,15 @@
 #endif
 #include "xbuffer_virtual_memory.hpp"
 
-// Platform: 64-bit little-endian with the representation every supported ABI shares (x86-64
-// System V and Windows, AArch64 Linux, Android and Apple): 8-bit bytes, one-byte bool, IEEE
-// 754 float and double, each fixed-width scalar aligned to its size. A wire type that
-// compiles then has the same bytes everywhere. No switch turns these checks off. Type safety:
-// K0 admission (xbuffer_admission.hpp, is_byte_copy_safe_v<T>).
-static_assert(sizeof(void*) == 8 || (XBUFFER_PORTABLE && sizeof(void*) == 4),
-    "XBuffer requires a 64-bit platform (sizeof(void*) must be 8); a 32-bit host builds with "
-    "XBUFFER_PORTABLE=1 (contrib/portable/README.md)");
+// Platform: 64-bit or 32-bit little-endian with the representation every supported ABI shares
+// (x86-64 System V and Windows, AArch64 Linux, Android and Apple, ARMv7, Windows x86): 8-bit
+// bytes, one-byte bool, IEEE 754 float and double, each fixed-width scalar aligned to its size.
+// A wire type that compiles then has the same bytes everywhere; the image does not depend on
+// the pointer width. A big-endian host builds with XBUFFER_PORTABLE=1 (contrib/portable);
+// no switch turns the other checks off. Type safety: K0 admission (xbuffer_admission.hpp,
+// is_byte_copy_safe_v<T>).
+static_assert(sizeof(void*) == 8 || sizeof(void*) == 4,
+    "XBuffer requires a 64-bit or 32-bit platform (sizeof(void*) must be 8 or 4)");
 static_assert(std::endian::native == std::endian::little || XBUFFER_PORTABLE,
     "XBuffer requires a little-endian platform; a big-endian host builds with XBUFFER_PORTABLE=1 "
     "and converts at the boundary (contrib/portable/README.md)");
@@ -70,7 +71,9 @@ static_assert(std::numeric_limits<float>::is_iec559 && std::numeric_limits<doubl
     "XBuffer requires IEEE 754 float and double");
 static_assert(alignof(std::int16_t) == 2 && alignof(std::int32_t) == 4 && alignof(std::int64_t) == 8 &&
               alignof(float) == 4 && alignof(double) == 8,
-    "XBuffer requires each fixed-width scalar aligned to its size");
+    "XBuffer requires each fixed-width scalar aligned to its size; i386 System V (Linux x86-32, "
+    "Android x86) aligns 8-byte scalars to 4 unless built with -malign-double -msse2 -mfpmath=sse "
+    "(docs/BUILD_AND_PLATFORMS.md, 32-bit hosts)");
 
 namespace xbuffer {
 #if XBUFFER_USE_PMR

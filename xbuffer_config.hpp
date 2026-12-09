@@ -19,10 +19,11 @@
 #endif
 
 // ---- Platform ---------------------------------------------------------------
-// 64-bit little-endian, with the scalar representation every supported ABI
-// shares: xbuffer_arena.hpp refuses anything else at compile time. 32-bit and
-// big-endian hosts build only with XBUFFER_PORTABLE=1 (contrib/portable/README.md);
-// on a 64-bit little-endian host the switch changes nothing.
+// 64-bit or 32-bit little-endian, with the scalar representation every
+// supported ABI shares: xbuffer_arena.hpp refuses anything else at compile
+// time. Big-endian hosts build only with XBUFFER_PORTABLE=1
+// (contrib/portable/README.md); on a little-endian host the switch changes
+// nothing.
 #ifndef XBUFFER_PORTABLE
 #  define XBUFFER_PORTABLE 0
 #endif

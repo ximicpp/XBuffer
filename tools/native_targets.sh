@@ -13,9 +13,9 @@
 #   android-arm64  NDK Clang + static libc++ ($ANDROID_NDK); CTest through qemu-aarch64
 #                  by default; an ADB wrapper can run the programs on an emulator or device
 #   mingw-x64      MinGW-w64 GCC on Linux; CTest through wine
-#   mingw-i686     32-bit MinGW-w64 GCC on Linux (XBUFFER_PORTABLE); CTest through wine
+#   mingw-i686     32-bit MinGW-w64 GCC on Linux; CTest through wine
 #                  (its prefix needs the 32-bit DLLs: wine32:i386)
-#   linux-armhf    32-bit ARMv7 GCC (g++-arm-linux-gnueabihf, XBUFFER_PORTABLE), static;
+#   linux-armhf    32-bit ARMv7 GCC (g++-arm-linux-gnueabihf), static;
 #                  CTest through qemu-arm
 #   linux-s390x    64-bit big-endian IBM Z GCC (g++-s390x-linux-gnu, XBUFFER_PORTABLE), static;
 #                  CTest through qemu-s390x

@@ -93,9 +93,9 @@
 #                           (also tools/msvc-wine/case_links.py once)
 #   mingw-c++20             MinGW-w64 GCC (g++-mingw-w64-x86-64-posix) under wine
 #   mingw-i686-c++20        32-bit MinGW-w64 GCC (g++-mingw-w64-i686-posix) under wine
-#                           (wine32:i386 and a prefix made after it), XBUFFER_PORTABLE
+#                           (wine32:i386 and a prefix made after it)
 #   armhf-c++20             32-bit ARMv7 GCC (g++-arm-linux-gnueabihf), static programs under
-#                           qemu-arm, XBUFFER_PORTABLE
+#                           qemu-arm
 #   s390x-c++20             big-endian IBM Z GCC (g++-s390x-linux-gnu), static programs under
 #                           qemu-s390x, XBUFFER_PORTABLE; reads the --write-portable corpus through
 #                           contrib/portable instead of the plain one
@@ -136,8 +136,8 @@ SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit
 CLASSIC_STEPS="meta gcc asan tsan fuzz diff smoke ir p2996 p2996-ir asm demo gameserver trading"
 ASM_STRICT=0
 CLIENT_STEPS="msvc-c++20 msvc-c++23 clang-cl-c++20 mingw-c++20 ndk29-c++20 ndk30-c++20 mingw-i686-c++20 armhf-c++20 s390x-c++20"
-# The portable columns (contrib/portable/README.md): no other column checks these hosts, so a
-# missing toolchain fails them instead of "not run".
+# The portable columns (32-bit: docs/BUILD_AND_PLATFORMS.md, big-endian: contrib/portable/README.md):
+# no other column checks these hosts, so a missing toolchain fails them instead of "not run".
 PORTABLE_STEPS="mingw-i686-c++20 armhf-c++20 s390x-c++20"
 # client-c++20 picks the first of these the host can run.
 CLIENT_CXX20_ORDER="msvc-c++20 clang-cl-c++20 ndk29-c++20 ndk30-c++20 mingw-c++20"
