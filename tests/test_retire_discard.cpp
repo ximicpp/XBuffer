@@ -46,11 +46,14 @@ bool all_zero(const char* p, std::size_t n) {
 }
 
 #if defined(__linux__)
-// Whole pages of [p, p + n) that are resident.
-std::size_t resident_pages(const char* p, std::size_t n) {
+// Resident pages of [p, p + n): its whole pages, or with `touching` every page
+// that holds a byte of it (a hole smaller than two pages may hold no whole page:
+// 8 KiB under 16 KiB or 64 KiB pages).
+std::size_t resident_pages(const char* p, std::size_t n, bool touching = false) {
     const auto page = static_cast<std::uintptr_t>(::sysconf(_SC_PAGESIZE));
     const auto a = reinterpret_cast<std::uintptr_t>(p);
-    const auto lo = (a + page - 1) & ~(page - 1), hi = (a + n) & ~(page - 1);
+    const auto lo = touching ? a & ~(page - 1) : (a + page - 1) & ~(page - 1);
+    const auto hi = touching ? (a + n + page - 1) & ~(page - 1) : (a + n) & ~(page - 1);
     if (hi <= lo) return 0;
     std::vector<unsigned char> v((hi - lo) / page);
     if (::mincore(reinterpret_cast<void*>(lo), hi - lo, v.data()) != 0) return ~std::size_t(0);
@@ -85,11 +88,12 @@ void test_large_hole(std::size_t n, bool expect_discard) {
     const char* p = b.data() + hs[0].offset + header;
     const std::size_t hole_bytes = hs[0].bytes - header;
 #if defined(__linux__)
-    const std::size_t res = resident_pages(p, hole_bytes);
-    if (expect_discard && XBUFFER_RETIRE_DISCARD_BYTES != 0)
-        need(res == 0, "the hole's whole pages are no longer resident");
-    else
+    if (expect_discard && XBUFFER_RETIRE_DISCARD_BYTES != 0) {
+        need(resident_pages(p, hole_bytes) == 0, "the hole's whole pages are no longer resident");
+    } else {
+        const std::size_t res = resident_pages(p, hole_bytes, true);
         need(res != 0 && res != ~std::size_t(0), "a small hole keeps its pages (cleared in place)");
+    }
 #else
     (void)expect_discard;
 #endif

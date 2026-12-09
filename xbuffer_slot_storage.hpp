@@ -212,6 +212,27 @@ XBUFFER_DETAIL_INLINE char* OwnerMap::same_payload(const void* a, const void* b)
     return payload_of(b) == pa ? pa : nullptr;
 }
 
+#if defined(__linux__) && defined(MADV_NOHUGEPAGE) && !defined(__x86_64__) && !defined(__i386__)
+// Pages larger than 4 KiB (AArch64, LoongArch, POWER kernels with 16 or 64 KiB
+// pages): the kernel's huge page is 32 MiB or more, and with transparent huge
+// pages "always" the first entry written would make that much of this sparse
+// table resident (measured: 32 MiB per process under 16 KiB pages). The table
+// takes base pages there; x86 has 4 KiB pages, where a huge page is 2 MiB.
+inline void owner_map_no_huge_pages(std::uint8_t* table) noexcept {
+    static const bool done = [table] {
+        const long page = ::sysconf(_SC_PAGESIZE);
+        if (page > 4096) {
+            const auto p = static_cast<std::uintptr_t>(page);
+            const auto a = reinterpret_cast<std::uintptr_t>(table);
+            const auto lo = (a + p - 1) & ~(p - 1), hi = (a + OwnerMap::entries) & ~(p - 1);
+            if (hi > lo) (void)::madvise(reinterpret_cast<void*>(lo), hi - lo, MADV_NOHUGEPAGE);
+        }
+        return true;
+    }();
+    (void)done;
+}
+#endif
+
 inline void OwnerMap::set(const void* begin, std::size_t bytes, std::uint8_t value) noexcept {
     if (bytes == 0) return;
 #if defined(_WIN32) || defined(XBUFFER_OWNER_MAP_SHARED)
@@ -219,6 +240,9 @@ inline void OwnerMap::set(const void* begin, std::size_t bytes, std::uint8_t val
     if (!table) return;  // entry 0 before any registration: nothing to clear
 #else
     std::uint8_t* const table = owner_map_table;
+#endif
+#if defined(__linux__) && defined(MADV_NOHUGEPAGE) && !defined(__x86_64__) && !defined(__i386__)
+    owner_map_no_huge_pages(table);
 #endif
     const auto a = reinterpret_cast<std::uintptr_t>(begin);
     for (std::size_t i = index(a), last = index(a + bytes - 1); ; ++i) {
