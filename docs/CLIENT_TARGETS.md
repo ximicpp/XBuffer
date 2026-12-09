@@ -164,7 +164,7 @@ arm64 clients; Linux x86-64 and arm64 servers. Little-endian, 32-bit, with no sw
 Linux armhf rows above; clang-cl x86 (the MSVC STL and SDK of the MSVC x86 row) was checked once by
 hand. Big-endian targets are an opt-in extension (`XBUFFER_PORTABLE=1`,
 [contrib/portable](../contrib/portable/README.md)): the s390x row above. A big-endian host in a
-deployment exchanges the same wires and deltas as every other host, and only it pays the conversion
+deployment exchanges little-endian wires and deltas with every other host, and only it pays the conversion
 ([DEPLOYMENT.md section 3.1](DEPLOYMENT.md#31-a-big-endian-host-in-the-deployment)).
 
 ## Running on phones: the test host

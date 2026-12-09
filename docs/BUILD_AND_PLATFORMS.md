@@ -197,8 +197,9 @@ build with `XBUFFER_PORTABLE=1` and use `contrib/portable/xbuffer_portable.hpp`
 ([contrib/portable](../contrib/portable/README.md)). A big-endian build without the switch does not
 compile. If a big-endian host joins a deployment, it interoperates: the wire stays little-endian, the
 host converts each image when it receives and when it sends, and it exchanges the same wires, deltas
-and shared delta messages, byte for byte, with every other host. Nothing changes for the little-endian
-hosts. The cost stays on the big-endian host: no zero-copy, and a trusted receive or send of a 1 MiB
+and shared delta messages with every other host, byte for byte for the same edits (a raw
+`touch(p, bytes)` delta can be a few bytes longer and `free_runs` emission is sent dense; both give
+the same image). Nothing changes for the little-endian hosts. The cost stays on the big-endian host: no zero-copy, and a trusted receive or send of a 1 MiB
 game state takes about 5 times as long as on a little-endian host (Apple M4 measurement of the
 conversion walk). An image sent in host order by mistake is refused by the receiver's magic check;
 fixed-size messages (contrib/trading) fail to compile there. Details:

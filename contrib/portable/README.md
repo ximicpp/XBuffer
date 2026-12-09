@@ -10,7 +10,9 @@ and the publisher. Build with `XBUFFER_PORTABLE=1`.
 **A big-endian host in a deployment** ([DEPLOYMENT.md section 3.1](../../docs/DEPLOYMENT.md#31-a-big-endian-host-in-the-deployment)):
 
 - It interoperates: it sends and receives the same little-endian wires, image deltas, key deltas and
-  shared delta messages as every other host, byte for byte.
+  shared delta messages as every other host, byte for byte for the same edits (a raw
+  `touch(p, bytes)` can make a big-endian image delta a few bytes longer, and `free_runs` emission is
+  sent dense; both give the same image).
 - Nothing changes for the little-endian hosts: the same code, bytes and speed.
 - The cost stays on the big-endian host: no zero-copy, one conversion per send and per receive. A
   trusted receive or send of a 1 MiB game state takes about 5 times as long as on a little-endian host

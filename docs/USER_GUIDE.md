@@ -124,7 +124,7 @@ byte for byte on every supported platform (little-endian, 64-bit: Linux x86-64 a
 Windows x64, Android arm64, iOS and macOS arm64; 32-bit: Windows x86, Android armeabi-v7a, Linux
 armhf), whichever compiler and flags each side uses and whether it builds with C++26 reflection or
 C++20/C++23 field lists. A big-endian host built with the opt-in extension converts at the boundary
-and exchanges the same bytes ([contrib/portable](../contrib/portable/README.md)). A schema that could break this
+and interoperates with all of them ([contrib/portable](../contrib/portable/README.md)). A schema that could break this
 does not compile; a peer whose layout still differs is rejected before its bytes are read.
 
 Checked at compile time, on both backends:

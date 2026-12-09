@@ -113,9 +113,12 @@ extension: they build with `XBUFFER_PORTABLE=1` and `contrib/portable/xbuffer_po
 - **It interoperates.** The wire is little-endian on every host. A big-endian host converts each
   image to host order when it receives it and back to little-endian when it sends it, so it
   exchanges the same wires, image deltas, key deltas and shared delta messages with every other
-  host, byte for byte, and the handshake and schema fingerprints are the same.
-- **Nothing changes for the little-endian hosts:** the same code, bytes and speed; a big-endian
-  peer's wires are byte-identical to a little-endian peer's.
+  host, byte for byte for the same edits, and the handshake and schema fingerprints are the same.
+  Two sends may differ in length but not in the image they give: a raw `touch(p, bytes)` can make
+  a big-endian image delta a few bytes longer (it widens to 8-byte words), and `free_runs` emission
+  is sent dense.
+- **Nothing changes for the little-endian hosts:** the same code, bytes and speed; they read a
+  big-endian peer's wires and deltas as they read a little-endian peer's.
 - **The cost stays on the big-endian host.** It has no zero-copy: each receive copies and converts
   the image, each send converts it. Measured on Apple M4 by running the same conversion walk (no
   big-endian hardware has been timed), a trusted receive or send of a 1 MiB game state takes about
