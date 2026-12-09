@@ -5,15 +5,16 @@ of this file and in the pull requests.
 
 ## Unreleased
 
-- Linux hosts with transparent huge pages set to `always` (RHEL, Debian and other kernels that
-  default to it): slot chunks of every class and the owner table are kept on base pages
-  (`MADV_NOHUGEPAGE`), as they already were for relocating-only classes, and for the owner table on
-  kernels with pages over 4 KiB. A huge page made up to 2 MiB of a chunk resident for buffers that
-  touch a page or two of it. Measured on a 4 KiB-page arm64 kernel with `always`: a default small
-  buffer 7.6 KiB to 4.3 KiB of RSS, a relocating small buffer 64 KiB to 4 KiB, the owner table 2 MiB
-  to 4 KiB per process; the same numbers as with `madvise` or `never`, the setting every gate and
-  benchmark ran under. The calls sit where a 4 MiB chunk is mapped and where the owner table is first
-  written: Ir 1.0000 on every gated row.
+- Linux hosts with transparent huge pages set to `always` (the default of Debian and RHEL kernels,
+  among others): slot chunks of every class and the owner table take base pages
+  (`MADV_NOHUGEPAGE`). Before, only relocating-only classes did, and the owner table only on kernels
+  with pages over 4 KiB. A huge page made up to 2 MiB of a chunk resident for buffers that touch a
+  page or two of it. Measured on a 4 KiB-page arm64 kernel set to `always`: a default small buffer
+  7.6 KiB of RSS to 4.3 KiB, a relocating small buffer 64 KiB to 4 KiB, the first buffer of a process
+  2 MiB to 128 KiB (the owner table's huge page); the same as with `never`, and as on the hosts the
+  gates and benchmarks run on (`madvise`). VM storage keeps huge pages. The calls run when a 4 MiB
+  chunk is mapped and once per process, before the owner table's first entry: instruction counts
+  1.0000 on every gated row; a VM buffer's release runs 6 more instructions (the once-only check).
 - Portable hosts, opt-in (`XBUFFER_PORTABLE=1`, CMake `-DXBUFFER_PORTABLE=ON`;
   [contrib/portable](contrib/portable/README.md)). 32-bit little-endian hosts use the library as it
   is: the image never depended on the pointer width; four places that assumed a 64-bit `size_t` are
