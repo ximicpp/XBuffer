@@ -111,6 +111,22 @@ add_test(NAME fuzz_delta_sync_smoke
 set_tests_properties(fuzz_delta_sync_smoke PROPERTIES
     LABELS "fuzz" FIXTURES_REQUIRED fuzz_delta_sync_seeds)
 
+# The same harness with XBUFFER_TEST_DELTA_WIRE_PATH (the whole executable):
+# every delta also goes through the big-endian receive path, which must end
+# as the usual one does. Seeds are fuzz_delta_sync's.
+add_executable(fuzz_delta_wire_path fuzz_delta_sync.cpp)
+configure_xbuffer_target(fuzz_delta_wire_path)
+xbuffer_enable_test_assertions(fuzz_delta_wire_path)
+target_compile_definitions(fuzz_delta_wire_path PRIVATE XBUFFER_TEST_DELTA_WIRE_PATH=1)
+target_compile_options(fuzz_delta_wire_path PRIVATE -fsanitize=fuzzer)
+target_link_options(fuzz_delta_wire_path PRIVATE -fsanitize=fuzzer)
+target_link_libraries(fuzz_delta_wire_path PRIVATE ${XBUFFER_FUZZER_LINK_LIBS})
+add_test(NAME fuzz_delta_wire_path_smoke
+    COMMAND $<TARGET_FILE:fuzz_delta_wire_path> -seed=1 -runs=20000 -max_len=65536
+            -rss_limit_mb=2048 -timeout=30 "${XBUFFER_FUZZ_DELTA_SEEDS}")
+set_tests_properties(fuzz_delta_wire_path_smoke PROPERTIES
+    LABELS "fuzz" FIXTURES_REQUIRED fuzz_delta_sync_seeds)
+
 # Shared delta receiver (XS 1.0, XReceiver::apply_sync): XCheck::admit against
 # XCheck::full on a client view; the first byte picks the mode. Seeds come
 # from the replay build (--write-seeds).
