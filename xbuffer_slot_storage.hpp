@@ -7,7 +7,7 @@
 // is known zero. Free slots go to bounded per-thread lists that spill to one
 // global list per class. Slots are never unmapped: free slots above the
 // retention budget have their pages discarded (slot_trim() discards all).
-// Classes above XBUFFER_SLOT_MAX_BYTES avoid transparent huge pages. No atfork
+// Chunks and the owner table avoid transparent huge pages (Linux). No atfork
 // handlers.
 
 #include "xbuffer_config.hpp"
@@ -212,21 +212,18 @@ XBUFFER_DETAIL_INLINE char* OwnerMap::same_payload(const void* a, const void* b)
     return payload_of(b) == pa ? pa : nullptr;
 }
 
-#if defined(__linux__) && defined(MADV_NOHUGEPAGE) && !defined(__x86_64__) && !defined(__i386__)
-// Pages larger than 4 KiB (AArch64, LoongArch, POWER kernels with 16 or 64 KiB
-// pages): the kernel's huge page is 32 MiB or more, and with transparent huge
-// pages "always" the first entry written would make that much of this sparse
-// table resident (measured: 32 MiB per process under 16 KiB pages). The table
-// takes base pages there; x86 has 4 KiB pages, where a huge page is 2 MiB.
+#if defined(__linux__) && defined(MADV_NOHUGEPAGE)
+// With transparent huge pages "always" the first entry written would make a
+// whole huge page of this sparse table resident (measured: 2 MiB per process
+// under 4 KiB pages, 32 MiB under 16 KiB pages), where base pages hold the few
+// entries a process writes. Lookups touch a page or two of the table either way.
 inline void owner_map_no_huge_pages(std::uint8_t* table) noexcept {
     static const bool done = [table] {
         const long page = ::sysconf(_SC_PAGESIZE);
-        if (page > 4096) {
-            const auto p = static_cast<std::uintptr_t>(page);
-            const auto a = reinterpret_cast<std::uintptr_t>(table);
-            const auto lo = (a + p - 1) & ~(p - 1), hi = (a + OwnerMap::entries) & ~(p - 1);
-            if (hi > lo) (void)::madvise(reinterpret_cast<void*>(lo), hi - lo, MADV_NOHUGEPAGE);
-        }
+        const auto p = static_cast<std::uintptr_t>(page > 0 ? page : 4096);
+        const auto a = reinterpret_cast<std::uintptr_t>(table);
+        const auto lo = (a + p - 1) & ~(p - 1), hi = (a + OwnerMap::entries) & ~(p - 1);
+        if (hi > lo) (void)::madvise(reinterpret_cast<void*>(lo), hi - lo, MADV_NOHUGEPAGE);
         return true;
     }();
     (void)done;
@@ -241,7 +238,7 @@ inline void OwnerMap::set(const void* begin, std::size_t bytes, std::uint8_t val
 #else
     std::uint8_t* const table = owner_map_table;
 #endif
-#if defined(__linux__) && defined(MADV_NOHUGEPAGE) && !defined(__x86_64__) && !defined(__i386__)
+#if defined(__linux__) && defined(MADV_NOHUGEPAGE)
     owner_map_no_huge_pages(table);
 #endif
     const auto a = reinterpret_cast<std::uintptr_t>(begin);
@@ -508,7 +505,7 @@ private:
         const auto bytes = SlotGeometry::slot_bytes(cls);
         if (state.carve[cls] == state.carve_end[cls]) {
             if (!OwnerMap::ready()) return nullptr;
-            char* chunk = map_chunk(cls);
+            char* chunk = map_chunk();
             if (!chunk) return nullptr;
             if (!OwnerMap::reachable(chunk, SlotGeometry::chunk_bytes)) return nullptr;
             OwnerMap::set(chunk, SlotGeometry::chunk_bytes, static_cast<std::uint8_t>(
@@ -572,7 +569,7 @@ private:
         ++state.stats.discarded_slots;
     }
 
-    static char* map_chunk([[maybe_unused]] std::size_t cls) noexcept {
+    static char* map_chunk() noexcept {
         constexpr auto bytes = SlotGeometry::chunk_bytes;
 #if defined(_WIN32)
         for (int attempt = 0; attempt < 8; ++attempt) {
@@ -595,9 +592,12 @@ private:
         const auto tail = start + 2 * bytes - (aligned + bytes);
         if (tail) ::munmap(reinterpret_cast<void*>(aligned + bytes), tail);
 #if defined(__linux__) && defined(MADV_NOHUGEPAGE)
-        // Relocating-only classes: a buffer touches a page or two of its slot.
-        if (cls >= SlotGeometry::auto_classes)
-            (void)::madvise(reinterpret_cast<void*>(aligned), bytes, MADV_NOHUGEPAGE);
+        // A buffer touches the pages of its slot it writes (relocating-only
+        // classes: a page or two). With transparent huge pages "always", a
+        // huge page would make up to 2 MiB of a chunk resident for them
+        // (measured under 4 KiB pages: 65.5 KiB per relocating small buffer
+        // instead of 4.0 KiB, 7.4 KiB per default small buffer instead of 4.2).
+        (void)::madvise(reinterpret_cast<void*>(aligned), bytes, MADV_NOHUGEPAGE);
 #endif
         return reinterpret_cast<char*>(aligned);
 #endif
