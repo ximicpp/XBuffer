@@ -121,7 +121,7 @@ build/gcc-docker bash -euo pipefail -c "
     \"-DCMAKE_CXX_FLAGS=-O1 \$XBUFFER_GCC_SANITIZE\" \
     -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined \
     -DXBUFFER_BUILD_EXAMPLES=OFF -DXBUFFER_BUILD_TOOLS=OFF -DXBUFFER_FUZZ_INJECT_CRASH=$INJECT
-  cmake --build build/gcc16-asan --parallel \$(nproc) --target test_v2_fuzz fuzz_v2_wire_replay fuzz_wire_schemas_replay fuzz_delta_sync_replay fuzz_shared_delta_replay fuzz_schema_family_replay fuzz_schema_handshake_replay fuzz_id_index_replay fuzz_portable_reverse_replay
+  cmake --build build/gcc16-asan --parallel \$(nproc) --target test_v2_fuzz fuzz_v2_wire_replay fuzz_wire_schemas_replay fuzz_delta_sync_replay fuzz_shared_delta_replay fuzz_schema_family_replay fuzz_schema_handshake_replay fuzz_id_index_replay fuzz_portable_reverse_replay fuzz_delta_wire_path_replay
   for T in v2_wire wire_schemas delta_sync shared_delta schema_family schema_handshake id_index portable_reverse; do
     build/gcc16-asan/bin/Debug/fuzz_\${T}_replay --write-seeds $WORK/seeds/\$T
   done" > "$OUT/build.log" 2>&1 || { echo "build failed, see build.log"; tail -n 20 "$OUT/build.log"; exit 0; }
@@ -167,6 +167,7 @@ python3 tools/fuzz_gcc16.py replay --image "$IMAGE" --out "$OUT/gcc16-replay" \
   --spec "schema_handshake:$BIN/fuzz_schema_handshake_replay:tests/fuzz/regressions/schema_handshake:$WORK/seeds/schema_handshake" \
   --spec "id_index:$BIN/fuzz_id_index_replay:tests/fuzz/regressions/id_index:$WORK/seeds/id_index" \
   --spec "portable_reverse:$BIN/fuzz_portable_reverse_replay:tests/fuzz/regressions/portable_reverse:$WORK/seeds/portable_reverse" \
+  --spec "delta_wire_path:$BIN/fuzz_delta_wire_path_replay:tests/fuzz/regressions/delta_sync:$WORK/seeds/delta_sync" \
   > "$OUT/gcc16-replay/findings.log" 2>&1
 if [ -f "$OUT/gcc16-replay/findings.json" ]; then
   N=$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["findings"]))' "$OUT/gcc16-replay/findings.json")

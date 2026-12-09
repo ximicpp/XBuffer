@@ -20,6 +20,7 @@
 // Field lists, so every build runs it; no try/catch: also built without
 // exceptions.
 #define XBUFFER_FORCE_FULL_CHECK 0
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "schema_family/player_versions.hpp"
 #include "../xbuffer_handshake.hpp"
 #include "../xbuffer_receiver.hpp"
@@ -341,13 +342,33 @@ void older_edits_and_resends() {
 
 // ---- image deltas -------------------------------------------------------------
 
-#if !XBUFFER_DETAIL_BIG_ENDIAN   // delta sync is little-endian only
+// The wire is little-endian on every host: a big-endian host converts at the
+// boundary (contrib/portable), so the members a later version keeps in an
+// earlier version's XSpare room stay as the wire has them.
+template <class P>
+std::string wire_of(XBuffer<P>& b) {
+#if XBUFFER_DETAIL_BIG_ENDIAN
+    return *xbuffer::portable::try_save_verified(b);
+#else
+    return b.save_verified();
+#endif
+}
+template <class P>
+XBuffer<P> from_wire(const std::string& wire) {
+#if XBUFFER_DETAIL_BIG_ENDIAN
+    return std::move(*xbuffer::portable::try_load<P>(wire, cap()));
+#else
+    return XBuffer<P>::load(wire, cap());
+#endif
+}
+
 template <class A, class B>
 void deltas_pair() {
     const std::uint32_t seed = 9;
-    const std::string wire = make<V3>(seed).save_verified();
-    auto a = XBuffer<A>::load(wire, cap());
-    auto b = XBuffer<B>::load(wire, cap());
+    auto source = make<V3>(seed);
+    const std::string wire = wire_of(source);
+    auto a = from_wire<A>(wire);
+    auto b = from_wire<B>(wire);
     XDeltaBaseline ba(77), bb(77);   // one stream id: the same delta bytes
     XBuffer<B> rx_b{XUntypedBuffer(4096, cap())};   // receives A's deltas
     XBuffer<A> rx_a{XUntypedBuffer(4096, cap())};   // receives B's deltas
@@ -363,12 +384,11 @@ void deltas_pair() {
         CHECK(da == db);
         CHECK(bool(rx_b.raw().template try_apply_delta_verified<B>(da, ca)));
         CHECK(bool(rx_a.raw().template try_apply_delta_verified<A>(db, cb)));
-        CHECK(rx_b.save_verified() == a.save_verified());
-        CHECK(rx_a.save_verified() == b.save_verified());
+        CHECK(wire_of(rx_b) == wire_of(a));
+        CHECK(wire_of(rx_a) == wire_of(b));
     }
     CHECK(edited_keeps_newer(rx_b.plain_root(), seed, 4));
 }
-#endif
 
 // ---- saved images ------------------------------------------------------------
 
@@ -452,12 +472,10 @@ int main() {
     older_edits_and_resends<V1, V2>();
     older_edits_and_resends<V1, V3>();
     older_edits_and_resends<V2, V3>();
-#if !XBUFFER_DETAIL_BIG_ENDIAN
     deltas_pair<V1, V3>();
     deltas_pair<V3, V1>();
     deltas_pair<V2, V3>();
     deltas_pair<V1, V2>();
-#endif
     saved_images<V1, V2>();
     saved_images<V1, V3>();
     saved_images<V2, V3>();

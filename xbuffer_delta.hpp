@@ -20,6 +20,11 @@
 #include <span>
 #include <string>
 #include <vector>
+#if defined(XBUFFER_TEST_DELTA_SNAPSHOTS)
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#endif
 #if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)
 #include <emmintrin.h>
 #endif
@@ -66,6 +71,18 @@ namespace xbuffer {
                   "(contrib/portable/README.md)")
 #else
 #  define XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(...) static_assert(true)
+#endif
+
+// Test builds only, each set for a whole executable (on the CMake target):
+// XBUFFER_TEST_DELTA_WIRE_PATH gives a little-endian receiver the big-endian
+// receive path too, taken while DeltaAccess::test_wire_path() is set
+// (contrib/portable first; a differential fuzz compares the two paths);
+// XBUFFER_TEST_DELTA_SNAPSHOTS makes a big-endian receiver compare the result
+// of each delta with the little-endian image its sender computed it from.
+#if XBUFFER_DETAIL_BIG_ENDIAN || defined(XBUFFER_TEST_DELTA_WIRE_PATH)
+#  define XBUFFER_DETAIL_DELTA_WIRE_PATH 1
+#else
+#  define XBUFFER_DETAIL_DELTA_WIRE_PATH 0
 #endif
 
     // Delta format 2.0 (docs/DELTA_SYNC.md), little-endian. A delta writes image bytes [32, used_end): the
@@ -342,10 +359,12 @@ namespace xbuffer {
 
         // Format fields are little-endian. A big-endian host reads and writes
         // them through these (the little-endian branches at the call sites
-        // copy them as they are).
+        // copy them as they are; on a little-endian host only the test
+        // receive path of XBUFFER_TEST_DELTA_WIRE_PATH calls these).
         template <class U>
         inline U delta_le(U v) noexcept {
-            if constexpr (sizeof(U) == 8) return static_cast<U>(byteswap64(static_cast<std::uint64_t>(v)));
+            if constexpr (!XBUFFER_DETAIL_BIG_ENDIAN) return v;
+            else if constexpr (sizeof(U) == 8) return static_cast<U>(byteswap64(static_cast<std::uint64_t>(v)));
             else return static_cast<U>(byteswap32(static_cast<std::uint32_t>(v)));
         }
         template <class U>
@@ -1683,7 +1702,7 @@ namespace xbuffer {
         // Used instead of the thread's shared scratch where there is none
         // (XBUFFER_THREAD_CACHES 0, or after the thread's is destroyed).
         detail::DeltaReceiveScratch own_scratch_;
-#if XBUFFER_DETAIL_BIG_ENDIAN
+#if XBUFFER_DETAIL_DELTA_WIRE_PATH
         // The image as it was before the delta being applied.
         detail::DeltaCopy saved_image_;
 #endif
@@ -1715,6 +1734,64 @@ namespace xbuffer {
             // (tests/test_delta_small.cpp compares them byte for byte).
             static constexpr std::uint32_t delta_small_blocks = 8;
             static constexpr std::uint32_t delta_small_runs = 16;
+#if defined(XBUFFER_TEST_DELTA_WIRE_PATH) && !XBUFFER_DETAIL_BIG_ENDIAN
+            // Test hook (XBUFFER_TEST_DELTA_WIRE_PATH): while set, this
+            // thread's deltas apply through the big-endian receive path.
+            static bool& test_wire_path() noexcept {
+                static thread_local bool on = false;
+                return on;
+            }
+#endif
+#if XBUFFER_DETAIL_BIG_ENDIAN && defined(XBUFFER_TEST_DELTA_SNAPSHOTS)
+            // Test hook (XBUFFER_TEST_DELTA_SNAPSHOTS): the last deltas the
+            // senders of the process wrote, by the digest of their bytes,
+            // with the little-endian image each was computed from. A
+            // receiver that applies one of them must hold that image,
+            // converted, byte for byte.
+            struct TestSnapshot {
+                std::uint64_t key;
+                std::string image;
+            };
+            static std::mutex& test_snapshot_mutex() {
+                static std::mutex m;
+                return m;
+            }
+            static std::vector<TestSnapshot>& test_snapshots() {
+                static std::vector<TestSnapshot> kept;
+                return kept;
+            }
+            static void test_record_snapshot(const std::string& delta, const char* image, std::size_t used) {
+                const std::lock_guard<std::mutex> lock(test_snapshot_mutex());
+                auto& kept = test_snapshots();
+                if (kept.size() == 64) kept.erase(kept.begin());
+                kept.push_back({xxh64(delta.data(), delta.size()), std::string(image, used)});
+            }
+            template <typename T>
+            static void test_check_snapshot(XUntypedBuffer& xbuf, std::span<const std::byte> delta) {
+                const std::uint64_t key = xxh64(delta.data(), delta.size());
+                const XBufferCore& core = xbuf;
+                const auto* sm = core.arena();
+                if (!sm) return;
+                const std::size_t used = static_cast<std::size_t>(sm->used_end);
+                std::string mine(static_cast<const char*>(core.get_address()), used);
+                if (!portable_codec<T>::to_wire(std::span<std::byte>(reinterpret_cast<std::byte*>(mine.data()), used))) {
+                    std::fprintf(stderr, "XBUFFER_TEST_DELTA_SNAPSHOTS: an applied delta left an image to_wire refuses\n");
+                    std::abort();
+                }
+                const std::lock_guard<std::mutex> lock(test_snapshot_mutex());
+                bool found = false;
+                for (const TestSnapshot& s : test_snapshots()) {
+                    if (s.key != key) continue;
+                    if (s.image == mine) return;
+                    found = true;
+                }
+                if (found) {
+                    std::fprintf(stderr, "XBUFFER_TEST_DELTA_SNAPSHOTS: the receiver's little-endian image differs from "
+                                         "the sender's snapshot\n");
+                    std::abort();
+                }
+            }
+#endif
 #if defined(XBUFFER_TEST_DELTA_GENERAL)
             // Test hooks (test_delta_small.cpp): while set, this thread's
             // deltas take the general path on both ends; counts of what the
@@ -2360,6 +2437,9 @@ namespace xbuffer {
                 drop.b = nullptr;
                 stats.delta_bytes = out.size();
                 out_stats = stats;
+#if XBUFFER_DETAIL_BIG_ENDIAN && defined(XBUFFER_TEST_DELTA_SNAPSHOTS)
+                test_record_snapshot(out, b.wire_image_.data(), used);
+#endif
                 return vok();
             }
 
@@ -3027,7 +3107,7 @@ namespace xbuffer {
                 return vok();
             }
 
-#if XBUFFER_DETAIL_BIG_ENDIAN
+#if XBUFFER_DETAIL_DELTA_WIRE_PATH
             // ---- big-endian host (portable_codec, contrib/portable) -----------
             // A delta is of the little-endian image. The sender computes it
             // from a converted copy; the receiver converts its image, applies
@@ -3941,6 +4021,10 @@ namespace xbuffer {
                     XBUFFER_VTRY(check_digest<T>(core, parsed, who));
 #if XBUFFER_DETAIL_BIG_ENDIAN
                     XBUFFER_VTRY(key_image_to_host<T>(base, used, who));
+#elif defined(XBUFFER_TEST_DELTA_WIRE_PATH)
+                    if (test_wire_path()) {
+                        XBUFFER_VTRY(key_image_to_host<T>(base, used, who));
+                    }
 #endif
                     core.take_loaded_free_state();
                     if constexpr (Admit) {
@@ -4397,6 +4481,9 @@ namespace xbuffer {
                 static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
                               "apply_delta_verified<T>() requires an admitted fixed-schema wire type.");
                 if constexpr (Admit && !XBUFFER_DETAIL_BIG_ENDIAN) {
+#if defined(XBUFFER_TEST_DELTA_WIRE_PATH)
+                    if (!test_wire_path())
+#endif
                     if (data.size() >= 4u) {
                         const auto flags = std::to_integer<unsigned>(data[3]);
                         if (flags == XDELTA_FLAG_RUNS ? apply_runs_small<T>(xbuf, data, cursor)
@@ -4404,7 +4491,13 @@ namespace xbuffer {
                             return vok();
                     }
                 }
+#if XBUFFER_DETAIL_BIG_ENDIAN && defined(XBUFFER_TEST_DELTA_SNAPSHOTS)
+                XBUFFER_VTRY((apply_general<T, Admit>(xbuf, data, cursor, fresh...)));
+                test_check_snapshot<T>(xbuf, data);
+                return vok();
+#else
                 return apply_general<T, Admit>(xbuf, data, cursor, fresh...);
+#endif
             }
             // An XReceiver's apply: a buffer that has storage keeps its own
             // limit; one without storage takes apply_into_empty.
@@ -4484,6 +4577,9 @@ namespace xbuffer {
 #if XBUFFER_DETAIL_BIG_ENDIAN
                 return apply_incremental_be<T, Admit>(xbuf, parsed, cursor, who);
 #else
+#if defined(XBUFFER_TEST_DELTA_WIRE_PATH)
+                if (test_wire_path()) return apply_incremental_be<T, Admit>(xbuf, parsed, cursor, who);
+#endif
                 if constexpr (Admit) return apply_incremental_admit<T>(xbuf, parsed, cursor, scratch, who);
                 else return apply_incremental<T>(xbuf, parsed, cursor, scratch, who);
 #endif

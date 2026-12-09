@@ -30,16 +30,19 @@ function(xbuffer_cxx26_only name)
     set_property(GLOBAL APPEND PROPERTY XBUFFER_CXX26_ONLY_NOT_BUILT ${name})
 endfunction()
 
-# Big-endian hosts (XBUFFER_PORTABLE=1, contrib/portable/README.md): delta
-# sync, shared deltas and the publisher do not compile there, and the stored
-# golden bytes and the reference parser of support/v2_fuzz_core.hpp read
-# little-endian wires. These programs (by source name) are not built on a
+# Big-endian hosts (XBUFFER_PORTABLE=1, contrib/portable/README.md): the
+# stored golden bytes and the reference parser of support/v2_fuzz_core.hpp
+# read little-endian wires. These programs (by source name) are not built on a
 # big-endian host and are listed in test-inventory.json as
 # little_endian_only_not_built; test_portable and test_cross_compiler_wire
-# --portable cover the format there. Tests that use deltas only in part keep
-# those parts under #if !XBUFFER_DETAIL_BIG_ENDIAN.
+# --portable cover the format there. Delta sync, shared deltas and the
+# publisher build and run there with contrib/portable first
+# (support/portable_first.hpp), and every test program there compares the
+# result of each delta it applies with the little-endian image its sender
+# computed it from (XBUFFER_TEST_DELTA_SNAPSHOTS, xbuffer_delta.hpp).
 if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
     set(XBUFFER_TESTS_BIG_ENDIAN ON)
+    add_compile_definitions(XBUFFER_TEST_DELTA_SNAPSHOTS=1)
 else()
     set(XBUFFER_TESTS_BIG_ENDIAN OFF)
 endif()
@@ -747,6 +750,21 @@ foreach(fuzz_target ${XBUFFER_REPLAY_TARGETS})
     set_tests_properties(${replay}_seeds PROPERTIES FIXTURES_SETUP ${replay}_seeds)
     set_tests_properties(${replay}_corpus PROPERTIES FIXTURES_REQUIRED ${replay}_seeds)
 endforeach()
+# The delta sync replays again with XBUFFER_TEST_DELTA_WIRE_PATH (the whole
+# executable): every delta also goes through the big-endian receive path on
+# this little-endian host, which must end as the usual one does
+# (fuzz/fuzz_delta_sync.cpp). A big-endian host takes that path anyway.
+if(NOT XBUFFER_TESTS_BIG_ENDIAN)
+    set(replay fuzz_delta_wire_path_replay)
+    add_executable(${replay} fuzz/fuzz_delta_sync.cpp fuzz/replay_main.cpp)
+    configure_xbuffer_target(${replay})
+    xbuffer_enable_test_assertions(${replay})
+    target_compile_definitions(${replay} PRIVATE XBUFFER_TEST_DELTA_WIRE_PATH=1)
+    add_test(NAME ${replay} COMMAND ${replay} "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/regressions/delta_sync")
+    add_test(NAME ${replay}_corpus COMMAND ${replay} "${CMAKE_CURRENT_BINARY_DIR}/replay-seeds/delta_sync")
+    set_tests_properties(${replay} ${replay}_corpus PROPERTIES LABELS "reflection;replay")
+    set_tests_properties(${replay}_corpus PROPERTIES FIXTURES_REQUIRED fuzz_delta_sync_replay_seeds)
+endif()
 # The same replays without exceptions (SC-8): fuzz_<target>_replay_noexc. The
 # nightly (tools/fuzz_outcome_diff.sh) also compares their outcome lines with
 # the build with exceptions.

@@ -8,6 +8,7 @@
 // delta carries a spare member as plain bytes. Records use field lists, so
 // this runs in every build; no try/catch: also built as test_xspare_noexc.
 #define XBUFFER_FORCE_FULL_CHECK 0
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer_receiver.hpp"
 #include "../xbuffer_shared_delta.hpp"
 #include "zero_run_wire.hpp"
@@ -188,9 +189,8 @@ void opaque_on_every_tier() {
     }
 }
 
-#if !XBUFFER_DETAIL_BIG_ENDIAN
 // A shared delta: the whole body carries spare bytes, a change body names a
-// spare member as one plain member of its sizeof bytes. Little-endian only.
+// spare member as one plain member of its sizeof bytes.
 void shared_delta_bodies() {
     sp::Item a;
     a.id = 5;
@@ -214,16 +214,13 @@ void shared_delta_bodies() {
     CHECK(xs::XRecordBody<sp::Item>::apply_change(body, c) == end);
     CHECK(filled(c.spare, 3) && c.id == 0 && !c.on);
 }
-#endif
 
 } // namespace
 
 int main() {
     defaults();
     opaque_on_every_tier();
-#if !XBUFFER_DETAIL_BIG_ENDIAN
     shared_delta_bodies();
-#endif
     if (failures) {
         std::fprintf(stderr, "test_xspare: %d failure(s)\n", failures);
         return 1;

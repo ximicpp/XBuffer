@@ -51,6 +51,17 @@
 //                                             host sends dense); the hello and
 //                                             ack must be byte-identical
 //
+// Each case also has two delta streams from its wire, loaded through
+// contrib/portable: "cmp", deltas found by comparing (block frames), and
+// "touch", a touched_only baseline (run frames, the root touched whole after
+// each edit). Each is a key delta, then the fixed edits twice (the second
+// grows, moves and frees blocks), every delta with the digest.
+// --write-portable also writes each delta (<case>.delta-<stream>-<k>) and
+// the sender's dense image after it, little-endian (.image); --portable
+// applies the writer's deltas in order to an empty replica, whose image must
+// then equal the writer's, little-endian, byte for byte, and makes the same
+// deltas itself, which must equal the writer's byte for byte.
+//
 // A second root holds optional values (XOptional of scalars, a string, a
 // record and a vector, and vectors of records and of optionals), present and
 // absent, written, reset and written again. A third holds one-of values
@@ -431,6 +442,65 @@ std::string wire_of(std::string image) {
     return image;
 }
 
+// ---- Delta corpus ------------------------------------------------------------
+constexpr std::uint64_t kDeltaStream = 0x0102030405060708ull;
+constexpr const char* kDeltaStreams[] = {"cmp", "touch"};
+constexpr std::size_t kDeltaSteps = 3;
+
+struct DeltaRun {
+    std::vector<std::string> deltas;  // kDeltaSteps per stream, in stream order
+    std::vector<std::string> images;  // the sender's dense image after each, little-endian
+};
+
+template <class R>
+DeltaRun delta_run_as(const std::string& wire) {
+    DeltaRun out;
+    std::uint64_t stream = kDeltaStream;
+    for (const char* name : kDeltaStreams) {
+        const bool touched = std::string_view(name) == "touch";
+        auto loaded = xo::portable::try_load<R>(wire, cap());
+        if (!loaded) fail("portable::try_load rejected the wire: " + loaded.error().message);
+        auto& b = *loaded;
+        xo::XDeltaBaseline base(stream++);
+        xo::XDeltaOptions opt;
+        opt.digest = true;
+        opt.touched_only = touched;
+        for (std::size_t k = 0; k < kDeltaSteps; ++k) {
+            if (k != 0 && !b.edit([&](R& r) {
+                    edit(r);
+                    if (touched) b.touch(r);
+                }))
+                fail(std::string("delta stream ") + name + ": edit failed");
+            out.deltas.push_back(b.save_delta(base, opt));
+            std::string image = b.save_verified(kDense);
+            to_wire_or_fail<R>(image);
+            out.images.push_back(std::move(image));
+        }
+    }
+    return out;
+}
+
+// The deltas of each stream applied in order to an empty replica (the full
+// check): its dense image after each, little-endian.
+template <class R>
+std::vector<std::string> applied_as(const std::vector<std::string>& deltas) {
+    std::vector<std::string> images;
+    for (std::size_t s = 0; s < deltas.size() / kDeltaSteps; ++s) {
+        xo::XBuffer<R> rep(xo::XUntypedBuffer(4096, cap()));
+        xo::XDeltaCursor cur;
+        for (std::size_t k = 0; k < kDeltaSteps; ++k) {
+            const auto status = rep.raw().template try_apply_delta_verified<R>(deltas[s * kDeltaSteps + k], cur);
+            if (!status)
+                fail(std::string("delta stream ") + kDeltaStreams[s] + " step " + std::to_string(k) +
+                     " rejected: " + status.error().message);
+            std::string image = rep.save_verified(kDense);
+            to_wire_or_fail<R>(image);
+            images.push_back(std::move(image));
+        }
+    }
+    return images;
+}
+
 struct Case {
     const char* name;
     std::function<std::string()> make;
@@ -448,6 +518,9 @@ struct Case {
     std::function<Portable(const std::string&)> portable;
     std::function<std::string(const std::string&, std::endian)> image;
     std::function<std::string(const std::string&)> wire;
+    // delta_run_as and applied_as for the case's root type. Empty: cw::Root.
+    std::function<DeltaRun(const std::string&)> delta_run;
+    std::function<std::vector<std::string>(const std::vector<std::string>&)> applied;
 };
 
 template <class R>
@@ -472,6 +545,8 @@ Case root_case(const char* name, std::function<std::string()> make,
     c.portable = [resave](const std::string& wire) { return portable_as<R>(wire, resave); };
     c.image = [](const std::string& wire, std::endian order) { return image_in<R>(wire, order); };
     c.wire = [](const std::string& image) { return wire_of<R>(image); };
+    c.delta_run = [](const std::string& wire) { return delta_run_as<R>(wire); };
+    c.applied = [](const std::vector<std::string>& deltas) { return applied_as<R>(deltas); };
     return c;
 }
 
@@ -607,6 +682,33 @@ void require_same(const std::string& name, const std::string& wire, const std::s
     }
 }
 
+DeltaRun delta_run(const Case& c, const std::string& wire) {
+    return c.delta_run ? c.delta_run(wire) : delta_run_as<cw::Root>(wire);
+}
+
+std::vector<std::string> applied(const Case& c, const std::vector<std::string>& deltas) {
+    return c.applied ? c.applied(deltas) : applied_as<cw::Root>(deltas);
+}
+
+std::filesystem::path delta_path(const std::filesystem::path& dir, const Case& c, std::size_t i, bool image) {
+    return dir / (std::string(c.name) + ".delta-" + kDeltaStreams[i / kDeltaSteps] + "-" +
+                  std::to_string(i % kDeltaSteps) + (image ? ".image" : ""));
+}
+
+// A delta run against the writer's (or this host's own): the deltas applied
+// give its images, and a run made here gives its deltas and images.
+void check_delta_run(const Case& c, const std::string& wire, const DeltaRun& expected) {
+    const std::string name = c.name;
+    const auto images = applied(c, expected.deltas);
+    for (std::size_t i = 0; i < images.size(); ++i)
+        require_same(name + " replica image after delta " + std::to_string(i), images[i], expected.images[i]);
+    const auto mine = delta_run(c, wire);
+    for (std::size_t i = 0; i < mine.deltas.size(); ++i) {
+        require_same(name + " delta " + std::to_string(i), mine.deltas[i], expected.deltas[i]);
+        require_same(name + " sender image after delta " + std::to_string(i), mine.images[i], expected.images[i]);
+    }
+}
+
 void check_wire(const Case& c, const std::string& wire, const std::string& expected) {
     const std::string name = c.name;
     try {
@@ -733,11 +835,17 @@ int main(int argc, char** argv) {
             write_file(edit_path(dir, c, true), e.compact);
             write_file(image_path(dir, c, std::endian::little), image(c, wire, std::endian::little));
             write_file(image_path(dir, c, std::endian::big), image(c, wire, std::endian::big));
+            const auto run = delta_run(c, wire);
+            for (std::size_t i = 0; i < run.deltas.size(); ++i) {
+                write_file(delta_path(dir, c, i, false), run.deltas[i]);
+                write_file(delta_path(dir, c, i, true), run.images[i]);
+            }
         }
         const auto hello = hello_of_corpus();
         write_file(dir / "hello.xwire", hello);
         write_file(dir / "ack.xwire", ack_to(hello));
-        std::cout << all.size() << " cases, both image orders, hello and ack written to " << dir.string() << "\n";
+        std::cout << all.size() << " cases, both image orders, delta streams, hello and ack written to " << dir.string()
+                  << "\n";
         return 0;
     }
     if (argc == 3 && std::string_view(argv[1]) == "--portable") {
@@ -748,8 +856,14 @@ int main(int argc, char** argv) {
             const auto wire = read_file(dir / (name + ".xwire"));
             check_portable(c, wire, read_file(image_path(dir, c, std::endian::native)),
                            {read_file(edit_path(dir, c, false)), read_file(edit_path(dir, c, true))});
+            DeltaRun run;
+            for (std::size_t i = 0; i < std::size(kDeltaStreams) * kDeltaSteps; ++i) {
+                run.deltas.push_back(read_file(delta_path(dir, c, i, false)));
+                run.images.push_back(read_file(delta_path(dir, c, i, true)));
+            }
+            check_delta_run(c, wire, run);
             std::cout << c.name << " loaded through contrib/portable on a " << order
-                      << "-endian host: image, re-save and edits byte-identical\n";
+                      << "-endian host: image, re-save, edits, deltas applied and made byte-identical\n";
         }
         const auto hello = read_file(dir / "hello.xwire");
         require_same("hello", hello_of_corpus(), hello);
@@ -798,6 +912,10 @@ int main(int argc, char** argv) {
         }
         const auto le = as_wire(c, host);
         check_portable(c, le, image(c, le, std::endian::native), {as_wire(c, e.verified), as_wire(c, e.compact)});
+        // The delta streams: deterministic, and applied they give the sender's images.
+        const auto run = delta_run(c, le);
+        if (run.deltas != delta_run(c, le).deltas) fail(std::string(c.name) + ": delta generation is not deterministic");
+        check_delta_run(c, le, run);
     }
     // A big-endian host emits free_runs dense (contrib/portable/README.md): only the elided case.
     if (sparse_seen != (XBUFFER_DETAIL_BIG_ENDIAN ? 1 : 2)) fail("the sparse or elided case produced a dense wire");

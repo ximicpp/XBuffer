@@ -14,6 +14,14 @@
 //     checks may instead leave the replica empty and the cursor cleared);
 //   - an accepted delta leaves a payload whose save_verified() wire loads
 //     with load_verified and re-saves byte-identically;
+//   - built with XBUFFER_TEST_DELTA_WIRE_PATH (fuzz_delta_wire_path, the
+//     whole executable, contrib/portable first): the big-endian receive path
+//     (copy, patch, digest, full check or admit, install; the conversions
+//     are empty on a little-endian host), taken on two more clones with
+//     copies of the cursor, accepts and rejects what the usual full check
+//     and admit do, with the same error code, payload, free blocks and
+//     cursor, and a rejection leaves its clone and cursor as they were (or,
+//     a key delta, empty);
 //   - XReceiver<from_server>::apply_delta with XCheck::admit (trust tier P2),
 //     on another clone with a copy of the cursor: it accepts every delta the
 //     full check accepts, with the same payload, free blocks and cursor; it rejects
@@ -173,6 +181,22 @@ xo::XStatus apply_checked(xo::XBuffer<Root>& rep, const std::string& d, xo::XDel
     static xo::XReceiver<xo::XLink::from_server> rx(xo::XUntypedBuffer::maximum_capacity(kLimit));
     static_assert(!xo::detail::force_full_check, "the harness needs the real admit");
     const xo::XStatus a = rx.apply_delta(*admitted, d, admit_cursor);
+#if defined(XBUFFER_TEST_DELTA_WIRE_PATH)
+    // The big-endian receive path, full and admit, on two more clones.
+    const auto fresh = [&] {
+        return had ? rep.clone()
+                   : xo::XBuffer<Root>(xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kLimit)));
+    };
+    std::optional<xo::XBuffer<Root>> wire_full, wire_admit;
+    wire_full.emplace(fresh());
+    wire_admit.emplace(fresh());
+    auto wire_full_cursor = cur;
+    auto wire_admit_cursor = cur;
+    xo::detail::DeltaAccess::test_wire_path() = true;
+    const xo::XStatus wf = wire_full->raw().template try_apply_delta_verified<Root>(d, wire_full_cursor);
+    const xo::XStatus wa = rx.apply_delta(*wire_admit, d, wire_admit_cursor);
+    xo::detail::DeltaAccess::test_wire_path() = false;
+#endif
 
     auto r = rep.raw().template try_apply_delta_verified<Root>(d, cur);
     if (r) ++g_stats.accepted[std::size_t(cur.last_check()) & 3];
@@ -233,6 +257,33 @@ xo::XStatus apply_checked(xo::XBuffer<Root>& rep, const std::string& d, xo::XDel
              a.error().message + ")");
     }
     if (a) ++g_stats.admitted; else ++g_stats.admit_rejected;
+#if defined(XBUFFER_TEST_DELTA_WIRE_PATH)
+    // Each big-endian path against its usual one. An admitted payload's free
+    // blocks are walked only when the full check accepted it too.
+    const auto same_end = [&](const char* tier, bool verified, const xo::XStatus& usual, xo::XBuffer<Root>& usual_buf,
+                              const xo::XDeltaCursor& usual_cur, const xo::XStatus& wire, xo::XBuffer<Root>& wire_buf,
+                              const xo::XDeltaCursor& wire_cur) {
+        const std::string w = where + ": big-endian path, " + tier + ": ";
+        need(bool(wire) == bool(usual), w + (wire ? std::string("accepted") : "rejected (" + wire.error().message + ")") +
+             " where the usual path " + (usual ? std::string("accepted") : "rejected (" + usual.error().message + ")"));
+        if (usual && wire) {
+            need(payload_of(wire_buf) == payload_of(usual_buf), w + "a different payload");
+            if (verified) need(holes_of(wire_buf) == holes_of(usual_buf), w + "a different hole set");
+            need(wire_cur.version() == usual_cur.version() && wire_cur.stream() == usual_cur.stream() &&
+                 wire_cur.empty() == usual_cur.empty(), w + "moved the cursor differently");
+        } else if (!usual && !wire) {
+            need(wire.code() == usual.code(), w + "another error: " + wire.error().message + " / " + usual.error().message);
+        }
+        if (!wire) {
+            const bool unchanged = payload_of(wire_buf) == before && holes_of(wire_buf) == before_holes &&
+                                   wire_cur.version() == before_version && wire_cur.stream() == before_stream;
+            const bool cleared = key && !has_state(wire_buf) && wire_cur.version() == 0;
+            need(unchanged || cleared, w + "a rejection changed the replica or the cursor (" + wire.error().message + ")");
+        }
+    };
+    same_end("full", true, r, rep, cur, wf, *wire_full, wire_full_cursor);
+    same_end("admit", bool(r), a, *admitted, admit_cursor, wa, *wire_admit, wire_admit_cursor);
+#endif
 
     if (!r) {
         const bool unchanged = payload_of(rep) == before && holes_of(rep) == before_holes &&
