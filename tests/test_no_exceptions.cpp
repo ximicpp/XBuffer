@@ -23,6 +23,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer.hpp"
 #include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
@@ -371,7 +372,6 @@ void save_delta_and_compact_entries(const std::string& good) {
             auto empty_key = base.try_key_delta();
             need(!empty_key && empty_key.code() == XErrc::invalid_state,
                  "empty baseline try_key_delta: " + describe(empty_key.error()));
-#if !XBUFFER_DETAIL_BIG_ENDIAN   // delta sync is little-endian only (a big-endian host refuses the key delta above)
             auto wrong_delta = buf->raw().try_save_delta<NoExcOther>(base);
             need(!wrong_delta && wrong_delta.code() == XErrc::schema_mismatch,
                  "try_save_delta wrong type: " + describe(wrong_delta.error()));
@@ -401,9 +401,6 @@ void save_delta_and_compact_entries(const std::string& good) {
                     need(holds(*rx, 123, 300), "rx holds updated state");
                 }
             }
-#else
-            buf->edit([](NoExcRoot& r) { r.id = 123; });
-#endif
 
             // XCompactor::try_compact and compact (must not abort in -fno-exceptions builds).
             // Fragment the buffer first by replacing string/vector repeatedly.
@@ -445,11 +442,9 @@ void save_delta_and_compact_entries(const std::string& good) {
         auto raw_span = unverified.try_save_compact_into<NoExcRoot>(span);
         need(!raw_span && raw_span.code() == XErrc::no_root && std::string_view(packet, 4) == "keep",
              "unverified compact packet");
-#if !XBUFFER_DETAIL_BIG_ENDIAN
         XDeltaBaseline b;
         auto s3 = unverified.try_save_delta<NoExcRoot>(b);
         need(!s3 && s3.code() == XErrc::no_root, "unverified try_save_delta: " + describe(s3.error()));
-#endif
 
         auto tight = XBuffer<NoExcRoot>::try_create(256, XUntypedBuffer::maximum_capacity(512));
         need(bool(tight), "tight try_create");
@@ -471,12 +466,10 @@ void save_delta_and_compact_entries(const std::string& good) {
             auto failed_at = tight->try_save_compact_at(out, 2);
             need(!failed_at && failed_at.code() == tight->error() && out == "ke",
                  "sticky error cuts a framed output to its offset");
-#if !XBUFFER_DETAIL_BIG_ENDIAN
             out = "keep";
             auto sd = tight->try_save_delta_into(out, b);
             need(!sd && sd.code() == tight->error() && out.empty(),
                  "sticky-error try_save_delta_into: " + describe(sd.error()));
-#endif
         }
     }
 }
