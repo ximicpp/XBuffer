@@ -3,10 +3,10 @@
 XBuffer's own platform is 64-bit little-endian: Linux, Windows, macOS, iOS and Android on x86-64 and
 arm64. This page covers the other two kinds of host:
 
-- **32-bit little-endian** (Linux armhf and MinGW i686, checked; Android armeabi-v7a and Windows x86
-  with MSVC or clang-cl, unchecked): the image does not depend on the pointer width, so these hosts use
-  the library as it is, zero-copy, delta sync and shared deltas included. Build with
-  `XBUFFER_PORTABLE=1`.
+- **32-bit little-endian** (Linux armhf and MinGW i686, checked by columns; Android armeabi-v7a and
+  Windows x86 with MSVC or clang-cl, checked once by hand): the image does not depend on the pointer
+  width, so these hosts use the library as it is, zero-copy, delta sync and shared deltas included.
+  Build with `XBUFFER_PORTABLE=1`.
 - **Big-endian** (IBM Z s390x, POWER ppc64 big-endian): the wire stays little-endian; a big-endian
   host keeps its images in host order and converts at the boundary with `xbuffer_portable.hpp`. Build
   with `XBUFFER_PORTABLE=1`.
@@ -38,8 +38,10 @@ message names this page). On a 64-bit little-endian target the switch changes no
 The columns are those of `tools/local_validate.sh`. Each runs the full CTest and reads the corpus the
 64-bit reference build writes ([CLIENT_TARGETS.md](../../docs/CLIENT_TARGETS.md)): every wire is
 accepted and saves back to the same bytes, and the edits are the same bytes as the reference's.
-No column builds Android armeabi-v7a or Windows x86 with MSVC or clang-cl: those targets are
-unchecked. They follow the same ABI rules as armhf and MinGW i686 (below), so the same code and bytes
+No column builds Android armeabi-v7a or Windows x86 with MSVC or clang-cl. They were checked once by
+hand (NDK r29 under qemu-arm; MSVC 14.44 and clang-cl 19 under wine, linked large-address-aware): the
+full CTest passed and both corpora read back to the reference bytes. Nothing checks them after that.
+They follow the same ABI rules as armhf and MinGW i686 (below), so the same code and bytes
 are expected there.
 
 What 32-bit hosts need to know:

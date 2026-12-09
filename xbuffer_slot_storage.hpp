@@ -112,12 +112,14 @@ struct OwnerMap {
     static void set(const void* begin, std::size_t bytes, std::uint8_t value) noexcept;
     static bool reachable(const void* begin, std::size_t bytes) noexcept {
         const auto a = reinterpret_cast<std::uintptr_t>(begin);
-        if constexpr (sizeof(std::uintptr_t) == 8) {
-            return bytes != 0 && (a >> address_bits) == 0 &&
-                   bytes <= (std::uintptr_t(1) << address_bits) - a;
-        } else {
-            return bytes != 0 && std::uint64_t(bytes) <= (std::uint64_t(1) << address_bits) - a;  // every address
-        }
+        // #if, not if constexpr: MSVC compiles the discarded branch of a
+        // non-template (C4293 on the 64-bit shifts in a 32-bit build).
+#if UINTPTR_MAX > 0xFFFFFFFFu
+        return bytes != 0 && (a >> address_bits) == 0 &&
+               bytes <= (std::uintptr_t(1) << address_bits) - a;
+#else
+        return bytes != 0 && std::uint64_t(bytes) <= (std::uint64_t(1) << address_bits) - a;  // every address
+#endif
     }
 };
 
