@@ -68,17 +68,5 @@ with 48 KiB L1d and 2 MiB L2 per core, 2026-11-25:
 
 The raw output of every process is in the project files, `release-4.3.0/gap-fix/premises/`.
 
-Earlier: library v4.1.0, same host type, 2026-11-17 (before `automatic` emission was the default, so
-churned senders sent their image):
-
-- [`summary.md`](results/2026-11-17/summary.md): 31 processes of the first version of the bench (360
-  cells: churn at k = 1/4, 1 and 16 only).
-- [`summary_dirt_k2_k4.md`](results/2026-11-17/summary_dirt_k2_k4.md): churn at k = 2 and 4, 31
-  more processes run with `--filter '^(dirt|churn)/[^/]+/(2|4)/|^size/[^/]+/(2|4)/clean$'` (the
-  clean cells at the same k are rerun for pairing).
-- [`slg_summary.md`](results/2026-11-17/slg_summary.md): the SLG demo cases with every rival, both
-  tiers, 8 batches.
-- [`cachegrind.md`](results/2026-11-17/cachegrind.md): instructions and simulated L1 data misses per
-  message for selected cells.
-
-The raw output of every process is in the project files, `competitiveness-20261117/`.
+Earlier: the first run of the bench (library v4.1.0, 2026-11-17, before `automatic` emission was the
+default) is archived; see [ARCHIVED_EVIDENCE.md](../../docs/ARCHIVED_EVIDENCE.md).

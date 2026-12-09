@@ -69,7 +69,6 @@ ALLOWED_LINES = [
     ("CMakeLists.txt", re.compile(r"XOFFSET_\*|XOFFSET_\$\{xbuffer_setting\}")),
     # gate tools that build a commit from before the rename detect it by its umbrella header
     ("tools/perf_gate/perf_gate.py", re.compile(r"xoffsetdatastructure\.hpp")),
-    ("tools/perf_gate/xo_export.sh", re.compile(r"xoffsetdatastructure\.hpp")),
     ("tools/validation_differential.sh", re.compile(r"xoffsetdatastructure\.hpp")),
     # archived runs (bench/cppcon2024/results/) name the library by its old bench id
     ("bench/cppcon2024/summarize.py", re.compile(r'"xoffset"')),
