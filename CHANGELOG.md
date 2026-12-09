@@ -5,6 +5,15 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Linux hosts with transparent huge pages set to `always` (RHEL, Debian and other kernels that
+  default to it): slot chunks of every class and the owner table are kept on base pages
+  (`MADV_NOHUGEPAGE`), as they already were for relocating-only classes, and for the owner table on
+  kernels with pages over 4 KiB. A huge page made up to 2 MiB of a chunk resident for buffers that
+  touch a page or two of it. Measured on a 4 KiB-page arm64 kernel with `always`: a default small
+  buffer 7.6 KiB to 4.3 KiB of RSS, a relocating small buffer 64 KiB to 4 KiB, the owner table 2 MiB
+  to 4 KiB per process; the same numbers as with `madvise` or `never`, the setting every gate and
+  benchmark ran under. The calls sit where a 4 MiB chunk is mapped and where the owner table is first
+  written: Ir 1.0000 on every gated row.
 - Portable hosts, opt-in (`XBUFFER_PORTABLE=1`, CMake `-DXBUFFER_PORTABLE=ON`;
   [contrib/portable](contrib/portable/README.md)). 32-bit little-endian hosts use the library as it
   is: the image never depended on the pointer width; four places that assumed a 64-bit `size_t` are
