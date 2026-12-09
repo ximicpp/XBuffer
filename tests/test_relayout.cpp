@@ -17,6 +17,7 @@
 //   - relayout_advised: false fresh, true once the content doubled its
 //     compact size, false after a relayout, measured again for new content
 //     (reload, swap, clone).
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include "xbuffer_receiver.hpp"

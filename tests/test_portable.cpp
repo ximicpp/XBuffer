@@ -25,8 +25,7 @@
 //             out of bounds, two heads on one block, a free stack that
 //             loops, a directory out of bounds) are refused without reading
 //             outside the image.
-#include "../xbuffer.hpp"
-#include "../contrib/portable/xbuffer_portable.hpp"
+#include "../contrib/portable/xbuffer_portable.hpp"  // first: it includes the library
 
 #include <array>
 #include <bit>

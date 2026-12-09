@@ -12,6 +12,7 @@
 // exception of its own: also built as test_free_directory_size_noexc, and as
 // test_free_directory_size_hardened.
 #define XBUFFER_FORCE_FULL_CHECK 0
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -20,6 +21,7 @@
 #include <string>
 #include <vector>
 #include "../xbuffer_receiver.hpp"
+#include "support/le_bytes.hpp"
 using namespace xbuffer;
 
 struct FdRoot {
@@ -71,6 +73,8 @@ std::uint32_t get32(const std::string& s, std::size_t at) {
     return v;
 }
 void put32(std::string& s, std::size_t at, std::uint32_t v) { std::memcpy(s.data() + at, &v, 4); }
+// Delta bytes are little-endian on every host.
+void put32_le(std::string& s, std::size_t at, std::uint32_t v) { xbuffer_test::le_store(s.data() + at, v); }
 
 constexpr std::size_t kUsedAt = offsetof(XWireHeader, used_bytes);
 constexpr std::size_t kExtentsAt = offsetof(XWireHeader, extent_count);
@@ -78,12 +82,13 @@ constexpr std::size_t kDirAt = offsetof(XWireHeader, free_dir);
 constexpr std::size_t kFreeBytesAt = offsetof(XWireHeader, free_bytes);
 
 // An empty directory of `cap` entries at `at` (n = 0, every entry unused).
-void write_directory(std::string& w, std::size_t at, std::uint32_t entries) {
-    put32(w, at, 0);
-    put32(w, at + 4, entries);
+void write_directory(std::string& w, std::size_t at, std::uint32_t entries,
+                     void (*put)(std::string&, std::size_t, std::uint32_t) = put32) {
+    put(w, at, 0);
+    put(w, at + 4, entries);
     for (std::uint32_t k = 0; k < entries; ++k) {
-        put32(w, at + 8 + 8 * k, 0xFFFFFFFFu);
-        put32(w, at + 12 + 8 * k, 0);
+        put(w, at + 8 + 8 * k, 0xFFFFFFFFu);
+        put(w, at + 12 + 8 * k, 0);
     }
 }
 
@@ -312,7 +317,6 @@ void two_entries_accepted(const std::string& w, const std::string& what) {
 }
 
 // ---- Deltas ---------------------------------------------------------------
-#if !XBUFFER_DETAIL_BIG_ENDIAN   // delta sync is little-endian only
 std::string varint(std::uint32_t v) {
     std::string out;
     for (; v >= 0x80; v >>= 7) out += char(0x80 | (v & 0x7F));
@@ -349,8 +353,7 @@ std::string poke_delta(const XDeltaCursor& cur, std::uint32_t used,
         first = false;
     }
     std::string h = {'X', 'D', char(0x20), char(used != 0 ? 0x08 : 0x00)};
-    const std::uint64_t stream = cur.stream();
-    h.append(reinterpret_cast<const char*>(&stream), 8);
+    h += xbuffer_test::le_bytes(cur.stream());
     h += varint(cur.version() + 1);
     if (used != 0) h += varint((used - 40) / 8);
     return h + varint(std::uint32_t(blocks.size())) + section;
@@ -365,10 +368,10 @@ std::string payload_of(const XUntypedBuffer& b) {
 std::string directory_delta(const XUntypedBuffer& rep, const XDeltaCursor& cur, std::uint32_t entries) {
     const auto used = static_cast<std::uint32_t>(rep.arena()->used_end);
     std::string dir(8 + 8 * entries, '\0');
-    write_directory(dir, 0, entries);
+    write_directory(dir, 0, entries, put32_le);
     std::string header(8, '\0');
-    put32(header, 0, used);
-    put32(header, 4, 0);
+    put32_le(header, 0, used);
+    put32_le(header, 4, 0);
     return poke_delta(cur, used + static_cast<std::uint32_t>(dir.size()), {{kDirAt, header}, {used, dir}});
 }
 
@@ -444,7 +447,6 @@ void deltas() {
         need(bool(again) && holds(*again, e), "the replica's saved result passes the full check");
     }
 }
-#endif
 
 // ---- A checked table of free blocks ------------------------------------------
 void checked_table() {
@@ -566,9 +568,7 @@ std::string values_of(XBuffer<NzRoot>& b) {
     return s;
 }
 
-#if !XBUFFER_DETAIL_BIG_ENDIAN
 std::string image_of(XBuffer<NzRoot>& b) { return payload_of(b.raw()); }
-#endif
 
 // Values, compact wire and the outcome of every step for one fill.
 std::string nonzero_bodies(unsigned char fill) {
@@ -593,7 +593,6 @@ std::string nonzero_bodies(unsigned char fill) {
     // digest: the replica's image is the sender's.
     for (const bool touched : {false, true}) {
         XBuffer<NzRoot> s = b.clone();
-#if !XBUFFER_DETAIL_BIG_ENDIAN
         XDeltaBaseline base;
         XDeltaCursor cur;
         XDeltaOptions opt;
@@ -611,10 +610,6 @@ std::string nonzero_bodies(unsigned char fill) {
         need(bool(st), what + ": delta after the edits" + (st ? "" : ": " + st.error().message));
         need(image_of(rep) == image_of(s), what + ": replica image after the delta");
         need(values_of(rep) == values_of(s), what + ": replica values");
-#else
-        need(s.edit([](NzRoot& m) { nested_edits(m); }), what + ": edits");
-        (void)touched;
-#endif
         // The default save, through the full check again.
         auto again = client.load<NzRoot, XCheck::full>(s.save_verified());
         need(bool(again) && values_of(*again) == values_of(s), what + ": the saved result passes the full check");
@@ -638,9 +633,7 @@ int main() {
     full_check_refuses(directory_inside(1), "one-entry directory inside the image");
     two_entries_accepted(directory_at_end(2), "two-entry directory at the end");
     two_entries_accepted(directory_inside(2), "two-entry directory inside the image");
-#if !XBUFFER_DETAIL_BIG_ENDIAN
     deltas();
-#endif
     checked_table();
     nonzero_free_block_bodies();
     if (failures) {

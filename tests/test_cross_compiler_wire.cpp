@@ -60,9 +60,8 @@
 // Inputs come from std::mt19937_64 raw output only: its sequence is fixed by
 // the standard, while the distributions differ between standard libraries.
 // Each draw is a separate statement, never two arguments of one call.
-#include "xbuffer.hpp"
+#include "../contrib/portable/xbuffer_portable.hpp"  // first: it includes the library
 #include "zero_run_wire.hpp"
-#include "../contrib/portable/xbuffer_portable.hpp"
 
 #include <array>
 #include <bit>

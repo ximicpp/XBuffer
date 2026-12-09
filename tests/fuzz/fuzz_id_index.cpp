@@ -15,6 +15,7 @@
 //
 // Built as fuzz_id_index (libFuzzer) and as fuzz_id_index_replay
 // (replay_main.cpp, any compiler; regressions/id_index/).
+#include "../support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../../xbuffer.hpp"
 #include "../../contrib/trading/xbuffer_id_index.hpp"
 

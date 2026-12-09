@@ -18,6 +18,7 @@
 // baseline that sends now and then (the log is shared and older periods are
 // asked for); a touches baseline (alone, and shared) must keep its replica
 // equal to the source.
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer.hpp"
 #include "../xbuffer_receiver.hpp"
 

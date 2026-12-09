@@ -23,6 +23,7 @@
 // applied to clones of both replicas must have the same outcome, error and
 // result. Counters check that the short paths ran.
 #define XBUFFER_TEST_DELTA_GENERAL 1
+#include "le_bytes.hpp"
 #include "fuzz/v2_fuzz_core.hpp"
 
 namespace {
@@ -433,7 +434,7 @@ void crafted_cases() {
         d.push_back(char(0x20));
         d.push_back(char(0));
         const std::uint64_t stream = cur.stream();
-        d.append(reinterpret_cast<const char*>(&stream), 8);
+        d += xbuffer_test::le_bytes(stream);
         std::uint32_t v = cur.version() + 1u;
         while (v >= 0x80u) { d.push_back(char((v & 0x7Fu) | 0x80u)); v >>= 7; }
         d.push_back(char(v));
@@ -513,9 +514,9 @@ void crafted_cases() {
         d.push_back(char(0x20));
         d.push_back(char(flags));
         const std::uint64_t stream = cur.stream();
-        d.append(reinterpret_cast<const char*>(&stream), 8);
+        d += xbuffer_test::le_bytes(stream);
         const std::uint32_t v = cur.version() + 1u;
-        d.append(reinterpret_cast<const char*>(&v), 4);
+        d += xbuffer_test::le_bytes(v);
     };
     const auto varint = [](std::string& d, std::size_t v) {
         while (v >= 0x80u) { d.push_back(char((v & 0x7Fu) | 0x80u)); v >>= 7; }
@@ -616,14 +617,18 @@ void pending_span_failure() {
 int main() {
     pending_span_failure();
     crafted_cases();
-    fixed_cases();
+    // A big-endian host has no short paths (it sends from a little-endian
+    // copy and verifies each delta whole), and its raw touches widen to
+    // words: the fixed cases count short-path deltas and touched bytes.
+    if (!XBUFFER_DETAIL_BIG_ENDIAN) fixed_cases();
     for (std::uint64_t seed = 1; seed <= 40; ++seed) stream(seed, 300);
     const auto* counts = Access::test_small_counts();
     std::printf("test_delta_small: %zu steps, %zu deltas (%zu empty), short path wrote %zu and applied %zu; "
                 "%zu corrupted (%zu accepted)\n",
                 totals.steps, totals.deltas, totals.empties, counts[0], counts[1], totals.corrupt,
                 totals.corrupt_accepted);
-    need(counts[0] > totals.deltas / 4 && counts[1] > totals.deltas / 4, "the short paths ran too rarely");
+    if (!XBUFFER_DETAIL_BIG_ENDIAN)
+        need(counts[0] > totals.deltas / 4 && counts[1] > totals.deltas / 4, "the short paths ran too rarely");
     std::printf("test_delta_small: OK\n");
     return 0;
 }

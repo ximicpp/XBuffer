@@ -45,18 +45,34 @@
 namespace xbuffer {
 
     namespace detail {
-        // Delta sync, shared deltas and the publisher read and write images
-        // as little-endian bytes. A big-endian host (XBUFFER_PORTABLE) sends
-        // whole images instead (contrib/portable/README.md): each template
-        // entry asserts this one, so only a call fails to compile, and the
-        // entries that are not templates refuse when called.
-        template <class...> inline constexpr bool little_endian_delta_host = !XBUFFER_DETAIL_BIG_ENDIAN;
+        // Delta sync reads and writes little-endian bytes. A big-endian host
+        // (XBUFFER_PORTABLE) converts between its host-order images and those
+        // bytes through portable_codec<T>, which
+        // contrib/portable/xbuffer_portable.hpp defines
+        // (contrib/portable/README.md): to_wire and to_host of a whole image.
+        // That header comes before any XBuffer header there (it sets
+        // XBUFFER_DETAIL_PORTABLE_CODEC, then includes the library); without
+        // it each template entry refuses to compile. A little-endian host
+        // never names it. Shared deltas and the publisher are little-endian
+        // only: their template entries assert little_endian_shared_host.
+        template <class T> struct portable_codec;
+        template <class...> inline constexpr bool delta_host_refused = false;
+        template <class...> inline constexpr bool little_endian_shared_host = !XBUFFER_DETAIL_BIG_ENDIAN;
     } // namespace detail
 
-#define XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(...)                                                          \
-    static_assert(::xbuffer::detail::little_endian_delta_host<__VA_ARGS__>,                          \
-                  "XBuffer: delta sync, shared deltas and the publisher are little-endian only; a "  \
-                  "big-endian host sends whole images (contrib/portable/README.md)")
+#if XBUFFER_DETAIL_BIG_ENDIAN && !defined(XBUFFER_DETAIL_PORTABLE_CODEC)
+#  define XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(...)                                                        \
+    static_assert(::xbuffer::detail::delta_host_refused<__VA_ARGS__>,                                \
+                  "XBuffer: on a big-endian host, delta sync needs "                                  \
+                  "contrib/portable/xbuffer_portable.hpp, included before any XBuffer header "        \
+                  "(contrib/portable/README.md)")
+#else
+#  define XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(...) static_assert(true)
+#endif
+#define XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(...)                                                   \
+    static_assert(::xbuffer::detail::little_endian_shared_host<__VA_ARGS__>,                         \
+                  "XBuffer: shared deltas and the publisher are little-endian only; a big-endian "   \
+                  "host sends whole images or image deltas (contrib/portable/README.md)")
 
     // Delta format 2.0 (docs/DELTA_SYNC.md), little-endian. A delta writes image bytes [32, used_end): the
     // header's free_dir and free_bytes, then the payload; [0, 32) never changes. Two frames:
@@ -198,11 +214,13 @@ namespace xbuffer {
         inline std::uint64_t xxh_read64(const unsigned char* p) noexcept {
             std::uint64_t v;
             std::memcpy(&v, p, 8);
+            if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) v = byteswap64(v);  // xxHash reads little-endian words
             return v;
         }
         inline std::uint32_t xxh_read32(const unsigned char* p) noexcept {
             std::uint32_t v;
             std::memcpy(&v, p, 4);
+            if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) v = byteswap32(v);
             return v;
         }
         inline std::uint64_t xxh_round(std::uint64_t acc, std::uint64_t input) noexcept {
@@ -319,10 +337,33 @@ namespace xbuffer {
         }
 
         // ---- byte comparison ------------------------------------------------
+        // Byte k of the word in memory is byte k of the value (bits 8k to
+        // 8k + 7) on every host.
         inline std::uint64_t delta_load64(const char* p) noexcept {
             std::uint64_t v;
             std::memcpy(&v, p, 8);
+            if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) v = byteswap64(v);
             return v;
+        }
+
+        // Format fields are little-endian. A big-endian host reads and writes
+        // them through these (the little-endian branches at the call sites
+        // copy them as they are).
+        template <class U>
+        inline U delta_le(U v) noexcept {
+            if constexpr (sizeof(U) == 8) return static_cast<U>(byteswap64(static_cast<std::uint64_t>(v)));
+            else return static_cast<U>(byteswap32(static_cast<std::uint32_t>(v)));
+        }
+        template <class U>
+        inline void delta_store_le(void* p, U v) noexcept {
+            v = delta_le(v);
+            std::memcpy(p, &v, sizeof v);
+        }
+        template <class U>
+        inline U delta_load_le(const void* p) noexcept {
+            U v;
+            std::memcpy(&v, p, sizeof v);
+            return delta_le(v);
         }
 
         // Bit k is set when byte k of x (in memory order) is nonzero.
@@ -1544,6 +1585,9 @@ namespace xbuffer {
             payload_.release();
             std::string().swap(pending_);
             own_scratch_.release();
+#if XBUFFER_DETAIL_BIG_ENDIAN
+            wire_image_.release();
+#endif
             if (detail::DeltaThreadScratch* s = detail::delta_thread_scratch()) s->send.release();
         }
 
@@ -1569,6 +1613,10 @@ namespace xbuffer {
         // Used instead of the thread's shared scratch where there is none
         // (XBUFFER_THREAD_CACHES 0, or after the thread's is destroyed).
         detail::DeltaSendScratch own_scratch_;
+#if XBUFFER_DETAIL_BIG_ENDIAN
+        // The little-endian copy of the image a delta is computed from.
+        detail::DeltaCopy wire_image_;
+#endif
     };
 
     /// Receiver side of one delta stream: the state the buffer holds
@@ -1605,6 +1653,9 @@ namespace xbuffer {
             std::vector<std::uint32_t>().swap(touched_);
             std::vector<std::uint64_t>().swap(live_);
             std::vector<detail::DeltaMove>().swap(moves_);
+#if XBUFFER_DETAIL_BIG_ENDIAN
+            saved_image_.release();
+#endif
             checks_valid_ = false;
         }
 
@@ -1638,6 +1689,10 @@ namespace xbuffer {
         // Used instead of the thread's shared scratch where there is none
         // (XBUFFER_THREAD_CACHES 0, or after the thread's is destroyed).
         detail::DeltaReceiveScratch own_scratch_;
+#if XBUFFER_DETAIL_BIG_ENDIAN
+        // The image as it was before the delta being applied.
+        detail::DeltaCopy saved_image_;
+#endif
     };
 
     namespace detail {
@@ -1766,6 +1821,9 @@ namespace xbuffer {
             XBUFFER_DETAIL_INLINE static bool publish_touches(XBufferCore& core, XDeltaBaseline& b, char* out,
                                                               std::size_t room, std::size_t& n,
                                                               XDeltaStats* stats = nullptr) noexcept {
+                // A big-endian host sends from a little-endian copy: the
+                // general path.
+                if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) return false;
 #if defined(XBUFFER_TEST_DELTA_GENERAL)
                 if (test_general_path()) return false;
 #endif
@@ -1867,6 +1925,7 @@ namespace xbuffer {
             template <typename T>
             XBUFFER_DETAIL_INLINE static bool publish_touches(XBufferCore& core, XDeltaBaseline& b, std::string& out,
                                                               XDeltaStats& stats) {
+                if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) return false;
                 const DeltaTouchLog* const log = core.touch_log_.get();
                 if (log == nullptr || token_of<T>(core, *log) != b.token_.v) [[unlikely]] return false;
                 std::size_t bound = XDELTA_RUN_HEADER;
@@ -2049,15 +2108,22 @@ namespace xbuffer {
                                       "save_delta<T>(): output size exceeds string limit");
                 const auto emit = [&](char* p) noexcept {
                     const std::uint32_t word = run_frame_word(flags);
-                    std::memcpy(p, &word, 4);
-                    std::memcpy(p + 4, &stream, 8);
-                    std::memcpy(p + 12, &version, 4);
+                    if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
+                        delta_store_le(p, word);
+                        delta_store_le(p + 4, stream);
+                        delta_store_le(p + 12, version);
+                    } else {
+                        std::memcpy(p, &word, 4);
+                        std::memcpy(p + 4, &stream, 8);
+                        std::memcpy(p + 12, &version, 4);
+                    }
                     p += XDELTA_RUN_HEADER;
                     if (flags & XDELTA_FLAG_EXTENT)
                         p = delta_put_varint(p, static_cast<std::uint32_t>((used - payload_begin) / 8u));
                     if (flags & XDELTA_FLAG_DIGEST) {
                         const std::uint64_t d = xxh64(src + delta_begin, used - delta_begin);
-                        std::memcpy(p, &d, 8);
+                        if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) delta_store_le(p, d);
+                        else std::memcpy(p, &d, 8);
                         p += 8;
                     }
                     std::size_t at = delta_begin;
@@ -2122,6 +2188,11 @@ namespace xbuffer {
                 const std::size_t used = sm ? static_cast<std::size_t>(sm->used_end) : 0u;
                 if (!sm || used < payload_begin || used > XBufferCore::MAX_PAYLOAD || used > core.get_size())
                     XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_delta<T>(): payload extent out of range");
+#if XBUFFER_DETAIL_BIG_ENDIAN
+                // The delta is of the little-endian image: a copy, converted.
+                XBUFFER_VTRY(wire_copy_of<T>(b.wire_image_, cur, used, "save_delta<T>()"));
+                cur = b.wire_image_.data();
+#endif
 
                 if (b.stream_ == 0) b.stream_ = new_delta_stream();
                 if (b.version_ == UINT32_MAX) {
@@ -2515,7 +2586,8 @@ namespace xbuffer {
                 p[1] = 'D';
                 p[2] = static_cast<char>((XDELTA_FORMAT_MAJOR << 4) | XDELTA_FORMAT_MINOR);
                 p[3] = static_cast<char>(h.flags);
-                std::memcpy(p + 4, &h.stream, 8);
+                if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) delta_store_le(p + 4, h.stream);
+                else std::memcpy(p + 4, &h.stream, 8);
                 p += XDELTA_HEADER_FIXED;
                 p = delta_put_varint(p, h.version);
                 if (h.flags & XDELTA_FLAG_EXTENT) p = delta_put_varint(p, (h.used_bytes - payload_begin) / 8u);
@@ -2535,12 +2607,18 @@ namespace xbuffer {
                     p = put_header(p, header);
                     if (key) {
                         const std::uint64_t fingerprint[2] = {schema_hash, root_type_id};
-                        std::memcpy(p, fingerprint, 16);
+                        if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
+                            delta_store_le(p, fingerprint[0]);
+                            delta_store_le(p + 8, fingerprint[1]);
+                        } else {
+                            std::memcpy(p, fingerprint, 16);
+                        }
                         p += 16;
                     }
                     if (digest) {
                         const std::uint64_t d = xxh64(src + delta_begin, header.used_bytes - delta_begin);
-                        std::memcpy(p, &d, 8);
+                        if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) delta_store_le(p, d);
+                        else std::memcpy(p, &d, 8);
                         p += 8;
                     }
                     std::size_t next = 0;
@@ -2557,7 +2635,12 @@ namespace xbuffer {
                         const std::uint64_t sel = delta_byte_flags(blk.mask);
                         *p++ = static_cast<char>(sel);
                         // The nonzero mask bytes: the mask is a word whose bytes sel selects.
+                        if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
+                            const std::uint64_t le_mask = byteswap64(blk.mask);  // byte k: bits 8k to 8k + 7
+                            p = delta_put_masked(p, reinterpret_cast<const char*>(&le_mask), sel);
+                        } else {
                         p = delta_put_masked(p, reinterpret_cast<const char*>(&blk.mask), sel);
+                        }
                         p = delta_put_masked(p, src + blk.offset, blk.mask);
                     }
                 };
@@ -2651,7 +2734,8 @@ namespace xbuffer {
                 h.flags = p[3];
                 if ((h.flags & ~XDELTA_FLAGS_KNOWN) != 0)
                     XBUFFER_VFAIL(XException, XErrc::unsupported_flags, msg(who, "unsupported delta flags"));
-                std::memcpy(&h.stream, p + 4, 8);
+                if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) h.stream = delta_load_le<std::uint64_t>(p + 4);
+                else std::memcpy(&h.stream, p + 4, 8);
                 out.key = (h.flags & XDELTA_FLAG_KEY) != 0;
                 out.run_frame = (h.flags & XDELTA_FLAG_RUNS) != 0;
                 out.digest_present = (h.flags & XDELTA_FLAG_DIGEST) != 0;
@@ -2664,7 +2748,8 @@ namespace xbuffer {
                 if (out.run_frame) {
                     if (n < XDELTA_RUN_HEADER)
                         XBUFFER_VFAIL(XException, XErrc::truncated, msg(who, "delta shorter than its header"));
-                    std::memcpy(&h.version, q, 4);
+                    if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) h.version = delta_load_le<std::uint32_t>(q);
+                    else std::memcpy(&h.version, q, 4);
                     q += 4;
                     if (extent && !delta_get_varint(q, end, used_words))
                         XBUFFER_VFAIL(XException, XErrc::truncated, msg(who, "delta shorter than its header"));
@@ -2678,8 +2763,13 @@ namespace xbuffer {
                     XBUFFER_VFAIL(XException, XErrc::delta_base_mismatch, msg(who, "delta without stream or version"));
                 if (out.key) {
                     if (end - q < 16) XBUFFER_VFAIL(XException, XErrc::truncated, msg(who, "delta shorter than its header"));
-                    std::memcpy(&out.schema_hash, q, 8);
-                    std::memcpy(&out.root_type_id, q + 8, 8);
+                    if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
+                        out.schema_hash = delta_load_le<std::uint64_t>(q);
+                        out.root_type_id = delta_load_le<std::uint64_t>(q + 8);
+                    } else {
+                        std::memcpy(&out.schema_hash, q, 8);
+                        std::memcpy(&out.root_type_id, q + 8, 8);
+                    }
                     q += 16;
                     if (out.root_type_id != wire_root_type_id<T>())
                         XBUFFER_VFAIL(XException, XErrc::root_type_mismatch, msg(who, "root type id mismatch"));
@@ -2699,7 +2789,8 @@ namespace xbuffer {
                 }
                 if (out.digest_present) {
                     if (end - q < 8) XBUFFER_VFAIL(XException, XErrc::truncated, msg(who, "delta shorter than its header"));
-                    std::memcpy(&out.digest, q, 8);
+                    if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) out.digest = delta_load_le<std::uint64_t>(q);
+                    else std::memcpy(&out.digest, q, 8);
                     q += 8;
                 }
                 std::uint64_t used = old_used;
@@ -2941,6 +3032,108 @@ namespace xbuffer {
                                   msg(who, "result differs from the sender's digest (ask for a key delta)"));
                 return vok();
             }
+
+#if XBUFFER_DETAIL_BIG_ENDIAN
+            // ---- big-endian host (portable_codec, contrib/portable) -----------
+            // A delta is of the little-endian image. The sender computes it
+            // from a converted copy; the receiver converts its image, applies
+            // the delta, and converts back, then verifies the result whole.
+            static vstatus codec_status(const XStatus& status, const char* who) {
+                if (!status) XBUFFER_VFAIL(XException, status.code(), std::string(who) + ": " + status.error().message);
+                return vok();
+            }
+            static std::span<std::byte> image_span(char* base, std::size_t used) noexcept {
+                return std::span<std::byte>(reinterpret_cast<std::byte*>(base), used);
+            }
+            // dst = image [0, used), little-endian.
+            template <typename T>
+            static vstatus wire_copy_of(DeltaCopy& dst, const char* image, std::size_t used, const char* who) {
+                dst.clear();
+                dst.resize(used);
+                std::memcpy(dst.data(), image, used);
+                return codec_status(portable_codec<T>::to_wire(image_span(dst.data(), used)), who);
+            }
+            // Image [0, used) whose header's first 32 bytes are in host order
+            // and the rest little-endian (a key delta applied): host order.
+            template <typename T>
+            static vstatus key_image_to_host(char* base, std::size_t used, const char* who) {
+                for (std::size_t at = 0; at < 24; at += 8) {
+                    std::uint64_t v;
+                    std::memcpy(&v, base + at, 8);
+                    delta_store_le(base + at, v);
+                }
+                for (std::size_t at = 24; at < 32; at += 4) {
+                    std::uint32_t v;
+                    std::memcpy(&v, base + at, 4);
+                    delta_store_le(base + at, v);
+                }
+                return codec_status(portable_codec<T>::to_host(image_span(base, used)), who);
+            }
+            // The image before a failed delta: [0, old_used) from the copy,
+            // the bytes the delta wrote past it zero again.
+            static void restore_image(XBufferCore& core, const char* saved, std::size_t old_used,
+                                      std::size_t used) noexcept {
+                char* const base = core.data();
+                std::memcpy(base, saved, old_used);
+                if (used > old_used) std::memset(base + old_used, 0, used - old_used);
+            }
+            // A non-key delta on a big-endian replica: all or nothing (the
+            // image is copied first). Verified: the whole verification
+            // (last_check full); Admit: the checks of
+            // apply_incremental_admit, plus the conversion's own.
+            template <typename T, bool Admit>
+            static vstatus apply_incremental_be(XUntypedBuffer& xbuf, const Parsed& parsed, XDeltaCursor& cursor,
+                                                const char* who) {
+                XBufferCore& core = xbuf;
+                const std::size_t used = parsed.header.used_bytes;
+                const std::size_t old_used = static_cast<std::size_t>(core.arena()->used_end);
+                DeltaTouchLog* const relay = relay_log(core);
+                if constexpr (Admit) {
+                    using Storage = std::conditional_t<has_wire_allocator_ctor<T>, T, ReflectRoot<T>>;
+                    if (sizeof(Storage) > used - XBufferCore::root_at || XBufferCore::root_at % alignof(Storage) != 0)
+                        XBUFFER_VFAIL(XException, XErrc::root_mismatch, msg(who, "root not found"));
+                }
+                cursor.checks_valid_ = false;
+                DeltaCopy& saved = cursor.saved_image_;
+                XBUFFER_TRY {
+                    saved.clear();
+                    saved.resize(old_used);
+                } XBUFFER_CATCH(const std::bad_alloc&) {
+                    XBUFFER_VFAIL_BAD_ALLOC();
+                }
+                if (used > core.get_size() && !core.grow(used - core.get_size()))
+                    XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
+                char* const base = core.data();
+                std::memcpy(saved.data(), base, old_used);
+                XBUFFER_ROLLBACK_BEGIN
+                    XBUFFER_VTRY(codec_status(portable_codec<T>::to_wire(image_span(base, old_used)), who));
+                    // Bytes at or past old_used are zero (zero tail).
+                    patch(base, parsed);
+                    if (used < old_used) std::memset(base + used, 0, old_used - used);
+                    delta_store_le(base + offsetof(XBufferCore::arena_header, used_end), static_cast<std::uint32_t>(used));
+                    XBUFFER_VTRY(check_digest<T>(core, parsed, who));
+                    XBUFFER_VTRY(codec_status(portable_codec<T>::to_host(image_span(base, used)), who));
+                    if constexpr (!Admit) {
+                        const T* root_ptr = find_root<T>(core);
+                        if (!root_ptr) XBUFFER_VFAIL(XException, XErrc::root_mismatch, msg(who, "root not found"));
+                        XBUFFER_VTRY(verify_loaded_image(*root_ptr, core, default_wire_upstream(),
+                                                         &xbuf.retained_reload_scratch(), who));
+                    }
+                XBUFFER_ROLLBACK_END(restore_image(core, saved.data(), old_used, used))
+
+                // Committed, as apply_incremental (full) or
+                // apply_incremental_admit commits.
+                if constexpr (!Admit) core.take_loaded_free_state();
+                core.advance_epoch();
+                if (relay) {
+                    touch_written(*relay, parsed);
+                    relay->epoch = core.epoch();
+                }
+                cursor.version_ = parsed.header.version;
+                cursor.last_check_ = Admit ? XDeltaCheck::admit : XDeltaCheck::full;
+                return vok();
+            }
+#endif
 
             // ---- receiver: the map of checked bytes --------------------------
             // The map holds for the state recorded with it: a buffer moved,
@@ -3752,6 +3945,9 @@ namespace xbuffer {
                     });
                     if (written < stale_end) std::memset(base + written, 0, stale_end - written);
                     XBUFFER_VTRY(check_digest<T>(core, parsed, who));
+#if XBUFFER_DETAIL_BIG_ENDIAN
+                    XBUFFER_VTRY(key_image_to_host<T>(base, used, who));
+#endif
                     core.take_loaded_free_state();
                     if constexpr (Admit) {
                         XBUFFER_VTRY(xbuf.template finish_admitted_load<T>(used, who));
@@ -3767,9 +3963,12 @@ namespace xbuffer {
                 if constexpr (Admit) {
                     cursor.last_check_ = XDeltaCheck::admit;  // no map: checks_valid_ stays false
                 } else {
-                    // Deltas follow a key delta: its map is built now.
+#if !XBUFFER_DETAIL_BIG_ENDIAN
+                    // Deltas follow a key delta: its map is built now (a
+                    // big-endian replica verifies each in full, no map).
                     defer_checks(cursor, core);
                     (void)ensure_checks<T>(cursor, core);
+#endif
                     cursor.last_check_ = XDeltaCheck::key;
                 }
                 return vok();
@@ -4203,7 +4402,7 @@ namespace xbuffer {
                                  const Fresh&... fresh) {
                 static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
                               "apply_delta_verified<T>() requires an admitted fixed-schema wire type.");
-                if constexpr (Admit) {
+                if constexpr (Admit && !XBUFFER_DETAIL_BIG_ENDIAN) {
                     if (data.size() >= 4u) {
                         const auto flags = std::to_integer<unsigned>(data[3]);
                         if (flags == XDELTA_FLAG_RUNS ? apply_runs_small<T>(xbuf, data, cursor)
@@ -4271,8 +4470,14 @@ namespace xbuffer {
                 }
                 Parsed parsed{};
                 // The in-place checks read a run frame's blocks too.
+#if XBUFFER_DETAIL_BIG_ENDIAN
+                // (The replica is in host order: parse compares nothing with it.)
+                XBUFFER_VTRY(parse<T>(data, room, cursor, old_used, scratch.blocks, scratch.runs, parsed, who, nullptr,
+                                      !Admit));
+#else
                 XBUFFER_VTRY(parse<T>(data, room, cursor, old_used, scratch.blocks, scratch.runs, parsed, who,
                                       has_state ? static_cast<const char*>(core.get_address()) : nullptr, !Admit));
+#endif
                 // A payload past the replica's maximum is refused before the
                 // checked-byte map (about a third of the payload) and the undo
                 // copy are allocated.
@@ -4282,8 +4487,12 @@ namespace xbuffer {
                 if (!has_state)
                     XBUFFER_VFAIL(XException, XErrc::delta_base_mismatch,
                                   msg(who, "buffer holds no verified root of this type (ask for a key delta)"));
+#if XBUFFER_DETAIL_BIG_ENDIAN
+                return apply_incremental_be<T, Admit>(xbuf, parsed, cursor, who);
+#else
                 if constexpr (Admit) return apply_incremental_admit<T>(xbuf, parsed, cursor, scratch, who);
                 else return apply_incremental<T>(xbuf, parsed, cursor, scratch, who);
+#endif
             }
         };
     } // namespace detail
@@ -4294,13 +4503,21 @@ namespace xbuffer {
         static_assert(!std::is_pointer_v<T>, "touch(value) marks the object itself; use touch(p, bytes) for raw bytes");
         detail::DeltaAccess::touch_value(*this, value);
     }
-    // A big-endian host never tracks (no delta starts there): both do nothing.
     inline void XUntypedBuffer::touch(const void* p, std::size_t bytes) noexcept {
-        if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) return;
-        detail::DeltaAccess::touch(*this, p, bytes);
+        if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
+            // A delta's bytes are little-endian, so a scalar's changed bytes
+            // sit elsewhere in it than in memory here: the touch widens to the
+            // 8-byte words it meets (scalars are aligned to their size).
+            if (bytes == 0) return;
+            const auto at = reinterpret_cast<std::uintptr_t>(p);
+            const std::uintptr_t first = at & ~std::uintptr_t(7);
+            const std::uintptr_t last = (at + bytes + 7u) & ~std::uintptr_t(7);
+            detail::DeltaAccess::touch(*this, reinterpret_cast<const void*>(first), static_cast<std::size_t>(last - first));
+        } else {
+            detail::DeltaAccess::touch(*this, p, bytes);
+        }
     }
     inline void XUntypedBuffer::stop_delta_tracking() noexcept {
-        if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) return;
         detail::DeltaAccess::stop_tracking(*this);
     }
     template <typename T, typename V>
@@ -4316,7 +4533,14 @@ namespace xbuffer {
             field = value;
             std::memcpy(&after, &field, sizeof(T));
             // (A value equal but for its bytes, a NaN, may change none.)
-            if (before != after) [[likely]] detail::DeltaAccess::touch_changed(*this, &field, before ^ after);
+            if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
+                // The bytes copied sit at the top of the words here: shifted
+                // down, byte k of the xor is byte k of the little-endian value.
+                if (before != after) [[likely]]
+                    detail::DeltaAccess::touch_changed(*this, &field, (before ^ after) >> (64u - 8u * sizeof(T)));
+            } else {
+                if (before != after) [[likely]] detail::DeltaAccess::touch_changed(*this, &field, before ^ after);
+            }
         } else {
             field = value;
             touch(field);
@@ -4325,16 +4549,10 @@ namespace xbuffer {
     }
 
     inline void XDeltaBaseline::key_delta_into(std::string& out, XDeltaOptions options) const {
-        if constexpr (XBUFFER_DETAIL_BIG_ENDIAN)
-            XBUFFER_THROW(XException(XErrc::invalid_state, "key_delta_into(): delta sync is little-endian only "
-                                                           "(contrib/portable/README.md)"));
         detail::DeltaAccess::key_delta_into(*this, out, options);
     }
 
     inline XStatus XDeltaBaseline::try_key_delta_into(std::string& out, XDeltaOptions options) const {
-        if constexpr (XBUFFER_DETAIL_BIG_ENDIAN)
-            return XStatus(XError{XErrc::invalid_state, "try_key_delta_into(): delta sync is little-endian only "
-                                                        "(contrib/portable/README.md)"});
         return detail::try_v([&] { return detail::DeltaAccess::key_delta_into_v(*this, out, options); });
     }
 

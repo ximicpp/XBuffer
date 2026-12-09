@@ -43,9 +43,21 @@
 // them. What it lets through is checked again by the core receive that
 // follows, on host-order bytes.
 //
-// Delta sync, shared deltas and the publisher are not available on
-// big-endian hosts (the core refuses them at compile time there); a
-// big-endian sender's emission is dense or compact.
+// Delta sync takes its conversions from this header too
+// (xbuffer::detail::portable_codec, at the end): delta bytes are
+// little-endian on every host, and a big-endian host converts an image
+// before it computes or applies an image delta. So on a big-endian host this
+// header comes before any XBuffer header (it includes the library itself);
+// the core refuses delta calls at compile time without it. Shared deltas and
+// the publisher are not available on big-endian hosts. A big-endian sender's
+// full-image emission is dense or compact.
+
+#if !defined(XBUFFER_DETAIL_PORTABLE_CODEC)
+#  if defined(XBUFFER_DETAIL_BIG_ENDIAN) && XBUFFER_DETAIL_BIG_ENDIAN
+#    error "XBuffer: on a big-endian host include contrib/portable/xbuffer_portable.hpp before any XBuffer header (contrib/portable/README.md)"
+#  endif
+#  define XBUFFER_DETAIL_PORTABLE_CODEC 1
+#endif
 
 #include "xbuffer.hpp"
 #include "xbuffer_handshake.hpp"
@@ -676,3 +688,16 @@ namespace xbuffer::portable {
     }
 
 } // namespace xbuffer::portable
+
+namespace xbuffer::detail {
+
+    // The conversions delta sync makes on a big-endian host (declared by the
+    // core, xbuffer_delta.hpp): a whole image of T to little-endian and back
+    // (the image checked as portable::to_host checks a wire).
+    template <class T>
+    struct portable_codec {
+        static XStatus to_wire(std::span<std::byte> image) { return portable::to_wire<T>(image); }
+        static XStatus to_host(std::span<std::byte> image) { return portable::to_host<T>(image); }
+    };
+
+} // namespace xbuffer::detail

@@ -15,6 +15,7 @@
 //   - proxies.
 // Records use field lists, so this runs in every build; no try/catch: also
 // built as test_xoptional_noexc.
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer_receiver.hpp"
 #include "../contrib/trading/xbuffer_fixed_message.hpp"
 #include "../xbuffer_schema_names.hpp"
@@ -322,7 +323,6 @@ void shift_paths() {
 void reset_delta_compact_clone_relayout() {
     auto w = world();
     const std::size_t before = w.save_compact().size();
-#if !XBUFFER_DETAIL_BIG_ENDIAN   // delta sync is little-endian only
     XDeltaBaseline base;
     XUntypedBuffer held(4096, cap());
     XDeltaCursor cur;
@@ -330,7 +330,6 @@ void reset_delta_compact_clone_relayout() {
     std::string delta;
     w.save_delta_into(delta, base);
     CHECK(bool(rx.apply_delta<World>(held, delta, cur)));
-#endif
     w.edit([](World& v) {
         v.units[3].nick.reset();
         v.units[4].nick.reset();
@@ -342,23 +341,19 @@ void reset_delta_compact_clone_relayout() {
     });
     const std::size_t after = w.save_compact().size();
     CHECK(after < before);
-#if !XBUFFER_DETAIL_BIG_ENDIAN
     w.save_delta_into(delta, base);
     CHECK(bool(rx.apply_delta<World>(held, delta, cur)));
     const World& h = held.root<World>();
     CHECK(!h.units[3].nick && h.units[3].nick->size() == 0 && *h.units[0].hp == 5 && !h.boss &&
           h.boss.value_ == 0 && !h.list && h.list->empty() && h.units[2].stat->hp == 77);
-#endif
     // An emplace after a reset.
     w.edit([](World& v) {
         v.units[3].nick = kLong;
         v.list.emplace().push_back(1);
     });
-#if !XBUFFER_DETAIL_BIG_ENDIAN
     w.save_delta_into(delta, base);
     CHECK(bool(rx.apply_delta<World>(held, delta, cur)));
     CHECK(held.root<World>().units[3].nick->view() == kLong && held.root<World>().list->size() == 1);
-#endif
 
     auto compact = XBuffer<World>::try_load(w.save_compact(), cap());
     CHECK(compact.has_value());

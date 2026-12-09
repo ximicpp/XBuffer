@@ -24,6 +24,7 @@
 //           an empty entry (the handle's probe ends there); debug builds
 //           stop a stale handle, no_id and a table without an empty entry
 //           (POSIX: in a child process).
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer.hpp"
 #include "../contrib/trading/xbuffer_id_index.hpp"
 #include "../xbuffer_receiver.hpp"

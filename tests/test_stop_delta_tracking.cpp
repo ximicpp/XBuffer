@@ -20,6 +20,7 @@
 //            same for never and stopped (valgrind --tool=callgrind
 //            --toggle-collect='*run_updates*' ./test_stop_delta_tracking ir
 //            stopped).
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer.hpp"
 #include "../contrib/trading/xbuffer_id_index.hpp"
 #include "../xbuffer_receiver.hpp"
