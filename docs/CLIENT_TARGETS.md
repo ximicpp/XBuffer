@@ -1,8 +1,9 @@
 # Client targets (K8)
 
-Servers are Linux; clients are Windows, iOS and Android; all are 64-bit little-endian (32-bit
-little-endian and big-endian hosts build with `XBUFFER_PORTABLE=1`,
-[contrib/portable](../contrib/portable/README.md) and the 32-bit and s390x rows below). Server and
+Servers are Linux; clients are Windows, iOS and Android; all are little-endian, 64-bit or 32-bit
+([32-bit hosts](BUILD_AND_PLATFORMS.md#32-bit-hosts) and the 32-bit rows below). Big-endian hosts
+build with `XBUFFER_PORTABLE=1` ([contrib/portable](../contrib/portable/README.md) and the s390x row
+below). Server and
 clients build from one schema header. Versions that only add fields in reserved `XSpare` bytes talk with
 no conversion and update in any order; any other schema change is a new generation, released to servers
 and clients together ([DEPLOYMENT.md](DEPLOYMENT.md) section 2). The library has two build paths that
@@ -49,12 +50,15 @@ the CTest command inventory and a JUnit report under its build directory. Some C
 host-side compile checks. The command inventory identifies which tests run on the target.
 
 In a Git checkout, `tools/local_validate.sh` has the client columns `msvc-c++20`, `msvc-c++23`, `clang-cl-c++20`,
-`mingw-c++20`, `ndk29-c++20`, `ndk30-c++20`, the 32-bit `mingw-i686-c++20` and `armhf-c++20`, and the
-big-endian `s390x-c++20` (it reads the `--write-portable` corpus through contrib/portable instead of
-the plain one: its images are in host order). Every PR tier runs at least one of them (the first that can
-run locally); `--clients`, `--tier daily` and `--release` run all. To install MSVC in a fresh cloud
-container: `tools/msvc-wine/fetch_msvc.py /opt/msvc`, then `tools/msvc-wine/case_links.py /opt/msvc`
-for clang-cl.
+`mingw-c++20`, `ndk29-c++20`, `ndk30-c++20`, the 32-bit `msvc-x86-c++20`, `ndk-armv7-c++20`,
+`mingw-i686-c++20` and `armhf-c++20`, and the big-endian `s390x-c++20` (it reads the
+`--write-portable` corpus through contrib/portable instead of the plain one: its images are in host
+order). Every PR tier runs at least one of them (the first that can run locally); `--clients`,
+`--tier daily` and `--release` run all; a missing toolchain fails the 32-bit and big-endian columns
+instead of leaving them "not run". To install MSVC in a fresh cloud container:
+`tools/msvc-wine/fetch_msvc.py /opt/msvc` (the x64 and x86 targets), then
+`tools/msvc-wine/case_links.py /opt/msvc` for clang-cl. The 32-bit Windows columns need 32-bit wine
+(`dpkg --add-architecture i386`, `apt-get install wine32:i386`, then a fresh prefix).
 
 The Windows cross targets require Wine. The MSVC toolchain also needs `llvm-rc` and the Visual
 Studio toolset and SDK under `XBUFFER_MSVC_ROOT`. The clang-cl toolchain uses the same SDK layout
@@ -63,11 +67,13 @@ with `clang-cl`, `lld-link`, `llvm-lib`, `llvm-rc` and `llvm-mt`.
 | Target | Compiler | Standard | How it runs |
 | --- | --- | --- | --- |
 | Android arm64-v8a | NDK r29 / r30 Clang 21, API 28, `c++_static` | C++20 | Fully static, CTest under `qemu-aarch64-static` |
+| Android armeabi-v7a (32-bit) | NDK r29 Clang 21, API 28, `c++_static` | C++20 | `cmake/toolchains/android-armv7.cmake`, fully static, CTest under `qemu-arm-static` |
 | Windows x64 | MSVC 19.44 (VS 2022 17.14), `/MT` | C++20, C++23 | `cmake/toolchains/msvc-wine-x86_64.cmake`, CTest under wine |
 | Windows x64 | clang-cl 19 with the same STL and SDK | C++20 | `cmake/toolchains/clang-cl-x86_64.cmake`, CTest under wine |
 | Windows x64 | MinGW-w64 GCC 13.2, `-static` | C++20 | CTest under wine |
-| Windows x86 (32-bit) | MinGW-w64 GCC 13.2 i686, `-static -msse2 -mfpmath=sse`, `XBUFFER_PORTABLE` | C++20 | `cmake/toolchains/mingw-w64-i686.cmake`, CTest under wine (32-bit DLLs: `wine32:i386`) |
-| Linux armhf (32-bit ARMv7) | GCC 13.3 `arm-linux-gnueabihf`, `-static`, `XBUFFER_PORTABLE` | C++20 | `cmake/toolchains/linux-armhf.cmake`, CTest under `qemu-arm-static` |
+| Windows x86 (32-bit) | MSVC 19.44 (VS 2022 17.14) x86, `/MT`, `/LARGEADDRESSAWARE` | C++20 | `cmake/toolchains/msvc-wine-x86.cmake`, CTest under wine (32-bit DLLs: `wine32:i386`) |
+| Windows x86 (32-bit) | MinGW-w64 GCC 13.2 i686, `-static -msse2 -mfpmath=sse` | C++20 | `cmake/toolchains/mingw-w64-i686.cmake`, CTest under wine (32-bit DLLs: `wine32:i386`) |
+| Linux armhf (32-bit ARMv7) | GCC 13.3 `arm-linux-gnueabihf`, `-static` | C++20 | `cmake/toolchains/linux-armhf.cmake`, CTest under `qemu-arm-static` |
 | Linux s390x (big-endian) | GCC 13.3 `s390x-linux-gnu`, `-static`, `XBUFFER_PORTABLE` | C++20 | `cmake/toolchains/linux-s390x.cmake`, CTest under `qemu-s390x-static`; deltas through contrib/portable |
 | macOS arm64 | Apple clang 21, deployment target macOS 12.0+ (`XBUFFER_USE_PMR=0` below 14.0) | C++20, C++23 | Native on a Mac, `tools/native_targets.sh macos` |
 | iOS simulator | Apple clang 21, default deployment target iOS 15.0 (`XBUFFER_USE_PMR=0` below 17.0) | C++20 | `ios-simulator.cmake`, CTest via `simctl spawn` |
@@ -152,10 +158,12 @@ mutated wires.
 
 ## Scope
 
-64-bit little-endian: Windows x64, Android arm64-v8a, iOS arm64 (device and simulator) and macOS
-arm64 clients; Linux x86-64 and arm64 servers. 32-bit little-endian and big-endian targets are an
-opt-in extension (`XBUFFER_PORTABLE=1`, [contrib/portable](../contrib/portable/README.md)): the
-MinGW i686, armhf and s390x rows above.
+Little-endian, 64-bit: Windows x64, Android arm64-v8a, iOS arm64 (device and simulator) and macOS
+arm64 clients; Linux x86-64 and arm64 servers. Little-endian, 32-bit, with no switch
+([32-bit hosts](BUILD_AND_PLATFORMS.md#32-bit-hosts)): the Windows x86, Android armeabi-v7a and
+Linux armhf rows above; clang-cl x86 (the MSVC STL and SDK of the MSVC x86 row) was checked once by
+hand. Big-endian targets are an opt-in extension (`XBUFFER_PORTABLE=1`,
+[contrib/portable](../contrib/portable/README.md)): the s390x row above.
 
 ## Running on phones: the test host
 

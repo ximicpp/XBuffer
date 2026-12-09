@@ -156,14 +156,15 @@ because the library includes `<windows.h>` (with `WIN32_LEAN_AND_MEAN` and
 
 The image does not depend on the pointer width, so a 32-bit little-endian host uses the library as it
 is, with no switch: zero-copy receive and send, delta sync and shared deltas, and the same wire bytes
-as a 64-bit host. Linux armhf (ARMv7, `cmake/toolchains/linux-armhf.cmake`, qemu-arm) and Windows x86
-with MinGW-w64 GCC (`cmake/toolchains/mingw-w64-i686.cmake`, wine) are checked by the `armhf-c++20`
-and `mingw-i686-c++20` columns of `tools/local_validate.sh` (daily and release tiers). Android
-armeabi-v7a (NDK r29 under qemu-arm) and Windows x86 with MSVC 14.44 and clang-cl 19 (under wine,
-linked large-address-aware) were checked once by hand: the full CTest passed and the corpus read back
-to the reference bytes. Each column runs the full CTest and reads the corpus the 64-bit reference
-build writes ([CLIENT_TARGETS.md](CLIENT_TARGETS.md)): every wire is accepted and saves back to the
-same bytes, and the edits are the same bytes as the reference's.
+as a 64-bit host. Four columns of `tools/local_validate.sh` check them (daily and release tiers;
+toolchain files in `cmake/toolchains/`): `msvc-x86-c++20` (Windows x86, MSVC 14.44 under wine,
+`msvc-wine-x86.cmake`), `ndk-armv7-c++20` (Android armeabi-v7a, NDK r29 under qemu-arm,
+`android-armv7.cmake`), `mingw-i686-c++20` (Windows x86, MinGW-w64 GCC under wine,
+`mingw-w64-i686.cmake`) and `armhf-c++20` (Linux ARMv7, `linux-armhf.cmake`, qemu-arm). Each runs
+the full CTest and reads the corpus the 64-bit reference build writes
+([CLIENT_TARGETS.md](CLIENT_TARGETS.md)): every wire is accepted and saves back to the same bytes,
+and the edits are the same bytes as the reference's. Windows x86 with clang-cl 19 (the same STL and
+SDK as MSVC x86) was checked once by hand the same way.
 
 What 32-bit hosts need to know:
 
