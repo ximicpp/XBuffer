@@ -3448,9 +3448,9 @@ namespace xbuffer {
                                            std::uint64_t& free) noexcept {
                 std::size_t claimed = 0;
                 const bool ok = walk_free_regions(base, used, [&](std::uint64_t at, std::uint64_t bytes) noexcept {
-                    const auto first = static_cast<std::size_t>(at / 8u), n = static_cast<std::size_t>(bytes / 8u);
-                    if (delta_bits_any(live, first, n)) return false;
-                    delta_bits_set(live, first, n);
+                    if (delta_bits_any(live, static_cast<std::size_t>(at / 8u), static_cast<std::size_t>(bytes / 8u)))
+                        return false;
+                    delta_bits_set(live, static_cast<std::size_t>(at / 8u), static_cast<std::size_t>(bytes / 8u));
                     ++claimed;
                     free += bytes;
                     return true;
