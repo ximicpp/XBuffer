@@ -10,10 +10,12 @@
 // a new format version. No exception of its own: also built as
 // test_delta_format_noexc.
 #define XBUFFER_FORCE_FULL_CHECK 0
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer_receiver.hpp"
 using namespace xbuffer;
 
@@ -48,6 +50,7 @@ template <typename V>
 std::string le(V v) {
     std::string out(sizeof(V), '\0');
     std::memcpy(out.data(), &v, sizeof(V));
+    if (XBUFFER_DETAIL_BIG_ENDIAN) std::reverse(out.begin(), out.end());
     return out;
 }
 

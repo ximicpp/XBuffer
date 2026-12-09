@@ -19,6 +19,7 @@
 // readable page ends. With exceptions on, the throwing entry must
 // report exactly what the try_ entry reports. No try/catch of its own: also
 // built as test_delta_sync_noexc.
+#include "le_bytes.hpp"
 #include "fuzz/v2_fuzz_core.hpp"
 
 #include <functional>
@@ -329,7 +330,7 @@ std::string varint(std::uint32_t v) {
 // A delta header (format 1.0) without EXTENT: used_end and root unchanged.
 std::string delta_header(std::uint64_t stream, std::uint32_t version, std::uint32_t blocks, std::uint32_t flags = 0) {
     std::string h = {'X', 'D', char(0x20), char(flags)};
-    h.append(reinterpret_cast<const char*>(&stream), 8);
+    h += xbuffer_test::le_bytes(stream);
     return h + varint(version) + varint(blocks);
 }
 
@@ -837,10 +838,14 @@ void check_path_case() {
         need(!d.empty(), std::string("check path: no delta for ") + what);
         auto res = apply_entry(rep, d, cur);
         need(bool(res), std::string("check path: rejected ") + what + (res ? "" : ": " + res.error().message));
+        // A big-endian replica verifies every delta whole (no checked-byte map).
+        if (XBUFFER_DETAIL_BIG_ENDIAN) want = xo::XDeltaCheck::full;
         need(cur.last_check() == want, std::string("check path: unexpected check for ") + what + ": " +
                                            std::to_string(int(cur.last_check())));
         same_state(src.plain_root(), src, rep, std::string("check path: ") + what);
     };
+    // A big-endian replica verifies every delta whole (no checked-byte map).
+    const auto be_full = [](xo::XDeltaCheck c) { return XBUFFER_DETAIL_BIG_ENDIAN ? xo::XDeltaCheck::full : c; };
     using C = xo::XDeltaCheck;
     step("a scalar", C::none, [&] { r.epoch = 77; });
     step("vector elements", C::none, [&] { r.items[1].vals[2] = 9; r.items[2].id = 30; });
@@ -896,7 +901,9 @@ void check_path_case() {
         auto tc = cur;
         auto res = apply_entry(rep, d, tc);
         need(!res, std::string("check path: accepted ") + what);
-        need(res.error().message.find(text) != std::string::npos,
+        // (A big-endian replica may refuse it first while converting.)
+        need(res.error().message.find(text) != std::string::npos ||
+                 (XBUFFER_DETAIL_BIG_ENDIAN && res.error().message.find("portable") != std::string::npos),
              std::string("check path: wrong error for ") + what + ": " + res.error().message);
         need(payload_of(rep) == before && tc.version() == cur.version(),
              std::string("check path: rejecting ") + what + " changed the replica");
@@ -920,9 +927,9 @@ void check_path_case() {
         const auto head_bytes = [&](std::int64_t data_at, std::uint32_t size, std::uint32_t capacity) {
             const auto delta = std::int32_t(data_at - std::int64_t(head));
             std::string b(12, '\0');
-            std::memcpy(&b[0], &delta, 4);
-            std::memcpy(&b[4], &size, 4);
-            std::memcpy(&b[8], &capacity, 4);
+            xbuffer_test::le_store(&b[0], delta);
+            xbuffer_test::le_store(&b[4], size);
+            xbuffer_test::le_store(&b[8], capacity);
             return b;
         };
         rejects("a vector block onto another live block",
@@ -953,9 +960,9 @@ void check_path_case() {
             const auto& slot = rep.plain_root().items.data()[size - 1];
             const std::size_t flag = off(&slot.flag);
             auto res = apply_entry(rep, poke_delta(rep, cur, flag, std::string(1, '\x02')), cur);
-            need(bool(res) && cur.last_check() == C::none, "check path: a byte past the size was checked");
+            need(bool(res) && cur.last_check() == be_full(C::none), "check path: a byte past the size was checked");
             std::string b(4, '\0');
-            std::memcpy(&b[0], &size, 4);
+            xbuffer_test::le_store(&b[0], size);
             rejects("a record brought back with a bool of 2", poke_delta(rep, cur, items + 4, b), "invalid bool");
             res = apply_entry(rep, poke_delta(rep, cur, flag, std::string(1, '\x01')), cur);
             need(bool(res), "check path: the slot past the size was not restored");
@@ -963,7 +970,7 @@ void check_path_case() {
             res = apply_entry(rep, poke_delta(rep, cur, items + 4, b), tc);
             // Accepted only if the whole verification accepts the result.
             if (res) {
-                need(tc.last_check() == C::in_place, "check path: a record brought back was not checked in place");
+                need(tc.last_check() == be_full(C::in_place), "check path: a record brought back was not checked in place");
                 need(bool(typed_load(rep.save_verified())), "check path: a record brought back does not verify");
                 cur = tc;
             }
@@ -972,12 +979,12 @@ void check_path_case() {
         if (title % 64 + 4 <= 64) {
             std::string t(4, '\0');
             const auto tdelta = std::int32_t(std::int64_t(off(rep.plain_root().items[2].vals.data())) - std::int64_t(title));
-            std::memcpy(&t[0], &tdelta, 4);
+            xbuffer_test::le_store(&t[0], tdelta);
             rejects("a string block onto a vector's block", poke_delta(rep, cur, title, t), "wire validation");
         } else {
             std::string t(4, '\0');
             const std::uint32_t tcap = 0x10000;
-            std::memcpy(&t[0], &tcap, 4);
+            xbuffer_test::le_store(&t[0], tcap);
             rejects("a string block past used_end", poke_delta(rep, cur, title + 8, t), "wire validation");
         }
     }
@@ -988,9 +995,9 @@ void check_path_case() {
         const auto items_head = [&](std::int64_t data_at, std::uint32_t size, std::uint32_t capacity) {
             const auto delta = std::int32_t(data_at - std::int64_t(items));
             std::string b(12, '\0');
-            std::memcpy(&b[0], &delta, 4);
-            std::memcpy(&b[4], &size, 4);
-            std::memcpy(&b[8], &capacity, 4);
+            xbuffer_test::le_store(&b[0], delta);
+            xbuffer_test::le_store(&b[4], size);
+            xbuffer_test::le_store(&b[8], capacity);
             return b;
         };
         need(!rep.plain_root().title.empty() && rep.plain_root().title.size() > 10, "check path: no heap title");
@@ -1003,12 +1010,12 @@ void check_path_case() {
         need(size > 1, "check path: too few records");
         std::string b(4, '\0');
         const std::uint32_t smaller = size - 1u;
-        std::memcpy(&b[0], &smaller, 4);
+        xbuffer_test::le_store(&b[0], smaller);
         const auto before = payload_of(rep);
         auto tc = cur;
         auto res = apply_entry(rep, poke_delta(rep, cur, items + 4, b), tc);
         if (res) {
-            need(tc.last_check() == C::in_place, "check path: a shrunk vector of records was not checked in place");
+            need(tc.last_check() == be_full(C::in_place), "check path: a shrunk vector of records was not checked in place");
             need(bool(typed_load(rep.save_verified())), "check path: a shrunk vector of records does not verify");
             cur = tc;
         } else {
@@ -1020,7 +1027,7 @@ void check_path_case() {
         auto tc = cur;
         const auto d = poke_delta(rep, cur, off(&rep.plain_root().epoch), std::string("\x01\x02\x03\x04", 4));
         auto res = apply_entry(rep, d, tc);
-        need(bool(res) && tc.last_check() == C::none, "check path: free bytes were not applied unchecked");
+        need(bool(res) && tc.last_check() == be_full(C::none), "check path: free bytes were not applied unchecked");
         need(bool(typed_load(rep.save_verified())), "check path: unchecked result does not verify");
     }
 }
@@ -1724,7 +1731,9 @@ int main(int argc, char** argv) {
     need(totals.keys >= std::size_t(streams), "too few key deltas");
     need(totals.shrinks > 0 && totals.digests > 0 && totals.corrupt_rejected > 0 && totals.late_joins > 0,
          "a path was never taken");
-    need(streams < 10 || (totals.checks[1] > 0 && totals.checks[2] > 0 && totals.checks[3] > 0),
+    // (A big-endian replica has one check path: the whole verification.)
+    need(streams < 10 || (XBUFFER_DETAIL_BIG_ENDIAN ? totals.checks[3] > 0
+                                                    : totals.checks[1] > 0 && totals.checks[2] > 0 && totals.checks[3] > 0),
          "a receiver check path was never taken");
     std::cout << "test_delta_sync: " << streams << " streams x " << steps << " steps, " << totals.deltas
               << " deltas (" << totals.keys << " key, " << totals.digests << " with digest), " << totals.empties

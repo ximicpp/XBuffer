@@ -22,6 +22,7 @@
 //   - proxies.
 // Records use field lists, so this runs in every build; no try/catch: also
 // built as test_xvariant_noexc.
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer_receiver.hpp"
 #include "../contrib/trading/xbuffer_fixed_message.hpp"
 #include "../xbuffer_schema_names.hpp"
@@ -356,7 +357,6 @@ void shift_paths() {
 
 void delta_compact_clone_relayout() {
     auto w = world();
-#if !XBUFFER_DETAIL_BIG_ENDIAN   // delta sync is little-endian only
     XDeltaBaseline base;
     XUntypedBuffer held(4096, cap());
     XDeltaCursor cur;
@@ -364,7 +364,6 @@ void delta_compact_clone_relayout() {
     std::string delta;
     w.save_delta_into(delta, base);
     CHECK(bool(rx.apply_delta<World>(held, delta, cur)));
-#endif
     w.edit([](World& v) {
         v.ev.emplace<Damage>(1, 2);
         v.units[0].ev = Heal{5};
@@ -373,7 +372,6 @@ void delta_compact_clone_relayout() {
         v.maybe.reset();
         v.nested.emplace<Heal>(77);
     });
-#if !XBUFFER_DETAIL_BIG_ENDIAN
     w.save_delta_into(delta, base);
     CHECK(bool(rx.apply_delta<World>(held, delta, cur)));
     {
@@ -382,7 +380,6 @@ void delta_compact_clone_relayout() {
               h.units[1].ev.empty() && h.events[1].holds<Damage>() && !h.maybe && h.maybe->empty() &&
               h.nested.get_if<Heal>()->amount == 77);
     }
-#endif
     auto compact = XBuffer<World>::try_load(w.save_compact(), cap());
     CHECK(compact.has_value());
     if (compact) CHECK(compact->plain_root().ev.holds<Damage>() && compact->plain_root().units[3].name.view() == kLong);

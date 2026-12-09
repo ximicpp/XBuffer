@@ -44,6 +44,7 @@
 #ifndef XBUFFER_FORCE_FULL_CHECK
 #define XBUFFER_FORCE_FULL_CHECK 0
 #endif
+#include "../support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
 // The tests' compaction oracle (tests/support since 2.0.0; an older tree, as

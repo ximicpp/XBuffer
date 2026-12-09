@@ -708,7 +708,7 @@ namespace xbuffer::xsync {
     /// (put_whole_op and friends); XSyncWriter can also encode in place.
     template <class T>
     struct XRecordBody {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(T);
         using whole_body = sd_detail::Whole<T>;
         static constexpr std::size_t container_count = whole_body::C;
         /// No containers: diff() and put_diff apply.
@@ -1140,7 +1140,7 @@ namespace xbuffer::xsync {
 
     /// An enter op: id and the whole body of r.
     template <class T> std::size_t put_whole_op(XSyncOut& out, std::uint32_t id, const T& r) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(T);
         char* const q = out.tail(4 + XRecordBody<T>::whole_room(r) + kSyncSlack);
         sd_detail::store<std::uint32_t>(q, id);
         const std::size_t n = std::size_t(XRecordBody<T>::put_whole(q + 4, r) - q);
@@ -1149,7 +1149,7 @@ namespace xbuffer::xsync {
     }
     /// A change op: id and the change body of the members in mask of r.
     template <class T> std::size_t put_change_op(XSyncOut& out, std::uint32_t id, const T& r, std::uint64_t mask) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(T);
         char* const q = out.tail(4 + XRecordBody<T>::change_room(r, mask) + kSyncSlack);
         sd_detail::store<std::uint32_t>(q, id);
         const std::size_t n = std::size_t(XRecordBody<T>::put_change(q + 4, r, mask) - q);
@@ -1159,7 +1159,7 @@ namespace xbuffer::xsync {
     /// Records without containers: a change op of the members of now that
     /// differ from prev (prev takes them), or nothing (returns 0) when none do.
     template <class T> std::size_t put_diff_op(XSyncOut& out, std::uint32_t id, const T& now, T& prev) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(T);
         char* const q = out.tail(4 + XRecordBody<T>::diff_room + kSyncSlack);
         sd_detail::store<std::uint32_t>(q, id);
         const char* const e = XRecordBody<T>::put_diff(q + 4, now, prev);
@@ -1179,13 +1179,13 @@ namespace xbuffer::xsync {
         /// A delta: the stream's next version (the receiver's cursor holds the stream).
         template <class Root>
         XSyncWriter(XSyncOut& out, const Root& root, std::uint32_t version) : out_(&out) {
-            XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Root);
+            XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(Root);
             start(out, root, version, 0, nullptr);
         }
         /// A key message of stream: every entry the receiver keeps enters.
         template <class Root>
         XSyncWriter(XSyncOut& out, const Root& root, std::uint32_t version, std::uint64_t stream) : out_(&out) {
-            XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Root);
+            XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(Root);
             start(out, root, version, kFlagKey, &stream);
         }
         XSyncWriter(const XSyncWriter&) = delete;

@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 using namespace xbuffer;
 
@@ -192,7 +193,6 @@ bool check_image(const ImageEntry& e, Scope scope) {
 }
 
 // ---- Delta entries: emit(b, baseline, delta) writes the delta into delta.
-#if !XBUFFER_DETAIL_BIG_ENDIAN   // delta sync is little-endian only
 struct DeltaEntry {
     const char* name;
     XErrc (*emit)(Buf&, XDeltaBaseline&, std::string&);
@@ -313,7 +313,6 @@ bool check_delta(const DeltaEntry& e, Scope scope) {
     CHECK(rep.read([](const Player& p) { return p.level; }) == 1234 && same_state(b, rep));
     return true;
 }
-#endif
 
 // ---- Copy entries: copy(src, dst) copies src into dst (or a new buffer it
 // then moves into dst).
@@ -391,13 +390,11 @@ int main() {
             ++checked;
         }
         if (s == Scope::build) continue;   // build starts the content over: no delta stream across it
-#if !XBUFFER_DETAIL_BIG_ENDIAN
         for (const auto& e : kDeltaEntries) {
             if (e.throws && XBUFFER_NO_EXCEPTIONS) continue;
             ok = check_delta(e, s) && ok;
             ++checked;
         }
-#endif
         for (const auto& e : kCopyEntries) {
             if (e.throws && XBUFFER_NO_EXCEPTIONS) continue;
             ok = check_copy(e, s) && ok;

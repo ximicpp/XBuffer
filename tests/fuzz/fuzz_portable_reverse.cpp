@@ -15,8 +15,7 @@
 // Built as the fuzzer and, linked with replay_main.cpp, as
 // fuzz_portable_reverse_replay (any compiler; --write-seeds writes the seed
 // corpus: real images of each schema in both orders).
-#include "../../xbuffer.hpp"
-#include "../../contrib/portable/xbuffer_portable.hpp"
+#include "../../contrib/portable/xbuffer_portable.hpp"  // first: it includes the library
 
 #include <array>
 #include <bit>

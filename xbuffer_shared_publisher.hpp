@@ -291,7 +291,7 @@ namespace xbuffer::xsync {
     /// registers.
     template <class Conn>
     class XSyncMessage {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Conn);
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(Conn);
     public:
         using conn_type = Conn;
         using cold_type = typename Conn::cold_type;
@@ -524,7 +524,7 @@ namespace xbuffer::xsync {
     template <unsigned K, class T, std::size_t ChangeOp = 256, std::size_t EnterOp = 1024>
     class XSyncDirtyTable {
         template <unsigned, class, std::size_t, std::size_t> friend class XSyncTrackedDirtyTable;
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(T);
         static_assert(K >= 1 && K < kSyncTables, "xsync: tables 1 to 63");
         static_assert(XRecordBody<T>::mask_bits <= 64, "xsync: a dirty bit per member, at most 64");
 
@@ -1030,7 +1030,7 @@ namespace xbuffer::xsync {
     /// A dirty table that exposes the published entities for interest-based routing.
     template <unsigned K, class T, std::size_t ChangeOp = 256, std::size_t EnterOp = 1024>
     class XSyncTrackedDirtyTable : private XSyncDirtyTable<K, T, ChangeOp, EnterOp> {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(T);
         using Base = XSyncDirtyTable<K, T, ChangeOp, EnterOp>;
         sd_detail::PublishedIndices published_;
     public:
@@ -1094,7 +1094,7 @@ namespace xbuffer::xsync {
     /// once per tick).
     template <unsigned K, class T, class Index, bool Keyed, std::size_t Align = alignof(T)>
     class XSyncImageTable {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN_SHARED(T);
         static_assert(K >= 1 && K < kSyncTables, "xsync: tables 1 to 63");
         static_assert(XRecordBody<T>::plain, "xsync: an image table holds records without containers");
         using RI = sd_detail::ring_id<Index>;

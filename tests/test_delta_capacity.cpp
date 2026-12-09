@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
 
