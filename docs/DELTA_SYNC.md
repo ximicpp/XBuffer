@@ -5,8 +5,8 @@ units or its player, a storage server that has a player) should not get the
 whole buffer again when the sender changes a few fields. Delta sync sends only
 the payload bytes that changed and patches the receiver's copy in place.
 Nothing is encoded per field: a delta carries raw payload bytes at payload
-offsets, which mean the same thing on every 64-bit little-endian target (the
-wire rule of [WIRE_FORMAT.md](WIRE_FORMAT.md)). After a delta applies, the
+offsets, which mean the same thing on every little-endian target, 64-bit or
+32-bit (the wire rule of [WIRE_FORMAT.md](WIRE_FORMAT.md)). After a delta applies, the
 receiver's payload is the sender's payload byte for byte. A big-endian host
 sends and reads the same little-endian deltas through contrib/portable, at a
 cost proportional to the image per delta
@@ -213,8 +213,8 @@ block or run section; nothing may follow.
 
 **Stability.** Format 2.0 goes with wire format 3.0 (format 1.0, from internal-3.4.0
 to internal-4.1.0, addressed the 2.x image, whose root was at 48). A sender writes 2.0
-and a receiver reads it, on every 64-bit little-endian target, compiler and
-schema backend. Once released, nothing in this section changes within 2.0:
+and a receiver reads it, on every little-endian target (64-bit or 32-bit),
+compiler and schema backend, and on a big-endian host through contrib/portable. Once released, nothing in this section changes within 2.0:
 not the fields, not their order or meaning, not what a receiver accepts or
 rejects. An addition gets a new format byte; a 2.0 receiver rejects any
 format byte but `0x20` (1.0's `0x10` included) with `unsupported_version`

@@ -103,10 +103,11 @@ XBUFFER_RECORD_DERIVED(Player, (Entity), level, items)   // bases in parentheses
 
 ### 2.2 Portable scalars
 
-To exchange data between Linux, Windows, Android, iOS and macOS (all 64-bit little-endian), use
-only the types in the left column in a schema. 32-bit little-endian and big-endian hosts take part
-through the opt-in `XBUFFER_PORTABLE` build ([contrib/portable](../contrib/portable/README.md)); a
-big-endian host converts each wire at the boundary, and its deltas through the same header.
+To exchange data between Linux, Windows, Android, iOS and macOS (little-endian, 64-bit or 32-bit),
+use only the types in the left column in a schema. Big-endian hosts take part through the opt-in
+`XBUFFER_PORTABLE` build ([contrib/portable](../contrib/portable/README.md)): a big-endian host
+converts each wire at the boundary, and its deltas through the same header
+([DEPLOYMENT.md section 3.1](DEPLOYMENT.md#31-a-big-endian-host-in-the-deployment)).
 
 | Use | Do not use | Why |
 | --- | --- | --- |
@@ -119,16 +120,20 @@ big-endian host converts each wire at the boundary, and its deltas through the s
 ### 2.3 Same-version interoperability
 
 Two peers built from the same library version and the same schema source exchange any wire type
-byte for byte on every supported platform (64-bit little-endian: Linux x86-64 and arm64,
-Windows x64, Android arm64, iOS and macOS arm64), whichever compiler and flags each side uses and
-whether it builds with C++26 reflection or C++20/C++23 field lists. A schema that could break this
+byte for byte on every supported platform (little-endian, 64-bit: Linux x86-64 and arm64,
+Windows x64, Android arm64, iOS and macOS arm64; 32-bit: Windows x86, Android armeabi-v7a, Linux
+armhf), whichever compiler and flags each side uses and whether it builds with C++26 reflection or
+C++20/C++23 field lists. A big-endian host built with the opt-in extension converts at the boundary
+and interoperates with all of them ([contrib/portable](../contrib/portable/README.md)). A schema that could break this
 does not compile; a peer whose layout still differs is rejected before its bytes are read.
 
 Checked at compile time, on both backends:
 
-- The platform: 64-bit pointers, `std::endian::native == std::endian::little`, 8-bit bytes, a
-  one-byte `bool`, IEEE 754 `float` and `double`, each fixed-width scalar aligned to its size.
-  There is no switch that turns these checks off.
+- The platform: 64-bit or 32-bit pointers, 8-bit bytes, a one-byte `bool`, IEEE 754 `float` and
+  `double`, each fixed-width scalar aligned to its size (i386 System V needs `-malign-double`,
+  [BUILD_AND_PLATFORMS.md](BUILD_AND_PLATFORMS.md#32-bit-hosts)); no switch turns these checks off.
+  `std::endian::native == std::endian::little`, unless the opt-in `XBUFFER_PORTABLE=1` big-endian
+  extension is on.
 - The scalars: the left column of section 2.2 only. `long double`, `wchar_t`, `char8_t`,
   `char16_t`, `char32_t`, pointers, references and unions are rejected; `long`, `long long` and
   `std::size_t` compile only where they are the fixed-width type of the same width.
@@ -859,7 +864,7 @@ if (world.relayout_advised()) (void)world.relayout();   // XBuffer<World>
 | All translation units in one executable use the same header version, compile options and toolchain | Inconsistent layout or schema identity; two XBuffer versions in one linked image are refused by the configuration check (next row) |
 | All translation units of one executable or shared library set the `XBUFFER_` hardening switches, `XBUFFER_CHECK_UPLINK`, `XBUFFER_USE_PMR`, `XBUFFER_NO_EXCEPTIONS`, `XBUFFER_THREAD_CACHES` and the storage sizes (`XBUFFER_SLOT_MAX_BYTES` and the others in `xbuffer_config.hpp`) the same way (the CMake option `XBUFFER_HARDENED` does this for every target that links XBuffer), and include the same XBuffer version (`xbuffer_version.hpp`: major, minor, patch and prerelease) | The program does not link: a duplicate symbol `XBUFFER_CONFIG_MISMATCH__...` (GCC, Clang on Linux and Android; with LTO the assembler reports it already defined) or `LNK2038` (MSVC, clang-cl, which compare the macro text; a version mismatch names `XBUFFER_VERSION`). On Apple it aborts before `main` with "XBuffer configuration mismatch" (the message also names different XBuffer versions). The `NDEBUG`-dependent checks are exempt, so debug and release units may link together; `-DXBUFFER_NO_CONFIG_CHECK=1` turns the check off |
 | Before receiving untrusted input, limit the wire length, `maximum_capacity` and the number of concurrent buffers | Even a single valid wire can use a lot of memory |
-| 64-bit little-endian platforms only, with 8-bit bytes and IEEE 754 `float` and `double` (32-bit Android builds are not supported) | `static_assert` at compile time on other platforms (section 2.3) |
+| Little-endian platforms, 64-bit or 32-bit (i386 System V with `-malign-double`), with 8-bit bytes and IEEE 754 `float` and `double`; big-endian hosts only through the opt-in `XBUFFER_PORTABLE=1` extension ([contrib/portable](../contrib/portable/README.md)) | `static_assert` at compile time on other platforms (section 2.3) |
 | On Apple deployment targets below macOS 14 / iOS 17 (tvOS 17, watchOS 10), `XBUFFER_USE_PMR` automatically defaults to `0` (header-only `XMemoryResource` without `<memory_resource>`); forcing `-DXBUFFER_USE_PMR=1` on those older targets requires `std::pmr` symbols absent from the older system libc++ | `#error` at compile time if `-DXBUFFER_USE_PMR=1` is forced on older Apple deployment targets |
 
 ### 5.1 Limits

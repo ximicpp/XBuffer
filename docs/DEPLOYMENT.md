@@ -82,6 +82,7 @@ Toolchains verified for internal-3.1.0 (local platform matrix, internal-3.1.0 RC
 | Server | Linux x86-64, Linux arm64 | GCC 16.2 (libstdc++), or clang-p2996 `d77eff1` (with its libc++). Both produce byte-identical wires and can be mixed |
 | Client | Windows x64 | MinGW-w64 GCC 16.2 (`tools/build_mingw_toolchain.sh`, `cmake/toolchains/mingw-w64-x86_64.cmake`). GCC's MinGW TLS is emulated, so per-thread caches are off on this target (`XBUFFER_THREAD_CACHES=0`) |
 | Client | Android, iOS, macOS, Windows (MSVC, clang-cl) | No usable toolchain for internal-3.1.0; since internal-3.2.0 they use the C++20/C++23 field-list build: Windows MSVC 19.44 (C++20 and C++23 214/214 each on internal-4.2.0), Apple clang 21 for iOS (simulator `minos 14.0` 214/214 on internal-4.2.0; physical iPhone 15 Pro Max 207/207) and macOS (`minos 12.0`, C++20 and C++23 214/214 each on internal-4.2.0), physical Android 11 arm64-v8a (NDK 27, 206/206), plus cloud Android NDK r29/r30, clang-cl 19 and MinGW GCC 16 (247/247 each on internal-4.3.0); see [CLIENT_TARGETS.md](CLIENT_TARGETS.md) |
+| Client, 32-bit | Windows x86, Android armeabi-v7a, Linux armhf | The same compilers' 32-bit targets: MSVC 19.44 x86 and MinGW-w64 i686 (under wine), NDK r29 armeabi-v7a and GCC armhf (under qemu-arm), each a column of `tools/local_validate.sh`; see [BUILD_AND_PLATFORMS.md](BUILD_AND_PLATFORMS.md#32-bit-hosts) |
 
 - Pinned compiler sources: clang-p2996 in `toolchains/README.md`, the GCC 16 image digest in
   `tools/local_validate.sh`, and the MinGW toolchain recipe in `tools/build_mingw_toolchain.sh`.
@@ -98,7 +99,45 @@ Toolchains verified for internal-3.1.0 (local platform matrix, internal-3.1.0 RC
   If any build computes a different layout, compilation fails right away instead of the load
   rejecting at run time. When changing the schema on purpose, regenerate the pin file and review its
   diff. Pins only detect layout changes; version mismatches are still handled per section 2.
-- Only 64-bit little-endian platforms are supported; 32-bit Android builds are not.
+- Platforms: little-endian, 64-bit or 32-bit, with no switch; every one writes the same wire bytes
+  ([BUILD_AND_PLATFORMS.md](BUILD_AND_PLATFORMS.md#32-bit-hosts): i386 System V needs
+  `-malign-double`, 32-bit Windows links large-address-aware, 32-bit targets default to a 16 MiB
+  maximum per buffer). Big-endian hosts are an opt-in extension (section 3.1).
+
+### 3.1 A big-endian host in the deployment
+
+Big-endian hosts (IBM Z s390x, POWER big-endian) are not part of the library but an opt-in
+extension: they build with `XBUFFER_PORTABLE=1` and `contrib/portable/xbuffer_portable.hpp`
+([contrib/portable](../contrib/portable/README.md)). If one joins a deployment:
+
+- **It interoperates.** The wire is little-endian on every host. A big-endian host converts each
+  image to host order when it receives it and back to little-endian when it sends it, so it
+  exchanges the same wires, image deltas, key deltas and shared delta messages with every other
+  host, byte for byte for the same edits, and the handshake and schema fingerprints are the same.
+  Two sends may differ in length but not in the image they give: a raw `touch(p, bytes)` can make
+  a big-endian image delta a few bytes longer (it widens to 8-byte words), and `free_runs` emission
+  is sent dense.
+- **Nothing changes for the little-endian hosts:** the same code, bytes and speed; they read a
+  big-endian peer's wires and deltas as they read a little-endian peer's.
+- **The cost stays on the big-endian host.** It has no zero-copy: each receive copies and converts
+  the image, each send converts it. Measured on Apple M4 by running the same conversion walk (no
+  big-endian hardware has been timed), a trusted receive or send of a 1 MiB game state takes about
+  5 times as long as on a little-endian host (4.8-5.6x), a receive with full verification 1.3-3.8
+  times, and a small state more (a 9 KiB player: 80 ns becomes about 1.07 µs). Each image delta
+  copies and converts the whole image on both sides, and the receiver then verifies the result in
+  full (or admits it on the trusted tier); each shared-delta record is copied and reversed. Budget
+  that host's CPU accordingly.
+- **Mistakes fail closed.** A big-endian build without `XBUFFER_PORTABLE=1` does not compile, nor
+  does a translation unit that uses delta sync, shared deltas or the publisher without the contrib
+  header included first. An image sent in host order by mistake (without the conversion) is refused
+  by the receiver's magic check (`bad_magic`), never read as data.
+- **No fixed-size messages there.** `contrib/trading` fixed messages ([FIXED_MESSAGE.md](FIXED_MESSAGE.md))
+  are a record's host-order bytes with nothing to convert them by, so they fail to compile on a
+  big-endian host; it sends those records in an XBuffer image.
+
+The `s390x-c++20` column of `tools/local_validate.sh` (qemu-s390x, daily and release tiers) checks
+this: the full CTest, the little-endian reference corpus read, re-saved and edited to the same bytes,
+and delta streams applied to the same images ([CLIENT_TARGETS.md](CLIENT_TARGETS.md)).
 
 ## 4. Untrusted input
 
@@ -204,9 +243,10 @@ slack when B will keep modifying.
 
 ### 4.3 Receive, modify, send again: rules for passing data along
 
-Between 64-bit little-endian machines the wire is the buffer itself: after a checked load the
-receiver reads and writes directly in the buffer, with no field-by-field decoding; when done it sends
-with `save_verified`, and the next hop runs the checked load again. The `demo/mapstate` client's
+Between little-endian machines (64-bit or 32-bit) the wire is the buffer itself: after a checked load
+the receiver reads and writes directly in the buffer, with no field-by-field decoding; when done it
+sends with `save_verified`, and the next hop runs the checked load again. (A big-endian host converts
+once per receive and once per send, section 3.1.) The `demo/mapstate` client's
 `--edits` runs exactly this chain: after receiving a snapshot the client deletes a unit in its own
 buffer, changes hp and behavior, adds a unit and makes a short name longer, then sends it up with
 `save_verified`; server A accepts and checks it, rebuilds it with `save_compact` and forwards it to
@@ -340,7 +380,7 @@ Dictionaries use `contrib/zstd_dict` (separate C++17 component, zstd 1.5.x; see 
 
 - [ ] All senders and receivers work in one generation: the same schema, or versions of one add-only family (section 2.1); a change of generation releases server and clients together
 - [ ] Versions or schema fingerprints are compared at handshake (`XSchemaHello`, `accept_schema_hello`, `read_schema_ack`)
-- [ ] Every platform builds with a verified toolchain from the table in section 3, targeting only 64-bit little-endian platforms
+- [ ] Every platform builds with a verified toolchain from the table in section 3, targeting little-endian platforms (64-bit or 32-bit; i386 with `-malign-double`), or a big-endian host through the opt-in extension with its costs in mind (section 3.1)
 - [ ] Every root type sent or received is pinned with `XBUFFER_PIN_SCHEMA`, and the pin file is in the server's and every client's build
 - [ ] Network input only goes through checked loads (`XBuffer<T>::load` / `try_load`, `XReceiver`), with `maximum_capacity` set
 - [ ] A server that faces outside clients is not built with `XBUFFER_CHECK_UPLINK=0`, and the receiver of a client connection is `XReceiver<XLink::from_client>` (section 4)

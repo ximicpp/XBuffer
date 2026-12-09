@@ -36,8 +36,8 @@ device demo and experiment workflows.
 | Target | Minimum requirements |
 | --- | --- |
 | `XBuffer::storage` | C++17, CMake 3.13+, Linux/macOS/Windows VM APIs, thread support |
-| `XBuffer::xbuffer` (C++20 / C++23 field-list) | GCC 13+, Clang 18+, Apple clang 21+ (macOS 12+ / iOS 15+, automatic `XBUFFER_USE_PMR=0` below macOS 14 / iOS 17), Android NDK Clang (API 28+ for tests), MSVC 19.44 (`/Zc:preprocessor`), clang-cl, or MinGW-w64 GCC; CMake 3.20+; 64-bit little-endian; zero external submodules |
-| `XBuffer::xbuffer` (C++26 reflection) | GCC 16+ (`-freflection`, libstdc++) or P2996 Clang (`-freflection -fexpansion-statements`, matching libc++); CMake 3.30+; 64-bit little-endian |
+| `XBuffer::xbuffer` (C++20 / C++23 field-list) | GCC 13+, Clang 18+, Apple clang 21+ (macOS 12+ / iOS 15+, automatic `XBUFFER_USE_PMR=0` below macOS 14 / iOS 17), Android NDK Clang (API 28+ for tests), MSVC 19.44 (`/Zc:preprocessor`), clang-cl, or MinGW-w64 GCC; CMake 3.20+; little-endian, 64-bit or 32-bit (big-endian: the opt-in `XBUFFER_PORTABLE` extension); zero external submodules |
+| `XBuffer::xbuffer` (C++26 reflection) | GCC 16+ (`-freflection`, libstdc++) or P2996 Clang (`-freflection -fexpansion-statements`, matching libc++); CMake 3.30+; little-endian, 64-bit or 32-bit |
 | The maintained Python validation entry points and their tests | Python 3.10+; storage JUnit validation needs CMake/CTest 3.21+ and full C++26 needs 3.30+; the C++ library has no Python run-time dependency |
 
 C++20 and C++23 builds propagate `cxx_std_20` / `cxx_std_23` (and `/Zc:preprocessor` on MSVC / clang-cl)

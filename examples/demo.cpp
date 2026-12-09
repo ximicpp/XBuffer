@@ -397,9 +397,9 @@ void demo_performance() {
     print_info("Pointers", "Relative offsets; stable arena base");
     
     print_subsection("Platform Requirements");
-    print_info("Architecture", "64-bit only");
-    print_info("Byte Order", "Little-endian");
-    print_info("Compatibility", "x86-64, ARM64");
+    print_info("Architecture", "64-bit or 32-bit");
+    print_info("Byte Order", "Little-endian (big-endian: opt-in contrib/portable)");
+    print_info("Compatibility", "x86-64, ARM64, ARMv7, x86");
     
     print_subsection("Benchmarking Example");
     auto xbuf = XBuffer<GameData>::create(65536);  // 64KB buffer for 1000 items
