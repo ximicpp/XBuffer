@@ -395,6 +395,7 @@ void delta_compact_clone_relayout() {
 }
 
 void fixed_message_and_shared_delta() {
+#if !XBUFFER_DETAIL_BIG_ENDIAN  // fixed messages refuse big-endian hosts at compile time
     xvar::Tick t{};
     t.id = 1;
     t.seq = 2;
@@ -409,6 +410,7 @@ void fixed_message_and_shared_delta() {
     auto u = view_fixed_message<xvar::Tick>(std::span<const std::byte>(bytes, sizeof(xvar::Tick)));
     CHECK(u.record != nullptr);
     if (u.record) CHECK(u.record->ev.unknown());
+#endif
 
     // A shared-delta record body: the variant is one plain member.
     xvar::Tick a{};

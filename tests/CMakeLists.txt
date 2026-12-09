@@ -51,6 +51,9 @@ set(XBUFFER_LITTLE_ENDIAN_ONLY_TESTS
     test_v2_fuzz
     test_v2_golden
     fuzz_v2_wire
+    # Fixed messages refuse big-endian hosts at compile time
+    # (big_endian_refuses_fixed_<entry>_fail below).
+    test_fixed_message
 )
 
 # Sets result to TRUE (and lists target_name) when source_name is not built here.
@@ -277,6 +280,35 @@ if(XBUFFER_TESTS_BIG_ENDIAN)
         else()
             set_tests_properties(${name} PROPERTIES LABELS "reflection"
                 PASS_REGULAR_EXPRESSION "static(_assert| assertion) failed[^\n]*need[^\n]*contrib/portable")
+        endif()
+    endforeach()
+endif()
+
+# Fixed messages (contrib/trading/xbuffer_fixed_message.hpp) on a big-endian
+# host: each entry that writes or reads one must stop at its compile-time
+# refusal (big_endian_refuses_fixed_<entry>_fail, big-endian hosts only;
+# big_endian_fixed_header_build is the positive control: the header, its
+# traits and sizes compile).
+if(XBUFFER_TESTS_BIG_ENDIAN)
+    foreach(entry
+            "header|0" "write_message|1" "write_batch|2" "place_batch|3" "view_message|4" "view_batch|5"
+            "peek_batch_tag|6")
+        string(REGEX REPLACE "\\|.*$" "" family "${entry}")
+        string(REGEX REPLACE "^[^|]*\\|" "" index "${entry}")
+        set(name big_endian_refuses_fixed_${family}_fail)
+        if(index STREQUAL "0")
+            set(name big_endian_fixed_header_build)
+        endif()
+        add_executable(${name} EXCLUDE_FROM_ALL big_endian/fixed_message_fail.cpp)
+        configure_xbuffer_target(${name})
+        target_compile_definitions(${name} PRIVATE FIXED_FAMILY=${index})
+        add_test(NAME ${name}
+            COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target ${name} --config $<CONFIG>)
+        if(index STREQUAL "0")
+            set_tests_properties(${name} PROPERTIES LABELS "reflection")
+        else()
+            set_tests_properties(${name} PROPERTIES LABELS "reflection"
+                PASS_REGULAR_EXPRESSION "static(_assert| assertion) failed[^\n]*fixed messages[^\n]*big-endian host")
         endif()
     endforeach()
 endif()

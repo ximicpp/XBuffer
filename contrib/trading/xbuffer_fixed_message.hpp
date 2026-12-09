@@ -10,7 +10,11 @@
 // bool byte: with no offsets there is nothing else to bound. It reads in
 // place (std::launder), so the bytes must come from an operation that
 // implicitly creates objects (memcpy, a socket read into a byte buffer, the
-// write functions here). Nothing here throws or allocates.
+// write functions here). Nothing here throws or allocates. Little-endian hosts
+// only: a big-endian host (XBUFFER_PORTABLE=1, contrib/portable) keeps records
+// in host order and a fixed message is those bytes with nothing to convert
+// them by, so every entry that writes or reads one refuses there at compile
+// time; it sends XBuffer images instead.
 
 #include "xbuffer.hpp"
 
@@ -23,9 +27,22 @@
 #include <type_traits>
 #include <utility>
 
+#if XBUFFER_DETAIL_BIG_ENDIAN
+#  define XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(...)                                                    \
+    static_assert(::xbuffer::detail::fixed_msg::big_endian_refused<__VA_ARGS__>,                              \
+                  "XBuffer: fixed messages (contrib/trading) are a record's host-order bytes with nothing "   \
+                  "to convert them by, so a big-endian host can neither send nor read one; send an XBuffer "  \
+                  "image instead (contrib/portable converts it; docs/FIXED_MESSAGE.md)")
+#else
+#  define XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(...) static_assert(true)
+#endif
+
 namespace xbuffer {
 
     namespace detail::fixed_msg {
+        // Dependent on the record type, so only an entry that is used refuses.
+        template <class...> inline constexpr bool big_endian_refused = false;
+
         template <class T>
         consteval bool no_arena_container();
 
@@ -151,6 +168,7 @@ namespace xbuffer {
     // is smaller.
     template <fixed_message T>
     inline std::size_t write_fixed_message(std::span<std::byte> out, const T& value) noexcept {
+        XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(T);
         if (out.size() < sizeof(T)) return 0;
         std::memcpy(out.data(), &value, sizeof(T));
         return sizeof(T);
@@ -162,6 +180,7 @@ namespace xbuffer {
     // are whatever `out` held: fill every one before sending.
     template <fixed_message T>
     inline XFixedBatchSlot<T> place_fixed_batch(std::span<std::byte> out, std::uint32_t count) noexcept {
+        XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(T);
         const std::size_t bytes = fixed_batch_bytes<T>(count);
         // Too small and misaligned in one branch.
         const bool too_small = out.size() < bytes;
@@ -183,6 +202,7 @@ namespace xbuffer {
     // is too small or misaligned or `values` holds more than 2^32 - 1 records.
     template <fixed_message T>
     inline std::size_t write_fixed_batch(std::span<std::byte> out, std::span<const T> values) noexcept {
+        XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(T);
         if (values.size() > (std::numeric_limits<std::uint32_t>::max)()) return 0;
         const auto slot = place_fixed_batch<T>(out, static_cast<std::uint32_t>(values.size()));
         if (!slot) return 0;
@@ -195,6 +215,7 @@ namespace xbuffer {
     // The record `in` holds: exactly sizeof(T) bytes, aligned for T.
     template <fixed_message T>
     inline XFixedMessageView<T> view_fixed_message(std::span<const std::byte> in) noexcept {
+        XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(T);
         if (in.size() != sizeof(T)) return {nullptr, XFixedMessageStatus::wrong_size};
         if (!detail::fixed_msg::aligned_for(in.data(), alignof(T))) return {nullptr, XFixedMessageStatus::misaligned};
         const T* p = std::launder(reinterpret_cast<const T*>(in.data()));
@@ -205,12 +226,21 @@ namespace xbuffer {
 
     // The tag of the batch `in` holds, or 0 when it is shorter than a batch
     // header.
+#if XBUFFER_DETAIL_BIG_ENDIAN
+    // A template there, so that only a call refuses.
+    template <class Refused = void>
+    std::uint32_t peek_fixed_batch_tag(std::span<const std::byte>) noexcept {
+        XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(Refused);
+        return 0;
+    }
+#else
     inline std::uint32_t peek_fixed_batch_tag(std::span<const std::byte> in) noexcept {
         if (in.size() < sizeof(XFixedBatchHeader)) return 0;
         XFixedBatchHeader h;
         std::memcpy(&h, in.data(), sizeof h);
         return h.tag;
     }
+#endif
 
     namespace detail::fixed_msg {
         // Why the one check of view_fixed_batch failed for `in`, which holds
@@ -233,6 +263,7 @@ namespace xbuffer {
     // (the count), invalid_value.
     template <fixed_message T>
     inline XFixedBatchView<T> view_fixed_batch(std::span<const std::byte> in) noexcept {
+        XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(T);
         if (in.size() < sizeof(XFixedBatchHeader)) [[unlikely]] return {{}, XFixedMessageStatus::wrong_size};
         XFixedBatchHeader h;
         std::memcpy(&h, in.data(), sizeof h);
