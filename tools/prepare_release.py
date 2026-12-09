@@ -133,12 +133,14 @@ TOOL_TESTS = ("tools/tests/test_validate_vm_package.py", "tools/tests/test_prepa
 NATIVE_EXECUTABLES = (
     "tools/native_targets.sh", "tools/device/adb_run.sh",
     "tools/msvc-wine/cl", "tools/msvc-wine/link", "tools/msvc-wine/lib",
+    "tools/msvc-wine/x86/cl", "tools/msvc-wine/x86/link", "tools/msvc-wine/x86/lib",
     "tools/msvc-wine/msvc_wine.py", "tools/msvc-wine/fetch_msvc.py", "tools/msvc-wine/case_links.py",
     "tools/test_host/xo_host_run.py", "tools/test_host/sign_ios_app.sh",
 )
 NATIVE_FILES = NATIVE_EXECUTABLES + tuple("cmake/toolchains/" + name for name in (
-    "android-arm64.cmake", "ios-simulator.cmake", "ios-device.cmake",
-    "mingw-w64-x86_64.cmake", "msvc-wine-x86_64.cmake", "clang-cl-x86_64.cmake", "msvc-flags.cmake",
+    "android-arm64.cmake", "android-armv7.cmake", "ios-simulator.cmake", "ios-device.cmake",
+    "mingw-w64-x86_64.cmake", "msvc-wine-x86_64.cmake", "msvc-wine-x86.cmake", "clang-cl-x86_64.cmake",
+    "msvc-flags.cmake",
 )) + tuple("tools/test_host/" + name for name in (
     "CMakeLists.txt", "Info.plist.in", "host_cli.cpp", "host_core.cpp", "host_core.hpp",
     "host_ios.mm", "host_new.cpp", "host_selftest.cpp", "hosted_new_shim.cpp", "hosted_shim.cpp",

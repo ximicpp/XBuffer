@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Runs an MSVC tool (cl, link, lib) under wine for a Linux build.
 
-Invoked through the cl, link and lib launchers next to this file (CMake's
-cmake/toolchains/msvc-wine-x86_64.cmake points at them). The MSVC tree is
-$XBUFFER_MSVC_ROOT (default /opt/msvc), laid out as a Visual Studio
-installation: VC/Tools/MSVC/<version> and Windows Kits/10; the newest version
-of each is used.
+Invoked through the cl, link and lib launchers next to this file for Windows
+x64 (CMake's cmake/toolchains/msvc-wine-x86_64.cmake points at them) and
+through those in x86/ for Windows x86 (msvc-wine-x86.cmake), which pass
+--target x86: the x64-hosted compiler for that target and its libraries. The
+MSVC tree is $XBUFFER_MSVC_ROOT (default /opt/msvc), laid out as a Visual
+Studio installation: VC/Tools/MSVC/<version> and Windows Kits/10; the newest
+version of each is used.
 
 Unix absolute paths in the arguments (also after /Fo, /I, /OUT: and similar
 prefixes, and inside @response files) become Z:\\ paths; Z:\\ paths in the
@@ -15,9 +17,14 @@ diagnostics name files the Linux side can open.
 import glob, os, re, shutil, subprocess, sys, tempfile
 
 ROOT = os.environ.get("XBUFFER_MSVC_ROOT", "/opt/msvc")
-if len(sys.argv) < 2 or sys.argv[1] not in ("cl", "link", "lib"):
-    sys.exit("usage: msvc_wine.py {cl|link|lib} [arguments ...]")
-TOOL = sys.argv[1]
+ARGV = sys.argv[1:]
+ARCH = "x64"
+if len(ARGV) >= 2 and ARGV[0] == "--target" and ARGV[1] in ("x64", "x86"):
+    ARCH = ARGV[1]
+    ARGV = ARGV[2:]
+if not ARGV or ARGV[0] not in ("cl", "link", "lib"):
+    sys.exit("usage: msvc_wine.py [--target x64|x86] {cl|link|lib} [arguments ...]")
+TOOL = ARGV[0]
 WINE = shutil.which("wine") or shutil.which("wine64")
 if not WINE:
     sys.exit("msvc_wine: wine or wine64 is required")
@@ -34,7 +41,7 @@ def newest(pattern):
 VC = newest(os.path.join(ROOT, "VC/Tools/MSVC/*"))
 SDK_INC = newest(os.path.join(ROOT, "Windows Kits/10/Include/*"))
 SDK_LIB = os.path.join(ROOT, "Windows Kits/10/Lib", os.path.basename(SDK_INC))
-BIN = os.path.join(VC, "bin/Hostx64/x64")
+BIN = os.path.join(VC, "bin/Hostx64", ARCH)
 
 
 def win(path):
@@ -80,11 +87,11 @@ env = dict(os.environ)
 env.setdefault("WINEDEBUG", "-all")
 env["INCLUDE"] = ";".join(win(p) for p in (os.path.join(VC, "include"), os.path.join(SDK_INC, "ucrt"),
                                              os.path.join(SDK_INC, "um"), os.path.join(SDK_INC, "shared")))
-env["LIB"] = ";".join(win(p) for p in (os.path.join(VC, "lib/x64"), os.path.join(SDK_LIB, "ucrt/x64"),
-                                         os.path.join(SDK_LIB, "um/x64")))
+env["LIB"] = ";".join(win(p) for p in (os.path.join(VC, "lib", ARCH), os.path.join(SDK_LIB, "ucrt", ARCH),
+                                         os.path.join(SDK_LIB, "um", ARCH)))
 env["WINEPATH"] = win(BIN)
 exe = os.path.join(BIN, TOOL + ".exe")
-args = [translate(a) for a in sys.argv[2:]]
+args = [translate(a) for a in ARGV[1:]]
 # Output goes through a file, not a pipe: wine services started by the first
 # tool run inherit the descriptors and would hold a pipe open.
 with tempfile.TemporaryFile() as out:
