@@ -7,9 +7,9 @@ Requirements, building, installing and consuming the library, and the storage ru
 
 | Use | Requirements |
 | --- | --- |
-| Full library, C++26 reflection build (servers), `XBuffer::xbuffer` | P2996 Clang with `<experimental/meta>` and matching libc++, or GCC 16+ (`-freflection`, `<meta>`, libstdc++); CMake 3.30+; 64-bit little-endian target; Linux, macOS or Windows VM APIs |
-| Client build, field-list backend | C++20 or C++23 with the platform's native compiler (Android NDK Clang, MSVC 19.44 with `/Zc:preprocessor`, clang-cl, MinGW GCC, Apple clang for iOS 15+ and macOS 12+); one `XBUFFER_RECORD` line per record; CMake 3.20+; 64-bit little-endian target |
-| 32-bit little-endian and big-endian hosts (opt-in) | The client build with `XBUFFER_PORTABLE=1` (CMake `-DXBUFFER_PORTABLE=ON`); big-endian hosts convert at the boundary with `contrib/portable/xbuffer_portable.hpp`, which also gives them delta sync and shared deltas: [contrib/portable](../contrib/portable/README.md) |
+| Full library, C++26 reflection build (servers), `XBuffer::xbuffer` | P2996 Clang with `<experimental/meta>` and matching libc++, or GCC 16+ (`-freflection`, `<meta>`, libstdc++); CMake 3.30+; little-endian target, 64-bit or [32-bit](#32-bit-hosts); Linux, macOS or Windows VM APIs |
+| Client build, field-list backend | C++20 or C++23 with the platform's native compiler (Android NDK Clang, MSVC 19.44 with `/Zc:preprocessor`, clang-cl, MinGW GCC, Apple clang for iOS 15+ and macOS 12+); one `XBUFFER_RECORD` line per record; CMake 3.20+; little-endian target, 64-bit or [32-bit](#32-bit-hosts) |
+| Big-endian hosts (opt-in extension) | The client build with `XBUFFER_PORTABLE=1` (CMake `-DXBUFFER_PORTABLE=ON`); a big-endian host converts at the boundary with `contrib/portable/xbuffer_portable.hpp`, which also gives it delta sync and shared deltas: [contrib/portable](../contrib/portable/README.md) |
 | OS storage only, `XBuffer::storage` | C++17 compiler; CMake 3.13+; Linux, macOS or Windows VM APIs and threads |
 | Maintained validation tools and their tests | Python 3.10+; CMake/CTest 3.21+ for storage, 3.30+ for full; the C++ library has no Python runtime dependency |
 
@@ -152,6 +152,43 @@ module, include the headers between `THIRD_PARTY_INCLUDES_START` and
 because the library includes `<windows.h>` (with `WIN32_LEAN_AND_MEAN` and
 `NOMINMAX`). No build inside an actual Unreal Engine project has been run yet.
 
+## 32-bit hosts
+
+The image does not depend on the pointer width, so a 32-bit little-endian host uses the library as it
+is, with no switch: zero-copy receive and send, delta sync and shared deltas, and the same wire bytes
+as a 64-bit host. Linux armhf (ARMv7, `cmake/toolchains/linux-armhf.cmake`, qemu-arm) and Windows x86
+with MinGW-w64 GCC (`cmake/toolchains/mingw-w64-i686.cmake`, wine) are checked by the `armhf-c++20`
+and `mingw-i686-c++20` columns of `tools/local_validate.sh` (daily and release tiers). Android
+armeabi-v7a (NDK r29 under qemu-arm) and Windows x86 with MSVC 14.44 and clang-cl 19 (under wine,
+linked large-address-aware) were checked once by hand: the full CTest passed and the corpus read back
+to the reference bytes. Each column runs the full CTest and reads the corpus the 64-bit reference
+build writes ([CLIENT_TARGETS.md](CLIENT_TARGETS.md)): every wire is accepted and saves back to the
+same bytes, and the edits are the same bytes as the reference's.
+
+What 32-bit hosts need to know:
+
+- Each 8-byte scalar must be 8-byte aligned in a struct. ARMv7, Windows x86 (MSVC, clang-cl) and
+  MinGW i686 are. i386 System V (Linux x86-32, Android x86) aligns `double` and 64-bit integers to
+  4 bytes, and the build refuses it at compile time (the message names the flags): build i386 with
+  `-malign-double -msse2 -mfpmath=sse`. `-malign-double` changes the layout of every struct with
+  such a member, so the whole program (every object and library that shares those structs) needs
+  it. Without it the records would hash to other fingerprints than on every other host, so no wire
+  would interoperate.
+- Floating point: build x86 with SSE2 (`-msse2 -mfpmath=sse`; MSVC x86 uses SSE2 by default; the
+  MinGW i686 toolchain file sets it). x87 excess precision changes float results, not bytes.
+- The address space is 4 GiB in all: the defaults for 32-bit targets are a 16 MiB maximum per buffer
+  (`XBUFFER_DEFAULT_MAXIMUM_CAPACITY`) and 4 MiB first steps for relocating storage
+  (`XBUFFER_RELOCATE_STEP_BYTES`, then doubling). A larger maximum is a request like any other:
+  it fails cleanly (`capacity_exceeded` or `out_of_storage`) when the address space has no room.
+  Virtual-memory storage aligns its reservation to the maximum's next power of two, so it briefly
+  reserves about twice the maximum while it looks for an aligned range.
+- A 32-bit Windows process has 2 GiB of address space unless it is linked large-address-aware
+  (MSVC `/LARGEADDRESSAWARE`, MinGW `-Wl,--large-address-aware`), which gives it 4 GiB under 64-bit
+  Windows. The MinGW i686 toolchain file links that way; the test suite needs it.
+- Other 32-bit little-endian targets that meet the alignment rule (RISC-V 32, MIPS32 little-endian,
+  x32, watchOS arm64_32) compile, but nothing has checked them.
+- wasm32 has the same bytes but no virtual memory reservations: not supported.
+
 ## Validation scope
 
 Results are per toolchain, not a promise for every compiler on an OS. GitHub CI is off; the record is
@@ -163,7 +200,8 @@ corpus byte for byte; none of them is a timing result.
 ## Storage and ownership rules
 
 - A strict per-buffer limit is `maximum_capacity(bytes)`. The default is
-  64 MiB, or the initial length if larger; the payload ceiling is `0x7ffffff8`.
+  64 MiB (16 MiB on [32-bit hosts](#32-bit-hosts)), or the initial length if
+  larger; the payload ceiling is `0x7ffffff8`.
 - Growth defaults to `XGrowPolicy::Explicit`; exhaustion throws `XBadAlloc`.
   `XGrowPolicy::Automatic` and `XBufferPool` are opt-in. Pool budgets bound idle
   cached reservations, not live owners or total process memory.
