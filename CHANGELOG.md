@@ -5,6 +5,12 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- GCC 14: `xbuffer_shared_publisher.hpp` no longer warns "ignoring loop annotation" (an error under
+  `-Werror`). GCC 14 ignores `#pragma GCC novector` before a do-while loop in a template and warns;
+  the five such loops now take no annotation on GCC 14 (`XBUFFER_DETAIL_NOVECTOR_DO`), which leaves
+  GCC 14's code as it was. Other compilers expand the same pragma as before (machine code identical
+  with GCC 16 and P2996 Clang, Ir 1.0000). Found by the one-time all-architecture run (LoongArch64
+  GCC 14.2); x86-64 GCC 14.4 now builds and passes the C++20 suite (329 tests) with no warnings.
 - Linux hosts with transparent huge pages set to `always` (the default of Debian and RHEL kernels,
   among others): slot chunks of every class and the owner table take base pages
   (`MADV_NOHUGEPAGE`). Before, only relocating-only classes did, and the owner table only on kernels
