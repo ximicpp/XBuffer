@@ -64,8 +64,8 @@ the default setting.
 collection on; `agg_character_ir.py` divides the dump of each operation by 256.
 
 Instruction counts are not times. They leave out cache misses and the cost of memory traffic, which
-is why the same links are also timed on Apple M4; the two rank the formats alike, and the ratios
-differ (see the results).
+is why the same links are also timed on Apple M4; the two do not give the same ratios (see the
+results).
 
 ## Running it on x86-64
 
@@ -90,8 +90,10 @@ script lists the steps and variables. Output:
 | `summary.md` | the tables (`tables.py`) |
 | `work/` | binaries, the other libraries, run directories; not a result |
 
-XBuffer's counts repeat exactly from run to run. The formats that allocate while they decode vary
-by well under 1% between runs.
+With the same binaries the game model's counts repeat exactly for every format but Protocol Buffers
+(up to 0.6% per stage); the character benchmark varies by up to 0.4% per cell on its 12 KB
+workloads and up to 3% on a few cells of the 3 KB ones. A build from changed benchmark sources can
+move a format's counts by a few percent, so small ratios between formats are ties (see the results).
 
 ## Running it on Apple silicon
 

@@ -1,0 +1,12 @@
+g++ (GCC) 16.2.0
+valgrind-3.24.0
+libcapnp-dev:amd64	1.1.0-2
+libflatbuffers-dev:amd64	23.5.26+dfsg-4
+liblz4-dev:amd64	1.10.0-4
+libmsgpack-cxx-dev:amd64	7.0.0-1+b1
+libprotobuf-dev:amd64	3.21.12-11+deb13u1
+libzstd-dev:amd64	1.5.7+dfsg-1
+zpp_bits 4a57ecd68a481c2cd6e7ee94aaf83282a735fded
+cista 015b94e66c4c0d7c1ef29742383a024c84fbbba1
+cereal ebef1e929807629befafbb2918ea1a08c7194554
+source c33528fe33c63045851cfe679a35452a0d67e58b plus the bench changes of the commit that adds bench/per_message

@@ -30,7 +30,8 @@ capnp compile -oc++ character.capnp
 capnp compile -oc++ rich_character.capnp
 protoc --proto_path="$CC" --cpp_out=. "$CC/character.proto"
 protoc --proto_path="$CC" --cpp_out=. "$CC/rich_character.proto"
-PKG_CFLAGS=$(pkg-config --cflags protobuf capnp flatbuffers msgpack-cxx libzstd)
+# Homebrew's msgpack-cxx is header-only and ships no pkg-config file.
+PKG_CFLAGS="$(pkg-config --cflags protobuf capnp flatbuffers libzstd) -isystem $(brew --prefix msgpack-cxx)/include"
 THIRD="-isystem $DEPS/zpp_bits -isystem $DEPS/cista/include -isystem $DEPS/cereal/include"
 # shellcheck disable=SC2086
 $CXX $FLAGS -I"$SRC" -I"$GEN" $THIRD $PKG_CFLAGS "$SRC/bench/cppcon2024/complexity_bench.cpp" \
@@ -45,7 +46,8 @@ $CXX $FLAGS -DSLG_WITH_XBUFFER=1 -DSLG_WITH_ZPP_BITS=1 -DSLG_WITH_CISTA=1 -DSLG_
 slg=$!
 wait $cc; wait $slg
 { sw_vers | tr '\n' ' '; echo; sysctl -n machdep.cpu.brand_string; $CXX --version | head -1; echo "flags $FLAGS"
-  for p in protobuf capnp flatbuffers msgpack-cxx libzstd; do echo "$p $(pkg-config --modversion $p)"; done
+  for p in protobuf capnp flatbuffers libzstd; do echo "$p $(pkg-config --modversion $p)"; done
+  echo "msgpack-cxx $(brew list --versions msgpack-cxx | cut -d' ' -f2)"
   for name in zpp_bits cista cereal; do echo "$name $(git -C "$DEPS/$name" rev-parse HEAD)"; done
   echo "source $(git -C "$SRC" rev-parse HEAD)$(git -C "$SRC" diff --quiet HEAD -- . || echo ' (modified)')"
 } > "$BIN/toolchain.txt"

@@ -10,8 +10,8 @@
 #                                                                      -> apple-m4/gameserver/*.txt
 # Env: CC_RUNS=9 BATCHES=5 SCALE=M CYCLES=21 SEED=20261021 MAX_LOAD=2 (a process starts once the
 #      1-minute load average is at most this; after 10 minutes it starts anyway and says so in
-#      apple-m4/loadlog.txt).
-set -uo pipefail
+#      apple-m4/loadlog.txt). A process that fails stops the run.
+set -euo pipefail
 OUT=$(mkdir -p "${1:?usage: run_m4.sh <out-dir> [step ...]}" && cd "$1" && pwd); shift
 STEPS=("$@"); [[ ${#STEPS[@]} -gt 0 ]] || STEPS=(character slg)
 CC_RUNS=${CC_RUNS:-9}; BATCHES=${BATCHES:-5}; SCALE=${SCALE:-M}; CYCLES=${CYCLES:-21}; SEED=${SEED:-20261021}

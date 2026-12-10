@@ -1,0 +1,15 @@
+[faults 18:58:28] perf: start (required: no)
+  ok      gs_bot bots exits with 0 (OK; completed 400063 of 400000, timeouts 0, unanswered 0, saves 200/200)
+  note    node CPU 2.072 us/command (0.58 s over 281300 commands), gateway CPU 17.065 us/command, p50 2559 us, p99 5119 us, 19992.1 cmd/s, nodes RSS 0 MiB
+  ok      gw1 still running before shutdown
+  ok      node0 still running before shutdown
+  ok      node1 still running before shutdown
+  ok      gw1 exits with 0 after SIGTERM (status 0)
+  ok      node0 exits with 0 after SIGTERM (status 0)
+  ok      node1 exits with 0 after SIGTERM (status 0)
+[faults 18:58:53] perf: pass (7 checks ok, 0 failed; node CPU 2.072 us/command (0.58 s over 281300 commands), gateway CPU 17.065 us/command, p50 2559 us, p99 5119 us, 19992.1 cmd/s, nodes RSS 0 MiB; 25 s)
+
+== fault scenarios ==
+scenario         result required  detail
+perf             pass   no        7 checks ok, 0 failed; node CPU 2.072 us/command (0.58 s over 281300 commands), gateway CPU 17.065 us/command, p50 2559 us, p99 5119 us, 19992.1 cmd/s, nodes RSS 0 MiB; 25 s
+logs: <out-dir>/perf1
