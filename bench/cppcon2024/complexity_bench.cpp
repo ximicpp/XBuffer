@@ -4,6 +4,12 @@
 //   - Flat-12KB : 2024 Character scaled k=4 (~11.5 KB, ~82% flat POD vectors, 38 containers, depth 2)
 //   - Rich-12KB : Commercial nested Character (~11.9 KB zpp / ~16.3 KB XBuffer, 373 containers, depth 4)
 // Compares trusted_reuse, varied_reuse (16 shapes, fits in L2), checked_reuse, fresh, send/recv split, and view.
+//
+// -DCC_IR_COUNT=1 adds an instruction-count mode for valgrind --tool=callgrind --collect-atstart=no
+// (bench/per_message): with CC_IR=<n> in the environment every measured operation runs 64 warm-up
+// iterations and then n counted ones, and its value column is the number of its callgrind dump
+// ("ir_<number>") instead of nanoseconds. Without the definition nothing changes and no valgrind
+// header is needed; with it and without CC_IR the run times as usual.
 
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
@@ -32,9 +38,15 @@
 #include "common.hpp"
 #include "character.hpp"
 
+#if CC_IR_COUNT
+#include <valgrind/callgrind.h>
+#endif
+
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -203,8 +215,30 @@ static void put(const char* workload, const char* metric, const char* lib, doubl
   std::fflush(stdout);
 }
 
+#if CC_IR_COUNT
+static int g_ir_seq = 0;
+static long ir_iters() {
+  static const long n = [] { const char* e = std::getenv("CC_IR"); return e ? std::atol(e) : 0L; }();
+  return n;
+}
+#endif
+
 template <class F>
 static double time_op(F&& f, size_t min_iters = 100, int rounds = 7) {
+#if CC_IR_COUNT
+  if (const long n = ir_iters(); n > 0) {
+    uint64_t acc0 = 0;
+    for (size_t i = 0; i < 64; ++i) acc0 += f(i);
+    CALLGRIND_TOGGLE_COLLECT;
+    for (size_t i = 0; i < size_t(n); ++i) acc0 += f(i);
+    CALLGRIND_TOGGLE_COLLECT;
+    char name[32];
+    std::snprintf(name, sizeof name, "ir_%d", g_ir_seq);
+    CALLGRIND_DUMP_STATS_AT(name);
+    g_sink = g_sink + acc0;
+    return double(g_ir_seq++);
+  }
+#endif
   if (g_quick) { min_iters = 20; rounds = 3; }
   uint64_t acc = 0;
   for (int i = 0; i < 8; ++i) acc += f(size_t(i));
@@ -234,8 +268,32 @@ static double time_op(F&& f, size_t min_iters = 100, int rounds = 7) {
   return samples[samples.size() / 2];
 }
 
+// Cap'n Proto words in a std::vector. capnp::word deletes copy and move; libstdc++ accepts
+// std::vector<word> all the same, libc++ refuses resize() and assign() for such a type. Under libc++
+// the vector takes an allocator whose construct() zeroes or copies the bytes of a word, and
+// cp_assign copies with memcpy. With libstdc++ the code is what it was.
+#if defined(_LIBCPP_VERSION)
+template <class T> struct cp_word_alloc : std::allocator<T> {
+  template <class U> struct rebind { using other = cp_word_alloc<U>; };
+  cp_word_alloc() = default;
+  template <class U> cp_word_alloc(const cp_word_alloc<U>&) noexcept {}
+  template <class U> void construct(U* p) { ::new (static_cast<void*>(p)) U(); std::memset(static_cast<void*>(p), 0, sizeof(U)); }
+  template <class U> void construct(U* p, U&& src) { ::new (static_cast<void*>(p)) U(); std::memcpy(static_cast<void*>(p), static_cast<const void*>(&src), sizeof(U)); }
+  template <class U> void construct(U* p, const U& src) { ::new (static_cast<void*>(p)) U(); std::memcpy(static_cast<void*>(p), static_cast<const void*>(&src), sizeof(U)); }
+  template <class U> void destroy(U*) noexcept {}
+};
+using cp_words = std::vector<capnp::word, cp_word_alloc<capnp::word>>;
+static void cp_assign(cp_words& out, kj::ArrayPtr<const capnp::word> src) {
+  out.resize(src.size());
+  std::memcpy(static_cast<void*>(out.data()), src.begin(), src.size() * sizeof(capnp::word));
+}
+#else
+using cp_words = std::vector<capnp::word>;
+static void cp_assign(cp_words& out, kj::ArrayPtr<const capnp::word> src) { out.assign(src.begin(), src.end()); }
+#endif
+
 // Cap'n Proto zero-alloc flat writer
-static kj::ArrayPtr<const capnp::word> cp_write_flat_reused(capnp::MessageBuilder& msg, std::vector<capnp::word>& out) {
+static kj::ArrayPtr<const capnp::word> cp_write_flat_reused(capnp::MessageBuilder& msg, cp_words& out) {
   auto segments = msg.getSegmentsForOutput();
   size_t header_words = (segments.size() + 2) / 2;
   size_t total_words = header_words;
@@ -1444,7 +1502,7 @@ static void run_flat_workload(const char* tag, size_t k, std::mt19937_64& rng) {
 
   // Cap'n Proto (fair reuse)
   tasks.push_back([&] {
-    std::vector<capnp::word> scratch(8192), flat;
+    cp_words scratch(8192), flat;
     stdm::Character held{};
     { capnp::MallocMessageBuilder m(kj::ArrayPtr<capnp::word>(scratch.data(), scratch.size()));
       cp_flat_build(m, src_std); auto ptr = cp_write_flat_reused(m, flat);
@@ -1903,11 +1961,11 @@ static void run_rich_workload(const char* tag, const RichProfile& prof, std::mt1
 
   // Cap'n Proto (fair zero-alloc reuse)
   tasks.push_back([&] {
-    std::vector<capnp::word> scratch(16384), flat, w0;
+    cp_words scratch(16384), flat, w0;
     rich_std::RichCharacter held{};
     { capnp::MallocMessageBuilder m(kj::ArrayPtr<capnp::word>(scratch.data(), scratch.size()));
       cp_rich_build(m, src_std); auto ptr = cp_write_flat_reused(m, flat);
-      w0.assign(ptr.begin(), ptr.end());
+      cp_assign(w0, ptr);
       cp_rich_decode(ptr, held); expect("cp_rich", checksum_rich(held), want);
       put(tag, "wire_raw", "Cap'n Proto", double(ptr.size() * sizeof(capnp::word)));
       put(tag, "wire_zstd3", "Cap'n Proto", double(zstd3(ptr.begin(), ptr.size() * sizeof(capnp::word))));
@@ -1947,11 +2005,11 @@ static void run_rich_workload(const char* tag, const RichProfile& prof, std::mt1
     put(tag, "varied_reuse", "Cap'n Proto", vr);
     put(tag, "varied_checked", "Cap'n Proto", vr);
     // Hop
-    std::vector<std::vector<capnp::word>> vwires(kVaried);
+    std::vector<cp_words> vwires(kVaried);
     for (size_t i = 0; i < kVaried; ++i) {
       capnp::MallocMessageBuilder m(kj::ArrayPtr<capnp::word>(scratch.data(), scratch.size()));
       cp_rich_build(m, varied_std[i]); auto ptr = cp_write_flat_reused(m, flat);
-      vwires[i].assign(ptr.begin(), ptr.end());
+      cp_assign(vwires[i], ptr);
     }
     {
       cp_rich_decode(kj::ArrayPtr<const capnp::word>(vwires[0].data(), vwires[0].size()), held);

@@ -418,3 +418,11 @@ and no valgrind header is needed. See `docs/PERF_GATE.md`.
 
 Instruction counts only catch regressions. Any "faster" claim needs the Mac
 formal batch.
+
+`-DSLG_IR_PER_STAGE=1` on top of `-DSLG_IR_COUNT=1` gives every stage of a
+format in one run, for `bench/per_message` (per-message instruction counts of
+the demo cases, every format): with `SLG_IR_DUMP=1` each collected call of a
+timed region writes one callgrind dump named by its key, and `SLG_IR_STRIDE=n`
+collects every n-th call of each key, counted from the start of the run, so
+every format collects the same calls. The gate does not define it; without it
+the instruction-count build is unchanged.
