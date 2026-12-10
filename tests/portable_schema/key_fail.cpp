@@ -1,13 +1,12 @@
 // Must NOT compile (except XBUFFER_TEST_CASE=portable): wire schemas whose
-// meaning or layout differs between 64-bit little-endian platforms. A set or
-// map key that orders by plain char sorts differently where char is signed
-// (x86-64, Apple, Windows) and unsigned (Linux and Android arm64); an enum
-// without a fixed underlying type is int on MSVC and unsigned int on GCC and
-// Clang; long double is 8 bytes on MSVC and 16 on GCC and Clang, wchar_t 2 and
-// 4; #pragma pack, alignas on a member and an unnamed bit-field move members
-// away from the natural layout, which compilers and flags disagree about;
-// std::array<E, 0> is empty in libstdc++ and libc++ and one E in MSVC's
-// library.
+// meaning or layout differs between platforms. A set or map key that orders by
+// plain char sorts differently where char is signed (x86-64, Apple, Windows)
+// and unsigned (Linux and Android arm64); an enum without a fixed underlying
+// type is int on MSVC and unsigned int on GCC and Clang; long double is 8
+// bytes on MSVC and 16 on GCC and Clang, wchar_t 2 and 4; #pragma pack,
+// alignas on a member and an unnamed bit-field move members away from the
+// natural layout, which compilers and flags disagree about; std::array<E, 0>
+// is empty in libstdc++ and libc++ and one E in MSVC's library.
 // One target per case; CTest portable_schema_<case>_fail requires the diagnostic,
 // portable_schema_portable_build requires the portable spellings to compile.
 #include "xbuffer.hpp"

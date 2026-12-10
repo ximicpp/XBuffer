@@ -1,13 +1,13 @@
 // Delta format 2.0 is frozen (docs/DELTA_SYNC.md section 2, "Stability").
 //
-// A root of plain fields has one layout on every 64-bit little-endian target
-// and no allocation placement to depend on, so its deltas are pinned byte for
-// byte, both ways: the sender must write exactly these bytes, and the
-// receiver must apply them (with and without the full check). The bytes are
-// written out field by field after the table in section 2, so a change to the
-// framing (header, varints, flags, selector and mask bytes, runs, digest)
-// fails here on every compiler and schema backend. Update only together with
-// a new format version. No exception of its own: also built as
+// A root of plain fields has one layout on every little-endian target, 32-bit
+// or 64-bit, and no allocation placement to depend on, so its deltas are
+// pinned byte for byte, both ways: the sender must write exactly these bytes,
+// and the receiver must apply them (with and without the full check). The
+// bytes are written out field by field after the table in section 2, so a
+// change to the framing (header, varints, flags, selector and mask bytes,
+// runs, digest) fails here on every compiler and schema backend. Update only
+// together with a new format version. No exception of its own: also built as
 // test_delta_format_noexc.
 #define XBUFFER_FORCE_FULL_CHECK 0
 #include <algorithm>

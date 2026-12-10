@@ -118,6 +118,28 @@ of Xcode 27.2 no longer supports lower targets and raises `#warning "The selecte
 longer supported by libc++"` in every translation unit, which the warnings-as-errors tests turn into a
 build failure. The rows above measured at `minos 14.0` are kept as dated history.
 
+### One-time all-architecture run (2026-12-09)
+
+Functional only, on main `fdba75e` without #476 (whose page-size changes were checked on the real
+kernels below). Every column of `tools/local_validate.sh` passed with the corpus identical. By hand,
+with `tools/native_targets.sh`, local cross toolchains and qemu-user, each running the full CTest and
+writing, reading and comparing the corpus with the x86-64 GCC 16 C++26 reference (big-endian: through
+contrib/portable):
+
+| Target | Compiler | Result |
+| --- | --- | --- |
+| Linux arm64, riscv64, ppc64le | GCC 13 | 329/329 each, corpus identical |
+| Linux LoongArch64 | GCC 14.2 | 329/329 with the GCC 14 fix (#478), corpus identical |
+| Linux i386, run natively | GCC 13, `-malign-double -msse2 -mfpmath=sse` | 329/329, corpus identical |
+| Linux 32-bit PowerPC, big-endian | GCC 13, `XBUFFER_PORTABLE`, `-latomic` | 319/319 (the three shm publisher targets do not build there), portable corpus identical |
+| Android arm64 without RTTI | NDK r29, `-fno-rtti` | 327/327, corpus identical |
+| Linux x86-64 | GCC 14.4, C++20 | 329/329 with the GCC 14 fix (#478) |
+
+Real arm64 kernels under qemu-system-aarch64 (Debian 6.12 arm64 and arm64-16k, Ubuntu 7.0
+generic-64k): the runtime tests pass with #476 (it fixed a test that assumed 4 KiB pages and kept
+the owner table off 32 MiB huge pages), and the wires are identical on 4, 16 and 64 KiB pages. Not
+covered: FreeBSD (the storage layer supports Windows, Linux and macOS only) and console hardware.
+
 ### Notes per target
 
 - **Android**: test builds default to API 28 (failure injection uses `aligned_alloc`); the library does

@@ -944,12 +944,11 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
         "list every member once, in declaration order;fields<sdf::Neg>::field_a': 'struct' type redefinition")
 endif()
 
-# Wire schemas whose meaning or layout differs between 64-bit little-endian
-# platforms fail the build: a set or map key ordered by plain char, an enum
-# without a fixed underlying type, a non-portable scalar (long double,
-# wchar_t), a record without the natural layout (#pragma pack, alignas on a
-# member, an unnamed bit-field) and std::array<E, 0>. The portable spellings
-# must build.
+# Wire schemas whose meaning or layout differs between platforms fail the
+# build: a set or map key ordered by plain char, an enum without a fixed
+# underlying type, a non-portable scalar (long double, wchar_t), a record
+# without the natural layout (#pragma pack, alignas on a member, an unnamed
+# bit-field) and std::array<E, 0>. The portable spellings must build.
 foreach(entry
         "set_char|a set or map key orders by plain char"
         "map_char|a set or map key orders by plain char"
