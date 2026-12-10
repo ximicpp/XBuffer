@@ -11,392 +11,96 @@ of this file and in the pull requests.
   GCC 14's code as it was. Other compilers expand the same pragma as before (machine code identical
   with GCC 16 and P2996 Clang, Ir 1.0000). Found by the one-time all-architecture run (LoongArch64
   GCC 14.2); x86-64 GCC 14.4 now builds and passes the C++20 suite (329 tests) with no warnings.
-- Linux hosts with transparent huge pages set to `always` (the default of Debian and RHEL kernels,
-  among others): slot chunks of every class and the owner table take base pages
-  (`MADV_NOHUGEPAGE`). Before, only relocating-only classes did, and the owner table only on kernels
-  with pages over 4 KiB. A huge page made up to 2 MiB of a chunk resident for buffers that touch a
-  page or two of it. Measured on a 4 KiB-page arm64 kernel set to `always`: a default small buffer
-  7.4 KiB of RSS to 4.2 KiB, a relocating small buffer 65.5 KiB to 4.0 KiB, the first buffer of a
-  process 2 MiB to 128 KiB (the owner table's huge page); the same as with `never`, and as on the hosts the
-  gates and benchmarks run on (`madvise`). VM storage keeps huge pages. The calls run when a 4 MiB
-  chunk is mapped and once per process, before the owner table's first entry: instruction counts
-  1.0000 on every gated row; a VM buffer's release runs 6 more instructions (the once-only check).
-- 32-bit little-endian hosts, with no switch. The image never depended on the pointer width: the
-  library now accepts `sizeof(void*) == 4` as it is, zero-copy, delta sync and shared deltas included;
-  four places that assumed a 64-bit `size_t` are fixed, 32-bit targets default to a 16 MiB maximum and
-  4 MiB relocation steps, and a 32-bit MSVC build no longer warns in the library headers (C4293 and
-  C4244, which failed `/WX` builds). The alignment check stays: i386 System V (Linux x86-32, Android
-  x86) builds with `-malign-double -msse2 -mfpmath=sse`, and the message says so. Checked by the
-  validation columns `msvc-x86-c++20` (MSVC x86 under wine), `ndk-armv7-c++20` (Android armeabi-v7a
-  under qemu-arm), `mingw-i686-c++20` and `armhf-c++20`; clang-cl x86 was checked once by hand. New
-  toolchain files `msvc-wine-x86.cmake` and `android-armv7.cmake`; `tools/msvc-wine/fetch_msvc.py`
-  fetches the x86 target too ([BUILD_AND_PLATFORMS.md](docs/BUILD_AND_PLATFORMS.md#32-bit-hosts)).
-- Big-endian hosts, an opt-in extension (`XBUFFER_PORTABLE=1`, CMake `-DXBUFFER_PORTABLE=ON`;
-  [contrib/portable](contrib/portable/README.md); [DEPLOYMENT.md section 3.1](docs/DEPLOYMENT.md#31-a-big-endian-host-in-the-deployment)
-  says what one costs in a deployment). Big-endian hosts (IBM Z s390x) keep images in host order
-  and convert at the boundary with `contrib/portable/xbuffer_portable.hpp` (`portable::to_host`,
-  `to_wire`, `try_load`, `try_save_verified`, `try_save_compact`, `densify`, `peek_wire_fingerprint`
-  and the schema handshake): the wire stays little-endian and byte-identical to a little-endian
-  host's, the edits too, so a big-endian host interoperates with every other and nothing changes for
-  the little-endian ones; the cost (no zero-copy: about 5x a little-endian host's trusted receive or
-  send of a 1 MiB game state, Apple M4 measurement of the conversion walk) stays on the big-endian
-  host. The conversion checks every range it follows, refuses a block reached twice,
-  and reverses a container's capacity slack as elements (heads there are reversed, not followed), so
-  an edited image is the same wire on both byte orders. On a big-endian host `free_runs` emission is
-  sent dense. Delta sync, shared deltas and the publisher work on a big-endian host too, with the
-  same header included before any XBuffer header (without it their template entries do not
-  compile): image deltas, key deltas and shared delta messages stay little-endian, and for the same
-  edits they are a little-endian sender's bytes (a raw `touch(p, bytes)` widens to 8-byte words). A
-  big-endian image delta costs a copy and a conversion of the whole image on each side, and the
-  receiver verifies each one in full or admits it (`last_check()` is never `none` or `in_place`).
-  Fixed messages (`contrib/trading/xbuffer_fixed_message.hpp`) are a record's host-order bytes with
-  nothing to convert them by, so their entries refuse a big-endian host at compile time. A big-endian
-  build without the switch does not compile, and a host-order image sent by mistake is refused by the
-  receiver's magic check. An `XString`'s capacity word is little-endian in memory on every host. A
-  64-bit little-endian build is unchanged: the same code (Ir 1.0000, `asm` step) and no new switch.
-  New validation column `s390x-c++20` (a missing toolchain fails it), and the fuzz targets
-  `portable_reverse` and `delta_wire_path` (the big-endian delta receive path against the usual one,
-  run on a little-endian host).
-- Library comments condensed under the comment rules of `CONTRIBUTING.md` (file headers at most 10
-  lines, details in `docs/`; every performance-shape reason and measurement kept). The comments on
-  when a buffer moves now match the user guide: a movable slot moves at a proxy operation or `edit()`
-  entry that needs room, at `grow()` and at a reload (`XStorageKind`, `plain_root()`), and `edit(f)`
-  moves any buffer that may move when more than half of its reservation is used. User guide 3.5: an
-  operation inside a pin scope on an Explicit buffer fails with `out_of_storage` (`borrowed` is for a
-  buffer that would have to move). No code changes: the headers' comment-stripped text is identical.
-  Library headers: 31,106 to 30,339 lines.
-- Moved out of the library (experimental, section 9 of the user guide): the id index
-  (`xbuffer_id_index.hpp`), the shared memory publication (`xbuffer_shm_publish.hpp`) and the
-  fixed-message fast path (`xbuffer_fixed_message.hpp`) are now in `contrib/trading/`. They are not
-  part of the library: not included by `xbuffer.hpp`, not installed, no stability promise, and they
-  use library internals. Include them by path, for example
-  `#include "contrib/trading/xbuffer_id_index.hpp"`; `contrib/trading/README.md` has the id index and
-  shared memory sections that were in the user guide. Their tests stay in `tests/` and the trading
-  example, demo and benches build from the new paths. The wire format no longer names the id index:
-  a record that carries a `static constexpr char xbuffer_signature_tag[]` has that string before its
-  wire signature, which keeps an id index's schema hash as it was (`test_id_index` pins it).
-  Library headers: 32,317 lines in 30 files to 31,080 lines in 27 files.
-- Removed (low-level interface, section 11 of the user guide): the unverified load
-  (`XUntypedBuffer::load_unverified`, the untyped `XUntypedBuffer::load(bytes)`), `unsafe_root<T>()`,
-  `unsafe_has_root<T>()` and the direct receive (`begin_verified_reload<T>`,
-  `try_begin_verified_reload<T>`, `VerifiedReloadToken`). A reload (`XReceiver::reload`,
-  `reload_verified`) receives into a reused buffer. The build switch `XBUFFER_RELOCATING_RESERVE_BYTES`
-  goes: a relocating buffer's largest first reservation is 1 MiB. `XBUFFER_RELOCATE_STEP_BYTES` stays:
-  `test_relocating_storage_step` sets it to build the phones' step rule on Linux. The tests that check
-  what an unverified buffer refuses read its root through `tests/support/raw_root.hpp`; `test_v2_fuzz`
-  drops its direct-receive column. Library headers: 32,531 to 32,317 lines.
-- Removed (experimental, section 9 of the user guide): the shared-delta receive on a worker
-  (`xsync::XSyncStreamState`, `xsync::XSyncScratch`, the four-argument
-  `XReceiver::apply_sync(msg, state, target, scratch)`, `try_reserve_operations` on a scratch and on
-  an `XSyncCursor`, `XSyncStreamState::unbind()`) and the sparse image-table index
-  (`xsync::XSyncSparse` with `erase(id)`). The stable three-argument `apply_sync` on an `XSyncCursor`
-  keeps everything the worker change brought it: short messages' operations on the stack, operation
-  storage sized by what a message's bytes can hold (at most 14 times a message left in the cursor),
-  one dispatch per run of operations, the field-mask table for change bodies, and with
-  `XBUFFER_SYNC_CHECKS` a nested apply on a cursor in use refused. The cursor's state and scratch
-  are internal now (`sd_detail`), and the cursor is 8 bytes smaller (no target binding). The
-  publisher keeps `XSyncConn<>`, `XSyncTrackedDirtyTable` / `published_changes`, the slot-aware
-  `release` and the retry or abandon of an interrupted publication with
-  `XSyncPublisher::interrupted()`: without them a publish that throws would leave the publisher
-  unable to start another tick. Library headers: 32,674 to 32,531 lines.
-- Removed (experimental, section 9 of the user guide): the sender option `XWireEmission::zero_runs`
-  and the scoped checkpoints of builds with pin quarantine (`XSaveOptions::scoped_checkpoint`,
-  `XDeltaOptions::scoped_checkpoint`, `try_checkpoint()`, `try_checkpoint_into(dst)`). Receivers keep
-  accepting zero-run wires, which a 2.0.0 sender can emit: the tests build them with that sender's
-  writer (`tests/support/zero_run_wire.hpp`), the golden and cross-compiler corpus bytes are
-  unchanged, and the premises bench drops its `xo_admit_zero_runs` row. Inside a pin scope of a
-  hardened build the image, delta and clone entries refuse with `borrowed`, as in 2.0.0; save after
-  the scope returns. The fixes that came with the checkpoints stay: a block
-  whose quarantine listing fails marks the free state for recovery, replacing the content inside a
-  bare scope drops the old held blocks, a compact save inside a scope does not recompute the free
-  directory, and the `try_` saves return `capacity_exceeded` when a recomputed free state has no room
-  for its directory, also without exceptions (`test_pin_quarantine`). Library headers: 33,420 to
-  32,674 lines.
-- Removed (experimental, section 9 of the user guide): the JSON dump (`xbuffer_dump.hpp`: `to_json`,
-  `dump_json_into`, `XDumpOptions`), the stored-data converter between generations
-  (`xbuffer_evolution.hpp`: `XBUFFER_SCHEMA_LINEAGE`, `evolve_load_verified`, `evolve`, `evolve_into`,
-  `xevolve` hooks, `evolve_plan`) and the schema freeze tool (`xbuffer_schema_freeze.hpp`). Add-only
-  versions (`XSpare`, `XBUFFER_SCHEMA_FAMILY`) and the handshake stay: SCHEMA_EVOLUTION.md section 6 says
-  how an application converts stored data of an older generation, section 7 how to pin a released
-  version. The handshake keeps its fuzz target (`fuzz_schema_handshake`, both builds), which took over
-  from `fuzz_schema_evolution`; `demo/mapstate` checks its version-1 fingerprints at compile time instead
-  of with the lock tool. Library headers: 35,458 to 33,420 lines.
-- Docs (user guide sections 3, 3.2, 3.4, 3.5 and 5): a buffer on a movable slot, the default for
-  `create(n)`, also moves when a container operation through a proxy or an `edit()` entry needs more
-  room than the slot has, not only at `grow()`, reload and receive; the guide said container
-  operations never move it, so a `plain_root()` reference kept across them could dangle. Measured:
-  a `create(4096)` buffer given 20,000 `int64` `push_back` calls through `root()` moves 6 times;
-  `edit(f, expected_growth)` and `edit(f)` with more than half the slot used move it on entry.
-  `relocating()` starts in a reservation sized from its first content (64 KiB to 1 MiB), not 1 MiB.
-- Added (experimental, section 9 of the user guide): `XIdIndex::finder()` returns a lookup handle,
-  `XIdIndex::Finder`, that takes the table's address, length and mask once for a run of lookups
-  while the index does not change. Its `find(id, key_of)` answers as `find` does, without the length
-  and `no_id` checks and without counting the probe's steps, given two preconditions: the id is not
-  `no_id`, and the table has an empty entry (every table the index writes keeps one; content from a
-  link that is not trusted is rebuilt first). A handle is valid until the index changes or the payload
-  moves, which it never does inside one `edit()`; debug builds assert the preconditions, a bound on
-  the probe's steps and that the table has not moved or changed length. `find` itself is unchanged.
-  In the trading plan's V6 replay (`bench/hft/v6.sh`, quotes looked up through a handle taken once
-  per edit), the XBuffer form takes 1.40x to 1.45x the instructions per message of the hand-written
-  pool, from 1.73x to 1.77x with `find`.
-- Changed: an `XIdIndex::insert` in a buffer out of room, without exceptions (the failure recorded,
-  the scope going on), still places the id past the load limit but no longer takes the table's last
-  empty entry, so every table the index writes keeps one.
 
-- Docs: `docs/TRADING.md` section 3 tells how to shard a large market (by message rate, sized for the
-  replica that serves deltas where there is one, position bits for the number of books, shard-wide
-  fields touched once per period, snapshots on the replica and never by `fork()`), from the trading
-  plan's V6 bench (`bench/hft/v6.sh`: a synthetic market shaped like OPRA, 1.5 million option
-  contracts in shards of one buffer each; results in `bench/hft/README.md`).
-- Added (experimental, section 4.3 of the user guide): `XBuffer<T>::stop_delta_tracking()` ends delta
-  tracking of a buffer that sent `touched_only` deltas and will send none again, such as a replica's
-  buffer handed to a new primary: its touch log and the log's memory go, so `touch()`, `touch_set()`,
-  `XIdIndex`'s own touches and the allocator's writes record nothing again (one null check each). A
-  delta from the buffer later is one after a lost touch: a copy baseline that paired before compares
-  the whole payload, a `touches` baseline sends a key delta, and the next pairing starts a new log.
-  Under callgrind, 200 rounds of index inserts and erases, a growing vector and touches took the same
-  instructions after the call as on a buffer that never sent a delta (59,669 with GCC 16, 57,306 with
-  P2996 Clang), against 272,466 and 281,898 with the log kept. `noexcept`, cold, repeatable.
-- Docs: `docs/TRADING.md`, the trading guide: where XBuffer fits in a trading system and where it
-  does not, the reference layout (the primary only applies the gateway's sequenced stream; a replica
-  replays the same stream and serves snapshots, checkpoints and shared memory readers; `touched_only`
-  deltas where replay does not fit), cutting the state
-  into shards with the pool layout and `XIdIndex`, sizing before the open (reserve, `prefault()`,
-  `XBUFFER_RETIRE_DISCARD_BYTES=0`), fixed-size messages on the hot path, check tiers, spare bytes by
-  record kind, failover into a prefaulted standby, and the handshake as the deployment check, with the
-  numbers of `bench/hft` and `bench/shm`. Linked from section 9 of the getting started guide.
-- Bench: the trading scorecard (`bench/hft/scorecard.sh`, `bench/hft/tools/scorecard.py`), seven
-  cells on the layout the trading guide recommends (one buffer per shard with `XIdIndex`), judged on
-  instruction counts on a cloud VM, with times reported only (the same VM and an Apple M4): state
-  updates and the replica's replay against a hand-written pool (line 1.25x), late join and
-  checkpoints against the strongest of the pool, zpp_bits, SBE, FlatBuffers and cista (each
-  rebuilding its order-id index), shared memory publication (report only), fixed-size messages
-  against raw structs that check a type tag and a byte count (line 1.05x), and the correctness
-  checks. The bench gains the replaying replica alone (`--replay-only`), packets of N updates
-  (`--batch N`) and a handshake case for a renamed field. The card prints how far each cell judged
-  against a line is from it. Its first two rounds, report only, are in `docs/PERFORMANCE.md` section
-  5, with cell 6 run again after the fast path for fixed-size messages (within its line since).
+## 2.1.0: a leaner library, 32-bit hosts, deltas that cost what was touched
 
-- Demo: `demo/trading` (option `XBUFFER_BUILD_TRADING_DEMO`, Linux and macOS), the state layer of a
-  trading system as separate processes: a feed gateway (`td_gateway`), the state service as primary or
-  replica (`td_state`), a shared memory reader (`td_strategy`), a late joiner on shared deltas
-  (`td_risk`) and a checkpoint replay tool (`td_replay`). The primary only applies the feed. By default
-  its replica replays it (`--replicate replay`): the gateway sends both the same packets, the primary
-  touches and encodes nothing and once a second sends its digest at a sequence number, which the
-  replica compares with its own; `--replicate delta` keeps one `touched_only` delta per 1 ms period.
-  The replica publishes into shared memory every 10 ms, writes a compact checkpoint every 10 s and
-  relays one shared delta stream to its subscribers; a replaying replica that starts again loads the
-  newest checkpoint and gets the packets after it from the gateway (which keeps 16 s of them), and
-  asks the primary for a snapshot only when there is none. When the primary's link closes, after
-  250 ms of silence, or at once after a handover (compared at a mark the gateway puts into both
-  feeds), the replica's state becomes the primary's (a replaying replica's buffer as it is, no copy; a
-  delta replica's copied into a standby it prefaulted, `clone_into`) and it connects to the gateway
-  with the next epoch; the gateway fences the old primary and sends the gap. `tools/run_demo.sh` kills,
-  hands over and stalls the primary in turn (the last with a delta replica) and checks every process's
-  state at the end, the new primary's state after each takeover, the drift checks, and every
-  checkpoint against the next through the feed recording; CTest `trading_demo` (label `demo`) and the
-  `trading` step of `tools/local_validate.sh` (daily and release tiers). It also runs a rolling upgrade
-  to version 2 of the state's schema (`td_state_v2`): the replica first, then a handover, the old
-  primary briefly a version-1 replica of the version-2 primary, with the replicas following by deltas
-  while the versions differ, and the strategy and risk staying version 1; version 2 takes `Quote::trades` from version 1's spare bytes and declares
-  `XBUFFER_SCHEMA_FAMILY`, so every link, delta, publication and checkpoint works across the two
-  versions. `examples/trading`: `Quote` keeps `XSpare<16> spare` for later versions (88 bytes; the
-  `ShardState` pin is regenerated). The user guide's shared memory checks say that the members of one
-  family open each other's regions, as in the handshake. A replaying replica's buffer handed to the
-  new primary ends its delta tracking (`stop_delta_tracking()`): on the same 2,000 packets of 48
-  messages the new primary's applies then take what a primary's take, 14,853 instructions per packet,
-  against 24,544 with the touch log the replica kept for its subscribers (`td_replay --promotion`;
-  `run_demo.sh` prints every primary's apply time side by side). No library change.
+First minor release after 2.0.0. The library drops the add-ons and low-level calls that 2.0.0 did not
+promise (user guide section 8: the add-ons of section 9 are experimental, the low-level interface of
+section 11 carries no promise), moves the trading add-ons to `contrib/trading`, accepts 32-bit
+little-endian hosts with no switch and adds an opt-in big-endian extension; the library headers went
+from 32,393 lines in 31 files to 31,020 in 27. The stable API, Wire 3.0, Delta 2.0, shared delta 2.0
+and every schema fingerprint are unchanged, and the release gate read 2.0.0's whole wires with the same
+outcomes. Deltas and shared deltas were not checked across 2.0.0 and 2.1.0: upgrade both ends of a
+delta or shared-delta link together. The release gate ran on `ebc954e` (main after #477): every
+validation step and client column passed, the pre-release fuzz round found nothing, and the SLG
+scorecard has 19 main cells: 18 wins, 1 tie, 0 losses. The long form of each entry is in the Git
+history of this file.
 
-- Added (experimental, storage tuning in section 9 of the user guide): `XBuffer<T>::prefault()` makes
-  every page of the buffer's current storage (the size `create` and `grow` gave, not the limit)
-  resident and writable before a latency-critical period, without changing a byte, the size or the
-  address: one `madvise(MADV_POPULATE_WRITE)` on Linux, elsewhere (or when that fails) an atomic "or
-  0" on one byte per page. VM and slot storage; repeatable. The user guide gives its use for a
-  long-running state service: reserve to the worst day, then `prefault()` before the open; on Linux
-  build with `XBUFFER_RETIRE_DISCARD_BYTES=0` (default unchanged); promote a replica by `clone_into` a
-  prefaulted standby. In the trading bench it took the session's page faults from 5,825 to 429 (0
-  with retired blocks keeping their pages) and the takeover copy from 24.9 to 7.2 ms on a cloud VM, and
-  the faults from 1,339 to 0 and the takeover from 2.6 to 1.4 ms on Apple M4, where a fault costs much
-  less (`bench/hft/README.md`).
-- Examples: `examples/trading` (`trading_state`), the state layer of a trading system in one process.
-  A feed gateway writes fixed-size messages (`OrderUpdate`, `Fill`) and sends each 1 ms packet to the
-  state primary and to the replica. The primary keeps one shard's order books in one buffer (slot
-  pools, level queues linked by slot numbers and the order-id index `XIdIndex`, all sized before the
-  open) and only applies the messages: no touches, no deltas. The replica replays the same packets
-  with the same code (`Shard`, touches on), sends `touched_only` deltas to a dashboard that runs no
-  order book logic, publishes the state into shared memory every 10 ms for a strategy that reads it in
-  place under a lease, and gives a late joiner a `save_compact_into` snapshot; every 50 periods the
-  primary and the replica compare digests at the same sequence number. The primary and the replica
-  prefault their buffers before the open; when the primary fails, the replica copies its state into a
-  standby buffer it prefaulted at the open (`clone_into`), which takes over with the index in it and
-  fills the gap from the gateway, and a new replica reloads a snapshot and replays the gateway's
-  packets after it.
-  A stale build is refused by the handshake and by the shared memory region. Runs under CTest as
-  `example_trading_state`. No library change.
-- Added (experimental, section 9 of the user guide): shared memory publication
-  (`xbuffer_shm_publish.hpp`, not part of `xbuffer.hpp`; Linux and Apple systems). One writer process
-  (`XShmPublisher<T>`) saves a buffer's compact wire into one of K slots of a POSIX shared memory region
-  and points `latest` at it; readers on the same machine (`XShmReader<T>`) read the latest complete
-  publication in place under a lease, or copy it. The writer never waits for a reader (a publication
-  that finds every other slot leased is skipped and counted), a writer that dies mid-write leaves the
-  previous publication readable and a new writer can take the region over, a reader that dies holding a
-  lease is reaped, and a reader of another root type or schema is refused at open
-  (`bench/shm/README.md`).
-- Added (experimental, section 9 of the user guide): `XIdIndex` (`xbuffer_id_index.hpp`, part of
-  `xbuffer.hpp`), an index from 64-bit ids to positions in a pool, kept in the buffer next to the pool
-  so that a replica, a late joiner and a clone have it without a rebuild. It holds positions only (4
-  bytes an entry; the id is read from the pool record), probes linearly and erases by backward shift,
-  is safe to use on any bytes, and touches what it writes for `touched_only` deltas. Several books can
-  share one: `find` filters through its `key_of` (`XIdIndex::no_id` for another book's position) and
-  `erase` through `holds(pos, id)`. The wire signature names its hash function (`xidindex[h:fib64]`).
-- Performance: `view_fixed_batch` and `place_fixed_batch` decide with one branch and work out a
-  failure's status in a cold function, with the same statuses in the same order as before
-  (`wrong_size` below 8 bytes, then `misaligned`, `wrong_tag`, `wrong_size`, `invalid_value`), and
-  an empty batch takes no branch of its own: its empty span now points right after the header
-  instead of being null. The API and the wire bytes are unchanged. In cell 6 of the trading
-  scorecard (`bench/hft`, callgrind instructions per update on a cloud VM, P2996 Clang -O2), fixed
-  messages against the hand-written raw format went from 1.075x to 1.042x with one message per
-  packet and from 1.060x to 1.030x on the feed's own packets (48 per packet: 1.005x to 1.003x);
-  building a batch now costs what the raw format's encoder does.
-- Performance: a `touched_only` delta now costs what the touches since its baseline cost, not what
-  the buffer's size costs. The touch log keeps levels above its 64-byte stamps (per 1 KiB, 64 KiB and
-  4 MiB: the latest stamp and which parts carry it), and the delta follows them down to the touched
-  blocks; the baseline's line of each touch is fetched as the touch is logged. A 1 ms delta of the
-  trading replica (bench/hft) went from 15 to 20 us to under 1 us on Apple M4 (24 to 31 us to under 2
-  us on the cloud VM), the same bytes; a stamped touch costs 4 to 6% more instructions
-  (`bench/delta/README.md`).
-- Fixed: `save_delta_into(std::span<char>, ...)` and `try_save_delta_into(std::span<char>, ...)` on a
-  buffer with a recorded failure copied out a delta queued by an earlier call (one that did not fit)
-  instead of refusing. Both now refuse like the string overloads and write nothing; the baseline keeps
-  the queued delta and the first call after `clear_error()` writes it.
-- Tests: Apple Clang builds `test_stable_erase_if` with `-Werror=nontrivial-memcall` and, before
-  C++26, `test_schema_pin` with `-Werror=c++26-extensions`; on Windows the public-header warning test
-  includes `<windows.h>` (with `NOMINMAX`) before the library.
-- The source archive ships the native client workflow: `tools/native_targets.sh`, the toolchain files,
-  the MSVC Wine launchers (now small `sh` wrappers instead of symbolic links), the Android ADB runner
-  and the iOS test host with the sources of the phone measurement programs
-  ([CLIENT_TARGETS.md](docs/CLIENT_TARGETS.md)). Test host builds also turn the examples and the Apple
-  configuration checks into host modules.
-- Tools: `tools/fuzz_prerelease.sh` writes every phase to a fresh attempt directory and gives a verdict
-  only on the latest attempt of each phase; `tools/device/adb_run.sh` keeps the device program's output,
-  returns its exit status unchanged and reports a failed transfer as 125 (pick the device with
-  `ANDROID_SERIAL`; `ADB` names one executable); `tools/validate_vm_package.py` keeps native tool output
-  as bytes; in `tools/native_targets.sh` an explicit `-j` also sets CTest's parallelism.
-- `demo/gameserver`: `tools/run_demo.sh` starts a Redis of its own on 127.0.0.1 with a new data
-  directory, on the first free port from 6390 (or `REDIS_PORT`), checks that the server answering is
-  that process, and no longer runs `FLUSHDB`: before, a Redis already listening on the port was
-  emptied. The logic nodes and the gateway listen on 127.0.0.1 unless `--bind IPv4` says otherwise
-  (before: every interface), and the script waits until each node listens before it starts the
-  gateway. Tested by `gameserver_run_demo_startup` (`tools/test_run_demo.sh`) and a unit test.
-- `demo/mapstate`: the schema lock tool `mapdemo_schema_freeze` is built only with C++26 reflection.
-- `demo/gameserver`: `config-reload` no longer compares the p99 of the 3-second window with the reload
-  against twice the median of the windows around it. One window's p99 is a histogram bucket that moves
-  by 2x between windows on a loaded machine: the daily run failed on it twice with no change to the
-  demo, and with four busy cores the check failed 2 of 12 runs. The scenario now checks that every
-  shard takes the new table in under 10 ms (new gauge `gs_node_shard_config_reload_seconds`, the time
-  of that one job of the shard's loop: 9 to 32 us in 32 runs, idle and under load) and reports each
-  window's p99. No library change.
-- C++20 builds (no `std::string::resize_and_overwrite`): `save_verified()` and `save_verified_into()`
-  copy a dense image straight into the output string instead of zero-filling the string first.
-- `XWireEmission::zero_runs` (experimental): a sparse image of at least 4 KiB is written into a string
-  of its stored size instead of one of the image's size. A new string starts from a sampled
-  reservation; the encoder measures the whole image and reserves once more at the measured size if
-  the sample was short. A reused string that holds the wire keeps its capacity; in C++20 builds one
-  with room for the image grows only as far as the extent table needs. A failed reservation leaves
-  the previous output as it was.
-- Shared-delta receive on a worker (experimental): `xsync::XSyncStreamState` holds one replica's
-  stream position and `xsync::XSyncScratch` the full check's working storage, so one worker applies
-  many streams with one scratch through the new `XReceiver::apply_sync(msg, state, target, scratch)`
-  (string view or byte span). `try_reserve_operations(n)` on a scratch or on an `XSyncCursor`
-  prepares the full check for messages of up to `n` operations, so the first such message allocates
-  nothing; `XSyncScratch::release()` returns the memory. The full check's working storage is sized
-  by what a message's bytes can hold, not by the operation count it declares. The existing
-  `apply_sync(msg, cursor, target)` accepts and rejects the same messages as before, with its target
-  at any address. With `XBUFFER_SYNC_CHECKS` (on without `NDEBUG`) an `XSyncStreamState` used with
-  another target than the one its stream was applied to, and a full apply nested in another on the
-  same scratch or cursor, are refused and change nothing. A state copied, moved or swapped together
-  with its target needs no call; `XSyncStreamState::unbind()` lets a state whose target moved on its
-  own bind to it again.
-- Shared-delta receivers: short messages keep their checked operations on the stack, consecutive
-  operations of one table and kind share one dispatch, and the changed-body size of a record made
-  of four to six 4- and 8-byte fields (at least two of each, no `bool`) comes from a table instead
-  of a walk over the mask. `XBasicSyncSlots::clear()` on a key message no longer rebuilds the free
-  list (slots are given out again in the same order, and no leave allocates until the index grows
-  past its previous size), and `reserve(n)` grows the index in one step.
-- Viewport publisher (experimental, `xbuffer_shared_publisher.hpp`):
-  - `XSyncSparse` indexes image tables by any 32-bit entity ID (sharded IDs, large gaps). Storage
-    follows the peak number of images; `erase(id)` reclaims a despawned entity's slot, under the
-    precondition stated in [SHARED_DELTA.md](docs/SHARED_DELTA.md). Fixed tables send the same ID in
-    key and change messages.
-  - `XSyncConn<>` serves root-only and fixed-table subscriptions: a 4-byte version and an 8-byte
-    stream ID per connection.
-  - Changes and messages before the first `begin_tick` are refused; checks builds also refuse a
-    message finished in a later tick, a root-only one included.
-  - A dirty table writes its change bodies in `publish`, once per tick, and `changes(m, index, slot)`
-    copies them without reading the game world. The form that takes a source ignores it and is
-    deprecated. Empty and sparse views reserve output as bodies are written.
-  - A publication whose source read or body allocation throws can be retried, or given up with
-    `abandon_publication(pub)`: the publisher is ready again, the entities not yet captured are
-    carried with their dirty bits owed to their holders, and the table's next `publish` sends them
-    without being told: first the carried entities that never failed, then its range, then the
-    entities whose own work threw, one by one. An entity whose source keeps failing holds back no
-    other. The call returns the carried indices, the one that threw last at the end.
-    `XSyncPublisher::interrupted()` tells this state from a `publish` that threw while copying its
-    range (`std::bad_alloc`, or the range's own iteration): then the table took nothing, the source
-    is unread, the publisher is ready and the range is passed again; `abandon_publication` does not
-    apply. A retry that throws may not have taken its range (the pending indices go first), so a
-    range is kept until `publish` returns and passed again with the table's next call; passing a
-    range again is always allowed.
-  - `XSyncTrackedDirtyTable::published_changes(pub)` lists the distinct held entities that produced
-    a change body this tick, for an interest manager. The slot-aware
-    `release(pub, cold, i, slot)` keeps the delivery checks exact when a client closes or re-keys
-    before or after receiving a change.
-- Compact wires into caller storage (experimental): `save_compact_into(std::span<char>, options,
-  xassign(...)...)` writes the compact wire into a caller's packet slot and returns its length; a wire
-  longer than the span leaves the span as it was and returns the length it needs, and an empty span
-  asks for it. `save_compact_at(out, offset, ...)` writes the wire after the bytes a string already
-  holds (a transport header or queued messages), reads its inputs before the string grows, and after
-  a failure keeps the bytes before `offset` with no partial wire after them. Both have `try_` forms
-  and write the bytes the string form writes after the same assignments; an output that meets the
-  draft, an assignment descriptor or a source is refused with `invalid_state` and left as it was, and
-  an assignment without a source or a target is refused with `invalid_argument`. With
-  `XBUFFER_SAVE_SELF_CHECK` (part of `XBUFFER_HARDENED`) the composing string form also checks its
-  output against the assignments and their sources and reads its inputs before the output grows. The
-  existing string forms are unchanged in other builds.
-- Scoped checkpoints (experimental; builds with pin quarantine, `XBUFFER_HARDENED`): inside an
-  `edit()`, `read()` or `build()` scope, where the ordinary save, delta and clone calls refuse with
-  `borrowed`, `XSaveOptions::scoped_checkpoint`, `XDeltaOptions::scoped_checkpoint`,
-  `try_checkpoint()` and `try_checkpoint_into(dst)` save, send or copy the buffer as the scope will
-  leave it: the blocks the scope freed so far are free in the output, while the buffer keeps them
-  untouched until the scope closes. A dense image is written straight into a reused output when its
-  free directory needs neither to move nor to grow; otherwise a temporary copy is saved, and a delta
-  taken while blocks are held is encoded from such a copy (the baseline's next delta then compares
-  the whole payload; from a `touches` baseline it is a key delta). Every failure is returned by the
-  `try_` forms, without exceptions too. In other builds the option changes nothing and the two calls
-  copy as `try_clone()` and `try_clone_into(dst)`.
-- Fixed, builds with pin quarantine (`XBUFFER_HARDENED`): replacing a buffer's content inside its own
-  `edit()` scope (`clone_into`, `reload`, `reset`) while the scope held freed blocks let those blocks
-  be freed into the new content when the scope closed; they are now dropped with the old content. A
-  freed block that could not be listed (host allocation failure) is now recovered by the next image
-  instead of being left neither live nor free, and `save_compact` inside a scope no longer recomputes
-  the free directory, which made the scope's freed blocks reusable before the scope closed.
-- Fixed: `try_save_verified`, `try_save_verified_into` and `try_save_delta_into` on a buffer whose free
-  state had to be recomputed with no room left for its directory called the fatal handler in builds
-  without exceptions; they now return `capacity_exceeded`.
-- `demo/gameserver`: after a migration the gateway drops downlinks that arrive on the former owner's
-  link (sent before the move; counted in `gs_gateway_former_owner_downlinks_total`), and the new
-  owner's key deltas replace them. Results from that link still go through. The client core ends the
-  commands acknowledged on such deltas when a key delta on the live session carries their seq
-  (sequence rule 3; counted as `handled_on_key`): before, they waited until their timeout. The bot's
-  save check is tested (`gameserver_bot_save_check`, `tools/test_bot_save_check.sh`): a Redis the
-  check cannot reach fails the run, and `gs_bot --verify 0` no longer contacts Redis. `gs_bot --bounce
-  N` sends migrated players straight back to their source and reports downlink gaps after each move.
-  Three new required fault scenarios: `migrate-bounce`, `migrate-redis-refuses` (Redis refuses writes
-  while both nodes migrate players) and `migrate-lagging-link` (node 0's link to the gateway 50 ms
-  late, through `tools/delay_link.py`, so the gateway drops former owners' downlinks).
-- ARM64: the delta encoder compares 64-byte blocks with NEON (key deltas, and scans against a saved
-  copy), as it already did with SSE2 on x86-64.
+- Removed (experimental, section 9 of the 2.0.0 user guide): the JSON dump (`xbuffer_dump.hpp`), the
+  stored-data converter and the schema freeze tool (`xbuffer_evolution.hpp`,
+  `xbuffer_schema_freeze.hpp`; [SCHEMA_EVOLUTION.md](docs/SCHEMA_EVOLUTION.md) sections 6 and 7 say
+  what to do instead) and the sender option `XWireEmission::zero_runs` (receivers still accept
+  zero-run wires).
+- Removed (low-level interface, section 11): `XUntypedBuffer::load_unverified`, the untyped
+  `XUntypedBuffer::load(bytes)`, `unsafe_root<T>()`, `unsafe_has_root<T>()` and the direct receive
+  (`begin_verified_reload<T>`, `try_begin_verified_reload<T>`, `VerifiedReloadToken`); receive into a
+  reused buffer with `XReceiver::reload`. The undocumented build switch
+  `XBUFFER_RELOCATING_RESERVE_BYTES` goes: a relocating buffer's first reservation is at most 1 MiB.
+- Moved: fixed-size messages (`xbuffer_fixed_message.hpp`, experimental) to `contrib/trading/`. Include
+  it by path; it is not installed and carries no stability promise. An empty batch's span now points
+  right after the header instead of being null, and the entries refuse a big-endian host at compile
+  time (the message is a record's host-order bytes).
+- 32-bit little-endian hosts, with no switch: zero-copy, delta sync and shared deltas included. Four
+  places that assumed a 64-bit `size_t` are fixed, 32-bit targets default to a 16 MiB maximum and 4 MiB
+  relocation steps, and a 32-bit MSVC build no longer warns in the library headers. i386 System V
+  (Linux x86-32, Android x86) builds with `-malign-double -msse2 -mfpmath=sse`, and the alignment
+  check's message says so ([BUILD_AND_PLATFORMS.md](docs/BUILD_AND_PLATFORMS.md#32-bit-hosts)).
+- Big-endian hosts, an opt-in extension (`XBUFFER_PORTABLE=1`; [contrib/portable](contrib/portable/README.md)):
+  images stay in host order and convert at the boundary, so the wire, image deltas, key deltas and
+  shared delta messages stay little-endian and a big-endian host interoperates with every other. The
+  cost stays on that host: no zero-copy, about 5x a little-endian host's trusted receive or send of a
+  1 MiB game state (Apple M4), and a copy and conversion of the whole image per image delta
+  ([DEPLOYMENT.md section 3.1](docs/DEPLOYMENT.md#31-a-big-endian-host-in-the-deployment)). A
+  big-endian build without the switch does not compile, and a host-order image sent by mistake is
+  refused by the receiver's magic check. A 64-bit little-endian build is unchanged (same code).
+- Added (experimental): `XBuffer<T>::prefault()` makes the buffer's current storage resident and
+  writable before a latency-critical period; `XBuffer<T>::stop_delta_tracking()` drops the touch log
+  of a buffer that will send no more `touched_only` deltas; `save_compact_into(std::span<char>, ...)`
+  and `save_compact_at(out, offset, ...)` write a compact wire into caller storage (with `try_`
+  forms).
+- Viewport publisher (experimental): `XSyncConn<>` serves root-only and fixed-table subscriptions;
+  a dirty table's `changes(m, index, slot)` takes no source (the form with a source is deprecated); a
+  publication that throws can be retried or given up with `abandon_publication(pub)`, and
+  `XSyncPublisher::interrupted()` tells the two cases apart; `published_changes(pub)` lists this
+  tick's changed held entities; the slot-aware `release(pub, cold, i, slot)` keeps the delivery checks
+  exact; changes and messages before the first `begin_tick` are refused.
+- `contrib/trading` (not part of the library, no stability promise): `XIdIndex`, an index from ids to
+  pool positions kept in the buffer, with the lookup handle `XIdIndex::Finder`; shared memory
+  publication (`XShmPublisher`, `XShmReader`). With the trading guide
+  [TRADING.md](docs/TRADING.md), `examples/trading`, `demo/trading` and the trading benches in
+  `bench/hft` and `bench/shm`.
+- Performance: a `touched_only` delta costs what the touches since its baseline cost, not the
+  buffer's size (levels above the touch log's 64-byte stamps): a trading replica's 1 ms delta went
+  from 15-20 us to under 1 us on Apple M4, same bytes; a stamped touch costs 4-6% more instructions.
+  ARM64 compares 64-byte blocks with NEON in the delta encoder. Shared-delta receivers keep a short
+  message's operations on the stack and dispatch once per run of operations; `XBasicSyncSlots::clear()`
+  no longer rebuilds the free list. C++20 builds copy a dense image straight into the output string.
+- Fixed: Linux hosts with transparent huge pages set to `always` (the default of Debian and RHEL
+  kernels, among others): slot chunks of every class and the owner table take base pages
+  (`MADV_NOHUGEPAGE`), so a buffer that touches a page or two of a chunk no longer makes a whole huge
+  page resident. Under 4 KiB pages a default small buffer went from 7.4 KiB of RSS to 4.2 KiB and the
+  first buffer of a process from 2 MiB to 128 KiB; under 16 KiB pages (AArch64) the owner table's first
+  entry made 32 MiB resident per process (2,000 small buffers: 16.8 MB instead of 50.6 MB). VM storage
+  keeps huge pages; hosts set to `madvise`, where the gates and benchmarks run, are unchanged.
+- Fixed: `save_delta_into(std::span<char>, ...)` and its `try_` form on a buffer with a recorded
+  failure copied out a queued delta instead of refusing. `try_save_verified`,
+  `try_save_verified_into` and `try_save_delta_into` return `capacity_exceeded`, instead of calling
+  the fatal handler in no-exception builds, when a recomputed free state has no room for its
+  directory. Hardened builds (pin quarantine): replacing a buffer's content inside its own `edit()`
+  scope no longer frees the scope's held blocks into the new content, a freed block that could not be
+  listed is recovered by the next image, and `save_compact` inside a scope no longer makes the
+  scope's freed blocks reusable before the scope closes.
+- Docs: the user guide says when a buffer on a movable slot moves (also at a proxy operation or an
+  `edit()` entry that needs room, not only at `grow()`, reload and receive), so a `plain_root()`
+  reference kept across container operations can dangle; `relocating()` starts with a reservation
+  sized from its first content (64 KiB to 1 MiB). Library comments condensed.
+- Tools, tests and demos (no library change): the source archive ships the native client workflow
+  (`tools/native_targets.sh`, toolchain files, MSVC Wine launchers, the ADB runner, the iOS test
+  host); validation columns for Windows x86 (MSVC), Android armeabi-v7a, MinGW i686, Linux armhf and
+  IBM Z s390x; fuzz targets `portable_reverse` and `delta_wire_path`; `tools/fuzz_prerelease.sh`
+  keeps every attempt; `tools/perf_gate` stops when a benchmark source is missing;
+  `demo/gameserver` runs its own Redis on loopback and no longer flushes one it finds; unused tools
+  and the device mesh demo are archived ([ARCHIVED_EVIDENCE.md](docs/ARCHIVED_EVIDENCE.md)).
 
 ## 2.0.0: first stable release
 
