@@ -186,6 +186,11 @@ What 32-bit hosts need to know:
 - A 32-bit Windows process has 2 GiB of address space unless it is linked large-address-aware
   (MSVC `/LARGEADDRESSAWARE`, MinGW `-Wl,--large-address-aware`), which gives it 4 GiB under 64-bit
   Windows. The MinGW i686 toolchain file links that way; the test suite needs it.
+- A target without lock-free 64-bit atomics (32-bit PowerPC, MIPS32) links with `-latomic`: the
+  library and the test support keep a few 64-bit atomic counters, and GCC turns them into
+  libatomic calls there. The shared-memory publisher in `contrib/trading` needs lock-free 64-bit
+  atomics and refuses such a target at compile time, so `test_shm_publish` and
+  `test_public_headers_warnings` (which includes it) do not build there.
 - Other 32-bit little-endian targets that meet the alignment rule (RISC-V 32, MIPS32 little-endian,
   x32, watchOS arm64_32) compile, but nothing has checked them.
 - wasm32 has the same bytes but no virtual memory reservations: not supported.
@@ -212,13 +217,22 @@ Results are per toolchain, not a promise for every compiler on an OS. GitHub CI 
 `tools/local_validate.sh` (Linux GCC 13/16, Clang 18, P2996, sanitizers, and the client columns) and the
 platform runs in [CLIENT_TARGETS.md](CLIENT_TARGETS.md) (Android NDK, MSVC, clang-cl, MinGW, Apple
 clang, Linux arm64, real devices). Every column runs the full CTest and checks the cross-compiler wire
-corpus byte for byte; none of them is a timing result.
+corpus byte for byte; none of them is a timing result. Checked once by hand the same way (2026-12-09,
+[CLIENT_TARGETS.md](CLIENT_TARGETS.md#one-time-all-architecture-run-2026-12-09)): Linux riscv64,
+ppc64le, LoongArch64, i386, 32-bit PowerPC (big-endian), x86-64 GCC 14, and arm64 kernels with 4, 16
+and 64 KiB pages.
 
 ## Storage and ownership rules
 
 - A strict per-buffer limit is `maximum_capacity(bytes)`. The default is
   64 MiB (16 MiB on [32-bit hosts](#32-bit-hosts)), or the initial length if
   larger; the payload ceiling is `0x7ffffff8`.
+- A small buffer takes at least one page where it lives. RSS per small buffer (1,000 bytes of
+  content) on arm64 kernels with 4, 16 and 64 KiB pages: the default 4.2, 8.2 and 8.2 KiB,
+  `relocating()` 4.0, 16.1 and 64.5 KiB, VM storage 4.0, 16.0 and 64.3 KiB. Slot chunks and the
+  owner table opt out of transparent huge pages (`MADV_NOHUGEPAGE`); VM storage keeps them, so with
+  THP set to `always` a large VM buffer can be resident up to one huge page past its used bytes
+  (2 MiB with 4 KiB pages, 32 MiB with 16 KiB pages).
 - Growth defaults to `XGrowPolicy::Explicit`; exhaustion throws `XBadAlloc`.
   `XGrowPolicy::Automatic` and `XBufferPool` are opt-in. Pool budgets bound idle
   cached reservations, not live owners or total process memory.
