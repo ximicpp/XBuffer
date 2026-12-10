@@ -1,0 +1,4 @@
+# Every change to the repository needs a review from the maintainer.
+# Together with the branch ruleset on main ("require review from Code Owners"),
+# this makes @ximicpp's approval mandatory before anything merges.
+* @ximicpp
