@@ -7,6 +7,12 @@ configure_xbuffer_target(stable_storage)
 add_executable(schema_handshake schema_handshake.cpp)
 configure_xbuffer_target(schema_handshake)
 
+# The "Try it online" example: it includes the single-header build
+# (single_include/xbuffer_single.hpp, regenerated at each release by
+# tools/amalgamate.py) instead of the headers in the repository root.
+add_executable(try_online try_online.cpp)
+configure_xbuffer_target(try_online)
+
 # On a big-endian host delta sync, shared deltas and the publisher need
 # contrib/portable/xbuffer_portable.hpp included first
 # (contrib/portable/README.md); these examples include the library alone, so
@@ -35,7 +41,7 @@ endif()
 # The examples above run under CTest too, with assert() on, so an example that
 # no longer matches the library fails the test run instead of going unnoticed.
 if(XBUFFER_BUILD_TESTS)
-    set(xbuffer_example_programs helloworld stable_storage schema_handshake)
+    set(xbuffer_example_programs helloworld stable_storage schema_handshake try_online)
     if(xbuffer_examples_little_endian)
         list(APPEND xbuffer_example_programs delta_sync_example shared_delta_example)
     endif()

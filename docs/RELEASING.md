@@ -171,6 +171,14 @@ Title `Release X.Y.Z`, base `main`, version and docs only:
    and leave an empty `## Unreleased` above it. Keep entries short.
 3. Update the old version in current documents: `git grep -n '<old version>' -- 'README*.md' 'docs/*.md'`.
    Measured numbers stay until a new scorecard replaces them; `docs/validation/` is not changed.
+   Regenerate the single-header build and point the README's "Try it online" link at the new tag:
+
+   ```sh
+   python3 tools/amalgamate.py                        # writes single_include/xbuffer_single.hpp
+   python3 tools/amalgamate.py --godbolt-link vX.Y.Z  # paste into README.md as [try-online]
+   ```
+
+   The link reads the single header from the tag, so it works once the tag is pushed (section 5).
 4. Regenerate `SOURCE_MANIFEST.json` and check the packaging end to end (prepare the pinned submodules
    first, [PACKAGING.md](PACKAGING.md#fixed-inputs)):
 
