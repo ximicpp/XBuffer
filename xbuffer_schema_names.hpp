@@ -111,6 +111,11 @@ namespace xbuffer {
             }
         }
 
+        // The functions below build the signature in a local std::string and use it
+        // there; none of them returns one by value. Clang 18.1.0 with libstdc++ 13.2
+        // rejects moving a short (SSO) std::string out of a constant evaluation
+        // ("construction of subobject of member '_M_local_buf' of union with active
+        // member '_M_allocated_capacity'"), which made schema_name_digest_v fail there.
         template <typename T>
         consteval std::string name_signature() {
             std::string out;
@@ -119,13 +124,35 @@ namespace xbuffer {
         }
 
         template <typename T>
+        consteval std::size_t name_signature_size() {
+            std::string out;
+            append_signature<T>(out);
+            return out.size();
+        }
+
+        template <typename T, std::size_t N>
+        consteval std::array<char, N + 1> name_signature_text() {
+            std::string out;
+            append_signature<T>(out);
+            std::array<char, N + 1> text{};
+            for (std::size_t i = 0; i < N && i < out.size(); ++i) text[i] = out[i];
+            return text;
+        }
+
+        template <typename T>
         consteval std::uint64_t name_digest() {
-            return fnv1a(name_signature<T>());
+            std::string out;
+            append_signature<T>(out);
+            return fnv1a(out);
         }
 
         template <typename A, typename B>
         consteval bool same_names() {
-            return name_signature<A>() == name_signature<B>();
+            std::string a;
+            append_signature<A>(a);
+            std::string b;
+            append_signature<B>(b);
+            return a == b;
         }
     } // namespace detail::schema_names
 
@@ -167,13 +194,8 @@ namespace xbuffer {
     // The name signature as text (diagnostics, the schema lock file).
     template <typename T>
     std::string schema_name_signature() {
-        constexpr std::size_t n = detail::schema_names::name_signature<T>().size();
-        static constexpr auto text = [] {
-            std::array<char, n + 1> a{};
-            const auto s = detail::schema_names::name_signature<T>();
-            for (std::size_t i = 0; i < n; ++i) a[i] = s[i];
-            return a;
-        }();
+        constexpr std::size_t n = detail::schema_names::name_signature_size<T>();
+        static constexpr auto text = detail::schema_names::name_signature_text<T, n>();
         return std::string(text.data(), n);
     }
 } // namespace xbuffer
