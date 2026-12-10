@@ -1,4 +1,4 @@
-# XBuffer User Guide (2.0.0, wire format 3.0)
+# XBuffer User Guide (2.1.0, wire format 3.0)
 
 This guide is for users of the library. It explains how to define types, build,
 modify, save and load them, and the constraints you must follow.
@@ -586,7 +586,7 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
 
 ### 3.6 Threads: one thread per buffer
 
-In 2.0.0 a buffer is used by one thread at a time. The library does not lock, and reading is not
+In 2.1.0 a buffer is used by one thread at a time. The library does not lock, and reading is not
 free of side effects inside the buffer: a proxy creates the buffer's control block on first use, a
 `read()` or `edit()` scope counts its borrows, and `save_delta_into` with `touched_only` updates the
 touch log.
@@ -617,7 +617,7 @@ touch log.
   call. `save_compact` writes a new layout and works inside a scope. Default builds are not
   affected.
 
-Several threads reading one buffer at the same time is not supported in 2.0.0.
+Several threads reading one buffer at the same time is not supported in 2.1.0.
 
 ## 4. Saving and loading
 
@@ -650,7 +650,7 @@ in.read([](const Profile& r) { print(r.name.view()); });   // read plain members
   `XSaveOptions{.emission = XWireEmission::free_runs}` always sends the image, and
   `XSaveOptions{.emission = XWireEmission::dense}` forces a full copy of it.
 - The receiver needs no setting and accepts every wire kind, also the zero-run wires a 2.0.0 sender
-  can emit (`XWireEmission::zero_runs`, removed after 2.0.0).
+  can emit (`XWireEmission::zero_runs`, removed in 2.1.0).
 - To make the wire smaller, use `save_compact()` (or `save_compact_into(out)`): it walks the object
   graph in validation order and writes a compact wire (no holes) directly, without a temporary
   buffer, and leaves the source buffer unchanged. By default containers (except strings) with at
@@ -1024,7 +1024,7 @@ version of the headers a translation unit sees, for code that has to work with m
 | --- | --- |
 | `XBUFFER_VERSION_MAJOR`, `XBUFFER_VERSION_MINOR`, `XBUFFER_VERSION_PATCH` | Integers, usable in `#if` |
 | `XBUFFER_VERSION_PRERELEASE` | String literal: the prerelease (for example `"rc.1"`), `""` for a stable release |
-| `XBUFFER_VERSION_STRING` | String literal: the content of the `XBUFFER_VERSION` file (for example `"2.1.0-rc.1"`) |
+| `XBUFFER_VERSION_STRING` | String literal: the content of the `XBUFFER_VERSION` file (for example `"2.2.0-rc.1"`) |
 | `XBUFFER_VERSION_AT_LEAST(major, minor, patch)` | `1` when the headers are at least that version; compares major, minor and patch only, so a prerelease of X.Y.Z answers like X.Y.Z |
 
 ```cpp

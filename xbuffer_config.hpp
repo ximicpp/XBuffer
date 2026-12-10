@@ -218,6 +218,15 @@
 #    define XBUFFER_DETAIL_NOVECTOR
 #  endif
 #endif
+// The same before a do-while loop. GCC 14 ignores the pragma there in a
+// template and warns ("ignoring loop annotation", an error under -Werror).
+#if !defined(XBUFFER_DETAIL_NOVECTOR_DO)
+#  if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 14
+#    define XBUFFER_DETAIL_NOVECTOR_DO
+#  else
+#    define XBUFFER_DETAIL_NOVECTOR_DO XBUFFER_DETAIL_NOVECTOR
+#  endif
+#endif
 
 // [[indeterminate]] (C++26) where the compiler has it: an automatic variable
 // whose bytes are written before they are read does not get the erroneous-
