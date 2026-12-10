@@ -1,5 +1,5 @@
 {
-  "archive_root": "xbuffer-2.1.0",
+  "archive_root": "xbuffer-2.1.1",
   "dependency_lock": {
     "include_trees": {
       "external/boost/libs/config/include": "1840c63a8e130b742d6f8148acaf9706a566ccf1791d2afd6eb9462465c2aaf8",
@@ -32,9 +32,9 @@
       "sha256": "f1f7f98c21afb92057a18d0917892d568ff5b4ede2586bbcac0bdfc97d523ba6"
     },
     "CHANGELOG.md": {
-      "bytes": 108192,
+      "bytes": 110954,
       "mode": 420,
-      "sha256": "64c4bfa0bd53923bc77d6b689e389f58d53c2d0f14cb1a6e984af8d1083f5bec"
+      "sha256": "2b352d41633a7f70e757988b1ed3d2e29efd82ffb0ee23b3398f4a214fc0a76f"
     },
     "CMakeLists.txt": {
       "bytes": 10150,
@@ -62,9 +62,9 @@
       "sha256": "0c16fbcd9aa84484e0767074f9473fdaf3fb90ea89c20d6441f4220c3ed55114"
     },
     "README.md": {
-      "bytes": 4939,
+      "bytes": 9999,
       "mode": 420,
-      "sha256": "2c7d022d95c8f9a1740373e55ed090c8f7b809ba572d7802e8e439fe2579a288"
+      "sha256": "c49acb0b302d7d5a9e2eed9037e342eff2ff7f10f990902aaaa0ae4da53aef76"
     },
     "SECURITY.md": {
       "bytes": 3171,
@@ -74,7 +74,7 @@
     "XBUFFER_VERSION": {
       "bytes": 6,
       "mode": 420,
-      "sha256": "c89b87c262e9d5ffd20e73aac74a1772adcc9f5a21682cc33adcf5086e5fef5c"
+      "sha256": "7b3ff271f1373cfb97e9e53349794e1450f3794e4c0788c54a2060c7596da821"
     },
     "bench/cppcon2024/README.md": {
       "bytes": 15744,
@@ -262,9 +262,9 @@
       "sha256": "d8a0c94c75f03c740b7c7f18253834ca2e6a249607606d41adf54886989700d1"
     },
     "cmake/XBufferBuildChecks.cmake": {
-      "bytes": 11600,
+      "bytes": 12000,
       "mode": 420,
-      "sha256": "eec9b9431a64726e08c4fdb66a39bda62552905ed47a1bec82b5fc5c7bf6ff5d"
+      "sha256": "8d28776852ac350d8ec408482299b079771b204a6442f34048efd488a305cf04"
     },
     "cmake/XBufferConfig.cmake.in": {
       "bytes": 1942,
@@ -499,7 +499,7 @@
     "docs/ALPHA_COMPATIBILITY.md": {
       "bytes": 10866,
       "mode": 420,
-      "sha256": "2014054b10a0da9e269989d5d45059b670c59f6daddeafdad9909888e4b217ce"
+      "sha256": "ab6e90a4af2777adc647fc523b8e8f9f68edebbbb757b904affc542f0005d25b"
     },
     "docs/ARCHIVED_EVIDENCE.md": {
       "bytes": 5443,
@@ -509,17 +509,22 @@
     "docs/BUFFER_REUSE.md": {
       "bytes": 10500,
       "mode": 420,
-      "sha256": "63ea6202654942331e2db9d7f2d8633fae525f2291cf9d107fa95f9336e2cd67"
+      "sha256": "66f5966f26ac1dffe76be2d6f15628e957c2d1887ec7f2fa59401a68aa540a34"
     },
     "docs/BUILD_AND_PLATFORMS.md": {
-      "bytes": 16313,
+      "bytes": 17542,
       "mode": 420,
-      "sha256": "257a56b3381d4ebcad4a109aa82e222359d1f16910bcd586103b8ee5e0d2c12c"
+      "sha256": "43a0c92b19ac9cd408a3b0a543f94a0f4c7c7cd48a461cd0c0bb534d3708d859"
+    },
+    "docs/CHOOSING.md": {
+      "bytes": 4857,
+      "mode": 420,
+      "sha256": "d811fe85180d2b9ebd832c124c5f502ce3e21f2def63e08f73f85a7403ff7e39"
     },
     "docs/CLIENT_TARGETS.md": {
-      "bytes": 14495,
+      "bytes": 15994,
       "mode": 420,
-      "sha256": "7468bc66e4ae972ae51b17366c563628cdc6bc2c9e29e7751aa07464278f1bf7"
+      "sha256": "633fa1b2407898e3e49dfd418f813fc0806619033d26232a520757b475031f0a"
     },
     "docs/DELTA_SYNC.md": {
       "bytes": 30326,
@@ -529,12 +534,12 @@
     "docs/DEPLOYMENT.md": {
       "bytes": 33528,
       "mode": 420,
-      "sha256": "ea2fbfa9ecc6494bd4370cc2cd0760497aa76ddb36116015db282d68f2d68ce0"
+      "sha256": "da2b7a91c51ab3170930ba8e92edfa9b8791138572e2d1813619d7e1a96a6954"
     },
     "docs/DEVICE_TESTING.md": {
       "bytes": 13039,
       "mode": 420,
-      "sha256": "44eea6d122c0132d9b831cdbbd585f4c48bc84a641244bd101e14176707bbf1a"
+      "sha256": "8983eb17e402eb6ee3e070c6fb1b0b31636c8111ed5f3480d194768f85678b37"
     },
     "docs/FIXED_MESSAGE.md": {
       "bytes": 3743,
@@ -549,7 +554,7 @@
     "docs/GETTING_STARTED.md": {
       "bytes": 18129,
       "mode": 420,
-      "sha256": "2c71cebf5994486449990b449b01b29edcd15f616d730c797970a90b295dff79"
+      "sha256": "f311479a5ff7d5cf141925111ff4e6e3c06ff7dae08c4cf4e4152af1d8ab504d"
     },
     "docs/HOW_IT_WORKS.md": {
       "bytes": 7169,
@@ -559,7 +564,7 @@
     "docs/PACKAGING.md": {
       "bytes": 23860,
       "mode": 420,
-      "sha256": "a51bdb25d0c861cb87d58e3415aa8c08b92ef74434ef32bf907b83cdd9736cd3"
+      "sha256": "b45d1dab338c973b4c405deab3dae34b47f7eec6236f70600a011d3c39d306ab"
     },
     "docs/PERFORMANCE.md": {
       "bytes": 29957,
@@ -572,9 +577,9 @@
       "sha256": "8feab0a0f8d2abcbf46792699c9411d01bfe9f515486600a171309699b7617b0"
     },
     "docs/RELEASING.md": {
-      "bytes": 13030,
+      "bytes": 13434,
       "mode": 420,
-      "sha256": "61e0cce3e607b1a3d808d1e69df2d0fde5306d4f0aa54f239cc0138c7cc694fd"
+      "sha256": "2e6571c17e8b6ed84b647bc0ee260ded3e4256e3712e9d240bc16156fd72048e"
     },
     "docs/ROADMAP.md": {
       "bytes": 745,
@@ -609,12 +614,12 @@
     "docs/USER_GUIDE.md": {
       "bytes": 97787,
       "mode": 420,
-      "sha256": "05c11a84680e997b56ae0ce22b79ada39293ae4885aeb2678b6f433bae61f9c9"
+      "sha256": "3ec5cf4e3cba7fcbc780cd3396d5cb5ff1543fb32bd2deb42fc8182f20ade254"
     },
     "docs/V2_THREAT_MODEL.md": {
       "bytes": 36456,
       "mode": 420,
-      "sha256": "a26841be85ea09e388cdfa3b4496461ed7192cde7a2c22047d2334489246ec96"
+      "sha256": "2154e182857c7166df617a90e906ff53ee3239b4464860030105fcc91036b1d7"
     },
     "docs/VALIDATION_RUNNER.md": {
       "bytes": 11084,
@@ -632,9 +637,9 @@
       "sha256": "20a1e821bc86ac5dfb1633f12b0917bf2d15a52ec1d48343c498636d8459cf73"
     },
     "examples/CMakeLists.txt": {
-      "bytes": 4265,
+      "bytes": 4562,
       "mode": 420,
-      "sha256": "1894096a4818ddca4931cdac7c4996580c0623ae5b79963e24b9ecdf5ec62a1a"
+      "sha256": "10bf84a58230f69b04656632ceeab88e36391d0fd11366c44d038a5feef7dc56"
     },
     "examples/client_uplink.cpp": {
       "bytes": 6926,
@@ -715,6 +720,11 @@
       "bytes": 46186,
       "mode": 420,
       "sha256": "40cd010ff7117b9b48dec6608dd95a854d64cb2474d83e7d95f190a25807b8b2"
+    },
+    "examples/try_online.cpp": {
+      "bytes": 2905,
+      "mode": 420,
+      "sha256": "f4af0a32aa6df473af0180e1ce8a48f2bde1566c848f8537c247241873fea350"
     },
     "external/boost/LICENSE_1_0.txt": {
       "bytes": 1338,
@@ -4986,10 +4996,15 @@
       "mode": 420,
       "sha256": "870137827d20ad4f9790eacb14bc96502c38e0b5581de74fca0713853feb3ed4"
     },
-    "tests/CMakeLists.txt": {
-      "bytes": 52324,
+    "single_include/xbuffer_single.hpp": {
+      "bytes": 1611978,
       "mode": 420,
-      "sha256": "78ac204bdde58360f98183e099a4af7c293e30f05b1e49ac7b6206cc0ae8c79f"
+      "sha256": "472a59d54715f51eb4dbdd946fb7889f1c1c2817a52520bfd9eb6bfd18a19546"
+    },
+    "tests/CMakeLists.txt": {
+      "bytes": 52301,
+      "mode": 420,
+      "sha256": "a9f35971b6bb306a55269bd7a06b023f7e076430f658b0ba9fac74fa28eb0aae"
     },
     "tests/allocator_model_support.hpp": {
       "bytes": 11224,
@@ -5212,9 +5227,9 @@
       "sha256": "9cf7111df0a30e50a2edf06d5532320cc4b3fa18e78280aca88225d962e0cbad"
     },
     "tests/portable_schema/key_fail.cpp": {
-      "bytes": 4837,
+      "bytes": 4813,
       "mode": 420,
-      "sha256": "19715bc4909497fa87df026cf284ff04aecc385752c1b4c85fe30e96b11049ac"
+      "sha256": "28baa220ae29f763a73ee74fdcdea0a89b3407d9cb79c23b722c797d3e3e536a"
     },
     "tests/receiver/from_client_admit_fail.cpp": {
       "bytes": 504,
@@ -5447,9 +5462,9 @@
       "sha256": "edd311880b2a3191e66105dccb7947e097e02c2508ad216cd42b5e69fa64f779"
     },
     "tests/test_delta_format.cpp": {
-      "bytes": 9658,
+      "bytes": 9670,
       "mode": 420,
-      "sha256": "83b239a74bf86fc7626edb7f1c3f6171c32eea54babb6799d58250801a145a0d"
+      "sha256": "020ef5004eca9cb4048b96b387041dfd9478f95308b9e531db24419c6d97c7fe"
     },
     "tests/test_delta_small.cpp": {
       "bytes": 31077,
@@ -6066,6 +6081,11 @@
       "mode": 420,
       "sha256": "429555cb9d1e2c69d23f1c87921985e17b103ef6803ec3719683d559438e6e63"
     },
+    "tools/amalgamate.py": {
+      "bytes": 6360,
+      "mode": 493,
+      "sha256": "cdf8fca7e7cc6989fee15331ed90037e6b36b1f00575a67636c25ed6953e3451"
+    },
     "tools/bench_compare.cpp": {
       "bytes": 14811,
       "mode": 420,
@@ -6127,9 +6147,9 @@
       "sha256": "b5b527a28872af1c9b3c004be32797d65084684c1ab392c7be168e0371ef0391"
     },
     "tools/msvc-wine/fetch_msvc.py": {
-      "bytes": 5720,
+      "bytes": 6326,
       "mode": 493,
-      "sha256": "d24934857b8b70f6155bcfb142878ccc7fd6922f4f93360e2b2728ec303f28bb"
+      "sha256": "6ef059f50cb78f72b0f213e426a5ac60e99116b70872bfa08b65163464937bfd"
     },
     "tools/msvc-wine/lib": {
       "bytes": 63,
@@ -6167,9 +6187,9 @@
       "sha256": "809925a2baba5609ec6652fc07e5291d0662d171e531f25052a5fa5b5f865ce8"
     },
     "tools/prepare_release.py": {
-      "bytes": 46432,
+      "bytes": 46485,
       "mode": 493,
-      "sha256": "c07ba8ec53c30ba1f482a938fd61d0c813d9acf57e2daf9efdbe0488d2564f9c"
+      "sha256": "a6dd282782bd45e4b2d49a3c24062c433875b9887acbbafd75f0f65f83c1f766"
     },
     "tools/prepare_vm_cmake.py": {
       "bytes": 2823,
@@ -6302,9 +6322,9 @@
       "sha256": "fad05a56d53d154a62c6647a04b208546cb628fa03f674efd58859e8b7211727"
     },
     "tools/tests/test_prepare_release.py": {
-      "bytes": 32127,
+      "bytes": 32200,
       "mode": 420,
-      "sha256": "f754ba8831d36d23f5404f78b6ef9f0884b4444c8afbfb79112b87825479d4b6"
+      "sha256": "72055bbfdfcec2d3fd1f60938bf4f1541f19f49be434a0bf514bef14f0f78c20"
     },
     "tools/tests/test_prepare_vm_cmake.py": {
       "bytes": 1745,
@@ -6347,9 +6367,9 @@
       "sha256": "fef6cae3e1f013698680d0cce9ab6003b4d4dc1fd0b86a09b635b925ca91a4ce"
     },
     "xbuffer_config.hpp": {
-      "bytes": 27596,
+      "bytes": 27977,
       "mode": 420,
-      "sha256": "d2f0098888676ff11c04ea4b4ff3e116556b179db00e68bb8220b74c480250ab"
+      "sha256": "7d911ffc9ef3d59c426baf62b4f7996ca74708fa4abb81d82bc88410b97cf585"
     },
     "xbuffer_containers.hpp": {
       "bytes": 194804,
@@ -6417,9 +6437,9 @@
       "sha256": "a2015541dc02c19c65487ef81e60ede387afe8afa7cacdd67de5cc5bb3cdc375"
     },
     "xbuffer_schema_names.hpp": {
-      "bytes": 7289,
+      "bytes": 8228,
       "mode": 420,
-      "sha256": "32bd4ada5219df543fde1ea48439a13ec9ff69efab10b9e5fe7eec5fe8f09838"
+      "sha256": "63ea520c3fc1db23023947a76da4e566ca992f081d6314742b50bc8a5f4705cd"
     },
     "xbuffer_schema_reflect.hpp": {
       "bytes": 5854,
@@ -6432,9 +6452,9 @@
       "sha256": "404b7bd2346e98c8fbc483c8d021753e5653e11b18384c1334b4a2b115327b87"
     },
     "xbuffer_shared_publisher.hpp": {
-      "bytes": 70281,
+      "bytes": 70296,
       "mode": 420,
-      "sha256": "c23c28ca636a89a547e3602099426b79d2c78d8a5cea1ced182cd75d42c738a0"
+      "sha256": "92bfc54d694fcbbf502b3a10ae9c2fcf8783b93917cb33e5df9b4955afd4d377"
     },
     "xbuffer_slot_storage.hpp": {
       "bytes": 29366,
@@ -6449,7 +6469,7 @@
     "xbuffer_version.hpp": {
       "bytes": 1898,
       "mode": 420,
-      "sha256": "c536e87a436cc15a892166ae1f46bf09b6ffee88d6d97e2c755ef4e40e077a06"
+      "sha256": "ed418079f90db0388b68d36c46762a698e7c44774979d0eedf800231914a53fd"
     },
     "xbuffer_virtual_memory.hpp": {
       "bytes": 43577,
@@ -6474,5 +6494,5 @@
     "offline_build": "full/storage CMake and package validation use bundled dependency bytes; caller provides compatible compiler, SDK, CMake and standard library",
     "validation_limits": "native_targets.sh and validate_vm.py native full/storage are supported; SDKs, devices, reference corpora and checkout-only workflows are supplied separately"
   },
-  "version": "2.1.0"
+  "version": "2.1.1"
 }

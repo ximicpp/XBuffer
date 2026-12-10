@@ -1,4 +1,4 @@
-# Reusing one buffer (2.1.0)
+# Reusing one buffer (2.1.1)
 
 When many KB-sized messages are sent and received one by one, the fixed cost of creating and destroying
 a buffer per message (mapping, owner registration) exceeds the serialization itself. Besides reusing
