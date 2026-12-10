@@ -437,7 +437,7 @@ namespace xbuffer::xsync {
             if (std::size_t(n) + k <= Conn::hot[J] && c.used[J] <= 256) [[likely]] {
                 std::uint8_t* dst = c.stack.data() + Conn::at[J] + n;
                 std::size_t i = 0;
-                XBUFFER_DETAIL_NOVECTOR
+                XBUFFER_DETAIL_NOVECTOR_DO
                 do {
                     dst[i] = std::uint8_t(sd_detail::load<std::uint32_t>(p + 4 * i));
                 } while (++i < k);
@@ -665,7 +665,7 @@ namespace xbuffer::xsync {
             Entry* const es = e_.data();
             {
                 std::size_t i = 0;
-                XBUFFER_DETAIL_NOVECTOR
+                XBUFFER_DETAIL_NOVECTOR_DO
                 do { XBUFFER_DETAIL_PREFETCH_WITH_MSVC(&es[std::size_t(ix[i])].hold, 1); } while (++i < n);
             }
             m.room(4 + 4 * n);
@@ -674,7 +674,7 @@ namespace xbuffer::xsync {
             const std::int32_t* const s = slot.data();
             {
                 std::size_t i = 0;
-                XBUFFER_DETAIL_NOVECTOR
+                XBUFFER_DETAIL_NOVECTOR_DO
                 do { sd_detail::store<std::uint32_t>(q + 4 + 4 * i, std::uint32_t(s[i])); } while (++i < n);
             }
             m.loff_.template at<J>() = std::uint32_t(q + 4 - m.out_->data());
@@ -682,7 +682,7 @@ namespace xbuffer::xsync {
             m.q_ = q + 4 + 4 * n;
             {
                 std::size_t i = 0;
-                XBUFFER_DETAIL_NOVECTOR
+                XBUFFER_DETAIL_NOVECTOR_DO
                 do {
                     Entry& e = es[std::size_t(ix[i])];
 #if XBUFFER_SYNC_CHECKS
@@ -771,7 +771,7 @@ namespace xbuffer::xsync {
             Entry* const es = e_.data();
             {
                 std::size_t r = 0;
-                XBUFFER_DETAIL_NOVECTOR
+                XBUFFER_DETAIL_NOVECTOR_DO
                 do { XBUFFER_DETAIL_PREFETCH_WITH_MSVC(&es[std::size_t(ix[r])].ktick, 1); } while (++r < n);
             }
 #if XBUFFER_SYNC_CHECKS

@@ -5,6 +5,13 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- GCC 14: `xbuffer_shared_publisher.hpp` no longer warns "ignoring loop annotation" (an error under
+  `-Werror`). GCC 14 ignores `#pragma GCC novector` before a do-while loop in a template and warns;
+  the five such loops now take no annotation on GCC 14 (`XBUFFER_DETAIL_NOVECTOR_DO`), which leaves
+  GCC 14's code as it was. Other compilers expand the same pragma as before (machine code identical
+  with GCC 16 and P2996 Clang, Ir 1.0000). Found by the one-time all-architecture run (LoongArch64
+  GCC 14.2); x86-64 GCC 14.4 now builds and passes the C++20 suite (329 tests) with no warnings.
+
 ## 2.1.0: a leaner library, 32-bit hosts, deltas that cost what was touched
 
 First minor release after 2.0.0. The library drops the add-ons and low-level calls that 2.0.0 did not
