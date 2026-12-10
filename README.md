@@ -4,8 +4,10 @@
 
 C++ structs, strings, vectors and maps live in one buffer that uses relative offsets.
 **The buffer is the message:** change the data in place, send the bytes, and the receiver
-uses and changes them directly. No serialization, no IDL. Built for game servers that send
-state to each other and to Windows, iOS and Android clients.
+uses and changes them directly. No serialization, no IDL. For C++ programs that share the same
+types and pass state between processes and machines: server to server, and between Linux servers and
+Windows, macOS, iOS and Android clients. Receivers validate bytes they do not trust before using them.
+Not sure it fits? See [when to use XBuffer, and when not](docs/CHOOSING.md).
 
 ```cpp
 struct Unit { std::uint32_t id; std::int32_t hp; XString name; XSpare<8> spare{}; }; // spare: optional future fields
@@ -78,7 +80,7 @@ reflection (GCC 16+ or P2996 Clang, no `XBUFFER_RECORD` required), use the relea
 ([xbuffer-2.1.0.tar.gz](https://github.com/ximicpp/XBuffer/releases/download/v2.1.0/xbuffer-2.1.0.tar.gz),
 which bundles pinned dependencies) with `XBUFFER_CXX_STANDARD=26`.
 
-Next: [GETTING_STARTED.md](docs/GETTING_STARTED.md) ·
+Next: [GETTING_STARTED.md](docs/GETTING_STARTED.md) · [CHOOSING.md](docs/CHOOSING.md) ·
 [HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) · [USER_GUIDE.md](docs/USER_GUIDE.md) ·
 [BUILD_AND_PLATFORMS.md](docs/BUILD_AND_PLATFORMS.md) · [DEPLOYMENT.md](docs/DEPLOYMENT.md) ·
 [PERFORMANCE.md](docs/PERFORMANCE.md) · [CHANGELOG.md](CHANGELOG.md)

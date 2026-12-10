@@ -88,7 +88,7 @@ ROOT_FILES = ("CMakeLists.txt", "README.md", "XBUFFER_VERSION", "CHANGELOG.md", 
 # Every current document, and the reports outside docs/ that they link to; check_markdown_link_closure
 # fails the archive when a shipped Markdown file links to a file that is not in it.
 DOC_FILES = tuple("docs/" + name + ".md" for name in (
-    "ALPHA_COMPATIBILITY", "ARCHIVED_EVIDENCE", "BUFFER_REUSE", "BUILD_AND_PLATFORMS", "CLIENT_TARGETS",
+    "ALPHA_COMPATIBILITY", "ARCHIVED_EVIDENCE", "BUFFER_REUSE", "BUILD_AND_PLATFORMS", "CHOOSING", "CLIENT_TARGETS",
     "DELTA_SYNC", "DEPLOYMENT", "DEVICE_TESTING", "FIXED_MESSAGE", "GAME_SERVER_ARCHITECTURE", "GETTING_STARTED",
     "HOW_IT_WORKS", "PACKAGING",
     "PERFORMANCE", "PERF_GATE", "RELEASING", "ROADMAP", "SCHEMA_EVOLUTION", "SCHEMA_PINS", "SHARED_DELTA",
