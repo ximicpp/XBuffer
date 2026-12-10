@@ -92,8 +92,13 @@ function(xbuffer_configure_full_interface target_name)
         elseif(CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
             # clang-cl: its preprocessor already conforms (/Zc:preprocessor is unused).
             target_compile_options(${target_name} INTERFACE /Zc:__cplusplus /permissive-)
-        else()
-            target_compile_options(${target_name} INTERFACE -std=c++${XBUFFER_CXX_STANDARD})
+        elseif(XBUFFER_TOP_LEVEL)
+            # The project's own tests, tools and benchmarks build in strict ISO mode at
+            # exactly this standard. A consumer (installed package, FetchContent,
+            # add_subdirectory) gets only the cxx_std_* floor above: a forced -std flag
+            # would come after the consumer's own and lower a C++23 or C++26 program.
+            target_compile_options(${target_name} INTERFACE
+                "$<BUILD_INTERFACE:-std=c++${XBUFFER_CXX_STANDARD}>")
         endif()
         foreach(include_dir IN LISTS BOOST_INCLUDE_DIRS)
             target_include_directories(${target_name} SYSTEM INTERFACE
