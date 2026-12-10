@@ -179,7 +179,7 @@ size`. Errors are prefixed with the calling API's name.
   body (all of it but its first word, the link) is skipped. A free block's
   body is zero, so the loaded image is the sender's.
 - `dense`: the image.
-- `zero_runs` (2.0.0 senders; the option left the library after 2.0.0, and
+- `zero_runs` (2.0.0 senders; the option left the library in 2.1.0, and
   such a wire loads as any sparse wire): zero runs of at least 64 bytes
   (capacity slack, free blocks, zero fields) are skipped; a run is found from a 64-byte aligned all-zero
   block (aligned in image offsets) and extended word by word on both sides,
