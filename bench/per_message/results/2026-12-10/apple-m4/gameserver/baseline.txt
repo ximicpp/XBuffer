@@ -1,0 +1,22 @@
+[faults 19:01:29] baseline: start (required: yes)
+  ok      gs_bot bots exits with 0 (OK; completed 200055 of 200000, timeouts 0, unanswered 0, saves 200/200)
+  ok      the gateway refused 2 hellos (bad schema, other protocol version) (2)
+  ok      the gateway refused 2 forged tickets (one under another player's id) (2)
+  ok      the gateway refused 1 expired ticket (1)
+  ok      the gateway answered rate_limited (107)
+  ok      the nodes answered 1 replayed seq with duplicate (1)
+  ok      the nodes answered 2 malformed commands (2)
+  ok      the nodes refused 2 commands (another player, unknown kind) (2)
+  note    p50 2047 us, p99 4095 us, mean 2132.4 us, 9996.3 cmd/s
+  ok      gw1 still running before shutdown
+  ok      node0 still running before shutdown
+  ok      node1 still running before shutdown
+  ok      gw1 exits with 0 after SIGTERM (status 0)
+  ok      node0 exits with 0 after SIGTERM (status 0)
+  ok      node1 exits with 0 after SIGTERM (status 0)
+[faults 19:01:54] baseline: pass (14 checks ok, 0 failed; p50 2047 us, p99 4095 us, mean 2132.4 us, 9996.3 cmd/s; 25 s)
+
+== fault scenarios ==
+scenario         result required  detail
+baseline         pass   yes       14 checks ok, 0 failed; p50 2047 us, p99 4095 us, mean 2132.4 us, 9996.3 cmd/s; 25 s
+logs: <out-dir>/baseline

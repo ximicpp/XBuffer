@@ -1,0 +1,31 @@
+
+== gs_bot report ==
+bots 2000, target 50.0 cmd/s each, measured 20.0 s
+commands: sent 2000455, completed 2000455 (99968/s), timeouts 0, unresolved at the end 0
+  mix: collect 1722565, upgrade 38000, rename 237890, join alliance 2000
+  results: accepted 0, duplicate 0, retry_later 8, busy 0, rate_limited 0, refused 0, malformed 0; resent with a new seq 8
+  in flight at a reconnect: 0 had run, 9 sent again with their seq; 0 dropped by a rollback, 0 refused after one
+  in flight at a key delta on a live session: 0 had run (their acks were on deltas not applied)
+  logged in again by the gateway (on a live connection): 0; logins that rolled the state back: 0 (0 bots)
+latency first send -> answer (us): p50 3583 p90 4607 p99 5119 p99.9 13311 max 90945 mean 3615
+login -> both key deltas (us): p50 589823 p99 1103408 max 1103408
+deltas: 2038455 small (23.5 B avg), 4080 key (75.4 B avg)
+bytes on the client links: up 97.1 B/command, down 35.2 B/command (frames included)
+session resumes: 20, resume -> key deltas (us) p50 11263 max 11315
+migrations: 20 requested (0 refused by the gateway), 20 completed, request -> new owner's key deltas (us) p50 2559 max 3082
+moved sessions: longest gap between downlinks 88285 us, 0 gaps over 2 s
+errors 0, delta apply failures 0 (digest mismatches 0, resyncs 0), login failures 0
+saves checked against replicas (player and city, every field): 200 of 200 match, 0 missing; vip_level set in 200 (shown by 200 current-release replicas)
+previous-release clients (game_v1::Player): 0 bots, 0 of 0 checked saves match
+connections the servers closed while the bots played: 0
+logins: 2000 of 2000 bots in after 1.108 s
+completion: 2000455 of a target of 2000000 commands (100.0%, minimum 95.0%)
+hostile-client checks: all passed
+OK
+
+== servers (last metrics line) ==
+node 0: players 0 | commands 11211/s (0.58 us in shard) refused 0 | deltas 11211/s, 23.6 B avg, 2000 key | saves 21586 (8.5 MB, 72 batches) | migrations out 20 in 0 | unknown 8
+node 1: players 0 | commands 11676/s (0.53 us in shard) refused 4 | deltas 11676/s, 23.6 B avg, 2084 key | saves 22056 (8.7 MB, 94 batches) | migrations out 0 in 20 | unknown 0
+gateway 1: sessions 0 (0 connected) | up 21581 cmd/s, rate-limited 107 | down 21599 frames/s, dropped 0 | logins 2001 resumes 20 kicks 0 expired 0 heartbeat-closed 0 moved 20 relogins 0 (after a link failure 0) | suspended commands 0, slow clients closed 0
+redis (127.0.0.1:6390): 4053 keys, 2.41M
+logs and report.json: <out-dir>/b_logs

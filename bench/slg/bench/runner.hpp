@@ -57,17 +57,41 @@ inline bool ir_selected(const char* key) {
     }
     return false;
 }
+#if SLG_IR_PER_STAGE
+// Per-stage counts in one run (-DSLG_IR_PER_STAGE=1 on top of -DSLG_IR_COUNT=1), for
+// bench/per_message; the performance gate does not define it. SLG_IR_STRIDE=n collects
+// every n-th call of each stage key, counted per key from the start of the run, so every
+// format collects the same calls of a deterministic run (default 1: every call).
+// SLG_IR_DUMP=1 writes one callgrind dump per collected call, named by the key, after
+// collection is off again; a script adds the dumps up per key.
+inline bool ir_stride_hit(const char* key) {
+    static const unsigned stride = [] { const char* e = std::getenv("SLG_IR_STRIDE"); return e ? unsigned(std::atoi(e)) : 1u; }();
+    if (stride <= 1) return true;
+    static std::map<std::string, unsigned, std::less<>> calls;
+    auto it = calls.find(std::string_view(key));
+    if (it == calls.end()) it = calls.emplace(std::string(key), 0u).first;
+    return (it->second++ % stride) == 0;
+}
+inline bool ir_dump() { static const bool on = std::getenv("SLG_IR_DUMP") != nullptr; return on; }
+#endif
 #endif
 
 template <class F> void timed(CycleStats& st, const char* key, F&& f) {
 #if SLG_IR_COUNT
+#if SLG_IR_PER_STAGE
+    const bool ir_on = ir_selected(key) && ir_stride_hit(key);
+#else
     const bool ir_on = ir_selected(key);
+#endif
     if (ir_on) CALLGRIND_TOGGLE_COLLECT;
 #endif
     const auto t0 = std::chrono::steady_clock::now();
     f();
 #if SLG_IR_COUNT
     if (ir_on) CALLGRIND_TOGGLE_COLLECT;
+#if SLG_IR_PER_STAGE
+    if (ir_on && ir_dump()) CALLGRIND_DUMP_STATS_AT(key);
+#endif
 #endif
     st.ns[key] += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
 }

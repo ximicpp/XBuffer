@@ -208,6 +208,14 @@ classic 2024 run [`results/2026-11-26-realistic/classic_summary.md`](results/202
   `FlatBuffers` 1,311 / 2,518 ns, `cista` 1,377–1,392 / 1,647–1,672 ns, `Cap'n Proto` 5,202 /
   6,007 ns, `MessagePack` 12,335 / 13,374 ns, `Protocol Buffers` 18,840 / 29,132 ns.
 
+`complexity_bench.cpp` has two more builds, both used by `bench/per_message` (in the repository;
+per-operation instruction counts on x86-64 and times on Apple M4). `-DCC_IR_COUNT=1` adds an
+instruction-count mode: under `valgrind --tool=callgrind --collect-atstart=no` with `CC_IR=<n>` in
+the environment, every measured operation runs 64 warm-up iterations and then n counted ones, and
+prints the number of its callgrind dump instead of nanoseconds. With libc++ (Apple clang) the
+Cap'n Proto adapter keeps its words in a `std::vector` with an allocator of its own, because libc++
+refuses `std::vector<capnp::word>::resize`; with libstdc++ the code is what it was.
+
 ## The 2024 demo
 
 The other 2024 demo (`demo/xdemo.cpp`: one platform writes `data.bin`, another reads it and keeps
