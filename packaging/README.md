@@ -8,7 +8,7 @@ source archive `xbuffer-<VERSION>.tar.gz` from the GitHub release page.
 
 | Directory | What | Registry it is written for |
 | --- | --- | --- |
-| `vcpkg/ports/xbuffer/` | `vcpkg.json`, `portfile.cmake`, `usage` | [microsoft/vcpkg](https://github.com/microsoft/vcpkg) |
+| `vcpkg/ports/ximicpp-xbuffer/` | `vcpkg.json`, `portfile.cmake`, `usage` | [microsoft/vcpkg](https://github.com/microsoft/vcpkg) |
 | `conan/` | `config.yml`, `all/conanfile.py`, `all/conandata.yml`, `all/test_package/` | [conan-io/conan-center-index](https://github.com/conan-io/conan-center-index) |
 | `test_consumer/` | A CMake project that finds the installed package and runs a round trip | Used by the checks below |
 
@@ -17,7 +17,7 @@ source archive `xbuffer-<VERSION>.tar.gz` from the GitHub release page.
 vcpkg, from a clone of microsoft/vcpkg (`./bootstrap-vcpkg.sh` once):
 
 ```sh
-./vcpkg install xbuffer --overlay-ports=<XBuffer checkout>/packaging/vcpkg/ports
+./vcpkg install ximicpp-xbuffer --overlay-ports=<XBuffer checkout>/packaging/vcpkg/ports
 cmake -S <XBuffer checkout>/packaging/test_consumer -B build/consumer \
   -DCMAKE_TOOLCHAIN_FILE=$PWD/scripts/buildsystems/vcpkg.cmake -DCMAKE_BUILD_TYPE=Release
 cmake --build build/consumer && build/consumer/xbuffer_test_consumer   # prints "... package: OK"
@@ -43,8 +43,11 @@ These steps are done by the maintainer, from the maintainer's GitHub account.
 
 **vcpkg** ([maintainer guide](https://learn.microsoft.com/vcpkg/contributing/maintainer-guide)):
 
-1. Fork microsoft/vcpkg, copy `vcpkg/ports/xbuffer/` to `ports/xbuffer/`.
-2. Run `./vcpkg format-manifest ports/xbuffer/vcpkg.json` and `./vcpkg x-add-version xbuffer`;
+1. Fork microsoft/vcpkg, copy `vcpkg/ports/ximicpp-xbuffer/` to `ports/ximicpp-xbuffer/`. The port is
+   named in the `Owner-Project` form the vcpkg guide accepts when a short name is not clearly the
+   project's (other projects called xbuffer rank higher in web searches). The CMake package stays
+   `XBuffer`.
+2. Run `./vcpkg format-manifest ports/ximicpp-xbuffer/vcpkg.json` and `./vcpkg x-add-version ximicpp-xbuffer`;
    commit both the port and the generated `versions/` files.
 3. Open the pull request as a draft until its CI passes. The guide asks new ports for six months of
    releases or of public development; the repository has been public since 2024. Say in the pull
