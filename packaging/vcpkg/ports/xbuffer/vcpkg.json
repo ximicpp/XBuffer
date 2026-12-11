@@ -1,6 +1,6 @@
 {
   "name": "xbuffer",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "C++ structs, strings, vectors and maps in one relocatable buffer: change the data in place, send the bytes, and the receiver validates and changes them directly. No serialization, no IDL.",
   "homepage": "https://github.com/ximicpp/XBuffer",
   "license": "MIT",

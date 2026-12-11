@@ -8,7 +8,7 @@ set(VCPKG_BUILD_TYPE release)
 vcpkg_download_distfile(ARCHIVE
     URLS "https://github.com/ximicpp/XBuffer/releases/download/v${VERSION}/xbuffer-${VERSION}.tar.gz"
     FILENAME "xbuffer-${VERSION}.tar.gz"
-    SHA512 b5a5a181be39eb6faaa46022aee15bd5e4a45fbd60f1aba0933d8a9cb012bcbd866ac1acd9b58bc55d6dcf699902e2c5706ce33ec22643276c9bf655c482ee2a
+    SHA512 3b3a7300956913c9b66c734fc81aee7703a039b5001ed4082c9c0904618fe3d0e406402c4472fed9ca9736a9b095452acf49437287f93157f6c1ecdca16d0a5d
 )
 vcpkg_extract_source_archive(SOURCE_PATH ARCHIVE "${ARCHIVE}")
 
