@@ -63,6 +63,9 @@ ALLOWED_LINES = [
     # the #error that stops a build defining a documented switch under its old name
     ("xbuffer_config.hpp", re.compile(r"defined\(XOFFSET_[A-Z_]+\)|old name XOFFSET_\*|-DXOFFSET_\.\.\.=|"
                                       r"XOffsetDatastructure before 2\.0\.0|XOFFSET_\*")),
+    # the same #error in the generated single-header build (tools/amalgamate.py)
+    ("single_include/xbuffer_single.hpp", re.compile(r"defined\(XOFFSET_[A-Z_]+\)|old name XOFFSET_\*|-DXOFFSET_\.\.\.=|"
+                                                     r"XOffsetDatastructure before 2\.0\.0|XOFFSET_\*")),
     ("tests/config_check/old_switch_name.cpp", re.compile(r"XOFFSET_CHECK_UPLINK|XOFFSET_\*|XOffsetDatastructure")),
     ("tests/CMakeLists.txt", re.compile(r"\(XOFFSET_\*\)|-DXOFFSET_HARDENED=ON|XOFFSET_HARDENED is the old name")),
     # the configure guard that stops on an option or cache setting under its old name
