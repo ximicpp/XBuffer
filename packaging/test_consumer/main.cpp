@@ -1,9 +1,16 @@
 // Smoke test of an installed package: create, change in place, save, load
 // (validating), change the received copy and check what was read back.
+// With the vcpkg feature big-endian (XBUFFER_PORTABLE=1) the wire also goes
+// through contrib/portable, as a big-endian host's would; on a little-endian
+// host those calls do nothing.
+#if defined(XBUFFER_PORTABLE) && XBUFFER_PORTABLE
+#include <xbuffer_portable.hpp>  // before any XBuffer header (contrib/portable/README.md)
+#endif
 #include <xbuffer.hpp>
 
 #include <cstdint>
 #include <iostream>
+#include <span>
 #include <string>
 
 using namespace xbuffer;
@@ -30,6 +37,12 @@ int main() {
     item.name() = "first";
     std::string wire;
     sender.save_verified_into(wire);
+#if defined(XBUFFER_PORTABLE) && XBUFFER_PORTABLE
+    if (!xbuffer::portable::to_wire<Inventory>(wire)) return 1;
+    std::span<std::byte> received(reinterpret_cast<std::byte*>(wire.data()), wire.size());
+    if (!xbuffer::portable::to_host<Inventory>(received)) return 1;
+    std::cout << "contrib/portable: XBUFFER_PORTABLE=1\n";
+#endif
 
     auto receiver = XBuffer<Inventory>::load(wire);
     receiver.root().items()[0].name() = "renamed on the receiver";

@@ -14,5 +14,10 @@
       "name": "vcpkg-cmake-config",
       "host": true
     }
-  ]
+  ],
+  "features": {
+    "big-endian": {
+      "description": "Big-endian hosts (opt-in extension): consumers get XBUFFER_PORTABLE=1, and contrib/portable/xbuffer_portable.hpp is installed as xbuffer_portable.hpp. Changes nothing on a little-endian host."
+    }
+  }
 }

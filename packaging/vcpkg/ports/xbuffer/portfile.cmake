@@ -12,9 +12,17 @@ vcpkg_download_distfile(ARCHIVE
 )
 vcpkg_extract_source_archive(SOURCE_PATH ARCHIVE "${ARCHIVE}")
 
+# big-endian: XBUFFER_PORTABLE=ON puts XBUFFER_PORTABLE=1 on the exported XBuffer::xbuffer, which a
+# big-endian host needs to compile; the conversion header is not part of the CMake install.
+vcpkg_check_features(OUT_FEATURE_OPTIONS FEATURE_OPTIONS
+    FEATURES
+        big-endian XBUFFER_PORTABLE
+)
+
 vcpkg_cmake_configure(
     SOURCE_PATH "${SOURCE_PATH}"
     OPTIONS
+        ${FEATURE_OPTIONS}
         -DXBUFFER_CXX_STANDARD=20
         -DXBUFFER_INSTALL=ON
         -DXBUFFER_BUILD_TESTS=OFF
@@ -29,5 +37,8 @@ file(REMOVE_RECURSE "${CURRENT_PACKAGES_DIR}/lib")
 # The project also installs its changelog, compatibility notes and a copy of the license under
 # share/xbuffer/XBuffer; vcpkg keeps the license as share/xbuffer/copyright, and nothing reads the rest.
 file(REMOVE_RECURSE "${CURRENT_PACKAGES_DIR}/share/${PORT}/XBuffer")
+if("big-endian" IN_LIST FEATURES)
+    file(INSTALL "${SOURCE_PATH}/contrib/portable/xbuffer_portable.hpp" DESTINATION "${CURRENT_PACKAGES_DIR}/include")
+endif()
 file(INSTALL "${CMAKE_CURRENT_LIST_DIR}/usage" DESTINATION "${CURRENT_PACKAGES_DIR}/share/${PORT}")
 vcpkg_install_copyright(FILE_LIST "${SOURCE_PATH}/LICENSE")

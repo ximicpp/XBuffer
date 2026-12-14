@@ -191,6 +191,33 @@ What 32-bit hosts need to know:
   libatomic calls there. The shared-memory publisher in `contrib/trading` needs lock-free 64-bit
   atomics and refuses such a target at compile time, so `test_shm_publish` and
   `test_public_headers_warnings` (which includes it) do not build there.
+- vcpkg: the port leaves out x86 Linux and x86 Android (`supports`), because the stock triplets
+  build i386 System V without `-malign-double`. A custom triplet carries the flags; `-msse2
+  -mfpmath=sse` as above:
+
+  ```cmake
+  # my-triplets/x86-linux-aligned.cmake (Android: VCPKG_CMAKE_SYSTEM_NAME Android, plus the lines
+  # of vcpkg's community x86-android.cmake: VCPKG_CMAKE_SYSTEM_VERSION, ANDROID_ABI=x86)
+  set(VCPKG_TARGET_ARCHITECTURE x86)
+  set(VCPKG_CRT_LINKAGE dynamic)
+  set(VCPKG_LIBRARY_LINKAGE static)
+  set(VCPKG_CMAKE_SYSTEM_NAME Linux)
+  set(VCPKG_C_FLAGS "-malign-double -msse2 -mfpmath=sse")
+  set(VCPKG_CXX_FLAGS "-malign-double -msse2 -mfpmath=sse")
+  ```
+
+  ```sh
+  vcpkg install xbuffer --overlay-triplets=my-triplets --triplet x86-linux-aligned --allow-unsupported
+  ```
+
+  `--allow-unsupported` is needed because `supports` names the architecture and system, not the
+  flags (in manifest mode: `VCPKG_OVERLAY_TRIPLETS`, `VCPKG_TARGET_TRIPLET` and
+  `VCPKG_INSTALL_OPTIONS=--allow-unsupported`). A triplet's flags reach the ports vcpkg builds, not
+  the application: the port is header-only, so the application and every library that shares its
+  structs compile with the same flags (for example `CMAKE_CXX_FLAGS`); without them the build stops
+  at the alignment check. Checked on Linux with GCC 13 (`-m32`): the package's test consumer
+  (`packaging/test_consumer`) passes with the flags and is refused at compile time without
+  `-malign-double`.
 - Other 32-bit little-endian targets that meet the alignment rule (RISC-V 32, MIPS32 little-endian,
   x32, watchOS arm64_32) compile, but nothing has checked them.
 - wasm32 has the same bytes but no virtual memory reservations: not supported.
@@ -209,7 +236,9 @@ game state takes about 5 times as long as on a little-endian host (Apple M4 meas
 conversion walk). An image sent in host order by mistake is refused by the receiver's magic check;
 fixed-size messages (contrib/trading) fail to compile there. Details:
 [DEPLOYMENT.md section 3.1](DEPLOYMENT.md#31-a-big-endian-host-in-the-deployment). The `s390x-c++20`
-column checks it.
+column checks it. The vcpkg port in `packaging/vcpkg` has the feature `big-endian`, off by default:
+`xbuffer[big-endian]` turns the switch on for consumers and installs the conversion header as
+`xbuffer_portable.hpp` (`packaging/README.md` in the repository).
 
 ## Validation scope
 

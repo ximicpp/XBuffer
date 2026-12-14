@@ -42,7 +42,10 @@ with a message that names this page.
 Without `XBUFFER_PORTABLE=1` the library refuses a big-endian target at compile time (the message
 names this page). On a little-endian target the switch changes nothing. In CMake:
 `-DXBUFFER_PORTABLE=ON` (the toolchain file `cmake/toolchains/linux-s390x.cmake` turns it on), or
-`target_compile_definitions(app PRIVATE XBUFFER_PORTABLE=1)`.
+`target_compile_definitions(app PRIVATE XBUFFER_PORTABLE=1)`. With the vcpkg port in
+`packaging/vcpkg`: install `xbuffer[big-endian]`, which puts `XBUFFER_PORTABLE=1` on
+`XBuffer::xbuffer` and installs this header as `xbuffer_portable.hpp` (`#include <xbuffer_portable.hpp>`);
+without the feature a big-endian triplet fails to build the port at the same check.
 
 ## Support
 

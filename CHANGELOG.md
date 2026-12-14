@@ -11,6 +11,12 @@ of this file and in the pull requests.
   GCC 16 and P2996 Clang, Ir 1.0000). FreeBSD 15 x86-64: new `freebsd-c++20` column (Clang against
   the release's sysroot, programs in a FreeBSD virtual machine through `tools/freebsd_vm.py`), full
   C++20 CTest and corpus identical. OpenBSD 7.8 x86-64: compiled and linked, not run.
+- Packaging: the vcpkg port in `packaging/vcpkg` has an optional feature `big-endian` (default off):
+  it builds the package with `XBUFFER_PORTABLE=ON` and installs `contrib/portable/xbuffer_portable.hpp`
+  as `xbuffer_portable.hpp`. Checked with an overlay port on x64-linux and on s390x-linux (cross
+  GCC, `qemu-s390x`); without the feature a big-endian triplet stops at the endianness check.
+- Docs: a vcpkg custom triplet for i386 System V (`-malign-double -msse2 -mfpmath=sse`) in
+  BUILD_AND_PLATFORMS.md "32-bit hosts".
 
 ## 2.1.1: packaging fixes, a single header and a page on choosing XBuffer
 
