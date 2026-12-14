@@ -24,6 +24,9 @@
 #   msvc-x86       the same for 32-bit Windows x86 (the x86 compiler and libraries, linked
 #                  large-address-aware); CTest through wine (32-bit: wine32:i386)
 #   clang-cl-x64   clang-cl + lld-link with the MSVC STL and Windows SDK; CTest through wine
+#   freebsd-x86_64 LLVM Clang + lld against a FreeBSD sysroot ($XBUFFER_FREEBSD_SYSROOT, default
+#                  /opt/freebsd15-sysroot); CTest through $XBUFFER_FREEBSD_RUNNER (tools/freebsd_vm.py
+#                  run: a FreeBSD virtual machine), else the programs are built only
 #   host           the host compiler, no toolchain file (e.g. writing the reference)
 #
 # --ref DIR: corpus from `test_cross_compiler_wire --write` on the reference build
@@ -85,6 +88,7 @@ case "$TARGET" in
     msvc-x64) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/msvc-wine-x86_64.cmake") ;;
     msvc-x86) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/msvc-wine-x86.cmake") ;;
     clang-cl-x64) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/clang-cl-x86_64.cmake") ;;
+    freebsd-x86_64) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/freebsd-x86_64.cmake") ;;
     host) ;;
     *) echo "unknown target: $TARGET" >&2; exit 2 ;;
 esac
@@ -119,7 +123,12 @@ if [[ $STATUS -eq 0 ]]; then
     step build "$LOG/build.log" cmake --build "$BUILD" --parallel "$JOBS"
 fi
 BUILT=$STATUS
-if [[ $STATUS -eq 0 ]]; then
+RUNS=1
+if [[ "$TARGET" == freebsd-x86_64 && -z "${XBUFFER_FREEBSD_RUNNER:-}" ]]; then
+    rows+=("| ctest, corpus | not run: no XBUFFER_FREEBSD_RUNNER (tools/freebsd_vm.py) | |")
+    RUNS=0
+fi
+if [[ $STATUS -eq 0 && $RUNS -eq 1 ]]; then
     step "CTest inventory" "$LOG/ctest-registered.json" ctest --test-dir "$BUILD" --show-only=json-v1
     CTEST_JOBS=$JOBS
     [[ $JOBS_GIVEN -eq 0 && -n "${CTEST_PARALLEL_LEVEL:-}" ]] && CTEST_JOBS=$CTEST_PARALLEL_LEVEL
@@ -166,7 +175,7 @@ write_wire() {
 }
 # The corpus is checked whenever the build passed, also after a failed CTest.
 EMU=""
-if [[ $BUILT -eq 0 ]]; then
+if [[ $BUILT -eq 0 && $RUNS -eq 1 ]]; then
     if EMU=$(wire 2>"$LOG/corpus-command.log"); then
         if [[ "$TARGET" == linux-s390x ]]; then
             rows+=("| corpus write / read / diff | not run: a big-endian host's images are in host order (--portable below) | |")

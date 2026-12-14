@@ -101,6 +101,12 @@
 #   s390x-c++20             big-endian IBM Z GCC (g++-s390x-linux-gnu), static programs under
 #                           qemu-s390x, XBUFFER_PORTABLE; reads the --write-portable corpus through
 #                           contrib/portable instead of the plain one
+#   freebsd-c++20           FreeBSD 15 x86-64: host Clang + lld against a FreeBSD sysroot
+#                           ($XBUFFER_FREEBSD_SYSROOT, default /opt/freebsd15-sysroot: ./usr/include,
+#                           ./usr/lib and ./lib of the release's base.txz), programs run in a FreeBSD
+#                           virtual machine (tools/freebsd_vm.py; $XBUFFER_FREEBSD_IMAGE, default
+#                           /opt/freebsd/FreeBSD-15.0-RELEASE-amd64-ufs.qcow2, from
+#                           download.freebsd.org VM-IMAGES; qemu-system-x86_64)
 #   ndk-armv7-c++20         Android NDK r29, 32-bit armeabi-v7a, static programs under qemu-arm
 #   ndk29-c++20, ndk30-c++20  Android NDK r29 / r30 ($XBUFFER_NDK_R29, $XBUFFER_NDK_R30, default
 #                           /opt/android-ndk-r29, -r30), static arm64 programs under qemu-aarch64
@@ -138,7 +144,7 @@ CACHE=${XO_VALIDATE_CACHE:-$HOME/.cache/xo-validate}
 SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 CLASSIC_STEPS="meta gcc asan tsan fuzz diff smoke ir p2996 p2996-ir asm demo gameserver trading"
 ASM_STRICT=0
-CLIENT_STEPS="msvc-c++20 msvc-c++23 clang-cl-c++20 mingw-c++20 ndk29-c++20 ndk30-c++20 msvc-x86-c++20 ndk-armv7-c++20 mingw-i686-c++20 armhf-c++20 s390x-c++20"
+CLIENT_STEPS="msvc-c++20 msvc-c++23 clang-cl-c++20 mingw-c++20 ndk29-c++20 ndk30-c++20 msvc-x86-c++20 ndk-armv7-c++20 mingw-i686-c++20 armhf-c++20 s390x-c++20 freebsd-c++20"
 # The portable columns (32-bit: docs/BUILD_AND_PLATFORMS.md, big-endian: contrib/portable/README.md):
 # no other column checks these hosts, so a missing toolchain fails them instead of "not run".
 PORTABLE_STEPS="msvc-x86-c++20 ndk-armv7-c++20 mingw-i686-c++20 armhf-c++20 s390x-c++20"
@@ -160,6 +166,8 @@ CLIENTS=0
 MSVC_ROOT=${XBUFFER_MSVC_ROOT:-/opt/msvc}
 NDK_R29=${XBUFFER_NDK_R29:-/opt/android-ndk-r29}
 NDK_R30=${XBUFFER_NDK_R30:-/opt/android-ndk-r30}
+FREEBSD_SYSROOT=${XBUFFER_FREEBSD_SYSROOT:-/opt/freebsd15-sysroot}
+FREEBSD_IMAGE=${XBUFFER_FREEBSD_IMAGE:-/opt/freebsd/FreeBSD-15.0-RELEASE-amd64-ufs.qcow2}
 COLUMNS=0
 
 while [[ $# -gt 0 ]]; do
@@ -237,7 +245,7 @@ for s in $STEPS; do
     # The GCC 16 matrix columns report "not run" without docker; the classic steps need it.
     # The client columns need the GCC 16 image only for the reference corpus.
     case $s in p2996*) need_p2996=1 ;; meta|gcc13-*|clang18-*) ;; gcc16-c++*|diff-c++20|wire-matrix) want_gcc=1 ;;
-        msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*|s390x-*|client-*) want_gcc=1 ;; asm) need_gcc=1; need_p2996=1 ;; *) need_gcc=1 ;; esac
+        msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*|s390x-*|freebsd-*|client-*) want_gcc=1 ;; asm) need_gcc=1; need_p2996=1 ;; *) need_gcc=1 ;; esac
 done
 
 log "head $HEAD_SHA (uncommitted tracked changes: $DIRTY), base $BASE_SHA, tier $TIER, work $WORK"
@@ -552,6 +560,14 @@ matrix_blocker() {
             command -v qemu-s390x-static >/dev/null || command -v qemu-s390x >/dev/null ||
                 { echo "no qemu-s390x (apt-get install qemu-user-static)"; return; }
             (( GCC_OK )) || echo "no GCC 16 image for the reference corpus (docker or $IMG unavailable)" ;;
+        freebsd-*)
+            [[ -f $FREEBSD_SYSROOT/usr/include/sys/mman.h ]] ||
+                { echo "no FreeBSD sysroot at $FREEBSD_SYSROOT (unpack ./usr/include ./usr/lib ./lib of base.txz)"; return; }
+            [[ -f $FREEBSD_IMAGE ]] || { echo "no FreeBSD VM image at $FREEBSD_IMAGE"; return; }
+            command -v qemu-system-x86_64 >/dev/null && command -v qemu-img >/dev/null ||
+                { echo "no qemu-system-x86_64 (apt-get install qemu-system-x86 qemu-utils)"; return; }
+            command -v ld.lld >/dev/null || { echo "no ld.lld (apt-get install lld)"; return; }
+            (( GCC_OK )) || echo "no GCC 16 image for the reference corpus (docker or $IMG unavailable)" ;;
         ndk*)
             local ndk=$NDK_R29 qemu=qemu-aarch64; [[ $s == ndk30-* ]] && ndk=$NDK_R30; [[ $s == ndk-armv7-* ]] && qemu=qemu-arm
             [[ -f $ndk/build/cmake/android.toolchain.cmake ]] || { echo "no NDK at $ndk"; return; }
@@ -584,6 +600,19 @@ client_column() {
     env ${ndk:+ANDROID_NDK=$ndk} XBUFFER_MSVC_ROOT="$MSVC_ROOT" WINEDEBUG=-all PATH="$CMAKE_BIN:$PATH" \
         tools/native_targets.sh "$target" --std "$std" --build "$dir" --ref "$WORK/client-ref" ${portable[@]+"${portable[@]}"} \
         -j "$COL_JOBS"
+}
+
+# The FreeBSD column: a FreeBSD virtual machine that mounts the sources and the work directory
+# at their own paths runs the programs (tools/freebsd_vm.py); stopped when the column ends.
+freebsd_column() {
+    local dir=$1 state="$WORK/freebsd-vm" rc
+    tools/freebsd_vm.py start --image "$FREEBSD_IMAGE" --share "$REPO" --share "$WORK" --state "$state" \
+        --cpus "$COL_JOBS" || { tools/freebsd_vm.py stop --state "$state"; return 1; }
+    XBUFFER_FREEBSD_SYSROOT="$FREEBSD_SYSROOT" XBUFFER_FREEBSD_RUNNER="$REPO/tools/freebsd_vm.py run --state $state --" \
+        client_column "$dir" freebsd-x86_64 20
+    rc=$?
+    tools/freebsd_vm.py stop --state "$state"
+    return $rc
 }
 
 # Configure, build and CTest one column on the host: <dir> <cxx> <std> <type> <cxxflags> <ldflags>.
@@ -626,6 +655,7 @@ step_matrix() {
         mingw-i686-c++20) client_column "$WORK/c-$s" mingw-i686 20 ;;
         armhf-c++20) client_column "$WORK/c-$s" linux-armhf 20 ;;
         s390x-c++20) client_column "$WORK/c-$s" linux-s390x 20 ;;
+        freebsd-c++20) freebsd_column "$WORK/c-$s" ;;
         ndk29-c++20) client_column "$WORK/c-$s" android-arm64 20 "$NDK_R29" ;;
         ndk30-c++20) client_column "$WORK/c-$s" android-arm64 20 "$NDK_R30" ;;
         ndk-armv7-c++20) client_column "$WORK/c-$s" android-armv7 20 "$NDK_R29" ;;
@@ -672,7 +702,7 @@ detail_of() {
         gcc|asan|tsan) ctest_line "$f" ;;
         diff-c++20) grep -E '^seed [0-9]+:' "$f" | sed 's/^/C++26 vs C++20 /' | paste -sd ';' ;;
         wire-matrix) grep -E '^wire matrix:' "$f" | tail -n 1 ;;
-        msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*|s390x-*)
+        msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*|s390x-*|freebsd-*)
             { if grep -qE "tests passed|tests failed" "$WORK/c-$s/native-logs/ctest.log" 2>/dev/null; then
                   ctest_line "$WORK/c-$s/native-logs/ctest.log"
                   echo "$(grep -cE 'Test +#[0-9]+: [A-Za-z0-9_]+_noexc[A-Za-z0-9_]* .*Passed' "$WORK/c-$s/native-logs/ctest.log") no-exceptions tests passed"
@@ -802,14 +832,14 @@ for s in $MATRIX_STEPS; do
 done
 # The client columns' reference corpus, once, before they start.
 for s in "${cols[@]}"; do
-    case $s in msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*|s390x-*) ;; *) continue ;; esac
+    case $s in msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*|s390x-*|freebsd-*) ;; *) continue ;; esac
     log "client reference corpus: start"
     if ! client_reference > "$WORK/logs/client-reference.log" 2>&1; then
         log "client reference corpus: FAILED (logs/client-reference.log)"
         keep=()
         for c in "${cols[@]}"; do
             case $c in
-                msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*|s390x-*)
+                msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*|s390x-*|freebsd-*)
                     printf '%s\tFAIL\t0\t%s\n' "$c" "the reference corpus could not be written (logs/client-reference.log)" > "$WORK/col-$c.tsv"
                     overall=1 ;;
                 *) keep+=("$c") ;;
