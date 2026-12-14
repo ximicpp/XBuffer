@@ -14,6 +14,8 @@
 
 #if defined(__APPLE__)
 #  include <mach/mach.h>  // vm_region_64; the iOS SDKs have no mach_vm_region
+#elif defined(__FreeBSD__)
+#  include "freebsd_vm_map.hpp"  // FreeBSD mounts no /proc by default
 #endif
 
 using xbuffer::detail::VirtualMemoryStorage;
@@ -82,6 +84,12 @@ PageAccess query_page_access(const void* pointer) {
               (VM_PROT_READ | VM_PROT_WRITE),
           "vm_region_64 reports read/write permissions");
     return PageAccess::ReadWrite;
+#elif defined(__FreeBSD__)
+    const auto mapping = xbuffer_test::freebsd_mapping(pointer);
+    if (!mapping.found) return PageAccess::Unmapped;
+    if (!mapping.readable && !mapping.writable) return PageAccess::Inaccessible;
+    check(mapping.readable && mapping.writable, "KERN_PROC_VMMAP reports read/write permissions");
+    return PageAccess::ReadWrite;
 #else
     std::ifstream maps("/proc/self/maps");
     check(maps.is_open(), "open /proc/self/maps");
@@ -112,8 +120,10 @@ void check_discarded_pages(char* pointer, std::size_t bytes, std::size_t page) {
                   info.State == MEM_RESERVE,
               "reclaimed Windows pages are reserved without a commitment");
     }
+#elif defined(__OpenBSD__)
+    (void)pointer; (void)bytes; (void)page;  // OpenBSD has no mincore
 #else
-#  if defined(__APPLE__)
+#  if defined(__APPLE__) || defined(__FreeBSD__)
     std::vector<char> residency(bytes / page);
 #  else
     std::vector<unsigned char> residency(bytes / page);

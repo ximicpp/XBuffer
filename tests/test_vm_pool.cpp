@@ -12,6 +12,8 @@
 
 #if defined(__APPLE__)
 #  include <mach/mach.h>  // vm_region_64; the iOS SDKs have no mach_vm_region
+#elif defined(__FreeBSD__)
+#  include "freebsd_vm_map.hpp"  // FreeBSD mounts no /proc by default
 #endif
 
 namespace {
@@ -70,6 +72,8 @@ bool is_mapped(const void* pointer) {
         VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count, &object);
     if (object != MACH_PORT_NULL) ::mach_port_deallocate(::mach_task_self(), object);
     return result == KERN_SUCCESS && region <= target && target - region < length;
+#elif defined(__FreeBSD__)
+    return xbuffer_test::freebsd_mapping(pointer).found;
 #else
     std::ifstream maps("/proc/self/maps");
     check(maps.is_open(), "read Linux mappings");

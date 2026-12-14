@@ -6,6 +6,14 @@ only the standard library; a consumer may compile as C++20, C++23 or C++26. The 
 (P2996 compilers plus pinned Boost and TypeLayout headers) is not packaged. Both download the release
 source archive `xbuffer-<VERSION>.tar.gz` from the GitHub release page.
 
+The vcpkg port has one optional feature, `big-endian` (off by default): `xbuffer[big-endian]` builds
+the package with `XBUFFER_PORTABLE=ON`, so `XBuffer::xbuffer` carries `XBUFFER_PORTABLE=1`, and
+installs `contrib/portable/xbuffer_portable.hpp` as `include/xbuffer_portable.hpp`
+([contrib/portable](../contrib/portable/README.md)). It changes nothing on a little-endian triplet; a
+big-endian triplet needs it (without it the port stops at the library's endianness check). The port
+leaves out x86 Linux and x86 Android, whose stock triplets lack `-malign-double`; a custom triplet
+with the flags is in [BUILD_AND_PLATFORMS.md](../docs/BUILD_AND_PLATFORMS.md#32-bit-hosts).
+
 | Directory | What | Registry it is written for |
 | --- | --- | --- |
 | `vcpkg/ports/xbuffer/` | `vcpkg.json`, `portfile.cmake`, `usage` | [microsoft/vcpkg](https://github.com/microsoft/vcpkg) |
@@ -22,6 +30,10 @@ cmake -S <XBuffer checkout>/packaging/test_consumer -B build/consumer \
   -DCMAKE_TOOLCHAIN_FILE=$PWD/scripts/buildsystems/vcpkg.cmake -DCMAKE_BUILD_TYPE=Release
 cmake --build build/consumer && build/consumer/xbuffer_test_consumer   # prints "... package: OK"
 ```
+
+The same with `xbuffer[big-endian]`: the consumer also sends the wire through `xbuffer_portable.hpp`
+and prints `contrib/portable: XBUFFER_PORTABLE=1` first. On a big-endian triplet (for example
+`s390x-linux` with a cross toolchain chainloaded, run under `qemu-s390x`) that is the real conversion.
 
 Conan 2 (builds and runs `all/test_package`):
 

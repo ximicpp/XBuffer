@@ -51,9 +51,9 @@ host-side compile checks. The command inventory identifies which tests run on th
 
 In a Git checkout, `tools/local_validate.sh` has the client columns `msvc-c++20`, `msvc-c++23`, `clang-cl-c++20`,
 `mingw-c++20`, `ndk29-c++20`, `ndk30-c++20`, the 32-bit `msvc-x86-c++20`, `ndk-armv7-c++20`,
-`mingw-i686-c++20` and `armhf-c++20`, and the big-endian `s390x-c++20` (it reads the
+`mingw-i686-c++20` and `armhf-c++20`, the big-endian `s390x-c++20` (it reads the
 `--write-portable` corpus through contrib/portable instead of the plain one: its images are in host
-order). Every PR tier runs at least one of them (the first that can run locally); `--clients`,
+order), and `freebsd-c++20`. Every PR tier runs at least one of them (the first that can run locally); `--clients`,
 `--tier daily` and `--release` run all; a missing toolchain fails the 32-bit and big-endian columns
 instead of leaving them "not run". To install MSVC in a fresh cloud container:
 `tools/msvc-wine/fetch_msvc.py /opt/msvc` (the x64 and x86 targets), then
@@ -75,6 +75,7 @@ with `clang-cl`, `lld-link`, `llvm-lib`, `llvm-rc` and `llvm-mt`.
 | Windows x86 (32-bit) | MinGW-w64 GCC 13.2 i686, `-static -msse2 -mfpmath=sse` | C++20 | `cmake/toolchains/mingw-w64-i686.cmake`, CTest under wine (32-bit DLLs: `wine32:i386`) |
 | Linux armhf (32-bit ARMv7) | GCC 13.3 `arm-linux-gnueabihf`, `-static` | C++20 | `cmake/toolchains/linux-armhf.cmake`, CTest under `qemu-arm-static` |
 | Linux s390x (big-endian) | GCC 13.3 `s390x-linux-gnu`, `-static`, `XBUFFER_PORTABLE` | C++20 | `cmake/toolchains/linux-s390x.cmake`, CTest under `qemu-s390x-static`; deltas through contrib/portable |
+| FreeBSD 15 x86-64 | Host Clang 18 + lld, FreeBSD 15.0 sysroot (libc++) | C++20 | `cmake/toolchains/freebsd-x86_64.cmake`, CTest in a FreeBSD 15.0 virtual machine under QEMU (`tools/freebsd_vm.py`) |
 | macOS arm64 | Apple clang 21, deployment target macOS 12.0+ (`XBUFFER_USE_PMR=0` below 14.0) | C++20, C++23 | Native on a Mac, `tools/native_targets.sh macos` |
 | iOS simulator | Apple clang 21, default deployment target iOS 15.0 (`XBUFFER_USE_PMR=0` below 17.0) | C++20 | `ios-simulator.cmake`, CTest via `simctl spawn` |
 | Linux x86-64 | GCC 13 / 16, Clang 18, P2996 Clang | C++20, C++23 | Matrix and ASan columns of `tools/local_validate.sh` |
@@ -138,7 +139,7 @@ contrib/portable):
 Real arm64 kernels under qemu-system-aarch64 (Debian 6.12 arm64 and arm64-16k, Ubuntu 7.0
 generic-64k): the runtime tests pass with #476 (it fixed a test that assumed 4 KiB pages and kept
 the owner table off 32 MiB huge pages), and the wires are identical on 4, 16 and 64 KiB pages. Not
-covered: FreeBSD (the storage layer supports Windows, Linux and macOS only) and console hardware.
+covered then: FreeBSD (its storage came later, with the `freebsd-c++20` column) and console hardware.
 
 ### Notes per target
 

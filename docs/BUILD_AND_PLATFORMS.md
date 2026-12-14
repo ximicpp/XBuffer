@@ -7,10 +7,10 @@ Requirements, building, installing and consuming the library, and the storage ru
 
 | Use | Requirements |
 | --- | --- |
-| Full library, C++26 reflection build (servers), `XBuffer::xbuffer` | P2996 Clang with `<experimental/meta>` and matching libc++, or GCC 16+ (`-freflection`, `<meta>`, libstdc++); CMake 3.30+; little-endian target, 64-bit or [32-bit](#32-bit-hosts); Linux, macOS or Windows VM APIs |
+| Full library, C++26 reflection build (servers), `XBuffer::xbuffer` | P2996 Clang with `<experimental/meta>` and matching libc++, or GCC 16+ (`-freflection`, `<meta>`, libstdc++); CMake 3.30+; little-endian target, 64-bit or [32-bit](#32-bit-hosts); Linux, macOS, Windows, FreeBSD or OpenBSD VM APIs |
 | Client build, field-list backend | C++20 or C++23 with the platform's native compiler (Android NDK Clang, MSVC 19.44 with `/Zc:preprocessor`, clang-cl, MinGW GCC, Apple clang for iOS 15+ and macOS 12+); one `XBUFFER_RECORD` line per record; CMake 3.20+; little-endian target, 64-bit or [32-bit](#32-bit-hosts) |
 | Big-endian hosts (opt-in extension) | The client build with `XBUFFER_PORTABLE=1` (CMake `-DXBUFFER_PORTABLE=ON`); a big-endian host converts at the boundary with `contrib/portable/xbuffer_portable.hpp`, which also gives it delta sync and shared deltas: [contrib/portable](../contrib/portable/README.md) |
-| OS storage only, `XBuffer::storage` | C++17 compiler; CMake 3.13+; Linux, macOS or Windows VM APIs and threads |
+| OS storage only, `XBuffer::storage` | C++17 compiler; CMake 3.13+; Linux, macOS, Windows, FreeBSD or OpenBSD VM APIs and threads |
 | Maintained validation tools and their tests | Python 3.10+; CMake/CTest 3.21+ for storage, 3.30+ for full; the C++ library has no Python runtime dependency |
 
 The oldest compilers that ran the full CTest and the wire corpus for C++20/C++23 builds are GCC 13,
@@ -191,6 +191,33 @@ What 32-bit hosts need to know:
   libatomic calls there. The shared-memory publisher in `contrib/trading` needs lock-free 64-bit
   atomics and refuses such a target at compile time, so `test_shm_publish` and
   `test_public_headers_warnings` (which includes it) do not build there.
+- vcpkg: the port leaves out x86 Linux and x86 Android (`supports`), because the stock triplets
+  build i386 System V without `-malign-double`. A custom triplet carries the flags; `-msse2
+  -mfpmath=sse` as above:
+
+  ```cmake
+  # my-triplets/x86-linux-aligned.cmake (Android: VCPKG_CMAKE_SYSTEM_NAME Android, plus the lines
+  # of vcpkg's community x86-android.cmake: VCPKG_CMAKE_SYSTEM_VERSION, ANDROID_ABI=x86)
+  set(VCPKG_TARGET_ARCHITECTURE x86)
+  set(VCPKG_CRT_LINKAGE dynamic)
+  set(VCPKG_LIBRARY_LINKAGE static)
+  set(VCPKG_CMAKE_SYSTEM_NAME Linux)
+  set(VCPKG_C_FLAGS "-malign-double -msse2 -mfpmath=sse")
+  set(VCPKG_CXX_FLAGS "-malign-double -msse2 -mfpmath=sse")
+  ```
+
+  ```sh
+  vcpkg install xbuffer --overlay-triplets=my-triplets --triplet x86-linux-aligned --allow-unsupported
+  ```
+
+  `--allow-unsupported` is needed because `supports` names the architecture and system, not the
+  flags (in manifest mode: `VCPKG_OVERLAY_TRIPLETS`, `VCPKG_TARGET_TRIPLET` and
+  `VCPKG_INSTALL_OPTIONS=--allow-unsupported`). A triplet's flags reach the ports vcpkg builds, not
+  the application: the port is header-only, so the application and every library that shares its
+  structs compile with the same flags (for example `CMAKE_CXX_FLAGS`); without them the build stops
+  at the alignment check. Checked on Linux with GCC 13 (`-m32`): the package's test consumer
+  (`packaging/test_consumer`) passes with the flags and is refused at compile time without
+  `-malign-double`.
 - Other 32-bit little-endian targets that meet the alignment rule (RISC-V 32, MIPS32 little-endian,
   x32, watchOS arm64_32) compile, but nothing has checked them.
 - wasm32 has the same bytes but no virtual memory reservations: not supported.
@@ -209,7 +236,9 @@ game state takes about 5 times as long as on a little-endian host (Apple M4 meas
 conversion walk). An image sent in host order by mistake is refused by the receiver's magic check;
 fixed-size messages (contrib/trading) fail to compile there. Details:
 [DEPLOYMENT.md section 3.1](DEPLOYMENT.md#31-a-big-endian-host-in-the-deployment). The `s390x-c++20`
-column checks it.
+column checks it. The vcpkg port in `packaging/vcpkg` has the feature `big-endian`, off by default:
+`xbuffer[big-endian]` turns the switch on for consumers and installs the conversion header as
+`xbuffer_portable.hpp` (`packaging/README.md` in the repository).
 
 ## Validation scope
 
@@ -221,6 +250,15 @@ corpus byte for byte; none of them is a timing result. Checked once by hand the 
 [CLIENT_TARGETS.md](CLIENT_TARGETS.md#one-time-all-architecture-run-2026-12-09)): Linux riscv64,
 ppc64le, LoongArch64, i386, 32-bit PowerPC (big-endian), x86-64 GCC 14, and arm64 kernels with 4, 16
 and 64 KiB pages.
+
+FreeBSD and OpenBSD take the POSIX storage paths (mmap, mprotect, madvise): a reclaimed tail is
+replaced by a fresh PROT_NONE mapping as on macOS, because their `MADV_DONTNEED` keeps page content,
+and free slot pages go back with `MADV_FREE`. The `freebsd-c++20` column (daily and release tiers)
+builds FreeBSD 15 x86-64 programs with Clang against the release's sysroot and runs the full CTest
+and the corpus in a FreeBSD virtual machine (`tools/freebsd_vm.py`,
+`cmake/toolchains/freebsd-x86_64.cmake`). OpenBSD 7.8 x86-64 was compiled and linked once (all 473
+targets of the C++20 build, Clang against the release's sysroot) but has not run: OpenBSD has no
+`mincore`, so the storage test skips its residency check there.
 
 ## Storage and ownership rules
 
