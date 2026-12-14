@@ -5,6 +5,13 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Platforms: FreeBSD and OpenBSD. The storage layer takes the POSIX paths there; a reclaimed tail is
+  replaced by a fresh PROT_NONE mapping (their `MADV_DONTNEED` keeps page content) and free slot
+  pages go back with `MADV_FREE`. Other targets compile the same code (machine code identical with
+  GCC 16 and P2996 Clang, Ir 1.0000). FreeBSD 15 x86-64: new `freebsd-c++20` column (Clang against
+  the release's sysroot, programs in a FreeBSD virtual machine through `tools/freebsd_vm.py`), full
+  C++20 CTest and corpus identical. OpenBSD 7.8 x86-64: compiled and linked, not run.
+
 ## 2.1.1: packaging fixes, a single header and a page on choosing XBuffer
 
 Patch release after 2.1.0. Installed packages no longer lower a consumer's C++ standard, schema names

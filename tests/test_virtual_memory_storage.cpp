@@ -15,10 +15,7 @@
 #if defined(__APPLE__)
 #  include <mach/mach.h>  // vm_region_64; the iOS SDKs have no mach_vm_region
 #elif defined(__FreeBSD__)
-#  include <sys/types.h>
-#  include <sys/sysctl.h>
-#  include <sys/user.h>   // struct kinfo_vmentry; FreeBSD mounts no /proc by default
-#  include <unistd.h>
+#  include "freebsd_vm_map.hpp"  // FreeBSD mounts no /proc by default
 #endif
 
 using xbuffer::detail::VirtualMemoryStorage;
@@ -88,26 +85,11 @@ PageAccess query_page_access(const void* pointer) {
           "vm_region_64 reports read/write permissions");
     return PageAccess::ReadWrite;
 #elif defined(__FreeBSD__)
-    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_VMMAP, static_cast<int>(::getpid())};
-    std::size_t length = 0;
-    check(::sysctl(mib, 4, nullptr, &length, nullptr, 0) == 0, "sysctl sizes the VM map");
-    length = length * 4 / 3;  // room for entries added since
-    std::vector<char> buffer(length);
-    check(::sysctl(mib, 4, buffer.data(), &length, nullptr, 0) == 0, "sysctl reads the VM map");
-    const auto target = reinterpret_cast<std::uintptr_t>(pointer);
-    for (std::size_t offset = 0; offset < length;) {
-        const auto* entry = reinterpret_cast<const kinfo_vmentry*>(buffer.data() + offset);
-        if (entry->kve_structsize <= 0) break;
-        offset += static_cast<std::size_t>(entry->kve_structsize);
-        if (target < entry->kve_start || target >= entry->kve_end) continue;
-        if ((entry->kve_protection & (KVME_PROT_READ | KVME_PROT_WRITE)) == 0)
-            return PageAccess::Inaccessible;
-        check((entry->kve_protection & (KVME_PROT_READ | KVME_PROT_WRITE)) ==
-                  (KVME_PROT_READ | KVME_PROT_WRITE),
-              "KERN_PROC_VMMAP reports read/write permissions");
-        return PageAccess::ReadWrite;
-    }
-    return PageAccess::Unmapped;
+    const auto mapping = xbuffer_test::freebsd_mapping(pointer);
+    if (!mapping.found) return PageAccess::Unmapped;
+    if (!mapping.readable && !mapping.writable) return PageAccess::Inaccessible;
+    check(mapping.readable && mapping.writable, "KERN_PROC_VMMAP reports read/write permissions");
+    return PageAccess::ReadWrite;
 #else
     std::ifstream maps("/proc/self/maps");
     check(maps.is_open(), "open /proc/self/maps");
@@ -138,8 +120,10 @@ void check_discarded_pages(char* pointer, std::size_t bytes, std::size_t page) {
                   info.State == MEM_RESERVE,
               "reclaimed Windows pages are reserved without a commitment");
     }
+#elif defined(__OpenBSD__)
+    (void)pointer; (void)bytes; (void)page;  // OpenBSD has no mincore
 #else
-#  if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
+#  if defined(__APPLE__) || defined(__FreeBSD__)
     std::vector<char> residency(bytes / page);
 #  else
     std::vector<unsigned char> residency(bytes / page);

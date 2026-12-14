@@ -7,10 +7,10 @@ Requirements, building, installing and consuming the library, and the storage ru
 
 | Use | Requirements |
 | --- | --- |
-| Full library, C++26 reflection build (servers), `XBuffer::xbuffer` | P2996 Clang with `<experimental/meta>` and matching libc++, or GCC 16+ (`-freflection`, `<meta>`, libstdc++); CMake 3.30+; little-endian target, 64-bit or [32-bit](#32-bit-hosts); Linux, macOS or Windows VM APIs |
+| Full library, C++26 reflection build (servers), `XBuffer::xbuffer` | P2996 Clang with `<experimental/meta>` and matching libc++, or GCC 16+ (`-freflection`, `<meta>`, libstdc++); CMake 3.30+; little-endian target, 64-bit or [32-bit](#32-bit-hosts); Linux, macOS, Windows, FreeBSD or OpenBSD VM APIs |
 | Client build, field-list backend | C++20 or C++23 with the platform's native compiler (Android NDK Clang, MSVC 19.44 with `/Zc:preprocessor`, clang-cl, MinGW GCC, Apple clang for iOS 15+ and macOS 12+); one `XBUFFER_RECORD` line per record; CMake 3.20+; little-endian target, 64-bit or [32-bit](#32-bit-hosts) |
 | Big-endian hosts (opt-in extension) | The client build with `XBUFFER_PORTABLE=1` (CMake `-DXBUFFER_PORTABLE=ON`); a big-endian host converts at the boundary with `contrib/portable/xbuffer_portable.hpp`, which also gives it delta sync and shared deltas: [contrib/portable](../contrib/portable/README.md) |
-| OS storage only, `XBuffer::storage` | C++17 compiler; CMake 3.13+; Linux, macOS or Windows VM APIs and threads |
+| OS storage only, `XBuffer::storage` | C++17 compiler; CMake 3.13+; Linux, macOS, Windows, FreeBSD or OpenBSD VM APIs and threads |
 | Maintained validation tools and their tests | Python 3.10+; CMake/CTest 3.21+ for storage, 3.30+ for full; the C++ library has no Python runtime dependency |
 
 The oldest compilers that ran the full CTest and the wire corpus for C++20/C++23 builds are GCC 13,
@@ -221,6 +221,15 @@ corpus byte for byte; none of them is a timing result. Checked once by hand the 
 [CLIENT_TARGETS.md](CLIENT_TARGETS.md#one-time-all-architecture-run-2026-12-09)): Linux riscv64,
 ppc64le, LoongArch64, i386, 32-bit PowerPC (big-endian), x86-64 GCC 14, and arm64 kernels with 4, 16
 and 64 KiB pages.
+
+FreeBSD and OpenBSD take the POSIX storage paths (mmap, mprotect, madvise): a reclaimed tail is
+replaced by a fresh PROT_NONE mapping as on macOS, because their `MADV_DONTNEED` keeps page content,
+and free slot pages go back with `MADV_FREE`. The `freebsd-c++20` column (daily and release tiers)
+builds FreeBSD 15 x86-64 programs with Clang against the release's sysroot and runs the full CTest
+and the corpus in a FreeBSD virtual machine (`tools/freebsd_vm.py`,
+`cmake/toolchains/freebsd-x86_64.cmake`). OpenBSD 7.8 x86-64 was compiled and linked once (all 473
+targets of the C++20 build, Clang against the release's sysroot) but has not run: OpenBSD has no
+`mincore`, so the storage test skips its residency check there.
 
 ## Storage and ownership rules
 
