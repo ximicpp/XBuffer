@@ -21,14 +21,14 @@
 
 #if defined(_WIN32)
 // <windows.h> comes from xbuffer_config.hpp.
-#elif defined(__linux__) || defined(__APPLE__)
+#elif defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
 #  include <sys/mman.h>
 #  include <unistd.h>
 #  if defined(XBUFFER_OWNER_MAP_SHARED)
 #    include <dlfcn.h>
 #  endif
 #else
-#  error "XBuffer slot storage requires Windows, Linux, or macOS"
+#  error "XBuffer slot storage requires Windows, Linux, macOS, FreeBSD, or OpenBSD"
 #endif
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -555,7 +555,7 @@ private:
 #if defined(__linux__)
         if (::madvise(from, length, MADV_DONTNEED) != 0) return;
         slot->dirty_end = clean_from;
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
         (void)::madvise(from, length, MADV_FREE);
 #else
         (void)::VirtualAlloc(from, length, MEM_RESET, PAGE_READWRITE);

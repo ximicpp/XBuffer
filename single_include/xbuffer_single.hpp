@@ -1538,11 +1538,11 @@ namespace xbuffer::fixed_text {
 
 #if defined(_WIN32)
 // <windows.h> comes from xbuffer_config.hpp.
-#elif defined(__linux__) || defined(__APPLE__)
+#elif defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
 #  include <sys/mman.h>
 #  include <unistd.h>
 #else
-#  error "XBuffer virtual memory storage requires Windows, Linux, or macOS"
+#  error "XBuffer virtual memory storage requires Windows, Linux, macOS, FreeBSD, or OpenBSD"
 #endif
 
 // ---- begin xbuffer_error.hpp ----
@@ -2273,14 +2273,14 @@ namespace detail {
 
 #if defined(_WIN32)
 // <windows.h> comes from xbuffer_config.hpp.
-#elif defined(__linux__) || defined(__APPLE__)
+#elif defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
 #  include <sys/mman.h>
 #  include <unistd.h>
 #  if defined(XBUFFER_OWNER_MAP_SHARED)
 #    include <dlfcn.h>
 #  endif
 #else
-#  error "XBuffer slot storage requires Windows, Linux, or macOS"
+#  error "XBuffer slot storage requires Windows, Linux, macOS, FreeBSD, or OpenBSD"
 #endif
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -2807,7 +2807,7 @@ private:
 #if defined(__linux__)
         if (::madvise(from, length, MADV_DONTNEED) != 0) return;
         slot->dirty_end = clean_from;
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
         (void)::madvise(from, length, MADV_FREE);
 #else
         (void)::VirtualAlloc(from, length, MEM_RESET, PAGE_READWRITE);
@@ -3569,11 +3569,14 @@ public:
         char* const tail = base_ + retained;
 #if defined(_WIN32)
         if (!::VirtualFree(tail, bytes, MEM_DECOMMIT)) return result;
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
         // Darwin's fixed anonymous replacement is atomic with respect to the
         // old mapping (XNU kern_mman.c, MAP_FIXED/VM_FLAGS_OVERWRITE). It creates
         // fresh backing while keeping ownership of the address range. Never
         // unmap first: another thread could claim the resulting address hole.
+        // FreeBSD (vm_map_fixed) and OpenBSD (UVM_FLAG_UNMAP) also replace
+        // under the map lock; there MADV_DONTNEED keeps the pages' content,
+        // so it could not give the zero-filled pages counted on below.
         void* replacement = ::mmap(tail, bytes, PROT_NONE,
             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
         if (replacement == MAP_FAILED) return result;
