@@ -79,6 +79,14 @@ FetchContent_MakeAvailable(xbuffer)
 target_link_libraries(my_app PRIVATE XBuffer::xbuffer)
 ```
 
+With [vcpkg](https://vcpkg.io/en/package/xbuffer): `vcpkg install xbuffer` (or add `"xbuffer"` to the
+`dependencies` of your `vcpkg.json`), then:
+
+```cmake
+find_package(XBuffer CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE XBuffer::xbuffer)
+```
+
 C++20 / C++23 uses only the C++ standard library (`XBUFFER_RECORD` per struct). For C++26
 reflection (GCC 16+ or P2996 Clang, no `XBUFFER_RECORD` required), use the release archive
 ([xbuffer-2.1.1.tar.gz](https://github.com/ximicpp/XBuffer/releases/download/v2.1.1/xbuffer-2.1.1.tar.gz),
