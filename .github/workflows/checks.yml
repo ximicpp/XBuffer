@@ -1,18 +1,20 @@
 name: Checks
 
 # Public checks on GitHub's standard hosted runners: the C++20 field-list build
-# and the full CTest with the four native compilers the README names (GCC 13,
-# Clang 18, MSVC 19.44, Apple clang 21). One job per compiler, on every pull
-# request into main and every push to main.
+# and the full CTest with four native compilers, GCC 13, Clang 18, MSVC (the
+# Visual Studio 2026 toolset, newer than the 19.44 floor the wine column
+# covers) and Apple clang 21. One job per compiler, on every pull request into
+# main and every push to main.
 #
 # These jobs do not decide merges or releases. tools/local_validate.sh does
 # (docs/PERF_GATE.md, docs/RELEASING.md): it also runs what these runners do
 # not have, the GCC 16 and P2996 reflection builds, the instruction-count
 # gates, the sanitizer builds and the cross-built client columns.
 #
-# Runner images are named by version, not `-latest`, so a job's compiler changes
-# only when this file does. The older workflow files in this directory stay
-# disabled.
+# Runner images are named by version, not `-latest`. GitHub still updates the
+# compilers inside an image (windows-2025 carries Visual Studio 2026 now); the
+# Configure step of each job prints the compiler it used. The older workflow
+# files in this directory stay disabled.
 
 on:
   pull_request:
@@ -79,4 +81,4 @@ jobs:
         run: cmake --build build --parallel ${{ matrix.jobs }}
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure --parallel ${{ matrix.jobs }} --timeout 900
+        run: ctest --test-dir build --output-on-failure --no-tests=error --parallel ${{ matrix.jobs }} --timeout 900
