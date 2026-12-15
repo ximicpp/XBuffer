@@ -22,6 +22,15 @@ of this file and in the pull requests.
   `main`; `.github/workflows/nightly-fuzz.yml` fuzzes the nine libFuzzer targets of the C++20 build
   every night (`tools/fuzz_hosted.sh`, Clang 18, ASan+UBSan). Merges and releases are still decided by
   `tools/local_validate.sh` and the pre-release fuzz round; the older workflow files stay disabled.
+- Tests: a cross-version corpus ([tests/compat](tests/compat/README.md)). 2.0.0, 2.1.0 and 2.1.1 each
+  wrote one, frozen in `tests/compat/corpus`: whole wires in every send form, image delta streams of
+  every baseline kind and a late joiner's key delta, shared deltas, and an add-only family's wires,
+  deltas, shared deltas and handshake. `test_compat_corpus` reads them all through every receive tier;
+  `tools/compat_corpus.sh` (the `compat` step of `tools/local_validate.sh`, in the quick, pr, daily and
+  release tiers) also builds each release and has it read what the others and the working tree write.
+  Every release reads every other's corpus with the same content, deltas and shared deltas included,
+  so the 2.1.0 entry no longer asks to upgrade both ends of a delta or shared-delta link together. A
+  release PR freezes its own corpus (RELEASING.md section 4).
 
 ## 2.1.1: packaging fixes, a single header and a page on choosing XBuffer
 
@@ -63,11 +72,9 @@ section 11 carries no promise), moves the trading add-ons to `contrib/trading`, 
 little-endian hosts with no switch and adds an opt-in big-endian extension; the library headers went
 from 32,393 lines in 31 files to 31,020 in 27. The stable API, Wire 3.0, Delta 2.0, shared delta 2.0
 and every schema fingerprint are unchanged, and the release gate read 2.0.0's whole wires with the same
-outcomes. Deltas and shared deltas were not checked across 2.0.0 and 2.1.0: upgrade both ends of a
-delta or shared-delta link together. The release gate ran on `ebc954e` (main after #477): every
-validation step and client column passed, the pre-release fuzz round found nothing, and the SLG
-scorecard has 19 main cells: 18 wins, 1 tie, 0 losses. The long form of each entry is in the Git
-history of this file.
+outcomes. The release gate ran on `ebc954e` (main after #477): every validation step and client column
+passed, the pre-release fuzz round found nothing, and the SLG scorecard has 19 main cells: 18 wins, 1
+tie, 0 losses. The long form of each entry is in the Git history of this file.
 
 - Removed (experimental, section 9 of the 2.0.0 user guide): the JSON dump (`xbuffer_dump.hpp`), the
   stored-data converter and the schema freeze tool (`xbuffer_evolution.hpp`,

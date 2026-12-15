@@ -54,6 +54,9 @@ set(XBUFFER_LITTLE_ENDIAN_ONLY_TESTS
     # Fixed messages refuse big-endian hosts at compile time
     # (big_endian_refuses_fixed_<entry>_fail below).
     test_fixed_message
+    # The frozen cross-version corpora are little-endian wires; a big-endian
+    # host reads wires through contrib/portable (test_portable).
+    test_compat_corpus
 )
 
 # Sets result to TRUE (and lists target_name) when source_name is not built here.
@@ -150,6 +153,49 @@ set(BASIC_TESTS
 foreach(test_name ${BASIC_TESTS})
     add_xbuffer_test(${test_name} basic)
 endforeach()
+
+# Cross-version corpus (tests/compat/README.md): this build writes its own
+# corpus twice (the same bytes) and reads it, then reads every frozen corpus
+# of an earlier release (tests/compat/corpus/*.xcorpus). The corpora are
+# compiled in, so the program needs no file and runs the same under wine,
+# qemu and in the FreeBSD virtual machine. The other direction (each release
+# reads this build's corpus) is tools/compat_corpus.sh, the compat step of
+# tools/local_validate.sh.
+xbuffer_little_endian_only(test_compat_corpus test_compat_corpus skip_compat_corpus)
+if(NOT skip_compat_corpus)
+    file(GLOB compat_corpora CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/tests/compat/corpus/*.xcorpus")
+    list(SORT compat_corpora)
+    set(compat_inc "// Generated from tests/compat/corpus by tests/CMakeLists.txt.\n")
+    set(compat_list "")
+    set(compat_index 0)
+    set(compat_line "")   # 16 bytes a line
+    foreach(i RANGE 15)
+        string(APPEND compat_line "0x[0-9a-f][0-9a-f],")
+    endforeach()
+    foreach(corpus ${compat_corpora})
+        get_filename_component(corpus_name "${corpus}" NAME)
+        string(REGEX REPLACE "\\.xcorpus$" "" corpus_name "${corpus_name}")
+        file(READ "${corpus}" corpus_hex HEX)
+        string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," corpus_hex "${corpus_hex}")
+        string(REGEX REPLACE "(${compat_line})" "\\1\n" corpus_hex "${corpus_hex}")
+        string(APPEND compat_inc "static const unsigned char kCorpus${compat_index}[] = {\n${corpus_hex}};\n")
+        string(APPEND compat_list "    {\"${corpus_name}\", kCorpus${compat_index}, sizeof kCorpus${compat_index}},\n")
+        math(EXPR compat_index "${compat_index} + 1")
+    endforeach()
+    string(APPEND compat_inc "const Embedded kEmbedded[] = {\n${compat_list}};\n")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/compat/compat_corpus_embedded.inc.tmp" "${compat_inc}")
+    configure_file("${CMAKE_CURRENT_BINARY_DIR}/compat/compat_corpus_embedded.inc.tmp"
+                   "${CMAKE_CURRENT_BINARY_DIR}/compat/compat_corpus_embedded.inc" COPYONLY)
+    add_executable(test_compat_corpus compat/compat_corpus.cpp)
+    configure_xbuffer_target(test_compat_corpus)
+    xbuffer_enable_test_assertions(test_compat_corpus)
+    if(compat_corpora)
+        target_include_directories(test_compat_corpus PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/compat")
+        target_compile_definitions(test_compat_corpus PRIVATE COMPAT_CORPUS_EMBEDDED=1)
+    endif()
+    add_test(NAME test_compat_corpus COMMAND test_compat_corpus)
+    set_tests_properties(test_compat_corpus PROPERTIES LABELS "basic;compat")
+endif()
 
 # Reflection tests (require P2996 Clang)
 set(REFLECTION_TESTS

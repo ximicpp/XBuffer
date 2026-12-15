@@ -8,15 +8,16 @@
 #
 # Tiers (susu 2026-11-11: tiered validation; the default is pr):
 #   pr       every PR that touches the library: meta gcc asan fuzz diff smoke ir p2996
-#            p2996-ir asm, plus diff-c++20 and client-c++20 (one C++20 client column)
+#            p2996-ir asm compat, plus diff-c++20 and client-c++20 (one C++20 client column)
 #   quick    PRs that leave the library alone (bench/, tools/, tests/, docs/): meta gcc smoke
-#            p2996; refuses to run when a top-level source file, CMakeLists.txt or cmake/
+#            p2996 compat; refuses to run when a top-level source file, CMakeLists.txt or cmake/
 #            differs from the base
-#   daily    once a day on the head of main: tsan, demo, gameserver, trading, the whole C++20/C++23
-#            matrix, every client column and wire-matrix (the steps the pr tier leaves out)
+#   daily    once a day on the head of main: tsan, compat, demo, gameserver, trading, the whole
+#            C++20/C++23 matrix, every client column and wire-matrix (the steps the pr tier leaves
+#            out, and compat)
 #   full     the default before 2026-11-11: pr plus the C++20/C++23 matrix and wire-matrix
-#   release  the same as --release: every step, tsan, demo, gameserver, trading and every client column
-#            included
+#   release  the same as --release: every step, tsan, compat, demo, gameserver, trading and every
+#            client column included
 #
 # Steps, in this order (--steps LIST picks them by name; --clients adds every client column;
 # LIST may also name the groups "classic" = the steps up to trading, "matrix" = the C++20/C++23
@@ -49,6 +50,13 @@
 #             benchmark programs have the same instructions per function and the same .text
 #             layout (MERGE_RULES_V2 class-0 evidence)? Reuses the Ir builds; a difference is
 #             reported in REPORT.md and fails the step only with --asm-strict
+#   compat    tools/compat_corpus.sh with the host's g++ (C++20): HEAD's
+#             tests/compat/compat_corpus.cpp built against HEAD and against each release
+#             whose corpus is frozen in tests/compat/corpus (2.0.0 on); each release's
+#             fresh corpus equals its frozen one, and every build reads every corpus (whole
+#             wires in every send form, image deltas, shared deltas, the add-only family and
+#             the handshake) with the writer's digests: old releases read HEAD's corpus,
+#             HEAD reads theirs (docs/RELEASING.md section 3). Under a minute on 4 cores
 #   demo      the map state demo (demo/mapstate), GCC 16 Release: servers A and B and the
 #             clients, then demo/mapstate/tools/run_all_tiers.sh: the self-test, the schema
 #             lock check, 1 / 100 / 10000 units x 500 steps in both buffer modes with the
@@ -142,7 +150,7 @@ P2996_ROOT=${P2996_ROOT:-/opt/p2996-toolchain}
 P2996_TARBALL=${P2996_TARBALL:-/mnt/project-files/toolchains/p2996-d77eff1-linux-x86_64.tar.xz}
 CACHE=${XO_VALIDATE_CACHE:-$HOME/.cache/xo-validate}
 SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
-CLASSIC_STEPS="meta gcc asan tsan fuzz diff smoke ir p2996 p2996-ir asm demo gameserver trading"
+CLASSIC_STEPS="meta gcc asan tsan fuzz diff smoke ir p2996 p2996-ir asm compat demo gameserver trading"
 ASM_STRICT=0
 CLIENT_STEPS="msvc-c++20 msvc-c++23 clang-cl-c++20 mingw-c++20 ndk29-c++20 ndk30-c++20 msvc-x86-c++20 ndk-armv7-c++20 mingw-i686-c++20 armhf-c++20 s390x-c++20 freebsd-c++20"
 # The portable columns (32-bit: docs/BUILD_AND_PLATFORMS.md, big-endian: contrib/portable/README.md):
@@ -159,8 +167,8 @@ for c in $CLIENT_STEPS; do FULL_STEPS=${FULL_STEPS/ $c / }; done
 FULL_STEPS="$FULL_STEPS client-c++20"
 PR_STEPS="${CLASSIC_STEPS/ tsan / }"
 PR_STEPS="${PR_STEPS% demo gameserver trading} diff-c++20 client-c++20"
-QUICK_STEPS="meta gcc smoke p2996"
-DAILY_STEPS="tsan demo gameserver trading $MATRIX_GROUP $CLIENT_STEPS wire-matrix"
+QUICK_STEPS="meta gcc smoke p2996 compat"
+DAILY_STEPS="tsan compat demo gameserver trading $MATRIX_GROUP $CLIENT_STEPS wire-matrix"
 TIER=pr
 CLIENTS=0
 MSVC_ROOT=${XBUFFER_MSVC_ROOT:-/opt/msvc}
@@ -244,7 +252,7 @@ for s in $STEPS; do
     case " $ALL_STEPS " in *" $s "*) ;; *) echo "unknown step: $s" >&2; exit 2 ;; esac
     # The GCC 16 matrix columns report "not run" without docker; the classic steps need it.
     # The client columns need the GCC 16 image only for the reference corpus.
-    case $s in p2996*) need_p2996=1 ;; meta|gcc13-*|clang18-*) ;; gcc16-c++*|diff-c++20|wire-matrix) want_gcc=1 ;;
+    case $s in p2996*) need_p2996=1 ;; meta|compat|gcc13-*|clang18-*) ;; gcc16-c++*|diff-c++20|wire-matrix) want_gcc=1 ;;
         msvc-*|clang-cl-*|mingw-*|ndk*|armhf-*|s390x-*|freebsd-*|client-*) want_gcc=1 ;; asm) need_gcc=1; need_p2996=1 ;; *) need_gcc=1 ;; esac
 done
 
@@ -377,6 +385,12 @@ step_diff() {
     git archive "$BASE_SHA" | tar -x -C "$WORK/base"
     in_gcc "XBUFFER_DIFF_OUT='$WORK/diff' tools/validation_differential.sh '$WORK/base' '$REPO' 200000 1 2 &&
         XBUFFER_DIFF_OUT='$WORK/diff-noexc' tools/no_exceptions_differential.sh '$REPO' 200000 1 2"
+}
+
+# The release tags the corpora were frozen from (a fresh clone may lack them).
+step_compat() {
+    git -C "$REPO" fetch -q --tags origin 2>/dev/null || true
+    "$REPO/tools/compat_corpus.sh" --work "$WORK/compat" -j "$JOBS"
 }
 
 step_smoke() {
@@ -724,6 +738,7 @@ print(f"{n} C++26-only tests/tools not built")' "$WORK/m-$s/test-inventory.json"
         p2996) { ctest_line "$f"; grep -m1 -E 'type signatures changed|completed successfully' "$f"; } | paste -sd ';' ;;
         fuzz) grep -E '^test_v2_fuzz: seed=' "$f" | sed -E 's/.*seed=([0-9]+).* cases=([0-9]+).*inconsistencies=([0-9]+).*/seed \1: \2 cases, \3 inconsistencies/' | paste -sd ';' ;;
         diff) grep -E '^seed [0-9]+:' "$f" | paste -sd ';' ;;
+        compat) grep -E '^compat corpus:' "$f" | tail -n 1 ;;
         meta) grep -E '^(reflection outside the backend|CJK characters|packaging closure): [0-9]' "$f" | paste -sd ';' ;;
         smoke) grep -E 'bench smoke passed|input wire' "$f" | tail -n 1 ;;
         demo) grep -E '^summarize: |^(selftest|schema lock check|evil): ' "$f" | paste -sd ';' ;;
