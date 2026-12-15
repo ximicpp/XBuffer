@@ -2,9 +2,9 @@
 
 K0–K9 are V2's stable API scope (see [USER_GUIDE.md](USER_GUIDE.md)). This table maps each promise to the
 tests that fail in CI when it breaks. Test names are CTest names; "CI job" means a job in
-`.github/workflows/ci.yml` (GitHub CI has been off since 2026-10-23; these checks are run by the local
-validation `tools/local_validate.sh`). When changing the behavior of any promise, the matching tests must
-fail first.
+`.github/workflows/ci.yml` (disabled since 2026-10-23; these checks are run by the local validation
+`tools/local_validate.sh`, and `.github/workflows/checks.yml` runs the C++20 CTest on GitHub). When
+changing the behavior of any promise, the matching tests must fail first.
 
 There are two builds: the server's C++26 reflection build and the client's C++20/C++23 field-list build
 (`XBUFFER_RECORD`). Tests marked "reflection build only" do not compile in the field-list build
@@ -141,8 +141,9 @@ section 8.
   equivalent dense wire before validation, because versions may accept different sparse encodings (since
   0.3.0-beta.2 gap bytes need not fall in holes). Within one version, "a sparse wire gives the same result
   as its dense equivalent" is checked by `test_v2_fuzz`.
-- Pre-release fuzz for K4 (since 2026-11-04; the nightly long run stopped on 2026-10-28 and will not
-  resume): before every release, one round of ASan+UBSan fuzz runs in the cloud on every receive entry
+- Pre-release fuzz for K4 (since 2026-11-04; the cloud nightly long run stopped on 2026-10-28, and since
+  2026-12-15 `.github/workflows/nightly-fuzz.yml` fuzzes the C++20 field-list build every night on
+  GitHub's runners): before every release, one round of ASan+UBSan fuzz runs in the cloud on every receive entry
   point (trusted, bounds and full tiers, including delta apply), and a release ships only with no findings
   ([RELEASING.md](RELEASING.md)). The entry point is `tools/fuzz_prerelease.sh` (staged, produces
   `VERDICT.md`), which calls the scripts below.

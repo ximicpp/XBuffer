@@ -17,6 +17,11 @@ of this file and in the pull requests.
   GCC, `qemu-s390x`); without the feature a big-endian triplet stops at the endianness check.
 - Docs: a vcpkg custom triplet for i386 System V (`-malign-double -msse2 -mfpmath=sse`) in
   BUILD_AND_PLATFORMS.md "32-bit hosts".
+- Checks on GitHub (no library change): `.github/workflows/checks.yml` builds C++20 and runs the full
+  CTest natively with GCC 13, Clang 18, MSVC and Apple clang on every pull request and every push to
+  `main`; `.github/workflows/nightly-fuzz.yml` fuzzes the nine libFuzzer targets of the C++20 build
+  every night (`tools/fuzz_hosted.sh`, Clang 18, ASan+UBSan). Merges and releases are still decided by
+  `tools/local_validate.sh` and the pre-release fuzz round; the older workflow files stay disabled.
 
 ## 2.1.1: packaging fixes, a single header and a page on choosing XBuffer
 

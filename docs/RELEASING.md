@@ -1,6 +1,8 @@
 # Release process
 
-Releases and prereleases are cut from `main`. GitHub CI is currently off; release evidence comes from
+Releases and prereleases are cut from `main`. GitHub runs public checks on every pull request and every
+push to `main` (`.github/workflows/checks.yml`: the C++20 build and the full CTest with GCC 13, Clang 18,
+MSVC and Apple clang), but they do not decide a release; release evidence comes from
 running the local validation scripts in this repository. Tags are created and pushed by a repository
 maintainer after validation and the release PR pass (pushing tags from automated runners is disabled).
 

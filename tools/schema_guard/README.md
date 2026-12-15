@@ -350,7 +350,7 @@ host; see the Wine compatibility follow-up for diagnostic evidence.
 github_arm64_probe.py runs a Mac reference corpus and an ARM64 fixture on a
 Windows ARM64 machine and checks current source hashes, dependency lock
 evidence and gitlinks. The repository no longer carries a workflow or recorded
-blob inputs for it: GitHub CI is off for this project and the old inputs named
+blob inputs for it: its workflow was removed while GitHub CI was off and the old inputs named
 unreferenced Git objects that could be collected. Regenerate an input file for
 the current source and V2 binaries before any run. A passing probe means
 Windows read the Mac corpus and produced matching bytes; Mac must freshly read
