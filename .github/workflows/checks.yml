@@ -1,0 +1,82 @@
+name: Checks
+
+# Public checks on GitHub's standard hosted runners: the C++20 field-list build
+# and the full CTest with the four native compilers the README names (GCC 13,
+# Clang 18, MSVC 19.44, Apple clang 21). One job per compiler, on every pull
+# request into main and every push to main.
+#
+# These jobs do not decide merges or releases. tools/local_validate.sh does
+# (docs/PERF_GATE.md, docs/RELEASING.md): it also runs what these runners do
+# not have, the GCC 16 and P2996 reflection builds, the instruction-count
+# gates, the sanitizer builds and the cross-built client columns.
+#
+# Runner images are named by version, not `-latest`, so a job's compiler changes
+# only when this file does. The older workflow files in this directory stay
+# disabled.
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces its running jobs; every commit on
+# main keeps its own result.
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: GCC 13, Linux x86-64
+            os: ubuntu-24.04
+            compiler: g++-13
+            jobs: 4
+          - name: Clang 18, Linux x86-64
+            os: ubuntu-24.04
+            compiler: clang++-18
+            jobs: 4
+          - name: MSVC, Windows x64
+            os: windows-2025
+            compiler: cl
+            jobs: 4
+          - name: Apple clang, macOS arm64
+            os: macos-26
+            compiler: clang++
+            jobs: 3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # cl, link and the Windows SDK are found through the environment that
+      # vcvars64.bat sets; the later steps inherit the four variables they need.
+      - name: Load the MSVC x64 environment
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "no Visual Studio installation with the x64 C++ tools" }
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul 2>&1 && set" |
+            Where-Object { $_ -match '^(PATH|INCLUDE|LIB|LIBPATH)=' } |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DXBUFFER_CXX_STANDARD=20
+
+      - name: Build
+        run: cmake --build build --parallel ${{ matrix.jobs }}
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --parallel ${{ matrix.jobs }} --timeout 900

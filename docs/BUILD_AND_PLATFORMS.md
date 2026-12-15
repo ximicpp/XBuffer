@@ -242,7 +242,9 @@ column checks it. The vcpkg port in `packaging/vcpkg` has the feature `big-endia
 
 ## Validation scope
 
-Results are per toolchain, not a promise for every compiler on an OS. GitHub CI is off; the record is
+Results are per toolchain, not a promise for every compiler on an OS. GitHub's hosted runners build
+C++20 and run the full CTest natively with GCC 13, Clang 18, MSVC and Apple clang on every pull
+request and every push to `main` (`.github/workflows/checks.yml`). The record is
 `tools/local_validate.sh` (Linux GCC 13/16, Clang 18, P2996, sanitizers, and the client columns) and the
 platform runs in [CLIENT_TARGETS.md](CLIENT_TARGETS.md) (Android NDK, MSVC, clang-cl, MinGW, Apple
 clang, Linux arm64, real devices). Every column runs the full CTest and checks the cross-compiler wire

@@ -90,8 +90,8 @@ Binaries need the image's libstdc++, so run them inside the container. For
 ASan+UBSan use a Debug build with
 `-DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"`,
 `-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined`, run with
-`UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1` (every UBSan check on). The project does not use GitHub CI; the
-`mapdemo-gcc16` job left in `.github/workflows/ci.yml` is not run.
+`UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1` (every UBSan check on). `.github/workflows/ci.yml` is disabled, so the
+`mapdemo-gcc16` job left in it is not run.
 
 **macOS, clang-p2996 (window client)**
 

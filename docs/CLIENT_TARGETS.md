@@ -165,7 +165,7 @@ covered then: FreeBSD (its storage came later, with the `freebsd-c++20` column) 
 In a Git checkout, `tools/platform_matrix.sh TARGET` builds, runs the full CTest, reads and diffs the reference corpus,
 and writes `PLATFORM_RESULT.md` in the build directory. Columns: Windows x64 under wine (self-built
 MinGW-w64 GCC 16, `tools/build_mingw_toolchain.sh`), Linux arm64 (GCC 16 and P2996 in a VM on a Mac),
-Linux x86-64 (GCC 16 and P2996). GitHub CI is off; these runs are the record.
+Linux x86-64 (GCC 16 and P2996). The checks on GitHub build C++20 only; these runs are the record.
 
 ## Handshake and no-exception builds
 

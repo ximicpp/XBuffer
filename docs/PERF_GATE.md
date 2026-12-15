@@ -35,8 +35,8 @@ lowest), so each PR keeps its own Ir verdict and class. Once all of them pass, m
 a PR of the chain changes, rerun these steps for every PR whose head or base changed, and the top's full tier.
 
 Failures found by `daily` get a fix PR the same day, and nothing is released until they are fixed.
-GitHub CI is off; `perf-gate.yml` is kept but the gate runs through the local validation script
-(section 6).
+On GitHub only `checks.yml` runs (build and CTest, no perf gate); `perf-gate.yml` is kept but disabled,
+and the gate runs through the local validation script (section 6).
 
 ## 1. What it does
 
