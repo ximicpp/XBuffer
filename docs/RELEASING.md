@@ -49,7 +49,9 @@ versions follow Semantic Versioning, with the wire format part of the contract:
   performance work. Within one major version, every release reads every wire and delta that any other
   release of that major version writes, older or newer, with the same meaning, so servers and clients
   on different minor or patch releases interoperate. The schemas (the user's types) must still match,
-  as K6 requires.
+  as K6 requires. The evidence is the cross-version corpus ([tests/compat](../tests/compat/README.md)):
+  whole wires, image deltas, shared deltas and an add-only family written by every release, read
+  both ways (section 3).
 - **Patch** (`2.Y.Z`): fixes only. A fix may reject an input that a check should always have rejected
   (a malformed wire, a security fix); it does not reject a wire a correct writer produces.
 - Not covered: ABI (the library is header-only; one executable or process uses one version), names in
@@ -142,6 +144,12 @@ g++-mingw-w64-i686-posix g++-arm-linux-gnueabihf g++-s390x-linux-gnu qemu-user-s
 x86 target (`tools/msvc-wine/fetch_msvc.py /opt/msvc`) and NDK r29 (`/opt/android-ndk-r29`). Paste `REPORT.md` into the release PR. Run it in parallel with
 section 3.1.
 
+The `compat` step (in every tier, `tools/compat_corpus.sh`) checks section 1.1 across releases: C
+reads the corpus every earlier release of the major version wrote ([tests/compat](../tests/compat/README.md)),
+each release reads the corpus C writes, and each release still writes its frozen corpus byte for
+byte. It fetches the tags first. A corpus entry that one side cannot read, or reads differently, is a
+must-fix defect of C, not a note in CHANGELOG asking users to upgrade both ends together.
+
 ### 3.1 Pre-release fuzzing (K4)
 
 One ASan+UBSan round over every receive entry point, on C, one background job per phase (start dockerd
@@ -193,7 +201,15 @@ Title `Release X.Y.Z`, base `main`, version and docs only:
      --checksums build/release-source/SHA256SUMS
    ```
 
-5. Run `tools/local_validate.sh --steps gcc,p2996`, then one storage install:
+5. Freeze the corpus of the new version, so that every later release is checked against it
+   ([tests/compat](../tests/compat/README.md)); a patch release that writes the same bytes as the
+   previous one still gets its own file:
+
+   ```sh
+   tools/compat_corpus.sh --freeze vX.Y.Z   # writes tests/compat/corpus/vX.Y.Z.xcorpus
+   ```
+
+6. Run `tools/local_validate.sh --steps gcc,p2996,compat`, then one storage install:
 
    ```sh
    cmake -S . -B build/release-storage -DXBUFFER_STORAGE_ONLY=ON -DXBUFFER_BUILD_TESTS=OFF \

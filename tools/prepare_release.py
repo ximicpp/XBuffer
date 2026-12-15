@@ -159,7 +159,7 @@ REQUIRED_FILES = (ROOT_FILES + DOC_FILES + TOOLCHAIN_FILES + TOOL_FILES + SIGNAT
 MARKDOWN_LINK = re.compile(r'\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"\n]*")?\s*\)')
 MARKDOWN_FENCE = re.compile(r"^[ \t]*```.*?^[ \t]*```", re.MULTILINE | re.DOTALL)
 FORBIDDEN_PARTS = {".git", ".svn", "build", "dist", "__pycache__", ".pytest_cache"}
-GENERATED_HEADERS = {"check_compat_baselines.hpp"}
+GENERATED_HEADERS = {"check_compat_baselines.hpp", "compat_corpus_embedded.inc"}
 # Developer-only subdirectories behind options that default to OFF (XBUFFER_BUILD_DEMOS,
 # XBUFFER_BUILD_GAMESERVER_DEMO, XBUFFER_BUILD_TRADING_DEMO). Their README may ship (DOC_FILES);
 # their sources stay in the Git repository. tools/test_host (XBUFFER_TEST_HOST /

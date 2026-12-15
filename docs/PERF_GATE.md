@@ -15,9 +15,9 @@ section 3:
 
 | Tier | Used for | Steps |
 | --- | --- | --- |
-| `pr` (default) | PRs that change the library (class S and L, and class 0 PRs that change library sources) | meta, gcc, asan, fuzz, diff, smoke, ir, p2996, p2996-ir, asm, plus diff-c++20 and one C++20 client column (client-c++20, MSVC first) |
-| `quick` | PRs that do not touch the library (only bench/, tools/, tests/, docs/) | meta, gcc, smoke, p2996; refuses to run when top-level sources, CMakeLists.txt or cmake/ differ from the base |
-| `daily` | Once a day, on the latest commit of `main` | tsan, demo (the map state demo end to end), gameserver (the game server demo: unit tests, end-to-end run and fault scenarios, with Redis), the whole C++20/C++23 matrix, all client columns, wire-matrix (the parts the `pr` tier leaves out) |
+| `pr` (default) | PRs that change the library (class S and L, and class 0 PRs that change library sources) | meta, gcc, asan, fuzz, diff, smoke, ir, p2996, p2996-ir, asm, compat (the cross-version corpus, [tests/compat](../tests/compat/README.md)), plus diff-c++20 and one C++20 client column (client-c++20, MSVC first) |
+| `quick` | PRs that do not touch the library (only bench/, tools/, tests/, docs/) | meta, gcc, smoke, p2996, compat; refuses to run when top-level sources, CMakeLists.txt or cmake/ differ from the base |
+| `daily` | Once a day, on the latest commit of `main` | tsan, compat, demo (the map state demo end to end), gameserver (the game server demo: unit tests, end-to-end run and fault scenarios, with Redis), the whole C++20/C++23 matrix, all client columns, wire-matrix (the parts the `pr` tier leaves out) |
 | `release` (= `--release`) | Release candidates | All steps |
 
 The `meta` step, first in every tier but `daily`, needs no compiler and no submodules: reflection only
