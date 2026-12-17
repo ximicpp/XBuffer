@@ -37,10 +37,26 @@ namespace xbuffer {
             static thread_local RelayoutScratch scratch;
             return &scratch.image;
         }
+        inline bool& tx_log_available() noexcept {
+            static thread_local bool available = true;  // trivial: outlives the log
+            return available;
+        }
+        struct ThreadTxLog {
+            TxLog log;
+            ~ThreadTxLog() { tx_log_available() = false; }
+        };
+        // The thread's transaction undo log (XUntypedBuffer::transact); null
+        // once it is destroyed.
+        inline TxLog* tx_thread_log() noexcept {
+            if (!tx_log_available()) return nullptr;
+            static thread_local ThreadTxLog local;
+            return &local.log;
+        }
 #else
         // No per-thread caches (XBUFFER_THREAD_CACHES): each relayout uses
-        // its own scratch.
+        // its own scratch, and each transaction its own undo log.
         constexpr std::string* relayout_thread_scratch() noexcept { return nullptr; }
+        constexpr TxLog* tx_thread_log() noexcept { return nullptr; }
 #endif
 
         // Internal friend bridge; no Core/container/wire field is added.
@@ -357,6 +373,121 @@ namespace xbuffer {
                                reinterpret_cast<char*>(root_ptr) - data())});
         }
 
+        // Proxy transaction: f(XRef<T> root) runs once, and either all of
+        // its writes through proxies of this buffer stay or none do. Each
+        // 64-byte block a write reaches is saved before its first write
+        // (one copy per block; the allocator's blocks too), so a rollback
+        // puts the image back as it was, holes included. A touch log gets
+        // the blocks written (delta streams send them), not each write.
+        //
+        // f returns void or bool. ok: f returned (true) and no operation
+        // inside failed; the writes stay. Rolled back, with nothing kept:
+        // f returned false (aborted); an operation inside failed (its
+        // code, as error() would give it; the recorded failure is cleared);
+        // f threw (rethrown after the rollback). Refused before f, nothing
+        // changed: a recorded failure (its code), no root of T (no_root), a
+        // pin scope open (borrowed), a replica that follows deltas, or a
+        // transaction already open on this buffer (invalid_state; the open
+        // one rolls back), no host memory for the undo log
+        // (host_allocation_failed).
+        //
+        // Inside f: edit, build and relayout of this buffer are refused
+        // with invalid_state (rolls back), and so is a delta of it (send
+        // after transact returns). A reset, reload or clone_into of it, or
+        // a move or swap of this buffer object, ends the transaction with
+        // its writes kept: invalid_state. Plain references from proxies
+        // write without saving: write through proxies only. Storage may
+        // grow or move inside f as with any proxy write, and a relayout at
+        // the maximum works (the rollback restores the image before it).
+        // Each thread keeps one undo log between transactions (released
+        // past 64 MiB); a transaction on another buffer inside f uses one
+        // of its own. It is not atomic together with this one.
+        template<typename T, typename F>
+        [[nodiscard]] XBUFFER_DETAIL_INLINE XStatus transact(F&& f) {
+            using R = std::invoke_result_t<F&, XRef<T>&>;
+            static_assert(std::is_void_v<R> || std::is_same_v<R, bool>,
+                          "transact(f): f must return void or bool (false rolls back)");
+            detail::TxLog* log = nullptr;
+            XRef<T> root;
+            if (XStatus refused = tx_enter<T>(log, root); !refused) [[unlikely]] return refused;
+#if XBUFFER_NO_EXCEPTIONS
+            bool keep = true;
+            if constexpr (std::is_void_v<R>) f(root);
+            else keep = f(root);
+            return tx_leave(*log, keep);
+#else
+            bool keep = true;
+            try {
+                if constexpr (std::is_void_v<R>) f(root);
+                else keep = f(root);
+            } catch (...) {
+                tx_unwind(*log);
+                throw;
+            }
+            return tx_leave(*log, keep);
+#endif
+        }
+
+    private:
+        // transact's start: the checks, the root's proxy, the undo log.
+        template<typename T>
+        XBUFFER_DETAIL_NOINLINE XStatus tx_enter(detail::TxLog*& log, XRef<T>& root) {
+            if (!this->ok()) [[unlikely]]
+                return XError{this->error(), "transact(): the buffer has a recorded failure (see clear_error())"};
+            if (this->tx_log()) {
+                this->record_error(XErrc::invalid_state);
+                return XError{XErrc::invalid_state, "transact(): a transaction is open on this buffer (it rolls back)"};
+            }
+            if (this->pinned())
+                return XError{XErrc::borrowed, "transact(): a pin scope (edit, read, build) is open"};
+            if (this->follows_delta())
+                return XError{XErrc::invalid_state, "transact(): a replica follows deltas; write on the sender"};
+            root = ref<T>();
+            if (!root) return XError{XErrc::no_root, "transact(): no verified root object of type T"};
+            log = detail::tx_thread_log();
+            if (!log || log->owner) {
+                log = new (std::nothrow) detail::TxLog;
+                if (!log) return XError{XErrc::host_allocation_failed, "transact(): no memory for the undo log"};
+                log->heap = true;
+            }
+            if (this->tx_begin(*log) != XErrc::ok) {
+                tx_free(log);
+                return XError{XErrc::host_allocation_failed, "transact(): no memory for the undo log"};
+            }
+            return {};
+        }
+        // transact's end after f returned: commit, or roll back.
+        XBUFFER_DETAIL_NOINLINE XStatus tx_leave(detail::TxLog& log, bool keep) {
+            if (this->tx_log() != &log) {
+                tx_free(&log);
+                return XError{XErrc::invalid_state,
+                              "transact(): the content was replaced or moved inside f; its writes stay"};
+            }
+            if (const XErrc failed = this->error(); failed != XErrc::ok) [[unlikely]] {
+                this->tx_rollback();
+                tx_free(&log);
+                return XError{failed, "transact(): an operation inside f failed; rolled back"};
+            }
+            if (!keep) {
+                this->tx_rollback();
+                tx_free(&log);
+                return XError{XErrc::aborted, "transact(): f returned false; rolled back"};
+            }
+            this->tx_commit();
+            tx_free(&log);
+            return {};
+        }
+        // f threw: roll back (when the transaction is still this buffer's).
+        XBUFFER_DETAIL_COLD void tx_unwind(detail::TxLog& log) noexcept {
+            if (this->tx_log() == &log) this->tx_rollback();
+            tx_free(&log);
+        }
+        static void tx_free(detail::TxLog* log) noexcept {
+            if (log && log->heap) delete log;
+        }
+
+    public:
+
         // Pin scope: f(T& root) with plain references at plain speed. The
         // payload does not move while it runs (an operation that would need to
         // fails with `borrowed`; an Explicit buffer, which does not grow inside
@@ -431,6 +562,7 @@ namespace xbuffer {
         template<typename T>
         XBUFFER_DETAIL_NOINLINE ScopeEntry<T> edit_enter(size_type expected_growth) {
             if (!ok()) return {nullptr, nullptr};
+            if (this->tx_log()) [[unlikely]] return refuse_in_transaction<T>();
             T* root_ptr = pin_root<T>(expected_growth);
             if (!root_ptr || !pin_enter()) return {nullptr, nullptr};
             return {root_ptr, control()};
@@ -482,12 +614,20 @@ namespace xbuffer {
         // nothing entered.
         template<typename T>
         XBUFFER_DETAIL_NOINLINE ScopeEntry<T> build_enter(size_type expected_growth) {
+            if (this->tx_log()) [[unlikely]] return refuse_in_transaction<T>();
             T* fresh = &reset_cold<T>();
             if (expected_growth == 0 && this->pin_bare_free()) {
                 this->pin_open_bare();
                 return {fresh, nullptr};
             }
             return edit_enter<T>(expected_growth);
+        }
+        // edit or build inside a transaction (plain references write
+        // without saving): refused, and the transaction rolls back.
+        template<typename T>
+        XBUFFER_DETAIL_COLD ScopeEntry<T> refuse_in_transaction() noexcept {
+            this->record_error(XErrc::invalid_state);
+            return {nullptr, nullptr};
         }
         // A failure a larger reservation can cure: the scope could not move
         // the payload, and the buffer can still grow.
@@ -584,11 +724,15 @@ namespace xbuffer {
 
         // Serialize with normalized transport semantics: preserve the live object graph,
         // but compact away spare tail capacity before emitting bytes.
+        // Inside a transaction the length stays (a rollback writes the old
+        // image into it): the image is the used bytes all the same.
         std::string save() {
             this->refuse_pinned_emit("save()");
-            this->shrink_to_fit();
+            const bool in_tx = this->tx_log() != nullptr;
+            if (!in_tx) [[likely]] this->shrink_to_fit();
             const char* base = static_cast<const char*>(this->get_address());
             std::size_t exact_size = this->get_size();
+            if (in_tx) [[unlikely]] exact_size = (std::min)(exact_size, std::size_t(this->arena()->used_end));
             return exact_size == 0 ? std::string{} : std::string(base, exact_size);
         }
 
@@ -1314,6 +1458,20 @@ namespace xbuffer {
         /// to 256 KiB.
         template <typename T>
         [[nodiscard]] XBUFFER_DETAIL_NOINLINE XStatus relayout() {
+            if (this->tx_log()) [[unlikely]] {
+                this->record_error(XErrc::invalid_state);
+                return XError{XErrc::invalid_state, "relayout<T>(): a transaction is open (it rolls back)"};
+            }
+            return relayout_in_any_state<T>();
+        }
+
+    private:
+        template <typename T>
+        friend XErrc detail::relayout_root(XBufferCore& core) noexcept;
+        // relayout<T>() also inside a transaction: relayout_root (a proxy at
+        // the maximum), after the transaction kept the image.
+        template <typename T>
+        XStatus relayout_in_any_state() {
             using U = std::remove_cv_t<T>;
             if (!this->ok()) [[unlikely]]
                 return XError{this->error(), "relayout<T>(): the buffer has a recorded failure (see clear_error())"};
@@ -1328,6 +1486,8 @@ namespace xbuffer {
             if (scratch->capacity() > detail::relayout_scratch_keep_max) std::string().swap(*scratch);
             return status;
         }
+
+    public:
 
         /// True when relayout<T>() pays: used_end is at least twice the used
         /// size of the last relayout of this content, or of the image a
@@ -1666,7 +1826,7 @@ namespace xbuffer {
             if constexpr (has_schema_name_v<T>) {
                 if constexpr (compact_direct_supported<T>()) {
                     XBUFFER_TRY {
-                        return static_cast<XUntypedBuffer&>(core).template relayout<T>().code();
+                        return static_cast<XUntypedBuffer&>(core).template relayout_in_any_state<T>().code();
                     } XBUFFER_CATCH(...) {
                     }
                     return XErrc::host_allocation_failed;  // a refusal's message could not be made
@@ -1783,6 +1943,10 @@ namespace xbuffer {
         bool edit(F&& f, size_type expected_growth = 0) { return XUntypedBuffer::edit<T>(std::forward<F>(f), expected_growth); }
         template <typename F>
         decltype(auto) read(F&& f) { return XUntypedBuffer::read<T>(std::forward<F>(f)); }
+        /// Proxy transaction: f(XRef<T> root) -> void or bool; its proxy
+        /// writes all stay or are all rolled back (see XUntypedBuffer).
+        template <typename F>
+        [[nodiscard]] XStatus transact(F&& f) { return XUntypedBuffer::transact<T>(std::forward<F>(f)); }
         /// Empties the buffer and makes a new root; a proxy of it (proxies
         /// of the old content become stale).
         XRef<T> reset() {

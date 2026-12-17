@@ -99,6 +99,11 @@ void creation() {
     auto big = Buffer::create(Core::SLOT_MAX + 1, xo::fitted(std::size_t(8) << 20));
     need(big.raw().storage_kind() == xo::XStorageKind::Vm && reach(big) == (std::size_t(8) << 20),
          "fitted above SLOT_MAX: VM of the maximum");
+    // Its clone is fitted too (the VM range is no pinned request).
+    need(set_name(big, Core::SLOT_MAX / 2, 'c'), "fill above SLOT_MAX");
+    auto copy = big.try_clone();
+    need(copy && copy->growth_policy() == xo::XGrowPolicy::Fitted && copy->root().name().size() == Core::SLOT_MAX / 2,
+         "clone of a fitted buffer above SLOT_MAX");
     // A pool or a pinned request is refused.
     auto pinned = Buffer::try_create(256, xo::fitted(kKiB * 64).with_storage(xo::XStorage::Pinned));
     need(!pinned && pinned.error().code == xo::XErrc::invalid_argument, "fitted + Pinned refused");
