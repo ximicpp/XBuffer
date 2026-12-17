@@ -50,7 +50,10 @@ namespace proxy_detail {
         std::uint64_t version = 0;
 
         Anchor() noexcept = default;
-        explicit Anchor(detail::XCtl* c) noexcept : ctl(c ? c : dead_ctl()), version(c ? c->version : 0) {}
+        // Even: a proxy made while the buffer is lent to an update
+        // (XBufferCore::update_lend) resolves only once the loan ends.
+        explicit Anchor(detail::XCtl* c) noexcept
+            : ctl(c ? c : dead_ctl()), version(c ? c->version & ~std::uint64_t(1) : 0) {}
         XBUFFER_DETAIL_INLINE static Anchor make(detail::XCtl* c, std::uint64_t v) noexcept {
             Anchor a;
             a.ctl = c;
@@ -82,10 +85,18 @@ namespace proxy_detail {
             return base;
         }
         // The current version, or 1 (odd: stale) when the proxy's lineage
-        // is gone or replaced.
-        static XBUFFER_DETAIL_NOINLINE std::uint64_t resync_of(const detail::XCtl* ctl, std::uint64_t version) noexcept {
+        // is gone or replaced, or its buffer is lent to an update (then the
+        // update fails: borrowed is recorded, and update() drops it).
+        static XBUFFER_DETAIL_NOINLINE std::uint64_t resync_of(detail::XCtl* ctl, std::uint64_t version) noexcept {
             const auto now = ctl->version;
-            if ((now & 1u) || version < ctl->birth || !ctl->base) return 1;
+            if (now & 1u) {
+                if (ctl->core && ctl->sticky == XErrc::ok) {
+                    ctl->sticky = XErrc::borrowed;
+                    ctl->core->failure_recorded();
+                }
+                return 1;
+            }
+            if (version < ctl->birth || !ctl->base) return 1;
             return now;
         }
         // The object at `path` now, or null (stale, out of range, missing).
@@ -98,11 +109,16 @@ namespace proxy_detail {
             return !(ctl->version & 1u) && version >= ctl->birth && ctl->base;
         }
         bool live() const noexcept { return live_at(ctl, version); }
-        // Records a failure in the buffer (the first one stays).
+        // The buffer is lent to an update (XBufferCore::update_lend): its
+        // block is odd while the buffer lives.
+        static bool lent_at(const detail::XCtl* ctl) noexcept { return (ctl->version & 1u) && ctl->core; }
+        // Records a failure in the buffer (the first one stays); borrowed
+        // while it is lent to an update.
         static XBUFFER_DETAIL_NOINLINE void fail_at(detail::XCtl* ctl, std::uint64_t version, XErrc code) noexcept {
             if (!live_at(ctl, version)) {
-                if (!stale_of_live(ctl, version)) return;
-                code = XErrc::stale;
+                if (lent_at(ctl)) code = XErrc::borrowed;
+                else if (!stale_of_live(ctl, version)) return;
+                else code = XErrc::stale;
             }
             if (ctl->sticky == XErrc::ok) {
                 ctl->sticky = code;
@@ -116,10 +132,12 @@ namespace proxy_detail {
         }
         // A write through a proxy that names nothing: out_of_range; stale
         // for replaced content (so the dropped write is not silent);
-        // nothing recorded when the buffer is gone.
+        // borrowed while the buffer is lent to an update; nothing recorded
+        // when the buffer is gone.
         static XBUFFER_DETAIL_NOINLINE void miss_at(detail::XCtl* ctl, std::uint64_t version) noexcept {
             XErrc code;
             if (live_at(ctl, version)) code = XErrc::out_of_range;
+            else if (lent_at(ctl)) code = XErrc::borrowed;
             else if (stale_of_live(ctl, version)) code = XErrc::stale;
             else return;
             if (ctl->sticky == XErrc::ok) {

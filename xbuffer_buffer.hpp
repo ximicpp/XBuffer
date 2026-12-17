@@ -114,6 +114,10 @@ namespace xbuffer {
         std::span<const std::byte> bytes_;
     };
 
+    namespace detail {
+        template <class Buffer, class Root> struct UpdateSlot;
+    }
+
     class XUntypedBuffer : public XBufferCore {
     public:
         XUntypedBuffer() = default;
@@ -430,6 +434,10 @@ namespace xbuffer {
         template<typename T>
         XBUFFER_DETAIL_NOINLINE ScopeEntry<T> edit_enter(size_type expected_growth) {
             if (!ok()) return {nullptr, nullptr};
+            if (this->lent()) [[unlikely]] {
+                record_error(XErrc::borrowed);  // inside update's f: the update fails
+                return {nullptr, nullptr};
+            }
             T* root_ptr = pin_root<T>(expected_growth);
             if (!root_ptr || !pin_enter()) return {nullptr, nullptr};
             return {root_ptr, control()};
@@ -547,6 +555,166 @@ namespace xbuffer {
         // scope: counted on the block (null: not entered).
         XBUFFER_DETAIL_NOINLINE detail::XCtl* read_enter() noexcept {
             return pin_enter() ? control() : nullptr;
+        }
+
+    public:
+        /// Experimental: a change that takes effect whole or not at all. f(T&)
+        /// runs once, on a copy of the content in the thread's workspace, where
+        /// it can grow past this buffer's storage and maximum; then the content
+        /// is committed here, or the buffer stays as it was. f returns void, or
+        /// bool (false: abort). Committed: ok (the buffer may have moved, as
+        /// grow() moves it; at most the words that changed are written, and a
+        /// touch log gets them as touches). Otherwise the code, nothing
+        /// changed and nothing recorded:
+        ///   aborted            f returned false
+        ///   capacity_exceeded  the content needs more than the maximum, even
+        ///                      relayouted (needed_bytes(): the bytes), or f
+        ///                      ran out of the workspace's reservation
+        ///                      (needed_bytes(): that reservation, a lower bound)
+        ///   out_of_storage, host_allocation_failed
+        ///                      the storage or a host allocation failed (in f,
+        ///                      or when making room here)
+        ///   borrowed           a pin scope or another update has this buffer,
+        ///                      or f used it other than through its argument
+        ///                      (edit, a proxy's write, a reset or reload)
+        ///   no_root, or the recorded failure (error())
+        /// While f runs, this buffer's proxies read nothing and write nothing,
+        /// and edit() is refused; either use makes the update fail (borrowed).
+        /// touch() of f's argument is ignored (the commit touches what
+        /// changed). An XException or
+        /// std::bad_alloc from f is its code; any other exception aborts the
+        /// update and propagates. Without exceptions a failed operation in f
+        /// has no effect and f runs on (update_failed() tells it); the update
+        /// then fails. f must not keep pointers into its argument (a build
+        /// without NDEBUG fills the workspace with 0xDB afterwards), nor do
+        /// anything that cannot be undone, as the commit can still fail.
+        template <typename T, typename F>
+        XUpdateResult update(F&& f) {
+            using U = std::remove_cv_t<T>;
+            using R = std::invoke_result_t<F&, U&>;
+            static_assert(std::is_void_v<R> || std::is_same_v<R, bool>,
+                "update(f): f returns void, or bool (false aborts the update)");
+            if (!this->ok()) [[unlikely]] return XUpdateResult(this->error());
+            if (this->pinned()) [[unlikely]] return XUpdateResult(XErrc::borrowed);
+            U* const root = find_verified_root_ptr<U>();
+            if (!root) [[unlikely]] return XUpdateResult(XErrc::no_root);
+            const std::size_t root_offset = static_cast<std::size_t>(reinterpret_cast<char*>(root) - this->data());
+            detail::UpdateSlot<XUntypedBuffer, U> slot;
+            XUntypedBuffer* const ws = slot.open(update_reservation(), *this);
+            if (!ws) [[unlikely]] return XUpdateResult(slot.failure);
+            UpdateLoan loan(*this, *ws);
+            if (!loan.ctl) [[unlikely]] return XUpdateResult(XErrc::host_allocation_failed);
+            bool keep = true;
+            U& copy = *std::launder(reinterpret_cast<U*>(ws->data() + root_offset));
+            const XErrc failed = detail::run_fail_soft([&] {
+                if constexpr (std::is_void_v<R>) f(copy);
+                else keep = static_cast<bool>(f(copy));
+            });
+            if (!loan.end()) return XUpdateResult(XErrc::borrowed);
+            if (failed != XErrc::ok)
+                return XUpdateResult(failed, failed == XErrc::capacity_exceeded ? ws->maximum_capacity() : 0u);
+            if (!keep) return XUpdateResult(XErrc::aborted);
+            return update_commit_from<U>(*ws);
+        }
+
+    private:
+        // update's reservation for its workspace: a multiple of the used
+        // bytes, at least a floor, at most a multiple of the maximum (and the
+        // format limit). 64-bit: min(4 x maximum, max(4 x used, 64 MiB));
+        // 32-bit: 2 x and 16 MiB.
+        std::size_t update_reservation() const noexcept {
+            constexpr std::uint64_t times = sizeof(void*) == 8 ? 4u : 2u;
+            constexpr std::uint64_t floor = (sizeof(void*) == 8 ? 64u : 16u) * std::uint64_t(1) << 20;
+            const std::uint64_t used = this->update_used();
+            const std::uint64_t maximum = this->maximum_capacity();
+            std::uint64_t want = std::max(times * used, floor);
+            want = std::min(want, times * maximum);
+            want = std::min<std::uint64_t>(std::max(want, used), MAX_PAYLOAD);
+            return static_cast<std::size_t>(want);
+        }
+
+        // The home lent to an update while f runs on the workspace (a bare pin
+        // scope there). end(): both scopes close; true when nothing used the
+        // home meanwhile. Ends itself if f throws.
+        struct UpdateLoan {
+            XUntypedBuffer& home;
+            XUntypedBuffer& ws;
+            detail::XCtl* ctl;
+            std::uint64_t version = 0;
+            std::uint64_t epoch;
+            bool open = true;
+            UpdateLoan(XUntypedBuffer& h, XUntypedBuffer& w) noexcept
+                : home(h), ws(w), ctl(h.update_lend()), epoch(h.epoch()) {
+                if (!ctl) {
+                    open = false;
+                    return;
+                }
+                version = ctl->version;
+                ws.pin_open_bare();
+            }
+            UpdateLoan(const UpdateLoan&) = delete;
+            UpdateLoan& operator=(const UpdateLoan&) = delete;
+            bool end() noexcept {
+                open = false;
+                (void)ws.pin_close_bare();
+                return home.update_return(ctl, version, epoch);
+            }
+            ~UpdateLoan() {
+                if (open) (void)end();
+            }
+        };
+        // The thread's workspace for the next nesting depth, `depth` its
+        // counter (raised); null past update_workspace_depths or without the
+        // cache.
+        static XUntypedBuffer* update_workspace_cache(std::uint32_t*& depth) noexcept;
+        template <class, class> friend struct detail::UpdateSlot;
+
+        // update's commit (f done, nothing failed): a workspace over the
+        // maximum is relayouted (with slack when that fits, else without);
+        // still over, capacity_exceeded with the size it needs. Then
+        // update_commit writes it here.
+        template <typename U>
+        XUpdateResult update_commit_from(XUntypedBuffer& ws) noexcept {
+            const size_type maximum = this->maximum_capacity();
+            bool compacted = false;
+            if (ws.update_used() > maximum) [[unlikely]] {
+                const size_type size = ws.update_compact<U>(maximum);
+                if (size == 0 || size > maximum)
+                    return XUpdateResult(XErrc::capacity_exceeded, size != 0 ? size : ws.update_used());
+                compacted = true;
+            }
+            const XErrc room = this->update_commit(ws, compacted);
+            if (room != XErrc::ok) [[unlikely]] return XUpdateResult(room);
+            return XUpdateResult();
+        }
+        // This workspace as save_compact's image (relayout<T>()'s, with slack
+        // when that fits `maximum`, else without): the image's size, 0 when
+        // there is none (no verified root of U, or past the format limit). An
+        // image over `maximum` is measured only.
+        template <typename U>
+        size_type update_compact(size_type maximum) noexcept {
+            if constexpr (has_schema_name_v<U> && detail::compact_direct_supported<U>()) {
+                if (!this->template root_is<U>()) return 0;
+                std::string own;
+                std::string* scratch = detail::relayout_thread_scratch();
+                if (!scratch) scratch = &own;
+                size_type size = 0;
+                XBUFFER_TRY {
+                    if (!write_relayout_image<U>(*scratch, detail::relayout_slack_div) || scratch->size() > maximum)
+                        if (!write_relayout_image<U>(*scratch, 0)) scratch->clear();
+                    size = static_cast<size_type>(scratch->size());
+                    if (size != 0 && size <= maximum && size < this->update_used() &&
+                        !this->relayout_in_place(scratch->data(), size))
+                        size = 0;
+                } XBUFFER_CATCH(...) {
+                    size = 0;
+                }
+                if (scratch->capacity() > detail::relayout_scratch_keep_max) std::string().swap(*scratch);
+                return size;
+            } else {
+                (void)maximum;
+                return 0;
+            }
         }
 
     public:
@@ -1651,6 +1819,96 @@ namespace xbuffer {
                   "XUntypedBuffer grew: put the new field into XBufferCore's padding");
 
     namespace detail {
+        // The workspace of one update: the thread's for its nesting depth
+        // (XUntypedBuffer::update_workspace_cache), or one of its own past
+        // those depths or without XBUFFER_THREAD_CACHES. It holds a copy of
+        // the home's content once open() returns it. (A template on the root
+        // type only so that it is made where the buffer class is complete.)
+        template <class Buffer, class Root>
+        struct UpdateSlot {
+            Buffer* ws = nullptr;
+            std::uint32_t* depth = nullptr;  // the thread's depth counter, when its workspace is used
+            Buffer own;
+            XErrc failure = XErrc::ok;
+            UpdateSlot() = default;
+            UpdateSlot(const UpdateSlot&) = delete;
+            UpdateSlot& operator=(const UpdateSlot&) = delete;
+            Buffer* open(std::size_t reservation, const Buffer& home) noexcept {
+                using size_type = typename Buffer::size_type;
+                ws = Buffer::update_workspace_cache(depth);
+                if (!ws) ws = &own;
+                if (ws->get_size() == 0 || ws->maximum_capacity() < reservation) {
+                    Buffer fresh;
+                    const typename Buffer::MaximumCapacity cap{static_cast<size_type>(reservation),
+                                                               XGrowPolicy::Automatic, {}, XStorage::Pinned};
+                    const XStatus made = try_v([&]() -> vstatus {
+                        return fresh.init_fresh_v(static_cast<size_type>(reservation < 4096 ? reservation : 4096), cap);
+                    });
+                    if (!made) {
+                        failure = made.code();
+                        return nullptr;
+                    }
+                    *ws = std::move(fresh);
+                }
+                if (!ws->update_take(home)) {
+                    failure = XErrc::out_of_storage;
+                    return nullptr;
+                }
+                return ws;
+            }
+            ~UpdateSlot() {
+                if (ws && failure == XErrc::ok) ws->update_release();
+                if (depth) --*depth;
+            }
+        };
+#if XBUFFER_THREAD_CACHES
+        // update()'s workspaces, one per nesting depth; deeper updates use
+        // their own. The trivial flag outlives the cache, so an update from a
+        // later thread_local destructor uses its own.
+        inline constexpr std::uint32_t update_workspace_depths = 4;
+        inline bool& update_workspaces_available() noexcept {
+            static thread_local bool available = true;
+            return available;
+        }
+        struct UpdateWorkspaces {
+            std::uint32_t depth = 0;
+            XUntypedBuffer ws[update_workspace_depths];
+            ~UpdateWorkspaces() { update_workspaces_available() = false; }
+        };
+        inline UpdateWorkspaces* update_thread_workspaces() noexcept {
+            if (!update_workspaces_available()) return nullptr;
+            static thread_local UpdateWorkspaces cache;
+            return &cache;
+        }
+#endif
+    } // namespace detail
+
+    inline XUntypedBuffer* XUntypedBuffer::update_workspace_cache(std::uint32_t*& depth) noexcept {
+#if XBUFFER_THREAD_CACHES
+        detail::UpdateWorkspaces* const cache = detail::update_thread_workspaces();
+        if (!cache || cache->depth >= detail::update_workspace_depths) return nullptr;
+        depth = &cache->depth;
+        return &cache->ws[cache->depth++];
+#else
+        (void)depth;
+        return nullptr;
+#endif
+    }
+
+    /// Experimental: inside update()'s f, in a build without exceptions, true
+    /// once an operation failed (it had no effect, and the update will fail).
+    inline bool update_failed() noexcept { return detail::soft_fail_failed(); }
+    /// Experimental: gives back this thread's update() workspaces (their
+    /// storage is kept between updates). Does nothing inside an update.
+    inline void trim_update_workspaces() noexcept {
+#if XBUFFER_THREAD_CACHES
+        detail::UpdateWorkspaces* const cache = detail::update_thread_workspaces();
+        if (!cache || cache->depth != 0) return;
+        for (XUntypedBuffer& ws : cache->ws) ws = XUntypedBuffer();
+#endif
+    }
+
+    namespace detail {
         // A root key's relayout (XBufferCore::relayout_for_room): relayout<T>()
         // of the buffer, as a code. Every XBufferCore that binds a root is an
         // XUntypedBuffer. A type relayout<T>() does not take (no schema name, or
@@ -1772,6 +2030,11 @@ namespace xbuffer {
         bool edit(F&& f, size_type expected_growth = 0) { return XUntypedBuffer::edit<T>(std::forward<F>(f), expected_growth); }
         template <typename F>
         decltype(auto) read(F&& f) { return XUntypedBuffer::read<T>(std::forward<F>(f)); }
+        /// Experimental: a change that takes effect whole or not at all, which
+        /// can grow past the storage and, relayouted, up to the maximum
+        /// (XUntypedBuffer::update; docs/USER_GUIDE.md).
+        template <typename F>
+        [[nodiscard]] XUpdateResult update(F&& f) { return XUntypedBuffer::update<T>(std::forward<F>(f)); }
         /// Empties the buffer and makes a new root; a proxy of it (proxies
         /// of the old content become stale).
         XRef<T> reset() {

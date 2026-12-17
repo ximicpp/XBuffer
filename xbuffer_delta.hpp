@@ -2503,7 +2503,12 @@ namespace xbuffer {
                                                                 std::size_t bytes) noexcept {
                 const std::uint64_t used = core.arena()->used_end, size = core.get_size();
                 if (bytes == 0) return;
-                if (at < payload_begin || at > size || bytes > size - at) return log.lose();
+                if (at < payload_begin || at > size || bytes > size - at) {
+                    // Lent to an update: f's argument lives in a workspace;
+                    // the commit touches what changed.
+                    if (core.lent()) return;
+                    return log.lose();
+                }
                 if (at < used) log.add(static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(used - at));
             }
             static void touch(XUntypedBuffer& xbuf, const void* p, std::size_t bytes) noexcept {

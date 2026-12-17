@@ -3530,6 +3530,184 @@ namespace xbuffer {
         void note_delta_applied() noexcept { follow_epoch_ = relayout_epoch_tag(m_epoch); }
         bool follows_delta() const noexcept { return follow_epoch_ == relayout_epoch_tag(m_epoch); }
 
+        // ---- update(f) (xbuffer_buffer.hpp): the buffer lent to an update,
+        // the workspace's copy of it, the commit.
+
+        // Lends this buffer to an update while f runs: a counted pin scope
+        // (edit, relayout, a move and a nested update refuse) and an odd block
+        // version (its proxies resolve to nothing; a proxy made meanwhile is
+        // stale until the loan ends). Null: no block could be made.
+        detail::XCtl* update_lend() noexcept {
+            if (!pin_enter()) return nullptr;
+            ctl_->version |= 1u;
+            return ctl_;
+        }
+        // While lent: edit's entry and a proxy's failure record borrowed, and
+        // touch() of an address outside the payload (f's workspace) is
+        // ignored. A live buffer's block is odd only while lent.
+        static bool lent(const detail::XCtl* ctl) noexcept { return (ctl->version & 1u) && ctl->core != nullptr; }
+        // The used bytes (used_end, at most the storage's size).
+        size_type update_used() const noexcept { return used_end_clamped(); }
+        bool lent() const noexcept { return ctl_ && (ctl_->version & 1u); }
+        // Ends the loan update_lend made (block version `version`, epoch
+        // `epoch`). True when nothing used the buffer meanwhile: the same
+        // owner, version and epoch, and no failure recorded on it. Otherwise
+        // the loan ends all the same; a failure recorded meanwhile is dropped
+        // (the update reports borrowed), and a lineage ended meanwhile (a reset
+        // or reload in f) gets an even version. f must not destroy the buffer.
+        bool update_return(detail::XCtl* ctl, std::uint64_t version, std::uint64_t epoch) noexcept {
+            if (ctl->core == nullptr) return false;
+            bool clean = ctl->core == this && m_epoch == epoch;
+            if (ctl->version == version) {
+                ctl->version = version - 1u;
+            } else {
+                clean = false;
+                if (ctl->version & 1u) ctl->birth = ++ctl->version;
+            }
+            if (ctl->sticky != XErrc::ok) {
+                ctl->sticky = XErrc::ok;
+                clean = false;
+            }
+            pin_exit(ctl);
+            return clean;
+        }
+
+        // This workspace takes `home`'s content: its used bytes, root key,
+        // typed access, free state and spare watch. What the old content (of
+        // another buffer) left past them is cleared: blocks f takes from the
+        // tail hold zeros, as in the home, so no byte of one buffer reaches
+        // another's image. False: the storage failed (nothing usable).
+        bool update_take(const XBufferCore& home) noexcept {
+            const size_type used = home.used_end_clamped();
+            const size_type dirty = tail_clean_from();
+            if (used > buffer_.size() && !buffer_.grow_to(used)) return false;
+            if (!buffer_.overwrite_in_place(home.buffer_.data(), used)) return false;
+            advance_epoch();
+            clear_error();
+            if (dirty > used) std::memset(buffer_.data() + used, 0, dirty - used);
+            forget_reset_dirt();
+            send_flags_.free_table_lost = home.send_flags_.free_table_lost;
+            typed_root_access_allowed_ = home.typed_root_access_allowed_;
+            root_key_ = home.root_key_;
+            drop_spare_watch();
+            if (home.send_flags_.spare_watch) [[unlikely]] copy_spare_watch(home);
+            return true;
+        }
+        // The workspace after f, committed or not: builds without NDEBUG fill
+        // its payload with 0xDB, so a pointer kept from f reads garbage. The
+        // next update_take covers those bytes.
+        void update_release() noexcept {
+#if !defined(NDEBUG)
+            const size_type used = used_end_clamped();
+            if (used > root_at) std::memset(buffer_.data() + root_at, 0xDB, used - root_at);
+#endif
+        }
+
+        // The commit: workspace `ws`'s image (its used bytes at most this
+        // buffer's maximum) replaces this content in place. Room comes first
+        // (the buffer may move, as grow() moves it); when it cannot be had,
+        // that code, nothing changed. Then, with a touch log that describes
+        // the content, only the 8-byte words that differ are written and
+        // touched (payload words from offset 40, runs closer than 56 bytes
+        // joined; the in-band free state at 32 as the allocator logs it);
+        // otherwise one copy. Bytes past the new used_end are remembered as a
+        // reset's. `compacted`: ws was relayouted, so this is a relayout here
+        // too (block version and epoch advance, the spare watch goes, the
+        // relayout mark is the new size). Outside pin scopes only.
+        XErrc update_commit(const XBufferCore& ws, bool compacted) noexcept {
+            const size_type used = ws.used_end_clamped();
+            const size_type old_used = used_end_clamped();
+            if (used > old_used) {
+                const XErrc room = make_room(used - old_used);
+                if (room != XErrc::ok) return room;
+            }
+            char* const dst = buffer_.data();
+            const char* const src = ws.buffer_.data();
+            detail::DeltaTouchLog* const log = touch_log_.get();
+            if (!compacted && log && log->epoch == m_epoch && !log->lost) [[unlikely]] {
+                update_commit_diff(*log, dst, src, used, old_used);
+            } else {
+                std::memcpy(dst, src, used);
+            }
+            if (old_used > used) {
+                if constexpr (detail::scrub_reset) {
+                    std::memset(dst + used, 0, old_used - used);
+                } else if (old_used > packed_.reset_dirty_end) {
+                    packed_.reset_dirty_end = static_cast<std::uint32_t>(old_used);
+                }
+            }
+            send_flags_.free_table_lost = ws.send_flags_.free_table_lost;
+            if (compacted) {
+                if (ctl_) ctl_->version += 2;
+                advance_epoch();
+                drop_spare_watch();
+                set_relayout_mark(used);
+            } else if (ws.send_flags_.spare_watch || send_flags_.spare_watch) [[unlikely]] {
+                drop_spare_watch();
+                copy_spare_watch(ws);
+            }
+            return XErrc::ok;
+        }
+
+    private:
+        // update_commit's word compare: [24, 32) (used_end, the extent count)
+        // copied, the delta header carries them; [32, 40) copied and logged
+        // when changed; payload words that differ written and touched; the
+        // new bytes [old_used, used) copied whole, their nonzero words
+        // touched (a receiver's bytes past its used_end are zero).
+        XBUFFER_DETAIL_NOINLINE static void update_commit_diff(detail::DeltaTouchLog& log, char* dst, const char* src,
+                                                               size_type used, size_type old_used) noexcept {
+            std::memcpy(dst + 24, src + 24, 8);
+            if (std::memcmp(dst + inband_dir_at, src + inband_dir_at, 8) != 0) {
+                std::memcpy(dst + inband_dir_at, src + inband_dir_at, 8);
+                log.add(static_cast<std::uint32_t>(inband_dir_at), 8u);
+            }
+            const size_type common = used < old_used ? used : old_used;
+            size_type run_at = 0, run_end = 0;  // the pending run [run_at, run_end); 0: none
+            const auto flush = [&] {
+                if (run_end != 0) log.add(static_cast<std::uint32_t>(run_at), static_cast<std::uint32_t>(run_end - run_at));
+            };
+            const auto mark = [&](size_type at) {
+                if (run_end != 0 && at - run_end <= 56u) {
+                    run_end = at + 8u;
+                } else {
+                    flush();
+                    run_at = at;
+                    run_end = at + 8u;
+                }
+            };
+            size_type at = root_at;
+            for (; at + 256u <= common; at += 256u) {
+                if (std::memcmp(dst + at, src + at, 256u) == 0) [[likely]] continue;
+                for (size_type b = at; b < at + 256u; b += 8u) {
+                    std::uint64_t now, next;
+                    std::memcpy(&now, dst + b, 8);
+                    std::memcpy(&next, src + b, 8);
+                    if (now == next) continue;
+                    std::memcpy(dst + b, &next, 8);
+                    mark(b);
+                }
+            }
+            for (; at < common; at += 8u) {
+                const size_type n = common - at < 8u ? common - at : 8u;
+                if (std::memcmp(dst + at, src + at, n) == 0) continue;
+                std::memcpy(dst + at, src + at, n);
+                mark(at);
+            }
+            if (used > common) {
+                std::memcpy(dst + common, src + common, used - common);
+                for (at = common; at < used; at += 8u) {
+                    std::uint64_t word = 0;
+                    std::memcpy(&word, src + at, used - at < 8u ? used - at : 8u);
+                    if (word != 0) mark(at);
+                }
+            }
+            if (run_end > used) run_end = used;
+            flush();
+        }
+
+    protected:
+
     private:
         // The watched heads (at most spare_watch_slots), by payload offset.
         struct SpareList {

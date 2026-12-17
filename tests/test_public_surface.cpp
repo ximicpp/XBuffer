@@ -2,9 +2,9 @@
 // Compile time only (C++20 requires-expressions):
 //   - every member of the public list exists on XBuffer<T>, with the documented
 //     result types;
-//   - the storage-tuning group, the viewport publisher additions and the
-//     compact wires into caller storage (all experimental) exist as their
-//     own groups;
+//   - the storage-tuning group, the viewport publisher additions, the
+//     compact wires into caller storage and update() (all experimental)
+//     exist as their own groups;
 //   - low-level names of XUntypedBuffer / XBufferCore are not reachable on
 //     XBuffer<T> (each is checked on XUntypedBuffer too, so a misspelt name
 //     cannot pass as "absent");
@@ -219,6 +219,23 @@ static_assert(requires(B& b, U& u, std::string& out, std::span<char> span, Surfa
     { u.save_compact_at<SurfaceRoot>(out, std::size_t{}) } -> std::same_as<std::size_t>;
     { u.try_save_compact_at<SurfaceRoot>(out, std::size_t{}) } -> std::same_as<XResult<std::size_t>>;
 });
+
+// ---- update() (experimental, its own group) -----------------------------------------------------
+// A change that takes effect whole or not at all; f returns void or bool.
+static_assert(requires(B& b, U& u) {
+    { b.update([](SurfaceRoot&) {}) } -> std::same_as<XUpdateResult>;
+    { b.update([](SurfaceRoot&) { return true; }) } -> std::same_as<XUpdateResult>;
+    { u.update<SurfaceRoot>([](SurfaceRoot&) {}) } -> std::same_as<XUpdateResult>;
+    { update_failed() } noexcept -> std::same_as<bool>;
+    { trim_update_workspaces() } noexcept -> std::same_as<void>;
+});
+static_assert(requires(const XUpdateResult& r) {
+    { r.code() } -> std::same_as<XErrc>;
+    { r.needed_bytes() } -> std::convertible_to<std::size_t>;
+    { r.error() } -> std::same_as<XError>;
+    { static_cast<bool>(r) } -> std::same_as<bool>;
+});
+static_assert(std::is_convertible_v<XUpdateResult, XStatus>);
 
 // ---- No conversion to the low-level classes ------------------------------------------------------
 static_assert(!std::is_convertible_v<B&, U&>);

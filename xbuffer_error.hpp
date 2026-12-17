@@ -49,6 +49,7 @@ enum class XErrc : std::uint16_t {
     borrowed = 100,                // the buffer would move while a pin scope (read/edit) is open
     stale = 101,                   // a proxy of a buffer that is gone or whose content was replaced
     out_of_range = 102,            // a write through a proxy that names no element (index or key)
+    aborted = 103,                 // update(f): f returned false (nothing changed)
     unspecified = 255,
 };
 
@@ -80,6 +81,7 @@ inline const char* to_string(XErrc code) noexcept {
         case XErrc::borrowed: return "borrowed";
         case XErrc::stale: return "stale";
         case XErrc::out_of_range: return "out_of_range";
+        case XErrc::aborted: return "aborted";
         case XErrc::unspecified: return "unspecified";
     }
     return "unknown";
@@ -509,6 +511,46 @@ private:
     bool has_error_;
 };
 using XStatus = XResult<void>;
+
+// The result of update(f) (experimental, docs/USER_GUIDE.md): ok when f's
+// changes were committed; otherwise the code, and the buffer is as it was.
+// Converts to XStatus.
+class [[nodiscard]] XUpdateResult {
+public:
+    XUpdateResult() noexcept = default;
+    explicit XUpdateResult(XErrc code, std::size_t needed = 0) noexcept : code_(code), needed_(needed) {}
+
+    explicit operator bool() const noexcept { return code_ == XErrc::ok; }
+    bool has_value() const noexcept { return code_ == XErrc::ok; }
+    XErrc code() const noexcept { return code_; }
+    // With capacity_exceeded: the bytes the content needs. Exact (the size of
+    // the compacted image) when the commit found the content over the
+    // maximum; a lower bound (the workspace's reservation) when f ran out of
+    // the update's workspace. 0 otherwise.
+    std::size_t needed_bytes() const noexcept { return needed_; }
+    // The code with a message (an empty XError when ok).
+    XError error() const {
+        if (code_ == XErrc::ok) return XError{};
+        std::string message = "update(f): ";
+        switch (code_) {
+            case XErrc::aborted: message += "f returned false"; break;
+            case XErrc::borrowed:
+                message += "the buffer is in a pin scope or another update, or was used by f other than through f's argument";
+                break;
+            case XErrc::capacity_exceeded:
+                message += "the content needs at least " + std::to_string(needed_) + " bytes, more than the maximum capacity";
+                break;
+            default: message += to_string(code_); break;
+        }
+        message += "; nothing changed";
+        return XError{code_, std::move(message)};
+    }
+    operator XStatus() const { return code_ == XErrc::ok ? XStatus() : XStatus(error()); }
+
+private:
+    XErrc code_ = XErrc::ok;
+    std::size_t needed_ = 0;
+};
 
 namespace detail {
 // Receive-path status. With exceptions every failure throws and a function
