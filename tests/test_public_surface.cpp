@@ -221,7 +221,8 @@ static_assert(requires(B& b, U& u, std::string& out, std::span<char> span, Surfa
 });
 
 // ---- update() (experimental, its own group) -----------------------------------------------------
-// A change that takes effect whole or not at all; f returns void or bool.
+// A change that takes effect whole or not at all, on one buffer or two; f
+// returns void or bool.
 static_assert(requires(B& b, U& u) {
     { b.update([](SurfaceRoot&) {}) } -> std::same_as<XUpdateResult>;
     { b.update([](SurfaceRoot&) { return true; }) } -> std::same_as<XUpdateResult>;
@@ -230,9 +231,15 @@ static_assert(requires(B& b, U& u) {
     { update_failed() } noexcept -> std::same_as<bool>;
     { trim_update_workspaces() } noexcept -> std::same_as<void>;
 });
+static_assert(requires(B& a, B& b) {
+    { update(a, b, [](SurfaceRoot&, SurfaceRoot&) {}) } -> std::same_as<XUpdateResult>;
+    { update(a, b, [](SurfaceRoot&, SurfaceRoot&) { return true; }) } -> std::same_as<XUpdateResult>;
+});
 static_assert(requires(const XUpdateResult& r) {
     { r.code() } -> std::same_as<XErrc>;
     { r.needed_bytes() } -> std::convertible_to<std::size_t>;
+    { r.which() } -> std::convertible_to<std::size_t>;
+    { XUpdateResult::npos } -> std::convertible_to<std::size_t>;
     { r.error() } -> std::same_as<XError>;
     { static_cast<bool>(r) } -> std::same_as<bool>;
 });

@@ -11,11 +11,18 @@
 //     until a commit had to relayout (the maximum was reached);
 //   - two receivers, of a touches baseline and of a copy baseline with
 //     touched_only, hold the buffer's bytes after every round.
+// Two-object rounds (update(a, b, f), bit 0x40 of byte 0): f runs a script on
+// each; a mode also uses a or b inside f, or arms a storage failure that
+// lands wherever the update next needs storage (a workspace, f, either
+// buffer's room). Either both commit, each as its own reference edit gives
+// it, or both keep their bytes; a failure names the buffer it is about.
 //
 // Input: byte 0 picks the storage (default, Automatic, relocating, pinned
 // slot, virtual memory, fitted), the maximum (16 KiB, 64 KiB, 1 MiB) and whether the
 // buffer keeps a touch log; then rounds of a mode byte, an operation count
 // and the operations, each read from the bytes that are left (0 past the end).
+// With bit 0x40, byte 1 picks b's storage and maximum the same way, and a
+// round has a mode byte, two counts, then a's and b's operations.
 //
 // Built as fuzz_update (libFuzzer) and as fuzz_update_replay
 // (replay_main.cpp, any compiler; regressions/update/).
@@ -189,9 +196,118 @@ Buffer make(int storage, std::size_t maximum) {
     }
 }
 
+const std::size_t maxima[3] = {std::size_t(16) << 10, std::size_t(64) << 10, std::size_t(1) << 20};
+
+// update(a, b, f) rounds.
+void run_pair(std::uint8_t first, Bytes in) {
+    const std::uint8_t second = in.u8();
+    const std::size_t big = std::size_t(64) << 20;
+    const bool tracked = (first & 0x80) != 0;
+    Buffer a = make(first % 6, maxima[(first / 6) % 3]);
+    Buffer b = make(second % 6, maxima[(second / 6) % 3]);
+    const std::size_t max_a = a.raw().maximum_capacity(), max_b = b.raw().maximum_capacity();
+    Buffer ref_a = Buffer::create(4096, xo::maximum_capacity(big).with_growth(xo::XGrowPolicy::Automatic));
+    Buffer ref_b = Buffer::create(4096, xo::maximum_capacity(big).with_growth(xo::XGrowPolicy::Automatic));
+    xo::XDeltaBaseline touches_base(xo::XDeltaRecord::touches), copy_base;
+    xo::XDeltaOptions touched;
+    touched.touched_only = true;
+    Buffer held_a = Buffer::create(4096, xo::maximum_capacity(big));
+    Buffer held_b = Buffer::create(4096, xo::maximum_capacity(big));
+    xo::XDeltaCursor ca, cb;
+    xo::XReceiver<xo::XLink::from_server> rx(xo::maximum_capacity(big));
+    std::string d;
+    const auto follow = [&] {
+        if (!tracked) return;
+        a.save_delta_into(d, touches_base);
+        if (!d.empty() && !rx.apply_delta(held_a, d, ca)) fail("pair: a touches delta was rejected");
+        b.save_delta_into(d, copy_base, touched);
+        if (!d.empty() && !rx.apply_delta(held_b, d, cb)) fail("pair: a copy delta was rejected");
+        if (image(held_a) != image(a) || image(held_b) != image(b)) fail("pair: a receiver differs");
+    };
+    follow();
+    auto proxy_a = a.root();
+    auto proxy_b = b.root();
+    bool same_a = true, same_b = true;
+    const auto same_bytes = [](bool& same, Buffer& home, Buffer& ref) {
+        if (!same) return;
+        if (home.raw().arena()->used_end < ref.raw().arena()->used_end) same = false;  // relayouted at the maximum
+        else if (image(home) != image(ref)) fail("pair: the committed bytes differ from the reference before any relayout");
+    };
+    for (int round = 0; round < 24 && in.n != 0; ++round) {
+        const std::uint8_t mode = in.u8();
+        const std::size_t ops_a = 1 + in.u8() % 12, ops_b = 1 + in.u8() % 12;
+        const Bytes in_a = in.take(ops_a * 3), in_b = in.take(ops_b * 3);
+        const std::string before_a = image(a), before_b = image(b);
+        // 0 abort, 1 throw, 2 edit in f, 3 proxy write in f, 4 a storage
+        // failure armed, else keep; bit 3 picks b for 2 and 3.
+        const int kind = mode % 8;
+        const bool on_b = (mode & 8) != 0;
+        int stop_at = -1;
+#if !XBUFFER_NO_EXCEPTIONS
+        if (kind == 1) stop_at = static_cast<int>(mode / 16 % ops_b);
+#endif
+        if (kind == 4) {
+            static const xo::detail::VmOperation armed[3] = {
+                xo::detail::VmOperation::Reserve, xo::detail::VmOperation::Enable, xo::detail::VmOperation::Prepare};
+            xo::detail::fail_next_vm_operation(armed[mode / 16 % 3]);
+        }
+        xo::XUpdateResult r(xo::XErrc::unspecified);
+        bool threw = false;
+#if !XBUFFER_NO_EXCEPTIONS
+        try {
+#endif
+            r = xo::update(a, b, [&](Player& p, Player& q) {
+                script(p, in_a, ops_a, max_a, -1);
+                script(q, in_b, ops_b, max_b, stop_at);
+                if (kind == 2 && (on_b ? b : a).edit([](Player& x) { x.gold = 1; })) fail("pair: edit entered a lent buffer");
+                if (kind == 3) (on_b ? proxy_b : proxy_a).gold() = 5;
+                return kind != 0;
+            });
+#if !XBUFFER_NO_EXCEPTIONS
+        } catch (const Thrown&) {
+            threw = true;
+        }
+#endif
+        xo::detail::clear_vm_failures();
+        if (a.raw().pinned() || b.raw().pinned()) fail("pair: left pinned");
+        if (!a.ok() || !b.ok()) fail("pair: a failure was left recorded");
+        if (threw || !r) {
+            if (image(a) != before_a || image(b) != before_b) fail("pair: a round that did not commit changed a buffer");
+            if (!threw) {
+                const xo::XErrc code = r.code();
+                const std::size_t which = r.which();
+                const bool expected = code == xo::XErrc::aborted || code == xo::XErrc::capacity_exceeded ||
+                                      (code == xo::XErrc::borrowed && (kind == 2 || kind == 3)) ||
+                                      ((code == xo::XErrc::out_of_storage || code == xo::XErrc::host_allocation_failed) &&
+                                       kind == 4);
+                if (!expected) fail("pair: an unexpected code");
+                if (code == xo::XErrc::borrowed && which != (on_b ? 1u : 0u)) fail("pair: borrowed names the wrong buffer");
+                if (code == xo::XErrc::aborted && which != xo::XUpdateResult::npos) fail("pair: aborted names a buffer");
+                if (code == xo::XErrc::capacity_exceeded && which != xo::XUpdateResult::npos &&
+                    r.needed_bytes() <= (which == 0 ? max_a : max_b))
+                    fail("pair: capacity_exceeded names no more than the maximum");
+                if (code == xo::XErrc::capacity_exceeded && which == xo::XUpdateResult::npos && r.needed_bytes() != 0)
+                    fail("pair: a failure in f names bytes");
+            }
+            follow();
+            continue;
+        }
+        if (kind == 0 || kind == 2 || kind == 3) fail("pair: a round that must not commit committed");
+        if (!ref_a.edit([&](Player& p) { script(p, in_a, ops_a, max_a, -1); })) fail("pair: the reference edit of a failed");
+        if (!ref_b.edit([&](Player& p) { script(p, in_b, ops_b, max_b, -1); })) fail("pair: the reference edit of b failed");
+        if (dump(a) != dump(ref_a) || dump(b) != dump(ref_b)) fail("pair: the committed content differs from the reference");
+        same_bytes(same_a, a, ref_a);
+        same_bytes(same_b, b, ref_b);
+        follow();
+    }
+}
+
 void run(Bytes in) {
     const std::uint8_t first = in.u8();
-    static const std::size_t maxima[3] = {std::size_t(16) << 10, std::size_t(64) << 10, std::size_t(1) << 20};
+    if (first & 0x40) {
+        run_pair(first, in);
+        return;
+    }
     const int storage = first % 6;
     const bool tracked = (first & 0x80) != 0;
     const std::size_t big = std::size_t(64) << 20;
@@ -284,16 +400,17 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     return 0;
 }
 
-// Seeds: random inputs of every storage, maximum and tracking choice.
+// Seeds: random inputs of every storage, maximum and tracking choice, one
+// object and two.
 extern "C" int XBufferFuzzWriteSeeds(const char* dir) {
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::create_directories(dir, ec);
     std::mt19937_64 rng(0x0bda7e);
-    for (int k = 0; k < 60; ++k) {
+    for (int k = 0; k < 120; ++k) {
         std::string input(64 + rng() % 1500, '\0');
         for (char& c : input) c = static_cast<char>(rng());
-        input[0] = static_cast<char>(k % 18 + (k & 1) * 0x80);
+        input[0] = static_cast<char>(k % 18 + (k & 1) * 0x80 + (k >= 60 ? 0x40 : 0));
         std::ofstream(fs::path(dir) / ("seed-" + std::to_string(k)), std::ios::binary) << input;
     }
     return 0;

@@ -3727,16 +3727,31 @@ namespace xbuffer {
         // too (block version and epoch advance, the spare watch goes, the
         // relayout mark is the new size). Outside pin scopes only.
         XErrc update_commit(const XBufferCore& ws, bool compacted) noexcept {
+            const XErrc room = update_prepare(ws, compacted);
+            if (room != XErrc::ok) [[unlikely]] return room;
+            update_write(ws, compacted);
+            return XErrc::ok;
+        }
+        // update_commit's first half, the only one that can fail: room for
+        // ws's used bytes (the buffer may move; its bytes stay the same).
+        XErrc update_prepare(const XBufferCore& ws, bool compacted) noexcept {
+            const size_type used = ws.used_end_clamped();
+            const size_type old_used = used_end_clamped();
+            if (used <= old_used) return XErrc::ok;
+            detail::DeltaTouchLog* const log = touch_log_.get();
+            const bool logged = !compacted && log && log->epoch == m_epoch && !log->lost;
+            const XErrc room = make_room(used - old_used);
+            if (room != XErrc::ok) return room;
+            // A move copied the bytes: the log still says what changed.
+            if (logged) log->epoch = m_epoch;
+            return XErrc::ok;
+        }
+        // update_commit's second half, after update_prepare: cannot fail.
+        void update_write(const XBufferCore& ws, bool compacted) noexcept {
             const size_type used = ws.used_end_clamped();
             const size_type old_used = used_end_clamped();
             detail::DeltaTouchLog* const log = touch_log_.get();
             const bool logged = !compacted && log && log->epoch == m_epoch && !log->lost;
-            if (used > old_used) {
-                const XErrc room = make_room(used - old_used);
-                if (room != XErrc::ok) return room;
-                // A move copied the bytes: the log still says what changed.
-                if (logged) log->epoch = m_epoch;
-            }
             char* const dst = buffer_.data();
             const char* const src = ws.buffer_.data();
             if (logged) [[unlikely]] {
@@ -3762,7 +3777,6 @@ namespace xbuffer {
                 drop_spare_watch();
                 copy_spare_watch(ws);
             }
-            return XErrc::ok;
         }
 
     private:

@@ -116,6 +116,7 @@ namespace xbuffer {
 
     namespace detail {
         template <class Buffer, class Root> struct UpdateSlot;
+        struct UpdateAccess;
     }
 
     class XUntypedBuffer : public XBufferCore {
@@ -676,17 +677,87 @@ namespace xbuffer {
         // update_commit writes it here.
         template <typename U>
         XUpdateResult update_commit_from(XUntypedBuffer& ws) noexcept {
-            const size_type maximum = this->maximum_capacity();
             bool compacted = false;
-            if (ws.update_used() > maximum) [[unlikely]] {
-                const size_type size = ws.update_compact<U>(maximum);
-                if (size == 0 || size > maximum)
-                    return XUpdateResult(XErrc::capacity_exceeded, size != 0 ? size : ws.update_used());
-                compacted = true;
+            if (ws.update_used() > this->maximum_capacity()) [[unlikely]] {
+                const size_type needed = update_fit<U>(ws, compacted);
+                if (needed != 0) return XUpdateResult(XErrc::capacity_exceeded, needed);
             }
             const XErrc room = this->update_commit(ws, compacted);
             if (room != XErrc::ok) [[unlikely]] return XUpdateResult(room);
             return XUpdateResult();
+        }
+        // A workspace over this buffer's maximum, relayouted (`compacted`)
+        // to fit: 0, or the bytes it needs when it still does not.
+        template <typename U>
+        XBUFFER_DETAIL_NOINLINE size_type update_fit(XUntypedBuffer& ws, bool& compacted) noexcept {
+            const size_type maximum = this->maximum_capacity();
+            if (ws.update_used() <= maximum) return 0;
+            const size_type size = ws.update_compact<U>(maximum);
+            if (size == 0 || size > maximum) return size != 0 ? size : ws.update_used();
+            compacted = true;
+            return 0;
+        }
+
+        // update(a, b, f) (detail::UpdateAccess): both contents copied to
+        // workspaces, f once on the two copies, then room made in both homes
+        // (relayouted to their maximums where needed) before either is
+        // written, so that the writes cannot fail: both commit or neither
+        // changes. A home whose room was made can have moved when the other's
+        // failed; its bytes are the same.
+        template <typename A, typename B, typename F>
+        static XUpdateResult update_two(XUntypedBuffer& a, XUntypedBuffer& b, F& f) {
+            using UA = std::remove_cv_t<A>;
+            using UB = std::remove_cv_t<B>;
+            using R = std::invoke_result_t<F&, UA&, UB&>;
+            static_assert(std::is_void_v<R> || std::is_same_v<R, bool>,
+                "update(a, b, f): f returns void, or bool (false aborts the update)");
+            constexpr std::size_t none = XUpdateResult::npos;
+            if (&a == &b) return XUpdateResult(XErrc::invalid_argument, 0, none);
+            if (!a.ok()) [[unlikely]] return XUpdateResult(a.error(), 0, 0);
+            if (!b.ok()) [[unlikely]] return XUpdateResult(b.error(), 0, 1);
+            if (a.pinned()) [[unlikely]] return XUpdateResult(XErrc::borrowed, 0, 0);
+            if (b.pinned()) [[unlikely]] return XUpdateResult(XErrc::borrowed, 0, 1);
+            UA* const root_a = a.find_verified_root_ptr<UA>();
+            if (!root_a) [[unlikely]] return XUpdateResult(XErrc::no_root, 0, 0);
+            UB* const root_b = b.find_verified_root_ptr<UB>();
+            if (!root_b) [[unlikely]] return XUpdateResult(XErrc::no_root, 0, 1);
+            const auto at_a = static_cast<std::size_t>(reinterpret_cast<char*>(root_a) - a.data());
+            const auto at_b = static_cast<std::size_t>(reinterpret_cast<char*>(root_b) - b.data());
+            detail::UpdateSlot<XUntypedBuffer, UA> slot_a;
+            XUntypedBuffer* const ws_a = slot_a.open(a.update_reservation(), a);
+            if (!ws_a) [[unlikely]] return XUpdateResult(slot_a.failure, 0, 0);
+            detail::UpdateSlot<XUntypedBuffer, UB> slot_b;
+            XUntypedBuffer* const ws_b = slot_b.open(b.update_reservation(), b);
+            if (!ws_b) [[unlikely]] return XUpdateResult(slot_b.failure, 0, 1);
+            UpdateLoan loan_a(a, *ws_a);
+            if (!loan_a.ctl) [[unlikely]] return XUpdateResult(XErrc::host_allocation_failed, 0, 0);
+            UpdateLoan loan_b(b, *ws_b);
+            if (!loan_b.ctl) [[unlikely]] return XUpdateResult(XErrc::host_allocation_failed, 0, 1);
+            bool keep = true;
+            UA& copy_a = *std::launder(reinterpret_cast<UA*>(ws_a->data() + at_a));
+            UB& copy_b = *std::launder(reinterpret_cast<UB*>(ws_b->data() + at_b));
+            const XErrc failed = detail::run_fail_soft([&] {
+                if constexpr (std::is_void_v<R>) f(copy_a, copy_b);
+                else keep = static_cast<bool>(f(copy_a, copy_b));
+            });
+            const bool kept_a = loan_a.end();
+            const bool kept_b = loan_b.end();
+            if (!kept_a) return XUpdateResult(XErrc::borrowed, 0, 0);
+            if (!kept_b) return XUpdateResult(XErrc::borrowed, 0, 1);
+            if (failed != XErrc::ok) return XUpdateResult(failed, 0, none);
+            if (!keep) return XUpdateResult(XErrc::aborted, 0, none);
+            bool compacted_a = false, compacted_b = false;
+            if (const size_type needed = a.update_fit<UA>(*ws_a, compacted_a); needed != 0)
+                return XUpdateResult(XErrc::capacity_exceeded, needed, 0);
+            if (const size_type needed = b.update_fit<UB>(*ws_b, compacted_b); needed != 0)
+                return XUpdateResult(XErrc::capacity_exceeded, needed, 1);
+            if (const XErrc room = a.update_prepare(*ws_a, compacted_a); room != XErrc::ok)
+                return XUpdateResult(room, 0, 0);
+            if (const XErrc room = b.update_prepare(*ws_b, compacted_b); room != XErrc::ok)
+                return XUpdateResult(room, 0, 1);
+            a.update_write(*ws_a, compacted_a);
+            b.update_write(*ws_b, compacted_b);
+            return XUpdateResult(XErrc::ok, 0, none);
         }
         // This workspace as save_compact's image (relayout<T>()'s, with slack
         // when that fits `maximum`, else without): the image's size, 0 when
@@ -1282,6 +1353,7 @@ namespace xbuffer {
         template <typename> friend class XBuffer;
         friend class XCompactor;
         friend struct detail::DeltaAccess;
+        friend struct detail::UpdateAccess;
         friend struct detail::ReceiverAccess;
 
     public:
@@ -2172,6 +2244,30 @@ namespace xbuffer {
         XUntypedBuffer& raw() noexcept { return *this; }
         const XUntypedBuffer& raw() const noexcept { return *this; }
     };
+
+    namespace detail {
+        struct UpdateAccess {
+            template <typename A, typename B, typename F>
+            static XUpdateResult two(XUntypedBuffer& a, XUntypedBuffer& b, F& f) {
+                return XUntypedBuffer::update_two<A, B>(a, b, f);
+            }
+        };
+    } // namespace detail
+
+    /// Experimental: update() on two buffers at once, whole or not at all:
+    /// f(A&, B&) runs once on copies of both contents (as update(f) does for
+    /// one), then room is made in both buffers before either is written, so
+    /// both commit or neither content changes (a buffer whose room was made
+    /// may have moved, as grow() moves it, when the other's failed). For
+    /// content that does not fit one object: move the rest into another
+    /// (a mailbox, a warehouse) in one change. The result is update(f)'s;
+    /// which() names the buffer a failure is about (0: a, 1: b; npos for
+    /// aborted and for failures inside f, with needed_bytes() 0). a and b
+    /// must be different buffers (invalid_argument).
+    template <typename A, typename B, typename F>
+    [[nodiscard]] XUpdateResult update(XBuffer<A>& a, XBuffer<B>& b, F&& f) {
+        return detail::UpdateAccess::two<A, B>(a.raw(), b.raw(), f);
+    }
 } // namespace xbuffer
 
 #endif // XBUFFER_BUFFER_HPP

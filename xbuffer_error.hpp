@@ -517,8 +517,14 @@ using XStatus = XResult<void>;
 // Converts to XStatus.
 class [[nodiscard]] XUpdateResult {
 public:
+    static constexpr std::size_t npos = static_cast<std::size_t>(-1);
+
     XUpdateResult() noexcept = default;
     explicit XUpdateResult(XErrc code, std::size_t needed = 0) noexcept : code_(code), needed_(needed) {}
+    // A two-object update's failure about buffer `which` (0: a, 1: b; npos: none named).
+    XUpdateResult(XErrc code, std::size_t needed, std::size_t which) noexcept
+        : code_(code), which_(which == npos ? std::uint8_t(0xFF) : static_cast<std::uint8_t>(which)), objects_(2),
+          needed_(needed) {}
 
     explicit operator bool() const noexcept { return code_ == XErrc::ok; }
     bool has_value() const noexcept { return code_ == XErrc::ok; }
@@ -528,17 +534,29 @@ public:
     // maximum; a lower bound (the workspace's reservation) when f ran out of
     // the update's workspace. 0 otherwise.
     std::size_t needed_bytes() const noexcept { return needed_; }
+    // The failed buffer's position: 0 for update(f); for update(a, b, f) 0
+    // (a) or 1 (b), or npos when no buffer can be named (aborted, or a
+    // failure inside f: f ran out of a workspace or a host allocation
+    // failed, needed_bytes() 0).
+    std::size_t which() const noexcept { return which_ == 0xFF ? npos : which_; }
     // The code with a message (an empty XError when ok).
     XError error() const {
         if (code_ == XErrc::ok) return XError{};
-        std::string message = "update(f): ";
+        std::string message = objects_ == 1 ? "update(f): " : "update(a, b, f): ";
+        if (objects_ != 1 && which_ != 0xFF) message += which_ == 0 ? "buffer a: " : "buffer b: ";
         switch (code_) {
             case XErrc::aborted: message += "f returned false"; break;
             case XErrc::borrowed:
                 message += "the buffer is in a pin scope or another update, or was used by f other than through f's argument";
                 break;
             case XErrc::capacity_exceeded:
-                message += "the content needs at least " + std::to_string(needed_) + " bytes, more than the maximum capacity";
+                if (needed_ != 0)
+                    message += "the content needs at least " + std::to_string(needed_) + " bytes, more than the maximum capacity";
+                else
+                    message += "f ran out of an update workspace";
+                break;
+            case XErrc::invalid_argument:
+                message += objects_ == 1 ? "invalid argument" : "a and b are the same buffer";
                 break;
             default: message += to_string(code_); break;
         }
@@ -549,6 +567,8 @@ public:
 
 private:
     XErrc code_ = XErrc::ok;
+    std::uint8_t which_ = 0;    // 0xFF: none named
+    std::uint8_t objects_ = 1;  // 2: update(a, b, f)
     std::size_t needed_ = 0;
 };
 

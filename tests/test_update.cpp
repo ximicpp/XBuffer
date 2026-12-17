@@ -20,6 +20,11 @@
 //     create(4096) and no estimate: aborts leave its bytes, commits equal an
 //     in-place edit on storage that never runs out, and receivers of both
 //     delta kinds follow it;
+//   - update(a, b, f): both commit or neither changes (abort, throw, either
+//     over its maximum, either used inside f, either's room failing after
+//     the other's was made, a recorded failure, the same buffer twice);
+//     which() names the buffer; overflow into a second object; random
+//     two-object scripts with storage failures armed;
 //   - the same paths with and without exceptions (this file builds as both).
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
@@ -658,6 +663,194 @@ void fuzz(int rounds) {
     std::printf("  fuzz rounds=%d committed=%d aborted=%d thrown=%d used=%u\n", rounds, committed, aborted, thrown,
                 used_of(home));
 }
+// update(a, b, f): every failure leaves both buffers' bytes.
+void two_objects() {
+    Buffer a = make(0), b = make(5);  // default and fitted, 64 KiB maxima
+    auto pa = a.root(), pb = b.root();
+    pa.name() = "player";
+    pa.items().resize(3);
+    pa.items()[1].note() = "sword";
+    pb.name() = "mailbox";
+    const auto unchanged = [&](const std::string& what, const std::string& ia, const std::string& ib) {
+        need(image_of(a) == ia && image_of(b) == ib, what + ": a buffer changed");
+        need(a.ok() && b.ok() && !a.raw().pinned() && !b.raw().pinned(), what + ": failed or pinned");
+    };
+    std::string ia = image_of(a), ib = image_of(b);
+
+    // Overflow transfer: the item leaves a and lands in b in one change.
+    xo::XUpdateResult r = xo::update(a, b, [](Player& p, Player& m) {
+        m.items.push_back(p.items[1]);
+        p.items.erase(p.items.begin() + 1);
+        p.gold -= 10;
+    });
+    need(bool(r) && r.which() == xo::XUpdateResult::npos, "two: transfer: " + r.error().message);
+    need(pa.items().size() == 2 && pa.gold() == -10 && pb.items().size() == 1 && pb.items()[0].note().copy() == "sword",
+         "two: transfer: wrong content");
+    ia = image_of(a), ib = image_of(b);
+
+    r = xo::update(a, b, [](Player& p, Player& m) {
+        p.gold = 1;
+        m.name = std::string(5000, 'm');
+        return false;
+    });
+    need(r.code() == xo::XErrc::aborted && r.which() == xo::XUpdateResult::npos, "two: abort");
+    need(r.error().message.rfind("update(a, b, f): ", 0) == 0, "two: abort message: " + r.error().message);
+    unchanged("two: abort", ia, ib);
+
+    for (int over = 0; over < 2; ++over) {
+        r = xo::update(a, b, [&](Player& p, Player& m) {
+            p.gold = 2;
+            m.gold = 2;
+            (over == 0 ? p : m).name = std::string(kMax + 3000, 'o');
+        });
+        need(r.code() == xo::XErrc::capacity_exceeded && r.which() == std::size_t(over) && r.needed_bytes() > kMax,
+             "two: over the maximum of " + std::to_string(over) + ": " + r.error().message);
+        need(r.error().message.find(over == 0 ? "buffer a" : "buffer b") != std::string::npos, "two: over: message");
+        unchanged("two: over the maximum", ia, ib);
+    }
+    for (int lent = 0; lent < 2; ++lent) {
+        r = xo::update(a, b, [&](Player& p, Player& m) {
+            p.gold = 3;
+            m.gold = 3;
+            (lent == 0 ? pa : pb).gold() = 4;
+        });
+        need(r.code() == xo::XErrc::borrowed && r.which() == std::size_t(lent), "two: a proxy write in f");
+        unchanged("two: a proxy write in f", ia, ib);
+    }
+    r = xo::update(a, a, [](Player&, Player&) {});
+    need(r.code() == xo::XErrc::invalid_argument && r.which() == xo::XUpdateResult::npos, "two: the same buffer twice");
+    pb.items()[100].id() = 1;  // out of range: recorded on b
+    r = xo::update(a, b, [](Player& p, Player&) { p.gold = 5; });
+    need(r.code() == xo::XErrc::out_of_range && r.which() == 1, "two: a recorded failure");
+    b.clear_error();
+    unchanged("two: a recorded failure", ia, ib);
+#if !XBUFFER_NO_EXCEPTIONS
+    bool thrown = false;
+    try {
+        (void)xo::update(a, b, [](Player& p, Player& m) {
+            p.gold = 6;
+            m.items.push_back(Item{});
+            throw std::runtime_error("from f");
+        });
+    } catch (const std::runtime_error&) {
+        thrown = true;
+    }
+    need(thrown, "two: the exception did not propagate");
+    unchanged("two: throw", ia, ib);
+#endif
+
+    // b's room fails after a's was made (a's virtual memory enables its
+    // pages; b, on a slot, cannot take the larger one): both keep their
+    // bytes; then the same change commits. f's growth happens in warm
+    // workspaces (a first run, aborted), so the armed failure meets the
+    // rooms. (A buffer can also move there and keep its bytes, as grow()
+    // moves it.)
+    Buffer c = make(4), v = Buffer::create(4096);  // v: a movable slot (default maximum)
+    need(v.raw().storage_kind() == xo::XStorageKind::MovableSlot, "two: v is not on a movable slot");
+    auto pc = c.root(), pv = v.root();
+    pc.name() = std::string(2000, 'c');
+    pv.name() = std::string(2000, 'v');
+    const auto grow_both = [](Player& p, Player& q) {
+        p.name = std::string(300000, 'C');
+        q.name = std::string(20000, 'V');  // past v's slot
+    };
+    need(xo::update(c, v, [&](Player& p, Player& q) { grow_both(p, q); return false; }).code() == xo::XErrc::aborted,
+         "two: warm-up");
+    const std::string ic = image_of(c), iv = image_of(v);
+    const std::size_t room_before = c.raw().get_size();
+    xo::detail::fail_next_vm_operation(xo::detail::VmOperation::Reserve);
+    r = xo::update(c, v, grow_both);
+    xo::detail::clear_vm_failures();
+    need(r.code() == xo::XErrc::out_of_storage && r.which() == 1,
+         "two: b's room failed: " + std::string(xo::to_string(r.code())) + " which " + std::to_string(r.which()));
+    need(image_of(c) == ic && image_of(v) == iv && c.ok() && v.ok(), "two: b's room failed: a buffer changed");
+    need(c.raw().get_size() > room_before, "two: b's room failed: a's room was not made first");
+    need(pc.name().size() == 2000 && pv.name().size() == 2000, "two: b's room failed: a proxy reads the wrong value");
+    r = xo::update(c, v, grow_both);
+    need(bool(r) && pc.name().size() == 300000 && pv.name().size() == 20000, "two: after the failure: " + r.error().message);
+
+    // Touches deltas of both follow, and a scalar change compares only its
+    // words.
+    xo::XDeltaBaseline ta(xo::XDeltaRecord::touches), tb(xo::XDeltaRecord::touches);
+    auto ha = Buffer::create(4096), hb = Buffer::create(4096);
+    xo::XDeltaCursor ka, kb;
+    xo::XReceiver<xo::XLink::from_server> rx(xo::maximum_capacity(std::size_t(64) << 20));
+    std::string d;
+    const auto follow = [&] {
+        a.save_delta_into(d, ta);
+        if (!d.empty()) need(bool(rx.apply_delta(ha, d, ka)), "two: a's delta rejected");
+        b.save_delta_into(d, tb);
+        if (!d.empty()) need(bool(rx.apply_delta(hb, d, kb)), "two: b's delta rejected");
+        need(image_of(ha) == image_of(a) && image_of(hb) == image_of(b), "two: a receiver differs");
+    };
+    follow();
+    need(bool(xo::update(a, b, [](Player& p, Player& m) {
+        m.items.push_back(p.items[0]);
+        p.items.erase(p.items.begin());
+    })), "two: second transfer");
+    follow();
+    need(bool(xo::update(a, b, [](Player& p, Player& m) { p.gold += 1; m.gold += 1; })), "two: scalar");
+    a.save_delta_into(d, ta);
+    need(!d.empty() && d.size() < 200, "two: a scalar change sent " + std::to_string(d.size()) + " bytes");
+    need(bool(rx.apply_delta(ha, d, ka)), "two: scalar delta rejected");
+    b.save_delta_into(d, tb);
+    need(bool(rx.apply_delta(hb, d, kb)), "two: scalar delta of b rejected");
+    need(image_of(ha) == image_of(a) && image_of(hb) == image_of(b), "two: a receiver differs after the scalar change");
+}
+
+// Random two-object scripts: aborts, throws, and storage failures armed
+// before the update leave both buffers' bytes; commits equal in-place edits.
+void fuzz_two(int rounds) {
+    Buffer a = Buffer::create(4096), b = Buffer::create(256, xo::fitted());
+    const auto big = xo::maximum_capacity(std::size_t(64) << 20).with_growth(xo::XGrowPolicy::Automatic);
+    Buffer ra = Buffer::create(4096, big), rb = Buffer::create(4096, big);
+    std::mt19937_64 rng(43);
+    int committed = 0, kept = 0, failed = 0;
+    static const xo::detail::VmOperation armed[3] = {xo::detail::VmOperation::Reserve, xo::detail::VmOperation::Enable,
+                                                     xo::detail::VmOperation::Prepare};
+    for (int i = 0; i < rounds; ++i) {
+        const std::string at = "fuzz two round " + std::to_string(i);
+        const std::uint64_t sa = rng(), sb = rng();
+        const int mode = static_cast<int>(rng() % 20);  // 0-1 abort, 2-3 throw, 4-6 a failure armed, the rest commit
+        const std::string ia = image_of(a), ib = image_of(b);
+        int stop_at = -1;
+#if !XBUFFER_NO_EXCEPTIONS
+        if (mode == 2 || mode == 3) stop_at = static_cast<int>(rng() % 6);
+#endif
+        if (mode >= 4 && mode <= 6) xo::detail::fail_next_vm_operation(armed[rng() % 3]);
+        xo::XUpdateResult r(xo::XErrc::unspecified);
+        bool threw = false;
+#if !XBUFFER_NO_EXCEPTIONS
+        try {
+#endif
+            r = xo::update(a, b, [&](Player& p, Player& q) {
+                script(p, sa, -1);
+                script(q, sb, stop_at);
+                return mode > 1;
+            });
+#if !XBUFFER_NO_EXCEPTIONS
+        } catch (const Thrown&) {
+            threw = true;
+        }
+#endif
+        xo::detail::clear_vm_failures();
+        need(a.ok() && b.ok() && !a.raw().pinned() && !b.raw().pinned(), at + ": failed or pinned");
+        if (threw || !r) {
+            need(image_of(a) == ia && image_of(b) == ib, at + ": a round that did not commit changed a buffer");
+            need(threw || r.code() == xo::XErrc::aborted || (mode >= 4 && mode <= 6),
+                 at + ": unexpected " + std::string(xo::to_string(r.code())));
+            (threw || r.code() == xo::XErrc::aborted) ? ++kept : ++failed;
+            continue;
+        }
+        ++committed;
+        need(ra.edit([&](Player& p) { script(p, sa, -1); }) && rb.edit([&](Player& p) { script(p, sb, -1); }),
+             at + ": a reference edit failed");
+        need(image_of(a) == image_of(ra) && image_of(b) == image_of(rb), at + ": a commit differs from an in-place edit");
+    }
+    need(committed > 0 && kept > 0 && failed > 0, "fuzz two: an outcome never happened");
+    std::printf("  fuzz two rounds=%d committed=%d kept=%d failed=%d used=%u/%u\n", rounds, committed, kept, failed,
+                used_of(a), used_of(b));
+}
 } // namespace
 
 int main() {
@@ -675,6 +868,8 @@ int main() {
     for (bool touches : {false, true})
         for (bool at_limit : {false, true}) deltas(touches, at_limit);
     fuzz(20000);
+    two_objects();
+    fuzz_two(10000);
     std::printf("test_update: OK\n");
     return 0;
 }
