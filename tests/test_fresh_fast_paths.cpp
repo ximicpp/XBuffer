@@ -340,10 +340,13 @@ void load_failures() {
         if (!entry_may_fail(entry)) continue;
         XUntypedBuffer out;
         XErrc code{};
-        // Over the maximum: the general path refuses it.
-        need(!load(entry, wire, XUntypedBuffer::maximum_capacity(wire.size() - 8), out, code) &&
-                 code == XErrc::capacity_exceeded,
-             "wire over the maximum refused");
+        // Over the maximum: the general path refuses it; the receiver (a
+        // trusted link, admit) raises its limit for the wire.
+        const bool over = load(entry, wire, XUntypedBuffer::maximum_capacity(wire.size() - 8), out, code);
+        if (entry == Entry::receiver)
+            need(over && out.maximum_capacity() >= wire.size(), "receiver: limit raised for a wire over it");
+        else
+            need(!over && code == XErrc::capacity_exceeded, "wire over the maximum refused");
         // Truncated and misaligned wires never pass the image compare.
         const std::string truncated = wire.substr(0, wire.size() - 8);
         need(!load(entry, truncated, cap, out, code) && code != XErrc::ok, "truncated wire refused");

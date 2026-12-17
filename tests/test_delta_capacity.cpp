@@ -3,9 +3,12 @@
 // it (pre-release fuzz 3.5.0, input tests/fuzz/regressions/delta_sync/
 // 509a8c24e3): the map of checked bytes is about a third of the announced
 // payload, and was allocated before the arena's growth was refused. Key and
-// non-key deltas, block and run frames, the full check and the trust tier
-// admit; the replica and the cursor are left as they were, and no single
-// allocation during the apply is larger than 1 MiB. Not in
+// non-key deltas, block and run frames, the full check; the replica and the
+// cursor are left as they were, and no single allocation during the apply is
+// larger than 1 MiB. The trust tier admit of a trusted link raises the
+// maximum and applies such a delta (XReceiver): nothing on the heap is sized
+// for it either, and when it fails (no address space for the payload) the
+// replica, the cursor and the maximum are as they were. Not in
 // NO_EXCEPTIONS_TESTS: the hook on operator new throws.
 #include <cstdint>
 #include <cstdlib>
@@ -128,6 +131,33 @@ void refused(const char* where, Buffer& rep, xo::XDeltaCursor& cur, const std::s
          std::string(where) + ": the refusal changed the replica or the cursor");
 }
 
+// The admit tier: the maximum is raised, the delta applies or (no address
+// space) is refused with nothing changed; nothing on the heap is sized for
+// the announced payload.
+template <class Apply>
+void raised(const char* where, Buffer& rep, xo::XDeltaCursor& cur, const std::string& d, std::size_t used, Apply&& apply) {
+    const std::string before(reinterpret_cast<const char*>(rep.raw().get_buffer().data()), rep.raw().get_buffer().size());
+    const auto version = cur.version();
+    const auto stream = cur.stream();
+    const auto maximum = rep.maximum_capacity();
+    host::largest = 0;
+    host::track = true;
+    const xo::XStatus r = apply(rep, d, cur);
+    host::track = false;
+    need(host::largest <= (std::size_t(1) << 20),
+         std::string(where) + ": allocated " + std::to_string(host::largest) + " bytes for the announced payload");
+    if (r) {
+        need(rep.maximum_capacity() >= used && rep.raw().arena()->used_end == used,
+             std::string(where) + ": accepted without the announced size");
+        return;
+    }
+    need(r.code() == xo::XErrc::capacity_exceeded || r.code() == xo::XErrc::out_of_storage,
+         std::string(where) + ": refused with " + r.error().message);
+    const std::string after(reinterpret_cast<const char*>(rep.raw().get_buffer().data()), rep.raw().get_buffer().size());
+    need(after == before && cur.version() == version && cur.stream() == stream && rep.maximum_capacity() == maximum,
+         std::string(where) + ": the refusal changed the replica, the cursor or the maximum");
+}
+
 xo::XStatus full(Buffer& rep, const std::string& d, xo::XDeltaCursor& cur) { return rep.raw().try_apply_delta_verified<dc::Root>(d, cur); }
 xo::XStatus admit(Buffer& rep, const std::string& d, xo::XDeltaCursor& cur) {
     static xo::XReceiver<xo::XLink::from_server> rx(xo::XUntypedBuffer::maximum_capacity(kReplicaCap));
@@ -142,12 +172,15 @@ void run(const char* name, xo::XStatus (*apply)(Buffer&, const std::string&, xo:
     std::string key;
     (void)src.save_delta_into(key, base);
 
+    const bool admits = apply == &admit;
     // A key delta: refused before the buffer is reinitialised.
     {
         Buffer rep{xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kReplicaCap))};
         xo::XDeltaCursor cur;
-        refused((std::string(name) + " key").c_str(), rep, cur, announce(key, kHuge), apply);
-        need(bool(apply(rep, key, cur)), std::string(name) + ": the good key delta after the refusal");
+        if (admits) raised((std::string(name) + " key").c_str(), rep, cur, announce(key, kHuge), kHuge, apply);
+        else refused((std::string(name) + " key").c_str(), rep, cur, announce(key, kHuge), apply);
+        xo::XDeltaCursor again;
+        need(bool(apply(rep, key, admits ? again : cur)), std::string(name) + ": the good key delta after the refusal");
     }
     // A delta after the key delta, as a payload growing past the capacity.
     {
@@ -161,9 +194,17 @@ void run(const char* name, xo::XStatus (*apply)(Buffer&, const std::string&, xo:
         std::string d;
         (void)src.save_delta_into(d, base);
         need((std::uint8_t(d[3]) & kFlagRuns) == (runs ? kFlagRuns : 0), std::string(name) + ": unexpected frame");
-        for (std::size_t used : {kHuge, kReplicaCap + 4096, std::size_t(0x7ffffff8)})
-            refused((std::string(name) + " delta used " + std::to_string(used)).c_str(), rep, cur,
-                    announce(d, used), apply);
+        for (std::size_t used : {kHuge, kReplicaCap + 4096, std::size_t(0x7ffffff8)}) {
+            const std::string where = std::string(name) + " delta used " + std::to_string(used);
+            if (!admits) {
+                refused(where.c_str(), rep, cur, announce(d, used), apply);
+                continue;
+            }
+            Buffer one{xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kReplicaCap))};
+            xo::XDeltaCursor one_cur;
+            need(bool(apply(one, key, one_cur)), where + ": key delta");
+            raised(where.c_str(), one, one_cur, announce(d, used), used, apply);
+        }
         need(bool(apply(rep, d, cur)), std::string(name) + ": the good delta after the refusals");
         need(rep.plain_root().items[3].vals.size() == src.plain_root().items[3].vals.size(), std::string(name) + ": replica differs");
         base.reset();

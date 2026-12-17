@@ -580,9 +580,15 @@ void check_admit(const std::string& w, const Oracle& o, Buffer* typed, const std
         compare_reload(*typed, target, "XReceiver admit");
         return;
     }
-    if (st && !o.ok && o.stage == Oracle::Stage::Header)
+    // A wire above the limit: a trusted link raises it (the oracle refuses
+    // it at the header, as load_verified with the limit does).
+    const bool above_limit = !o.ok && o.why == "declared size above limit";
+    if (st && !o.ok && o.stage == Oracle::Stage::Header && !above_limit)
         fail(id + ": admit accepted a wire the oracle rejects at the header (" + o.why + ")");
     if (!st) require_no_root(target, "XReceiver admit");
+    // The next case starts from the limit again, on storage with nothing to clear.
+    if (target.maximum_capacity() > kLimit)
+        target = Buffer::create(4096, xo::XUntypedBuffer::maximum_capacity(kLimit).with_growth(xo::XGrowPolicy::Automatic));
 }
 
 std::string dump(const fz::Root& r);

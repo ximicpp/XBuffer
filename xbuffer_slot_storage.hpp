@@ -6,7 +6,10 @@
 // payload - 8 (as in a VM region) and records dirty_end, from which the payload
 // is known zero. Free slots go to bounded per-thread lists that spill to one
 // global list per class. Slots are never unmapped: free slots above the
-// retention budget have their pages discarded (slot_trim() discards all).
+// retention budget (slot_trim(): every free slot) give their pages back. A
+// slot of at least a page then leaves the list for a bare list kept outside
+// the slots, so that none of its pages, header included, stays resident; a
+// smaller slot shares its page and stays listed.
 // Chunks and the owner table avoid transparent huge pages (Linux). No atfork
 // handlers.
 
@@ -15,6 +18,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <new>
@@ -375,14 +379,13 @@ public:
         }
     }
 
-    // Discards the pages of every free slot (this thread's cache is flushed
-    // first). Live slots and other threads' caches are untouched.
+    // Gives back the pages of every free slot (this thread's cache is
+    // flushed first). Live slots and other threads' caches are untouched.
     static void trim() noexcept {
         if (cache_available()) thread_cache().flush();
         auto& state = global();
         std::lock_guard<std::mutex> lock(state.mutex);
-        for (std::size_t cls = 0; cls < classes; ++cls)
-            for (auto* slot = state.free[cls]; slot; slot = slot->next) discard(state, slot);
+        for (std::size_t cls = 0; cls < classes; ++cls) shed(state, cls, state.count[cls]);
     }
 
     // Bytes a free slot has dirtied: its header and payload below dirty_end
@@ -398,8 +401,9 @@ public:
         SlotStorageStats result = state.stats;
         result.global_free_dirty_bytes = state.free_dirty;
         for (std::size_t cls = 0; cls < classes; ++cls) {
-            result.global_free_slots += state.count[cls];
-            result.global_free_bytes += state.count[cls] * SlotGeometry::slot_bytes(cls);
+            const auto free = state.count[cls] + state.bare[cls].count;
+            result.global_free_slots += free;
+            result.global_free_bytes += free * SlotGeometry::slot_bytes(cls);
         }
         return result;
     }
@@ -419,10 +423,26 @@ public:
     }
 
 private:
+    // Free slots whose every page, header included, was given back: the
+    // list lives here, as the slots' own bytes are gone, with the dirty_end
+    // each had (0 on Linux, where the pages read back as zero; elsewhere the
+    // content is unspecified and dirty_end stays, for zeroing). Grown with
+    // realloc under the lock; never freed (process lifetime, like the chunks).
+    struct BareSlot {
+        SlotHeader* slot;
+        std::size_t dirty_end;
+    };
+    struct BareList {
+        BareSlot* entries = nullptr;
+        std::size_t count = 0;
+        std::size_t capacity = 0;
+    };
+
     struct State {
         std::mutex mutex;
         SlotHeader* free[classes ? classes : 1] = {};
         std::size_t count[classes ? classes : 1] = {};
+        BareList bare[classes ? classes : 1] = {};
         char* carve[classes ? classes : 1] = {};
         char* carve_end[classes ? classes : 1] = {};
         std::size_t free_dirty = 0; // sum of `accounted` over the global lists
@@ -502,6 +522,18 @@ private:
             slot->accounted = 0;
             return slot;
         }
+        if (auto& bare = state.bare[cls]; bare.count) {
+            // Its header page reads back as zero (Linux) or unspecified:
+            // written afresh, like a carved slot's.
+            const BareSlot entry = bare.entries[--bare.count];
+            SlotHeader* const slot = entry.slot;
+            slot->next = nullptr;
+            slot->dirty_end = entry.dirty_end;
+            slot->cls = static_cast<std::uint32_t>(cls);
+            slot->accounted = 0;
+            slot->owner = nullptr;
+            return slot;
+        }
         const auto bytes = SlotGeometry::slot_bytes(cls);
         if (state.carve[cls] == state.carve_end[cls]) {
             if (!OwnerMap::ready()) return nullptr;
@@ -538,8 +570,55 @@ private:
         last->next = state.free[cls];
         state.free[cls] = first;
         state.count[cls] += count;
-        if (state.free_dirty > SlotGeometry::retain_bytes)
-            for (auto* slot = first; slot != last->next; slot = slot->next) discard(state, slot);
+        if (state.free_dirty > SlotGeometry::retain_bytes) shed(state, cls, count);
+    }
+
+    // Gives back the pages of the first `n` slots of class cls's list (those
+    // just given back, or all of them for trim()). A slot of at least a page
+    // moves to the bare list with every page discarded; a smaller one, or one
+    // the bare list has no room for, stays listed and keeps its header page.
+    static void shed(State& state, std::size_t cls, std::size_t n) noexcept {
+        const bool whole = SlotGeometry::slot_bytes(cls) >= page_size();
+        SlotHeader** link = &state.free[cls];
+        for (; n && *link; --n) {
+            SlotHeader* const slot = *link;
+            if (whole && make_bare(state, cls, link)) continue; // unlinked: *link is the next one
+            discard(state, slot);
+            link = &slot->next;
+        }
+    }
+
+    // Moves the listed slot `*link` to the bare list (unlinking it) and
+    // discards all its pages. False, changing nothing, when the bare list
+    // cannot grow or the pages cannot be given back.
+    static bool make_bare(State& state, std::size_t cls, SlotHeader** link) noexcept {
+        SlotHeader* const slot = *link;
+        auto& bare = state.bare[cls];
+        if (bare.count == bare.capacity) {
+            const std::size_t capacity = bare.capacity ? 2 * bare.capacity : 256;
+            void* grown = std::realloc(static_cast<void*>(bare.entries), capacity * sizeof(BareSlot));
+            if (!grown) return false;
+            bare.entries = static_cast<BareSlot*>(grown);
+            bare.capacity = capacity;
+        }
+        SlotHeader* const next = slot->next;
+        const std::size_t accounted = slot->accounted;
+        std::size_t dirty_end = slot->dirty_end;
+        const auto bytes = SlotGeometry::slot_bytes(cls);
+#if defined(__linux__)
+        if (::madvise(static_cast<void*>(slot), bytes, MADV_DONTNEED) != 0) return false;
+        dirty_end = 0;
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
+        (void)::madvise(static_cast<void*>(slot), bytes, MADV_FREE);
+#else
+        (void)::VirtualAlloc(static_cast<void*>(slot), bytes, MEM_RESET, PAGE_READWRITE);
+#endif
+        bare.entries[bare.count++] = BareSlot{slot, dirty_end};
+        *link = next;
+        --state.count[cls];
+        state.free_dirty -= accounted;
+        ++state.stats.discarded_slots;
+        return true;
     }
 
     // Discards the whole pages after the header page. Linux reads them back
