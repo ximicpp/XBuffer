@@ -13,6 +13,15 @@
 
 namespace xbuffer {
 
+namespace detail {
+    // Defined in xbuffer_delta.hpp: a proxy wrote [p, p + bytes) of core's
+    // payload, or a value whose strings and containers own blocks it wrote;
+    // the buffer's touch log records them (proxy_detail::touch below).
+    inline void proxy_touch(XBufferCore& core, const void* p, std::size_t bytes) noexcept;
+    template <typename T>
+    void proxy_touch_reached(XBufferCore& core, const T& value) noexcept;
+    inline void proxy_touch_lost(XBufferCore& core) noexcept;
+} // namespace detail
 
 namespace proxy_detail {
     // The block of every empty proxy: odd version, never live.
@@ -192,6 +201,48 @@ namespace proxy_detail {
 #endif
         }
     };
+
+    // ---- write hooks -------------------------------------------------------
+    // A buffer that keeps a touch log (a touched_only sender) has every proxy
+    // write touch what it wrote, so its next delta carries the change. The
+    // block's hooks byte says so; it shares the version's cache line, so a
+    // write without hooks costs one load and one branch. A hooked write
+    // takes an out-of-line path that touches the bytes the operation wrote
+    // (the allocator records its own: links, directory, header words).
+    XBUFFER_DETAIL_INLINE bool hooked(const Anchor& a) noexcept { return a.ctl->hooks != 0; }
+    // The buffer whose touch log records the anchor's writes, or null.
+    XBUFFER_DETAIL_INLINE XBufferCore* touching(const Anchor& a) noexcept {
+        return (a.ctl->hooks & detail::XCtl::hook_touch) ? a.ctl->core : nullptr;
+    }
+    inline void touch(const Anchor& a, const void* p, std::size_t bytes) noexcept {
+        if (XBufferCore* core = touching(a)) detail::proxy_touch(*core, p, bytes);
+    }
+    // The blocks value's strings and containers own (not value's own bytes).
+    template <class V>
+    void touch_reached(const Anchor& a, const V& value) noexcept {
+        if (XBufferCore* core = touching(a)) detail::proxy_touch_reached(*core, value);
+    }
+    // value's bytes and the blocks it reaches.
+    template <class V>
+    void touch_value(const Anchor& a, const V& value) noexcept {
+        if (XBufferCore* core = touching(a)) {
+            detail::proxy_touch(*core, &value, sizeof(V));
+            detail::proxy_touch_reached(*core, value);
+        }
+    }
+    // A write of a whole object that cannot move the payload, hooked.
+    template <class T>
+    XBUFFER_DETAIL_NOINLINE bool hooked_store(Anchor a, T* p, const T& value) noexcept {
+        *p = value;
+        touch(a, p, sizeof(T));
+        return true;
+    }
+    template <class T, class F>
+    XBUFFER_DETAIL_NOINLINE bool hooked_update(Anchor a, T* p, F& f) noexcept {
+        f(*p);
+        touch(a, p, sizeof(T));
+        return true;
+    }
 
     // ---- paths: where the object is, given the payload base ----------------
 
@@ -476,6 +527,9 @@ namespace proxy_detail {
             if (!p) [[unlikely]] return false;
             BatchExit exit{a.ctl};
             if (const XErrc e = detail::run_fail_soft([&] { f(*p); }); e != XErrc::ok) [[unlikely]] a.fail(e);
+            // f wrote through a plain reference: a touch log gets the whole
+            // object and every block it reaches.
+            if (hooked(a)) [[unlikely]] touch_value(a, *p);
             return a.ctl->sticky == XErrc::ok;
         }
 
@@ -540,6 +594,79 @@ namespace proxy_detail {
     XBUFFER_DETAIL_INLINE const T* ptr_of(const XRef<T, Path, K>& ref) noexcept {
         return static_cast<const RefBase<T, Path>&>(ref).get_ptr();
     }
+
+    // ---- hooked container writes (vector, set, map) -----------------------
+    // A container before a hooked operation: its block's payload offset (0:
+    // none) and its size.
+    struct Shape {
+        std::size_t block = 0;
+        std::uint32_t size = 0;
+    };
+    template <class C>
+    Shape shape_of(const C* c, const char* base) noexcept {
+        using E = typename C::value_type;
+        if (!c) return {};
+        if (c->data_delta == 0) return {0, static_cast<std::uint32_t>(c->size_)};
+        const E* items = fixed_detail::resolve_rel32_live<const E>(&c->data_delta, c->data_delta);
+        return {static_cast<std::size_t>(reinterpret_cast<const char*>(items) - base), static_cast<std::uint32_t>(c->size_)};
+    }
+    // The elements a hooked operation rewrote: bytes [first, end) and the
+    // blocks of the new ones [fresh, fresh_end). old_size and new_size stand
+    // for the sizes before and after; an `end` of new_size means the larger.
+    struct Rewritten {
+        static constexpr std::uint32_t old_size = ~std::uint32_t(0) - 1u;
+        static constexpr std::uint32_t new_size = ~std::uint32_t(0);
+        std::uint32_t first, end, fresh, fresh_end;
+
+        // Added at the end.
+        static Rewritten appended() noexcept { return {old_size, new_size, old_size, new_size}; }
+        // One inserted at i, the rest shifted up.
+        static Rewritten inserted(std::uint32_t i) noexcept { return {i, new_size, i, i + 1u}; }
+        // From i on removed or shifted down.
+        static Rewritten removed(std::uint32_t i) noexcept { return {i, new_size, 0, 0}; }
+        // Element i written in place.
+        static Rewritten assigned(std::uint32_t i) noexcept { return {i, i + 1u, i, i + 1u}; }
+        // Every element.
+        static Rewritten all() noexcept { return {0, new_size, 0, new_size}; }
+        // No element (the head only, and the block if it moved).
+        static Rewritten none() noexcept { return {new_size, new_size, 0, 0}; }
+    };
+    // After a hooked operation: the head, the rewritten elements and the
+    // blocks of the new ones; every element when they moved to another
+    // block (and every block they reach when moving them may allocate).
+    template <class C, class P>
+    XBUFFER_DETAIL_NOINLINE void touch_elements(Anchor a, P path, Shape was, Rewritten r) noexcept {
+        using E = typename C::value_type;
+        if (!touching(a)) return;
+        char* const base = a.sync();
+        const C* c = base ? reinterpret_cast<const C*>(path.resolve(base)) : nullptr;
+        if (!c) return;
+        touch(a, c, sizeof(C));
+        if (c->data_delta == 0) return;
+        const E* const items = fixed_detail::resolve_rel32_live<const E>(&c->data_delta, c->data_delta);
+        const std::uint32_t n = static_cast<std::uint32_t>(c->size_);
+        const auto at = [&](std::uint32_t i, std::uint32_t larger) noexcept {
+            return i == Rewritten::old_size ? was.size : i == Rewritten::new_size ? larger : i;
+        };
+        const bool moved = static_cast<std::size_t>(reinterpret_cast<const char*>(items) - base) != was.block;
+        std::uint32_t first = moved ? 0u : at(r.first, n);
+        std::uint32_t end = moved ? n : at(r.end, std::max(was.size, n));
+        if (end > c->capacity_) end = static_cast<std::uint32_t>(c->capacity_);
+        if (end > first) touch(a, items + first, std::size_t(end - first) * sizeof(E));
+        if constexpr (!std::is_trivially_copyable_v<E>) {
+            std::uint32_t fresh = at(r.fresh, n), fresh_end = at(r.fresh_end, n);
+            if constexpr (!fixed_detail::can_relocate_without_allocation<E>()) {
+                fresh = first;  // moved elements were copied: new blocks
+                fresh_end = n;
+            }
+            for (std::uint32_t i = fresh; i < fresh_end && i < n; ++i) touch_reached(a, items[i]);
+        }
+    }
+    // A hooked operation failed after it may have written: the next delta
+    // compares everything.
+    inline void touches_lost(const Anchor& a) noexcept {
+        if (XBufferCore* core = touching(a)) detail::proxy_touch_lost(*core);
+    }
 } // namespace proxy_detail
 
 // ---- scalars, enums and other trivially copyable values ---------------------
@@ -568,6 +695,7 @@ public:
     // names nothing.
     XBUFFER_DETAIL_INLINE bool set(const T& value) noexcept {
         if (T* p = Base::get_ptr()) [[likely]] {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] return proxy_detail::hooked_store(Base::a.copy(), p, value);
             *p = value;
             return true;
         }
@@ -586,6 +714,7 @@ public:
     template <class F>
     XBUFFER_DETAIL_INLINE bool update(F&& f) noexcept {
         if (T* p = Base::get_ptr()) [[likely]] {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] return proxy_detail::hooked_update(Base::a.copy(), p, f);
             f(*p);
             return true;
         }
@@ -654,6 +783,7 @@ public:
     }
     bool set(const T& value) noexcept requires std::is_trivially_copyable_v<T> {
         if (T* p = Base::get_ptr()) {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] return proxy_detail::hooked_store(Base::a.copy(), p, value);
             *p = value;
             return true;
         }
@@ -710,6 +840,7 @@ public:
     value_ref emplace() noexcept {
         if (T* p = Base::get_ptr()) [[likely]] {
             p->emplace();
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] proxy_detail::touch(Base::a, p, sizeof(T));
         } else {
             Base::a.miss();
         }
@@ -742,8 +873,12 @@ public:
     }
     // Absent, the value a fresh T{} (a container frees its block).
     void reset() noexcept {
-        if (T* p = Base::get_ptr()) [[likely]] p->reset();
-        else Base::a.miss();
+        if (T* p = Base::get_ptr()) [[likely]] {
+            p->reset();
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] proxy_detail::touch(Base::a, p, sizeof(T));
+        } else {
+            Base::a.miss();
+        }
     }
 };
 
@@ -787,6 +922,7 @@ public:
     alternative_ref<A> emplace(Args&&... args) noexcept {
         if (T* p = Base::get_ptr()) [[likely]] {
             p->template emplace<A>(std::forward<Args>(args)...);
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] proxy_detail::touch(Base::a, p, sizeof(T));
             return Base::template member_at<A>(0);
         }
         Base::a.miss();
@@ -794,8 +930,12 @@ public:
     }
     // Empty: every byte 0.
     void reset() noexcept {
-        if (T* p = Base::get_ptr()) [[likely]] p->reset();
-        else Base::a.miss();
+        if (T* p = Base::get_ptr()) [[likely]] {
+            p->reset();
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] proxy_detail::touch(Base::a, p, sizeof(T));
+        } else {
+            Base::a.miss();
+        }
     }
 };
 
@@ -839,6 +979,11 @@ public:
     // take the same path: nothing is thrown and caught inside the library.
     XBUFFER_DETAIL_INLINE bool assign(std::string_view value) noexcept {
         if (T* p = Base::get_ptr()) [[likely]] {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] {
+                const Done done = write_hooked(Base::a.copy(), Base::path.copy(), value, false);
+                Base::a.version = done.version;
+                return done.ok;
+            }
             if (fits(*p, value.size()) || Base::a.room(value.size() + 24u)) [[likely]] {
                 p->assign(value);
                 return true;
@@ -874,6 +1019,11 @@ public:
     }
     bool append(std::string_view value) noexcept {
         if (T* p = Base::get_ptr()) [[likely]] {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] {
+                const Done done = write_hooked(Base::a.copy(), Base::path.copy(), value, true);
+                Base::a.version = done.version;
+                return done.ok;
+            }
             if (fits(*p, std::size_t(p->size()) + value.size()) ||
                 Base::a.room(2u * (std::size_t(p->size()) + value.size()) + 24u)) [[likely]] {
                 p->append(value);
@@ -889,7 +1039,15 @@ public:
         return *this;
     }
     void clear() noexcept {
-        if (T* p = Base::get_ptr()) p->clear();
+        if (T* p = Base::get_ptr()) {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] {
+                const Chars was = chars_of(*p, Base::a.ctl->base);
+                p->clear();
+                touch_written(Base::a.copy(), Base::path.copy(), was, 0);
+                return;
+            }
+            p->clear();
+        }
     }
 
 private:
@@ -937,6 +1095,57 @@ private:
         };
         const bool ok = src.inside ? a.run_allocating<false>(value.size() + 24u, op)
                                    : a.run_allocating(value.size() + 24u, op);
+        return {a.version, ok};
+    }
+    // Where the characters were before a hooked write: the payload offset
+    // of the heap block (0: inline or none) and the size.
+    struct Chars {
+        std::size_t block;
+        std::uint32_t size;
+    };
+    static Chars chars_of(const T& s, const char* base) noexcept {
+        if (s.is_inline() || s.data_delta == 0) return {0, s.size()};
+        return {static_cast<std::size_t>(s.data() - base), s.size()};
+    }
+    // After a hooked write: the head, and the characters from `from` to the
+    // longer of the old and new terminators; the whole block when the
+    // string got a new one.
+    static void touch_written(proxy_detail::Anchor a, const Path& path, const Chars& was, std::uint32_t from) noexcept {
+        char* const base = a.sync();
+        const T* p = base ? reinterpret_cast<const T*>(path.resolve(base)) : nullptr;
+        if (!p) return;
+        proxy_detail::touch(a, p, sizeof(T));
+        if (p->is_inline() || p->data_delta == 0) return;
+        const char* const chars = p->data();
+        if (static_cast<std::size_t>(chars - base) != was.block) {
+            proxy_detail::touch(a, chars, fixed_detail::block_bytes_of(p->capacity() + 1u));
+            return;
+        }
+        const std::uint32_t end = std::max(was.size, p->size()) + 1u;
+        if (end > from) proxy_detail::touch(a, chars + from, end - from);
+    }
+    // assign, or append (`at_end`), when the buffer keeps a touch log: as
+    // above, then the touches.
+    static XBUFFER_DETAIL_NOINLINE Done write_hooked(proxy_detail::Anchor a, Path path, std::string_view value,
+                                                      bool at_end) noexcept {
+        char* const base0 = a.sync();
+        T* const p = base0 ? reinterpret_cast<T*>(path.resolve(base0)) : nullptr;
+        if (!p) {
+            if (base0) a.miss();
+            return {a.version, false};
+        }
+        const Chars was = chars_of(*p, base0);
+        const std::size_t n = at_end ? std::size_t(was.size) + value.size() : value.size();
+        bool ok = true;
+        if (fits(*p, n) || a.room(at_end ? 2u * n + 24u : n + 24u)) {
+            if (at_end) p->append(value);
+            else p->assign(value);
+        } else {
+            const Done done = at_end ? append_slow(a, path, value) : assign_slow(a, path, value);
+            a.version = done.version;
+            ok = done.ok;
+        }
+        if (ok) touch_written(a, path, was, at_end ? was.size : 0u);
         return {a.version, ok};
     }
     static XBUFFER_DETAIL_NOINLINE Done append_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
@@ -1055,7 +1264,9 @@ public:
     XBUFFER_DETAIL_INLINE bool set(std::uint32_t i, const E& value) noexcept requires plain {
         T* v = Base::get_ptr();
         if (v && i < v->size_) [[likely]] {
-            fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta)[i] = value;
+            E* const slot = fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta) + i;
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] return proxy_detail::hooked_store(Base::a.copy(), slot, value);
+            *slot = value;
             return true;
         }
         Base::a.miss();
@@ -1073,6 +1284,7 @@ public:
         bool absent;
         T* const v = head_.find(Base::a, Base::path, absent);
         if (!v) [[unlikely]] return absent ? missing() : false;
+        if (proxy_detail::hooked(Base::a)) [[unlikely]] return take(push_hooked(head_.anchor(Base::a), Base::path.copy(), value));
         if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
         if (csize_ < v->capacity_) [[likely]] {
             fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta)[csize_] = value;
@@ -1112,13 +1324,17 @@ public:
             if (absent) missing();
             return element_ref();
         }
-        if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
-        if (csize_ < v->capacity_) [[likely]] {
-            v->size_ = csize_;
-            (void)v->emplace_back();
-            ++csize_;
-        } else if (!grow_emplace()) {
-            return element_ref();
+        if (proxy_detail::hooked(Base::a)) [[unlikely]] {
+            if (!take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()))) return element_ref();
+        } else {
+            if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
+            if (csize_ < v->capacity_) [[likely]] {
+                v->size_ = csize_;
+                (void)v->emplace_back();
+                ++csize_;
+            } else if (!grow_emplace()) {
+                return element_ref();
+            }
         }
         return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
     }
@@ -1132,30 +1348,39 @@ public:
     }
     void pop_back() noexcept {
         if (T* v = Base::get_ptr(); v && v->size_ != 0) {
+            const Hook hook = hook_of(v);
             v->pop_back();
             csize_ = v->size_;
+            hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(csize_));
         }
     }
     void clear() noexcept {
         if (T* v = Base::get_ptr()) {
+            const Hook hook = hook_of(v);
             v->clear();
             csize_ = 0;
+            hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(0));
         }
     }
     bool reserve(std::uint32_t n) noexcept {
         T* v = Base::get_ptr();
         if (!v) return missing();
         if (n <= v->capacity_) return true;
-        return Base::a.run_allocating(std::size_t(n) * sizeof(E) + alignof(E) + 24u, [&](char* base) {
+        const Hook hook = hook_of(v);
+        const bool ok = Base::a.run_allocating(std::size_t(n) * sizeof(E) + alignof(E) + 24u, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(Base::path.resolve(base))) w->reserve(n);
         });
+        hook.done(Base::a.copy(), Base::path.copy(), ok, proxy_detail::Rewritten::none());
+        return ok;
     }
     bool resize(std::uint32_t n) noexcept {
         T* v = Base::get_ptr();
         if (!v) return missing();
+        const Hook hook = hook_of(v);
         if (n <= v->size_) {
             v->resize(n);
             csize_ = v->size_;
+            hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(n));
             return true;
         }
         const bool ok = Base::a.run_allocating(std::size_t(n) * sizeof(E) * 2u + alignof(E) + 24u,
@@ -1163,14 +1388,17 @@ public:
             if (T* w = reinterpret_cast<T*>(Base::path.resolve(base))) w->resize(n);
         });
         csize_ = size();
+        hook.done(Base::a.copy(), Base::path.copy(), ok, proxy_detail::Rewritten::appended());
         return ok;
     }
     // Removes element i (false past the end).
     bool erase(std::uint32_t i) noexcept {
         T* v = Base::get_ptr();
         if (!v || i >= v->size_) return false;
+        const Hook hook = hook_of(v);
         v->erase(v->begin() + i);
         csize_ = v->size_;
+        hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(i));
         return true;
     }
     // Inserts before element i (i <= size).
@@ -1184,7 +1412,7 @@ public:
         const E copy = value_copy(value);
         return take(append_slow(head_.anchor(Base::a), Base::path.copy(), proxy_detail::deep_bytes(value), [&](T& w) {
             w.insert(w.begin() + i, copy);
-        }));
+        }, proxy_detail::Rewritten::inserted(i)));
     }
 
     // ---- batch operations: one resolve, at most one
@@ -1204,6 +1432,8 @@ public:
                              values.data(), count * sizeof(E));
             v->size_ = static_cast<char32_t>(n + count);
             csize_ = v->size_;
+            if (proxy_detail::hooked(Base::a)) [[unlikely]]
+                touch_appended(Base::a.copy(), v, static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(n + count));
             return true;
         }
         return take(fill_slow(head_.anchor(Base::a), Base::path.copy(), values.data(), count, E{}, false));
@@ -1226,6 +1456,8 @@ public:
             std::fill_n(fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta) + n, count, value);
             v->size_ = static_cast<char32_t>(n + count);
             csize_ = v->size_;
+            if (proxy_detail::hooked(Base::a)) [[unlikely]]
+                touch_appended(Base::a.copy(), v, static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(n + count));
             return true;
         }
         return take(fill_slow(head_.anchor(Base::a), Base::path.copy(), nullptr, count, value, false));
@@ -1247,8 +1479,10 @@ public:
         T* v = reinterpret_cast<T*>(Base::path.resolve(base));
         if (!v) [[unlikely]] return missing();
         if (values.size() <= v->capacity_) [[likely]] {
+            const Hook hook = hook_of(v);
             v->assign_range(values);
             csize_ = v->size_;
+            hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::all());
             return true;
         }
         return take(fill_slow(head_.anchor(Base::a), Base::path.copy(), values.data(), values.size(), E{}, true));
@@ -1304,6 +1538,60 @@ private:
         csize_ = g.csize;
         return g.ok;
     }
+
+    // A hooked operation (the buffer keeps a touch log): the vector's shape
+    // before, and the touches after (or, when it failed, a touch log that
+    // no longer knows).
+    struct Hook {
+        bool on = false;
+        proxy_detail::Shape was;
+        XBUFFER_DETAIL_INLINE void done(proxy_detail::Anchor a, Path path, bool ok, proxy_detail::Rewritten r) const noexcept {
+            if (!on) [[likely]] return;
+            if (ok) proxy_detail::touch_elements<T>(a, path, was, r);
+            else proxy_detail::touches_lost(a);
+        }
+    };
+    static XBUFFER_DETAIL_INLINE Hook hook_at(const proxy_detail::Anchor& a, const T* v) noexcept {
+        if (!proxy_detail::hooked(a)) [[likely]] return {};
+        return {true, proxy_detail::shape_of(v, a.ctl->base)};
+    }
+    XBUFFER_DETAIL_INLINE Hook hook_of(const T* v) const noexcept { return hook_at(Base::a, v); }
+    // Elements [from, to) written in place, and the head.
+    static XBUFFER_DETAIL_NOINLINE void touch_appended(proxy_detail::Anchor a, const T* v, std::uint32_t from,
+                                                       std::uint32_t to) noexcept {
+        proxy_detail::touch(a, v, sizeof(T));
+        proxy_detail::touch(a, fixed_detail::resolve_rel32_live<const E>(&v->data_delta, v->data_delta) + from,
+                            std::size_t(to - from) * sizeof(E));
+    }
+    // push_back / emplace_back() when hooked: in place or grown, touched.
+    static XBUFFER_DETAIL_NOINLINE Grow push_hooked(proxy_detail::Anchor a, Path path, E value) noexcept {
+        char* const base = a.sync();
+        T* const v = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+        if (!v) return {a.version, 0, false};
+        const Hook hook = hook_at(a, v);
+        bool ok = true;
+        if (v->size_ < v->capacity_) {
+            fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta)[v->size_] = value;
+            v->size_ = v->size_ + 1u;
+        } else {
+            const Grow g = push_slow(a, path, value);
+            a.version = g.version;
+            ok = g.ok;
+        }
+        hook.done(a, path, ok, proxy_detail::Rewritten::appended());
+        const T* w = a.template at<const T>(path);
+        return {a.version, w ? w->size_ : char32_t(0), ok};
+    }
+    static XBUFFER_DETAIL_NOINLINE Grow emplace_hooked(proxy_detail::Anchor a, Path path) noexcept {
+        char* const base = a.sync();
+        T* const v = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+        if (!v) return {a.version, 0, false};
+        if (v->size_ >= v->capacity_) return append_slow(a, path, 0, [](T& w) { (void)w.emplace_back(); });
+        const Hook hook = hook_at(a, v);
+        (void)v->emplace_back();
+        hook.done(a, path, true, proxy_detail::Rewritten::appended());
+        return {a.version, v->size_, true};
+    }
     static XBUFFER_DETAIL_NOINLINE Grow push_slow(proxy_detail::Anchor a, Path path, E value) noexcept {
         T* v = a.template at<T>(path);
         const std::size_t bytes = proxy_detail::grow_bytes<E>(v ? v->capacity_ : 0);
@@ -1338,6 +1626,7 @@ private:
         const std::size_t target = n + count;
         const std::size_t doubled = std::min<std::size_t>(proxy_detail::max_elements<E>, std::size_t(v->capacity_) * 2u);
         const std::size_t new_cap = std::max(target, doubled);
+        const Hook hook = hook_at(a, v);
         const bool ok = a.run_allocating(new_cap * sizeof(E) + alignof(E) + 24u, [&](char* base) {
             T* w = reinterpret_cast<T*>(path.resolve(base));
             if (!w) return;
@@ -1352,11 +1641,14 @@ private:
             else std::fill_n(at, count, value);
             w->size_ = static_cast<char32_t>(std::size_t(w->size_) + count);
         });
+        hook.done(a, path, ok, replace ? proxy_detail::Rewritten::all() : proxy_detail::Rewritten::appended());
         const T* w = a.template at<const T>(path);
         return {a.version, w ? w->size_ : char32_t(0), ok};
     }
     template <class Op>
-    static XBUFFER_DETAIL_NOINLINE Grow append_slow(proxy_detail::Anchor a, Path path, std::size_t extra, Op&& op) noexcept {
+    static XBUFFER_DETAIL_NOINLINE Grow append_slow(proxy_detail::Anchor a, Path path, std::size_t extra, Op&& op,
+                                                    proxy_detail::Rewritten rewritten =
+                                                        proxy_detail::Rewritten::appended()) noexcept {
         char* const base0 = a.sync();
         if (!base0) return {a.version, 0, false};
         T* v = reinterpret_cast<T*>(path.resolve(base0));
@@ -1365,9 +1657,11 @@ private:
             return {a.version, 0, false};
         }
         const std::size_t bytes = proxy_detail::grow_bytes<E>(v->capacity_) + extra;
+        const Hook hook = hook_at(a, v);
         const bool ok = a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(path.resolve(base))) op(*w);
         });
+        hook.done(a, path, ok, rewritten);
         const T* w = a.template at<const T>(path);
         return {a.version, w ? w->size_ : char32_t(0), ok};
     }
@@ -1408,6 +1702,7 @@ public:
             if (fixed_detail::nan_key<E>(value)) [[unlikely]] return refuse_nan();
         T* s = Base::get_ptr();
         if (!s) return missing();
+        if (proxy_detail::hooked(Base::a)) [[unlikely]] return insert_hooked(Base::a.copy(), Base::path.copy(), value);
         if constexpr (plain) {
             if (s->size_ < s->capacity_) [[likely]] return s->insert(E(value)).second;
         }
@@ -1434,11 +1729,18 @@ public:
             missing();
             return 0;
         }
-        if (!proxy_detail::reserve_at<T>(Base::a, Base::path, std::size_t(now->size_) + values.size())) return 0;
+        const proxy_detail::Shape was = proxy_detail::hooked(Base::a) ? proxy_detail::shape_of(now, Base::a.ctl->base)
+                                                                      : proxy_detail::Shape{};
+        if (!proxy_detail::reserve_at<T>(Base::a, Base::path, std::size_t(now->size_) + values.size())) {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] proxy_detail::touches_lost(Base::a);
+            return 0;
+        }
         T* s = reinterpret_cast<T*>(Base::path.resolve(Base::a.ctl->base));
         if (!s) [[unlikely]] return 0;
         std::uint32_t inserted = 0;
         for (std::size_t i = 0; i < values.size(); ++i) inserted += s->insert(src[i]).second ? 1u : 0u;
+        if (proxy_detail::hooked(Base::a)) [[unlikely]]
+            proxy_detail::touch_elements<T>(Base::a.copy(), Base::path.copy(), was, proxy_detail::Rewritten::all());
         return inserted;
     }
     std::uint32_t insert(std::initializer_list<E> values) noexcept requires plain {
@@ -1447,13 +1749,71 @@ public:
     template <class Key>
     bool erase(const Key& key) noexcept {
         T* s = Base::get_ptr();
-        return s && s->erase(key) != 0;
+        if (!s) return false;
+        if (proxy_detail::hooked(Base::a)) [[unlikely]] return erase_hooked(Base::a.copy(), Base::path.copy(), key);
+        return s->erase(key) != 0;
     }
     void clear() noexcept {
-        if (T* s = Base::get_ptr()) s->clear();
+        if (T* s = Base::get_ptr()) {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] {
+                const proxy_detail::Shape was = proxy_detail::shape_of(s, Base::a.ctl->base);
+                s->clear();
+                proxy_detail::touch_elements<T>(Base::a.copy(), Base::path.copy(), was, proxy_detail::Rewritten::removed(0));
+                return;
+            }
+            s->clear();
+        }
     }
 
 private:
+    // The index of `key` (where it is or would go).
+    template <class Key>
+    static std::uint32_t index_of(const T* s, const Key& key) noexcept {
+        if (s->size_ == 0) return 0;
+        const E* items = fixed_detail::resolve_rel32_live<const E>(&s->data_delta, s->data_delta);
+        return fixed_detail::lower_bound_index(items, static_cast<std::uint32_t>(s->size_), key,
+                                               [](const E& value) -> const E& { return value; });
+    }
+    // insert / erase when the buffer keeps a touch log: as above, touched.
+    template <class Arg>
+    static XBUFFER_DETAIL_NOINLINE bool insert_hooked(proxy_detail::Anchor a, Path path, const Arg& value) noexcept {
+        char* const base = a.sync();
+        T* s = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+        if (!s) return false;
+        const proxy_detail::Shape was = proxy_detail::shape_of(s, base);
+        bool inserted = false, ok = true, in_place = false;
+        if constexpr (plain) {
+            if (s->size_ < s->capacity_) {
+                inserted = s->insert(E(value)).second;
+                in_place = true;
+            }
+        }
+        if (!in_place) {
+            const auto copy = value_copy(value);
+            const std::size_t bytes = proxy_detail::grow_bytes<E>(s->capacity_) + proxy_detail::deep_bytes(value);
+            ok = a.run_allocating(bytes, [&](char* at) {
+                if (T* w = reinterpret_cast<T*>(path.resolve(at))) inserted = w->insert(copy).second;
+            });
+        }
+        if (!ok) {
+            proxy_detail::touches_lost(a);
+        } else if (inserted) {
+            const T* w = a.template at<const T>(path);
+            if (w) proxy_detail::touch_elements<T>(a, path, was, proxy_detail::Rewritten::inserted(index_of(w, value)));
+        }
+        return inserted;
+    }
+    template <class Key>
+    static XBUFFER_DETAIL_NOINLINE bool erase_hooked(proxy_detail::Anchor a, Path path, const Key& key) noexcept {
+        char* const base = a.sync();
+        T* s = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+        if (!s) return false;
+        const proxy_detail::Shape was = proxy_detail::shape_of(s, base);
+        const std::uint32_t at = index_of(s, key);
+        const bool erased = s->erase(key) != 0;
+        if (erased) proxy_detail::touch_elements<T>(a, path, was, proxy_detail::Rewritten::removed(at));
+        return erased;
+    }
     template <class Arg>
     static auto value_copy(const Arg& value) noexcept {
         if constexpr (plain) return E(value);
@@ -1534,6 +1894,13 @@ public:
             // (growth is rare) and the caller's values keep no address.
             const K k(key);
             const V value(std::forward<Args>(args)...);
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] {
+                const Inserted r = emplace_hooked_plain(head_.anchor(Base::a), Base::path.copy(), k, value);
+                Base::a.version = r.version;
+                head_.forget();
+                csize_ = r.csize;
+                return r.inserted;
+            }
             if (csize_ < m->capacity_) [[likely]] {
                 // Restated, so the inlined insertion sees the size in a
                 // register; the new size is counted, not reloaded (a load
@@ -1563,6 +1930,7 @@ public:
                 auto it = m->find(key);
                 if (it != m->end()) {
                     it->second = value;
+                    if (proxy_detail::hooked(Base::a)) [[unlikely]] proxy_detail::touch(Base::a, &it->second, sizeof(V));
                     return false;
                 }
             }
@@ -1576,11 +1944,14 @@ public:
             const std::size_t bytes = proxy_detail::grow_bytes<Entry>(m->capacity_) +
                                       proxy_detail::deep_bytes(key) + proxy_detail::deep_bytes(value);
             const LookupKey k(key);
-            (void)Base::a.run_allocating(bytes, [&](char* base) {
+            const bool hooked = proxy_detail::hooked(Base::a);
+            const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(m, Base::a.ctl->base) : proxy_detail::Shape{};
+            const bool ok = Base::a.run_allocating(bytes, [&](char* base) {
                 if (T* w = reinterpret_cast<T*>(Base::path.resolve(base)))
                     inserted = w->insert_or_assign(k, value).second;
             });
             csize_ = size();
+            if (hooked) [[unlikely]] touch_keyed(Base::a.copy(), Base::path.copy(), was, ok, k, inserted, true);
         }
         return inserted;
     }
@@ -1602,15 +1973,22 @@ public:
             missing();
             return 0;
         }
+        const bool hooked = proxy_detail::hooked(Base::a);
+        const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(now, Base::a.ctl->base) : proxy_detail::Shape{};
         const bool room = proxy_detail::reserve_at<T>(Base::a, Base::path, std::size_t(now->size_) + entries.size());
         head_.forget();   // reserve_at may have moved the payload
-        if (!room) return 0;
+        if (!room) {
+            if (hooked) [[unlikely]] proxy_detail::touches_lost(Base::a);
+            return 0;
+        }
         T* m = reinterpret_cast<T*>(Base::path.resolve(Base::a.ctl->base));
         if (!m) [[unlikely]] return 0;
         std::uint32_t inserted = 0;
         for (std::size_t i = 0; i < entries.size(); ++i)
             inserted += m->try_emplace(K(src[i].first), V(src[i].second)).second ? 1u : 0u;
         csize_ = m->size_;
+        if (hooked) [[unlikely]]
+            proxy_detail::touch_elements<T>(Base::a.copy(), Base::path.copy(), was, proxy_detail::Rewritten::all());
         return inserted;
     }
     template <class Pair>
@@ -1620,8 +1998,15 @@ public:
     }
     // Capacity for n entries (one regrow).
     bool reserve(std::uint32_t n) noexcept {
+        const T* now = Base::get_ptr();
+        const bool hooked = now && proxy_detail::hooked(Base::a);
+        const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(now, Base::a.ctl->base) : proxy_detail::Shape{};
         const bool room = proxy_detail::reserve_at<T>(Base::a, Base::path, n);
         head_.forget();
+        if (hooked) [[unlikely]] {
+            if (room) proxy_detail::touch_elements<T>(Base::a.copy(), Base::path.copy(), was, proxy_detail::Rewritten::none());
+            else proxy_detail::touches_lost(Base::a);
+        }
         return room;
     }
 
@@ -1635,14 +2020,23 @@ public:
     bool erase(const Key& key) noexcept {
         T* m = Base::get_ptr();
         if (!m) return false;
+        if (proxy_detail::hooked(Base::a)) [[unlikely]] {
+            const bool erased = erase_hooked(Base::a.copy(), Base::path.copy(), key);
+            csize_ = size();
+            return erased;
+        }
         const bool erased = m->erase(key) != 0;
         csize_ = m->size_;
         return erased;
     }
     void clear() noexcept {
         if (T* m = Base::get_ptr()) {
+            const bool hooked = proxy_detail::hooked(Base::a);
+            const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(m, Base::a.ctl->base) : proxy_detail::Shape{};
             m->clear();
             csize_ = 0;
+            if (hooked) [[unlikely]]
+                proxy_detail::touch_elements<T>(Base::a.copy(), Base::path.copy(), was, proxy_detail::Rewritten::removed(0));
         }
     }
 
@@ -1671,6 +2065,37 @@ private:
         Base::a.miss();
         return false;
     }
+    // The index of `key` (where it is or would go).
+    template <class Key>
+    static std::uint32_t index_of(const T* m, const Key& key) noexcept {
+        if (m->size_ == 0) return 0;
+        const Entry* items = fixed_detail::resolve_rel32_live<const Entry>(&m->data_delta, m->data_delta);
+        return fixed_detail::lower_bound_index(items, static_cast<std::uint32_t>(m->size_), key,
+                                               [](const Entry& item) -> const K& { return item.first; });
+    }
+    // After a hooked insertion or assignment of `key`: the entries it
+    // rewrote (or, when it failed, a touch log that no longer knows).
+    template <class Key>
+    static void touch_keyed(proxy_detail::Anchor a, Path path, const proxy_detail::Shape& was, bool ok, const Key& key,
+                            bool inserted, bool assigned) noexcept {
+        if (!ok) return proxy_detail::touches_lost(a);
+        if (!inserted && !assigned) return;
+        const T* m = a.template at<const T>(path);
+        if (!m) return;
+        const std::uint32_t at = index_of(m, key);
+        proxy_detail::touch_elements<T>(a, path, was, inserted ? proxy_detail::Rewritten::inserted(at)
+                                                               : proxy_detail::Rewritten::assigned(at));
+    }
+    template <class Key>
+    static XBUFFER_DETAIL_NOINLINE bool erase_hooked(proxy_detail::Anchor a, Path path, const Key& key) noexcept {
+        T* const m = a.template at<T>(path);
+        if (!m) return false;
+        const proxy_detail::Shape was = proxy_detail::shape_of(m, a.ctl->base);
+        const std::uint32_t at = index_of(m, key);
+        const bool erased = m->erase(key) != 0;
+        if (erased) proxy_detail::touch_elements<T>(a, path, was, proxy_detail::Rewritten::removed(at));
+        return erased;
+    }
     // A NaN key (floating-point keys): invalid_argument, nothing inserted.
     XBUFFER_DETAIL_NOINLINE bool refuse_nan() noexcept {
         if (Base::a.sync()) Base::a.fail(XErrc::invalid_argument);
@@ -1681,6 +2106,16 @@ private:
         char32_t csize;
         bool inserted;
     };
+    // try_emplace of a plain map when the buffer keeps a touch log.
+    static XBUFFER_DETAIL_NOINLINE Inserted emplace_hooked_plain(proxy_detail::Anchor a, Path path, K key, V value) noexcept {
+        T* const m = a.template at<T>(path);
+        if (!m) return {a.version, 0, false};
+        if (m->size_ >= m->capacity_) return emplace_slow(a, path, key, value);  // hooked there
+        const proxy_detail::Shape was = proxy_detail::shape_of(m, a.ctl->base);
+        const bool inserted = m->try_emplace(key, value).second;
+        touch_keyed(a, path, was, true, key, inserted, false);
+        return {a.version, m->size_, inserted};
+    }
     static XBUFFER_DETAIL_NOINLINE Inserted emplace_slow_plain(proxy_detail::Anchor a, Path path, K key, V value) noexcept {
         return emplace_slow(a, path, key, value);
     }
@@ -1697,11 +2132,14 @@ private:
         if (m->contains(key)) return {a.version, m->size_, false};
         const std::size_t bytes = proxy_detail::grow_bytes<Entry>(m->capacity_) + proxy_detail::deep_bytes(key) +
                                   (std::size_t(0) + ... + proxy_detail::deep_bytes(args));
+        const bool hooked = proxy_detail::hooked(a);
+        const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(m, base0) : proxy_detail::Shape{};
         bool inserted = false;
-        (void)a.run_allocating(bytes, [&](char* base) {
+        const bool ok = a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(path.resolve(base)))
                 inserted = w->try_emplace(key, std::forward<Args>(args)...).second;
         });
+        if (hooked) [[unlikely]] touch_keyed(a, path, was, ok, key, inserted, false);
         const T* w = a.template at<const T>(path);
         return {a.version, w ? w->size_ : char32_t(0), inserted};
     }

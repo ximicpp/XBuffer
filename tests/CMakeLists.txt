@@ -244,6 +244,7 @@ set(REFLECTION_TESTS
     test_pin_quarantine
     test_retire_discard
     test_proxy_fuzz
+    test_proxy_touch
     test_proxy_limit
     test_ordinary_records
     test_schema_describe
@@ -638,6 +639,7 @@ set(NO_EXCEPTIONS_TESTS
     test_pin_quarantine
     test_retire_discard
     test_proxy_fuzz
+    test_proxy_touch
     test_proxy_limit
     test_engine_macros
     test_xoptional
@@ -693,6 +695,7 @@ set(HARDENED_TESTS
     test_subtree_copy
     test_assign_range
     test_proxy_scopes
+    test_proxy_touch
     test_proxy_limit
     test_pin_scope_emit
     test_pin_quarantine

@@ -417,8 +417,10 @@ namespace xbuffer {
         // buffer is gone or its content was replaced (reload, reset,
         // clone_into). A version below `birth` is an earlier lineage of the
         // block. Blocks are never freed (a type-stable pool), and a block
-        // follows its content through XUntypedBuffer moves and swaps.
-        struct XCtl {
+        // follows its content through XUntypedBuffer moves and swaps. One
+        // cache line each: a proxy access reads version and base, a write
+        // also the hooks byte, an allocating one sticky and core.
+        struct alignas(64) XCtl {
             std::uint64_t version = 1;
             char* base = nullptr;
             std::uint64_t birth = 0;
@@ -428,7 +430,13 @@ namespace xbuffer {
             XBufferCore* core = nullptr;
             std::uint32_t borrow = 0;      // open pin scopes (read/edit)
             XErrc sticky = XErrc::ok;      // the first failure (fail-soft)
+            // What a proxy write must do besides writing (0: nothing). It
+            // shares the version's cache line, so a proxy tests it without
+            // reading the buffer. Kept by XBufferCore::sync_hooks.
+            std::uint8_t hooks = 0;
             XCtl* next_free = nullptr;
+
+            static constexpr std::uint8_t hook_touch = 1;  // the buffer keeps a touch log
         };
 
         class XCtlPool {
@@ -450,6 +458,7 @@ namespace xbuffer {
                 ctl->acquired = ctl->version;
                 ctl->borrow = 0;
                 ctl->sticky = XErrc::ok;
+                ctl->hooks = 0;
                 return ctl;
             }
             // The lineage ends: every proxy of it becomes stale.
@@ -457,6 +466,7 @@ namespace xbuffer {
                 ctl->version |= 1u;
                 ctl->base = nullptr;
                 ctl->core = nullptr;
+                ctl->hooks = 0;
                 auto& state = global();
                 std::lock_guard<std::mutex> lock(state.mutex);
                 ctl->next_free = state.free;
@@ -476,7 +486,8 @@ namespace xbuffer {
             // 4 KiB of blocks at a time, never returned.
             static void refill(State& state) noexcept {
                 constexpr std::size_t count = 4096 / sizeof(XCtl);
-                auto* blocks = static_cast<XCtl*>(::operator new(count * sizeof(XCtl), std::nothrow));
+                auto* blocks = static_cast<XCtl*>(
+                    ::operator new(count * sizeof(XCtl), std::align_val_t{alignof(XCtl)}, std::nothrow));
                 if (!blocks) return;
                 for (std::size_t i = 0; i < count; ++i) {
                     ::new (static_cast<void*>(blocks + i)) XCtl;
@@ -1037,7 +1048,7 @@ namespace xbuffer {
             // A too-small movable slot or relocating buffer moves: pointers
             // into the payload are invalidated (epoch), proxies re-resolve.
             return (buffer_.movable() || packed_.growth_policy == XGrowPolicy::Relocating) &&
-                target > buffer_.reservation_limit() && replace_storage(target, true);
+                target > buffer_.reservation_limit() && move_keeping_touches(target);
         }
 
         // make_room(bytes): afterwards allocations of `bytes` in total (8-byte multiples, alignment at most 8;
@@ -1282,6 +1293,7 @@ namespace xbuffer {
             if (ctl_) {
                 ctl_->core = this;
                 ctl_->base = buffer_.data();
+                sync_hooks();
                 if (packed_.pinned) [[unlikely]] {
                     // Pinned without a block: a bare scope is open on this
                     // owner. The block counts it, and the scope closes on it.
@@ -1292,6 +1304,10 @@ namespace xbuffer {
             sync_blocked();
         }
         void sync_blocked() noexcept { packed_.blocked = ctl_ != nullptr || handoff_ != nullptr; }
+        // The block's hooks byte from this owner's state (a touch log).
+        void sync_hooks() noexcept {
+            if (ctl_) ctl_->hooks = touch_log_ ? detail::XCtl::hook_touch : std::uint8_t{0};
+        }
         // packed_ as one integer (see Packed). 0 is the default word.
         std::uint64_t packed_bits() const noexcept {
             std::uint64_t bits;
@@ -1322,6 +1338,7 @@ namespace xbuffer {
             if (ctl_) {
                 ctl_->core = this;
                 ctl_->base = buffer_.data();
+                sync_hooks();
             }
             packed_.pinned = ctl_ && ctl_->borrow != 0;
             sync_blocked();
@@ -1415,7 +1432,17 @@ namespace xbuffer {
             }
             if (!buffer_.movable() && packed_.growth_policy != XGrowPolicy::Relocating) return XErrc::out_of_storage;
             if (packed_.pinned) return XErrc::borrowed;
-            return replace_storage(need, true) ? XErrc::ok : XErrc::out_of_storage;
+            return move_keeping_touches(need) ? XErrc::ok : XErrc::out_of_storage;
+        }
+        // replace_storage with the used bytes copied, for growth: the content
+        // stays as it was, so a touch log that described it still does and
+        // follows to the new epoch (the next touched_only delta compares only
+        // what was touched, not everything).
+        bool move_keeping_touches(size_type logical) noexcept {
+            const std::uint64_t before = m_epoch;
+            if (!replace_storage(logical, true)) return false;
+            if (touch_log_ && touch_log_->epoch == before) [[unlikely]] touch_log_->epoch = m_epoch;
+            return true;
         }
 
     public:
