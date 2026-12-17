@@ -2486,6 +2486,7 @@ namespace xbuffer {
                     if (!log) return nullptr;
                     log->id = new_delta_stream();
                     log->epoch = core.epoch();
+                    core.sync_hooks();  // proxies touch what they write from now on
                 } else if (log->epoch != core.epoch() || log->lost) {
                     log->restart(core.epoch(), new_delta_stream());
                 }
@@ -2524,6 +2525,7 @@ namespace xbuffer {
             XBUFFER_DETAIL_COLD static void stop_tracking(XUntypedBuffer& xbuf) noexcept {
                 XBufferCore& core = xbuf;
                 core.touch_log_.reset();
+                core.sync_hooks();
             }
             // The buffer holding p when it keeps a touch log (else null):
             // records that touch what they write look it up once per
@@ -2533,6 +2535,19 @@ namespace xbuffer {
                 if (payload == nullptr) [[unlikely]] return nullptr;
                 XBufferCore* const core = XBufferCore::owner_from_arena_noexcept(payload);
                 return core != nullptr && core->touch_log_ ? core : nullptr;
+            }
+            // A write through a proxy (xbuffer_proxy.hpp) into a buffer that
+            // keeps a touch log: its bytes, and the blocks a written value's
+            // strings and containers own, as touch(p, bytes) and touch(value).
+            static void proxy_touch(XBufferCore& core, const void* p, std::size_t bytes) noexcept {
+                if (DeltaTouchLog* log = core.touch_log_.get()) touch_range(core, *log, p, bytes);
+            }
+            template <typename T>
+            static void proxy_touch_reached(XBufferCore& core, const T& value) noexcept {
+                if (DeltaTouchLog* log = core.touch_log_.get()) touch_reached(core, *log, value);
+            }
+            static void proxy_touch_lost(XBufferCore& core) noexcept {
+                if (DeltaTouchLog* log = core.touch_log_.get()) log->lose();
             }
             static void touch_owned(XBufferCore& core, const void* p, std::size_t bytes) noexcept {
                 touch_range(core, *core.touch_log_, p, bytes);
@@ -4601,6 +4616,27 @@ namespace xbuffer {
 #endif
             }
         };
+    } // namespace detail
+
+    namespace detail {
+        // Declared in xbuffer_proxy.hpp. Big-endian hosts widen a touch to
+        // the 8-byte words it meets, as XUntypedBuffer::touch(p, bytes).
+        inline void proxy_touch(XBufferCore& core, const void* p, std::size_t bytes) noexcept {
+            if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
+                if (bytes == 0) return;
+                const auto at = reinterpret_cast<std::uintptr_t>(p);
+                const std::uintptr_t first = at & ~std::uintptr_t(7);
+                const std::uintptr_t last = (at + bytes + 7u) & ~std::uintptr_t(7);
+                DeltaAccess::proxy_touch(core, reinterpret_cast<const void*>(first), static_cast<std::size_t>(last - first));
+            } else {
+                DeltaAccess::proxy_touch(core, p, bytes);
+            }
+        }
+        template <typename T>
+        void proxy_touch_reached(XBufferCore& core, const T& value) noexcept {
+            DeltaAccess::proxy_touch_reached(core, value);
+        }
+        inline void proxy_touch_lost(XBufferCore& core) noexcept { DeltaAccess::proxy_touch_lost(core); }
     } // namespace detail
 
     template <typename T>
