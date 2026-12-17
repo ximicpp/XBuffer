@@ -3199,6 +3199,7 @@ namespace xbuffer {
                 // apply_incremental_admit commits.
                 if constexpr (!Admit) core.take_loaded_free_state();
                 core.advance_epoch();
+                core.note_delta_applied();
                 if (relay) {
                     touch_written(*relay, parsed);
                     relay->epoch = core.epoch();
@@ -4034,6 +4035,7 @@ namespace xbuffer {
                                                                            &xbuf.retained_reload_scratch()));
                     }
                 XBUFFER_ROLLBACK_END(core.reset_arena(0))
+                core.note_delta_applied();
                 cursor.stream_ = parsed.header.stream;
                 cursor.version_ = parsed.header.version;
                 cursor.schema_hash_ = wire_schema_hash<T>();
@@ -4189,6 +4191,7 @@ namespace xbuffer {
                 // A new epoch: element pointers into the previous content are
                 // invalid; proxies re-resolve.
                 core.advance_epoch();
+                core.note_delta_applied();
                 if (relay) {
                     touch_written(*relay, parsed);
                     relay->epoch = core.epoch();
@@ -4256,6 +4259,7 @@ namespace xbuffer {
 
                 // Committed: a new epoch, as for a verified delta.
                 core.advance_epoch();
+                core.note_delta_applied();
                 if (relay) {
                     touch_written(*relay, parsed);
                     relay->epoch = core.epoch();
@@ -4290,6 +4294,7 @@ namespace xbuffer {
             static XBUFFER_DETAIL_INLINE void finish_small(XBufferCore& core, XDeltaCursor& cursor, std::uint32_t version,
                                                            DeltaTouchLog* relay, Touches&& touches) noexcept {
                 core.advance_epoch();
+                core.note_delta_applied();
                 if (relay) [[unlikely]] {
                     touches(*relay);
                     relay->epoch = core.epoch();
