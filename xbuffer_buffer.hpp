@@ -1656,18 +1656,23 @@ namespace xbuffer {
         // XUntypedBuffer. A type relayout<T>() does not take (no schema name, or
         // one save_compact does not admit) is not relayouted (capacity_exceeded,
         // the failure the caller had).
+        // The two conditions are nested so that compact_direct_supported<T>
+        // is not instantiated for a type without a schema name: a fresh root
+        // first binds the key of its construction wrapper (ReflectRoot<T>),
+        // which the field-list backend has no field list for.
         template <class T>
         XErrc relayout_root(XBufferCore& core) noexcept {
-            if constexpr (has_schema_name_v<T> && compact_direct_supported<T>()) {
-                XBUFFER_TRY {
-                    return static_cast<XUntypedBuffer&>(core).template relayout<T>().code();
-                } XBUFFER_CATCH(...) {
+            if constexpr (has_schema_name_v<T>) {
+                if constexpr (compact_direct_supported<T>()) {
+                    XBUFFER_TRY {
+                        return static_cast<XUntypedBuffer&>(core).template relayout<T>().code();
+                    } XBUFFER_CATCH(...) {
+                    }
+                    return XErrc::host_allocation_failed;  // a refusal's message could not be made
                 }
-                return XErrc::host_allocation_failed;  // a refusal's message could not be made
-            } else {
-                (void)core;
-                return XErrc::capacity_exceeded;
             }
+            (void)core;
+            return XErrc::capacity_exceeded;
         }
     } // namespace detail
 
