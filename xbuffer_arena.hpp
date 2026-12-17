@@ -332,6 +332,12 @@ namespace xbuffer {
     }
 
     class XBufferCore;
+    namespace detail {
+        // relayout<T>() through a root key (xbuffer_buffer.hpp): what a proxy at
+        // the maximum calls before it records capacity_exceeded.
+        template <class T>
+        XErrc relayout_root(XBufferCore& core) noexcept;
+    }
 #if defined(XBUFFER_STRESS_RELOCATE)
     namespace detail {
         // Stress mode (test builds): written over storage the library
@@ -1075,6 +1081,21 @@ namespace xbuffer {
             return make_room_slow(need);
         }
 
+        // make_room's last try when it answered capacity_exceeded (proxies,
+        // before they record the failure): the content may fit under the
+        // maximum once its freed blocks and spare capacity are shed, so it is
+        // relayouted once (relayout<T>() of the bound root type: proxies stay
+        // valid, plain references do not) and the room asked again. Not in a
+        // pin scope, nor for a buffer that applied a delta in this epoch (a
+        // replica: its layout is its sender's), nor without a verified root;
+        // capacity_exceeded then, as when the relayout fails or does not help
+        // (the content may be relayouted all the same).
+        XBUFFER_DETAIL_NOINLINE XErrc relayout_for_room(size_type bytes) noexcept {
+            if (packed_.pinned || !root_key_ || follows_delta()) return XErrc::capacity_exceeded;
+            if (root_key_->relayout(*this) != XErrc::ok) return XErrc::capacity_exceeded;
+            return make_room(bytes);
+        }
+
         // ---- control block, sticky error, pin scopes.
 
         // This lineage's control block (made on first use; null when no
@@ -1516,9 +1537,12 @@ namespace xbuffer {
 
         // A root type's key: one writable static per type (so no linker
         // folds two), whose address names the type. `named`: the type has a
-        // schema name, so the header holds its fingerprint.
+        // schema name, so the header holds its fingerprint. `relayout`: the
+        // type's relayout<T>() for code that knows only the key (a proxy at
+        // the maximum, relayout_for_room).
         struct RootKey {
             bool named;
+            XErrc (*relayout)(XBufferCore&) noexcept;
         };
         template <typename T>
         static const RootKey* root_key_of() noexcept {
@@ -1526,7 +1550,7 @@ namespace xbuffer {
         }
         template <typename T>
         static const RootKey* root_key_for() noexcept {
-            static RootKey key{has_schema_name_v<T>};
+            static RootKey key{has_schema_name_v<T>, &detail::relayout_root<T>};
             return &key;
         }
 
@@ -3500,6 +3524,11 @@ namespace xbuffer {
                 ? static_cast<std::uint32_t>(mark) : (std::numeric_limits<std::uint32_t>::max)();
             relayout_epoch_ = relayout_epoch_tag(m_epoch);
         }
+        // A delta was applied (its commit advanced the epoch): until the epoch
+        // advances again the layout is the sender's, so relayout_for_room
+        // leaves it alone.
+        void note_delta_applied() noexcept { follow_epoch_ = relayout_epoch_tag(m_epoch); }
+        bool follows_delta() const noexcept { return follow_epoch_ == relayout_epoch_tag(m_epoch); }
 
     private:
         // The watched heads (at most spare_watch_slots), by payload offset.
@@ -3653,6 +3682,9 @@ namespace xbuffer {
         // content (a move or swap advances the epoch).
         std::uint32_t relayout_mark_ = 0;
         std::uint32_t relayout_epoch_ = 0;
+        // The epoch tag of the last delta applied (note_delta_applied; 0:
+        // none). Fills padding; never moved with the content.
+        std::uint32_t follow_epoch_ = 0;
         // Three small members in one 8-byte word: a move or swap carries
         // them with one load and one store per side. It starts ctl_'s line,
         // which reset and reload read anyway. No padding (copied as one

@@ -1650,6 +1650,27 @@ namespace xbuffer {
     static_assert(sizeof(XUntypedBuffer) == sizeof(XBufferCore) || sizeof(XUntypedBuffer) == sizeof(XBufferCore) + 64,
                   "XUntypedBuffer grew: put the new field into XBufferCore's padding");
 
+    namespace detail {
+        // A root key's relayout (XBufferCore::relayout_for_room): relayout<T>()
+        // of the buffer, as a code. Every XBufferCore that binds a root is an
+        // XUntypedBuffer. A type relayout<T>() does not take (no schema name, or
+        // one save_compact does not admit) is not relayouted (capacity_exceeded,
+        // the failure the caller had).
+        template <class T>
+        XErrc relayout_root(XBufferCore& core) noexcept {
+            if constexpr (has_schema_name_v<T> && compact_direct_supported<T>()) {
+                XBUFFER_TRY {
+                    return static_cast<XUntypedBuffer&>(core).template relayout<T>().code();
+                } XBUFFER_CATCH(...) {
+                }
+                return XErrc::host_allocation_failed;  // a refusal's message could not be made
+            } else {
+                (void)core;
+                return XErrc::capacity_exceeded;
+            }
+        }
+    } // namespace detail
+
     // The capacity of a buffer (tier 1 code never names the low-level classes):
     // xbuffer::maximum_capacity(bytes) and xbuffer::relocating(maximum), each with
     // .with_growth / .with_pool / .with_storage / .with_reserve.

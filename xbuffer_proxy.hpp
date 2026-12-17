@@ -139,9 +139,12 @@ namespace proxy_detail {
         XBUFFER_DETAIL_INLINE void miss() const noexcept { miss_at(ctl, version); }
 
         // The allocating slow path: room for `bytes` more (the buffer may
-        // move), then `op(base)` with the new base. False (and a recorded
-        // error) when the room cannot be made or the operation fails.
-        template <class Op>
+        // move; at the maximum it is relayouted once first, see
+        // XBufferCore::relayout_for_room), then `op(base)` with the new base.
+        // False (and a recorded error) when the room cannot be made or the
+        // operation fails. `Relayout` false: `op` uses a payload offset taken
+        // before the call, which a relayout would not keep.
+        template <bool Relayout = true, class Op>
         bool run_allocating(std::size_t bytes, Op&& op) noexcept {
             if (!sync()) return false;
             if (ctl->sticky != XErrc::ok) return false;
@@ -151,10 +154,14 @@ namespace proxy_detail {
                 fail(XErrc::capacity_exceeded);
                 return false;
             }
-            const XErrc room = core->make_room(static_cast<XBufferCore::size_type>(bytes));
+            XErrc room = core->make_room(static_cast<XBufferCore::size_type>(bytes));
             if (room != XErrc::ok) [[unlikely]] {
-                fail(room);
-                return false;
+                if (Relayout && room == XErrc::capacity_exceeded)
+                    room = core->relayout_for_room(static_cast<XBufferCore::size_type>(bytes));
+                if (room != XErrc::ok) {
+                    fail(room);
+                    return false;
+                }
             }
             version = ctl->version;
             return run_guarded(op);
@@ -487,9 +494,11 @@ namespace proxy_detail {
                 return nullptr;
             }
             if (expected_growth != 0 && !core->pinned() && !a.room(expected_growth)) {
-                const XErrc room = expected_growth > XBufferCore::MAX_PAYLOAD
+                XErrc room = expected_growth > XBufferCore::MAX_PAYLOAD
                     ? XErrc::capacity_exceeded
                     : core->make_room(static_cast<XBufferCore::size_type>(expected_growth));
+                if (room == XErrc::capacity_exceeded && expected_growth <= XBufferCore::MAX_PAYLOAD)
+                    room = core->relayout_for_room(static_cast<XBufferCore::size_type>(expected_growth));
                 if (room != XErrc::ok) {
                     a.fail(room);
                     return nullptr;
@@ -823,22 +832,17 @@ public:
         return p ? p->view() == rhs : rhs.empty();
     }
 
-    // Assign: in place when it fits, else make room (the buffer may move)
-    // and assign. False (no effect, error recorded) when it cannot be done.
+    // Assign: in place when it fits or the committed payload has the room
+    // (so the assignment can neither fail nor move the payload), else make
+    // room (the buffer may move) and assign. False (no effect, error
+    // recorded) when it cannot be done. Builds with and without exceptions
+    // take the same path: nothing is thrown and caught inside the library.
     XBUFFER_DETAIL_INLINE bool assign(std::string_view value) noexcept {
         if (T* p = Base::get_ptr()) [[likely]] {
-#if XBUFFER_NO_EXCEPTIONS
             if (fits(*p, value.size()) || Base::a.room(value.size() + 24u)) [[likely]] {
                 p->assign(value);
                 return true;
             }
-#else
-            try {
-                p->assign(value);
-                return true;
-            } catch (...) {
-            }
-#endif
         }
         const Done done = assign_slow(Base::a.copy(), Base::path.copy(), value);
         Base::a.version = done.version;
@@ -870,19 +874,11 @@ public:
     }
     bool append(std::string_view value) noexcept {
         if (T* p = Base::get_ptr()) [[likely]] {
-#if XBUFFER_NO_EXCEPTIONS
             if (fits(*p, std::size_t(p->size()) + value.size()) ||
                 Base::a.room(2u * (std::size_t(p->size()) + value.size()) + 24u)) [[likely]] {
                 p->append(value);
                 return true;
             }
-#else
-            try {
-                p->append(value);
-                return true;
-            } catch (...) {
-            }
-#endif
         }
         const Done done = append_slow(Base::a.copy(), Base::path.copy(), value);
         Base::a.version = done.version;
@@ -901,7 +897,9 @@ private:
         return n <= (s.is_inline() || s.data_delta == 0 ? std::size_t(XString::inline_max)
                                                          : std::size_t(s.capacity()));
     }
-    // A view into this payload is rebased when the payload moves.
+    // A view into this payload is rebased when the payload moves (by its
+    // offset, which a relayout does not keep: such an assignment is not
+    // relayouted at the maximum).
     struct Source {
         std::string_view view;
         std::uintptr_t offset = 0;
@@ -934,9 +932,11 @@ private:
             return {a.version, false};
         }
         const Source src = locate(a, value);
-        const bool ok = a.run_allocating(value.size() + 24u, [&](char* base) {
+        const auto op = [&](char* base) {
             if (T* p = reinterpret_cast<T*>(path.resolve(base))) p->assign(rebase(src, base));
-        });
+        };
+        const bool ok = src.inside ? a.run_allocating<false>(value.size() + 24u, op)
+                                   : a.run_allocating(value.size() + 24u, op);
         return {a.version, ok};
     }
     static XBUFFER_DETAIL_NOINLINE Done append_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
@@ -949,9 +949,11 @@ private:
         }
         const std::size_t total = std::size_t(now->size()) + value.size();
         const Source src = locate(a, value);
-        const bool ok = a.run_allocating(2u * total + 24u, [&](char* base) {
+        const auto op = [&](char* base) {
             if (T* p = reinterpret_cast<T*>(path.resolve(base))) p->append(rebase(src, base));
-        });
+        };
+        const bool ok = src.inside ? a.run_allocating<false>(2u * total + 24u, op)
+                                   : a.run_allocating(2u * total + 24u, op);
         return {a.version, ok};
     }
 };
@@ -1077,18 +1079,8 @@ public:
             v->size_ = ++csize_;
             return true;
         }
-#if !XBUFFER_NO_EXCEPTIONS
-        // Past the capacity: grow in place first (inside the reservation the
-        // payload cannot move; a throw changed nothing), else make room.
-        try {
-            const auto g = v->push_back_full(value);
-            v->data_delta = g.data_delta;
-            v->capacity_ = g.capacity;
-            v->size_ = ++csize_;
-            return true;
-        } catch (...) {
-        }
-#endif
+        // Past the capacity: out of line, which makes room first (the
+        // buffer may move), in every build.
         return take(push_slow(head_.anchor(Base::a), Base::path.copy(), value));
     }
     // Appends a copy of a record (strings and containers copied deeply).
@@ -1125,7 +1117,7 @@ public:
             v->size_ = csize_;
             (void)v->emplace_back();
             ++csize_;
-        } else if (!grow_emplace(v)) {
+        } else if (!grow_emplace()) {
             return element_ref();
         }
         return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
@@ -1300,20 +1292,9 @@ private:
         char32_t csize;
         bool ok;
     };
-    // emplace_back() past the capacity: in place inside the current
-    // reservation (with exceptions; a throw changed nothing), else out of
-    // line.
-    XBUFFER_DETAIL_INLINE bool grow_emplace(T* v) noexcept {
-#if !XBUFFER_NO_EXCEPTIONS
-        try {
-            (void)v->emplace_back();
-            csize_ = v->size_;
-            return true;
-        } catch (...) {
-        }
-#else
-        (void)v;
-#endif
+    // emplace_back() past the capacity: out of line, which makes room
+    // first (the buffer may move), in every build.
+    XBUFFER_DETAIL_INLINE bool grow_emplace() noexcept {
         return take(append_slow(head_.anchor(Base::a), Base::path.copy(), 0, [](T& w) { (void)w.emplace_back(); }));
     }
 
@@ -1562,12 +1543,6 @@ public:
                 csize_ += inserted ? 1u : 0u;
                 return inserted;
             }
-#if !XBUFFER_NO_EXCEPTIONS
-            if (const int inserted = insert_in_place(m, k, value); inserted >= 0) {
-                csize_ = m->size_;
-                return inserted != 0;
-            }
-#endif
             const Inserted r = emplace_slow_plain(head_.anchor(Base::a), Base::path.copy(), k, value);
             Base::a.version = r.version;
             head_.forget();
@@ -1706,17 +1681,6 @@ private:
         char32_t csize;
         bool inserted;
     };
-#if !XBUFFER_NO_EXCEPTIONS
-    // Insertion past the capacity inside the current reservation: 1 inserted,
-    // 0 present, -1 threw (nothing changed).
-    static XBUFFER_DETAIL_NOINLINE int insert_in_place(T* m, K key, V value) noexcept requires plain {
-        try {
-            return m->try_emplace(key, value).second ? 1 : 0;
-        } catch (...) {
-            return -1;
-        }
-    }
-#endif
     static XBUFFER_DETAIL_NOINLINE Inserted emplace_slow_plain(proxy_detail::Anchor a, Path path, K key, V value) noexcept {
         return emplace_slow(a, path, key, value);
     }

@@ -1,0 +1,265 @@
+// Proxies at the maximum: an operation that would pass the buffer's maximum
+// relayouts the content once and asks for the room again before it records
+// capacity_exceeded (XBufferCore::relayout_for_room).
+//   - map churn at a 64 KiB maximum through proxies on default, Automatic and
+//     relocating storage: no failure, and the content equals a std::map mirror;
+//   - proxies taken before such a relayout (the root's, a map value's, a
+//     vector element's, a string's) read and write the right objects after it;
+//   - live data over the maximum: capacity_exceeded, the values unchanged;
+//   - a batch scope's expected growth is made the same way;
+//   - not in a pin scope, not for a buffer that applied a delta in this epoch
+//     (a replica: its layout is its sender's), not for a string assigned from
+//     a view into the same payload: capacity_exceeded, nothing relayouted;
+//   - the same paths with and without exceptions (this file builds as both).
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
+#include "xbuffer.hpp"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <random>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace xo = xbuffer;
+
+namespace pl {
+struct Item {
+    std::int32_t id{};
+    std::int32_t count{};
+    xo::XString note;
+};
+struct Player {
+    std::int64_t gold{};
+    xo::XString name;
+    xo::XVector<Item> items;
+    xo::XMap<std::uint32_t, Item> bag;
+};
+} // namespace pl
+XBUFFER_RECORD(pl::Item, id, count, note)
+XBUFFER_RECORD(pl::Player, gold, name, items, bag)
+XBUFFER_REGISTER_SCHEMA_NAME(pl::Player, "test.proxy_limit.Player")
+
+namespace {
+using pl::Player;
+using Buffer = xo::XBuffer<Player>;
+constexpr std::size_t kMax = std::size_t(64) << 10;
+constexpr xo::XCompactOptions kPlain{.slack_div = 0};
+
+[[noreturn]] void fail(const std::string& message) {
+    std::fprintf(stderr, "test_proxy_limit FAILED: %s\n", message.c_str());
+    std::exit(1);
+}
+void need(bool ok, const std::string& what) {
+    if (!ok) fail(what);
+}
+
+std::uint32_t used_of(Buffer& b) { return b.raw().arena()->used_end; }
+std::string image_of(Buffer& b) { return std::string(b.raw().data(), used_of(b)); }
+
+Buffer make(int storage) {
+    switch (storage) {
+    case 0: return Buffer::create(4096, xo::maximum_capacity(kMax));
+    case 1: return Buffer::create(4096, xo::maximum_capacity(kMax).with_growth(xo::XGrowPolicy::Automatic));
+    default: return Buffer::create(4096, xo::relocating(kMax));
+    }
+}
+const char* storage_name(int storage) {
+    return storage == 0 ? "default" : storage == 1 ? "automatic" : "relocating";
+}
+
+using Mirror = std::map<std::uint32_t, std::pair<std::int32_t, std::string>>;
+
+bool same_as(Buffer& b, const Mirror& mirror) {
+    return b.read([&](const Player& p) {
+        if (p.bag.size() != mirror.size()) return false;
+        for (const auto& [key, value] : mirror) {
+            auto it = p.bag.find(key);
+            if (it == p.bag.end() || it->second.id != value.first ||
+                std::string_view(it->second.note) != value.second)
+                return false;
+        }
+        return true;
+    });
+}
+
+// Map churn through long-lived proxies: about a third of the maximum is live,
+// the rest fills with freed notes. Without the relayout most steps fail once
+// the maximum is reached (146,650 of 200,000 on default storage).
+void churn(int storage, std::uint64_t steps) {
+    Buffer b = make(storage);
+    auto root = b.root();
+    auto bag = root.bag();
+    Mirror mirror;
+    std::mt19937_64 r(7);
+    std::uint64_t failures = 0, relayouts = 0;
+    for (std::uint64_t k = 0; k < steps; ++k) {
+        const auto key = static_cast<std::uint32_t>(r() % 160);
+        const bool erase = r() % 4 == 0;
+        const std::string note(r() % 300, char('a' + k % 26));
+        const auto used = used_of(b);
+        const auto epoch = b.raw().epoch();
+        if (erase) {
+            (void)bag.erase(key);
+            mirror.erase(key);
+        } else {
+            auto v = bag[key];
+            v.id() = static_cast<std::int32_t>(k);
+            v.note() = note;
+            mirror[key] = {static_cast<std::int32_t>(k), note};
+        }
+        if (!b.ok()) {
+            ++failures;
+            b.clear_error();
+        }
+        // A relayout advances the epoch and leaves used_end below where it
+        // was (a relocating buffer's moves advance the epoch too).
+        if (b.raw().epoch() != epoch && used_of(b) < used) ++relayouts;
+        if (k % 4096 == 0) need(same_as(b, mirror), std::string(storage_name(storage)) + ": differs from the mirror");
+    }
+    need(failures == 0, std::string(storage_name(storage)) + ": " + std::to_string(failures) + " failures");
+    need(relayouts > 0, std::string(storage_name(storage)) + ": the maximum was never reached");
+    need(same_as(b, mirror), std::string(storage_name(storage)) + ": differs from the mirror at the end");
+    need(b.raw().maximum_capacity() == kMax, "the maximum changed");
+    std::printf("  churn %-10s steps=%llu relayouts=%llu used=%u\n", storage_name(storage),
+                static_cast<unsigned long long>(steps), static_cast<unsigned long long>(relayouts), used_of(b));
+}
+
+// A buffer near its maximum with most of it freed: bag[0] holds a 4000-byte
+// note, every other note was erased, and less than 3500 bytes are left past
+// used_end. The compact image is about 6 KB.
+Buffer near_limit(int storage) {
+    Buffer b = make(storage);
+    auto root = b.root();
+    auto bag = root.bag();
+    bag[0u].note() = std::string(4000, 's');
+    std::uint32_t key = 1;
+    while (kMax - used_of(b) >= 3500) {
+        auto v = bag[key];
+        v.id() = static_cast<std::int32_t>(key);
+        v.note() = std::string(1000, char('a' + key % 26));
+        ++key;
+    }
+    for (std::uint32_t k = 1; k < key; ++k) (void)bag.erase(k);
+    root.items().resize(8);
+    root.items()[3].note() = "third";
+    root.items()[3].id() = 3;
+    need(b.ok(), "near_limit: setup failed");
+    need(kMax - used_of(b) < 4024, "near_limit: too much room left");
+    return b;
+}
+
+// Proxies taken before the relayout a write makes at the maximum.
+void proxies_across(int storage) {
+    const std::string where = std::string("proxies_across ") + storage_name(storage);
+    Buffer b = near_limit(storage);
+    auto root = b.root();
+    auto value = root.bag()[0u];
+    auto element = root.items()[3];
+    auto name = root.name();
+    root.gold() = 77;
+    const auto used = used_of(b);
+    const auto epoch = b.raw().epoch();
+    name = std::string(5000, 'n');                 // past the maximum without the relayout
+    need(b.ok(), where + ": the write failed");
+    need(b.raw().epoch() != epoch && used_of(b) < used, where + ": no relayout");
+    need(root.gold().get() == 77, where + ": root proxy");
+    need(value.note().copy() == std::string(4000, 's'), where + ": map value proxy");
+    need(element.id().get() == 3 && element.note().copy() == "third", where + ": vector element proxy");
+    need(name.copy() == std::string(5000, 'n'), where + ": string proxy");
+    value.count() = 9;                             // writes through proxies taken before it
+    element.count() = 8;
+    need(b.read([](const Player& p) {
+             auto it = p.bag.find(0u);
+             return it != p.bag.end() && it->second.count == 9 && p.items[3].count == 8 && p.gold == 77;
+         }),
+         where + ": writes after the relayout landed elsewhere");
+}
+
+// Live data over the maximum: the relayout cannot help.
+void over_maximum(int storage) {
+    const std::string where = std::string("over_maximum ") + storage_name(storage);
+    Buffer b = near_limit(storage);
+    const auto values = b.save_compact(kPlain);
+    b.root().name() = std::string(kMax, 'x');
+    need(b.error() == xo::XErrc::capacity_exceeded, where + ": not capacity_exceeded");
+    b.clear_error();
+    need(b.save_compact(kPlain) == values, where + ": the values changed");
+    // A batch scope whose expected growth only a relayout can give.
+    const auto used = used_of(b);
+    const bool ok = b.root().bag().batch(
+        [](xo::XMap<std::uint32_t, pl::Item>& m) { m[5u].note = std::string(6000, 'b'); }, 6200);
+    need(ok && b.ok(), where + ": batch failed");
+    need(used_of(b) < used + 6200, where + ": batch did not relayout");
+}
+
+// No relayout inside a pin scope, for a replica, or for a value that lives in
+// the payload.
+void refusals() {
+    // A pin scope: the payload cannot change under plain references.
+    {
+        Buffer b = near_limit(0);
+        auto name = b.root().name();
+        const auto image = image_of(b);
+        const auto epoch = b.raw().epoch();
+        const bool scope = b.edit([&](Player&) { name = std::string(5000, 'n'); });
+        need(!scope && b.error() == xo::XErrc::capacity_exceeded, "pin scope: not capacity_exceeded");
+        need(image_of(b) == image && b.raw().epoch() == epoch, "pin scope: the buffer changed");
+        b.clear_error();
+    }
+    // A string assigned from a view into the same payload (rebased by its
+    // offset, which a relayout does not keep); from a copy it is relayouted.
+    {
+        Buffer b = near_limit(0);
+        auto root = b.root();
+        const std::string_view inside = std::string_view(b.plain_root().bag.find(0u)->second.note);
+        const auto image = image_of(b);
+        root.name() = inside;
+        need(b.error() == xo::XErrc::capacity_exceeded, "inside view: not capacity_exceeded");
+        need(image_of(b) == image, "inside view: the buffer changed");
+        b.clear_error();
+        root.name() = std::string(inside);
+        need(b.ok() && root.name().copy() == std::string(4000, 's'), "inside view: the copy was not assigned");
+    }
+    // A replica: after each delta its bytes are the sender's.
+    {
+        Buffer s = near_limit(0);
+        Buffer rx = Buffer::create(4096, xo::maximum_capacity(kMax));
+        xo::XDeltaBaseline base;
+        xo::XDeltaCursor cursor;
+        std::string d;
+        for (int tick = 0; tick < 3; ++tick) {  // a key delta, then small ones
+            s.root().gold() = tick;
+            (void)s.save_delta_into(d, base);
+            const xo::XStatus applied = rx.raw().try_apply_delta_verified<Player>(d, cursor);
+            need(applied.has_value(), "replica: apply failed: " + applied.error().message);
+            need(image_of(rx) == image_of(s), "replica: differs from its sender");
+            const auto image = image_of(rx);
+            rx.root().items()[3].note() = std::string(6000, 'r');
+            need(rx.error() == xo::XErrc::capacity_exceeded,
+                 "replica: tick " + std::to_string(tick) + ": not capacity_exceeded");
+            need(image_of(rx) == image, "replica: tick " + std::to_string(tick) + ": relayouted");
+            rx.clear_error();
+        }
+        // Content that did not come from a delta is relayouted.
+        Buffer copy = rx.clone();
+        copy.root().items()[3].note() = std::string(6000, 'r');
+        need(copy.ok(), "replica clone: not relayouted");
+    }
+}
+} // namespace
+
+int main() {
+    churn(0, 200000);
+    churn(1, 50000);
+    churn(2, 50000);
+    for (int storage = 0; storage < 3; ++storage) {
+        proxies_across(storage);
+        over_maximum(storage);
+    }
+    refusals();
+    std::printf("test_proxy_limit: OK\n");
+    return 0;
+}
