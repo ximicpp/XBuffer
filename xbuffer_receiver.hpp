@@ -296,12 +296,13 @@ public:
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XStatus reload(XUntypedBuffer& dst, std::span<const std::byte> wire) {
         check_mutable<C>();
-        XStatus status = reload_with<T, C>(dst, wire, cap_);
         if constexpr (raises<C>) {
-            if (!status && status.error().code == XErrc::capacity_exceeded) [[unlikely]]
-                return reload_raised<T, C>(dst, wire, std::move(status));
+            XStatus status = reload_with<T, C>(dst, wire, cap_);
+            if (!status) [[unlikely]] reload_raised<T, C>(dst, wire, status);
+            return status;
+        } else {
+            return reload_with<T, C>(dst, wire, cap_);
         }
-        return status;
     }
 
     template <typename T, XCheck C = default_mutable_check<L>>
@@ -338,12 +339,13 @@ public:
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XResult<XUntypedBuffer> load_untyped(std::span<const std::byte> wire) {
         check_mutable<C>();
-        XResult<XUntypedBuffer> loaded = load_with<T, C>(wire, cap_);
         if constexpr (raises<C>) {
-            if (!loaded && loaded.error().code == XErrc::capacity_exceeded) [[unlikely]]
-                return load_raised<T, C>(wire, std::move(loaded));
+            XResult<XUntypedBuffer> loaded = load_with<T, C>(wire, cap_);
+            if (!loaded) [[unlikely]] load_raised<T, C>(wire, loaded);
+            return loaded;
+        } else {
+            return load_with<T, C>(wire, cap_);
         }
-        return loaded;
     }
 
     template <typename T, XCheck C = default_mutable_check<L>>
@@ -366,12 +368,13 @@ public:
     [[nodiscard]] XStatus apply_delta(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         check_mutable<C>();
-        XStatus status = apply_with<T, C>(dst, delta, cursor, cap_);
         if constexpr (raises<C>) {
-            if (!status && status.error().code == XErrc::capacity_exceeded) [[unlikely]]
-                return apply_raised<T, C>(dst, delta, cursor, std::move(status));
+            XStatus status = apply_with<T, C>(dst, delta, cursor, cap_);
+            if (!status) [[unlikely]] apply_raised<T, C>(dst, delta, cursor, status);
+            return status;
+        } else {
+            return apply_with<T, C>(dst, delta, cursor, cap_);
         }
-        return status;
     }
 
     template <typename T, XCheck C = default_mutable_check<L>>
@@ -518,34 +521,37 @@ private:
             return detail::try_v([&] { return detail::DeltaAccess::apply<T, true>(dst, delta, cursor, cap); });
         }
     }
-    // Trusted links: the refused call once more, after the maximum it
-    // outgrew is raised; the refusal when nothing can be raised.
+    // Trusted links, after a failed call (`result`): when it was refused for
+    // the maximum and that maximum can be raised, the call once more, whose
+    // result replaces `result`; otherwise `result` stays. Out of line, so the
+    // calls above keep the shape (and inlining) of a call without raising.
     template <typename T, XCheck C>
-    XBUFFER_DETAIL_COLD XStatus reload_raised(XUntypedBuffer& dst, std::span<const std::byte> wire, XStatus refused) {
+    XBUFFER_DETAIL_COLD void reload_raised(XUntypedBuffer& dst, std::span<const std::byte> wire, XStatus& result) {
+        if (result.error().code != XErrc::capacity_exceeded) return;
         MaximumCapacity cap = cap_;
         const std::size_t own = dst.maximum_capacity();
-        if (!detail::ReceiverAccess::raise_for(dst, detail::ReceiverAccess::wire_used(wire), cap)) return refused;
-        XStatus status = reload_with<T, C>(dst, wire, cap);
-        if (!status) detail::ReceiverAccess::restore_maximum(dst, own);
-        return status;
+        if (!detail::ReceiverAccess::raise_for(dst, detail::ReceiverAccess::wire_used(wire), cap)) return;
+        result = reload_with<T, C>(dst, wire, cap);
+        if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
     }
     template <typename T, XCheck C>
-    XBUFFER_DETAIL_COLD XResult<XUntypedBuffer> load_raised(std::span<const std::byte> wire,
-                                                            XResult<XUntypedBuffer> refused) {
+    XBUFFER_DETAIL_COLD void load_raised(std::span<const std::byte> wire, XResult<XUntypedBuffer>& result) {
+        if (result.error().code != XErrc::capacity_exceeded) return;
         MaximumCapacity cap = cap_;
-        if (!detail::ReceiverAccess::raise_cap(detail::ReceiverAccess::wire_used(wire), cap)) return refused;
-        return load_with<T, C>(wire, cap);
+        if (!detail::ReceiverAccess::raise_cap(detail::ReceiverAccess::wire_used(wire), cap)) return;
+        result = load_with<T, C>(wire, cap);
     }
     template <typename T, XCheck C>
-    XBUFFER_DETAIL_COLD XStatus apply_raised(XUntypedBuffer& dst, std::span<const std::byte> delta,
-                                             XDeltaCursor& cursor, XStatus refused) {
+    XBUFFER_DETAIL_COLD void apply_raised(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor,
+                                          XStatus& result) {
+        // Taken on every failure, so a later refusal never reads a stale size.
+        const std::size_t needed = detail::DeltaAccess::take_refused_used(cursor);
+        if (result.error().code != XErrc::capacity_exceeded) return;
         MaximumCapacity cap = cap_;
         const std::size_t own = dst.maximum_capacity();
-        if (!detail::ReceiverAccess::raise_for(dst, detail::DeltaAccess::take_refused_used(cursor), cap))
-            return refused;
-        XStatus status = apply_with<T, C>(dst, delta, cursor, cap);
-        if (!status) detail::ReceiverAccess::restore_maximum(dst, own);
-        return status;
+        if (!detail::ReceiverAccess::raise_for(dst, needed, cap)) return;
+        result = apply_with<T, C>(dst, delta, cursor, cap);
+        if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
     }
 
     // The largest wire view() prefetches whole (16 lines).
