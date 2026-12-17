@@ -2,7 +2,8 @@
 //
 // Random steps on buffers of several storage kinds (relocating from 4 KiB, a
 // movable slot, a pinned VM range, a tight maximum with failures and relayout
-// at the maximum, the default, fitted): one to four random proxy operations
+// at the maximum, the default, fitted, fitted with a tight maximum (a relayout
+// there may leave a quarter of the slot)): one to four random proxy operations
 // of every kind (now and then followed by a free-table replacement, the path
 // that recomputes a lost table) run inside a transaction, which commits,
 // returns false, throws, or fails inside (an operation that runs out of
@@ -12,9 +13,12 @@
 //     recorded failure, and the status names the cause (aborted, the
 //     failing operation's code);
 //   - a committed transaction left the same image as the same operations on
-//     a clone without a transaction (byte for byte, holes included);
+//     a clone without a transaction (byte for byte, holes included; until a
+//     relayout moves a fitted clone to a smaller slot, which the source does
+//     only at its commit);
 //   - the delta streams of test_proxy_touch check that the commit's touches
-//     (the blocks written) are complete and that a rollback needs none.
+//     (the blocks written) are complete and that a rollback needs none;
+//   - the used size lies inside the storage's length.
 // Plain proxy operations run between transactions, so a rollback meets
 // touches that wait for the next delta.
 //
@@ -24,7 +28,10 @@
 // f (edit, build, relayout, a delta, a nested transaction: all roll back),
 // read inside f; a reset or a move of the buffer inside f (the transaction
 // ends, its writes stay); a transaction on another buffer inside f; a
-// relayout at the maximum inside f; a storage move inside f; the commit's
+// relayout at the maximum inside f (on fitted storage: no smaller slot until
+// the commit); storage calls inside f (shrink_to_fit, reclaim_tail_pages,
+// set_maximum_capacity, set_growth_policy roll back; save() keeps the
+// length); a storage move inside f; the commit's
 // touches keep the delta short (touched_only compares the written blocks,
 // a touches delta is no key delta) and a rollback sends nothing; a
 // free-table replacement inside f (whole image saved).
@@ -49,7 +56,7 @@ namespace {
     } while (0)
 
 struct TxTotals {
-    std::size_t steps = 0, commits = 0, compared = 0, aborts = 0, failed = 0, thrown = 0, relayouts = 0, moves = 0, tables = 0;
+    std::size_t steps = 0, commits = 0, compared = 0, aborts = 0, failed = 0, thrown = 0, relayouts = 0, moves = 0, tables = 0, refits = 0;
 } tx;
 
 // The image as a transaction found it: payload, holes, and which bytes past
@@ -141,11 +148,24 @@ void fuzz(const Kind& k, std::uint64_t seed, int steps) {
                 // Each operation also on the clone, without a transaction:
                 // the same image after each (until one fails).
                 for (int i = 0; i < n; ++i) {
+                    const std::uint64_t src_epoch = s.src.raw().epoch();
                     ops.op(s.src, false);
                     names.push_back(g_op);
                     if (!twin_live) continue;
+                    const std::uint64_t twin_epoch = twin.raw().epoch();
                     replay.op(twin, false);
                     if (!s.src.ok() || !twin.ok()) {
+                        twin_live = false;
+                        continue;
+                    }
+                    // A fitted twin that relayouted moved to a smaller,
+                    // clean slot (its epoch advanced once more); the source
+                    // keeps its slot (and what the relayout left past the
+                    // used size) until the commit: bytes no block clears
+                    // may differ from here on.
+                    if (twin.growth_policy() == XGrowPolicy::Fitted &&
+                        twin.raw().epoch() - twin_epoch > s.src.raw().epoch() - src_epoch) {
+                        ++tx.refits;
                         twin_live = false;
                         continue;
                     }
@@ -209,6 +229,7 @@ void fuzz(const Kind& k, std::uint64_t seed, int steps) {
             REQUIRE(rolled_back(s.src, before));
             REQUIRE(s.src.ok());
         }
+        REQUIRE(s.src.raw().arena()->used_end <= s.src.raw().get_size());
         g_op = "sync";
         s.sync();
         if (g_failures) {
@@ -464,6 +485,100 @@ void case_relayout_at_maximum() {
     }
 }
 
+// A fitted buffer at its maximum with most of its content erased: a string
+// that needs room relayouts inside f, leaving the content under a quarter of
+// the slot. No smaller slot while the transaction is open (the rollback
+// writes the image from before the relayout into this storage): abort
+// restores it there; the commit moves to the smaller slot.
+void case_fitted_relayout() {
+    g_op = "fitted_relayout";
+    for (int commit = 0; commit < 2; ++commit) {
+        Stream s(Buffer::create(256, fitted(std::size_t(64) * 1024)), 41 + commit);
+        auto names = s.src.root().names();
+        const std::string name(200, 'a');
+        for (std::int32_t k = 0; names[k].assign(name); ++k) {}
+        s.src.clear_error();
+        const std::int32_t n = std::int32_t(names.size());
+        for (std::int32_t k = 0; k + 4 < n; ++k) REQUIRE(names.erase(k));
+        s.sync();
+        const std::size_t reach = s.src.raw().reservation_limit();
+        REQUIRE(s.src.raw().arena()->used_end > reach / 2);
+        const Snapshot before = snap(s.src);
+        const std::uint64_t epoch = s.src.raw().epoch();
+        std::uint64_t epoch_inside = 0;
+        std::size_t reach_inside = 0;
+        const std::string big(12000, 'z');
+        const XStatus st = s.src.transact([&](XRef<Root> root) -> bool {
+            const bool done = root.title().assign(big);
+            epoch_inside = s.src.raw().epoch();
+            reach_inside = s.src.raw().reservation_limit();
+            return done && commit == 1;
+        });
+        REQUIRE(epoch_inside != epoch && reach_inside == reach);  // relayouted, same slot
+        REQUIRE(s.src.raw().arena()->used_end <= s.src.raw().get_size());
+        if (commit) {
+            REQUIRE(st && s.src.root().title().copy() == big && names.size() == 4u);
+            REQUIRE(s.src.raw().reservation_limit() < reach);
+        } else {
+            REQUIRE(!st && st.code() == XErrc::aborted && rolled_back(s.src, before));
+            REQUIRE(s.src.raw().reservation_limit() == reach && names.size() == 4u && names[n - 1].copy() == name);
+        }
+        s.sync();
+    }
+}
+
+// Calls on the storage inside f, after a relayout at the maximum lowered
+// the used size: shrink_to_fit, reclaim_tail_pages, set_maximum_capacity
+// and set_growth_policy change nothing, record invalid_state, and the
+// transaction rolls back into storage that is all still there. save()
+// inside f emits the used bytes and keeps the length (the commit works).
+void case_storage_calls_inside() {
+    g_op = "storage_calls_inside";
+    for (int which = 0; which < 5; ++which) {
+        Buffer b = Buffer::create(4096, XUntypedBuffer::maximum_capacity(std::size_t(1) << 20)
+                                            .with_growth(XGrowPolicy::Automatic)
+                                            .with_storage(XStorage::Pinned));
+        auto names = b.root().names();
+        const std::string name(1000, 'a');
+        for (std::int32_t k = 0; names[k].assign(name); ++k) {}
+        b.clear_error();
+        const std::int32_t n = std::int32_t(names.size());
+        for (std::int32_t k = 0; k + 4 < n; ++k) REQUIRE(names.erase(k));
+        const Snapshot before = snap(b);
+        const std::size_t maximum = b.maximum_capacity(), accessible = b.raw().accessible_bytes();
+        const XGrowPolicy policy = b.growth_policy();
+        std::uint32_t used_inside = 0;
+        std::size_t size_inside = 0;
+        XStatus call;
+        xbuffer::detail::VmReclaimResult reclaimed;
+        std::string saved;
+        const XStatus st = b.transact([&](XRef<Root> root) {
+            (void)root.title().assign(std::string(200000, 'z'));  // past the maximum: relayout once
+            used_inside = b.raw().arena()->used_end;
+            size_inside = b.raw().get_size();
+            switch (which) {
+                case 0: b.shrink_to_fit(); break;
+                case 1: reclaimed = b.reclaim_tail_pages(); break;
+                case 2: call = b.set_maximum_capacity(maximum * 2); break;
+                case 3: b.set_growth_policy(XGrowPolicy::Relocating); break;
+                default: saved = b.raw().save(); break;
+            }
+        });
+        REQUIRE(used_inside < before.payload.size() && b.raw().get_size() >= size_inside);
+        REQUIRE(b.raw().accessible_bytes() >= accessible && b.raw().arena()->used_end <= b.raw().get_size());
+        REQUIRE(b.maximum_capacity() == maximum && b.growth_policy() == policy);
+        if (which < 4) {
+            REQUIRE(!st && st.code() == XErrc::invalid_state && b.ok() && rolled_back(b, before));
+            REQUIRE(names.size() == 4u && names[n - 1].copy() == name && b.root().title().size() == 0u);
+        } else {
+            REQUIRE(st && saved.size() == used_inside);
+            REQUIRE(std::memcmp(saved.data(), b.raw().get_address(), used_inside) == 0);
+        }
+        if (which == 1) REQUIRE(reclaimed.status == xbuffer::detail::VmReclaimStatus::Failed && reclaimed.discarded_bytes == 0);
+        if (which == 2) REQUIRE(!call && call.code() == XErrc::invalid_state);
+    }
+}
+
 // The payload moves inside f (a relocating buffer outgrows its storage):
 // abort puts the content back in the new storage; commit keeps it.
 void case_storage_move() {
@@ -593,15 +708,23 @@ int main(int argc, char** argv) {
     case_replaced_inside();
     case_other_buffer();
     case_relayout_at_maximum();
+    case_fitted_relayout();
+    case_storage_calls_inside();
     case_storage_move();
     case_touches();
     case_free_table_inside();
+    // Fitted with a tight maximum: a relayout there may leave a quarter of
+    // the slot (the commit moves to a smaller one).
+    const Kind fitted_tight{"fitted-tight", [] { return Buffer::create(4096, fitted(24 * 1024)); }};
+    std::vector<const Kind*> kinds;
+    for (const Kind& k : kKinds) kinds.push_back(&k);
+    kinds.push_back(&fitted_tight);
     std::uint64_t seed = first;
-    for (const Kind& k : kKinds) {
+    for (const Kind* k : kinds) {
         if (g_failures) break;
-        g_kind = k.name;
+        g_kind = k->name;
         g_seed = seed;
-        fuzz(k, seed, steps);
+        fuzz(*k, seed, steps);
         ++seed;
     }
     if (g_failures == 0 && !(tx.commits && tx.aborts && tx.failed && tx.tables && tx.compared > tx.commits)) {
@@ -610,8 +733,8 @@ int main(int argc, char** argv) {
         ++g_failures;
     }
     std::printf("test_transact: %zu steps: %zu commits (%zu operations compared with a clone), %zu aborts, %zu failed inside, "
-                "%zu thrown; %zu relayouts, %zu moves, %zu free tables replaced; deltas: %zu touched_only comparing %llu of %llu bytes%s\n",
-                tx.steps, tx.commits, tx.compared, tx.aborts, tx.failed, tx.thrown, tx.relayouts, tx.moves, tx.tables,
+                "%zu thrown; %zu relayouts, %zu moves (%zu refits of a twin), %zu free tables replaced; deltas: %zu touched_only comparing %llu of %llu bytes%s\n",
+                tx.steps, tx.commits, tx.compared, tx.aborts, tx.failed, tx.thrown, tx.relayouts, tx.moves, tx.refits, tx.tables,
                 totals.touched_deltas, (unsigned long long)totals.compared_touched,
                 (unsigned long long)totals.compared_whole, g_failures ? " FAILED" : "");
     return g_failures ? 1 : 0;

@@ -724,11 +724,15 @@ namespace xbuffer {
 
         // Serialize with normalized transport semantics: preserve the live object graph,
         // but compact away spare tail capacity before emitting bytes.
+        // Inside a transaction the length stays (a rollback writes the old
+        // image into it): the image is the used bytes all the same.
         std::string save() {
             this->refuse_pinned_emit("save()");
-            this->shrink_to_fit();
+            const bool in_tx = this->tx_log() != nullptr;
+            if (!in_tx) [[likely]] this->shrink_to_fit();
             const char* base = static_cast<const char*>(this->get_address());
             std::size_t exact_size = this->get_size();
+            if (in_tx) [[unlikely]] exact_size = (std::min)(exact_size, std::size_t(this->arena()->used_end));
             return exact_size == 0 ? std::string{} : std::string(base, exact_size);
         }
 

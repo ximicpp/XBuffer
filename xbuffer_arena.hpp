@@ -1172,8 +1172,10 @@ namespace xbuffer {
         // VM reservation (pinned from then on), invalidating pointers like
         // grow(); XBadAlloc on failure, nothing changed. Leaving Relocating
         // for Automatic likewise moves a reservation smaller than the maximum
-        // to one of the whole maximum.
+        // to one of the whole maximum. Inside a transaction nothing changes
+        // and invalid_state is recorded (it rolls back).
         void set_growth_policy(XGrowPolicy policy) {
+            if (tx_) [[unlikely]] return record_error(XErrc::invalid_state);
             if ((policy == XGrowPolicy::Relocating || policy == XGrowPolicy::Fitted) && buffer_.pool().enabled())
                 XBUFFER_THROW(XException(XErrc::invalid_argument,
                     "XGrowPolicy::Relocating and Fitted need storage without a pool"));
@@ -1208,7 +1210,15 @@ namespace xbuffer {
         // Discards the pages of free slots (see xbuffer_slot_storage.hpp).
         static void trim_slot_storage() noexcept { detail::SlotSlab::trim(); }
         static XSlotStorageStats slot_storage_stats() noexcept { return detail::SlotSlab::stats(); }
-        detail::VmReclaimResult reclaim_tail_pages() noexcept { return buffer_.reclaim_tail(); }
+        // Inside a transaction: Failed, nothing reclaimed, invalid_state
+        // recorded (it rolls back; its rollback writes the old image there).
+        detail::VmReclaimResult reclaim_tail_pages() noexcept {
+            if (tx_) [[unlikely]] {
+                record_error(XErrc::invalid_state);
+                return {detail::VmReclaimStatus::Failed};
+            }
+            return buffer_.reclaim_tail();
+        }
         // Makes every page of the current storage (not the limit) resident
         // and writable, no byte changed: madvise(MADV_POPULATE_WRITE) on
         // Linux, else an atomic "or 0" per page. Cold; repeatable.
@@ -1375,11 +1385,15 @@ namespace xbuffer {
             return XErrc::ok;
         }
         // Ends the transaction keeping what it wrote: a touch log gets the
-        // write set (the allocator and the proxies skipped their touches).
+        // write set (the allocator and the proxies skipped their touches). A
+        // fitted buffer that relayouted inside refits now.
         XBUFFER_DETAIL_NOINLINE void tx_commit() noexcept {
             detail::TxLog& log = *tx_;
             tx_touch_write_set(log);
+            const bool relayouted = log.image_taken;
             tx_end(log);
+            if (relayouted && packed_.growth_policy == XGrowPolicy::Fitted) [[unlikely]]
+                refit_smaller(used_end_clamped());
         }
         // Ends the transaction undoing what it wrote: the image before a
         // relayout, the saved blocks, the bytes past the starting used size
@@ -1852,8 +1866,13 @@ namespace xbuffer {
         /// moves on its next growth. Refused (nothing changed): borrowed in a
         /// pin scope; invalid_argument below the storage's current size (see
         /// shrink_to_fit, relayout) or past the format limit, or for storage
-        /// from a pool; out_of_storage when the move fails.
+        /// from a pool; out_of_storage when the move fails; invalid_state
+        /// inside a transaction (recorded: it rolls back).
         XStatus set_maximum_capacity(std::size_t bytes) {
+            if (tx_) [[unlikely]] {
+                record_error(XErrc::invalid_state);
+                return XStatus(XError{XErrc::invalid_state, "set_maximum_capacity: a transaction is open (it rolls back)"});
+            }
             switch (maximum_to(bytes, packed_.growth_policy == XGrowPolicy::Fitted)) {
             case XErrc::ok:
                 return XStatus();
@@ -1907,8 +1926,11 @@ namespace xbuffer {
 
     public:
 
+        // Inside a transaction nothing changes and invalid_state is recorded
+        // (it rolls back; its rollback writes the old image into this length).
         void shrink_to_fit() {
             if (buffer_.empty()) return;
+            if (tx_) [[unlikely]] return record_error(XErrc::invalid_state);
             auto used = used_end_clamped();
             if (used < buffer_.size()) {
                 buffer_.resize_logical(used);
@@ -3854,9 +3876,11 @@ namespace xbuffer {
 
         // A fitted buffer whose content `used` fills less than a quarter of
         // its storage moves to the slot that fits it (used only shrinks in a
-        // relayout). Nothing changes when no smaller slot is free.
+        // relayout). Nothing changes when no smaller slot is free, nor while
+        // a transaction is open (its rollback writes the image from before
+        // the relayout into this storage; the commit refits).
         XBUFFER_DETAIL_NOINLINE void refit_smaller(size_type used) noexcept {
-            if (used >= buffer_.reservation_limit() / 4) return;
+            if (tx_ || used >= buffer_.reservation_limit() / 4) return;
             const auto cls = detail::SlotGeometry::class_for(used);
             if (cls == detail::SlotGeometry::classes) return;
             if (buffer_.is_slot() && cls >= buffer_.slot_class()) return;
