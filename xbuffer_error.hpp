@@ -49,6 +49,7 @@ enum class XErrc : std::uint16_t {
     borrowed = 100,                // the buffer would move while a pin scope (read/edit) is open
     stale = 101,                   // a proxy of a buffer that is gone or whose content was replaced
     out_of_range = 102,            // a write through a proxy that names no element (index or key)
+    aborted = 103,                 // a transaction's function asked for its rollback (returned false)
     unspecified = 255,
 };
 
@@ -80,6 +81,7 @@ inline const char* to_string(XErrc code) noexcept {
         case XErrc::borrowed: return "borrowed";
         case XErrc::stale: return "stale";
         case XErrc::out_of_range: return "out_of_range";
+        case XErrc::aborted: return "aborted";
         case XErrc::unspecified: return "unspecified";
     }
     return "unknown";

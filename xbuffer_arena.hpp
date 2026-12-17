@@ -442,6 +442,7 @@ namespace xbuffer {
             XCtl* next_free = nullptr;
 
             static constexpr std::uint8_t hook_touch = 1;  // the buffer keeps a touch log
+            static constexpr std::uint8_t hook_tx = 2;     // a transaction saves before writes
         };
 
         class XCtlPool {
@@ -808,6 +809,214 @@ namespace xbuffer {
                 off = ((a + off) & ~std::uintptr_t(page - 1)) + page - a;
             }
         }
+
+        // A proxy transaction's undo log (XUntypedBuffer::transact). Before a
+        // write inside the transaction, each 64-byte block of the image it
+        // writes below the used size the transaction started at is saved,
+        // once: a bit per block says so, and the blocks with a bit are the
+        // commit's write set. A rollback copies the saved bytes back and
+        // clears the bytes from the starting used size on (no content was
+        // there). The 40-byte header and the in-band free directory, which
+        // the allocator rewrites without hooks, are copied whole at the
+        // start. A relayout inside the transaction keeps the whole image once
+        // instead; later writes are not saved. Room for every block is
+        // reserved at the start, so a save never allocates and never fails.
+        // One log per thread, kept between transactions (released when its
+        // reservation passes keep_max).
+        struct TxLog {
+            static constexpr std::size_t keep_max = std::size_t(64) << 20;
+            // Flipped in the touch log's token for the transaction: an epoch
+            // never reaches this bit, so no baseline's token can match.
+            static constexpr std::uint64_t token_flip = std::uint64_t(1) << 62;
+            struct Saved {
+                std::uint32_t at, bytes;  // image bytes [at, at + bytes), copied in order
+            };
+            const void* owner = nullptr;  // the buffer in a transaction (null: none)
+            std::uint64_t token = 0;      // the touch log's token before the transaction
+            bool heap = false;            // made for one transaction (the thread's was busy)
+            std::uint32_t start_used = 0;
+            std::uint32_t hi_used = 0;    // the largest used size a relayout left behind
+            std::uint32_t limit = 0;      // writes below it are saved (0 after an image)
+            bool image_taken = false;
+            bool free_table_lost = false;
+            bool free_state = false;      // the allocator wrote the free state (header words, directory)
+            char* bytes = nullptr;        // saved bytes, in save order
+            std::size_t bytes_cap = 0, bytes_n = 0;
+            Saved* saved = nullptr;
+            std::size_t saved_cap = 0, saved_n = 0;
+            std::uint64_t* bits = nullptr;  // one bit per block; zero between transactions
+            std::size_t bits_cap = 0;
+            std::uint32_t reserved = 0;   // the used size the arrays have room for
+            std::uint32_t* dirty = nullptr;  // the words of bits that hold a bit
+            std::size_t dirty_cap = 0, dirty_n = 0;
+            char* dir = nullptr;          // the free directory as it was
+            std::uint32_t dir_cap = 0, dir_at = 0, dir_len = 0;
+            char* image = nullptr;        // the image before a relayout
+            std::size_t image_cap = 0;
+            std::uint32_t image_used = 0;
+            alignas(8) char header[40] = {};
+
+            TxLog() = default;
+            TxLog(const TxLog&) = delete;
+            TxLog& operator=(const TxLog&) = delete;
+            ~TxLog() { release(); }
+
+            void release() noexcept {
+                std::free(bytes);
+                std::free(saved);
+                std::free(bits);
+                std::free(dirty);
+                std::free(dir);
+                std::free(image);
+                bytes = nullptr;
+                saved = nullptr;
+                bits = nullptr;
+                dirty = nullptr;
+                dir = nullptr;
+                image = nullptr;
+                bytes_cap = saved_cap = bits_cap = dirty_cap = image_cap = 0;
+                dir_cap = 0;
+                reserved = 0;
+            }
+            // Room for saving every block below `used` and for a directory
+            // of `dir_bytes`: false when the host allocator refuses.
+            XBUFFER_DETAIL_INLINE bool reserve(std::uint32_t used, std::uint32_t dir_bytes) noexcept {
+                if (used <= reserved && dir_bytes <= dir_cap) [[likely]] return true;
+                return reserve_slow(used, dir_bytes);
+            }
+            XBUFFER_DETAIL_NOINLINE bool reserve_slow(std::uint32_t used, std::uint32_t dir_bytes) noexcept {
+                const std::size_t blocks = (std::size_t(used) + 63u) >> 6;
+                const std::size_t words = (blocks + 63u) >> 6;
+                if (!grow(bytes, bytes_cap, used, 1u) || !grow(saved, saved_cap, blocks, sizeof(Saved)) ||
+                    !grow(dirty, dirty_cap, words, sizeof(std::uint32_t)) || !grow(dir, dir_cap, dir_bytes, 1u))
+                    return false;
+                if (words > bits_cap) {
+                    auto* const next = static_cast<std::uint64_t*>(std::realloc(bits, words * sizeof(std::uint64_t)));
+                    if (!next) return false;
+                    std::memset(next + bits_cap, 0, (words - bits_cap) * sizeof(std::uint64_t));
+                    bits = next;
+                    bits_cap = words;
+                }
+                reserved = used;
+                return true;
+            }
+            template <class P, class N>
+            static bool grow(P*& p, N& cap, std::size_t need, std::size_t unit) noexcept {
+                if (need <= cap) return true;
+                const std::size_t want = (std::max)(need, std::size_t(cap) + cap / 2u);
+                auto* const next = static_cast<P*>(std::realloc(p, want * unit));
+                if (!next) return false;
+                p = next;
+                cap = static_cast<N>(want);
+                return true;
+            }
+
+            XBUFFER_DETAIL_INLINE bool saved_block(std::size_t b) const noexcept {
+                return (bits[b >> 6] >> (b & 63u)) & 1u;
+            }
+            // Before writing image bytes [at, at + n): the blocks below the
+            // limit not saved yet.
+            XBUFFER_DETAIL_INLINE void save(const char* base, std::size_t at, std::size_t n) noexcept {
+                if (at >= limit || n == 0) return;
+                const std::size_t end = n > limit - at ? limit : at + n;
+                const std::size_t b0 = at >> 6, b1 = (end - 1u) >> 6;
+                if (b0 == b1) [[likely]] {
+                    if (!saved_block(b0)) save_one(base, b0);
+                    return;
+                }
+                if (b1 == b0 + 1u) {  // a small range across a block boundary
+                    if (!saved_block(b0)) save_one(base, b0);
+                    if (!saved_block(b1)) save_one(base, b1);
+                    return;
+                }
+                save_blocks(base, b0, b1);
+            }
+            // One block not saved yet (the common write): its bit, its
+            // bytes, joined to the last entry when it follows it.
+            XBUFFER_DETAIL_INLINE void save_one(const char* base, std::size_t b) noexcept {
+                const std::size_t w = b >> 6;
+                if (bits[w] == 0) dirty[dirty_n++] = static_cast<std::uint32_t>(w);
+                bits[w] |= std::uint64_t(1) << (b & 63u);
+                const std::uint32_t from = static_cast<std::uint32_t>(b << 6);
+                if (start_used - from >= 64u) [[likely]] {
+                    std::memcpy(bytes + bytes_n, base + from, 64);
+                    append(from, 64u);
+                } else {
+                    std::memcpy(bytes + bytes_n, base + from, start_used - from);
+                    append(from, start_used - from);
+                }
+            }
+            XBUFFER_DETAIL_INLINE void append(std::uint32_t from, std::uint32_t n) noexcept {
+                bytes_n += n;
+                if (saved_n != 0 && saved[saved_n - 1].at + saved[saved_n - 1].bytes == from) {
+                    saved[saved_n - 1].bytes += n;
+                    return;
+                }
+                saved[saved_n++] = Saved{from, n};
+            }
+            // Before the allocator writes a block and the free state.
+            XBUFFER_DETAIL_INLINE void save_free(const char* base, std::size_t at, std::size_t n) noexcept {
+                free_state = true;
+                save(base, at, n);
+            }
+            // Each run of blocks in [b0, b1] not saved yet: one copy.
+            XBUFFER_DETAIL_NOINLINE void save_blocks(const char* base, std::size_t b0, std::size_t b1) noexcept {
+                std::size_t b = b0;
+                while (b <= b1) {
+                    b = next_block(b, b1, false);  // the first unsaved one
+                    if (b > b1) return;
+                    const std::size_t e = next_block(b, b1, true);  // one past the run
+                    mark(b, e);
+                    const std::uint32_t from = static_cast<std::uint32_t>(b << 6);
+                    const std::uint32_t to = static_cast<std::uint32_t>((std::min)(e << 6, std::size_t(start_used)));
+                    std::memcpy(bytes + bytes_n, base + from, to - from);
+                    append(from, to - from);
+                    b = e;
+                }
+            }
+            // The first block in [b, last] whose bit is `bit`, or last + 1.
+            std::size_t next_block(std::size_t b, std::size_t last, bool bit) const noexcept {
+                while (b <= last) {
+                    std::uint64_t w = bits[b >> 6];
+                    if (!bit) w = ~w;
+                    w >>= (b & 63u);
+                    if (w != 0) return (std::min)(b + static_cast<std::size_t>(std::countr_zero(w)), last + 1u);
+                    b = (b | 63u) + 1u;
+                }
+                return last + 1u;
+            }
+            // Marks blocks [b, e).
+            void mark(std::size_t b, std::size_t e) noexcept {
+                while (b < e) {
+                    const std::size_t w = b >> 6;
+                    const std::size_t stop = (std::min)(e, (w + 1u) << 6);
+                    const unsigned lo = static_cast<unsigned>(b & 63u);
+                    const unsigned count = static_cast<unsigned>(stop - b);
+                    const std::uint64_t m = (count == 64u ? ~std::uint64_t(0) : ((std::uint64_t(1) << count) - 1u)) << lo;
+                    if (bits[w] == 0) dirty[dirty_n++] = static_cast<std::uint32_t>(w);
+                    bits[w] |= m;
+                    b = stop;
+                }
+            }
+            // The bits of the last transaction, cleared.
+            void clear_bits() noexcept {
+                for (std::size_t i = 0; i < dirty_n; ++i) bits[dirty[i]] = 0;
+                dirty_n = 0;
+            }
+            // The write set in order: the dirty words, sorted.
+            void sort_dirty() noexcept {
+                if (dirty_n <= 32u) {
+                    for (std::size_t i = 1; i < dirty_n; ++i) {
+                        const std::uint32_t x = dirty[i];
+                        std::size_t j = i;
+                        for (; j > 0 && dirty[j - 1] > x; --j) dirty[j] = dirty[j - 1];
+                        dirty[j] = x;
+                    }
+                } else {
+                    std::sort(dirty, dirty + dirty_n);
+                }
+            }
+        };
     }
 
     class XBufferCore {
@@ -1119,9 +1328,175 @@ namespace xbuffer {
         // (the content may be relayouted all the same).
         XBUFFER_DETAIL_NOINLINE XErrc relayout_for_room(size_type bytes) noexcept {
             if (packed_.pinned || !root_key_ || follows_delta()) return XErrc::capacity_exceeded;
+            if (tx_ && !tx_image()) [[unlikely]] return XErrc::host_allocation_failed;
             if (root_key_->relayout(*this) != XErrc::ok) return XErrc::capacity_exceeded;
             return make_room(bytes);
         }
+
+        // ---- proxy transactions (XUntypedBuffer::transact) ----------------
+        // The undo log of the transaction running on this owner, or null.
+        detail::TxLog* tx_log() const noexcept { return tx_; }
+        // Starts a transaction with `log` (idle): the header and the free
+        // directory copied, room reserved for every block, proxy writes
+        // hooked. host_allocation_failed when the room cannot be reserved
+        // (nothing started).
+        XBUFFER_DETAIL_NOINLINE XErrc tx_begin(detail::TxLog& log) noexcept {
+            char* const base = buffer_.data();
+            const auto used = static_cast<std::uint32_t>(used_end_clamped());
+            std::uint32_t dir_at = 0, dir_len = 0;
+            if (const std::uint32_t dir = inband_word(base + inband_dir_at); dir != 0 && dir < used) {
+                dir_len = (std::min)(inband_dir_bytes(inband_word(base + dir + 4u)), used - dir);
+                dir_at = dir;
+            }
+            if (!log.reserve(used, dir_len)) return XErrc::host_allocation_failed;
+            log.owner = this;
+            log.start_used = used;
+            log.hi_used = used;
+            log.limit = used;
+            log.image_taken = false;
+            log.free_state = false;
+            log.free_table_lost = send_flags_.free_table_lost;
+            log.bytes_n = 0;
+            log.saved_n = 0;
+            log.image_used = 0;
+            std::memcpy(log.header, base, sizeof(log.header));
+            log.dir_at = dir_at;
+            log.dir_len = dir_len;
+            if (dir_len != 0) std::memcpy(log.dir, base + dir_at, dir_len);
+            // The touch log's short path stays off until the end (a delta
+            // inside the transaction is refused; its token no longer matches
+            // any baseline's).
+            if (touch_log_) {
+                log.token = touch_log_->token;
+                touch_log_->token ^= detail::TxLog::token_flip;
+            }
+            tx_ = &log;
+            sync_hooks();
+            return XErrc::ok;
+        }
+        // Ends the transaction keeping what it wrote: a touch log gets the
+        // write set (the allocator and the proxies skipped their touches).
+        XBUFFER_DETAIL_NOINLINE void tx_commit() noexcept {
+            detail::TxLog& log = *tx_;
+            tx_touch_write_set(log);
+            tx_end(log);
+        }
+        // Ends the transaction undoing what it wrote: the image before a
+        // relayout, the saved blocks, the bytes past the starting used size
+        // cleared, the directory, the header, the free state flag; the
+        // recorded failure is cleared. After an image the lineage moves on
+        // (cached addresses were the relayout's).
+        XBUFFER_DETAIL_NOINLINE void tx_rollback() noexcept {
+            detail::TxLog& log = *tx_;
+            char* const base = buffer_.data();
+            const std::uint32_t used = static_cast<std::uint32_t>(used_end_clamped());
+            std::uint32_t hi = (std::max)(log.hi_used, used);
+            if (log.image_taken) {
+                std::memcpy(base, log.image, log.image_used);
+                hi = (std::max)(hi, log.image_used);
+            }
+            const char* from = log.bytes;
+            for (std::size_t i = 0; i < log.saved_n; ++i) {
+                std::memcpy(base + log.saved[i].at, from, log.saved[i].bytes);
+                from += log.saved[i].bytes;
+            }
+            if (hi > log.start_used) std::memset(base + log.start_used, 0, hi - log.start_used);
+            if (log.dir_len != 0) std::memcpy(base + log.dir_at, log.dir, log.dir_len);
+            std::memcpy(base, log.header, sizeof(log.header));
+            send_flags_.free_table_lost = log.free_table_lost;
+            if (log.image_taken) {
+                if (ctl_) ctl_->version += 2;
+                advance_epoch();
+            }
+            if (ctl_) ctl_->sticky = XErrc::ok;
+            tx_end(log);
+        }
+        // Before a relayout inside the transaction: the whole image, once;
+        // later writes are not saved. False when it cannot be kept.
+        XBUFFER_DETAIL_NOINLINE bool tx_image() noexcept {
+            detail::TxLog& log = *tx_;
+            const auto used = static_cast<std::uint32_t>(used_end_clamped());
+            log.hi_used = (std::max)(log.hi_used, used);  // a relayout may leave bytes up to here
+            if (log.image_taken) return true;
+            if (!detail::TxLog::grow(log.image, log.image_cap, used, 1u)) return false;
+            std::memcpy(log.image, buffer_.data(), used);
+            log.image_used = used;
+            log.image_taken = true;
+            log.limit = 0;
+            return true;
+        }
+
+        // The allocator is about to write image bytes [offset, offset +
+        // bytes) and the free state: saved (out of line, so the allocator's
+        // inline paths carry only the test).
+        XBUFFER_DETAIL_NOINLINE void tx_save_free(std::uint32_t offset, std::size_t bytes) noexcept {
+            tx_->save_free(buffer_.data(), offset, bytes);
+        }
+        // Ends a transaction whose content was replaced or moved away (a
+        // reset, reload or clone_into, a move or swap of this owner): what
+        // it wrote stays; transact reports invalid_state.
+        XBUFFER_DETAIL_NOINLINE void tx_abandon() noexcept {
+            if (tx_) tx_end(*tx_);
+        }
+
+    private:
+        void tx_end(detail::TxLog& log) noexcept {
+            log.clear_bits();
+            log.owner = nullptr;
+            if (touch_log_ && touch_log_->token == (log.token ^ detail::TxLog::token_flip))
+                touch_log_->token = log.token;
+            tx_ = nullptr;
+            sync_hooks();
+            if (log.bytes_cap > detail::TxLog::keep_max || log.image_cap > detail::TxLog::keep_max) log.release();
+        }
+        // The commit's touches: the saved blocks as runs (a gap of one block
+        // joins, as the touch list does), the header's directory words and
+        // the directory when they changed, and the bytes past the starting
+        // used size. After an image the write set says nothing: a relayout
+        // advanced the epoch already, a replaced free table loses the log.
+        XBUFFER_DETAIL_NOINLINE void tx_touch_write_set(detail::TxLog& tx) noexcept {
+            detail::DeltaTouchLog* const log = touch_log_.get();
+            if (!log || log->lost || log->epoch != m_epoch) return;
+            if (tx.image_taken) [[unlikely]] return log->lose();
+            const char* const base = buffer_.data();
+            const auto used = static_cast<std::uint32_t>(used_end_clamped());
+            if (tx.free_state && std::memcmp(base + inband_dir_at, tx.header + inband_dir_at, 8) != 0)
+                log->add(static_cast<std::uint32_t>(inband_dir_at), 8u);
+            tx.sort_dirty();
+            const std::uint32_t cut = (std::min)(tx.start_used, used);
+            std::uint32_t run_at = 0, run_end = 0;
+            bool open = false;
+            const auto emit = [&](std::uint32_t at, std::uint32_t end) noexcept {
+                if (at < root_at) at = root_at;
+                if (end > cut) end = cut;
+                if (end > at) log->add(at, end - at);
+            };
+            for (std::size_t i = 0; i < tx.dirty_n; ++i) {
+                std::uint64_t m = tx.bits[tx.dirty[i]];
+                const std::uint32_t first = tx.dirty[i] << 6;  // its first block
+                while (m != 0) {
+                    const unsigned lo = static_cast<unsigned>(std::countr_zero(m));
+                    const std::uint64_t rest = ~m >> lo;
+                    const unsigned len = rest != 0 ? static_cast<unsigned>(std::countr_zero(rest)) : 64u - lo;
+                    const std::uint32_t at = (first + lo) << 6, end = (first + lo + len) << 6;
+                    if (open && at <= run_end + 64u) {
+                        run_end = end;
+                    } else {
+                        if (open) emit(run_at, run_end);
+                        run_at = at;
+                        run_end = end;
+                        open = true;
+                    }
+                    m = lo + len >= 64u ? 0 : m & (~std::uint64_t(0) << (lo + len));
+                }
+            }
+            if (open) emit(run_at, run_end);
+            if (tx.free_state && tx.dir_len != 0 && std::memcmp(base + tx.dir_at, tx.dir, tx.dir_len) != 0)
+                log->add(tx.dir_at, tx.dir_len);
+            if (used > tx.start_used) log->add(tx.start_used, used - tx.start_used);
+        }
+
+    public:
 
         // ---- control block, sticky error, pin scopes.
 
@@ -1321,9 +1696,13 @@ namespace xbuffer {
             sync_blocked();
         }
         void sync_blocked() noexcept { packed_.blocked = ctl_ != nullptr || handoff_ != nullptr; }
-        // The block's hooks byte from this owner's state (a touch log).
+        // The block's hooks byte from this owner's state: a transaction
+        // saves before writes (its commit touches the write set), else a
+        // touch log records them.
         void sync_hooks() noexcept {
-            if (ctl_) ctl_->hooks = touch_log_ ? detail::XCtl::hook_touch : std::uint8_t{0};
+            if (ctl_)
+                ctl_->hooks = tx_ ? detail::XCtl::hook_tx
+                                  : touch_log_ ? detail::XCtl::hook_touch : std::uint8_t{0};
         }
         // packed_ as one integer (see Packed). 0 is the default word.
         std::uint64_t packed_bits() const noexcept {
@@ -1375,6 +1754,7 @@ namespace xbuffer {
         // can hold retired blocks of the old content, which must not be
         // retired into the new one.
         XBUFFER_DETAIL_NOINLINE void end_lineage() noexcept {
+            if (tx_) [[unlikely]] tx_abandon();
             quarantine_.clear();
             packed_.quarantined = 0;
             if constexpr (detail::pin_quarantine)
@@ -1550,6 +1930,10 @@ namespace xbuffer {
 
         void swap(XBufferCore& other) noexcept {
             if (this == &other) return;
+            if (tx_ || other.tx_) [[unlikely]] {
+                tx_abandon();
+                other.tx_abandon();
+            }
             promote_bare_pin();
             other.promote_bare_pin();
             std::swap(ctl_, other.ctl_);
@@ -1914,6 +2298,7 @@ namespace xbuffer {
             if (const std::uint32_t dir = inband_word(base + inband_dir_at); dir != 0) {
                 std::uint32_t* const e = inband_find(reinterpret_cast<std::uint32_t*>(base + dir), bytes);
                 if (const std::uint32_t offset = e[1]; e[0] == bytes && offset != 0) [[likely]] {
+                    if (tx_) [[unlikely]] return inband_take_exact_tx(e, offset, bytes);
                     e[1] = inband_word(base + offset);
                     inband_set(base + offset, 0);
                     inband_set(base + inband_bytes_at, inband_word(base + inband_bytes_at) - bytes);
@@ -1936,11 +2321,26 @@ namespace xbuffer {
             return nullptr;
         }
 
+        // inband_allocate_small's exact take inside a transaction: saved
+        // first (a tail call, so the inline path keeps no value across it).
+        XBUFFER_DETAIL_NOINLINE void* inband_take_exact_tx(std::uint32_t* e, std::uint32_t offset,
+                                                           std::uint32_t bytes) noexcept {
+            char* const base = buffer_.data();
+            tx_->save_free(base, offset, bytes);
+            e[1] = inband_word(base + offset);
+            inband_set(base + offset, 0);
+            inband_set(base + inband_bytes_at, inband_word(base + inband_bytes_at) - bytes);
+            return base + offset;
+        }
+
         // The head of entry e (a size of at least `bytes` whose stack holds
         // a block): taken, its tail beyond `bytes` freed again.
         XBUFFER_DETAIL_NOINLINE void* inband_split(std::uint32_t* e, std::uint32_t bytes) noexcept {
             char* const base = buffer_.data();
             const std::uint32_t offset = e[1], found = e[0];
+            // (A transaction saves the part taken and the tail's header; the
+            // rest of the tail stays zero.)
+            if (tx_) [[unlikely]] tx_save_free(offset, found > bytes ? bytes + 8u : found);
             e[1] = inband_word(base + offset);
             inband_set(base + offset, 0);
             inband_set(base + inband_bytes_at, inband_word(base + inband_bytes_at) - found);
@@ -1968,6 +2368,13 @@ namespace xbuffer {
         // In-band retire_block of a small block in range: cleared (M3),
         // pushed on its size's stack; a new size takes inband_add_class.
         XBUFFER_DETAIL_INLINE void inband_retire_small(void* ptr, std::uint32_t bytes, std::uint32_t offset) noexcept {
+            if (tx_) [[unlikely]] return inband_retire_small_tx(ptr, bytes, offset);
+            zero_retired(ptr, bytes);
+            inband_push_zeroed(offset, bytes, bytes);
+        }
+        // Inside a transaction: saved first (a tail call, as above).
+        XBUFFER_DETAIL_NOINLINE void inband_retire_small_tx(void* ptr, std::uint32_t bytes, std::uint32_t offset) noexcept {
+            tx_->save_free(buffer_.data(), offset, bytes);
             zero_retired(ptr, bytes);
             inband_push_zeroed(offset, bytes, bytes);
         }
@@ -2013,6 +2420,8 @@ namespace xbuffer {
                     cap = (std::min)((bytes - 8u) / 8u, inband_hosted_cap_max);
                     bytes -= inband_dir_bytes(cap);
                     dir = offset + bytes;
+                    // (A transaction saved only the head of a split's tail.)
+                    if (tx_) [[unlikely]] tx_->save(base, dir, inband_dir_bytes(cap));
                 } else {
                     cap = inband_first_cap;
                     dir = inband_bump(inband_dir_bytes(cap));
@@ -2045,6 +2454,7 @@ namespace xbuffer {
                         // The block's end holds the new directory.
                         bytes -= size;
                         at = offset + bytes;
+                        if (tx_) [[unlikely]] tx_->save(base, at, size);
                     } else {
                         at = inband_bump(size);
                         if (at == 0) return inband_lose();
@@ -2084,6 +2494,7 @@ namespace xbuffer {
         // from touch marks (header words and directory once per period,
         // again after the directory moved).
         XBUFFER_DETAIL_NOINLINE void inband_log(std::uint32_t at, std::uint32_t bytes) noexcept {
+            if (tx_) return;  // a transaction's commit touches its write set
             detail::DeltaTouchLog& log = *touch_log_;
             const char* const base = buffer_.data();
             const std::uint32_t dir = inband_word(base + inband_dir_at);
@@ -2442,6 +2853,11 @@ namespace xbuffer {
         // The replacement; false when the free state is still incomplete
         // (no room for the directory).
         XBUFFER_DETAIL_INLINE bool replace_free_blocks_done(const std::vector<WireHole>& holes) noexcept {
+            // Inside a transaction the replacement writes the image without
+            // hooks: the whole image is saved first (rare: only a lost free
+            // table is replaced). Without room for that copy the table stays
+            // lost.
+            if (tx_ && !tx_image()) [[unlikely]] return false;
             const auto adopted = arena() ? inband_adopt_table(holes.data(), holes.size(), true)
                                          : inband_adopted::rejected;
             if (adopted == inband_adopted::kept) {
@@ -2480,6 +2896,7 @@ namespace xbuffer {
             // (Linux, XBUFFER_RETIRE_DISCARD_BYTES): a long-lived buffer's
             // outgrown vector block would otherwise keep dirty pages resident.
             const std::size_t cleared = std::min<std::size_t>(bytes, buffer_.size() - offset);
+            if (tx_) [[unlikely]] tx_save_free(offset, cleared);
             if (!detail::discard_retired_pages(ptr, cleared)) std::memset(ptr, 0, cleared);
             // A block that ends past the payload is not a block of it.
             if ((bytes & 7u) != 0 || cleared != bytes) {
@@ -2506,6 +2923,7 @@ namespace xbuffer {
         // A free block whose bytes may hold anything (alignment padding):
         // cleared, then recorded.
         void push_free_block(std::uint32_t offset, std::uint32_t bytes) noexcept {
+            if (tx_) [[unlikely]] tx_save_free(offset, bytes);
             std::memset(buffer_.data() + offset, 0, bytes);
             inband_push_zeroed(offset, bytes, bytes);
         }
@@ -2807,6 +3225,10 @@ namespace xbuffer {
         // Out of line: inlining the short path into every move site changes
         // register allocation in unrelated callers (GCC 16 reloc map.find).
         XBUFFER_DETAIL_NOINLINE void move_from(XBufferCore&& other) noexcept {
+            if (tx_ || other.tx_) [[unlikely]] {
+                tx_abandon();
+                other.tx_abandon();
+            }
             if (holds_nothing()) [[likely]] {
                 // Nothing to retire (a new or moved-from target, as in all
                 // three moves of std::swap): take other's storage, record,
@@ -3565,7 +3987,9 @@ namespace xbuffer {
         // storage (movable slot, VM or pinned slot; Auto picks one, since
         // the maximum fits a slot).
         MaximumCapacity clone_capacity() const noexcept {
-            if (packed_.growth_policy == XGrowPolicy::Relocating)
+            // Relocating and Fitted place their storage themselves (a VM
+            // range past a slot's size is theirs, not a pinned request).
+            if (packed_.growth_policy == XGrowPolicy::Relocating || packed_.growth_policy == XGrowPolicy::Fitted)
                 return MaximumCapacity{buffer_.maximum_capacity(), packed_.growth_policy, {}, XStorage::Auto, 0};
             const auto storage = buffer_.movable() ? XStorage::Movable
                                  : buffer_.is_slot() ? XStorage::Auto
@@ -3824,6 +4248,9 @@ namespace xbuffer {
         // The epoch tag of the last delta applied (note_delta_applied; 0:
         // none). Fills padding; never moved with the content.
         std::uint32_t follow_epoch_ = 0;
+        // The undo log of a transaction on this owner (transact; null:
+        // none). Fills padding; stays with this object, not the content.
+        detail::TxLog* tx_ = nullptr;
         // Three small members in one 8-byte word: a move or swap carries
         // them with one load and one store per side. It starts ctl_'s line,
         // which reset and reload read anyway. No padding (copied as one

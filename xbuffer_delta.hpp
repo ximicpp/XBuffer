@@ -2262,6 +2262,9 @@ namespace xbuffer {
                     out_stats = take_pending(b, out);
                     return vok();
                 }
+                if (core.tx_log()) [[unlikely]]
+                    XBUFFER_VFAIL(XException, XErrc::invalid_state,
+                                  "save_delta<T>(): a transaction is open; send after transact() returns");
                 const char* cur = static_cast<const char*>(core.get_address());
                 const auto* sm = core.arena();
                 const std::size_t used = sm ? static_cast<std::size_t>(sm->used_end) : 0u;
@@ -2548,6 +2551,47 @@ namespace xbuffer {
             }
             static void proxy_touch_lost(XBufferCore& core) noexcept {
                 if (DeltaTouchLog* log = core.touch_log_.get()) log->lose();
+            }
+            // Inside a transaction, before a write that may rewrite them:
+            // every block value's strings and containers own, saved (as
+            // touch_reached walks them).
+            template <typename T>
+            static void save_reached(const char* base, TxLog& tx, const T& value) noexcept {
+                using CleanT = std::remove_cv_t<T>;
+                const auto save = [&](const void* p, std::size_t bytes) noexcept {
+                    tx.save(base, reinterpret_cast<std::uintptr_t>(p) - reinterpret_cast<std::uintptr_t>(base), bytes);
+                };
+                if constexpr (!wire_value_needs_validation_v<CleanT>) {
+                    (void)save;
+                    (void)value;
+                } else if constexpr (std::is_array_v<CleanT>) {
+                    for (const auto& elem : value) save_reached(base, tx, elem);
+                } else if constexpr (is_fixed_string_v<CleanT>) {
+                    const auto& str = static_cast<const XString&>(value);
+                    if (!str.is_inline() && str.capacity_ != 0)
+                        save(delta_heap_data<char>(str.data_delta), XBufferCore::arena_header::block_size(str.capacity_ + 1u));
+                } else if constexpr (is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
+                                     is_fixed_vector_v<CleanT>) {
+                    using Elem = typename CleanT::value_type;
+                    const auto& v = static_cast<const XVectorCore<Elem>&>(value);
+                    if (v.capacity_ == 0) return;
+                    const Elem* data = delta_heap_data<Elem>(v.data_delta);
+                    save(data, XBufferCore::arena_header::block_size(
+                                   static_cast<std::uint32_t>(std::size_t(v.capacity_) * sizeof(Elem))));
+                    if constexpr (wire_value_needs_validation_v<Elem>)
+                        for (std::uint32_t i = 0; i < v.size_; ++i) save_reached(base, tx, data[i]);
+                } else if constexpr (std::is_class_v<CleanT>) {
+                    (void)for_each_reflected_subobject_v<CleanT>(
+                        [&](auto index) {
+                            save_reached(base, tx, static_cast<const schema::base_t<CleanT, decltype(index)::value>&>(value));
+                            return vok();
+                        },
+                        [&](auto index) {
+                            using member = schema::member_t<CleanT, decltype(index)::value>;
+                            save_reached(base, tx, member::get(value));
+                            return vok();
+                        });
+                }
             }
             static void touch_owned(XBufferCore& core, const void* p, std::size_t bytes) noexcept {
                 touch_range(core, *core.touch_log_, p, bytes);
@@ -4637,6 +4681,11 @@ namespace xbuffer {
             DeltaAccess::proxy_touch_reached(core, value);
         }
         inline void proxy_touch_lost(XBufferCore& core) noexcept { DeltaAccess::proxy_touch_lost(core); }
+        template <typename T>
+        void tx_save_reached(XBufferCore& core, const T& value) noexcept {
+            if (TxLog* tx = core.tx_log())
+                DeltaAccess::save_reached(reinterpret_cast<const char*>(core.arena()), *tx, value);
+        }
     } // namespace detail
 
     template <typename T>
