@@ -91,6 +91,36 @@ namespace detail {
         static vstatus load_admit(XUntypedBuffer& dst, std::span<const std::byte> wire, XUntypedBuffer::MaximumCapacity cap) {
             return dst.template load_admit_v<T>(wire, cap);
         }
+        // A trusted receiver's answer to capacity_exceeded: what the sender
+        // sent (`needed` used bytes) gets room. dst with storage takes a
+        // larger maximum (XBufferCore::raise_maximum_for), a dst without
+        // storage, or a new buffer, a larger `cap`. False: nothing to raise
+        // (the refusal stands).
+        static bool raise_for(XUntypedBuffer& dst, std::size_t needed, XUntypedBuffer::MaximumCapacity& cap) noexcept {
+            if (needed == 0 || needed > XBufferCore::MAX_PAYLOAD) return false;
+            if (static_cast<XBufferCore&>(dst).data() != nullptr) return dst.raise_maximum_for(needed) == XErrc::ok;
+            return raise_cap(needed, cap);
+        }
+        // A raise whose second call failed: the maximum `own` again, where
+        // the content still fits it (a buffer without storage has none).
+        static void restore_maximum(XUntypedBuffer& dst, std::size_t own) noexcept {
+            if (own != 0 && static_cast<XBufferCore&>(dst).data() != nullptr && dst.maximum_capacity() > own)
+                (void)dst.maximum_to(own, true);
+        }
+        static bool raise_cap(std::size_t needed, XUntypedBuffer::MaximumCapacity& cap) noexcept {
+            if (needed == 0 || needed > XBufferCore::MAX_PAYLOAD || needed <= cap.value) return false;
+            const std::size_t doubled =
+                cap.value > XBufferCore::MAX_PAYLOAD / 2 ? std::size_t(XBufferCore::MAX_PAYLOAD) : cap.value * 2;
+            cap.value = needed > doubled ? needed : doubled;
+            return true;
+        }
+        // The used size a wire's header claims (0: no readable header).
+        static std::size_t wire_used(std::span<const std::byte> wire) {
+            XWireHeader header{};
+            const XStatus status =
+                try_v([&] { return read_wire_header(wire.data(), wire.size_bytes(), "XReceiver", header); });
+            return status ? static_cast<std::size_t>(header.used_bytes) : 0u;
+        }
     };
 
     inline std::span<const std::byte> as_wire(std::string_view data) noexcept {
@@ -240,9 +270,19 @@ public:
 
     /// `cap` describes every buffer this receiver gives storage to: load(),
     /// and reload() or a key delta into a destination without storage,
-    /// which get its limit, growth policy, pool and storage kind; a wire or
-    /// key delta above it is refused (capacity_exceeded). A destination
-    /// with storage keeps its own maximum.
+    /// which get its limit, growth policy, pool and storage kind. A
+    /// destination with storage has its own maximum. A wire or delta above
+    /// the maximum is refused (capacity_exceeded) from a client
+    /// (XLink::from_client), and with XCheck::full on any link (also an admit
+    /// that XBUFFER_FORCE_FULL_CHECK turns into one): there the maximum is a
+    /// guard. On the trusted links (server_peer, from_server)
+    /// with XCheck::admit, their default, the sender's content is taken
+    /// whatever its size, up to the format limit: the maximum it outgrew
+    /// (the destination's, or this receiver's for new storage) is raised to
+    /// the larger of what it needs and twice its value, and the call runs
+    /// once more. Only the value changes; storage is chosen by content, as
+    /// for a buffer created with that maximum. When the second call fails
+    /// too, the destination's maximum is put back.
     explicit XReceiver(MaximumCapacity cap) noexcept : cap_(cap) {}
 
     MaximumCapacity maximum_capacity() const noexcept { return cap_; }
@@ -256,10 +296,12 @@ public:
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XStatus reload(XUntypedBuffer& dst, std::span<const std::byte> wire) {
         check_mutable<C>();
-        if constexpr (C == XCheck::full || detail::force_full_check) {
-            return detail::try_v([&] { return detail::ReceiverAccess::reload_full<T>(dst, wire, cap_); });
+        if constexpr (raises<C>) {
+            XStatus status = reload_with<T, C>(dst, wire, cap_);
+            if (!status) [[unlikely]] reload_raised<T, C>(dst, wire, status);
+            return status;
         } else {
-            return detail::try_v([&] { return detail::ReceiverAccess::reload_admit<T>(dst, wire, cap_); });
+            return reload_with<T, C>(dst, wire, cap_);
         }
     }
 
@@ -297,12 +339,12 @@ public:
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XResult<XUntypedBuffer> load_untyped(std::span<const std::byte> wire) {
         check_mutable<C>();
-        if constexpr (C == XCheck::full || detail::force_full_check) {
-            return XUntypedBuffer::try_load_verified<T>(wire, cap_);
+        if constexpr (raises<C>) {
+            XResult<XUntypedBuffer> loaded = load_with<T, C>(wire, cap_);
+            if (!loaded) [[unlikely]] load_raised<T, C>(wire, loaded);
+            return loaded;
         } else {
-            return detail::try_v_emplace<XUntypedBuffer>([&](XUntypedBuffer& out) {
-                return detail::ReceiverAccess::load_admit<T>(out, wire, cap_);
-            });
+            return load_with<T, C>(wire, cap_);
         }
     }
 
@@ -326,10 +368,12 @@ public:
     [[nodiscard]] XStatus apply_delta(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         check_mutable<C>();
-        if constexpr (C == XCheck::full || detail::force_full_check) {
-            return detail::try_v([&] { return detail::DeltaAccess::apply<T, false>(dst, delta, cursor, cap_); });
+        if constexpr (raises<C>) {
+            XStatus status = apply_with<T, C>(dst, delta, cursor, cap_);
+            if (!status) [[unlikely]] apply_raised<T, C>(dst, delta, cursor, status);
+            return status;
         } else {
-            return detail::try_v([&] { return detail::DeltaAccess::apply<T, true>(dst, delta, cursor, cap_); });
+            return apply_with<T, C>(dst, delta, cursor, cap_);
         }
     }
 
@@ -445,6 +489,71 @@ public:
     }
 
 private:
+    // Trusted links with the admit check: a maximum the sender outgrew is
+    // raised, not a guard.
+    template <XCheck C>
+    static constexpr bool raises = L != XLink::from_client && C == XCheck::admit && !detail::force_full_check;
+
+    template <typename T, XCheck C>
+    XStatus reload_with(XUntypedBuffer& dst, std::span<const std::byte> wire, const MaximumCapacity& cap) {
+        if constexpr (C == XCheck::full || detail::force_full_check) {
+            return detail::try_v([&] { return detail::ReceiverAccess::reload_full<T>(dst, wire, cap); });
+        } else {
+            return detail::try_v([&] { return detail::ReceiverAccess::reload_admit<T>(dst, wire, cap); });
+        }
+    }
+    template <typename T, XCheck C>
+    XResult<XUntypedBuffer> load_with(std::span<const std::byte> wire, const MaximumCapacity& cap) {
+        if constexpr (C == XCheck::full || detail::force_full_check) {
+            return XUntypedBuffer::try_load_verified<T>(wire, cap);
+        } else {
+            return detail::try_v_emplace<XUntypedBuffer>([&](XUntypedBuffer& out) {
+                return detail::ReceiverAccess::load_admit<T>(out, wire, cap);
+            });
+        }
+    }
+    template <typename T, XCheck C>
+    XStatus apply_with(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor,
+                       const MaximumCapacity& cap) {
+        if constexpr (C == XCheck::full || detail::force_full_check) {
+            return detail::try_v([&] { return detail::DeltaAccess::apply<T, false>(dst, delta, cursor, cap); });
+        } else {
+            return detail::try_v([&] { return detail::DeltaAccess::apply<T, true>(dst, delta, cursor, cap); });
+        }
+    }
+    // Trusted links, after a failed call (`result`): when it was refused for
+    // the maximum and that maximum can be raised, the call once more, whose
+    // result replaces `result`; otherwise `result` stays. Out of line, so the
+    // calls above keep the shape (and inlining) of a call without raising.
+    template <typename T, XCheck C>
+    XBUFFER_DETAIL_COLD void reload_raised(XUntypedBuffer& dst, std::span<const std::byte> wire, XStatus& result) {
+        if (result.error().code != XErrc::capacity_exceeded) return;
+        MaximumCapacity cap = cap_;
+        const std::size_t own = dst.maximum_capacity();
+        if (!detail::ReceiverAccess::raise_for(dst, detail::ReceiverAccess::wire_used(wire), cap)) return;
+        result = reload_with<T, C>(dst, wire, cap);
+        if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
+    }
+    template <typename T, XCheck C>
+    XBUFFER_DETAIL_COLD void load_raised(std::span<const std::byte> wire, XResult<XUntypedBuffer>& result) {
+        if (result.error().code != XErrc::capacity_exceeded) return;
+        MaximumCapacity cap = cap_;
+        if (!detail::ReceiverAccess::raise_cap(detail::ReceiverAccess::wire_used(wire), cap)) return;
+        result = load_with<T, C>(wire, cap);
+    }
+    template <typename T, XCheck C>
+    XBUFFER_DETAIL_COLD void apply_raised(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor,
+                                          XStatus& result) {
+        // Taken on every failure, so a later refusal never reads a stale size.
+        const std::size_t needed = detail::DeltaAccess::take_refused_used(cursor);
+        if (result.error().code != XErrc::capacity_exceeded) return;
+        MaximumCapacity cap = cap_;
+        const std::size_t own = dst.maximum_capacity();
+        if (!detail::ReceiverAccess::raise_for(dst, needed, cap)) return;
+        result = apply_with<T, C>(dst, delta, cursor, cap);
+        if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
+    }
+
     // The largest wire view() prefetches whole (16 lines).
     static constexpr std::size_t view_prefetch_bytes = 1024;
 

@@ -1471,6 +1471,9 @@ namespace xbuffer {
             std::vector<char> input;  // a small delta, copied with room past its end
             std::vector<DeltaBlockRef> blocks;
             std::vector<DeltaRunRef> runs;
+            // The used size of the last delta refused for the maximum
+            // (XReceiver on trusted links raises it and applies again).
+            std::uint32_t refused_used = 0;
             void release() noexcept {
                 std::vector<char>().swap(undo);
                 std::vector<char>().swap(input);
@@ -1718,6 +1721,11 @@ namespace xbuffer {
             static DeltaReceiveScratch& receive_scratch(XDeltaCursor& c) noexcept {
                 if (DeltaThreadScratch* s = delta_thread_scratch()) return s->receive;
                 return c.own_scratch_;
+            }
+            // The used size of the delta just refused for the maximum (0:
+            // none), taken once.
+            static std::size_t take_refused_used(XDeltaCursor& c) noexcept {
+                return std::exchange(receive_scratch(c).refused_used, 0u);
             }
             // Deltas up to delta_padded_max bytes are read from a copy with
             // delta_padding bytes of room (a whole block plus a word).
@@ -4589,7 +4597,10 @@ namespace xbuffer {
                 // checked-byte map (about a third of the payload) and the undo
                 // copy are allocated.
                 if (const std::size_t cap = core.maximum_capacity(); cap != 0 && parsed.header.used_bytes > cap)
-                    [[unlikely]] XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
+                    [[unlikely]] {
+                    scratch.refused_used = parsed.header.used_bytes;
+                    XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
+                }
                 if (parsed.key) return apply_key<T, Admit>(xbuf, parsed, cursor, who);
                 if (!has_state)
                     XBUFFER_VFAIL(XException, XErrc::delta_base_mismatch,

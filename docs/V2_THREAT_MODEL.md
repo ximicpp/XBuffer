@@ -94,7 +94,11 @@ inside holes. A 184-byte wire can declare a `used_bytes` close to 2 GiB:
 | 184 B | 1 GiB | Accepted, reserves 1 GiB, 67 ms | Rejected |
 | 184 B | 2047 MiB | Accepted, reserves 2 GiB, 140 ms, RSS +8 MiB | Rejected |
 
-Without a limit, a checked load reserves the size the wire declares. Consequences:
+Without a limit, a checked load reserves the size the wire declares. (On the trusted links,
+`from_server` and `server_peer`, the `admit` check raises the destination's limit to what the sender
+declares, up to the payload limit, because those links trust the sender: experimental, on the
+feature/txn-update branch. `from_client` and every full check keep the limit and reject as below.)
+Consequences:
 
 - Server: every 184-byte message takes 2 GiB of address space and about 140 ms of CPU. A few dozen
   concurrent ones can exhaust the commit limit (failing outright with `vm.overcommit_memory=2`) or slow
