@@ -812,7 +812,7 @@ set_tests_properties(test_no_exceptions_noexc_fatal_default PROPERTIES
 #                                 by fuzz_<target>_replay_seeds
 # Names start with the target name so tools/validate_vm.py --targets selects all three.
 set(XBUFFER_REPLAY_TARGETS v2_wire wire_schemas delta_sync shared_delta schema_family schema_handshake id_index
-    portable_reverse)
+    portable_reverse update)
 foreach(fuzz_target ${XBUFFER_REPLAY_TARGETS})
     set(replay fuzz_${fuzz_target}_replay)
     xbuffer_little_endian_only(fuzz_${fuzz_target} ${replay} skip)
@@ -852,7 +852,7 @@ endif()
 # The same replays without exceptions (SC-8): fuzz_<target>_replay_noexc. The
 # nightly (tools/fuzz_outcome_diff.sh) also compares their outcome lines with
 # the build with exceptions.
-foreach(fuzz_target v2_wire wire_schemas)
+foreach(fuzz_target v2_wire wire_schemas update)
     set(replay fuzz_${fuzz_target}_replay_noexc)
     xbuffer_little_endian_only(fuzz_${fuzz_target} ${replay} skip)
     if(skip)

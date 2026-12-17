@@ -57,6 +57,7 @@ jobs:
           - id_index
           - portable_reverse
           - delta_wire_path
+          - update
     env:
       FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && '120' || inputs.seconds || '3600' }}
     steps:

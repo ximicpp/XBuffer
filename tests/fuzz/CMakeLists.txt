@@ -197,6 +197,26 @@ add_test(NAME fuzz_id_index_smoke
 set_tests_properties(fuzz_id_index_smoke PROPERTIES
     LABELS "fuzz" FIXTURES_REQUIRED fuzz_id_index_seeds)
 
+# update(f) (experimental): rounds of changes to one buffer from the bytes, each kept, aborted,
+# thrown or refused; checked against an edit() reference and two delta receivers. The seeds come
+# from its replay build.
+add_executable(fuzz_update fuzz_update.cpp)
+configure_xbuffer_target(fuzz_update)
+xbuffer_enable_test_assertions(fuzz_update)
+target_compile_options(fuzz_update PRIVATE -fsanitize=fuzzer)
+target_link_options(fuzz_update PRIVATE -fsanitize=fuzzer)
+target_link_libraries(fuzz_update PRIVATE ${XBUFFER_FUZZER_LINK_LIBS})
+set(XBUFFER_FUZZ_UPDATE_SEEDS "${CMAKE_CURRENT_BINARY_DIR}/seeds/update")
+add_test(NAME fuzz_update_seeds
+    COMMAND $<TARGET_FILE:fuzz_update_replay> --write-seeds "${XBUFFER_FUZZ_UPDATE_SEEDS}")
+set_tests_properties(fuzz_update_seeds PROPERTIES
+    LABELS "fuzz" FIXTURES_SETUP fuzz_update_seeds)
+add_test(NAME fuzz_update_smoke
+    COMMAND $<TARGET_FILE:fuzz_update> -seed=1 -runs=5000 -max_len=4096
+            -rss_limit_mb=4096 -timeout=60 "${XBUFFER_FUZZ_UPDATE_SEEDS}")
+set_tests_properties(fuzz_update_smoke PROPERTIES
+    LABELS "fuzz" FIXTURES_REQUIRED fuzz_update_seeds)
+
 # contrib/portable (xbuffer_portable.hpp): any bytes as a wire to reverse from either byte order;
 # the first byte picks the schema and the order. Reversing twice must restore the bytes, and a
 # reversed wire must load and save back to itself. The seeds come from its replay build.

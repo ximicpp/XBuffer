@@ -2000,6 +2000,7 @@ namespace xbuffer {
         size_type maximum_capacity() const noexcept { return XUntypedBuffer::maximum_capacity(); }
         using XUntypedBuffer::growth_policy;
         using XUntypedBuffer::set_growth_policy;
+        using XUntypedBuffer::set_maximum_capacity;  // experimental (update())
         using XUntypedBuffer::grow;
         using XUntypedBuffer::shrink_to_fit;
         using XUntypedBuffer::get_size;

@@ -13,6 +13,7 @@
 //     workspace;
 //   - nested updates (past the cached depths), a root type relayout does not
 //     take, a buffer without root or with a recorded failure;
+//   - set_maximum_capacity, then the change again, after capacity_exceeded;
 //   - delta streams (copy baselines with touched_only, touches baselines)
 //     follow the updates, and a scalar update compares only what changed;
 //   - a random script per round (abort, throw, commit) on a buffer made with
@@ -44,12 +45,21 @@ struct Item {
     std::int32_t count{};
     xo::XString note;
 };
+struct Hit {
+    std::int32_t amount{};
+    std::int32_t source{};
+};
+struct Heal {
+    std::int64_t amount{};
+};
 struct Player {
     std::int64_t gold{};
     xo::XString name;
     xo::XVector<Item> items;
     xo::XMap<std::uint32_t, Item> bag;
     xo::XSet<std::int32_t> tags;
+    xo::XOptional<xo::XString> title;
+    xo::XVariant<Hit, Heal> last;
 };
 // No schema name: relayout<T>() does not take it.
 struct Plain {
@@ -59,7 +69,9 @@ struct Plain {
 };
 } // namespace up
 XBUFFER_RECORD(up::Item, id, count, note)
-XBUFFER_RECORD(up::Player, gold, name, items, bag, tags)
+XBUFFER_RECORD(up::Hit, amount, source)
+XBUFFER_RECORD(up::Heal, amount)
+XBUFFER_RECORD(up::Player, gold, name, items, bag, tags, title, last)
 XBUFFER_REGISTER_SCHEMA_NAME(up::Player, "test.update.Player")
 XBUFFER_RECORD(up::Plain, a, v, s)
 
@@ -422,6 +434,29 @@ void no_bytes_of_another() {
     need(image_of(b) == image_of(e), "another: differs from an edit");
 }
 
+// Live data over the maximum: raise it and run the change again (the
+// business's explicit choice).
+void raise_and_retry(int storage) {
+    const std::string at = std::string("raise and retry, ") + storage_name(storage);
+    Buffer b = make(storage);
+    const std::size_t maximum = b.raw().maximum_capacity();
+    const auto change = [&](Player& p) { p.name = std::string(maximum + 10000, 'g'); };
+    xo::XUpdateResult r = b.update(change);
+    need(r.code() == xo::XErrc::capacity_exceeded, at + ": not capacity_exceeded");
+    const auto image = image_of(b);
+    need(b.edit([&](Player&) {
+        need(b.set_maximum_capacity(r.needed_bytes() + 4096).code() == xo::XErrc::borrowed, at + ": raised in edit");
+    }), at + ": the edit failed");
+    need(b.set_maximum_capacity(16).code() == xo::XErrc::invalid_argument, at + ": lowered below the size");
+    need(image_of(b) == image && b.raw().maximum_capacity() == maximum, at + ": a refusal changed something");
+    const xo::XStatus raised = b.set_maximum_capacity(r.needed_bytes() + 4096);
+    need(bool(raised), at + ": raise failed: " + (raised ? std::string() : raised.error().message));
+    need(image_of(b) == image && b.raw().maximum_capacity() == r.needed_bytes() + 4096, at + ": the raise changed the content");
+    r = b.update(change);
+    need(bool(r), at + ": the retry failed: " + r.error().message);
+    need(b.root().name().size() == maximum + 10000 && b.ok(), at + ": the retry's value");
+}
+
 // A root type relayout does not take; a buffer without root; a failed one.
 void other_roots() {
     auto b = xo::XBuffer<up::Plain>::create(4096, xo::maximum_capacity(kMax));
@@ -517,7 +552,7 @@ void script(Player& p, std::uint64_t seed, int stop_at) {
 #else
         (void)stop_at;
 #endif
-        switch (r() % 11) {
+        switch (r() % 13) {
         case 0: p.gold += static_cast<std::int64_t>(r() % 1000) - 500; break;
         case 1: p.name = std::string(r() % 300, char('a' + r() % 26)); break;
         case 2: {
@@ -543,6 +578,14 @@ void script(Player& p, std::uint64_t seed, int stop_at) {
         case 7: (void)p.bag.erase(static_cast<std::uint32_t>(r() % 64)); break;
         case 8: p.tags.insert(static_cast<std::int32_t>(r() % 200)); break;
         case 9: (void)p.tags.erase(static_cast<std::int32_t>(r() % 200)); break;
+        case 10:
+            if (r() % 2) p.title = std::string(r() % 50, 't');
+            else p.title.reset();
+            break;
+        case 11:
+            if (r() % 2) p.last.emplace<up::Hit>(static_cast<std::int32_t>(r() % 100), 1);
+            else p.last.emplace<up::Heal>(static_cast<std::int64_t>(r() % 100));
+            break;
         default:
             if (r() % 8 == 0) p.items.clear();
             break;
@@ -620,6 +663,7 @@ int main() {
         same_as_edit(storage);
         nothing_changed(storage);
         if (storage != 4) relayout_at_commit(storage);  // 4: a maximum of 4 MiB
+        raise_and_retry(storage);
     }
     for (int storage = 0; storage < 4; ++storage) churn(storage, 60000);
     home_inside_f();

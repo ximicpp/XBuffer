@@ -463,6 +463,16 @@ public:
     void raise_maximum(std::size_t maximum) noexcept {
         if (!is_slot() && !pool_.enabled() && maximum > maximum_capacity_) maximum_capacity_ = maximum;
     }
+    // XBufferCore::set_maximum_capacity: the maximum becomes `maximum` (at
+    // least the logical length; an owner without a pool). A movable slot's
+    // stay bound follows its new reach.
+    void set_maximum(std::size_t maximum) noexcept {
+        maximum_capacity_ = maximum;
+        if (is_slot() && movable_) {
+            const std::size_t reach = accessible_bytes_ < maximum ? accessible_bytes_ : maximum;
+            stay_end_ = static_cast<std::uint32_t>(reach / 2);
+        }
+    }
 
     // In-place reload: `length` bytes replace the content, keeping the
     // reservation, accessible pages and payload address. Old bytes past

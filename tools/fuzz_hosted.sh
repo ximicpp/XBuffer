@@ -23,7 +23,7 @@
 # fuzzer that did not finish; 2 bad arguments or a failed build.
 set -uo pipefail
 
-KNOWN='v2_wire wire_schemas delta_sync shared_delta schema_family schema_handshake id_index portable_reverse delta_wire_path'
+KNOWN='v2_wire wire_schemas delta_sync shared_delta schema_family schema_handshake id_index portable_reverse delta_wire_path update'
 # The limits of tools/fuzz_libfuzzer.sh: fuzzing, merging and replay.
 FUZZ_FLAGS='-max_len=262144 -rss_limit_mb=2048 -timeout=30'
 

@@ -1419,6 +1419,33 @@ namespace xbuffer {
         }
 
     public:
+        /// Experimental: this buffer's maximum becomes `bytes`, for content
+        /// that has to grow past it (update() reports the bytes it needs).
+        /// Outside pin scopes. Raising it past what storage that does not move
+        /// by itself can reach (a pinned slot, or a VM reservation without
+        /// Relocating) moves the buffer now, to a reservation of the new
+        /// maximum, as grow() would; a movable slot or a relocating buffer
+        /// moves on its next growth. Refused (nothing changed): borrowed in a
+        /// pin scope; invalid_argument below the storage's current size (see
+        /// shrink_to_fit, relayout) or past the format limit, or for storage
+        /// from a pool; out_of_storage when the move fails.
+        XStatus set_maximum_capacity(std::size_t bytes) {
+            if (buffer_.empty()) return XStatus(XError{XErrc::invalid_state, "set_maximum_capacity: no storage"});
+            if (packed_.pinned) return XStatus(XError{XErrc::borrowed, "set_maximum_capacity: inside a pin scope"});
+            if (bytes > MAX_PAYLOAD || bytes < buffer_.size() || buffer_.pool().enabled())
+                return XStatus(XError{XErrc::invalid_argument,
+                                      "set_maximum_capacity: below the storage's size, past the format limit, "
+                                      "or storage from a pool"});
+            const size_type old = buffer_.maximum_capacity();
+            buffer_.set_maximum(bytes);
+            if (bytes > old && !buffer_.movable() && packed_.growth_policy != XGrowPolicy::Relocating &&
+                buffer_.reservation_limit() < bytes && !replace_storage(buffer_.size(), true, true)) {
+                buffer_.set_maximum(old);
+                return XStatus(XError{XErrc::out_of_storage, "set_maximum_capacity: the move failed; nothing changed"});
+            }
+            return XStatus();
+        }
+
         void shrink_to_fit() {
             if (buffer_.empty()) return;
             auto used = used_end_clamped();

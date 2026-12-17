@@ -31,8 +31,9 @@
 # 10 min, and schema_evolution gave way to schema_handshake, in both builds,
 # when the stored-data evolution was removed; portable_reverse, the byte-order
 # reversal of contrib/portable, added 10 min; on 2026-12-09 delta_wire_path,
-# the delta receiver against its big-endian path, another 10 min); it counts
-# for a release.
+# the delta receiver against its big-endian path, another 10 min; on the
+# feature/txn-update branch update, the experimental update(f), another 10
+# min); it counts for a release.
 # --budget quick: 300 s / 120 s, a dry run of the pipeline that does not
 # count for a release. The corpus store (default
 # /mnt/project-files/fuzz-nightly/corpus) is reused and updated, so each

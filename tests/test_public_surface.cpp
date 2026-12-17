@@ -226,6 +226,7 @@ static_assert(requires(B& b, U& u) {
     { b.update([](SurfaceRoot&) {}) } -> std::same_as<XUpdateResult>;
     { b.update([](SurfaceRoot&) { return true; }) } -> std::same_as<XUpdateResult>;
     { u.update<SurfaceRoot>([](SurfaceRoot&) {}) } -> std::same_as<XUpdateResult>;
+    { b.set_maximum_capacity(std::size_t{}) } -> std::same_as<XStatus>;
     { update_failed() } noexcept -> std::same_as<bool>;
     { trim_update_workspaces() } noexcept -> std::same_as<void>;
 });
