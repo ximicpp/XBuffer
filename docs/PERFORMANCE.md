@@ -265,6 +265,16 @@ is by design.
   [memory.md](../bench/premises/results/2026-11-25/memory.md). internal-4.3.0 and internal-3.6.0 built the same way
   on one host measured 536.3 and 542.8 MiB; the 663.5 MiB published for internal-3.6.0 came from another host
   and build, so compare RSS within one host only.
+- **Many small objects** (feature/txn-update, 2026-12-17, cloud, GCC 16, one process per storage
+  strategy): 1M objects, 30% of them grown by about 2.2 KB, then one scalar `edit()` on each. RSS
+  in MiB, uniform 3,620-byte objects / mixed sizes (1K 40%, 3.6K 35%, 8K 15%, 16K 7%, 48K 3%):
+  fitted storage with `update()` 5,587 / 7,825 (page tables 0.24% / 0.21%), with proxies
+  5,582 / 7,524; `relocating()` 5,513 / 7,940 (page tables 2.23% / 1.64%, over the 1% gate);
+  default storage with proxies 6,895 / 11,113 and with `update()` 6,899 / 11,367 (the scalar edit
+  moves every object more than half full to a slot twice the size); `edit()` with a growth
+  estimate 5,573 / 8,278, with 40,426 failed operations on mixed sizes. Fitted storage passes both
+  memory gates (1.01x / 0.99x the best rival);
+  [bench/storage_memory](../bench/storage_memory/README.md).
 - **Relocation tax** (`bench/reloc`, XBuffer container ÷ the std container with the same function,
   Mac M4, last measured for internal-3.3.0): 17 of 19 items within 1.05. The two above are `vec.push_back`
   (each stored element recomputes the data pointer) and `set.erase.fresh` against `flat_set` (bounds

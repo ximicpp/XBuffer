@@ -628,6 +628,108 @@ touch log.
 
 Several threads reading one buffer at the same time is not supported in 2.1.1.
 
+### 3.7 Whole changes and content over the maximum: `update()`
+
+A change through `edit()` or proxies takes effect operation by operation: when one fails (the
+storage or the maximum runs out halfway), the operations before it stay. `update(f)` makes a change
+take effect whole or not at all, and is where content that passes the maximum is handled.
+[`examples/update.cpp`](../examples/update.cpp) runs every case below, with and without exceptions.
+
+```cpp
+XUpdateResult r = player.update([&](Player& p) {
+    p.name = new_name;               // may grow past the storage, and past the maximum, here
+    p.items.push_back(item);
+    return p.gold >= price;          // optional: false aborts
+});
+if (!r) {
+    // r.code(): aborted, capacity_exceeded (r.needed_bytes()), borrowed, ...; nothing changed
+}
+```
+
+`f` runs once, on a copy of the content in the thread's workspace, where it can grow past this
+buffer's storage and maximum. Then the content is committed here (the buffer may move, as `grow()`
+moves it; only the 8-byte words that changed are written, and a delta stream gets them as touches),
+or the buffer stays byte for byte as it was, with nothing recorded. Content over the maximum is
+relayouted first (freed space does not count); only live data over it fails.
+
+**Which path.** Each path fits a kind of change; one program uses all three (instruction counts for
+one hot 3.6 KiB object, GCC 16 -O3, cloud; "tracked" keeps a delta touch log):
+
+| Path | When the storage runs out | At the maximum | Instructions: two scalars / with a string and a push | Use for |
+| --- | --- | --- | --- | --- |
+| `edit(f, expected_growth)` | The entry makes room for `expected_growth`; growth past it inside `f` has no effect and is recorded | The same | 100 / 202 | Scalar changes, and growth known in advance |
+| Proxies (`root()`) | Each operation makes room (the buffer may move) | Relayout once, then that operation fails if live data is over (recorded) | 48 / 274 | One or two variable-length operations that need not be whole |
+| `update(f)` | `f` runs in a workspace that grows | The commit relayouts; live data over: nothing changes, `capacity_exceeded` | 1,138 / 1,282 (tracked 2,322 / 3,236) | Several changes that must be whole, or that can pass the maximum |
+| `update(a, b, f)` | As `update(f)`, on two buffers | Either over: neither changes, `which()` names it | One copy per buffer | Content that does not fit one object goes to another |
+
+`update()` costs about one copy of the object, so it grows with the object's size; keep scalar
+changes on `edit()` and the occasional variable-length operation on proxies.
+
+**Results of `update()`** (`XUpdateResult`, converts to `XStatus`; `[[nodiscard]]`):
+
+| Code | Meaning | The buffer | What to do |
+| --- | --- | --- | --- |
+| `ok` | Committed | The new content (it may have moved) | |
+| `aborted` | `f` returned false | Unchanged | |
+| `capacity_exceeded`, `needed_bytes()` exact | The content needs more than the maximum even relayouted | Unchanged | Refuse the change; move the rest into another object (`update(a, b, f)`); or `set_maximum_capacity(r.needed_bytes())` and run the change again |
+| `capacity_exceeded`, `needed_bytes()` a lower bound | `f` grew past the workspace's reservation (`min(4 x maximum, max(4 x used, 64 MiB))`; 32-bit: 2 x, 16 MiB) | Unchanged | As above; a retry can fail again |
+| `out_of_storage`, `host_allocation_failed` | The storage or a host allocation failed, in `f` or when making room | Unchanged | Retry later or report |
+| `borrowed` | A pin scope or another update has the buffer, or `f` used it other than through its argument (`edit()`, a proxy read or write, `reset`, `reload`) | Unchanged, nothing recorded | Change the buffer only through `f`'s argument |
+| `no_root`, or the buffer's recorded failure | As for `edit()` | Unchanged | `clear_error()` and retry |
+| `invalid_argument` | `update(a, a, f)` | Unchanged | |
+
+- An `XException` or `std::bad_alloc` from `f` becomes its code; any other exception aborts the
+  update and propagates. Without exceptions a failed operation in `f` has no effect and `f` runs on;
+  `update_failed()` tells `f`, which should return early, and the update then fails.
+- `f` must not keep pointers into its argument (builds without `NDEBUG` fill the workspace with
+  0xDB afterwards) and must not do anything that cannot be undone (send, log), because the commit
+  can still fail. While `f` runs, the buffer's proxies read and write nothing.
+- `update(a, b, f)` (namespace scope) runs `f(A&, B&)` once on copies of both, makes room in both,
+  and only then writes either: both commit or neither content changes (a buffer whose room was made
+  may have moved when the other's failed; its bytes are the same). `r.which()` is 0 or 1 for a
+  failure about one buffer, `npos` for `aborted` and for failures inside `f`.
+- Updates nest (a different buffer inside `f`); four depths per thread keep their workspaces, and
+  `trim_update_workspaces()` gives the thread's workspaces back.
+
+**Content over the maximum.** The maximum is a guard: the library never raises it by itself on the
+sender. Business code picks one of three answers:
+
+```cpp
+XUpdateResult r = player.update([&](Player& p) { p.items.push_back(item); });
+if (r.code() == XErrc::capacity_exceeded) {
+    // 1. refuse: the bag is full, the player keeps what they had
+    // 2. overflow: the item goes to the mailbox, both in one change
+    r = xbuffer::update(player, mailbox, [&](Player& p, Mailbox& m) {
+        m.items.push_back(item);
+        p.mail_count += 1;
+    });
+    // 3. or raise the guard for this object and run the change again (an explicit choice):
+    //    if (player.set_maximum_capacity(r.needed_bytes())) r = player.update(...);
+}
+```
+
+Receivers on trusted links follow a sender whose content grew past their limit (section 3.4);
+`from_client` and the full check keep refusing it. Builds without `NDEBUG` check every wire fully,
+so a receiver that must take a raised object in every build gets the largest maximum it accepts up
+front, as the example's client does.
+
+**Fitted storage.** `create(256, fitted(maximum))` keeps an object in the slot its content needs,
+whatever the maximum (a default buffer with a maximum of at most `SLOT_MAX` takes a slot of the
+whole maximum; above `SLOT_MAX` fitted storage is a reservation of the maximum, one mapping each).
+`edit()`'s entry never moves it (a default buffer more than half full moves to a slot twice the size
+on every `edit()`), and inside the scope it grows in place up to the slot's edge; past it the
+operation fails, so give such changes to proxies or `update()`. `update()` commits, proxies, `grow()`
+and loads move it to the slot that fits, and a relayout (or a commit that had to relayout) that
+leaves it under a quarter full moves it to a smaller one. For many small objects changed by scalar
+`edit()`s and the occasional `update()` this is the smallest footprint: 1M objects of mixed sizes,
+30% grown, then one scalar edit each, 7,825 MiB (default storage 11,113-11,367, `relocating()`
+7,940 with page tables at 1.6% of RSS); [PERFORMANCE.md](PERFORMANCE.md) section 3.
+
+**Deltas.** A commit touches exactly the words it writes, so `touched_only` deltas and touches
+baselines follow `update()` without manual `touch()` calls, also when the commit moved the buffer. A
+commit that had to relayout is a relayout (section 4.4): the next delta of each stream compares
+all bytes once.
+
 ## 4. Saving and loading
 
 ```cpp
