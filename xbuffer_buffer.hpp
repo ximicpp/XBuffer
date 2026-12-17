@@ -605,7 +605,7 @@ namespace xbuffer {
             XUntypedBuffer* const ws = slot.open(update_reservation(), *this);
             if (!ws) [[unlikely]] return XUpdateResult(slot.failure);
             UpdateLoan loan(*this, *ws);
-            if (!loan.ctl) [[unlikely]] return XUpdateResult(XErrc::host_allocation_failed);
+            if (!loan.open) [[unlikely]] return XUpdateResult(XErrc::host_allocation_failed);
             bool keep = true;
             U& copy = *std::launder(reinterpret_cast<U*>(ws->data() + root_offset));
             const XErrc failed = detail::run_fail_soft([&] {
@@ -641,17 +641,14 @@ namespace xbuffer {
         struct UpdateLoan {
             XUntypedBuffer& home;
             XUntypedBuffer& ws;
-            detail::XCtl* ctl;
+            detail::XCtl* ctl = nullptr;  // the home's block (counted loan); null: a bare loan
             std::uint64_t version = 0;
             std::uint64_t epoch;
-            bool open = true;
+            bool open;  // false: the home could not be lent (nothing to end)
             UpdateLoan(XUntypedBuffer& h, XUntypedBuffer& w) noexcept
-                : home(h), ws(w), ctl(h.update_lend()), epoch(h.epoch()) {
-                if (!ctl) {
-                    open = false;
-                    return;
-                }
-                version = ctl->version;
+                : home(h), ws(w), epoch(h.epoch()), open(h.update_lend(ctl)) {
+                if (!open) return;
+                if (ctl) version = ctl->version;
                 ws.pin_open_bare();
             }
             UpdateLoan(const UpdateLoan&) = delete;
@@ -730,9 +727,9 @@ namespace xbuffer {
             XUntypedBuffer* const ws_b = slot_b.open(b.update_reservation(), b);
             if (!ws_b) [[unlikely]] return XUpdateResult(slot_b.failure, 0, 1);
             UpdateLoan loan_a(a, *ws_a);
-            if (!loan_a.ctl) [[unlikely]] return XUpdateResult(XErrc::host_allocation_failed, 0, 0);
+            if (!loan_a.open) [[unlikely]] return XUpdateResult(XErrc::host_allocation_failed, 0, 0);
             UpdateLoan loan_b(b, *ws_b);
-            if (!loan_b.ctl) [[unlikely]] return XUpdateResult(XErrc::host_allocation_failed, 0, 1);
+            if (!loan_b.open) [[unlikely]] return XUpdateResult(XErrc::host_allocation_failed, 0, 1);
             bool keep = true;
             UA& copy_a = *std::launder(reinterpret_cast<UA*>(ws_a->data() + at_a));
             UB& copy_b = *std::launder(reinterpret_cast<UB*>(ws_b->data() + at_b));
