@@ -1,6 +1,7 @@
 // R1 slot storage: the storage rule, movable grow(), reload onto slots,
 // owners without storage, zeroing of reused slots, wire
-// equality with VM storage, failure atomicity and cross-thread release.
+// equality with VM storage, failure atomicity and cross-thread release;
+// trimmed slots of a page or more keep no page, header included.
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -9,6 +10,10 @@
 #include <thread>
 #include <vector>
 #include "../xbuffer.hpp"
+#if defined(__linux__)
+#  include <sys/mman.h>
+#  include <unistd.h>
+#endif
 #include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
 using namespace xbuffer;
@@ -391,6 +396,69 @@ void cross_thread_release() {
     for (std::size_t i = 48; i < after.get_size(); ++i) need(after.data()[i] == 0, "slot after trim reads zero");
 }
 
+#if defined(__linux__)
+// Whether MADV_DONTNEED really drops a page here (an emulator may ignore it).
+bool dontneed_drops_pages(std::size_t page) {
+    void* p = ::mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return false;
+    static_cast<volatile char*>(p)[0] = 1;
+    unsigned char resident = 1;
+    const bool dropped = ::madvise(p, page, MADV_DONTNEED) == 0 && ::mincore(p, page, &resident) == 0 &&
+                         (resident & 1) == 0 && static_cast<volatile char*>(p)[0] == 0;
+    ::munmap(p, page);
+    return dropped;
+}
+#endif
+
+// Free slots of a page or more give back every page when trimmed (or above
+// the retention budget), the header page included: their list then lives
+// outside the slots. Taken again (before any new chunk is carved), they read
+// zero past the header and grow like fresh slots.
+void trimmed_slots_keep_no_pages() {
+    for (const std::size_t size : {std::size_t(3000), std::size_t(12000), std::size_t(60000)}) {
+        std::vector<const char*> slots;
+        std::size_t slot_bytes = 0;
+        {
+            std::vector<XUntypedBuffer> made;
+            for (int i = 0; i < 200; ++i) {
+                XUntypedBuffer b(size);
+                need(b.storage_kind() == XStorageKind::MovableSlot, "trim test: a slot");
+                need(b.grow(b.accessible_bytes() - b.get_size()), "trim test: fill the slot");
+                dirty_with_block(b, b.get_size() - 48);
+                slot_bytes = b.reserved_bytes();
+                const auto at = reinterpret_cast<std::uintptr_t>(b.get_address()) & ~std::uintptr_t(slot_bytes - 1);
+                slots.push_back(reinterpret_cast<const char*>(at));
+                made.push_back(std::move(b));
+            }
+        }
+        const auto before = XBufferCore::slot_storage_stats();
+        XBufferCore::trim_slot_storage();
+        const auto trimmed = XBufferCore::slot_storage_stats();
+        need(trimmed.global_free_slots >= before.global_free_slots, "trim keeps every free slot");
+#if defined(__linux__)
+        const auto page = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
+        if (slot_bytes >= page && dontneed_drops_pages(page)) {
+            need(trimmed.discarded_slots >= before.discarded_slots + slots.size(), "trim gave back every slot");
+            std::vector<unsigned char> resident(slot_bytes / page);
+            for (const char* at : slots) {
+                need(::mincore(const_cast<char*>(at), slot_bytes, resident.data()) == 0, "mincore");
+                for (const auto r : resident) need((r & 1) == 0, "a trimmed slot keeps no page");
+            }
+        }
+#endif
+        std::vector<XUntypedBuffer> again;
+        for (std::size_t i = 0; i < slots.size(); ++i) {
+            XUntypedBuffer b(size);
+            need_zero_past_header(b, "slot taken after trim reads zero");
+            need(b.grow(b.accessible_bytes() - b.get_size()), "grow in a slot taken after trim");
+            need_zero_past_header(b, "slot taken after trim reads zero after grow");
+            dirty_with_block(b, b.get_size() - 48);
+            again.push_back(std::move(b));
+        }
+        need(XBufferCore::slot_storage_stats().chunks == trimmed.chunks, "trimmed slots taken before carving");
+    }
+}
+
 void compaction_onto_slot() {
     auto b = XUntypedBuffer::create<SlotRoot>(1024);
     fill_explicit(b, 14, 300);
@@ -417,6 +485,7 @@ int main() {
         stage = "growth_policy_switch_pins"; growth_policy_switch_pins();
         stage = "reset_and_swap"; reset_and_swap();
         stage = "cross_thread_release"; cross_thread_release();
+        stage = "trimmed_slots_keep_no_pages"; trimmed_slots_keep_no_pages();
         stage = "compaction_onto_slot"; compaction_onto_slot();
     } catch (const std::exception& e) {
         std::cerr << "test_slot_storage FAILED in " << stage << ": " << e.what() << "\n";

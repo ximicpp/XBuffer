@@ -500,7 +500,9 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
 - Released slots stay in the process for the next buffer to reuse (zeroed before being exposed
   again) and count toward resident memory like a pool; `trim_slot_storage()` drops the pages of
   free slots and `slot_storage_stats()` reports usage (storage tuning, section 9). The pages of free
-  slots are kept up to `XBUFFER_SLOT_RETAIN_BYTES` (64 MiB by default) and discarded above it.
+  slots are kept up to `XBUFFER_SLOT_RETAIN_BYTES` (64 MiB by default) and discarded above it:
+  a free slot of a page or more then keeps no page at all (its list entry lives outside the slot);
+  a smaller one shares its page with other slots and keeps it.
 - The slot free list, the host free list and the owner lookup each have a per-thread cache. When
   GCC targets MinGW/Cygwin, TLS is emulated (emutls) and caches may be freed before destructors
   run at thread exit, so on those targets the caches are off and everything uses the global
@@ -511,6 +513,13 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
   receiver's `load` would, from the receiver's `MaximumCapacity` (limit, growth policy, pool,
   storage kind), and a wire or key delta above that limit is refused with `capacity_exceeded`. From
   then on the buffer has its own limit, which later reloads keep.
+- On a trusted link (`from_server`, `server_peer`) with the `admit` check, a reload, load or delta
+  whose content the sender grew past the destination's limit (or the receiver's, for a buffer
+  without storage) raises that limit and runs once more: to what the content needs or twice the old
+  limit, whichever is larger, up to the payload limit. Only the value changes; the storage is chosen
+  by content as for any growth, and if the second attempt fails the old limit is put back. The full
+  check (`XCheck::full`, and `admit` in builds where `XBUFFER_FORCE_FULL_CHECK` turns it into full)
+  and `from_client` keep refusing with `capacity_exceeded` (experimental, feature/txn-update branch).
 
 ### 3.5 Buffers that move: proxies, field accessors, pinned scopes
 
@@ -872,7 +881,7 @@ if (world.relayout_advised()) (void)world.relayout();   // XBuffer<World>
 | Limit | Value | When it is exceeded |
 | --- | --- | --- |
 | One payload (one buffer) | 2 GiB - 8 bytes (offsets are 32-bit) | `XBadAlloc` with `capacity_exceeded` when the buffer is created or an allocation would pass it. Split larger data across several buffers |
-| `maximum_capacity` | Default 64 MiB (`XBUFFER_DEFAULT_MAXIMUM_CAPACITY`) or the initial length if larger; at most the payload limit | An allocation past it fails with `capacity_exceeded` (plain references throw `XBadAlloc`; proxies return false and record the code). A received wire that declares more is rejected before anything is reserved |
+| `maximum_capacity` | Default 64 MiB (`XBUFFER_DEFAULT_MAXIMUM_CAPACITY`) or the initial length if larger; at most the payload limit | An allocation past it fails with `capacity_exceeded` (plain references throw `XBadAlloc`; proxies return false and record the code). A received wire that declares more is rejected before anything is reserved, except on a trusted link with the `admit` check, which raises the limit (section 3.4) |
 | Elements in one `XVector`, `XSet` or `XMap` | `max_size()` = (2 GiB - 16 bytes) / `sizeof(T)`, and what fits in `maximum_capacity` | `capacity_exceeded` |
 | Growth by `push_back` / `insert` | Capacity doubles; when the doubled block does not fit, the operation fails rather than taking a smaller block. One container grown this way reaches about half of `maximum_capacity` (64 MiB: an `XVector<std::int64_t>` stops at 4,194,304 elements, 32 MiB) | `capacity_exceeded`. Call `reserve(n)` first to fill more of the buffer |
 | `XString` length | Less than 2 GiB - 8 bytes; up to 10 bytes are stored inside the 12-byte header | `capacity_exceeded` |
