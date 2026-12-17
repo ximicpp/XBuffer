@@ -563,7 +563,14 @@ void run_stream(std::uint8_t seed, In& in) {
             auto tc = f.cur;
             auto r = apply_checked(f.rep, bad, tc, where + " corrupted");
             if (r) {
-                if (o.digest && !stats.key) need(payload_of(f.rep) == payload_of(f.src), where + ": a digest delta accepted another result");
+                // The digest vouches for the result only while the corrupted
+                // delta still carries it. A corruption that clears DIGEST in
+                // the flags (byte 3) leaves a delta without a digest, which
+                // may verify and apply to another result: the digest is a
+                // hash of the result (docs/DELTA_SYNC.md), not of the delta.
+                const bool still_digest = bad.size() > 3 && (std::uint8_t(bad[3]) & 4u) != 0;
+                if (o.digest && !stats.key && still_digest)
+                    need(payload_of(f.rep) == payload_of(f.src), where + ": a digest delta accepted another result");
                 f.rep = std::move(saved); // its next delta is verified in full
             } else if (!has_state(f.rep)) {
                 f.rep = std::move(saved); // rejected key delta: replica emptied
