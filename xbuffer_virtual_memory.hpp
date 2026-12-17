@@ -457,6 +457,12 @@ public:
     // first: half of a movable slot's reach (reservation_limit), and no
     // bound for storage whose address stays put. Set when a slot is taken.
     std::uint32_t stay_end() const noexcept { return stay_end_; }
+    // A movable slot's stay bound: half its reach (`bound`), or none (a
+    // fitted buffer, which never moves at a pin scope's entry).
+    void set_stay_bound(bool bound) noexcept {
+        if (!is_slot() || !movable_) return;
+        stay_end_ = bound ? static_cast<std::uint32_t>(reservation_limit() / 2) : no_stay_bound;
+    }
     // A relocating buffer's VM owner: its maximum becomes `maximum`, above
     // its reservation. Growth stops at the reservation (reservation_limit);
     // past it the buffer moves. Only for an owner without a pool.
@@ -468,7 +474,7 @@ public:
     // stay bound follows its new reach.
     void set_maximum(std::size_t maximum) noexcept {
         maximum_capacity_ = maximum;
-        if (is_slot() && movable_) {
+        if (is_slot() && movable_ && stay_end_ != no_stay_bound) {
             const std::size_t reach = accessible_bytes_ < maximum ? accessible_bytes_ : maximum;
             stay_end_ = static_cast<std::uint32_t>(reach / 2);
         }
@@ -640,6 +646,7 @@ public:
     std::size_t accessible_bytes() const noexcept { return accessible_bytes_; }
     std::size_t page_size() const noexcept { return page_size_; }
     bool is_slot() const noexcept { return slot_class_ != no_slot; }
+    std::size_t slot_class() const noexcept { return slot_class_; }
     // A movable slot owner may be replaced by a larger owner at explicit points.
     bool movable() const noexcept { return movable_; }
     std::size_t reservation_granularity() const noexcept { return reservation_granularity_; }

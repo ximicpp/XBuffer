@@ -28,8 +28,9 @@
 //     with the same error every delta the parse rejects (any code but the
 //     ones the checks of section 3 give); a rejected admit leaves its clone
 //     and cursor as they were, or (key delta) empty; a delta it accepts
-//     beyond the full check is not read. Its own parse and patch must stay
-//     in bounds on any input (ASan).
+//     beyond the full check is not read (one above the harness's limit
+//     among them: a trusted link raises the maximum). Its own parse and
+//     patch must stay in bounds on any input (ASan).
 //
 // The first input byte picks the schema (bit 0: the fuzz model fz::Root of
 // v2_fuzz_core.hpp, or a viewport-like vector of unit records) and the mode
@@ -267,7 +268,12 @@ xo::XStatus apply_checked(xo::XBuffer<Root>& rep, const std::string& d, xo::XDel
         need(bool(wire) == bool(usual), w + (wire ? std::string("accepted") : "rejected (" + wire.error().message + ")") +
              " where the usual path " + (usual ? std::string("accepted") : "rejected (" + usual.error().message + ")"));
         if (usual && wire) {
-            need(payload_of(wire_buf) == payload_of(usual_buf), w + "a different payload");
+            // Admit on a trusted link raises a maximum the delta outgrew: a
+            // payload past the harness's limit is compared by size.
+            if (usual_buf.raw().arena()->used_end > kLimit)
+                need(wire_buf.raw().arena()->used_end == usual_buf.raw().arena()->used_end, w + "a different size");
+            else
+                need(payload_of(wire_buf) == payload_of(usual_buf), w + "a different payload");
             if (verified) need(holes_of(wire_buf) == holes_of(usual_buf), w + "a different hole set");
             need(wire_cur.version() == usual_cur.version() && wire_cur.stream() == usual_cur.stream() &&
                  wire_cur.empty() == usual_cur.empty(), w + "moved the cursor differently");

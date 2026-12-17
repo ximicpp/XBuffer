@@ -92,21 +92,23 @@ void need(bool ok, const std::string& what) {
 template <class T> std::uint32_t used_of(xo::XBuffer<T>& b) { return b.raw().arena()->used_end; }
 template <class T> std::string image_of(xo::XBuffer<T>& b) { return std::string(b.raw().data(), used_of(b)); }
 
-constexpr int kStorages = 5;
-// 0 default, 1 Automatic, 2 relocating, 3 a pinned slot, 4 virtual memory.
+constexpr int kStorages = 6;
+// 0 default, 1 Automatic, 2 relocating, 3 a pinned slot, 4 virtual memory,
+// 5 fitted.
 Buffer make(int storage, std::size_t maximum = kMax) {
     switch (storage) {
     case 0: return Buffer::create(4096, xo::maximum_capacity(maximum));
     case 1: return Buffer::create(4096, xo::maximum_capacity(maximum).with_growth(xo::XGrowPolicy::Automatic));
     case 2: return Buffer::create(4096, xo::relocating(maximum));
     case 3: return Buffer::create(4096, xo::maximum_capacity(maximum).with_storage(xo::XStorage::Pinned));
+    case 5: return Buffer::create(4096, xo::fitted(maximum));
     default:
         return Buffer::create(4096, xo::maximum_capacity(maximum < (std::size_t(4) << 20) ? std::size_t(4) << 20 : maximum)
                                         .with_storage(xo::XStorage::Pinned));
     }
 }
 const char* storage_name(int storage) {
-    static const char* const names[] = {"default", "automatic", "relocating", "pinned-slot", "vm"};
+    static const char* const names[] = {"default", "automatic", "relocating", "pinned-slot", "vm", "fitted"};
     return names[storage];
 }
 
@@ -665,7 +667,7 @@ int main() {
         if (storage != 4) relayout_at_commit(storage);  // 4: a maximum of 4 MiB
         raise_and_retry(storage);
     }
-    for (int storage = 0; storage < 4; ++storage) churn(storage, 60000);
+    for (int storage : {0, 1, 2, 3, 5}) churn(storage, 60000);
     home_inside_f();
     no_bytes_of_another();
     nesting();

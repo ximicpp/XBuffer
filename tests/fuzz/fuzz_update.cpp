@@ -13,7 +13,7 @@
 //     touched_only, hold the buffer's bytes after every round.
 //
 // Input: byte 0 picks the storage (default, Automatic, relocating, pinned
-// slot, virtual memory), the maximum (16 KiB, 64 KiB, 1 MiB) and whether the
+// slot, virtual memory, fitted), the maximum (16 KiB, 64 KiB, 1 MiB) and whether the
 // buffer keeps a touch log; then rounds of a mode byte, an operation count
 // and the operations, each read from the bytes that are left (0 past the end).
 //
@@ -182,6 +182,7 @@ Buffer make(int storage, std::size_t maximum) {
     case 1: return Buffer::create(4096, xo::maximum_capacity(maximum).with_growth(xo::XGrowPolicy::Automatic));
     case 2: return Buffer::create(4096, xo::relocating(maximum));
     case 3: return Buffer::create(4096, xo::maximum_capacity(maximum).with_storage(xo::XStorage::Pinned));
+    case 5: return Buffer::create(256, xo::fitted(maximum));
     default:
         return Buffer::create(4096, xo::maximum_capacity(maximum < (std::size_t(512) << 10) ? std::size_t(512) << 10 : maximum)
                                         .with_storage(xo::XStorage::Pinned));
@@ -191,10 +192,10 @@ Buffer make(int storage, std::size_t maximum) {
 void run(Bytes in) {
     const std::uint8_t first = in.u8();
     static const std::size_t maxima[3] = {std::size_t(16) << 10, std::size_t(64) << 10, std::size_t(1) << 20};
-    const int storage = first % 5;
+    const int storage = first % 6;
     const bool tracked = (first & 0x80) != 0;
     const std::size_t big = std::size_t(64) << 20;
-    Buffer home = make(storage, maxima[(first / 5) % 3]);
+    Buffer home = make(storage, maxima[(first / 6) % 3]);
     Buffer ref = Buffer::create(4096, xo::maximum_capacity(big).with_growth(xo::XGrowPolicy::Automatic));
     const std::size_t maximum = home.raw().maximum_capacity();
     xo::XDeltaBaseline touches_base(xo::XDeltaRecord::touches), copy_base;
@@ -292,7 +293,7 @@ extern "C" int XBufferFuzzWriteSeeds(const char* dir) {
     for (int k = 0; k < 60; ++k) {
         std::string input(64 + rng() % 1500, '\0');
         for (char& c : input) c = static_cast<char>(rng());
-        input[0] = static_cast<char>(k % 15 + (k & 1) * 0x80);
+        input[0] = static_cast<char>(k % 18 + (k & 1) * 0x80);
         std::ofstream(fs::path(dir) / ("seed-" + std::to_string(k)), std::ios::binary) << input;
     }
     return 0;

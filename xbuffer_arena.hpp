@@ -310,8 +310,13 @@ namespace xbuffer {
     // grows in place inside it, and make_room() / grow() move it to a larger one
     // when full (servers: once, to the whole maximum; phones: 16 MiB on iOS,
     // 64 MiB on Android, then doubling). A move invalidates every pointer into
-    // the payload (epoch).
-    enum class XGrowPolicy : std::uint8_t { Explicit, Automatic, Relocating };
+    // the payload (epoch). Fitted (experimental): a slot that fits the content,
+    // whatever the maximum (above SLOT_MAX a reservation of the maximum),
+    // grown in place up to its edge, inside pin scopes too; it moves to a
+    // slot that fits only when an update() commits, a proxy operation,
+    // grow() or a load needs more, never at edit()'s entry, and to a smaller
+    // one when a relayout leaves it under a quarter full.
+    enum class XGrowPolicy : std::uint8_t { Explicit, Automatic, Fitted, Relocating };
     using XBufferPool = detail::VmStoragePool;
     // Storage request of a MaximumCapacity. Auto: the rule of
     // XBufferCore::plan_storage; Pinned: a VM reservation (address stable
@@ -936,6 +941,11 @@ namespace xbuffer {
         static MaximumCapacity relocating(size_type maximum = MAX_PAYLOAD) noexcept {
             return MaximumCapacity{maximum, XGrowPolicy::Relocating, {}, XStorage::Auto, 0};
         }
+        /// Experimental: a fitted buffer that may grow to `maximum`
+        /// (XGrowPolicy::Fitted).
+        static MaximumCapacity fitted(size_type maximum = DEFAULT_MAXIMUM_CAPACITY) noexcept {
+            return MaximumCapacity{maximum, XGrowPolicy::Fitted, {}, XStorage::Auto, 0};
+        }
         XGrowPolicy growth_policy() const noexcept { return packed_.growth_policy; }
         // Automatic growth runs inside container operations, where the payload
         // must not move: a movable slot switched to Automatic first moves to a
@@ -944,9 +954,9 @@ namespace xbuffer {
         // for Automatic likewise moves a reservation smaller than the maximum
         // to one of the whole maximum.
         void set_growth_policy(XGrowPolicy policy) {
-            if (policy == XGrowPolicy::Relocating && buffer_.pool().enabled())
+            if ((policy == XGrowPolicy::Relocating || policy == XGrowPolicy::Fitted) && buffer_.pool().enabled())
                 XBUFFER_THROW(XException(XErrc::invalid_argument,
-                    "XGrowPolicy::Relocating needs storage without a pool"));
+                    "XGrowPolicy::Relocating and Fitted need storage without a pool"));
             if (policy == XGrowPolicy::Automatic &&
                 (buffer_.movable() || buffer_.reservation_limit() < buffer_.maximum_capacity())) {
                 const auto previous = packed_.growth_policy;
@@ -957,6 +967,7 @@ namespace xbuffer {
                 }
             }
             packed_.growth_policy = policy;
+            buffer_.set_stay_bound(policy != XGrowPolicy::Fitted);
         }
         XStorageKind storage_kind() const noexcept {
             if (!buffer_.is_slot()) return XStorageKind::Vm;
@@ -969,6 +980,11 @@ namespace xbuffer {
         // The largest payload this buffer reaches without moving (a
         // relocating buffer's current reservation).
         size_type reservation_limit() const noexcept { return buffer_.reservation_limit(); }
+        // Whether edit()'s entry may move the payload first: a movable slot
+        // or a relocating buffer, not a fitted one.
+        bool moves_at_edit() const noexcept {
+            return !address_stable() && packed_.growth_policy != XGrowPolicy::Fitted;
+        }
         // Discards the pages of free slots (see xbuffer_slot_storage.hpp).
         static void trim_slot_storage() noexcept { detail::SlotSlab::trim(); }
         static XSlotStorageStats slot_storage_stats() noexcept { return detail::SlotSlab::stats(); }
@@ -1222,14 +1238,15 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE bool pin_bare_free() const noexcept { return packed_low_word() < 0x100u; }
         // edit's fast entry: a bare scope may open, the policy is not
         // Relocating (edit may move that first), and the payload stays put
-        // (address-stable storage, or a movable slot at most half used). One
-        // compare on Packed's low word and one on used_end. Only for an
-        // owner with an arena.
+        // (address-stable storage, a fitted one, or a movable slot at most
+        // half used). One compare on Packed's low word and one on used_end.
+        // Only for an owner with an arena.
         XBUFFER_DETAIL_INLINE bool edit_quiet() const noexcept {
-            static_assert(static_cast<int>(XGrowPolicy::Explicit) < 2 &&
-                          static_cast<int>(XGrowPolicy::Automatic) < 2 &&
-                          static_cast<int>(XGrowPolicy::Relocating) == 2);
-            return packed_low_word() < 2u && arena_unchecked()->used_end <= buffer_.stay_end();
+            static_assert(static_cast<int>(XGrowPolicy::Explicit) < 3 &&
+                          static_cast<int>(XGrowPolicy::Automatic) < 3 &&
+                          static_cast<int>(XGrowPolicy::Fitted) < 3 &&
+                          static_cast<int>(XGrowPolicy::Relocating) == 3);
+            return packed_low_word() < 3u && arena_unchecked()->used_end <= buffer_.stay_end();
         }
         void pin_open_bare() noexcept { packed_.pinned = true; }
         // Closes a bare scope. False: a failure was recorded inside it.
@@ -1430,21 +1447,58 @@ namespace xbuffer {
         /// shrink_to_fit, relayout) or past the format limit, or for storage
         /// from a pool; out_of_storage when the move fails.
         XStatus set_maximum_capacity(std::size_t bytes) {
-            if (buffer_.empty()) return XStatus(XError{XErrc::invalid_state, "set_maximum_capacity: no storage"});
-            if (packed_.pinned) return XStatus(XError{XErrc::borrowed, "set_maximum_capacity: inside a pin scope"});
-            if (bytes > MAX_PAYLOAD || bytes < buffer_.size() || buffer_.pool().enabled())
+            switch (maximum_to(bytes, packed_.growth_policy == XGrowPolicy::Fitted)) {
+            case XErrc::ok:
+                return XStatus();
+            case XErrc::invalid_state:
+                return XStatus(XError{XErrc::invalid_state, "set_maximum_capacity: no storage"});
+            case XErrc::borrowed:
+                return XStatus(XError{XErrc::borrowed, "set_maximum_capacity: inside a pin scope"});
+            case XErrc::invalid_argument:
                 return XStatus(XError{XErrc::invalid_argument,
                                       "set_maximum_capacity: below the storage's size, past the format limit, "
                                       "or storage from a pool"});
+            default:
+                return XStatus(XError{XErrc::out_of_storage, "set_maximum_capacity: the move failed; nothing changed"});
+            }
+        }
+
+    protected:
+        // set_maximum_capacity's work: ok, or why not (nothing changed).
+        // Storage that cannot reach the new maximum by itself moves now: by
+        // content (`by_content`: a slot that fits the size when one does, as
+        // a buffer created with this maximum gets; not under Automatic, whose
+        // storage is a reservation of the maximum) or to a reservation of the
+        // whole maximum.
+        XErrc maximum_to(std::size_t bytes, bool by_content) noexcept {
+            if (buffer_.empty()) return XErrc::invalid_state;
+            if (packed_.pinned) return XErrc::borrowed;
+            if (bytes > MAX_PAYLOAD || bytes < buffer_.size() || buffer_.pool().enabled())
+                return XErrc::invalid_argument;
             const size_type old = buffer_.maximum_capacity();
             buffer_.set_maximum(bytes);
             if (bytes > old && !buffer_.movable() && packed_.growth_policy != XGrowPolicy::Relocating &&
-                buffer_.reservation_limit() < bytes && !replace_storage(buffer_.size(), true, true)) {
+                buffer_.reservation_limit() < bytes &&
+                !replace_storage(buffer_.size(), true, !by_content || packed_.growth_policy == XGrowPolicy::Automatic)) {
                 buffer_.set_maximum(old);
-                return XStatus(XError{XErrc::out_of_storage, "set_maximum_capacity: the move failed; nothing changed"});
+                return XErrc::out_of_storage;
             }
-            return XStatus();
+            return XErrc::ok;
         }
+        // A trusted receiver's destination whose maximum is below `needed`
+        // (what its sender sent): the maximum becomes the larger of `needed`
+        // and twice the current one (at most the format limit), storage
+        // chosen by content as for a buffer created with it. ok, or why not
+        // (nothing changed).
+        XBUFFER_DETAIL_COLD XErrc raise_maximum_for(size_type needed) noexcept {
+            const size_type old = buffer_.maximum_capacity();
+            if (needed <= old) return XErrc::capacity_exceeded;  // not a matter of the maximum
+            if (needed > MAX_PAYLOAD) return XErrc::capacity_exceeded;
+            const size_type doubled = old > MAX_PAYLOAD / 2 ? MAX_PAYLOAD : old * 2;
+            return maximum_to(std::max(needed, doubled), true);
+        }
+
+    public:
 
         void shrink_to_fit() {
             if (buffer_.empty()) return;
@@ -2511,7 +2565,8 @@ namespace xbuffer {
 
         // Storage rule. VM: a pool, Pinned, Automatic with a maximum above
         // SLOT_MAX, or an initial size above it. Pinned slot: maximum <=
-        // SLOT_MAX. Movable slot: otherwise, sized for the initial size.
+        // SLOT_MAX (not Fitted). Movable slot: otherwise, sized for the
+        // initial size.
         struct StoragePlan {
             std::size_t slot_class; // SlotGeometry::classes: VM
             bool movable;
@@ -2526,6 +2581,15 @@ namespace xbuffer {
                 if (pooled || request == XStorage::Pinned)
                     XBUFFER_VFAIL_STD(std::invalid_argument, XErrc::invalid_argument,
                         "XGrowPolicy::Relocating takes no pool and no XStorage::Pinned");
+                return detail::vok();
+            }
+            if (growth == XGrowPolicy::Fitted) {
+                // A movable slot sized for the content, whatever the maximum;
+                // above SLOT_MAX a reservation of the maximum.
+                if (pooled || request == XStorage::Pinned)
+                    XBUFFER_VFAIL_STD(std::invalid_argument, XErrc::invalid_argument,
+                        "XGrowPolicy::Fitted takes no pool and no XStorage::Pinned");
+                if (Geometry::enabled && initial <= Geometry::max_payload) plan = {Geometry::class_for(initial), true};
                 return detail::vok();
             }
             if (request == XStorage::Pinned) return detail::vok();
@@ -2619,6 +2683,7 @@ namespace xbuffer {
                     XBUFFER_VTRY(detail::VirtualMemoryStorage::create_v(owner, size, max_reserved, pool));
                 }
                 buffer_ = std::move(owner);
+                settle_stay_bound();
                 forget_reset_dirt();
                 return detail::vok();
             }));
@@ -2702,6 +2767,7 @@ namespace xbuffer {
                 detail::VirtualMemoryStorage owner;
                 XBUFFER_VTRY(make(owner));
                 buffer_ = std::move(owner);
+                settle_stay_bound();
                 forget_reset_dirt();
                 return detail::vok();
             }));
@@ -2821,6 +2887,12 @@ namespace xbuffer {
         // used bytes come along (the rest reads zero); without it the caller overwrites
         // the content (reload). Same lineage at a new address. All is prepared first; on
         // failure nothing changed (false).
+        // New storage of a fitted buffer has no stay bound (edit's entry
+        // never moves it).
+        void settle_stay_bound() noexcept {
+            if (packed_.growth_policy == XGrowPolicy::Fitted) [[unlikely]] buffer_.set_stay_bound(false);
+        }
+
         XBUFFER_DETAIL_NOINLINE bool replace_storage(size_type logical, bool copy, bool pin = false) noexcept {
             const auto maximum = buffer_.maximum_capacity();
             if (logical > maximum) return false;
@@ -2849,6 +2921,7 @@ namespace xbuffer {
             // new one is made on its next use (owner_identity).
             unregister_registry();
             buffer_.swap(next);
+            settle_stay_bound();
             forget_reset_dirt();  // the new storage holds the used bytes and zeros
             publish_host_owner();
             advance_epoch();
@@ -3326,7 +3399,19 @@ namespace xbuffer {
                 }
             }
             set_relayout_mark(size);
+            if (packed_.growth_policy == XGrowPolicy::Fitted) [[unlikely]] refit_smaller(size);
             return true;
+        }
+
+        // A fitted buffer whose content `used` fills less than a quarter of
+        // its storage moves to the slot that fits it (used only shrinks in a
+        // relayout). Nothing changes when no smaller slot is free.
+        XBUFFER_DETAIL_NOINLINE void refit_smaller(size_type used) noexcept {
+            if (used >= buffer_.reservation_limit() / 4) return;
+            const auto cls = detail::SlotGeometry::class_for(used);
+            if (cls == detail::SlotGeometry::classes) return;
+            if (buffer_.is_slot() && cls >= buffer_.slot_class()) return;
+            (void)replace_storage(used, true);
         }
 
         // An image written in place (a delta key, apply_key): reinit's admission, then [0, size) exposed uncleared.
@@ -3644,14 +3729,17 @@ namespace xbuffer {
         XErrc update_commit(const XBufferCore& ws, bool compacted) noexcept {
             const size_type used = ws.used_end_clamped();
             const size_type old_used = used_end_clamped();
+            detail::DeltaTouchLog* const log = touch_log_.get();
+            const bool logged = !compacted && log && log->epoch == m_epoch && !log->lost;
             if (used > old_used) {
                 const XErrc room = make_room(used - old_used);
                 if (room != XErrc::ok) return room;
+                // A move copied the bytes: the log still says what changed.
+                if (logged) log->epoch = m_epoch;
             }
             char* const dst = buffer_.data();
             const char* const src = ws.buffer_.data();
-            detail::DeltaTouchLog* const log = touch_log_.get();
-            if (!compacted && log && log->epoch == m_epoch && !log->lost) [[unlikely]] {
+            if (logged) [[unlikely]] {
                 update_commit_diff(*log, dst, src, used, old_used);
             } else {
                 std::memcpy(dst, src, used);
@@ -3669,6 +3757,7 @@ namespace xbuffer {
                 advance_epoch();
                 drop_spare_watch();
                 set_relayout_mark(used);
+                if (packed_.growth_policy == XGrowPolicy::Fitted) [[unlikely]] refit_smaller(used);
             } else if (ws.send_flags_.spare_watch || send_flags_.spare_watch) [[unlikely]] {
                 drop_spare_watch();
                 copy_spare_watch(ws);

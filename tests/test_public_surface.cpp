@@ -3,8 +3,8 @@
 //   - every member of the public list exists on XBuffer<T>, with the documented
 //     result types;
 //   - the storage-tuning group, the viewport publisher additions, the
-//     compact wires into caller storage and update() (all experimental)
-//     exist as their own groups;
+//     compact wires into caller storage, update() and fitted storage (all
+//     experimental) exist as their own groups;
 //   - low-level names of XUntypedBuffer / XBufferCore are not reachable on
 //     XBuffer<T> (each is checked on XUntypedBuffer too, so a misspelt name
 //     cannot pass as "absent");
@@ -237,6 +237,16 @@ static_assert(requires(const XUpdateResult& r) {
     { static_cast<bool>(r) } -> std::same_as<bool>;
 });
 static_assert(std::is_convertible_v<XUpdateResult, XStatus>);
+
+// ---- Fitted storage (experimental, its own group) -----------------------------------------------
+// A slot sized by content that only update() commits, proxies, grow() and
+// loads move; edit() never does.
+static_assert(requires(B& b, std::size_t n) {
+    { fitted() } -> std::same_as<MaximumCapacity>;
+    { fitted(n) } -> std::same_as<MaximumCapacity>;
+    { B::create(std::size_t{256}, fitted()) } -> std::same_as<B>;
+    b.set_growth_policy(XGrowPolicy::Fitted);
+});
 
 // ---- No conversion to the low-level classes ------------------------------------------------------
 static_assert(!std::is_convertible_v<B&, U&>);

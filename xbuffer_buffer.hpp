@@ -219,7 +219,8 @@ namespace xbuffer {
             if constexpr (sizeof(StorageT) > MAX_PAYLOAD)
                 XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, detail::payload_limit_message);
             const size_type root_block = arena_header::block_size(static_cast<std::uint32_t>(sizeof(StorageT)));
-            const XErrc room = (this->growth_policy() == XGrowPolicy::Relocating)
+            const XErrc room = (this->growth_policy() == XGrowPolicy::Relocating ||
+                                this->growth_policy() == XGrowPolicy::Fitted)
                 ? this->make_room(root_block)
                 : this->reserve_in_place(root_block);
             if (room != XErrc::ok) XBUFFER_VFAIL(XBadAlloc, room, detail::arena_failure_message);
@@ -305,7 +306,7 @@ namespace xbuffer {
         template<typename T>
         T* pin_root(size_type expected_growth) {
             size_type want = expected_growth;
-            if (!pinned() && !address_stable()) {
+            if (!pinned() && moves_at_edit()) {
                 const size_type used = arena() ? static_cast<size_type>(arena()->used_end) : 0;
                 const size_type limit = reservation_limit();
                 if (used > limit / 2) want = std::max(want, limit - used + 1u);
@@ -1935,12 +1936,16 @@ namespace xbuffer {
     } // namespace detail
 
     // The capacity of a buffer (tier 1 code never names the low-level classes):
-    // xbuffer::maximum_capacity(bytes) and xbuffer::relocating(maximum), each with
-    // .with_growth / .with_pool / .with_storage / .with_reserve.
+    // xbuffer::maximum_capacity(bytes), xbuffer::relocating(maximum) and
+    // xbuffer::fitted(maximum) (experimental), each with .with_growth /
+    // .with_pool / .with_storage / .with_reserve.
     using MaximumCapacity = XBufferCore::MaximumCapacity;
     inline MaximumCapacity maximum_capacity(std::size_t bytes) noexcept { return XBufferCore::maximum_capacity(bytes); }
     inline MaximumCapacity relocating(std::size_t maximum = XBufferCore::MAX_PAYLOAD) noexcept {
         return XBufferCore::relocating(maximum);
+    }
+    inline MaximumCapacity fitted(std::size_t maximum = XBufferCore::DEFAULT_MAXIMUM_CAPACITY) noexcept {
+        return XBufferCore::fitted(maximum);
     }
     // Storage tuning (experimental): the process-wide slot storage
     // (xbuffer_slot_storage.hpp).
