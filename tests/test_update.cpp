@@ -31,6 +31,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -383,6 +384,90 @@ void home_inside_f() {
     }));
 }
 
+// The same on a buffer that never had a proxy, so no control block: the
+// update lends it without one (a bare loan); a block made inside f (a
+// proxy, a recorded failure) is lent too, and the update fails when it was
+// used. Afterwards the buffer works as usual.
+void home_inside_f_without_block() {
+    for (int storage = 0; storage < 5; ++storage) {
+        const std::string at = storage_name(storage);
+        auto fresh = [&] {
+            Buffer b = make(storage);
+            need(b.edit([](Player& p) { p.name = "home"; }), at + ": setup");
+            return b;
+        };
+        const auto refused = [&](const std::string& what, Buffer& b, const std::string& image,
+                                 const xo::XUpdateResult& r) {
+            need(r.code() == xo::XErrc::borrowed,
+                 at + ": " + what + ": not borrowed (" + std::string(xo::to_string(r.code())) + ")");
+            need(image_of(b) == image, at + ": " + what + ": the buffer changed");
+            need(b.ok() && !b.raw().pinned(), at + ": " + what + ": left failed or pinned");
+        };
+        {
+            Buffer b = fresh();
+            xo::XUpdateResult r = b.update([](Player& p) { p.gold = 4; });
+            need(bool(r) && b.read([](const Player& p) { return p.gold; }) == 4, at + ": plain update");
+            r = b.update([](Player& p) {
+                p.gold = 5;
+                return false;
+            });
+            need(r.code() == xo::XErrc::aborted && b.read([](const Player& p) { return p.gold; }) == 4,
+                 at + ": aborted");
+            need(b.edit([](Player& p) { p.gold = 6; }), at + ": edit after updates");
+            need(b.root().gold() == 6, at + ": proxy after updates");
+        }
+        {
+            Buffer b = fresh();
+            const auto image = image_of(b);
+            refused("edit in f", b, image, b.update([&](Player& p) {
+                p.gold = 1;
+                need(!b.edit([](Player& q) { q.gold = 2; }), at + ": edit in f: entered");
+            }));
+            need(bool(b.update([](Player& p) { p.gold = 3; })), at + ": after edit in f");
+        }
+        {
+            Buffer b = fresh();
+            const auto image = image_of(b);
+            refused("a proxy made and written in f", b, image, b.update([&](Player& p) {
+                p.gold = 1;
+                b.root().gold() = 3;
+            }));
+            need(b.root().gold() == 0, at + ": a proxy written in f: changed");
+        }
+        {
+            Buffer b = fresh();
+            const auto image = image_of(b);
+            refused("a proxy made and read in f", b, image, b.update([&](Player& p) {
+                p.gold = 1;
+                need(b.root().gold() == 0, at + ": a proxy read in f: read a value");
+            }));
+        }
+        {
+            // Made in f and kept: live once the update has committed.
+            Buffer b = fresh();
+            std::optional<decltype(b.root())> kept;
+            xo::XUpdateResult r = b.update([&](Player& p) {
+                kept.emplace(b.root());
+                p.gold = 9;
+            });
+            need(bool(r) && kept->gold() == 9, at + ": a proxy made in f: not live afterwards");
+            kept->gold() = 10;
+            need(b.read([](const Player& p) { return p.gold; }) == 10, at + ": a proxy made in f: write lost");
+        }
+        {
+            // A reset in f ends the content: the update fails, the reset stays.
+            Buffer b = fresh();
+            const xo::XUpdateResult r = b.update([&](Player& p) {
+                p.gold = 1;
+                (void)b.reset();
+            });
+            need(!r, at + ": a reset in f: committed");
+            need(b.ok() && !b.raw().pinned(), at + ": a reset in f: left failed or pinned");
+            need(bool(b.update([](Player& p) { p.gold = 2; })), at + ": after a reset in f");
+        }
+    }
+}
+
 // Nested updates of different buffers, past the cached depths.
 void nesting() {
     constexpr int depth = 7;
@@ -667,6 +752,7 @@ int main() {
     }
     for (int storage = 0; storage < 4; ++storage) churn(storage, 60000);
     home_inside_f();
+    home_inside_f_without_block();
     no_bytes_of_another();
     nesting();
     other_roots();
