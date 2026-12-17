@@ -604,7 +604,7 @@ namespace xbuffer {
             XUntypedBuffer* const ws = slot.open(update_reservation(), *this);
             if (!ws) [[unlikely]] return XUpdateResult(slot.failure);
             UpdateLoan loan(*this, *ws);
-            if (!loan.ctl) [[unlikely]] return XUpdateResult(XErrc::host_allocation_failed);
+            if (!loan.open) [[unlikely]] return XUpdateResult(XErrc::host_allocation_failed);
             bool keep = true;
             U& copy = *std::launder(reinterpret_cast<U*>(ws->data() + root_offset));
             const XErrc failed = detail::run_fail_soft([&] {
@@ -640,17 +640,14 @@ namespace xbuffer {
         struct UpdateLoan {
             XUntypedBuffer& home;
             XUntypedBuffer& ws;
-            detail::XCtl* ctl;
+            detail::XCtl* ctl = nullptr;  // the home's block (counted loan); null: a bare loan
             std::uint64_t version = 0;
             std::uint64_t epoch;
-            bool open = true;
+            bool open;  // false: the home could not be lent (nothing to end)
             UpdateLoan(XUntypedBuffer& h, XUntypedBuffer& w) noexcept
-                : home(h), ws(w), ctl(h.update_lend()), epoch(h.epoch()) {
-                if (!ctl) {
-                    open = false;
-                    return;
-                }
-                version = ctl->version;
+                : home(h), ws(w), epoch(h.epoch()), open(h.update_lend(ctl)) {
+                if (!open) return;
+                if (ctl) version = ctl->version;
                 ws.pin_open_bare();
             }
             UpdateLoan(const UpdateLoan&) = delete;

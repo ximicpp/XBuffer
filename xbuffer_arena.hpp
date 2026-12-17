@@ -1304,6 +1304,9 @@ namespace xbuffer {
                     // owner. The block counts it, and the scope closes on it.
                     ctl_->borrow = 1;
                     handoff_ = ctl_;
+                    // Lent to an update (a bare loan): the block starts odd,
+                    // as a lent one is (update_return makes it even).
+                    if (update_lent_) ctl_->version |= 1u;
                 }
             }
             sync_blocked();
@@ -3645,14 +3648,26 @@ namespace xbuffer {
         // ---- update(f) (xbuffer_buffer.hpp): the buffer lent to an update,
         // the workspace's copy of it, the commit.
 
-        // Lends this buffer to an update while f runs: a counted pin scope
-        // (edit, relayout, a move and a nested update refuse) and an odd block
+        // Lends this buffer to an update while f runs: a pin scope (edit,
+        // relayout, a move and a nested update refuse). A buffer with a block
+        // (its proxies may exist) gets a counted scope and an odd block
         // version (its proxies resolve to nothing; a proxy made meanwhile is
-        // stale until the loan ends). Null: no block could be made.
-        detail::XCtl* update_lend() noexcept {
-            if (!pin_enter()) return nullptr;
+        // stale until the loan ends); `lent_ctl` is the block. One without
+        // (no proxy can exist) gets a bare scope and update_lent_, so update()
+        // never gives a buffer a block: a block made meanwhile (a proxy, a
+        // recorded failure) starts odd (make_ctl); `lent_ctl` is null. False:
+        // no block could be made.
+        bool update_lend(detail::XCtl*& lent_ctl) noexcept {
+            if (pin_bare_free()) [[likely]] {
+                pin_open_bare();
+                update_lent_ = true;
+                lent_ctl = nullptr;
+                return true;
+            }
+            if (!pin_enter()) return false;
             ctl_->version |= 1u;
-            return ctl_;
+            lent_ctl = ctl_;
+            return true;
         }
         // While lent: edit's entry and a proxy's failure record borrowed, and
         // touch() of an address outside the payload (f's workspace) is
@@ -3660,7 +3675,7 @@ namespace xbuffer {
         static bool lent(const detail::XCtl* ctl) noexcept { return (ctl->version & 1u) && ctl->core != nullptr; }
         // The used bytes (used_end, at most the storage's size).
         size_type update_used() const noexcept { return used_end_clamped(); }
-        bool lent() const noexcept { return ctl_ && (ctl_->version & 1u); }
+        bool lent() const noexcept { return update_lent_ || (ctl_ && (ctl_->version & 1u)); }
         // Ends the loan update_lend made (block version `version`, epoch
         // `epoch`). True when nothing used the buffer meanwhile: the same
         // owner, version and epoch, and no failure recorded on it. Otherwise
@@ -3668,6 +3683,7 @@ namespace xbuffer {
         // (the update reports borrowed), and a lineage ended meanwhile (a reset
         // or reload in f) gets an even version. f must not destroy the buffer.
         bool update_return(detail::XCtl* ctl, std::uint64_t version, std::uint64_t epoch) noexcept {
+            if (ctl == nullptr) return update_return_bare(epoch);
             if (ctl->core == nullptr) return false;
             bool clean = ctl->core == this && m_epoch == epoch;
             if (ctl->version == version) {
@@ -3681,6 +3697,27 @@ namespace xbuffer {
                 clean = false;
             }
             pin_exit(ctl);
+            return clean;
+        }
+        // A bare loan's end. A block made meanwhile was made odd (version
+        // birth + 1): unchanged, it becomes even again (a proxy made in f is
+        // live, as after a counted loan); otherwise the lineage ended in f.
+        bool update_return_bare(std::uint64_t epoch) noexcept {
+            update_lent_ = false;
+            bool clean = m_epoch == epoch;
+            if (detail::XCtl* const ctl = ctl_) [[unlikely]] {
+                if (ctl->version == ctl->birth + 1u) {
+                    ctl->version = ctl->birth;
+                } else {
+                    clean = false;
+                    if (ctl->version & 1u) ctl->birth = ++ctl->version;
+                }
+                if (ctl->sticky != XErrc::ok) {
+                    ctl->sticky = XErrc::ok;
+                    clean = false;
+                }
+            }
+            (void)pin_close_bare();
             return clean;
         }
 
@@ -3979,6 +4016,9 @@ namespace xbuffer {
         // The epoch tag of the last delta applied (note_delta_applied; 0:
         // none). Fills padding; never moved with the content.
         std::uint32_t follow_epoch_ = 0;
+        // Lent to an update without a block (update_lend's bare loan). Fills
+        // padding; never moved with the content.
+        bool update_lent_ = false;
         // Three small members in one 8-byte word: a move or swap carries
         // them with one load and one store per side. It starts ctl_'s line,
         // which reset and reload read anyway. No padding (copied as one
