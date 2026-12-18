@@ -13,6 +13,9 @@
 //   - a first long append that fits under the maximum succeeds: the room asked
 //     for is what the string's growth allocates (the length, or twice the
 //     capacity), not twice the length;
+//   - push_back past the capacity grows the vector in place when the
+//     committed payload has the room (the payload stays), else out of line;
+//     two proxies on one vector, and a recorded failure, keep their rules;
 //   - the same paths with and without exceptions (this file builds as both).
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
@@ -41,9 +44,17 @@ struct Player {
     xo::XMap<std::uint32_t, Item> bag;
 };
 } // namespace pl
+namespace pl {
+struct Ints {
+    std::int64_t tag{};
+    xo::XVector<std::int32_t> v;
+};
+} // namespace pl
 XBUFFER_RECORD(pl::Item, id, count, note)
 XBUFFER_RECORD(pl::Player, gold, name, items, bag)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Player, "test.proxy_limit.Player")
+XBUFFER_RECORD(pl::Ints, tag, v)
+XBUFFER_REGISTER_SCHEMA_NAME(pl::Ints, "test.proxy_limit.Ints")
 
 namespace {
 using pl::Player;
@@ -271,6 +282,49 @@ void refusals() {
         need(copy.ok(), "replica clone: not relayouted");
     }
 }
+// push_back past the capacity: in place inside the committed payload, out of
+// line past it, and refused after a recorded failure.
+void push_growth() {
+    using IntsBuffer = xo::XBuffer<pl::Ints>;
+    auto same = [](IntsBuffer& b, std::int32_t n) {
+        return b.read([&](const pl::Ints& r) {
+            if (r.v.size() != std::uint32_t(n)) return false;
+            for (std::int32_t i = 0; i < n; ++i)
+                if (r.v[std::uint32_t(i)] != i) return false;
+            return true;
+        });
+    };
+    // In place: the payload has the room, so it stays where it is.
+    {
+        IntsBuffer b = IntsBuffer::create(std::size_t(64) << 10);
+        const char* const data = b.raw().data();
+        auto v = b.root().v();
+        auto other = b.root().v();  // taken before the growth
+        for (std::int32_t i = 0; i < 3000; ++i) need(v.push_back(i), "in place: push_back " + std::to_string(i));
+        need(b.ok() && b.raw().data() == data, "in place: the payload moved");
+        need(same(b, 3000), "in place: values");
+        need(other.size() == 3000 && other.get(2999) == 2999, "in place: the other proxy");
+        for (std::int32_t i = 3000; i < 4000; ++i) need(other.push_back(i), "in place: other push_back");
+        need(v.push_back(4000) && same(b, 4001), "in place: pushes through both proxies");
+    }
+    // Out of line: the buffer grows past its first payload.
+    {
+        IntsBuffer b = IntsBuffer::create(256);
+        auto v = b.root().v();
+        for (std::int32_t i = 0; i < 20000; ++i) need(v.push_back(i), "out of line: push_back " + std::to_string(i));
+        need(b.ok() && same(b, 20000), "out of line: values");
+    }
+    // A recorded failure: no growth, in place or not, until it is cleared.
+    {
+        IntsBuffer b = IntsBuffer::create(1024, xo::maximum_capacity(8192));
+        auto v = b.root().v();
+        std::int32_t n = 0;
+        while (v.push_back(n)) ++n;
+        need(b.error() == xo::XErrc::capacity_exceeded, "failure: not capacity_exceeded");
+        need(n > 0 && same(b, n), "failure: values");
+        need(!v.push_back(n) && same(b, n), "failure: a push after it changed the vector");
+    }
+}
 } // namespace
 
 int main() {
@@ -283,6 +337,7 @@ int main() {
     }
     refusals();
     long_append();
+    push_growth();
     std::printf("test_proxy_limit: OK\n");
     return 0;
 }

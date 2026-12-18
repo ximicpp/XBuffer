@@ -368,8 +368,12 @@ namespace proxy_detail {
             auto* vec = reinterpret_cast<Vec*>(at);
             if (index >= vec->size_) [[unlikely]] return nullptr;
             using E = typename Vec::value_type;
-            return reinterpret_cast<char*>(
-                       fixed_detail::resolve_rel32_live<E>(&vec->data_delta, vec->data_delta) + index) + sub;
+            char* const r = reinterpret_cast<char*>(
+                                fixed_detail::resolve_rel32_live<E>(&vec->data_delta, vec->data_delta) + index) + sub;
+            // An element is never at null: said, so that GCC drops the
+            // caller's null test from a write loop.
+            XBUFFER_DETAIL_ASSUME(r != nullptr);
+            return r;
         }
         IndexPath plus(std::uint32_t bytes) const noexcept { return {parent, index, sub + bytes}; }
         XBUFFER_DETAIL_INLINE IndexPath copy() const noexcept { return {parent.copy(), index, sub}; }
@@ -1501,7 +1505,36 @@ public:
                 return true;
             }
         }
-        return push_other(value);
+        const Pushed r = push_other_of(Base::a.copy(), Base::path.copy(), head_, csize_, value);
+        Base::a.version = r.version;
+        head_ = r.head;
+        csize_ = r.csize;
+        return r.ok;
+    }
+    // What push_other leaves in the proxy (returned, so the proxy's
+    // address never reaches the call).
+    struct Pushed {
+        proxy_detail::Head<T, Path> head;
+        std::uint64_t version;
+        char32_t csize;
+        bool ok;
+    };
+    // push_back off its plain path, out of line: the plain path shares no
+    // value with it, so a loop keeps no register for it (inline, GCC 16 -O2
+    // kept two more instructions in a push_back loop than main).
+    static XBUFFER_DETAIL_NOINLINE Pushed push_other_of(proxy_detail::Anchor a, Path path, proxy_detail::Head<T, Path> head,
+                                                        char32_t csize, E value) noexcept requires plain {
+        XRef self(a, path);
+        self.head_ = head;
+        self.csize_ = csize;
+        const bool ok = self.push_other(value);
+        if constexpr (std::is_same_v<Path, proxy_detail::RootPath>) {
+            // A push that grew the vector forgot where it is: find it now,
+            // so the next push takes the plain path.
+            bool absent;
+            (void)self.head_.find(self.Base::a, self.Base::path, absent);
+        }
+        return {self.head_, self.Base::a.version, self.csize_, ok};
     }
     // push_back off its plain path (no rejoin before the plain path's
     // write): found again, then hooked, missing, or full.
@@ -1516,8 +1549,15 @@ public:
             v->size_ = ++csize_;
             return true;
         }
-        // Past the capacity: out of line, which makes room first (the
-        // buffer may move), in every build.
+        // Past the capacity, with the room in the committed payload: grown
+        // here (the payload cannot move, and the growth cannot fail).
+        if (Base::a.room(proxy_detail::grow_bytes<E>(v->capacity_))) [[likely]] {
+            v->push_back(value);
+            csize_ = v->size_;
+            return true;
+        }
+        // Else out of line, which makes room first (the buffer may move),
+        // in every build.
         return take(push_slow(head_.anchor(Base::a), Base::path.copy(), value));
     }
     // Appends a copy of a record (strings and containers copied deeply).
