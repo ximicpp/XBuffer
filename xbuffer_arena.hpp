@@ -694,7 +694,7 @@ namespace xbuffer {
                     const DeltaTouchRun r = runs[i];
                     const std::uint32_t stop = w > recent_runs ? w - recent_runs : 0u;
                     std::uint32_t k = w;
-                    while (k > stop && !near(runs[k - 1], r)) --k;
+                    while (k > stop && !runs_near(runs[k - 1], r)) --k;
                     if (k > stop) unite(runs[k - 1], r.at, r.bytes);
                     else runs[w++] = r;
                 }
@@ -709,7 +709,7 @@ namespace xbuffer {
                     }
                     std::uint32_t m = 1;
                     for (std::uint32_t i = 1; i < w; ++i) {
-                        if (near(runs[m - 1], runs[i])) unite(runs[m - 1], runs[i].at, runs[i].bytes);
+                        if (runs_near(runs[m - 1], runs[i])) unite(runs[m - 1], runs[i].at, runs[i].bytes);
                         else runs[m++] = runs[i];
                     }
                     w = m;
@@ -720,7 +720,7 @@ namespace xbuffer {
                 return w <= keep;
             }
             // Runs a and b overlap or lie less than a block apart.
-            static bool near(const DeltaTouchRun& a, const DeltaTouchRun& b) noexcept {
+            static bool runs_near(const DeltaTouchRun& a, const DeltaTouchRun& b) noexcept {
                 return std::uint64_t(b.at) < std::uint64_t(a.at) + a.bytes + block &&
                        std::uint64_t(a.at) < std::uint64_t(b.at) + b.bytes + block;
             }
