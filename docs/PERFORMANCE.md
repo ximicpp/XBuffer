@@ -464,3 +464,30 @@ hand touches or with proxies.
 (P2996); the largest is `family.delta.in_family` (4,320 to 4,380 Ir on GCC 16). Against the branch
 before (`a0133ce`): `slg.C.replace` and `slg.B.writeback` 0.961, `reloc.hero.push_back_grow` 0.97
 (P2996), nothing above 1.0008.
+
+**GCC 16 follow-up (2026-12-18).** Linux servers build with GCC, and two of the cases above still
+cost more than `main` under GCC 16: indexed writes at `-O3` (16 against 14 instructions per write:
+`main`'s loop has no version check) and `push_back` at `-O2` (19.6 against 17.6; 19.2 against 16.7
+with exceptions on). Three changes bring them back:
+
+1. An element path says its element is never at null. GCC could not prove `elements + i` non-null
+   and kept a test and a branch in every element write; clang already dropped them.
+2. `push_back`'s other path is one out-of-line call that takes the proxy's fields by value and
+   returns them. Inline, GCC kept values of the plain path alive for it (two more instructions per
+   iteration at `-O2`). After a growth it finds the vector again, so the next push is plain.
+3. A push past the capacity whose growth fits in the committed payload grows the vector there (no
+   move, no failure possible), as string appends already do. Only a growth that needs room goes out
+   of line to make it.
+
+| Instructions per write (cloud Ir) | `main` | after #510 | now |
+| --- | --- | --- | --- |
+| `v[i] = x`, GCC 16 `-O3` / `-O2` / GCC 13 / Clang 18 | 14 / 17 / 18 / 16 | 16 / 16 / 16 / 14 | 13 / 13 / 13 / 14 |
+| `push_back`, exceptions off | 17.6 / 17.6 / 21.6 / 22.1 | 16.7 / 19.6 / 18.8 / 20.2 | 17.2 / 17.1 / 18.2 / 18.5 |
+| `push_back`, exceptions on | 18.7 / 16.7 / 20.8 / 21.0 | 19.3 / 19.2 / 18.5 / 19.8 | 17.1 / 17.1 / 18.2 / 18.5 |
+| `push_back` after `reserve`, exceptions off | 16.2 / 16.2 / 20.3 / 20.3 | 15.3 / 18.3 / 17.3 / 18.4 | 16.3 / 16.3 / 17.4 / 17.4 |
+
+`push_back` starts from an empty vector (eleven growths in 2,048 pushes). The one case above `main`
+is GCC 16 `-O2` with exceptions on from empty (2.4%): `main` grows inline in that build. Sixteen
+records appended with room are now 0.91 to 1.03 of `main` with exceptions on and 0.79 to 0.90 with
+exceptions off. The arm64 loops (clang) have #510's instruction counts (15 for `v[i] = x`, 18 for
+`push_back`, against `main`'s 18 and 22); Apple M4 was not timed again.
