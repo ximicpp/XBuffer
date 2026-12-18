@@ -34,6 +34,10 @@ of this file and in the pull requests.
     fills joins nearby runs and stays usable instead of comparing the whole object. Writes in a
     buffer with a touch log or an open transaction cost 2 to 3% more instructions than before.
     PERFORMANCE.md section 7.
+  - GCC 16: indexed element writes and `push_back` through proxies at or below `main`'s instruction
+    counts (`-O3` `v[i] = x` 16 to 13 against 14; `-O2` `push_back` 19.6 to 17.1 against 17.6). A
+    push whose growth fits in the committed payload grows the vector there instead of going out of
+    line. PERFORMANCE.md section 7.
   - `single_include/xbuffer_single.hpp` carries the branch's changes (it was still `main`'s).
 - Fix: a buffer could become impossible to send after one small free. A freed block is recorded in
   the free directory, a block of the payload; when no freed block was large enough to hold it and
