@@ -427,7 +427,12 @@ namespace xbuffer {
         // cache line each: a proxy access reads version and base, a write
         // also the hooks byte, an allocating one sticky and core.
         struct alignas(64) XCtl {
+            static constexpr std::uint64_t no_version = ~std::uint64_t{0};  // no proxy holds it
             std::uint64_t version = 1;
+            // `version` while the lineage lives and no hook is on, else
+            // no_version: a proxy whose version equals it may write without
+            // testing the hooks (one compare, as a read). Kept by settle().
+            std::uint64_t plain_version = no_version;
             char* base = nullptr;
             std::uint64_t birth = 0;
             // The version when this buffer took the block: proxies from it
@@ -438,13 +443,19 @@ namespace xbuffer {
             XErrc sticky = XErrc::ok;      // the first failure (fail-soft)
             // What a proxy write must do besides writing (0: nothing). It
             // shares the version's cache line, so a proxy tests it without
-            // reading the buffer. Kept by XBufferCore::sync_hooks.
-            std::uint8_t hooks = 0;
+            // reading the buffer. Kept by XBufferCore::sync_hooks. Not a
+            // character type: a store through a proxy (an int, say) then
+            // cannot change it, so a loop of proxy writes tests it once.
+            std::uint16_t hooks = 0;
             XCtl* next_free = nullptr;
 
-            static constexpr std::uint8_t hook_touch = 1;  // the buffer keeps a touch log
-            static constexpr std::uint8_t hook_tx = 2;     // a transaction saves before writes
+            static constexpr std::uint16_t hook_touch = 1;  // the buffer keeps a touch log
+            static constexpr std::uint16_t hook_tx = 2;     // a transaction saves before writes
+
+            // After a change of version or hooks.
+            void settle() noexcept { plain_version = !(version & 1u) && hooks == 0 ? version : no_version; }
         };
+        static_assert(sizeof(XCtl) == 64, "XCtl: one cache line");
 
         class XCtlPool {
         public:
@@ -466,6 +477,7 @@ namespace xbuffer {
                 ctl->borrow = 0;
                 ctl->sticky = XErrc::ok;
                 ctl->hooks = 0;
+                ctl->settle();
                 return ctl;
             }
             // The lineage ends: every proxy of it becomes stale.
@@ -474,6 +486,7 @@ namespace xbuffer {
                 ctl->base = nullptr;
                 ctl->core = nullptr;
                 ctl->hooks = 0;
+                ctl->settle();
                 auto& state = global();
                 std::lock_guard<std::mutex> lock(state.mutex);
                 ctl->next_free = state.free;
@@ -1397,7 +1410,8 @@ namespace xbuffer {
             const size_type size = buffer_.size();
             if (size < sizeof(arena_header)) [[unlikely]] return false;
             const size_type used = arena_unchecked()->used_end;
-            return used <= size && bytes <= size - used;
+            // (used_end is 32-bit and bytes a size in memory: no overflow.)
+            return used + bytes <= size;
         }
 
         // Room for `bytes` more without moving (growing in place where the
@@ -1522,7 +1536,10 @@ namespace xbuffer {
             std::memcpy(base, log.header, sizeof(log.header));
             flags_.free_table_lost = log.free_table_lost;
             if (log.image_taken) {
-                if (ctl_) ctl_->version += 2;
+                if (ctl_) {
+                    ctl_->version += 2;
+                    ctl_->settle();
+                }
                 advance_epoch();
             }
             if (ctl_) ctl_->sticky = XErrc::ok;
@@ -1827,9 +1844,12 @@ namespace xbuffer {
         // set), else a touch log records them. The allocator's
         // (flags_.hooks): both bits.
         void sync_hooks() noexcept {
-            const std::uint8_t touch = touch_log_ ? detail::XCtl::hook_touch : std::uint8_t{0};
+            const unsigned touch = touch_log_ ? detail::XCtl::hook_touch : 0u;
             flags_.hooks = static_cast<std::uint8_t>(touch | (tx_ ? detail::XCtl::hook_tx : 0u));
-            if (ctl_) ctl_->hooks = tx_ ? detail::XCtl::hook_tx : touch;
+            if (ctl_) {
+                ctl_->hooks = static_cast<std::uint16_t>(tx_ ? detail::XCtl::hook_tx : touch);
+                ctl_->settle();
+            }
         }
         // The allocator's one test: a touch log or a transaction may need
         // its writes (the checked path tests each).
@@ -1891,6 +1911,7 @@ namespace xbuffer {
                 if (!ctl_) return;
             ctl_->version += 2;
             ctl_->birth = ctl_->version;
+            ctl_->settle();
             ctl_->sticky = XErrc::ok;
         }
         // retire_block inside a pin scope: list the block (host memory). If
@@ -3610,6 +3631,7 @@ namespace xbuffer {
             if (ctl_) {
                 ctl_->base = buffer_.data();
                 ctl_->version += 2;
+                ctl_->settle();
             }
 #if defined(XBUFFER_STRESS_RELOCATE)
             // Stress mode: a Relocating buffer's old storage becomes
@@ -4066,7 +4088,10 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE bool relayout_in_place(const char* image, size_type size) noexcept {
             const auto old_used = used_end_clamped();
             if (!buffer_.overwrite_in_place(image, size)) return false;
-            if (ctl_) ctl_->version += 2;
+            if (ctl_) {
+                ctl_->version += 2;
+                ctl_->settle();
+            }
             advance_epoch();
             flags_.free_table_lost = false;
             drop_spare_watch();
