@@ -15,7 +15,8 @@ of this file and in the pull requests.
     `examples/transact.cpp`. No transaction open: at most +0.8% Ir on `edit()` and proxies.
   - Fix: a `touched_only` sender that wrote through proxies sent nothing. Proxies now touch what
     they write when the buffer keeps a touch log, and a growth move keeps the log. Without a touch
-    log a proxy write costs one load and one branch more.
+    log or a transaction a proxy write compares one version, as on `main` (control blocks carry a
+    plain version; every other case goes out of line).
   - Fitted storage (experimental, `fitted(maximum)`, `XGrowPolicy::Fitted`; `Relocating` becomes 3)
     and `set_maximum_capacity(bytes)` (experimental). USER_GUIDE section 3.4.
   - Trusted receivers (`from_server`, `server_peer` with `admit`) raise a destination's maximum that
@@ -24,6 +25,16 @@ of this file and in the pull requests.
   - Proxies in exception builds check the room before growing instead of throwing and catching
     inside the library (16 appends: 348,021 to 9,915 Ir; one append: 1,184 to 1,323). At the
     maximum a proxy operation relayouts once and retries before it records `capacity_exceeded`.
+  - Fix: a proxy append near the maximum was refused although it fit (2,500 bytes into an empty
+    string under a 4 KiB maximum asked for 5,024). The room check asks for what the string grows
+    to, and with exceptions on an operation at the maximum is tried as it is, as on `main`.
+  - Default paths back to `main`'s cost after a three-machine test of the branch: integer writes
+    through a proxy, appends with enough room in exception builds, and the paths the branch had
+    touched (`move_from`, the allocator's hooks, the receiver, the touch list). A touch list that
+    fills joins nearby runs and stays usable instead of comparing the whole object. Writes in a
+    buffer with a touch log or an open transaction cost 2 to 3% more instructions than before.
+    PERFORMANCE.md section 7.
+  - `single_include/xbuffer_single.hpp` carries the branch's changes (it was still `main`'s).
 - Fix: a buffer could become impossible to send after one small free. A freed block is recorded in
   the free directory, a block of the payload; when no freed block was large enough to hold it and
   the storage had no room past the used bytes (a buffer that proxies grew to exactly what they needed,
