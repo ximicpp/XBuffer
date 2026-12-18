@@ -169,6 +169,13 @@ namespace proxy_detail {
             if (room != XErrc::ok) [[unlikely]] {
                 if (Relayout && room == XErrc::capacity_exceeded)
                     room = core->relayout_for_room(static_cast<XBufferCore::size_type>(bytes));
+#if !XBUFFER_NO_EXCEPTIONS
+                // `bytes` bounds the need from above (a block may grow in
+                // place, or a free block fit): at the maximum the operation
+                // is tried as it is, and its exception, if it has no room,
+                // is the failure.
+                if (room == XErrc::capacity_exceeded) room = XErrc::ok;
+#endif
                 if (room != XErrc::ok) {
                     fail(room);
                     return false;
@@ -1106,8 +1113,8 @@ public:
                 Base::a.version = done.version;
                 return done.ok;
             }
-            if (fits(*p, std::size_t(p->size()) + value.size()) ||
-                Base::a.room(2u * (std::size_t(p->size()) + value.size()) + 24u)) [[likely]] {
+            const std::size_t total = std::size_t(p->size()) + value.size();
+            if (fits(*p, total) || Base::a.room(append_bytes(*p, total))) [[likely]] {
                 p->append(value);
                 return true;
             }
@@ -1138,6 +1145,12 @@ private:
     static XBUFFER_DETAIL_INLINE bool fits(const T& s, std::size_t n) noexcept {
         return n <= (s.is_inline() || s.data_delta == 0 ? std::size_t(XString::inline_max)
                                                          : std::size_t(s.capacity()));
+    }
+    // The most an append to n characters allocates: XString::append grows
+    // to n or twice the capacity, whichever is more (not twice n: a first
+    // long append near the maximum would be refused although it fits).
+    static XBUFFER_DETAIL_INLINE std::size_t append_bytes(const T& s, std::size_t n) noexcept {
+        return (std::max)(n, 2u * std::size_t(s.capacity())) + 24u;
     }
     // A view into this payload is rebased when the payload moves (by its
     // offset, which a relayout does not keep: such an assignment is not
@@ -1245,7 +1258,7 @@ private:
         const std::size_t n = at_end ? std::size_t(was.size) + value.size() : value.size();
         if constexpr (Tx) save_chars_tx(a.copy(), *p, at_end ? was.size : 0u, (std::max)(std::size_t(was.size), n) + 1u);
         bool ok = true;
-        if (fits(*p, n) || a.room(at_end ? 2u * n + 24u : n + 24u)) {
+        if (fits(*p, n) || a.room(at_end ? append_bytes(*p, n) : n + 24u)) {
             if (at_end) p->append(value);
             else p->assign(value);
         } else {
@@ -1270,8 +1283,8 @@ private:
         const auto op = [&](char* base) {
             if (T* p = reinterpret_cast<T*>(path.resolve(base))) p->append(rebase(src, base));
         };
-        const bool ok = src.inside ? a.run_allocating<false>(2u * total + 24u, op)
-                                   : a.run_allocating(2u * total + 24u, op);
+        const std::size_t bytes = append_bytes(*now, total);
+        const bool ok = src.inside ? a.run_allocating<false>(bytes, op) : a.run_allocating(bytes, op);
         return {a.version, ok};
     }
 };
@@ -1495,7 +1508,8 @@ public:
             return true;
         }
         hook.save(Base::a, v, v->size_, n, n > v->capacity_);
-        const bool ok = Base::a.run_allocating(std::size_t(n) * sizeof(E) * 2u + alignof(E) + 24u,
+        const std::size_t grown = (std::max)(std::size_t(n), 2u * std::size_t(v->capacity_));
+        const bool ok = Base::a.run_allocating(grown * sizeof(E) + alignof(E) + 24u,
                                                [&](char* base) {
             if (T* w = reinterpret_cast<T*>(Base::path.resolve(base))) w->resize(n);
         });

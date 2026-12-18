@@ -10,6 +10,9 @@
 //   - not in a pin scope, not for a buffer that applied a delta in this epoch
 //     (a replica: its layout is its sender's), not for a string assigned from
 //     a view into the same payload: capacity_exceeded, nothing relayouted;
+//   - a first long append that fits under the maximum succeeds: the room asked
+//     for is what the string's growth allocates (the length, or twice the
+//     capacity), not twice the length;
 //   - the same paths with and without exceptions (this file builds as both).
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
@@ -195,6 +198,25 @@ void over_maximum(int storage) {
     need(used_of(b) < used + 6200, where + ": batch did not relayout");
 }
 
+// A 4 KiB maximum: one append of 2,500 to 3,600 characters needs about that
+// many bytes, so it fits (twice the length would not), from a buffer that
+// starts at the maximum or below it.
+void long_append() {
+    for (const std::size_t initial : {std::size_t(4096), std::size_t(256)}) {
+        for (const std::size_t n : {std::size_t(2500), std::size_t(3000), std::size_t(3600)}) {
+            const std::string where = "long_append " + std::to_string(initial) + "/" + std::to_string(n);
+            Buffer b = Buffer::create(initial, xo::maximum_capacity(4096));
+            auto name = b.root().name();
+            need(name.append(std::string(n, 'a')), where + ": refused");
+            need(b.ok() && name.size() == n, where + ": wrong size");
+            need(!name.append(std::string(600, 'c')) && b.error() == xo::XErrc::capacity_exceeded,
+                 where + ": an append over the maximum was not refused");
+            need(name.size() == n && name.copy() == std::string(n, 'a'), where + ": a refused append changed the string");
+            b.clear_error();
+        }
+    }
+}
+
 // No relayout inside a pin scope, for a replica, or for a value that lives in
 // the payload.
 void refusals() {
@@ -260,6 +282,7 @@ int main() {
         over_maximum(storage);
     }
     refusals();
+    long_append();
     std::printf("test_proxy_limit: OK\n");
     return 0;
 }

@@ -1684,7 +1684,8 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE void append_general(std::string_view rhs) {
             if (rhs.empty()) return;
             const std::size_t old_size = size();
-            XBUFFER_SOFT_PREFLIGHT(this, 2u * (old_size + rhs.size()) + 24u, );
+            // (The most reserve() below allocates.)
+            XBUFFER_SOFT_PREFLIGHT(this, (std::max)(old_size + rhs.size(), 2u * std::size_t(capacity())) + 24u, );
             if (rhs.size() >= XBufferCore::MAX_PAYLOAD - old_size) detail::throw_capacity_exceeded();
             const auto new_size = static_cast<std::uint32_t>(old_size + rhs.size());
             if (new_size <= inline_max && (is_inline() || data_delta == 0)) {
