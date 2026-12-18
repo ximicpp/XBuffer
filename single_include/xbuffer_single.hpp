@@ -5293,14 +5293,24 @@ namespace xbuffer {
         }
 
         XErrc make_room(size_type bytes) noexcept {
+            return make_room_impl(bytes, false);
+        }
+
+        XErrc make_proxy_room(size_type bytes) noexcept {
+            return make_room_impl(bytes, true);
+        }
+
+    private:
+        XErrc make_room_impl(size_type bytes, bool proxy) noexcept {
             if (buffer_.empty()) [[unlikely]] return XErrc::invalid_state;
             const size_type used = used_end_clamped();
             if (bytes > MAX_PAYLOAD - used) return XErrc::capacity_exceeded;
             const size_type need = used + bytes;
             if (need <= buffer_.size()) [[likely]] return XErrc::ok;
-            return make_room_slow(need);
+            return make_room_slow(need, proxy);
         }
 
+    public:
         // make_room's last try when it answered capacity_exceeded (proxies,
         // before they record the failure): the content may fit under the
         // maximum once its freed blocks and spare capacity are shed, so it is
@@ -5827,12 +5837,20 @@ namespace xbuffer {
         }
 #endif
 
-        XBUFFER_DETAIL_NOINLINE XErrc make_room_slow(size_type need) noexcept {
+        XBUFFER_DETAIL_NOINLINE XErrc make_room_slow(size_type need, bool proxy) noexcept {
             if (need > buffer_.maximum_capacity()) return XErrc::capacity_exceeded;
             const size_type limit = buffer_.reservation_limit();
             if (need <= limit) {
-                const size_type target = packed_.growth_policy == XGrowPolicy::Explicit
-                    ? need : extent_target(need, limit);
+                size_type target = need;
+                if (packed_.growth_policy != XGrowPolicy::Explicit) {
+                    target = extent_target(need, limit);
+                } else if (proxy && buffer_.is_slot() && !packed_.pinned) {
+                    // Amortize short writes within this slot. Never request a
+                    // larger slot or commit VM pages for speculative room.
+                    const auto current = buffer_.size();
+                    const auto step = (std::min)(current, regrow_step);
+                    target = (std::min)(limit, (std::max)(need, current + step));
+                }
                 return buffer_.grow_to(target) || buffer_.grow_to(need) ? XErrc::ok : XErrc::out_of_storage;
             }
             if (!buffer_.movable() && packed_.growth_policy != XGrowPolicy::Relocating) return XErrc::out_of_storage;
@@ -8901,11 +8919,50 @@ namespace xbuffer {
         constexpr std::uint32_t first_capacity() noexcept {
             return sizeof(E) >= 8u ? 4u : static_cast<std::uint32_t>(32u / sizeof(E));
         }
+        template <class E>
+        constexpr std::size_t next_capacity(std::size_t capacity) noexcept {
+            return capacity ? capacity * 2u : first_capacity<E>();
+        }
         // ... of a container of `capacity` that grows by one element.
         template <class E>
         constexpr std::size_t grow_bytes(std::size_t capacity) noexcept {
-            return array_bytes<E>(capacity ? capacity * 2u : first_capacity<E>());
+            return array_bytes<E>(next_capacity<E>(capacity));
         }
+
+        // A single block the allocator will try to extend at the arena tail.
+        // A storage move preserves offsets. A relayout may change them, so
+        // credit the old block only when the request fits without one.
+        inline std::size_t block_growth_bytes(const XBufferCore& owner, const void* data,
+                                              std::uint32_t old, std::uint32_t fresh) noexcept {
+            if (!data || !old) return fresh;
+#if defined(XBUFFER_STRESS_RELOCATE)
+            if (owner.growth_policy() == XGrowPolicy::Relocating) return fresh;
+#endif
+            const auto* arena = owner.arena();
+            const auto offset = reinterpret_cast<std::uintptr_t>(data) - reinterpret_cast<std::uintptr_t>(arena);
+            if (offset + old == arena->used_end && fresh - old <= owner.maximum_capacity() - arena->used_end)
+                return fresh - old;
+            return fresh;
+        }
+
+        inline std::size_t growth_bytes(const XBufferCore& owner, const XString& s, std::size_t requested) noexcept;
+
+        template <class E>
+        inline std::size_t growth_bytes(const XBufferCore& owner, const XVectorCore<E>& v,
+                                        std::size_t requested) noexcept {
+            if (requested <= v.capacity()) return 0;
+            if (requested > (XBufferCore::MAX_PAYLOAD - 8u) / sizeof(E)) return XBufferCore::MAX_PAYLOAD + 1u;
+            if constexpr (alignof(E) > 8 || !can_relocate_without_allocation<E>()) {
+                return array_bytes<E>(requested);
+            } else {
+                const auto fresh = block_bytes_of(static_cast<std::uint32_t>(requested * sizeof(E)));
+                if (!v.capacity()) return fresh;
+                return block_growth_bytes(owner, v.data(),
+                    block_bytes_of(static_cast<std::uint32_t>(v.capacity() * sizeof(E))), fresh);
+            }
+        }
+
+        struct BlockRequest { std::size_t capacity; };
 
 #if XBUFFER_NO_EXCEPTIONS
         // In a fail-soft region (pin scope or proxy operation, no-exception
@@ -8913,13 +8970,15 @@ namespace xbuffer {
         // fit without moving the payload; if not, it records the failure and
         // returns without effect (a reference return gives soft_sink<T>())
         // instead of calling the fatal handler.
-        XBUFFER_DETAIL_NOINLINE inline bool soft_preflight_slow(const void* head, std::size_t bytes) noexcept {
+        template <class Head>
+        XBUFFER_DETAIL_NOINLINE inline bool soft_preflight_slow(const Head* head, std::size_t bytes) noexcept {
             auto* segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(head));
             auto* owner = segment ? XBufferCore::owner_from_arena_noexcept(segment) : nullptr;
             if (!owner) {
                 (void)detail::soft_fail(XErrc::invalid_state);
                 return false;
             }
+            if constexpr (!std::is_void_v<Head>) bytes = growth_bytes(*owner, *head, bytes);
             const XErrc code = owner->reserve_in_place(bytes);
             if (code == XErrc::ok) return true;
             (void)detail::soft_fail(code);
@@ -8927,6 +8986,12 @@ namespace xbuffer {
         }
         XBUFFER_DETAIL_INLINE bool soft_preflight(const void* head, std::size_t bytes) noexcept {
             return !detail::soft_fail_active() || soft_preflight_slow(head, bytes);
+        }
+        // Resolve a single-block request only inside a soft scope, using
+        // the same owner lookup as a conservative byte estimate.
+        template <class Head>
+        XBUFFER_DETAIL_INLINE bool soft_preflight(const Head* head, BlockRequest request) noexcept {
+            return !detail::soft_fail_active() || soft_preflight_slow(head, request.capacity);
         }
         // Where a failed reference-returning operation points: a
         // value-initialized T in host memory, per thread; operations on its
@@ -9858,7 +9923,7 @@ namespace xbuffer {
         }
 
         void reserve(std::size_t requested) {
-            XBUFFER_SOFT_PREFLIGHT(this, requested + 24u, );
+            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::BlockRequest{requested}, );
             if (requested >= XBufferCore::MAX_PAYLOAD) detail::throw_capacity_exceeded();
             auto new_cap = static_cast<std::uint32_t>(requested);
             if (new_cap <= capacity()) return;
@@ -9930,7 +9995,7 @@ namespace xbuffer {
         // Clang already needed to inline assign()), so a caller keeps only
         // assign()'s checks and copy inline.
         XBUFFER_DETAIL_NOINLINE void assign_general(std::string_view rhs) {
-            if (rhs.size() > inline_max) XBUFFER_SOFT_PREFLIGHT(this, rhs.size() + 24u, );
+            if (rhs.size() > inline_max) XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::BlockRequest{rhs.size()}, );
             if (rhs.size() >= XBufferCore::MAX_PAYLOAD) detail::throw_capacity_exceeded();
             if (rhs.empty()) { clear(); return; }
             const auto new_size = static_cast<std::uint32_t>(rhs.size());
@@ -10105,9 +10170,12 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE void append_general(std::string_view rhs) {
             if (rhs.empty()) return;
             const std::size_t old_size = size();
-            // (The most reserve() below allocates.)
-            XBUFFER_SOFT_PREFLIGHT(this, (std::max)(old_size + rhs.size(), 2u * std::size_t(capacity())) + 24u, );
-            if (rhs.size() >= XBufferCore::MAX_PAYLOAD - old_size) detail::throw_capacity_exceeded();
+            if (rhs.size() >= XBufferCore::MAX_PAYLOAD - old_size) {
+#if XBUFFER_NO_EXCEPTIONS
+                if (detail::soft_fail(XErrc::capacity_exceeded)) return;
+#endif
+                detail::throw_capacity_exceeded();
+            }
             const auto new_size = static_cast<std::uint32_t>(old_size + rhs.size());
             if (new_size <= inline_max && (is_inline() || data_delta == 0)) {
                 char bytes[inline_max];
@@ -10126,6 +10194,11 @@ namespace xbuffer {
             const bool aliases = old_chars && offset < extent;
             const auto grown = std::max<std::uint64_t>(new_size, std::uint64_t(capacity()) * 2u);
             reserve(static_cast<std::size_t>(std::min<std::uint64_t>(grown, XBufferCore::MAX_PAYLOAD - 1u)));
+#if XBUFFER_NO_EXCEPTIONS
+            // reserve performs the soft preflight once. On refusal the old
+            // head (possibly inline) still owns the original characters.
+            if (new_size > capacity()) return;
+#endif
             auto* const chars = fixed_detail::resolve_rel32_live<char>(&data_delta, data_delta);
             std::memmove(chars + old_size, aliases ? chars + offset : rhs.data(), rhs.size());
             size_ = new_size;
@@ -10192,6 +10265,15 @@ namespace xbuffer {
     };
 
     namespace fixed_detail {
+        // Both blocks include the final zero and round to eight bytes.
+        inline std::size_t growth_bytes(const XBufferCore& owner, const XString& s, std::size_t requested) noexcept {
+            if (requested <= s.capacity()) return 0;
+            if (requested > XBufferCore::MAX_PAYLOAD - 9u) return XBufferCore::MAX_PAYLOAD + 1u;
+            const auto fresh = block_bytes_of(static_cast<std::uint32_t>(requested + 1u));
+            if (s.is_inline() || s.data_delta == 0) return fresh;
+            return block_growth_bytes(owner, s.data(), block_bytes_of(s.capacity() + 1u), fresh);
+        }
+
         // XVectorCore's iterator: a pointer whose operator* returns T&, which
         // tells the optimizer every element is dereferenceable, so user loops
         // load fields unconditionally (select, vectorization) as over
@@ -10480,7 +10562,7 @@ namespace xbuffer {
         // reserve_grow.
         XBUFFER_DETAIL_INLINE void reserve(std::size_t requested) {
             if (requested <= capacity_) return;
-            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::array_bytes<T>(requested), );
+            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::BlockRequest{requested}, );
             reserve_first_or_grow(requested);
         }
 
@@ -10720,7 +10802,11 @@ namespace xbuffer {
                 size_ = n + 1u;
                 return;
             }
-            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::grow_bytes<T>(capacity_) + fixed_detail::deep_bytes(value), );
+            if constexpr (std::is_trivially_copyable_v<T>) {
+                XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::BlockRequest{fixed_detail::next_capacity<T>(capacity_)}, );
+            } else {
+                XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::grow_bytes<T>(capacity_) + fixed_detail::deep_bytes(value), );
+            }
             const Grown grown = push_back_full(value);
             // Restating the head here makes it known on both paths, so a
             // caller's push_back loop keeps size_ and capacity_ in registers.
@@ -10816,7 +10902,8 @@ namespace xbuffer {
                 size_ = n + 1u;
                 return *slot;
             }
-            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::grow_bytes<T>(capacity_), fixed_detail::soft_sink<T>());
+            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::BlockRequest{fixed_detail::next_capacity<T>(capacity_)},
+                                   fixed_detail::soft_sink<T>());
             return emplace_back_general();
         }
 
@@ -16034,7 +16121,7 @@ namespace proxy_detail {
                 fail(XErrc::capacity_exceeded);
                 return false;
             }
-            XErrc room = core->make_room(static_cast<XBufferCore::size_type>(bytes));
+            XErrc room = core->make_proxy_room(static_cast<XBufferCore::size_type>(bytes));
             if (room != XErrc::ok) [[unlikely]] {
                 if (Relayout && room == XErrc::capacity_exceeded)
                     room = core->relayout_for_room(static_cast<XBufferCore::size_type>(bytes));
@@ -17013,7 +17100,7 @@ public:
                 Base::a.version = done.version;
                 return done.ok;
             }
-            if (fits(*p, value.size()) || Base::a.room(value.size() + 24u)) [[likely]] {
+            if (fits(*p, value.size()) || Base::a.room(value.size() + 8u)) [[likely]] {
                 p->assign(value);
                 return true;
             }
@@ -17089,8 +17176,13 @@ private:
     // The most an append to n characters allocates: XString::append grows
     // to n or twice the capacity, whichever is more (not twice n: a first
     // long append near the maximum would be refused although it fits).
+    static XBUFFER_DETAIL_INLINE std::size_t append_capacity(const T& s, std::size_t n) noexcept {
+        return (std::max)(n, 2u * std::size_t(s.capacity()));
+    }
+    // One zero and at most seven alignment bytes. Keep the tail check off
+    // the fast path when a whole fresh block fits.
     static XBUFFER_DETAIL_INLINE std::size_t append_bytes(const T& s, std::size_t n) noexcept {
-        return (std::max)(n, 2u * std::size_t(s.capacity())) + 24u;
+        return append_capacity(s, n) + 8u;
     }
     // A view into this payload is rebased when the payload moves (by its
     // offset, which a relayout does not keep: such an assignment is not
@@ -17122,16 +17214,21 @@ private:
     static XBUFFER_DETAIL_NOINLINE Done assign_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
         char* const base0 = a.sync();
         if (!base0) return {a.version, false};
-        if (!path.resolve(base0)) {
+        T* now = reinterpret_cast<T*>(path.resolve(base0));
+        if (!now) {
             a.miss();
             return {a.version, false};
+        }
+        const auto bytes = fixed_detail::growth_bytes(*a.ctl->core, *now, value.size());
+        if (a.room(bytes)) {
+            now->assign(value);
+            return {a.version, true};
         }
         const Source src = locate(a, value);
         const auto op = [&](char* base) {
             if (T* p = reinterpret_cast<T*>(path.resolve(base))) p->assign(rebase(src, base));
         };
-        const bool ok = src.inside ? a.run_allocating<false>(value.size() + 24u, op)
-                                   : a.run_allocating(value.size() + 24u, op);
+        const bool ok = src.inside ? a.run_allocating<false>(bytes, op) : a.run_allocating(bytes, op);
         return {a.version, ok};
     }
     // Where the characters were before a hooked write: the payload offset
@@ -17198,7 +17295,7 @@ private:
         const std::size_t n = at_end ? std::size_t(was.size) + value.size() : value.size();
         if constexpr (Tx) save_chars_tx(a.copy(), *p, at_end ? was.size : 0u, (std::max)(std::size_t(was.size), n) + 1u);
         bool ok = true;
-        if (fits(*p, n) || a.room(at_end ? append_bytes(*p, n) : n + 24u)) {
+        if (fits(*p, n) || a.room(at_end ? append_bytes(*p, n) : n + 8u)) {
             if (at_end) p->append(value);
             else p->assign(value);
         } else {
@@ -17213,17 +17310,21 @@ private:
     static XBUFFER_DETAIL_NOINLINE Done append_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
         char* const base0 = a.sync();
         if (!base0) return {a.version, false};
-        const T* now = reinterpret_cast<const T*>(path.resolve(base0));
+        T* now = reinterpret_cast<T*>(path.resolve(base0));
         if (!now) {
             a.miss();
             return {a.version, false};
         }
         const std::size_t total = std::size_t(now->size()) + value.size();
+        const auto bytes = fixed_detail::growth_bytes(*a.ctl->core, *now, append_capacity(*now, total));
+        if (a.room(bytes)) {
+            now->append(value);
+            return {a.version, true};
+        }
         const Source src = locate(a, value);
         const auto op = [&](char* base) {
             if (T* p = reinterpret_cast<T*>(path.resolve(base))) p->append(rebase(src, base));
         };
-        const std::size_t bytes = append_bytes(*now, total);
         const bool ok = src.inside ? a.run_allocating<false>(bytes, op) : a.run_allocating(bytes, op);
         return {a.version, ok};
     }
@@ -17653,7 +17754,7 @@ private:
     // emplace_back() past the capacity: out of line, which makes room
     // first (the buffer may move), in every build.
     XBUFFER_DETAIL_INLINE bool grow_emplace() noexcept {
-        return take(append_slow(head_.anchor(Base::a), Base::path.copy(), 0, [](T& w) { (void)w.emplace_back(); }));
+        return take(append_slow<true>(head_.anchor(Base::a), Base::path.copy(), 0, [](T& w) { (void)w.emplace_back(); }));
     }
 
     XBUFFER_DETAIL_INLINE bool take(const Grow& g) noexcept {
@@ -17728,7 +17829,7 @@ private:
         char* const base = a.sync();
         T* const v = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
         if (!v) return {a.version, 0, false};
-        if (v->size_ >= v->capacity_) return append_slow(a, path, 0, [](T& w) { (void)w.emplace_back(); });
+        if (v->size_ >= v->capacity_) return append_slow<true>(a, path, 0, [](T& w) { (void)w.emplace_back(); });
         const Hook hook = hook_at(a, v);
         hook.save(a, v, v->size_, std::size_t(v->size_) + 1u, false);
         (void)v->emplace_back();
@@ -17753,7 +17854,8 @@ private:
         if (!v) return {a.version, 0, false};
         const Hook hook = hook_at(a, v);
         hook.save(a, v, 0, v->size_, true);
-        const bool ok = a.run_allocating(std::size_t(n) * sizeof(E) + alignof(E) + 24u, [&](char* base) {
+        const auto bytes = fixed_detail::growth_bytes(*a.ctl->core, *v, n);
+        const bool ok = a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(path.resolve(base))) w->reserve(n);
         });
         hook.done(a.copy(), path.copy(), ok, proxy_detail::Rewritten::none());
@@ -17762,7 +17864,8 @@ private:
     }
     static XBUFFER_DETAIL_NOINLINE Grow push_slow(proxy_detail::Anchor a, Path path, E value) noexcept {
         T* v = a.template at<T>(path);
-        const std::size_t bytes = proxy_detail::grow_bytes<E>(v ? v->capacity_ : 0);
+        if (!v) return {a.version, 0, false};
+        const auto bytes = fixed_detail::growth_bytes(*a.ctl->core, *v, fixed_detail::next_capacity<E>(v->capacity_));
         const bool ok = a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(path.resolve(base))) w->push_back(value);
         });
@@ -17814,7 +17917,7 @@ private:
         const T* w = a.template at<const T>(path);
         return {a.version, w ? w->size_ : char32_t(0), ok};
     }
-    template <class Op>
+    template <bool DefaultEmplace = false, class Op>
     static XBUFFER_DETAIL_NOINLINE Grow append_slow(proxy_detail::Anchor a, Path path, std::size_t extra, Op&& op,
                                                     proxy_detail::Rewritten rewritten =
                                                         proxy_detail::Rewritten::appended(),
@@ -17826,7 +17929,9 @@ private:
             a.miss();
             return {a.version, 0, false};
         }
-        const std::size_t bytes = proxy_detail::grow_bytes<E>(v->capacity_) + extra;
+        const std::size_t bytes = DefaultEmplace
+            ? fixed_detail::growth_bytes(*a.ctl->core, *v, fixed_detail::next_capacity<E>(v->capacity_))
+            : proxy_detail::grow_bytes<E>(v->capacity_) + extra;
         const Hook hook = hook_at(a, v);
         // Appended (or one inserted at rewritten.first): elements from the
         // first written up to the new size, from 0 when it may regrow.

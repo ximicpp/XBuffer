@@ -228,6 +228,141 @@ void long_append() {
     }
 }
 
+// A live tail block needs only its growth, including the final zero and
+// rounding. A fresh block of the same length would not fit.
+void string_boundary() {
+    constexpr std::size_t limit = 4096;
+    for (const std::size_t initial : {std::size_t(256), limit}) {
+        Buffer b = Buffer::create(initial, xo::maximum_capacity(limit));
+        auto name = b.root().name();
+        const auto last = limit - used_of(b) - 1;
+        need(name.assign(std::string(1800, 'a')), "tail: initial");
+        const auto epoch = b.raw().epoch();
+        need(name.assign(std::string(2500, 'b')), "tail: overwrite");
+        need(name.assign(std::string(last, 'c')), "tail: exact fit");
+        need(b.ok() && used_of(b) == limit && b.raw().epoch() == epoch &&
+                 name.copy() == std::string(last, 'c') && b.plain_root().name.data()[last] == 0,
+             "tail: value, terminator or unnecessary relayout");
+        const auto image = image_of(b);
+        const auto st = b.transact([&](xo::XRef<Player> root) {
+            root.gold() = 55;
+            (void)root.name().assign(std::string(last + 1, 'x'));
+        });
+        need(!st && st.code() == xo::XErrc::capacity_exceeded && b.ok() && image_of(b) == image,
+             "tail: transaction did not roll back");
+        Buffer a = Buffer::create(initial, xo::maximum_capacity(limit));
+        auto s = a.root().name();
+        const std::string first(1800, 'z');
+        need(s.assign(first), "append: initial");
+        const auto part = a.plain_root().name.view().substr(100, 700);
+        need(s.append(part) && s.copy() == first + first.substr(100, 700) &&
+                 a.plain_root().name.capacity() == 3600, "append: self-view");
+        Buffer fresh = Buffer::create(initial, xo::maximum_capacity(limit));
+        need(fresh.root().name().assign(std::string(last, 'f')) && used_of(fresh) == limit,
+             "fresh: exact fit");
+    }
+    Buffer b = Buffer::create(limit, xo::maximum_capacity(limit));
+    auto name = b.root().name();
+    need(name.assign(std::string(1800, 'a')), "non-tail: initial");
+    b.root().items().emplace_back().note() = std::string(512, 'n');
+    need(b.ok(), "non-tail: setup");
+    const auto before = b.save_compact(kPlain);
+    need(!name.assign(std::string(2500, 'b')) && b.error() == xo::XErrc::capacity_exceeded,
+         "non-tail: incorrectly credited a live block");
+    b.clear_error();
+    need(b.save_compact(kPlain) == before, "non-tail: value changed");
+}
+
+void vector_boundary() {
+    using IntsBuffer = xo::XBuffer<pl::Ints>;
+    auto b = IntsBuffer::create(256, xo::maximum_capacity(4096));
+    auto v = b.root().v();
+    const auto last = static_cast<std::uint32_t>((4096 - b.raw().arena()->used_end) / sizeof(std::int32_t));
+    need(v.reserve(last / 2), "vector: initial reserve");
+    for (std::uint32_t i = 0; i <= last / 2; ++i)
+        need(v.push_back(static_cast<std::int32_t>(i)), "vector: tail push");
+    need(b.ok() && b.raw().arena()->used_end == 4096 && v.get(last / 2) == std::int32_t(last / 2),
+         "vector: exact fit");
+    need(!v.reserve(last + 1) && b.error() == xo::XErrc::capacity_exceeded &&
+             v.size() == last / 2 + 1, "vector: past limit");
+
+    Buffer p = Buffer::create(256, xo::maximum_capacity(4096));
+    auto items = p.root().items();
+    const auto count = static_cast<std::uint32_t>((4096 - used_of(p)) / sizeof(pl::Item));
+    need(items.reserve(count / 2), "items: initial reserve");
+    for (std::uint32_t i = 0; i <= count / 2; ++i)
+        items.emplace_back().id() = static_cast<std::int32_t>(i);
+    need(p.ok() && items[count / 2].id().get() == std::int32_t(count / 2), "items: tail emplace");
+    need(items.reserve(count) && items[1].id().get() == 1, "items: tail reserve");
+}
+
+// Count logical grows independently of storage moves. Timing is measured
+// separately. Small slot classes can fall back to VM and grow exactly.
+void amortized_growth() {
+    Buffer b = Buffer::create(256);
+    auto items = b.root().items();
+    const std::string note(64, 'n');
+    unsigned grows = 0;
+    auto size = b.raw().get_size();
+    bool slots = true;
+    const auto observe = [&] {
+        const auto after = b.raw().get_size();
+        slots &= b.raw().storage_kind() != xo::XStorageKind::Vm;
+        need(used_of(b) <= after && after <= b.raw().reservation_limit() &&
+                 after <= b.raw().maximum_capacity(), "growth: extent bounds");
+        if (after > size) {
+            ++grows;
+            need(after - size <= 4096 || after - used_of(b) <= 4096, "growth: excess room");
+        }
+        size = after;
+    };
+    for (int i = 0; i < 200; ++i) {
+        auto v = items.emplace_back();
+        v.id() = i;
+        observe();
+        need(v.note().assign(note), "growth: note");
+        observe();
+    }
+    need(b.ok() && items.size() == 200 && items[0].note().copy() == note && items[199].id().get() == 199,
+         "growth: retained proxy");
+    if (slots) need(grows <= 32, "growth: too many logical grows");
+}
+
+// Grow a tail from its own view, crossing a slot boundary with a live
+// touch log. The next write grows again inside an aborted transaction.
+void tail_delta() {
+    Buffer b = Buffer::create(256);
+    Buffer replica = Buffer::create();
+    xo::XDeltaBaseline touched(17), whole(17);
+    xo::XDeltaCursor cursor;
+    xo::XDeltaOptions options;
+    options.touched_only = true;
+    const auto sync = [&] {
+        std::string dt, dw;
+        (void)b.save_delta_into(dt, touched, options);
+        (void)b.save_delta_into(dw, whole);
+        need(!dt.empty() && dt == dw, "tail: touch log differs from whole comparison");
+        need(replica.raw().try_apply_delta_verified<Player>(dt, cursor).has_value() &&
+                 image_of(replica) == image_of(b), "tail: replica");
+    };
+    auto name = b.root().name();
+    const std::string first = std::string(340, 'a') + std::string(340, 'b');
+    need(name.assign(first), "tail delta: setup");
+    sync();
+    need(name.append(b.plain_root().name.view().substr(170, 352)) &&
+             name.copy() == first + first.substr(170, 352), "tail delta: rebased append");
+    sync();
+    const auto image = image_of(b);
+    auto st = b.transact([](xo::XRef<Player> root) {
+        need(root.name().append(std::string(3000, 'x')), "tail delta: transaction growth");
+        return false;
+    });
+    need(!st && st.code() == xo::XErrc::aborted && b.ok() && image_of(b) == image,
+         "tail delta: rollback");
+    need(name.assign(std::string(2400, 'z')), "tail delta: retained proxy");
+    sync();
+}
+
 // No relayout inside a pin scope, for a replica, or for a value that lives in
 // the payload.
 void refusals() {
@@ -337,6 +472,10 @@ int main() {
     }
     refusals();
     long_append();
+    string_boundary();
+    vector_boundary();
+    amortized_growth();
+    tail_delta();
     push_growth();
     std::printf("test_proxy_limit: OK\n");
     return 0;

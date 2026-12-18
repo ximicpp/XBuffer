@@ -1436,14 +1436,24 @@ namespace xbuffer {
         }
 
         XErrc make_room(size_type bytes) noexcept {
+            return make_room_impl(bytes, false);
+        }
+
+        XErrc make_proxy_room(size_type bytes) noexcept {
+            return make_room_impl(bytes, true);
+        }
+
+    private:
+        XErrc make_room_impl(size_type bytes, bool proxy) noexcept {
             if (buffer_.empty()) [[unlikely]] return XErrc::invalid_state;
             const size_type used = used_end_clamped();
             if (bytes > MAX_PAYLOAD - used) return XErrc::capacity_exceeded;
             const size_type need = used + bytes;
             if (need <= buffer_.size()) [[likely]] return XErrc::ok;
-            return make_room_slow(need);
+            return make_room_slow(need, proxy);
         }
 
+    public:
         // make_room's last try when it answered capacity_exceeded (proxies,
         // before they record the failure): the content may fit under the
         // maximum once its freed blocks and spare capacity are shed, so it is
@@ -1970,12 +1980,20 @@ namespace xbuffer {
         }
 #endif
 
-        XBUFFER_DETAIL_NOINLINE XErrc make_room_slow(size_type need) noexcept {
+        XBUFFER_DETAIL_NOINLINE XErrc make_room_slow(size_type need, bool proxy) noexcept {
             if (need > buffer_.maximum_capacity()) return XErrc::capacity_exceeded;
             const size_type limit = buffer_.reservation_limit();
             if (need <= limit) {
-                const size_type target = packed_.growth_policy == XGrowPolicy::Explicit
-                    ? need : extent_target(need, limit);
+                size_type target = need;
+                if (packed_.growth_policy != XGrowPolicy::Explicit) {
+                    target = extent_target(need, limit);
+                } else if (proxy && buffer_.is_slot() && !packed_.pinned) {
+                    // Amortize short writes within this slot. Never request a
+                    // larger slot or commit VM pages for speculative room.
+                    const auto current = buffer_.size();
+                    const auto step = (std::min)(current, regrow_step);
+                    target = (std::min)(limit, (std::max)(need, current + step));
+                }
                 return buffer_.grow_to(target) || buffer_.grow_to(need) ? XErrc::ok : XErrc::out_of_storage;
             }
             if (!buffer_.movable() && packed_.growth_policy != XGrowPolicy::Relocating) return XErrc::out_of_storage;
