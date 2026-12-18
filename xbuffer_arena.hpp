@@ -319,7 +319,8 @@ namespace xbuffer {
     enum class XStorage { Auto, Pinned, Movable };
     // Storage an owner is on. A MovableSlot moves to a larger slot when an
     // operation needs more room (a proxy operation, edit()'s entry, grow(), a
-    // reload); Vm and PinnedSlot move only under the Relocating policy.
+    // reload, a send that makes room for the free directory); Vm and
+    // PinnedSlot move only under the Relocating policy.
     enum class XStorageKind { Vm, PinnedSlot, MovableSlot };
     using XSlotStorageStats = detail::SlotStorageStats;
 
@@ -2310,6 +2311,7 @@ namespace xbuffer {
         // The replacement; false when the free state is still incomplete
         // (no room for the directory).
         XBUFFER_DETAIL_INLINE bool replace_free_blocks_done(const std::vector<WireHole>& holes) noexcept {
+            const std::uint32_t used = arena() ? arena()->used_end : 0u;
             const auto adopted = arena() ? inband_adopt_table(holes.data(), holes.size(), true)
                                          : inband_adopted::rejected;
             if (adopted == inband_adopted::kept) {
@@ -2320,7 +2322,47 @@ namespace xbuffer {
             } else if (adopted == inband_adopted::rejected) {
                 (void)inband_rebuild(holes.data(), holes.size());
             }
+            // Recorded anew (rebuilt or rejected) without room for the
+            // directory: room, then once more.
+            if (adopted != inband_adopted::kept && arena() && send_flags_.free_table_lost) [[unlikely]]
+                rebuild_with_room(holes, used);
             return arena() && !send_flags_.free_table_lost;
+        }
+
+        // inband_rebuild found no room for a directory: no hole holds one
+        // and nothing past the used bytes (a free that could not be recorded
+        // either: the allocator's own directory growth stays inside the
+        // storage's length, and an explicit buffer's never grows it). The
+        // storage gets room for every directory the recomputation may place
+        // past the used bytes, as a proxy's growth would (in place, else a
+        // movable slot or a relocating buffer moves; not in a pin scope nor
+        // past the maximum), and the recomputation runs again. The free
+        // state stays incomplete when no room can be made. `used`: the used
+        // size before the first try, whose directories placed past it (a
+        // later one found no room) are in no hole of `holes`: they go.
+        XBUFFER_DETAIL_NOINLINE void rebuild_with_room(const std::vector<WireHole>& holes, std::uint32_t used) noexcept {
+            auto* const sm = arena();
+            if (sm->used_end > used) {
+                std::memset(buffer_.data() + used, 0, sm->used_end - used);
+                sm->used_end = used;
+            }
+            // The directory needs an entry per hole size and two spare. Each
+            // directory past the used bytes is at most the last one, and they
+            // double: twice a directory of twice those entries bounds them.
+            std::uint32_t seen[64], sizes = 0;
+            for (const WireHole& hole : holes) {
+                std::uint32_t k = 0;
+                while (k < sizes && seen[k] != hole.bytes) ++k;
+                if (k < sizes) continue;
+                if (sizes == 64u) {
+                    sizes = static_cast<std::uint32_t>((std::min<std::size_t>)(holes.size(), MAX_PAYLOAD / 64u));
+                    break;
+                }
+                seen[sizes++] = static_cast<std::uint32_t>(hole.bytes);
+            }
+            const std::uint64_t room = 2u * std::uint64_t(inband_dir_bytes(2u * (sizes + 2u)));
+            if (room > MAX_PAYLOAD || make_room(static_cast<size_type>(room)) != XErrc::ok) return;
+            (void)inband_rebuild(holes.data(), holes.size());
         }
 
     private:

@@ -483,7 +483,10 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
   - the entry of `edit(f, expected_growth)` when `expected_growth` bytes do not fit, and the entry of
     `edit(f)` when more than half of the slot is used (the scope cannot move, so it makes room
     first);
-  - `grow()` past the current slot.
+  - `grow()` past the current slot;
+  - a send (`save_verified`, `save_delta`, their `_into` and `try_` forms) after a free that could not
+    be recorded: a small block freed when the free directory had no room. The send recomputes the
+    free blocks and first makes room for the directory, as a proxy's growth would.
 
   A reload (`XReceiver::reload`) also switches storage first when the incoming content does not fit
   (without copying the old content); `set_growth_policy(XGrowPolicy::Automatic)` first moves to VM,
@@ -1036,8 +1039,8 @@ version of the headers a translation unit sees, for code that has to work with m
 
 The unit that moves is the whole region (container heads cannot be copied on their own). A buffer moves
 at receive, reload, `clone_into` and `relayout()`, and a buffer on a movable slot also moves when it
-needs more room than the slot has: a container operation through a proxy, an `edit()` entry, or
-`grow()` (section 3.4). Proxies follow it; plain references do not.
+needs more room than the slot has: a container operation through a proxy, an `edit()` entry,
+`grow()`, or a send that makes room for the free directory (section 3.4). Proxies follow it; plain references do not.
 
 Receive checks have three tiers, chosen by the link a `XReceiver` serves (`xbuffer_receiver.hpp`):
 

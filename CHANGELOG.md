@@ -5,6 +5,15 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Fix: a buffer could become impossible to send after one small free. A freed block is recorded in
+  the free directory, a block of the payload; when no freed block was large enough to hold it and
+  the storage had no room past the used bytes (a buffer that proxies grew to exactly what they needed,
+  as `create(bytes)` buffers grow, or a slot its content fills), the free state became incomplete,
+  and the next `save_verified`, `save_delta` or their `_into` and `try_` forms, which recompute it,
+  failed with `capacity_exceeded` ("no room for the free directory"). The send now makes room for
+  the directory first, as a proxy's growth would (in place, or a movable slot moves); only a buffer
+  at its maximum still refuses until a free block of 24 bytes or more can hold the directory.
+  `test_free_directory_room`.
 - Platforms: FreeBSD and OpenBSD. The storage layer takes the POSIX paths there; a reclaimed tail is
   replaced by a fresh PROT_NONE mapping (their `MADV_DONTNEED` keeps page content) and free slot
   pages go back with `MADV_FREE`. Other targets compile the same code (machine code identical with
