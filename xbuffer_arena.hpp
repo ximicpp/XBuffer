@@ -534,6 +534,7 @@ namespace xbuffer {
             static constexpr std::size_t region = 64;           // groups per entry of `regions`
             static constexpr std::size_t span = 64;             // regions per entry of `spans`
             static constexpr std::uint32_t no_dir = 0xFFFFFFFFu;
+            static constexpr std::uint8_t mode_list = 0, mode_crowded = 1, mode_overflow = 2;
             // Nonzero while the list holds every touch since the last delta of
             // the only pairing baseline (an XDeltaRecord::touches one), mixed
             // with the epoch and root type: that delta is the listed runs, one
@@ -541,10 +542,14 @@ namespace xbuffer {
             std::uint64_t token = 0;
             std::uint32_t listed = 0;     // runs in `runs`
             std::uint32_t now = 1;        // the current period
-            bool overflow = false;        // more runs in this period than the list holds: stamped
+            // How this period's touches are kept: mode_list, mode_crowded
+            // (the list filled and was joined: a touch that misses the last
+            // run tries the few before it) or mode_overflow (more runs than
+            // the list holds: stamped).
+            std::uint8_t mode = 0;
             bool shared = false;          // several baselines pair: every touch is stamped
             bool lost = false;            // a touch could not be recorded
-            bool slow = false;            // overflow, shared or a copy to fetch: add takes add_slow
+            bool slow = false;            // crowded, overflow, shared or a copy to fetch: add takes add_slow
             // The free directory whose bytes (and the header's free_dir and
             // free_bytes) the allocator recorded in this period (no_dir: none).
             std::uint32_t dir_at = no_dir;
@@ -563,66 +568,156 @@ namespace xbuffer {
             std::vector<DeltaTouchLevel> spans;     // per `span` regions
 
             // Records a touch of image bytes [at, at + bytes) (bytes > 0).
+            // Below: the allocator's, which may end where the last run
+            // starts (a pop loop frees its blocks in reverse).
+            template <bool Below = false>
             XBUFFER_DETAIL_INLINE void add(std::uint32_t at, std::uint32_t bytes) noexcept {
                 const std::uint32_t n = listed;
                 if (!slow && n < run_capacity) [[likely]] {
-                    list(n, at, bytes);
+                    list<Below>(n, at, bytes);
                     return;
                 }
-                add_slow(at, bytes);
+                add_slow<Below>(at, bytes);
             }
             // Into the list of n < run_capacity runs: a touch that starts
-            // inside the last run or at its end extends it.
+            // inside the last run or at its end (Below: or ends inside it or
+            // at its start) joins it.
+            template <bool Below = false>
             XBUFFER_DETAIL_INLINE void list(std::uint32_t n, std::uint32_t at, std::uint32_t bytes) noexcept {
-                if (n != 0 && at - runs[n - 1].at <= runs[n - 1].bytes) {  // (at >= runs[n - 1].at)
-                    DeltaTouchRun& last = runs[n - 1];
-                    if (at + bytes - last.at > last.bytes) last.bytes = at + bytes - last.at;
-                } else {
+                if (n == 0 || !into_last<Below>(n, at, bytes)) {
                     runs[n] = DeltaTouchRun{at, bytes};
                     listed = n + 1;
                 }
             }
+            // The touch joins the last of n != 0 runs if it meets it.
+            template <bool Below = false>
+            XBUFFER_DETAIL_INLINE bool into_last(std::uint32_t n, std::uint32_t at, std::uint32_t bytes) noexcept {
+                DeltaTouchRun& last = runs[n - 1];
+                if (at - last.at <= last.bytes) {  // (at >= last.at)
+                    if (at + bytes - last.at > last.bytes) last.bytes = at + bytes - last.at;
+                    return true;
+                }
+                if (Below && last.at - at <= bytes) {  // (at < last.at)
+                    if (last.at + last.bytes - at > bytes) bytes = last.at + last.bytes - at;
+                    last = DeltaTouchRun{at, bytes};
+                    return true;
+                }
+                return false;
+            }
+            // [at, at + bytes) overlaps run r or ends or starts at its edge.
+            static bool meets(const DeltaTouchRun& r, std::uint32_t at, std::uint32_t bytes) noexcept {
+                return at - r.at <= r.bytes || r.at - at <= bytes;
+            }
+            // Run r grows to cover [at, at + bytes) (and the bytes between).
+            static void unite(DeltaTouchRun& r, std::uint32_t at, std::uint32_t bytes) noexcept {
+                const std::uint64_t end = (std::max)(std::uint64_t(r.at) + r.bytes, std::uint64_t(at) + bytes);
+                if (at < r.at) r.at = at;
+                r.bytes = static_cast<std::uint32_t>(end - r.at);
+            }
             // add() when the list is full or overflowed, stamps are
-            // kept, or the baseline copy is prefetched.
+            // kept, the list is crowded, or the baseline copy is prefetched.
+            template <bool Below = false>
             XBUFFER_DETAIL_NOINLINE void add_slow(std::uint32_t at, std::uint32_t bytes) noexcept {
                 if (copy) XBUFFER_DETAIL_PREFETCH_WITH_MSVC(reinterpret_cast<const char*>(copy + at), 1);
-                if (!overflow) {
+                if (mode == mode_list) {
                     const std::uint32_t n = listed;
-                    if (n < run_capacity || at - runs[n - 1].at <= runs[n - 1].bytes) {
-                        list(n, at, bytes);
+                    if (n < run_capacity) {
+                        list<Below>(n, at, bytes);
+                    } else if (into_last<Below>(n, at, bytes)) {
                     } else if (join()) {
                         list(listed, at, bytes);
                     } else {
                         overflow_list();  // stamps the list; this touch below
                     }
+                } else if (mode == mode_crowded) {
+                    return add_crowded(at, bytes);
                 }
-                if (overflow || shared) stamp(at, bytes);
+                if (mode == mode_overflow || shared) stamp(at, bytes);
             }
-            // The full list with each run that starts less than a block past
-            // the run before it joined to it (the untouched bytes between are
-            // what the receiver holds; stamps would send their blocks whole).
+            // add_slow to a crowded list: a touch that meets one of the last
+            // few runs joins it. An empty list is a new period (a delta took
+            // the list: next_listed_period), which starts uncrowded.
+            static constexpr std::uint32_t recent_runs = 5;
+            XBUFFER_DETAIL_NOINLINE void add_crowded(std::uint32_t at, std::uint32_t bytes) noexcept {
+                const std::uint32_t n = listed, stop = n > recent_runs ? n - recent_runs : 0u;
+                if (n == 0) {
+                    mode = mode_list;
+                    settle();
+                }
+                for (std::uint32_t k = n; k > stop;) {
+                    --k;
+                    if (meets(runs[k], at, bytes)) {
+                        unite(runs[k], at, bytes);
+                        if (shared) stamp(at, bytes);
+                        return;
+                    }
+                }
+                if (n < run_capacity) {
+                    runs[n] = DeltaTouchRun{at, bytes};
+                    listed = n + 1;
+                } else if (join()) {
+                    list(listed, at, bytes);
+                } else {
+                    overflow_list();  // stamps the list; this touch below
+                }
+                if (mode == mode_overflow || shared) stamp(at, bytes);
+            }
+            // The full list with each run joined to a run kept before it that
+            // it overlaps or comes less than a block from (the untouched bytes
+            // between are what the receiver holds; stamps would send their
+            // blocks whole). A run is tried against the last few kept runs
+            // first: an operation that writes a head, an element and a block
+            // in turn (a vector's append or pop of a record with a string)
+            // lists them interleaved, and they fold back into one run each.
+            // If that leaves too many, the kept runs are sorted and neighbors
+            // joined. The list is crowded for the rest of the period: later
+            // touches try the last few runs too, so it rarely fills again.
             // False when under a quarter of the list would be free: it then
             // overflows, so joins stay rare.
             XBUFFER_DETAIL_NOINLINE bool join() noexcept {
+                constexpr std::uint32_t keep = run_capacity - run_capacity / 4;
                 std::uint32_t w = 1;
                 for (std::uint32_t i = 1; i < run_capacity; ++i) {
-                    DeltaTouchRun& last = runs[w - 1];
                     const DeltaTouchRun r = runs[i];
-                    if (r.at - last.at < std::uint64_t(last.bytes) + block) {  // (r.at >= last.at)
-                        if (r.at + r.bytes - last.at > last.bytes) last.bytes = r.at + r.bytes - last.at;
-                    } else {
-                        runs[w++] = r;
+                    const std::uint32_t stop = w > recent_runs ? w - recent_runs : 0u;
+                    std::uint32_t k = w;
+                    while (k > stop && !near(runs[k - 1], r)) --k;
+                    if (k > stop) unite(runs[k - 1], r.at, r.bytes);
+                    else runs[w++] = r;
+                }
+                if (w > keep) {
+                    // In touch order, which is mostly by offset: insertion sort.
+                    for (std::uint32_t i = 1; i < w; ++i) {
+                        if (runs[i - 1].at <= runs[i].at) continue;
+                        const DeltaTouchRun x = runs[i];
+                        std::uint32_t j = i;
+                        for (; j > 0 && runs[j - 1].at > x.at; --j) runs[j] = runs[j - 1];
+                        runs[j] = x;
                     }
+                    std::uint32_t m = 1;
+                    for (std::uint32_t i = 1; i < w; ++i) {
+                        if (near(runs[m - 1], runs[i])) unite(runs[m - 1], runs[i].at, runs[i].bytes);
+                        else runs[m++] = runs[i];
+                    }
+                    w = m;
                 }
                 listed = w;
-                return w <= run_capacity - run_capacity / 4;
+                mode = mode_crowded;
+                slow = true;
+                return w <= keep;
+            }
+            // Runs a and b overlap or lie less than a block apart.
+            static bool near(const DeltaTouchRun& a, const DeltaTouchRun& b) noexcept {
+                return std::uint64_t(b.at) < std::uint64_t(a.at) + a.bytes + block &&
+                       std::uint64_t(a.at) < std::uint64_t(b.at) + b.bytes + block;
             }
             // slow after overflow, shared or copy changed.
-            void settle() noexcept { slow = overflow || shared || copy != 0; }
+            void settle() noexcept { slow = mode != mode_list || shared || copy != 0; }
             // The list holds no more: its runs go into the stamps, and so
             // does every later touch of the period.
             XBUFFER_DETAIL_NOINLINE void overflow_list() noexcept {
-                overflow = slow = true;
+                mode = mode_overflow;
+                slow = true;
                 token = 0;
                 stamp_list();
             }
@@ -765,7 +860,8 @@ namespace xbuffer {
                 token = 0;
                 listed = 0;
                 now = 1;
-                overflow = shared = lost = slow = false;
+                shared = lost = slow = false;
+                mode = mode_list;
                 dir_at = no_dir;
                 copy = 0;
                 epoch = content_epoch;
@@ -781,12 +877,13 @@ namespace xbuffer {
             // what is touched from now on.
             void next_period() noexcept {
                 listed = 0;
-                overflow = false;
+                mode = mode_list;
                 dir_at = no_dir;
                 settle();
             }
             // next_period while the log's token is set: the list held every
-            // touch, alone (no overflow, not shared, no copy: slow is off).
+            // touch, alone (no overflow, not shared, no copy: slow is off
+            // unless the list was crowded, which the next add ends).
             void next_listed_period() noexcept {
                 listed = 0;
                 dir_at = no_dir;
@@ -2582,7 +2679,7 @@ namespace xbuffer {
                 if (dir != 0) log.add(dir, inband_dir_bytes(inband_word(base + dir + 4u)));
                 log.dir_at = dir;
             }
-            if (bytes != 0) log.add(at, bytes);
+            if (bytes != 0) log.add<true>(at, bytes);
         }
         // The free state was rewritten as a whole: a touch log no longer
         // says what changed.

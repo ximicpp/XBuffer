@@ -2479,7 +2479,7 @@ namespace xbuffer {
             // Whether the log's list holds every touch since period `since`
             // (only the current period came since, and it did not overflow).
             static bool listed_since(const DeltaTouchLog& log, std::uint32_t since) noexcept {
-                return since + 1u == log.now && !log.overflow;
+                return since + 1u == log.now && log.mode != DeltaTouchLog::mode_overflow;
             }
             // Whether the stamps hold every touch since period `since`.
             static bool stamped_since(const DeltaTouchLog& log, std::uint32_t since) noexcept {
