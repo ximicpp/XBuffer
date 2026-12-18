@@ -292,6 +292,42 @@ if (!buf.ok()) { /* buf.error(): reason for the first failure; failures do not t
 hand `f` plain references inside a pinned scope, and `plain_root()` is a plain reference for storage
 that never moves.
 
+### Growing strings and nested records
+
+Start with `create()` and write through proxies. For a `World` with an `XVector<Unit> units`
+and an `XString name` on each unit, the caller only needs the values. If the item count is
+known, `units.reserve(count)` can save element moves. No character counts or byte hints
+are needed.
+
+```cpp
+auto world = XBuffer<World>::create();
+auto units = world.root().units();
+for (std::string_view name : names) {
+    auto unit = units.emplace_back();
+    if (!world.ok() || !unit.name().assign(name)) break;
+}
+if (!world.ok()) { /* inspect world.error() before publishing */ }
+```
+
+Earlier writes survive a later failure. Use `world.transact(...)` when the whole batch
+must succeed or roll back. Keep proxies across growth and reacquire plain views after
+a write that can change storage.
+
+For the default policy, an unpinned proxy can grow the logical size within a slot in
+steps of up to the current size or 4 KiB, whichever is smaller. A larger request gets
+the space it needs. Extra room stays within the current reservation and the hard limit.
+It affects `get_size()` and is excluded from the message. The initial size, slot class
+selection and explicit growth hints keep their existing rules.
+
+An assignment that needs a larger string block requests the new length plus the final
+zero, rounded up to eight bytes. An append can request twice the old character capacity.
+A smaller final text alone does not guarantee that an append fits. For a single block
+at the arena tail the proxy can charge only the added bytes. A live block followed by
+another allocation may require room for a complete replacement. Deep copies and other
+multi-block operations use conservative estimates. See the [growth benchmark](../bench/varlen/README.md).
+
+### Storage limits and references
+
 - The default growth policy is `XGrowPolicy::Explicit`. An operation through a proxy (`root()`),
   and the entry of `edit(f, expected_growth)`, make the room they need: the payload grows inside
   its reservation, and a buffer on a movable slot (the default for `create(n)`, section 3.4) moves
