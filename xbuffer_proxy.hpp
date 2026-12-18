@@ -142,10 +142,10 @@ namespace proxy_detail {
         // An allocation of up to `bytes` can run in place now: no recorded
         // failure, and the committed payload has the room (so the operation
         // can neither fail nor move the payload).
+        // (Callers resolved the anchor first, so its buffer is live; a size
+        // past the format's limit is past the payload's too.)
         XBUFFER_DETAIL_INLINE bool room(std::size_t bytes) const noexcept {
-            auto* core = ctl->core;
-            return ctl->sticky == XErrc::ok && core && bytes <= XBufferCore::MAX_PAYLOAD &&
-                   core->has_room(static_cast<XBufferCore::size_type>(bytes));
+            return ctl->sticky == XErrc::ok && ctl->core->has_room(static_cast<XBufferCore::size_type>(bytes));
         }
         XBUFFER_DETAIL_INLINE void miss() const noexcept { miss_at(ctl, version); }
 
@@ -1457,11 +1457,9 @@ public:
     }
     void pop_back() noexcept {
         if (T* v = Base::get_ptr(); v && v->size_ != 0) {
-            const Hook hook = hook_of(v);
-            hook.save(Base::a, v, v->size_ - 1u, v->size_, false);
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] return pop_back_hooked(v);
             v->pop_back();
             csize_ = v->size_;
-            hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(csize_));
         }
     }
     void clear() noexcept {
@@ -1675,6 +1673,14 @@ private:
             else proxy_detail::touches_lost(a);
         }
     };
+    // pop_back() with hooks (one test on the path without them).
+    XBUFFER_DETAIL_NOINLINE void pop_back_hooked(T* v) noexcept {
+        const Hook hook = hook_of(v);
+        hook.save(Base::a, v, v->size_ - 1u, v->size_, false);
+        v->pop_back();
+        csize_ = v->size_;
+        hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(csize_));
+    }
     static XBUFFER_DETAIL_INLINE Hook hook_at(const proxy_detail::Anchor& a, const T* v) noexcept {
         const std::uint8_t hooks = a.ctl->hooks;
         if (!hooks) [[likely]] return {};

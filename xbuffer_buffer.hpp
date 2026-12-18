@@ -140,23 +140,23 @@ namespace xbuffer {
         XUntypedBuffer(const char* data, std::size_t size)
             : XBufferCore(data, size)
         {
-            typed_root_access_allowed_ = false;
+            flags_.typed_root_access_allowed = false;
         }
 
         XUntypedBuffer(const char* data, std::size_t size, std::size_t max_reserved)
             : XBufferCore(data, size, max_reserved)
         {
-            typed_root_access_allowed_ = false;
+            flags_.typed_root_access_allowed = false;
         }
 
         XUntypedBuffer(const char* data, std::size_t size, MaximumCapacity cap)
             : XBufferCore(data, size, cap) {
-            typed_root_access_allowed_ = false;
+            flags_.typed_root_access_allowed = false;
         }
 
         XUntypedBuffer(WirePayload wire, std::size_t size, MaximumCapacity cap)
             : XBufferCore(wire, size, cap) {
-            typed_root_access_allowed_ = false;
+            flags_.typed_root_access_allowed = false;
         }
 
         /// Legacy minimum reservation hint. Use maximum_capacity() for a hard limit.
@@ -245,7 +245,7 @@ namespace xbuffer {
 #else
             (void)detail::construct_root<T>(*this);
 #endif
-            typed_root_access_allowed_ = true;
+            flags_.typed_root_access_allowed = true;
             this->template bind_root<T>();
             if constexpr (has_schema_name_v<T>) write_fingerprint<T>();
             return detail::vok();
@@ -263,7 +263,7 @@ namespace xbuffer {
                     "Call root<T>() to access the existing object."));
             }
             auto* result = detail::construct_root<T>(*this);
-            typed_root_access_allowed_ = true;
+            flags_.typed_root_access_allowed = true;
             this->template bind_root<T>();
             if constexpr (has_schema_name_v<T>) write_fingerprint<T>();
             return result;
@@ -304,7 +304,7 @@ namespace xbuffer {
         template<typename T>
         T* find_verified_root_ptr() noexcept {
             if (this->template root_is<T>()) [[likely]] return detail::image_root<std::remove_cv_t<T>>(*this);
-            if (!typed_root_access_allowed_) return nullptr;
+            if (!flags_.typed_root_access_allowed) return nullptr;
             if (this->root_named() && !matches_schema<T>()) return nullptr;
             return detail::find_root<T>(*this);
         }
@@ -1627,7 +1627,7 @@ namespace xbuffer {
         // Typed access to the root of T that a load admitted (at root_at).
         template <typename T>
         XBUFFER_DETAIL_INLINE void publish_loaded_root(T*) noexcept {
-            typed_root_access_allowed_ = true;
+            flags_.typed_root_access_allowed = true;
             this->template bind_root<T>();
         }
 
@@ -1752,13 +1752,13 @@ namespace xbuffer {
         }
 
         void require_typed_root_access(const char* message) const {
-            if (!typed_root_access_allowed_) {
+            if (!flags_.typed_root_access_allowed) {
                 XBUFFER_THROW(XException(XErrc::no_root, message));
             }
         }
 
         detail::vstatus require_typed_root_access_v(const char* message) const {
-            if (!typed_root_access_allowed_) {
+            if (!flags_.typed_root_access_allowed) {
                 XBUFFER_VFAIL(XException, XErrc::no_root, message);
             }
             return detail::vok();

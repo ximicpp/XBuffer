@@ -58,7 +58,7 @@ namespace detail {
         // lookup.
         T* root = source.template root_is<T>() ? image_root<T>(source) : nullptr;
         if (!root) {
-            if (!source.typed_root_access_allowed_)
+            if (!source.flags_.typed_root_access_allowed)
                 XBUFFER_VFAIL(XException, XErrc::no_root, "verified paths: typed source required");
             const auto* image = source.arena();
             if (source.root_named() && image &&

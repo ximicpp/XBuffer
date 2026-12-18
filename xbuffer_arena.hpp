@@ -1293,9 +1293,14 @@ namespace xbuffer {
         // capacity_exceeded past the maximum, out_of_storage when the OS refuses, invalid_state without a payload;
         // on failure nothing changed.
         // has_room: `bytes` more fit in the committed payload (proxies then run the operation inline).
+        // (The header's used_end as it stands: a payload a proxy reached
+        // has its arena. One below the header or past the size only takes
+        // the slow path, or bumps as the allocator would anyway.)
         XBUFFER_DETAIL_INLINE bool has_room(size_type bytes) const noexcept {
-            const size_type used = used_end_clamped();
-            return used <= buffer_.size() && bytes <= buffer_.size() - used;
+            const size_type size = buffer_.size();
+            if (size < sizeof(arena_header)) [[unlikely]] return false;
+            const size_type used = arena_unchecked()->used_end;
+            return used <= size && bytes <= size - used;
         }
 
         // Room for `bytes` more without moving (growing in place where the
@@ -1366,7 +1371,7 @@ namespace xbuffer {
             log.limit = used;
             log.image_taken = false;
             log.free_state = false;
-            log.free_table_lost = send_flags_.free_table_lost;
+            log.free_table_lost = flags_.free_table_lost;
             log.bytes_n = 0;
             log.saved_n = 0;
             log.image_used = 0;
@@ -1418,7 +1423,7 @@ namespace xbuffer {
             if (hi > log.start_used) std::memset(base + log.start_used, 0, hi - log.start_used);
             if (log.dir_len != 0) std::memcpy(base + log.dir_at, log.dir, log.dir_len);
             std::memcpy(base, log.header, sizeof(log.header));
-            send_flags_.free_table_lost = log.free_table_lost;
+            flags_.free_table_lost = log.free_table_lost;
             if (log.image_taken) {
                 if (ctl_) ctl_->version += 2;
                 advance_epoch();
@@ -1453,13 +1458,22 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE void tx_abandon() noexcept {
             if (tx_) tx_end(*tx_);
         }
+        // tx_abandon for a move whose fast path already took this owner's
+        // content and touch log to `now` (move_from).
+        XBUFFER_DETAIL_COLD void tx_end_moved(XBufferCore& now) noexcept {
+            tx_end(*tx_, now);
+            now.sync_hooks();
+        }
 
     private:
-        void tx_end(detail::TxLog& log) noexcept {
+        // `content`: the owner of the transaction's content and touch log
+        // (this one, unless a move took them).
+        void tx_end(detail::TxLog& log) noexcept { tx_end(log, *this); }
+        void tx_end(detail::TxLog& log, XBufferCore& content) noexcept {
             log.clear_bits();
             log.owner = nullptr;
-            if (touch_log_ && touch_log_->token == (log.token ^ detail::TxLog::token_flip))
-                touch_log_->token = log.token;
+            if (content.touch_log_ && content.touch_log_->token == (log.token ^ detail::TxLog::token_flip))
+                content.touch_log_->token = log.token;
             tx_ = nullptr;
             sync_hooks();
             if (log.bytes_cap > detail::TxLog::keep_max || log.image_cap > detail::TxLog::keep_max) log.release();
@@ -1711,14 +1725,18 @@ namespace xbuffer {
             sync_blocked();
         }
         void sync_blocked() noexcept { packed_.blocked = ctl_ != nullptr || handoff_ != nullptr; }
-        // The block's hooks byte from this owner's state: a transaction
-        // saves before writes (its commit touches the write set), else a
-        // touch log records them.
+        // The hooks bytes from this owner's state. The block's (proxies): a
+        // transaction saves before writes (its commit touches the write
+        // set), else a touch log records them. The allocator's
+        // (flags_.hooks): both bits.
         void sync_hooks() noexcept {
-            if (ctl_)
-                ctl_->hooks = tx_ ? detail::XCtl::hook_tx
-                                  : touch_log_ ? detail::XCtl::hook_touch : std::uint8_t{0};
+            const std::uint8_t touch = touch_log_ ? detail::XCtl::hook_touch : std::uint8_t{0};
+            flags_.hooks = static_cast<std::uint8_t>(touch | (tx_ ? detail::XCtl::hook_tx : 0u));
+            if (ctl_) ctl_->hooks = tx_ ? detail::XCtl::hook_tx : touch;
         }
+        // The allocator's one test: a touch log or a transaction may need
+        // its writes (the checked path tests each).
+        XBUFFER_DETAIL_INLINE bool alloc_hooked() const noexcept { return flags_.hooks != 0; }
         // packed_ as one integer (see Packed). 0 is the default word.
         std::uint64_t packed_bits() const noexcept {
             std::uint64_t bits;
@@ -1970,18 +1988,17 @@ namespace xbuffer {
             quarantine_.swap(other.quarantine_);
             buffer_.swap(other.buffer_);
             // A touch log follows the content (its epoch no longer matches,
-            // so it starts over before its next use).
+            // so it starts over before its next use), and with it the flags:
+            // free state, spare watch, the allocator's hooks, typed access.
             touch_log_.swap(other.touch_log_);
+            std::swap(flags_, other.flags_);
             // After the payloads swapped: each block names its content's base.
             adopt_ctl();
             other.adopt_ctl();
             owner_record_.swap(other.owner_record_);
-            // The free state and the spare watch flag follow the content.
-            std::swap(send_flags_, other.send_flags_);
             publish_host_owner();
             other.publish_host_owner();
             std::swap(root_key_, other.root_key_);
-            std::swap(typed_root_access_allowed_, other.typed_root_access_allowed_);
             advance_epoch();
             other.advance_epoch();
             if (spare_list_ || other.spare_list_) [[unlikely]] swap_spare_lists(other);
@@ -2076,7 +2093,7 @@ namespace xbuffer {
         bool root_is() const noexcept {
             const bool is = root_key_ == root_key_of<T>();
 #if !defined(NDEBUG)
-            if (is && !typed_root_access_allowed_) [[unlikely]] root_key_without_access();
+            if (is && !flags_.typed_root_access_allowed) [[unlikely]] root_key_without_access();
 #endif
             return is;
         }
@@ -2254,7 +2271,7 @@ namespace xbuffer {
         // entries, else at the payload's end). A full directory drops its empty entries when at most half hold a
         // block, else moves to twice the entries. Placement: exact size, smallest larger block (split), end of
         // the payload. No host allocation, storage grows in place only: a block that cannot be recorded is
-        // lost and the free state marked incomplete (send_flags_.free_table_lost).
+        // lost and the free state marked incomplete (flags_.free_table_lost).
         static constexpr std::size_t inband_dir_at = 32;
         static constexpr std::size_t inband_bytes_at = 36;
         static constexpr std::uint32_t inband_end = 0xFFFFFFFFu;  // an unused entry's size
@@ -2321,11 +2338,13 @@ namespace xbuffer {
             if (const std::uint32_t dir = inband_word(base + inband_dir_at); dir != 0) {
                 std::uint32_t* const e = inband_find(reinterpret_cast<std::uint32_t*>(base + dir), bytes);
                 if (const std::uint32_t offset = e[1]; e[0] == bytes && offset != 0) [[likely]] {
-                    if (tx_) [[unlikely]] return inband_take_exact_tx(e, offset, bytes);
-                    e[1] = inband_word(base + offset);
-                    inband_set(base + offset, 0);
-                    inband_set(base + inband_bytes_at, inband_word(base + inband_bytes_at) - bytes);
-                    if (touch_log_) [[unlikely]] inband_log(offset, 4u);
+                    if (alloc_hooked()) [[unlikely]] {
+                        if (tx_) [[unlikely]] return inband_take_exact_tx(e, offset, bytes);
+                        inband_take_head(base, e, offset, bytes);
+                        if (touch_log_) inband_log(offset, 4u);
+                        return base + offset;
+                    }
+                    inband_take_head(base, e, offset, bytes);
                     return base + offset;
                 }
                 // The first larger size whose stack holds a block: split.
@@ -2344,35 +2363,58 @@ namespace xbuffer {
             return nullptr;
         }
 
-        // inband_allocate_small's exact take inside a transaction: saved
-        // first (a tail call, so the inline path keeps no value across it).
+        // The head `offset` of entry e (`bytes` each) taken.
+        XBUFFER_DETAIL_INLINE static void inband_take_head(char* base, std::uint32_t* e, std::uint32_t offset,
+                                                           std::uint32_t bytes) noexcept {
+            e[1] = inband_word(base + offset);
+            inband_set(base + offset, 0);
+            inband_set(base + inband_bytes_at, inband_word(base + inband_bytes_at) - bytes);
+        }
+        // inband_allocate_small's exact take in a transaction, which saves
+        // first (a tail call, so the inline path keeps no value across it;
+        // a touch log records the write set at commit).
         XBUFFER_DETAIL_NOINLINE void* inband_take_exact_tx(std::uint32_t* e, std::uint32_t offset,
                                                            std::uint32_t bytes) noexcept {
             char* const base = buffer_.data();
             tx_->save_free(base, offset, bytes);
-            e[1] = inband_word(base + offset);
-            inband_set(base + offset, 0);
-            inband_set(base + inband_bytes_at, inband_word(base + inband_bytes_at) - bytes);
+            inband_take_head(base, e, offset, bytes);
             return base + offset;
         }
 
         // The head of entry e (a size of at least `bytes` whose stack holds
-        // a block): taken, its tail beyond `bytes` freed again.
+        // a block): taken, its tail beyond `bytes` freed again. One test of
+        // the hooks; the path without them tests nothing else.
         XBUFFER_DETAIL_NOINLINE void* inband_split(std::uint32_t* e, std::uint32_t bytes) noexcept {
+            if (alloc_hooked()) [[unlikely]] return inband_split_hooked(e, bytes);
+            return inband_split_as<false>(e, bytes);
+        }
+        // (A touch log alone needs no saved registers here: the
+        // transaction's saves are a call of their own.)
+        XBUFFER_DETAIL_NOINLINE void* inband_split_hooked(std::uint32_t* e, std::uint32_t bytes) noexcept {
+            if (tx_) [[unlikely]] return inband_split_tx(e, bytes);
+            return inband_split_as<true>(e, bytes);
+        }
+        XBUFFER_DETAIL_NOINLINE void* inband_split_tx(std::uint32_t* e, std::uint32_t bytes) noexcept {
+            return inband_split_as<true>(e, bytes);
+        }
+        template <bool Hooked>
+        XBUFFER_DETAIL_INLINE void* inband_split_as(std::uint32_t* e, std::uint32_t bytes) noexcept {
             char* const base = buffer_.data();
             const std::uint32_t offset = e[1], found = e[0];
             // (A transaction saves the part taken and the tail's header; the
             // rest of the tail stays zero.)
-            if (tx_) [[unlikely]] tx_save_free(offset, found > bytes ? bytes + 8u : found);
+            if constexpr (Hooked)
+                if (tx_) tx_save_free(offset, found > bytes ? bytes + 8u : found);
             e[1] = inband_word(base + offset);
             inband_set(base + offset, 0);
             inband_set(base + inband_bytes_at, inband_word(base + inband_bytes_at) - found);
-            if (touch_log_) [[unlikely]] inband_log(offset, 4u);
+            if constexpr (Hooked)
+                if (touch_log_) inband_log(offset, 4u);
             // The tail becomes a free block: clear its header first (a
             // wire load writes only each block's own).
             if (found > bytes) {
                 std::memset(base + offset + bytes, 0, 8);
-                inband_push_zeroed(offset + bytes, found - bytes, 8u);
+                inband_push_zeroed<Hooked>(offset + bytes, found - bytes, 8u);
             }
             return base + offset;
         }
@@ -2390,20 +2432,29 @@ namespace xbuffer {
 
         // In-band retire_block of a small block in range: cleared (M3),
         // pushed on its size's stack; a new size takes inband_add_class.
+        // One test of the hooks on the path without them; a touch log
+        // records inline, as the take above.
         XBUFFER_DETAIL_INLINE void inband_retire_small(void* ptr, std::uint32_t bytes, std::uint32_t offset) noexcept {
-            if (tx_) [[unlikely]] return inband_retire_small_tx(ptr, bytes, offset);
+            if (alloc_hooked()) [[unlikely]] {
+                if (tx_) [[unlikely]] return inband_retire_small_tx(ptr, bytes, offset);
+                zero_retired(ptr, bytes);
+                return inband_push_zeroed<true>(offset, bytes, bytes);
+            }
             zero_retired(ptr, bytes);
-            inband_push_zeroed(offset, bytes, bytes);
+            inband_push_zeroed<false>(offset, bytes, bytes);
         }
-        // Inside a transaction: saved first (a tail call, as above).
-        XBUFFER_DETAIL_NOINLINE void inband_retire_small_tx(void* ptr, std::uint32_t bytes, std::uint32_t offset) noexcept {
+        // In a transaction, which saves first (a tail call, as above).
+        XBUFFER_DETAIL_NOINLINE void inband_retire_small_tx(void* ptr, std::uint32_t bytes,
+                                                            std::uint32_t offset) noexcept {
             tx_->save_free(buffer_.data(), offset, bytes);
             zero_retired(ptr, bytes);
-            inband_push_zeroed(offset, bytes, bytes);
+            inband_push_zeroed<true>(offset, bytes, bytes);
         }
 
         // Records a free block whose bytes are all zero; its first `changed`
-        // bytes were just written (a touch log records them).
+        // bytes were just written (a touch log records them). Hooked false:
+        // the caller found no hooks (alloc_hooked()).
+        template <bool Hooked = true>
         XBUFFER_DETAIL_INLINE void inband_push_zeroed(std::uint32_t offset, std::uint32_t bytes,
                                                       std::uint32_t changed) noexcept {
             char* const base = buffer_.data();
@@ -2413,15 +2464,17 @@ namespace xbuffer {
                     inband_set(base + offset, e[1]);
                     e[1] = offset;
                     inband_set(base + inband_bytes_at, inband_word(base + inband_bytes_at) + bytes);
-                    if (touch_log_) [[unlikely]] inband_log(offset, changed);
+                    if constexpr (Hooked)
+                        if (touch_log_) [[unlikely]] inband_log(offset, changed);
                     return;
                 }
             }
-            inband_add_class(offset, bytes, changed);
+            inband_add_class<Hooked>(offset, bytes, changed);
         }
 
         // inband_push_zeroed for a size the directory has no entry for (or
         // with no directory yet).
+        template <bool Hooked>
         XBUFFER_DETAIL_NOINLINE void inband_add_class(std::uint32_t offset, std::uint32_t bytes,
                                                       std::uint32_t changed) noexcept {
             // Whatever happens below, the block's changed bytes and the
@@ -2430,7 +2483,8 @@ namespace xbuffer {
                 XBufferCore* core;
                 std::uint32_t offset, changed;
                 ~Log() {
-                    if (core->touch_log_) [[unlikely]] core->inband_log(offset, changed);
+                    if constexpr (Hooked)
+                        if (core->touch_log_) [[unlikely]] core->inband_log(offset, changed);
                 }
             } const log{this, offset, changed};
             char* const base = buffer_.data();
@@ -2444,7 +2498,8 @@ namespace xbuffer {
                     bytes -= inband_dir_bytes(cap);
                     dir = offset + bytes;
                     // (A transaction saved only the head of a split's tail.)
-                    if (tx_) [[unlikely]] tx_->save(base, dir, inband_dir_bytes(cap));
+                    if constexpr (Hooked)
+                        if (tx_) [[unlikely]] tx_->save(base, dir, inband_dir_bytes(cap));
                 } else {
                     cap = inband_first_cap;
                     dir = inband_bump(inband_dir_bytes(cap));
@@ -2477,7 +2532,8 @@ namespace xbuffer {
                         // The block's end holds the new directory.
                         bytes -= size;
                         at = offset + bytes;
-                        if (tx_) [[unlikely]] tx_->save(base, at, size);
+                        if constexpr (Hooked)
+                            if (tx_) [[unlikely]] tx_->save(base, at, size);
                     } else {
                         at = inband_bump(size);
                         if (at == 0) return inband_lose();
@@ -2489,7 +2545,7 @@ namespace xbuffer {
                     // The old directory's block becomes free.
                     const std::uint32_t old_bytes = inband_dir_bytes(cap);
                     for (std::uint32_t k = 0; k < old_bytes / 4u; ++k) d[k] = 0;
-                    inband_push_zeroed(dir, old_bytes, old_bytes);
+                    inband_push_zeroed<Hooked>(dir, old_bytes, old_bytes);
                     d = nd;
                     if (bytes == 0) return;
                 }
@@ -2555,7 +2611,7 @@ namespace xbuffer {
 
         // A free block could not be recorded: save_verified recomputes the
         // free blocks from the live graph (inband_rebuild).
-        void inband_lose() noexcept { send_flags_.free_table_lost = true; }
+        void inband_lose() noexcept { flags_.free_table_lost = true; }
 
         std::uint32_t inband_dir() const noexcept {
             const auto* sm = arena();
@@ -2606,7 +2662,7 @@ namespace xbuffer {
             if (count == 0) {
                 inband_set(base + inband_dir_at, 0);
                 inband_set(base + inband_bytes_at, 0);
-                send_flags_.free_table_lost = false;
+                flags_.free_table_lost = false;
                 return inband_adopted::kept;
             }
             std::size_t dir = count;
@@ -2684,7 +2740,7 @@ namespace xbuffer {
             inband_set(base + inband_dir_at, directory.offset);
             inband_set(base + inband_bytes_at, static_cast<std::uint32_t>(total));
             inband_log_lost();
-            send_flags_.free_table_lost = false;
+            flags_.free_table_lost = false;
             return inband_adopted::kept;
         }
 
@@ -2704,7 +2760,7 @@ namespace xbuffer {
             inband_set(base + inband_dir_at, 0);
             inband_set(base + inband_bytes_at, 0);
             inband_log_lost();
-            send_flags_.free_table_lost = false;
+            flags_.free_table_lost = false;
             if (count == 0) return true;
             // The distinct sizes, counted up to 32 (more grow the directory).
             std::uint32_t seen[32], sizes = 0;
@@ -2743,12 +2799,12 @@ namespace xbuffer {
                 const WireHole hole = entry(i);
                 inband_push_zeroed(static_cast<std::uint32_t>(hole.offset), static_cast<std::uint32_t>(hole.bytes), 0u);
             }
-            return !send_flags_.free_table_lost;
+            return !flags_.free_table_lost;
         }
 
         // False after a lost free block or an unverified load, until a
         // verified load or save_verified recomputes the free blocks.
-        bool free_table_complete() const noexcept { return !send_flags_.free_table_lost; }
+        bool free_table_complete() const noexcept { return !flags_.free_table_lost; }
 
         // ---- Spare capacity watch (host only, never on the wire) ---------
         // Spare capacity lies inside live blocks, uncounted by the header's
@@ -2763,9 +2819,13 @@ namespace xbuffer {
         // only steers the choice: both wires are exact.
         static constexpr std::uint32_t spare_watch_min_bytes = 1024;
         static constexpr std::uint32_t spare_watch_slots = 8;
-        bool spare_watched() const noexcept { return send_flags_.spare_watch; }
+        bool spare_watched() const noexcept { return flags_.spare_watch; }
         // A complete free state and no watched head: one load and compare.
-        bool send_flags_clear() const noexcept { return std::bit_cast<std::uint16_t>(send_flags_) == 0; }
+        bool send_flags_clear() const noexcept {
+            std::uint16_t flags;
+            std::memcpy(&flags, &flags_, sizeof(flags));
+            return flags == 0;
+        }
         // A shrink crossed a quarter (the containers' only call): registers
         // the head with the owner of its payload. Cold.
         XBUFFER_DETAIL_COLD static void note_spare_head(const void* head, std::uint32_t elem_bytes) noexcept {
@@ -2793,7 +2853,7 @@ namespace xbuffer {
                 }
             }
             list->count = keep;
-            if (keep == 0) send_flags_.spare_watch = false;
+            if (keep == 0) flags_.spare_watch = false;
             return total < used ? total : used;
         }
         // Spare of listed heads at offset `outside_from` or later, as last
@@ -2894,9 +2954,9 @@ namespace xbuffer {
             }
             // Recorded anew (rebuilt or rejected) without room for the
             // directory: room, then once more.
-            if (adopted != inband_adopted::kept && arena() && send_flags_.free_table_lost) [[unlikely]]
+            if (adopted != inband_adopted::kept && arena() && flags_.free_table_lost) [[unlikely]]
                 rebuild_with_room(holes, used);
-            return arena() && !send_flags_.free_table_lost;
+            return arena() && !flags_.free_table_lost;
         }
 
         // inband_rebuild found no room for a directory: no hole holds one
@@ -2960,14 +3020,16 @@ namespace xbuffer {
             // (Linux, XBUFFER_RETIRE_DISCARD_BYTES): a long-lived buffer's
             // outgrown vector block would otherwise keep dirty pages resident.
             const std::size_t cleared = std::min<std::size_t>(bytes, buffer_.size() - offset);
-            if (tx_) [[unlikely]] tx_save_free(offset, cleared);
+            const bool hooked = alloc_hooked();
+            if (hooked && tx_) [[unlikely]] tx_save_free(offset, cleared);
             if (!detail::discard_retired_pages(ptr, cleared)) std::memset(ptr, 0, cleared);
             // A block that ends past the payload is not a block of it.
             if ((bytes & 7u) != 0 || cleared != bytes) {
                 if (touch_log_) [[unlikely]] inband_log(offset, static_cast<std::uint32_t>(cleared));
                 return;
             }
-            inband_push_zeroed(offset, bytes, bytes);
+            if (hooked) [[unlikely]] return inband_push_zeroed<true>(offset, bytes, bytes);
+            inband_push_zeroed<false>(offset, bytes, bytes);
         }
 
         // M3 zeroing of a retired block: 8..64 bytes (most blocks) use two
@@ -3178,7 +3240,7 @@ namespace xbuffer {
             StoragePlan plan;
             XBUFFER_VTRY(plan_storage(size, max_reserved, packed_.growth_policy, pool.enabled(), request, plan));
             XBUFFER_VTRY(as_arena_failure([&]() -> detail::vstatus {
-                send_flags_.free_table_lost = false;
+                flags_.free_table_lost = false;
                 detail::VirtualMemoryStorage owner;
                 if (packed_.growth_policy == XGrowPolicy::Relocating) {
                     if (!relocating_owner(owner, size, max_reserved, std::max(size, reserve_or_default(reserve, size))))
@@ -3255,7 +3317,7 @@ namespace xbuffer {
                 if (wire.extent_count != 0) copy_wire_header(owner.data(), wire.stored);
                 // The image carries its free blocks: the caller's check takes
                 // them (or rejects the load).
-                send_flags_.free_table_lost = false;
+                flags_.free_table_lost = false;
                 return detail::vok();
             });
         }
@@ -3272,7 +3334,7 @@ namespace xbuffer {
             XBUFFER_VTRY(as_arena_failure([&]() -> detail::vstatus {
                 // Free blocks of an unverified payload are unknown until a verified
                 // load checks its free directory (or a typed walk recomputes it).
-                send_flags_.free_table_lost = true;
+                flags_.free_table_lost = true;
                 detail::VirtualMemoryStorage owner;
                 XBUFFER_VTRY(make(owner));
                 buffer_ = std::move(owner);
@@ -3280,7 +3342,7 @@ namespace xbuffer {
                 forget_reset_dirt();
                 return detail::vok();
             }));
-            typed_root_access_allowed_ = false;
+            flags_.typed_root_access_allowed = false;
             XBUFFER_VTRY(check_reinit_payload());
             publish_host_owner();
             return detail::vok();
@@ -3289,22 +3351,29 @@ namespace xbuffer {
         // Out of line: inlining the short path into every move site changes
         // register allocation in unrelated callers (GCC 16 reloc map.find).
         XBUFFER_DETAIL_NOINLINE void move_from(XBufferCore&& other) noexcept {
-            if (tx_ || other.tx_) [[unlikely]] {
-                tx_abandon();
-                other.tx_abandon();
-            }
             if (holds_nothing()) [[likely]] {
                 // Nothing to retire (a new or moved-from target, as in all
                 // three moves of std::swap): take other's storage, record,
                 // free and schema state; other keeps this empty storage and
-                // the default state. Each epoch still advances by one.
+                // the default state. Each epoch still advances by one. (No
+                // transaction runs here: one needs content. One on other
+                // ends below, after its content and touch log came here: it
+                // has a block, as its root's proxy made one.)
                 buffer_.swap(other.buffer_);
                 owner_record_.swap(other.owner_record_);
-                send_flags_ = std::exchange(other.send_flags_, SendFlags{});
+                // other gets the default flags and the hooks of the touch
+                // log it gets: one word each way.
+                const auto mine = std::bit_cast<std::uint32_t>(flags_);
+                flags_ = other.flags_;
+                other.flags_ = std::bit_cast<Flags>((mine & flags_hooks_bits) | flags_moved_from_bits);
                 touch_log_.swap(other.touch_log_);
                 publish_host_owner();
                 if (ctl_ || other.ctl_ || packed_.pinned || other.packed_.pinned || handoff_ || other.handoff_)
                     [[unlikely]] {
+                    if (tx_ || other.tx_) [[unlikely]] {
+                        tx_abandon();
+                        if (other.tx_) other.tx_end_moved(*this);
+                    }
                     promote_bare_pin();
                     other.promote_bare_pin();
                     retire_ctl();
@@ -3324,12 +3393,15 @@ namespace xbuffer {
                     set_packed_bits(theirs);
                 }
                 root_key_ = std::exchange(other.root_key_, nullptr);
-                typed_root_access_allowed_ = std::exchange(other.typed_root_access_allowed_, true);
                 advance_epoch();
                 other.advance_epoch();
                 if (other.spare_list_) [[unlikely]] take_spare_list(other);
                 update_registry_owner();
                 return;
+            }
+            if (tx_ || other.tx_) [[unlikely]] {
+                tx_abandon();
+                other.tx_abandon();
             }
             const auto target_epoch = m_epoch;
             const auto source_epoch = other.m_epoch;
@@ -3697,8 +3769,8 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE void begin_reinit() noexcept {
             if (ctl_ || has_deferred_frees()) [[unlikely]] end_lineage();
             advance_epoch();
-            send_flags_.free_table_lost = false;
-            typed_root_access_allowed_ = false;
+            flags_.free_table_lost = false;
+            flags_.typed_root_access_allowed = false;
             root_key_ = nullptr;
         }
 
@@ -3714,7 +3786,7 @@ namespace xbuffer {
                 if (ctl_ || has_deferred_frees()) [[unlikely]] end_lineage();
             }
             advance_epoch();
-            send_flags_.free_table_lost = false;
+            flags_.free_table_lost = false;
             char* const base = buffer_.data();
             arena_header* const sm = arena_unchecked();
             const std::uint32_t used = sm->used_end;
@@ -3737,7 +3809,7 @@ namespace xbuffer {
         // and has no root.
         void forget_root() noexcept {
             root_key_ = nullptr;
-            typed_root_access_allowed_ = false;
+            flags_.typed_root_access_allowed = false;
             clear_used_payload();
         }
 
@@ -3779,7 +3851,7 @@ namespace xbuffer {
         }
         ZeroTail settled_zero_tail() const noexcept {
             const auto logical = buffer_.size();
-            if (buffer_.zero_from() != logical || send_flags_.free_table_lost || logical < min_payload_size()) return {};
+            if (buffer_.zero_from() != logical || flags_.free_table_lost || logical < min_payload_size()) return {};
             const auto used = tail_clean_from();
             return {buffer_.data(), used < logical ? used : logical};
         }
@@ -3811,7 +3883,7 @@ namespace xbuffer {
                 !replace_storage(size, false))
                 XBUFFER_VFAIL(XBadAlloc, XErrc::out_of_storage, detail::arena_failure_message);
             // Free blocks are unknown until verification checks the free directory.
-            send_flags_.free_table_lost = true;
+            flags_.free_table_lost = true;
             return detail::vok();
         }
 
@@ -3830,7 +3902,7 @@ namespace xbuffer {
             }
             // The free blocks of loaded bytes are unknown until a verified
             // load (or a clone's source) supplies them: no directory.
-            if (send_flags_.free_table_lost) { sm->free_dir = 0; sm->free_bytes = 0; }
+            if (flags_.free_table_lost) { sm->free_dir = 0; sm->free_bytes = 0; }
             zero_past_used_end();
             return detail::vok();
         }
@@ -3841,7 +3913,7 @@ namespace xbuffer {
 
         // An image written into the storage in place (a delta key) carries
         // its free blocks: the caller's check takes them.
-        void take_loaded_free_state() noexcept { send_flags_.free_table_lost = false; }
+        void take_loaded_free_state() noexcept { flags_.free_table_lost = false; }
 
         // The header of a sparse wire (its extent count names the form; an
         // image is dense).
@@ -3861,7 +3933,7 @@ namespace xbuffer {
                 }
                 // The image carries its free blocks: the caller's check takes
                 // them (or rejects the load).
-                send_flags_.free_table_lost = false;
+                flags_.free_table_lost = false;
                 return detail::vok();
             });
         }
@@ -3883,7 +3955,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE bool reload_image_in_place(const char* image, size_type size) noexcept {
             if (ctl_ || has_deferred_frees()) [[unlikely]] end_lineage();
             ++m_epoch;
-            send_flags_.free_table_lost = false;
+            flags_.free_table_lost = false;
             return buffer_.assign_in_place(image, size, 0);
         }
 
@@ -3899,7 +3971,7 @@ namespace xbuffer {
             if (!buffer_.overwrite_in_place(image, size)) return false;
             if (ctl_) ctl_->version += 2;
             advance_epoch();
-            send_flags_.free_table_lost = false;
+            flags_.free_table_lost = false;
             drop_spare_watch();
             if (old_used > size) {
                 if constexpr (detail::scrub_reset) {
@@ -3948,15 +4020,15 @@ namespace xbuffer {
                 XBUFFER_THROW(XBadAlloc());
             // The payload copy holds src's free blocks; its header words
             // (cleared by the load) are src's again.
-            if (!src.send_flags_.free_table_lost) {
+            if (!src.flags_.free_table_lost) {
                 arena()->free_dir = src.arena()->free_dir;
                 arena()->free_bytes = src.arena()->free_bytes;
                 inband_log_lost();
-                send_flags_.free_table_lost = false;
+                flags_.free_table_lost = false;
             }
-            typed_root_access_allowed_ = src.typed_root_access_allowed_;
+            flags_.typed_root_access_allowed = src.flags_.typed_root_access_allowed;
             root_key_ = src.root_key_;
-            if (src.send_flags_.spare_watch) [[unlikely]] copy_spare_watch(src);
+            if (src.flags_.spare_watch) [[unlikely]] copy_spare_watch(src);
         }
 
         // clone_into(): src's used payload replaces this content in place,
@@ -3986,8 +4058,8 @@ namespace xbuffer {
                     std::memset(buffer_.data() + used, 0, dirty - used);
                     forget_reset_dirt();
                 }
-                send_flags_.free_table_lost = false;
-                typed_root_access_allowed_ = src.typed_root_access_allowed_;
+                flags_.free_table_lost = false;
+                flags_.typed_root_access_allowed = src.flags_.typed_root_access_allowed;
                 root_key_ = src.root_key_;
                 return detail::vok();
             }
@@ -4029,8 +4101,8 @@ namespace xbuffer {
             }
             // A touch log describes the epoch it was made in: the new epoch
             // starts it over at its next use.
-            send_flags_.free_table_lost = false;
-            typed_root_access_allowed_ = src.typed_root_access_allowed_;
+            flags_.free_table_lost = false;
+            flags_.typed_root_access_allowed = src.flags_.typed_root_access_allowed;
             root_key_ = src.root_key_;
             return true;
         }
@@ -4156,8 +4228,11 @@ namespace xbuffer {
         // A delta was applied (its commit advanced the epoch): until the epoch
         // advances again the layout is the sender's, so relayout_for_room
         // leaves it alone.
-        void note_delta_applied() noexcept { follow_epoch_ = relayout_epoch_tag(m_epoch); }
-        bool follows_delta() const noexcept { return follow_epoch_ == relayout_epoch_tag(m_epoch); }
+        // (The whole epoch, untagged: one store after the increment. A
+        // commit advanced the epoch, so no applied delta leaves 0, a new
+        // owner's epoch.)
+        void note_delta_applied() noexcept { follow_epoch_ = m_epoch; }
+        bool follows_delta() const noexcept { return m_epoch != 0 && follow_epoch_ == m_epoch; }
 
     private:
         // The watched heads (at most spare_watch_slots), by payload offset.
@@ -4191,7 +4266,7 @@ namespace xbuffer {
         }
         void drop_spare_watch() noexcept {
             if (spare_list_) spare_list_->count = 0;
-            send_flags_.spare_watch = false;
+            flags_.spare_watch = false;
         }
         // The list was read from content of epoch `from`, which this owner
         // holds: carry it to the current epoch, or drop it when older.
@@ -4222,7 +4297,7 @@ namespace xbuffer {
             }
             *spare_list_ = *src.spare_list_;
             spare_list_->epoch = m_epoch;
-            send_flags_.spare_watch = spare_list_->count != 0;
+            flags_.spare_watch = spare_list_->count != 0;
         }
         // Registers or refreshes the head at offset `head`; a full list
         // replaces its least-spare entry when this one has more. Without
@@ -4240,7 +4315,7 @@ namespace xbuffer {
                 list.count = 0;
                 list.epoch = m_epoch;
             }
-            send_flags_.spare_watch = true;
+            flags_.spare_watch = true;
             for (std::uint32_t i = 0; i < list.count; ++i)
                 if (list.entries[i].head == head) {
                     list.entries[i] = entry;
@@ -4267,26 +4342,37 @@ namespace xbuffer {
         // path) and the storage's base and size (at 24 and 32), for
         // root<T>(), reset<T>() and a fresh message's allocations. Growth
         // state and the owner record follow; keep this declaration order.
+    protected:
+        // The owner's flags, one 4-byte word that fills the bytes before
+        // dirty_step_ (the first eight bytes have no padding, so Clang sets
+        // them with one store: without that, P2996 swap<XUntypedBuffer> runs
+        // one more instruction per call), and a move carries it with one
+        // load and one store per side.
         // free_table_lost: a free block was lost or the content is
         // unverified; spare_watch: spare_list_ may hold heads.
         // save_small_into reads both in one load (send_flags_clear()).
-        struct SendFlags {
+        // hooks: what the allocator does besides its writes, one test for
+        // it (alloc_hooked()): hook_touch, a touch log records them;
+        // hook_tx, a transaction saves before them. Never 0 while either
+        // holds (sync_hooks); it may stay set a little longer, which only
+        // takes the allocator's checked path. It follows the content with
+        // the touch log (a move or swap ends a transaction first).
+        // typed_root_access_allowed: storage-associated access/schema state
+        // belongs to the owner, so even transfers through XBufferCore cannot
+        // leave derived flags behind.
+        struct Flags {
             bool free_table_lost = false;
             bool spare_watch = false;
+            std::uint8_t hooks = 0;
+            bool typed_root_access_allowed = true;
         };
-        static_assert(sizeof(SendFlags) == 2);
-        alignas(64) SendFlags send_flags_;
-
-    protected:
-        // Storage-associated access/schema state belongs to the owner so even
-        // transfers through XBufferCore cannot leave derived flags behind.
-        bool typed_root_access_allowed_ = true;
+        static_assert(sizeof(Flags) == 4);
+        // The hooks byte, and a moved-from owner's flags without it, as words.
+        static constexpr std::uint32_t flags_hooks_bits = std::bit_cast<std::uint32_t>(Flags{false, false, 0xff, false});
+        static constexpr std::uint32_t flags_moved_from_bits = std::bit_cast<std::uint32_t>(Flags{false, false, 0, true});
+        alignas(64) Flags flags_;
 
     private:
-        // Fills the byte before dirty_step_, so that the first eight bytes
-        // have no padding and Clang sets them with one store (without it,
-        // P2996 swap<XUntypedBuffer> runs one more instruction per call).
-        [[maybe_unused]] std::uint8_t first_word_fill_ = 0;
         // Next growth step below zero_from() (ensure_allocation_extent).
         std::uint32_t dirty_step_ = first_dirty_step;
         std::uint64_t m_epoch = 0;
@@ -4311,9 +4397,9 @@ namespace xbuffer {
         // content (a move or swap advances the epoch).
         std::uint32_t relayout_mark_ = 0;
         std::uint32_t relayout_epoch_ = 0;
-        // The epoch tag of the last delta applied (note_delta_applied; 0:
-        // none). Fills padding; never moved with the content.
-        std::uint32_t follow_epoch_ = 0;
+        // The epoch of the last delta applied (note_delta_applied; 0: none).
+        // Never moved with the content.
+        std::uint64_t follow_epoch_ = 0;
         // The undo log of a transaction on this owner (transact; null:
         // none). Fills padding; stays with this object, not the content.
         detail::TxLog* tx_ = nullptr;

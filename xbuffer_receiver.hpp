@@ -370,7 +370,7 @@ public:
         check_mutable<C>();
         if constexpr (raises<C>) {
             XStatus status = apply_with<T, C>(dst, delta, cursor, cap_);
-            if (!status) [[unlikely]] apply_raised<T, C>(dst, delta, cursor, status);
+            if (!status) [[unlikely]] apply_raised<T, C>(dst, cursor, status);
             return status;
         } else {
             return apply_with<T, C>(dst, delta, cursor, cap_);
@@ -541,16 +541,16 @@ private:
         if (!detail::ReceiverAccess::raise_cap(detail::ReceiverAccess::wire_used(wire), cap)) return;
         result = load_with<T, C>(wire, cap);
     }
+    // (The delta comes back from the cursor, which a refusal for the
+    // maximum gives it: the caller keeps no copy of it across the call.)
     template <typename T, XCheck C>
-    XBUFFER_DETAIL_COLD void apply_raised(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor,
-                                          XStatus& result) {
-        // Taken on every failure, so a later refusal never reads a stale size.
-        const std::size_t needed = detail::DeltaAccess::take_refused_used(cursor);
-        if (result.error().code != XErrc::capacity_exceeded) return;
+    XBUFFER_DETAIL_COLD void apply_raised(XUntypedBuffer& dst, XDeltaCursor& cursor, XStatus& result) {
+        const auto refused = detail::DeltaAccess::take_refused(cursor);
+        if (result.error().code != XErrc::capacity_exceeded || refused.used == 0) return;
         MaximumCapacity cap = cap_;
         const std::size_t own = dst.maximum_capacity();
-        if (!detail::ReceiverAccess::raise_for(dst, needed, cap)) return;
-        result = apply_with<T, C>(dst, delta, cursor, cap);
+        if (!detail::ReceiverAccess::raise_for(dst, refused.used, cap)) return;
+        result = apply_with<T, C>(dst, refused.delta, cursor, cap);
         if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
     }
 
