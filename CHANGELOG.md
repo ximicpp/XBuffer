@@ -5,6 +5,34 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Branch `feature/txn-update` (not on `main`): proxy transactions and fitted storage. The cost on
+  existing paths, what each change fixes, and the decision of 2026-12-18 to accept that cost without a
+  compile switch are recorded in [PERFORMANCE.md](docs/PERFORMANCE.md) section 7.
+  - Proxy transactions (experimental): `buf.transact(f)` runs `f` on the root proxy; when `f`
+    returns false, throws, or a proxy operation fails, the buffer is as before. A 64-byte block undo
+    log saves each block once before its first write; the commit touches the write set, so a
+    `touches` or `touched_only` delta compares only those blocks. USER_GUIDE section 3.7,
+    `examples/transact.cpp`. No transaction open: at most +0.8% Ir on `edit()` and proxies.
+  - Fix: a `touched_only` sender that wrote through proxies sent nothing. Proxies now touch what
+    they write when the buffer keeps a touch log, and a growth move keeps the log. Without a touch
+    log a proxy write costs one load and one branch more.
+  - Fitted storage (experimental, `fitted(maximum)`, `XGrowPolicy::Fitted`; `Relocating` becomes 3)
+    and `set_maximum_capacity(bytes)` (experimental). USER_GUIDE section 3.4.
+  - Trusted receivers (`from_server`, `server_peer` with `admit`) raise a destination's maximum that
+    the sender outgrew, up to the format limit, instead of refusing; full check and `from_client`
+    still refuse.
+  - Proxies in exception builds check the room before growing instead of throwing and catching
+    inside the library (16 appends: 348,021 to 9,915 Ir; one append: 1,184 to 1,323). At the
+    maximum a proxy operation relayouts once and retries before it records `capacity_exceeded`.
+- Fix: a buffer could become impossible to send after one small free. A freed block is recorded in
+  the free directory, a block of the payload; when no freed block was large enough to hold it and
+  the storage had no room past the used bytes (a buffer that proxies grew to exactly what they needed,
+  as `create(bytes)` buffers grow, or a slot its content fills), the free state became incomplete,
+  and the next `save_verified`, `save_delta` or their `_into` and `try_` forms, which recompute it,
+  failed with `capacity_exceeded` ("no room for the free directory"). The send now makes room for
+  the directory first, as a proxy's growth would (in place, or a movable slot moves); only a buffer
+  at its maximum still refuses until a free block of 24 bytes or more can hold the directory.
+  `test_free_directory_room`.
 - Platforms: FreeBSD and OpenBSD. The storage layer takes the POSIX paths there; a reclaimed tail is
   replaced by a fresh PROT_NONE mapping (their `MADV_DONTNEED` keeps page content) and free slot
   pages go back with `MADV_FREE`. Other targets compile the same code (machine code identical with

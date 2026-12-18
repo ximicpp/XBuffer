@@ -14,6 +14,7 @@ capacity error, and instruction counts stay within 0.1% of internal-4.3.0 per ru
 | Where the lead holds: message size, receiver checks, churned buffers, five rivals | Section 2 |
 | Memory, relocation tax, phone | Sections 3 and 4 |
 | Trading scorecard: state updates, replay, late join, checkpoints, shared memory, hot path (two report-only rounds) | Section 5 |
+| Proxy transactions branch (`feature/txn-update`): cost on existing paths, development record | Section 7 |
 | Instruction-count regression gate (not a speed claim) | [PERF_GATE.md](PERF_GATE.md) |
 
 ## 1. SLG scorecard (internal-4.3.0)
@@ -363,3 +364,57 @@ Instruction counts were the same in both rounds (one value where they agree to t
   and mutating server-to-server hops, but does not model multi-GB cold-RAM server working sets. The
   L1 effects of section 2 move with the core's cache sizes.
 - A ratio far below 1 says XBuffer leads on this workload, not that the margin holds elsewhere.
+
+## 7. Proxy transactions: cost on existing paths (development record, `feature/txn-update`)
+
+This branch adds proxy transactions (`buf.transact(f)`), fitted storage and `set_maximum_capacity`,
+and fixes proxies that did not touch what they wrote. The new features are opt-in, but a few checks
+sit on paths that every program takes. This section records what those checks cost and what the
+changes fix, as measured when each pull request was merged into the branch. Instruction counts (Ir)
+come from callgrind on a cloud x86-64 VM: the `ir` (GCC 16) and `p2996-ir` (P2996 Clang) steps of
+`tools/local_validate.sh` ([PERF_GATE.md](PERF_GATE.md)), and GCC 13.3 for the transaction rows.
+Times come from one Apple M4.
+
+**Decision (2026-12-18).** The cost below is accepted as measured. There is no compile switch that
+removes the checks: transactions and proxy touches work in every build.
+
+**Opt-in: nothing changes until a program uses them.**
+
+| Feature | Chosen by | Without it |
+| --- | --- | --- |
+| `buf.transact(f)` (experimental, [USER_GUIDE](USER_GUIDE.md) section 3.7) | Calling it | Proxy writes and allocator paths check one pointer (the transaction row below) |
+| Fitted storage (experimental, USER_GUIDE section 3.4) | `fitted(maximum)` at creation | `create(bytes)` keeps `XGrowPolicy::Explicit`, the other policies keep their rules |
+| `set_maximum_capacity(bytes)` (experimental) | Calling it | The maximum stays as created |
+
+**On every program: what it costs and what it buys.**
+
+| Change (pull request) | Cost | What it buys |
+| --- | --- | --- |
+| Proxies touch what they write when the buffer keeps a touch log (#505) | Without a touch log: one load and one branch per proxy write. `XCtl` is `alignas(64)` with a hooks byte (+8 B per control block). Largest stage ratio against its parent: GCC 16 1.0034 (`reloc.hero.mid_insert.ord`), P2996 1.0113 (`formal.retire`) | A `touched_only` sender that wrote through proxies sent nothing, since proxy writes never reached the touch log. Now every proxy write is in the next delta, and a growth move keeps the log |
+| Transaction checks with no transaction open (#506) | At most +0.8% Ir against #505 (`edit()`, proxies, proxies with a touch log); on the Apple M4 within run noise (3%). Largest stage ratio against its parent: GCC 16 1.0088, P2996 1.0168 (`reloc.hero.push_back_grow.ord`) | `transact(f)`: several proxy changes commit together or not at all |
+| Proxy growth in exception builds checks the room first (#500) | One append: 1,184 to 1,323 Ir (+11.7%) | No throw and catch inside the library on growth: 4 appends 55,384 to 2,588 Ir, 16 appends 348,021 to 9,915, 200 appends 2,836,905 to 118,213. No-exception builds: 1,369 to 1,394 (one append), 11,204 to 11,365 (16) |
+| A proxy at the maximum relayouts once before it fails (#500) | Only on a path that used to fail | Map churn through proxies at a 64 KiB maximum, 200,000 steps: 146,650 failures to 0 (21 relayouts) |
+| Trusted receivers raise a destination's maximum (#504) | Out of line, only on a path that used to fail with `capacity_exceeded`. Largest stage ratio against its parent: `family.delta.in_family` GCC 16 1.0091, P2996 1.0054 | A trusted receiver whose sender outgrew the maximum keeps up instead of refusing |
+| A send makes room for the free directory (#507, also on `main`) | Only when a recomputed free directory finds no room. Every library function: 0 Ir change. The gate's one warning (`slg.B` 1.0052) is in the benchmark's own `std::to_string` and `std::string::reserve` | A buffer could become impossible to send after one small free: a `create(256)` buffer filled by proxies lost its free state for 113 of 118 sizes, and none of them could be sent |
+
+**Cumulative: the branch (`52f8126`) against `main` (`04231cc`).** Both are before #507. Most metrics
+are within 1%; these are above it, or the largest of their kind:
+
+| Metric | GCC 16 | P2996 | Where the extra instructions are |
+| --- | --- | --- | --- |
+| `family.delta.in_family` | 1.0278 (4,320 to 4,440 Ir) | 1.0163 | All in the benchmark's one function (`delta_row`), where the library calls are inlined; not split further |
+| `slg.C.replace` | 1.0310 (2,196 to 2,264 Ir) | 1.0189 | `XBufferCore::move_from` checks whether either side has a transaction open (+60 Ir) |
+| `slg.B.writeback` | 1.0255 | 1.0190 | `XBufferCore::move_from` (+1,542 Ir) |
+| `reloc.hero.push_back_grow.ord` | 1.0088 | 1.0168 | The allocator's block split and size-class insert, which now check for an open transaction (+21,420 of 2,458,962 Ir) |
+| `reloc.nested.build` | 1.0071 | 1.0083 | |
+| `slg.A.apply` | 1.0054 | 1.0066 | |
+
+**Using a transaction** (modification plus delta publish; W1 two scalars, W2 also a string and a push
+or pop, W3 eight appends of a 40-byte item then eight pops; objects of 0.25 KiB to 1 MiB):
+
+| | Cloud Ir (GCC 13.3) | Apple M4 hot | Apple M4 cold |
+| --- | --- | --- | --- |
+| `transact` / `edit()` + hand touches, W1 | 1.23-1.30 | 1.29-1.34 | 1.01-1.32 |
+| `transact` / `edit()` + hand touches, W2 | 1.17-1.25 | 1.22-1.29 | 1.06-1.27 |
+| `transact` / `edit()` + hand touches, W3 | 1.44-1.51 | 1.47-1.53 | 1.12-1.56 |
+| `transact` / proxies with touches (#505), W3 | 0.64-0.67 | 0.71-0.75 | 0.75-0.97 |

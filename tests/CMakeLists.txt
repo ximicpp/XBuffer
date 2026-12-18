@@ -243,6 +243,7 @@ set(REFLECTION_TESTS
     test_pin_scope_emit
     test_pin_quarantine
     test_retire_discard
+    test_free_directory_room
     test_proxy_fuzz
     test_proxy_touch
     test_transact
@@ -640,6 +641,7 @@ set(NO_EXCEPTIONS_TESTS
     test_pin_scope_emit
     test_pin_quarantine
     test_retire_discard
+    test_free_directory_room
     test_proxy_fuzz
     test_proxy_touch
     test_transact
@@ -723,6 +725,7 @@ set(HARDENED_TESTS
     test_slot_storage
     test_relayout
     test_free_directory_size
+    test_free_directory_room
 )
 if(NOT XBUFFER_HARDENED)
     foreach(test_name ${HARDENED_TESTS})

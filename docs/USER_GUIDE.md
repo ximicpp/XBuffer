@@ -470,6 +470,7 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
 | VM (`XStorageKind::Vm`) | With an `XBufferPool`; `with_storage(XStorage::Pinned)`; Automatic with a limit above `SLOT_MAX`; initial size above `SLOT_MAX` | Fixed for the whole lifetime |
 | Pinned slot (`PinnedSlot`) | Limit not above `SLOT_MAX` (any growth policy) | Fixed for the whole lifetime |
 | Movable slot (`MovableSlot`) | Everything else: Explicit growth (the default), a larger limit, an initial size that fits a slot | Changes at the points below |
+| Fitted (`fitted(maximum)`, experimental) | A movable slot that fits the content, whatever the limit; above `SLOT_MAX` a VM reservation of the limit | Changes at the points below, never at `edit()`'s entry |
 
 - `SLOT_MAX` defaults to 256 KiB − 64 B and can be changed at compile time with
   `XBUFFER_SLOT_MAX_BYTES` (a power of two; 0 disables slots). Slots come from a slab inside the
@@ -483,7 +484,10 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
   - the entry of `edit(f, expected_growth)` when `expected_growth` bytes do not fit, and the entry of
     `edit(f)` when more than half of the slot is used (the scope cannot move, so it makes room
     first);
-  - `grow()` past the current slot.
+  - `grow()` past the current slot;
+  - a send (`save_verified`, `save_delta`, their `_into` and `try_` forms) after a free that could not
+    be recorded: a small block freed when the free directory had no room. The send recomputes the
+    free blocks and first makes room for the directory, as a proxy's growth would.
 
   A reload (`XReceiver::reload`) also switches storage first when the incoming content does not fit
   (without copying the old content); `set_growth_policy(XGrowPolicy::Automatic)` first moves to VM,
@@ -520,6 +524,25 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
   by content as for any growth, and if the second attempt fails the old limit is put back. The full
   check (`XCheck::full`, and `admit` in builds where `XBUFFER_FORCE_FULL_CHECK` turns it into full)
   and `from_client` keep refusing with `capacity_exceeded` (experimental, feature/txn-update branch).
+
+**Fitted storage (experimental, feature/txn-update branch).** `create(256, fitted(maximum))`
+keeps an object in the slot its content needs, whatever the limit (a default buffer with a limit of
+at most `SLOT_MAX` takes a pinned slot of the whole limit; above `SLOT_MAX` fitted storage is a
+reservation of the limit, one mapping each). `edit()`'s entry never moves it (a default buffer more
+than half full moves to a slot twice the size on every `edit()`), and inside the scope it grows in
+place up to the slot's edge; past the edge the operation fails, so give growing changes to proxies
+or a transaction. Proxies, `grow()` and loads move it to the slot that fits, and a relayout that
+leaves it under a quarter full moves it to a smaller one. A pool or `XStorage::Pinned` is refused;
+`set_growth_policy(XGrowPolicy::Fitted)` switches an existing buffer. Use it for many small objects
+changed by scalar `edit()`s and the occasional growing change: they keep the smallest footprint.
+
+**Changing the limit (experimental).** `set_maximum_capacity(bytes)` makes `bytes` the buffer's
+limit. Storage that cannot reach the new limit by itself (a pinned slot, a VM reservation without
+`Relocating`) moves now, as `grow()` would; fitted storage moves by content. It is refused (nothing
+changes) inside a pin scope, below the storage's current size, past the payload limit and for a
+pooled buffer. The library never raises a sender's limit by itself: when a proxy operation or a
+transaction fails with `capacity_exceeded`, the business code refuses the change, moves the
+content elsewhere, or raises the limit with this call and runs the change again.
 
 ### 3.5 Buffers that move: proxies, field accessors, pinned scopes
 
@@ -571,7 +594,8 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
 - **Failures do not throw or crash**: an allocating operation that cannot be done has no effect,
   returns false (or an empty proxy), and records the first error in the buffer (`error()`:
   `capacity_exceeded`, `out_of_storage`, `borrowed`, `stale`, `out_of_range`, `invalid_argument`); later allocating
-  operations fail immediately and the buffer refuses to send until `clear_error()`.
+  operations fail immediately and the buffer refuses to send until `clear_error()`. To make several
+  operations take effect together or not at all, run them in `transact()` (section 3.7, experimental).
 - **Pinned scope** `edit(f)` / `read(f)`: f gets plain references and runs as fast as a plain
   struct. The buffer does not move inside the scope (operations that would need to move fail and
   record `borrowed`; on an Explicit buffer, which does not grow inside the scope, they record
@@ -627,6 +651,84 @@ touch log.
   affected.
 
 Several threads reading one buffer at the same time is not supported in 2.1.1.
+
+### 3.7 Several changes as one: `transact()` (experimental)
+
+On the feature/txn-update branch only; it may change before it reaches a release.
+
+Proxies (`root()`) and `edit()` apply a change one operation at a time. If one operation fails
+halfway (the storage or the maximum runs out), the operations before it stay. `transact(f)` keeps
+every write `f` makes through proxies, or none of them.
+[`examples/transact.cpp`](../examples/transact.cpp) runs the cases below, with and without
+exceptions.
+
+```cpp
+XStatus st = player.transact([&](XRef<Player> p) {
+    if (p.gold().get() < price) return false;      // false rolls back
+    p.gold() -= price;
+    auto item = p.bag().emplace_back();            // may grow the buffer, or fail at the maximum
+    item.id() = id;
+    item.note().assign(note);
+    return true;                                   // or return nothing: f may return void
+});
+if (!st) {
+    // st.code(): aborted, capacity_exceeded, out_of_storage, ...; the player is as it was
+}
+```
+
+`f` runs once with the root's proxy. Before the first write to each 64-byte block of the image, the
+block is saved once. That covers proxy writes and the allocator's own blocks, so a rollback puts
+the image back byte for byte, holes included. A commit touches the written blocks, so a delta
+stream sends them without `touch()` calls; a rollback sends nothing. The storage may grow or move
+inside `f` as with any proxy write, and a relayout at the maximum works too (the rollback restores
+the image from before it).
+
+**Results** (`XStatus`, `[[nodiscard]]`):
+
+| Code | Meaning | The buffer |
+| --- | --- | --- |
+| `ok` | `f` returned (or returned true) and no operation inside failed | The writes stay |
+| `aborted` | `f` returned false | As it was |
+| The failing operation's code (`capacity_exceeded`, `out_of_storage`, ...) | An operation inside `f` failed; the recorded failure is cleared | As it was |
+| An exception from `f` | Rethrown after the rollback | As it was |
+| The recorded failure's code, `borrowed`, `no_root`, `invalid_state`, `host_allocation_failed` | Refused before `f`: a recorded failure (`clear_error()` first), a pin scope open, no root, a replica that follows deltas or a transaction already open on this buffer, no memory for the undo log | Unchanged |
+| `invalid_state`, writes kept | `reset`, a reload, `clone_into`, or a move or swap of the buffer object inside `f` ended the transaction | The new content |
+
+**Inside `f`.** Write through proxies only: a plain reference taken from a proxy writes without
+saving, and a rollback would not undo it. On this buffer, these calls are refused with
+`invalid_state`, and the transaction rolls back:
+- `edit()`, `build()`, `relayout()`, a delta (`save_delta*`) and a nested `transact()`;
+- `shrink_to_fit()`, `reclaim_tail_pages()`, `set_maximum_capacity()` and `set_growth_policy()`.
+  They change nothing; the storage must not shrink under the rollback.
+
+`f` should not do anything that cannot be undone, such as sending or logging, because the
+transaction can still roll back.
+
+A transaction on another buffer inside `f` has its own log. The two are not atomic together.
+Each thread keeps one undo log between transactions, released past 64 MiB.
+
+**Which path.** Each path fits a kind of change, and one program uses all three. Costs are for
+modifying an object and publishing its delta. W1 is two scalars; W2 adds a string and a push or
+pop; W3 is eight appends of a 40-byte item, then eight pops. Objects are 0.25 KiB to 1 MiB, and the
+ratios do not grow with the size.
+
+| Path | When the storage runs out | At the maximum | Cost | Use for |
+| --- | --- | --- | --- | --- |
+| `edit(f, expected_growth)` + `touch()` | The entry makes room for `expected_growth`; growth past it inside `f` fails and is recorded | The same | Baseline | Scalar changes, and growth known in advance |
+| Proxies (`root()`) | Each operation makes room (the buffer may move) | Relayout once, then that operation fails (recorded); earlier ones stay | W3: 1.5x to 1.6x the transaction on cloud Ir | One or two variable-length operations that need not be whole |
+| `transact(f)` | As proxies | The failing operation rolls back the whole change | 1.2x to 1.5x `edit()` + `touch()` on cloud Ir (W1 to W3), 1.2x to 1.5x hot on Apple M4 | Several changes that must take effect together |
+
+A buffer without an open transaction pays one test per write path: at most +0.8% Ir, and within
+noise on Apple M4.
+
+**Content over the maximum.** The maximum is a guard: the library never raises it by itself on the
+sender. When `transact` returns `capacity_exceeded`, the object is as it was, and business code
+picks an answer:
+1. Refuse: the bag is full, and the player keeps what they had.
+2. Overflow into another object. Two buffers are two transactions, so run the one that can fail
+   first (the mailbox grows), then the other's changes that cannot fail (the player's scalars).
+3. Raise this object's guard (an explicit choice) with `set_maximum_capacity(bytes)` outside `f`,
+   then run the change again.
 
 ## 4. Saving and loading
 
@@ -881,7 +983,7 @@ if (world.relayout_advised()) (void)world.relayout();   // XBuffer<World>
 | Limit | Value | When it is exceeded |
 | --- | --- | --- |
 | One payload (one buffer) | 2 GiB - 8 bytes (offsets are 32-bit) | `XBadAlloc` with `capacity_exceeded` when the buffer is created or an allocation would pass it. Split larger data across several buffers |
-| `maximum_capacity` | Default 64 MiB (`XBUFFER_DEFAULT_MAXIMUM_CAPACITY`) or the initial length if larger; at most the payload limit | An allocation past it fails with `capacity_exceeded` (plain references throw `XBadAlloc`; proxies return false and record the code). A received wire that declares more is rejected before anything is reserved, except on a trusted link with the `admit` check, which raises the limit (section 3.4) |
+| `maximum_capacity` | Default 64 MiB (`XBUFFER_DEFAULT_MAXIMUM_CAPACITY`) or the initial length if larger; at most the payload limit; `set_maximum_capacity(bytes)` changes it (experimental, section 3.4) | An allocation past it fails with `capacity_exceeded` (plain references throw `XBadAlloc`; proxies return false and record the code). A received wire that declares more is rejected before anything is reserved, except on a trusted link with the `admit` check, which raises the limit (section 3.4) |
 | Elements in one `XVector`, `XSet` or `XMap` | `max_size()` = (2 GiB - 16 bytes) / `sizeof(T)`, and what fits in `maximum_capacity` | `capacity_exceeded` |
 | Growth by `push_back` / `insert` | Capacity doubles; when the doubled block does not fit, the operation fails rather than taking a smaller block. One container grown this way reaches about half of `maximum_capacity` (64 MiB: an `XVector<std::int64_t>` stops at 4,194,304 elements, 32 MiB) | `capacity_exceeded`. Call `reserve(n)` first to fill more of the buffer |
 | `XString` length | Less than 2 GiB - 8 bytes; up to 10 bytes are stored inside the 12-byte header | `capacity_exceeded` |
@@ -958,7 +1060,7 @@ required.
   not affected.
 - When an allocation fails during a library container modification, the original logical content is
   kept, but capacity and allocator accounting are not necessarily rolled back. Multi-step business
-  operations are not transactions.
+  operations are not transactions, except inside `transact()` (section 3.7, experimental).
 
 ## 7. Schema changes
 
@@ -1045,8 +1147,8 @@ version of the headers a translation unit sees, for code that has to work with m
 
 The unit that moves is the whole region (container heads cannot be copied on their own). A buffer moves
 at receive, reload, `clone_into` and `relayout()`, and a buffer on a movable slot also moves when it
-needs more room than the slot has: a container operation through a proxy, an `edit()` entry, or
-`grow()` (section 3.4). Proxies follow it; plain references do not.
+needs more room than the slot has: a container operation through a proxy, an `edit()` entry,
+`grow()`, or a send that makes room for the free directory (section 3.4). Proxies follow it; plain references do not.
 
 Receive checks have three tiers, chosen by the link a `XReceiver` serves (`xbuffer_receiver.hpp`):
 
@@ -1129,6 +1231,8 @@ above. They are experimental: they may change or go in any 2.x release (section 
 | Compact wires into caller storage | `save_compact_into(std::span<char>, options, xassign(...)...)`, `save_compact_at(out, offset, options, xassign(...)...)` and their `try_` forms | below, [BUFFER_REUSE.md](BUFFER_REUSE.md) |
 | Viewport publisher additions | `xsync::XSyncTrackedDirtyTable` (`published_changes`), `xsync::XSyncConn<>`, the slot-aware `release(pub, cold, i, slot)`, a publication's retry and `abandon_publication(pub)`, `XSyncPublisher::interrupted()` | [SHARED_DELTA.md](SHARED_DELTA.md) |
 | Ending delta tracking of a buffer | `stop_delta_tracking()` on `XBuffer<T>` | section 4.3 |
+| Fitted storage and changing the limit (feature/txn-update branch) | `fitted(maximum)`, `XGrowPolicy::Fitted`, `set_maximum_capacity(bytes)` | section 3.4 |
+| Proxy transactions (feature/txn-update branch) | `transact(f)` on `XBuffer<T>` (and `transact<T>(f)` on `XUntypedBuffer`), `XErrc::aborted` | section 3.7 |
 
 The trading add-ons (fixed messages, the id index `XIdIndex` and shared memory publication) are
 not part of the library: they are in [contrib/trading](../contrib/trading/README.md).
