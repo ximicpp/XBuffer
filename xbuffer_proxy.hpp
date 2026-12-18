@@ -80,11 +80,17 @@ namespace proxy_detail {
 
         // The payload base, or null when the lineage is gone or replaced
         // (or the proxy is empty).
+        // One compare on the common path: the plain version matches only
+        // while the lineage lives and no hook is on, and a write's hooks
+        // test (hooked) is the same compare, which the compiler drops. A
+        // hooked buffer compares the version too.
         XBUFFER_DETAIL_INLINE char* sync() noexcept {
-            if (ctl->version != version) [[unlikely]] {
-                const std::uint64_t now = resync_of(ctl, version);
-                if (now & 1u) return nullptr;
-                version = now;
+            if (ctl->plain_version != version) [[unlikely]] {
+                if (ctl->version != version) {
+                    const std::uint64_t now = resync_of(ctl, version);
+                    if (now & 1u) return nullptr;
+                    version = now;
+                }
             }
             char* const base = ctl->base;
             // A live lineage always has a payload (resync_of refuses a null
@@ -104,6 +110,16 @@ namespace proxy_detail {
         XBUFFER_DETAIL_INLINE T* at(const P& path) noexcept {
             char* const base = sync();
             return base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+        }
+        // The payload base for a write that needs nothing more (the
+        // version is current and plain: no hook is on), or null, and the
+        // caller takes its other path out of line. No path rejoins this
+        // one before the write, so a loop of writes is one compare.
+        XBUFFER_DETAIL_INLINE char* write_base() const noexcept {
+            if (ctl->plain_version != version) [[unlikely]] return nullptr;
+            char* const base = ctl->base;
+            XBUFFER_DETAIL_ASSUME(base != nullptr);
+            return base;
         }
         static bool live_at(const detail::XCtl* ctl, std::uint64_t version) noexcept {
             return !(ctl->version & 1u) && version >= ctl->birth && ctl->base;
@@ -139,13 +155,23 @@ namespace proxy_detail {
             }
         }
         XBUFFER_DETAIL_INLINE void fail(XErrc code) const noexcept { fail_at(ctl, version, code); }
+        // An out-of-line write's result: the anchor's version after it (a
+        // resync may have moved it on) and whether it wrote.
+        struct Wrote {
+            std::uint64_t version;
+            bool ok;
+        };
+        XBUFFER_DETAIL_INLINE bool take(const Wrote& w) noexcept {
+            version = w.version;
+            return w.ok;
+        }
         // An allocation of up to `bytes` can run in place now: no recorded
         // failure, and the committed payload has the room (so the operation
         // can neither fail nor move the payload).
+        // (Callers resolved the anchor first, so its buffer is live; a size
+        // past the format's limit is past the payload's too.)
         XBUFFER_DETAIL_INLINE bool room(std::size_t bytes) const noexcept {
-            auto* core = ctl->core;
-            return ctl->sticky == XErrc::ok && core && bytes <= XBufferCore::MAX_PAYLOAD &&
-                   core->has_room(static_cast<XBufferCore::size_type>(bytes));
+            return ctl->sticky == XErrc::ok && ctl->core->has_room(static_cast<XBufferCore::size_type>(bytes));
         }
         XBUFFER_DETAIL_INLINE void miss() const noexcept { miss_at(ctl, version); }
 
@@ -169,6 +195,13 @@ namespace proxy_detail {
             if (room != XErrc::ok) [[unlikely]] {
                 if (Relayout && room == XErrc::capacity_exceeded)
                     room = core->relayout_for_room(static_cast<XBufferCore::size_type>(bytes));
+#if !XBUFFER_NO_EXCEPTIONS
+                // `bytes` bounds the need from above (a block may grow in
+                // place, or a free block fit): at the maximum the operation
+                // is tried as it is, and its exception, if it has no room,
+                // is the failure.
+                if (room == XErrc::capacity_exceeded) room = XErrc::ok;
+#endif
                 if (room != XErrc::ok) {
                     fail(room);
                     return false;
@@ -207,11 +240,14 @@ namespace proxy_detail {
     // ---- write hooks -------------------------------------------------------
     // A buffer that keeps a touch log (a touched_only sender) has every proxy
     // write touch what it wrote, so its next delta carries the change. The
-    // block's hooks byte says so; it shares the version's cache line, so a
-    // write without hooks costs one load and one branch. A hooked write
-    // takes an out-of-line path that touches the bytes the operation wrote
-    // (the allocator records its own: links, directory, header words).
-    XBUFFER_DETAIL_INLINE bool hooked(const Anchor& a) noexcept { return a.ctl->hooks != 0; }
+    // block's hooks word says so; a hooked write takes an out-of-line path
+    // that touches the bytes the operation wrote (the allocator records its
+    // own: links, directory, header words).
+    // A write must take its hooked path: the anchor was just synced, and its
+    // version is not the plain version. This is the compare sync made, so a
+    // write without hooks costs nothing more. (On an anchor not synced it
+    // may say true for nothing: every hooked path tests the hooks again.)
+    XBUFFER_DETAIL_INLINE bool hooked(const Anchor& a) noexcept { return a.ctl->plain_version != a.version; }
     // The buffer whose touch log records the anchor's writes, or null.
     XBUFFER_DETAIL_INLINE XBufferCore* touching(const Anchor& a) noexcept {
         return (a.ctl->hooks & detail::XCtl::hook_touch) ? a.ctl->core : nullptr;
@@ -262,19 +298,28 @@ namespace proxy_detail {
     // A write of a whole object that cannot move the payload, hooked.
     // (A transaction takes a path of its own, so a buffer that only keeps
     // a touch log runs the lean one.)
+    // A small trivially copyable value goes by value (in registers): a
+    // reference would make a caller's loop keep it in memory.
     template <class T>
-    XBUFFER_DETAIL_NOINLINE bool tx_store(Anchor a, T* p, const T& value) noexcept {
+    using arg_t = std::conditional_t<std::is_trivially_copyable_v<T> && sizeof(T) <= 2 * sizeof(void*), T, const T&>;
+    template <class T>
+    XBUFFER_DETAIL_NOINLINE bool tx_store(Anchor a, T* p, arg_t<T> value) noexcept {
         save_in_tx(a.ctl, p, sizeof(T));
         *p = value;
         return true;
     }
-    // (Hooked and no transaction: the hooks byte is hook_touch.)
+    // (Hooked, live, no transaction: the hooks word is hook_touch. The
+    // _in forms are for an out-of-line caller.)
     template <class T>
-    XBUFFER_DETAIL_NOINLINE bool hooked_store(Anchor a, T* p, const T& value) noexcept {
-        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] return tx_store(a, p, value);
+    XBUFFER_DETAIL_INLINE bool hooked_store_in(const Anchor& a, T* p, arg_t<T> value) noexcept {
+        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] return tx_store<T>(a.copy(), p, value);
         *p = value;
         detail::proxy_touch(*a.ctl->core, p, sizeof(T));
         return true;
+    }
+    template <class T>
+    XBUFFER_DETAIL_NOINLINE bool hooked_store(Anchor a, T* p, arg_t<T> value) noexcept {
+        return hooked_store_in<T>(a, p, value);
     }
     template <class T, class F>
     XBUFFER_DETAIL_NOINLINE bool tx_update(Anchor a, T* p, F& f) noexcept {
@@ -283,11 +328,15 @@ namespace proxy_detail {
         return true;
     }
     template <class T, class F>
-    XBUFFER_DETAIL_NOINLINE bool hooked_update(Anchor a, T* p, F& f) noexcept {
-        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] return tx_update(a, p, f);
+    XBUFFER_DETAIL_INLINE bool hooked_update_in(const Anchor& a, T* p, F& f) noexcept {
+        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] return tx_update(a.copy(), p, f);
         f(*p);
         detail::proxy_touch(*a.ctl->core, p, sizeof(T));
         return true;
+    }
+    template <class T, class F>
+    XBUFFER_DETAIL_NOINLINE bool hooked_update(Anchor a, T* p, F& f) noexcept {
+        return hooked_update_in(a, p, f);
     }
 
     // ---- paths: where the object is, given the payload base ----------------
@@ -344,6 +393,14 @@ namespace proxy_detail {
             return at;
         }
         XBUFFER_DETAIL_INLINE Anchor anchor(const Anchor& a) const noexcept { return a.copy(); }
+        // After find: a write must take its hooked path (find synced `a`).
+        XBUFFER_DETAIL_INLINE bool hooked(const Anchor& a) const noexcept { return proxy_detail::hooked(a); }
+        // The container for a write that needs nothing more, or null (see
+        // Anchor::write_base).
+        XBUFFER_DETAIL_INLINE T* write_find(const Anchor& a, const Path& path) const noexcept {
+            char* const base = a.write_base();
+            return base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+        }
         XBUFFER_DETAIL_INLINE void forget() noexcept {}
     };
     template <class T>
@@ -353,7 +410,12 @@ namespace proxy_detail {
 
         XBUFFER_DETAIL_INLINE T* find(Anchor& a, const RootPath& path, bool& absent) noexcept {
             absent = false;
-            if (a.ctl->version == version) [[likely]] {
+            if (a.ctl->plain_version == version) [[likely]] {
+                T* const p = at;
+                XBUFFER_DETAIL_ASSUME(p != nullptr);
+                return p;
+            }
+            if (a.ctl->version == version) {  // a hooked buffer
                 T* const p = at;
                 XBUFFER_DETAIL_ASSUME(p != nullptr);
                 return p;
@@ -370,6 +432,17 @@ namespace proxy_detail {
         // so a loop on this container carries one version, not two.)
         XBUFFER_DETAIL_INLINE Anchor anchor(const Anchor& a) const noexcept {
             return Anchor::make(a.ctl, version > a.version ? version : a.version);
+        }
+        // After find: a write must take its hooked path (the compare find
+        // made with this cache's version, which the compiler reuses).
+        XBUFFER_DETAIL_INLINE bool hooked(const Anchor& a) const noexcept { return a.ctl->plain_version != version; }
+        // The container for a write that needs nothing more (this cache's
+        // version is current and plain), or null.
+        XBUFFER_DETAIL_INLINE T* write_find(const Anchor& a, const RootPath&) const noexcept {
+            if (a.ctl->plain_version != version) [[unlikely]] return nullptr;
+            T* const p = at;
+            XBUFFER_DETAIL_ASSUME(p != nullptr);
+            return p;
         }
         // The out-of-line path may have moved the payload: resolve again.
         XBUFFER_DETAIL_INLINE void forget() noexcept {
@@ -546,6 +619,12 @@ namespace proxy_detail {
         }
         XBUFFER_DETAIL_INLINE const T* get_ptr() const noexcept {
             return const_cast<RefBase*>(this)->get_ptr();
+        }
+        // The object for a write that needs nothing more, or null (then
+        // the write's other path: see Anchor::write_base).
+        XBUFFER_DETAIL_INLINE T* write_ptr() const noexcept {
+            char* const base = a.write_base();
+            return base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
         }
 
         // Proxy present: names an object now.
@@ -768,13 +847,11 @@ public:
     // Write: false (and out_of_range / stale recorded) when the proxy
     // names nothing.
     XBUFFER_DETAIL_INLINE bool set(const T& value) noexcept {
-        if (T* p = Base::get_ptr()) [[likely]] {
-            if (proxy_detail::hooked(Base::a)) [[unlikely]] return proxy_detail::hooked_store(Base::a.copy(), p, value);
+        if (T* p = Base::write_ptr()) [[likely]] {
             *p = value;
             return true;
         }
-        miss();
-        return false;
+        return Base::a.take(set_other(Base::a.copy(), Base::path.copy(), value));
     }
     XBUFFER_DETAIL_INLINE XRef& operator=(const T& value) noexcept {
         set(value);
@@ -787,13 +864,11 @@ public:
     }
     template <class F>
     XBUFFER_DETAIL_INLINE bool update(F&& f) noexcept {
-        if (T* p = Base::get_ptr()) [[likely]] {
-            if (proxy_detail::hooked(Base::a)) [[unlikely]] return proxy_detail::hooked_update(Base::a.copy(), p, f);
+        if (T* p = Base::write_ptr()) [[likely]] {
             f(*p);
             return true;
         }
-        miss();
-        return false;
+        return Base::a.take(update_other(Base::a.copy(), Base::path.copy(), f));
     }
 #define XBUFFER_PROXY_COMPOUND(op)                                             \
     template <class U>                                                         \
@@ -814,6 +889,31 @@ public:
 
 private:
     XBUFFER_DETAIL_INLINE void miss() const noexcept { Base::a.miss(); }
+    using Wrote = proxy_detail::Anchor::Wrote;
+    // A write off its plain path: the payload moved (resync), a hook is
+    // on, or the proxy names nothing (miss recorded).
+    static XBUFFER_DETAIL_NOINLINE Wrote set_other(proxy_detail::Anchor a, Path path,
+                                                   proxy_detail::arg_t<T> value) noexcept {
+        T* const p = a.template at<T>(path);
+        if (!p) [[unlikely]] {
+            a.miss();
+            return {a.version, false};
+        }
+        if (proxy_detail::hooked(a)) return {a.version, proxy_detail::hooked_store_in<T>(a, p, value)};
+        *p = value;
+        return {a.version, true};
+    }
+    template <class F>
+    static XBUFFER_DETAIL_NOINLINE Wrote update_other(proxy_detail::Anchor a, Path path, F& f) noexcept {
+        T* const p = a.template at<T>(path);
+        if (!p) [[unlikely]] {
+            a.miss();
+            return {a.version, false};
+        }
+        if (proxy_detail::hooked(a)) return {a.version, proxy_detail::hooked_update_in(a, p, f)};
+        f(*p);
+        return {a.version, true};
+    }
 };
 
 // ---- records: members by member pointer or by name ------------------------
@@ -1106,8 +1206,8 @@ public:
                 Base::a.version = done.version;
                 return done.ok;
             }
-            if (fits(*p, std::size_t(p->size()) + value.size()) ||
-                Base::a.room(2u * (std::size_t(p->size()) + value.size()) + 24u)) [[likely]] {
+            const std::size_t total = std::size_t(p->size()) + value.size();
+            if (fits(*p, total) || Base::a.room(append_bytes(*p, total))) [[likely]] {
                 p->append(value);
                 return true;
             }
@@ -1138,6 +1238,12 @@ private:
     static XBUFFER_DETAIL_INLINE bool fits(const T& s, std::size_t n) noexcept {
         return n <= (s.is_inline() || s.data_delta == 0 ? std::size_t(XString::inline_max)
                                                          : std::size_t(s.capacity()));
+    }
+    // The most an append to n characters allocates: XString::append grows
+    // to n or twice the capacity, whichever is more (not twice n: a first
+    // long append near the maximum would be refused although it fits).
+    static XBUFFER_DETAIL_INLINE std::size_t append_bytes(const T& s, std::size_t n) noexcept {
+        return (std::max)(n, 2u * std::size_t(s.capacity())) + 24u;
     }
     // A view into this payload is rebased when the payload moves (by its
     // offset, which a relayout does not keep: such an assignment is not
@@ -1245,7 +1351,7 @@ private:
         const std::size_t n = at_end ? std::size_t(was.size) + value.size() : value.size();
         if constexpr (Tx) save_chars_tx(a.copy(), *p, at_end ? was.size : 0u, (std::max)(std::size_t(was.size), n) + 1u);
         bool ok = true;
-        if (fits(*p, n) || a.room(at_end ? 2u * n + 24u : n + 24u)) {
+        if (fits(*p, n) || a.room(at_end ? append_bytes(*p, n) : n + 24u)) {
             if (at_end) p->append(value);
             else p->assign(value);
         } else {
@@ -1270,8 +1376,8 @@ private:
         const auto op = [&](char* base) {
             if (T* p = reinterpret_cast<T*>(path.resolve(base))) p->append(rebase(src, base));
         };
-        const bool ok = src.inside ? a.run_allocating<false>(2u * total + 24u, op)
-                                   : a.run_allocating(2u * total + 24u, op);
+        const std::size_t bytes = append_bytes(*now, total);
+        const bool ok = src.inside ? a.run_allocating<false>(bytes, op) : a.run_allocating(bytes, op);
         return {a.version, ok};
     }
 };
@@ -1371,15 +1477,12 @@ public:
         return E{};
     }
     XBUFFER_DETAIL_INLINE bool set(std::uint32_t i, const E& value) noexcept requires plain {
-        T* v = Base::get_ptr();
+        T* v = Base::write_ptr();
         if (v && i < v->size_) [[likely]] {
-            E* const slot = fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta) + i;
-            if (proxy_detail::hooked(Base::a)) [[unlikely]] return proxy_detail::hooked_store(Base::a.copy(), slot, value);
-            *slot = value;
+            fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta)[i] = value;
             return true;
         }
-        Base::a.miss();
-        return false;
+        return Base::a.take(set_other(Base::a.copy(), Base::path.copy(), i, value));
     }
 
     iterator begin() const noexcept { return iterator(*this, 0); }
@@ -1390,10 +1493,23 @@ public:
     // by value and the full case is one out-of-line call, so its address is
     // never taken.
     XBUFFER_DETAIL_INLINE bool push_back(E value) noexcept requires plain {
+        if (T* const v = head_.write_find(Base::a, Base::path)) [[likely]] {
+            if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
+            if (csize_ < v->capacity_) [[likely]] {
+                fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta)[csize_] = value;
+                v->size_ = ++csize_;
+                return true;
+            }
+        }
+        return push_other(value);
+    }
+    // push_back off its plain path (no rejoin before the plain path's
+    // write): found again, then hooked, missing, or full.
+    XBUFFER_DETAIL_INLINE bool push_other(E value) noexcept requires plain {
         bool absent;
         T* const v = head_.find(Base::a, Base::path, absent);
         if (!v) [[unlikely]] return absent ? missing() : false;
-        if (proxy_detail::hooked(Base::a)) [[unlikely]] return take(push_hooked(head_.anchor(Base::a), Base::path.copy(), value));
+        if (head_.hooked(Base::a)) [[unlikely]] return take(push_hooked(head_.anchor(Base::a), Base::path.copy(), value));
         if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
         if (csize_ < v->capacity_) [[likely]] {
             fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta)[csize_] = value;
@@ -1427,13 +1543,26 @@ public:
     // Appends a value-initialized element and returns its proxy. Inside
     // the capacity this allocates nothing (an empty record owns no blocks).
     XBUFFER_DETAIL_INLINE element_ref emplace_back() noexcept {
+        if (T* const v = head_.write_find(Base::a, Base::path)) [[likely]] {
+            if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
+            if (csize_ < v->capacity_) [[likely]] {
+                v->size_ = csize_;
+                (void)v->emplace_back();
+                ++csize_;
+                return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
+            }
+        }
+        return emplace_other();
+    }
+    // emplace_back() off its plain path (see push_other).
+    XBUFFER_DETAIL_INLINE element_ref emplace_other() noexcept {
         bool absent;
         T* const v = head_.find(Base::a, Base::path, absent);
         if (!v) [[unlikely]] {
             if (absent) missing();
             return element_ref();
         }
-        if (proxy_detail::hooked(Base::a)) [[unlikely]] {
+        if (head_.hooked(Base::a)) [[unlikely]] {
             if (!take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()))) return element_ref();
         } else {
             if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
@@ -1457,11 +1586,9 @@ public:
     }
     void pop_back() noexcept {
         if (T* v = Base::get_ptr(); v && v->size_ != 0) {
-            const Hook hook = hook_of(v);
-            hook.save(Base::a, v, v->size_ - 1u, v->size_, false);
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] return pop_back_hooked(v);
             v->pop_back();
             csize_ = v->size_;
-            hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(csize_));
         }
     }
     void clear() noexcept {
@@ -1473,17 +1600,12 @@ public:
             hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(0));
         }
     }
-    bool reserve(std::uint32_t n) noexcept {
+    // (Growth out of line, by value: a loop's proxy stays in registers.)
+    XBUFFER_DETAIL_INLINE bool reserve(std::uint32_t n) noexcept {
         T* v = Base::get_ptr();
         if (!v) return missing();
         if (n <= v->capacity_) return true;
-        const Hook hook = hook_of(v);
-        hook.save(Base::a, v, 0, v->size_, true);
-        const bool ok = Base::a.run_allocating(std::size_t(n) * sizeof(E) + alignof(E) + 24u, [&](char* base) {
-            if (T* w = reinterpret_cast<T*>(Base::path.resolve(base))) w->reserve(n);
-        });
-        hook.done(Base::a.copy(), Base::path.copy(), ok, proxy_detail::Rewritten::none());
-        return ok;
+        return take(reserve_slow(Base::a.copy(), Base::path.copy(), n));
     }
     bool resize(std::uint32_t n) noexcept {
         T* v = Base::get_ptr();
@@ -1497,7 +1619,8 @@ public:
             return true;
         }
         hook.save(Base::a, v, v->size_, n, n > v->capacity_);
-        const bool ok = Base::a.run_allocating(std::size_t(n) * sizeof(E) * 2u + alignof(E) + 24u,
+        const std::size_t grown = (std::max)(std::size_t(n), 2u * std::size_t(v->capacity_));
+        const bool ok = Base::a.run_allocating(grown * sizeof(E) + alignof(E) + 24u,
                                                [&](char* base) {
             if (T* w = reinterpret_cast<T*>(Base::path.resolve(base))) w->resize(n);
         });
@@ -1675,9 +1798,18 @@ private:
             else proxy_detail::touches_lost(a);
         }
     };
+    // pop_back() with hooks (one test on the path without them).
+    XBUFFER_DETAIL_NOINLINE void pop_back_hooked(T* v) noexcept {
+        const Hook hook = hook_of(v);
+        hook.save(Base::a, v, v->size_ - 1u, v->size_, false);
+        v->pop_back();
+        csize_ = v->size_;
+        hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(csize_));
+    }
     static XBUFFER_DETAIL_INLINE Hook hook_at(const proxy_detail::Anchor& a, const T* v) noexcept {
-        const std::uint8_t hooks = a.ctl->hooks;
-        if (!hooks) [[likely]] return {};
+        if (!proxy_detail::hooked(a)) [[likely]] return {};
+        const std::uint16_t hooks = a.ctl->hooks;
+        if (!hooks) return {};
         if (hooks & detail::XCtl::hook_tx) [[unlikely]] return {false, true, {}};
         return {true, false, proxy_detail::shape_of(v, a.ctl->base)};
     }
@@ -1719,6 +1851,31 @@ private:
         (void)v->emplace_back();
         hook.done(a, path, true, proxy_detail::Rewritten::appended());
         return {a.version, v->size_, true};
+    }
+    // set(i, value) off its plain path (see XRef<value>::set_other).
+    static XBUFFER_DETAIL_NOINLINE proxy_detail::Anchor::Wrote set_other(proxy_detail::Anchor a, Path path, std::uint32_t i,
+                                                                         proxy_detail::arg_t<E> value) noexcept {
+        T* const v = a.template at<T>(path);
+        if (!v || i >= v->size_) [[unlikely]] {
+            a.miss();
+            return {a.version, false};
+        }
+        E* const slot = fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta) + i;
+        if (proxy_detail::hooked(a)) return {a.version, proxy_detail::hooked_store_in<E>(a, slot, value)};
+        *slot = value;
+        return {a.version, true};
+    }
+    static XBUFFER_DETAIL_NOINLINE Grow reserve_slow(proxy_detail::Anchor a, Path path, std::uint32_t n) noexcept {
+        T* const v = a.template at<T>(path);
+        if (!v) return {a.version, 0, false};
+        const Hook hook = hook_at(a, v);
+        hook.save(a, v, 0, v->size_, true);
+        const bool ok = a.run_allocating(std::size_t(n) * sizeof(E) + alignof(E) + 24u, [&](char* base) {
+            if (T* w = reinterpret_cast<T*>(path.resolve(base))) w->reserve(n);
+        });
+        hook.done(a.copy(), path.copy(), ok, proxy_detail::Rewritten::none());
+        const T* w = a.template at<const T>(path);
+        return {a.version, w ? w->size_ : char32_t(0), ok};
     }
     static XBUFFER_DETAIL_NOINLINE Grow push_slow(proxy_detail::Anchor a, Path path, E value) noexcept {
         T* v = a.template at<T>(path);
@@ -2036,7 +2193,7 @@ public:
             // (growth is rare) and the caller's values keep no address.
             const K k(key);
             const V value(std::forward<Args>(args)...);
-            if (proxy_detail::hooked(Base::a)) [[unlikely]] {
+            if (head_.hooked(Base::a)) [[unlikely]] {
                 const Inserted r = emplace_hooked_plain(head_.anchor(Base::a), Base::path.copy(), k, value);
                 Base::a.version = r.version;
                 head_.forget();

@@ -390,7 +390,7 @@ removes the checks: transactions and proxy touches work in every build.
 
 | Change (pull request) | Cost | What it buys |
 | --- | --- | --- |
-| Proxies touch what they write when the buffer keeps a touch log (#505) | Without a touch log: one load and one branch per proxy write. `XCtl` is `alignas(64)` with a hooks byte (+8 B per control block). Largest stage ratio against its parent: GCC 16 1.0034 (`reloc.hero.mid_insert.ord`), P2996 1.0113 (`formal.retire`) | A `touched_only` sender that wrote through proxies sent nothing, since proxy writes never reached the touch log. Now every proxy write is in the next delta, and a growth move keeps the log |
+| Proxies touch what they write when the buffer keeps a touch log (#505) | Without a touch log: one load and one branch per proxy write (until the default-path work below). `XCtl` is `alignas(64)` with a hooks byte (+8 B per control block). Largest stage ratio against its parent: GCC 16 1.0034 (`reloc.hero.mid_insert.ord`), P2996 1.0113 (`formal.retire`) | A `touched_only` sender that wrote through proxies sent nothing, since proxy writes never reached the touch log. Now every proxy write is in the next delta, and a growth move keeps the log |
 | Transaction checks with no transaction open (#506) | At most +0.8% Ir against #505 (`edit()`, proxies, proxies with a touch log); on the Apple M4 within run noise (3%). Largest stage ratio against its parent: GCC 16 1.0088, P2996 1.0168 (`reloc.hero.push_back_grow.ord`) | `transact(f)`: several proxy changes commit together or not at all |
 | Proxy growth in exception builds checks the room first (#500) | One append: 1,184 to 1,323 Ir (+11.7%) | No throw and catch inside the library on growth: 4 appends 55,384 to 2,588 Ir, 16 appends 348,021 to 9,915, 200 appends 2,836,905 to 118,213. No-exception builds: 1,369 to 1,394 (one append), 11,204 to 11,365 (16) |
 | A proxy at the maximum relayouts once before it fails (#500) | Only on a path that used to fail | Map churn through proxies at a 64 KiB maximum, 200,000 steps: 146,650 failures to 0 (21 relayouts) |
@@ -418,3 +418,49 @@ or pop, W3 eight appends of a 40-byte item then eight pops; objects of 0.25 KiB 
 | `transact` / `edit()` + hand touches, W2 | 1.17-1.25 | 1.22-1.29 | 1.06-1.27 |
 | `transact` / `edit()` + hand touches, W3 | 1.44-1.51 | 1.47-1.53 | 1.12-1.56 |
 | `transact` / proxies with touches (#505), W3 | 0.64-0.67 | 0.71-0.75 | 0.75-0.97 |
+
+**Default paths after a three-machine test (2026-12-18).** A test of `main` (`a1a4bd1`) against this
+branch (`a0133ce`) on two Windows x86-64 machines and a Linux x86-64 VM confirmed the large wins on
+growth (8.9 to 45 times with exceptions on: `main` throws and catches inside the library on every
+proxy growth) and found three problems. All three are fixed, together with work that brings the
+branch's default paths back to `main`'s instruction counts:
+
+1. A proxy append near the maximum was refused although it fit. The room check asked for twice the
+   new length plus 24 bytes (5,024 bytes for 2,500 appended to an empty string under a 4 KiB
+   maximum), while `XString` grows to the new length or twice its capacity (2,560 bytes). It now asks
+   for what the string grows to; with exceptions on, at the maximum the operation is tried as it is,
+   as on `main`. Appends of 2,500 to 3,600 bytes under a 4 KiB maximum now succeed in every build
+   (on `main` only with exceptions on and a 4,096-byte start).
+2. Integer writes through a proxy were slower. Every write loaded the control block's hooks byte
+   (#505), and with the hooked path joining the write, GCC could no longer keep the version check out
+   of a loop. Control blocks now carry a plain version (the version while no hook is on): a proxy
+   write compares only that, as a read does, and every other case (moved payload, touch log,
+   transaction, nothing named) goes out of line.
+3. Sixteen records appended with enough room were slower with exceptions on: the room check of #500
+   replaced `main`'s plain attempt, and #505 added its test. The plain write path and a one-compare
+   room check bring it back to `main`.
+
+| Through proxies | Cloud Ir, branch before / `main` | Cloud Ir, now / `main` | Apple M4, branch before / `main` | Apple M4, now / `main` |
+| --- | --- | --- | --- | --- |
+| 2,048 indexed int writes `v[i] = x` | 1.22-1.57 | 0.88-1.14 | 0.96-1.05 | 0.70-0.76 |
+| 2,048 `push_back` | 1.09-1.12 | 0.87-1.12 | 1.06-1.09 | 0.78-0.81 |
+| 2,048 `push_back` after `reserve` | 1.10-1.12 | 0.86-1.12 | 1.07 | 0.73 |
+| 16 records appended with room, exceptions on | 1.20-1.36 | 0.92-1.06 | 1.10-1.14 | 1.00-1.08 |
+| 16 records appended with room, exceptions off | 1.05-1.21 | 0.79-0.93 | 1.02-1.05 | 0.91-0.95 |
+
+Cloud Ir: GCC 16 `-O3` and `-O2`, GCC 13.3 and Clang 18 `-O2`, ranges over the compilers (the
+highest "now" values are GCC 16: `-O3` for indexed writes, where `main`'s loop has no version check
+at all, and `-O2` for `push_back`). Apple M4: Apple clang 21, `-O2` and `-O3`, exceptions on and
+off; the median over five rounds of each run's minimum time (records: 256 buffers timed at once).
+A record is `{int64, int32, XString}`, its string 31 bytes.
+
+Writes in a buffer that keeps a touch log or has a transaction open now take their out-of-line path:
+2 to 3% more instructions than before this work (step benchmark W1 to W3). A touch list that fills
+(25 runs) now joins runs that meet or nearly meet and stays usable instead of comparing the whole
+object: eight appends and eight pops per step cost 5.5 to 9.3% fewer instructions with `edit()` and
+hand touches or with proxies.
+
+`ir` and `p2996-ir` against `main` (`a1a4bd1`): every metric within 1.4% (GCC 16) and 0.9%
+(P2996); the largest is `family.delta.in_family` (4,320 to 4,380 Ir on GCC 16). Against the branch
+before (`a0133ce`): `slg.C.replace` and `slg.B.writeback` 0.961, `reloc.hero.push_back_grow` 0.97
+(P2996), nothing above 1.0008.

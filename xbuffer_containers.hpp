@@ -1521,7 +1521,7 @@ namespace xbuffer {
                     store_inline(rhs.data(), new_size);
                     return;
                 }
-                move_to_heap(bound_binding(), rhs.data(), new_size, new_size);
+                move_to_heap_inline(bound_binding(), rhs.data(), new_size, new_size);
                 return;
             }
             auto* old_data = data();
@@ -1684,7 +1684,8 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE void append_general(std::string_view rhs) {
             if (rhs.empty()) return;
             const std::size_t old_size = size();
-            XBUFFER_SOFT_PREFLIGHT(this, 2u * (old_size + rhs.size()) + 24u, );
+            // (The most reserve() below allocates.)
+            XBUFFER_SOFT_PREFLIGHT(this, (std::max)(old_size + rhs.size(), 2u * std::size_t(capacity())) + 24u, );
             if (rhs.size() >= XBufferCore::MAX_PAYLOAD - old_size) detail::throw_capacity_exceeded();
             const auto new_size = static_cast<std::uint32_t>(old_size + rhs.size());
             if (new_size <= inline_max && (is_inline() || data_delta == 0)) {
@@ -1712,8 +1713,14 @@ namespace xbuffer {
 
         // The head has no out-of-line storage (inline or null). src may alias
         // the inline bytes: it is copied before the head is rewritten.
-        void move_to_heap(const allocator_type& alloc, const char* src,
-                          std::uint32_t count, std::uint32_t new_cap) {
+        void move_to_heap(const allocator_type& alloc, const char* src, std::uint32_t count, std::uint32_t new_cap) {
+            move_to_heap_inline(alloc, src, count, new_cap);
+        }
+        // The same, inlined into assign_general (out of line itself): a call
+        // there cost a long assign about 20 instructions (GCC stopped
+        // inlining it once the allocator's hook paths grew).
+        XBUFFER_DETAIL_INLINE void move_to_heap_inline(const allocator_type& alloc, const char* src,
+                                                       std::uint32_t count, std::uint32_t new_cap) {
             auto* fresh = detail::begin_dynamic_array<char>(fixed_detail::allocate_first_chars(
                 alloc, static_cast<std::uint32_t>(new_cap + 1)), std::size_t(new_cap) + 1u);
             std::int32_t incoming_delta = 0;

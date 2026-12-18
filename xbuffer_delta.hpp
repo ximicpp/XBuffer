@@ -1471,8 +1471,11 @@ namespace xbuffer {
             std::vector<char> input;  // a small delta, copied with room past its end
             std::vector<DeltaBlockRef> blocks;
             std::vector<DeltaRunRef> runs;
-            // The used size of the last delta refused for the maximum
-            // (XReceiver on trusted links raises it and applies again).
+            // The delta the last general apply refused for the maximum and
+            // its used size (0: none; XReceiver on trusted links raises the
+            // maximum and applies the same delta again: the caller's bytes,
+            // valid during its call).
+            std::span<const std::byte> refused_delta;
             std::uint32_t refused_used = 0;
             void release() noexcept {
                 std::vector<char>().swap(undo);
@@ -1722,10 +1725,15 @@ namespace xbuffer {
                 if (DeltaThreadScratch* s = delta_thread_scratch()) return s->receive;
                 return c.own_scratch_;
             }
-            // The used size of the delta just refused for the maximum (0:
-            // none), taken once.
-            static std::size_t take_refused_used(XDeltaCursor& c) noexcept {
-                return std::exchange(receive_scratch(c).refused_used, 0u);
+            // The delta the call just made refused for the maximum and its
+            // used size (0: none), taken once.
+            struct RefusedDelta {
+                std::span<const std::byte> delta;
+                std::size_t used = 0;
+            };
+            static RefusedDelta take_refused(XDeltaCursor& c) noexcept {
+                DeltaReceiveScratch& s = receive_scratch(c);
+                return {s.refused_delta, std::exchange(s.refused_used, 0u)};
             }
             // Deltas up to delta_padded_max bytes are read from a copy with
             // delta_padding bytes of room (a whole block plus a word).
@@ -2471,7 +2479,7 @@ namespace xbuffer {
             // Whether the log's list holds every touch since period `since`
             // (only the current period came since, and it did not overflow).
             static bool listed_since(const DeltaTouchLog& log, std::uint32_t since) noexcept {
-                return since + 1u == log.now && !log.overflow;
+                return since + 1u == log.now && log.mode != DeltaTouchLog::mode_overflow;
             }
             // Whether the stamps hold every touch since period `since`.
             static bool stamped_since(const DeltaTouchLog& log, std::uint32_t since) noexcept {
@@ -2492,6 +2500,9 @@ namespace xbuffer {
                     core.sync_hooks();  // proxies touch what they write from now on
                 } else if (log->epoch != core.epoch() || log->lost) {
                     log->restart(core.epoch(), new_delta_stream());
+                    // (A move may have left the allocator's hooks byte
+                    // without the touch bit while the log was stale.)
+                    core.sync_hooks();
                 }
                 return log.get();
             }
@@ -4591,6 +4602,7 @@ namespace xbuffer {
                                                                 const XUntypedBuffer::MaximumCapacity& fresh) {
                 XBufferCore& core = xbuf;
                 const XGrowPolicy own = core.growth_policy();
+                receive_scratch(cursor).refused_used = 0;  // (as apply_general starts)
                 XBUFFER_ROLLBACK_BEGIN
                     XBUFFER_VTRY(core.create_receiver_storage(XWIRE_PAYLOAD_BEGIN, fresh));
                     XBUFFER_VTRY(apply_general<T, Admit>(xbuf, data, cursor));
@@ -4614,6 +4626,10 @@ namespace xbuffer {
                 // A small delta is read from a copy with room past its end, so
                 // that every block's bytes are scattered a word at a time.
                 DeltaReceiveScratch& scratch = receive_scratch(cursor);
+                // A refusal for the maximum names this call's delta (the
+                // caller's bytes); none is left from an earlier call.
+                const std::byte* const given = data.data();
+                scratch.refused_used = 0;
                 std::size_t room = 0;
                 if (data.size() <= delta_padded_max) {
                     XBUFFER_TRY {
@@ -4642,6 +4658,7 @@ namespace xbuffer {
                 // copy are allocated.
                 if (const std::size_t cap = core.maximum_capacity(); cap != 0 && parsed.header.used_bytes > cap)
                     [[unlikely]] {
+                    scratch.refused_delta = std::span<const std::byte>(given, data.size());
                     scratch.refused_used = parsed.header.used_bytes;
                     XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
                 }
