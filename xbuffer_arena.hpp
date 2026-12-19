@@ -1153,8 +1153,8 @@ namespace xbuffer {
                 return owner().allocate_block(block_size(bytes), alignment);
             }
 
-            // ptr is a live block of old_bytes. Only the tail block grows,
-            // within capacity; failure changes nothing.
+            // ptr is a live block of old_bytes. Stable storage may also
+            // extend into a free neighbour. Failure changes nothing.
             bool try_expand(void* ptr, std::uint32_t old_bytes, std::uint32_t new_bytes) {
                 return owner().try_expand_block(ptr, block_size(old_bytes), block_size(new_bytes));
             }
@@ -2375,6 +2375,68 @@ namespace xbuffer {
             return data + start;
         }
 
+    private:
+        // Stable has no implicit compact-and-retry. Look at the largest
+        // 32 size-class heads only: bounded work even for a deep stack of
+        // equal-sized holes. A missed neighbour just keeps its own entry.
+        template <class Word, class F>
+        static void stable_heads(Word* dir, F visit) noexcept {
+            const auto n = dir[0];
+            for (auto i = n; i && n - i < 32u; --i) {
+                auto* e = dir + 2u * i;
+                if (e[1] && !visit(e)) break;
+            }
+        }
+
+    public:
+        // Read-only credit for one allocation aligned to at most eight.
+        // Either the allocator splits a complete hole, or try_expand_block
+        // consumes the prefix immediately following this live block.
+        struct StableSpace {
+            std::uint32_t largest = 0;
+            std::uint32_t adjacent = 0;
+        };
+        XBUFFER_DETAIL_NOINLINE StableSpace stable_space(std::size_t end) const noexcept {
+            const auto* sm = arena();
+            if (!sm || !sm->free_bytes) return {};
+            const auto* dir = reinterpret_cast<const std::uint32_t*>(buffer_.data() + sm->free_dir);
+            StableSpace space;
+            stable_heads(dir, [&](const auto* e) {
+                if (!space.largest) space.largest = e[0];
+                if (e[1] == end) space.adjacent = e[0];
+                return end && !space.adjacent;
+            });
+            // The neighbour search is bounded. A whole-block replacement
+            // must still see the largest nonempty class, even after a long
+            // run of empty ones. As in inband_take, skip vacant entries
+            // without walking any free-block chains.
+            if (!space.largest) {
+                for (auto i = dir[0]; i; --i) {
+                    if (dir[2u * i + 1u]) {
+                        space.largest = dir[2u * i];
+                        break;
+                    }
+                }
+            }
+            return space;
+        }
+
+    private:
+        XBUFFER_DETAIL_NOINLINE bool stable_expand(std::uint32_t end, std::uint32_t extra) noexcept {
+            if (!extra) return true;
+            auto* dir = reinterpret_cast<std::uint32_t*>(buffer_.data() + arena()->free_dir);
+            bool found = false;
+            stable_heads(dir, [&](auto* e) {
+                if (e[0] < extra) return false;
+                if (e[1] != end) return true;
+                inband_split(e, extra);
+                found = true;
+                return false;
+            });
+            return found;
+        }
+
+    public:
         bool try_expand_block(void* ptr, std::uint32_t old_bytes, std::uint32_t new_bytes) {
             if (!ptr || buffer_.empty() || old_bytes == 0 || new_bytes == 0 ||
                 ((old_bytes | new_bytes) & 7u) != 0 || new_bytes > MAX_PAYLOAD) return false;
@@ -2382,7 +2444,11 @@ namespace xbuffer {
             const auto address = reinterpret_cast<std::uintptr_t>(ptr);
             if (address < base || address - base >= buffer_.size()) return false;
             const auto offset = static_cast<size_type>(address - base);
-            if (std::uint64_t(offset) + old_bytes != arena()->used_end) return false;
+            const auto end = std::uint64_t(offset) + old_bytes;
+            if (end != arena()->used_end)
+                return packed_.growth_policy == XGrowPolicy::Stable && end < arena()->used_end &&
+                       new_bytes >= old_bytes && arena()->free_bytes >= new_bytes - old_bytes &&
+                       stable_expand(static_cast<std::uint32_t>(end), new_bytes - old_bytes);
             if (new_bytes <= old_bytes) return true;
 #if defined(XBUFFER_STRESS_RELOCATE)
             // Stress mode: a Relocating buffer's container always regrows
@@ -2595,6 +2661,11 @@ namespace xbuffer {
         // One test of the hooks on the path without them; a touch log
         // records inline, as the take above.
         XBUFFER_DETAIL_INLINE void inband_retire_small(void* ptr, std::uint32_t bytes, std::uint32_t offset) noexcept {
+            if (packed_.growth_policy == XGrowPolicy::Stable && arena()->free_bytes) {
+                if (tx_) tx_save_free(offset, bytes);
+                zero_retired(ptr, bytes);
+                return stable_retire(offset, bytes);
+            }
             if (alloc_hooked()) [[unlikely]] {
                 if (tx_) [[unlikely]] return inband_retire_small_tx(ptr, bytes, offset);
                 zero_retired(ptr, bytes);
@@ -3167,6 +3238,26 @@ namespace xbuffer {
             return bump_block(bytes, alignment, allow_growth);
         }
 
+        // Coalesce on retirement only, never on a directory rebuild or
+        // split. Detaching a head only changes its link and the directory.
+        // The existing split/take hooks preserve rollback and touch marks.
+        void stable_retire(std::uint32_t offset, std::uint32_t bytes) noexcept {
+            char* const base = buffer_.data();
+            auto* dir = reinterpret_cast<std::uint32_t*>(base + arena()->free_dir);
+            if (touch_log_) inband_log(offset, bytes);
+            stable_heads(dir, [&](auto* e) {
+                const auto at = e[1], len = e[0];
+                if (at + len != offset && offset + bytes != at) return true;
+                if (tx_) tx_save_free(at, 4u);
+                inband_take_head(base, e, at, len);
+                if (touch_log_) inband_log(at, 4u);
+                offset = (std::min)(at, offset);
+                bytes += len;
+                return true;
+            });
+            inband_push_zeroed(offset, bytes, 4u);
+        }
+
         XBUFFER_DETAIL_NOINLINE void retire_block_general(void* ptr, std::uint32_t bytes) noexcept {
             if (!ptr || bytes == 0 || buffer_.empty()) return;
             const auto base = reinterpret_cast<std::uintptr_t>(buffer_.data());
@@ -3188,6 +3279,8 @@ namespace xbuffer {
                 if (touch_log_) [[unlikely]] inband_log(offset, static_cast<std::uint32_t>(cleared));
                 return;
             }
+            if (packed_.growth_policy == XGrowPolicy::Stable && arena()->free_bytes)
+                return stable_retire(offset, bytes);
             if (hooked) [[unlikely]] return inband_push_zeroed<true>(offset, bytes, bytes);
             inband_push_zeroed<false>(offset, bytes, bytes);
         }

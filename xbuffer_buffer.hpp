@@ -1981,6 +1981,10 @@ namespace xbuffer {
         template <bool Append, class Path>
         XBUFFER_DETAIL_NOINLINE bool fit_slow(XRef<XString, Path>& field, XString& s, std::string_view value,
                                               size_type total, size_type preferred) noexcept {
+            if (this->growth_policy() == XGrowPolicy::Stable) {
+                if constexpr (Append) return field.append(value);
+                else return field.assign(value);
+            }
             const auto free = this->maximum_capacity() - this->arena()->used_end;
             if (field.fits(s, total) || fixed_detail::growth_bytes(*this, s, preferred) <= free) {
                 if constexpr (Append) return field.append(value);

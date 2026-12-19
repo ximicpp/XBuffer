@@ -372,22 +372,21 @@ namespace xbuffer {
             return owner->allocate_block(block, alignof(char));
         }
 
-        // Grows a live block in place to new_bytes. Only a block ending at
-        // used_end can, so that is tested first: most regrowths after a
-        // reload are of other blocks and skip the owner lookup.
+        // Only a tail or a block next to reusable space can grow in place.
         inline bool try_expand_dynamic_bytes(const allocator_ref& alloc_ref,
                                              void* ptr, std::uint32_t old_bytes,
                                              std::uint32_t new_bytes,
                                              std::size_t alignment) {
             const auto* arena = alloc_ref.segment;
-            if (!arena || reinterpret_cast<std::uintptr_t>(ptr) - reinterpret_cast<std::uintptr_t>(arena) +
-                              block_bytes_of(old_bytes) != arena->used_end) return false;
-            if (!ptr || old_bytes == 0 || new_bytes == 0 || alignment == 0 ||
+            if (!arena || !ptr || old_bytes == 0 || new_bytes == 0 || alignment == 0 ||
                 (alignment & (alignment - 1)) != 0 || alignment > XBufferCore::MAX_PAYLOAD ||
                 reinterpret_cast<std::uintptr_t>(ptr) % alignment != 0 ||
                 new_bytes > XBufferCore::MAX_PAYLOAD - 8u) return false;
-            return XBufferCore::owner_from_arena(alloc_ref.segment).try_expand_block(
-                ptr, block_bytes_of(old_bytes), block_bytes_of(new_bytes));
+            const auto old = block_bytes_of(old_bytes), fresh = block_bytes_of(new_bytes);
+            if (fresh > old && fresh - old > arena->free_bytes &&
+                reinterpret_cast<std::uintptr_t>(ptr) - reinterpret_cast<std::uintptr_t>(arena) + old != arena->used_end)
+                return false;
+            return XBufferCore::owner_from_arena(arena).try_expand_block(ptr, old, fresh);
         }
 
         inline void retire_dynamic_bytes(const allocator_ref& alloc_ref,
@@ -490,23 +489,33 @@ namespace xbuffer {
             return array_bytes<E>(next_capacity<E>(capacity));
         }
 
-        // A single block the allocator will try to extend at the arena tail.
-        // A storage move preserves offsets. A relayout may change them, so
-        // credit the old block only when the request fits without one.
+        // Credit only storage a single allocation can use without relayout.
+        // No credit from holes for compound requests or alignment above 8.
         inline std::size_t block_growth_bytes(const XBufferCore& owner, const void* data,
                                               std::uint32_t old, std::uint32_t fresh) noexcept {
-            if (!data || !old) return fresh;
 #if defined(XBUFFER_STRESS_RELOCATE)
             if (owner.growth_policy() == XGrowPolicy::Relocating) return fresh;
 #endif
             const auto* arena = owner.arena();
-            const auto offset = reinterpret_cast<std::uintptr_t>(data) - reinterpret_cast<std::uintptr_t>(arena);
-            if (offset + old == arena->used_end && fresh - old <= owner.maximum_capacity() - arena->used_end)
+            const auto end = data ? reinterpret_cast<std::uintptr_t>(data) -
+                reinterpret_cast<std::uintptr_t>(arena) + old : 0;
+            // Tail expansion takes priority over a replacement, including
+            // when the VM must be prepared first.
+            if (end == arena->used_end && fresh - old <= owner.maximum_capacity() - arena->used_end)
                 return fresh - old;
+            if (owner.growth_policy() == XGrowPolicy::Stable) {
+                if (fresh == old) return 0;
+                if (arena->free_bytes) {
+                    const auto space = owner.stable_space(end);
+                    if (fresh <= space.largest || fresh - old <= space.adjacent) return 0;
+                }
+            }
             return fresh;
         }
 
         inline std::size_t growth_bytes(const XBufferCore& owner, const XString& s, std::size_t requested) noexcept;
+        inline std::size_t append_target(const XBufferCore& owner, const XString& s,
+                                         std::size_t total, std::size_t preferred) noexcept;
 
         template <class E>
         inline std::size_t growth_bytes(const XBufferCore& owner, const XVectorCore<E>& v,
@@ -517,7 +526,7 @@ namespace xbuffer {
                 return array_bytes<E>(requested);
             } else {
                 const auto fresh = block_bytes_of(static_cast<std::uint32_t>(requested * sizeof(E)));
-                if (!v.capacity()) return fresh;
+                if (!v.capacity()) return block_growth_bytes(owner, nullptr, 0, fresh);
                 return block_growth_bytes(owner, v.data(),
                     block_bytes_of(static_cast<std::uint32_t>(v.capacity() * sizeof(E))), fresh);
             }
@@ -1488,8 +1497,11 @@ namespace xbuffer {
             if (requested >= XBufferCore::MAX_PAYLOAD) detail::throw_capacity_exceeded();
             auto new_cap = static_cast<std::uint32_t>(requested);
             if (new_cap <= capacity()) return;
+            reserve_bound(bound_binding(), new_cap);
+        }
 
-            const auto alloc = bound_binding();
+    private:
+        void reserve_bound(allocator_type alloc, std::uint32_t new_cap) {
             if (is_inline()) {
                 const auto count = inline_size();
                 move_to_heap(alloc, inline_bytes(), count, new_cap);
@@ -1519,6 +1531,7 @@ namespace xbuffer {
             capacity_ = new_cap;
         }
 
+    public:
         XBUFFER_DETAIL_INLINE void assign(std::string_view rhs) {
             // An inline head, or a null one (as emplace_back() builds it),
             // takes a nonempty short value inline: the general path below
@@ -1640,9 +1653,8 @@ namespace xbuffer {
             return *this;
         }
 
-        // Appends rhs, which may view this string's own characters. Growth at
-        // least doubles the capacity, so a run of appends is amortized O(1)
-        // per character.
+        // rhs may view this string's own characters. Growth normally doubles
+        // capacity. Stable can reduce speculative slack under pressure.
         XString& append(std::string_view rhs) {
             const auto count = rhs.size();
             if (!is_inline() && count - 1u < std::size_t(capacity_ - size_)) [[likely]] {
@@ -1754,12 +1766,13 @@ namespace xbuffer {
                 reinterpret_cast<std::uintptr_t>(old_chars);
             const bool aliases = old_chars && offset < extent;
             const auto grown = std::max<std::uint64_t>(new_size, std::uint64_t(capacity()) * 2u);
-            reserve(static_cast<std::size_t>(std::min<std::uint64_t>(grown, XBufferCore::MAX_PAYLOAD - 1u)));
-#if XBUFFER_NO_EXCEPTIONS
-            // reserve performs the soft preflight once. On refusal the old
-            // head (possibly inline) still owns the original characters.
-            if (new_size > capacity()) return;
-#endif
+            auto target = static_cast<std::size_t>((std::min<std::uint64_t>)(grown, XBufferCore::MAX_PAYLOAD - 1u));
+            const auto alloc = binding();
+            if (auto* owner = XBufferCore::owner_from_arena_noexcept(alloc.segment))
+                target = fixed_detail::append_target(*owner, *this, new_size, target);
+            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::BlockRequest{target}, );
+            if (!alloc.segment) [[unlikely]] throw_unbound();
+            reserve_bound(alloc, static_cast<std::uint32_t>(target));
             auto* const chars = fixed_detail::resolve_rel32_live<char>(&data_delta, data_delta);
             std::memmove(chars + old_size, aliases ? chars + offset : rhs.data(), rhs.size());
             size_ = new_size;
@@ -1826,12 +1839,51 @@ namespace xbuffer {
     };
 
     namespace fixed_detail {
+        // Both the proxy and the container plan the same append. Under
+        // pressure, share slack in proportion to the current block and
+        // cap it at a single extent. Explicit reserve stays exact.
+        inline std::size_t append_target(const XBufferCore& owner, const XString& s,
+                                         std::size_t total, std::size_t preferred) noexcept {
+            if (owner.growth_policy() != XGrowPolicy::Stable) return preferred;
+            const auto* arena = owner.arena();
+            const auto limit = owner.maximum_capacity();
+            const auto live = arena->used_end - arena->free_bytes;
+            const auto old = s.owned_extent() ? block_bytes_of(s.capacity() + 1u) : 0u;
+            const auto end = old ? reinterpret_cast<std::uintptr_t>(s.data()) -
+                reinterpret_cast<std::uintptr_t>(arena) + old : 0;
+            if (live < limit / 4u && preferred + 8u <= limit - arena->used_end) {
+                // Skip one small replacement only when the extra space is
+                // already committed. Keep an adjacent doubling in place.
+                if (old && old <= 512u && end != arena->used_end) {
+                    // Include alignment slack, leaving the final byte for NUL.
+                    const auto fast = (std::min)(std::size_t(s.capacity() * 4u | 7u), limit / 256u);
+                    if (fast > preferred && owner.has_room(fast + 8u) &&
+                        (!arena->free_bytes || old + owner.stable_space(end).adjacent <= preferred))
+                        return fast;
+                }
+                return preferred;
+            }
+            if (total >= preferred) return preferred;
+            const auto tail = (limit - arena->used_end + (end == arena->used_end ? old : 0u)) & ~std::size_t(7);
+            const auto space = owner.stable_space(end);
+            auto bytes = (std::max)({tail, std::size_t(space.largest), std::size_t(old + space.adjacent)});
+            // Prefer extension, then a whole hole for small replacements.
+            // Preserve tail room for blocks less likely to fit a hole.
+            if (old && space.adjacent && old + space.adjacent > total)
+                bytes = old + space.adjacent;
+            else if (end != arena->used_end && space.largest > total && old < limit / 32u)
+                bytes = space.largest;
+            if (old && live * 2u > limit)
+                bytes = (std::min)(bytes, std::size_t(std::uint64_t(old) * limit / live) & ~std::size_t(7));
+            return bytes <= total ? total : (std::min)(preferred, bytes - 1u);
+        }
+
         // Both blocks include the final zero and round to eight bytes.
         inline std::size_t growth_bytes(const XBufferCore& owner, const XString& s, std::size_t requested) noexcept {
             if (requested <= s.capacity()) return 0;
             if (requested > XBufferCore::MAX_PAYLOAD - 9u) return XBufferCore::MAX_PAYLOAD + 1u;
             const auto fresh = block_bytes_of(static_cast<std::uint32_t>(requested + 1u));
-            if (s.is_inline() || s.data_delta == 0) return fresh;
+            if (s.is_inline() || s.data_delta == 0) return block_growth_bytes(owner, nullptr, 0, fresh);
             return block_growth_bytes(owner, s.data(), block_bytes_of(s.capacity() + 1u), fresh);
         }
 

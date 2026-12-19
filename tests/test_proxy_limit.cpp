@@ -20,6 +20,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +29,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace xo = xbuffer;
 
@@ -45,6 +47,12 @@ struct Player {
 };
 } // namespace pl
 namespace pl {
+struct Strings { xo::XVector<xo::XString> text; };
+struct Four {
+    std::uint32_t id{};
+    xo::XVector<std::uint32_t> values;
+    xo::XString a, b, c, d;
+};
 struct Ints {
     std::int64_t tag{};
     xo::XVector<std::int32_t> v;
@@ -53,6 +61,10 @@ struct Ints {
 XBUFFER_RECORD(pl::Item, id, count, note)
 XBUFFER_RECORD(pl::Player, gold, name, items, bag)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Player, "test.proxy_limit.Player")
+XBUFFER_RECORD(pl::Strings, text)
+XBUFFER_REGISTER_SCHEMA_NAME(pl::Strings, "test.proxy_limit.Strings")
+XBUFFER_RECORD(pl::Four, id, values, a, b, c, d)
+XBUFFER_REGISTER_SCHEMA_NAME(pl::Four, "test.proxy_limit.Four")
 XBUFFER_RECORD(pl::Ints, tag, v)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Ints, "test.proxy_limit.Ints")
 
@@ -366,6 +378,130 @@ void stable_lifetimes() {
     need(!old.valid() && fresh.valid() && fresh.items().size() == 0 && b.raw().data() == base, "stable: reset");
     need(b.edit([](Player& x) { x.name.assign(std::string(1200000, 'e')); }) &&
              b.raw().data() == base && fresh.name().size() == 1200000, "stable: pin growth");
+}
+
+// G7 pressure case. A growth may only disturb the target's character
+// array. Probe the exact refusal point as well as the committed prefix.
+void stable_interleaved() {
+    using Four = xo::XBuffer<pl::Four>;
+    auto b = Four::create(256, xo::stable(kMax));
+    auto replica = Four::create(256, xo::stable(kMax));
+    auto r = b.root();
+    decltype(r.a()) fields[] = {r.a(), r.b(), r.c(), r.d()};
+    const auto& p = b.plain_root();
+    const xo::XString* words[] = {&p.a, &p.b, &p.c, &p.d};
+    const auto* base = b.raw().data();
+    const auto epoch = b.raw().epoch();
+    const auto image = [](auto& x) { return std::string_view(x.raw().data(), x.raw().arena()->used_end); };
+    xo::XDeltaBaseline touched(17), whole(17);
+    xo::XDeltaCursor cursor;
+    xo::XDeltaOptions options;
+    options.touched_only = true;
+    const auto sync = [&] {
+        std::string dt, dw;
+        (void)b.save_delta_into(dt, touched, options);
+        (void)b.save_delta_into(dw, whole);
+        need(!dt.empty() && dt == dw, "stable: allocator touches match full delta");
+        need(replica.raw().try_apply_delta_verified<pl::Four>(dt, cursor).has_value() &&
+                 image(replica) == image(b), "stable: replica matches after merge/split");
+    };
+    std::string expected[4];
+    unsigned writes = 0, moved = 0;
+    for (; writes < kMax / 64; ++writes) {
+        const unsigned i = writes % 4;
+        const std::string part(64, char('a' + i));
+        const auto before = std::string(image(b));
+        const char* previous[] = {p.a.data(), p.b.data(), p.c.data(), p.d.data()};
+        const bool grows = words[i]->size() + part.size() > words[i]->capacity();
+        if (grows && writes >= 4) {
+            const auto status = b.transact([&](auto) {
+                (void)fields[i].append(part);
+                return false;
+            });
+            need(!status && b.ok() && image(b) == before, "stable: undo local growth byte for byte");
+        }
+        const bool ok = fields[i].append(part);
+        need(base == b.raw().data() && &p == &b.plain_root() && epoch == b.raw().epoch(),
+             "stable: growth moved base or relayouted");
+        if (!ok) {
+            need(b.error() == xo::XErrc::capacity_exceeded && image(b) == before, "stable: atomic refusal");
+            b.clear_error();
+            break;
+        }
+        if (!expected[i].empty() && words[i]->data() != previous[i]) ++moved;
+        expected[i] += part;
+        for (unsigned j = 0; j < 4; ++j) {
+            need(j == i || previous[j] == words[j]->data(), "stable: sibling moved");
+            need(words[j]->view() == expected[j], "stable: sibling contents");
+        }
+        if (grows || writes == 611) sync();
+        if (writes == 258) need(moved < 27, "stable: reduce first 259 local moves");
+    }
+    need(writes >= 612 && writes < kMax / 64 && b.ok(), "stable: bounded pressure target");
+    const auto wire = b.try_save_verified();
+    need(wire && Four::try_load(wire.value(), xo::stable(kMax)), "stable: valid fragmented image");
+}
+
+void stable_holes() {
+    using Four = xo::XBuffer<pl::Four>;
+    auto b = Four::create(4608, xo::stable(4608));
+    auto r = b.root();
+    const auto& p = b.plain_root();
+    need(r.a().assign(std::string(65, 'a')) && r.b().assign(std::string(1024, 'b')) &&
+             r.c().assign(std::string(96, 'c')), "stable: adjacent setup");
+    const auto* first = p.a.data();
+    const auto sibling = p.c.view();
+    // Same 72-byte block, no neighbour needed. The following live b
+    // prevents a tail expansion.
+    need(r.a().assign(std::string(71, 'a')) && p.a.data() == first, "stable: alignment slack");
+    need(r.b().append(std::string(128, 'd')), "stable: free right neighbour");
+    const auto end = b.raw().arena()->used_end;
+    const auto free = b.raw().free_block_bytes();
+    const auto source = p.a.view();
+    need(r.a().append(source) && p.a.data() == first && p.a.view() == std::string(142, 'a') &&
+             b.raw().arena()->used_end == end && b.raw().free_block_bytes() == free - 72 &&
+             p.c.data() == sibling.data() && sibling == std::string(96, 'c'), "stable: split right and self-append");
+    // Exhaust the tail. A first allocation can still use the split remainder.
+    const auto tail = b.maximum_capacity() - end;
+    need(tail > b.raw().free_block_bytes() && r.d().assign(std::string(tail - 1, 'e')), "stable: fill tail");
+    need(r.values().reserve(64) && b.raw().arena()->used_end == b.maximum_capacity(),
+         "stable: first vector in a hole");
+    auto v = r.values();
+    for (int i = 0; i != 128; ++i) need(v.push_back(i), "stable: vector into neighbour");
+    need(v.get(127) == 127 && v.get(1) == 1 && b.try_save_verified(), "stable: vector verified");
+}
+
+
+// Vacant size classes still have directory entries. Fill every large
+// hole except one, then grow a string when even one byte at the tail
+// would exceed the limit. Both exception modes must find that hole.
+void stable_vacant_classes() {
+    constexpr unsigned count = 64, limit = 512 * 1024;
+    auto b = xo::XBuffer<pl::Strings>::create(limit, xo::stable(limit));
+    auto v = b.root().text();
+    need(v.reserve(count * 4), "stable: reserve heads");
+    for (unsigned i = 0; i < count; ++i) {
+        need(v.emplace_back().assign(std::string(1023 + i * 8, 'v')), "stable: size class");
+        need(v.emplace_back().assign(std::string(32, 'g')), "stable: guard");
+    }
+    for (unsigned i = 0; i < count; ++i)
+        need(v[2 * i].assign(std::string(2048, 'r')), "stable: nonadjacent retirement");
+    std::vector<unsigned> blocks;
+    b.raw().for_each_free_block([&](auto h) {
+        if (h.bytes >= 1024) blocks.push_back(static_cast<unsigned>(h.bytes));
+    });
+    std::sort(blocks.begin(), blocks.end());
+    need(blocks.size() > 40, "stable: many sizes");
+    while (blocks.size() > 1) {
+        need(v.emplace_back().assign(std::string(blocks.back() - 1, 'u')), "stable: empty class");
+        blocks.pop_back();
+    }
+    const auto room = limit - b.raw().arena()->used_end;
+    need(room > 2048 && v.emplace_back().assign(std::string(room - 1, 'f')) &&
+             b.raw().arena()->used_end == limit, "stable: no tail for remaining class");
+    const std::string input(blocks.front() - 1, 'x');
+    auto last = v.emplace_back();
+    need(last.assign(input) && last.copy() == input && b.try_save_verified(), "stable: find lower occupied class");
 }
 
 void stable_limits() {
@@ -841,6 +977,9 @@ int main() {
     long_append();
     fitting_strings();
     stable_lifetimes();
+    stable_interleaved();
+    stable_holes();
+    stable_vacant_classes();
     stable_limits();
     stable_pool();
     stable_batches();

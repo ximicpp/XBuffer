@@ -1254,9 +1254,8 @@ private:
         return n <= (s.is_inline() || s.data_delta == 0 ? std::size_t(XString::inline_max)
                                                          : std::size_t(s.capacity()));
     }
-    // The most an append to n characters allocates: XString::append grows
-    // to n or twice the capacity, whichever is more (not twice n: a first
-    // long append near the maximum would be refused although it fits).
+    // Ordinary growth to n characters. Stable may spend more only if
+    // already committed, or less when a single extent is tight.
     static XBUFFER_DETAIL_INLINE std::size_t append_capacity(const T& s, std::size_t n) noexcept {
         return (std::max)(n, 2u * std::size_t(s.capacity()));
     }
@@ -1397,7 +1396,9 @@ private:
             return {a.version, false};
         }
         const std::size_t total = std::size_t(now->size()) + value.size();
-        const auto bytes = fixed_detail::growth_bytes(*a.ctl->core, *now, append_capacity(*now, total));
+        auto& owner = *a.ctl->core;
+        const auto target = fixed_detail::append_target(owner, *now, total, append_capacity(*now, total));
+        const auto bytes = fixed_detail::growth_bytes(owner, *now, target);
         if (a.room(bytes)) {
             now->append(value);
             return {a.version, true};
