@@ -310,6 +310,212 @@ void fitting_strings() {
     need(!b.append_fit(stale, "!") && b.error() == xo::XErrc::stale, "fit: stale proxy");
 }
 
+// A stable owner never moves to make room. The individual blocks in it
+// have their own lifetimes. Do not dereference an invalidated pointer.
+void stable_lifetimes() {
+    const auto cap = xo::stable(2 * 1024 * 1024);
+    auto b = Buffer::create(256, cap);
+    auto& p = b.plain_root();
+    auto* base = b.raw().data();
+    const auto epoch = b.raw().epoch();
+    auto r = b.root();
+    auto v = r.items();
+    auto elem = v.emplace_back();
+    elem.id() = 31;
+    auto note = elem.note();
+    need(note.assign(std::string(128, 'n')), "stable: nested string");
+    auto saved = p.items[0].note.view();
+    const auto old_element = reinterpret_cast<std::uintptr_t>(&p.items[0]);
+    auto name = r.name();
+    need(name.assign(std::string(256, 'a')), "stable: name");
+    const auto tail = p.name.data();
+    need(name.append(std::string(310000, 'b')) && tail == p.name.data() && b.raw().data() == base &&
+             &b.plain_root() == &p && reinterpret_cast<std::uintptr_t>(&p.items[0]) == old_element &&
+             saved == std::string(128, 'n') && saved.data() == p.items[0].note.data(), "stable: tail in place");
+    const auto unrelated = p.name.view();
+    need(v.reserve(1024) && reinterpret_cast<std::uintptr_t>(&p.items[0]) != old_element &&
+             elem.id().get() == 31 && note.copy() == std::string(128, 'n') &&
+             unrelated.data() == p.name.data() && unrelated[300000] == 'b', "stable: move only vector");
+    auto* item = &p.items[0];
+    need(note.append(unrelated.substr(1000, 5000)) && item == &p.items[0] &&
+             p.items[0].note.size() == 5128 && unrelated[5000] == 'b', "stable: move only note");
+    const auto before = image_of(b);
+    auto transient = v[1];
+    need(!transient.valid(), "stable: missing element");
+    auto st = b.transact([&](auto root) {
+        root.items().emplace_back().id() = 42;
+        need(transient.valid() && transient.id().get() == 42, "stable: new index");
+        need(root.items().reserve(4096) && root.name().append(std::string(345000, 'r')), "stable: tx move");
+        return false;
+    });
+    need(!st && st.code() == xo::XErrc::aborted && image_of(b) == before && elem.id().get() == 31 &&
+             !transient.valid() && b.raw().epoch() == epoch, "stable: rollback paths");
+    auto wire = b.save_verified();
+    auto copy = Buffer::load(wire, cap);
+    need(copy.growth_policy() == xo::XGrowPolicy::Stable && copy.clone().growth_policy() == copy.growth_policy(),
+         "stable: clone and load");
+    need(b.raw().try_reload_verified<Player>(wire).has_value() && b.raw().data() == base && !r.valid() &&
+             !note.valid() && !name.assign("old") && b.error() == xo::XErrc::stale, "stable: reload");
+    b.clear_error();
+    need(!note.append("old") && b.error() == xo::XErrc::stale, "stable: stale append");
+    b.clear_error();
+    need(!v.reserve(1) && b.error() == xo::XErrc::stale, "stable: stale reserve");
+    b.clear_error();
+    const auto old = b.root();
+    auto fresh = b.reset();
+    need(!old.valid() && fresh.valid() && fresh.items().size() == 0 && b.raw().data() == base, "stable: reset");
+    need(b.edit([](Player& x) { x.name.assign(std::string(1200000, 'e')); }) &&
+             b.raw().data() == base && fresh.name().size() == 1200000, "stable: pin growth");
+}
+
+void stable_limits() {
+    using xo::XErrc;
+    using xo::detail::VmOperation;
+    const auto cap = xo::stable(4096);
+    need(!Buffer::try_create(256, cap.with_storage(xo::XStorage::Movable)), "stable: incompatible request");
+    auto b = Buffer::create(256, cap);
+    const auto base = b.raw().data();
+    need(b.address_stable() && !b.grow(4097 - b.get_size()) && !b.set_maximum_capacity(8192) &&
+             b.maximum_capacity() == 4096, "stable: maximum");
+    b.set_growth_policy(xo::XGrowPolicy::Fitted);
+    need(b.error() == XErrc::invalid_argument && b.growth_policy() == xo::XGrowPolicy::Stable, "stable: fixed");
+    b.clear_error();
+    auto name = b.root().name();
+    need(name.assign(std::string(1800, 'x')), "stable: initial text");
+    auto note = b.root().items().emplace_back().note();
+    need(note.assign(std::string(1200, 'y')), "stable: second text");
+    const auto epoch = b.raw().epoch();
+    const auto image = image_of(b);
+    const std::string part(600, 'z');
+    need(!name.append(part) && b.error() == XErrc::capacity_exceeded && image == image_of(b),
+         "stable: no automatic relayout");
+    b.clear_error();
+    need(!b.append_fit(name, part) && b.error() == XErrc::capacity_exceeded && image == image_of(b) &&
+             b.raw().epoch() == epoch && b.raw().data() == base, "stable: no fit relayout");
+    b.clear_error();
+    need(name.assign("small") && b.relayout() && b.raw().epoch() != epoch && b.raw().data() == base &&
+             name.copy() == "small" && note.copy() == std::string(1200, 'y'), "stable: explicit relayout");
+    auto tail = Buffer::create(256, cap);
+    auto field = tail.root().name();
+    need(field.assign(std::string(2700, 'p')) && tail.append_fit(field, std::string(800, 'q')),
+         "stable: tight tail");
+
+    const auto large = xo::stable(2 * 1024 * 1024);
+    for (auto op : {VmOperation::Enable, VmOperation::Prepare}) {
+        auto x = Buffer::create(256, large);
+        auto s = x.root().name();
+        const auto old = image_of(x);
+        const auto length = x.get_size();
+        const auto start = x.raw().data();
+        const auto open = x.accessible_bytes();
+        const std::string text(2 * open, 't');
+        xo::detail::fail_next_vm_operation(op);
+        need(!s.assign(text) && x.error() == XErrc::out_of_storage && x.raw().data() == start &&
+                 x.get_size() == length && image_of(x) == old &&
+                 (op == VmOperation::Prepare || x.accessible_bytes() == open), "stable: failed growth");
+        x.clear_error();
+        need(s.assign(text) && x.raw().data() == start && s.copy() == text, "stable: retry");
+    }
+    xo::detail::fail_next_vm_operation(VmOperation::Reserve);
+    need(!Buffer::try_create(256, large), "stable: failed reserve");
+    xo::detail::clear_vm_failures();
+}
+
+void stable_pool() {
+    constexpr std::size_t mib = 1024 * 1024;
+    xo::XBufferPool pool({1, 3 * mib, mib, 2, 4 * mib});
+    const auto cap = xo::stable(2 * mib).with_pool(pool);
+    std::uintptr_t address = 0;
+    std::size_t page = 0;
+    const auto previous = [&] {
+        auto b = Buffer::create(256, cap);
+        page = b.accessible_bytes() + 64;
+        address = reinterpret_cast<std::uintptr_t>(b.raw().data());
+        auto name = b.root().name();
+        need(name.assign(std::string(500000, 's')), "stable: dirty");
+        return name;
+    }();
+    const auto idle = pool.stats();
+    need(idle.cached_blocks == 1 && idle.cached_accessible_bytes == 2 * page - 64 &&
+             idle.cached_mapped_bytes == 4 * mib && idle.misses == 1, "stable: idle trim");
+    {
+        auto b = Buffer::create(256, cap);
+        need(reinterpret_cast<std::uintptr_t>(b.raw().data()) == address && pool.stats().hits == 1 &&
+                 !previous.valid() && b.ok() && b.root().name().size() == 0, "stable: reuse");
+        need(b.grow(600000), "stable: re-enable");
+        for (auto i = used_of(b); i < b.get_size(); ++i)
+            if (b.raw().data()[i] != 0) fail("stable: dirty bytes leaked");
+        xo::detail::fail_next_vm_operation(xo::detail::VmOperation::Reclaim);
+    }
+    need(pool.stats().cached_blocks == 0 && pool.stats().cached_mapped_bytes == 0, "stable: trim failure");
+    xo::detail::clear_vm_failures();
+    xo::XBufferPool bounded({2, 8 * mib, mib, 1, 4 * mib});
+    {
+        auto one = Buffer::create(256, cap.with_pool(bounded));
+        auto two = Buffer::create(256, cap.with_pool(bounded));
+        need(one.raw().data() != two.raw().data(), "stable: independent owners");
+    }
+    need(bounded.stats().cached_blocks == 1, "stable: actual address budget");
+    bounded.clear();
+    need(bounded.stats().cached_mapped_bytes == 0, "stable: clear");
+}
+
+void stable_batches() {
+    constexpr std::size_t mib = 1024 * 1024;
+    xo::trim_stable_cache();
+    const auto cap = xo::stable(2 * mib);
+    const auto start = xo::stable_cache_stats();
+    auto previous = [&] {
+        auto b = Buffer::create(256, cap);
+        const auto address = b.raw().data();
+        const auto epoch = b.raw().epoch();
+        auto v = b.root().items();
+        unsigned grows = 0, pages = 0;
+        for (unsigned i = 0; i < 12000; ++i) {
+            const auto logical = b.get_size(), open = b.accessible_bytes();
+            auto item = v.emplace_back();
+            item.id() = static_cast<int>(i);
+            need(item.note().assign("a short out of line note"), "stable: record");
+            grows += logical != b.get_size();
+            pages += open != b.accessible_bytes();
+            need(used_of(b) <= b.get_size() && b.get_size() <= b.accessible_bytes() &&
+                     b.raw().data() == address && b.raw().epoch() == epoch, "stable: prefix");
+        }
+        need(grows <= 16 && pages <= grows && v[11999].id().get() == 11999, "stable: bounded batches");
+        return v;
+    }();
+#if XBUFFER_THREAD_CACHES
+    const auto idle = xo::stable_cache_stats();
+    need(idle.misses == start.misses + 1 && idle.cached_blocks == 1 &&
+             idle.cached_accessible_bytes < 65536, "stable: thread trim");
+    xo::detail::fail_next_vm_operation(xo::detail::VmOperation::Reserve);
+    need(!Buffer::try_create(256, cap) && xo::stable_cache_stats().cached_blocks == 1,
+         "stable: failed hit");
+#else
+    need(start.cached_blocks == 0 && xo::stable_cache_stats().cached_blocks == 0, "stable: no thread cache");
+#endif
+    {
+        auto b = Buffer::create(256, cap);
+        auto v = b.root().items();
+        need(!previous.valid() && !previous.reserve(32) && b.ok() && v.size() == 0, "stable: stale cache");
+#if XBUFFER_THREAD_CACHES
+        need(xo::stable_cache_stats().hits == start.hits + 1, "stable: thread hit");
+        need(b.grow(500000), "stable: repeat large");
+#endif
+    }
+#if XBUFFER_THREAD_CACHES
+    const auto hot = xo::stable_cache_stats();
+    need(hot.cached_accessible_bytes >= 500000 && hot.cached_accessible_bytes < mib, "stable: repeated demand");
+    {
+        auto b = Buffer::create(256, cap);
+        need(b.get_size() == 256 && b.accessible_bytes() == hot.cached_accessible_bytes, "stable: small hit");
+    }
+    need(xo::stable_cache_stats().cached_accessible_bytes < 65536, "stable: small return");
+#endif
+    xo::trim_stable_cache();
+    need(xo::stable_cache_stats().cached_blocks == 0, "stable: purge");
+}
+
 void interleaved_growth() {
     Buffer b = Buffer::create(kMax, xo::maximum_capacity(kMax));
     auto items = b.root().items();
@@ -634,6 +840,10 @@ int main() {
     refusals();
     long_append();
     fitting_strings();
+    stable_lifetimes();
+    stable_limits();
+    stable_pool();
+    stable_batches();
     interleaved_growth();
     string_boundary();
     vector_boundary();

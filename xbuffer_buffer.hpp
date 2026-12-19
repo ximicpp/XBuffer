@@ -1843,6 +1843,9 @@ namespace xbuffer {
     // .with_pool / .with_storage / .with_reserve.
     using MaximumCapacity = XBufferCore::MaximumCapacity;
     inline MaximumCapacity maximum_capacity(std::size_t bytes) noexcept { return XBufferCore::maximum_capacity(bytes); }
+    inline MaximumCapacity stable(std::size_t maximum = XBufferCore::DEFAULT_MAXIMUM_CAPACITY) noexcept {
+        return XBufferCore::stable(maximum);
+    }
     inline MaximumCapacity relocating(std::size_t maximum = XBufferCore::MAX_PAYLOAD) noexcept {
         return XBufferCore::relocating(maximum);
     }
@@ -1853,6 +1856,8 @@ namespace xbuffer {
     // (xbuffer_slot_storage.hpp).
     inline void trim_slot_storage() noexcept { XBufferCore::trim_slot_storage(); }
     inline XSlotStorageStats slot_storage_stats() noexcept { return XBufferCore::slot_storage_stats(); }
+    inline void trim_stable_cache() noexcept { detail::StableCache::clear(); }
+    inline XBufferPool::Stats stable_cache_stats() noexcept { return detail::StableCache::stats(); }
 
     // XBuffer<T>: the buffer of one root type, the one public buffer class
     // (docs/USER_GUIDE.md). Every member forwards to XUntypedBuffer (raw()),
@@ -1923,6 +1928,7 @@ namespace xbuffer {
         /// made resident and writable before a latency-critical period, no
         /// byte changed; USER_GUIDE section 9).
         using XUntypedBuffer::reserved_bytes;
+        using XUntypedBuffer::mapped_bytes;
         using XUntypedBuffer::accessible_bytes;
         using XUntypedBuffer::reclaim_tail_pages;
         using XUntypedBuffer::prefault;

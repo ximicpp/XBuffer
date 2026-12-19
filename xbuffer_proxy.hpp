@@ -175,6 +175,14 @@ namespace proxy_detail {
         }
         XBUFFER_DETAIL_INLINE void miss() const noexcept { miss_at(ctl, version); }
 
+        // Reads through an old proxy just give an empty result. An
+        // attempted write must also report stale to the surviving owner.
+        XBUFFER_DETAIL_INLINE char* sync_write() noexcept {
+            auto* base = sync();
+            if (!base) [[unlikely]] miss();
+            return base;
+        }
+
         // The allocating slow path: room for `bytes` more (the buffer may
         // move; at the maximum it is relayouted once first, see
         // XBufferCore::relayout_for_room), then `op(base)` with the new base.
@@ -183,7 +191,7 @@ namespace proxy_detail {
         // before the call, which a relayout would not keep.
         template <bool Relayout = true, class Op>
         bool run_allocating(std::size_t bytes, Op&& op) noexcept {
-            if (!sync()) return false;
+            if (!sync_write()) return false;
             if (ctl->sticky != XErrc::ok) return false;
             auto* core = ctl->core;
             if (!core) return false;
@@ -529,7 +537,7 @@ namespace proxy_detail {
     // cannot be had.
     template <class C, class Path>
     bool reserve_at(Anchor& a, const Path& path, std::size_t need) noexcept {
-        char* const base = a.sync();
+        char* const base = a.sync_write();
         if (!base) return false;
         const C* c = reinterpret_cast<const C*>(path.resolve(base));
         if (!c) {
@@ -673,7 +681,7 @@ namespace proxy_detail {
         };
         // Resolves, makes room, pins: the object, or null (nothing pinned).
         XBUFFER_DETAIL_NOINLINE T* batch_enter(std::size_t expected_growth) noexcept {
-            char* const base = a.sync();
+            char* const base = a.sync_write();
             if (!base || a.ctl->sticky != XErrc::ok) return nullptr;
             auto* core = a.ctl->core;
             if (!core || !path.resolve(base)) {
@@ -1285,7 +1293,7 @@ private:
         bool ok;
     };
     static XBUFFER_DETAIL_NOINLINE Done assign_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
-        char* const base0 = a.sync();
+        char* const base0 = a.sync_write();
         if (!base0) return {a.version, false};
         T* now = reinterpret_cast<T*>(path.resolve(base0));
         if (!now) {
@@ -1358,7 +1366,7 @@ private:
     template <bool Tx>
     static XBUFFER_DETAIL_INLINE Done write_with(proxy_detail::Anchor& a, const Path& path, std::string_view value,
                                                  bool at_end) noexcept {
-        char* const base0 = a.sync();
+        char* const base0 = a.sync_write();
         T* const p = base0 ? reinterpret_cast<T*>(path.resolve(base0)) : nullptr;
         if (!p) {
             if (base0) a.miss();
@@ -1381,7 +1389,7 @@ private:
         return {a.version, ok};
     }
     static XBUFFER_DETAIL_NOINLINE Done append_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
-        char* const base0 = a.sync();
+        char* const base0 = a.sync_write();
         if (!base0) return {a.version, false};
         T* now = reinterpret_cast<T*>(path.resolve(base0));
         if (!now) {
@@ -1717,7 +1725,7 @@ public:
 
     // Appends `values` (they may live in this buffer, even in this vector).
     XBUFFER_DETAIL_INLINE bool append(std::span<const E> values) noexcept requires plain {
-        char* const base = Base::a.sync();
+        char* const base = Base::a.sync_write();
         if (!base) [[unlikely]] return false;
         T* v = reinterpret_cast<T*>(Base::path.resolve(base));
         if (!v) [[unlikely]] return missing();
@@ -1745,7 +1753,7 @@ public:
     }
     // Appends `count` copies of `value`.
     bool append(std::uint32_t count, const E& value) noexcept requires plain {
-        char* const base = Base::a.sync();
+        char* const base = Base::a.sync_write();
         if (!base) [[unlikely]] return false;
         T* v = reinterpret_cast<T*>(Base::path.resolve(base));
         if (!v) [[unlikely]] return missing();
@@ -1773,7 +1781,7 @@ public:
     }
     // Replaces the elements with `values` (they may live in this buffer).
     bool assign(std::span<const E> values) noexcept requires plain {
-        char* const base = Base::a.sync();
+        char* const base = Base::a.sync_write();
         if (!base) [[unlikely]] return false;
         T* v = reinterpret_cast<T*>(Base::path.resolve(base));
         if (!v) [[unlikely]] return missing();
@@ -1952,7 +1960,7 @@ private:
     // A source inside the payload is copied out first: the payload may move.
     static XBUFFER_DETAIL_NOINLINE Grow fill_slow(proxy_detail::Anchor a, Path path, const E* src, std::size_t count,
                                                   E value, bool replace) noexcept requires plain {
-        char* const base0 = a.sync();
+        char* const base0 = a.sync_write();
         if (!base0) return {a.version, 0, false};
         T* v = reinterpret_cast<T*>(path.resolve(base0));
         if (!v) {
@@ -1997,7 +2005,7 @@ private:
                                                     proxy_detail::Rewritten rewritten =
                                                         proxy_detail::Rewritten::appended(),
                                                     std::size_t count = 1) noexcept {
-        char* const base0 = a.sync();
+        char* const base0 = a.sync_write();
         if (!base0) return {a.version, 0, false};
         T* v = reinterpret_cast<T*>(path.resolve(base0));
         if (!v) {
@@ -2504,7 +2512,7 @@ private:
     template <class Key, class... Args>
     static XBUFFER_DETAIL_NOINLINE Inserted emplace_slow(proxy_detail::Anchor a, Path path, const Key& key,
                                                          Args&&... args) noexcept {
-        char* const base0 = a.sync();
+        char* const base0 = a.sync_write();
         if (!base0) return {a.version, 0, false};
         T* m = reinterpret_cast<T*>(path.resolve(base0));
         if (!m) {
