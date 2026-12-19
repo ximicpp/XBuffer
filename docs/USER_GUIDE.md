@@ -330,6 +330,27 @@ at the arena tail the proxy can charge only the added bytes. A live block follow
 another allocation may require room for a complete replacement. Deep copies and other
 multi-block operations use conservative estimates. See the [growth benchmark](../bench/varlen/README.md).
 
+When a hard limit matters, use the typed buffer's `append_fit` or `assign_fit`
+with an `XString` proxy from that buffer. Use them for the write itself, before
+an ordinary operation has recorded a failure.
+
+```cpp
+auto name = player.root().name();
+if (!player.append_fit(name, fragment)) {
+    // Inspect player.error(). Earlier successful writes are still present.
+}
+```
+
+The usual allocation runs when it fits. At the limit, an append can use a
+smaller reservation at the tail. If a replacement block would not fit, the
+buffer can rebuild its live fields and the new text together, sharing spare
+space across non-inline strings. This can change capacities, offsets and
+the epoch. Reacquire plain references and views after a write. Relayout needs
+a temporary image and is disabled in a pin scope or on a delta replica.
+Use a transaction for all-or-nothing changes to several fields. Ordinary
+`append`, `+=` and `assign` retain their original rules. See the
+[capacity and timing comparisons](../bench/varlen/FIT.md).
+
 ### Storage limits and references
 
 - The default growth policy is `XGrowPolicy::Explicit`. An operation through a proxy (`root()`),
