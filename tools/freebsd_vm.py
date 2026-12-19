@@ -60,28 +60,72 @@ class Console:
         self.buffer = b""
         self.log = log
 
-    def expect(self, marker, timeout):
-        deadline = time.time() + timeout
-        while marker not in self.buffer:
-            if time.time() > deadline:
-                sys.exit(f"timed out waiting for {marker!r} on the console (see {self.log.name})")
-            self.sock.settimeout(max(0.1, deadline - time.time()))
-            try:
-                data = self.sock.recv(65536)
-            except socket.timeout:
-                continue
-            if not data:
-                sys.exit("the virtual machine closed its console")
-            self.log.write(data)
-            self.log.flush()
-            self.buffer += data
-        self.buffer = self.buffer[self.buffer.index(marker) + len(marker):]
+    def _read(self, deadline):
+        self.sock.settimeout(max(0.05, deadline - time.time()))
+        try:
+            data = self.sock.recv(65536)
+        except socket.timeout:
+            return
+        if not data:
+            sys.exit("the virtual machine closed its console")
+        self.log.write(data)
+        self.log.flush()
+        self.buffer += data
 
-    def type(self, text):
-        # The loader and getty drop characters sent faster than they echo.
-        for ch in text.encode():
-            self.sock.sendall(bytes([ch]))
-            time.sleep(0.05)
+    def expect(self, markers, timeout):
+        """Waits for the first of markers (bytes or a tuple of bytes); returns its index."""
+        if isinstance(markers, bytes):
+            markers = (markers,)
+        deadline = time.time() + timeout
+        while True:
+            found = [(self.buffer.find(m), k) for k, m in enumerate(markers) if m in self.buffer]
+            if found:
+                at, k = min(found)
+                self.buffer = self.buffer[at + len(markers[k]):]
+                return k
+            if time.time() > deadline:
+                sys.exit(f"timed out waiting for {markers!r} on the console (see {self.log.name})")
+            self._read(deadline)
+
+    def _echoed(self, ch, timeout):
+        deadline = time.time() + timeout
+        while ch not in self.buffer:
+            if time.time() > deadline:
+                return False
+            self._read(deadline)
+        self.buffer = self.buffer[self.buffer.index(ch) + 1:]
+        return True
+
+    def line(self, text, erase):
+        """Types text one character at a time, each after the last one's echo, then Enter.
+
+        The loader and getty drop characters sent faster than they echo (more so on a busy
+        host), so a character with no echo erases the line and it is typed again."""
+        data = text.encode()
+        for _ in range(5):
+            typed = 0
+            for ch in data:
+                self.sock.sendall(bytes([ch]))
+                if not self._echoed(bytes([ch]), 5):
+                    break
+                typed += 1
+            if typed == len(data):
+                self.sock.sendall(b"\r")
+                return
+            self.sock.sendall(erase * (typed + 2))
+            time.sleep(1)
+            self._read(time.time() + 0.5)
+            self.buffer = b""
+        sys.exit(f"could not type {text!r} on the console (see {self.log.name})")
+
+    def loader(self, command, done, timeout):
+        """Runs a boot loader command; retypes it when the loader did not take it."""
+        for _ in range(5):
+            self.line(command, b"\b")
+            if self.expect((b"unknown command", b"not found") + done, timeout) >= 2:
+                return
+            self.expect(b"OK ", 60)
+        sys.exit(f"the loader refused {command!r} (see {self.log.name})")
 
 
 def start(args):
@@ -123,23 +167,21 @@ def start(args):
         c = Console(console, log)
         # The image's loader prints to the serial port but boots the kernel on the video console.
         c.expect(b"Autoboot in", 300)
-        c.type("3")
+        c.sock.sendall(b"3")
         c.expect(b"OK ", 60)
-        c.type("set console=comconsole\r")
-        c.expect(b"OK ", 60)
-        c.type("boot\r")
-        c.expect(b"login:", 1800)
-        c.type("root\r")
+        c.loader("set console=comconsole", (b"OK ",), 60)
+        c.loader("boot", (b"login:",), 1800)
+        c.line("root", b"\x7f")
         c.expect(PROMPT, 120)
         # One short command per prompt: characters typed while the kernel prints (the 9p
         # driver attaching) can be lost.
         quoted = shlex.quote
-        c.type("kldload -n virtio_p9fs\r")
+        c.line("kldload -n virtio_p9fs", b"\x7f")
         c.expect(PROMPT, 120)
         for i, s in enumerate(shares):
-            c.type(f"mkdir -p {quoted(s)} && mount -t p9fs share{i} {quoted(s)}\r")
+            c.line(f"mkdir -p {quoted(s)} && mount -t p9fs share{i} {quoted(s)}", b"\x7f")
             c.expect(PROMPT, 120)
-        c.type(f"daemon -f /bin/sh {quoted(os.path.join(state, 'agent.sh'))} {quoted(spool)}\r")
+        c.line(f"daemon -f /bin/sh {quoted(os.path.join(state, 'agent.sh'))} {quoted(spool)}", b"\x7f")
         ready = os.path.join(spool, "agent.ready")
         deadline = time.time() + 300
         while not os.path.exists(ready):
