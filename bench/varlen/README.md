@@ -15,6 +15,10 @@ growth, capacity utilization and the cost of rebuilding the live image.
 [Stable VM growth](STABLE.md) separates logical growth, page activation,
 owner moves, local copies and reuse under several idle memory budgets.
 
+[G9 string write throughput](THROUGHPUT.md) explains and addresses the
+G8 short-append and record-building regressions while retaining this
+allocation policy.
+
 ## Follow-up on reserved scalar pushes
 
 The [three-way comparison](results/push.csv) uses the original `varlen.cpp`, the

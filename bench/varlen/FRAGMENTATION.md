@@ -70,6 +70,10 @@ tail room even for a viable single hole.
   trigger relocation. Neither policy changes automatic compaction on
   non-stable owners.
 
+[G9 string write throughput](THROUGHPUT.md) explains and addresses the
+G8 short-append and record-building regressions while retaining this
+allocation policy.
+
 ## Measurements
 
 The [grouped results](results/fragmentation.csv) and
