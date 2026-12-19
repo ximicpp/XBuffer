@@ -5,6 +5,10 @@ It also covers repeated edits, verified save/load and publishing deltas. It requ
 the C++20 field-list API. The two executables must use the same benchmark source,
 compiler, flags and exception mode.
 
+See [growth across the slot boundary](VM_GROWTH.md) for larger buffers, mixed
+note lengths and writes after in-place reload. That study uses a separate
+translation unit to keep these original timings comparable.
+
 ## Follow-up on reserved scalar pushes
 
 The [three-way comparison](results/push.csv) uses the original `varlen.cpp`, the

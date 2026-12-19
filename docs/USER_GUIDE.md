@@ -313,11 +313,15 @@ Earlier writes survive a later failure. Use `world.transact(...)` when the whole
 must succeed or roll back. Keep proxies across growth and reacquire plain views after
 a write that can change storage.
 
-For the default policy, an unpinned proxy can grow the logical size within a slot in
-steps of up to the current size or 4 KiB, whichever is smaller. A larger request gets
-the space it needs. Extra room stays within the current reservation and the hard limit.
-It affects `get_size()` and is excluded from the message. The initial size, slot class
-selection and explicit growth hints keep their existing rules.
+For the default policy, a proxy outside a pin scope can reuse space in the current
+slot or in already accessible VM pages. In a slot or fresh VM space, the usual
+step is the smaller of the current logical size and 4 KiB. In a previously used
+VM tail, the step starts at 256 bytes per epoch and doubles up to 4 KiB to limit
+clearing. A larger request gets the space it needs. No extra page or slot is
+requested for headroom. The logical size (`get_size()`) includes that headroom.
+The message excludes it. The hard limit, initial size, slot selection and
+explicit growth hints keep their existing rules. See the
+[VM growth measurements](../bench/varlen/VM_GROWTH.md).
 
 An assignment that needs a larger string block requests the new length plus the final
 zero, rounded up to eight bytes. An append can request twice the old character capacity.
