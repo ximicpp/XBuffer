@@ -1241,6 +1241,7 @@ public:
     }
 
 private:
+    template <typename> friend class XBuffer;
     static XBUFFER_DETAIL_INLINE bool fits(const T& s, std::size_t n) noexcept {
         return n <= (s.is_inline() || s.data_delta == 0 ? std::size_t(XString::inline_max)
                                                          : std::size_t(s.capacity()));

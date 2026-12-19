@@ -509,16 +509,23 @@ namespace detail {
                   offsetof(XVectorCore<int>, capacity_) == 8 && sizeof(XVectorCore<int>) == 12);
 
     // Measures the subtree of the source value `src`.
-    template <class U>
-    void compact_value(const U& src, CompactMeasure& w) noexcept;
+    struct FitMeasure : CompactMeasure {
+        std::uint32_t string_blocks = 0;
+    };
+    template <class U, class W>
+    void compact_value(const U& src, W& w) noexcept;
 
-    inline void compact_string(const XString& src, CompactMeasure& w) noexcept {
+    template <class W>
+    inline void compact_string(const XString& src, W& w) noexcept {
         const auto n = src.size();
-        if (n > XString::inline_max) w.block(std::size_t(n) + 1u);
+        if (n > XString::inline_max) {
+            if constexpr (std::is_same_v<W, FitMeasure>) ++w.string_blocks;
+            w.block(std::size_t(n) + 1u);
+        }
     }
 
-    template <class E>
-    void compact_vector(const XVectorCore<E>& src, CompactMeasure& w) noexcept {
+    template <class E, class W>
+    void compact_vector(const XVectorCore<E>& src, W& w) noexcept {
         const auto n = src.size_;
         if (n == 0) return;
         if (!w.block(std::size_t(compact_capacity<E>(n, w.slack_div)) * sizeof(E))) return;
@@ -528,16 +535,16 @@ namespace detail {
         }
     }
 
-    template <class U, std::size_t N>
-    void compact_member_at(const U& src, CompactMeasure& w) noexcept {
+    template <class U, std::size_t N, class W>
+    void compact_member_at(const U& src, W& w) noexcept {
         using member = schema::member_t<U, N>;
         using M = typename member::type;
         if constexpr (compact_has_heads<M>())
             compact_value(member::get(src), w);
     }
 
-    template <class U>
-    void compact_value(const U& src, CompactMeasure& w) noexcept {
+    template <class U, class W>
+    void compact_value(const U& src, W& w) noexcept {
         using C = std::remove_cv_t<U>;
         if constexpr (!compact_has_heads<C>()) {
             return;
@@ -704,6 +711,7 @@ namespace detail {
     // the header; heads hold offset differences, so they come out as in the payload.
     template <bool Plain>
     struct DirectWriter {
+        static constexpr bool plain = Plain;
         char* base;
         std::size_t cursor;
         std::size_t limit;
@@ -778,11 +786,11 @@ namespace detail {
         }
     }
 
-    template <class U, bool P>
-    void direct_value(const U& src, std::size_t at, DirectWriter<P>& w) noexcept;
+    template <class U, class W>
+    void direct_value(const U& src, std::size_t at, W& w) noexcept;
 
-    template <class U, std::size_t N, bool P>
-    void direct_member_at(const U& src, std::size_t at, DirectWriter<P>& w) noexcept {
+    template <class U, std::size_t N, class W>
+    void direct_member_at(const U& src, std::size_t at, W& w) noexcept {
         using member = schema::member_t<U, N>;
         using M = typename member::type;
         if constexpr (compact_has_heads<M>())
@@ -813,8 +821,42 @@ namespace detail {
         write_string_head(w.base, at, static_cast<std::int32_t>(data - at), n, n);
     }
 
-    template <class E, bool P>
-    XBUFFER_DETAIL_INLINE void direct_vector(const XVectorCore<E>& src, std::size_t at, DirectWriter<P>& w) noexcept {
+    // Fuse the new text into a compact image. Source and destination are
+    // disjoint, so even a view into a block that moves stays readable.
+    struct FitWriter : DirectWriter<true> {
+        const XString* target;
+        std::size_t prefix;
+        std::string_view value;
+        std::uint32_t bonus;
+        bool found = false;
+    };
+    inline void direct_string(const XString& src, std::size_t at, FitWriter& w) noexcept {
+        const bool replace = &src == w.target;
+        if (replace) w.found = true;
+        const auto first = replace ? src.view().substr(0, w.prefix) : src.view();
+        const auto last = replace ? w.value : std::string_view{};
+        const auto n = static_cast<std::uint32_t>(first.size() + last.size());
+        if (n <= XString::inline_max) {
+            if (!replace) return direct_string(src, at, static_cast<DirectWriter<true>&>(w));
+            char text[XString::inline_max]{};
+            if (!first.empty()) std::memcpy(text, first.data(), first.size());
+            if (!last.empty()) std::memcpy(text + first.size(), last.data(), last.size());
+            write_inline_string(w.base, at, text, n);
+            return;
+        }
+        const auto block = fixed_detail::block_bytes_of(n + 1u);
+        const auto bytes = block + w.bonus;
+        std::size_t data;
+        if (!w.take(bytes, data)) return;
+        char* dst = w.base + data;
+        if (!first.empty()) std::memcpy(dst, first.data(), first.size());
+        if (!last.empty()) std::memcpy(dst + first.size(), last.data(), last.size());
+        std::memset(dst + n, 0, bytes - n);
+        write_string_head(w.base, at, static_cast<std::int32_t>(data - at), n, bytes - 1);
+    }
+
+    template <class E, class W>
+    XBUFFER_DETAIL_INLINE void direct_vector(const XVectorCore<E>& src, std::size_t at, W& w) noexcept {
         const auto n = src.size_;
         if (n == 0) { write_container_head(w.base, at, 0, 0, 0); return; }
         const auto cap = w.template capacity_for<E>(n);
@@ -838,15 +880,15 @@ namespace detail {
                 std::memcpy(dst + words - 8u, &last, 8);
             }
         }
-        if constexpr (!P) direct_zero_words(dst + words, padded - words);
+        if constexpr (!W::plain) direct_zero_words(dst + words, padded - words);
         write_container_head(w.base, at, static_cast<std::int32_t>(data - at), n, cap);
         if constexpr (compact_has_heads<E>()) {
             for (std::uint32_t i = 0; i < n; ++i) direct_value(elements[i], data + std::size_t(i) * sizeof(E), w);
         }
     }
 
-    template <class U, bool P>
-    void direct_value(const U& src, std::size_t at, DirectWriter<P>& w) noexcept {
+    template <class U, class W>
+    void direct_value(const U& src, std::size_t at, W& w) noexcept {
         using C = std::remove_cv_t<U>;
         if constexpr (!compact_has_heads<C>()) {
             return;
@@ -879,6 +921,52 @@ namespace detail {
         const auto bytes = static_cast<std::uint32_t>(used);
         std::memcpy(out + offsetof(XWireHeader, used_bytes), &bytes, sizeof(bytes));
     }
+}
+
+template <class T>
+XErrc XBuffer<T>::rewrite_string(const XString& field, size_type prefix, std::string_view value) noexcept {
+    static_assert(detail::compact_direct_supported<T>());
+    if (this->pinned() || this->follows_delta()) return XErrc::capacity_exceeded;
+    if (!this->template root_is<T>()) return XErrc::no_root;
+    const auto& root = *detail::image_root<T>(*this);
+    const auto limit = this->maximum_capacity();
+    constexpr auto start = detail::compact_root_end<T>();
+    detail::FitMeasure measure{{start, limit, 0}};
+    detail::compact_value(root, measure);
+    if (measure.overflow) return XErrc::capacity_exceeded;
+    const auto block = [](size_type n) {
+        return n <= XString::inline_max ? size_type(0) : (n + 8u) & ~size_type(7);
+    };
+    const auto dense = measure.cursor - block(field.size()) + block(prefix + value.size());
+    if (dense > limit) return XErrc::capacity_exceeded;
+    // Equal shares prevent large, unchanged strings from claiming nearly
+    // all remaining space. Never move to a larger owner just for slack.
+    const auto room = (std::max)(dense, this->reservation_limit()) - dense;
+    const auto spare = (std::min)(room, dense / 4);
+    const auto count = measure.string_blocks + (field.size() <= XString::inline_max);
+    if (!count) return XErrc::invalid_argument;
+    const auto bonus = static_cast<std::uint32_t>(spare / count) & ~7u;
+    const auto bound = dense + count * bonus;
+    std::unique_ptr<char[]> image(new (std::nothrow) char[bound]);
+    if (!image) return XErrc::host_allocation_failed;
+    constexpr auto offset = sizeof(arena_header);
+    detail::FitWriter w{{image.get() + offset, start - offset, bound - offset, 0},
+                        &field, prefix, value, bonus};
+    std::memcpy(w.base, &root, sizeof(T));
+    std::memset(w.base + sizeof(T), 0, start - offset - sizeof(T));
+    detail::direct_value(root, 0, w);
+    if (w.overflow || !w.found) return XErrc::invalid_argument;
+    const auto size = offset + w.cursor;
+    auto header = *this->arena();
+    header.used_end = static_cast<std::uint32_t>(size);
+    header.free_dir = header.free_bytes = header.extent_count = 0;
+    std::memcpy(image.get(), &header, offset);
+    if (this->tx_log() && !this->tx_image()) return XErrc::host_allocation_failed;
+    if (size > this->get_size()) {
+        const auto room = this->make_room(size - this->arena()->used_end);
+        if (room != XErrc::ok) return room;
+    }
+    return this->relayout_in_place(image.get(), size) ? XErrc::ok : XErrc::out_of_storage;
 }
 
 namespace detail {

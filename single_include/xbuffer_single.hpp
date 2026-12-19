@@ -17180,6 +17180,7 @@ public:
     }
 
 private:
+    template <typename> friend class XBuffer;
     static XBUFFER_DETAIL_INLINE bool fits(const T& s, std::size_t n) noexcept {
         return n <= (s.is_inline() || s.data_delta == 0 ? std::size_t(XString::inline_max)
                                                          : std::size_t(s.capacity()));
@@ -20298,6 +20299,81 @@ namespace xbuffer {
         // buffer, fail-soft (xbuffer_proxy.hpp). With a field list its fields
         // have named accessors: buf.root().units().emplace_back().hp() = 5.
         XRef<T> root() noexcept { return XUntypedBuffer::ref<T>(); }
+
+        // Keep ordinary proxy semantics unless a string's requested block
+        // would exceed the maximum. Only then trade spare space for a fit.
+        template <class Path>
+        [[nodiscard]] bool append_fit(XRef<XString, Path> field, std::string_view value) noexcept {
+            return write_fit<true>(field, value);
+        }
+        template <class Path>
+        [[nodiscard]] bool assign_fit(XRef<XString, Path> field, std::string_view value) noexcept {
+            return write_fit<false>(field, value);
+        }
+
+    private:
+        template <bool Append, class Path>
+        XBUFFER_DETAIL_INLINE bool write_fit(XRef<XString, Path>& field, std::string_view value) noexcept {
+            if (!this->ok()) return false;
+            if (field.a.ctl->core != &this->raw()) {
+                this->record_error(XErrc::invalid_argument);
+                return false;
+            }
+            auto* s = field.get_ptr();
+            if (!s) {
+                field.a.miss();
+                return false;
+            }
+            const size_type prefix = Append ? s->size() : 0;
+            if (value.size() > this->maximum_capacity() - prefix) {
+                field.a.fail(XErrc::capacity_exceeded);
+                return false;
+            }
+            const auto total = prefix + value.size();
+            const auto preferred = Append ? field.append_capacity(*s, total) : total;
+            if (!proxy_detail::hooked(field.a) && (field.fits(*s, total) || this->has_room(preferred + 8u))) {
+                if constexpr (Append) s->append(value);
+                else s->assign(value);
+                return true;
+            }
+            return fit_slow<Append>(field, *s, value, total, preferred);
+        }
+
+        template <bool Append, class Path>
+        XBUFFER_DETAIL_NOINLINE bool fit_slow(XRef<XString, Path>& field, XString& s, std::string_view value,
+                                              size_type total, size_type preferred) noexcept {
+            const auto free = this->maximum_capacity() - this->arena()->used_end;
+            if (field.fits(s, total) || fixed_detail::growth_bytes(*this, s, preferred) <= free) {
+                if constexpr (Append) return field.append(value);
+                else return field.assign(value);
+            }
+            if constexpr (Append) {
+                // Only a live tail can grow without a replacement. Take
+                // half the remaining capacity, or enough for this write.
+                const auto block = fixed_detail::block_bytes_of(s.capacity() + 1u);
+                const auto bytes = fixed_detail::growth_bytes(*this, s, total);
+                const auto fresh = fixed_detail::block_bytes_of(static_cast<std::uint32_t>(total + 1u));
+                if (bytes < fresh && bytes <= free) {
+                    const auto ceiling = block + (free & ~size_type(7)) - 1u;
+                    const auto cap = (std::max)(total, s.capacity() + (ceiling - s.capacity()) / 2);
+                    const auto src = field.locate(field.a, value);
+                    const auto extra = fixed_detail::growth_bytes(*this, s, cap);
+                    return field.a.template run_allocating<false>(extra, [&](char* base) {
+                        auto* p = reinterpret_cast<XString*>(field.path.resolve(base));
+                        proxy_detail::save_value(field.a, *p);
+                        p->reserve(cap);
+                        if (p->capacity() >= total) p->append(field.rebase(src, base));
+                        proxy_detail::touch_value(field.a, *p);
+                    });
+                }
+            }
+            const auto status = rewrite_string(s, total - value.size(), value);
+            if (status != XErrc::ok) field.a.fail(status);
+            return status == XErrc::ok;
+        }
+        XErrc rewrite_string(const XString& field, size_type prefix, std::string_view value) noexcept;
+
+    public:
         /// A plain reference to the root with no protection: it dangles when
         /// the payload moves: on a movable slot or a Relocating buffer, a proxy
         /// operation or edit() entry that needs room, grow() past the
@@ -21542,16 +21618,23 @@ namespace detail {
                   offsetof(XVectorCore<int>, capacity_) == 8 && sizeof(XVectorCore<int>) == 12);
 
     // Measures the subtree of the source value `src`.
-    template <class U>
-    void compact_value(const U& src, CompactMeasure& w) noexcept;
+    struct FitMeasure : CompactMeasure {
+        std::uint32_t string_blocks = 0;
+    };
+    template <class U, class W>
+    void compact_value(const U& src, W& w) noexcept;
 
-    inline void compact_string(const XString& src, CompactMeasure& w) noexcept {
+    template <class W>
+    inline void compact_string(const XString& src, W& w) noexcept {
         const auto n = src.size();
-        if (n > XString::inline_max) w.block(std::size_t(n) + 1u);
+        if (n > XString::inline_max) {
+            if constexpr (std::is_same_v<W, FitMeasure>) ++w.string_blocks;
+            w.block(std::size_t(n) + 1u);
+        }
     }
 
-    template <class E>
-    void compact_vector(const XVectorCore<E>& src, CompactMeasure& w) noexcept {
+    template <class E, class W>
+    void compact_vector(const XVectorCore<E>& src, W& w) noexcept {
         const auto n = src.size_;
         if (n == 0) return;
         if (!w.block(std::size_t(compact_capacity<E>(n, w.slack_div)) * sizeof(E))) return;
@@ -21561,16 +21644,16 @@ namespace detail {
         }
     }
 
-    template <class U, std::size_t N>
-    void compact_member_at(const U& src, CompactMeasure& w) noexcept {
+    template <class U, std::size_t N, class W>
+    void compact_member_at(const U& src, W& w) noexcept {
         using member = schema::member_t<U, N>;
         using M = typename member::type;
         if constexpr (compact_has_heads<M>())
             compact_value(member::get(src), w);
     }
 
-    template <class U>
-    void compact_value(const U& src, CompactMeasure& w) noexcept {
+    template <class U, class W>
+    void compact_value(const U& src, W& w) noexcept {
         using C = std::remove_cv_t<U>;
         if constexpr (!compact_has_heads<C>()) {
             return;
@@ -21737,6 +21820,7 @@ namespace detail {
     // the header; heads hold offset differences, so they come out as in the payload.
     template <bool Plain>
     struct DirectWriter {
+        static constexpr bool plain = Plain;
         char* base;
         std::size_t cursor;
         std::size_t limit;
@@ -21811,11 +21895,11 @@ namespace detail {
         }
     }
 
-    template <class U, bool P>
-    void direct_value(const U& src, std::size_t at, DirectWriter<P>& w) noexcept;
+    template <class U, class W>
+    void direct_value(const U& src, std::size_t at, W& w) noexcept;
 
-    template <class U, std::size_t N, bool P>
-    void direct_member_at(const U& src, std::size_t at, DirectWriter<P>& w) noexcept {
+    template <class U, std::size_t N, class W>
+    void direct_member_at(const U& src, std::size_t at, W& w) noexcept {
         using member = schema::member_t<U, N>;
         using M = typename member::type;
         if constexpr (compact_has_heads<M>())
@@ -21846,8 +21930,42 @@ namespace detail {
         write_string_head(w.base, at, static_cast<std::int32_t>(data - at), n, n);
     }
 
-    template <class E, bool P>
-    XBUFFER_DETAIL_INLINE void direct_vector(const XVectorCore<E>& src, std::size_t at, DirectWriter<P>& w) noexcept {
+    // Fuse the new text into a compact image. Source and destination are
+    // disjoint, so even a view into a block that moves stays readable.
+    struct FitWriter : DirectWriter<true> {
+        const XString* target;
+        std::size_t prefix;
+        std::string_view value;
+        std::uint32_t bonus;
+        bool found = false;
+    };
+    inline void direct_string(const XString& src, std::size_t at, FitWriter& w) noexcept {
+        const bool replace = &src == w.target;
+        if (replace) w.found = true;
+        const auto first = replace ? src.view().substr(0, w.prefix) : src.view();
+        const auto last = replace ? w.value : std::string_view{};
+        const auto n = static_cast<std::uint32_t>(first.size() + last.size());
+        if (n <= XString::inline_max) {
+            if (!replace) return direct_string(src, at, static_cast<DirectWriter<true>&>(w));
+            char text[XString::inline_max]{};
+            if (!first.empty()) std::memcpy(text, first.data(), first.size());
+            if (!last.empty()) std::memcpy(text + first.size(), last.data(), last.size());
+            write_inline_string(w.base, at, text, n);
+            return;
+        }
+        const auto block = fixed_detail::block_bytes_of(n + 1u);
+        const auto bytes = block + w.bonus;
+        std::size_t data;
+        if (!w.take(bytes, data)) return;
+        char* dst = w.base + data;
+        if (!first.empty()) std::memcpy(dst, first.data(), first.size());
+        if (!last.empty()) std::memcpy(dst + first.size(), last.data(), last.size());
+        std::memset(dst + n, 0, bytes - n);
+        write_string_head(w.base, at, static_cast<std::int32_t>(data - at), n, bytes - 1);
+    }
+
+    template <class E, class W>
+    XBUFFER_DETAIL_INLINE void direct_vector(const XVectorCore<E>& src, std::size_t at, W& w) noexcept {
         const auto n = src.size_;
         if (n == 0) { write_container_head(w.base, at, 0, 0, 0); return; }
         const auto cap = w.template capacity_for<E>(n);
@@ -21871,15 +21989,15 @@ namespace detail {
                 std::memcpy(dst + words - 8u, &last, 8);
             }
         }
-        if constexpr (!P) direct_zero_words(dst + words, padded - words);
+        if constexpr (!W::plain) direct_zero_words(dst + words, padded - words);
         write_container_head(w.base, at, static_cast<std::int32_t>(data - at), n, cap);
         if constexpr (compact_has_heads<E>()) {
             for (std::uint32_t i = 0; i < n; ++i) direct_value(elements[i], data + std::size_t(i) * sizeof(E), w);
         }
     }
 
-    template <class U, bool P>
-    void direct_value(const U& src, std::size_t at, DirectWriter<P>& w) noexcept {
+    template <class U, class W>
+    void direct_value(const U& src, std::size_t at, W& w) noexcept {
         using C = std::remove_cv_t<U>;
         if constexpr (!compact_has_heads<C>()) {
             return;
@@ -21912,6 +22030,52 @@ namespace detail {
         const auto bytes = static_cast<std::uint32_t>(used);
         std::memcpy(out + offsetof(XWireHeader, used_bytes), &bytes, sizeof(bytes));
     }
+}
+
+template <class T>
+XErrc XBuffer<T>::rewrite_string(const XString& field, size_type prefix, std::string_view value) noexcept {
+    static_assert(detail::compact_direct_supported<T>());
+    if (this->pinned() || this->follows_delta()) return XErrc::capacity_exceeded;
+    if (!this->template root_is<T>()) return XErrc::no_root;
+    const auto& root = *detail::image_root<T>(*this);
+    const auto limit = this->maximum_capacity();
+    constexpr auto start = detail::compact_root_end<T>();
+    detail::FitMeasure measure{{start, limit, 0}};
+    detail::compact_value(root, measure);
+    if (measure.overflow) return XErrc::capacity_exceeded;
+    const auto block = [](size_type n) {
+        return n <= XString::inline_max ? size_type(0) : (n + 8u) & ~size_type(7);
+    };
+    const auto dense = measure.cursor - block(field.size()) + block(prefix + value.size());
+    if (dense > limit) return XErrc::capacity_exceeded;
+    // Equal shares prevent large, unchanged strings from claiming nearly
+    // all remaining space. Never move to a larger owner just for slack.
+    const auto room = (std::max)(dense, this->reservation_limit()) - dense;
+    const auto spare = (std::min)(room, dense / 4);
+    const auto count = measure.string_blocks + (field.size() <= XString::inline_max);
+    if (!count) return XErrc::invalid_argument;
+    const auto bonus = static_cast<std::uint32_t>(spare / count) & ~7u;
+    const auto bound = dense + count * bonus;
+    std::unique_ptr<char[]> image(new (std::nothrow) char[bound]);
+    if (!image) return XErrc::host_allocation_failed;
+    constexpr auto offset = sizeof(arena_header);
+    detail::FitWriter w{{image.get() + offset, start - offset, bound - offset, 0},
+                        &field, prefix, value, bonus};
+    std::memcpy(w.base, &root, sizeof(T));
+    std::memset(w.base + sizeof(T), 0, start - offset - sizeof(T));
+    detail::direct_value(root, 0, w);
+    if (w.overflow || !w.found) return XErrc::invalid_argument;
+    const auto size = offset + w.cursor;
+    auto header = *this->arena();
+    header.used_end = static_cast<std::uint32_t>(size);
+    header.free_dir = header.free_bytes = header.extent_count = 0;
+    std::memcpy(image.get(), &header, offset);
+    if (this->tx_log() && !this->tx_image()) return XErrc::host_allocation_failed;
+    if (size > this->get_size()) {
+        const auto room = this->make_room(size - this->arena()->used_end);
+        if (room != XErrc::ok) return room;
+    }
+    return this->relayout_in_place(image.get(), size) ? XErrc::ok : XErrc::out_of_storage;
 }
 
 namespace detail {

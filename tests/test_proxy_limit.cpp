@@ -228,6 +228,109 @@ void long_append() {
     }
 }
 
+// Opting into a fit trades spare capacity for space. The ordinary append
+// contract in long_append() above stays independent.
+void fitting_strings() {
+    const auto limit = xo::maximum_capacity(4096);
+    for (auto cap : {limit, limit.with_storage(xo::XStorage::Pinned),
+                     limit.with_growth(xo::XGrowPolicy::Automatic), xo::relocating(4096), xo::fitted(4096)}) {
+        auto b = Buffer::create(256, cap);
+        auto s = b.root().name();
+        const auto last = 4096 - used_of(b) - 1;
+        const std::string first(2500, 'a');
+        need(s.assign(first), "fit: first");
+        const auto part = b.plain_root().name.view().substr(100, 600);
+        need(b.append_fit(s, part) && s.copy() == first + first.substr(100, 600), "fit: tail alias");
+        need(b.append_fit(s, std::string(last - s.size(), 'b')) && used_of(b) == 4096,
+             "fit: last payload byte");
+        const auto saved = image_of(b);
+        need(!b.append_fit(s, "!") && b.error() == xo::XErrc::capacity_exceeded && image_of(b) == saved,
+             "fit: true exhaustion");
+        need(!b.assign_fit(s, "other") && image_of(b) == saved, "fit: sticky failure");
+    }
+
+    auto b = Buffer::create(4096, limit);
+    auto name = b.root().name();
+    need(name.assign(std::string(1800, 'x')), "fit: initial text");
+    auto item = b.root().items().emplace_back();
+    item.id() = 42;
+    auto note = item.note();
+    need(note.assign(std::string(1200, 'y')), "fit: nested text");
+    const auto before = image_of(b);
+    const auto epoch = b.raw().epoch();
+    const auto other = b.plain_root().items[0].note.view().substr(100, 600);
+    xo::detail::fail_next_vm_operation(xo::detail::VmOperation::Prepare);
+    need(!b.append_fit(name, other) && b.error() == xo::XErrc::out_of_storage &&
+             b.raw().epoch() == epoch && image_of(b) == before, "fit: failed install");
+    xo::detail::clear_vm_failures();
+    b.clear_error();
+    const auto status = b.transact([&](xo::XRef<Player> root) {
+        root.gold() = 55;
+        need(b.append_fit(name, other), "fit: transaction");
+        need(b.raw().epoch() != epoch && item.id().get() == 42, "fit: retained element");
+        return false;
+    });
+    need(!status && status.code() == xo::XErrc::aborted && image_of(b) == before && b.ok(),
+         "fit: rollback");
+    need(!b.edit([&](Player&) { (void)b.append_fit(name, std::string(600, 'z')); }) &&
+             b.error() == xo::XErrc::capacity_exceeded && image_of(b) == before, "fit: pin");
+    b.clear_error();
+
+    xo::XDeltaBaseline touched(17), full(17);
+    xo::XDeltaCursor cursor;
+    xo::XDeltaOptions options;
+    options.touched_only = true;
+    auto replica = Buffer::create(4096, limit);
+    const auto sync = [&] {
+        std::string d, ref;
+        (void)b.save_delta_into(d, touched, options);
+        (void)b.save_delta_into(ref, full);
+        need(!d.empty() && d == ref && replica.raw().try_apply_delta_verified<Player>(d, cursor).has_value() &&
+                 image_of(replica) == image_of(b), "fit: touched delta");
+    };
+    sync();
+    need(!replica.append_fit(replica.root().name(), std::string(600, 'z')) &&
+             replica.error() == xo::XErrc::capacity_exceeded && image_of(replica) == before, "fit: replica");
+    replica.clear_error();
+    const auto alias = b.plain_root().items[0].note.view().substr(100, 600);
+    need(b.append_fit(name, alias) && name.copy() == std::string(1800, 'x') + std::string(600, 'y') &&
+             note.copy() == std::string(1200, 'y'), "fit: source in another block");
+    sync();
+    const auto from_name = b.plain_root().name.view().substr(400, 1480);
+    need(b.assign_fit(note, from_name) && note.copy() == std::string(1400, 'x') + std::string(80, 'y') &&
+             item.id().get() == 42, "fit: nested assign");
+    sync();
+    auto wire = b.try_save_verified();
+    need(wire && Buffer::try_load(wire.value()).has_value(), "fit: verified round trip");
+    auto wrong = Buffer::create();
+    need(!wrong.append_fit(name, "!") && wrong.error() == xo::XErrc::invalid_argument && b.ok(),
+         "fit: wrong owner");
+    auto stale = b.root().name();
+    (void)b.reset();
+    need(!b.append_fit(stale, "!") && b.error() == xo::XErrc::stale, "fit: stale proxy");
+}
+
+void interleaved_growth() {
+    Buffer b = Buffer::create(kMax, xo::maximum_capacity(kMax));
+    auto items = b.root().items();
+    need(items.resize(4), "fit: items");
+    auto first = items[0].note();
+    auto second = items[1].note();
+    const std::string cold(27648, 'c');
+    need(items[2].note().assign(cold) && items[3].note().assign(cold), "fit: cold notes");
+    const auto limit = (kMax - used_of(b) - 16) / 64;
+    unsigned layouts = 0;
+    for (unsigned i = 0; i < limit; ++i) {
+        const auto epoch = b.raw().epoch();
+        need(b.append_fit(i % 2 ? second : first, std::string(64, i % 2 ? 'b' : 'a')), "fit: interleaved");
+        layouts += epoch != b.raw().epoch();
+        need(used_of(b) <= b.get_size() && b.get_size() <= kMax, "fit: bounds");
+    }
+    need(layouts < 16 && first.copy() == std::string(64 * ((limit + 1) / 2), 'a') &&
+             second.copy() == std::string(64 * (limit / 2), 'b') &&
+             items[2].note().copy() == cold && items[3].note().copy() == cold, "fit: skew or contents");
+}
+
 // A live tail block needs only its growth, including the final zero and
 // rounding. A fresh block of the same length would not fit.
 void string_boundary() {
@@ -530,6 +633,8 @@ int main() {
     }
     refusals();
     long_append();
+    fitting_strings();
+    interleaved_growth();
     string_boundary();
     vector_boundary();
     amortized_growth();
