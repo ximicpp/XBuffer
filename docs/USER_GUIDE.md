@@ -348,8 +348,8 @@ space across non-inline strings. This can change capacities, offsets and
 the epoch. Reacquire plain references and views after a write. Relayout needs
 a temporary image and is disabled in a pin scope, on a delta replica or
 with `stable(maximum)`.
-Use a transaction for all-or-nothing changes to several fields. Ordinary
-`append`, `+=` and `assign` retain their original rules. See the
+Use a transaction for all-or-nothing changes to several fields. On
+`stable(maximum)`, ordinary and fit writes use the same local growth rules. See the
 [capacity and timing comparisons](../bench/varlen/FIT.md).
 
 ### Fixed address with automatic growth (experimental)
@@ -373,9 +373,14 @@ choose `relayout()` and retry with freshly acquired views. A successful
 relayout that installed a new image invalidates every plain reference
 and view. Proxies re-resolve their paths.
 
-Each container still owns its own storage. Growing a tail block can
-avoid copying it. A reallocation invalidates references, iterators and
-views into that container, including elements of nested records. Treat
+Each container still owns its own storage. The stable allocator can join
+neighbouring free blocks and extend a string or vector into a free block
+on its right. A string append can skip a small reallocation when there is
+plenty of committed room, then reduce spare capacity as the arena fills.
+For skewed input with a predictable hot string, reserve that field in
+`edit` before populating its neighbours. See the [measurements and limits
+of local reuse](../bench/varlen/FRAGMENTATION.md). A reallocation
+invalidates references, iterators and views into that container, including elements of nested records. Treat
 string views as expired after mutation of their own string even when the
 character address happens to match. Reacquire plain references after
 rollback and all handles after replacement, reset or destruction. A
@@ -962,7 +967,7 @@ buffer that has gone cold reads its header and directory from memory.
 **Convention two: container slack is part of the payload.** Slack is sent with the wire like any
 other bytes, and bytes newly exposed by growth must be zeroed first (uninitialized bytes must never
 be sent). So the library does not reserve extra on your behalf: the first `assign` or copy
-assignment into an empty container allocates only the length (later growth doubles), and
+assignment into an empty container allocates only the length (later growth is usually geometric), and
 `save_compact` with `slack_div = 0` also makes capacity equal length. The cost is that when a
 received message is edited on the receiver, the first growth of a container must allocate, move the
 elements and zero the newly exposed part; every new message starts over.

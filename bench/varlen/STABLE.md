@@ -17,7 +17,7 @@ loading are separate operations.
 | Event | Plain references, pointers, iterators, views | Proxy |
 | --- | --- | --- |
 | Logical growth, opening pages | Root and live objects keep their addresses | Unchanged |
-| Tail expansion | The block may keep its address. Reacquire views of the mutated string | Path still resolves |
+| Tail or adjacent-hole expansion | The block may keep its address. Reacquire views of the mutated string | Path still resolves |
 | Local reallocation | Reacquire references into that container, descendants and views. Unrelated objects stay put | Resolves the current index/key |
 | Erase or insert | Follow the container rules for shifted elements and the past-the-end iterator | An index names a position, which can now have another value |
 | Exhaustion or VM failure during a proxy allocation | No automatic relayout. Rejected allocation preserves the live value. A prepare failure can leave extra pages open | Check the first error, clear it before retry |
@@ -28,8 +28,9 @@ loading are separate operations.
 
 The failure boundary is one allocation. Use a proxy transaction for
 multi-write atomicity. The `stable` policy never compacts on behalf of
-a proxy, even for `append_fit`. The fit API still uses remaining tail
-space. In a fragmented arena the new block and the old block can both
+a proxy, even for `append_fit`. Ordinary string appends and fit writes
+share the [local growth policy](FRAGMENTATION.md). In a fragmented
+arena the new block and the old block can both
 be needed for a local move. If that fails the caller chooses whether
 to clear the error, explicitly compact, reacquire views and retry. The
 [fit API on ordinary storage](FIT.md) makes a different tradeoff.
