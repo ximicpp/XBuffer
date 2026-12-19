@@ -12,6 +12,9 @@ translation unit to keep these original timings comparable.
 [Writing near a hard limit](FIT.md) covers optional string writes, interleaved
 growth, capacity utilization and the cost of rebuilding the live image.
 
+[Stable VM growth](STABLE.md) separates logical growth, page activation,
+owner moves, local copies and reuse under several idle memory budgets.
+
 ## Follow-up on reserved scalar pushes
 
 The [three-way comparison](results/push.csv) uses the original `varlen.cpp`, the
