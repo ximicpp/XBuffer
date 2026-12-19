@@ -9196,6 +9196,8 @@ namespace xbuffer {
         }
 
         inline std::size_t growth_bytes(const XBufferCore& owner, const XString& s, std::size_t requested) noexcept;
+        XBUFFER_DETAIL_INLINE void publish_first_chars(XString& s, void* raw, const char* src,
+                                                       std::uint32_t count, std::uint32_t cap) noexcept;
         inline std::size_t append_target(const XBufferCore& owner, const XString& s,
                                          std::size_t total, std::size_t preferred) noexcept;
 
@@ -10337,7 +10339,9 @@ namespace xbuffer {
 
         // rhs may view this string's own characters. Growth normally doubles
         // capacity. Stable can reduce speculative slack under pressure.
-        XString& append(std::string_view rhs) {
+        // Inline the spare-capacity copy into the proxy. Growth stays
+        // out of line so the common case has no extra forwarding call.
+        XBUFFER_DETAIL_INLINE XString& append(std::string_view rhs) {
             const auto count = rhs.size();
             if (!is_inline() && count - 1u < std::size_t(capacity_ - size_)) [[likely]] {
                 // Nonempty and fits the out-of-line block (capacity_ != 0
@@ -10471,21 +10475,8 @@ namespace xbuffer {
         // inlining it once the allocator's hook paths grew).
         XBUFFER_DETAIL_INLINE void move_to_heap_inline(const allocator_type& alloc, const char* src,
                                                        std::uint32_t count, std::uint32_t new_cap) {
-            auto* fresh = detail::begin_dynamic_array<char>(fixed_detail::allocate_first_chars(
-                alloc, static_cast<std::uint32_t>(new_cap + 1)), std::size_t(new_cap) + 1u);
-            std::int32_t incoming_delta = 0;
-            XBUFFER_TRY {
-                fixed_detail::set_rel32_in_payload(incoming_delta, &data_delta, fresh);
-            } XBUFFER_CATCH(...) {
-                fixed_detail::retire_dynamic_bytes(
-                    alloc, fresh, static_cast<std::uint32_t>(new_cap + 1));
-                XBUFFER_RETHROW;
-            }
-            if (count != 0) std::memmove(fresh, src, count);
-            fresh[count] = '\0';
-            data_delta = incoming_delta;
-            size_ = count;
-            capacity_ = new_cap;
+            void* const raw = fixed_detail::allocate_first_chars(alloc, new_cap + 1u);
+            fixed_detail::publish_first_chars(*this, raw, src, count, new_cap);
         }
 
         XBUFFER_DETAIL_NOINLINE void release_live() noexcept {
@@ -10521,6 +10512,18 @@ namespace xbuffer {
     };
 
     namespace fixed_detail {
+        // Fresh storage and head are in the same payload (rel32 cannot fail).
+        // Consume any aliased inline source before publishing the new head.
+        XBUFFER_DETAIL_INLINE void publish_first_chars(XString& s, void* raw, const char* src,
+                                                       std::uint32_t count, std::uint32_t cap) noexcept {
+            auto* fresh = detail::begin_dynamic_array<char>(raw, std::size_t(cap) + 1u);
+            if (count != 0) std::memmove(fresh, src, count);
+            fresh[count] = '\0';
+            set_rel32_in_payload(s.data_delta, &s.data_delta, fresh);
+            s.size_ = count;
+            s.capacity_ = cap;
+        }
+
         // Both the proxy and the container plan the same append. Under
         // pressure, share slack in proportion to the current block and
         // cap it at a single extent. Explicit reserve stays exact.
@@ -17361,6 +17364,23 @@ public:
 };
 
 // ---- XString -----------------------------------------------------------------
+namespace proxy_detail {
+    // A live, unhooked head needs its first small block. Stable can take
+    // a hole even with no logical tail left. Use the known owner for one
+    // allocation attempt, without duplicating the allocator at each call
+    // site. A miss leaves the image unchanged for normal growth preflight.
+    XBUFFER_DETAIL_NOINLINE inline bool try_first_chars(const Anchor& a, XString& s,
+                                                        std::string_view value) noexcept {
+        auto& owner = *a.ctl->core;
+        if (a.ctl->sticky != XErrc::ok || owner.growth_policy() != XGrowPolicy::Stable) return false;
+        const auto n = static_cast<std::uint32_t>(value.size());
+        void* raw = owner.try_allocate_small(fixed_detail::block_bytes_of(n + 1u));
+        if (!raw) return false;
+        fixed_detail::publish_first_chars(s, raw, value.data(), n, n);
+        return true;
+    }
+} // namespace proxy_detail
+
 template <class T, class Path>
 class XRef<T, Path, proxy_detail::Kind::string> : public proxy_detail::RefBase<T, Path> {
     using Base = proxy_detail::RefBase<T, Path>;
@@ -17405,6 +17425,8 @@ public:
                 Base::a.version = done.version;
                 return done.ok;
             }
+            if (value.size() > T::inline_max && value.size() < XBufferCore::small_block_max &&
+                (p->is_inline() || p->data_delta == 0) && proxy_detail::try_first_chars(Base::a, *p, value)) return true;
             if (fits(*p, value.size()) || Base::a.room(value.size() + 8u)) [[likely]] {
                 p->assign(value);
                 return true;

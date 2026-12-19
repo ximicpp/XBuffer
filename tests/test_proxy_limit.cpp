@@ -504,6 +504,50 @@ void stable_vacant_classes() {
     need(last.assign(input) && last.copy() == input && b.try_save_verified(), "stable: find lower occupied class");
 }
 
+// The logical tail is full, but a retired block can serve new nested
+// strings. A failed write must not consume it. Exercise both allocation
+// paths with a source in the same buffer and a previously inline head.
+void stable_first_chars() {
+    constexpr unsigned limit = 16384;
+    auto b = xo::XBuffer<pl::Strings>::create(limit, xo::stable(limit));
+    auto v = b.root().text();
+    need(v.reserve(6), "stable: reserve string heads");
+    auto old = v.emplace_back();
+    auto guard = v.emplace_back();
+    auto note = v.emplace_back();
+    auto last = v.emplace_back();
+    need(old.assign(std::string(1023, 'o')) && guard.assign(std::string(64, 'g')) &&
+             note.assign("inline") && old.assign(std::string(2048, 'n')), "stable: retire first block");
+    const auto space = b.raw().free_block_bytes();
+    const auto tail = limit - b.raw().arena()->used_end;
+    need(space > 72 && tail > space && v.emplace_back().assign(std::string(tail - 1, 'p')) &&
+             b.raw().arena()->used_end == limit, "stable: no space at tail");
+    const auto* base = b.raw().data();
+    const auto epoch = b.raw().epoch();
+    const auto& text = b.plain_root().text;
+    const auto source = text[1].view();
+    const auto image = [&] { return std::string_view(b.raw().data(), limit); };
+    const std::string before(image());
+    need(!last.assign(std::string(4096, 'x')) && b.error() == xo::XErrc::capacity_exceeded &&
+             !note.assign(source) && image() == before, "stable: failure preserves hole");
+    b.clear_error();
+    const auto status = b.transact([&](auto) {
+        need(note.assign(source) && text[2].view() == source, "stable: transaction consumes hole");
+        return false;
+    });
+    need(!status && b.ok() && image() == before, "stable: undo first allocation");
+    need(note.assign(source) && text[2].view() == source && text[2].capacity() == 64 &&
+             text[2].data()[64] == '\0' && b.raw().free_block_bytes() == space - 72,
+         "stable: split without growing");
+    const auto* chars = text[2].data();
+    need(note.assign(source.substr(0, 32)) && note.append(text[2].view()) && text[2].data() == chars &&
+             text[2].view() == source && chars[64] == '\0', "stable: append aliased bytes in place");
+    const std::string exact(space - 72 - 1, 'e');
+    need(last.assign(exact) && last.copy() == exact && !b.raw().free_block_bytes() &&
+             base == b.raw().data() && epoch == b.raw().epoch() && text[1].data() == source.data() &&
+             source == std::string(64, 'g') && b.try_save_verified(), "stable: exact take without relayout");
+}
+
 void stable_limits() {
     using xo::XErrc;
     using xo::detail::VmOperation;
@@ -980,6 +1024,7 @@ int main() {
     stable_interleaved();
     stable_holes();
     stable_vacant_classes();
+    stable_first_chars();
     stable_limits();
     stable_pool();
     stable_batches();

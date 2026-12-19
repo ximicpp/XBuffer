@@ -1136,6 +1136,23 @@ public:
 };
 
 // ---- XString -----------------------------------------------------------------
+namespace proxy_detail {
+    // A live, unhooked head needs its first small block. Stable can take
+    // a hole even with no logical tail left. Use the known owner for one
+    // allocation attempt, without duplicating the allocator at each call
+    // site. A miss leaves the image unchanged for normal growth preflight.
+    XBUFFER_DETAIL_NOINLINE inline bool try_first_chars(const Anchor& a, XString& s,
+                                                        std::string_view value) noexcept {
+        auto& owner = *a.ctl->core;
+        if (a.ctl->sticky != XErrc::ok || owner.growth_policy() != XGrowPolicy::Stable) return false;
+        const auto n = static_cast<std::uint32_t>(value.size());
+        void* raw = owner.try_allocate_small(fixed_detail::block_bytes_of(n + 1u));
+        if (!raw) return false;
+        fixed_detail::publish_first_chars(s, raw, value.data(), n, n);
+        return true;
+    }
+} // namespace proxy_detail
+
 template <class T, class Path>
 class XRef<T, Path, proxy_detail::Kind::string> : public proxy_detail::RefBase<T, Path> {
     using Base = proxy_detail::RefBase<T, Path>;
@@ -1180,6 +1197,8 @@ public:
                 Base::a.version = done.version;
                 return done.ok;
             }
+            if (value.size() > T::inline_max && value.size() < XBufferCore::small_block_max &&
+                (p->is_inline() || p->data_delta == 0) && proxy_detail::try_first_chars(Base::a, *p, value)) return true;
             if (fits(*p, value.size()) || Base::a.room(value.size() + 8u)) [[likely]] {
                 p->assign(value);
                 return true;
