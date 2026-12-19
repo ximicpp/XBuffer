@@ -399,11 +399,12 @@ namespace proxy_detail {
         XBUFFER_DETAIL_INLINE Anchor anchor(const Anchor& a) const noexcept { return a.copy(); }
         // After find: a write must take its hooked path (find synced `a`).
         XBUFFER_DETAIL_INLINE bool hooked(const Anchor& a) const noexcept { return proxy_detail::hooked(a); }
-        // The container for a write that needs nothing more, or null (see
-        // Anchor::write_base).
-        XBUFFER_DETAIL_INLINE T* write_find(const Anchor& a, const Path& path) const noexcept {
+        // True when a plain write can use result. A dynamic path can
+        // disappear even while the payload is current.
+        XBUFFER_DETAIL_INLINE bool write_find(const Anchor& a, const Path& path, T*& result) const noexcept {
             char* const base = a.write_base();
-            return base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+            result = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+            return result != nullptr;
         }
         XBUFFER_DETAIL_INLINE void forget() noexcept {}
     };
@@ -440,13 +441,14 @@ namespace proxy_detail {
         // After find: a write must take its hooked path (the compare find
         // made with this cache's version, which the compiler reuses).
         XBUFFER_DETAIL_INLINE bool hooked(const Anchor& a) const noexcept { return a.ctl->plain_version != version; }
-        // The container for a write that needs nothing more (this cache's
-        // version is current and plain), or null.
-        XBUFFER_DETAIL_INLINE T* write_find(const Anchor& a, const RootPath&) const noexcept {
-            if (a.ctl->plain_version != version) [[unlikely]] return nullptr;
-            T* const p = at;
-            XBUFFER_DETAIL_ASSUME(p != nullptr);
-            return p;
+        // Only a resolved head has a matching plain version. An empty
+        // cache has version zero, and hooks and dead lineages use no_version.
+        // Return the match directly: MSVC tests a nullable pointer again
+        // on every push even with the non-null assumption used by find().
+        XBUFFER_DETAIL_INLINE bool write_find(const Anchor& a, const RootPath&, T*& result) const noexcept {
+            if (a.ctl->plain_version != version) [[unlikely]] return false;
+            result = at;
+            return true;
         }
         // The out-of-line path may have moved the payload: resolve again.
         XBUFFER_DETAIL_INLINE void forget() noexcept {
@@ -1511,7 +1513,8 @@ public:
     // by value and the full case is one out-of-line call, so its address is
     // never taken.
     XBUFFER_DETAIL_INLINE bool push_back(E value) noexcept requires plain {
-        if (T* const v = head_.write_find(Base::a, Base::path)) [[likely]] {
+        T* v;
+        if (head_.write_find(Base::a, Base::path, v)) [[likely]] {
             if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
             if (csize_ < v->capacity_) [[likely]] {
                 fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta)[csize_] = value;
@@ -1597,7 +1600,8 @@ public:
     // Appends a value-initialized element and returns its proxy. Inside
     // the capacity this allocates nothing (an empty record owns no blocks).
     XBUFFER_DETAIL_INLINE element_ref emplace_back() noexcept {
-        if (T* const v = head_.write_find(Base::a, Base::path)) [[likely]] {
+        T* v;
+        if (head_.write_find(Base::a, Base::path, v)) [[likely]] {
             if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
             if (csize_ < v->capacity_) [[likely]] {
                 v->size_ = csize_;
