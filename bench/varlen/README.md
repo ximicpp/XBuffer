@@ -5,7 +5,75 @@ It also covers repeated edits, verified save/load and publishing deltas. It requ
 the C++20 field-list API. The two executables must use the same benchmark source,
 compiler, flags and exception mode.
 
-## Windows x64 results
+## Follow-up on reserved scalar pushes
+
+The [three-way comparison](results/push.csv) uses the original `varlen.cpp`, the
+same Windows x64 host and compiler below, and three header sets. Each round runs
+the baseline (`6eb74d8d4`), previous version (`93d89b1e9`) and fix (`fa8bf78ef`).
+Each of the six orders occurs twice. The times are per-buffer medians from 12
+processes per build, with at least 25 ms per case. Changes use the paired times
+within each round, so they can differ from ratios of column medians.
+
+| Case | Exceptions | Baseline (ns) | Previous (ns) | Fixed (ns) | Fixed vs. baseline | Fixed vs. previous |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Reserve and push 2048 integers | off | 1482 | 1736 | 1236 | -16.66% | -28.55% |
+| Reserve and push 2048 integers | on | 1762 | 1796 | 1406 | -21.48% | -20.00% |
+| Push 2048 integers without reserve | off | 1659 | 1749 | 1492 | -9.95% | -14.10% |
+| Default size, 200 nested records | off | 7333 | 5882 | 5930 | -19.48% | +1.03% |
+| Reserve 200 elements, fill 200 records | off | 7252 | 4365 | 4325 | -40.06% | +0.57% |
+| 32 successively longer assignments | off | 1248 | 1086 | 1071 | -14.01% | -1.48% |
+
+The original regression was sensitive to code placement. The two original
+no-exception builds had identical instructions on the in-capacity path, but the
+loop moved by 16 bytes relative to a 64-byte boundary. MSVC tested the cached
+pointer for null even after a successful version comparison. This extra test
+was present in **both** builds. Returning the version match separately from the
+address removes a test and a conditional jump. The ordinary path takes 18
+instructions including loop control, down from 20. No padding or special
+linker options are needed in the library.
+
+For a [layout control](results/push_layout.csv), relink each no-exception
+object file with a separate unused function ahead of it. Check the disassembled
+loop entry modulo 64 and its hot instruction bytes after linking. Compare all
+three revisions at each matching offset, six rounds per offset (each order
+once), 12 ms per case. The table gives median paired changes for `reserve2048`.
+
+| Loop offset | Previous vs. baseline | Fixed vs. baseline | Fixed vs. previous |
+| ---: | ---: | ---: | ---: |
+| 0 | -1.89% | -14.46% | -9.89% |
+| 16 | +9.59% | -9.08% | -16.97% |
+| 32 | +0.43% | -4.49% | -6.81% |
+| 48 | +6.04% | -6.27% | -10.45% |
+
+Pooling the 24 matched comparisons, the previous version was 0.88% slower
+than baseline. The fix was 8.65% faster by median paired change. Layout still
+matters. The ordinary build's 28.55% reduction relative to the previous build
+includes the change in placement. Relinking shifts other code as well.
+
+The fixed-path cache gets a nonzero live version only when it has an address.
+Writes check it against the control block's plain version, so a move or a hook
+still forces the slow path. A nested vector can disappear without a move, so it
+still resolves its path. Keep the size check and the cheap reload when another
+proxy writes. Sending every size mismatch through full proxy resolution makes
+alternating writers much slower.
+
+To separate setup from the loop, build [integers.cpp](integers.cpp) with the
+same commands below in a new directory, substituting that filename for
+`varlen.cpp`. The original benchmark stays in a separate translation unit so
+the diagnostic code cannot change its layout. `reserve_only` includes buffer
+creation and destruction. `reuse64`, `reuse512` and `reuse2048` clear and refill
+the same reserved vector, checking that the epoch and used extent remain
+constant. `alternate` checks the cost of two proxies taking turns.
+
+In the [isolated cases](results/integers.csv) without exceptions, creation,
+reserve and destruction took 152, 156 and 154 ns respectively. This small
+difference cannot account for the 254 ns gap between the first two builds
+in the combined case. Reusing the same reserved vector for 2048 pushes was
+4.36% faster than baseline. Alternating writers were 4.00% faster without
+exceptions and 2.31% slower with exceptions. These tests have their own
+code layout, so their times cannot be added to predict the combined case.
+
+## Original Windows x64 results
 
 MSVC 19.44.35230 on a Core i9-13900K, logical CPU 6. The baseline is `6eb74d8d4`
 and the implementation is `c1707c297`. Each column compares 12 alternating process
