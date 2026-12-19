@@ -1987,12 +1987,14 @@ namespace xbuffer {
                 size_type target = need;
                 if (packed_.growth_policy != XGrowPolicy::Explicit) {
                     target = extent_target(need, limit);
-                } else if (proxy && buffer_.is_slot() && !packed_.pinned) {
-                    // Amortize short writes within this slot. Never request a
-                    // larger slot or commit VM pages for speculative room.
+                } else if (proxy && !packed_.pinned) {
+                    // Reuse accessible bytes only. Keep the exact request
+                    // when crossing into another page.
+                    const auto cap = (std::min)(limit, buffer_.accessible_bytes());
                     const auto current = buffer_.size();
-                    const auto step = (std::min)(current, regrow_step);
-                    target = (std::min)(limit, (std::max)(need, current + step));
+                    const auto step = !buffer_.is_slot() && need < buffer_.zero_from()
+                        ? next_dirty_step() : (std::min)(current, regrow_step);
+                    target = (std::max)(need, (std::min)(cap, current + step));
                 }
                 return buffer_.grow_to(target) || buffer_.grow_to(need) ? XErrc::ok : XErrc::out_of_storage;
             }
@@ -3770,6 +3772,18 @@ namespace xbuffer {
             return true;
         }
 
+        // A reload can leave a large dirty tail. Start clearing it in
+        // small steps, resetting the budget lazily on an epoch change.
+        size_type next_dirty_step() noexcept {
+            if (dirty_epoch_ != m_epoch) [[unlikely]] {
+                dirty_epoch_ = m_epoch;
+                dirty_step_ = first_dirty_step;
+            }
+            const auto step = dirty_step_;
+            if (dirty_step_ < regrow_step) dirty_step_ *= 2;
+            return step;
+        }
+
         // The logical length ensure_allocation_extent grows to for
         // `required` bytes, at most `maximum`.
         size_type extent_target(size_type required, size_type maximum) noexcept {
@@ -3786,12 +3800,7 @@ namespace xbuffer {
             // so the reload path does not pay. The wire does not depend on the
             // logical length.
             if (required < buffer_.zero_from()) {
-                if (dirty_epoch_ != m_epoch) [[unlikely]] {
-                    dirty_epoch_ = m_epoch;
-                    dirty_step_ = first_dirty_step;
-                }
-                target = std::max<std::size_t>(required, std::min<std::size_t>(geometric, std::size_t(current) + dirty_step_));
-                if (dirty_step_ < regrow_step) dirty_step_ *= 2;
+                target = (std::max)(required, (std::min)(geometric, current + next_dirty_step()));
             }
             return target;
         }

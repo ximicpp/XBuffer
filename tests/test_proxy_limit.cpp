@@ -297,7 +297,7 @@ void vector_boundary() {
 }
 
 // Count logical grows independently of storage moves. Timing is measured
-// separately. Small slot classes can fall back to VM and grow exactly.
+// separately. Small slot classes can fall back to VM.
 void amortized_growth() {
     Buffer b = Buffer::create(256);
     auto items = b.root().items();
@@ -326,6 +326,64 @@ void amortized_growth() {
     need(b.ok() && items.size() == 200 && items[0].note().copy() == note && items[199].id().get() == 199,
          "growth: retained proxy");
     if (slots) need(grows <= 32, "growth: too many logical grows");
+}
+
+// An exact make_room() is the page budget for each proxy write. Compare
+// every prefix, including the crossing writes and the last partial page.
+void vm_growth() {
+    constexpr std::size_t limit = 24 * 1024 + 352;
+    const auto cap = xo::maximum_capacity(limit).with_storage(xo::XStorage::Pinned);
+    auto b = Buffer::create(256, cap);
+    auto exact = Buffer::create(256, cap);
+    const auto start = used_of(b);
+    const auto epoch = b.raw().epoch();
+    const std::string text(limit - start - 1, 'v');
+    auto name = b.root().name();
+    auto before = b.get_size();
+    unsigned grows = 0;
+    for (std::size_t length = 63; length < text.size(); length += 64) {
+        need(name.assign(std::string_view(text).substr(0, length)), "vm: assign");
+        need(exact.raw().make_room(used_of(b) - start) == xo::XErrc::ok, "vm: exact growth");
+        need(b.accessible_bytes() == exact.accessible_bytes() && b.reserved_bytes() == exact.reserved_bytes(),
+             "vm: extra pages");
+        need(used_of(b) <= b.get_size() && b.get_size() <= limit && b.get_size() - used_of(b) <= 4096,
+             "vm: extent bounds");
+        grows += b.get_size() > before;
+        before = b.get_size();
+    }
+    need(grows < 100, "vm: short writes not amortized");
+    need(name.assign(text) && used_of(b) == limit && b.get_size() == limit && b.raw().epoch() == epoch,
+         "vm: exact fit");
+    const auto saved = image_of(b);
+    const auto status = b.transact([&](xo::XRef<Player> root) {
+        root.gold() = 42;
+        (void)root.name().assign(text + '!');
+    });
+    need(!status && status.code() == xo::XErrc::capacity_exceeded && b.ok() && image_of(b) == saved,
+         "vm: past-limit rollback");
+
+    // A previously exposed tail needs clearing. Bound the first small
+    // regrowth and verify that all exposed slack is zero.
+    auto dirty = Buffer::create(16384, cap);
+    auto s = dirty.root().name();
+    need(s.assign(std::string(4096, 'd')), "vm: dirty setup");
+    const auto used = used_of(dirty);
+    for (std::size_t i = used; i < dirty.get_size(); ++i) dirty.raw().data()[i] = 'x';
+    dirty.shrink_to_fit();
+    need(s.assign(std::string(4160, 'e')), "vm: dirty regrowth");
+    need(dirty.get_size() > used_of(dirty) && dirty.get_size() <= used + 256, "vm: first dirty step");
+    for (std::size_t i = used_of(dirty); i < dirty.get_size(); ++i)
+        need(dirty.raw().data()[i] == 0, "vm: dirty slack");
+
+    // After shrinking to an empty root the whole first record should
+    // fit in one dirty step, even if the root is smaller than the record.
+    auto tiny = Buffer::create(4096, cap);
+    tiny.shrink_to_fit();
+    const auto initial = tiny.get_size();
+    auto item = tiny.root().items().emplace_back();
+    const auto extent = tiny.get_size();
+    need(item.note().assign(std::string(64, 'n')) && tiny.get_size() == extent && extent <= initial + 256,
+         "vm: tiny regrowth needed two steps");
 }
 
 // Grow a tail from its own view, crossing a slot boundary with a live
@@ -475,6 +533,7 @@ int main() {
     string_boundary();
     vector_boundary();
     amortized_growth();
+    vm_growth();
     tail_delta();
     push_growth();
     std::printf("test_proxy_limit: OK\n");
