@@ -25,6 +25,9 @@ staged copies, error reporting and the cost of local growth.
 [G10 cold growth](G10.md) isolates first-touch costs, the character
 array lifetime change and the effect of deferred work on ordinary appends.
 
+[G11 reserved integer writes](G11.md) examines MSVC code placement,
+reuse of the checked vector header and regression tests for cold and warm growth.
+
 ## Follow-up on reserved scalar pushes
 
 The [three-way comparison](results/push.csv) uses the original `varlen.cpp`, the
