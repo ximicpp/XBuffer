@@ -616,6 +616,64 @@ void stable_exact_batches() {
     }
 }
 
+// A successful reserve may seed the next push. Keep observing the live
+// header, hooks and owner even if the vector already had enough capacity.
+void reserved_writes() {
+    using Four = xo::XBuffer<pl::Four>;
+    auto b = Four::create(256, xo::stable(kMax));
+    const auto base = b.raw().data();
+    const auto epoch = b.raw().epoch();
+    auto v = b.root().values();
+    need(v.reserve(2048), "reserved: initial capacity");
+    for (unsigned i = 0; i < 2048; ++i) need(v.push_back(i), "reserved: fill");
+    for (unsigned i = 0; i < 2048; ++i) need(v.get(i) == i, "reserved: ordered contents");
+    auto other = b.root().values();
+    other.pop_back();
+    need(other.reserve(2048) && v.push_back(23), "reserved: stale size");
+    const auto old = reinterpret_cast<std::uintptr_t>(b.plain_root().values.data());
+    need(b.root().a().assign(std::string(512, 'x')) && other.reserve(4096) &&
+             reinterpret_cast<std::uintptr_t>(b.plain_root().values.data()) != old,
+         "reserved: another writer moved the array");
+    need(v.push_back(24) && other.push_back(25) && v.size() == 2050 && v.get(2047) == 23 &&
+             v.get(2048) == 24 && v.get(2049) == 25, "reserved: read current data and length");
+
+    const auto image = [&] { return std::string(b.raw().data(), b.raw().arena()->used_end); };
+    const auto before = image();
+    need(!v.reserve(kMax) && b.error() == xo::XErrc::capacity_exceeded &&
+             !v.reserve(5000) && image() == before, "reserved: atomic failure");
+    b.clear_error();
+    need(v.reserve(4096), "reserved: retry");
+    const auto tx = b.transact([&](auto) {
+        need(v.push_back(26) && other.reserve(5000) && other.push_back(27), "reserved: transaction");
+        return false;
+    });
+    need(!tx && b.ok() && image() == before, "reserved: rollback");
+
+    xo::XDeltaOptions options;
+    options.touched_only = true;
+    xo::XDeltaBaseline touched(31), whole(31);
+    std::string dt, dw;
+    const auto sync = [&] {
+        (void)b.save_delta_into(dt, touched, options);
+        (void)b.save_delta_into(dw, whole);
+        need(!dt.empty() && dt == dw, "reserved: touch log differs from full delta");
+    };
+    sync();
+    need(v.reserve(4096) && v.push_back(28) && other.reserve(5000) && other.push_back(29),
+         "reserved: tracked writes");
+    sync();
+    need(v.get(2050) == 28 && other.get(2051) == 29 && b.raw().data() == base &&
+             b.raw().epoch() == epoch && b.try_save_verified(), "reserved: stable after retry");
+
+    auto nested = xo::XBuffer<IntRoot>::create(256, xo::stable(kMax));
+    auto rows = nested.root().v();
+    need(rows.resize(1), "reserved: nested setup");
+    auto child = rows[0].ints();
+    need(child.reserve(32), "reserved: nested reserve");
+    rows.clear();
+    need(!child.push_back(7) && nested.error() == xo::XErrc::out_of_range && rows.empty(), "reserved: removed child must resolve again");
+}
+
 // A cached vector or map belongs to the old lineage even at the same address.
 void stable_cached_writes() {
     auto b = xo::XBuffer<pl::Cached>::create(4096, xo::stable(4096));
@@ -623,12 +681,16 @@ void stable_cached_writes() {
         auto v = b.root().v();
         auto m = b.root().m();
         need(v.push_back(1) && m.try_emplace(2, 3), "stable: prime cached heads");
+        auto saved = b.root().v();
+        need(saved.reserve(64), "reserved: cache before replacing lineage");
         const auto* base = b.raw().data();
         if (reload) {
             auto wire = b.save_verified();
             need(b.raw().try_reload_verified<pl::Cached>(wire).has_value(), "stable: reload cached heads");
         } else (void)b.reset();
         const auto before = b.save_verified();
+        need(!saved.push_back(8) && b.error() == xo::XErrc::stale, "reserved: stale after replacement");
+        b.clear_error();
         need(!v.push_back(4) && b.error() == xo::XErrc::stale, "stable: stale cached push");
         b.clear_error();
         need(!v.emplace_back() && b.error() == xo::XErrc::stale, "stable: stale cached emplace");
@@ -1197,6 +1259,7 @@ int main() {
     stable_first_chars();
     stable_copy_failure();
     stable_exact_batches();
+    reserved_writes();
     stable_cached_writes();
     stable_skew();
     stable_limits();

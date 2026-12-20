@@ -17885,14 +17885,10 @@ public:
                 return true;
             }
         }
-        const Pushed r = push_other_of(Base::a.copy(), Base::path.copy(), head_, csize_, value);
-        Base::a.version = r.version;
-        head_ = r.head;
-        csize_ = r.csize;
-        return r.ok;
+        return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, csize_, value));
     }
-    // What push_other leaves in the proxy (returned, so the proxy's
-    // address never reaches the call).
+    // Return the refreshed cache by value so the proxy's address never
+    // reaches an out-of-line push or reserve.
     struct Pushed {
         proxy_detail::Head<T, Path> head;
         std::uint64_t version;
@@ -18018,11 +18014,18 @@ public:
             hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(0));
         }
     }
-    // (Growth out of line, by value: a loop's proxy stays in registers.)
+    // Keep the resolved root head for the first push. Cache the vector
+    // header only. Other writers can still change its size or storage.
     XBUFFER_DETAIL_INLINE bool reserve(std::uint32_t n) noexcept {
         T* v = Base::get_ptr();
         if (!v) return missing();
-        if (n <= v->capacity_) return true;
+        if (n <= v->capacity_) {
+            if constexpr (plain && std::is_same_v<Path, proxy_detail::RootPath>) {
+                head_ = {v, Base::a.version};
+                csize_ = v->size_;
+            }
+            return true;
+        }
         return take(reserve_slow(Base::a.copy(), Base::path.copy(), n));
     }
     bool resize(std::uint32_t n) noexcept {
@@ -18197,6 +18200,13 @@ private:
         return take(append_slow<true>(head_.anchor(Base::a), Base::path.copy(), 0, [](T& w) { (void)w.emplace_back(); }));
     }
 
+    XBUFFER_DETAIL_INLINE bool take(const Pushed& r) noexcept {
+        Base::a.version = r.version;
+        head_ = r.head;
+        csize_ = r.csize;
+        return r.ok;
+    }
+
     XBUFFER_DETAIL_INLINE bool take(const Grow& g) noexcept {
         Base::a.version = g.version;
         head_.forget();
@@ -18289,9 +18299,9 @@ private:
         *slot = value;
         return {a.version, true};
     }
-    static XBUFFER_DETAIL_NOINLINE Grow reserve_slow(proxy_detail::Anchor a, Path path, std::uint32_t n) noexcept {
+    static XBUFFER_DETAIL_NOINLINE Pushed reserve_slow(proxy_detail::Anchor a, Path path, std::uint32_t n) noexcept {
         T* const v = a.template at<T>(path);
-        if (!v) return {a.version, 0, false};
+        if (!v) return {{}, a.version, 0, false};
         const Hook hook = hook_at(a, v);
         hook.save(a, v, 0, v->size_, true);
         const auto bytes = fixed_detail::growth_bytes(*a.ctl->core, *v, n);
@@ -18299,8 +18309,14 @@ private:
             if (T* w = reinterpret_cast<T*>(path.resolve(base))) w->reserve(n);
         });
         hook.done(a.copy(), path.copy(), ok, proxy_detail::Rewritten::none());
-        const T* w = a.template at<const T>(path);
-        return {a.version, w ? w->size_ : char32_t(0), ok};
+        // Growth can move the payload. Only cache the head resolved
+        // afterwards, with that version. write_find still checks for hooks.
+        T* const w = a.template at<T>(path);
+        proxy_detail::Head<T, Path> head{};
+        if constexpr (plain && std::is_same_v<Path, proxy_detail::RootPath>) {
+            if (ok && w) head = {w, a.version};
+        }
+        return {head, a.version, w ? w->size_ : char32_t(0), ok};
     }
     static XBUFFER_DETAIL_NOINLINE Grow push_slow(proxy_detail::Anchor a, Path path, E value) noexcept {
         T* v = a.template at<T>(path);
