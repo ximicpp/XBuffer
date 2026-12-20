@@ -1702,7 +1702,7 @@ public:
         if (n > v->capacity_) {
             auto& owner = *Base::a.ctl->core;
             if constexpr (std::is_scalar_v<E>) bytes = fixed_detail::growth_bytes(owner, *v, n);
-            else bytes = fixed_detail::replacement_bytes<E>(owner, n);
+            else bytes = fixed_detail::replacement_bytes(owner, *v, n);
         }
         const bool ok = Base::a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(Base::path.resolve(base))) w->resize(n);
@@ -1999,7 +1999,7 @@ private:
         const Hook hook = hook_at(a, v);
         hook.save(a, v, replace ? 0u : n, replace ? (std::max)(std::size_t(v->size_), count) : target, true);
         auto& owner = *a.ctl->core;
-        const auto bytes = replace ? fixed_detail::replacement_bytes<E>(owner, new_cap)
+        const auto bytes = replace ? fixed_detail::replacement_bytes(owner, *v, new_cap)
                                    : fixed_detail::growth_bytes(owner, *v, new_cap);
         const bool ok = a.run_allocating(bytes, [&](char* base) {
             T* w = reinterpret_cast<T*>(path.resolve(base));

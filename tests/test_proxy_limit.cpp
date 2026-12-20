@@ -71,6 +71,25 @@ XBUFFER_REGISTER_SCHEMA_NAME(pl::Cached, "test.proxy_limit.Cached")
 XBUFFER_RECORD(pl::Ints, tag, v)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Ints, "test.proxy_limit.Ints")
 
+// Force the copy fallback even though this destructor never throws.
+struct CopyOnly { xo::XString text; ~CopyOnly() noexcept(false) {} };
+XBUFFER_RECORD_DERIVED(CopyOnly, (), text)
+namespace xbuffer {
+template <> struct is_byte_copy_safe<CopyOnly> : std::true_type {};
+}
+static_assert(!xo::fixed_detail::can_relocate_without_allocation<CopyOnly>());
+struct CopyInts { xo::XVector<int> ints; ~CopyInts() noexcept(false) {} };
+XBUFFER_RECORD_DERIVED(CopyInts, (), ints)
+namespace xbuffer {
+template <> struct is_byte_copy_safe<CopyInts> : std::true_type {};
+}
+struct IntRoot { xo::XVector<CopyInts> v; };
+XBUFFER_RECORD(IntRoot, v)
+XBUFFER_REGISTER_SCHEMA_NAME(IntRoot, "test.proxy_limit.IntRoot")
+struct CopyRoot { xo::XVector<CopyOnly> v; };
+XBUFFER_RECORD(CopyRoot, v)
+XBUFFER_REGISTER_SCHEMA_NAME(CopyRoot, "test.proxy_limit.CopyRoot")
+
 namespace {
 using pl::Player;
 using Buffer = xo::XBuffer<Player>;
@@ -643,6 +662,46 @@ void stable_skew() {
     }
 }
 
+// A fresh run itself fits, but the old element's nested string does not.
+void stable_copy_failure() {
+    for (bool raw : {false, true}) {
+        auto b = xo::XBuffer<IntRoot>::create(4096, xo::stable(4096));
+        auto v = b.root().v();
+        need(v.resize(1) && v[0].ints().append(25, 42), "nested: initial");
+        auto image = [&] { return std::string(b.raw().data(), b.raw().arena()->used_end); };
+        const auto before = image();
+        // The new prefix owns a copy of the 100-byte vector, rounded to 104.
+        const auto fit = unsigned((4096 - before.size() - 104) / sizeof(CopyInts));
+        auto resize = [&](unsigned n) {
+            return raw ? b.edit([&](IntRoot& r) { r.v.resize(n); }) : v.resize(n);
+        };
+        need(!resize(fit + 1) && b.error() == xo::XErrc::capacity_exceeded &&
+                 image() == before && v.size() == 1, "nested: published");
+        b.clear_error();
+        need(resize(fit) && v[0].ints().size() == 25 && v[0].ints().get(24) == 42 &&
+                 b.try_save_verified(), "nested: exact fit");
+    }
+    for (unsigned excess : {8u, 4u, 1u, 0u}) for (bool raw : {false, true}) {
+        auto b = xo::XBuffer<CopyRoot>::create(4096, xo::stable(4096));
+        auto v = b.root().v();
+        const std::string note(100, 'z');
+        need(v.resize(1) && v[0].text().assign(note), "copy: initial");
+        auto image = [&] { return std::string(b.raw().data(), b.raw().arena()->used_end); };
+        const auto before = image();
+        const auto n = unsigned((4096 - before.size() - 104) / sizeof(CopyOnly)) + excess;
+        const bool ok = raw ? b.edit([&](CopyRoot& r) { r.v.resize(n); }) : v.resize(n);
+        if (!excess) {
+            need(ok && b.ok() && v.size() == n && v[0].text().copy() == note &&
+                     b.try_save_verified(), "copy: exact fit rejected");
+            continue;
+        }
+        need(!ok && b.error() == xo::XErrc::capacity_exceeded && v.size() == 1 &&
+                 v[0].text().copy() == note && image() == before, "copy: failed resize published");
+        b.clear_error();
+        need(v.resize(2) && v[0].text().copy() == note, "copy: retry");
+    }
+}
+
 void stable_limits() {
     using xo::XErrc;
     using xo::detail::VmOperation;
@@ -1120,6 +1179,7 @@ int main() {
     stable_holes();
     stable_vacant_classes();
     stable_first_chars();
+    stable_copy_failure();
     stable_exact_batches();
     stable_cached_writes();
     stable_skew();

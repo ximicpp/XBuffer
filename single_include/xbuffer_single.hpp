@@ -9108,35 +9108,45 @@ namespace xbuffer {
 
         // Arena bytes copying `value` into a payload can take beyond its own
         // slot (an upper bound): string blocks and container arrays, deeply.
-        template <class T>
+        // Tight is for fresh copies of described payloads. Count their
+        // rounded blocks once, excluding spare capacity and inline strings.
+        template <bool Tight = false, class T>
         std::size_t deep_bytes(const T& value) noexcept;
-        template <class T, std::size_t... I>
+        template <bool Tight, class T, std::size_t... I>
         std::size_t deep_member_bytes(const T& value, std::index_sequence<I...>) noexcept {
-            return (std::size_t(0) + ... + deep_bytes(schema::member_t<T, I>::get(value)));
+            return (std::size_t(0) + ... + deep_bytes<Tight>(schema::member_t<T, I>::get(value)));
         }
-        template <class T, std::size_t... I>
+        template <bool Tight, class T, std::size_t... I>
         std::size_t deep_base_bytes(const T& value, std::index_sequence<I...>) noexcept {
-            return (std::size_t(0) + ... + deep_bytes(static_cast<const schema::base_t<T, I>&>(value)));
+            return (std::size_t(0) + ... + deep_bytes<Tight>(static_cast<const schema::base_t<T, I>&>(value)));
         }
-        template <class T>
+        template <bool Tight, class T>
         std::size_t deep_bytes(const T& value) noexcept {
             using U = std::remove_cvref_t<T>;
             if constexpr (std::is_base_of_v<XString, U>) {
+                if constexpr (Tight)
+                    return value.size() <= U::inline_max ? 0 : block_bytes_of(value.size() + 1u);
                 return value.size() == 0 ? 0 : std::size_t(value.size()) + 24u;
-            } else if constexpr (std::is_convertible_v<const U&, std::string_view> && !std::is_arithmetic_v<U>) {
+            } else if constexpr (!Tight && std::is_convertible_v<const U&, std::string_view> && !std::is_arithmetic_v<U>) {
                 const std::string_view view = value;
                 return view.size() + 24u;
             } else if constexpr (std::is_trivially_copyable_v<U>) {
                 return 0;
             } else if constexpr (decltype(deep_is_vector(static_cast<const U*>(nullptr)))::value) {
                 using E = typename U::value_type;
-                std::size_t bytes = std::size_t(value.size()) * sizeof(E) + alignof(E) + 24u;
+                auto bytes = std::size_t(value.size()) * sizeof(E);
+                if constexpr (Tight && alignof(E) <= 8) bytes = (bytes + 7u) & ~std::size_t(7);
+                else bytes += alignof(E) + 24u;
                 if constexpr (!std::is_trivially_copyable_v<E>)
-                    for (const auto& element : value) bytes += deep_bytes(element);
+                    for (const auto& element : value) bytes += deep_bytes<Tight>(element);
+                return bytes;
+            } else if constexpr (Tight && std::is_array_v<U>) {
+                std::size_t bytes = 0;
+                for (const auto& e : value) bytes += deep_bytes<true>(e);
                 return bytes;
             } else if constexpr (std::is_class_v<U> && schema::is_described_v<U>) {
-                return deep_base_bytes(value, std::make_index_sequence<schema::base_count_v<U>>{}) +
-                       deep_member_bytes(value, std::make_index_sequence<schema::member_count_v<U>>{});
+                return deep_base_bytes<Tight>(value, std::make_index_sequence<schema::base_count_v<U>>{}) +
+                       deep_member_bytes<Tight>(value, std::make_index_sequence<schema::member_count_v<U>>{});
             } else {
                 return 0;
             }
@@ -9201,13 +9211,34 @@ namespace xbuffer {
         inline std::size_t append_target(const XBufferCore& owner, const XString& s,
                                          std::size_t total, std::size_t preferred) noexcept;
 
+        // A non-relocatable prefix must be deep-copied into the staged
+        // run while the original is still live. Budget the whole operation
+        // without spending a single hole twice.
+        template <class E>
+        inline std::size_t staged_bytes(const XVectorCore<E>& v, std::size_t count) noexcept {
+            if (count > (XBufferCore::MAX_PAYLOAD - 8u) / sizeof(E))
+                return XBufferCore::MAX_PAYLOAD + 1u;
+            auto bytes = array_bytes<E>(count);
+            if constexpr (alignof(E) <= 8 && !default_construct_reads_binding<E>())
+                bytes = block_bytes_of(static_cast<std::uint32_t>(count * sizeof(E)));
+            if constexpr (!can_relocate_without_allocation<E>()) {
+                for (const auto& element : v) {
+                    const auto extra = deep_bytes<true>(element);
+                    if (bytes > XBufferCore::MAX_PAYLOAD || extra > XBufferCore::MAX_PAYLOAD - bytes)
+                        return XBufferCore::MAX_PAYLOAD + 1u;
+                    bytes += extra;
+                }
+            }
+            return bytes;
+        }
+
         template <class E>
         inline std::size_t growth_bytes(const XBufferCore& owner, const XVectorCore<E>& v,
                                         std::size_t requested) noexcept {
             if (requested <= v.capacity()) return 0;
             if (requested > (XBufferCore::MAX_PAYLOAD - 8u) / sizeof(E)) return XBufferCore::MAX_PAYLOAD + 1u;
             if constexpr (alignof(E) > 8 || !can_relocate_without_allocation<E>()) {
-                return array_bytes<E>(requested);
+                return staged_bytes(v, requested);
             } else {
                 const auto fresh = block_bytes_of(static_cast<std::uint32_t>(requested * sizeof(E)));
                 if (!v.capacity()) return block_growth_bytes(owner, nullptr, 0, fresh);
@@ -9219,9 +9250,11 @@ namespace xbuffer {
         // The source must stay readable until a replacement is built.
         // A whole hole is usable, a tail delta is not.
         template <class E>
-        inline std::size_t replacement_bytes(const XBufferCore& owner, std::size_t count) noexcept {
+        inline std::size_t replacement_bytes(const XBufferCore& owner, const XVectorCore<E>& v,
+                                             std::size_t count) noexcept {
             if (count > (XBufferCore::MAX_PAYLOAD - 8u) / sizeof(E)) return XBufferCore::MAX_PAYLOAD + 1u;
-            if constexpr (alignof(E) > 8) return array_bytes<E>(count);
+            if constexpr (alignof(E) > 8 || !can_relocate_without_allocation<E>() ||
+                          default_construct_reads_binding<E>()) return staged_bytes(v, count);
             const auto bytes = block_bytes_of(static_cast<std::uint32_t>(count * sizeof(E)));
             return block_growth_bytes(owner, nullptr, 0, bytes);
         }
@@ -9243,7 +9276,7 @@ namespace xbuffer {
                 (void)detail::soft_fail(XErrc::invalid_state);
                 return false;
             }
-            if constexpr (Replace) bytes = replacement_bytes<typename Head::value_type>(*owner, bytes);
+            if constexpr (Replace) bytes = replacement_bytes(*owner, *head, bytes);
             else if constexpr (!std::is_void_v<Head>) bytes = growth_bytes(*owner, *head, bytes);
             const XErrc code = owner->reserve_in_place(bytes);
             if (code == XErrc::ok) return true;
@@ -10710,11 +10743,20 @@ namespace xbuffer {
             return assign_general(other);
         }
 
+        // A nested head may be default constructed and then assigned.
+        // Both ways of copying into an empty head need one plain array.
+        std::size_t copy_cost(const XVectorCore& other) const noexcept {
+            if constexpr (std::is_trivially_copyable_v<T> && alignof(T) <= 8) {
+                if (!capacity_) return fixed_detail::block_bytes_of(static_cast<std::uint32_t>(other.size_ * sizeof(T)));
+            }
+            return fixed_detail::deep_bytes(other) + fixed_detail::array_bytes<T>(other.size_);
+        }
+
         XVectorCore& assign_general(const XVectorCore& other) {
             if (this == &other) return *this;
             // An empty source keeps the capacity and needs no binding.
             if (other.size_ == 0) { clear(); return *this; }
-            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::deep_bytes(other) + fixed_detail::array_bytes<T>(other.size_), *this);
+            XBUFFER_SOFT_PREFLIGHT(this, copy_cost(other), *this);
             // Trivially copyable: one range copy (binding looked up
             // only to regrow); any other admitted subtree goes into one
             // fresh segment (rebuild() checks the binding).
@@ -11354,7 +11396,20 @@ namespace xbuffer {
             std::int32_t delta = 0;
             XBUFFER_TRY {
                 fixed_detail::set_rel32_in_payload(delta, &data_delta, fresh);
-                for (; constructed < count; ++constructed) construct(fresh + constructed, constructed);
+                for (; constructed < count; ++constructed) {
+                    construct(fresh + constructed, constructed);
+#if XBUFFER_NO_EXCEPTIONS
+                    // A nested copy can report an error without unwinding.
+                    // Do not publish a partially built replacement.
+                    if constexpr (!fixed_detail::can_relocate_without_allocation<T>()) {
+                        if (detail::soft_fail_failed()) [[unlikely]] {
+                            fixed_detail::destroy_n(fresh, constructed + 1);
+                            fixed_detail::retire_dynamic_bytes(alloc, fresh, bytes);
+                            return;
+                        }
+                    }
+#endif
+                }
             } XBUFFER_CATCH(...) {
                 fixed_detail::destroy_n(fresh, constructed);
                 fixed_detail::retire_dynamic_bytes(alloc, fresh, bytes);
@@ -11893,6 +11948,18 @@ namespace xbuffer {
                 fixed_detail::retire_dynamic_bytes(
                     alloc, old, static_cast<std::uint32_t>(old_cap * sizeof(T)));
             } else {
+#if !XBUFFER_NO_EXCEPTIONS
+                // edit() may reach this fallback without a proxy preflight.
+                // Reject definite exhaustion before a temporary allocation
+                // changes the image, even allowing for every reusable hole.
+                if constexpr (alignof(T) <= 8 && !fixed_detail::default_construct_reads_binding<T>()) {
+                    auto& owner = XBufferCore::owner_from_arena(bound_binding().segment);
+                    if (size_ && owner.growth_policy() == XGrowPolicy::Stable &&
+                        fixed_detail::staged_bytes(*this, count) >
+                            owner.maximum_capacity() - owner.arena()->used_end + owner.arena()->free_bytes)
+                        detail::throw_capacity_exceeded();
+                }
+#endif
                 const auto alloc = element_binding();
                 rebuild(count, count, [&](T* dst, size_type i) {
                     if (i < size_) fixed_detail::transfer_construct(dst, data()[i], alloc);
@@ -11982,7 +12049,7 @@ namespace xbuffer {
 
         void copy_from(const XVectorCore& other) {
             if (other.size_ == 0) return;
-            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::deep_bytes(other) + fixed_detail::array_bytes<T>(other.size_), );
+            XBUFFER_SOFT_PREFLIGHT(this, copy_cost(other), );
             if constexpr (detail::subtree_copy_supported<T>()) {
                 if (detail::subtree_copy_enabled()) {
                     if constexpr (std::is_trivially_copyable_v<T>) {
@@ -17954,7 +18021,7 @@ public:
         if (n > v->capacity_) {
             auto& owner = *Base::a.ctl->core;
             if constexpr (std::is_scalar_v<E>) bytes = fixed_detail::growth_bytes(owner, *v, n);
-            else bytes = fixed_detail::replacement_bytes<E>(owner, n);
+            else bytes = fixed_detail::replacement_bytes(owner, *v, n);
         }
         const bool ok = Base::a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(Base::path.resolve(base))) w->resize(n);
@@ -18251,7 +18318,7 @@ private:
         const Hook hook = hook_at(a, v);
         hook.save(a, v, replace ? 0u : n, replace ? (std::max)(std::size_t(v->size_), count) : target, true);
         auto& owner = *a.ctl->core;
-        const auto bytes = replace ? fixed_detail::replacement_bytes<E>(owner, new_cap)
+        const auto bytes = replace ? fixed_detail::replacement_bytes(owner, *v, new_cap)
                                    : fixed_detail::growth_bytes(owner, *v, new_cap);
         const bool ok = a.run_allocating(bytes, [&](char* base) {
             T* w = reinterpret_cast<T*>(path.resolve(base));
