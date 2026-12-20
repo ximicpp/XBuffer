@@ -102,6 +102,7 @@ static Q percentile(const std::vector<Q>& v, U rank) {
     return v[(v.size() * rank + 99) / 100 - 1];
 }
 
+#ifndef XBUFFER_BENCH_SKEW_NO_MAIN
 int main(int argc, char** argv) {
     CHECK(argc == 2);
     const auto n = std::atoi(argv[1]);
@@ -133,3 +134,4 @@ int main(int argc, char** argv) {
     }
     return 0;
 }
+#endif

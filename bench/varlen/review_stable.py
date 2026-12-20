@@ -28,7 +28,7 @@ def rows(exe, suite, count):
     return list(csv.reader(data.splitlines()))
 
 
-def prepare(build, roots):
+def prepare(build, roots, tags=TAGS):
     build.mkdir()
     common = ["/nologo", "/std:c++20", "/utf-8", "/Zc:preprocessor", "/permissive-",
               "/bigobj", "/O2", "/MT", "/DNDEBUG"]
@@ -42,7 +42,7 @@ def prepare(build, roots):
         src.write_text('#include <intrin.h>\nextern "C" void pad() {\n' +
                        '__nop();\n' * (pad - 1) + '}\n', encoding="utf8")
         run("cl", "/nologo", "/c", "/MT", "/GS-", "/O2", "/Gy-", src)
-    for tag, root in zip(TAGS, roots, strict=True):
+    for tag, root in zip(tags, roots, strict=True):
         headers = build / tag
         headers.mkdir()
         for f in root.glob("xbuffer*.hpp"):

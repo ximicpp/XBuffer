@@ -22,6 +22,9 @@ allocation policy.
 [The stable review](REVIEW_STABLE.md) revisits the nine-field skew case,
 staged copies, error reporting and the cost of local growth.
 
+[G10 cold growth](G10.md) isolates first-touch costs, the character
+array lifetime change and the effect of deferred work on ordinary appends.
+
 ## Follow-up on reserved scalar pushes
 
 The [three-way comparison](results/push.csv) uses the original `varlen.cpp`, the
