@@ -53,6 +53,7 @@ struct Four {
     xo::XVector<std::uint32_t> values;
     xo::XString a, b, c, d;
 };
+struct Cached { xo::XVector<int> v; xo::XMap<int, int> m; };
 struct Ints {
     std::int64_t tag{};
     xo::XVector<std::int32_t> v;
@@ -65,6 +66,8 @@ XBUFFER_RECORD(pl::Strings, text)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Strings, "test.proxy_limit.Strings")
 XBUFFER_RECORD(pl::Four, id, values, a, b, c, d)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Four, "test.proxy_limit.Four")
+XBUFFER_RECORD(pl::Cached, v, m)
+XBUFFER_REGISTER_SCHEMA_NAME(pl::Cached, "test.proxy_limit.Cached")
 XBUFFER_RECORD(pl::Ints, tag, v)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Ints, "test.proxy_limit.Ints")
 
@@ -548,6 +551,98 @@ void stable_first_chars() {
              source == std::string(64, 'g') && b.try_save_verified(), "stable: exact take without relayout");
 }
 
+// Distinguish in-capacity, tail-delta and fresh-block requests. A
+// replacement must not take credit for storage it still needs to read.
+void stable_exact_batches() {
+    using B = xo::XBuffer<pl::Ints>;
+    for (unsigned which = 0; which != 8; ++which) {
+        auto b = B::create(4096, xo::stable(4096));
+        auto v = b.root().v();
+        const auto* base = b.raw().data();
+        const auto epoch = b.raw().epoch();
+        const auto n = unsigned((4096 - b.raw().arena()->used_end) / sizeof(std::int32_t));
+        const auto half = n / 2;
+        const std::vector<std::int32_t> data(n, 42);
+        if (which == 0) {
+            need(v.reserve(n) && v.resize(1) && b.plain_root().v.capacity() == n, "stable: reserved resize");
+            need(v.resize(n), "stable: fill reservation");
+        } else if (which == 1) {
+            need(v.assign(data), "stable: exact assignment");
+        } else if (which == 2) {
+            need(b.edit([&](auto& row) { row.v.assign_range(data); }), "stable: raw exact assignment");
+        } else {
+            need(v.reserve(half) && v.append(half, 42), "stable: half");
+            const auto* const prev = b.plain_root().v.data();
+            const auto image = [&] { return std::string(b.raw().data(), b.raw().arena()->used_end); };
+            const auto before = image();
+            need(!v.assign(data) && b.error() == xo::XErrc::capacity_exceeded &&
+                     image() == before, "stable: replacement needs fresh storage");
+            b.clear_error();
+            auto append_alias = [&] { return v.append(std::span<const std::int32_t>(prev, half)); };
+            if (which == 3) need(v.resize(n), "stable: exact resize");
+            if (which == 4) need(v.append(half, 42), "stable: exact fill");
+            if (which == 5) need(append_alias(), "stable: exact alias");
+            if (which == 6) need(b.edit([&](auto& row) { row.v.resize(n); }), "stable: raw resize");
+            if (which == 7) {
+                auto st = b.transact([&](auto) {
+                    need(append_alias() && v.get(n - 1) == 42, "stable: alias in transaction");
+                    return false;
+                });
+                need(!st && image() == before && b.ok() && append_alias(), "stable: alias after undo");
+            }
+            need(b.plain_root().v.data() == prev && v.get(half - 1) == 42, "stable: tail changed");
+        }
+        need(v.size() == n && v.get(n - 1) == (which == 0 || which == 3 || which == 6 ? 0 : 42) &&
+                 b.raw().data() == base && b.raw().epoch() == epoch && b.try_save_verified(), "stable: exact result");
+    }
+}
+
+// A cached vector or map belongs to the old lineage even at the same address.
+void stable_cached_writes() {
+    auto b = xo::XBuffer<pl::Cached>::create(4096, xo::stable(4096));
+    for (bool reload : {false, true}) {
+        auto v = b.root().v();
+        auto m = b.root().m();
+        need(v.push_back(1) && m.try_emplace(2, 3), "stable: prime cached heads");
+        const auto* base = b.raw().data();
+        if (reload) {
+            auto wire = b.save_verified();
+            need(b.raw().try_reload_verified<pl::Cached>(wire).has_value(), "stable: reload cached heads");
+        } else (void)b.reset();
+        const auto before = b.save_verified();
+        need(!v.push_back(4) && b.error() == xo::XErrc::stale, "stable: stale cached push");
+        b.clear_error();
+        need(!v.emplace_back() && b.error() == xo::XErrc::stale, "stable: stale cached emplace");
+        b.clear_error();
+        need(!m.try_emplace(7, 8) && b.error() == xo::XErrc::stale, "stable: stale cached map");
+        b.clear_error();
+        need(b.raw().data() == base && b.save_verified() == before, "stable: stale write changed image");
+    }
+}
+
+// One of nine fields receives four in every five writes. The first
+// owner and its reused mapping can have different logical capacities.
+void stable_skew() {
+    xo::trim_stable_cache();
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        auto b = xo::XBuffer<pl::Strings>::create(256, xo::stable(49152));
+        auto v = b.root().text();
+        need(v.reserve(9), "stable: skew reserve");
+        for (unsigned i = 0; i < 9; ++i) need(v.emplace_back().valid(), "stable: skew heads");
+        const auto* base = b.raw().data();
+        const auto epoch = b.raw().epoch();
+        std::string expected[9];
+        for (unsigned j = 0; j < 1280; ++j) {
+            const auto i = j % 5 ? 0 : 1 + (j / 5) % 8;
+            const std::string chunk(31, char('a' + i));
+            need(v[i].append(chunk) && b.raw().data() == base && b.raw().epoch() == epoch, "stable: skew append");
+            expected[i] += chunk;
+        }
+        for (unsigned i = 0; i < 9; ++i) need(v[i].copy() == expected[i], "stable: skew contents");
+        need(b.try_save_verified().has_value(), "stable: skew image");
+    }
+}
+
 void stable_limits() {
     using xo::XErrc;
     using xo::detail::VmOperation;
@@ -1025,6 +1120,9 @@ int main() {
     stable_holes();
     stable_vacant_classes();
     stable_first_chars();
+    stable_exact_batches();
+    stable_cached_writes();
+    stable_skew();
     stable_limits();
     stable_pool();
     stable_batches();

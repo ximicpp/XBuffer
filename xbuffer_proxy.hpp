@@ -390,19 +390,13 @@ namespace proxy_detail {
     // Where a container proxy's container is now. One at a fixed payload
     // offset (a root member) caches its address with the version, so a
     // loop compares one word and keeps the address in a register; other
-    // paths resolve per access. Null with `absent` false: stale; with
-    // `absent` true: the path names nothing.
+    // paths resolve per access. Anchor::miss() distinguishes an
+    // absent path from a stale lineage on a failed write.
     template <class T, class Path>
     struct Head {
-        XBUFFER_DETAIL_INLINE T* find(Anchor& a, const Path& path, bool& absent) noexcept {
+        XBUFFER_DETAIL_INLINE T* find(Anchor& a, const Path& path) noexcept {
             char* const base = a.sync();
-            if (!base) [[unlikely]] {
-                absent = false;
-                return nullptr;
-            }
-            T* const at = reinterpret_cast<T*>(path.resolve(base));
-            absent = at == nullptr;
-            return at;
+            return base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
         }
         XBUFFER_DETAIL_INLINE Anchor anchor(const Anchor& a) const noexcept { return a.copy(); }
         // After find: a write must take its hooked path (find synced `a`).
@@ -421,8 +415,7 @@ namespace proxy_detail {
         T* at = nullptr;
         std::uint64_t version = 0;   // never a block's version: the first use resolves
 
-        XBUFFER_DETAIL_INLINE T* find(Anchor& a, const RootPath& path, bool& absent) noexcept {
-            absent = false;
+        XBUFFER_DETAIL_INLINE T* find(Anchor& a, const RootPath& path) noexcept {
             if (a.ctl->plain_version == version) [[likely]] {
                 T* const p = at;
                 XBUFFER_DETAIL_ASSUME(p != nullptr);
@@ -1577,17 +1570,15 @@ public:
         if constexpr (std::is_same_v<Path, proxy_detail::RootPath>) {
             // A push that grew the vector forgot where it is: find it now,
             // so the next push takes the plain path.
-            bool absent;
-            (void)self.head_.find(self.Base::a, self.Base::path, absent);
+            (void)self.head_.find(self.Base::a, self.Base::path);
         }
         return {self.head_, self.Base::a.version, self.csize_, ok};
     }
     // push_back off its plain path (no rejoin before the plain path's
     // write): found again, then hooked, missing, or full.
     XBUFFER_DETAIL_INLINE bool push_other(E value) noexcept requires plain {
-        bool absent;
-        T* const v = head_.find(Base::a, Base::path, absent);
-        if (!v) [[unlikely]] return absent ? missing() : false;
+        T* const v = head_.find(Base::a, Base::path);
+        if (!v) [[unlikely]] return missing();
         if (head_.hooked(Base::a)) [[unlikely]] return take(push_hooked(head_.anchor(Base::a), Base::path.copy(), value));
         if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
         if (csize_ < v->capacity_) [[likely]] {
@@ -1643,10 +1634,9 @@ public:
     }
     // emplace_back() off its plain path (see push_other).
     XBUFFER_DETAIL_INLINE element_ref emplace_other() noexcept {
-        bool absent;
-        T* const v = head_.find(Base::a, Base::path, absent);
+        T* const v = head_.find(Base::a, Base::path);
         if (!v) [[unlikely]] {
-            if (absent) missing();
+            missing();
             return element_ref();
         }
         if (head_.hooked(Base::a)) [[unlikely]] {
@@ -1706,9 +1696,15 @@ public:
             return true;
         }
         hook.save(Base::a, v, v->size_, n, n > v->capacity_);
-        const std::size_t grown = (std::max)(std::size_t(n), 2u * std::size_t(v->capacity_));
-        const bool ok = Base::a.run_allocating(grown * sizeof(E) + alignof(E) + 24u,
-                                               [&](char* base) {
+        // Scalar resize can extend in place. Record construction
+        // stages a fresh run. Both grow to the requested count.
+        std::size_t bytes = 0;
+        if (n > v->capacity_) {
+            auto& owner = *Base::a.ctl->core;
+            if constexpr (std::is_scalar_v<E>) bytes = fixed_detail::growth_bytes(owner, *v, n);
+            else bytes = fixed_detail::replacement_bytes<E>(owner, n);
+        }
+        const bool ok = Base::a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(Base::path.resolve(base))) w->resize(n);
         });
         csize_ = size();
@@ -2002,7 +1998,10 @@ private:
         const std::size_t new_cap = std::max(target, doubled);
         const Hook hook = hook_at(a, v);
         hook.save(a, v, replace ? 0u : n, replace ? (std::max)(std::size_t(v->size_), count) : target, true);
-        const bool ok = a.run_allocating(new_cap * sizeof(E) + alignof(E) + 24u, [&](char* base) {
+        auto& owner = *a.ctl->core;
+        const auto bytes = replace ? fixed_detail::replacement_bytes<E>(owner, new_cap)
+                                   : fixed_detail::growth_bytes(owner, *v, new_cap);
+        const bool ok = a.run_allocating(bytes, [&](char* base) {
             T* w = reinterpret_cast<T*>(path.resolve(base));
             if (!w) return;
             if (replace && src) {
@@ -2276,9 +2275,8 @@ public:
         if constexpr (std::is_floating_point_v<K>)
             if (fixed_detail::nan_key<K>(key)) [[unlikely]] return refuse_nan();
         if constexpr (plain) {
-            bool absent;
-            T* const m = head_.find(Base::a, Base::path, absent);
-            if (!m) [[unlikely]] return absent ? missing() : false;
+            T* const m = head_.find(Base::a, Base::path);
+            if (!m) [[unlikely]] return missing();
             if (m->size_ != csize_) [[unlikely]] csize_ = reload_size(m);
             // Key and value by value: the full case is one out-of-line call
             // (growth is rare) and the caller's values keep no address.
