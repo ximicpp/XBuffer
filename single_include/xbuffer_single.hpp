@@ -8687,6 +8687,7 @@ namespace xbuffer {
 // XString, XVector, XSet, XMap, their core XVectorCore and their field
 // lists. Part of xbuffer.hpp; include that. Semantics: docs/USER_GUIDE.md.
 
+#include <cassert>
 
 namespace xbuffer {
     // ---- Container implementation details.
@@ -10234,6 +10235,24 @@ namespace xbuffer {
         }
 
     private:
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
+        // MSVC emits a CRT self-move over the entire new array. On a large
+        // jump this faults in pages that the caller may never use. Keep the
+        // bounded scratch frame off the ordinary append and doubling paths.
+        static constexpr std::size_t saved_char_limit = 8192;
+        XBUFFER_DETAIL_NOINLINE static void extend_chars(void* storage, std::size_t old_extent,
+                                                         std::size_t extent) noexcept {
+            assert(old_extent <= saved_char_limit && old_extent < extent);
+            // Save the complete old representation (including NUL and any
+            // aliased spare bytes) BEFORE replacing the array. Only use the
+            // new array pointer afterwards. No allocation or failure here.
+            unsigned char saved[saved_char_limit];
+            std::memcpy(saved, storage, old_extent);
+            auto* fresh = detail::begin_dynamic_array<char>(storage, extent);
+            std::memcpy(fresh, saved, old_extent);
+        }
+#endif
+
         void reserve_bound(allocator_type alloc, std::uint32_t new_cap) {
             if (is_inline()) {
                 const auto count = inline_size();
@@ -10244,7 +10263,14 @@ namespace xbuffer {
             if (fixed_detail::try_expand_dynamic_bytes(
                     alloc, old_storage, static_cast<std::uint32_t>(capacity_ + 1),
                     static_cast<std::uint32_t>(new_cap + 1), alignof(char))) {
-                (void)detail::rebuild_dynamic_array<char>(old_storage, std::size_t(new_cap) + 1u, size_ + 1u);
+                const auto extent = std::size_t(new_cap) + 1u;
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
+                const auto old_extent = std::size_t(capacity_) + 1u;
+                if (old_extent <= saved_char_limit && extent >= 4096 && extent > 2 * old_extent)
+                    extend_chars(old_storage, old_extent, extent);
+                else
+#endif
+                    (void)detail::rebuild_dynamic_array<char>(old_storage, extent, size_ + 1u);
                 capacity_ = new_cap;
                 return;
             }
@@ -10332,22 +10358,18 @@ namespace xbuffer {
             }
 
             const auto alloc = binding();
-            const auto old_address = reinterpret_cast<std::uintptr_t>(old_data);
-            const auto rhs_address = reinterpret_cast<std::uintptr_t>(rhs.data());
-            const auto old_extent = std::size_t(capacity_) + 1u;
-            const bool aliases_old = old_data && rhs_address >= old_address &&
-                rhs_address - old_address <= old_extent &&
-                rhs.size() <= old_extent - (rhs_address - old_address);
-            const auto alias_offset = aliases_old ? rhs_address - old_address : 0u;
             if (fixed_detail::try_expand_dynamic_bytes(
                     alloc, old_data, static_cast<std::uint32_t>(capacity_ + 1),
                     static_cast<std::uint32_t>(new_size + 1), alignof(char))) {
-                auto* expanded = detail::rebuild_dynamic_array<char>(
-                    old_data, std::size_t(new_size) + 1u, size_ + 1u);
-                // An old self-view does not automatically retarget through a
-                // differently bounded parent array. Reacquire from new array.
-                const char* input = aliases_old ? expanded + alias_offset : rhs.data();
-                std::memmove(expanded, input, rhs.size());
+                // A disjoint assignment replaces every character and the NUL.
+                // A self-view can only fit if it spans the entire old array
+                // including the terminator. Preserve it across the restart.
+                const bool aliases_old = rhs.data() == old_data && rhs.size() == std::size_t(capacity_) + 1u;
+                const auto extent = std::size_t(new_size) + 1u;
+                auto* expanded = aliases_old
+                    ? detail::rebuild_dynamic_array<char>(old_data, extent, size_ + 1u)
+                    : detail::begin_dynamic_array<char>(old_data, extent);
+                if (!aliases_old) std::memmove(expanded, rhs.data(), rhs.size());
                 expanded[new_size] = '\0';
                 size_ = new_size;
                 capacity_ = new_size;

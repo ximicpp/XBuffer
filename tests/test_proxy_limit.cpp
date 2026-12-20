@@ -654,7 +654,23 @@ void stable_skew() {
         for (unsigned j = 0; j < 1280; ++j) {
             const auto i = j % 5 ? 0 : 1 + (j / 5) % 8;
             const std::string chunk(31, char('a' + i));
-            need(v[i].append(chunk) && b.raw().data() == base && b.raw().epoch() == epoch, "stable: skew append");
+            // The hot tail skips one doubling. Use an alias here and
+            // roll back once, then reacquire it through the retained proxy.
+            const bool jump = j == 321;
+            auto input = [&]() -> std::string_view {
+                if (jump) return b.plain_root().text[i].view().substr(0, chunk.size());
+                return chunk;
+            };
+            if (jump && !pass) {
+                auto image = [&] { return std::string(b.raw().data(), b.raw().arena()->used_end); };
+                const auto before = image();
+                const auto status = b.transact([&](auto) {
+                    need(v[i].append(input()) && v[i].copy() == expected[i] + chunk, "stable: aliased jump");
+                    return false;
+                });
+                need(!status && b.ok() && image() == before, "stable: undo aliased jump");
+            }
+            need(v[i].append(input()) && b.raw().data() == base && b.raw().epoch() == epoch, "stable: skew append");
             expected[i] += chunk;
         }
         for (unsigned i = 0; i < 9; ++i) need(v[i].copy() == expected[i], "stable: skew contents");
