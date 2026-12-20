@@ -66,7 +66,10 @@ def main():
     rows = list(compare(args.base, args.candidate))
     if len(rows) != len({tuple(r[k] for k in KEY) for r in rows}):
         raise ValueError("duplicate case")
-    totals = [summary(name, [r for r in rows if r["pattern"] == i]) for i, name in enumerate(NAMES)]
+    totals = []
+    for i in sorted({r["pattern"] for r in rows}):
+        name = NAMES[i] if i < len(NAMES) else f"secondary_every_{i - 3}"
+        totals.append(summary(name, [r for r in rows if r["pattern"] == i]))
     totals.append(summary("all", rows))
     args.out.mkdir()
     write(args.out / "cases.csv", rows)

@@ -69,7 +69,8 @@ template<class T> void strings(Trace t, U reserve_hot = 0) {
         } else return p.text[i];
     };
     for (U j = 0;; ++j) {
-        const U i = t.pattern == 1 ? (j % 5 ? 0 : 1 + (j / 5) % (t.fields - 1))
+        const auto period = t.pattern >= 5 ? t.pattern - 3u : 5u;
+        const U i = t.pattern == 1 || t.pattern >= 5 ? (j % period ? 0 : 1 + (j / period) % (t.fields - 1))
                                   : t.pattern == 2 ? next() % t.fields : j % t.fields;
         const U bytes = t.pattern == 2 ? 1 + next() % (2 * t.chunk) : t.chunk;
         auto& s = field(i);
@@ -145,6 +146,22 @@ int main(int argc, char** argv) {
         // Separate sensitivity check. The first 1,280 writes include
         // 1,024 hot writes. Only this one field gets a length estimate.
         strings<Many>({49152, 9, 31, 1}, 1024 * 31);
+    } else if (argc == 2 && std::string_view(argv[1]) == "skew") {
+        // Cases not in the original tuning matrix. 5..24 denote one
+        // secondary write per (pattern - 3) operations. Exercise the
+        // same vector-of-strings shape even for two and four fields.
+        for (auto limit : {12288u, 32768u, 57344u, 81920u, 155648u})
+            for (auto fields : {2u, 4u, 7u, 10u, 14u})
+                for (auto chunk : {17u, 33u, 53u, 89u, 192u, 337u})
+                    for (auto pattern : {5u, 6u, 7u, 8u, 9u, 11u, 13u, 23u, 2u, 0u})
+                        strings<Many>({limit, fields, chunk, pattern});
+    } else if (argc == 2 && std::string_view(argv[1]) == "audit") {
+        // Supplemental grid selected after freezing the policy.
+        for (auto limit : {16384u, 20480u, 40960u, 53248u, 77824u, 102400u, 188416u})
+            for (auto fields : {3u, 8u, 11u, 15u})
+                for (auto chunk : {13u, 23u, 39u, 49u, 83u, 147u, 203u, 289u})
+                    for (auto pattern : {0u, 2u, 5u, 7u, 8u, 10u, 12u, 17u})
+                        strings<Many>({limit, fields, chunk, pattern});
     } else if (argc == 2 && std::string_view(argv[1]) == "extra") {
         sweep({6144, 24576, 49152, 98304, 131072, 393216}, {2, 3, 4, 5, 6, 9, 13, 15, 16},
               {31, 71, 129, 224, 521});

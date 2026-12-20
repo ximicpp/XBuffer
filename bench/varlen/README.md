@@ -19,6 +19,9 @@ owner moves, local copies and reuse under several idle memory budgets.
 G8 short-append and record-building regressions while retaining this
 allocation policy.
 
+[The stable review](REVIEW_STABLE.md) revisits the nine-field skew case,
+staged copies, error reporting and the cost of local growth.
+
 ## Follow-up on reserved scalar pushes
 
 The [three-way comparison](results/push.csv) uses the original `varlen.cpp`, the
