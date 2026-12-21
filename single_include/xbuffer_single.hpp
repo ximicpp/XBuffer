@@ -4551,7 +4551,7 @@ namespace xbuffer {
                     const DeltaTouchRun r = runs[i];
                     const std::uint32_t stop = w > recent_runs ? w - recent_runs : 0u;
                     std::uint32_t k = w;
-                    while (k > stop && !near(runs[k - 1], r)) --k;
+                    while (k > stop && !nearby(runs[k - 1], r)) --k;
                     if (k > stop) unite(runs[k - 1], r.at, r.bytes);
                     else runs[w++] = r;
                 }
@@ -4566,7 +4566,7 @@ namespace xbuffer {
                     }
                     std::uint32_t m = 1;
                     for (std::uint32_t i = 1; i < w; ++i) {
-                        if (near(runs[m - 1], runs[i])) unite(runs[m - 1], runs[i].at, runs[i].bytes);
+                        if (nearby(runs[m - 1], runs[i])) unite(runs[m - 1], runs[i].at, runs[i].bytes);
                         else runs[m++] = runs[i];
                     }
                     w = m;
@@ -4577,7 +4577,7 @@ namespace xbuffer {
                 return w <= keep;
             }
             // Runs a and b overlap or lie less than a block apart.
-            static bool near(const DeltaTouchRun& a, const DeltaTouchRun& b) noexcept {
+            static bool nearby(const DeltaTouchRun& a, const DeltaTouchRun& b) noexcept {
                 return std::uint64_t(b.at) < std::uint64_t(a.at) + a.bytes + block &&
                        std::uint64_t(a.at) < std::uint64_t(b.at) + b.bytes + block;
             }
@@ -9923,6 +9923,20 @@ namespace xbuffer {
                 return;
             }
             assign_general(rhs);
+        }
+
+        // A head without a block (null or inline) takes `count` characters,
+        // more than inline_max, in `block`: a fresh block of
+        // block_bytes_of(count + 1) bytes in this head's payload that does
+        // not overlap `src`. Proxies bump the block themselves (they know the
+        // buffer, so no owner lookup) and give it here.
+        XBUFFER_DETAIL_INLINE void adopt_first_block(void* block, const char* src, std::uint32_t count) noexcept {
+            auto* const chars = detail::begin_dynamic_array<char>(block, std::size_t(count) + 1u);
+            std::memcpy(chars, src, count);
+            chars[count] = '\0';
+            fixed_detail::set_rel32_in_payload(data_delta, &data_delta, chars);
+            size_ = count;
+            capacity_ = count;
         }
 
     private:
@@ -17013,10 +17027,11 @@ public:
                 Base::a.version = done.version;
                 return done.ok;
             }
-            if (fits(*p, value.size()) || Base::a.room(value.size() + 24u)) [[likely]] {
+            if (fits(*p, value.size())) [[likely]] {
                 p->assign(value);
                 return true;
             }
+            if (assign_allocating(Base::a.ctl, p, value)) [[likely]] return true;
         }
         const Done done = assign_slow(Base::a.copy(), Base::path.copy(), value);
         Base::a.version = done.version;
@@ -17119,6 +17134,30 @@ private:
         std::uint64_t version;
         bool ok;
     };
+    // assign() past the head's room, the payload in place: true when done.
+    // A head without a block (an element emplace_back() just built) takes
+    // a block bumped at used_end here, which is the allocator's first-block
+    // path without its owner lookup, and without the room test before it
+    // (the bump tests the room). Otherwise, with a recorded failure, too
+    // little room (the room test: the assignment then can neither fail
+    // nor move the payload) or a free block that may fit (allocate_block's
+    // placement decides), the assignment takes its usual path or the
+    // caller's slow path.
+    static XBUFFER_DETAIL_NOINLINE bool assign_allocating(detail::XCtl* ctl, T* p, std::string_view value) noexcept {
+        if (ctl->sticky != XErrc::ok) return false;
+        XBufferCore* const core = ctl->core;
+        const std::size_t n = value.size();
+        if ((p->is_inline() || p->data_delta == 0) && n < XBufferCore::small_block_max) {
+            if (void* block = core->try_bump_first<false>(
+                    fixed_detail::block_bytes_of(static_cast<std::uint32_t>(n + 1u)))) [[likely]] {
+                p->adopt_first_block(block, value.data(), static_cast<std::uint32_t>(n));
+                return true;
+            }
+        }
+        if (!core->has_room(static_cast<XBufferCore::size_type>(n + 24u))) return false;
+        p->assign(value);
+        return true;
+    }
     static XBUFFER_DETAIL_NOINLINE Done assign_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
         char* const base0 = a.sync();
         if (!base0) return {a.version, false};

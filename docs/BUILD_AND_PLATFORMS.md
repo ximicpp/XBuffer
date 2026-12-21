@@ -143,9 +143,13 @@ client build needs:
 Engines define function-like macros with common names before any third-party
 header: Unreal Engine's `check`, `checkf`, `verify`, `ensure`, `LIKELY`,
 `UNLIKELY` and `TEXT`, and Apple's `AssertMacros.h` `check`, `verify` and
-`require`. The library's client headers use none of these names; the
-`test_engine_macros` test defines them and then builds and runs the client
-headers in every CTest build, with and without exceptions. In an Unreal Engine
+`require`. `<windows.h>` defines object-like macros with short common names:
+`near`, `far`, `pascal`, `cdecl`, `small`, `hyper`, `interface`, `IN`, `OUT`,
+`OPTIONAL`, `CONST`, `DELETE`, `ERROR`, `IGNORE`, `INFINITE`, `ABSOLUTE`,
+`RELATIVE`, `OPAQUE` and `TRANSPARENT`. The library's client headers use none
+of these names; the `test_engine_macros` test defines them (the Windows ones as
+the SDK does) and then builds and runs the client headers in every CTest build,
+with and without exceptions, so a Linux build fails as a Windows one would. In an Unreal Engine
 module, include the headers between `THIRD_PARTY_INCLUDES_START` and
 `THIRD_PARTY_INCLUDES_END`, and on Windows also between
 `Windows/AllowWindowsPlatformTypes.h` and `Windows/HideWindowsPlatformTypes.h`,
