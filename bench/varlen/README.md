@@ -28,6 +28,9 @@ array lifetime change and the effect of deferred work on ordinary appends.
 [G11 reserved integer writes](G11.md) examines MSVC code placement,
 reuse of the checked vector header and regression tests for cold and warm growth.
 
+[G12 code placement](G12.md) compares the default slot and fixed-base
+write loops across layouts and investigates a concurrent Windows reservation failure.
+
 ## Follow-up on reserved scalar pushes
 
 The [three-way comparison](results/push.csv) uses the original `varlen.cpp`, the
