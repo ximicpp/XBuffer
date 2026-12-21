@@ -1,5 +1,9 @@
 # Variable-length field growth
 
+[G16 many live owners](G16.md) isolates Windows page costs, index
+initialization, thread-cache saturation and scattered release. Compare
+the default mapping and known small limits separately.
+
 [G15 default Stable storage](G15.md) compares the public defaults and the
 same explicitly bounded Stable policy. It includes large batches of small
 owners, memory after release, explicit increases and native access scopes.

@@ -294,9 +294,12 @@ targets of the C++20 build, Clang against the release's sysroot) but has not run
   element pointers and borrowed spans. Proxies (`root()`) re-resolve after a slot move.
   A successful Stable limit increase invalidates every old handle, including proxies.
   See the [lifetime rules](USER_GUIDE.md#35-choosing-an-access-method).
-- `reserved_bytes()` counts page-rounded virtual address space (the slot size on
-  a slot); `accessible_bytes()` counts enabled pages (the slot capacity on a
-  slot), not RSS. Logical shrink retains enabled pages; `reclaim_tail_pages()`
+- Windows x64 can share pages among Stable owners with a maximum up to
+  4,032 bytes on 4 KiB systems with thread caches. They remain VM-backed.
+  See [G16 accounting and limits](../bench/varlen/G16.md).
+- `reserved_bytes()` and `accessible_bytes()` count reserved and enabled
+  payload capacity respectively. Shared mappings charge the owner's
+  slice, excluding its header. Logical shrink retains enabled pages. `reclaim_tail_pages()`
   explicitly attempts page reclamation (a no-op on a slot). Freed slots stay in
   the process for reuse; `trim_slot_storage()` discards their pages.
 - Container mutation can move or destroy elements. Borrowed spans and proxies do

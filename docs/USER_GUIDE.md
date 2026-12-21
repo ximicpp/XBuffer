@@ -379,7 +379,7 @@ An initial length above the default maximum requires an explicit limit.
 The build override `XBUFFER_DEFAULT_MAXIMUM_CAPACITY` is a payload count.
 
 Supply `stable(maximum)` for a different maximum at creation or load.
-The mapping rounds up in units of 4 MiB including the prefix, so
+An independent mapping rounds up in units of 4 MiB including the prefix, so
 `stable(4u << 20)` requires 8 MiB of address space. Use `try_create`
 to handle a failed reservation in either exception mode. The policy
 stays fixed. Only an explicit increase of the maximum can replace
@@ -390,6 +390,25 @@ fragmentation. No write implicitly compacts Stable, including fit writes.
 After clearing an error, the caller can choose `relayout()` and retry.
 When it installs a new image, reacquire all plain references and
 views. Proxies re-resolve their paths.
+
+For many simultaneously live small records with a known hard maximum, pass
+it once, for example `XBuffer<Small>::create(256, stable(960))`. Allow for
+the arena, the root, all containers, alignment and growth slack in that
+maximum. A small initial length alone leaves the default limit unchanged.
+On 64-bit Windows with 4 KiB pages and thread caching, the Stable allocator
+can share a 4 MiB reservation among independent owners. Their addresses
+remain fixed and each header and payload belongs to one owner.
+
+| Maximum payload in bytes | Address space per owner including prefix | Owners per page |
+|---|---:|---:|
+| Up to 960 | 1 KiB | 4 |
+| 961 to 1,984 | 2 KiB | 2 |
+| 1,985 to 4,032 | 4 KiB | 1 |
+| 4,033 to 4,194,240 including the usual default | 4 MiB | One independent reservation per owner |
+
+This is an allocation optimization. The same growth, failure and reference
+rules apply. A shared page provides no guard between neighbours. Use a
+separate `XBufferPool` or disable thread caches to use independent mappings.
 
 Each container still owns its own storage. The stable allocator can join
 neighbouring free blocks and extend a string or vector into a free block
@@ -408,18 +427,29 @@ The cache keeps a hot mapping on the returning thread. It retains up to
 64 KiB initially and up to 1 MiB after two successive large returns
 with the same maximum. A small return restores the initial bound.
 Concurrent small owners can reuse extra single-granule mappings with
-at most 64 KiB open each. On a 64-bit build the extra cache is capped
-at 512 batches across threads in the same library image. A batch holds
-at most 128 mappings and 512 KiB of enabled pages including headers.
-The additional limits are 256 GiB mapped and 256 MiB enabled. OS page
-tables, owner objects and cache bookkeeping cost extra. The extra
+at most 64 KiB open each. On a 64-bit build all threads in the same
+library image share the extra cache budget. A batch holds at most 128
+owners and 512 KiB of enabled storage including headers. A batch of
+1 or 2 KiB slices costs 128 or 256 KiB respectively, other batches cost
+512 KiB even when partially filled. The budget allows 512 full-size
+batches or up to 2,048 batches of 1 KiB slices.
+The additional limits are 256 GiB of mappings and 256 MiB of enabled
+storage charged to cached owners. OS page tables, owner objects, partially
+occupied regions and cache bookkeeping cost extra. The extra
 cache is disabled on 32-bit hosts.
 
 After a burst, 1,024 consecutive hits on the hot entry retire one spare.
 There is no timer. To release the current thread's idle mappings immediately,
 call `trim_stable_cache()` on that thread. `stable_cache_stats()` reports
 the local idle counts, mapped bytes, enabled payload bytes (add 64 per
-owner for full pages), hits and misses. Disable caching with
+owner for charged bytes), hits and misses. For shared pages, `mapped_bytes()`
+and cache statistics count each owner's slice. The OS keeps a page until
+its last slice is released and the first page until the last owner of a
+region and its allocation cursor are gone. Each allocating thread may have
+one unfinished region per width, opening up to 32 pages at a time. Trimming
+also returns unissued capacity. Live peers and other threads' caches can
+keep regions alive. See the [Windows measurements](../bench/varlen/G16.md).
+Disable caching with
 `XBUFFER_THREAD_CACHES=0` or supply a bounded `XBufferPool` for cross-thread
 reuse. See [the comparison](../bench/varlen/G15.md).
 

@@ -22,7 +22,11 @@ using B = XBuffer<Small>;
 using Clock = std::chrono::steady_clock;
 static void check(bool ok) { if (!ok) std::abort(); }
 static B make_owner(U initial) {
-#ifdef SAME_LIMIT
+#if defined(DENSITY_SLOT)
+    return initial ? B::create(256, maximum_capacity(initial)) : B::create();
+#elif defined(DENSITY_STABLE)
+    return initial ? B::create(256, stable(initial)) : B::create();
+#elif defined(SAME_LIMIT)
     return B::create(initial ? initial : 4032, stable(4194240));
 #elif defined(OLD_STABLE)
     return B::create(initial ? initial : 4096, stable());
@@ -121,6 +125,9 @@ int main(int argc, char** argv) {
             create[batch / 64] = ns(t0);
         }
         const auto created = ns(t);
+#if defined(DENSITY_SLOT) || defined(DENSITY_STABLE)
+        const auto work = Clock::now();
+#endif
         Q used = 0, logical = 0;
         for (U i = 0; i < n; ++i) {
             B& b = data[i];
@@ -137,6 +144,9 @@ int main(int argc, char** argv) {
         }
         for (U i = 0; i < n; ++i)
             check(data[i].plain_root().id == i + 1 && data[i].plain_root().name.view() == "alice");
+#if defined(DENSITY_SLOT) || defined(DENSITY_STABLE)
+        const auto checked = ns(work);
+#endif
         if (observe) {
             std::sort(roots.begin(), roots.end());
             roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
@@ -149,6 +159,10 @@ int main(int argc, char** argv) {
             destroy[batch / 64] = ns(t0);
         }
         const auto destroyed = ns(t);
+#if defined(DENSITY_SLOT) || defined(DENSITY_STABLE)
+        std::printf("work,%u,%.4f,%.4f\n", pass, double(checked) / n,
+                    double(created + checked + destroyed) / n);
+#endif
         std::sort(create.begin(), create.end());
         std::sort(destroy.begin(), destroy.end());
         const auto p99 = (create.size() * 99 + 99) / 100 - 1;

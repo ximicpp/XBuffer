@@ -6,8 +6,12 @@ import subprocess
 import sys
 from mass import FLAGS, HERE, MODES, pin
 
+g16 = sys.argv[1:2] == ["--g16"]
+if g16:
+    del sys.argv[1]
+    FLAGS = dict(g14="BASE_SLOT", g15="CANDIDATE", g16="CANDIDATE")
 if __name__ != "__main__" or not __debug__ or len(sys.argv) != 5:
-    sys.exit("usage: python first.py NEW_DIRECTORY MAIN G14 G15")
+    sys.exit("usage: python first.py [--g16] NEW_DIRECTORY OLD PREVIOUS CANDIDATE")
 out = Path(sys.argv[1]).resolve()
 out.mkdir()
 roots = [Path(d).resolve() for d in sys.argv[2:]]
@@ -33,7 +37,7 @@ int main() {
 """)
 for mode in MODES:
     for tag, flag in FLAGS.items():
-        root = roots[0 if tag == "main" else 2 if tag == "g15" else 1]
+        root = roots[list(FLAGS).index(tag)] if g16 else roots[0 if tag == "main" else 2 if tag == "g15" else 1]
         flags = ["/EHsc"] if mode == "on" else ["/EHs-c-", "/D_HAS_EXCEPTIONS=0", "/DXBUFFER_NO_EXCEPTIONS=1"]
         name = tag + "_" + mode
         subprocess.run(["cl", "/nologo", "/std:c++20", "/utf-8", "/Zc:preprocessor", "/permissive-",
@@ -44,15 +48,15 @@ samples = {}
 with (out / "first.csv").open("w", newline="") as f:
     w = csv.writer(f, lineterminator="\n")
     w.writerow("mode tag round position first_ns destroy_ns open maximum private_delta ws_delta".split())
-    for i in range(10):
+    for i in range(2 * len(FLAGS)):
         for mode in (MODES if i % 2 else MODES[::-1]):
             order = list(FLAGS)
-            order = order[i % 5:] + order[:i % 5]
-            for pos, tag in enumerate(order if i < 5 else order[::-1]):
+            order = order[i % len(order):] + order[:i % len(order)]
+            for pos, tag in enumerate(order if i < len(order) else order[::-1]):
                 exe = out / (tag + "_" + mode + ".exe")
                 row = list(map(int, subprocess.check_output([exe], text=True).strip().split(",")))
                 assert len(row) == 6
-                if tag in ("fixed", "g15"):
+                if tag in ("fixed", "g15", "g16"):
                     assert row[2:4] == [4032, 4194240]
                 w.writerow([mode, tag, i, pos, *row])
                 samples.setdefault((mode, tag), []).append(row)
