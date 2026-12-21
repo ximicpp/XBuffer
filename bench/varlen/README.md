@@ -1,6 +1,9 @@
 # Variable-length field growth
 
-[G16 return path](G16_RETURN.md) covers the current implementation, the
+[G16 cache recovery](G16_AFTER_PEAK.md) measures how a smaller working
+set releases budget for other threads after a large burst.
+
+[G16 return path](G16_RETURN.md) covers the preceding implementation, the
 MSVC destruction fix, measured limits and the remaining gap to old slots.
 
 [G16 mixed limits](G16_MIXED.md) measures interleaved owner populations,
