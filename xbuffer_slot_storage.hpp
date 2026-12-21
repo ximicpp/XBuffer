@@ -133,9 +133,9 @@ struct OwnerMap {
     // entries so failed allocation cannot leave a partially registered span.
     static bool ready() noexcept;
 #if defined(_WIN64)
-    // 64 KiB of entries plus group counters cover 256 GiB of addresses. Leaves are published
+    // 16 KiB of entries plus group counters cover 64 GiB of addresses. Leaves are published
     // once, never removed while unrelated threads may be probing them.
-    static constexpr std::size_t leaf_size = 1u << 16;
+    static constexpr std::size_t leaf_size = 1u << 14;
     static constexpr unsigned members = 16;
     static_assert(members && members < 256 && (members & (members - 1)) == 0 &&
                   leaf_size % members == 0);
@@ -186,7 +186,7 @@ struct OwnerMap {
 
 #if defined(_WIN64)
 // Committing 64 MiB before the first registration charges the process
-// even if only one entry is ever written. Keep an 8 KiB directory.
+// even if only one entry is ever written. Keep a 32 KiB directory.
 struct OwnerLeaf {
     std::uint8_t entries[OwnerMap::leaf_size]{};
     // One count per aligned group, outside its pages so no dead owner

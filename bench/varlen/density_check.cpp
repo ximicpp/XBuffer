@@ -19,7 +19,8 @@ using B = XBuffer<Item>;
 int main() {
     std::mt19937 gen(16);
     constexpr unsigned limits[] = {191, 192, 193, 447, 448, 449, 959, 960, 961,
-                                   1983, 1984, 1985, 4031, 4032, 4033};
+                                   1983, 1984, 1985, 4031, 4032, 4033,
+                                   8127, 8128, 8129, 65471, 65472, 65473};
     constexpr unsigned count = 1024;
     struct Record {
         B value;
@@ -60,7 +61,7 @@ int main() {
             NEED(!tx && text.copy() == r.expected);
         }
         if (j % 41 == 0) {
-            NEED(r.value.set_maximum_capacity(8192) && !text.valid());
+            NEED(r.value.set_maximum_capacity(limit >= 8192 ? 131008u : 8192u) && !text.valid());
             r.address = r.value.raw().data();
         }
         if (j % 277 == 0) {

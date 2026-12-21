@@ -2388,9 +2388,9 @@ struct OwnerMap {
     // entries so failed allocation cannot leave a partially registered span.
     static bool ready() noexcept;
 #if defined(_WIN64)
-    // 64 KiB of entries plus group counters cover 256 GiB of addresses. Leaves are published
+    // 16 KiB of entries plus group counters cover 64 GiB of addresses. Leaves are published
     // once, never removed while unrelated threads may be probing them.
-    static constexpr std::size_t leaf_size = 1u << 16;
+    static constexpr std::size_t leaf_size = 1u << 14;
     static constexpr unsigned members = 16;
     static_assert(members && members < 256 && (members & (members - 1)) == 0 &&
                   leaf_size % members == 0);
@@ -2441,7 +2441,7 @@ struct OwnerMap {
 
 #if defined(_WIN64)
 // Committing 64 MiB before the first registration charges the process
-// even if only one entry is ever written. Keep an 8 KiB directory.
+// even if only one entry is ever written. Keep a 32 KiB directory.
 struct OwnerLeaf {
     std::uint8_t entries[OwnerMap::leaf_size]{};
     // One count per aligned group, outside its pages so no dead owner
@@ -3879,14 +3879,13 @@ private:
     }
 
 #if defined(_WIN64)
-    // If the entire hard limit fits in one page, adjacent Stable owners
-    // can occupy fixed slices of one VM reservation. There is no promotion
-    // or second growth algorithm. All pages have a 64 B prefix on their
-    // first slice. The owner word uses only the last sizeof(void*) bytes.
+    // Pack power-of-two ranges in one granule. Subpage slices share
+    // pages. Wider ranges commit independently. Each owner's 64 B
+    // prefix reserves its last sizeof(void*) bytes for the owner word.
     struct PageRun {
         static constexpr std::size_t span = OwnerMap::granule_bytes;
         static constexpr std::size_t page = 4096;
-        static constexpr std::size_t min_shift = 8;  // 256 B to 4 KiB
+        static constexpr std::size_t min_shift = 8;  // 256 B to half a granule
         using Count = std::atomic<unsigned>;
         static_assert(2 * sizeof(Count) <= host_header - sizeof(void*));
         char* region = nullptr;
@@ -3903,15 +3902,18 @@ private:
                 ::VirtualFree(head, 0, MEM_RELEASE);
             }
         }
-        static void release(char* p, std::size_t width, unsigned count = 1) noexcept {
+        static void release(char* p, std::size_t width, std::size_t opened, unsigned count = 1) noexcept {
             auto* start = aligned(p, page);
             if (width < page) {
                 auto& slices = *reinterpret_cast<Count*>(start + sizeof(Count));
                 if (slices.fetch_sub(count, std::memory_order_acq_rel) != count) return;
             }
             auto* head = aligned(start, span);
-            if (start != head) ::VirtualFree(start, page, MEM_DECOMMIT);
-            drop_pages(head, 1);
+            const auto bytes = (std::max)(page, opened);
+            if (start != head) ::VirtualFree(start, bytes, MEM_DECOMMIT);
+            else if (bytes > page) ::VirtualFree(start + page, bytes - page, MEM_DECOMMIT);
+            // Count the complete range, including pages never opened.
+            drop_pages(head, static_cast<unsigned>((std::max)(page, width) / page));
         }
         void clear() noexcept {
             if (!region) return;
@@ -3919,7 +3921,8 @@ private:
             // the last page and all remaining page references.
             const auto end = (cursor + page - 1) & ~(page - 1);
             if (end < open) ::VirtualFree(region + end, open - end, MEM_DECOMMIT);
-            if (end != cursor) release(region + cursor, stride, static_cast<unsigned>((end - cursor) / stride));
+            if (end != cursor)
+                release(region + cursor, stride, page, static_cast<unsigned>((end - cursor) / stride));
             if (end < span) drop_pages(region, static_cast<unsigned>((span - end) / page));
             region = nullptr;
         }
@@ -3944,18 +3947,21 @@ private:
                 stride = std::size_t(1) << shift;
                 cursor = 0;
                 open = page;
-            } else if (cursor == open) {
-                const auto n = (std::min)(open, page * 32);
+            } else if (stride > page || cursor == open) {
+                // Only densely packed pages can share a commit. For a
+                // wider slice the normal grow path opens the rest on demand.
+                const auto n = stride > page ? page : (std::min)(open, page * 32);
                 if (consume_vm_failure(VmOperation::Enable) ||
-                    !::VirtualAlloc(region + open, n, MEM_COMMIT, PAGE_READWRITE)) XBUFFER_VFAIL_BAD_ALLOC();
-                open += n;
+                    !::VirtualAlloc(region + cursor, n, MEM_COMMIT, PAGE_READWRITE)) XBUFFER_VFAIL_BAD_ALLOC();
+                open = cursor + n;
             }
             if (stride < page && cursor % page == 0)
                 ::new (region + cursor + sizeof(Count)) Count(static_cast<unsigned>(page / stride));
             dst.base_ = region + cursor + host_header;
             cursor += stride;
             if (cursor == span) region = nullptr;
-            dst.reserved_bytes_ = dst.accessible_bytes_ = stride - host_header;
+            dst.reserved_bytes_ = stride - host_header;
+            dst.accessible_bytes_ = (std::min)(page, stride) - host_header;
             dst.maximum_capacity_ = maximum;
             dst.mapped_bytes_ = stride;
             dst.set_host_owner(nullptr);
@@ -4031,7 +4037,7 @@ private:
 #if defined(_WIN64)
             if (mapped_bytes_ < OwnerMap::granule_bytes) {
                 set_host_owner(nullptr);
-                PageRun::release(region, mapped_bytes_);
+                PageRun::release(region, mapped_bytes_, accessible_bytes_ + host_header);
             } else if (mapped_bytes_ == RegionRun::width &&
                        (OwnerMap::entry(reinterpret_cast<std::uintptr_t>(region)) & OwnerMap::grouped)) {
                 OwnerMap::set(region, mapped_bytes_, 0);
@@ -4104,7 +4110,7 @@ struct StableCache {
     unsigned singles = 0;
 #if defined(_WIN64)
     using Run = VirtualMemoryStorage::PageRun;
-    Run pages[1 + slot_log2(Run::page) - Run::min_shift];
+    Run pages[OwnerMap::granule_shift - Run::min_shift];
     VirtualMemoryStorage::RegionRun regions;
 #endif
     // Cached reservations have no shared pool or slot state.
@@ -4238,11 +4244,12 @@ struct StableCache {
             if (maximum == OwnerMap::granule_bytes - VirtualMemoryStorage::host_header &&
                 (cache.regions.left || cache.regions.demand++ >= VirtualMemoryStorage::RegionRun::threshold))
                 return cache.regions.take(owner, initial, maximum);
-            if (maximum && maximum <= Run::page - VirtualMemoryStorage::host_header &&
+            if (maximum && maximum <= Run::span / 2 - VirtualMemoryStorage::host_header &&
                 SlotSlab::page_size() == Run::page) {
                 const auto bytes = maximum + VirtualMemoryStorage::host_header;
-                const auto shift = bytes > 1024 ? (bytes > 2048 ? 12u : 11u)
-                                                : (bytes > 512 ? 10u : bytes > 256 ? 9u : 8u);
+                const auto shift = bytes > Run::page ? slot_log2(bytes) :
+                                   bytes > 1024 ? (bytes > 2048 ? 12u : 11u) :
+                                   bytes > 512 ? 10u : bytes > 256 ? 9u : 8u;
                 return cache.pages[shift - Run::min_shift].take(owner, initial, maximum, shift);
             }
 #endif

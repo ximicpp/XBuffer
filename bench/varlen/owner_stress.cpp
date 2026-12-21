@@ -22,7 +22,7 @@ using B = XBuffer<Small>;
 static void page_handoff() {
     constexpr unsigned workers = 8;
     using Map = detail::OwnerMap;
-    for (const auto bound : {192u, 448u, 960u, 1984u, 4032u, 4194240u}) {
+    for (const auto bound : {192u, 448u, 960u, 1984u, 4032u, 4033u, 65472u, 2097088u, 4194240u}) {
         const auto length = bound < 448 ? 24u : 311u;
         for (const auto n : {1u, 3u, 132u, 2047u, 4096u, 4101u}) {
             std::vector<B> a;
@@ -33,6 +33,8 @@ static void page_handoff() {
                     auto& b = a.emplace_back(B::create(128, stable(bound)));
                     b.root().id() = i + 1;
                     NEED(b.root().name().assign(std::string(length, char('a' + i % 26))));
+                    if (bound > 4032 && bound < 4194240 && i % 3 == 1)
+                        NEED(b.grow((std::min)(bound, 32768u) - b.get_size()));
                     addresses.push_back(b.raw().data());
                 }
             });
@@ -61,7 +63,7 @@ static void page_handoff() {
             NEED(!detail::StableCache::allocated.load());
         }
     }
-    std::puts("handoff 36 waves passed");
+    std::puts("handoff 54 waves passed");
 }
 
 // Exercise the last 128 KiB of headroom without allocating 256 MiB.

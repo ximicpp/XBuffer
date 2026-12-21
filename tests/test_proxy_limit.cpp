@@ -1221,7 +1221,8 @@ void stable_page_limits() {
         need(next && next->root().name().assign("other") && name.copy() == expected &&
              first.root().gold().get() == 71, "page: retry changed peer");
     }
-    for (std::size_t maximum : {192u, 193u, 448u, 449u, 960u, 961u, 1984u, 1985u, 4032u, 4033u}) {
+    for (std::size_t maximum : {192u, 193u, 448u, 449u, 960u, 961u, 1984u, 1985u, 4032u, 4033u,
+                                8128u, 8129u, 65472u, 65473u, 131008u, 2097088u, 2097089u}) {
         xo::trim_stable_cache();
         const auto cap = xo::stable(maximum);
         for (auto op : {Op::Reserve, Op::Enable, Op::Prepare}) {
@@ -1238,12 +1239,21 @@ void stable_page_limits() {
              !Map::same_payload(p, peer.raw().data()), "page: owner identity");
 #if defined(_WIN64) && XBUFFER_THREAD_CACHES
         if (xo::detail::SlotSlab::page_size() == 4096) {
-            const std::size_t charge = maximum <= 192 ? 256 : maximum <= 448 ? 512 :
-                                       maximum <= 960 ? 1024 : maximum <= 1984 ? 2048 :
-                                       maximum <= 4032 ? 4096 : 4194304;
-            need(b.mapped_bytes() == charge && (maximum > 4032 ||
+            std::size_t charge = 256;
+            while (charge < maximum + 64) charge *= 2;
+            need(b.mapped_bytes() == charge && (charge >= Map::granule_bytes ||
                  reinterpret_cast<std::uintptr_t>(peer.raw().data()) ==
                  reinterpret_cast<std::uintptr_t>(p) + charge), "page: mapping geometry");
+            if (charge > 4096 && charge < Map::granule_bytes) {
+                need(b.accessible_bytes() == 4032 && b.reserved_bytes() == charge - 64,
+                     "page: sparse range opens one page");
+                xo::detail::fail_next_vm_operation(Op::Enable);
+                need(!b.grow(4033 - b.get_size()) && b.raw().data() == p && b.get_size() == 128 &&
+                     b.accessible_bytes() == 4032 && peer.root().gold().get() == 81,
+                     "page: failed second page");
+                need(b.grow(4033 - b.get_size()) && b.accessible_bytes() >= 4033 &&
+                     b.raw().data() == p, "page: retry second page");
+            }
         }
 #endif
         auto name = b.root().name();
@@ -1262,9 +1272,10 @@ void stable_page_limits() {
         });
         need(!status && name.copy() == text && !b.root().gold().get(), "page: undo");
         xo::detail::fail_next_vm_operation(Op::Prepare);
-        need(!b.set_maximum_capacity(8192) && b.raw().data() == p && name.copy() == text &&
+        const auto raised = maximum < 8192 ? 8192u : 4194240u;
+        need(!b.set_maximum_capacity(raised) && b.raw().data() == p && name.copy() == text &&
              b.maximum_capacity() == maximum, "page: failed increase");
-        need(b.set_maximum_capacity(8192) && !name.valid() && b.root().name().copy() == text &&
+        need(b.set_maximum_capacity(raised) && !name.valid() && b.root().name().copy() == text &&
              b.root().name().append(std::string(3000, 'z')), "page: explicit increase");
         xo::trim_stable_cache();
         need(peer.root().gold().get() == 81 && copy->root().name().copy() == text, "page: live neighbour");
