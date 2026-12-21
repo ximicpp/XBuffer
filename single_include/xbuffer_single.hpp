@@ -9057,11 +9057,10 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE inline void* publish_first_block(std::int32_t& data_delta, std::uint32_t bytes) {
             auto* const segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(&data_delta));
             auto* const owner = segment ? XBufferCore::owner_from_arena_noexcept(segment) : nullptr;
-            // bytes - 1 < small_block_max is both request checks (bytes is
-            // nonzero). A payload with no free block (a message built anew
-            // after a reset) bumps here without a frame; any other takes
-            // allocate_block.
-            if (!owner || bytes - 1u >= XBufferCore::small_block_max) [[unlikely]]
+            // With no free blocks an aligned, already accessible extent
+            // needs only a bump, even above small_block_max. Use the same
+            // bound as the general path before rounding to eight bytes.
+            if (!owner || bytes - 1u >= XBufferCore::MAX_PAYLOAD - 8u) [[unlikely]]
                 return publish_first_block_general(data_delta, bytes);
             void* const block = owner->try_bump_first_at(reinterpret_cast<char*>(segment), (bytes + 7u) & ~7u);
             if (!block) [[unlikely]]
@@ -17507,12 +17506,15 @@ namespace proxy_detail {
     // small_block_max). Match block_growth_bytes: only Stable gives
     // credit for holes. Otherwise a tight tail must go through the same
     // growth/relayout preflight as a transactional or tracked writer.
+    XBUFFER_DETAIL_NOINLINE inline void* first_block_slow(XBufferCore& owner, std::uint32_t bytes) noexcept {
+        if (owner.growth_policy() != XGrowPolicy::Stable && !owner.has_room(bytes)) return nullptr;
+        return owner.try_allocate_small(bytes);
+    }
     XBUFFER_DETAIL_INLINE void* first_block(const Anchor& a, std::uint32_t bytes) noexcept {
         if (a.ctl->sticky != XErrc::ok) return nullptr;
         auto& owner = *a.ctl->core;
         if (void* fresh = owner.try_bump_first<false>(bytes)) return fresh;
-        if (owner.growth_policy() != XGrowPolicy::Stable && !owner.has_room(bytes)) return nullptr;
-        return owner.try_allocate_small(bytes);
+        return first_block_slow(owner, bytes);
     }
 
     XBUFFER_DETAIL_INLINE bool try_first_chars(const Anchor& a, XString& s,
@@ -17563,12 +17565,7 @@ public:
     // recorded) when it cannot be done. Builds with and without exceptions
     // take the same path: nothing is thrown and caught inside the library.
     XBUFFER_DETAIL_INLINE bool assign(std::string_view value) noexcept {
-        if (T* p = Base::get_ptr()) [[likely]] {
-            if (proxy_detail::hooked(Base::a)) [[unlikely]] {
-                const Done done = write_hooked(Base::a.copy(), Base::path.copy(), value, false);
-                Base::a.version = done.version;
-                return done.ok;
-            }
+        if (T* p = Base::write_ptr()) [[likely]] {
             if (p->try_assign_in_place(value)) return true;
             if (value.size() > T::inline_max && value.size() < XBufferCore::small_block_max &&
                 (p->is_inline() || p->data_delta == 0) && proxy_detail::try_first_chars(Base::a, *p, value)) return true;
@@ -17577,7 +17574,7 @@ public:
                 return true;
             }
         }
-        const Done done = assign_slow(Base::a.copy(), Base::path.copy(), value);
+        const Done done = assign_other(Base::a.copy(), Base::path.copy(), value);
         Base::a.version = done.version;
         return done.ok;
     }
@@ -17683,6 +17680,22 @@ private:
         std::uint64_t version;
         bool ok;
     };
+    // A plain write can miss on version, path or capacity. Recheck hooks
+    // after resync. An in-place overwrite remains legal with a sticky error.
+    static XBUFFER_DETAIL_NOINLINE Done assign_other(proxy_detail::Anchor a, Path path,
+                                                     std::string_view value) noexcept {
+        T* const p = a.template at<T>(path);
+        if (!p) {
+            a.miss();
+            return {a.version, false};
+        }
+        if (proxy_detail::hooked(a)) return write_hooked(a, path, value, false);
+        if (fits(*p, value.size()) || a.room(value.size() + 8u)) {
+            p->assign(value);
+            return {a.version, true};
+        }
+        return assign_slow(a, path, value);
+    }
     static XBUFFER_DETAIL_NOINLINE Done assign_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
         char* const base0 = a.sync_write();
         if (!base0) return {a.version, false};

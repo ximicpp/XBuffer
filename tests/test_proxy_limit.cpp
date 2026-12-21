@@ -734,6 +734,25 @@ void refill_after_miss() {
 
 // A successful reserve may seed the next push. Keep observing the live
 // header, hooks and owner even if the vector already had enough capacity.
+void first_array_across_small_limit() {
+    using B = xo::XBuffer<pl::Four>;
+    for (bool fixed : {false, true}) for (unsigned n : {1023u, 1024u, 1025u, 2048u}) {
+        auto b = fixed ? B::create(16384, xo::stable(16384)) : B::create(16384);
+        auto v = b.root().values();
+        const auto used = b.raw().arena()->used_end;
+        const auto undo = b.transact([&](auto) {
+            need(v.reserve(n) && v.push_back(42), "first array: transaction");
+            return false;
+        });
+        need(!undo && b.ok() && v.empty() && !v.capacity() && b.raw().arena()->used_end == used,
+             "first array: rollback");
+        need(v.reserve(n) && v.capacity() == n && b.raw().arena()->used_end == used + ((4u * n + 7u) & ~7u),
+             "first array: rounded extent");
+        for (unsigned i = 0; i < n; ++i) need(v.push_back(i), "first array: push");
+        need(v.get(n - 1) == n - 1 && b.try_save_verified(), "first array: read");
+    }
+}
+
 void reserved_writes() {
     using Four = xo::XBuffer<pl::Four>;
     auto b = Four::create(256, xo::stable(kMax));
@@ -1379,6 +1398,7 @@ int main() {
     stable_exact_batches();
     shared_push_length();
     refill_after_miss();
+    first_array_across_small_limit();
     reserved_writes();
     stable_cached_writes();
     stable_skew();

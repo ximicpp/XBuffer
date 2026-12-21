@@ -348,11 +348,10 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE inline void* publish_first_block(std::int32_t& data_delta, std::uint32_t bytes) {
             auto* const segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(&data_delta));
             auto* const owner = segment ? XBufferCore::owner_from_arena_noexcept(segment) : nullptr;
-            // bytes - 1 < small_block_max is both request checks (bytes is
-            // nonzero). A payload with no free block (a message built anew
-            // after a reset) bumps here without a frame; any other takes
-            // allocate_block.
-            if (!owner || bytes - 1u >= XBufferCore::small_block_max) [[unlikely]]
+            // With no free blocks an aligned, already accessible extent
+            // needs only a bump, even above small_block_max. Use the same
+            // bound as the general path before rounding to eight bytes.
+            if (!owner || bytes - 1u >= XBufferCore::MAX_PAYLOAD - 8u) [[unlikely]]
                 return publish_first_block_general(data_delta, bytes);
             void* const block = owner->try_bump_first_at(reinterpret_cast<char*>(segment), (bytes + 7u) & ~7u);
             if (!block) [[unlikely]]
