@@ -1034,7 +1034,6 @@ struct StableCache {
     unsigned singles = 0;
 #if defined(_WIN64)
     using Run = VirtualMemoryStorage::PageRun;
-    Run pages[OwnerMap::granule_shift - Run::min_shift];
     VirtualMemoryStorage::RegionRun regions;
 #endif
     // Cached reservations have no shared pool or slot state.
@@ -1063,6 +1062,11 @@ struct StableCache {
         }
     };
     Batch* top = nullptr;
+#if defined(_WIN64)
+    // Keep the per-width cursors behind the metadata used by every
+    // batch hit and return. Only acquisition on a miss needs a cursor.
+    Run pages[OwnerMap::granule_shift - Run::min_shift];
+#endif
 
     XBUFFER_DETAIL_NOINLINE void pop() noexcept {
         auto* p = top;
