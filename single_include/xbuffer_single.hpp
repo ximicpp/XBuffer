@@ -17892,14 +17892,16 @@ public:
     proxy_detail::IterEnd end() const noexcept { return {}; }
 
     // Another proxy can change the length without changing the version.
-    // Read it once from the checked head and keep the two exits separate.
+    // Validate the cached index against the live size before using it.
+    // Reload only on a mismatch so the next index can stay in a register.
     // On MSVC a shared fallback puts a jump over the slow path on every
     // successful push (see bench/varlen/G12.md).
     XBUFFER_DETAIL_INLINE bool push_back(E value) noexcept requires plain {
         T* v;
         if (!head_.write_find(Base::a, Base::path, v)) [[unlikely]]
             return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
-        const auto i = v->size_;
+        if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
+        const auto i = csize_;
         if (i >= v->capacity_) [[unlikely]]
             return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
         fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta)[i] = value;
