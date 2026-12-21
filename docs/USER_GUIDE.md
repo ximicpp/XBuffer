@@ -460,6 +460,24 @@ storage charged to cached owners. OS page tables, owner objects, partially
 occupied regions and cache bookkeeping cost extra. The extra
 cache is disabled on 32-bit hosts.
 
+If one thread creates owners and another destroys them, the returning
+thread can offer full batches to the creating thread or another matching
+request. Each batch transfers 128 idle mappings and its existing budget
+charge. The cache estimates surplus from eligible returns in excess of
+requests since the last trim, discounting earlier offers. It checks this
+when extending a full batch. A miss with no local batch entries may take
+an offer for the exact maximum. The exchange accepts one maximum at a
+time. The single hot entry stays local. No live owner or proxy is passed
+through this exchange. The caller still synchronizes access and transfers
+exclusive use of live objects.
+
+Statistics count an offer on its returning thread until a successful
+claim. A trim or thread exit releases that thread's unclaimed offers.
+Claimed mappings remain with the receiving thread. For a complete purge,
+quiesce the workers and trim each of them. Use an explicit `XBufferPool`
+when small transfers or several limits need a dedicated shared pool.
+See the [handoff measurements](../bench/varlen/G16_HANDOFF.md).
+
 After at least 1,024 cache hits, the next return into an empty hot entry
 retires at most one unused spare. The check counts both single-owner and
 batch hits. If a burst uses every mapping, there is no spare to retire.
@@ -478,9 +496,9 @@ allocator opens up to 32 pages at once for ranges up to 4 KiB. Wider
 ranges start with one page and enable additional pages as needed. Trimming
 also returns unissued capacity. Live peers and other threads' caches can
 keep regions alive. See the [Windows measurements](../bench/varlen/G16_CACHE.md).
-Disable caching with
-`XBUFFER_THREAD_CACHES=0` or supply a bounded `XBufferPool` for cross-thread
-reuse. See [the comparison](../bench/varlen/G15.md).
+Disable thread caching with `XBUFFER_THREAD_CACHES=0`. A bounded
+`XBufferPool` bypasses the thread cache and the batch exchange.
+See [the comparison](../bench/varlen/G15.md).
 
 ### Storage limits and references
 

@@ -1,5 +1,8 @@
 # Variable-length field growth
 
+[G16 cross-thread reuse](G16_HANDOFF.md) covers creation and destruction
+on separate workers, VM activation, the shared idle budget and local costs.
+
 [G16 thread-cache transfers](G16_HOT.md) covers the shared-pool guard,
 paired mixed-limit results and the remaining default destruction cost.
 
