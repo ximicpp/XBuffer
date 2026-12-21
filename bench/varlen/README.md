@@ -1,5 +1,8 @@
 # Variable-length field growth
 
+[G16 return path](G16_RETURN.md) covers the current implementation, the
+MSVC destruction fix, measured limits and the remaining gap to old slots.
+
 [G16 mixed limits](G16_MIXED.md) measures interleaved owner populations,
 Windows sparse mapping controls and the default destruction regression.
 
