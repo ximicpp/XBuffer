@@ -1,5 +1,8 @@
 # Variable-length field growth
 
+[G16 thread-cache transfers](G16_HOT.md) covers the shared-pool guard,
+paired mixed-limit results and the remaining default destruction cost.
+
 [G16 address reuse](G16_INDEX.md) covers the current Win64 allocator,
 long-lived memory growth after trim and a cross-boundary counterexample.
 
