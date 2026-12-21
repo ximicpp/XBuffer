@@ -227,24 +227,8 @@ private:
             // this owner's first Enable.
             if (consume_vm_failure(VmOperation::Enable)) XBUFFER_VFAIL_BAD_ALLOC();
 #if defined(_WIN32)
-            // Find an aligned hole, release it and reserve exactly there;
-            // another thread may take the hole in between. Only the first
-            // page (host header and the payload's first bytes) is committed.
-            char* region = nullptr;
-            for (int attempt = 0; attempt < 8 && !region; ++attempt) {
-                auto* probe = static_cast<char*>(::VirtualAlloc(
-                    nullptr, span + align, MEM_RESERVE, PAGE_NOACCESS));
-                if (!probe) XBUFFER_VFAIL_BAD_ALLOC();
-                const auto aligned = (reinterpret_cast<std::uintptr_t>(probe) + align - 1) &
-                                     ~std::uintptr_t(align - 1);
-                ::VirtualFree(probe, 0, MEM_RELEASE);
-                auto* want = reinterpret_cast<char*>(aligned);
-                region = static_cast<char*>(::VirtualAlloc(want, span, MEM_RESERVE, PAGE_NOACCESS));
-                if (region && region != want) {
-                    ::VirtualFree(region, 0, MEM_RELEASE);
-                    region = nullptr;
-                }
-            }
+            // Only commit the first page (host header and start of payload).
+            auto* region = static_cast<char*>(reserve_aligned_windows(span, align, MEM_RESERVE, PAGE_NOACCESS));
             if (!region) XBUFFER_VFAIL_BAD_ALLOC();
             if (!OwnerMap::reachable(region, span) ||
                 !::VirtualAlloc(region, page_size_, MEM_COMMIT, PAGE_READWRITE)) {
