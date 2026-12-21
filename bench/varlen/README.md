@@ -1,5 +1,8 @@
 # Variable-length field growth
 
+[G16 function placement](G16_PLACEMENT.md) isolates the exception-enabled
+regression above the spare budget and tests the revised acquisition path.
+
 [G16 cross-thread reuse](G16_HANDOFF.md) covers creation and destruction
 on separate workers, VM activation, the shared idle budget and local costs.
 
