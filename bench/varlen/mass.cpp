@@ -21,6 +21,18 @@ XBUFFER_REGISTER_SCHEMA_NAME(Small, "sample.ordinary.Small")
 using B = XBuffer<Small>;
 using Clock = std::chrono::steady_clock;
 static void check(bool ok) { if (!ok) std::abort(); }
+#if defined(MIXED_LIMITS)
+static U mixed_limit(U pattern, U i, U n) {
+    constexpr U four[] = {0, 960, 4032, 448};
+    switch (pattern) {
+    case 1: return i % 2 ? 960 : 0;
+    case 2: return i % 2 ? 961 : 960;
+    case 3: return four[i % 4];
+    case 4: return i < n / 2 ? 960 : 0;
+    default: std::abort();
+    }
+}
+#endif
 static B make_owner(U initial) {
 #if defined(DENSITY_SLOT)
     return initial ? B::create(256, maximum_capacity(initial)) : B::create();
@@ -121,7 +133,12 @@ int main(int argc, char** argv) {
         auto t = Clock::now();
         for (U batch = 0; batch < n; batch += 64) {
             auto t0 = Clock::now();
+#if defined(MIXED_LIMITS)
+            for (U i = batch; i < batch + 64; ++i)
+                ::new (data + i) B(make_owner(mixed_limit(initial, i, n)));
+#else
             for (U i = batch; i < batch + 64; ++i) ::new (data + i) B(make_owner(initial));
+#endif
             create[batch / 64] = ns(t0);
         }
         const auto created = ns(t);
@@ -132,6 +149,10 @@ int main(int argc, char** argv) {
         for (U i = 0; i < n; ++i) {
             B& b = data[i];
             check(b.ok() && !b.plain_root().id && b.plain_root().name.empty());
+#if defined(MIXED_LIMITS)
+            const auto limit = mixed_limit(initial, i, n);
+            if (limit) check(b.maximum_capacity() == limit);
+#endif
             b.root().id() = i + 1;
             check(b.root().name().assign("alice"));
             used += b.raw().arena()->used_end;

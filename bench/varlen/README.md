@@ -1,6 +1,9 @@
 # Variable-length field growth
 
-[G16 cache layout](G16_CACHE.md) covers the current Windows implementation,
+[G16 mixed limits](G16_MIXED.md) measures interleaved owner populations,
+Windows sparse mapping controls and the default destruction regression.
+
+[G16 cache layout](G16_CACHE.md) covers the preceding Windows implementation,
 matched comparisons with the earlier builds and remaining default costs.
 
 [G16 fixed ranges](G16_RANGES.md) covers the preceding Windows implementation,
