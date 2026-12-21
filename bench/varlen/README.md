@@ -1,6 +1,9 @@
 # Variable-length field growth
 
-[G16 fixed ranges](G16_RANGES.md) covers the current Windows implementation,
+[G16 cache layout](G16_CACHE.md) covers the current Windows implementation,
+matched comparisons with the earlier builds and remaining default costs.
+
+[G16 fixed ranges](G16_RANGES.md) covers the preceding Windows implementation,
 including independent growth past one page and process startup.
 
 [G16 grouped reservations](G16_BATCH.md) compares the revised default

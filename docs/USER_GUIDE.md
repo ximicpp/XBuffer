@@ -468,7 +468,7 @@ Each allocating thread may have one unfinished region per width. The
 allocator opens up to 32 pages at once for ranges up to 4 KiB. Wider
 ranges start with one page and enable additional pages as needed. Trimming
 also returns unissued capacity. Live peers and other threads' caches can
-keep regions alive. See the [Windows measurements](../bench/varlen/G16_RANGES.md).
+keep regions alive. See the [Windows measurements](../bench/varlen/G16_CACHE.md).
 Disable caching with
 `XBUFFER_THREAD_CACHES=0` or supply a bounded `XBufferPool` for cross-thread
 reuse. See [the comparison](../bench/varlen/G15.md).
