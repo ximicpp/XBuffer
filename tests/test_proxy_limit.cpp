@@ -1142,6 +1142,50 @@ void default_owners() {
     need(!xo::stable_cache_stats().cached_blocks, "default: release");
 }
 
+void stable_after_peak() {
+#if XBUFFER_THREAD_CACHES
+    if (sizeof(void*) != 8) return;
+    xo::trim_stable_cache();
+    std::vector<Buffer> owners;
+    constexpr unsigned peak = 129;
+    owners.reserve(peak);
+    auto wave = [&](unsigned n) {
+        for (unsigned i = 0; i < n; ++i) {
+            auto& b = owners.emplace_back(Buffer::create());
+            need(b.ok() && !b.plain_root().gold, "after peak: clean hit");
+            b.root().gold() = i + 1;
+        }
+        auto stale = owners.back().root();
+        owners.clear();
+        need(!stale.valid(), "after peak: stale root");
+    };
+    wave(peak);
+    const auto full = xo::stable_cache_stats();
+    need(full.cached_blocks == peak, "after peak: fill cache");
+    // Eight full waves cross the review interval. Only the next,
+    // smaller working set leaves any spare at the first return.
+    for (unsigned i = 0; i < 8; ++i) wave(peak);
+    need(xo::stable_cache_stats().cached_blocks == peak, "after peak: keep active set");
+    for (unsigned i = 0; i < 511; ++i) wave(2);
+    need(xo::stable_cache_stats().cached_blocks == peak, "after peak: not yet");
+    wave(2);
+    const auto reduced = xo::stable_cache_stats();
+    need(reduced.cached_blocks == peak - 1 && reduced.misses == full.misses,
+         "after peak: two-owner traffic releases one spare");
+    wave(peak);
+    need(xo::stable_cache_stats().misses == reduced.misses + 1, "after peak: refill once");
+    xo::trim_stable_cache();
+    wave(3);
+    for (unsigned i = 0; i < 511; ++i) wave(2);
+    need(xo::stable_cache_stats().cached_blocks == 3, "after peak: trim restarts interval");
+    wave(2);
+    need(xo::stable_cache_stats().cached_blocks == 2, "after peak: extra gone");
+    for (unsigned i = 0; i < 512; ++i) wave(2);
+    need(xo::stable_cache_stats().cached_blocks == 2, "after peak: no churn");
+    xo::trim_stable_cache();
+#endif
+}
+
 void stable_mixed_limits() {
 #if defined(_WIN64) && XBUFFER_THREAD_CACHES
     if (xo::detail::SlotSlab::page_size() != 4096) return;
@@ -1722,6 +1766,7 @@ int main() {
     stable_lifetimes(false);
     stable_lifetimes(true);
     default_owners();
+    stable_after_peak();
     stable_mixed_limits();
     stable_group_limits();
     stable_page_limits();

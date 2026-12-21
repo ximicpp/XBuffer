@@ -4107,7 +4107,7 @@ struct StableCache {
         return mapped >= 4096 ? 4u : mapped >= 2048 ? 2u : 1u;
     }
     inline static std::atomic<unsigned> allocated{0};
-    unsigned singles = 0;
+    std::uint64_t hits_at_review = 0;
 #if defined(_WIN64)
     using Run = VirtualMemoryStorage::PageRun;
     VirtualMemoryStorage::RegionRun regions;
@@ -4231,8 +4231,19 @@ struct StableCache {
             XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next, 1);
         }
         top->take(dst);
-        singles = 0;
         if (!top->used && (top->previous || count)) pop();
+    }
+
+    // Check on the first return into an empty hot entry. A fully drained
+    // cache has nothing to shed. Smaller bursts can leave a spare even
+    // when every burst needed more than one owner. Bound each review
+    // to one retirement, including after a long interval between returns.
+    XBUFFER_DETAIL_NOINLINE void retire_one() noexcept {
+        hits_at_review = hits;
+        if (top && top->used) {
+            VirtualMemoryStorage retired;
+            take_spare(retired);
+        }
     }
 
     static bool& available() noexcept {
@@ -4262,17 +4273,8 @@ struct StableCache {
                         (cache.top->maximum == maximum || cache.select_batch(maximum)))) {
                 if (consume_vm_failure(VmOperation::Reserve)) XBUFFER_VFAIL_BAD_ALLOC();
                 ++cache.hits;
-                if (!hot) {
-                    cache.take_spare(owner);
-                } else {
-                    owner.swap(cache.idle);
-                    // After a burst, a sustained return to single-owner
-                    // traffic sheds one idle mapping at a time.
-                    if (cache.top && cache.top->used && ++cache.singles == 1024) {
-                        VirtualMemoryStorage retired;
-                        cache.take_spare(retired);
-                    }
-                }
+                if (!hot) cache.take_spare(owner);
+                else owner.swap(cache.idle);
                 if (!owner.grow_to(initial)) {
                     owner = {};
                     XBUFFER_VFAIL_BAD_ALLOC();
@@ -4318,6 +4320,8 @@ struct StableCache {
         if (owner.accessible_bytes() > keep && !owner.reclaim_after(keep).complete()) return;
         if (cache.idle.data())
             cache.save_spare(owner.maximum_capacity());
+        else if (cache.hits - cache.hits_at_review >= 1024)
+            cache.retire_one();
         owner.swap(cache.idle);
     }
     static VmStoragePool::Stats stats() noexcept {
@@ -4342,7 +4346,7 @@ struct StableCache {
             for (auto& run : local().pages) run.clear();
             local().regions.clear();
 #endif
-            local().singles = 0;
+            local().hits_at_review = local().hits;
             local().last_large = 0;
             local().idle = VirtualMemoryStorage{};
         }

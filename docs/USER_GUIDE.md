@@ -460,8 +460,12 @@ storage charged to cached owners. OS page tables, owner objects, partially
 occupied regions and cache bookkeeping cost extra. The extra
 cache is disabled on 32-bit hosts.
 
-After a burst, 1,024 consecutive hits on the hot entry retire one spare.
-There is no timer. To release the current thread's idle mappings immediately,
+After at least 1,024 cache hits, the next return into an empty hot entry
+retires at most one unused spare. The check counts both single-owner and
+batch hits. If a burst uses every mapping, there is no spare to retire.
+Smaller repeat bursts gradually release budget for other threads. An
+inactive thread does not automatically return pages. There is no timer.
+To release the current thread's idle mappings immediately,
 call `trim_stable_cache()` on that thread. `stable_cache_stats()` reports
 the local idle counts, mapped bytes, enabled payload bytes (add 64 per
 owner for charged bytes), hits and misses. For shared reservations, `mapped_bytes()`
