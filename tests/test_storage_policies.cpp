@@ -65,7 +65,9 @@ void automatic_growth_and_limits() {
     loaded.plain_root().text = std::string(60'000, 'z');
     assert(loaded.plain_root().marker == root->marker && loaded.plain_root().values[19'999] == 19'999);
     assert(loaded.plain_root().text.size() == 60'000);
-    auto explicit_load = XBuffer<PolicyRoot>::load(wire);
+    auto default_load = XBuffer<PolicyRoot>::load(wire);
+    assert(default_load.growth_policy() == XGrowPolicy::Stable && default_load.address_stable());
+    auto explicit_load = XBuffer<PolicyRoot>::load(wire, maximum_capacity(XBufferCore::DEFAULT_MAXIMUM_CAPACITY));
     assert(explicit_load.growth_policy() == XGrowPolicy::Explicit);
     bad_alloc([&] { explicit_load.plain_root().text = std::string(60'000, 'x'); });
     explicit_load.set_growth_policy(XGrowPolicy::Automatic);

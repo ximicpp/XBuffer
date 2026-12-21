@@ -1233,7 +1233,8 @@ namespace xbuffer {
         template <typename T>
         XBUFFER_DETAIL_NOINLINE detail::vstatus load_verified_general(std::span<const std::byte> data,
                                                                       std::optional<MaximumCapacity> cap,
-                                                                      XMemoryResource* upstream) {
+                                                                      XMemoryResource* upstream,
+                                                                      bool stable_default = false) {
             constexpr const char* who = "load_verified<T>()";
             XWireHeader header{};
             detail::WireLayout layout;
@@ -1242,7 +1243,8 @@ namespace xbuffer {
             // M1: without an explicit limit a wire may claim at most the
             // default maximum; a sparse wire of a few hundred bytes could
             // otherwise make the receiver reserve up to MAX_PAYLOAD.
-            const auto capacity = cap ? *cap : MaximumCapacity{DEFAULT_MAXIMUM_CAPACITY};
+            const auto capacity = cap ? *cap : stable_default ? XBufferCore::stable()
+                                                              : MaximumCapacity{DEFAULT_MAXIMUM_CAPACITY};
             XBUFFER_VTRY(detail::require_wire_within_capacity(used, capacity.value, cap.has_value(),
                                                               "load_verified<T>()"));
             XBUFFER_VTRY(init_wire_v(WirePayload{layout.stored, layout.extents, layout.extent_count}, used, capacity));
@@ -1868,7 +1870,11 @@ namespace xbuffer {
         // capacity copied once into the base's parameter, so create()'s machine
         // code is what the inherited constructors gave.
         struct construct_tag {};
-        XBUFFER_DETAIL_INLINE XBuffer(construct_tag, std::size_t size) : XUntypedBuffer(size) {}
+        // Charge the host-only prefix to the same first page as the root.
+        static std::size_t default_initial() noexcept {
+            return (std::min)(XBufferCore::DEFAULT_MAXIMUM_CAPACITY,
+                              detail::SlotSlab::page_size() - detail::VirtualMemoryStorage::host_header);
+        }
         XBUFFER_DETAIL_INLINE XBuffer(construct_tag, std::size_t size, const MaximumCapacity& cap)
             : XUntypedBuffer(size, cap) {}
 
@@ -1887,10 +1893,8 @@ namespace xbuffer {
         friend void swap(XBuffer& a, XBuffer& b) noexcept { a.swap(b); }
 
         // ---- Create -------------------------------------------------------
-        static XBuffer create(std::size_t reserve_bytes = 4096) {
-            XBuffer xbuf(construct_tag{}, reserve_bytes);
-            (void)xbuf.XUntypedBuffer::template make<T>();
-            return xbuf;
+        static XBuffer create(std::size_t reserve_bytes = default_initial()) {
+            return create(reserve_bytes, xbuffer::stable());
         }
 
         static XBuffer create(std::size_t initial_bytes, MaximumCapacity cap) {
@@ -1900,10 +1904,8 @@ namespace xbuffer {
         }
 
         /// Non-throwing buffer creation (safe in -fno-exceptions builds).
-        static XResult<XBuffer> try_create(std::size_t reserve_bytes = 4096) {
-            auto created = XUntypedBuffer::try_create<T>(reserve_bytes);
-            if (!created) return created.error();
-            return XResult<XBuffer>(XBuffer(std::move(*created)));
+        static XResult<XBuffer> try_create(std::size_t reserve_bytes = default_initial()) {
+            return try_create(reserve_bytes, xbuffer::stable());
         }
 
         static XResult<XBuffer> try_create(std::size_t initial_bytes, MaximumCapacity cap) {
@@ -2104,16 +2106,23 @@ namespace xbuffer {
         /// rejected wire. Receivers that reuse one buffer use XReceiver.
         static XBuffer load(XByteView data, std::optional<MaximumCapacity> cap = std::nullopt) {
             XBuffer xbuf;
-            XBUFFER_VREQUIRE(xbuf.load_verified_v<T>(data, cap, default_memory_resource()));
+            XBUFFER_VREQUIRE(xbuf.load_typed_v(data, cap));
             return xbuf;
         }
         /// load without exceptions: the buffer, or the code and message load would have thrown.
         static XResult<XBuffer> try_load(XByteView data, std::optional<MaximumCapacity> cap = std::nullopt) {
             return detail::try_v_emplace<XBuffer>([&](XBuffer& xbuf) {
-                return xbuf.load_verified_v<T>(data, cap, default_memory_resource());
+                return xbuf.load_typed_v(data, cap);
             });
         }
 
+    private:
+        detail::vstatus load_typed_v(XByteView data, const std::optional<MaximumCapacity>& cap) {
+            if (cap) return this->template load_verified_v<T>(data, cap, default_memory_resource());
+            return this->template load_verified_general<T>(data, cap, default_memory_resource(), true);
+        }
+
+    public:
         // ---- Deltas (docs/DELTA_SYNC.md) ----------------------------------
         XBUFFER_DETAIL_INLINE XDeltaStats save_delta_into(std::string& out, XDeltaBaseline& baseline,
                                                           XDeltaOptions options = {}) {

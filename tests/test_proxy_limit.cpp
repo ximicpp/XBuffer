@@ -346,9 +346,9 @@ void fitting_strings() {
 
 // A stable owner never moves to make room. The individual blocks in it
 // have their own lifetimes. Do not dereference an invalidated pointer.
-void stable_lifetimes() {
+void stable_lifetimes(bool use_default) {
     const auto cap = xo::stable(2 * 1024 * 1024);
-    auto b = Buffer::create(256, cap);
+    auto b = use_default ? Buffer::create(256) : Buffer::create(256, cap);
     auto& p = b.plain_root();
     auto* base = b.raw().data();
     const auto epoch = b.raw().epoch();
@@ -385,7 +385,7 @@ void stable_lifetimes() {
     need(!st && st.code() == xo::XErrc::aborted && image_of(b) == before && elem.id().get() == 31 &&
              !transient.valid() && b.raw().epoch() == epoch, "stable: rollback paths");
     auto wire = b.save_verified();
-    auto copy = Buffer::load(wire, cap);
+    auto copy = use_default ? Buffer::load(wire) : Buffer::load(wire, cap);
     need(copy.growth_policy() == xo::XGrowPolicy::Stable && copy.clone().growth_policy() == copy.growth_policy(),
          "stable: clone and load");
     need(b.raw().try_reload_verified<Player>(wire).has_value() && b.raw().data() == base && !r.valid() &&
@@ -922,7 +922,7 @@ void stable_limits() {
     need(!Buffer::try_create(256, cap.with_storage(xo::XStorage::Movable)), "stable: incompatible request");
     auto b = Buffer::create(256, cap);
     const auto base = b.raw().data();
-    need(b.address_stable() && !b.grow(4097 - b.get_size()) && !b.set_maximum_capacity(8192) &&
+    need(b.address_stable() && !b.grow(4097 - b.get_size()) && !b.set_maximum_capacity(4095) &&
              b.maximum_capacity() == 4096, "stable: maximum");
     b.set_growth_policy(xo::XGrowPolicy::Fitted);
     need(b.error() == XErrc::invalid_argument && b.growth_policy() == xo::XGrowPolicy::Stable, "stable: fixed");
@@ -968,6 +968,66 @@ void stable_limits() {
     xo::detail::clear_vm_failures();
 }
 
+void stable_raise() {
+    using xo::XErrc;
+    using Op = xo::detail::VmOperation;
+    xo::trim_stable_cache();
+    auto b = Buffer::create(256, xo::stable(12000));
+    auto root = b.root();
+    auto name = root.name();
+    auto items = root.items();
+    auto note = items.emplace_back().note();
+    need(name.assign(std::string(5000, 'a')) && note.assign("kept"), "raise: setup");
+    const auto* base = b.raw().data();
+    const auto* plain = &b.plain_root();
+    const auto view = plain->name.view();
+    const auto size = b.get_size(), epoch = b.raw().epoch();
+    const auto image = image_of(b);
+    auto unchanged = [&] {
+        need(b.raw().data() == base && &b.plain_root() == plain && b.maximum_capacity() == 12000 &&
+             b.raw().epoch() == epoch && b.get_size() == size && view.data() == plain->name.view().data() &&
+             view[4999] == 'a' && name.valid() && note.copy() == "kept" && image_of(b) == image,
+             "raise: failed change invalidated content");
+    };
+    for (auto op : {Op::Reserve, Op::Enable, Op::Prepare}) {
+        xo::detail::fail_next_vm_operation(op);
+        need(b.set_maximum_capacity(32000).code() == XErrc::out_of_storage, "raise: failure");
+        unchanged();
+    }
+    need(!b.set_maximum_capacity(12000) && !b.set_maximum_capacity(xo::XBufferCore::MAX_PAYLOAD + 1),
+         "raise: invalid limit");
+    need(b.read([&](const Player&) { return b.set_maximum_capacity(32000).code() == XErrc::borrowed; }),
+         "raise: read pin");
+    need(b.edit([&](Player&) {
+        need(b.set_maximum_capacity(32000).code() == XErrc::borrowed, "raise: edit pin");
+    }), "raise: edit");
+    unchanged();
+    auto status = b.transact([&](auto v) {
+        v.gold() = 77;
+        need(b.set_maximum_capacity(32000).code() == XErrc::invalid_state, "raise: transaction");
+    });
+    need(!status && b.ok(), "raise: transaction abort");
+    unchanged();
+    need(!name.append(std::string(9000, 'b')) && b.error() == XErrc::capacity_exceeded,
+         "raise: no automatic raise");
+    unchanged();
+    need(b.set_maximum_capacity(32000) && b.ok() && b.address_stable() && b.maximum_capacity() == 32000 &&
+         b.raw().epoch() != epoch && image_of(b) == image && b.get_size() == size, "raise: success");
+    // From here on the old plain pointers and view are never used.
+    need(!root.valid() && !name.valid() && !items.valid() && !note.valid() && !note.assign("stale") &&
+         b.error() == XErrc::stale, "raise: re-resolved an old path");
+    b.clear_error();
+    const auto* current = b.raw().data();
+    need(b.root().name().append(std::string(9000, 'b')) && b.root().name().size() == 14000 &&
+         b.root().items()[0].note().copy() == "kept" && b.raw().data() == current &&
+         b.try_save_verified(), "raise: resume");
+    xo::XBufferPool pool({2, 16u << 20, 65536, 2});
+    auto pooled = Buffer::create(256, xo::stable(32768).with_pool(pool));
+    auto old = pooled.root();
+    need(pooled.set_maximum_capacity(65536) && !old.valid() && pool.stats().cached_blocks == 1 &&
+         pooled.growth_policy() == xo::XGrowPolicy::Stable, "raise: shared pool");
+}
+
 void stable_pool() {
     constexpr std::size_t mib = 1024 * 1024;
     xo::XBufferPool pool({1, 3 * mib, mib, 2, 4 * mib});
@@ -1005,6 +1065,81 @@ void stable_pool() {
     need(bounded.stats().cached_blocks == 1, "stable: actual address budget");
     bounded.clear();
     need(bounded.stats().cached_mapped_bytes == 0, "stable: clear");
+}
+
+void default_owners() {
+    using Op = xo::detail::VmOperation;
+    const auto policy = xo::XGrowPolicy::Stable;
+    const auto limit = xo::XBufferCore::DEFAULT_MAXIMUM_CAPACITY;
+    const auto page = xo::detail::SlotSlab::page_size();
+    xo::trim_stable_cache();
+    {
+        auto b = Buffer::try_create();
+        need(b && b->address_stable() && b->growth_policy() == policy &&
+             b->maximum_capacity() == limit && b->get_size() + 64 == page &&
+             b->accessible_bytes() + 64 == page && b->mapped_bytes() == 4194304 &&
+             b->reserved_bytes() == 4194240, "default: policy");
+        auto base = b->raw().data();
+        b->root().gold() = 9;
+        auto wire = b->save_verified();
+        auto loaded = Buffer::try_load(wire);
+        need(loaded && loaded->growth_policy() == policy && loaded->root().gold().get() == 9,
+             "default: load");
+        const auto size = b->get_size();
+        xo::detail::fail_next_vm_operation(Op::Enable);
+        need(!b->grow(65536) && b->get_size() == size && b->raw().data() == base &&
+             b->plain_root().gold == 9, "default: commit failure");
+        need(b->grow(65536) && b->raw().data() == base && b->plain_root().gold == 9,
+             "default: retry");
+        need(!b->grow(limit) && b->raw().data() == base, "default: reservation exhausted");
+        auto exact = Buffer::create(4096);
+        need(exact.get_size() == 4096 && exact.growth_policy() == policy, "default: explicit initial");
+        need(b->grow(limit - b->get_size()) && b->get_size() == limit && !b->grow(1) &&
+             b->raw().data() == base && b->plain_root().gold == 9, "default: last byte");
+        need(!Buffer::try_create(limit + 1), "default: no implicit limit increase");
+        auto large = Buffer::try_create(256, xo::stable(limit + 1));
+        need(large && large->mapped_bytes() == 8388608 && large->address_stable() &&
+             large->grow(limit + 1 - 256) && !large->grow(1), "default: explicit maximum");
+    }
+    xo::trim_stable_cache();
+    std::vector<Buffer> owners;
+    const unsigned n = sizeof(void*) == 8 ? 273u : 3u;
+    owners.reserve(n);
+    for (unsigned i = 0; i < n; ++i) {
+        owners.push_back(Buffer::create());
+        owners.back().root().gold() = i + 1;
+        need(owners.back().root().name().assign(std::string(1000, 'v')), "default: dirty");
+    }
+    auto old = owners.front().root();
+    owners.clear();
+    const auto stats = xo::stable_cache_stats();
+    xo::detail::fail_next_vm_operation(Op::Reserve);
+    need(!Buffer::try_create() && xo::stable_cache_stats().cached_blocks == stats.cached_blocks,
+         "default: failed acquisition consumed an owner");
+    xo::detail::fail_next_vm_operation(Op::Prepare);
+    need(!Buffer::try_create(), "default: prepare");
+    for (unsigned i = 0; i < n; ++i) {
+        owners.push_back(Buffer::create());
+        auto& b = owners.back();
+        need(!b.plain_root().gold && b.plain_root().name.empty() && !old.valid(), "default: stale");
+        const auto* p = b.raw().data();
+        for (auto j = used_of(b); j < b.get_size(); ++j)
+            need(p[j] == 0, "default: dirty tail");
+    }
+    if (stats.cached_blocks > 1)
+        need(xo::stable_cache_stats().hits - stats.hits == stats.cached_blocks, "default: spare hits");
+    owners.clear();
+    const auto returned = xo::stable_cache_stats();
+    if (returned.cached_blocks > 1) {
+        for (unsigned i = 0; i < 1024; ++i) {
+            auto single = Buffer::create();
+            need(single.ok(), "default: reuse after peak");
+        }
+        need(xo::stable_cache_stats().cached_blocks == returned.cached_blocks - 1,
+             "default: single traffic releases one spare");
+    }
+    xo::trim_stable_cache();
+    need(!xo::stable_cache_stats().cached_blocks, "default: release");
 }
 
 void stable_batches() {
@@ -1155,7 +1290,9 @@ void vector_boundary() {
 // Count logical grows independently of storage moves. Timing is measured
 // separately. Small slot classes can fall back to VM.
 void amortized_growth() {
-    Buffer b = Buffer::create(256);
+    // This checks the legacy slot preflight (4 KiB of slack). Stable
+    // grows in adaptive VM batches, covered separately below.
+    auto b = Buffer::create(256, xo::maximum_capacity(xo::XBufferCore::DEFAULT_MAXIMUM_CAPACITY));
     auto items = b.root().items();
     const std::string note(64, 'n');
     unsigned grows = 0;
@@ -1244,8 +1381,9 @@ void vm_growth() {
 
 // Grow a tail from its own view, crossing a slot boundary with a live
 // touch log. The next write grows again inside an aborted transaction.
-void tail_delta() {
-    Buffer b = Buffer::create(256);
+void tail_delta(bool fixed) {
+    auto b = fixed ? Buffer::create(256)
+                   : Buffer::create(256, xo::maximum_capacity(xo::XBufferCore::DEFAULT_MAXIMUM_CAPACITY));
     Buffer replica = Buffer::create();
     xo::XDeltaBaseline touched(17), whole(17);
     xo::XDeltaCursor cursor;
@@ -1275,6 +1413,11 @@ void tail_delta() {
          "tail delta: rollback");
     need(name.assign(std::string(2400, 'z')), "tail delta: retained proxy");
     sync();
+    if (fixed) {
+        need(b.set_maximum_capacity(b.maximum_capacity() + 1) && !name.valid(), "tail delta: raise");
+        need(b.root().name().append("after"), "tail delta: raised write");
+        sync();
+    }
 }
 
 // No relayout inside a pin scope, for a replica, or for a value that lives in
@@ -1387,7 +1530,9 @@ int main() {
     refusals();
     long_append();
     fitting_strings();
-    stable_lifetimes();
+    stable_lifetimes(false);
+    stable_lifetimes(true);
+    default_owners();
     stable_interleaved();
     stable_holes();
     stable_vacant_classes();
@@ -1403,6 +1548,7 @@ int main() {
     stable_cached_writes();
     stable_skew();
     stable_limits();
+    stable_raise();
     stable_pool();
     stable_batches();
     interleaved_growth();
@@ -1410,7 +1556,8 @@ int main() {
     vector_boundary();
     amortized_growth();
     vm_growth();
-    tail_delta();
+    tail_delta(false);
+    tail_delta(true);
     push_growth();
     std::printf("test_proxy_limit: OK\n");
     return 0;

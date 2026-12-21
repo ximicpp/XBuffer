@@ -840,6 +840,18 @@ void destination_with_storage_keeps_own_limit() {
     // A 64 KiB buffer behind a receiver with a larger limit: refused, and
     // the failed reload keeps the buffer's own limit (full); raised (admit).
     XReceiver<XLink::from_server> wide(cap());
+    XReceiver<XLink::from_server> fixed(xbuffer::stable(kSmallMax));
+    XBuffer<RxRoot> empty;
+    need(refused_for_capacity(fixed.template load<RxRoot, C>(large_wire)) &&
+             refused_for_capacity(reload_with<C>(fixed, empty, large_wire)) && !empty.has_root(),
+         "Stable rejects receiver limit escalation without storage");
+    auto existing = XBuffer<RxRoot>::create(4096, xbuffer::stable(kSmallMax));
+    const auto* base = existing.raw().data();
+    need(refused_for_capacity(reload_with<C>(wide, existing, large_wire)) &&
+             existing.maximum_capacity() == kSmallMax && existing.raw().data() == base,
+         "Stable rejects implicit capacity increases");
+    need(existing.set_maximum_capacity(kMax) && reload_with<C>(wide, existing, large_wire),
+         "Stable explicit increase allows a retry");
     auto narrow = XBuffer<RxRoot>::create(4096, small_cap());
     if constexpr (C == XCheck::admit) {
         need(reload_with<C>(wide, narrow, large_wire).has_value() &&

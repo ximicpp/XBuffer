@@ -288,8 +288,7 @@ void declared_size_limits() {
     if (what.find("exceeds maximum_capacity 1048576") == std::string::npos)
         fail("explicit limit message: " + what);
     // Within the default limit a claim is still accepted, and free-run
-    // emission skips the claimed free run again. Half the default maximum:
-    // 32 MiB on 64-bit hosts, 8 MiB on 32-bit hosts.
+    // emission skips the claimed free run again. Use half the default maximum.
     constexpr std::uint32_t within = xo::XBufferCore::DEFAULT_MAXIMUM_CAPACITY / 2;
     const auto ok = inflate_sparse(base, within);
     auto loaded = Buffer::load(ok);

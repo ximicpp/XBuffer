@@ -88,8 +88,8 @@ void received_alike(const std::string& wire, std::uint64_t first, int count, con
 void filled_by_proxies() {
     int lost = 0;
     for (int rows = 2; rows < 120; ++rows) {
-        const std::string what = "create(256), " + std::to_string(rows) + " rows";
-        auto b = Buffer::create(256);
+        const std::string what = "explicit slot, " + std::to_string(rows) + " rows";
+        auto b = Buffer::create(256, xo::maximum_capacity(xo::XBufferCore::DEFAULT_MAXIMUM_CAPACITY));
         need(b.growth_policy() == xo::XGrowPolicy::Explicit, what + ": policy");
         need(fill(b, rows) && b.ok() && complete(b), what + ": fill");
         need(b.root().rows().erase(0), what + ": erase");
@@ -114,7 +114,8 @@ void filled_by_proxies() {
 // slot fits the content) with under 72 bytes past the used bytes.
 bool tight_clone(Buffer& out, bool fitted_storage) {
     for (std::size_t pad = 0; pad < 4096; pad += 8) {
-        auto s = fitted_storage ? Buffer::create(64 * 1024, xo::fitted()) : Buffer::create(64 * 1024);
+        auto s = Buffer::create(64 * 1024, fitted_storage ? xo::fitted()
+                                                        : xo::maximum_capacity(xo::XBufferCore::DEFAULT_MAXIMUM_CAPACITY));
         if (!fill(s, 40)) return false;
         if (pad && !s.root().pad().assign(std::string(pad, 'p'))) return false;
         s.shrink_to_fit();

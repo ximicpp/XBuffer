@@ -228,7 +228,7 @@ private:
             if (consume_vm_failure(VmOperation::Enable)) XBUFFER_VFAIL_BAD_ALLOC();
 #if defined(_WIN32)
             // Only commit the first page (host header and start of payload).
-            auto* region = static_cast<char*>(reserve_aligned_windows(span, align, MEM_RESERVE, PAGE_NOACCESS));
+            auto* region = reserve_region(span, align);
             if (!region) XBUFFER_VFAIL_BAD_ALLOC();
             if (!OwnerMap::reachable(region, span) ||
                 !::VirtualAlloc(region, page_size_, MEM_COMMIT, PAGE_READWRITE)) {
@@ -306,14 +306,7 @@ public:
         }
         XBUFFER_VTRY(owner.reserve_v(0, maximum_capacity, pool,
             length != 0 && length == maximum_capacity && !pool.enabled()));
-        if (length == 0) return vok();
-        if (!owner.enable_prefix(length) || consume_vm_failure(VmOperation::Prepare)) {
-            XBUFFER_VFAIL_BAD_ALLOC();
-        }
-        std::memcpy(owner.base_ + at, bytes, length - at);
-        owner.logical_bytes_ = length;
-        if (owner.zero_from_ < length) owner.zero_from_ = length;
-        return vok();
+        return owner.assign_bytes_v(bytes, length, at);
     }
 
     // Sparse load: `stored` holds the concatenated extents; extent i is {u32
@@ -338,27 +331,7 @@ public:
                               "VM input length exceeds maximum capacity");
         }
         XBUFFER_VTRY(owner.reserve_v(0, maximum_capacity, pool, false));
-        if (length == 0) return vok();
-        if (!owner.enable_prefix(length) || consume_vm_failure(VmOperation::Prepare)) {
-            XBUFFER_VFAIL_BAD_ALLOC();
-        }
-        std::size_t cursor = 0;
-        auto clear = [&](std::size_t begin, std::size_t end) {
-            const auto dirty = (std::min)(end, owner.zero_from_);
-            if (begin < dirty) std::memset(owner.base_ + begin, 0, dirty - begin);
-        };
-        for (std::size_t i = 0; i < count; ++i) {
-            std::uint32_t entry[2];
-            std::memcpy(entry, static_cast<const char*>(extents) + i * sizeof(entry), sizeof(entry));
-            clear(cursor, entry[0]);
-            std::memcpy(owner.base_ + entry[0], stored, entry[1]);
-            stored += entry[1];
-            cursor = std::size_t(entry[0]) + entry[1];
-        }
-        clear(cursor, length);
-        owner.logical_bytes_ = length;
-        if (owner.zero_from_ < length) owner.zero_from_ = length;
-        return vok();
+        return owner.assign_extents_v(stored, extents, count, length);
     }
 
     // Slot owner: an empty owner on a slot of class `cls` with
@@ -489,7 +462,7 @@ public:
         if (!base_ || !enable_prefix(length) || consume_vm_failure(VmOperation::Prepare)) {
             XBUFFER_VFAIL_BAD_ALLOC();
         }
-        std::memcpy(base_ + at, bytes, length - at);
+        if (length != at) std::memcpy(base_ + at, bytes, length - at);
         logical_bytes_ = length;
         if (zero_from_ < length) zero_from_ = length;
         return vok();
@@ -779,6 +752,20 @@ private:
         }
         return true;
     }
+#if defined(_WIN32)
+    // The aligned allocator can repeatedly search all earlier alignment
+    // gaps. Try one OS-selected range's aligned successor first. This is
+    // only an integer hint, never a lease. MEM_RESERVE rejects collisions.
+    static char* reserve_region(std::size_t span, std::size_t align) noexcept {
+        static thread_local std::uintptr_t next;
+        char* p = nullptr;
+        if (next && !(next & (align - 1)) && OwnerMap::reachable(reinterpret_cast<void*>(next), span))
+            p = static_cast<char*>(::VirtualAlloc(reinterpret_cast<void*>(next), span, MEM_RESERVE, PAGE_NOACCESS));
+        if (!p) p = static_cast<char*>(reserve_aligned_windows(span, align, MEM_RESERVE, PAGE_NOACCESS));
+        if (p) next = (reinterpret_cast<std::uintptr_t>(p) + span + align - 1) & ~(align - 1);
+        return p;
+    }
+#endif
     vstatus query_page_geometry() {
 #if defined(_WIN32)
         static const SYSTEM_INFO info = [] {
@@ -855,13 +842,66 @@ private:
     VmStoragePool pool_;
 };
 
-// Stable owners without a shared pool can reuse the most recently
-// returned mapping on the destroying thread. No cross-thread pointers
-// and no shared ownership, locks or allocations on the hit path.
+// One hot mapping per thread. Batches of small owners can additionally
+// reuse single-granule mappings. The batch budget applies to all
+// threads together. No list, locks or allocation on the single-owner path.
 struct StableCache {
     VirtualMemoryStorage idle;
     std::uint64_t hits = 0, misses = 0;
     std::size_t last_large = 0;
+
+    static constexpr std::size_t per_batch = 128;
+    static constexpr std::size_t byte_budget = 512u << 10;
+    // Across all threads in this image: <= 256 MiB accessible and
+    // <= 256 GiB mapped in addition to the individual hot entries.
+    static constexpr unsigned max_batches = sizeof(void*) == 8 ? 512 : 0;
+    inline static std::atomic<unsigned> allocated{0};
+    unsigned singles = 0;
+    struct Batch {
+        Batch* previous;
+        std::size_t used = 0;
+        std::size_t bytes = 0;
+        VirtualMemoryStorage blocks[per_batch];
+    };
+    Batch* top = nullptr;
+
+    void pop() noexcept {
+        auto* p = top;
+        top = p->previous;
+        delete p;
+        allocated.fetch_sub(1, std::memory_order_relaxed);
+    }
+    XBUFFER_DETAIL_NOINLINE void save_spare() noexcept {
+        const auto bytes = idle.accessible_bytes() + VirtualMemoryStorage::host_header;
+        if (idle.mapped_bytes() != OwnerMap::granule_bytes || bytes > 65536) return;
+        if (!top || top->used == per_batch || top->bytes + bytes > byte_budget) {
+            if (allocated.fetch_add(1, std::memory_order_relaxed) >= max_batches) {
+                allocated.fetch_sub(1, std::memory_order_relaxed);
+                return;
+            }
+            auto* p = new (std::nothrow) Batch;
+            if (!p) {
+                allocated.fetch_sub(1, std::memory_order_relaxed);
+                return;
+            }
+            p->previous = top;
+            top = p;
+        }
+        top->bytes += bytes;
+        idle.swap(top->blocks[top->used++]);
+    }
+    XBUFFER_DETAIL_NOINLINE void take_spare(VirtualMemoryStorage& dst) noexcept {
+        if (top->used >= 5) {
+            auto* next = top->blocks[top->used - 5].data();
+            XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next - VirtualMemoryStorage::host_header, 1);
+            XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next, 1);
+        }
+        dst.swap(top->blocks[--top->used]);
+        top->bytes -= dst.accessible_bytes() + VirtualMemoryStorage::host_header;
+        singles = 0;
+        // Keep a single metadata batch for a recurring pair of owners.
+        if (!top->used && top->previous) pop();
+    }
 
     static bool& available() noexcept {
 #if XBUFFER_THREAD_CACHES
@@ -875,16 +915,36 @@ struct StableCache {
         static thread_local StableCache cache;
         return cache;
     }
-    ~StableCache() { available() = false; }
+    ~StableCache() {
+        available() = false;
+        while (top) pop();
+    }
 
-    static vstatus create_v(VirtualMemoryStorage& owner, std::size_t initial, std::size_t maximum) {
+    static vstatus create_v(VirtualMemoryStorage& owner, std::size_t initial, std::size_t maximum,
+                            const VmStoragePool& pool = {}) {
+        if (pool.enabled()) return VirtualMemoryStorage::create_v(owner, initial, maximum, pool);
         if (available()) {
             auto& cache = local();
-            if (cache.idle.maximum_capacity() == maximum) {
+            const bool hot = cache.idle.maximum_capacity() == maximum;
+            if (hot || (cache.top && cache.top->used &&
+                        cache.top->blocks[cache.top->used - 1].maximum_capacity() == maximum)) {
                 if (consume_vm_failure(VmOperation::Reserve)) XBUFFER_VFAIL_BAD_ALLOC();
                 ++cache.hits;
-                owner.swap(cache.idle);
-                if (!owner.grow_to(initial)) XBUFFER_VFAIL_BAD_ALLOC();
+                if (!hot) {
+                    cache.take_spare(owner);
+                } else {
+                    owner.swap(cache.idle);
+                    // After a burst, a sustained return to single-owner
+                    // traffic sheds one idle mapping at a time.
+                    if (cache.top && cache.top->used && ++cache.singles == 1024) {
+                        VirtualMemoryStorage retired;
+                        cache.take_spare(retired);
+                    }
+                }
+                if (!owner.grow_to(initial)) {
+                    owner = {};
+                    XBUFFER_VFAIL_BAD_ALLOC();
+                }
                 return vok();
             }
             ++cache.misses;
@@ -906,16 +966,29 @@ struct StableCache {
         owner.set_host_owner(nullptr);
         const auto keep = (std::max)(owner.page_size(), budget) - VirtualMemoryStorage::host_header;
         if (owner.accessible_bytes() > keep && !owner.reclaim_after(keep).complete()) return;
+        if (cache.idle.data() && cache.idle.maximum_capacity() == owner.maximum_capacity())
+            cache.save_spare();
         owner.swap(cache.idle);
     }
     static VmStoragePool::Stats stats() noexcept {
         if (!available()) return {};
         const auto& c = local();
-        return {std::size_t(c.idle.data() != nullptr), c.idle.reserved_bytes(), c.idle.accessible_bytes(),
-                c.hits, c.misses, c.idle.mapped_bytes()};
+        VmStoragePool::Stats result{std::size_t(c.idle.data() != nullptr), c.idle.reserved_bytes(),
+                                    c.idle.accessible_bytes(), c.hits, c.misses, c.idle.mapped_bytes()};
+        for (auto* p = c.top; p; p = p->previous) {
+            result.cached_blocks += p->used;
+            for (std::size_t i = 0; i < p->used; ++i) {
+                result.cached_reserved_bytes += p->blocks[i].reserved_bytes();
+                result.cached_accessible_bytes += p->blocks[i].accessible_bytes();
+                result.cached_mapped_bytes += p->blocks[i].mapped_bytes();
+            }
+        }
+        return result;
     }
     static void clear() noexcept {
         if (available()) {
+            while (local().top) local().pop();
+            local().singles = 0;
             local().last_large = 0;
             local().idle = VirtualMemoryStorage{};
         }

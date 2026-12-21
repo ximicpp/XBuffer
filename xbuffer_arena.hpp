@@ -1177,6 +1177,9 @@ namespace xbuffer {
 
         XBufferCore() = default;
         ~XBufferCore() {
+            // The next owner cannot see a stale host pointer. Start fetching
+            // that line while retiring the control and reading the used end.
+            if (buffer_.data()) XBUFFER_DETAIL_PREFETCH_WITH_MSVC(buffer_.data() - 64, 1);
             retire_ctl();
             unregister_registry();
             // The storage goes back to its slot or pool next. A settled owner
@@ -1209,8 +1212,9 @@ namespace xbuffer {
 #ifdef XBUFFER_DEFAULT_MAXIMUM_CAPACITY
         static constexpr std::size_t DEFAULT_MAXIMUM_CAPACITY = XBUFFER_DEFAULT_MAXIMUM_CAPACITY;
 #else
-        // 32-bit hosts: 16 MiB, a quarter, for their 4 GiB of address space.
-        static constexpr std::size_t DEFAULT_MAXIMUM_CAPACITY = (sizeof(void*) == 8 ? 64ULL : 16ULL) * 1024 * 1024;
+        // One owner-map granule including the host-only prefix.
+        static constexpr std::size_t DEFAULT_MAXIMUM_CAPACITY =
+            detail::OwnerMap::granule_bytes - detail::VirtualMemoryStorage::host_header;
 #endif
         static_assert(DEFAULT_MAXIMUM_CAPACITY >= sizeof(arena_header) &&
                       DEFAULT_MAXIMUM_CAPACITY <= MAX_PAYLOAD);
@@ -2032,7 +2036,10 @@ namespace xbuffer {
         }
 
     public:
-        /// Experimental: this buffer's maximum becomes `bytes`, for content
+        /// Stable accepts a strict increase only. On success acquire fresh
+        /// references, views and proxies. Failure keeps the original storage
+        /// and lineage. No write or receiver retry may request this change.
+        /// Legacy policies: this buffer's maximum becomes `bytes`, for content
         /// that has to grow past it (update() reports the bytes it needs).
         /// Outside pin scopes. Raising it past what storage that does not move
         /// by itself can reach (a pinned slot, or a VM reservation without
@@ -2048,7 +2055,10 @@ namespace xbuffer {
                 record_error(XErrc::invalid_state);
                 return XStatus(XError{XErrc::invalid_state, "set_maximum_capacity: a transaction is open (it rolls back)"});
             }
-            switch (maximum_to(bytes, packed_.growth_policy == XGrowPolicy::Fitted)) {
+            // Keep maximum_to (including receiver retries) unable to move
+            // Stable storage. Only this public operation grants permission.
+            switch (packed_.growth_policy == XGrowPolicy::Stable ? raise_stable_maximum(bytes)
+                                                                : maximum_to(bytes, packed_.growth_policy == XGrowPolicy::Fitted)) {
             case XErrc::ok:
                 return XStatus();
             case XErrc::invalid_state:
@@ -2058,13 +2068,19 @@ namespace xbuffer {
             case XErrc::invalid_argument:
                 return XStatus(XError{XErrc::invalid_argument,
                                       "set_maximum_capacity: below the storage's size, past the format limit, "
-                                      "or storage from a pool or with a fixed maximum"});
+                                      "a non-increase on Stable, or a legacy pool"});
             default:
                 return XStatus(XError{XErrc::out_of_storage, "set_maximum_capacity: the move failed; nothing changed"});
             }
         }
 
     protected:
+        XErrc raise_stable_maximum(size_type bytes) noexcept {
+            if (buffer_.empty()) return XErrc::invalid_state;
+            if (packed_.pinned) return XErrc::borrowed;
+            if (bytes <= buffer_.maximum_capacity() || bytes > MAX_PAYLOAD) return XErrc::invalid_argument;
+            return replace_storage(buffer_.size(), true, true, bytes) ? XErrc::ok : XErrc::out_of_storage;
+        }
         // set_maximum_capacity's work: ok, or why not (nothing changed).
         // Storage that cannot reach the new maximum by itself moves now: by
         // content (`by_content`: a slot that fits the size when one does, as
@@ -3501,10 +3517,10 @@ namespace xbuffer {
             XBUFFER_VTRY(as_arena_failure([&]() -> detail::vstatus {
                 flags_.free_table_lost = false;
                 detail::VirtualMemoryStorage temporary;
-                // A fresh slot can initialize the destination directly. A
-                // Prepare failure must release it just like a failed temporary.
-                // VM creation still stages all steps before publication.
-                auto& owner = plans_slot(plan) && !buffer_.data() ? buffer_ : temporary;
+                // A direct acquisition must release on a failed Prepare.
+                // Populated owners keep staging until all steps succeed.
+                const bool cached = packed_.growth_policy == XGrowPolicy::Stable && !pool.enabled();
+                auto& owner = (cached || plans_slot(plan)) && !buffer_.data() ? buffer_ : temporary;
                 if (packed_.growth_policy == XGrowPolicy::Relocating) {
                     if (!relocating_owner(owner, size, max_reserved, std::max(size, reserve_or_default(reserve, size))))
                         XBUFFER_VFAIL_BAD_ALLOC();
@@ -3516,7 +3532,7 @@ namespace xbuffer {
                         owner = {};
                         XBUFFER_VFAIL_BAD_ALLOC();
                     }
-                } else if (packed_.growth_policy == XGrowPolicy::Stable && !pool.enabled()) {
+                } else if (cached) {
                     XBUFFER_VTRY(detail::StableCache::create_v(owner, size, max_reserved));
                 } else {
                     XBUFFER_VTRY(detail::VirtualMemoryStorage::create_v(owner, size, max_reserved, pool));
@@ -3531,21 +3547,28 @@ namespace xbuffer {
             return detail::vok();
         }
 
+        // Dense clones and admitted wire images use the same empty owner.
+        detail::vstatus reserve_image_v(detail::VirtualMemoryStorage& owner, const StoragePlan& plan,
+                                        size_type size, size_type maximum, const XBufferPool& pool,
+                                        size_type reserve) {
+            if (packed_.growth_policy == XGrowPolicy::Stable)
+                return detail::StableCache::create_v(owner, 0, maximum, pool);
+            if (packed_.growth_policy == XGrowPolicy::Relocating) {
+                if (!relocating_owner(owner, size, maximum, std::max(size, reserve_or_default(reserve, size))))
+                    XBUFFER_VFAIL_BAD_ALLOC();
+                return detail::vok();
+            }
+            if (!plans_slot(plan)) return detail::VirtualMemoryStorage::create_v(owner, 0, maximum, pool);
+            return detail::VirtualMemoryStorage::for_slot_v(owner, plan.slot_class, maximum, plan.movable);
+        }
+
         detail::vstatus init_from_bytes(const char* data, size_type size, size_type max_reserved,
                                         const XBufferPool& pool = {}, XStorage request = XStorage::Auto,
                                         size_type reserve = 0) {
             StoragePlan plan;
             XBUFFER_VTRY(plan_storage(size, max_reserved, packed_.growth_policy, pool.enabled(), request, plan));
             return init_from_storage(data, size, max_reserved, [&](detail::VirtualMemoryStorage& owner) -> detail::vstatus {
-                if (packed_.growth_policy == XGrowPolicy::Relocating) {
-                    if (!relocating_owner(owner, size, max_reserved, std::max(size, reserve_or_default(reserve, size))))
-                        XBUFFER_VFAIL_BAD_ALLOC();
-                    return owner.assign_bytes_v(data, size);
-                }
-                if (!plans_slot(plan) || size > max_reserved)
-                    return detail::VirtualMemoryStorage::from_bytes_v(owner, data, size, max_reserved, pool);
-                XBUFFER_VTRY(detail::VirtualMemoryStorage::for_slot_v(owner, plan.slot_class, max_reserved,
-                                                                      plan.movable));
+                XBUFFER_VTRY(reserve_image_v(owner, plan, size, max_reserved, pool, reserve));
                 return owner.assign_bytes_v(data, size);
             });
         }
@@ -3558,31 +3581,14 @@ namespace xbuffer {
             XBUFFER_VTRY(plan_storage(size, max_reserved, packed_.growth_policy, pool.enabled(), request, plan));
             return init_from_storage(wire.stored, size, max_reserved,
                                      [&](detail::VirtualMemoryStorage& owner) -> detail::vstatus {
-                const char* extents = static_cast<const char*>(wire.extents) + wire.extent_count * 8u;
-                if (packed_.growth_policy == XGrowPolicy::Relocating && size <= max_reserved) {
-                    if (!relocating_owner(owner, size, max_reserved, std::max(size, reserve_or_default(reserve, size))))
-                        XBUFFER_VFAIL_BAD_ALLOC();
-                    if (wire.extent_count == 0)
-                        XBUFFER_VTRY(owner.assign_bytes_v(wire.stored, size));
-                    else
-                        XBUFFER_VTRY(owner.assign_extents_v(extents, wire.extents, wire.extent_count, size));
-                } else if (!plans_slot(plan) || size > max_reserved) {
-                    if (wire.extent_count == 0)
-                        XBUFFER_VTRY(detail::VirtualMemoryStorage::from_bytes_v(owner, wire.stored, size, max_reserved,
-                                                                                pool));
-                    else
-                        XBUFFER_VTRY(detail::VirtualMemoryStorage::from_extents_v(owner, extents, wire.extents,
-                                                                                  wire.extent_count, size,
-                                                                                  max_reserved, pool));
+                XBUFFER_VTRY(reserve_image_v(owner, plan, size, max_reserved, pool, reserve));
+                if (wire.extent_count == 0) {
+                    XBUFFER_VTRY(owner.assign_bytes_v(wire.stored, size));
                 } else {
-                    XBUFFER_VTRY(detail::VirtualMemoryStorage::for_slot_v(owner, plan.slot_class, max_reserved,
-                                                                          plan.movable));
-                    if (wire.extent_count == 0)
-                        XBUFFER_VTRY(owner.assign_bytes_v(wire.stored, size));
-                    else
-                        XBUFFER_VTRY(owner.assign_extents_v(extents, wire.extents, wire.extent_count, size));
+                    const char* extents = static_cast<const char*>(wire.extents) + wire.extent_count * 8u;
+                    XBUFFER_VTRY(owner.assign_extents_v(extents, wire.extents, wire.extent_count, size));
+                    copy_wire_header(owner.data(), wire.stored);
                 }
-                if (wire.extent_count != 0) copy_wire_header(owner.data(), wire.stored);
                 // The image carries its free blocks: the caller's check takes
                 // them (or rejects the load).
                 flags_.free_table_lost = false;
@@ -3746,16 +3752,22 @@ namespace xbuffer {
             if (packed_.growth_policy == XGrowPolicy::Fitted) [[unlikely]] buffer_.set_stay_bound(false);
         }
 
-        XBUFFER_DETAIL_NOINLINE bool replace_storage(size_type logical, bool copy, bool pin = false) noexcept {
-            if (packed_.growth_policy == XGrowPolicy::Stable) return false;
-            const auto maximum = buffer_.maximum_capacity();
+        XBUFFER_DETAIL_NOINLINE bool replace_storage(size_type logical, bool copy, bool pin = false,
+                                                    size_type raised_maximum = 0) noexcept {
+            const bool raising = raised_maximum != 0;
+            if ((packed_.growth_policy == XGrowPolicy::Stable) != raising) return false;
+            const auto maximum = raising ? raised_maximum : buffer_.maximum_capacity();
             if (logical > maximum) return false;
             // A pin scope holds plain references into the payload.
             if (packed_.pinned) return false;
             detail::VirtualMemoryStorage next;
             XBUFFER_TRY {
                 const auto cls = pin ? detail::SlotGeometry::classes : detail::SlotGeometry::class_for(logical);
-                if (packed_.growth_policy == XGrowPolicy::Relocating && !pin) {
+                if (raising) {
+                    // Prepare and copy before changing any live owner state.
+                    XBUFFER_VTRY_OR(false, detail::StableCache::create_v(next, 0, maximum, buffer_.pool()));
+                    XBUFFER_VTRY_OR(false, next.assign_bytes_v(buffer_.data(), used_end_clamped()));
+                } else if (packed_.growth_policy == XGrowPolicy::Relocating && !pin) {
                     if (!relocating_owner(next, logical, maximum, relocation_target(logical))) return false;
                     if (copy) XBUFFER_VTRY_OR(false, next.assign_bytes_v(buffer_.data(), used_end_clamped()));
                 } else if (cls != detail::SlotGeometry::classes) {
@@ -3782,6 +3794,10 @@ namespace xbuffer {
             if (ctl_) {
                 ctl_->base = buffer_.data();
                 ctl_->version += 2;
+                if (raising) {
+                    ctl_->birth = ctl_->version;
+                    if (ctl_->sticky == XErrc::capacity_exceeded) ctl_->sticky = XErrc::ok;
+                }
                 ctl_->settle();
             }
 #if defined(XBUFFER_STRESS_RELOCATE)

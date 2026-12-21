@@ -108,6 +108,8 @@ namespace detail {
                 (void)dst.maximum_to(own, true);
         }
         static bool raise_cap(std::size_t needed, XUntypedBuffer::MaximumCapacity& cap) noexcept {
+            // A Stable receiver's limit also applies to a fresh destination.
+            if (cap.growth == XGrowPolicy::Stable) return false;
             if (needed == 0 || needed > XBufferCore::MAX_PAYLOAD || needed <= cap.value) return false;
             const std::size_t doubled =
                 cap.value > XBufferCore::MAX_PAYLOAD / 2 ? std::size_t(XBufferCore::MAX_PAYLOAD) : cap.value * 2;

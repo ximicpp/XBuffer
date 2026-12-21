@@ -102,7 +102,7 @@ void kinds_case() {
         prefault_keeps(b, xo::XStorageKind::Vm, "vm pinned");
     }
     {
-        auto b = xo::XBuffer<Blob>::create(std::size_t(16) << 10);
+        auto b = xo::XBuffer<Blob>::create(std::size_t(16) << 10, big.with_storage(xo::XStorage::Movable));
         fill(b, 1'000, 4);
         prefault_keeps(b, xo::XStorageKind::MovableSlot, "slot");
     }
@@ -120,7 +120,7 @@ void kinds_case() {
         auto moved = std::move(b);
         b.prefault();  // moved-from: no storage
         fill(moved, 100, 6);
-        prefault_keeps(moved, xo::XStorageKind::MovableSlot, "moved");
+        prefault_keeps(moved, xo::XStorageKind::Vm, "moved default");
     }
 }
 
