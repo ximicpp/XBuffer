@@ -1504,6 +1504,20 @@ namespace xbuffer {
             assign_general(rhs);
         }
 
+        // A head without a block (null or inline) takes `count` characters,
+        // more than inline_max, in `block`: a fresh block of
+        // block_bytes_of(count + 1) bytes in this head's payload that does
+        // not overlap `src`. Proxies bump the block themselves (they know the
+        // buffer, so no owner lookup) and give it here.
+        XBUFFER_DETAIL_INLINE void adopt_first_block(void* block, const char* src, std::uint32_t count) noexcept {
+            auto* const chars = detail::begin_dynamic_array<char>(block, std::size_t(count) + 1u);
+            std::memcpy(chars, src, count);
+            chars[count] = '\0';
+            fixed_detail::set_rel32_in_payload(data_delta, &data_delta, chars);
+            size_ = count;
+            capacity_ = count;
+        }
+
     private:
         // assign() off its two fast paths, out of line on every compiler (as
         // Clang already needed to inline assign()), so a caller keeps only

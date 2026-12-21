@@ -491,3 +491,33 @@ is GCC 16 `-O2` with exceptions on from empty (2.4%): `main` grows inline in tha
 records appended with room are now 0.91 to 1.03 of `main` with exceptions on and 0.79 to 0.90 with
 exceptions off. The arm64 loops (clang) have #510's instruction counts (15 for `v[i] = x`, 18 for
 `push_back`, against `main`'s 18 and 22); Apple M4 was not timed again.
+
+**Windows follow-up (2026-12-21).** A test of the branch with MSVC 19.44 (`/O2`) found two things.
+
+1. The headers did not compile on Windows: the touch-list helper `near` (from #510) met the `near`
+   macro of `<windows.h>` (minwindef.h, which the library's own lean include brings in). It is now
+   `nearby`, and `test_engine_macros` defines the object-like macros of `<windows.h>` as the SDK
+   does, so every build catches such a name, Linux included. The `pr` tier's C++20 client column
+   had run NDK r29 on a host without MSVC; its report now names the columns it could not run.
+2. Sixteen records appended with enough room were still slower than `main` with exceptions on
+   (Windows; Apple M4 1.04 to 1.12 in median) and faster with them off, although the instruction
+   count was already below `main`'s (MSVC 6,053 against 6,367). With exceptions on, `main` assigns
+   the string with no test before it (a failure throws); the branch tests the room first (#500), a
+   cost `main` pays only without exceptions. Now a long string assigned to a head without a block
+   (an element `emplace_back()` just built, or an inline value) takes a block bumped at the end of
+   the payload in the proxy itself: the bump's own test is the room test, and the allocator's owner
+   lookup goes (the proxy knows its buffer). The bytes are those of the same assignment through
+   `edit()`. A head with a block, a payload with a free block, and a recorded failure take the
+   earlier path.
+
+| 16 records appended with room (instructions per call) | `main` | before | now |
+| --- | --- | --- | --- |
+| MSVC 19.44 `/O2`, exceptions on (single-stepped under wine) | 6,367 | 6,053 | 4,569 |
+| Exceptions on: GCC 16 `-O3` / `-O2` / GCC 13 / Clang 18 (cloud Ir) | 2,645 / 2,680 / 2,943 / 3,307 | 2,715 / 2,633 / 2,941 / 3,014 | 2,206 / 2,204 / 2,349 / 2,294 |
+| Exceptions off: the same | 3,126 / 3,045 / 3,289 / 3,853 | 2,795 / 2,713 / 2,953 / 3,046 | 2,188 / 2,204 / 2,345 / 2,278 |
+
+On Apple M4 (Apple clang 21; 256 buffers timed at once; the median over six rounds of each run's
+median) sixteen records appended with room are now 0.84 (`-O2`) and 0.85 (`-O3`) of `main` with
+exceptions on, where they were 1.05 and 1.08, and 0.73 with them off; 0.79 to 0.81 of the branch
+before. The 2,048 integer writes are unchanged against the branch before (0.98 to 1.00), 0.66 to
+0.79 of `main`.

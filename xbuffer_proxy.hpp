@@ -1170,10 +1170,11 @@ public:
                 Base::a.version = done.version;
                 return done.ok;
             }
-            if (fits(*p, value.size()) || Base::a.room(value.size() + 24u)) [[likely]] {
+            if (fits(*p, value.size())) [[likely]] {
                 p->assign(value);
                 return true;
             }
+            if (assign_allocating(Base::a.ctl, p, value)) [[likely]] return true;
         }
         const Done done = assign_slow(Base::a.copy(), Base::path.copy(), value);
         Base::a.version = done.version;
@@ -1276,6 +1277,30 @@ private:
         std::uint64_t version;
         bool ok;
     };
+    // assign() past the head's room, the payload in place: true when done.
+    // A head without a block (an element emplace_back() just built) takes
+    // a block bumped at used_end here, which is the allocator's first-block
+    // path without its owner lookup, and without the room test before it
+    // (the bump tests the room). Otherwise, with a recorded failure, too
+    // little room (the room test: the assignment then can neither fail
+    // nor move the payload) or a free block that may fit (allocate_block's
+    // placement decides), the assignment takes its usual path or the
+    // caller's slow path.
+    static XBUFFER_DETAIL_NOINLINE bool assign_allocating(detail::XCtl* ctl, T* p, std::string_view value) noexcept {
+        if (ctl->sticky != XErrc::ok) return false;
+        XBufferCore* const core = ctl->core;
+        const std::size_t n = value.size();
+        if ((p->is_inline() || p->data_delta == 0) && n < XBufferCore::small_block_max) {
+            if (void* block = core->try_bump_first<false>(
+                    fixed_detail::block_bytes_of(static_cast<std::uint32_t>(n + 1u)))) [[likely]] {
+                p->adopt_first_block(block, value.data(), static_cast<std::uint32_t>(n));
+                return true;
+            }
+        }
+        if (!core->has_room(static_cast<XBufferCore::size_type>(n + 24u))) return false;
+        p->assign(value);
+        return true;
+    }
     static XBUFFER_DETAIL_NOINLINE Done assign_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
         char* const base0 = a.sync();
         if (!base0) return {a.version, false};

@@ -38,6 +38,17 @@ of this file and in the pull requests.
     counts (`-O3` `v[i] = x` 16 to 13 against 14; `-O2` `push_back` 19.6 to 17.1 against 17.6). A
     push whose growth fits in the committed payload grows the vector there instead of going out of
     line. PERFORMANCE.md section 7.
+  - Fix (Windows): the headers did not compile with `<windows.h>`: a touch-list helper named
+    `near` met the SDK's `near` macro. Renamed; `test_engine_macros` now defines the object-like
+    macros of `<windows.h>` (`near`, `far`, `small`, `hyper`, `interface`, `IN`, `OUT`, `ERROR`, ...),
+    so every build catches such a name. The `pr` tier's report names the C++20 client columns it
+    could not run.
+  - A long string assigned through a proxy to a head without a block (a new element, an inline
+    value) takes a block bumped at the end of the payload in the proxy, with no room test before
+    it and no owner lookup. Sixteen records appended with room: MSVC 6,053 to 4,569 instructions
+    with exceptions on (`main` 6,367); cloud Ir 0.69 to 0.83 of `main` with exceptions on, 0.59 to
+    0.72 off; Apple M4 0.84 to 0.85 of `main` with exceptions on (was 1.05 to 1.08), 0.73 off.
+    PERFORMANCE.md section 7.
   - `single_include/xbuffer_single.hpp` carries the branch's changes (it was still `main`'s).
 - Fix: a buffer could become impossible to send after one small free. A freed block is recorded in
   the free directory, a block of the payload; when no freed block was large enough to hold it and

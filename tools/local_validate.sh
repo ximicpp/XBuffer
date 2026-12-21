@@ -121,7 +121,8 @@
 #   client-c++20            the rule that every PR runs at least one C++20 client column: the
 #                           first of msvc-c++20, clang-cl-c++20, ndk29-c++20, ndk30-c++20,
 #                           mingw-c++20 that the host can run, unless one of them is selected
-#                           anyway; FAILS when the host can run none (apt-get install wine
+#                           anyway (the report names the earlier ones it could not run and
+#                           why); FAILS when the host can run none (apt-get install wine
 #                           g++-mingw-w64-x86-64-posix is the quickest way to one)
 # The matrix columns run in parallel after the other steps, at most K at a time (--columns,
 # default min(4, columns)), each with -j max(1, N/K), or -j N when there are at most two
@@ -816,7 +817,13 @@ if [[ $STEPS == *" client-c++20 "* ]] && (( ! stopped )); then
         whys=()
         for c in $CLIENT_CXX20_ORDER; do
             why=$(matrix_blocker "$c")
-            if [[ -z $why ]]; then STEPS="$STEPS$c "; CLIENT_PICK=$c; CLIENT_RULE="met by $c"; break; fi
+            if [[ -z $why ]]; then
+                STEPS="$STEPS$c "; CLIENT_PICK=$c; CLIENT_RULE="met by $c"
+                # Say which earlier columns could not run: a Linux-hosted pick
+                # compiles no Windows SDK header (its macros, say).
+                (( ${#whys[@]} )) && CLIENT_RULE="$CLIENT_RULE; not run here: $(IFS=';'; echo "${whys[*]}")"
+                break
+            fi
             whys+=("$c: $why")
         done
         if [[ -z $CLIENT_RULE ]]; then

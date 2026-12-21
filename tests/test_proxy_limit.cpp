@@ -16,6 +16,11 @@
 //   - push_back past the capacity grows the vector in place when the
 //     committed payload has the room (the payload stays), else out of line;
 //     two proxies on one vector, and a recorded failure, keep their rules;
+//   - a long string assigned to a head without a block (an element
+//     emplace_back() just built, or an inline value) takes a block at the end
+//     of the payload, as an assignment through edit() does (the same bytes);
+//     with a free block of its size it takes that block; with too little
+//     room the buffer grows; after a recorded failure it is refused;
 //   - the same paths with and without exceptions (this file builds as both).
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
@@ -325,6 +330,85 @@ void push_growth() {
         need(!v.push_back(n) && same(b, n), "failure: a push after it changed the vector");
     }
 }
+// A long string to a head without a block: the proxies bump its block at the
+// end of the payload themselves.
+void string_first_block() {
+    const std::string long_a(31, 'a');
+    const std::string long_b(40, 'b');
+    // The bytes of an assignment through edit(): a null head, an inline one,
+    // a view into the payload (another element's string) as the source.
+    {
+        Buffer x = Buffer::create(std::size_t(16) << 10);
+        Buffer y = Buffer::create(std::size_t(16) << 10);
+        need(x.root().items().reserve(8) && y.root().items().reserve(8), "bytes: reserve");
+        auto v = x.root().items();
+        for (std::int32_t i = 0; i < 4; ++i) {
+            auto e = v.emplace_back();
+            e.id() = i;
+            need(e.note().assign(long_a + std::to_string(i)), "bytes: assign to a null head");
+        }
+        need(v[1].note().assign("short") && v[1].note().assign(long_b), "bytes: assign to an inline head");
+        auto e4 = v.emplace_back();
+        need(e4.note().assign(v[0].note().copy()), "bytes: assign a copy");
+        x.read([&](const Player& p) {
+            const std::string_view from = p.items[2].note;  // in this payload
+            auto e5 = x.root().items().emplace_back();
+            need(e5.note().assign(from), "bytes: assign a view into the payload");
+        });
+        y.edit([&](Player& p) {
+            for (std::int32_t i = 0; i < 4; ++i) {
+                auto& e = p.items.emplace_back();
+                e.id = i;
+                e.note.assign(long_a + std::to_string(i));
+            }
+            p.items[1].note.assign("short");
+            p.items[1].note.assign(long_b);
+            p.items.emplace_back().note.assign(std::string(p.items[0].note));
+            p.items.emplace_back().note.assign(std::string(p.items[2].note));
+        });
+        need(x.ok() && y.ok(), "bytes: failures");
+        need(image_of(x) == image_of(y), "bytes: proxies and edit() differ");
+        need(x.root().items()[5].note() == long_a + "2" && x.root().items()[1].note() == long_b, "bytes: values");
+    }
+    // A free block of the size: taken, the payload's end stays.
+    {
+        Buffer b = Buffer::create(std::size_t(16) << 10);
+        auto v = b.root().items();
+        need(v.reserve(8), "free block: reserve");
+        for (std::int32_t i = 0; i < 4; ++i) need(v.emplace_back().note().assign(long_a), "free block: assign");
+        v.pop_back();
+        const std::uint32_t used = used_of(b);
+        need(v.emplace_back().note().assign(long_a), "free block: assign again");
+        need(b.ok() && used_of(b) == used, "free block: not reused");
+        need(v.size() == 4 && v[3].note() == long_a, "free block: value");
+    }
+    // Too little room: the buffer grows (and moves); every value stays.
+    {
+        Buffer b = Buffer::create(256);
+        auto v = b.root().items();
+        for (std::int32_t i = 0; i < 200; ++i) {
+            auto e = v.emplace_back();
+            e.id() = i;
+            need(e.note().assign(long_b + std::to_string(i)), "growth: assign " + std::to_string(i));
+        }
+        need(b.ok() && v.size() == 200, "growth: size");
+        for (std::uint32_t i = 0; i < 200; ++i)
+            need(v[i].id() == std::int32_t(i) && v[i].note() == long_b + std::to_string(i), "growth: value");
+    }
+    // A recorded failure: refused, the head unchanged, until it is cleared.
+    {
+        Buffer b = Buffer::create(std::size_t(16) << 10, xo::maximum_capacity(std::size_t(16) << 10));
+        auto v = b.root().items();
+        need(v.reserve(4), "failure: reserve");
+        auto e = v.emplace_back();
+        need(!b.root().name().assign(std::string(std::size_t(20) << 10, 'x')), "failure: an assignment over the maximum");
+        need(b.error() == xo::XErrc::capacity_exceeded, "failure: not capacity_exceeded");
+        const std::uint32_t used = used_of(b);
+        need(!e.note().assign(long_a) && e.note().empty() && used_of(b) == used, "failure: assigned after it");
+        b.clear_error();
+        need(e.note().assign(long_a) && e.note() == long_a, "failure: refused after clear_error()");
+    }
+}
 } // namespace
 
 int main() {
@@ -338,6 +422,7 @@ int main() {
     refusals();
     long_append();
     push_growth();
+    string_first_block();
     std::printf("test_proxy_limit: OK\n");
     return 0;
 }
