@@ -1,0 +1,7 @@
+n,turns,trim,limit,tag,trial,phase,leaves,private,user_private_commit,residual,leaves_commit,user_private_reserve,mapped,regions,largest
+69632,48,0,0,old,0,trim,17,5812,5732,80,340,1776,0,55,21764
+69632,48,0,0,new,0,trim,5,6072,5492,580,100,1776,0,43,21764
+69632,48,0,0,new,1,trim,6,6088,5512,576,120,1776,0,44,21764
+69632,48,0,0,old,1,trim,17,5812,5732,80,340,1776,0,55,21764
+69632,48,0,0,old,2,trim,17,5812,5732,80,340,1776,0,55,21764
+69632,48,0,0,new,2,trim,6,6068,5512,556,120,1776,0,44,21764

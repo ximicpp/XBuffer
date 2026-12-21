@@ -1,5 +1,8 @@
 # Variable-length field growth
 
+[G16 address reuse](G16_INDEX.md) covers the current Win64 allocator,
+long-lived memory growth after trim and a cross-boundary counterexample.
+
 [G16 cache recovery](G16_AFTER_PEAK.md) measures how a smaller working
 set releases budget for other threads after a large burst.
 
