@@ -2388,9 +2388,15 @@ struct OwnerMap {
     // entries so failed allocation cannot leave a partially registered span.
     static bool ready() noexcept;
 #if defined(_WIN64)
-    // A 64 KiB leaf covers 256 GiB of addresses. Leaves are published
+    // 64 KiB of entries plus group counters cover 256 GiB of addresses. Leaves are published
     // once, never removed while unrelated threads may be probing them.
     static constexpr std::size_t leaf_size = 1u << 16;
+    static constexpr unsigned members = 16;
+    static_assert(members && members < 256 && (members & (members - 1)) == 0 &&
+                  leaf_size % members == 0);
+    static constexpr std::uint8_t grouped = 0x40;  // independent 4 MiB owners in a common reservation
+    using Count = std::atomic<std::uint8_t>;
+    static Count& references(const void* region) noexcept;
     static bool prepare(const void* begin, std::size_t bytes) noexcept;
 #else
     static bool prepare(const void* begin, std::size_t bytes) noexcept { return reachable(begin, bytes); }
@@ -2436,7 +2442,18 @@ struct OwnerMap {
 #if defined(_WIN64)
 // Committing 64 MiB before the first registration charges the process
 // even if only one entry is ever written. Keep an 8 KiB directory.
-inline std::atomic<std::uint8_t*> owner_leaves[OwnerMap::entries / OwnerMap::leaf_size]{};
+struct OwnerLeaf {
+    std::uint8_t entries[OwnerMap::leaf_size]{};
+    // One count per aligned group, outside its pages so no dead owner
+    // has to keep a header committed for the benefit of a neighbour.
+    OwnerMap::Count counts[OwnerMap::leaf_size / OwnerMap::members]{};
+};
+inline std::atomic<OwnerLeaf*> owner_leaves[OwnerMap::entries / OwnerMap::leaf_size]{};
+
+inline OwnerMap::Count& OwnerMap::references(const void* region) noexcept {
+    const auto i = index(reinterpret_cast<std::uintptr_t>(region));
+    return owner_leaves[i / leaf_size].load(std::memory_order_acquire)->counts[(i % leaf_size) / members];
+}
 
 inline bool OwnerMap::ready() noexcept { return true; }
 
@@ -2447,10 +2464,10 @@ inline bool OwnerMap::prepare(const void* begin, std::size_t bytes) noexcept {
     for (auto i = index(address) / leaf_size; i <= last; ++i) {
         auto& leaf = owner_leaves[i];
         if (leaf.load(std::memory_order_acquire)) continue;
-        auto* fresh = static_cast<std::uint8_t*>(
-            ::VirtualAlloc(nullptr, leaf_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        if (!fresh) return false;
-        std::uint8_t* expected = nullptr;
+        void* memory = ::VirtualAlloc(nullptr, sizeof(OwnerLeaf), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (!memory) return false;
+        auto* fresh = ::new (memory) OwnerLeaf;
+        OwnerLeaf* expected = nullptr;
         if (!leaf.compare_exchange_strong(expected, fresh, std::memory_order_acq_rel))
             ::VirtualFree(fresh, 0, MEM_RELEASE);
     }
@@ -2460,7 +2477,7 @@ inline bool OwnerMap::prepare(const void* begin, std::size_t bytes) noexcept {
 XBUFFER_DETAIL_INLINE const std::uint8_t* OwnerMap::entry_address(std::uintptr_t address) noexcept {
     const auto i = index(address);
     const auto* leaf = owner_leaves[i / leaf_size].load(std::memory_order_acquire);
-    return leaf ? leaf + i % leaf_size : nullptr;
+    return leaf ? leaf->entries + i % leaf_size : nullptr;
 }
 
 XBUFFER_DETAIL_INLINE std::uint8_t OwnerMap::entry(std::uintptr_t address) noexcept {
@@ -2580,7 +2597,7 @@ inline void OwnerMap::set(const void* begin, std::size_t bytes, std::uint8_t val
 #if defined(_WIN64)
     // Both publication and removal refer to a fully prepared range.
     for (std::size_t i = index(a), last = index(a + bytes - 1); ; ++i) {
-        store(owner_leaves[i / leaf_size].load(std::memory_order_relaxed)[i % leaf_size], value);
+        store(owner_leaves[i / leaf_size].load(std::memory_order_relaxed)->entries[i % leaf_size], value);
         if (i == last) break;
     }
 #else
@@ -3869,7 +3886,7 @@ private:
     struct PageRun {
         static constexpr std::size_t span = OwnerMap::granule_bytes;
         static constexpr std::size_t page = 4096;
-        static constexpr std::size_t min_shift = 10;  // 1, 2 or 4 KiB
+        static constexpr std::size_t min_shift = 8;  // 256 B to 4 KiB
         using Count = std::atomic<unsigned>;
         static_assert(2 * sizeof(Count) <= host_header - sizeof(void*));
         char* region = nullptr;
@@ -3949,6 +3966,62 @@ private:
             return vok();
         }
     };
+    // After sustained demand, reserve a group of independent Stable
+    // ranges with one system call. Unissued ranges hold references too.
+    struct RegionRun {
+        static constexpr std::size_t width = OwnerMap::granule_bytes;
+        static constexpr unsigned threshold = 2 * OwnerMap::members;
+        static constexpr std::size_t span = width * OwnerMap::members;
+        char* next = nullptr;
+        unsigned left = 0;
+        unsigned demand = 0;
+
+        static void drop(char* region, unsigned n) noexcept {
+            if (OwnerMap::references(region).fetch_sub(static_cast<std::uint8_t>(n),
+                                                       std::memory_order_acq_rel) == n)
+                ::VirtualFree(PageRun::aligned(region, span), 0, MEM_RELEASE);
+        }
+        void clear() noexcept {
+            if (left) drop(next, left);
+            next = nullptr;
+            left = demand = 0;
+        }
+        ~RegionRun() { clear(); }
+
+        XBUFFER_DETAIL_NOINLINE vstatus take(VirtualMemoryStorage& dst, std::size_t initial,
+                                              std::size_t maximum) {
+            if (consume_vm_failure(VmOperation::Reserve) ||
+                consume_vm_failure(VmOperation::Enable)) XBUFFER_VFAIL_BAD_ALLOC();
+            XBUFFER_VTRY(dst.query_page_geometry());
+            char* p = left ? next : reserve_region(span, span);
+            // A fragmented address space may still have one 4 MiB slot.
+            // Only an unissued reservation can fall back to a single one.
+            if (!p) return VirtualMemoryStorage::create_v(dst, initial, maximum);
+            if ((!left && !OwnerMap::prepare(p, span)) ||
+                !::VirtualAlloc(p, dst.page_size_, MEM_COMMIT, PAGE_READWRITE)) {
+                if (!left) ::VirtualFree(p, 0, MEM_RELEASE);
+                XBUFFER_VFAIL_BAD_ALLOC();
+            }
+            if (!left) {
+                OwnerMap::references(p).store(OwnerMap::members, std::memory_order_relaxed);
+                left = OwnerMap::members;
+            }
+            --left;
+            next = left ? p + width : nullptr;
+            OwnerMap::set(p, width, static_cast<std::uint8_t>(
+                OwnerMap::slot_bit | OwnerMap::grouped | OwnerMap::granule_shift));
+            dst.base_ = p + host_header;
+            dst.accessible_bytes_ = dst.page_size_ - host_header;
+            dst.reserved_bytes_ = dst.maximum_capacity_ = maximum;
+            dst.mapped_bytes_ = width;
+            dst.set_host_owner(nullptr);
+            if (!dst.grow_to(initial)) {
+                dst = {};
+                XBUFFER_VFAIL_BAD_ALLOC();
+            }
+            return vok();
+        }
+    };
 #endif
     void release_mapping() noexcept {
         if (base_) {
@@ -3959,6 +4032,14 @@ private:
             if (mapped_bytes_ < OwnerMap::granule_bytes) {
                 set_host_owner(nullptr);
                 PageRun::release(region, mapped_bytes_);
+            } else if (mapped_bytes_ == RegionRun::width &&
+                       (OwnerMap::entry(reinterpret_cast<std::uintptr_t>(region)) & OwnerMap::grouped)) {
+                OwnerMap::set(region, mapped_bytes_, 0);
+                set_host_owner(nullptr);
+                // Decommit only our own prefix. An OS failure can retain
+                // these pages until the last member releases the group.
+                ::VirtualFree(region, accessible_bytes_ + host_header, MEM_DECOMMIT);
+                RegionRun::drop(region, 1);
             } else
 #endif
             {
@@ -4014,16 +4095,17 @@ struct StableCache {
     // Across all threads in this image: <= 256 MiB accessible and
     // <= 256 GiB mapped in addition to the individual hot entries.
     // Charge each batch for its full potential, even when partly filled.
-    // One 128 KiB unit for 1 KiB slices, two for 2 KiB, four otherwise.
+    // At least one 128 KiB unit per batch. This also bounds metadata.
     static constexpr unsigned max_units = sizeof(void*) == 8 ? 2048 : 0;
     static unsigned units(std::size_t mapped) noexcept {
-        return mapped >= 4096 ? 4u : static_cast<unsigned>(mapped / 1024);
+        return mapped >= 4096 ? 4u : mapped >= 2048 ? 2u : 1u;
     }
     inline static std::atomic<unsigned> allocated{0};
     unsigned singles = 0;
 #if defined(_WIN64)
     using Run = VirtualMemoryStorage::PageRun;
-    Run pages[3];
+    Run pages[1 + slot_log2(Run::page) - Run::min_shift];
+    VirtualMemoryStorage::RegionRun regions;
 #endif
     // Cached reservations have no shared pool or slot state.
     // Only the base, accessible prefix and zero watermark vary within a batch.
@@ -4153,10 +4235,14 @@ struct StableCache {
             }
             ++cache.misses;
 #if defined(_WIN64)
+            if (maximum == OwnerMap::granule_bytes - VirtualMemoryStorage::host_header &&
+                (cache.regions.left || cache.regions.demand++ >= VirtualMemoryStorage::RegionRun::threshold))
+                return cache.regions.take(owner, initial, maximum);
             if (maximum && maximum <= Run::page - VirtualMemoryStorage::host_header &&
                 SlotSlab::page_size() == Run::page) {
                 const auto bytes = maximum + VirtualMemoryStorage::host_header;
-                const auto shift = bytes <= 1024 ? 10u : bytes <= 2048 ? 11u : 12u;
+                const auto shift = bytes > 1024 ? (bytes > 2048 ? 12u : 11u)
+                                                : (bytes > 512 ? 10u : bytes > 256 ? 9u : 8u);
                 return cache.pages[shift - Run::min_shift].take(owner, initial, maximum, shift);
             }
 #endif
@@ -4168,6 +4254,9 @@ struct StableCache {
         if (!available() || !owner.data() || owner.pool().enabled() || owner.is_slot() ||
             owner.mapped_bytes() > limit) return;
         auto& cache = local();
+#if defined(_WIN64)
+        cache.regions.demand = 0;
+#endif
         // Keep the first burst small. Two consecutive large returns of
         // the same class justify a larger working set until a small return.
         const auto large = owner.size() + VirtualMemoryStorage::host_header > 65536
@@ -4200,6 +4289,7 @@ struct StableCache {
             while (local().top) local().pop();
 #if defined(_WIN64)
             for (auto& run : local().pages) run.clear();
+            local().regions.clear();
 #endif
             local().singles = 0;
             local().last_large = 0;

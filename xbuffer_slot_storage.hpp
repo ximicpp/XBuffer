@@ -133,9 +133,15 @@ struct OwnerMap {
     // entries so failed allocation cannot leave a partially registered span.
     static bool ready() noexcept;
 #if defined(_WIN64)
-    // A 64 KiB leaf covers 256 GiB of addresses. Leaves are published
+    // 64 KiB of entries plus group counters cover 256 GiB of addresses. Leaves are published
     // once, never removed while unrelated threads may be probing them.
     static constexpr std::size_t leaf_size = 1u << 16;
+    static constexpr unsigned members = 16;
+    static_assert(members && members < 256 && (members & (members - 1)) == 0 &&
+                  leaf_size % members == 0);
+    static constexpr std::uint8_t grouped = 0x40;  // independent 4 MiB owners in a common reservation
+    using Count = std::atomic<std::uint8_t>;
+    static Count& references(const void* region) noexcept;
     static bool prepare(const void* begin, std::size_t bytes) noexcept;
 #else
     static bool prepare(const void* begin, std::size_t bytes) noexcept { return reachable(begin, bytes); }
@@ -181,7 +187,18 @@ struct OwnerMap {
 #if defined(_WIN64)
 // Committing 64 MiB before the first registration charges the process
 // even if only one entry is ever written. Keep an 8 KiB directory.
-inline std::atomic<std::uint8_t*> owner_leaves[OwnerMap::entries / OwnerMap::leaf_size]{};
+struct OwnerLeaf {
+    std::uint8_t entries[OwnerMap::leaf_size]{};
+    // One count per aligned group, outside its pages so no dead owner
+    // has to keep a header committed for the benefit of a neighbour.
+    OwnerMap::Count counts[OwnerMap::leaf_size / OwnerMap::members]{};
+};
+inline std::atomic<OwnerLeaf*> owner_leaves[OwnerMap::entries / OwnerMap::leaf_size]{};
+
+inline OwnerMap::Count& OwnerMap::references(const void* region) noexcept {
+    const auto i = index(reinterpret_cast<std::uintptr_t>(region));
+    return owner_leaves[i / leaf_size].load(std::memory_order_acquire)->counts[(i % leaf_size) / members];
+}
 
 inline bool OwnerMap::ready() noexcept { return true; }
 
@@ -192,10 +209,10 @@ inline bool OwnerMap::prepare(const void* begin, std::size_t bytes) noexcept {
     for (auto i = index(address) / leaf_size; i <= last; ++i) {
         auto& leaf = owner_leaves[i];
         if (leaf.load(std::memory_order_acquire)) continue;
-        auto* fresh = static_cast<std::uint8_t*>(
-            ::VirtualAlloc(nullptr, leaf_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        if (!fresh) return false;
-        std::uint8_t* expected = nullptr;
+        void* memory = ::VirtualAlloc(nullptr, sizeof(OwnerLeaf), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (!memory) return false;
+        auto* fresh = ::new (memory) OwnerLeaf;
+        OwnerLeaf* expected = nullptr;
         if (!leaf.compare_exchange_strong(expected, fresh, std::memory_order_acq_rel))
             ::VirtualFree(fresh, 0, MEM_RELEASE);
     }
@@ -205,7 +222,7 @@ inline bool OwnerMap::prepare(const void* begin, std::size_t bytes) noexcept {
 XBUFFER_DETAIL_INLINE const std::uint8_t* OwnerMap::entry_address(std::uintptr_t address) noexcept {
     const auto i = index(address);
     const auto* leaf = owner_leaves[i / leaf_size].load(std::memory_order_acquire);
-    return leaf ? leaf + i % leaf_size : nullptr;
+    return leaf ? leaf->entries + i % leaf_size : nullptr;
 }
 
 XBUFFER_DETAIL_INLINE std::uint8_t OwnerMap::entry(std::uintptr_t address) noexcept {
@@ -325,7 +342,7 @@ inline void OwnerMap::set(const void* begin, std::size_t bytes, std::uint8_t val
 #if defined(_WIN64)
     // Both publication and removal refer to a fully prepared range.
     for (std::size_t i = index(a), last = index(a + bytes - 1); ; ++i) {
-        store(owner_leaves[i / leaf_size].load(std::memory_order_relaxed)[i % leaf_size], value);
+        store(owner_leaves[i / leaf_size].load(std::memory_order_relaxed)->entries[i % leaf_size], value);
         if (i == last) break;
     }
 #else

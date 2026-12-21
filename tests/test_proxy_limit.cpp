@@ -1142,6 +1142,60 @@ void default_owners() {
     need(!xo::stable_cache_stats().cached_blocks, "default: release");
 }
 
+void stable_group_limits() {
+#if defined(_WIN64) && XBUFFER_THREAD_CACHES
+    using Map = xo::detail::OwnerMap;
+    using Op = xo::detail::VmOperation;
+    using Run = decltype(xo::detail::StableCache::regions);
+    if (xo::XBufferCore::DEFAULT_MAXIMUM_CAPACITY + 64 != Map::granule_bytes) return;
+    xo::trim_stable_cache();
+    std::vector<Buffer> single;
+    single.reserve(Run::threshold);
+    for (unsigned i = 0; i < Run::threshold; ++i) single.emplace_back(Buffer::create());
+    auto first = Buffer::create();
+    auto* a = first.raw().data();
+    auto name = first.root().name();
+    need(name.assign("live neighbour") && first.mapped_bytes() == Run::width, "group: first owner");
+    MEMORY_BASIC_INFORMATION info{};
+    need(::VirtualQuery(a, &info, sizeof info) && info.State == MEM_COMMIT &&
+         info.RegionSize == first.accessible_bytes() + 64, "group: first page");
+    const auto start = info.AllocationBase;
+    const bool grouped = (Map::entry(reinterpret_cast<std::uintptr_t>(a)) & Map::grouped) != 0;
+    for (auto op : {Op::Reserve, Op::Enable, Op::Prepare}) {
+        xo::detail::fail_next_vm_operation(op);
+        need(!Buffer::try_create() && first.raw().data() == a && name.copy() == "live neighbour",
+             "group: failed admission");
+    }
+    auto peer = Buffer::create();
+    auto* p = peer.raw().data();
+    auto root = peer.root();
+    root.gold() = 91;
+    need(!Map::same_payload(a, p) && peer.mapped_bytes() == Run::width, "group: independent owners");
+    if (grouped)
+        need(::VirtualQuery(p, &info, sizeof info) && info.AllocationBase == start, "group: common reservation");
+    const auto room = peer.maximum_capacity() - peer.get_size();
+    xo::detail::fail_next_vm_operation(Op::Enable);
+    need(!peer.grow(room) && peer.raw().data() == p && root.gold().get() == 91, "group: failed commit");
+    need(peer.grow(room) && !peer.grow(1) && peer.raw().data() == p && root.gold().get() == 91 &&
+         Map::payload_of(p + peer.maximum_capacity() - 1) == p, "group: exact end");
+    auto tx = peer.transact([](auto r) { r.gold() = 11; return false; });
+    need(!tx && root.gold().get() == 91 && name.copy() == "live neighbour", "group: rollback");
+    first = Buffer{};
+    xo::trim_stable_cache();
+    need(!name.valid() && Map::payload_of(a) == nullptr && root.gold().get() == 91, "group: trim first");
+    if (grouped)
+        need(::VirtualQuery(a, &info, sizeof info) && info.State == MEM_RESERVE &&
+             info.AllocationBase == start && Map::references(p).load() == 1, "group: only live page owner");
+    xo::detail::fail_next_vm_operation(Op::Prepare);
+    need(!peer.set_maximum_capacity(2 * Run::width - 64) && peer.raw().data() == p && root.valid() &&
+         root.gold().get() == 91, "group: limit failure");
+    need(peer.set_maximum_capacity(2 * Run::width - 64) && !root.valid() && peer.root().gold().get() == 91,
+         "group: increase");
+    xo::trim_stable_cache();
+    need(!Map::payload_of(p) && (!grouped || !Map::references(p).load()), "group: final release");
+#endif
+}
+
 void stable_page_limits() {
     using Op = xo::detail::VmOperation;
     using Map = xo::detail::OwnerMap;
@@ -1167,7 +1221,7 @@ void stable_page_limits() {
         need(next && next->root().name().assign("other") && name.copy() == expected &&
              first.root().gold().get() == 71, "page: retry changed peer");
     }
-    for (std::size_t maximum : {960u, 961u, 1984u, 1985u, 4032u, 4033u}) {
+    for (std::size_t maximum : {192u, 193u, 448u, 449u, 960u, 961u, 1984u, 1985u, 4032u, 4033u}) {
         xo::trim_stable_cache();
         const auto cap = xo::stable(maximum);
         for (auto op : {Op::Reserve, Op::Enable, Op::Prepare}) {
@@ -1184,7 +1238,8 @@ void stable_page_limits() {
              !Map::same_payload(p, peer.raw().data()), "page: owner identity");
 #if defined(_WIN64) && XBUFFER_THREAD_CACHES
         if (xo::detail::SlotSlab::page_size() == 4096) {
-            const std::size_t charge = maximum <= 960 ? 1024 : maximum <= 1984 ? 2048 :
+            const std::size_t charge = maximum <= 192 ? 256 : maximum <= 448 ? 512 :
+                                       maximum <= 960 ? 1024 : maximum <= 1984 ? 2048 :
                                        maximum <= 4032 ? 4096 : 4194304;
             need(b.mapped_bytes() == charge && (maximum > 4032 ||
                  reinterpret_cast<std::uintptr_t>(peer.raw().data()) ==
@@ -1192,7 +1247,7 @@ void stable_page_limits() {
         }
 #endif
         auto name = b.root().name();
-        std::string text(maximum / 2, 'x');
+        std::string text(maximum < 256 ? 32 : maximum / 2, 'x');
         need(name.assign(text) && b.raw().data() == p && b.grow(maximum - b.get_size()) &&
              !b.grow(1) && name.copy() == text, "page: growth boundary");
         b.shrink_to_fit();
@@ -1608,6 +1663,7 @@ int main() {
     stable_lifetimes(false);
     stable_lifetimes(true);
     default_owners();
+    stable_group_limits();
     stable_page_limits();
     stable_interleaved();
     stable_holes();

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <random>
 #include <string>
 #include <vector>
@@ -17,7 +18,8 @@ using B = XBuffer<Item>;
 
 int main() {
     std::mt19937 gen(16);
-    constexpr unsigned limits[] = {959, 960, 961, 1983, 1984, 1985, 4031, 4032, 4033};
+    constexpr unsigned limits[] = {191, 192, 193, 447, 448, 449, 959, 960, 961,
+                                   1983, 1984, 1985, 4031, 4032, 4033};
     constexpr unsigned count = 1024;
     struct Record {
         B value;
@@ -38,7 +40,7 @@ int main() {
     for (unsigned j = 1; j <= 50000; ++j) {
         auto& r = records[gen() % count];
         verify(r);
-        const auto limit = limits[gen() % 9];
+        const auto limit = limits[gen() % std::size(limits)];
         auto old = r.value.root();
         r.value = B::create(128, stable(limit));
         NEED(!old.valid() && r.value.ok() && r.value.maximum_capacity() == limit &&

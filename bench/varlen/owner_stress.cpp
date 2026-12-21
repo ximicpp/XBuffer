@@ -22,7 +22,8 @@ using B = XBuffer<Small>;
 static void page_handoff() {
     constexpr unsigned workers = 8;
     using Map = detail::OwnerMap;
-    for (const auto bound : {960u, 1984u, 4032u}) {
+    for (const auto bound : {192u, 448u, 960u, 1984u, 4032u, 4194240u}) {
+        const auto length = bound < 448 ? 24u : 311u;
         for (const auto n : {1u, 3u, 132u, 2047u, 4096u, 4101u}) {
             std::vector<B> a;
             std::vector<const char*> addresses;
@@ -31,7 +32,7 @@ static void page_handoff() {
                 for (unsigned i = 0; i < n; ++i) {
                     auto& b = a.emplace_back(B::create(128, stable(bound)));
                     b.root().id() = i + 1;
-                    NEED(b.root().name().assign(std::string(311, char('a' + i % 26))));
+                    NEED(b.root().name().assign(std::string(length, char('a' + i % 26))));
                     addresses.push_back(b.raw().data());
                 }
             });
@@ -43,10 +44,11 @@ static void page_handoff() {
                         auto b = std::move(a[i]);
                         auto* p = b.raw().data();
                         NEED(p == addresses[i] && Map::payload_of(p) == p &&
-                             b.root().id().get() == i + 1 && b.plain_root().name.view()[310] == char('a' + i % 26));
+                             b.root().id().get() == i + 1 && b.plain_root().name.view()[length - 1] == char('a' + i % 26));
                         auto stale = b.root();
                         if (i % 19 == 7) {
-                            NEED(b.set_maximum_capacity(8192) && !stale.valid() && b.root().id().get() == i + 1);
+                            NEED(b.set_maximum_capacity(bound > 8192 ? 8388544u : 8192u) &&
+                                 !stale.valid() && b.root().id().get() == i + 1);
                         } else {
                             NEED(b.root().nums().push_back(i));
                         }
@@ -59,7 +61,7 @@ static void page_handoff() {
             NEED(!detail::StableCache::allocated.load());
         }
     }
-    std::puts("handoff 18 waves passed");
+    std::puts("handoff 36 waves passed");
 }
 
 // Exercise the last 128 KiB of headroom without allocating 256 MiB.
@@ -69,14 +71,14 @@ static void batch_budget() {
     using Cache = detail::StableCache;
     trim_stable_cache();
     NEED(!Cache::allocated.load());
-    for (auto limit : {960u, 961u, 1985u, 4033u}) {
-        const unsigned cost = limit == 960 ? 1 : limit == 961 ? 2 : 4;
+    for (auto limit : {192u, 448u, 960u, 961u, 1985u, 4033u}) {
+        const unsigned cost = limit <= 960 ? 1 : limit == 961 ? 2 : 4;
         for (const auto spare : {cost - 1, cost}) {
             const auto start = Cache::max_units - spare;
             Cache::allocated.store(start);
             {
-                auto a = B::create(256, stable(limit));
-                auto b = B::create(256, stable(limit));
+                auto a = B::create(128, stable(limit));
+                auto b = B::create(128, stable(limit));
                 NEED(a.ok() && b.ok());
             }
             NEED(stable_cache_stats().cached_blocks == (spare == cost ? 2u : 1u));
