@@ -515,3 +515,9 @@ exceptions off. The arm64 loops (clang) have #510's instruction counts (15 for `
 | MSVC 19.44 `/O2`, exceptions on (single-stepped under wine) | 6,367 | 6,053 | 4,569 |
 | Exceptions on: GCC 16 `-O3` / `-O2` / GCC 13 / Clang 18 (cloud Ir) | 2,645 / 2,680 / 2,943 / 3,307 | 2,715 / 2,633 / 2,941 / 3,014 | 2,206 / 2,204 / 2,349 / 2,294 |
 | Exceptions off: the same | 3,126 / 3,045 / 3,289 / 3,853 | 2,795 / 2,713 / 2,953 / 3,046 | 2,188 / 2,204 / 2,345 / 2,278 |
+
+On Apple M4 (Apple clang 21; 256 buffers timed at once; the median over six rounds of each run's
+median) sixteen records appended with room are now 0.84 (`-O2`) and 0.85 (`-O3`) of `main` with
+exceptions on, where they were 1.05 and 1.08, and 0.73 with them off; 0.79 to 0.81 of the branch
+before. The 2,048 integer writes are unchanged against the branch before (0.98 to 1.00), 0.66 to
+0.79 of `main`.

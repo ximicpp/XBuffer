@@ -47,7 +47,8 @@ of this file and in the pull requests.
     value) takes a block bumped at the end of the payload in the proxy, with no room test before
     it and no owner lookup. Sixteen records appended with room: MSVC 6,053 to 4,569 instructions
     with exceptions on (`main` 6,367); cloud Ir 0.69 to 0.83 of `main` with exceptions on, 0.59 to
-    0.72 off. PERFORMANCE.md section 7.
+    0.72 off; Apple M4 0.84 to 0.85 of `main` with exceptions on (was 1.05 to 1.08), 0.73 off.
+    PERFORMANCE.md section 7.
   - `single_include/xbuffer_single.hpp` carries the branch's changes (it was still `main`'s).
 - Fix: a buffer could become impossible to send after one small free. A freed block is recorded in
   the free directory, a block of the payload; when no freed block was large enough to hold it and
