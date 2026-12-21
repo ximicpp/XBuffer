@@ -62,7 +62,34 @@ static void page_handoff() {
     std::puts("handoff 18 waves passed");
 }
 
+// Exercise the last 128 KiB of headroom without allocating 256 MiB.
+static void batch_budget() {
+#if defined(_WIN64) && XBUFFER_THREAD_CACHES
+    if (detail::SlotSlab::page_size() != 4096) return;
+    using Cache = detail::StableCache;
+    trim_stable_cache();
+    NEED(!Cache::allocated.load());
+    for (auto limit : {960u, 961u, 1985u, 4033u}) {
+        const unsigned cost = limit == 960 ? 1 : limit == 961 ? 2 : 4;
+        for (const auto spare : {cost - 1, cost}) {
+            const auto start = Cache::max_units - spare;
+            Cache::allocated.store(start);
+            {
+                auto a = B::create(256, stable(limit));
+                auto b = B::create(256, stable(limit));
+                NEED(a.ok() && b.ok());
+            }
+            NEED(stable_cache_stats().cached_blocks == (spare == cost ? 2u : 1u));
+            NEED(Cache::allocated.load() == (spare == cost ? Cache::max_units : start));
+            trim_stable_cache();
+            NEED(Cache::allocated.exchange(0) == start);
+        }
+    }
+#endif
+}
+
 int main() {
+    batch_budget();
     page_handoff();
     constexpr unsigned count = 8;
     XBufferPool pool({32, 256u << 20, 1u << 20, 4, 256u << 20});

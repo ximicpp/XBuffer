@@ -4013,7 +4013,12 @@ struct StableCache {
     static constexpr std::size_t byte_budget = 512u << 10;
     // Across all threads in this image: <= 256 MiB accessible and
     // <= 256 GiB mapped in addition to the individual hot entries.
-    static constexpr unsigned max_batches = sizeof(void*) == 8 ? 512 : 0;
+    // Charge each batch for its full potential, even when partly filled.
+    // One 128 KiB unit for 1 KiB slices, two for 2 KiB, four otherwise.
+    static constexpr unsigned max_units = sizeof(void*) == 8 ? 2048 : 0;
+    static unsigned units(std::size_t mapped) noexcept {
+        return mapped >= 4096 ? 4u : static_cast<unsigned>(mapped / 1024);
+    }
     inline static std::atomic<unsigned> allocated{0};
     unsigned singles = 0;
 #if defined(_WIN64)
@@ -4047,34 +4052,35 @@ struct StableCache {
     };
     Batch* top = nullptr;
 
-    void pop() noexcept {
+    XBUFFER_DETAIL_NOINLINE void pop() noexcept {
         auto* p = top;
         top = p->previous;
         while (p->used) {
             VirtualMemoryStorage retired;
             p->take(retired);
         }
+        allocated.fetch_sub(units(p->mapped), std::memory_order_relaxed);
         delete p;
-        allocated.fetch_sub(1, std::memory_order_relaxed);
+    }
+    XBUFFER_DETAIL_NOINLINE bool add_batch(std::size_t mapped) noexcept {
+        const auto cost = units(mapped);
+        if (allocated.fetch_add(cost, std::memory_order_relaxed) + cost <= max_units) {
+            if (auto* p = new (std::nothrow) Batch) {
+                p->previous = top;
+                top = p;
+                return true;
+            }
+        }
+        allocated.fetch_sub(cost, std::memory_order_relaxed);
+        return false;
     }
     XBUFFER_DETAIL_NOINLINE void save_spare() noexcept {
         auto& block = idle;
         const auto bytes = block.accessible_bytes() + VirtualMemoryStorage::host_header;
         if (block.mapped_bytes() > OwnerMap::granule_bytes || bytes > 65536) return;
         if (!top || top->used == per_batch || top->bytes + bytes > byte_budget ||
-            (top->used && (top->maximum != block.maximum_capacity() ||
-                           top->mapped != block.mapped_bytes()))) {
-            if (allocated.fetch_add(1, std::memory_order_relaxed) >= max_batches) {
-                allocated.fetch_sub(1, std::memory_order_relaxed);
-                return;
-            }
-            auto* p = new (std::nothrow) Batch;
-            if (!p) {
-                allocated.fetch_sub(1, std::memory_order_relaxed);
-                return;
-            }
-            p->previous = top;
-            top = p;
+            top->mapped != block.mapped_bytes() || (top->used && top->maximum != block.maximum_capacity())) {
+            if (!add_batch(block.mapped_bytes())) return;
         }
         if (!top->used) {
             top->mapped = block.mapped_bytes_;
@@ -4149,7 +4155,8 @@ struct StableCache {
 #if defined(_WIN64)
             if (maximum && maximum <= Run::page - VirtualMemoryStorage::host_header &&
                 SlotSlab::page_size() == Run::page) {
-                const auto shift = (std::max)(Run::min_shift, slot_log2(maximum + VirtualMemoryStorage::host_header));
+                const auto bytes = maximum + VirtualMemoryStorage::host_header;
+                const auto shift = bytes <= 1024 ? 10u : bytes <= 2048 ? 11u : 12u;
                 return cache.pages[shift - Run::min_shift].take(owner, initial, maximum, shift);
             }
 #endif
