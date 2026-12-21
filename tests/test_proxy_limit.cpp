@@ -1045,9 +1045,38 @@ void stable_pool() {
     const auto idle = pool.stats();
     need(idle.cached_blocks == 1 && idle.cached_accessible_bytes == 2 * page - 64 &&
              idle.cached_mapped_bytes == 4 * mib && idle.misses == 1, "stable: idle trim");
+#if XBUFFER_THREAD_CACHES
+    // Identical limits still use separate caches. Moving a shared
+    // owner over a local one must preserve its pool association.
+    xo::trim_stable_cache();
+    const auto local_cap = xo::stable(2 * mib);
+    const auto local = [&] {
+        auto b = Buffer::create(256, local_cap);
+        b.root().gold() = 77;
+        return reinterpret_cast<std::uintptr_t>(b.raw().data());
+    }();
+    const auto hits = xo::stable_cache_stats().hits;
+    need(local != address && xo::stable_cache_stats().cached_blocks == 1 &&
+         pool.stats().cached_blocks == 1, "stable: distinct idle owners");
+    {
+        auto shared = Buffer::create(256, cap);
+        auto hot = Buffer::create(256, local_cap);
+        need(reinterpret_cast<std::uintptr_t>(shared.raw().data()) == address &&
+             reinterpret_cast<std::uintptr_t>(hot.raw().data()) == local &&
+             !hot.plain_root().gold && !previous.valid(), "stable: distinct cache hits");
+        hot = std::move(shared);
+        need(reinterpret_cast<std::uintptr_t>(hot.raw().data()) == address, "stable: moved shared owner");
+    }
+    need(xo::stable_cache_stats().hits == hits + 1 && pool.stats().hits == 1 &&
+         pool.stats().cached_blocks == 1, "stable: shared owner returned to its pool");
+    xo::trim_stable_cache();
+    need(pool.stats().cached_blocks == 1 && !xo::stable_cache_stats().cached_blocks,
+         "stable: local trim keeps shared cache");
+#endif
+    const auto shared_hits = pool.stats().hits;
     {
         auto b = Buffer::create(256, cap);
-        need(reinterpret_cast<std::uintptr_t>(b.raw().data()) == address && pool.stats().hits == 1 &&
+        need(reinterpret_cast<std::uintptr_t>(b.raw().data()) == address && pool.stats().hits == shared_hits + 1 &&
                  !previous.valid() && b.ok() && b.root().name().size() == 0, "stable: reuse");
         need(b.grow(600000), "stable: re-enable");
         for (auto i = used_of(b); i < b.get_size(); ++i)

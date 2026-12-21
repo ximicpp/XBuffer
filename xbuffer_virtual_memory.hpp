@@ -1204,8 +1204,10 @@ struct StableCache {
                         (cache.top->maximum == maximum || cache.select_batch(maximum)))) {
                 if (consume_vm_failure(VmOperation::Reserve)) XBUFFER_VFAIL_BAD_ALLOC();
                 ++cache.hits;
+                // Acquisitions start with an empty owner. Explicit pools
+                // bypass this cache, so both pool handles are empty.
                 if (!hot) cache.take_spare(owner);
-                else owner.swap(cache.idle);
+                else owner.swap_storage(cache.idle);
                 if (!owner.grow_to(initial)) {
                     owner = {};
                     XBUFFER_VFAIL_BAD_ALLOC();
@@ -1253,7 +1255,8 @@ struct StableCache {
             cache.save_spare(owner.maximum_capacity());
         else if (cache.hits - cache.hits_at_review >= 1024)
             cache.retire_one();
-        owner.swap(cache.idle);
+        // The pool guard above also excludes a shared handle on return.
+        owner.swap_storage(cache.idle);
     }
     static VmStoragePool::Stats stats() noexcept {
         if (!available()) return {};
