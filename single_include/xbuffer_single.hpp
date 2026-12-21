@@ -5633,7 +5633,7 @@ namespace xbuffer {
 
         // This lineage's control block (made on first use; null when no
         // block can be allocated).
-        detail::XCtl* control() noexcept {
+        XBUFFER_DETAIL_INLINE detail::XCtl* control() noexcept {
             if (!ctl_) [[unlikely]] make_ctl();
             return ctl_;
         }
@@ -5808,7 +5808,7 @@ namespace xbuffer {
 #endif
             return true;
         }
-        void make_ctl() noexcept {
+        XBUFFER_DETAIL_NOINLINE void make_ctl() noexcept {
             XBUFFER_TRY {
                 ctl_ = detail::XCtlPool::acquire();
             } XBUFFER_CATCH(...) {
@@ -7468,7 +7468,11 @@ namespace xbuffer {
             XBUFFER_VTRY(plan_storage(size, max_reserved, packed_.growth_policy, pool.enabled(), request, plan));
             XBUFFER_VTRY(as_arena_failure([&]() -> detail::vstatus {
                 flags_.free_table_lost = false;
-                detail::VirtualMemoryStorage owner;
+                detail::VirtualMemoryStorage temporary;
+                // A fresh slot can initialize the destination directly. A
+                // Prepare failure must release it just like a failed temporary.
+                // VM creation still stages all steps before publication.
+                auto& owner = plans_slot(plan) && !buffer_.data() ? buffer_ : temporary;
                 if (packed_.growth_policy == XGrowPolicy::Relocating) {
                     if (!relocating_owner(owner, size, max_reserved, std::max(size, reserve_or_default(reserve, size))))
                         XBUFFER_VFAIL_BAD_ALLOC();
@@ -7476,13 +7480,16 @@ namespace xbuffer {
                 } else if (plans_slot(plan)) {
                     XBUFFER_VTRY(detail::VirtualMemoryStorage::for_slot_v(owner, plan.slot_class, max_reserved,
                                                                           plan.movable));
-                    if (!owner.grow_to(size)) XBUFFER_VFAIL_BAD_ALLOC();
+                    if (!owner.grow_to(size)) {
+                        owner = {};
+                        XBUFFER_VFAIL_BAD_ALLOC();
+                    }
                 } else if (packed_.growth_policy == XGrowPolicy::Stable && !pool.enabled()) {
                     XBUFFER_VTRY(detail::StableCache::create_v(owner, size, max_reserved));
                 } else {
                     XBUFFER_VTRY(detail::VirtualMemoryStorage::create_v(owner, size, max_reserved, pool));
                 }
-                buffer_ = std::move(owner);
+                if (&owner != &buffer_) buffer_ = std::move(owner);
                 settle_stay_bound();
                 forget_reset_dirt();
                 return detail::vok();
@@ -10312,6 +10319,11 @@ namespace xbuffer {
 
     public:
         XBUFFER_DETAIL_INLINE void assign(std::string_view rhs) {
+            if (!try_assign_in_place(rhs)) assign_general(rhs);
+        }
+        // Nonempty overwrite without allocation. On false nothing changed.
+        // Shared by plain strings and proxies after their write checks.
+        XBUFFER_DETAIL_INLINE bool try_assign_in_place(std::string_view rhs) noexcept {
             // An inline head, or a null one (as emplace_back() builds it),
             // takes a nonempty short value inline: the general path below
             // would do the same after its checks.
@@ -10331,16 +10343,16 @@ namespace xbuffer {
                     if constexpr (detail::scrub_erased)
                         if (old_size > new_size) std::memset(chars + new_size + 1, 0, old_size - new_size);
                     size_ = new_size;
-                    return;
+                    return true;
                 }
                 inline_head = data_delta == 0;
             }
             // rhs may alias the inline bytes (store_inline reads them all first).
             if (inline_head && rhs.size() - 1u < inline_max) [[likely]] {
                 store_inline(rhs.data(), static_cast<std::uint32_t>(rhs.size()));
-                return;
+                return true;
             }
-            assign_general(rhs);
+            return false;
         }
 
     private:
@@ -17491,16 +17503,22 @@ public:
 
 // ---- XString -----------------------------------------------------------------
 namespace proxy_detail {
-    // A live, unhooked head needs its first small block. Stable can take
-    // a hole even with no logical tail left. Use the known owner for one
-    // allocation attempt, without duplicating the allocator at each call
-    // site. A miss leaves the image unchanged for normal growth preflight.
-    XBUFFER_DETAIL_NOINLINE inline bool try_first_chars(const Anchor& a, XString& s,
-                                                        std::string_view value) noexcept {
+    // A live, unhooked head needs a first block (8-aligned, at most
+    // small_block_max). Match block_growth_bytes: only Stable gives
+    // credit for holes. Otherwise a tight tail must go through the same
+    // growth/relayout preflight as a transactional or tracked writer.
+    XBUFFER_DETAIL_INLINE void* first_block(const Anchor& a, std::uint32_t bytes) noexcept {
+        if (a.ctl->sticky != XErrc::ok) return nullptr;
         auto& owner = *a.ctl->core;
-        if (a.ctl->sticky != XErrc::ok || owner.growth_policy() != XGrowPolicy::Stable) return false;
+        if (void* fresh = owner.try_bump_first<false>(bytes)) return fresh;
+        if (owner.growth_policy() != XGrowPolicy::Stable && !owner.has_room(bytes)) return nullptr;
+        return owner.try_allocate_small(bytes);
+    }
+
+    XBUFFER_DETAIL_INLINE bool try_first_chars(const Anchor& a, XString& s,
+                                              std::string_view value) noexcept {
         const auto n = static_cast<std::uint32_t>(value.size());
-        void* raw = owner.try_allocate_small(fixed_detail::block_bytes_of(n + 1u));
+        void* raw = first_block(a, fixed_detail::block_bytes_of(n + 1u));
         if (!raw) return false;
         fixed_detail::publish_first_chars(s, raw, value.data(), n, n);
         return true;
@@ -17551,9 +17569,10 @@ public:
                 Base::a.version = done.version;
                 return done.ok;
             }
+            if (p->try_assign_in_place(value)) return true;
             if (value.size() > T::inline_max && value.size() < XBufferCore::small_block_max &&
                 (p->is_inline() || p->data_delta == 0) && proxy_detail::try_first_chars(Base::a, *p, value)) return true;
-            if (fits(*p, value.size()) || Base::a.room(value.size() + 8u)) [[likely]] {
+            if (value.empty() || Base::a.room(value.size() + 8u)) [[likely]] {
                 p->assign(value);
                 return true;
             }
@@ -18005,7 +18024,7 @@ public:
                 v->size_ = csize_;
                 (void)v->emplace_back();
                 ++csize_;
-            } else if (!grow_emplace()) {
+            } else if (!try_first(*v) && !grow_emplace()) {
                 return element_ref();
             }
         }
@@ -18215,8 +18234,28 @@ private:
         char32_t csize;
         bool ok;
     };
-    // emplace_back() past the capacity: out of line, which makes room
-    // first (the buffer may move), in every build.
+    // Unhooked and full. Only install first storage when construction
+    // cannot fail or need a binding. No growth or callback during allocation,
+    // so v stays live. Use the same count and array lifetime as reserve.
+    XBUFFER_DETAIL_NOINLINE bool try_first(T& v) noexcept {
+        if constexpr (alignof(E) <= 8 && sizeof(E) <= XBufferCore::small_block_max / 4 &&
+                      !fixed_detail::default_construct_reads_binding<E>() &&
+                      detail::reflect_default_init_nothrow<E, fixed_detail::allocator_ref>()) {
+            if (v.capacity_) return false;
+            constexpr auto count = fixed_detail::first_capacity<E>();
+            const auto bytes = fixed_detail::block_bytes_of(count * sizeof(E));
+            void* raw = proxy_detail::first_block(Base::a, bytes);
+            if (!raw) return false;
+            auto* fresh = detail::begin_dynamic_array<E>(raw, count);
+            fixed_detail::set_rel32_in_payload(v.data_delta, &v.data_delta, fresh);
+            v.capacity_ = count;
+            (void)v.emplace_back();
+            csize_ = 1;
+            return true;
+        }
+        return false;
+    }
+    // All remaining cases preflight growth, including possible relocation.
     XBUFFER_DETAIL_INLINE bool grow_emplace() noexcept {
         return take(append_slow<true>(head_.anchor(Base::a), Base::path.copy(), 0, [](T& w) { (void)w.emplace_back(); }));
     }

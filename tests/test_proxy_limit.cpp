@@ -529,6 +529,66 @@ void stable_vacant_classes() {
 // The logical tail is full, but a retired block can serve new nested
 // strings. A failed write must not consume it. Exercise both allocation
 // paths with a source in the same buffer and a previously inline head.
+void first_blocks_and_overwrite() {
+    for (bool fixed : {false, true}) {
+        auto b = fixed ? Buffer::create(4096, xo::stable(4096)) :
+                         Buffer::create(4096, xo::maximum_capacity(4096));
+        auto rows = b.root().items();
+        auto name = b.root().name();
+        const std::string text(64, 'a');
+        need(name.assign("abcdef") && name.assign(b.plain_root().name.view().substr(1, 4)) &&
+                 name.copy() == "bcde", "first: overlapping inline source");
+        const auto image = [&] { return std::string(b.raw().data(), b.raw().get_size()); };
+        const auto before = image();
+        need(!name.assign(std::string(8192, 'x')) && !rows.emplace_back().valid() &&
+                 !name.assign(text) && b.error() == xo::XErrc::capacity_exceeded && image() == before,
+             "first: no allocation after failure");
+        b.clear_error();
+        const auto status = b.transact([&](auto) {
+            need(name.assign(text) && rows.emplace_back().note().assign(b.plain_root().name.view()),
+                 "first: hooked allocation");
+            return false;
+        });
+        need(!status && b.ok() && image() == before && rows.empty(), "first: rollback");
+        const auto* base = b.raw().data();
+        auto second = rows;
+        need(name.assign(text) && rows.emplace_back().note().assign(b.plain_root().name.view()) &&
+                 second.emplace_back().note().assign("small"), "first: retry after rollback");
+        const auto& r = b.plain_root();
+        const char* p = r.name.data();
+        need(name.assign(r.name.view().substr(2, 40)) && r.name.data() == p && p[40] == '\0' &&
+                 name.copy() == text.substr(2, 40) && r.items.size() == 2 && r.items[0].note.view() == text &&
+                 r.items[1].note.view() == "small" && b.raw().data() == base && b.try_save_verified(),
+             "first: overlapping heap source and two writers");
+    }
+}
+
+// At a full ordinary tail, consuming a hole before the room check can
+// leave the untracked writer on a different layout from the transaction.
+void ordinary_first_block_preflight() {
+    constexpr unsigned limit = 16384;
+    using B = xo::XBuffer<pl::Strings>;
+    auto run = [&](bool tx) {
+        auto b = B::create(limit, xo::maximum_capacity(limit));
+        auto v = b.root().text();
+        need(v.reserve(4), "preflight: reserve heads");
+        auto first = v.emplace_back();
+        auto guard = v.emplace_back();
+        auto last = v.emplace_back();
+        auto fill = v.emplace_back();
+        need(first.assign(std::string(1023, 'o')) && guard.assign(std::string(64, 'g')) &&
+                 first.assign(std::string(2048, 'n')), "preflight: hole");
+        const auto tail = limit - b.raw().arena()->used_end;
+        need(fill.assign(std::string(tail - 1, 'f')) && b.raw().arena()->used_end == limit &&
+                 b.raw().free_block_bytes() >= 72, "preflight: full tail");
+        const auto write = [&](auto) { return last.assign(std::string(64, 'v')); };
+        const bool ok = tx ? bool(b.transact(write)) : write(b.root());
+        need(ok && b.ok() && last.copy() == std::string(64, 'v'), "preflight: assign");
+        return std::string(b.raw().data(), b.raw().arena()->used_end);
+    };
+    need(run(false) == run(true), "preflight: same layout with and without hooks");
+}
+
 void stable_first_chars() {
     constexpr unsigned limit = 16384;
     auto b = xo::XBuffer<pl::Strings>::create(limit, xo::stable(limit));
@@ -1312,6 +1372,8 @@ int main() {
     stable_interleaved();
     stable_holes();
     stable_vacant_classes();
+    first_blocks_and_overwrite();
+    ordinary_first_block_preflight();
     stable_first_chars();
     stable_copy_failure();
     stable_exact_batches();

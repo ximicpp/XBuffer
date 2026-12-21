@@ -1665,7 +1665,7 @@ namespace xbuffer {
 
         // This lineage's control block (made on first use; null when no
         // block can be allocated).
-        detail::XCtl* control() noexcept {
+        XBUFFER_DETAIL_INLINE detail::XCtl* control() noexcept {
             if (!ctl_) [[unlikely]] make_ctl();
             return ctl_;
         }
@@ -1840,7 +1840,7 @@ namespace xbuffer {
 #endif
             return true;
         }
-        void make_ctl() noexcept {
+        XBUFFER_DETAIL_NOINLINE void make_ctl() noexcept {
             XBUFFER_TRY {
                 ctl_ = detail::XCtlPool::acquire();
             } XBUFFER_CATCH(...) {
@@ -3500,7 +3500,11 @@ namespace xbuffer {
             XBUFFER_VTRY(plan_storage(size, max_reserved, packed_.growth_policy, pool.enabled(), request, plan));
             XBUFFER_VTRY(as_arena_failure([&]() -> detail::vstatus {
                 flags_.free_table_lost = false;
-                detail::VirtualMemoryStorage owner;
+                detail::VirtualMemoryStorage temporary;
+                // A fresh slot can initialize the destination directly. A
+                // Prepare failure must release it just like a failed temporary.
+                // VM creation still stages all steps before publication.
+                auto& owner = plans_slot(plan) && !buffer_.data() ? buffer_ : temporary;
                 if (packed_.growth_policy == XGrowPolicy::Relocating) {
                     if (!relocating_owner(owner, size, max_reserved, std::max(size, reserve_or_default(reserve, size))))
                         XBUFFER_VFAIL_BAD_ALLOC();
@@ -3508,13 +3512,16 @@ namespace xbuffer {
                 } else if (plans_slot(plan)) {
                     XBUFFER_VTRY(detail::VirtualMemoryStorage::for_slot_v(owner, plan.slot_class, max_reserved,
                                                                           plan.movable));
-                    if (!owner.grow_to(size)) XBUFFER_VFAIL_BAD_ALLOC();
+                    if (!owner.grow_to(size)) {
+                        owner = {};
+                        XBUFFER_VFAIL_BAD_ALLOC();
+                    }
                 } else if (packed_.growth_policy == XGrowPolicy::Stable && !pool.enabled()) {
                     XBUFFER_VTRY(detail::StableCache::create_v(owner, size, max_reserved));
                 } else {
                     XBUFFER_VTRY(detail::VirtualMemoryStorage::create_v(owner, size, max_reserved, pool));
                 }
-                buffer_ = std::move(owner);
+                if (&owner != &buffer_) buffer_ = std::move(owner);
                 settle_stay_bound();
                 forget_reset_dirt();
                 return detail::vok();

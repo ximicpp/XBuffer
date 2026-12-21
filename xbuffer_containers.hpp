@@ -1610,6 +1610,11 @@ namespace xbuffer {
 
     public:
         XBUFFER_DETAIL_INLINE void assign(std::string_view rhs) {
+            if (!try_assign_in_place(rhs)) assign_general(rhs);
+        }
+        // Nonempty overwrite without allocation. On false nothing changed.
+        // Shared by plain strings and proxies after their write checks.
+        XBUFFER_DETAIL_INLINE bool try_assign_in_place(std::string_view rhs) noexcept {
             // An inline head, or a null one (as emplace_back() builds it),
             // takes a nonempty short value inline: the general path below
             // would do the same after its checks.
@@ -1629,16 +1634,16 @@ namespace xbuffer {
                     if constexpr (detail::scrub_erased)
                         if (old_size > new_size) std::memset(chars + new_size + 1, 0, old_size - new_size);
                     size_ = new_size;
-                    return;
+                    return true;
                 }
                 inline_head = data_delta == 0;
             }
             // rhs may alias the inline bytes (store_inline reads them all first).
             if (inline_head && rhs.size() - 1u < inline_max) [[likely]] {
                 store_inline(rhs.data(), static_cast<std::uint32_t>(rhs.size()));
-                return;
+                return true;
             }
-            assign_general(rhs);
+            return false;
         }
 
     private:
