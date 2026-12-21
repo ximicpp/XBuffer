@@ -616,6 +616,32 @@ void stable_exact_batches() {
     }
 }
 
+// Two copies keep the same head but see each other's changes to size and
+// capacity. Cross the reserved end with a stale cached size in both directions.
+void shared_push_length() {
+    using Four = xo::XBuffer<pl::Four>;
+    for (bool fixed : {false, true}) {
+        auto b = fixed ? Four::create(4096, xo::stable(kMax)) : Four::create(4096);
+        auto a = b.root().values();
+        need(a.reserve(2048), "shared push: reserve");
+        auto other = a;
+        const auto cap = a.capacity();
+        const auto base = b.raw().data();
+        for (std::uint32_t i = 0; i < cap; ++i)
+            need((i % 2 ? a : other).push_back(i), "shared push: alternate");
+        need(other.push_back(cap) && a.size() == cap + 1, "shared push: grow at actual end");
+        for (std::uint32_t i = 0; i <= cap; ++i)
+            need(a.get(i) == i, "shared push: preserve order");
+        other.clear();
+        need(a.push_back(7) && other.push_back(8), "shared push: refill");
+        a.pop_back();
+        other.emplace_back() = 9;
+        need(a.size() == 2 && a.get(0) == 7 && a.get(1) == 9 && b.try_save_verified(),
+             "shared push: emplace sees current length");
+        if (fixed) need(b.raw().data() == base, "shared push: stable address");
+    }
+}
+
 // A successful reserve may seed the next push. Keep observing the live
 // header, hooks and owner even if the vector already had enough capacity.
 void reserved_writes() {
@@ -1259,6 +1285,7 @@ int main() {
     stable_first_chars();
     stable_copy_failure();
     stable_exact_batches();
+    shared_push_length();
     reserved_writes();
     stable_cached_writes();
     stable_skew();

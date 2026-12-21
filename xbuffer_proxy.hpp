@@ -1530,21 +1530,20 @@ public:
     iterator begin() const noexcept { return iterator(*this, 0); }
     proxy_detail::IterEnd end() const noexcept { return {}; }
 
-    // Appends a plain value. The size stays in a register; memory's size is
-    // only compared (another proxy may have changed it). The value is taken
-    // by value and the full case is one out-of-line call, so its address is
-    // never taken.
+    // Another proxy can change the length without changing the version.
+    // Read it once from the checked head and keep the two exits separate.
+    // On MSVC a shared fallback puts a jump over the slow path on every
+    // successful push (see bench/varlen/G12.md).
     XBUFFER_DETAIL_INLINE bool push_back(E value) noexcept requires plain {
         T* v;
-        if (head_.write_find(Base::a, Base::path, v)) [[likely]] {
-            if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
-            if (csize_ < v->capacity_) [[likely]] {
-                fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta)[csize_] = value;
-                v->size_ = ++csize_;
-                return true;
-            }
-        }
-        return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, csize_, value));
+        if (!head_.write_find(Base::a, Base::path, v)) [[unlikely]]
+            return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
+        const auto i = v->size_;
+        if (i >= v->capacity_) [[unlikely]]
+            return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
+        fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta)[i] = value;
+        v->size_ = csize_ = i + 1;
+        return true;
     }
     // Return the refreshed cache by value so the proxy's address never
     // reaches an out-of-line push or reserve.
@@ -1554,14 +1553,12 @@ public:
         char32_t csize;
         bool ok;
     };
-    // push_back off its plain path, out of line: the plain path shares no
-    // value with it, so a loop keeps no register for it (inline, GCC 16 -O2
-    // kept two more instructions in a push_back loop than main).
+    // Resolve the live length after finding the vector again. The caller
+    // passes the head and value by copy, without exposing the proxy address.
     static XBUFFER_DETAIL_NOINLINE Pushed push_other_of(proxy_detail::Anchor a, Path path, proxy_detail::Head<T, Path> head,
-                                                        char32_t csize, E value) noexcept requires plain {
+                                                        E value) noexcept requires plain {
         XRef self(a, path);
         self.head_ = head;
-        self.csize_ = csize;
         const bool ok = self.push_other(value);
         if constexpr (std::is_same_v<Path, proxy_detail::RootPath>) {
             // A push that grew the vector forgot where it is: find it now,
@@ -1576,7 +1573,7 @@ public:
         T* const v = head_.find(Base::a, Base::path);
         if (!v) [[unlikely]] return missing();
         if (head_.hooked(Base::a)) [[unlikely]] return take(push_hooked(head_.anchor(Base::a), Base::path.copy(), value));
-        if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
+        csize_ = v->size_;
         if (csize_ < v->capacity_) [[likely]] {
             fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta)[csize_] = value;
             v->size_ = ++csize_;
