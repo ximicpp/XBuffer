@@ -216,6 +216,7 @@ static void common() {
 }
 
 // Matched transaction and proxy work, both with a touches baseline.
+#ifndef XBUFFER_BENCH_COMMON
 template <bool tx> static Q delta_case(int n) {
     auto b = B::create(4096);
     CHECK(b.root().values().reserve(32));
@@ -247,6 +248,7 @@ template <bool tx> static Q delta_case(int n) {
     CHECK(b.plain_root().values.empty() && b.plain_root().id == U(n) && b.plain_root().name.view() == mid);
     return sum;
 }
+#endif
 
 // Count logical size changes and storage moves outside the timed loops.
 static void trace(int initial) {
@@ -293,6 +295,8 @@ int main(int argc, char** argv) {
         }
     }
     common();
+#ifndef XBUFFER_BENCH_COMMON
     measure("publish_proxy", 256, delta_case<false>);
     measure("publish_tx", 256, delta_case<true>);
+#endif
 }

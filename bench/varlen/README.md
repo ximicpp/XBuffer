@@ -35,6 +35,10 @@ write loops across layouts and investigates a concurrent Windows reservation fai
 proxy cache, including a 64-element refill after clear. It compares
 G11, G12 and G13 across the same four placements and both exception modes.
 
+[G14 ordinary operations](G14.md) compares the common API against main,
+checks slot and fixed-address writes separately and measures the cost
+of fragmentation at the first allocation refusal.
+
 ## Follow-up on reserved scalar pushes
 
 The [three-way comparison](results/push.csv) uses the original `varlen.cpp`, the
