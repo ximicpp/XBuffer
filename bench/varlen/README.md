@@ -31,6 +31,10 @@ reuse of the checked vector header and regression tests for cold and warm growth
 [G12 code placement](G12.md) compares the default slot and fixed-base
 write loops across layouts and investigates a concurrent Windows reservation failure.
 
+[G13 push and refill](G13.md) tests the cost of returning a refreshed
+proxy cache, including a 64-element refill after clear. It compares
+G11, G12 and G13 across the same four placements and both exception modes.
+
 ## Follow-up on reserved scalar pushes
 
 The [three-way comparison](results/push.csv) uses the original `varlen.cpp`, the

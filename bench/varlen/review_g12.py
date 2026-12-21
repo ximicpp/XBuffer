@@ -15,13 +15,13 @@ TAGS = ("g10", "g11", "g12")
 SUITES = ("varlen", "integers")
 
 
-def prepare(build, roots):
-    bench.prepare(build, roots, TAGS)
+def prepare(build, roots, tags=TAGS):
+    bench.prepare(build, roots, tags)
     meta = {"images": {}, "probes": {}}
     for mode in bench.MODES:
         flags = ["/EHsc"] if mode == "on" else ["/EHs-c-", "/D_HAS_EXCEPTIONS=0", "/DXBUFFER_NO_EXCEPTIONS=1"]
         for suite in SUITES:
-            for tag in TAGS:
+            for tag in tags:
                 stem = f"{suite}_{tag}_{mode}"
                 obj = stem + ".obj"
                 subprocess.run(["cl", "/nologo", "/c", "/std:c++20", "/utf-8", "/Zc:preprocessor",
@@ -44,15 +44,15 @@ def prepare(build, roots):
     (build / "slots.json").write_text(json.dumps(meta, indent=2))
 
 
-def measure(build, out, cpu, ms):
+def measure(build, out, cpu, ms, tags=TAGS):
     compare.pin(cpu)
     meta = json.loads((build / "slots.json").read_text())
-    assert len(meta["images"]) == len(SUITES) * len(TAGS) * len(bench.MODES) * len(bench.PADS)
+    assert len(meta["images"]) == len(SUITES) * len(tags) * len(bench.MODES) * len(bench.PADS)
     for name, digest in meta["images"].items():
         assert bench.digest(build / name) == digest
     out.mkdir()
     records, samples = [], {}
-    orders = list(itertools.permutations(TAGS))
+    orders = list(itertools.permutations(tags))
     for i in range(len(orders) * len(bench.PADS)):
         turn, index = divmod(i, len(bench.PADS))
         pad = bench.PADS[index]
@@ -73,11 +73,13 @@ def measure(build, out, cpu, ms):
     (out / "raw.json").write_text(json.dumps(dict(cpu=cpu, ms=ms, manifest=meta, records=records)))
     with (out / "timings.csv").open("w", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
-        w.writerow("exceptions suite case batch checksum pad g10_ns g11_ns g12_ns g11_vs_g10_pct "
-                   "g12_vs_g10_pct g12_vs_g11_pct wins_vs_g11 ties pairs".split())
+        ref, base, candidate = tags
+        w.writerow((f"exceptions suite case batch checksum pad {ref}_ns {base}_ns {candidate}_ns "
+                    f"{base}_vs_{ref}_pct {candidate}_vs_{ref}_pct {candidate}_vs_{base}_pct "
+                    f"wins_vs_{base} ties pairs").split())
         for key, table in samples.items():
             for j, pad in enumerate((*bench.PADS, "all")):
-                series = [table[t] if pad == "all" else table[t][j::len(bench.PADS)] for t in TAGS]
+                series = [table[t] if pad == "all" else table[t][j::len(bench.PADS)] for t in tags]
                 assert all(len(v) == (24 if pad == "all" else 6) for v in series)
                 a, b, c = series
                 pct = [median(100 * (y / x - 1) for x, y in zip(u, v, strict=True))
@@ -90,7 +92,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     action = parser.add_mutually_exclusive_group(required=True)
-    action.add_argument("--prepare", type=Path, nargs=3, metavar=("G10", "G11", "G12"))
+    parser.add_argument("--g13", action="store_true", help="compare G11/G12/G13 instead of G10/G11/G12")
+    action.add_argument("--prepare", type=Path, nargs=3, metavar=("REFERENCE", "BASE", "CANDIDATE"))
     action.add_argument("--slots", type=Path)
     action.add_argument("--stable", type=Path)
     parser.add_argument("--cpu", type=int, default=6)
@@ -98,9 +101,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not __debug__ or args.ms <= 0:
         parser.error("enable assertions and use a positive time per case")
+    tags = ("g11", "g12", "g13") if args.g13 else TAGS
     if args.prepare:
-        prepare(args.build.resolve(), args.prepare)
+        prepare(args.build.resolve(), args.prepare, tags)
     elif args.slots:
-        measure(args.build.resolve(), args.slots, args.cpu, args.ms)
+        measure(args.build.resolve(), args.slots, args.cpu, args.ms, tags)
     else:
-        review_g10.measure(args.build.resolve(), args.stable, args.cpu, TAGS)
+        review_g10.measure(args.build.resolve(), args.stable, args.cpu, tags)
