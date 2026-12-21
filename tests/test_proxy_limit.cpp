@@ -642,6 +642,36 @@ void shared_push_length() {
     }
 }
 
+// A failed reserve returns no cached address. The next push still has
+// to find the existing vector. A failed stale write must keep reporting
+// stale, even when the slow path has already discarded the old address.
+void refill_after_miss() {
+    using Four = xo::XBuffer<pl::Four>;
+    for (bool fixed : {false, true}) {
+        auto b = fixed ? Four::create(4096, xo::stable(kMax))
+                       : Four::create(4096, xo::maximum_capacity(kMax));
+        auto v = b.root().values();
+        need(v.reserve(2048), "refill: reserve");
+        auto other = v;
+        for (unsigned n = 0; n != 4; ++n) {
+            other.clear();
+            need(!v.reserve(kMax) && b.error() == xo::XErrc::capacity_exceeded, "refill: refusal");
+            b.clear_error();
+            for (unsigned j = 0; j != 64; ++j)
+                need(v.push_back(n * 64 + j), "refill: retry without reserve");
+            need(other.size() == 64 && other.get(0) == n * 64 && other.get(63) == n * 64 + 63,
+                 "refill: current length and data");
+        }
+        const auto before = b.save_verified();
+        need(b.raw().try_reload_verified<pl::Four>(before).has_value(), "refill: reload");
+        for (int retry = 0; retry != 2; ++retry) {
+            need(!v.push_back(99) && b.error() == xo::XErrc::stale, "refill: repeated stale push");
+            b.clear_error();
+        }
+        need(b.save_verified() == before, "refill: stale attempt changed image");
+    }
+}
+
 // A successful reserve may seed the next push. Keep observing the live
 // header, hooks and owner even if the vector already had enough capacity.
 void reserved_writes() {
@@ -1286,6 +1316,7 @@ int main() {
     stable_copy_failure();
     stable_exact_batches();
     shared_push_length();
+    refill_after_miss();
     reserved_writes();
     stable_cached_writes();
     stable_skew();

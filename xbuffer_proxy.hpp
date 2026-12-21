@@ -1547,11 +1547,12 @@ public:
         v->size_ = csize_ = i + 1;
         return true;
     }
-    // Return the refreshed cache by value so the proxy's address never
-    // reaches an out-of-line push or reserve.
+    // Return the refreshed cache without exposing the proxy's address.
+    // A resolved root and its anchor can share the version observed at
+    // lookup. Without a root, keep the anchor for future stale checks.
     struct Pushed {
-        proxy_detail::Head<T, Path> head;
         std::uint64_t version;
+        T* at;
         char32_t csize;
         bool ok;
     };
@@ -1565,9 +1566,10 @@ public:
         if constexpr (std::is_same_v<Path, proxy_detail::RootPath>) {
             // A push that grew the vector forgot where it is: find it now,
             // so the next push takes the plain path.
-            (void)self.head_.find(self.Base::a, self.Base::path);
+            if (auto* v = self.head_.find(self.Base::a, self.Base::path))
+                return {self.head_.version, v, self.csize_, ok};
         }
-        return {self.head_, self.Base::a.version, self.csize_, ok};
+        return {self.Base::a.version, nullptr, self.csize_, ok};
     }
     // push_back off its plain path (no rejoin before the plain path's
     // write): found again, then hooked, missing, or full.
@@ -1860,7 +1862,11 @@ private:
 
     XBUFFER_DETAIL_INLINE bool take(const Pushed& r) noexcept {
         Base::a.version = r.version;
-        head_ = r.head;
+        // A failed reserve can leave a live anchor but no cached address.
+        if constexpr (plain && std::is_same_v<Path, proxy_detail::RootPath>)
+            head_ = {r.at, r.at ? r.version : 0};
+        else
+            head_.forget();
         csize_ = r.csize;
         return r.ok;
     }
@@ -1959,7 +1965,7 @@ private:
     }
     static XBUFFER_DETAIL_NOINLINE Pushed reserve_slow(proxy_detail::Anchor a, Path path, std::uint32_t n) noexcept {
         T* const v = a.template at<T>(path);
-        if (!v) return {{}, a.version, 0, false};
+        if (!v) return {a.version, nullptr, 0, false};
         const Hook hook = hook_at(a, v);
         hook.save(a, v, 0, v->size_, true);
         const auto bytes = fixed_detail::growth_bytes(*a.ctl->core, *v, n);
@@ -1970,11 +1976,7 @@ private:
         // Growth can move the payload. Only cache the head resolved
         // afterwards, with that version. write_find still checks for hooks.
         T* const w = a.template at<T>(path);
-        proxy_detail::Head<T, Path> head{};
-        if constexpr (plain && std::is_same_v<Path, proxy_detail::RootPath>) {
-            if (ok && w) head = {w, a.version};
-        }
-        return {head, a.version, w ? w->size_ : char32_t(0), ok};
+        return {a.version, ok ? w : nullptr, w ? w->size_ : char32_t(0), ok};
     }
     static XBUFFER_DETAIL_NOINLINE Grow push_slow(proxy_detail::Anchor a, Path path, E value) noexcept {
         T* v = a.template at<T>(path);
