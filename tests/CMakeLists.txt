@@ -1151,6 +1151,12 @@ set_tests_properties(config_check_old_cmake_option_fail PROPERTIES
     LABELS "config_check"
     PASS_REGULAR_EXPRESSION "XOFFSET_HARDENED is the old name of XBUFFER_HARDENED")
 
+foreach(test_name test_proxy_limit test_proxy_limit_noexc test_proxy_limit_hardened test_proxy_limit_hardened_noexc)
+    if(TARGET ${test_name})
+        target_link_libraries(${test_name} PRIVATE Threads::Threads)
+    endif()
+endforeach()
+
 # Test host builds (XBUFFER_TEST_HOST): every program above, the Apple configuration
 # checks included, also becomes a test host module.
 xbuffer_test_host_modules()

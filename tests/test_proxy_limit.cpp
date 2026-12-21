@@ -21,6 +21,7 @@
 #include "xbuffer.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +29,7 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1215,6 +1217,106 @@ void stable_after_peak() {
 #endif
 }
 
+// Repeatedly refilling one local batch and repeatedly failing to add a
+// second descriptor must not make the active local batch transferable.
+void stable_keep_local_batch() {
+#if XBUFFER_THREAD_CACHES
+    using Cache = xo::detail::StableCache;
+    if (!Cache::max_units || xo::detail::SlotSlab::page_size() != 4096) return;
+    xo::trim_stable_cache();
+    constexpr auto width = Cache::per_batch;
+    const auto charged = Cache::allocated.load();
+    auto burst = [](std::size_t n) {
+        std::vector<Buffer> owners;
+        owners.reserve(n);
+        while (n--) owners.emplace_back(Buffer::create());
+    };
+    auto check_local = [] {
+        std::thread peer([] {
+            auto owner = Buffer::create();
+            need(owner.ok() && !xo::stable_cache_stats().hits, "handoff: active batch exposed");
+        });
+        peer.join();
+    };
+    burst(width + 1);
+    for (int i = 0; i < 4; ++i) burst(2);
+    check_local();
+    xo::trim_stable_cache();
+    const auto hold = Cache::max_units - Cache::units(4u << 20) - charged;
+    Cache::allocated.fetch_add(hold);
+    burst(width * 2 + 2);
+    check_local();
+    Cache::allocated.fetch_sub(hold);
+    xo::trim_stable_cache();
+    need(Cache::allocated.load() == charged, "handoff: local charge");
+#endif
+}
+
+// A producer has no local spares. The thread returning its dirty owners
+// must be able to give it a complete batch without touching live neighbours.
+void stable_cross_thread_batch() {
+#if XBUFFER_THREAD_CACHES
+    using Cache = xo::detail::StableCache;
+    using Op = xo::detail::VmOperation;
+    if (!Cache::max_units || xo::detail::SlotSlab::page_size() != 4096) return;
+    constexpr auto width = Cache::per_batch;
+    constexpr auto n = width * 2 + 2;
+    xo::trim_stable_cache();
+    const auto charged = Cache::allocated.load();
+    std::vector<Buffer> owners;
+    owners.reserve(n);
+    for (unsigned i = 0; i < n; ++i) {
+        auto& owner = owners.emplace_back(Buffer::create());
+        owner.root().gold() = i + 1;
+        need(owner.root().name().assign(std::string(800, 'd')), "handoff: dirty");
+    }
+    auto old = owners.front().root();
+    std::atomic<bool> ready{false}, release{false};
+    std::thread consumer([&] {
+        owners.clear();
+        need(xo::stable_cache_stats().cached_blocks == n, "handoff: returned");
+        ready.store(true, std::memory_order_release);
+        while (!release.load(std::memory_order_acquire)) std::this_thread::yield();
+        need(xo::stable_cache_stats().cached_blocks == n - width, "handoff: one batch claimed");
+        xo::trim_stable_cache();
+        need(!xo::stable_cache_stats().cached_blocks, "handoff: sender trim");
+    });
+    while (!ready.load(std::memory_order_acquire)) std::this_thread::yield();
+    need(!old.valid(), "handoff: stale proxy");
+    const auto hits = xo::stable_cache_stats().hits;
+    {
+        auto other = Buffer::create(256, xo::stable(960));
+        need(other.maximum_capacity() == 960 && xo::stable_cache_stats().hits == hits,
+             "handoff: exact maximum");
+    }
+    xo::trim_stable_cache();
+    xo::detail::fail_next_vm_operation(Op::Reserve);
+    need(!Buffer::try_create() && !xo::stable_cache_stats().cached_blocks,
+         "handoff: rejected acquisition leaves offer with sender");
+    xo::detail::fail_next_vm_operation(Op::Prepare);
+    need(!Buffer::try_create() && xo::stable_cache_stats().cached_blocks == width - 1,
+         "handoff: preparation failure drops only one mapping");
+    auto live = Buffer::create();
+    live.root().gold() = 123;
+    const auto* base = live.raw().data();
+    release.store(true, std::memory_order_release);
+    consumer.join();
+    need(live.raw().data() == base && live.plain_root().gold == 123 && !old.valid(),
+         "handoff: receiver survives sender trim");
+    for (unsigned i = 2; i < width; ++i) {
+        auto& owner = owners.emplace_back(Buffer::create());
+        need(owner.plain_root().gold == 0 && owner.root().name().size() == 0,
+             "handoff: stale root");
+        for (auto j = used_of(owner); j < owner.get_size(); ++j)
+            need(owner.raw().data()[j] == 0, "handoff: dirty tail");
+    }
+    need(xo::stable_cache_stats().hits == hits + width && !old.valid(), "handoff: exact hit count");
+    owners.clear();
+    xo::trim_stable_cache();
+    need(Cache::allocated.load() == charged, "handoff: leaked budget");
+#endif
+}
+
 void stable_mixed_limits() {
 #if defined(_WIN64) && XBUFFER_THREAD_CACHES
     if (xo::detail::SlotSlab::page_size() != 4096) return;
@@ -1837,6 +1939,8 @@ int main() {
     stable_lifetimes(true);
     default_owners();
     stable_after_peak();
+    stable_keep_local_batch();
+    stable_cross_thread_batch();
     stable_mixed_limits();
     stable_occupied_hint();
     stable_group_limits();

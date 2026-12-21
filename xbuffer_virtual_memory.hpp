@@ -1038,6 +1038,9 @@ struct StableCache {
     }
     inline static std::atomic<unsigned> allocated{0};
     std::uint64_t hits_at_review = 0;
+    // Eligible returns since trim, offset by the request count at trim
+    // and discounted by each batch made available to other threads.
+    std::uint64_t returns = 0;
 #if defined(_WIN64)
     using Run = VirtualMemoryStorage::PageRun;
     VirtualMemoryStorage::RegionRun regions;
@@ -1050,6 +1053,9 @@ struct StableCache {
             std::uint32_t open, dirty;
         };
         Batch* previous;
+        // Opaque sender identity while offered. Once claimed, a nonzero
+        // value tells the last take to release the descriptor charge.
+        std::uintptr_t source = 0;
         std::size_t used = 0, bytes = 0;
         std::size_t maximum, reserved, page, granularity, mapped;
         Block blocks[per_batch];
@@ -1081,6 +1087,60 @@ struct StableCache {
     Batch* parked[extra]{};
     unsigned count = 0;
 
+    // A thread which only destroys owners would keep filling its cache
+    // while the producer repeatedly commits new pages. Make surplus full
+    // batches available to a matching miss. One maximum at a time.
+    // The atomic is only a hint. The lock protects the list, including
+    // stats and withdrawal at trim or thread exit. No lock spans a VM
+    // call, allocation, payload access or release of an owner.
+    inline static std::mutex exchange_lock;
+    inline static std::atomic<std::size_t> advertised{0};
+    inline static Batch* offered = nullptr;
+    bool published = false;
+
+    void offer_surplus() noexcept {
+        if (returns < hits + misses + per_batch) return;
+        std::lock_guard<std::mutex> lock(exchange_lock);
+        if (offered && offered->maximum != top->maximum) return;
+        auto* p = top;
+        top = p->previous;
+        if (!top && count) top = parked[--count];
+        p->source = reinterpret_cast<std::uintptr_t>(this);
+        p->previous = offered;
+        offered = p;
+        returns -= per_batch;
+        published = true;
+        advertised.store(p->maximum, std::memory_order_relaxed);
+    }
+    XBUFFER_DETAIL_NOINLINE bool claim(std::size_t limit) noexcept {
+        // Leave the entire offer with its sender on a failed reservation.
+        if ((top && top->used) || (vm_pending_failures & vm_operation_bit(VmOperation::Reserve))) return false;
+        std::lock_guard<std::mutex> lock(exchange_lock);
+        if (!offered || offered->maximum != limit) return false;
+        // No other thread can trim this batch once it leaves the list.
+        // Its full budget charge follows it until pop().
+        auto* p = offered;
+        offered = p->previous;
+        if (!offered) advertised.store(0, std::memory_order_relaxed);
+        p->previous = top;
+        top = p;
+        return true;
+    }
+    void withdraw() noexcept {
+        if (!published) return;
+        std::lock_guard<std::mutex> lock(exchange_lock);
+        for (auto** link = &offered; *link;) {
+            auto* p = *link;
+            if (p->source == reinterpret_cast<std::uintptr_t>(this)) {
+                *link = p->previous;
+                p->previous = top;
+                top = p;
+            } else link = &p->previous;
+        }
+        if (!offered) advertised.store(0, std::memory_order_relaxed);
+        published = false;
+    }
+
     XBUFFER_DETAIL_NOINLINE bool select_batch(std::size_t maximum) noexcept {
         for (unsigned i = 0; i < count; ++i) {
             if (parked[i]->maximum == maximum) {
@@ -1102,6 +1162,7 @@ struct StableCache {
         delete p;
     }
     XBUFFER_DETAIL_NOINLINE bool add_batch(std::size_t mapped, bool park) noexcept {
+        if (!park && top && top->used == per_batch) offer_surplus();
         const auto cost = units(mapped);
         if (allocated.fetch_add(cost, std::memory_order_relaxed) + cost <= max_units) {
             if (auto* p = new (std::nothrow) Batch) {
@@ -1162,7 +1223,7 @@ struct StableCache {
             XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next, 1);
         }
         batch.take(dst);
-        if (!batch.used && (batch.previous || count)) pop();
+        if (!batch.used && (batch.previous || count || batch.source)) pop();
     }
 
     // Check on the first return into an empty hot entry. A fully drained
@@ -1191,6 +1252,7 @@ struct StableCache {
     }
     ~StableCache() {
         available() = false;
+        withdraw();
         while (top) pop();
     }
 
@@ -1201,7 +1263,9 @@ struct StableCache {
             auto& cache = local();
             const bool hot = cache.idle.maximum_capacity() == maximum;
             if (hot || (cache.top && cache.top->used &&
-                        (cache.top->maximum == maximum || cache.select_batch(maximum)))) {
+                        (cache.top->maximum == maximum || cache.select_batch(maximum))) ||
+                (maximum && advertised.load(std::memory_order_relaxed) == maximum &&
+                 cache.claim(maximum))) {
                 if (consume_vm_failure(VmOperation::Reserve)) XBUFFER_VFAIL_BAD_ALLOC();
                 ++cache.hits;
                 // Acquisitions start with an empty owner. Explicit pools
@@ -1238,6 +1302,7 @@ struct StableCache {
         if (!available() || !owner.data() || owner.pool().enabled() || owner.is_slot() ||
             owner.mapped_bytes() > limit) return;
         auto& cache = local();
+        ++cache.returns;
 #if defined(_WIN64)
         cache.regions.demand = 0;
 #endif
@@ -1263,18 +1328,25 @@ struct StableCache {
         const auto& c = local();
         VmStoragePool::Stats result{std::size_t(c.idle.data() != nullptr), c.idle.reserved_bytes(),
                                     c.idle.accessible_bytes(), c.hits, c.misses, c.idle.mapped_bytes()};
-        for (unsigned i = 0; i <= c.count; ++i) {
-            for (auto* p = i ? c.parked[i - 1] : c.top; p; p = p->previous) {
-                result.cached_blocks += p->used;
-                result.cached_reserved_bytes += p->used * p->reserved;
-                result.cached_accessible_bytes += p->bytes - p->used * VirtualMemoryStorage::host_header;
-                result.cached_mapped_bytes += p->used * p->mapped;
-            }
+        auto include = [&](const Batch* p) {
+            result.cached_blocks += p->used;
+            result.cached_reserved_bytes += p->used * p->reserved;
+            result.cached_accessible_bytes += p->bytes - p->used * VirtualMemoryStorage::host_header;
+            result.cached_mapped_bytes += p->used * p->mapped;
+        };
+        for (unsigned i = 0; i <= c.count; ++i)
+            for (auto* p = i ? c.parked[i - 1] : c.top; p; p = p->previous) include(p);
+        if (c.published) {
+            std::lock_guard<std::mutex> lock(exchange_lock);
+            for (auto* p = offered; p; p = p->previous)
+                if (p->source == reinterpret_cast<std::uintptr_t>(&c)) include(p);
         }
         return result;
     }
     static void clear() noexcept {
         if (available()) {
+            local().returns = local().hits + local().misses;
+            local().withdraw();
             while (local().top) local().pop();
 #if defined(_WIN64)
             for (auto& run : local().pages) run.clear();
