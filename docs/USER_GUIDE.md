@@ -406,7 +406,12 @@ remain fixed and each header and payload belongs to one owner.
 | 449 to 960 | 1 KiB | 4 |
 | 961 to 1,984 | 2 KiB | 2 |
 | 1,985 to 4,032 | 4 KiB | 1 |
-| 4,033 to 4,194,240 including the usual default | 4 MiB | 1 owner per initial page |
+| 4,033 to 2,097,088 | Next power of two covering the limit plus 64 B | 1 owner per initial page |
+| 2,097,089 to 4,194,240 including the usual default | 4 MiB | 1 owner per initial page |
+
+For example, `create(128, stable(4033))` can use an 8 KiB range and open
+its second page only on demand. Two successive calls can share the same
+4 MiB reservation. Growing or shrinking one range leaves the other alone.
 
 With the standard maximum of 4,194,240 bytes on Windows x64, a thread
 that misses the cache 32 times for this maximum without returning an
@@ -456,12 +461,14 @@ call `trim_stable_cache()` on that thread. `stable_cache_stats()` reports
 the local idle counts, mapped bytes, enabled payload bytes (add 64 per
 owner for charged bytes), hits and misses. For shared reservations, `mapped_bytes()`
 and cache statistics count each owner's range, excluding unissued or
-retired ranges. For subpage slices, the OS keeps a page until
-its last slice is released and the first page until the last owner of a
-region and its allocation cursor are gone. Each allocating thread may have
-one unfinished region per width, opening up to 32 pages at a time. Trimming
+retired ranges. The OS keeps a shared page until its last slice is
+released. For ranges of 256 B through 2 MiB, the first page holds a
+count until the last owner and the allocation cursor leave the region.
+Each allocating thread may have one unfinished region per width. The
+allocator opens up to 32 pages at once for ranges up to 4 KiB. Wider
+ranges start with one page and enable additional pages as needed. Trimming
 also returns unissued capacity. Live peers and other threads' caches can
-keep regions alive. See the [Windows measurements](../bench/varlen/G16_BATCH.md).
+keep regions alive. See the [Windows measurements](../bench/varlen/G16_RANGES.md).
 Disable caching with
 `XBUFFER_THREAD_CACHES=0` or supply a bounded `XBufferPool` for cross-thread
 reuse. See [the comparison](../bench/varlen/G15.md).

@@ -1,5 +1,8 @@
 # Variable-length field growth
 
+[G16 fixed ranges](G16_RANGES.md) covers the current Windows implementation,
+including independent growth past one page and process startup.
+
 [G16 grouped reservations](G16_BATCH.md) compares the revised default
 and subpage limits down to 192 bytes. It includes OS allocation counts
 and the address-space cost of sparse survivors.

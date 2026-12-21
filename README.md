@@ -37,7 +37,7 @@ When many small records coexist and their full arena fits a known bound,
 use e.g. `XBuffer<World>::create(256, stable(960))`. On Windows x64 this
 can fit four owners per 4 KiB page. The limit is real. A write past it
 fails. With the default limit, Windows x64 can reserve 16 separate 4 MiB
-ranges at once during a burst. See [small-buffer measurements and tradeoffs](bench/varlen/G16_BATCH.md).
+ranges at once during a burst. See [small-buffer measurements and tradeoffs](bench/varlen/G16_RANGES.md).
 
 For a larger maximum use `XBuffer<World>::create(4096, stable((32u << 20) - 64))`
 or explicitly call `set_maximum_capacity(bytes)` outside a borrow or

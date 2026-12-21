@@ -75,12 +75,13 @@ is `((address - 64) & ~(2^k - 1)) + 64`. Slot chunks register once; a VM
 mapping is reserved as whole 4 MiB granules aligned to 2^k, k from its maximum
 capacity (a 2^k maximum maps one more granule for its last 64 bytes and page
 rounding), and sets its entries while it is mapped (a pooled mapping keeps
-them). A Windows x64 Stable reservation for many page-sized or smaller
-limits records one shared stride exponent (8 through 12) for its entire
+them). A Windows x64 Stable reservation with several fixed ranges
+records one shared stride exponent (8 through 21) for its entire
 granule. Bit 6 identifies a 4 MiB granule in a grouped Windows reservation
 for release. Decoding uses only the low six bits. No wire bytes change.
-Windows x64 uses an 8 KiB directory. Each populated 256 GiB address range
-has a 68 KiB leaf containing 64 KiB of entries and 4 KiB of group counts.
+Windows x64 uses a 32 KiB directory. Each populated 64 GiB address range
+has a 17 KiB leaf containing 16 KiB of entries and 1 KiB of group counts
+(20 KiB rounded to 4 KiB pages).
 A leaf is published
 before any owner and retained for the life of the image. Windows x86
 commits its smaller flat table on first registration.

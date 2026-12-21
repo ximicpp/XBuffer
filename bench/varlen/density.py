@@ -11,7 +11,7 @@ from mass import COLUMNS, HERE, MODES, digest, pin
 
 TAGS = ("g14", "g15", "g16")
 CASES = [(n, 0) for n in (64, 2048, 16384, 65536, 131072)] + [
-    (65536, limit) for limit in (256, 960, 1984, 4032, 4033)] + [(131072, 960)]
+    (65536, limit) for limit in (256, 960, 1984, 4032, 4033)] + [(131072, 960), (16384, 65472)]
 FIELDS = dict(COLUMNS, work="cycle write_check_ns total_ns")
 ORDERS = list(permutations(TAGS))
 
@@ -67,7 +67,10 @@ def measure(build, out, cpu):
                                     # Saturation can strand partial groups across cycles.
                                     slack = int(r[4]) - (n << 22)
                                     assert not slack % (1 << 22) and 0 <= slack <= int(r[0]) * (16 << 22)
-                                elif not limit or limit > 4032 or tag == "g15":
+                                elif tag == "g16" and 0 < limit <= (2 << 20) - 64:
+                                    # These sizes fill whole granules even for subpage ranges.
+                                    assert int(r[4]) == n << (limit + 63).bit_length()
+                                else:
                                     assert int(r[4]) == n << 22
                             if r[1] == "trim":
                                 assert int(r[4]) == int(r[9]) == 0
