@@ -4187,7 +4187,7 @@ struct StableCache {
         allocated.fetch_sub(cost, std::memory_order_relaxed);
         return false;
     }
-    XBUFFER_DETAIL_NOINLINE void save_spare(bool repeated) noexcept {
+    XBUFFER_DETAIL_NOINLINE void save_spare(std::size_t incoming) noexcept {
         auto& block = idle;
         const auto bytes = block.accessible_bytes() + VirtualMemoryStorage::host_header;
         if (block.mapped_bytes() > OwnerMap::granule_bytes || bytes > 65536) return;
@@ -4198,7 +4198,7 @@ struct StableCache {
                                !select_batch(block.maximum_capacity());
         // Don't allocate a nearly empty batch for every distinct limit.
         // Sustained returns can still push onto the primary stack.
-        if (different && count == extra && !repeated) return;
+        if (different && count == extra && incoming != block.maximum_capacity()) return;
         if (different || !top || top->used == per_batch || top->bytes + bytes > byte_budget ||
             top->mapped != block.mapped_bytes()) {
             if (!add_batch(block.mapped_bytes(), different && count < extra)) return;
@@ -4296,7 +4296,9 @@ struct StableCache {
         }
         return VirtualMemoryStorage::create_v(owner, initial, maximum);
     }
-    static void put(VirtualMemoryStorage& owner) noexcept {
+    // Keep the return in the MSVC destructor. Only capacity mismatches
+    // with all heads occupied need to compare the incoming limit.
+    XBUFFER_DETAIL_INLINE_MSVC static void put(VirtualMemoryStorage& owner) noexcept {
         constexpr std::size_t limit = (sizeof(void*) == 8 ? 68u : 20u) << 20;
         if (!available() || !owner.data() || owner.pool().enabled() || owner.is_slot() ||
             owner.mapped_bytes() > limit) return;
@@ -4315,7 +4317,7 @@ struct StableCache {
         const auto keep = (std::max)(owner.page_size(), budget) - VirtualMemoryStorage::host_header;
         if (owner.accessible_bytes() > keep && !owner.reclaim_after(keep).complete()) return;
         if (cache.idle.data())
-            cache.save_spare(cache.idle.maximum_capacity() == owner.maximum_capacity());
+            cache.save_spare(owner.maximum_capacity());
         owner.swap(cache.idle);
     }
     static VmStoragePool::Stats stats() noexcept {
