@@ -1142,6 +1142,54 @@ void default_owners() {
     need(!xo::stable_cache_stats().cached_blocks, "default: release");
 }
 
+void stable_mixed_limits() {
+#if defined(_WIN64) && XBUFFER_THREAD_CACHES
+    if (xo::detail::SlotSlab::page_size() != 4096) return;
+    using Cache = xo::detail::StableCache;
+    using Op = xo::detail::VmOperation;
+    xo::trim_stable_cache();
+    const auto before = Cache::allocated.load();
+    // Adjacent limits can have either different or identical geometry.
+    // Fill more than one batch per class, then drain in another order.
+    constexpr unsigned limits[] = {960, 961, 1000, 4194240};
+    constexpr unsigned n = 4 * 137;
+    std::vector<Buffer> owners;
+    owners.reserve(n);
+    for (unsigned i = 0; i < n; ++i) {
+        auto& b = owners.emplace_back(Buffer::create(256, xo::stable(limits[i % 4])));
+        b.root().gold() = i + 1;
+        need(b.root().name().assign(std::string(123, 'x')), "mixed cache: dirty");
+    }
+    auto stale = owners.front().root();
+    owners.clear();
+    const auto full = xo::stable_cache_stats();
+    need(full.cached_blocks == n && !stale.valid(), "mixed cache: every owner returned");
+    for (auto maximum : limits) {
+        xo::detail::fail_next_vm_operation(Op::Reserve);
+        need(!Buffer::try_create(256, xo::stable(maximum)) &&
+             xo::stable_cache_stats().cached_blocks == n, "mixed cache: failed hit");
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        const auto maximum = limits[i / 137];
+        auto& b = owners.emplace_back(Buffer::create(256, xo::stable(maximum)));
+        need(b.maximum_capacity() == maximum && b.plain_root().name.empty() &&
+             !b.plain_root().gold && !stale.valid(), "mixed cache: exact clean hit");
+        const auto* p = b.raw().data();
+        for (auto j = used_of(b); j < b.get_size(); ++j)
+            need(!p[j], "mixed cache: dirty tail");
+        if (maximum < 4096)
+            need(b.grow(maximum - 256) && !b.grow(1) && b.raw().data() == p, "mixed cache: bound");
+    }
+    const auto empty = xo::stable_cache_stats();
+    need(!empty.cached_blocks && empty.hits - full.hits == n &&
+         empty.misses == full.misses, "mixed cache: grouped drain");
+    owners.clear();
+    xo::trim_stable_cache();
+    need(!xo::stable_cache_stats().cached_blocks && Cache::allocated.load() == before,
+         "mixed cache: release every batch");
+#endif
+}
+
 void stable_group_limits() {
 #if defined(_WIN64) && XBUFFER_THREAD_CACHES
     using Map = xo::detail::OwnerMap;
@@ -1674,6 +1722,7 @@ int main() {
     stable_lifetimes(false);
     stable_lifetimes(true);
     default_owners();
+    stable_mixed_limits();
     stable_group_limits();
     stable_page_limits();
     stable_interleaved();

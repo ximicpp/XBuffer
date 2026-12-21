@@ -4144,9 +4144,26 @@ struct StableCache {
     Run pages[OwnerMap::granule_shift - Run::min_shift];
 #endif
 
+    // Equal limits remain a single LIFO. Keep three other batch heads
+    // reachable during interleaved bursts, under the same global budget.
+    // The hot entry and homogeneous batch hits never search these heads.
+    static constexpr unsigned extra = 3;
+    Batch* parked[extra]{};
+    unsigned count = 0;
+
+    XBUFFER_DETAIL_NOINLINE bool select_batch(std::size_t maximum) noexcept {
+        for (unsigned i = 0; i < count; ++i) {
+            if (parked[i]->maximum == maximum) {
+                std::swap(top, parked[i]);
+                return true;
+            }
+        }
+        return false;
+    }
     XBUFFER_DETAIL_NOINLINE void pop() noexcept {
         auto* p = top;
         top = p->previous;
+        if (!top && count) top = parked[--count];
         while (p->used) {
             VirtualMemoryStorage retired;
             p->take(retired);
@@ -4154,10 +4171,14 @@ struct StableCache {
         allocated.fetch_sub(units(p->mapped), std::memory_order_relaxed);
         delete p;
     }
-    XBUFFER_DETAIL_NOINLINE bool add_batch(std::size_t mapped) noexcept {
+    XBUFFER_DETAIL_NOINLINE bool add_batch(std::size_t mapped, bool park) noexcept {
         const auto cost = units(mapped);
         if (allocated.fetch_add(cost, std::memory_order_relaxed) + cost <= max_units) {
             if (auto* p = new (std::nothrow) Batch) {
+                if (park) {
+                    parked[count++] = top;
+                    top = nullptr;
+                }
                 p->previous = top;
                 top = p;
                 return true;
@@ -4166,13 +4187,21 @@ struct StableCache {
         allocated.fetch_sub(cost, std::memory_order_relaxed);
         return false;
     }
-    XBUFFER_DETAIL_NOINLINE void save_spare() noexcept {
+    XBUFFER_DETAIL_NOINLINE void save_spare(bool repeated) noexcept {
         auto& block = idle;
         const auto bytes = block.accessible_bytes() + VirtualMemoryStorage::host_header;
         if (block.mapped_bytes() > OwnerMap::granule_bytes || bytes > 65536) return;
-        if (!top || top->used == per_batch || top->bytes + bytes > byte_budget ||
-            top->mapped != block.mapped_bytes() || (top->used && top->maximum != block.maximum_capacity())) {
-            if (!add_batch(block.mapped_bytes())) return;
+        // Only the last empty descriptor may be kept across bursts.
+        // Never bury it under a different geometry.
+        if (top && !top->used && top->mapped != block.mapped_bytes()) pop();
+        const bool different = top && top->used && top->maximum != block.maximum_capacity() &&
+                               !select_batch(block.maximum_capacity());
+        // Don't allocate a nearly empty batch for every distinct limit.
+        // Sustained returns can still push onto the primary stack.
+        if (different && count == extra && !repeated) return;
+        if (different || !top || top->used == per_batch || top->bytes + bytes > byte_budget ||
+            top->mapped != block.mapped_bytes()) {
+            if (!add_batch(block.mapped_bytes(), different && count < extra)) return;
         }
         if (!top->used) {
             top->mapped = block.mapped_bytes_;
@@ -4194,9 +4223,16 @@ struct StableCache {
             auto* next = top->blocks[top->used - 17].base;
             (void)*reinterpret_cast<void* const volatile*>(next - sizeof(void*));
         }
+        // Revisit halfway through the lookahead, after the translation
+        // has had time to arrive. Only hint the first payload cache line.
+        if (top->used >= 9) {
+            auto* next = top->blocks[top->used - 9].base;
+            (void)*reinterpret_cast<void* const volatile*>(next - sizeof(void*));
+            XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next, 1);
+        }
         top->take(dst);
         singles = 0;
-        if (!top->used && top->previous) pop();
+        if (!top->used && (top->previous || count)) pop();
     }
 
     static bool& available() noexcept {
@@ -4223,7 +4259,7 @@ struct StableCache {
             auto& cache = local();
             const bool hot = cache.idle.maximum_capacity() == maximum;
             if (hot || (cache.top && cache.top->used &&
-                        cache.top->maximum == maximum)) {
+                        (cache.top->maximum == maximum || cache.select_batch(maximum)))) {
                 if (consume_vm_failure(VmOperation::Reserve)) XBUFFER_VFAIL_BAD_ALLOC();
                 ++cache.hits;
                 if (!hot) {
@@ -4278,8 +4314,8 @@ struct StableCache {
         owner.set_host_owner(nullptr);
         const auto keep = (std::max)(owner.page_size(), budget) - VirtualMemoryStorage::host_header;
         if (owner.accessible_bytes() > keep && !owner.reclaim_after(keep).complete()) return;
-        if (cache.idle.data() && cache.idle.maximum_capacity() == owner.maximum_capacity())
-            cache.save_spare();
+        if (cache.idle.data())
+            cache.save_spare(cache.idle.maximum_capacity() == owner.maximum_capacity());
         owner.swap(cache.idle);
     }
     static VmStoragePool::Stats stats() noexcept {
@@ -4287,11 +4323,13 @@ struct StableCache {
         const auto& c = local();
         VmStoragePool::Stats result{std::size_t(c.idle.data() != nullptr), c.idle.reserved_bytes(),
                                     c.idle.accessible_bytes(), c.hits, c.misses, c.idle.mapped_bytes()};
-        for (auto* p = c.top; p; p = p->previous) {
-            result.cached_blocks += p->used;
-            result.cached_reserved_bytes += p->used * p->reserved;
-            result.cached_accessible_bytes += p->bytes - p->used * VirtualMemoryStorage::host_header;
-            result.cached_mapped_bytes += p->used * p->mapped;
+        for (unsigned i = 0; i <= c.count; ++i) {
+            for (auto* p = i ? c.parked[i - 1] : c.top; p; p = p->previous) {
+                result.cached_blocks += p->used;
+                result.cached_reserved_bytes += p->used * p->reserved;
+                result.cached_accessible_bytes += p->bytes - p->used * VirtualMemoryStorage::host_header;
+                result.cached_mapped_bytes += p->used * p->mapped;
+            }
         }
         return result;
     }

@@ -444,7 +444,12 @@ The cache keeps a hot mapping on the returning thread. It retains up to
 64 KiB initially and up to 1 MiB after two successive large returns
 with the same maximum. A small return restores the initial bound.
 Concurrent small owners can reuse extra single-granule mappings with
-at most 64 KiB open each. On a 64-bit build all threads in the same
+at most 64 KiB open each. Reuse requires an exact maximum, even if two
+limits share a physical size class. Each thread checks the current batch
+and up to three other batch heads. Alternating limits can therefore keep
+more pages idle than a cache that discards each mismatch. More than four
+limits can miss even with unused mappings deeper in a stack. These heads
+share the existing budget. On a 64-bit build all threads in the same
 library image share the extra cache budget. A batch holds at most 128
 owners and 512 KiB of enabled storage including headers. A batch of
 slices up to 1 KiB costs 128 KiB. A batch of 2 KiB slices costs 256 KiB.

@@ -89,6 +89,21 @@ static void batch_budget() {
             NEED(Cache::allocated.exchange(0) == start);
         }
     }
+    // The same global budget applies across exact limits. A stream of
+    // unrelated one-off sizes must not buy a whole batch for each.
+    for (unsigned spare : {0u, 1u, 3u, 4u, 16u}) {
+        const auto start = Cache::max_units - spare;
+        Cache::allocated.store(start);
+        std::vector<B> v;
+        for (unsigned i = 0; i < 80; ++i)
+            v.emplace_back(B::create(128, stable(800 + i)));
+        while (!v.empty()) v.pop_back();
+        const auto admitted = (std::min)(spare, 4u);
+        NEED(stable_cache_stats().cached_blocks == 1 + admitted);
+        NEED(Cache::allocated.load() == start + admitted);
+        trim_stable_cache();
+        NEED(Cache::allocated.exchange(0) == start);
+    }
 #endif
 }
 
