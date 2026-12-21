@@ -154,6 +154,7 @@ private:
 // Accessible means read/write page permissions, not residency or fault-free future
 // allocation.
 class VirtualMemoryStorage {
+    friend struct StableCache;
 public:
     // Bytes before every payload: the host header. A VM owner's accessible
     // and reserved bytes count from the payload, so they are whole pages
@@ -209,8 +210,8 @@ private:
             // ceil(log2 maximum)), and the mapping covers whole 4 MiB
             // granules, so OwnerMap finds the payload (64 bytes past the
             // boundary, as for a slot) from any payload byte and no other
-            // mapping shares a granule. A maximum of exactly 2^k (the 64 MiB
-            // default) keeps 2^k: page rounding takes one granule past it,
+            // mapping shares a granule. A maximum of exactly 2^k (for example
+            // 64 MiB) keeps 2^k: page rounding takes one granule past it,
             // mapped with the same entry, and no payload byte reaches past
             // region + 64 + 2^k.
             const std::size_t region_bytes = reserved + host_header;
@@ -230,7 +231,7 @@ private:
             // Only commit the first page (host header and start of payload).
             auto* region = reserve_region(span, align);
             if (!region) XBUFFER_VFAIL_BAD_ALLOC();
-            if (!OwnerMap::reachable(region, span) ||
+            if (!OwnerMap::prepare(region, span) ||
                 !::VirtualAlloc(region, page_size_, MEM_COMMIT, PAGE_READWRITE)) {
                 ::VirtualFree(region, 0, MEM_RELEASE);
                 XBUFFER_VFAIL_BAD_ALLOC();
@@ -250,7 +251,7 @@ private:
             char* region = reinterpret_cast<char*>(aligned);
             // The first page is always read/write: it holds the host header.
             const std::size_t enabled = full_copy ? region_bytes : page_size_;
-            if (!OwnerMap::reachable(region, span) ||
+            if (!OwnerMap::prepare(region, span) ||
                 ::mprotect(region, enabled, PROT_READ | PROT_WRITE) != 0) {
                 ::munmap(region, span);
                 XBUFFER_VFAIL_BAD_ALLOC();
@@ -655,7 +656,7 @@ public:
     // may map, unmap or protect an owned address.
     VmReclaimResult reclaim_tail() noexcept { return reclaim_after(logical_bytes_); }
     VmReclaimResult reclaim_after(std::size_t prefix) noexcept {
-        if (!base_ || accessible_bytes_ == 0 || is_slot()) return {};
+        if (!base_ || accessible_bytes_ == 0 || is_slot() || accessible_bytes_ + host_header < page_size_) return {};
         std::size_t retained = 0;
         if (prefix < logical_bytes_ || !checked_vm_payload_round_up(prefix, page_size_, retained) ||
             retained > accessible_bytes_) return {VmReclaimStatus::Failed};
@@ -728,8 +729,9 @@ private:
     // Publish permissions separately from logical bytes. Both initialization
     // paths keep an accurate accessible extent if preparation later fails.
     bool enable_prefix(std::size_t new_logical_bytes) noexcept {
-        // A slot is read/write in full from the start.
-        if (is_slot()) return new_logical_bytes <= accessible_bytes_;
+        // A slot or subpage reservation is already open in full.
+        if (new_logical_bytes <= accessible_bytes_) return true;
+        if (is_slot()) return false;
         std::size_t new_accessible_bytes = 0;
         if (!checked_vm_payload_round_up(new_logical_bytes, page_size_, new_accessible_bytes) ||
             new_accessible_bytes > reserved_bytes_) return false;
@@ -800,17 +802,114 @@ private:
         stay_end_ = no_stay_bound;
     }
 
+#if defined(_WIN64)
+    // If the entire hard limit fits in one page, adjacent Stable owners
+    // can occupy fixed slices of one VM reservation. There is no promotion
+    // or second growth algorithm. All pages have a 64 B prefix on their
+    // first slice. The owner word uses only the last sizeof(void*) bytes.
+    struct PageRun {
+        static constexpr std::size_t span = OwnerMap::granule_bytes;
+        static constexpr std::size_t page = 4096;
+        static constexpr std::size_t min_shift = 10;  // 1, 2 or 4 KiB
+        using Count = std::atomic<unsigned>;
+        static_assert(2 * sizeof(Count) <= host_header - sizeof(void*));
+        char* region = nullptr;
+        std::size_t cursor = 0, open = 0, stride = 0;
+
+        static char* aligned(char* p, std::size_t n) noexcept {
+            return reinterpret_cast<char*>(reinterpret_cast<std::uintptr_t>(p) & ~(n - 1));
+        }
+        // One reference per page, including unissued pages. Page zero
+        // holds the region count and must stay open until the final drop.
+        static void drop_pages(char* head, unsigned count) noexcept {
+            if (reinterpret_cast<Count*>(head)->fetch_sub(count, std::memory_order_acq_rel) == count) {
+                OwnerMap::set(head, span, 0);
+                ::VirtualFree(head, 0, MEM_RELEASE);
+            }
+        }
+        static void release(char* p, std::size_t width, unsigned count = 1) noexcept {
+            auto* start = aligned(p, page);
+            if (width < page) {
+                auto& slices = *reinterpret_cast<Count*>(start + sizeof(Count));
+                if (slices.fetch_sub(count, std::memory_order_acq_rel) != count) return;
+            }
+            auto* head = aligned(start, span);
+            if (start != head) ::VirtualFree(start, page, MEM_DECOMMIT);
+            drop_pages(head, 1);
+        }
+        void clear() noexcept {
+            if (!region) return;
+            // No new slices will be issued. Return the unused portion of
+            // the last page and all remaining page references.
+            const auto end = (cursor + page - 1) & ~(page - 1);
+            if (end < open) ::VirtualFree(region + end, open - end, MEM_DECOMMIT);
+            if (end != cursor) release(region + cursor, stride, static_cast<unsigned>((end - cursor) / stride));
+            if (end < span) drop_pages(region, static_cast<unsigned>((span - end) / page));
+            region = nullptr;
+        }
+        ~PageRun() { clear(); }
+
+        XBUFFER_DETAIL_NOINLINE vstatus take(VirtualMemoryStorage& dst, std::size_t initial,
+                                             std::size_t maximum, std::size_t shift) {
+            if (consume_vm_failure(VmOperation::Reserve)) XBUFFER_VFAIL_BAD_ALLOC();
+            XBUFFER_VTRY(dst.query_page_geometry());
+            if (!region) {
+                if (consume_vm_failure(VmOperation::Enable)) XBUFFER_VFAIL_BAD_ALLOC();
+                auto* fresh = reserve_region(span, span);
+                if (!fresh) XBUFFER_VFAIL_BAD_ALLOC();
+                if (!OwnerMap::prepare(fresh, span) ||
+                    !::VirtualAlloc(fresh, page, MEM_COMMIT, PAGE_READWRITE)) {
+                    ::VirtualFree(fresh, 0, MEM_RELEASE);
+                    XBUFFER_VFAIL_BAD_ALLOC();
+                }
+                ::new (fresh) Count(static_cast<unsigned>(span / page));
+                OwnerMap::set(fresh, span, static_cast<std::uint8_t>(OwnerMap::slot_bit | shift));
+                region = fresh;
+                stride = std::size_t(1) << shift;
+                cursor = 0;
+                open = page;
+            } else if (cursor == open) {
+                const auto n = (std::min)(open, page * 32);
+                if (consume_vm_failure(VmOperation::Enable) ||
+                    !::VirtualAlloc(region + open, n, MEM_COMMIT, PAGE_READWRITE)) XBUFFER_VFAIL_BAD_ALLOC();
+                open += n;
+            }
+            if (stride < page && cursor % page == 0)
+                ::new (region + cursor + sizeof(Count)) Count(static_cast<unsigned>(page / stride));
+            dst.base_ = region + cursor + host_header;
+            cursor += stride;
+            if (cursor == span) region = nullptr;
+            dst.reserved_bytes_ = dst.accessible_bytes_ = stride - host_header;
+            dst.maximum_capacity_ = maximum;
+            dst.mapped_bytes_ = stride;
+            dst.set_host_owner(nullptr);
+            if (!dst.grow_to(initial)) {
+                dst = {};
+                XBUFFER_VFAIL_BAD_ALLOC();
+            }
+            return vok();
+        }
+    };
+#endif
     void release_mapping() noexcept {
         if (base_) {
             // No head of this payload is live; clear its granules before the
             // range can be mapped again.
             char* const region = base_ - host_header;
-            OwnerMap::set(region, mapped_bytes_, 0);
-#if defined(_WIN32)
-            ::VirtualFree(region, 0, MEM_RELEASE);
-#else
-            ::munmap(region, mapped_bytes_);
+#if defined(_WIN64)
+            if (mapped_bytes_ < OwnerMap::granule_bytes) {
+                set_host_owner(nullptr);
+                PageRun::release(region, mapped_bytes_);
+            } else
 #endif
+            {
+                OwnerMap::set(region, mapped_bytes_, 0);
+#if defined(_WIN32)
+                ::VirtualFree(region, 0, MEM_RELEASE);
+#else
+                ::munmap(region, mapped_bytes_);
+#endif
+            }
         }
         base_ = nullptr;
         reserved_bytes_ = mapped_bytes_ = maximum_capacity_ = accessible_bytes_ = logical_bytes_ = 0;
@@ -823,8 +922,9 @@ private:
     char* base_{nullptr};
     std::size_t logical_bytes_{0};
     std::size_t reserved_bytes_{0};
-    // Mapped payload span: reserved_bytes_ rounded up to whole owner-map
-    // granules (4 MiB). 0 for a slot owner.
+    // VM bytes attributable to this owner, including its header. An
+    // independent mapping spans whole granules, a shared one charges
+    // its fixed slice. Zero for legacy slot storage.
     std::size_t mapped_bytes_{0};
     std::size_t maximum_capacity_{0};
     std::size_t accessible_bytes_{0};
@@ -857,24 +957,54 @@ struct StableCache {
     static constexpr unsigned max_batches = sizeof(void*) == 8 ? 512 : 0;
     inline static std::atomic<unsigned> allocated{0};
     unsigned singles = 0;
+#if defined(_WIN64)
+    using Run = VirtualMemoryStorage::PageRun;
+    Run pages[3];
+#endif
+    // Cached reservations have no shared pool or slot state.
+    // Only the base, accessible prefix and zero watermark vary within a batch.
     struct Batch {
+        struct Block {
+            char* base;
+            std::uint32_t open, dirty;
+        };
         Batch* previous;
-        std::size_t used = 0;
-        std::size_t bytes = 0;
-        VirtualMemoryStorage blocks[per_batch];
+        std::size_t used = 0, bytes = 0;
+        std::size_t maximum, reserved, page, granularity, mapped;
+        Block blocks[per_batch];
+
+        void take(VirtualMemoryStorage& dst) noexcept {
+            const auto b = blocks[--used];
+            bytes -= b.open + VirtualMemoryStorage::host_header;
+            dst.base_ = b.base;
+            dst.mapped_bytes_ = mapped;
+            dst.maximum_capacity_ = maximum;
+            dst.reserved_bytes_ = reserved;
+            dst.page_size_ = page;
+            dst.reservation_granularity_ = granularity;
+            dst.accessible_bytes_ = b.open;
+            dst.zero_from_ = b.dirty;
+        }
     };
     Batch* top = nullptr;
 
     void pop() noexcept {
         auto* p = top;
         top = p->previous;
+        while (p->used) {
+            VirtualMemoryStorage retired;
+            p->take(retired);
+        }
         delete p;
         allocated.fetch_sub(1, std::memory_order_relaxed);
     }
     XBUFFER_DETAIL_NOINLINE void save_spare() noexcept {
-        const auto bytes = idle.accessible_bytes() + VirtualMemoryStorage::host_header;
-        if (idle.mapped_bytes() != OwnerMap::granule_bytes || bytes > 65536) return;
-        if (!top || top->used == per_batch || top->bytes + bytes > byte_budget) {
+        auto& block = idle;
+        const auto bytes = block.accessible_bytes() + VirtualMemoryStorage::host_header;
+        if (block.mapped_bytes() > OwnerMap::granule_bytes || bytes > 65536) return;
+        if (!top || top->used == per_batch || top->bytes + bytes > byte_budget ||
+            (top->used && (top->maximum != block.maximum_capacity() ||
+                           top->mapped != block.mapped_bytes()))) {
             if (allocated.fetch_add(1, std::memory_order_relaxed) >= max_batches) {
                 allocated.fetch_sub(1, std::memory_order_relaxed);
                 return;
@@ -887,19 +1017,28 @@ struct StableCache {
             p->previous = top;
             top = p;
         }
+        if (!top->used) {
+            top->mapped = block.mapped_bytes_;
+            top->maximum = block.maximum_capacity_;
+            top->reserved = block.reserved_bytes_;
+            top->page = block.page_size_;
+            top->granularity = block.reservation_granularity_;
+        }
         top->bytes += bytes;
-        idle.swap(top->blocks[top->used++]);
+        top->blocks[top->used++] = {block.base_, static_cast<std::uint32_t>(block.accessible_bytes_),
+                                    static_cast<std::uint32_t>(block.zero_from_)};
+        block.base_ = nullptr;
     }
     XBUFFER_DETAIL_NOINLINE void take_spare(VirtualMemoryStorage& dst) noexcept {
-        if (top->used >= 5) {
-            auto* next = top->blocks[top->used - 5].data();
-            XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next - VirtualMemoryStorage::host_header, 1);
-            XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next, 1);
+        // The host-owner word is a live null pointer in this thread's
+        // idle storage. Touching it starts address translation ahead of
+        // reuse. No speculative access outside the cache or into user data.
+        if (top->used >= 17) {
+            auto* next = top->blocks[top->used - 17].base;
+            (void)*reinterpret_cast<void* const volatile*>(next - sizeof(void*));
         }
-        dst.swap(top->blocks[--top->used]);
-        top->bytes -= dst.accessible_bytes() + VirtualMemoryStorage::host_header;
+        top->take(dst);
         singles = 0;
-        // Keep a single metadata batch for a recurring pair of owners.
         if (!top->used && top->previous) pop();
     }
 
@@ -927,7 +1066,7 @@ struct StableCache {
             auto& cache = local();
             const bool hot = cache.idle.maximum_capacity() == maximum;
             if (hot || (cache.top && cache.top->used &&
-                        cache.top->blocks[cache.top->used - 1].maximum_capacity() == maximum)) {
+                        cache.top->maximum == maximum)) {
                 if (consume_vm_failure(VmOperation::Reserve)) XBUFFER_VFAIL_BAD_ALLOC();
                 ++cache.hits;
                 if (!hot) {
@@ -948,6 +1087,13 @@ struct StableCache {
                 return vok();
             }
             ++cache.misses;
+#if defined(_WIN64)
+            if (maximum && maximum <= Run::page - VirtualMemoryStorage::host_header &&
+                SlotSlab::page_size() == Run::page) {
+                const auto shift = (std::max)(Run::min_shift, slot_log2(maximum + VirtualMemoryStorage::host_header));
+                return cache.pages[shift - Run::min_shift].take(owner, initial, maximum, shift);
+            }
+#endif
         }
         return VirtualMemoryStorage::create_v(owner, initial, maximum);
     }
@@ -977,17 +1123,18 @@ struct StableCache {
                                     c.idle.accessible_bytes(), c.hits, c.misses, c.idle.mapped_bytes()};
         for (auto* p = c.top; p; p = p->previous) {
             result.cached_blocks += p->used;
-            for (std::size_t i = 0; i < p->used; ++i) {
-                result.cached_reserved_bytes += p->blocks[i].reserved_bytes();
-                result.cached_accessible_bytes += p->blocks[i].accessible_bytes();
-                result.cached_mapped_bytes += p->blocks[i].mapped_bytes();
-            }
+            result.cached_reserved_bytes += p->used * p->reserved;
+            result.cached_accessible_bytes += p->bytes - p->used * VirtualMemoryStorage::host_header;
+            result.cached_mapped_bytes += p->used * p->mapped;
         }
         return result;
     }
     static void clear() noexcept {
         if (available()) {
             while (local().top) local().pop();
+#if defined(_WIN64)
+            for (auto& run : local().pages) run.clear();
+#endif
             local().singles = 0;
             local().last_large = 0;
             local().idle = VirtualMemoryStorage{};

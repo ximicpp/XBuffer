@@ -1176,7 +1176,7 @@ namespace xbuffer {
         };
 
         XBufferCore() = default;
-        ~XBufferCore() {
+        XBUFFER_DETAIL_INLINE ~XBufferCore() {
             // The next owner cannot see a stale host pointer. Start fetching
             // that line while retiring the control and reading the used end.
             if (buffer_.data()) XBUFFER_DETAIL_PREFETCH_WITH_MSVC(buffer_.data() - 64, 1);
@@ -2140,8 +2140,8 @@ namespace xbuffer {
         size_type get_size() const { return buffer_.size(); }
         size_type reserved_capacity() const { return buffer_.capacity(); }
         size_type reserved_bytes() const noexcept { return buffer_.reserved_bytes(); }
-        // Actual VM span including host and alignment padding. Slots share
-        // slabs, so no individual mapping is charged to a slot here.
+        // VM bytes including the host prefix, or this owner's share of
+        // a subdivided region. Legacy slots report zero.
         size_type mapped_bytes() const noexcept { return buffer_.mapped_bytes(); }
         size_type accessible_bytes() const noexcept { return buffer_.accessible_bytes(); }
 

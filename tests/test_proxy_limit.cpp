@@ -1142,6 +1142,81 @@ void default_owners() {
     need(!xo::stable_cache_stats().cached_blocks, "default: release");
 }
 
+void stable_page_limits() {
+    using Op = xo::detail::VmOperation;
+    using Map = xo::detail::OwnerMap;
+    xo::trim_stable_cache();
+    {
+        const auto cap = xo::stable(4032);
+        auto first = Buffer::create(1024, cap);
+        auto name = first.root().name();
+        std::string expected(63, 'c');
+        need(name.assign(expected), "page: initial string");
+        for (int i = 0; i != 2; ++i) {
+            const auto& s = first.plain_root().name;
+            expected.push_back('\0');
+            need(name.assign(std::string_view(s.data(), s.size() + 1)) && name.copy() == expected,
+                 "page: overwrite from alias including terminator");
+            first.root().gold() = 71;
+        }
+        // The next owner needs a new page. A failed commit may not
+        // advance the run or invalidate a live peer.
+        xo::detail::fail_next_vm_operation(Op::Enable);
+        need(!Buffer::try_create(128, cap), "page: second commit succeeded");
+        auto next = Buffer::try_create(128, cap);
+        need(next && next->root().name().assign("other") && name.copy() == expected &&
+             first.root().gold().get() == 71, "page: retry changed peer");
+    }
+    for (std::size_t maximum : {960u, 961u, 1984u, 1985u, 4032u, 4033u}) {
+        xo::trim_stable_cache();
+        const auto cap = xo::stable(maximum);
+        for (auto op : {Op::Reserve, Op::Enable, Op::Prepare}) {
+            xo::detail::fail_next_vm_operation(op);
+            need(!Buffer::try_create(128, cap), "page: injected creation succeeded");
+            xo::trim_stable_cache();
+        }
+        auto b = Buffer::create(128, cap);
+        auto peer = Buffer::create(128, cap);
+        peer.root().gold() = 81;
+        auto* p = b.raw().data();
+        need(b.address_stable() && b.growth_policy() == xo::XGrowPolicy::Stable &&
+             b.maximum_capacity() == maximum && Map::payload_of(p + maximum - 1) == p &&
+             !Map::same_payload(p, peer.raw().data()), "page: owner identity");
+#if defined(_WIN64) && XBUFFER_THREAD_CACHES
+        if (xo::detail::SlotSlab::page_size() == 4096) {
+            const std::size_t charge = maximum <= 960 ? 1024 : maximum <= 1984 ? 2048 :
+                                       maximum <= 4032 ? 4096 : 4194304;
+            need(b.mapped_bytes() == charge && (maximum > 4032 ||
+                 reinterpret_cast<std::uintptr_t>(peer.raw().data()) ==
+                 reinterpret_cast<std::uintptr_t>(p) + charge), "page: mapping geometry");
+        }
+#endif
+        auto name = b.root().name();
+        std::string text(maximum / 2, 'x');
+        need(name.assign(text) && b.raw().data() == p && b.grow(maximum - b.get_size()) &&
+             !b.grow(1) && name.copy() == text, "page: growth boundary");
+        b.shrink_to_fit();
+        need(b.raw().reclaim_tail_pages().complete(), "page: tail reclaim");
+        auto wire = b.save_verified();
+        auto copy = Buffer::try_load(wire, cap);
+        need(copy && copy->root().name().copy() == text && copy->address_stable(), "page: wire");
+        auto status = b.transact([](auto r) {
+            r.gold() = 1;
+            (void)r.name().assign("changed");
+            return false;
+        });
+        need(!status && name.copy() == text && !b.root().gold().get(), "page: undo");
+        xo::detail::fail_next_vm_operation(Op::Prepare);
+        need(!b.set_maximum_capacity(8192) && b.raw().data() == p && name.copy() == text &&
+             b.maximum_capacity() == maximum, "page: failed increase");
+        need(b.set_maximum_capacity(8192) && !name.valid() && b.root().name().copy() == text &&
+             b.root().name().append(std::string(3000, 'z')), "page: explicit increase");
+        xo::trim_stable_cache();
+        need(peer.root().gold().get() == 81 && copy->root().name().copy() == text, "page: live neighbour");
+    }
+    xo::trim_stable_cache();
+}
+
 void stable_batches() {
     constexpr std::size_t mib = 1024 * 1024;
     xo::trim_stable_cache();
@@ -1533,6 +1608,7 @@ int main() {
     stable_lifetimes(false);
     stable_lifetimes(true);
     default_owners();
+    stable_page_limits();
     stable_interleaved();
     stable_holes();
     stable_vacant_classes();

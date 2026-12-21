@@ -1197,8 +1197,15 @@ public:
             if (p->try_assign_in_place(value)) return true;
             if (value.size() > T::inline_max && value.size() < XBufferCore::small_block_max &&
                 (p->is_inline() || p->data_delta == 0) && proxy_detail::try_first_chars(Base::a, *p, value)) return true;
-            if (value.empty() || Base::a.room(value.size() + 8u)) [[likely]] {
-                p->assign(value);
+            if (value.empty()) {
+                p->clear();
+                return true;
+            }
+            // Only the increase is needed for a live tail. Use the
+            // resolved owner for both the preflight and the write.
+            if (p->data_delta != 0 && !p->is_inline() &&
+                Base::a.room(fixed_detail::growth_bytes(*Base::a.ctl->core, *p, value.size()))) {
+                fixed_detail::assign_larger(*p, {Base::a.ctl->core->arena()}, value);
                 return true;
             }
         }

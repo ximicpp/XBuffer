@@ -524,6 +524,7 @@ namespace xbuffer {
         }
 
         inline std::size_t growth_bytes(const XBufferCore& owner, const XString& s, std::size_t requested) noexcept;
+        inline void assign_larger(XString& s, allocator_ref alloc, std::string_view rhs);
         XBUFFER_DETAIL_INLINE void publish_first_chars(XString& s, void* raw, const char* src,
                                                        std::uint32_t count, std::uint32_t cap) noexcept;
         inline std::size_t append_target(const XBufferCore& owner, const XString& s,
@@ -1665,58 +1666,7 @@ namespace xbuffer {
                 move_to_heap_inline(bound_binding(), rhs.data(), new_size, new_size);
                 return;
             }
-            auto* old_data = data();
-            if (new_size <= capacity_) {
-                [[maybe_unused]] const auto old_size = size_;
-                std::memmove(old_data, rhs.data(), rhs.size());
-                if constexpr (detail::scrub_erased) {
-                    // M4: zero the terminator and any old characters after it.
-                    std::memset(old_data + new_size, 0, std::size_t(old_size > new_size ? old_size - new_size : 0) + 1u);
-                } else {
-                    old_data[new_size] = '\0';
-                }
-                size_ = new_size;
-                return;
-            }
-
-            const auto alloc = binding();
-            if (fixed_detail::try_expand_dynamic_bytes(
-                    alloc, old_data, static_cast<std::uint32_t>(capacity_ + 1),
-                    static_cast<std::uint32_t>(new_size + 1), alignof(char))) {
-                // A disjoint assignment replaces every character and the NUL.
-                // A self-view can only fit if it spans the entire old array
-                // including the terminator. Preserve it across the restart.
-                const bool aliases_old = rhs.data() == old_data && rhs.size() == std::size_t(capacity_) + 1u;
-                const auto extent = std::size_t(new_size) + 1u;
-                auto* expanded = aliases_old
-                    ? detail::rebuild_dynamic_array<char>(old_data, extent, size_ + 1u)
-                    : detail::begin_dynamic_array<char>(old_data, extent);
-                if (!aliases_old) std::memmove(expanded, rhs.data(), rhs.size());
-                expanded[new_size] = '\0';
-                size_ = new_size;
-                capacity_ = new_size;
-                return;
-            }
-            auto* fresh = detail::begin_dynamic_array<char>(fixed_detail::allocate_dynamic_bytes(
-                alloc, static_cast<std::uint32_t>(new_size + 1), alignof(char)), std::size_t(new_size) + 1u);
-            std::int32_t incoming_delta = 0;
-            XBUFFER_TRY {
-                fixed_detail::set_rel32_in_payload(incoming_delta, &data_delta, fresh);
-            } XBUFFER_CATCH(...) {
-                fixed_detail::retire_dynamic_bytes(
-                    alloc, fresh, static_cast<std::uint32_t>(new_size + 1));
-                XBUFFER_RETHROW;
-            }
-            // rhs may alias the old allocation, including its terminator.
-            // Read it completely before the old bytes become a free-list node.
-            std::memmove(fresh, rhs.data(), rhs.size());
-            fresh[new_size] = '\0';
-            const auto old_capacity = capacity_;
-            data_delta = incoming_delta;
-            size_ = new_size;
-            capacity_ = new_size;
-            fixed_detail::retire_dynamic_bytes(
-                alloc, old_data, static_cast<std::uint32_t>(old_capacity + 1));
+            fixed_detail::assign_larger(*this, binding(), rhs);
         }
 
     public:
@@ -1915,6 +1865,50 @@ namespace xbuffer {
             set_rel32_in_payload(s.data_delta, &s.data_delta, fresh);
             s.size_ = count;
             s.capacity_ = cap;
+        }
+
+        // A bound, non-inline string and a value larger than its capacity.
+        // A checked proxy already knows the arena. Plain strings resolve it once.
+        XBUFFER_DETAIL_NOINLINE inline void assign_larger(XString& s, allocator_ref alloc, std::string_view rhs) {
+            const auto new_size = static_cast<std::uint32_t>(rhs.size());
+            auto* old_data = s.data();
+            if (fixed_detail::try_expand_dynamic_bytes(
+                    alloc, old_data, static_cast<std::uint32_t>(s.capacity_ + 1),
+                    static_cast<std::uint32_t>(new_size + 1), alignof(char))) {
+                // A disjoint assignment replaces every character and the NUL.
+                // A self-view can only fit if it spans the entire old array
+                // including the terminator. Preserve it across the restart.
+                const bool aliases_old = rhs.data() == old_data && rhs.size() == std::size_t(s.capacity_) + 1u;
+                const auto extent = std::size_t(new_size) + 1u;
+                auto* expanded = aliases_old
+                    ? detail::rebuild_dynamic_array<char>(old_data, extent, s.size_ + 1u)
+                    : detail::begin_dynamic_array<char>(old_data, extent);
+                if (!aliases_old) std::memmove(expanded, rhs.data(), rhs.size());
+                expanded[new_size] = '\0';
+                s.size_ = new_size;
+                s.capacity_ = new_size;
+                return;
+            }
+            auto* fresh = detail::begin_dynamic_array<char>(fixed_detail::allocate_dynamic_bytes(
+                alloc, static_cast<std::uint32_t>(new_size + 1), alignof(char)), std::size_t(new_size) + 1u);
+            std::int32_t incoming_delta = 0;
+            XBUFFER_TRY {
+                fixed_detail::set_rel32_in_payload(incoming_delta, &s.data_delta, fresh);
+            } XBUFFER_CATCH(...) {
+                fixed_detail::retire_dynamic_bytes(
+                    alloc, fresh, static_cast<std::uint32_t>(new_size + 1));
+                XBUFFER_RETHROW;
+            }
+            // rhs may alias the old allocation, including its terminator.
+            // Read it completely before the old bytes become a free-list node.
+            std::memmove(fresh, rhs.data(), rhs.size());
+            fresh[new_size] = '\0';
+            const auto old_capacity = s.capacity_;
+            s.data_delta = incoming_delta;
+            s.size_ = new_size;
+            s.capacity_ = new_size;
+            fixed_detail::retire_dynamic_bytes(
+                alloc, old_data, static_cast<std::uint32_t>(old_capacity + 1));
         }
 
         // Both the proxy and the container plan the same append. Under

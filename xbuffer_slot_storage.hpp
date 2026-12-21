@@ -129,9 +129,17 @@ struct OwnerMap {
     static std::size_t index(std::uintptr_t address) noexcept {
         return (address >> granule_shift) & (entries - 1);
     }
-    // Makes the table usable before a region registers; false when it cannot
-    // be allocated (only on Windows, where it is allocated at run time).
+    // Initialize the directory. Prepare the full range before publishing
+    // entries so failed allocation cannot leave a partially registered span.
     static bool ready() noexcept;
+#if defined(_WIN64)
+    // A 64 KiB leaf covers 256 GiB of addresses. Leaves are published
+    // once, never removed while unrelated threads may be probing them.
+    static constexpr std::size_t leaf_size = 1u << 16;
+    static bool prepare(const void* begin, std::size_t bytes) noexcept;
+#else
+    static bool prepare(const void* begin, std::size_t bytes) noexcept { return reachable(begin, bytes); }
+#endif
     static std::uint8_t entry(std::uintptr_t address) noexcept;
     // Where entry(address) is read from, or null while no table exists; for
     // a prefetch hint only (it is not an atomic access).
@@ -153,7 +161,7 @@ struct OwnerMap {
     }
     static char* payload_of(const void* p) noexcept;
     // The payload of a if b lies in the same payload, else null. One table
-    // read when both are in one granule (granules are never shared).
+    // read when both are in one granule (a uniform region stride).
     static char* same_payload(const void* a, const void* b) noexcept;
     // Sets (or with entry 0 clears) the entries of [begin, begin + bytes).
     static void set(const void* begin, std::size_t bytes, std::uint8_t value) noexcept;
@@ -170,7 +178,41 @@ struct OwnerMap {
     }
 };
 
-#if defined(_WIN32) || defined(XBUFFER_OWNER_MAP_SHARED)
+#if defined(_WIN64)
+// Committing 64 MiB before the first registration charges the process
+// even if only one entry is ever written. Keep an 8 KiB directory.
+inline std::atomic<std::uint8_t*> owner_leaves[OwnerMap::entries / OwnerMap::leaf_size]{};
+
+inline bool OwnerMap::ready() noexcept { return true; }
+
+inline bool OwnerMap::prepare(const void* begin, std::size_t bytes) noexcept {
+    if (!reachable(begin, bytes)) return false;
+    const auto address = reinterpret_cast<std::uintptr_t>(begin);
+    const auto last = index(address + bytes - 1) / leaf_size;
+    for (auto i = index(address) / leaf_size; i <= last; ++i) {
+        auto& leaf = owner_leaves[i];
+        if (leaf.load(std::memory_order_acquire)) continue;
+        auto* fresh = static_cast<std::uint8_t*>(
+            ::VirtualAlloc(nullptr, leaf_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!fresh) return false;
+        std::uint8_t* expected = nullptr;
+        if (!leaf.compare_exchange_strong(expected, fresh, std::memory_order_acq_rel))
+            ::VirtualFree(fresh, 0, MEM_RELEASE);
+    }
+    return true;
+}
+
+XBUFFER_DETAIL_INLINE const std::uint8_t* OwnerMap::entry_address(std::uintptr_t address) noexcept {
+    const auto i = index(address);
+    const auto* leaf = owner_leaves[i / leaf_size].load(std::memory_order_acquire);
+    return leaf ? leaf + i % leaf_size : nullptr;
+}
+
+XBUFFER_DETAIL_INLINE std::uint8_t OwnerMap::entry(std::uintptr_t address) noexcept {
+    const auto* e = entry_address(address);
+    return e ? load(*e) : std::uint8_t(0);
+}
+#elif defined(_WIN32) || defined(XBUFFER_OWNER_MAP_SHARED)
 // A PE image stores zero-initialized COMDAT data in the file (MinGW GCC: a
 // 64 MiB executable), so on Windows the table is committed at the first
 // registration; while null no region exists. Set once; a thread holding a head
@@ -279,6 +321,14 @@ inline void owner_map_no_huge_pages(std::uint8_t* table) noexcept {
 
 inline void OwnerMap::set(const void* begin, std::size_t bytes, std::uint8_t value) noexcept {
     if (bytes == 0) return;
+    const auto a = reinterpret_cast<std::uintptr_t>(begin);
+#if defined(_WIN64)
+    // Both publication and removal refer to a fully prepared range.
+    for (std::size_t i = index(a), last = index(a + bytes - 1); ; ++i) {
+        store(owner_leaves[i / leaf_size].load(std::memory_order_relaxed)[i % leaf_size], value);
+        if (i == last) break;
+    }
+#else
 #if defined(_WIN32) || defined(XBUFFER_OWNER_MAP_SHARED)
     std::uint8_t* const table = owner_map_table.load(std::memory_order_acquire);
     if (!table) return;  // entry 0 before any registration: nothing to clear
@@ -288,11 +338,11 @@ inline void OwnerMap::set(const void* begin, std::size_t bytes, std::uint8_t val
 #if defined(__linux__) && defined(MADV_NOHUGEPAGE)
     owner_map_no_huge_pages(table);
 #endif
-    const auto a = reinterpret_cast<std::uintptr_t>(begin);
     for (std::size_t i = index(a), last = index(a + bytes - 1); ; ++i) {
         store(table[i], value);
         if (i == last) break;
     }
+#endif
 }
 
 struct SlotGeometry {
@@ -582,7 +632,14 @@ private:
             if (!OwnerMap::ready()) return nullptr;
             char* chunk = map_chunk();
             if (!chunk) return nullptr;
-            if (!OwnerMap::reachable(chunk, SlotGeometry::chunk_bytes)) return nullptr;
+            if (!OwnerMap::prepare(chunk, SlotGeometry::chunk_bytes)) {
+#if defined(_WIN32)
+                ::VirtualFree(chunk, 0, MEM_RELEASE);
+#else
+                ::munmap(chunk, SlotGeometry::chunk_bytes);
+#endif
+                return nullptr;
+            }
             OwnerMap::set(chunk, SlotGeometry::chunk_bytes, static_cast<std::uint8_t>(
                 OwnerMap::slot_bit | (SlotGeometry::min_shift + cls)));
             state.carve[cls] = chunk;

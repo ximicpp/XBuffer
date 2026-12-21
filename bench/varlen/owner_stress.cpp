@@ -16,7 +16,54 @@ XBUFFER_RECORD(Small, id, name, nums)
 XBUFFER_REGISTER_SCHEMA_NAME(Small, "sample.g15.Small")
 using B = XBuffer<Small>;
 #define NEED(x) do { if (!(x)) { std::fprintf(stderr, "line %d %s\n", __LINE__, #x); std::abort(); } } while (0)
+
+// One thread owns each buffer. Different threads concurrently return
+// neighbours of the same page after its allocating thread has exited.
+static void page_handoff() {
+    constexpr unsigned workers = 8;
+    using Map = detail::OwnerMap;
+    for (const auto bound : {960u, 1984u, 4032u}) {
+        for (const auto n : {1u, 3u, 132u, 2047u, 4096u, 4101u}) {
+            std::vector<B> a;
+            std::vector<const char*> addresses;
+            std::thread producer([&] {
+                a.reserve(n);
+                for (unsigned i = 0; i < n; ++i) {
+                    auto& b = a.emplace_back(B::create(128, stable(bound)));
+                    b.root().id() = i + 1;
+                    NEED(b.root().name().assign(std::string(311, char('a' + i % 26))));
+                    addresses.push_back(b.raw().data());
+                }
+            });
+            producer.join();
+            std::vector<std::thread> releases;
+            for (unsigned j = 0; j < workers; ++j) {
+                releases.emplace_back([&, j] {
+                    for (unsigned i = j; i < n; i += workers) {
+                        auto b = std::move(a[i]);
+                        auto* p = b.raw().data();
+                        NEED(p == addresses[i] && Map::payload_of(p) == p &&
+                             b.root().id().get() == i + 1 && b.plain_root().name.view()[310] == char('a' + i % 26));
+                        auto stale = b.root();
+                        if (i % 19 == 7) {
+                            NEED(b.set_maximum_capacity(8192) && !stale.valid() && b.root().id().get() == i + 1);
+                        } else {
+                            NEED(b.root().nums().push_back(i));
+                        }
+                        if ((i / workers) % 29 == 0) trim_stable_cache();
+                    }
+                });
+            }
+            for (auto& t : releases) t.join();
+            for (auto* p : addresses) NEED(Map::payload_of(p) == nullptr);
+            NEED(!detail::StableCache::allocated.load());
+        }
+    }
+    std::puts("handoff 18 waves passed");
+}
+
 int main() {
+    page_handoff();
     constexpr unsigned count = 8;
     XBufferPool pool({32, 256u << 20, 1u << 20, 4, 256u << 20});
     std::atomic<unsigned> raised{}, injected{};

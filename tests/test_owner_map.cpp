@@ -191,6 +191,21 @@ void heads_outside() {
 } // namespace
 
 int main() {
+#if defined(_WIN64)
+    // Synthetic addresses above the Windows user range. No dereference.
+    constexpr auto split = std::uintptr_t(1) << 47;
+    constexpr auto span = OwnerMap::granule_bytes;
+    const auto* begin = reinterpret_cast<void*>(split - span);
+    need(!OwnerMap::prepare(begin, 0) && !OwnerMap::prepare(begin, split + span + 1),
+         "invalid sparse registration");
+    need(!OwnerMap::entry(split) && OwnerMap::prepare(begin, 2 * span), "sparse preparation");
+    OwnerMap::set(begin, 2 * span, OwnerMap::slot_bit | 12);
+    need(OwnerMap::entry(split - 1) == (OwnerMap::slot_bit | 12) &&
+         OwnerMap::entry(split) == OwnerMap::entry(split - 1) &&
+         !OwnerMap::entry(split + span), "sparse boundary");
+    OwnerMap::set(begin, 2 * span, 0);
+    need(!OwnerMap::entry(split - 1) && !OwnerMap::entry(split), "sparse clear");
+#endif
     vm_payload();
     vm_power_of_two_maximum();
     slot_payloads();
