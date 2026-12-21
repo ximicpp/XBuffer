@@ -11,7 +11,7 @@ from mass import COLUMNS, HERE, MODES, digest, pin
 
 TAGS = ("g14", "g15", "g16")
 CASES = [(n, 0) for n in (64, 2048, 16384, 65536, 131072)] + [
-    (65536, limit) for limit in (960, 1984, 4032, 4033)] + [(131072, 960)]
+    (65536, limit) for limit in (256, 960, 1984, 4032, 4033)] + [(131072, 960)]
 FIELDS = dict(COLUMNS, work="cycle write_check_ns total_ns")
 ORDERS = list(permutations(TAGS))
 
@@ -56,14 +56,18 @@ def measure(build, out, cpu):
                             if r[1] == "live":
                                 width = 4096
                                 if tag == "g16" and 0 < limit <= 4032:
-                                    width = 1024 if limit <= 960 else 2048 if limit <= 1984 else 4096
+                                    width = 1 << (limit + 63).bit_length()
                                 # A partially retained page after cache saturation
                                 # can keep its region header and unissued tail.
                                 if width < 4096 and n > 65536 and int(r[0]):
                                     assert n * width <= int(r[5]) <= int(r[4])
                                 else:
                                     assert int(r[5]) == n * width, (tag, n, limit, r)
-                                if not limit or limit > 4032 or tag == "g15":
+                                if tag == "g16" and not limit and n > 65536 and int(r[0]):
+                                    # Saturation can strand partial groups across cycles.
+                                    slack = int(r[4]) - (n << 22)
+                                    assert not slack % (1 << 22) and 0 <= slack <= int(r[0]) * (16 << 22)
+                                elif not limit or limit > 4032 or tag == "g15":
                                     assert int(r[4]) == n << 22
                             if r[1] == "trim":
                                 assert int(r[4]) == int(r[9]) == 0

@@ -368,7 +368,7 @@ if (!player.root().name().append(fragment)) {
 ```
 
 On this branch, typed `create()`, `create(initial)`, `load(wire)` and their
-`try_` forms default to Stable. A new default mapping takes 4 MiB of
+`try_` forms default to Stable. A default owner has a 4 MiB range of
 virtual address space including a 64-byte host prefix. The upper bound
 on the payload, including arena metadata, is 4,194,240 bytes. A fresh
 no-argument creation opens one system page (4,032 payload bytes on a
@@ -401,10 +401,22 @@ remain fixed and each header and payload belongs to one owner.
 
 | Maximum payload in bytes | Address space per owner including prefix | Owners per page |
 |---|---:|---:|
-| Up to 960 | 1 KiB | 4 |
+| Up to 192 | 256 B | 16 |
+| 193 to 448 | 512 B | 8 |
+| 449 to 960 | 1 KiB | 4 |
 | 961 to 1,984 | 2 KiB | 2 |
 | 1,985 to 4,032 | 4 KiB | 1 |
-| 4,033 to 4,194,240 including the usual default | 4 MiB | One independent reservation per owner |
+| 4,033 to 4,194,240 including the usual default | 4 MiB | 1 owner per initial page |
+
+With the standard maximum of 4,194,240 bytes on Windows x64, a thread
+that misses the cache 32 times for this maximum without returning an
+owner can reserve 16 adjacent 4 MiB ranges at once. Issuing a range opens
+only its own initial pages. Growth cannot cross into a neighbour.
+Reservations that cannot be made as a group can still succeed individually.
+A partly used group can retain up to 60 MiB of unused virtual space.
+When live objects become scattered, a single survivor can pin a 64 MiB
+reservation even after trim. Other members' pages can be decommitted
+independently. The last release returns the entire reservation.
 
 This is an allocation optimization. The same growth, failure and reference
 rules apply. A shared page provides no guard between neighbours. Use a
@@ -430,9 +442,9 @@ Concurrent small owners can reuse extra single-granule mappings with
 at most 64 KiB open each. On a 64-bit build all threads in the same
 library image share the extra cache budget. A batch holds at most 128
 owners and 512 KiB of enabled storage including headers. A batch of
-1 or 2 KiB slices costs 128 or 256 KiB respectively, other batches cost
-512 KiB even when partially filled. The budget allows 512 full-size
-batches or up to 2,048 batches of 1 KiB slices.
+slices up to 1 KiB costs 128 KiB. A batch of 2 KiB slices costs 256 KiB.
+Other batches cost 512 KiB even when partially filled. The budget allows
+512 full-size batches or up to 2,048 batches of slices up to 1 KiB.
 The additional limits are 256 GiB of mappings and 256 MiB of enabled
 storage charged to cached owners. OS page tables, owner objects, partially
 occupied regions and cache bookkeeping cost extra. The extra
@@ -442,13 +454,14 @@ After a burst, 1,024 consecutive hits on the hot entry retire one spare.
 There is no timer. To release the current thread's idle mappings immediately,
 call `trim_stable_cache()` on that thread. `stable_cache_stats()` reports
 the local idle counts, mapped bytes, enabled payload bytes (add 64 per
-owner for charged bytes), hits and misses. For shared pages, `mapped_bytes()`
-and cache statistics count each owner's slice. The OS keeps a page until
+owner for charged bytes), hits and misses. For shared reservations, `mapped_bytes()`
+and cache statistics count each owner's range, excluding unissued or
+retired ranges. For subpage slices, the OS keeps a page until
 its last slice is released and the first page until the last owner of a
 region and its allocation cursor are gone. Each allocating thread may have
 one unfinished region per width, opening up to 32 pages at a time. Trimming
 also returns unissued capacity. Live peers and other threads' caches can
-keep regions alive. See the [Windows measurements](../bench/varlen/G16.md).
+keep regions alive. See the [Windows measurements](../bench/varlen/G16_BATCH.md).
 Disable caching with
 `XBUFFER_THREAD_CACHES=0` or supply a bounded `XBufferPool` for cross-thread
 reuse. See [the comparison](../bench/varlen/G15.md).

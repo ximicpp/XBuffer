@@ -296,7 +296,9 @@ targets of the C++20 build, Clang against the release's sysroot) but has not run
   See the [lifetime rules](USER_GUIDE.md#35-choosing-an-access-method).
 - Windows x64 can share pages among Stable owners with a maximum up to
   4,032 bytes on 4 KiB systems with thread caches. They remain VM-backed.
-  See [G16 accounting and limits](../bench/varlen/G16.md).
+  Sustained demand at the standard 4 MiB total size can share a reservation
+  across 16 owners. Each retains its own fixed range and page commitments.
+  See [G16 accounting and limits](../bench/varlen/G16_BATCH.md).
 - `reserved_bytes()` and `accessible_bytes()` count reserved and enabled
   payload capacity respectively. Shared mappings charge the owner's
   slice, excluding its header. Logical shrink retains enabled pages. `reclaim_tail_pages()`

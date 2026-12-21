@@ -1,5 +1,9 @@
 # Variable-length field growth
 
+[G16 grouped reservations](G16_BATCH.md) compares the revised default
+and subpage limits down to 192 bytes. It includes OS allocation counts
+and the address-space cost of sparse survivors.
+
 [G16 many live owners](G16.md) isolates Windows page costs, index
 initialization, thread-cache saturation and scattered release. Compare
 the default mapping and known small limits separately.
