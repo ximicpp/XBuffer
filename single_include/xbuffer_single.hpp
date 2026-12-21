@@ -4189,7 +4189,8 @@ struct StableCache {
     inline static Batch* offered = nullptr;
     bool published = false;
 
-    void offer_surplus() noexcept {
+    // Keep the infrequent exchange out of the batch allocation path.
+    XBUFFER_DETAIL_NOINLINE void offer_surplus() noexcept {
         if (returns < hits + misses + per_batch) return;
         std::lock_guard<std::mutex> lock(exchange_lock);
         if (offered && offered->maximum != top->maximum) return;
@@ -4297,7 +4298,9 @@ struct StableCache {
                                     static_cast<std::uint32_t>(block.zero_from_)};
         block.base_ = nullptr;
     }
-    XBUFFER_DETAIL_NOINLINE void take_spare(VirtualMemoryStorage& dst) noexcept {
+    // Keep the lookahead and the take in the caller on MSVC. A separate
+    // call made repeated acquisition sensitive to relative code placement.
+    XBUFFER_DETAIL_INLINE_MSVC void take_spare(VirtualMemoryStorage& dst) noexcept {
         auto& batch = *top;
         // The host-owner word is a live null pointer in this thread's
         // idle storage. Touching it starts address translation ahead of
