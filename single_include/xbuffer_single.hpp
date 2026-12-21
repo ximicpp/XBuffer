@@ -2426,6 +2426,21 @@ struct OwnerMap {
     static char* same_payload(const void* a, const void* b) noexcept;
     // Sets (or with entry 0 clears) the entries of [begin, begin + bytes).
     static void set(const void* begin, std::size_t bytes, std::uint8_t value) noexcept;
+#if defined(_WIN64)
+    // Called only after checking the entire span is reachable. Look at
+    // the last byte because a full-size payload can spill into a new
+    // leaf once the host header is included.
+    static std::uintptr_t reuse_hint(
+        std::uintptr_t address, std::size_t bytes, std::size_t alignment) noexcept {
+        constexpr auto coverage = granule_bytes * leaf_size;
+        if (address <= coverage || alignment > coverage || entry_address(address + bytes - 1)) return 0;
+        // Probe the start of the last indexed range once. If occupied,
+        // the caller can still try the aligned successor before asking
+        // the OS for another address. A hint never grants ownership.
+        const auto old = (address - 1) & ~(coverage - 1);
+        return entry_address(old) ? old : 0;
+    }
+#endif
     static bool reachable(const void* begin, std::size_t bytes) noexcept {
         const auto a = reinterpret_cast<std::uintptr_t>(begin);
         // #if, not if constexpr: MSVC compiles the discarded branch of a
@@ -3837,8 +3852,14 @@ private:
     static char* reserve_region(std::size_t span, std::size_t align) noexcept {
         static thread_local std::uintptr_t next;
         char* p = nullptr;
-        if (next && !(next & (align - 1)) && OwnerMap::reachable(reinterpret_cast<void*>(next), span))
-            p = static_cast<char*>(::VirtualAlloc(reinterpret_cast<void*>(next), span, MEM_RESERVE, PAGE_NOACCESS));
+        if (next && !(next & (align - 1)) && OwnerMap::reachable(reinterpret_cast<void*>(next), span)) {
+#if defined(_WIN64)
+            if (const auto old = OwnerMap::reuse_hint(next, span, align))
+                p = static_cast<char*>(::VirtualAlloc(reinterpret_cast<void*>(old), span, MEM_RESERVE, PAGE_NOACCESS));
+#endif
+            if (!p)
+                p = static_cast<char*>(::VirtualAlloc(reinterpret_cast<void*>(next), span, MEM_RESERVE, PAGE_NOACCESS));
+        }
         if (!p) p = static_cast<char*>(reserve_aligned_windows(span, align, MEM_RESERVE, PAGE_NOACCESS));
         if (p) next = (reinterpret_cast<std::uintptr_t>(p) + span + align - 1) & ~(align - 1);
         return p;
@@ -4216,22 +4237,23 @@ struct StableCache {
         block.base_ = nullptr;
     }
     XBUFFER_DETAIL_NOINLINE void take_spare(VirtualMemoryStorage& dst) noexcept {
+        auto& batch = *top;
         // The host-owner word is a live null pointer in this thread's
         // idle storage. Touching it starts address translation ahead of
         // reuse. No speculative access outside the cache or into user data.
-        if (top->used >= 17) {
-            auto* next = top->blocks[top->used - 17].base;
+        if (batch.used >= 17) {
+            auto* next = batch.blocks[batch.used - 17].base;
             (void)*reinterpret_cast<void* const volatile*>(next - sizeof(void*));
         }
         // Revisit halfway through the lookahead, after the translation
         // has had time to arrive. Only hint the first payload cache line.
-        if (top->used >= 9) {
-            auto* next = top->blocks[top->used - 9].base;
+        if (batch.used >= 9) {
+            auto* next = batch.blocks[batch.used - 9].base;
             (void)*reinterpret_cast<void* const volatile*>(next - sizeof(void*));
             XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next, 1);
         }
-        top->take(dst);
-        if (!top->used && (top->previous || count)) pop();
+        batch.take(dst);
+        if (!batch.used && (batch.previous || count)) pop();
     }
 
     // Check on the first return into an empty hot entry. A fully drained

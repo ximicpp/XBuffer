@@ -1234,6 +1234,47 @@ void stable_mixed_limits() {
 #endif
 }
 
+void stable_occupied_hint() {
+#if defined(_WIN64)
+    using Map = xo::detail::OwnerMap;
+    constexpr auto span = 2 * Map::granule_bytes;
+    const auto cap = xo::stable(span - 64);
+    xo::trim_stable_cache();
+    auto first = Buffer::create(256, cap);
+    // Choose the next unindexed boundary regardless of address layout.
+    constexpr auto extent = Map::granule_bytes * Map::leaf_size;
+    constexpr auto maximum = std::size_t(64) << 20;
+    auto boundary = (reinterpret_cast<std::uintptr_t>(first.raw().data()) & ~(extent - 1)) + extent;
+    while (Map::entry_address(boundary)) boundary += extent;
+    const auto start = boundary - maximum;
+    need(!Map::reuse_hint(start, maximum, maximum) &&
+         Map::reuse_hint(start, maximum + Map::granule_bytes, maximum) == boundary - extent &&
+         Map::reuse_hint(boundary, span, span) == boundary - extent &&
+         !Map::reuse_hint(boundary, span, extent * 2), "hint: spanning index leaf");
+    auto root = first.root();
+    root.gold() = 71;
+    // Occupy the aligned successor with an unrelated reservation.
+    // The OS may already have placed something else there.
+    const auto address = reinterpret_cast<std::uintptr_t>(first.raw().data()) - 64 + span;
+    auto* guard = ::VirtualAlloc(reinterpret_cast<void*>(address), 4096,
+                                MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (guard) *static_cast<volatile unsigned char*>(guard) = 0x37;
+    {
+        auto second = Buffer::create(256, cap);
+        second.root().gold() = 84;
+        need(!Map::same_payload(first.raw().data(), second.raw().data()) &&
+             root.gold().get() == 71 && second.root().gold().get() == 84, "hint: independent owners");
+    }
+    xo::trim_stable_cache();
+    need(root.valid() && root.gold().get() == 71, "hint: first still live");
+    if (guard) {
+        need(*static_cast<volatile unsigned char*>(guard) == 0x37 && !Map::payload_of(guard),
+             "hint: unrelated page unchanged");
+        need(::VirtualFree(guard, 0, MEM_RELEASE) != 0, "hint: release unrelated page");
+    }
+#endif
+}
+
 void stable_group_limits() {
 #if defined(_WIN64) && XBUFFER_THREAD_CACHES
     using Map = xo::detail::OwnerMap;
@@ -1768,6 +1809,7 @@ int main() {
     default_owners();
     stable_after_peak();
     stable_mixed_limits();
+    stable_occupied_hint();
     stable_group_limits();
     stable_page_limits();
     stable_interleaved();
