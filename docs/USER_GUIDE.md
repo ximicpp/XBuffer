@@ -497,8 +497,17 @@ ranges start with one page and enable additional pages as needed. Trimming
 also returns unissued capacity. Live peers and other threads' caches can
 keep regions alive. See the [Windows measurements](../bench/varlen/G16_CACHE.md).
 Disable thread caching with `XBUFFER_THREAD_CACHES=0`. A bounded
-`XBufferPool` bypasses the thread cache and the batch exchange.
+`XBufferPool` bypasses the mapping cache and the batch exchange.
 See [the comparison](../bench/varlen/G15.md).
+
+Safe proxies also use a separate process-wide pool of 64-byte control
+blocks. A thread takes one on its first request. On repeated misses it
+can take up to 64 together. Each thread holds at most 4 KiB of free
+controls when thread caching is enabled. Thread exit and
+`trim_stable_cache()` return those controls to the shared list. The
+pool keeps the slabs alive so stale proxies can still test their
+version. Mapping statistics exclude this metadata, and trimming does
+not release its high-water allocation to the OS.
 
 ### Storage limits and references
 

@@ -1858,7 +1858,10 @@ namespace xbuffer {
     // (xbuffer_slot_storage.hpp).
     inline void trim_slot_storage() noexcept { XBufferCore::trim_slot_storage(); }
     inline XSlotStorageStats slot_storage_stats() noexcept { return XBufferCore::slot_storage_stats(); }
-    inline void trim_stable_cache() noexcept { detail::StableCache::clear(); }
+    inline void trim_stable_cache() noexcept {
+        detail::StableCache::clear();
+        detail::XCtlPool::trim();
+    }
     inline XBufferPool::Stats stable_cache_stats() noexcept { return detail::StableCache::stats(); }
 
     // XBuffer<T>: the buffer of one root type, the one public buffer class

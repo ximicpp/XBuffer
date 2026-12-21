@@ -1179,6 +1179,31 @@ struct StableCache {
         allocated.fetch_sub(cost, std::memory_order_relaxed);
         return false;
     }
+    XBUFFER_DETAIL_INLINE_MSVC void store(VirtualMemoryStorage& block, std::size_t bytes) noexcept {
+        top->bytes += bytes;
+        top->blocks[top->used++] = {block.base_, static_cast<std::uint32_t>(block.accessible_bytes_),
+                                    static_cast<std::uint32_t>(block.zero_from_)};
+        block.base_ = nullptr;
+    }
+    // For repeated returns with the same geometry, push the hot mapping
+    // and replace it with the incoming one. Only these three fields vary,
+    // exactly as in Batch::take. Both logical lengths are already zero.
+    XBUFFER_DETAIL_INLINE_MSVC bool rotate_spare(VirtualMemoryStorage& owner) noexcept {
+        auto& block = idle;
+        auto* p = top;
+        if (!p || !p->used || p->used == per_batch || p->maximum != block.maximum_capacity() ||
+            p->mapped != block.mapped_bytes()) return false;
+        const auto bytes = block.accessible_bytes() + VirtualMemoryStorage::host_header;
+        if (bytes > 65536 || p->bytes + bytes > byte_budget) return false;
+        if (owner.maximum_capacity() != block.maximum_capacity() ||
+            owner.mapped_bytes() != block.mapped_bytes()) return false;
+        store(block, bytes);
+        block.base_ = owner.base_;
+        block.accessible_bytes_ = owner.accessible_bytes_;
+        block.zero_from_ = owner.zero_from_;
+        owner.base_ = nullptr;
+        return true;
+    }
     XBUFFER_DETAIL_NOINLINE void save_spare(std::size_t incoming) noexcept {
         auto& block = idle;
         const auto bytes = block.accessible_bytes() + VirtualMemoryStorage::host_header;
@@ -1202,10 +1227,7 @@ struct StableCache {
             top->page = block.page_size_;
             top->granularity = block.reservation_granularity_;
         }
-        top->bytes += bytes;
-        top->blocks[top->used++] = {block.base_, static_cast<std::uint32_t>(block.accessible_bytes_),
-                                    static_cast<std::uint32_t>(block.zero_from_)};
-        block.base_ = nullptr;
+        store(block, bytes);
     }
     // Keep the lookahead and the take in the caller on MSVC. A separate
     // call made repeated acquisition sensitive to relative code placement.
@@ -1315,14 +1337,16 @@ struct StableCache {
             ? owner.maximum_capacity() : 0;
         const std::size_t budget = large && cache.last_large == large ? 1024 * 1024 : 65536;
         cache.last_large = large;
-        owner.resize_logical(0);
+        owner.logical_bytes_ = 0;
         owner.set_host_owner(nullptr);
         const auto keep = (std::max)(owner.page_size(), budget) - VirtualMemoryStorage::host_header;
         if (owner.accessible_bytes() > keep && !owner.reclaim_after(keep).complete()) return;
-        if (cache.idle.data())
+        if (cache.idle.data()) {
+            if (cache.rotate_spare(owner)) return;
             cache.save_spare(owner.maximum_capacity());
-        else if (cache.hits - cache.hits_at_review >= 1024)
+        } else if (cache.hits - cache.hits_at_review >= 1024) {
             cache.retire_one();
+        }
         // The pool guard above also excludes a shared handle on return.
         owner.swap_storage(cache.idle);
     }

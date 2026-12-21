@@ -4270,6 +4270,31 @@ struct StableCache {
         allocated.fetch_sub(cost, std::memory_order_relaxed);
         return false;
     }
+    XBUFFER_DETAIL_INLINE_MSVC void store(VirtualMemoryStorage& block, std::size_t bytes) noexcept {
+        top->bytes += bytes;
+        top->blocks[top->used++] = {block.base_, static_cast<std::uint32_t>(block.accessible_bytes_),
+                                    static_cast<std::uint32_t>(block.zero_from_)};
+        block.base_ = nullptr;
+    }
+    // For repeated returns with the same geometry, push the hot mapping
+    // and replace it with the incoming one. Only these three fields vary,
+    // exactly as in Batch::take. Both logical lengths are already zero.
+    XBUFFER_DETAIL_INLINE_MSVC bool rotate_spare(VirtualMemoryStorage& owner) noexcept {
+        auto& block = idle;
+        auto* p = top;
+        if (!p || !p->used || p->used == per_batch || p->maximum != block.maximum_capacity() ||
+            p->mapped != block.mapped_bytes()) return false;
+        const auto bytes = block.accessible_bytes() + VirtualMemoryStorage::host_header;
+        if (bytes > 65536 || p->bytes + bytes > byte_budget) return false;
+        if (owner.maximum_capacity() != block.maximum_capacity() ||
+            owner.mapped_bytes() != block.mapped_bytes()) return false;
+        store(block, bytes);
+        block.base_ = owner.base_;
+        block.accessible_bytes_ = owner.accessible_bytes_;
+        block.zero_from_ = owner.zero_from_;
+        owner.base_ = nullptr;
+        return true;
+    }
     XBUFFER_DETAIL_NOINLINE void save_spare(std::size_t incoming) noexcept {
         auto& block = idle;
         const auto bytes = block.accessible_bytes() + VirtualMemoryStorage::host_header;
@@ -4293,10 +4318,7 @@ struct StableCache {
             top->page = block.page_size_;
             top->granularity = block.reservation_granularity_;
         }
-        top->bytes += bytes;
-        top->blocks[top->used++] = {block.base_, static_cast<std::uint32_t>(block.accessible_bytes_),
-                                    static_cast<std::uint32_t>(block.zero_from_)};
-        block.base_ = nullptr;
+        store(block, bytes);
     }
     // Keep the lookahead and the take in the caller on MSVC. A separate
     // call made repeated acquisition sensitive to relative code placement.
@@ -4406,14 +4428,16 @@ struct StableCache {
             ? owner.maximum_capacity() : 0;
         const std::size_t budget = large && cache.last_large == large ? 1024 * 1024 : 65536;
         cache.last_large = large;
-        owner.resize_logical(0);
+        owner.logical_bytes_ = 0;
         owner.set_host_owner(nullptr);
         const auto keep = (std::max)(owner.page_size(), budget) - VirtualMemoryStorage::host_header;
         if (owner.accessible_bytes() > keep && !owner.reclaim_after(keep).complete()) return;
-        if (cache.idle.data())
+        if (cache.idle.data()) {
+            if (cache.rotate_spare(owner)) return;
             cache.save_spare(owner.maximum_capacity());
-        else if (cache.hits - cache.hits_at_review >= 1024)
+        } else if (cache.hits - cache.hits_at_review >= 1024) {
             cache.retire_one();
+        }
         // The pool guard above also excludes a shared handle on return.
         owner.swap_storage(cache.idle);
     }
@@ -4960,13 +4984,14 @@ namespace xbuffer {
         public:
             // A control block for a new lineage: even version, birth = version.
             static XCtl* acquire() {
-                auto& state = global();
-                XCtl* ctl = nullptr;
-                {
-                    std::lock_guard<std::mutex> lock(state.mutex);
-                    if (!state.free) refill(state);
-                    ctl = state.free;
-                    if (ctl) state.free = ctl->next_free;
+                auto* list = local();
+                XCtl* ctl;
+                if (list && list->head) {
+                    ctl = list->head;
+                    list->head = ctl->next_free;
+                    --list->size;
+                } else {
+                    ctl = take(list);
                 }
                 if (!ctl) return nullptr;
                 ctl->next_free = nullptr;
@@ -4986,13 +5011,27 @@ namespace xbuffer {
                 ctl->core = nullptr;
                 ctl->hooks = 0;
                 ctl->settle();
-                auto& state = global();
-                std::lock_guard<std::mutex> lock(state.mutex);
-                ctl->next_free = state.free;
-                state.free = ctl;
+                if (auto* list = local()) {
+                    if (list->size == batch) list->flush();
+                    if (!list->head) list->last = ctl;
+                    ctl->next_free = list->head;
+                    list->head = ctl;
+                    ++list->size;
+                } else {
+                    give(ctl, ctl);
+                }
+            }
+            // Keep storage type-stable. Only ownership of free blocks moves.
+            static void trim() noexcept {
+                if (auto* list = local()) {
+                    list->flush();
+                    list->primed = false;
+                }
             }
 
         private:
+            // At most 4 KiB of free controls per thread.
+            static constexpr unsigned batch = 4096 / sizeof(XCtl);
             struct State {
                 std::mutex mutex;
                 XCtl* free = nullptr;
@@ -5002,17 +5041,76 @@ namespace xbuffer {
                 static State* state = ::new (static_cast<void*>(storage)) State;
                 return *state;
             }
-            // 4 KiB of blocks at a time, never returned.
-            static void refill(State& state) noexcept {
-                constexpr std::size_t count = 4096 / sizeof(XCtl);
-                auto* blocks = static_cast<XCtl*>(
-                    ::operator new(count * sizeof(XCtl), std::align_val_t{alignof(XCtl)}, std::nothrow));
-                if (!blocks) return;
-                for (std::size_t i = 0; i < count; ++i) {
-                    ::new (static_cast<void*>(blocks + i)) XCtl;
-                    blocks[i].next_free = state.free;
-                    state.free = blocks + i;
+            // Late TLS and static destructors must still be able to retire owners.
+            static bool& cache_available() noexcept {
+#if XBUFFER_THREAD_CACHES
+                static thread_local bool active = true;
+#else
+                static bool active = false;
+#endif
+                return active;
+            }
+            struct List {
+                XCtl* head = nullptr;
+                XCtl* last = nullptr;
+                unsigned size = 0;
+                bool primed = false;
+
+                void flush() noexcept {
+                    if (head) give(head, last);
+                    head = nullptr;
+                    size = 0;
                 }
+                ~List() {
+                    cache_available() = false;
+                    flush();
+                }
+            };
+            static List* local() noexcept {
+                if (!cache_available()) return nullptr;
+                static thread_local List list;
+                return &list;
+            }
+
+            static XBUFFER_DETAIL_NOINLINE void give(XCtl* head, XCtl* last) noexcept {
+                auto& state = global();
+                std::lock_guard<std::mutex> lock(state.mutex);
+                last->next_free = state.free;
+                state.free = head;
+            }
+            static XBUFFER_DETAIL_NOINLINE XCtl* take(List* list) {
+                // An isolated root() needs just one block. Batch on repeated misses.
+                const bool bulk = list && std::exchange(list->primed, true);
+                auto& state = global();
+                {
+                    std::lock_guard<std::mutex> lock(state.mutex);
+                    if (auto* ctl = state.free) {
+                        auto* tail = ctl;
+                        if (bulk) {
+                            while (list->size < batch - 1 && tail->next_free) {
+                                ++list->size;
+                                tail = tail->next_free;
+                            }
+                            list->head = ctl->next_free;
+                            list->last = tail;
+                        }
+                        state.free = tail->next_free;
+                        tail->next_free = nullptr;
+                        return ctl;
+                    }
+                }
+                // An allocation handler may acquire and release controls itself.
+                // Drop the lock and leave the local list alone across allocation.
+                // The slab remains live even after its worker exits.
+                auto* blocks = static_cast<XCtl*>(
+                    ::operator new(batch * sizeof(XCtl), std::align_val_t{alignof(XCtl)}, std::nothrow));
+                if (!blocks) return nullptr;
+                for (std::size_t i = 0; i < batch; ++i) {
+                    ::new (static_cast<void*>(blocks + i)) XCtl;
+                    if (i) blocks[i].next_free = blocks + i - 1;
+                }
+                give(blocks + batch - 2, blocks);
+                return blocks + batch - 1;
             }
         };
 
@@ -6342,11 +6440,16 @@ namespace xbuffer {
             return true;
         }
         XBUFFER_DETAIL_NOINLINE void make_ctl() noexcept {
+            detail::XCtl* fresh = nullptr;
             XBUFFER_TRY {
-                ctl_ = detail::XCtlPool::acquire();
-            } XBUFFER_CATCH(...) {
-                ctl_ = nullptr;
+                fresh = detail::XCtlPool::acquire();
+            } XBUFFER_CATCH(...) {}
+            // An allocation handler may have published a block first.
+            if (ctl_) {
+                if (fresh) detail::XCtlPool::release(fresh);
+                return;
             }
+            ctl_ = fresh;
             if (ctl_) {
                 ctl_->core = this;
                 ctl_->base = buffer_.data();
@@ -21288,7 +21391,10 @@ namespace xbuffer {
     // (xbuffer_slot_storage.hpp).
     inline void trim_slot_storage() noexcept { XBufferCore::trim_slot_storage(); }
     inline XSlotStorageStats slot_storage_stats() noexcept { return XBufferCore::slot_storage_stats(); }
-    inline void trim_stable_cache() noexcept { detail::StableCache::clear(); }
+    inline void trim_stable_cache() noexcept {
+        detail::StableCache::clear();
+        detail::XCtlPool::trim();
+    }
     inline XBufferPool::Stats stable_cache_stats() noexcept { return detail::StableCache::stats(); }
 
     // XBuffer<T>: the buffer of one root type, the one public buffer class

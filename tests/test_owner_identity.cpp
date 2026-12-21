@@ -193,6 +193,50 @@ void arm_delete(void* p, void (*fn)() noexcept) {
 }
 void disarm_delete() noexcept { host::delete_address = nullptr; host::delete_callback = nullptr; }
 
+// Run first, before the first control slab. Force an empty-pool failure,
+// then reenter on both a failed and a successful allocation retry.
+void control_allocation_reentry() {
+    static dt::XCtl* inner;
+    static bool reject;
+    std::vector<xo::XUntypedBuffer> owners;
+    owners.reserve(132);
+    auto first = make_buffer();
+    {
+        HandlerScope scope(Action::reenter);
+        host::callback = [] { throw std::bad_alloc(); };
+        host::fail_after = 0;
+        need(!first.control() && host::calls == 1 && first.ok(), "control allocation failure");
+    }
+    for (const bool refuse : {true, false}) {
+        reject = refuse;
+        inner = nullptr;
+        HandlerScope scope(Action::reenter);
+        host::callback = [] {
+            inner = source->control();
+            if (reject) throw std::bad_alloc();
+        };
+        // Hold preceding blocks live until the next slab is requested.
+        for (unsigned i = 0; i < 130 && !host::calls; ++i) {
+            auto& b = owners.emplace_back(make_buffer());
+            source = &b;
+            host::fail_after = 0;
+            auto* outer = b.control();
+            host::fail_after = -1;
+            need(outer && outer->core == &b, "missing control after retry");
+            if (host::calls) {
+                need(inner == outer && inner->base == b.data(), "reentry published two lineages");
+                auto ref = b.ref<OwnerRoot>();
+                need(ref.valid() && ref.name().assign("alive"), "lost reentrant proxy");
+                b = {};
+                need(!ref.valid() && (inner->version & 1) && !inner->core, "unretired inner block");
+            }
+        }
+        need(host::calls == 1, "control refill hook missed");
+    }
+    source = nullptr;
+    need(first.ref<OwnerRoot>().valid(), "control retry after failure");
+}
+
 void hot_lookup_is_nonallocating_and_does_not_change_payload() {
     auto buffer = make_buffer(); auto a = binding(buffer);
     need(owner_of(a) == &buffer, "host page does not name the owner");
@@ -384,6 +428,7 @@ struct LateCheck {
             auto* p=fd::allocate_dynamic_bytes(ref,24,8);std::memset(p,0x17,24);fd::retire_dynamic_bytes(ref,p,24);
             auto loaded=xo::XUntypedBuffer::load_verified<OwnerRoot>(late_owner.save_verified<OwnerRoot>(), policy());
             need(loaded.root<OwnerRoot>().numbers[2]==617, "late global round trip differs");
+            need(loaded.ref<OwnerRoot>().valid(), "late global proxy unavailable");
         } catch (...) { std::abort(); }
     }
 } late_check;
@@ -392,6 +437,7 @@ struct LateCheck {
 int main() {
     struct Group { const char* name; void (*run)(); };
     const Group groups[] = {
+        {"control allocation reentry", control_allocation_reentry},
         {"hot lookup", hot_lookup_is_nonallocating_and_does_not_change_payload},
         {"other owners/registration failures", lookup_ignores_other_owners_and_registration_failures},
         {"transfers/reused base", transfers_and_deterministic_reused_payload_base},
@@ -411,7 +457,7 @@ int main() {
     try {
         late_owner=make_buffer(); late_owner.root<OwnerRoot>().numbers.resize(3, 617u);
         late_armed=true;
-        std::cout << "7 owner identity groups passed; late global destructor armed; Core bytes "
+        std::cout << "8 owner identity groups passed; late global destructor armed; Core bytes "
                   << sizeof(xo::XBufferCore) << "; no timing\n";
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

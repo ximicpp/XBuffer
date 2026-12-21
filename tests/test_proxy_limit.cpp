@@ -1252,6 +1252,60 @@ void stable_keep_local_batch() {
 #endif
 }
 
+void cross_thread_controls() {
+    // Cross several full lists and leave a partial one. All transfers
+    // synchronize through join, including the old proxies.
+    constexpr unsigned n = 193;
+    std::vector<Buffer> owners;
+    owners.reserve(n);
+    std::vector<decltype(std::declval<Buffer&>().root())> old;
+    std::vector<xo::detail::XCtl*> blocks;
+    std::thread([&] {
+        for (unsigned i = 0; i < n; ++i) {
+            auto& b = owners.emplace_back(Buffer::create());
+            old.push_back(b.root());
+            old.back().gold() = i + 1;
+            blocks.push_back(b.raw().control());
+        }
+    }).join();
+    bool late_ok = false;
+    std::thread([&] {
+        // Initialize before the first local pool access, so the callback
+        // uses the fallback after the cache has been destroyed.
+        struct Late {
+            bool* ok;
+            ~Late() {
+                auto* c = xo::detail::XCtlPool::acquire();
+                *ok = c && !(c->version & 1);
+                if (c) xo::detail::XCtlPool::release(c);
+            }
+        };
+        thread_local Late late{&late_ok};
+        (void)late;
+        for (unsigned i = 0; i < n; ++i)
+            need(old[i].gold().get() == i + 1, "controls: synchronized transfer");
+        owners.clear();
+    }).join();
+    need(late_ok, "controls: late TLS release");
+    std::thread([&] {
+        unsigned reused = 0;
+        for (unsigned i = 0; i < n; ++i) {
+            auto& b = owners.emplace_back(Buffer::create());
+            b.root().gold() = i + 500;
+            auto* c = b.raw().control();
+            reused += std::find(blocks.begin(), blocks.end(), c) != blocks.end();
+        }
+        need(reused == n, "controls: thread exit stranded blocks");
+        for (auto& r : old) {
+            need(!r.valid(), "controls: stale root revived");
+            r.gold() = -1;
+        }
+        for (unsigned i = 0; i < n; ++i)
+            need(owners[i].ok() && owners[i].root().gold().get() == i + 500,
+                 "controls: stale write reached another lineage");
+    }).join();
+}
+
 // A producer has no local spares. The thread returning its dirty owners
 // must be able to give it a complete batch without touching live neighbours.
 void stable_cross_thread_batch() {
@@ -1940,6 +1994,7 @@ int main() {
     default_owners();
     stable_after_peak();
     stable_keep_local_batch();
+    cross_thread_controls();
     stable_cross_thread_batch();
     stable_mixed_limits();
     stable_occupied_hint();
