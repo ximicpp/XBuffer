@@ -35,7 +35,13 @@ struct alignas(64) Stats {
 };
 
 int main(int argc, char** argv) {
+#ifdef CONTROL_PROBE
+    check(argc == 7);
+    const U path = std::atoi(argv[6]);
+    check(path <= 2);
+#else
     check(argc == 6);
+#endif
     const U n = std::atoi(argv[1]), workers = std::atoi(argv[2]);
     const U limit = std::atoi(argv[5]);
     const U handoff = std::atoi(argv[3]), cycles = std::atoi(argv[4]);
@@ -105,6 +111,16 @@ int main(int argc, char** argv) {
                     auto& b = data[i];
                     check(b.ok() && !b.plain_root().id && b.plain_root().name.empty());
                     if (limit) check(b.maximum_capacity() == limit);
+#ifdef CONTROL_PROBE
+                    if (path != 2) {
+                        // Same writes, optionally acquiring a control beforehand.
+                        if (path == 1) check(b.root().valid());
+                        auto& r = b.plain_root();
+                        r.id = i + 1;
+                        r.name.assign("alice");
+                        continue;
+                    }
+#endif
                     b.root().id() = i + 1;
                     check(b.root().name().assign("alice"));
 #endif

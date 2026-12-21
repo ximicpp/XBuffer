@@ -8,9 +8,11 @@ import sys
 
 from mass import MODES, digest, pin
 
-if __name__ != "__main__" or len(sys.argv) != 3 or not __debug__:
-    sys.exit("usage: python repeat_density.py MASS_BUILD NEW_DIRECTORY")
-build, out = map(lambda p: Path(p).resolve(), sys.argv[1:])
+slots = sys.argv[3:] == ["--slots"]
+if __name__ != "__main__" or (len(sys.argv) != 3 and not slots) or not __debug__:
+    sys.exit("usage: python repeat_density.py MASS_BUILD NEW_DIRECTORY [--slots]")
+build, out = map(lambda p: Path(p).resolve(), sys.argv[1:3])
+cases = [(0, "g14"), (256, "g14")] if slots else [(0, "g15"), (960, "g14")]
 out.mkdir()
 pin(6)
 for name, sha in json.loads((build / "manifest.json").read_text()).items():
@@ -20,7 +22,7 @@ with (out / "repeat.csv").open("w", newline="") as f:
     w = csv.writer(f, lineterminator="\n")
     w.writerow("limit mode turn order cycle phase baseline baseline_ns g16_ns paired_pct".split())
     for turn in range(12):
-        for cap, old in [(0, "g15"), (960, "g14")]:
+        for cap, old in cases:
             for mode in (MODES if turn % 2 else MODES[::-1]):
                 tags = (old, "g16") if (turn + int(mode == "off")) % 2 else ("g16", old)
                 data = {}
