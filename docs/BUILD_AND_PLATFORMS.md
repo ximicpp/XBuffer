@@ -177,7 +177,7 @@ What 32-bit hosts need to know:
   would interoperate.
 - Floating point: build x86 with SSE2 (`-msse2 -mfpmath=sse`; MSVC x86 uses SSE2 by default; the
   MinGW i686 toolchain file sets it). x87 excess precision changes float results, not bytes.
-- The address space is 4 GiB in all: the defaults for 32-bit targets are a 16 MiB maximum per buffer
+- The address space is 4 GiB in all. Defaults for 32-bit targets are a 4 MiB minus 64 B maximum per buffer
   (`XBUFFER_DEFAULT_MAXIMUM_CAPACITY`) and 4 MiB first steps for relocating storage
   (`XBUFFER_RELOCATE_STEP_BYTES`, then doubling). A larger maximum is a request like any other:
   it fails cleanly (`capacity_exceeded` or `out_of_storage`) when the address space has no room.
@@ -264,35 +264,36 @@ targets of the C++20 build, Clang against the release's sysroot) but has not run
 
 ## Storage and ownership rules
 
-- A strict per-buffer limit is `maximum_capacity(bytes)`. The default is
-  64 MiB (16 MiB on [32-bit hosts](#32-bit-hosts)), or the initial length if
-  larger; the payload ceiling is `0x7ffffff8`.
-- A small buffer takes at least one page where it lives. RSS per small buffer (1,000 bytes of
-  content) on arm64 kernels with 4, 16 and 64 KiB pages: the default 4.2, 8.2 and 8.2 KiB,
+- Typed creation and load default to `stable(4194240)` on all targets, including
+  [32-bit hosts](#32-bit-hosts). Specify a larger limit explicitly.
+  The payload ceiling is `0x7ffffff8`.
+- An independent VM buffer uses at least one page. Historical RSS per small buffer (1,000 bytes of
+  content) on arm64 kernels with 4, 16 and 64 KiB pages was 4.2, 8.2 and 8.2 KiB for the former slot default,
   `relocating()` 4.0, 16.1 and 64.5 KiB, VM storage 4.0, 16.0 and 64.3 KiB. Slot chunks and the
   owner table opt out of transparent huge pages (`MADV_NOHUGEPAGE`); VM storage keeps them, so with
   THP set to `always` a large VM buffer can be resident up to one huge page past its used bytes
   (2 MiB with 4 KiB pages, 32 MiB with 16 KiB pages).
-- Growth defaults to `XGrowPolicy::Explicit`; exhaustion throws `XBadAlloc`.
-  `XGrowPolicy::Automatic` and `XBufferPool` are opt-in. Pool budgets bound idle
+- Default typed growth uses `XGrowPolicy::Stable`. A fresh small owner opens one
+  page. `XBufferPool` is opt-in. Pool budgets bound idle
   cached reservations, not live owners or total process memory.
 - Storage is chosen when a buffer is created (the low-level `storage_kind()` reports it,
   [user guide section 3.4](USER_GUIDE.md#34-storage-vm-pinned-slot-movable-slot)):
-  - **VM** (a reserved virtual-memory range, address fixed for life): with an
+  - **VM** (a reserved virtual-memory range, fixed during ordinary growth) with Stable, an
     `XBufferPool`, with `with_storage(XStorage::Pinned)`, with Automatic growth
     and a maximum above `SLOT_MAX` (256 KiB − 64 B), or when the initial
     size is above `SLOT_MAX`.
-  - **Pinned slot** (a slot of the library slab, address fixed for life): a
+  - **Pinned slot** (a legacy slot fixed during ordinary growth) with a
     maximum of at most `SLOT_MAX`.
-  - **Movable slot**: otherwise, which includes the default (Explicit growth,
-    64 MiB maximum) for small buffers and loads.
+  - **Movable slot** for small legacy Explicit buffers with a larger maximum.
+    `maximum_capacity(bytes)` selects this legacy policy.
 - Addresses stay fixed through Automatic growth, container mutation, save,
   `shrink_to_fit` and `reclaim_tail_pages`. On a movable slot, `grow()` may move
   the payload to a larger slot (or to VM above `SLOT_MAX`, pinned from then on),
   and so may a reload (`XReceiver::reload`) and
   `set_growth_policy(XGrowPolicy::Automatic)`. A move invalidates plain root references,
-  element pointers and borrowed spans; proxies (`root()`) re-resolve. `address_stable()` tells which case applies;
-  use `with_storage(XStorage::Pinned)` for an address that never changes.
+  element pointers and borrowed spans. Proxies (`root()`) re-resolve after a slot move.
+  A successful Stable limit increase invalidates every old handle, including proxies.
+  See the [lifetime rules](USER_GUIDE.md#35-choosing-an-access-method).
 - `reserved_bytes()` counts page-rounded virtual address space (the slot size on
   a slot); `accessible_bytes()` counts enabled pages (the slot capacity on a
   slot), not RSS. Logical shrink retains enabled pages; `reclaim_tail_pages()`

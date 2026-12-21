@@ -277,7 +277,7 @@ public:
     /// the maximum is refused (capacity_exceeded) from a client
     /// (XLink::from_client), and with XCheck::full on any link (also an admit
     /// that XBUFFER_FORCE_FULL_CHECK turns into one): there the maximum is a
-    /// guard. On the trusted links (server_peer, from_server)
+    /// guard. Stable always enforces it. With legacy policies on trusted links (server_peer, from_server)
     /// with XCheck::admit, their default, the sender's content is taken
     /// whatever its size, up to the format limit: the maximum it outgrew
     /// (the destination's, or this receiver's for new storage) is raised to

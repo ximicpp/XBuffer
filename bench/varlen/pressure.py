@@ -51,6 +51,9 @@ def run(d, roots):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--g15"]:
+        SLOTS = ("main", "g14", "g15")
+        del sys.argv[1]
     if not __debug__ or len(sys.argv) != 5:
-        sys.exit("usage: python pressure.py NEW_DIRECTORY MAIN G13 G14")
+        sys.exit("usage: python pressure.py [--g15] NEW_DIRECTORY MAIN PREVIOUS CANDIDATE")
     run(Path(sys.argv[1]).resolve(), [Path(p) for p in sys.argv[2:]])

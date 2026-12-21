@@ -127,9 +127,10 @@ def summarize(path, out):
     with (out / "summary.csv").open("w", newline="") as f, (out / "pairs.csv").open("w", newline="") as g:
         w, raw = [csv.writer(p, lineterminator="\n") for p in (f, g)]
         prefix = "mode suite policy case "
-        w.writerow((prefix + "baseline ref_ns g14_ns paired_pct wins n ref_spread_pct g14_spread_pct "
-                    "pad0_pct pad1_pct pad16_pct pad32_pct g14_million_per_s").split())
-        raw.writerow((prefix + "turn pad order main_ns g13_ns g14_ns").split())
+        candidate = SLOTS[-1]
+        w.writerow((prefix + f"baseline ref_ns {candidate}_ns paired_pct wins n ref_spread_pct {candidate}_spread_pct "
+                    f"pad0_pct pad1_pct pad16_pct pad32_pct {candidate}_million_per_s").split())
+        raw.writerow((prefix + "turn pad order").split() + [t + "_ns" for t in SLOTS])
         for key, samples in sorted(groups.items()):
             policy = key[2]
             assert len(samples) == 24
@@ -138,7 +139,7 @@ def summarize(path, out):
                 assert tuple(sample) == order(policy, turn, fixed.PADS.index(pad))
                 raw.writerow([*key, turn, pad, "-".join(sample), *(sample.get(t, "") for t in SLOTS)])
             for tag in GROUPS[policy][:-1]:
-                a, b = [[v[t] for v in samples.values()] for t in (tag, "g14")]
+                a, b = [[v[t] for v in samples.values()] for t in (tag, candidate)]
                 ratios = [100 * (y / x - 1) for x, y in zip(a, b, strict=True)]
 
                 def placements(v):
@@ -163,7 +164,11 @@ if __name__ == "__main__":
     action.add_argument("--replay", type=Path)
     parser.add_argument("--ms", type=int, default=12)
     parser.add_argument("--cpu", type=int, default=6)
+    parser.add_argument("--g15", action="store_true", help="Use main, G14 and G15 roots and labels")
     args = parser.parse_args()
+    if args.g15:
+        SLOTS = ("main", "g14", "g15")
+        GROUPS = {"default": SLOTS, "stable": SLOTS[1:]}
     if not __debug__ or args.ms < 1:
         parser.error("use positive times and enable assertions")
     if args.prepare:

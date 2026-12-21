@@ -1,5 +1,9 @@
 # V2 threat model (2.1.1; "0.3.0-beta.1" in this text means the state since that version)
 
+> The historical 64 MiB default below describes the measured version.
+> This branch uses a 4,194,240-byte default payload limit. See
+> [current deployment guidance](DEPLOYMENT.md#5-capacity-and-resource-limits).
+
 This document describes what XBuffer V2 protects against when receiving an **untrusted wire**, what it
 does not, and what callers must add outside the library. Format details are in
 [WIRE_FORMAT.md](WIRE_FORMAT.md) and integration requirements in [DEPLOYMENT.md](DEPLOYMENT.md). All

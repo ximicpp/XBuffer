@@ -1,0 +1,84 @@
+// Additional stress outside the timed binaries. Each buffer has one
+// owning thread at a time. Threads share the cache budget and an explicit pool.
+#include "xbuffer.hpp"
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <cstdio>
+#include <thread>
+#include <vector>
+#include <string>
+#include <random>
+
+using namespace xbuffer;
+struct Small { unsigned id{}; XString name; XVector<unsigned> nums; };
+XBUFFER_RECORD(Small, id, name, nums)
+XBUFFER_REGISTER_SCHEMA_NAME(Small, "sample.g15.Small")
+using B = XBuffer<Small>;
+#define NEED(x) do { if (!(x)) { std::fprintf(stderr, "line %d %s\n", __LINE__, #x); std::abort(); } } while (0)
+int main() {
+    constexpr unsigned count = 8;
+    XBufferPool pool({32, 256u << 20, 1u << 20, 4, 256u << 20});
+    std::atomic<unsigned> raised{}, injected{};
+    std::vector<std::thread> threads;
+    std::vector<B> handoff;
+    for (unsigned i = 0; i < count; ++i) {
+        auto b = B::create();
+        b.root().id() = i + 1;
+        handoff.emplace_back(std::move(b));
+    }
+    for (unsigned id = 0; id < count; ++id) {
+        threads.emplace_back([&, id, current = std::move(handoff[id])]() mutable {
+            NEED(current.root().id() == id + 1);
+            current = B{};
+            std::mt19937 rng(15 + id);
+            using Op = detail::VmOperation;
+            for (unsigned round = 0; round < 24; ++round) {
+                std::vector<B> v;
+                auto k = 130 + rng() % 250;
+                v.reserve(k);
+                for (unsigned i = 0; i < k; ++i) {
+                    auto b = i % 3 ? B::create() : B::create(256, stable(65536).with_pool(pool));
+                    auto root = b.root();
+                    NEED(!root.id().get() && !root.name().size() && !root.nums().size());
+                    root.id() = i + 1;
+                    const std::string data(32 + rng() % 2048, char('a' + i % 26));
+                    NEED(root.name().assign(data) && root.nums().push_back(i));
+                    const auto* base = b.raw().data();
+                    const auto limit = b.maximum_capacity();
+                    const auto epoch = b.raw().epoch();
+                    if (i % 11 == 0) {
+                        detail::fail_next_vm_operation(i % 2 ? Op::Reserve : Op::Prepare);
+                        NEED(!b.set_maximum_capacity(limit + 1) && b.maximum_capacity() == limit &&
+                             b.raw().data() == base && b.raw().epoch() == epoch && root.valid() &&
+                             root.name().copy() == data && root.nums().get(0) == i);
+                        ++injected;
+                    }
+                    if (i % 13 == 0) {
+                        NEED(b.set_maximum_capacity(limit + 1) && b.maximum_capacity() == limit + 1 &&
+                             !root.valid() && b.root().name().copy() == data && b.root().nums().get(0) == i);
+                        ++raised;
+                    }
+                    v.push_back(std::move(b));
+                }
+                std::shuffle(v.begin(), v.end(), rng);
+                auto stale = v.front().root();
+                for (auto& b : v) NEED(b.root().id().get() == b.root().nums().get(0) + 1);
+                v.clear();
+                auto fresh = B::create();
+                NEED(!stale.valid() && !fresh.root().id().get());
+                if (round % 4 == 0) {
+                    trim_stable_cache();
+                    NEED(!stable_cache_stats().cached_blocks);
+                    pool.clear();
+                }
+            }
+        });
+    }
+    for (auto& t : threads) t.join();
+    NEED(!detail::StableCache::allocated.load() && pool.stats().cached_blocks <= 32);
+    pool.clear();
+    NEED(!pool.stats().cached_blocks);
+    std::printf("threads %u raises %u injected %u batches left %u\n",
+                count, raised.load(), injected.load(), detail::StableCache::allocated.load());
+}

@@ -1,5 +1,5 @@
-// Proxies at the maximum: an operation that would pass the buffer's maximum
-// relayouts the content once and asks for the room again before it records
+// Stable never implicitly repacks. The older Explicit tests ("default"
+// below) relayout once and ask for the room again before recording
 // capacity_exceeded (XBufferCore::relayout_for_room).
 //   - map churn at a 64 KiB maximum through proxies on default, Automatic and
 //     relocating storage: no failure, and the content equals a std::map mirror;

@@ -101,8 +101,8 @@ Toolchains verified for internal-3.1.0 (local platform matrix, internal-3.1.0 RC
   diff. Pins only detect layout changes; version mismatches are still handled per section 2.
 - Platforms: little-endian, 64-bit or 32-bit, with no switch; every one writes the same wire bytes
   ([BUILD_AND_PLATFORMS.md](BUILD_AND_PLATFORMS.md#32-bit-hosts): i386 System V needs
-  `-malign-double`, 32-bit Windows links large-address-aware, 32-bit targets default to a 16 MiB
-  maximum per buffer). Big-endian hosts are an opt-in extension (section 3.1).
+  `-malign-double`, 32-bit Windows links large-address-aware, typed buffers default
+  to a 4 MiB mapping). Big-endian hosts are an opt-in extension (section 3.1).
 
 ### 3.1 A big-endian host in the deployment
 
@@ -147,7 +147,7 @@ Data sent by clients to the server, and any data from the network, is untrusted 
   set `maximum_capacity`** (section 5). Checking the actual wire length is not enough: a sparse wire
   can declare a size close to the payload limit (about 2 GiB) in a few hundred bytes and make the
   receiver reserve that size and validate the whole graph, exhausting resources. Without a limit,
-  the library rejects larger wires before reserving, using the default limit (64 MiB, adjustable with
+  the library rejects larger wires before reserving, using the default limit (4,194,240 B, adjustable with
   `XBUFFER_DEFAULT_MAXIMUM_CAPACITY`), and the error names the declared size and the limit; but the
   default is a fallback, not a budget for each request, so set it explicitly per section 5 when
   receiving untrusted data. The structural safety guarantee (K4) assumes a limit is set.
@@ -287,20 +287,23 @@ another client, which validates it again. There are four rules.
 
 ## 5. Capacity and resource limits
 
-`maximum_capacity` also determines the virtual address space a VM-backed buffer reserves. The default
-is 64 MiB (or the initial length, whichever is larger); the hard payload limit is `0x7ffffff8` (about
-2 GiB), which is not a recommended per-request budget. Small buffers created with Explicit growth
-and initial size at most `SLOT_MAX` (256 KiB - 64 B) use slab slots rather than individual VM
-reservations.
+Typed creation and load use Stable by default. Each live owner reserves a
+4 MiB region, including a 64-byte host prefix. Budget for both live and
+idle mappings. Use `stable(bytes)` for a different maximum. Even a trusted
+receiver cannot raise this limit automatically. An explicit increase with
+`set_maximum_capacity(bytes)` temporarily needs both mappings and, on
+success, invalidates all old handles. The format limit is `0x7ffffff8`.
+The legacy selector `maximum_capacity(bytes)` still allows small owners
+to use slots. See [storage and access](USER_GUIDE.md#fixed-address-with-automatic-growth).
 
 | Scenario | Recommendation | Basis |
 | --- | --- | --- |
 | Server receiving client data | Default `maximum_capacity` of **1 MiB**; check the length before reading a wire and drop it if larger | Client uplink messages are mostly KB-sized; adjust upward to 2x the largest valid business message |
 | Server to server | Set the limit to the largest valid size of that kind of state (one state block can reach hundreds of MB) | Data between servers counts as authenticated, but abnormal data must still not bring down the process |
-| Client receiving or building | Set `maximum_capacity` to what the client needs instead of the 64 MiB default; keep small and many buffers on slots (`<= SLOT_MAX`), and use `relocating(max)` or `XBufferPool` for large long-lived ones. On iOS, Apple's Extended Virtual Addressing capability adds address space; it has not been run on a device by this project yet | Without the entitlement, an iPhone limits one process to ~3.4 GiB of virtual address space, shared with the rest of the app (~50 64 MiB VM buffers if nothing else used any) |
+| Client receiving or building | Size limits for the actual data. Budget one mapping per Stable owner. Consider legacy slots for many tiny buffers when address space is scarce. On iOS, Apple's Extended Virtual Addressing capability adds address space. It has not been run on a device by this project yet | Without the entitlement, the device measured below allowed roughly 3.4 GiB of virtual address space for the entire app |
 
 On an iPhone 15 Pro Max (iOS 26.6.2) **without** Extended Virtual Addressing, one process can
-reserve about 3.4 GiB of address space (~50 buffers of the default 64 MiB VM reservation), and the
+reserve about 3.4 GiB of address space (~50 buffers with a 64 MiB payload limit), and the
 engine, its assets and other libraries use the same budget. The measures that need nothing from Apple
 come first: limits sized to the data, slots for small messages, a pool or `relocating(max)` for large
 long-lived buffers. iOS builds signed with a paid Apple Developer Program team can also add the
@@ -311,7 +314,7 @@ lists it as uncovered). Keep three details in mind when enabling it:
 
 - It expands **virtual address space** (what uncommitted `PROT_NONE` reservations consume), not
   physical RAM: Jetsam still enforces the device's physical memory limit, so call
-  `trim_slot_storage()` / `pool.clear()` on scene transitions or backgrounding.
+  `trim_stable_cache()` on each owning thread, `trim_slot_storage()` or `pool.clear()` as applicable on scene transitions or backgrounding.
 - Check any third-party library in the same process that assumes pointers fit in low address ranges
   (e.g. legacy pointer-tagging runtimes); XBuffer uses 32-bit arena-relative offsets and full 64-bit
   host pointers and is unaffected.

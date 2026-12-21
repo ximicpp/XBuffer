@@ -109,7 +109,7 @@ constexpr std::size_t slot_log2(std::size_t value) noexcept {
 // of a 48-bit address space: 0 no region, else bit 7 set and bits 0..5 k: the region (slot or VM
 // mapping) starts at a 2^k boundary with the 64-byte host header and a payload of at most 2^k
 // bytes. For every payload byte a, a - 64 lies in [region, region + 2^k), so masking finds the
-// region. A VM payload whose maximum is 2^k (the 64 MiB default) ends up to 64 bytes into the next
+// region. A VM payload whose maximum is 2^k (e.g. 64 MiB) ends up to 64 bytes into the next
 // granule, which belongs to the mapping and has the same entry. Slot chunks set their entry once; a
 // VM payload sets its granules' entries while mapped. Entries change only while no head lives in
 // the region, but one granule's entry can be written by two threads (one unmaps, another maps

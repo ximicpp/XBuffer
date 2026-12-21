@@ -16,7 +16,7 @@ struct World { std::uint64_t tick; XVector<Unit> units; XSpare<16> spare{}; };
 XBUFFER_RECORD(World, tick, units, spare)
 XBUFFER_REGISTER_SCHEMA_NAME(World, "game.World")
 
-auto world = XBuffer<World>::create(4096); // 4096 B to start, not a limit: grows (default cap 64 MiB)
+auto world = XBuffer<World>::create(); // Stable, 4 MiB including the 64-byte host prefix
 auto u = world.root().units().emplace_back();   // change in place
 u.id() = 1; u.hp() = 100; u.name() = "Archer";
 std::string wire;
@@ -26,6 +26,17 @@ auto recv = XBuffer<World>::load(wire);    // receiver validates and uses direct
 recv.root().units()[0].hp() = 90;               // still mutable in place, ready to send again
 recv.root().units()[0].name() = "Elite Archer";
 ```
+
+Use `root()` for routine access, `read()` and `edit()` for a batch of native
+accesses within a callback, and `transact()` for rollback. Never retain a
+borrow outside its callback. The advanced `plain_root()` leaves lifetime
+management to the caller. The [access rules](docs/USER_GUIDE.md#35-choosing-an-access-method)
+cover element movement, views, proxies and explicit limit increases.
+
+For a larger maximum use `XBuffer<World>::create(4096, stable((32u << 20) - 64))`
+or explicitly call `set_maximum_capacity(bytes)` outside a borrow or
+transaction. Successful increases invalidate all old handles including
+proxies. Failure preserves them. See the [measurements](bench/varlen/G15.md).
 
 ## Performance
 

@@ -1,5 +1,9 @@
 # Variable-length field growth
 
+[G15 default Stable storage](G15.md) compares the public defaults and the
+same explicitly bounded Stable policy. It includes large batches of small
+owners, memory after release, explicit increases and native access scopes.
+
 This benchmark measures the cost of creating and filling one buffer with proxy writes.
 It also covers repeated edits, verified save/load and publishing deltas. It requires
 the C++20 field-list API. The two executables must use the same benchmark source,

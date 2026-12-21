@@ -132,15 +132,19 @@ is replaced, the proxy is stale (reads give value-initialized results, writes fa
 used as shared ownership across owners. A buffer, with its proxies, baselines and scopes, is used by one
 thread at a time, reads included ([user guide section 3.6](USER_GUIDE.md#36-threads-one-thread-per-buffer)).
 
-The default Explicit growth can throw `XBadAlloc` when the current logical region is too small; Automatic
-is still bounded by the hard limit and OS failures. Library container changes keep the logical content
+Typed buffers now default to Stable. The hard limit and OS failures bound growth.
+Library container changes keep the logical content
 when allocation fails, but capacity and allocator bookkeeping need not roll back; multi-step business
 operations, ordinary record assignment and external construction side effects do not become
 transactions because of this.
 
-The default maximum is 64 MiB, or the initial length if larger. `maximum_capacity()` is the hard limit;
-the old `max_capacity(bytes)` argument is only a reservation hint. `reserved_bytes()` is the page-rounded
-virtual address range; `accessible_bytes()` is the readable/writable pages, not RSS. Logical shrink keeps
+The typed default maximum is 4 MiB minus 64 bytes. For a larger initial length
+or load specify `stable(bytes)`. A successful explicit Stable increase makes
+all existing proxies stale and expires native handles. A failed increase
+preserves them. `maximum_capacity()` reports the hard limit. For VM storage,
+`mapped_bytes()` reports the full mapping. `accessible_bytes()` reports the enabled
+payload bytes. See [the guide](USER_GUIDE.md#fixed-address-with-automatic-growth).
+Logical shrink keeps
 pages already enabled; explicit reclaim can complete partially, so check the returned result. Pool limits
 only bound idle reservations, not live owners or whole-process memory; policies and pools are not
 serialized.

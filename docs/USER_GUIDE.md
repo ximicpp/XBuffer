@@ -288,9 +288,9 @@ buf.edit([](Profile& r) {               // hot loop: plain references inside the
 if (!buf.ok()) { /* buf.error(): reason for the first failure; failures do not throw */ }
 ```
 
-`root()` returns a proxy (`XRef<T>`), not a plain reference (section 3.5); `edit(f)` and `read(f)`
-hand `f` plain references inside a pinned scope, and `plain_root()` is a plain reference for storage
-that never moves.
+`root()` returns a checked proxy (`XRef<T>`, section 3.5). `edit(f)` and `read(f)`
+give `f` plain references inside a pinned scope. With `plain_root()` the caller
+manages the reference lifetime, including local changes and explicit limit increases.
 
 ### Growing strings and nested records
 
@@ -313,7 +313,7 @@ Earlier writes survive a later failure. Use `world.transact(...)` when the whole
 must succeed or roll back. Keep proxies across growth and reacquire plain views after
 a write that can change storage.
 
-For the default policy, a proxy outside a pin scope can reuse space in the current
+For the legacy Explicit policy, a proxy outside a pin scope can reuse space in the current
 slot or in already accessible VM pages. In a slot or fresh VM space, the usual
 step is the smaller of the current logical size and 4 KiB. In a previously used
 VM tail, the step starts at 256 bytes per epoch and doubles up to 4 KiB to limit
@@ -330,7 +330,7 @@ at the arena tail the proxy can charge only the added bytes. A live block follow
 another allocation may require room for a complete replacement. Deep copies and other
 multi-block operations use conservative estimates. See the [growth benchmark](../bench/varlen/README.md).
 
-When a hard limit matters, use the typed buffer's `append_fit` or `assign_fit`
+For legacy movable storage near a hard limit, use the typed buffer's `append_fit` or `assign_fit`
 with an `XString` proxy from that buffer. Use them for the write itself, before
 an ordinary operation has recorded a failure.
 
@@ -352,26 +352,44 @@ Use a transaction for all-or-nothing changes to several fields. On
 `stable(maximum)`, ordinary and fit writes use the same local growth rules. See the
 [capacity and timing comparisons](../bench/varlen/FIT.md).
 
-### Fixed address with automatic growth (experimental)
+### Fixed address with automatic growth
 
 ```cpp
-auto player = XBuffer<Player>::create(256, stable(4 * 1024 * 1024 - 64));
-auto name = player.root().name();
-if (!name.append(fragment)) {
-    // Check player.error(). Decide whether to retry, compact or reject.
+auto player = XBuffer<Player>::create();
+auto big = XBuffer<Player>::create(4096, stable((32u << 20) - 64));
+if (!player.root().name().append(fragment)) {
+    // The failed append has no effect. Only raise when the application permits it.
+    if (player.error() == XErrc::capacity_exceeded &&
+        player.set_maximum_capacity((8u << 20) - 64)) {
+        // Acquire a new proxy. The fragment here belongs to the caller.
+        if (!player.root().name().append(fragment)) { /* handle the failure */ }
+    }
 }
 ```
 
-`stable(maximum)` reserves contiguous VM up front. Growing the buffer
-keeps its base and all unrelated objects in place. The maximum and growth
-policy are fixed for this owner. Use `try_create` to handle a failed
-reservation in either exception mode. A failed proxy allocation reports
-`out_of_storage` on VM failure or `capacity_exceeded` at the limit.
-The latter can mean fragmentation. There is no automatic compaction,
-including for fit writes. After clearing the failure, the caller can
-choose `relayout()` and retry with freshly acquired views. A successful
-relayout that installed a new image invalidates every plain reference
-and view. Proxies re-resolve their paths.
+On this branch, typed `create()`, `create(initial)`, `load(wire)` and their
+`try_` forms default to Stable. A new default mapping takes 4 MiB of
+virtual address space including a 64-byte host prefix. The upper bound
+on the payload, including arena metadata, is 4,194,240 bytes. A fresh
+no-argument creation opens one system page (4,032 payload bytes on a
+4 KiB host). A larger root can require more pages immediately. An idle
+mapping may already have additional pages open. The requested initial
+length is in payload bytes. Thus `create(4096)` needs two 4 KiB pages.
+An initial length above the default maximum requires an explicit limit.
+The build override `XBUFFER_DEFAULT_MAXIMUM_CAPACITY` is a payload count.
+
+Supply `stable(maximum)` for a different maximum at creation or load.
+The mapping rounds up in units of 4 MiB including the prefix, so
+`stable(4u << 20)` requires 8 MiB of address space. Use `try_create`
+to handle a failed reservation in either exception mode. The policy
+stays fixed. Only an explicit increase of the maximum can replace
+the mapping. Ordinary growth keeps the root address and unrelated
+objects in place. A failed proxy allocation reports `out_of_storage`
+on VM failure or `capacity_exceeded` at the limit. The latter can mean
+fragmentation. No write implicitly compacts Stable, including fit writes.
+After clearing an error, the caller can choose `relayout()` and retry.
+When it installs a new image, reacquire all plain references and
+views. Proxies re-resolve their paths.
 
 Each container still owns its own storage. The stable allocator can join
 neighbouring free blocks and extend a string or vector into a free block
@@ -386,28 +404,38 @@ character address happens to match. Reacquire plain references after
 rollback and all handles after replacement, reset or destruction. A
 proxy for an index names the element currently at that index.
 
-For repeated fresh creates with the same maximum, the default stable
-cache keeps one idle mapping per thread. Initial retention is at most
-64 KiB including the host page on a 4 KiB host. Two successive large
-returns with the same maximum raise that bound to 1 MiB until a small
-return. `trim_stable_cache()` releases the current thread's idle mapping.
-`stable_cache_stats()` reports its budgets in use and cumulative hits
-and misses. Disable with `XBUFFER_THREAD_CACHES=0` or supply an explicit
-pool to share mappings across threads. See the
-[design, performance and lifetime tests](../bench/varlen/STABLE.md).
+The cache keeps a hot mapping on the returning thread. It retains up to
+64 KiB initially and up to 1 MiB after two successive large returns
+with the same maximum. A small return restores the initial bound.
+Concurrent small owners can reuse extra single-granule mappings with
+at most 64 KiB open each. On a 64-bit build the extra cache is capped
+at 512 batches across threads in the same library image. A batch holds
+at most 128 mappings and 512 KiB of enabled pages including headers.
+The additional limits are 256 GiB mapped and 256 MiB enabled. OS page
+tables, owner objects and cache bookkeeping cost extra. The extra
+cache is disabled on 32-bit hosts.
+
+After a burst, 1,024 consecutive hits on the hot entry retire one spare.
+There is no timer. To release the current thread's idle mappings immediately,
+call `trim_stable_cache()` on that thread. `stable_cache_stats()` reports
+the local idle counts, mapped bytes, enabled payload bytes (add 64 per
+owner for full pages), hits and misses. Disable caching with
+`XBUFFER_THREAD_CACHES=0` or supply a bounded `XBufferPool` for cross-thread
+reuse. See [the comparison](../bench/varlen/G15.md).
 
 ### Storage limits and references
 
-- The default growth policy is `XGrowPolicy::Explicit`. An operation through a proxy (`root()`),
-  and the entry of `edit(f, expected_growth)`, make the room they need: the payload grows inside
-  its reservation, and a buffer on a movable slot (the default for `create(n)`, section 3.4) moves
-  to a larger slot, past `SLOT_MAX` to VM storage. Only `maximum_capacity` stops them
-  (`capacity_exceeded`, recorded in `ok()` / `error()`). Inside a pin scope (`edit()`, `read()`)
-  and through a plain reference from `plain_root()` an Explicit buffer does not grow: inside the
-  scope the operation has no effect and the buffer records the failure (`out_of_storage`); through
-  `plain_root()` it throws `XBadAlloc`. Choose `XGrowPolicy::Automatic` explicitly when operations
-  on plain references must grow the buffer (VM storage, which never moves). `maximum_capacity` is
-  always a hard limit.
+- The typed default supports automatic growth through checked proxies
+  and plain references. Use `stable(bytes)` to supply a different hard
+  limit. `maximum_capacity(bytes)` still explicitly selects the earlier
+  policy for compatibility with existing slot users. Low-level
+  `XUntypedBuffer` construction and explicit receiver policies keep
+  their own storage rules.
+- In the legacy `XGrowPolicy::Explicit` policy a proxy can request
+  room and a movable slot can change address. Inside a pin scope or
+  through a plain reference, an Explicit owner cannot grow automatically.
+  The pin scope records `out_of_storage`. A plain write throws
+  `XBadAlloc` when exceptions are enabled.
 - One payload is at most 2 GiB - 8 bytes (offsets inside a payload are 32-bit). If
   `maximum_capacity` exceeds it, creating the buffer fails immediately with `XBadAlloc`, error
   code `capacity_exceeded`, and a message stating the limit. Split larger data across several
@@ -519,13 +547,15 @@ child data of other containers never move.
   the result miss.
 
 **Buffer operations affect the whole region.** The epoch is a counter on the buffer object;
-proxies (`XRef`) compare it on access. After the storage or the `XBuffer<T>` object moves, or
+proxies (`XRef`) compare it on access. After legacy storage or the `XBuffer<T>` object moves, or
 `relayout()`, they re-resolve; after the content is replaced (a reload, `reset()`, `clone_into` with
-the buffer as the destination, a key delta) they are stale: take `root()` again (section 3.5).
+the buffer as the destination, a key delta) or a successful Stable limit increase they are stale.
+Take `root()` again (section 3.5).
 
 | Operation | Root and region address | References, spans, iterators into the payload | Epoch |
 | --- | --- | --- | --- |
-| Automatic growth triggered by container operations; explicit `grow()` within current storage | Unchanged (extends within the reservation or slot) | Invalidated only per the table above | Unchanged |
+| Successful Stable `set_maximum_capacity` | May change | All invalidated, including proxies | +1 |
+| Automatic growth triggered by container operations, explicit `grow()` within current storage | Unchanged (extends within the reservation or slot) | Invalidated only per the table above | Unchanged |
 | On a movable slot (section 3.4): a proxy operation or an `edit()` entry that needs more room than the slot has; explicit `grow()` past the slot | Changes: moves to new storage | All invalidated; proxies re-resolve | +1 |
 | `save_verified`, `save_verified_into`, `save_compact` | Unchanged (only shrinks the logical length) | Valid | Unchanged |
 | `XReceiver::reload`, `reset()` | Unchanged (mapping reused); a movable slot that cannot hold the new content switches storage (section 3.4) | All invalidated; proxies are stale (take `root()` again) | +1 |
@@ -573,9 +603,9 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
 
 | Storage | Chosen when | Address |
 | --- | --- | --- |
-| VM (`XStorageKind::Vm`) | Stable, an `XBufferPool`, `with_storage(XStorage::Pinned)`, Automatic above `SLOT_MAX` or initial size above `SLOT_MAX` | Fixed for the whole lifetime |
-| Pinned slot (`PinnedSlot`) | Limit not above `SLOT_MAX` (any growth policy) | Fixed for the whole lifetime |
-| Movable slot (`MovableSlot`) | Everything else: Explicit growth (the default), a larger limit, an initial size that fits a slot | Changes at the points below |
+| VM (`XStorageKind::Vm`) | Stable, an `XBufferPool`, `with_storage(XStorage::Pinned)`, Automatic above `SLOT_MAX` or initial size above `SLOT_MAX` | Fixed during ordinary growth |
+| Pinned slot (`PinnedSlot`) | Non-Stable slot policy with a limit up to `SLOT_MAX` | Fixed during ordinary growth |
+| Movable slot (`MovableSlot`) | Everything else: legacy Explicit growth, a larger limit, an initial size that fits a slot | Changes at the points below |
 | Fitted (`fitted(maximum)`, experimental) | A movable slot that fits the content, whatever the limit; above `SLOT_MAX` a VM reservation of the limit | Changes at the points below, never at `edit()`'s entry |
 
 - `SLOT_MAX` defaults to 256 KiB − 64 B and can be changed at compile time with
@@ -585,7 +615,7 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
 - A movable slot moves at these points, each time to a larger slot (about twice the size; past
   `SLOT_MAX` it moves to VM and is address-stable from then on):
   - a container operation through a proxy (`root()`, field accessors) that needs more room than the
-    slot has. A default `create(4096)` buffer that receives 20,000 `int64` `push_back` calls through
+    slot has. A legacy slot buffer with 4,096 initial bytes that receives 20,000 `int64` `push_back` calls through
     a proxy moves 6 times and ends in VM storage;
   - the entry of `edit(f, expected_growth)` when `expected_growth` bytes do not fit, and the entry of
     `edit(f)` when more than half of the slot is used (the scope cannot move, so it makes room
@@ -601,10 +631,9 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
 - After a move, previously obtained plain references, element pointers and borrowed spans are all
   invalid. Proxies (`root()`) re-resolve; or take `plain_root()` again. A plain reference kept
   across a proxy operation or an `edit()` call on a movable slot can therefore dangle. When
-  `address_stable()` is true the buffer never moves; write `with_storage(XStorage::Pinned)` when you
-  need an address that never changes.
+  `address_stable()` is true ordinary growth keeps the address. Only raise a limit when it is safe to invalidate old handles.
 - Automatic growth, container operations on plain references (`plain_root()`, inside `edit()`),
-  `read()`, `save*`, `shrink_to_fit` and `reset()` never move.
+  `read()`, `shrink_to_fit` and `reset()` keep the base. Stable also keeps the base on send.
 - Do not call `grow()` from a host callback of the same buffer (`new_handler`, the predicate of
   `stable_erase_if`).
 - Released slots stay in the process for the next buffer to reuse (zeroed before being exposed
@@ -623,7 +652,8 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
   receiver's `load` would, from the receiver's `MaximumCapacity` (limit, growth policy, pool,
   storage kind), and a wire or key delta above that limit is refused with `capacity_exceeded`. From
   then on the buffer has its own limit, which later reloads keep.
-- On a trusted link (`from_server`, `server_peer`) with the `admit` check, a reload, load or delta
+- Stable also enforces its limit on trusted links. With legacy policies on a trusted link
+  (`from_server`, `server_peer`) with the `admit` check, a reload, load or delta
   whose content the sender grew past the destination's limit (or the receiver's, for a buffer
   without storage) raises that limit and runs once more: to what the content needs or twice the old
   limit, whichever is larger, up to the payload limit. Only the value changes; the storage is chosen
@@ -632,9 +662,9 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
   and `from_client` keep refusing with `capacity_exceeded` (experimental, feature/txn-update branch).
 
 **Fitted storage (experimental, feature/txn-update branch).** `create(256, fitted(maximum))`
-keeps an object in the slot its content needs, whatever the limit (a default buffer with a limit of
+keeps an object in the slot its content needs, whatever the limit (a legacy slot buffer with a limit of
 at most `SLOT_MAX` takes a pinned slot of the whole limit; above `SLOT_MAX` fitted storage is a
-reservation of the limit, one mapping each). `edit()`'s entry never moves it (a default buffer more
+reservation of the limit, one mapping each). `edit()`'s entry never moves it (a legacy movable buffer more
 than half full moves to a slot twice the size on every `edit()`), and inside the scope it grows in
 place up to the slot's edge; past the edge the operation fails, so give growing changes to proxies
 or a transaction. Proxies, `grow()` and loads move it to the slot that fits, and a relayout that
@@ -642,20 +672,86 @@ leaves it under a quarter full moves it to a smaller one. A pool or `XStorage::P
 `set_growth_policy(XGrowPolicy::Fitted)` switches an existing buffer. Use it for many small objects
 changed by scalar `edit()`s and the occasional growing change: they keep the smallest footprint.
 
-**Changing the limit (experimental).** `set_maximum_capacity(bytes)` makes `bytes` the buffer's
-limit. Storage that cannot reach the new limit by itself (a pinned slot, a VM reservation without
-`Relocating`) moves now, as `grow()` would; fitted storage moves by content. It is refused (nothing
-changes) inside a pin scope, below the storage's current size, past the payload limit and for a
-pooled or Stable buffer. The library never raises a sender's limit by itself: when a proxy operation or a
-transaction fails with `capacity_exceeded`, the business code refuses the change, moves the
-content elsewhere, or raises the limit with this call and runs the change again.
+**Changing the limit.** Use `set_maximum_capacity(bytes)` on Stable only for a
+strict increase up to the format limit, outside pin scopes and transactions.
+A pin scope gets `borrowed`. An attempt in a transaction records `invalid_state`
+and the transaction rolls back. The new mapping is prepared before publication.
+On failure the old data, storage, maximum and handles stay valid. On success
+**all old pointers, references, iterators, views and proxies expire** even
+if a future implementation can retain the address. Reacquire them from
+`root()`. A successful increase clears a previous `capacity_exceeded` error.
+Other errors keep their usual handling. A stale proxy write records
+`stale`. Shared pools retain the same pool handle.
 
-### 3.5 Buffers that move: proxies, field accessors, pinned scopes
+For legacy owners this operation can also lower a limit down to the current
+logical size. A non-growing reservation that cannot reach a larger maximum
+is replaced. Fitted owners move by content. Legacy pooled storage refuses
+a change. Legacy proxies can re-resolve after an ordinary storage move.
+
+### 3.5 Choosing an access method
+
+Use `root()` for everyday reads and writes. It returns a checked path.
+Use `read()` and `edit()` to do a batch of work with native C++ references
+inside one scope. The callback can take addresses of the members it uses.
+Use `transact()` for an all-or-nothing change. Its callback writes through
+proxies so the undo log sees each write.
+
+```cpp
+auto world = XBuffer<World>::create();
+auto units = world.root().units();
+units.emplace_back().hp() = 100;
+if (!world.ok()) { /* handle creation of the element */ }
+auto total = world.read([](const World& w) {
+    int sum = 0;
+    for (const auto& u : w.units) sum += u.hp;
+    return sum;
+});
+bool edited = world.edit([](World& w) {
+    for (auto& u : w.units) {
+        auto* hp = &u.hp;
+        if (*hp > 0) --*hp;
+    }
+});
+```
+
+A scope prevents whole-buffer relocation. It does not protect an erased
+element or a view into a string being modified. Do not let a borrowed
+pointer, reference, iterator, span or string view escape either callback.
+A read callback receives `const T&`. Return a value or an owning copy.
+An edit callback receives `T&` and returns void. The compiler checks direct
+return types. Capturing an external variable, storing a pointer in a wrapper
+or scheduling a callback can bypass that check. The caller must prevent
+these escapes. Treat any scratch pointers as local to the operation.
+
+`plain_root()` remains an advanced, unguarded `T&`. The caller manages
+the lifetime and must arrange change tracking when using native writes
+with touched-only deltas. Native writes inside an edit are not an undo log.
+A later failure can leave earlier writes in place. See the
+[executable example and rejected return types](../bench/varlen/default_access.cpp).
+
+| Operation | Native references, pointers, iterators and views | Checked proxies |
+| --- | --- | --- |
+| Stable extends the arena only | Existing live objects stay valid | Stay valid |
+| One container replaces its element storage | Discard handles into that storage, including nested elements. The root and unrelated containers survive | Resolve again if the path still exists |
+| Insert or erase without reallocation | Earlier vector elements survive. Handles at and after the change and the previous end iterator expire. Discard erased subtrees | An index denotes its current position. The proxy can resolve to a different value, go out of range, then become valid again |
+| String mutation | Discard views, character pointers and iterators into that string | The field path survives while the field exists |
+| Explicit Stable limit increase | Success expires every handle. Failure keeps them | All old paths stale on success. Unchanged on failure |
+| Explicit relayout that rewrites the image | Reacquire all | Re-resolve |
+| Replacement by reload, reset, clone into destination or key delta | Reacquire all | All old paths stale |
+| Transaction rollback | Reacquire plain handles even if the same bytes were restored | Paths resolve against restored content. A transient element may no longer exist |
+| Destruction and pool reuse | All expire | Stale even if the address is reused |
+
+For sorted flat maps and sets apply the insertion and erasure rule in
+storage order. A key-based path rechecks the key. A stable base alone
+does not extend the lifetime of a C++ object. See section 3.2 for
+per-container details.
+
+**Legacy movable storage**
 
 A buffer created with `relocating()` starts in a reservation sized from its first content: twice
 the initial size (or the loaded payload) rounded up to a power of two, from 64 KiB to 1 MiB
 (`relocating_first_reserve`; `with_reserve(bytes)` chooses it). It moves to a larger reservation
-when that is used up, so plain references can dangle. A default buffer on a movable slot moves in
+when that is used up, so plain references can dangle. A legacy buffer on a movable slot moves in
 the same way through its proxies and at `edit()` entries (section 3.4). There are two safe ways to
 access either:
 
@@ -683,9 +779,9 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
 
 - **Proxy (`XRef<T>`)**: returned by `root()` and `reset()`.
   It remembers the buffer's control block and a path (root offset; container + index; map + key),
-  compares a version number on every access, and stays valid when the buffer moves (including when
+  compares a version number on every access, and re-resolves after a legacy move (including when
   the `XBuffer<T>` object itself is moved), after `relayout()` and after a delta that is not a key delta;
-  after the buffer is destroyed or its content is replaced (`reset`, a reload, `clone_into` with this
+  after a successful Stable limit increase, destruction or content replacement (`reset`, a reload, `clone_into` with this
   buffer as the destination, a key delta) it becomes stale: reads give value-initialized results and
   writes return false.
   A write through a stale proxy of a buffer that still exists also records `stale` in that buffer,
@@ -702,26 +798,12 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
   `capacity_exceeded`, `out_of_storage`, `borrowed`, `stale`, `out_of_range`, `invalid_argument`); later allocating
   operations fail immediately and the buffer refuses to send until `clear_error()`. To make several
   operations take effect together or not at all, run them in `transact()` (section 3.7, experimental).
-- **Pinned scope** `edit(f)` / `read(f)`: f gets plain references and runs as fast as a plain
-  struct. The buffer does not move inside the scope (operations that would need to move fail and
-  record `borrowed`; on an Explicit buffer, which does not grow inside the scope, they record
-  `out_of_storage`). `edit(f, expected_growth)` makes room for that many bytes before the scope
-  opens, on every kind of storage, because a buffer that may move cannot move inside the scope and an
-  Explicit buffer does not grow inside it: pass the most the batch can add. Making that room may
-  move the buffer, and so may `edit(f)` when more than half of a movable reservation is used:
-  take plain references inside the scope, not before it. Containers keep their own invalidation rules (table above, same as
-  `std::vector`): after growth or erasure, earlier references must not be used, and reclaimed blocks
-  may be reused by another container right away. When compiled with `XBUFFER_PIN_QUARANTINE=1`
-  (the default with `XBUFFER_HARDENED=1`), reclaimed blocks are reused only after the scope ends, so
-  invalidated references still read the old content; in those builds the save, delta and clone calls
-  refuse inside any pin scope with `borrowed`: save, send and clone after the scope returns
-  (section 3.6). f must not return a pointer, reference, `string_view` or
-  `span` (checked at compile time). Use it on hot paths and to hand data to existing code that takes
-  `T&`.
-- `plain_root()` is an unprotected plain reference that dangles when the buffer moves. Use it only
-  on storage that never moves (pinned slot, VM, Pinned), or not at all. The default `create(n)`
-  buffer is on a movable slot: a `plain_root()` reference taken before a proxy operation or an
-  `edit()` call on it can dangle afterwards.
+- On legacy Explicit buffers, give `edit(f, expected_growth)` the maximum
+  bytes the batch will add. The entry can move a movable slot to make
+  room. Acquiring plain references inside the scope avoids keeping any
+  across that move. Optional `XBUFFER_PIN_QUARANTINE=1` delays the reuse
+  of retired blocks until the scope ends. Invalidated handles still expire
+  immediately. In this mode emit, delta and clone outside pin scopes.
 
 ### 3.6 Threads: one thread per buffer
 
@@ -785,9 +867,9 @@ if (!st) {
 `f` runs once with the root's proxy. Before the first write to each 64-byte block of the image, the
 block is saved once. That covers proxy writes and the allocator's own blocks, so a rollback puts
 the image back byte for byte, holes included. A commit touches the written blocks, so a delta
-stream sends them without `touch()` calls; a rollback sends nothing. The storage may grow or move
-inside `f` as with any proxy write, and a relayout at the maximum works too (the rollback restores
-the image from before it).
+stream sends them without `touch()` calls; a rollback sends nothing. Inside `f` ordinary Stable growth keeps
+the base. A failure rolls back the image. Legacy movable policies may
+move or relayout during an operation.
 
 **Results** (`XStatus`, `[[nodiscard]]`):
 
@@ -821,7 +903,7 @@ ratios do not grow with the size.
 | Path | When the storage runs out | At the maximum | Cost | Use for |
 | --- | --- | --- | --- | --- |
 | `edit(f, expected_growth)` + `touch()` | The entry makes room for `expected_growth`; growth past it inside `f` fails and is recorded | The same | Baseline | Scalar changes, and growth known in advance |
-| Proxies (`root()`) | Each operation makes room (the buffer may move) | Relayout once, then that operation fails (recorded); earlier ones stay | W3: 1.5x to 1.6x the transaction on cloud Ir | One or two variable-length operations that need not be whole |
+| Proxies (`root()`) | Stable keeps its base. Legacy storage may move | Stable fails locally. Legacy storage can relayout once. Earlier writes remain | W3: 1.5x to 1.6x the transaction on cloud Ir | One or two variable-length operations that need not be whole |
 | `transact(f)` | As proxies | The failing operation rolls back the whole change | 1.2x to 1.5x `edit()` + `touch()` on cloud Ir (W1 to W3), 1.2x to 1.5x hot on Apple M4 | Several changes that must take effect together |
 
 A buffer without an open transaction pays one test per write path: at most +0.8% Ir, and within
@@ -1089,9 +1171,9 @@ if (world.relayout_advised()) (void)world.relayout();   // XBuffer<World>
 | Limit | Value | When it is exceeded |
 | --- | --- | --- |
 | One payload (one buffer) | 2 GiB - 8 bytes (offsets are 32-bit) | `XBadAlloc` with `capacity_exceeded` when the buffer is created or an allocation would pass it. Split larger data across several buffers |
-| `maximum_capacity` | Default 64 MiB (`XBUFFER_DEFAULT_MAXIMUM_CAPACITY`) or the initial length if larger; at most the payload limit; `set_maximum_capacity(bytes)` changes it (experimental, section 3.4) | An allocation past it fails with `capacity_exceeded` (plain references throw `XBadAlloc`; proxies return false and record the code). A received wire that declares more is rejected before anything is reserved, except on a trusted link with the `admit` check, which raises the limit (section 3.4) |
+| `maximum_capacity` | Typed default 4 MiB less 64 B (`XBUFFER_DEFAULT_MAXIMUM_CAPACITY`), at most the payload limit; `set_maximum_capacity(bytes)` changes it (experimental, section 3.4) | An allocation past it fails with `capacity_exceeded` (plain references throw `XBadAlloc`; proxies return false and record the code). A received wire that declares more is rejected before anything is reserved, except in legacy policies on a trusted link with the `admit` check, which can raise the limit (section 3.4) |
 | Elements in one `XVector`, `XSet` or `XMap` | `max_size()` = (2 GiB - 16 bytes) / `sizeof(T)`, and what fits in `maximum_capacity` | `capacity_exceeded` |
-| Growth by `push_back` / `insert` | Capacity doubles; when the doubled block does not fit, the operation fails rather than taking a smaller block. One container grown this way reaches about half of `maximum_capacity` (64 MiB: an `XVector<std::int64_t>` stops at 4,194,304 elements, 32 MiB) | `capacity_exceeded`. Call `reserve(n)` first to fill more of the buffer |
+| Growth by `push_back` / `insert` | Spare capacity varies with available space. Fragmentation can prevent a fitting allocation even with free bytes | `capacity_exceeded`. Reserve a known large field early when its size is predictable |
 | `XString` length | Less than 2 GiB - 8 bytes; up to 10 bytes are stored inside the 12-byte header | `capacity_exceeded` |
 | `XString` contents | Any bytes: there is no UTF-8 check and NUL bytes are allowed. Strings compare as unsigned bytes, so UTF-8 text sorts by code point | Not checked |
 | Floating-point keys (`XSet<float>`, `XMap<double, V>`, ...) | NaN is refused: it compares false with every key, so it has no place in the sorted order. -0.0 and +0.0 are the same key, as in `std::set`. Infinities are ordinary keys | Inserting NaN inserts nothing: plain references throw `XException` with `invalid_argument`; proxies return false (batch `insert`: 0) and record `invalid_argument` |
@@ -1205,8 +1287,8 @@ interface (section 11) carries no promise.
 
 | Group | Members |
 | --- | --- |
-| Create | `create(initial = 4096)`, `create(initial, cap)`, `try_create(...)` (both forms); default construction (an empty buffer for `XReceiver::reload`), move, `swap` |
-| Limits | `maximum_capacity()`, `growth_policy()`, `set_growth_policy(p)`, `grow(extra)`, `shrink_to_fit()`, `get_size()`, `address_stable()`, `prefetch_for_update()`; at namespace scope `maximum_capacity(bytes)` and `relocating(maximum)` (with `.with_growth`; `.with_pool` and `.with_storage` are storage tuning, section 9), type `MaximumCapacity` |
+| Create | `create()`, `create(initial)`, `create(initial, cap)`, `try_create(...)` (all three forms), default construction (an empty buffer for `XReceiver::reload`), move, `swap` |
+| Limits | `maximum_capacity()`, `growth_policy()`, `set_growth_policy(p)`, `grow(extra)`, `shrink_to_fit()`, `get_size()`, `address_stable()`, `prefetch_for_update()`; at namespace scope `stable(bytes)`, `maximum_capacity(bytes)` and `relocating(maximum)` (with `.with_growth`; `.with_pool` and `.with_storage` are storage tuning, section 9), type `MaximumCapacity` |
 | Access | `root()`, `edit(f, expected_growth = 0)`, `read(f)`, `plain_root()`, `reset()`, `has_root()` |
 | Errors | `ok()`, `error()`, `clear_error()` |
 | Send | `save_verified(options)`, `save_verified_into(out, options)`, `try_save_verified`, `try_save_verified_into`; `save_compact(options)`, `save_compact_into(out, options)`, `try_save_compact`, `try_save_compact_into` |
@@ -1361,7 +1443,7 @@ container and no implicit padding needs no arena, root or wire header: it is sen
 its own bytes, one record or a batch, with no copy on the receiving side:
 [FIXED_MESSAGE.md](FIXED_MESSAGE.md).
 
-**Storage tuning.** Small messages with Explicit growth (the default) land on slots (section 3.4)
+**Storage tuning.** Small messages with legacy Explicit growth land on slots (section 3.4)
 and need no system call per buffer. A VM-backed buffer (Automatic growth with a large limit)
 reserves and releases its own mapping, which costs microseconds per message; such senders and
 receivers share an `XBufferPool` so a destroyed mapping is reused by the next message:
