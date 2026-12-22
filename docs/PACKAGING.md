@@ -238,6 +238,8 @@ Or via `add_subdirectory(path/to/XBuffer)` followed by
   original copyright notices kept), Boost's `LICENSE_1_0.txt` and TypeLayout's `LICENSE` /
   `LICENSE_1_0.txt` under `share/XBuffer/licenses/`, and per-file SHA-256 digests in
   `share/XBuffer/xbuffer-third-party-manifest.txt`.
+- Both full installs also contain `share/XBuffer/debugger/`: what gdb, lldb and Visual Studio need to
+  show XBuffer values ([contrib/debugger](../contrib/debugger/README.md)).
 - Both full and storage installs contain `share/XBuffer/VERSION`, `CHANGELOG.md` and
   `ALPHA_COMPATIBILITY.md`.
 - The include/lib/share subdirectories must be inside the prefix; exported targets only use relocatable

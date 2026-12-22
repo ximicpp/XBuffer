@@ -1177,6 +1177,48 @@ set_tests_properties(config_check_old_cmake_option_fail PROPERTIES
     LABELS "config_check"
     PASS_REGULAR_EXPRESSION "XOFFSET_HARDENED is the old name of XBUFFER_HARDENED")
 
+# What a debugger shows (contrib/debugger): the program runs under each debugger
+# found here, which prints its values and compares the text. Native builds
+# without sanitizers only; not on macOS, where the system asks before a program
+# may be debugged.
+set(debugger_kits "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/Debuggers/x64")
+find_program(XBUFFER_GDB gdb)
+find_program(XBUFFER_LLDB NAMES lldb-20 lldb-19 lldb-18 lldb)
+find_program(XBUFFER_CDB cdb PATHS "${debugger_kits}")
+if(NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_CXX_FLAGS MATCHES "fsanitize" AND
+   (WIN32 AND XBUFFER_CDB OR CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (XBUFFER_GDB OR XBUFFER_LLDB)))
+    add_executable(debugger_program debugger/program.cpp)
+    configure_xbuffer_target(debugger_program)
+    if(MSVC)
+        target_compile_options(debugger_program PRIVATE /Zi /Od)
+        target_link_options(debugger_program PRIVATE /DEBUG)
+    else()
+        target_compile_options(debugger_program PRIVATE -g -O0)
+    endif()
+    set(scripts "${PROJECT_SOURCE_DIR}/contrib/debugger")
+    set(check "${CMAKE_CURRENT_SOURCE_DIR}/debugger/check.py")
+    if(XBUFFER_GDB AND NOT WIN32)
+        add_test(NAME debugger_gdb COMMAND ${XBUFFER_GDB} -nx -batch -x ${scripts}/xbuffer_gdb.py -x ${check}
+            $<TARGET_FILE:debugger_program>)
+    endif()
+    if(XBUFFER_LLDB AND NOT WIN32)
+        add_test(NAME debugger_lldb COMMAND ${XBUFFER_LLDB} -x -b -o "command script import ${scripts}/xbuffer_lldb.py"
+            -o "command script import ${check}" $<TARGET_FILE:debugger_program>)
+    endif()
+    if(XBUFFER_CDB AND WIN32)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        add_test(NAME debugger_cdb COMMAND ${Python3_EXECUTABLE} ${check} ${XBUFFER_CDB} ${scripts}/xbuffer.natvis
+            $<TARGET_FILE:debugger_program>)
+    endif()
+    foreach(name debugger_gdb debugger_lldb debugger_cdb)
+        if(TEST ${name})
+            set_tests_properties(${name} PROPERTIES LABELS "debugger" TIMEOUT 120
+                PASS_REGULAR_EXPRESSION "debugger display: passed"
+                SKIP_REGULAR_EXPRESSION "debugger display: cannot run the program")
+        endif()
+    endforeach()
+endif()
+
 # Test host builds (XBUFFER_TEST_HOST): every program above, the Apple configuration
 # checks included, also becomes a test host module.
 xbuffer_test_host_modules()
