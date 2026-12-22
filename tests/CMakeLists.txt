@@ -642,6 +642,16 @@ set_tests_properties(receiver_view_write_fail PROPERTIES
     LABELS reflection
     PASS_REGULAR_EXPRESSION "VIEW_WRITE_MARKER|C2662|C3490|C3892")
 
+# A record with a string does not leave its buffer by copy construction, and
+# the error says what to write.
+add_executable(held_outside_fail EXCLUDE_FROM_ALL held_outside_fail.cpp)
+configure_xbuffer_target(held_outside_fail)
+add_test(NAME held_outside_fail
+    COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target held_outside_fail --config $<CONFIG>)
+set_tests_properties(held_outside_fail PROPERTIES
+    LABELS reflection
+    PASS_REGULAR_EXPRESSION "cannot leave its buffer: read it there|C2280")
+
 # Fixed messages (xbuffer_fixed_message.hpp): records with no arena container,
 # sent as their own bytes and read in place.
 add_xbuffer_test(test_fixed_message reflection)

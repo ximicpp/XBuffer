@@ -443,10 +443,37 @@ buf.edit([](World& w) {
 - An element type that owns strings or containers must be listed with `XBUFFER_RECORD` (or
   `XBUFFER_ORDINARY_RECORDS`), as for `stable_erase_if`. A `std::array` of numbers in it is fine; an
   element with a `std::array` of strings or containers cannot be sorted or swapped.
-- Do not use `std::sort`, `std::swap`, `std::reverse` or `std::rotate` on such elements: they hold
-  one outside the buffer, where a string or container has no storage, and the scope fails with
-  `invalid_state`. For the same reason a record with strings is built in place (`emplace_back()`,
-  then its fields), not as a local variable.
+- `std::sort`, `std::swap`, `std::reverse` and `std::rotate` do not compile on such elements; the next
+  section says why.
+
+### Strings and containers stay in their buffer
+
+`XString`, `XVector`, `XSet`, `XMap` and `XHashMap` keep their content in the buffer around them. A local
+variable, a by-value parameter or an element of a `std::vector` has no buffer around it, so since 2.3.0
+these types, and every record with one of them, have no copy or move constructor. Code that takes one
+out does not compile; before 2.3.0 it compiled, worked for strings of up to 10 bytes and empty
+containers, and failed at run time for anything longer. Write instead:
+
+| Does not compile | Write |
+| --- | --- |
+| `Unit u = w.units[0];` | `const Unit& u = w.units[0];`, or `w.units.push_back(w.units[0])` for a second one in the buffer |
+| `for (auto u : w.units)`, `for (auto [k, v] : w.stats)` | `for (auto& u : w.units)`, `for (auto& [k, v] : w.stats)` |
+| `int cost(Unit u)` | `int cost(const Unit& u)` |
+| `Unit make() { Unit u; …; return u; }` | `void fill(Unit& u)`, called as `fill(w.units.emplace_back())` |
+| `XString s = u.name;` | `std::string s = u.name;`, or `std::string_view s = u.name;` inside the scope |
+| `std::vector<Unit>`, `std::optional<Unit>` to keep some for later | Their positions or ids, a struct of your own with `std::string` and `std::vector` members, or another buffer: `other.edit([&](World& o) { o.units.push_back(w.units[0]); })` |
+| `std::sort`, `std::swap`, `std::reverse`, `std::rotate` on such records | `sort`, `swap(i, j)`, `reverse`, `rotate` of `XVector`, `xbuffer::swap(a, b)` |
+| `std::shuffle`, `std::partition`, `std::nth_element` | A loop with `swap(i, j)`, or `sort` |
+| `std::ranges::remove_if`, `std::ranges::unique` | `erase_if(w.units, pred)`, `std::remove_if`, `std::unique` |
+| Move an element out, erase it, put it back | `rotate` or `swap(i, j)` |
+
+- GCC and Clang quote the deleted constructor, and the comment beside it says what to write. The
+  algorithms that swap (`std::swap`, `std::reverse`, `std::shuffle`, `std::partition`) report only
+  "no matching function for call to 'swap'", and `std::ranges::sort` and `std::optional` that nothing
+  matches. MSVC reports C2280, "attempting to reference a deleted function".
+- Assignment, `push_back(record)`, references, and records of plain members only are as before.
+- A record declared as a local variable still compiles, but it cannot own a block: the first string
+  longer than 10 bytes or container element put into it fails with `invalid_state`.
 
 ### 3.2 When references and iterators are invalidated
 
@@ -1006,6 +1033,11 @@ x86-64, GCC 13; compare the ratios only), and the delta has 6 KB instead of 270 
 - **References.** An insert that does not grow the map moves nothing (`reserve(n)` before a batch);
   one that grows it invalidates every reference and iterator. An erase invalidates those to the
   erased entry and to the last one. Do not change the key of an entry through an iterator.
+- **In the records of an `XVector`.** `sort`, `swap`, `reverse`, `rotate`, `erase_if` and `stable_erase_if`
+  do not compile for records that hold an `XHashMap`, nor does `xbuffer::swap` of two of them. To visit
+  them in an order, sort a `std::vector` of positions or pointers inside one `read()` or `edit()`; to erase
+  several, use `erase(std::remove_if(v.begin(), v.end(), pred), v.end())`. `push_back`, `insert`, `erase`
+  and assignment work as usual.
 - **Failures** leave the map as it was, with and without exceptions. Arguments may lie in the map. Only
   an assignment of a whole map that fails may leave either content; every entry of it is found.
 - **Deltas with `touched_only`.** The map marks its own inserts, assignments and erases, inside `edit()`

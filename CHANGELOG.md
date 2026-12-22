@@ -80,9 +80,18 @@ of this file and in the pull requests.
     many freed bytes. USER_GUIDE sections 3.4 and 4.4, `test_layout_before_growth`.
   - `XVector` gains `sort(comp, projection)` (stable), `swap(i, j)`, `reverse()` and `rotate(n)`, and
     `xbuffer::swap(a, b)` trades two strings, containers or records of one buffer. They move the
-    elements' bytes and allocate nothing in the buffer. `std::sort` and `std::swap` hold an element
-    outside the buffer and fail at run time when it owns a string or container. USER_GUIDE section 3,
-    "Sorting and swapping elements".
+    elements' bytes and allocate nothing in the buffer. USER_GUIDE section 3, "Sorting and
+    swapping elements".
+  - **Changed, some code no longer compiles:** `XString`, `XVector`, `XSet`, `XMap` and `XHashMap`, and so
+    every record with one, have no copy or move constructor: `Unit u = w.units[0]`, `for (auto u :
+    w.units)`, a parameter or return by value, `std::vector<Unit>`, `std::sort` and `std::swap` on such
+    records. Outside its buffer the content has no storage, so this worked for strings of up to 10 bytes and
+    empty containers and failed at run time for anything longer. What to do: read through a reference inside
+    `edit()` or `read()` (`const auto& u = w.units[0]`, `for (auto& u : w.units)`), copy into `std::string`
+    or a struct of your own, or `push_back` the record into another buffer; `XVector::sort`, `swap`,
+    `reverse` and `rotate` for the algorithms; `emplace_back()` for a new record. The error quotes this on
+    GCC and Clang; USER_GUIDE section 3, "Strings and containers stay in their buffer", has a table.
+    Assignment, references and records of plain members are as before.
   - The containers take whole ranges and have more of the standard names: `= range`, `= {…}`,
     `XVector::insert(pos, first, last)`, `append_range`, `erase(first, last)`, `at`; on `XSet` and `XMap`
     also `insert({…})`, `count`, `lower_bound`, `erase(pos)`; `XMap::at`; `erase_if(container, pred)`.

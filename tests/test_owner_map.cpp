@@ -180,12 +180,14 @@ void heads_outside() {
     // Copying an inline or empty value out of a payload needs no block.
     auto b = xo::XUntypedBuffer::create<OwnerRoot>(4096, xo::XUntypedBuffer::maximum_capacity(1u << 20));
     b.root<OwnerRoot>().name = "tiny";
-    xo::XString copy(b.root<OwnerRoot>().name);
-    xo::XVector<std::uint32_t> empty_copy(b.root<OwnerRoot>().values);
+    xo::XString copy;
+    copy = b.root<OwnerRoot>().name;
+    xo::XVector<std::uint32_t> empty_copy;
+    empty_copy = b.root<OwnerRoot>().values;
     need(copy.view() == "tiny" && empty_copy.empty(), "inline/empty copies outside a payload");
     b.root<OwnerRoot>().values.push_back(5);
     threw = false;
-    try { xo::XVector<std::uint32_t> block_copy(b.root<OwnerRoot>().values); } catch (const xo::XException&) { threw = true; }
+    try { empty_copy = b.root<OwnerRoot>().values; } catch (const xo::XException&) { threw = true; }
     need(threw, "a block copy outside every payload did not throw");
     ++cases;
 }
