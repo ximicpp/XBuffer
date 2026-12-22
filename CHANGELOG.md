@@ -34,6 +34,14 @@ of this file and in the pull requests.
     `clone_into` or `reset()` inside a scope whose content does not fit the scope's storage is refused
     with `borrowed` and changes nothing; it used to fail after the old content was gone. USER_GUIDE
     section 3.4.
+  - `XVector` gains `sort(comp, projection)` (stable), `swap(i, j)`, `reverse()` and `rotate(n)`, and
+    `xbuffer::swap(a, b)` trades two strings, containers or records of one buffer. They move the
+    elements' bytes and allocate nothing in the buffer. `std::sort` and `std::swap` hold an element
+    outside the buffer and fail at run time when it owns a string or container. USER_GUIDE section 3,
+    "Sorting and swapping elements".
+  - No-exception builds: after the first failure of an `edit()` scope, assigning a string or container
+    from another one has no effect. It used to replace live contents with a source that the failure
+    had left empty, for example in a hand-written swap. USER_GUIDE section 6.2.
   - Slot chunks come from ranges of addresses reserved in one piece (2 GiB on 64-bit hosts, 128 MiB on
     iOS, 64 MiB on 32-bit hosts) instead of one mapping each: the same memory, fewer mappings, a larger
     virtual size. `XSlotStorageStats` gains `ranges` and `range_bytes`. DEPLOYMENT.md section 5.

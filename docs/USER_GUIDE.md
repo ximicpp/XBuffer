@@ -426,6 +426,29 @@ marches.stable_erase_if([](const March& m) { return m.eta <= 0; });
   path is taken, and `stable_erase_if` is unavailable (compile error). Both paths produce the same
   wire bytes.
 
+### Sorting and swapping elements
+
+```cpp
+buf.edit([](World& w) {
+    w.units.sort({}, &Unit::hp);                                    // by a member
+    w.units.sort([](const Unit& a, const Unit& b) { return b.name < a.name; });
+    w.units.swap(0, 3);                                             // by position
+    w.units.reverse();
+    w.units.rotate(2);                                              // element 2 becomes the first
+    xbuffer::swap(w.units[0].items, w.units[1].items);              // two strings, containers or records of one buffer
+});
+```
+
+- The elements' bytes change places and what they own stays where it is, so nothing is allocated in
+  the buffer. `sort` is stable, and a comparison that throws leaves the order unchanged. It needs 4
+  bytes of ordinary memory per element: on the stack up to 64 elements, one `new` above.
+- An element type that owns strings or containers must be listed with `XBUFFER_RECORD` (or
+  `XBUFFER_ORDINARY_RECORDS`), as for `stable_erase_if`.
+- Do not use `std::sort`, `std::swap`, `std::reverse` or `std::rotate` on such elements: they hold
+  one outside the buffer, where a string or container has no storage, and the scope fails with
+  `invalid_state`. For the same reason a record with strings is built in place (`emplace_back()`,
+  then its fields), not as a local variable.
+
 ### 3.2 When references and iterators are invalidated
 
 The library does not track references to elements for you; as with std containers you reason per
@@ -447,6 +470,7 @@ child data of other containers never move.
 | `insert(pos, …)` | `pos` and later invalidated; all on growth | Same as `std::vector` |
 | `erase(pos)`, `pop_back()` | The erased element and later invalidated | Same as `std::vector` |
 | `stable_erase_if(pred)` | From the first erased position on | Same as `std::erase_if` |
+| `sort`, `swap(i, j)`, `reverse`, `rotate` | All valid as positions; they name the element that is there now | Same as `std::sort`, `std::swap` |
 | `reserve(n)`, `resize(n)` beyond capacity | All invalidated | Same as `std::vector` |
 | `resize(n)` within capacity | Shrinking invalidates element n and later; growing keeps all valid | Same as `std::vector` |
 | `clear()`, `assign(…)` | All invalidated | Same as `std::vector`; `clear()` keeps capacity. The old elements' bytes stay in the slack by default; `XBUFFER_SCRUB_ERASED=1` zeroes them (DEPLOYMENT section 4.1) |
@@ -1183,6 +1207,11 @@ required.
 - When an allocation fails during a library container modification, the original logical content is
   kept, but capacity and allocator accounting are not necessarily rolled back. Multi-step business
   operations are not transactions, except inside `transact()` (section 3.7, experimental).
+- `edit(f)` runs `f` to its end after a failure; `buf.ok()` reports it once the scope has ended. From
+  then on assigning a string or container from another one has no effect, so that a source the
+  failure left empty does not replace live contents. Everything else goes on. In a loop, count the
+  elements (`for (i = 0; i < n; ++i) v.push_back(x);`) instead of waiting for the size
+  (`while (v.size() < n) v.push_back(x);`): a push that finds no room leaves the size as it is.
 
 ## 7. Schema changes
 

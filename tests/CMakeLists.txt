@@ -231,6 +231,7 @@ set(REFLECTION_TESTS
     test_shift_relocate
     test_append_grow
     test_staged_insert
+    test_element_order
     test_assign_sorted
     test_first_block
     test_subtree_copy
@@ -623,6 +624,7 @@ set(NO_EXCEPTIONS_TESTS
     test_save_compact
     test_schema_pin
     test_shift_relocate
+    test_element_order
     test_stability_contract
     test_string_append
     test_type_safety

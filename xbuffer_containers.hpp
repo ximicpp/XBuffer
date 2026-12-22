@@ -669,9 +669,16 @@ namespace xbuffer {
 // exceptions only: with them the condition is not evaluated.
 #define XBUFFER_SOFT_PREFLIGHT_IF(cond, head, bytes, ...) \
     do { if (cond) XBUFFER_SOFT_PREFLIGHT(head, bytes, __VA_ARGS__); } while (0)
+// Without exceptions a scope runs on after its first failure. Assignment from
+// another string or container then returns without effect: a source which that
+// failure left empty would replace live contents. Operations that need no room
+// (erase, clear, swap, ...) go on, since a loop may wait for their effect.
+#define XBUFFER_SOFT_STOP(...) \
+    do { if (::xbuffer::detail::soft_fail_failed()) [[unlikely]] return __VA_ARGS__; } while (0)
 #else
 #define XBUFFER_SOFT_PREFLIGHT(head, bytes, ...) ((void)0)
 #define XBUFFER_SOFT_PREFLIGHT_IF(cond, head, bytes, ...) ((void)0)
+#define XBUFFER_SOFT_STOP(...) ((void)0)
 #endif
 
         template <typename T>
@@ -1455,6 +1462,7 @@ namespace xbuffer {
 
         XString& operator=(const XString& other) {
             if (this == &other) return *this;
+            XBUFFER_SOFT_STOP(*this);
             if (other.is_inline() && is_inline()) [[likely]] {
                 // Inline into inline: the 12 bytes are the whole value, as
                 // store_inline would write them.
@@ -1467,6 +1475,7 @@ namespace xbuffer {
         }
         XString& operator=(XString&& other) {
             if (this == &other) return *this;
+            XBUFFER_SOFT_STOP(*this);
             if (other.is_inline()) {
                 // An inline source owns no storage: copy its bytes, no allocator.
                 release();
@@ -2042,6 +2051,7 @@ namespace xbuffer {
         XVectorCore(const XVectorCore&) = delete;
         XVectorCore(XVectorCore&&) = delete;
         XVectorCore& operator=(const XVectorCore& other) {
+            XBUFFER_SOFT_STOP(*this);
             if constexpr (detail::subtree_copy_supported<T>() && std::is_trivially_copyable_v<T> &&
                           std::is_trivially_copy_constructible_v<T> &&
                           std::is_trivially_destructible_v<T> &&
@@ -2116,6 +2126,7 @@ namespace xbuffer {
     public:
         XVectorCore& operator=(XVectorCore&& other) {
             if (this == &other) return *this;
+            XBUFFER_SOFT_STOP(*this);
             if constexpr (fixed_detail::can_relocate_without_allocation<T>()) {
                 if (auto* const shared = reinterpret_cast<XArena*>(detail::OwnerMap::same_payload(this, &other))) {
                     // Both heads lie in one payload (one owner-table read).
@@ -3847,6 +3858,92 @@ namespace xbuffer {
     static_assert(sizeof(XMap<int, int>) == sizeof(XVectorCore<XKeyValue<int, int>>),
         "XMap ABI must stay frozen at 12 bytes");
 
+    namespace fixed_detail {
+        // Elements change places without touching what they own: their bytes
+        // move, their heads are rebased by the distance, blocks stay where they
+        // are and no payload is allocated.
+        template <typename T>
+        concept byte_movable = std::is_trivially_copyable_v<T> || detail::shift_relocate_supported<T>();
+
+        // Begins, in the dead slot `to`, the element that lived at `from` and
+        // whose bytes are now at `bytes`.
+        template <byte_movable T>
+        XBUFFER_DETAIL_INLINE void place_element(T* to, const void* bytes, const T* from) noexcept {
+            std::memcpy(static_cast<void*>(to), bytes, sizeof(T));
+            if constexpr (!std::is_trivially_copyable_v<T>)
+                detail::shift_rebase_moved(to, 1, static_cast<std::int32_t>(
+                    reinterpret_cast<const char*>(from) - reinterpret_cast<const char*>(to)));
+        }
+        template <byte_movable T>
+        void swap_elements(T* a, T* b) noexcept {
+            alignas(T) std::byte held[sizeof(T)];
+            std::memcpy(held, static_cast<const void*>(a), sizeof(T));
+            place_element(a, b, b);
+            place_element(b, held, a);
+        }
+        // The elements on the cycle through `start` move one step: slot `to`
+        // takes the element of slot take(to). Returns how many moved.
+        template <byte_movable T, typename Take>
+        std::uint32_t move_cycle(T* items, std::uint32_t start, Take take) noexcept {
+            alignas(T) std::byte held[sizeof(T)];
+            std::memcpy(held, static_cast<const void*>(items + start), sizeof(T));
+            std::uint32_t to = start, moved = 1;
+            for (std::uint32_t from = take(to); from != start; from = take(to), ++moved) {
+                place_element(items + to, items + from, items + from);
+                to = from;
+            }
+            place_element(items + to, held, items + start);
+            return moved;
+        }
+        // items[i] becomes the old items[order[i]]; `order` is used up.
+        template <byte_movable T>
+        void reorder_elements(T* items, std::uint32_t* order, std::uint32_t count) noexcept {
+            for (std::uint32_t start = 0; start < count; ++start)
+                if (order[start] != start)
+                    move_cycle(items, start, [&](std::uint32_t to) { return std::exchange(order[to], to); });
+        }
+        // [0, middle) and [middle, count) trade places.
+        template <byte_movable T>
+        void rotate_elements(T* items, std::uint32_t middle, std::uint32_t count) noexcept {
+            if (middle == 0 || middle >= count) return;
+            if constexpr (std::is_trivially_copyable_v<T>) {
+                std::rotate(items, items + middle, items + count);
+            } else {
+                for (std::uint32_t start = 0, left = count; left != 0; ++start)
+                    left -= move_cycle(items, start, [&](std::uint32_t to) {
+                        return to < count - middle ? to + middle : to - (count - middle);
+                    });
+            }
+        }
+        // The order of XSet and XMap keys, for any two values that compare.
+        struct element_less {
+            template <typename L, typename R>
+            bool operator()(const L& lhs, const R& rhs) const { return ordered_less(lhs, rhs); }
+        };
+        template <typename T>
+        consteval bool order_supported() {
+            static_assert(byte_movable<T>,
+                "XVector sort/swap/reverse/rotate, xbuffer::swap: list the element's record types with "
+                "XBUFFER_RECORD or XBUFFER_ORDINARY_RECORDS (USER_GUIDE section 3.1)");
+            return byte_movable<T>;
+        }
+    } // namespace fixed_detail
+
+    // Trades two records, strings or containers of one buffer in place (std::swap
+    // would hold one of them outside it).
+    template <typename T>
+        requires (schema::is_described_v<T> && detail::shift_relocate_supported<T>())
+    void swap(T& a, T& b) {
+        if (&a == &b) return;
+        if (!detail::OwnerMap::same_payload(&a, &b)) [[unlikely]] {
+#if XBUFFER_NO_EXCEPTIONS
+            if (detail::soft_fail(XErrc::invalid_argument)) return;
+#endif
+            XBUFFER_THROW(XException(XErrc::invalid_argument, "xbuffer::swap: the two objects are not in one XBuffer"));
+        }
+        fixed_detail::swap_elements(&a, &b);
+    }
+
     template <typename T>
     class XVector : public XVectorCore<T> {
         using Base = XVectorCore<T>;
@@ -3935,6 +4032,42 @@ namespace xbuffer {
             requires alloc_aware_convertible<T, Arg>
         iterator insert(const_iterator pos, Arg&& arg) {
             return insert_value(pos, std::forward<Arg>(arg));
+        }
+
+        // ---- order: elements move, what they own stays where it is and nothing
+        // is allocated in the buffer. For elements that own strings or
+        // containers use these instead of std::sort, std::swap, std::reverse and
+        // std::rotate, which hold elements outside the buffer.
+        void swap(size_type i, size_type j) noexcept {
+            static_assert(fixed_detail::order_supported<T>());
+            if (i != j) fixed_detail::swap_elements(Base::data() + i, Base::data() + j);
+        }
+        void reverse() noexcept {
+            for (size_type i = 0, j = Base::size(); i + 1 < j; ++i) swap(i, --j);
+        }
+        // Element `middle` becomes the first.
+        void rotate(size_type middle) noexcept {
+            static_assert(fixed_detail::order_supported<T>());
+            fixed_detail::rotate_elements(Base::data(), middle, Base::size());
+        }
+        // Stable. `comp` and `proj` as for std::ranges::sort: sort({}, &Unit::id);
+        // the default order is that of XSet and XMap keys. The elements move
+        // after the last comparison, so when one throws nothing has changed.
+        template <typename Compare = fixed_detail::element_less, typename Projection = std::identity>
+        void sort(Compare comp = {}, Projection proj = {}) {
+            static_assert(fixed_detail::order_supported<T>());
+            T* const items = Base::data();
+            const size_type count = Base::size();
+            const auto less = [&](const T& a, const T& b) -> bool {
+                return std::invoke(comp, std::invoke(proj, a), std::invoke(proj, b));
+            };
+            if (std::is_sorted(items, items + count, less)) return;
+            std::uint32_t few[64];
+            const std::unique_ptr<std::uint32_t[]> many(count > 64 ? new std::uint32_t[count] : nullptr);
+            std::uint32_t* const order = many ? many.get() : few;
+            for (size_type i = 0; i < count; ++i) order[i] = i;
+            std::stable_sort(order, order + count, [&](std::uint32_t a, std::uint32_t b) { return less(items[a], items[b]); });
+            fixed_detail::reorder_elements(items, order, count);
         }
 
         iterator erase(const_iterator pos) {
