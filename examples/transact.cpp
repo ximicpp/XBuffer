@@ -1,5 +1,5 @@
 // Several changes as one, and content over the maximum (docs/USER_GUIDE.md
-// section 3.7; experimental, feature/txn-update branch).
+// section 3.7; experimental, since 2.3.0).
 //
 // A game server keeps one buffer per player and one per mailbox: each sits in
 // the slot its content needs, and a scalar edit() never moves it. Best

@@ -6,8 +6,8 @@ builds** (GCC 16+ or P2996 Clang, with pinned TypeLayout/Boost headers for refle
 From 2.0.0, the first stable release, releases follow Semantic Versioning: incompatible wire, delta or
 public API changes come only in a new major version, and every `2.x` release reads the wires and deltas
 of every other `2.x` release; ABI is not promised ([RELEASING.md](RELEASING.md) section 1.1). The 2.0.0
-previews (`2.0.0-preview.N`) before it promised no compatibility. Read
-[compatibility and input boundary](ALPHA_COMPATIBILITY.md) first.
+previews (`2.0.0-preview.N`) before it promised no compatibility. Versions
+and toolchains: [ALPHA_COMPATIBILITY.md](ALPHA_COMPATIBILITY.md).
 This version uses Wire Format 3.0 ([WIRE_FORMAT.md](WIRE_FORMAT.md)) and does not read Wire 2.1 or V1
 wires; save/load copy bytes into a working buffer rather than borrowing unaligned external memory directly.
 
