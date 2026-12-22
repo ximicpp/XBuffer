@@ -43,8 +43,30 @@ namespace xbuffer {
         constexpr std::string* relayout_thread_scratch() noexcept { return nullptr; }
 #endif
 
+        // What the send paths outside the per-message fast ones need of a root type.
+        // They are compiled once and take this; the fast ones are templates.
+        struct RootTypeOps {
+            std::uint64_t schema_hash;
+            std::uint64_t root_type_id;
+            bool (*keyed)(const XBufferCore&) noexcept;           // the root key is T's
+            bool (*has_root)(XBufferCore&);                       // the image holds T's root
+            vstatus (*rebuild)(XBufferCore&);                     // recompute the free directory
+            std::size_t (*write)(XBufferCore&, char*, std::size_t, std::uint32_t) noexcept;  // compact wire
+            std::size_t (*measure)(XBufferCore&, std::uint32_t) noexcept;                    // its payload bytes
+        };
+        // AnySlack: `write` also takes slack_div == 0 (save_compact's option; a second
+        // writer per type). Automatic emission always writes the default slack.
+        template <class T, bool AnySlack> consteval RootTypeOps make_root_type_ops();
+        template <class T, bool AnySlack = false>
+        inline constexpr RootTypeOps root_type_ops = make_root_type_ops<T, AnySlack>();
+
         // Internal friend bridge; no Core/container/wire field is added.
         struct VerifiedPathsAccess {
+            static vstatus header_of(XBufferCore&, const RootTypeOps&, bool image_directory, XWireHeader&);
+            static vstatus save_image_v(XBufferCore&, std::string&, XWireEmission, const RootTypeOps&);
+            static vstatus save_compact_v(XBufferCore&, std::string&, XCompactOptions, const RootTypeOps&);
+            template<class T> static bool keyed(const XBufferCore& source) noexcept { return source.template root_is<T>(); }
+            template<class T> static vstatus compact_auto_v(XBufferCore&, std::string&);
             using Identity = XBufferCore::OwnerRecordPtr;
             static Identity identity(XBufferCore& source) { return source.owner_identity(); }
             static XBufferCore& owner(const Identity& value) { return XBufferCore::require_record_owner(value); }
@@ -1095,10 +1117,18 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE detail::vstatus load_verified_general(std::span<const std::byte> data,
                                                                       std::optional<MaximumCapacity> cap,
                                                                       XMemoryResource* upstream) {
+            std::size_t used = 0;
+            XBUFFER_VTRY(load_image_general(data, cap, detail::wire_root_type_id<T>(), detail::wire_schema_hash<T>(), used));
+            return finish_verified_load<T>(used, upstream, "load_verified<T>()");
+        }
+        XBUFFER_DETAIL_NOINLINE detail::vstatus load_image_general(std::span<const std::byte> data,
+                                                                   const std::optional<MaximumCapacity>& cap,
+                                                                   std::uint64_t root_type_id, std::uint64_t schema_hash,
+                                                                   std::size_t& used_out) {
             constexpr const char* who = "load_verified<T>()";
             XWireHeader header{};
             detail::WireLayout layout;
-            XBUFFER_VTRY(admit_wire_header<T>(data, header, who, layout));
+            XBUFFER_VTRY(admit_wire_header_of(data, header, who, layout, root_type_id, schema_hash));
             const auto used = static_cast<std::size_t>(header.used_bytes);
             // M1: without an explicit limit a wire may claim at most the
             // default maximum; a sparse wire of a few hundred bytes could
@@ -1106,8 +1136,8 @@ namespace xbuffer {
             const auto capacity = cap ? *cap : MaximumCapacity{DEFAULT_MAXIMUM_CAPACITY};
             XBUFFER_VTRY(detail::require_wire_within_capacity(used, capacity.value, cap.has_value(),
                                                               "load_verified<T>()"));
-            XBUFFER_VTRY(init_wire_v(WirePayload{layout.stored, layout.extents, layout.extent_count}, used, capacity));
-            return finish_verified_load<T>(used, upstream, who);
+            used_out = used;
+            return init_wire_v(WirePayload{layout.stored, layout.extents, layout.extent_count}, used, capacity);
         }
 
         detail::WireValidationScratch& retained_reload_scratch() {
@@ -1450,11 +1480,17 @@ namespace xbuffer {
                                                  const char* who, detail::WireLayout& layout) {
             static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
                 "load_verified<T>() requires an admitted fixed-schema wire type.");
+            return admit_wire_header_of(data, header, who, layout, detail::wire_root_type_id<T>(),
+                                        detail::wire_schema_hash<T>());
+        }
+        XBUFFER_DETAIL_NOINLINE static detail::vstatus admit_wire_header_of(
+                std::span<const std::byte> data, XWireHeader& header, const char* who, detail::WireLayout& layout,
+                std::uint64_t root_type_id, std::uint64_t schema_hash) {
             XBUFFER_VTRY(detail::read_wire_header(data.data(), data.size_bytes(), who, header));
-            if (header.root_type_id != detail::wire_root_type_id<T>()) {
+            if (header.root_type_id != root_type_id) {
                 XBUFFER_VFAIL(XException, XErrc::root_type_mismatch, std::string(who) + ": root type id mismatch");
             }
-            if (header.schema_hash != detail::wire_schema_hash<T>()) {
+            if (header.schema_hash != schema_hash) {
                 XBUFFER_VFAIL(XException, XErrc::schema_mismatch, std::string(who) + ": schema hash mismatch");
             }
             return detail::parse_wire_layout(header, reinterpret_cast<const char*>(data.data()), data.size_bytes(),

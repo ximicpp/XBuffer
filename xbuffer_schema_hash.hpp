@@ -73,7 +73,12 @@ namespace xbuffer {
         inline constexpr bool is_xkeyvalue_v = is_xkeyvalue<std::remove_cv_t<T>>::value;
 
         template <typename T>
-        consteval auto wire_abi_signature();
+        consteval auto compute_wire_abi_signature();
+        // Built once per type: a record's text holds the text of every type inside it.
+        template <typename T>
+        inline constexpr auto wire_signature_value = compute_wire_abi_signature<T>();
+        template <typename T>
+        consteval auto wire_abi_signature() { return wire_signature_value<std::remove_cv_t<T>>; }
 
         // Does a set or map key order by plain char? char is signed on x86-64,
         // Apple arm64 and Windows and unsigned on Linux and Android arm64, so
@@ -265,7 +270,7 @@ namespace xbuffer {
         }
 
         template <typename T>
-        consteval auto wire_abi_signature() {
+        consteval auto compute_wire_abi_signature() {
             using U = std::remove_cv_t<T>;
             if constexpr (detail::fixed_size_scalar<U>) {
                 return wire_scalar_signature<U>();
@@ -366,7 +371,16 @@ namespace xbuffer {
         }
 
         template <typename T>
-        consteval std::uint64_t wire_schema_hash() {
+        consteval std::uint64_t compute_wire_schema_hash();
+        // One evaluation per type: the signature is long, and a consteval call is
+        // evaluated again at every use.
+        template <typename T>
+        inline constexpr std::uint64_t schema_hash_value = compute_wire_schema_hash<T>();
+        template <typename T>
+        consteval std::uint64_t wire_schema_hash() { return schema_hash_value<T>; }
+
+        template <typename T>
+        consteval std::uint64_t compute_wire_schema_hash() {
             if constexpr (in_schema_family_v<T>) {
                 // A later version of a family carries the first version's
                 // fingerprint: the same image bytes under one hash.
@@ -376,9 +390,8 @@ namespace xbuffer {
                     "schema name (XBUFFER_REGISTER_SCHEMA_NAME), since the fingerprint covers it");
                 return wire_schema_hash<First>();
             } else {
-                constexpr auto sig = wire_abi_signature<T>();
                 std::uint64_t hash = fnv1a(schema_name<T>::value);
-                hash = fnv1a_append(hash, std::string_view(sig));
+                hash = fnv1a_append(hash, std::string_view(wire_signature_value<std::remove_cv_t<T>>));
                 return hash;
             }
         }
@@ -634,9 +647,8 @@ namespace xbuffer {
         // Wire header of an image of `used` bytes with T's fingerprint and
         // the given free state; the writer sets extent_count. Sizes fit:
         // used_bytes <= MAX_PAYLOAD < 2 GiB.
-        template <typename T>
-        constexpr XWireHeader make_wire_header(std::uint64_t used, std::uint32_t free_dir = 0,
-                                               std::uint32_t free_bytes = 0) noexcept {
+        constexpr XWireHeader make_wire_header_of(std::uint64_t used, std::uint32_t free_dir, std::uint32_t free_bytes,
+                                                  std::uint64_t schema_hash, std::uint64_t root_type_id) noexcept {
             XWireHeader header{};
             header.magic = XWIRE_MAGIC;
             header.header_bytes = static_cast<std::uint32_t>(sizeof(XWireHeader));
@@ -644,9 +656,14 @@ namespace xbuffer {
             header.extent_count = 0;
             header.free_dir = free_dir;
             header.free_bytes = free_bytes;
-            header.schema_hash = wire_schema_hash<T>();
-            header.root_type_id = wire_root_type_id<T>();
+            header.schema_hash = schema_hash;
+            header.root_type_id = root_type_id;
             return header;
+        }
+        template <typename T>
+        constexpr XWireHeader make_wire_header(std::uint64_t used, std::uint32_t free_dir = 0,
+                                               std::uint32_t free_bytes = 0) noexcept {
+            return make_wire_header_of(used, free_dir, free_bytes, wire_schema_hash<T>(), wire_root_type_id<T>());
         }
 
     } // namespace detail (reflection)

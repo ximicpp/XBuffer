@@ -846,11 +846,18 @@ namespace xbuffer {
             return vok();
         }
 
-        // Calls fn(begin, end) for each maximal run of payload bytes in no
-        // live block, in ascending order (the bytes of a trailing partial
-        // granule are in no block).
-        template <typename Fn>
-        void for_each_unowned_run(WireValidationContext& ctx, Fn&& fn) {
+        // Each maximal run of payload bytes in no live block, in ascending order (the
+        // bytes of a trailing partial granule are in no block), as holes of at most 1 GiB.
+        XBUFFER_DETAIL_COLD inline void collect_unowned_runs(WireValidationContext& ctx,
+                                                             std::vector<XBufferCore::WireHole>& out) {
+            out.clear();
+            auto add = [&](std::size_t begin, std::size_t end) {
+                while (begin < end) {
+                    const auto chunk = std::min<std::size_t>(end - begin, 0x40000000u);
+                    out.push_back({static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(chunk)});
+                    begin += chunk;
+                }
+            };
             const auto used = ctx.extent();
             const auto& index = ctx.general();
             std::size_t g = 0;
@@ -859,10 +866,10 @@ namespace xbuffer {
                 if (index.member(false, g)) { ++g; continue; }
                 const auto start = g;
                 while (g < count && !index.member(false, g)) ++g;
-                if (g == count) { fn(start * 8u, used); return; }
-                fn(start * 8u, g * 8u);
+                if (g == count) { add(start * 8u, used); return; }
+                add(start * 8u, g * 8u);
             }
-            if (count * 8u < used) fn(count * 8u, used);
+            if (count * 8u < used) add(count * 8u, used);
         }
 
         template <typename T>
@@ -1181,12 +1188,18 @@ namespace xbuffer {
         // The graph walk of an image loaded with its in-band free state: the
         // directory and its stacks are checked and tile the image with the
         // live blocks (load_verified, reload_verified, a delta key).
+        // With `recomputed` the image's free state is not read: the free regions
+        // are written there instead (an incomplete free state).
         template <typename T>
         vstatus verify_loaded_image(const T& root, XBufferCore& xbuf, XMemoryResource* upstream,
-                                    WireValidationScratch* retained, const char* who) {
+                                    WireValidationScratch* retained, const char* who,
+                                    std::vector<XBufferCore::WireHole>* recomputed = nullptr) {
             return verify_structural_wire_graph_with(root, xbuf, upstream,
-                [&](WireValidationContext& ctx) -> vstatus { return register_inband_free_regions(xbuf, ctx, who); },
-                true, nullptr, retained);
+                [&](WireValidationContext& ctx) -> vstatus {
+                    if (recomputed) [[unlikely]] return vok();
+                    XBUFFER_VTRY(register_inband_free_regions(xbuf, ctx, who));
+                    return require_exact_coverage(ctx);
+                }, false, recomputed, retained);
         }
 
         // register_free(ctx) registers the free regions (after the live
@@ -1267,19 +1280,8 @@ namespace xbuffer {
                 stats.first_offset_sum += ctx.stats_first;
             }
 #endif
-            if (recomputed) {
-                // Every byte not covered by a live block is free.
-                recomputed->clear();
-                for_each_unowned_run(ctx,
-                    [&](std::size_t begin, std::size_t end) {
-                        while (begin < end) {
-                            const auto chunk = std::min<std::size_t>(end - begin, 0x40000000u);
-                            recomputed->push_back({static_cast<std::uint32_t>(begin),
-                                                   static_cast<std::uint32_t>(chunk)});
-                            begin += chunk;
-                        }
-                    });
-            }
+            // Every byte not covered by a live block is free.
+            if (recomputed) collect_unowned_runs(ctx, *recomputed);
             return vok();
         }
 
