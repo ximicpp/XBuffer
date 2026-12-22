@@ -535,6 +535,32 @@ void stable_vacant_classes() {
     need(last.assign(input) && last.copy() == input && b.try_save_verified(), "stable: find lower occupied class");
 }
 
+// Inline replacements can read from the very head that the write replaces.
+// End each source at the old terminator, including a full self-assignment.
+void inline_assignment_lengths() {
+    auto b = Buffer::create();
+    auto name = b.root().name();
+    const auto base = b.raw().data();
+    const auto used = b.raw().arena()->used_end;
+    const std::string bytes("a\0b\xff" "cdefgh", 10);
+    need(bytes.size() == xo::XString::inline_max, "inline: cover all lengths");
+    for (std::size_t n = 0; n <= bytes.size(); ++n) {
+        need(name.assign(bytes), "inline: initialize");
+        const auto start = bytes.size() - n;
+        const auto source = b.plain_root().name.view().substr(start);
+        need(name.assign(source) && name.copy() == bytes.substr(start) &&
+                 b.raw().arena()->used_end == used && b.try_save_verified(), "inline: suffix");
+    }
+    need(name.assign(std::string_view{}) && name.empty(), "inline: default empty view");
+    const auto limit = xo::XBufferCore::small_block_max;
+    for (auto n : {xo::XString::inline_max + 1u, limit - 1u, limit, limit + 1u}) {
+        auto root = b.reset();
+        const std::string text(n, 'z');
+        need(root.name().assign(text) && root.name().copy() == text &&
+                 b.raw().data() == base && b.try_save_verified(), "inline: first external allocation");
+    }
+}
+
 // The logical tail is full, but a retired block can serve new nested
 // strings. A failed write must not consume it. Exercise both allocation
 // paths with a source in the same buffer and a previously inline head.
@@ -2010,6 +2036,7 @@ int main() {
     stable_interleaved();
     stable_holes();
     stable_vacant_classes();
+    inline_assignment_lengths();
     first_blocks_and_overwrite();
     ordinary_first_block_preflight();
     stable_first_chars();
