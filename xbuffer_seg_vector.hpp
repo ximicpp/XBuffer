@@ -63,7 +63,7 @@ namespace xbuffer {
         static_assert(sizeof(T) <= X / 2u, "XSegVector: an element must fit at least twice into X bytes");
         static_assert(alignof(T) <= 8, "XSegVector: elements aligned above 8 bytes are not supported");
         static_assert((std::bit_floor(X / sizeof(T)) * sizeof(T)) % 4u == 0,
-                      "XSegVector: an extent's elements must fill a multiple of 4 bytes");
+                      "XSegVector: an element larger than X / 4 bytes needs an even size: pad it by one byte");
 
     public:
         using value_type = T;
@@ -180,7 +180,9 @@ namespace xbuffer {
         const_iterator cend() const noexcept { return end(); }
 
         // f(std::span<T>) once per extent holding elements, in order. The
-        // loop over one span is the XVector loop.
+        // loop over one span is the XVector loop. Use it for hot loops: the
+        // compilers do not vectorize a range for over the iterators, whose
+        // ++ may cross into the next extent.
         template <typename F>
         void for_each_chunk(F&& f) {
             const size_type n = size_;

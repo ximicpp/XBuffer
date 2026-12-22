@@ -836,6 +836,31 @@ picks an answer:
 3. Raise this object's guard (an explicit choice) with `set_maximum_capacity(bytes)` outside `f`,
    then run the change again.
 
+### 3.8 Large vectors that grow step by step: `XSegVector` (experimental)
+
+`XSegVector<T, X = 4096>` is a vector for collections that outgrow a few KiB. Up to one extent
+(`E` elements, the largest power of two that fits in `X` bytes) it is one block that grows as
+`XVector` does. Above it the elements live in extents of `E` elements each, listed in a small
+directory, so growth adds an extent and copies no element: no growth step moves more than `X` bytes
+of elements, and no block larger than `X` has to be found (the directory apart).
+
+```cpp
+struct World { XSegVector<Unit> units; };
+```
+
+- It is a type of its own with its own wire form. `XVector` is unchanged, and changing a member from
+  one to the other is a schema change.
+- One vector appended to fills 99.6% of a 1 MiB maximum before it is refused; an `XVector` that
+  doubles stops at about half (section 5.1).
+- An append costs what it costs on an `XVector`. `v[i]` costs 5 to 9 instructions more above one
+  extent (cloud count, GCC 13).
+- **Hot loops: use `for_each_chunk(f)`**, which calls `f(std::span<T>)` once per extent; the loop over
+  one span is as fast as over an `XVector`. Compilers do not vectorize a range `for` over it.
+- There is no `data()` over all elements and no middle `insert`. `erase` moves the elements after the
+  erased one, across extents.
+- Not supported yet: shared delta (`xbuffer_shared_delta.hpp`) and `contrib/portable`, both refused at
+  compile time. A delta (section 4.3) that changes one is verified as a whole payload on receipt.
+
 ## 4. Saving and loading
 
 ```cpp
