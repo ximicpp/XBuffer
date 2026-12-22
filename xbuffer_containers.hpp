@@ -3602,7 +3602,9 @@ namespace xbuffer {
 #if defined(__linux__)
                 fixed_detail::overlap_move_down(static_cast<void*>(items + index), static_cast<const void*>(items + index + count), std::size_t(moved) * sizeof(T));
 #else
-                std::memmove(static_cast<void*>(items + index), static_cast<const void*>(items + index + count), std::size_t(moved) * sizeof(T));
+                // GCC warns here (-Warray-bounds) when it cannot rule out data() == nullptr.
+                T* const live = live_data();
+                std::memmove(static_cast<void*>(live + index), static_cast<const void*>(live + index + count), std::size_t(moved) * sizeof(T));
 #endif
                 detail::shift_rebase_moved(items + index, moved, static_cast<std::int32_t>(count * sizeof(T)));
                 for (size_type i = size_ - count; i < size_; ++i) {

@@ -54,6 +54,7 @@ using Trusted = XReceiver<XLink::from_server>;
 using Uplink = XReceiver<XLink::from_client>;
 using Bytes = std::span<const std::byte>;
 constexpr std::size_t kMax = std::size_t(1) << 20;
+constexpr std::size_t kMagicLow = XBUFFER_DETAIL_BIG_ENDIAN ? 7 : 0;  // the magic's low byte (a save is in host order)
 
 int failures = 0;
 void need(bool ok, const std::string& what, std::string_view detail = "") {
@@ -235,7 +236,7 @@ void names(Receiver rx, const std::string& wire, const std::string& key, const s
     const std::string mode = C == XCheck::full ? "full" : "admit";
     const auto name = [&](const char* function) { return "XReceiver::" + std::string(function) + "<T, " + mode + ">"; };
     std::string magic = wire, cut = wire.substr(0, wire.size() - 8);
-    magic[0] = 'Y';
+    magic[kMagicLow] = 'Y';
     const std::string other = [] {
         auto b = XBuffer<ArgOther>::create(4096, maximum_capacity(kMax));
         return b.save_verified();
@@ -293,7 +294,7 @@ void failure_names() {
     if (!over) need(over.error().message.find("XUntypedBuffer") == std::string::npos, "the maximum's text", over.error().message);
 
     std::string magic = wire;
-    magic[0] = 'Y';
+    magic[kMagicLow] = 'Y';
     fails(XBuffer<ArgRoot>::try_load(magic), XErrc::bad_magic, "XBuffer<T>::try_load", "XBuffer::try_load");
 #if !XBUFFER_NO_EXCEPTIONS
     try {

@@ -537,7 +537,7 @@ private:
 #endif
         struct rlimit limit{};
         if (::getrlimit(addresses, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY)
-            while (bytes >= min_range_bytes && bytes > limit.rlim_cur / 16) bytes /= 2;
+            while (bytes >= min_range_bytes && bytes > static_cast<std::uint64_t>(limit.rlim_cur) / 16) bytes /= 2;
 #endif
         for (; bytes >= min_range_bytes; bytes /= 2) {
             char* const begin = reserve(bytes, bytes / 2);
