@@ -25,6 +25,9 @@ of this file and in the pull requests.
     is the maximum; a movable slot still ends at its size. `XGrowPolicy::Explicit` (now 5) keeps the
     old rule for programs that ask for it. Proxies, `edit()`'s entry and the memory a buffer takes
     are as before. USER_GUIDE section 3, "Storage limits and references".
+  - Slot chunks come from ranges of addresses reserved in one piece (2 GiB on 64-bit hosts, 128 MiB on
+    iOS, 64 MiB on 32-bit hosts) instead of one mapping each: the same memory, fewer mappings, a larger
+    virtual size. `XSlotStorageStats` gains `ranges` and `range_bytes`. DEPLOYMENT.md section 5.
   - Trusted receivers (`from_server`, `server_peer` with `admit`) raise a destination's maximum that
     the sender outgrew, up to the format limit, instead of refusing; full check and `from_client`
     still refuse.
