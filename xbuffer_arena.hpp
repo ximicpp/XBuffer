@@ -3668,8 +3668,12 @@ namespace xbuffer {
         }
 
         // A free block could not be recorded: save_verified recomputes the
-        // free blocks from the live graph (inband_rebuild).
-        void inband_lose() noexcept { flags_.free_table_lost = true; }
+        // free blocks from the live graph (inband_rebuild). So does a delta
+        // past its short path, which checks only the touch log's token.
+        void inband_lose() noexcept {
+            flags_.free_table_lost = true;
+            if (touch_log_) touch_log_->token = 0;
+        }
 
         std::uint32_t inband_dir() const noexcept {
             const auto* sm = arena();

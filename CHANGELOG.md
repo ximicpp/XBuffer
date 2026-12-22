@@ -47,6 +47,10 @@ of this file and in the pull requests.
     free directory") when a small free before the scope could not be recorded. It now takes the image
     from a copy that has the room; at the maximum it goes as outside a scope (the compact wire, below).
     `test_free_directory_room`.
+  - Fix: a delta from an `XDeltaRecord::touches` baseline went out with an incomplete free state when a
+    small free since the last delta could not be recorded, and a full-check receiver refused it
+    (`invalid_payload`; the stream had to start over; 2.1.1 too). It now recomputes the free state
+    first, as a delta from a copying baseline does. `test_free_directory_room`.
   - Slot chunks come from ranges of addresses reserved in one piece (2 GiB on 64-bit hosts, 128 MiB on
     iOS, 64 MiB on 32-bit hosts) instead of one mapping each: the same memory, fewer mappings, a larger
     virtual size. `XSlotStorageStats` gains `ranges` and `range_bytes`. DEPLOYMENT.md section 5.

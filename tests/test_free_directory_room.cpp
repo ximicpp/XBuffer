@@ -16,6 +16,7 @@
 //     next small free is recorded;
 //   - the same for a clone of trimmed content (its slot fits the content):
 //     the image, a delta from a baseline, and both received alike;
+//   - a free lost between two deltas, from either kind of baseline;
 //   - at the maximum no room can be made: every image send writes the compact
 //     wire, which has no free blocks, and changes nothing. A delta patches the
 //     image, so it fails (capacity_exceeded) until relayout() makes room or a
@@ -156,8 +157,6 @@ void trimmed_clone() {
     std::printf("  trimmed clone ok\n");
 }
 
-#if !(defined(XBUFFER_PIN_QUARANTINE) && XBUFFER_PIN_QUARANTINE) && !(defined(XBUFFER_HARDENED) && XBUFFER_HARDENED)
-#  define SENDS_IN_SCOPES 1  // (the builds with a quarantine refuse them)
 // Every send there is, in one read() or edit() scope: what arrives, and what
 // is left of the buffer.
 struct Sender {
@@ -165,15 +164,25 @@ struct Sender {
     std::uint64_t first;
     int count;
     std::string pad;
-    xo::XReceiver<xo::XLink::from_server> rx{xo::maximum_capacity(std::size_t(1) << 20)};
-    Buffer held = Buffer::create(4096, xo::maximum_capacity(std::size_t(1) << 20));
-    xo::XDeltaBaseline base;
-    xo::XDeltaCursor cursor;
+    xo::XReceiver<xo::XLink::from_client> rx{xo::maximum_capacity(std::size_t(1) << 20)};
+    // Who follows by deltas, one per kind of baseline.
+    struct Follower {
+        xo::XDeltaBaseline base;
+        Buffer held = Buffer::create(4096, xo::maximum_capacity(std::size_t(1) << 20));
+        xo::XDeltaCursor cursor;
+    };
+    Follower compares{xo::XDeltaBaseline(xo::XDeltaRecord::copy)};
+    Follower by_touches{xo::XDeltaBaseline(xo::XDeltaRecord::touches)};
 
     void arrived(Buffer& x, const std::string& what) const {
         need(rows_are(x, first, count) && x.root().pad().copy() == pad, what + ": the content received");
     }
     void delta(const std::string& what) {
+        delta_to(by_touches, what + ", touches");
+        delta_to(compares, what);
+    }
+    void delta_to(Follower& follower, const std::string& what) {
+        auto& [base, held, cursor] = follower;
         std::string d;
         auto sent = b.try_save_delta_into(d, base);
         need(bool(sent), what + ": delta: " + (sent ? "" : sent.error().message));
@@ -206,6 +215,35 @@ struct Sender {
     }
 };
 
+// A free that is lost between two deltas: the next one recomputes the free
+// state first. (From a touches baseline it went by the short path, which sent
+// the image with the incomplete state, and the receiver's full check refused
+// it.)
+void between_deltas(Sender::Follower Sender::* kind) {
+    int lost = 0;
+    for (int n = 30; n < 4000; ++n) {
+        auto b = Buffer::create(256);
+        need(fill(b, 4) && b.root().pad().assign(std::string(n, 'x')), "a full slot");
+        const std::string what = "deltas, a string of " + std::to_string(n);
+        // (One follower: the short path is for the only baseline of a buffer.)
+        Sender s{b, 0, 4, std::string(n, 'x')};
+        s.delta_to(s.*kind, what);
+        b.root().rows()[3][0] = 3u;
+        s.delta_to(s.*kind, what + " after a write");
+        need(b.root().rows().erase(0), what + ": erase");
+        s.first = 1;
+        s.count = 3;
+        if (complete(b)) continue;
+        ++lost;
+        s.delta_to(s.*kind, what + " after a lost free");
+        need(complete(b), what + ": the free state after the delta");
+    }
+    need(lost > 100, "no full slot lost its free state between deltas");
+    std::printf("  between deltas ok (%d of 3970 lengths lost the free state)\n", lost);
+}
+
+#if !(defined(XBUFFER_PIN_QUARANTINE) && XBUFFER_PIN_QUARANTINE) && !(defined(XBUFFER_HARDENED) && XBUFFER_HARDENED)
+#  define SENDS_IN_SCOPES 1  // (the builds with a quarantine refuse them)
 void inside_a_scope() {
     // Four short rows, then the first of a slot that a string of n
     // characters fills, erased: no free block holds a directory.
@@ -235,6 +273,7 @@ void inside_a_scope() {
             r.rows[2][0] = 9;
             row = 1;
             r.rows[2][0] = 3;
+            b.touch(row);
             s.delta(what + " in edit() again");
         }), what + ": edit()");
         s.all(what + " after the scopes", false);
@@ -254,6 +293,7 @@ void inside_a_scope() {
             need(b.raw().split(), what + ": not split");
             s.all(what);
             r.rows[0][0] = 1;
+            b.touch(r.rows[0][0]);
             s.delta(what + " again");
         }), what);
         s.all(what + ", after it", false);
@@ -360,6 +400,8 @@ void at_the_maximum() {
 int main() {
     filled_by_proxies();
     trimmed_clone();
+    between_deltas(&Sender::compares);
+    between_deltas(&Sender::by_touches);
 #if defined(SENDS_IN_SCOPES)
     inside_a_scope();
 #endif
