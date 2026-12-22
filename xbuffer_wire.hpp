@@ -1484,6 +1484,7 @@ namespace xbuffer {
     template<std::size_t N> struct StableEraseOrdinaryMembers<XSpare<N>> : std::true_type {};
     template<class E, std::size_t N> struct StableEraseOrdinaryMembers<std::array<E, N>> : std::true_type {};
     template<class T> struct StableEraseOrdinaryMembers<XOptional<T>> : std::true_type {};
+    template<class K, class V> struct StableEraseOrdinaryMembers<XKeyValue<K, V>> : std::true_type {};
     template<class... Ts> struct StableEraseOrdinaryMembers<XVariant<Ts...>> : std::true_type {};
 
     // Mechanical part of XBUFFER_ORDINARY_RECORDS. Physical disjointness

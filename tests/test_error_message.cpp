@@ -144,6 +144,10 @@ void common_failures() {
         // The first failure stays.
         b.root().ints()[3] = 1;
         need_failure(b, XErrc::invalid_argument, "NaN", "a second failure replaced the first");
+        // Refusals of the containers' own calls.
+        b.clear_error();
+        need(!b.edit([](ErrRoot& r) { r.ints.at(1000) = 1; }), "at() past the end");
+        need_failure(b, XErrc::out_of_range, "XVector::at()", "at() past the end");
     }
 #if !XBUFFER_NO_EXCEPTIONS
     {   // New content for more storage than the scope has (without exceptions

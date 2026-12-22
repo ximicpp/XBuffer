@@ -127,6 +127,14 @@ namespace xbuffer {
                       !std::is_convertible_v<const R&, std::string_view>)
         XByteView(const R& bytes) noexcept : bytes_(bytes) {}
 
+        // Any other run of bytes: std::vector<char>, std::span<const std::uint8_t>.
+        template <typename R>
+            requires (!std::is_convertible_v<const R&, std::string_view> &&
+                      !std::is_convertible_v<const R&, std::span<const std::byte>> &&
+                      std::ranges::contiguous_range<const R> && sizeof(std::ranges::range_value_t<const R>) == 1)
+        XByteView(const R& bytes) noexcept
+            : bytes_(std::as_bytes(std::span(std::ranges::data(bytes), std::ranges::size(bytes)))) {}
+
         operator std::span<const std::byte>() const noexcept { return bytes_; }
 
     private:

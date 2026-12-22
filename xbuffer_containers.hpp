@@ -670,8 +670,10 @@ namespace xbuffer {
 #else
             const bool tail = end == used;
 #endif
+            // `extra` too: a window opened for it would leave the block behind.
             const auto in_place = [&](std::uint32_t more) {
-                return tail && more <= left && (carried || !owner.leaves_scope_storage(more));
+                return tail && more <= left &&
+                       (carried || !owner.leaves_scope_storage(more + static_cast<std::uint32_t>(extra)));
             };
             // Doubled after all: the write may have asked for more than it
             // takes, or found a free block.
@@ -1109,6 +1111,42 @@ namespace xbuffer {
             detail::scrub_implicit_padding(dst);
         }
 
+        // Refuses a call: throws, or in a fail-soft region without exceptions
+        // records the code and returns, and the caller returns without effect.
+        XBUFFER_DETAIL_COLD inline void refuse(XErrc code, const char* why) {
+#if XBUFFER_NO_EXCEPTIONS
+            if (detail::soft_fail(code, why)) return;
+#endif
+            XBUFFER_THROW(XException(code, why));
+        }
+        // at() and value() of what is not there. Without exceptions an empty T
+        // outside the buffer stands in for it.
+        template <typename T>
+        T& nothing_there(const char* why) {
+#if XBUFFER_NO_EXCEPTIONS
+            refuse(XErrc::out_of_range, why);
+            return soft_sink<T>();
+#else
+            XBUFFER_THROW(XException(XErrc::out_of_range, why));
+#endif
+        }
+
+        template <typename Alloc>
+        concept names_payload = requires(const Alloc& alloc) { allocator_ref_of(alloc); };
+        // An element T can be made from a U.
+        template <typename T, typename U>
+        concept made_from = std::is_same_v<T, std::remove_cvref_t<U>> || std::is_constructible_v<T, U> ||
+                            std::is_assignable_v<T&, U>;
+        // A range that XVector<T> takes whole. Not a string literal, whose
+        // terminator would become an element.
+        template <typename R, typename T>
+        concept elements_for = std::ranges::forward_range<R> && made_from<T, std::ranges::range_reference_t<R>> &&
+                               !std::is_convertible_v<R, const char*>;
+        // What a braced list of T holds: views for strings, which cannot live
+        // outside a buffer.
+        template <typename T>
+        using listed_t = std::conditional_t<std::is_same_v<T, XString>, std::string_view, T>;
+
         template <typename T>
         concept string_view_like = std::is_convertible_v<T, std::string_view>;
 
@@ -1217,16 +1255,11 @@ namespace xbuffer {
                 }
             }
         }
-        // Refuses a NaN key: XException invalid_argument, or in a
-        // fail-soft region without exceptions the recorded code, and
-        // the insertion returns without effect.
+        // A NaN key is refused and the insertion returns without effect.
         XBUFFER_DETAIL_COLD inline void reject_nan_key() {
-            constexpr const char* message = "XSet/XMap: a NaN key is refused (it compares false with every key, so it "
-                "has no place in the sorted order)";
-#if XBUFFER_NO_EXCEPTIONS
-            if (detail::soft_fail(XErrc::invalid_argument, message)) return;
-#endif
-            XBUFFER_THROW(XException(XErrc::invalid_argument, message));
+            refuse(XErrc::invalid_argument,
+                "XSet/XMap: a NaN key is refused (it compares false with every key, so it has no place "
+                "in the sorted order)");
         }
 
         template <typename L, typename R>
@@ -1239,6 +1272,20 @@ namespace xbuffer {
             } else {
                 return lhs == rhs;
             }
+        }
+
+        // A number that may change when it is stored as a K. An insertion
+        // converts it first, so that the key goes where the stored one belongs.
+        template <typename Arg, typename K>
+        concept narrowed_key = std::is_arithmetic_v<K> && std::is_arithmetic_v<std::remove_cvref_t<Arg>> &&
+                               !requires(const std::remove_cvref_t<Arg>& key) { K{key}; };
+        // What a lookup compares with: for floating-point keys the number as it
+        // would be stored (0.1 finds the float it became), else the key as it
+        // is (2^32 is not the int key 0).
+        template <typename K, typename Arg>
+        XBUFFER_DETAIL_INLINE decltype(auto) sought_key(const Arg& key) noexcept {
+            if constexpr (std::is_floating_point_v<K> && std::is_arithmetic_v<Arg>) return static_cast<K>(key);
+            else return static_cast<const Arg&>(key);
         }
 
         // Is every key of [first, last) below the next one (the
@@ -1407,6 +1454,21 @@ namespace xbuffer {
             requires std::is_trivially_copyable_v<T> {
             return has_value() ? value_ : fallback;
         }
+        // The string's characters or the fallback's: a view, not a copy.
+        std::string_view value_or(std::string_view fallback) const noexcept
+            requires std::is_same_v<T, XString> {
+            return has_value() ? value_.view() : fallback;
+        }
+        // operator* that refuses an absent value (out_of_range).
+        const T& value() const { return const_cast<XOptional&>(*this).value(); }
+        T& value() {
+            return has_value() ? value_ : fixed_detail::nothing_there<T>("XOptional::value(): no value");
+        }
+        bool operator==(std::nullopt_t) const noexcept { return !has_value(); }
+        template <class U>
+            requires(!std::is_same_v<U, XOptional>) &&
+                    requires(const T& v, const U& u) { { v == u } -> std::convertible_to<bool>; }
+        bool operator==(const U& u) const { return has_value() && value_ == u; }
         // value_ becomes a fresh T{}; present.
         T& emplace() {
             clear_value();
@@ -1438,6 +1500,10 @@ namespace xbuffer {
             requires(!std::is_same_v<std::remove_cvref_t<U>, XOptional> && std::is_assignable_v<T&, U &&>)
         XOptional& operator=(U&& u) {
             emplace(std::forward<U>(u));
+            return *this;
+        }
+        XOptional& operator=(std::nullopt_t) {
+            reset();
             return *this;
         }
         // value_ becomes a fresh T{} (a container frees its block); absent.
@@ -1697,7 +1763,7 @@ namespace xbuffer {
         XString() = default;
         // The allocator names the payload this head lies in; the library reads that
         // from the head's address, so the argument is not stored.
-        template <typename Alloc>
+        template <fixed_detail::names_payload Alloc>
         explicit XString(const Alloc& alloc) noexcept(noexcept(fixed_detail::allocator_ref_of(alloc))) {
             static_cast<void>(fixed_detail::allocator_ref_of(alloc));
         }
@@ -1839,6 +1905,7 @@ namespace xbuffer {
         }
 
         operator std::string_view() const noexcept { return view(); }
+        operator std::string() const { return std::string(view()); }
 
         const char* c_str() const noexcept {
             auto* ptr = data();
@@ -2074,6 +2141,8 @@ namespace xbuffer {
         }
 
         XString& operator+=(std::string_view rhs) { return append(rhs); }
+        template <std::same_as<char> C>   // not a number
+        XString& operator+=(C rhs) { return append(std::string_view(&rhs, 1)); }
 
         bool operator==(const XString& rhs) const noexcept { return view() == rhs.view(); }
         bool operator==(std::string_view rhs) const noexcept { return view() == rhs; }
@@ -2520,6 +2589,14 @@ namespace xbuffer {
         T& back() noexcept { return live_data()[size_ - 1]; }
         const T& back() const noexcept { return live_data()[size_ - 1]; }
 
+        // The elements at a position or in a range leave; those behind them
+        // move up in one step. Returns the position after them.
+        iterator erase(const_iterator first, const_iterator last) {
+            const auto index = static_cast<size_type>(first - begin());
+            erase_index(index, static_cast<size_type>(last - first));
+            return data() + index;
+        }
+
         // truncate(0), with the old-size hook (note_cleared).
         void clear() noexcept {
             const auto old_size = size_;
@@ -2697,23 +2774,50 @@ namespace xbuffer {
             return inside ? reinterpret_cast<const char*>(data()) + offset : src;
         }
 
-        // Appends deep copies of `values`, elements with heads outside this
-        // vector (a proxy's append): the block expanded in place or one exact
-        // new block. They are built before the old block is retired, because
-        // recording that free block may itself take room (a free directory).
+        // The capacity for growth to `count` elements by a range: doubled as by
+        // push_back, so that repeated calls stay linear, and less near the
+        // maximum (refit_capacity). Elements that may take blocks of their own
+        // keep half of what is left for them.
+        size_type range_capacity(size_type count) const noexcept {
+            const auto* const arena = reinterpret_cast<const XArena*>(detail::OwnerMap::payload_of(this));
+            auto* const owner = XBufferCore::owner_from_arena_noexcept(arena);
+            if (!owner) return count;
+            if constexpr (std::is_trivially_copyable_v<T>) {
+                return std::max(count, fixed_detail::refit_capacity(*owner, *this, count).capacity);
+            } else {
+                const auto wanted = std::max(std::size_t(count), std::size_t(capacity_) * 2u);
+                return fixed_detail::growth_bytes(*owner, *this, wanted) <= (owner->raw_maximum() - arena->used_end) / 2u
+                    ? static_cast<size_type>(wanted) : count;
+            }
+        }
+
+        // Appends `added` elements built by construct(dst): in place when the
+        // block expands, else in one new block of `cap` elements or more. They
+        // are built before the old block is retired, because they may be made
+        // from elements of it, and because recording that free block may itself
+        // take room (a free directory). On a failure nothing has changed. The
+        // caller has checked the new size against max_size().
+        template <typename Construct>
+        void append_elements(size_type added, size_type cap, Construct&& construct) {
+            const auto count = static_cast<size_type>(size_ + added);
+            const auto room = std::max(count, cap);
+            // (An expansion that carries the block leaves its old bytes readable.)
+            if (void* const block = count > capacity_ && capacity_ != 0 ? fixed_detail::try_expand_dynamic_bytes(
+                    binding(), data(), static_cast<std::uint32_t>(capacity_ * sizeof(T)),
+                    static_cast<std::uint32_t>(room * sizeof(T)), alignof(T), fixed_detail::carried_head(*this)) : nullptr) {
+                (void)detail::rebuild_dynamic_array<T>(block, room, size_);
+                capacity_ = room;
+            }
+            resize_construct(count, construct, room);
+        }
+        // Appends deep copies of `values` (a proxy's append).
         void append_copies(std::span<const T> values) requires (!std::is_trivially_copyable_v<T>) {
             const std::size_t wanted = std::size_t(size_) + values.size();
-            XBUFFER_SOFT_PREFLIGHT(this, soft_count_bytes(wanted), );
-            const auto count = checked_count(wanted);
+            XBUFFER_SOFT_PREFLIGHT_IF(wanted > max_size(), this, soft_count_bytes(wanted), );
+            const auto added = static_cast<size_type>(checked_count(wanted) - size_);
             const auto alloc = element_binding();
-            if (count > capacity_ && capacity_ != 0 && fixed_detail::try_expand_dynamic_bytes(
-                    alloc, data(), static_cast<std::uint32_t>(capacity_ * sizeof(T)),
-                    static_cast<std::uint32_t>(count * sizeof(T)), alignof(T))) {
-                (void)detail::rebuild_dynamic_array<T>(data(), count, size_);
-                capacity_ = count;
-            }
             const T* next = values.data();
-            resize_construct(count, [&](T* dst) { fixed_detail::transfer_construct(dst, *next++, alloc); });
+            append_elements(added, 0, [&](T* dst) { fixed_detail::transfer_construct(dst, *next++, alloc); });
         }
 
         // assign_range from the bytes of count elements at src, which need not
@@ -2811,9 +2915,11 @@ namespace xbuffer {
                           std::is_trivially_destructible_v<T> &&
                           !std::is_const_v<T> && !std::is_volatile_v<T>) {
                 const auto count = static_cast<std::size_t>(last - first);
+                XBUFFER_SOFT_STOP();
                 assign_range(std::span<const T>(count ? std::to_address(first) : nullptr, count));
             } else {
                 const auto distance = static_cast<std::size_t>(std::ranges::distance(first, last));
+                XBUFFER_SOFT_STOP();
                 XBUFFER_SOFT_PREFLIGHT(this, soft_count_bytes(distance), );
                 const auto count = checked_count(distance);
                 if (count == 0) { clear(); return; }
@@ -3160,6 +3266,40 @@ namespace xbuffer {
             size_ = n;
         }
 
+        // Replaces the elements of a set or map with those of a range in any
+        // order; of equal keys the first stays. Sorted input is built from as
+        // it is, other input through a list of its positions in key order. As
+        // fill_construct: one exact block, built before the old is released.
+        template <typename Key, typename It, typename S, typename KeyOf, typename Construct>
+        void assign_keyed(It first, S last, KeyOf key_of, Construct construct) {
+            XBUFFER_SOFT_STOP();
+            // Keys compare as they will be stored.
+            const auto less = [&](const auto& a, const auto& b) {
+                if constexpr (std::is_scalar_v<Key>)
+                    return fixed_detail::ordered_less(static_cast<Key>(key_of(a)), static_cast<Key>(key_of(b)));
+                else return fixed_detail::ordered_less(key_of(a), key_of(b));
+            };
+            if constexpr (std::is_floating_point_v<Key>)
+                for (It it = first; it != last; ++it)
+                    if (fixed_detail::nan_key<Key>(key_of(*it))) [[unlikely]] return fixed_detail::reject_nan_key();
+            const auto alloc = element_binding();
+            It behind = first;
+            std::size_t sorted = first != last ? 1 : 0;
+            if (first != last) for (It it = std::next(first); it != last && less(*behind, *it); behind = it, ++it) ++sorted;
+            const auto count = static_cast<std::size_t>(std::ranges::distance(first, last));
+            if (sorted == count)
+                return fill_construct(first, last, count, [&](T* dst, auto&& value) {
+                    construct(dst, alloc, std::forward<decltype(value)>(value));
+                });
+            std::vector<It> order;
+            order.reserve(count);
+            for (; first != last; ++first) order.push_back(first);
+            std::stable_sort(order.begin(), order.end(), [&](const It& a, const It& b) { return less(*a, *b); });
+            order.erase(std::unique(order.begin(), order.end(), [&](const It& a, const It& b) { return !less(*a, *b); }),
+                        order.end());
+            fill_construct(order.begin(), order.end(), order.size(), [&](T* dst, const It& at) { construct(dst, alloc, *at); });
+        }
+
         // Appends with arguments keep the general path inline: under Clang a
         // call costs more than it saves (slg.A). GCC and MSVC take
         // insert_construct. emplace_back() without arguments has its fast path
@@ -3389,11 +3529,19 @@ namespace xbuffer {
             return data() + index;
         }
 
+        // Removes `count` elements from `index` on, one unless said otherwise
+        // (a constant in the type: the erase of one is compiled for one).
         // One hook for every branch below (a second inline copy of it was
         // enough for clang to stop inlining the flat map and set erase).
-        XBUFFER_DETAIL_INLINE_MSVC void erase_index(size_type index) {
+        template <typename Count = std::integral_constant<size_type, 1>>
+        XBUFFER_DETAIL_INLINE_MSVC void erase_index(size_type index, Count count = {}) {
+            constexpr bool one = !std::is_same_v<Count, size_type>;
             if (index >= size_) return;
-            if (index + 1 == size_) {
+            if constexpr (!one) {
+                if (count == 0) return;
+                if (index + count == size_) return truncate(index);
+            }
+            if (one && index + 1 == size_) {
                 // With XBUFFER_SCRUB_ERASED, erase zeroes the slot when
                 // pop_back does not.
                 pop_last();
@@ -3401,44 +3549,47 @@ namespace xbuffer {
             } else if constexpr (std::is_trivially_copyable_v<T>) {
                 // size_ > 1 names a live block. The head stays in registers
                 // across the move (compilers reload it after the memmove
-                // otherwise); the vacated slot is zeroed as by scrub(n - 1, n).
+                // otherwise); vacated slots are zeroed as by scrub(n - count, n).
                 const size_type n = size_;
                 T* const items = fixed_detail::resolve_rel32_live<T>(&data_delta, data_delta);
-                std::memmove(items + index, items + index + 1, std::size_t(n - index - 1) * sizeof(T));
-                size_ = n - 1u;
-                if constexpr (detail::scrub_erased) std::memset(static_cast<void*>(items + (n - 1u)), 0, sizeof(T));
+                std::memmove(items + index, items + index + count, std::size_t(n - index - count) * sizeof(T));
+                size_ = n - count;
+                if constexpr (detail::scrub_erased) std::memset(static_cast<void*>(items + (n - count)), 0, count * sizeof(T));
             } else if constexpr (detail::shift_relocate_supported<T>()) {
                 // Ordinary records: same bytes and deltas as the loop below, in one
                 // memmove plus an inline-head restart of the moved run.
                 auto* items = data();
-                const auto moved = size_ - index - 1;
-                std::destroy_at(items + index);
+                const auto moved = size_ - index - count;
+                for (size_type i = 0; i < count; ++i) std::destroy_at(items + index + i);
 #if defined(__linux__)
-                fixed_detail::overlap_move_down(static_cast<void*>(items + index), static_cast<const void*>(items + index + 1), std::size_t(moved) * sizeof(T));
+                fixed_detail::overlap_move_down(static_cast<void*>(items + index), static_cast<const void*>(items + index + count), std::size_t(moved) * sizeof(T));
 #else
-                std::memmove(static_cast<void*>(items + index), static_cast<const void*>(items + index + 1), std::size_t(moved) * sizeof(T));
+                std::memmove(static_cast<void*>(items + index), static_cast<const void*>(items + index + count), std::size_t(moved) * sizeof(T));
 #endif
-                detail::shift_rebase_moved(items + index, moved, static_cast<std::int32_t>(sizeof(T)));
-                detail::empty_vacated_slot(items + size_ - 1);
-                std::destroy_at(items + size_ - 1);
-                --size_;
-                scrub(size_, size_ + 1);
-            } else if constexpr (fixed_detail::can_relocate_without_allocation<T>()) {
-                std::destroy_at(data() + index);
-                for (size_type i = index; i + 1 < size_; ++i) {
-                    fixed_detail::relocate_construct(data() + i, data()[i + 1]);
-                    std::destroy_at(data() + i + 1);
+                detail::shift_rebase_moved(items + index, moved, static_cast<std::int32_t>(count * sizeof(T)));
+                for (size_type i = size_ - count; i < size_; ++i) {
+                    detail::empty_vacated_slot(items + i);
+                    std::destroy_at(items + i);
                 }
-                --size_;
-                scrub(size_, size_ + 1);
+                size_ -= count;
+                scrub(size_, size_ + count);
+            } else if constexpr (fixed_detail::can_relocate_without_allocation<T>()) {
+                for (size_type i = 0; i < count; ++i) std::destroy_at(data() + index + i);
+                for (size_type i = index; i + count < size_; ++i) {
+                    fixed_detail::relocate_construct(data() + i, data()[i + count]);
+                    std::destroy_at(data() + i + count);
+                }
+                size_ -= count;
+                scrub(size_, size_ + count);
             } else {
                 const auto alloc = element_binding();
-                rebuild(size_ - 1, capacity_, [&](T* dst, size_type i) {
-                    fixed_detail::transfer_construct(dst, data()[i < index ? i : i + 1], alloc);
+                rebuild(size_ - count, capacity_, [&](T* dst, size_type i) {
+                    fixed_detail::transfer_construct(dst, data()[i < index ? i : i + count], alloc);
                 });
                 return;
             }
-            note_popped(size_);
+            if constexpr (one) note_popped(size_);
+            else note_shrunk(size_ + count, size_);
         }
 
         template <typename Construct>
@@ -3630,8 +3781,15 @@ namespace xbuffer {
             });
         }
 
-        template <typename Construct>
-        void resize_construct(size_type count, Construct&& construct) {
+        // A new block has `count` elements, or `room` when that is more (left
+        // out: a constant in the type, so that growth to `count` does not
+        // compute it).
+        template <typename Construct, typename Room = std::integral_constant<size_type, 0>>
+        void resize_construct(size_type count, Construct&& construct, Room room = {}) {
+            const size_type cap = [&] {
+                if constexpr (std::is_same_v<Room, size_type>) return std::max(room, count);
+                else return count;
+            }();
             if (count > max_size()) detail::throw_capacity_exceeded();
             if (count <= size_) {
                 truncate(count);
@@ -3653,14 +3811,14 @@ namespace xbuffer {
                 // Stage every potentially throwing operation before touching the
                 // old prefix. In particular, fill arguments may refer to an old
                 // element or one of its owned subobjects.
-                XBUFFER_SOFT_PREFLIGHT_BLOCK(this, std::size_t(count) * sizeof(T), alignof(T), );
+                XBUFFER_SOFT_PREFLIGHT_BLOCK(this, std::size_t(cap) * sizeof(T), alignof(T), );
                 const auto alloc = bound_binding();
                 const auto old_size = size_;
                 const auto old_cap = capacity_;
                 auto* old = data();
-                const auto bytes = static_cast<std::uint32_t>(count * sizeof(T));
+                const auto bytes = static_cast<std::uint32_t>(cap * sizeof(T));
                 auto* fresh = detail::begin_dynamic_array<T>(fixed_detail::allocate_dynamic_bytes(
-                    alloc, bytes, alignof(T)), count);
+                    alloc, bytes, alignof(T)), cap);
                 size_type tail_built = 0;
                 std::int32_t delta = 0;
                 XBUFFER_TRY {
@@ -3682,12 +3840,12 @@ namespace xbuffer {
                 fixed_detail::destroy_n(old, old_size);
                 data_delta = delta;
                 size_ = count;
-                capacity_ = count;
+                capacity_ = cap;
                 fixed_detail::retire_dynamic_bytes(
                     alloc, old, static_cast<std::uint32_t>(old_cap * sizeof(T)));
             } else {
                 const auto alloc = element_binding();
-                rebuild(count, count, [&](T* dst, size_type i) {
+                rebuild(count, cap, [&](T* dst, size_type i) {
                     if (i < size_) fixed_detail::transfer_construct(dst, data()[i], alloc);
                     else construct(dst);
                 });
@@ -3862,7 +4020,7 @@ namespace xbuffer {
         friend void swap(XSet& a, XSet& b) { fixed_detail::swap_objects(a, b); }
         XSet() = default;
 
-        template <typename Alloc>
+        template <fixed_detail::names_payload Alloc>
         explicit XSet(const Alloc& alloc) noexcept(noexcept(fixed_detail::allocator_ref_of(alloc)))
             : Base(fixed_detail::allocator_ref_of(alloc)) {}
 
@@ -3886,9 +4044,10 @@ namespace xbuffer {
         template <typename KeyLike>
         iterator find(const KeyLike& key) {
             auto* items = Base::data();
+            const auto& sought = fixed_detail::sought_key<T>(key);
             auto index = fixed_detail::lower_bound_index(
-                items, Base::size(), key, [](const T& value) -> const T& { return value; });
-            if (index < Base::size() && fixed_detail::ordered_equal(items[index], key)) {
+                items, Base::size(), sought, [](const T& value) -> const T& { return value; });
+            if (index < Base::size() && fixed_detail::ordered_equal(items[index], sought)) {
                 return items + index;
             }
             return Base::end();
@@ -3897,9 +4056,10 @@ namespace xbuffer {
         template <typename KeyLike>
         const_iterator find(const KeyLike& key) const {
             auto* items = Base::data();
+            const auto& sought = fixed_detail::sought_key<T>(key);
             auto index = fixed_detail::lower_bound_index(
-                items, Base::size(), key, [](const T& value) -> const T& { return value; });
-            if (index < Base::size() && fixed_detail::ordered_equal(items[index], key)) {
+                items, Base::size(), sought, [](const T& value) -> const T& { return value; });
+            if (index < Base::size() && fixed_detail::ordered_equal(items[index], sought)) {
                 return items + index;
             }
             return Base::end();
@@ -4031,9 +4191,46 @@ namespace xbuffer {
             }
         }
 
+        template <typename KeyLike>
+        std::size_t count(const KeyLike& key) const { return contains(key); }
+        template <typename KeyLike>
+        const_iterator lower_bound(const KeyLike& key) const {
+            return Base::begin() + fixed_detail::lower_bound_index(
+                Base::data(), Base::size(), fixed_detail::sought_key<T>(key),
+                [](const T& value) -> const T& { return value; });
+        }
+        // Each value as by insert(value); in key order this appends.
+        template <std::input_iterator It, std::sentinel_for<It> S>
+            requires fixed_detail::made_from<T, std::iter_reference_t<It>>
+        void insert(It first, S last) {
+            for (; first != last; ++first) insert(*first);
+        }
+        void insert(std::initializer_list<fixed_detail::listed_t<T>> values) { insert(values.begin(), values.end()); }
+        // Replaces the values with those of a range, in any order.
+        template <std::ranges::forward_range R>
+            requires (!std::is_base_of_v<XSet, std::remove_cvref_t<R>> &&
+                      fixed_detail::made_from<T, std::ranges::range_reference_t<R>>)
+        XSet& operator=(R&& values) {
+            Base::template assign_keyed<T>(std::ranges::begin(values), std::ranges::end(values), std::identity{},
+                [](T* dst, const allocator_type& alloc, auto&& value) {
+                    fixed_detail::construct_bound(dst, alloc, std::forward<decltype(value)>(value));
+                });
+            return *this;
+        }
+        XSet& operator=(std::initializer_list<fixed_detail::listed_t<T>> values) {
+            return *this = std::span(values.begin(), values.size());
+        }
+
+        using Base::erase;
+        iterator erase(const_iterator pos) {
+            const auto index = static_cast<std::uint32_t>(pos - Base::begin());
+            Base::erase_index(index);
+            return Base::data() + index;
+        }
         // Clang: inline at the caller (find plus one erase_index), as it
         // chose before the spare watch's hook made erase_index larger.
         template <typename KeyLike>
+            requires (!std::is_convertible_v<const KeyLike&, const_iterator>)
         XBUFFER_DETAIL_INLINE_CLANG std::uint32_t erase(const KeyLike& key) {
             auto it = find(key);
             if (it == Base::end()) return 0;
@@ -4056,6 +4253,7 @@ namespace xbuffer {
     template <typename K, typename V>
     class XMap : public XVectorCore<XKeyValue<K, V>> {
         using value_base = XVectorCore<XKeyValue<K, V>>;
+        using listed = std::pair<fixed_detail::listed_t<K>, fixed_detail::listed_t<V>>;
 
     public:
         using key_type = K;
@@ -4068,7 +4266,7 @@ namespace xbuffer {
         friend void swap(XMap& a, XMap& b) { fixed_detail::swap_objects(a, b); }
         XMap() = default;
 
-        template <typename Alloc>
+        template <fixed_detail::names_payload Alloc>
         explicit XMap(const Alloc& alloc) noexcept(noexcept(fixed_detail::allocator_ref_of(alloc)))
             : value_base(fixed_detail::allocator_ref_of(alloc)) {}
 
@@ -4092,10 +4290,11 @@ namespace xbuffer {
         template <typename KeyLike>
         iterator find(const KeyLike& key) {
             auto* items = value_base::data();
+            const auto& sought = fixed_detail::sought_key<K>(key);
             auto index = fixed_detail::lower_bound_index(
-                items, value_base::size(), key,
+                items, value_base::size(), sought,
                 [](const value_type& item) -> const K& { return item.first; });
-            if (index < value_base::size() && fixed_detail::ordered_equal(items[index].first, key)) {
+            if (index < value_base::size() && fixed_detail::ordered_equal(items[index].first, sought)) {
                 return items + index;
             }
             return value_base::end();
@@ -4104,10 +4303,11 @@ namespace xbuffer {
         template <typename KeyLike>
         const_iterator find(const KeyLike& key) const {
             auto* items = value_base::data();
+            const auto& sought = fixed_detail::sought_key<K>(key);
             auto index = fixed_detail::lower_bound_index(
-                items, value_base::size(), key,
+                items, value_base::size(), sought,
                 [](const value_type& item) -> const K& { return item.first; });
-            if (index < value_base::size() && fixed_detail::ordered_equal(items[index].first, key)) {
+            if (index < value_base::size() && fixed_detail::ordered_equal(items[index].first, sought)) {
                 return items + index;
             }
             return value_base::end();
@@ -4145,6 +4345,11 @@ namespace xbuffer {
                                    {value_base::end(), false});
             const iterator at = value_base::template insert_before_end_construct<true>(index, construct);
             return {at, XBUFFER_SOFT_PLACED(at)};
+        }
+
+        template <fixed_detail::narrowed_key<K> KeyArg, typename... Args>
+        std::pair<iterator, bool> try_emplace(KeyArg&& key, Args&&... args) {
+            return try_emplace(static_cast<K>(key), std::forward<Args>(args)...);
         }
 
         template <typename KeyArg, typename ValueArg>
@@ -4213,6 +4418,11 @@ namespace xbuffer {
             return try_emplace(std::forward<KeyArg>(key), std::forward<ValueArg>(value));
         }
 
+        template <fixed_detail::narrowed_key<K> KeyArg, typename ValueArg>
+        std::pair<iterator, bool> insert_or_assign(KeyArg&& key, ValueArg&& value) {
+            return insert_or_assign(static_cast<K>(key), std::forward<ValueArg>(value));
+        }
+
         template <typename KeyArg>
         V& operator[](KeyArg&& key) {
             auto [it, inserted] = try_emplace(std::forward<KeyArg>(key));
@@ -4221,6 +4431,55 @@ namespace xbuffer {
             if (it == value_base::end()) [[unlikely]] return fixed_detail::soft_sink<V>();
 #endif
             return it->second;
+        }
+
+        // The value of a key that is there; out_of_range when it is not.
+        template <typename KeyLike>
+        V& at(const KeyLike& key) {
+            const auto it = find(key);
+            return it != value_base::end() ? it->second : fixed_detail::nothing_there<V>("XMap::at(): no such key");
+        }
+        template <typename KeyLike>
+        const V& at(const KeyLike& key) const { return const_cast<XMap&>(*this).at(key); }
+        template <typename KeyLike>
+        std::size_t count(const KeyLike& key) const { return contains(key); }
+        template <typename KeyLike>
+        const_iterator lower_bound(const KeyLike& key) const {
+            return value_base::begin() + fixed_detail::lower_bound_index(
+                value_base::data(), value_base::size(), fixed_detail::sought_key<K>(key),
+                [](const value_type& item) -> const K& { return item.first; });
+        }
+        // Each entry (.first, .second) as by try_emplace; in key order this
+        // appends.
+        template <std::input_iterator It, std::sentinel_for<It> S>
+            requires requires(It it) { (*it).first; (*it).second; }
+        void insert(It first, S last) {
+            for (; first != last; ++first) {
+                auto&& entry = *first;
+                try_emplace(entry.first, entry.second);
+            }
+        }
+        void insert(std::initializer_list<listed> entries) { insert(entries.begin(), entries.end()); }
+        // One entry, as by try_emplace.
+        template <typename Entry>
+            requires requires(const Entry& e) { e.first; e.second; }
+        std::pair<iterator, bool> insert(const Entry& entry) { return try_emplace(entry.first, entry.second); }
+        std::pair<iterator, bool> insert(const listed& entry) { return try_emplace(entry.first, entry.second); }
+        // Replaces the entries with those of a range, in any order.
+        template <std::ranges::forward_range R>
+            requires (!std::is_base_of_v<value_base, std::remove_cvref_t<R>> &&
+                      requires(std::ranges::iterator_t<R> it) { (*it).first; (*it).second; })
+        XMap& operator=(R&& entries) {
+            value_base::template assign_keyed<K>(std::ranges::begin(entries), std::ranges::end(entries),
+                [](const auto& entry) -> const auto& { return entry.first; },
+                [](value_type* dst, const allocator_type& alloc, auto&& entry) {
+                    construct_entry_in(alloc, dst, std::forward<decltype(entry)>(entry).first,
+                                       std::forward<decltype(entry)>(entry).second);
+                });
+            return *this;
+        }
+        XMap& operator=(std::initializer_list<listed> entries) {
+            return *this = std::span(entries.begin(), entries.size());
         }
 
         // Erase a position returned by this map. As with other flat-map
@@ -4233,8 +4492,11 @@ namespace xbuffer {
             return value_base::data() + index;
         }
 
+        using value_base::erase;
+        iterator erase(const_iterator pos) { return erase_at(pos); }
         // Clang: inline at the caller, as XSet::erase.
         template <typename KeyLike>
+            requires (!std::is_convertible_v<const KeyLike&, const_iterator>)
         XBUFFER_DETAIL_INLINE_CLANG std::uint32_t erase(const KeyLike& key) {
             auto it = find(key);
             if (it == value_base::end()) return 0;
@@ -4249,7 +4511,7 @@ namespace xbuffer {
         }
 
         template <typename KeyArg, typename... Args>
-        XBUFFER_DETAIL_INLINE void construct_entry_in(const allocator_type& alloc, value_type* dst, KeyArg&& key, Args&&... args) {
+        XBUFFER_DETAIL_INLINE static void construct_entry_in(const allocator_type& alloc, value_type* dst, KeyArg&& key, Args&&... args) {
             fixed_detail::construct_bound(&dst->first, alloc, std::forward<KeyArg>(key));
             if constexpr (std::is_trivially_destructible_v<K>) {
                 fixed_detail::construct_bound(&dst->second, alloc, std::forward<Args>(args)...);
@@ -4324,12 +4586,31 @@ namespace xbuffer {
         template <byte_movable T>
         void rotate_elements(T* items, std::uint32_t middle, std::uint32_t count) noexcept {
             if (middle == 0 || middle >= count) return;
-            if constexpr (std::is_trivially_copyable_v<T>) {
+            const std::uint32_t back = count - middle;
+            const auto bytes = [](std::uint32_t n) { return std::size_t(n) * sizeof(T); };
+            std::byte held[512];
+            if (bytes(std::min(middle, back)) <= sizeof(held)) {
+                // The shorter side aside, the longer one moved at once.
+                void* const front = items;
+                if (middle <= back) {
+                    std::memcpy(held, front, bytes(middle));
+                    std::memmove(front, items + middle, bytes(back));
+                    std::memcpy(static_cast<void*>(items + back), held, bytes(middle));
+                } else {
+                    std::memcpy(held, static_cast<const void*>(items + middle), bytes(back));
+                    std::memmove(static_cast<void*>(items + back), front, bytes(middle));
+                    std::memcpy(front, held, bytes(back));
+                }
+                if constexpr (!std::is_trivially_copyable_v<T>) {
+                    detail::shift_rebase_moved(items, back, static_cast<std::int32_t>(bytes(middle)));
+                    detail::shift_rebase_moved(items + back, middle, -static_cast<std::int32_t>(bytes(back)));
+                }
+            } else if constexpr (std::is_trivially_copyable_v<T>) {
                 std::rotate(items, items + middle, items + count);
             } else {
                 for (std::uint32_t start = 0, left = count; left != 0; ++start)
                     left -= move_cycle(items, start, [&](std::uint32_t to) {
-                        return to < count - middle ? to + middle : to - (count - middle);
+                        return to < back ? to + middle : to - back;
                     });
             }
         }
@@ -4353,13 +4634,8 @@ namespace xbuffer {
         void swap_objects(T& a, T& b) {
             if (&a == &b) return;
             if (!detail::OwnerMap::same_payload(&a, &b) &&
-                (detail::OwnerMap::payload_of(&a) || detail::OwnerMap::payload_of(&b))) [[unlikely]] {
-                constexpr const char* message = "xbuffer::swap: the two objects are not in one XBuffer; copy them instead";
-#if XBUFFER_NO_EXCEPTIONS
-                if (detail::soft_fail(XErrc::invalid_argument, message)) return;
-#endif
-                XBUFFER_THROW(XException(XErrc::invalid_argument, message));
-            }
+                (detail::OwnerMap::payload_of(&a) || detail::OwnerMap::payload_of(&b))) [[unlikely]]
+                return refuse(XErrc::invalid_argument, "xbuffer::swap: the two objects are not in one XBuffer; copy them instead");
             swap_elements(&a, &b);
         }
         // xbuffer::swap(a, b) trades two records, strings or containers of one
@@ -4375,6 +4651,11 @@ namespace xbuffer {
         }
     }
     using namespace fixed_detail::qualified;
+
+    // As std::erase_if, for every container with stable_erase_if and for proxies.
+    template <typename C, typename Predicate>
+        requires requires(C& c, Predicate& predicate) { c.stable_erase_if(predicate); }
+    auto erase_if(C&& c, Predicate predicate) { return c.stable_erase_if(predicate); }
 
     template <typename T>
     class XVector : public XVectorCore<T> {
@@ -4424,7 +4705,7 @@ namespace xbuffer {
         friend void swap(XVector& a, XVector& b) { fixed_detail::swap_objects(a, b); }
         XVector() = default;
 
-        template <typename Alloc>
+        template <fixed_detail::names_payload Alloc>
         explicit XVector(const Alloc& alloc) noexcept(noexcept(fixed_detail::allocator_ref_of(alloc)))
             : Base(fixed_detail::allocator_ref_of(alloc)) {}
 
@@ -4467,6 +4748,63 @@ namespace xbuffer {
             return insert_value(pos, std::forward<Arg>(arg));
         }
 
+        // ---- whole ranges (std::vector, std::span, another container, ...).
+        // Built before anything old is released: a source in this vector is
+        // fine, and a failure changes nothing.
+        template <fixed_detail::elements_for<T> R>
+        void assign(R&& values) { assign(std::ranges::begin(values), std::ranges::end(values)); }
+        void assign(std::initializer_list<fixed_detail::listed_t<T>> values) { assign(values.begin(), values.end()); }
+        template <fixed_detail::elements_for<T> R>
+            requires (!std::is_base_of_v<XVector, std::remove_cvref_t<R>>)
+        XVector& operator=(R&& values) {
+            assign(std::ranges::begin(values), std::ranges::end(values));
+            return *this;
+        }
+        XVector& operator=(std::initializer_list<fixed_detail::listed_t<T>> values) {
+            assign(values.begin(), values.end());
+            return *this;
+        }
+        template <std::forward_iterator It, std::sentinel_for<It> S>
+            requires fixed_detail::made_from<T, std::iter_reference_t<It>>
+        iterator insert(const_iterator pos, It first, S last) {
+            const auto index = index_from(pos), old_size = Base::size();
+            const auto added = static_cast<std::size_t>(std::ranges::distance(first, last));
+            if (added == 0) return Base::data() + index;
+            XBUFFER_SOFT_PREFLIGHT_IF(old_size + added > Base::max_size(), this,
+                                      Base::soft_count_bytes(old_size + added), Base::end());
+            const auto count = Base::checked_count(old_size + added);
+            const auto cap = count > Base::capacity() ? Base::range_capacity(count) : Base::capacity();
+            const auto construct = [&, alloc = Base::element_binding()](T* dst) {
+                fixed_detail::construct_bound(dst, alloc, *first);
+                ++first;
+            };
+            if constexpr (fixed_detail::byte_movable<T>) {
+                // At the end, then into place.
+                Base::append_elements(static_cast<size_type>(added), cap, construct);
+                fixed_detail::rotate_elements(Base::data() + index, old_size - index, Base::size() - index);
+            } else {
+                const auto alloc = Base::element_binding();
+                Base::rebuild(count, cap, [&](T* dst, size_type i) {
+                    if (i >= index && i - index < added) construct(dst);
+                    else fixed_detail::transfer_construct(dst, Base::data()[i < index ? i : i - added], alloc);
+                });
+            }
+            return Base::data() + index;
+        }
+        iterator insert(const_iterator pos, std::initializer_list<fixed_detail::listed_t<T>> values) {
+            return insert(pos, values.begin(), values.end());
+        }
+        // (A span of plain elements has its own append_range, one copy.)
+        template <fixed_detail::elements_for<T> R>
+            requires (!std::is_trivially_copyable_v<T> || !std::is_convertible_v<R, std::span<const T>>)
+        void append_range(R&& values) { insert(Base::end(), std::ranges::begin(values), std::ranges::end(values)); }
+
+        T& at(std::size_t index) {
+            return index < Base::size() ? Base::data()[index]
+                                        : fixed_detail::nothing_there<T>("XVector::at(): no such element");
+        }
+        const T& at(std::size_t index) const { return const_cast<XVector&>(*this).at(index); }
+
         // ---- order: elements move, what they own stays where it is and nothing
         // is allocated in the buffer. For elements that own strings or
         // containers use these instead of std::sort, std::swap, std::reverse and
@@ -4503,6 +4841,7 @@ namespace xbuffer {
             fixed_detail::reorder_elements(items, order, count);
         }
 
+        using Base::erase;
         iterator erase(const_iterator pos) {
             auto index = index_from(pos);
             if (index >= Base::size()) return Base::end();

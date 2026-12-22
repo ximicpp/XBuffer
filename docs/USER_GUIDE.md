@@ -181,7 +181,8 @@ u.stat.emplace().mp = 5;           // present, Stat{0, 5}
 u.nick = "a nickname longer than ten bytes";
 if (u.hp) total += *u.hp;
 const std::int32_t hp = u.hp.value_or(0);
-u.nick.reset();                    // absent; the string's block is freed
+if (u.nick == "bob" || u.hp == std::nullopt) { /* an absent optional equals only nullopt */ }
+u.nick.reset();                    // absent; the string's block is freed. Also: u.nick = std::nullopt
 ```
 
 - **Layout.** `alignof(T)` state bytes, then the `T`: `sizeof` is `alignof(T) + sizeof(T)`, the
@@ -195,13 +196,15 @@ u.nick.reset();                    // absent; the string's block is freed
   (use `std::array<E, N>`), references, const or volatile types and `XSpare` do not compile.
 - **Writes go through `emplace()`, `emplace(v)` or assignment (`opt = v`).** `*opt` and `opt->` are
   defined when absent (they read the `T{}`, and never throw), but writing through them does not change
-  the state: `u.hp.emplace() = 5`, not `*u.hp = 5`. `reset()` makes the value a new `T{}` (a string or
+  the state: `u.hp.emplace() = 5`, not `*u.hp = 5`. `u.hp.value()` is `*u.hp` that fails with
+  `out_of_range` when absent. `reset()` makes the value a new `T{}` (a string or
   container frees its block) and the optional absent; `emplace()` does the same and marks it present.
   `v` may be part of the old value. When a write of `v` fails, the state stays as it was; so does the
   value (inside `edit()`, a record is assigned member by member, up to the one that failed).
 - **Initialization.** The state is a library enum no value converts to, so `XOptional<int>{5}` and
   brace elision into a record (`Unit{1, 100}`) do not compile. Use `{}`, assignment, or
-  `XOptional<int>::of(5)`. `of` and `value_or` need a trivially copyable `T`.
+  `XOptional<int>::of(5)`. `of` needs a trivially copyable `T`; so does `value_or`, except that an
+  `XOptional<XString>` takes and returns a `std::string_view`.
 - **Proxies** (section 3.5): the field's proxy (`u.hp()`, `field<&Unit::hp>()`) has `has_value()`,
   `explicit operator bool` (which means `has_value()`, not "the proxy names an object"), `value()`
   (the value's proxy; it never changes the state), `emplace()` and `emplace(v)` (they return the value's
@@ -397,6 +400,43 @@ marches.stable_erase_if([](const March& m) { return m.eta <= 0; });
   path is taken, and `stable_erase_if` is unavailable (compile error). Both paths produce the same
   wire bytes.
 
+### Whole ranges, and the calls known from the standard containers
+
+On plain references the containers take whole ranges and have the usual names:
+
+```cpp
+buf.edit([&](World& w) {
+    w.scores = std::vector<int>{3, 1, 2};                           // any range, also {3, 1, 2}
+    w.scores.insert(w.scores.begin() + 1, more.begin(), more.end());
+    w.lines.append_range(names);                                    // std::vector<std::string> into XVector<XString>
+    w.scores.erase(w.scores.begin(), w.scores.begin() + 2);
+    erase_if(w.units, [](const Unit& u) { return u.hp <= 0; });     // found by argument lookup; returns the count
+    w.ids = {7, 7, 3};                                              // XSet and XMap: any order, the first of equal keys stays
+    w.stats = std::map<std::string, int>{{"hp", 1}, {"mp", 2}};
+    w.stats.insert({{"xp", 3}});                                    // keys that are there keep their values
+    w.stats.at("hp") += 1;                                          // out_of_range when the key is missing
+    w.stats.erase(w.stats.lower_bound("m"), w.stats.end());
+});
+```
+
+- `XVector`: `= range`, `assign(range)`, `insert(pos, first, last)`, `insert(pos, {…})`,
+  `append_range(range)`, `erase(first, last)`, `at(i)`. `XSet` and `XMap`: `= range`,
+  `insert(first, last)`, `insert({…})`, `count(key)`, `lower_bound(key)`, `erase(pos)`,
+  `erase(first, last)`; `XMap` also `at(key)` and `insert({key, value})` of one entry. The elements of
+  the range are converted one by one, so nested ranges work too: a `std::vector<std::vector<int>>`
+  fills an `XVector<XVector<int>>`.
+- Each `=`, `assign`, `append_range` and `XVector::insert` asks for one block of the final size before
+  anything old is given up. The range may be the container itself or a part of it, and a failure
+  leaves the container as it was. `insert` of a range into an `XSet` or `XMap` adds one value after the
+  other: those before a failure stay, and into the middle of a large one it costs O(n) for each, so
+  give a large input to `=`.
+- A range `insert` and `erase` move the elements behind them once, whatever the number of elements.
+- An insertion into an `XMap` converts a key of another arithmetic type to `K` first, as `std::map`
+  does, and so do lookups by a floating-point key (`map[0.1]`, then `find(0.1)` in an `XMap<float, V>`).
+  Lookups by an integer key compare the number as it is: `find(1LL << 32)` finds nothing in an
+  `XMap<int, V>`, and neither does `find(-1)` in an `XMap<std::uint32_t, V>` after `map[-1]`, which
+  stored 4294967295. Use the key's own type.
+
 ### Sorting and swapping elements
 
 ```cpp
@@ -439,17 +479,17 @@ child data of other containers never move.
 | Operation | References, pointers, iterators to this container's elements | Compare |
 | --- | --- | --- |
 | `push_back`, `emplace_back` | All valid without growth; all invalidated on growth | Same as `std::vector` |
-| `insert(pos, …)` | `pos` and later invalidated; all on growth | Same as `std::vector` |
-| `erase(pos)`, `pop_back()` | The erased element and later invalidated | Same as `std::vector` |
+| `insert(pos, …)`, `append_range` | `pos` (the old end) and later invalidated; all on growth | Same as `std::vector` |
+| `erase(pos)`, `erase(first, last)`, `pop_back()` | The first erased element and later invalidated | Same as `std::vector` |
 | `stable_erase_if(pred)` | From the first erased position on | Same as `std::erase_if` |
 | `sort`, `swap(i, j)`, `reverse`, `rotate` | All valid as positions; they name the element that is there now | Same as `std::sort`, `std::swap` |
 | `reserve(n)`, `resize(n)` beyond capacity | All invalidated | Same as `std::vector` |
 | `resize(n)` within capacity | Shrinking invalidates element n and later; growing keeps all valid | Same as `std::vector` |
-| `clear()`, `assign(…)` | All invalidated | Same as `std::vector`; `clear()` keeps capacity. The old elements' bytes stay in the slack by default; `XBUFFER_SCRUB_ERASED=1` zeroes them (DEPLOYMENT section 4.1) |
+| `clear()`, `assign(…)`, `= range` | All invalidated | Same as `std::vector`; `clear()` keeps capacity. The old elements' bytes stay in the slack by default; `XBUFFER_SCRUB_ERASED=1` zeroes them (DEPLOYMENT section 4.1) |
 | `XString` assignment, `clear()`, `reserve()` | Previously obtained `view()`, `data()`, `c_str()` invalidated | Same as `std::string` |
 | `XSet` `insert`, `emplace`; `XMap` `try_emplace`, `emplace`, and `insert_or_assign` / `operator[]` inserting a new key | Insert position and later invalidated; all on growth | Same as `std::flat_set`, `std::flat_map`; **unlike `std::set`, `std::map`** (where inserts do not affect other elements) |
 | `XMap` `insert_or_assign` on an existing key | Other elements unaffected | Same as std |
-| `XSet`, `XMap` `erase(key)` | The erased element and later invalidated | Same as `std::flat_map`; unlike `std::map` |
+| `XSet`, `XMap` `erase(key)`, `erase(pos)`, `erase(first, last)` | The first erased element and later invalidated | Same as `std::flat_map`; unlike `std::map` |
 | Reading or changing existing element values (container length unchanged) | All valid | Same as std |
 | Move assignment within one buffer, `a = std::move(b)` | `b`'s elements do not move; they now belong to `a`, and `b` becomes empty; `a`'s old elements are invalidated. Across buffers it is a copy and `b` is unchanged | Same as `std::vector` move assignment |
 
@@ -1438,8 +1478,8 @@ in->read([](const Profile& r) { print(r.name.view()); });
 if (XStatus s = rx.reload(held, wire); !s) drop(s.error());   // XReceiver (section 8): never throws
 ```
 
-`XBuffer<T>::load` and `try_load` take the wire as a `std::string`, a `std::string_view` or a byte
-span (`XByteView`); every `XReceiver` entry returns `XStatus` or `XResult`. There are also
+`XBuffer<T>::load` and `try_load` take the wire as a `std::string`, a `std::string_view` or any
+contiguous range of single bytes such as `std::vector<std::uint8_t>` (`XByteView`); every `XReceiver` entry returns `XStatus` or `XResult`. There are also
 non-throwing lifecycle entries `try_create`, `try_clone` and `try_clone_into`, and non-throwing emit
 entries `try_save_verified*`, `try_borrow_wire`, `try_save_compact*`, `try_save_delta*` and
 `XDeltaBaseline::try_key_delta*`. `XResult::value()` throws when there is no value (in no-exception builds it calls the
@@ -1481,6 +1521,8 @@ required.
   failure left empty does not replace live contents. Everything else goes on. In a loop, count the
   elements (`for (i = 0; i < n; ++i) v.push_back(x);`) instead of waiting for the size
   (`while (v.size() < n) v.push_back(x);`): a push that finds no room leaves the size as it is.
+- `at()` of a missing element or key and `value()` of an absent optional record `out_of_range` inside
+  `edit()` and return an empty object outside the buffer; what is written to it is lost.
 
 ### 6.3 Values in a debugger
 

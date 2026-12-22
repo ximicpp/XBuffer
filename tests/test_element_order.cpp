@@ -90,7 +90,7 @@ void check(bool condition, const std::string& message) {
 }
 
 // xbuffer::swap takes what owns blocks in a buffer, and answers for any other
-// type without an error, since std algorithms find it by argument lookup.
+// type without an error, for generic code.
 template <class T>
 concept swappable_in_place = requires(T& a, T& b) { xo::swap(a, b); };
 struct NoFieldList {
