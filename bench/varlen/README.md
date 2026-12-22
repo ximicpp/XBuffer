@@ -12,22 +12,6 @@ translation unit to keep these original timings comparable.
 [Writing near a hard limit](FIT.md) covers optional string writes, interleaved
 growth, capacity utilization and the cost of rebuilding the live image.
 
-[Stable VM growth](STABLE.md) separates logical growth, page activation,
-owner moves, local copies and reuse under several idle memory budgets.
-
-[G9 string write throughput](THROUGHPUT.md) explains and addresses the
-G8 short-append and record-building regressions while retaining this
-allocation policy.
-
-[The stable review](REVIEW_STABLE.md) revisits the nine-field skew case,
-staged copies, error reporting and the cost of local growth.
-
-[G10 cold growth](G10.md) isolates first-touch costs, the character
-array lifetime change and the effect of deferred work on ordinary appends.
-
-[G11 reserved integer writes](G11.md) examines MSVC code placement,
-reuse of the checked vector header and regression tests for cold and warm growth.
-
 [G12 code placement](G12.md) compares the default slot and fixed-base
 write loops across layouts and investigates a concurrent Windows reservation failure.
 
@@ -38,6 +22,12 @@ G11, G12 and G13 across the same four placements and both exception modes.
 [G14 ordinary operations](G14.md) compares the common API against main,
 checks slot and fixed-address writes separately and measures the cost
 of fragmentation at the first allocation refusal.
+
+G12 to G14 also measured Stable, a fixed-address growth policy that was
+removed before release. Its reports (`STABLE.md`, `REVIEW_STABLE.md`,
+`FRAGMENTATION.md`, `THROUGHPUT.md`, `G10.md`, `G11.md`), their results and
+the drivers that built both kinds of buffer are in the Git history
+(`bench/varlen` at `095ddca7`).
 
 ## Follow-up on reserved scalar pushes
 

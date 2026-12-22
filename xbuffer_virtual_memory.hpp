@@ -122,10 +122,6 @@ public:
         std::size_t max_cached_blocks;
         std::size_t max_reserved_bytes;
         std::size_t max_accessible_bytes;
-        // Per mapping, including the host page. Zero disables caching.
-        std::size_t max_idle_pages = (std::numeric_limits<std::size_t>::max)();
-        // Includes the granule padding omitted by max_reserved_bytes.
-        std::size_t max_mapped_bytes = (std::numeric_limits<std::size_t>::max)();
     };
     struct Stats {
         std::size_t cached_blocks{0};
@@ -133,7 +129,6 @@ public:
         std::size_t cached_accessible_bytes{0};
         std::uint64_t hits{0};
         std::uint64_t misses{0};
-        std::size_t cached_mapped_bytes{0};
     };
 
     VmStoragePool() noexcept = default;
@@ -396,7 +391,7 @@ public:
         owner.zero_from_ = slot->dirty_end;
         owner.page_size_ = owner.reservation_granularity_ = SlotSlab::page_size();
         owner.slot_class_ = static_cast<std::uint8_t>(cls);
-        owner.movable_ = movable;
+        owner.placement_ = movable ? Placement::Movable : Placement::Fixed;
         if (movable) {
             const std::size_t reach = owner.reservation_limit();
             owner.stay_end_ = static_cast<std::uint32_t>(reach / 2);
@@ -427,7 +422,7 @@ public:
         zero_from_ = slot->dirty_end < length ? length : slot->dirty_end;
         page_size_ = reservation_granularity_ = SlotSlab::page_size();
         slot_class_ = static_cast<std::uint8_t>(cls);
-        movable_ = movable;
+        placement_ = movable ? Placement::Movable : Placement::Fixed;
         if (movable) {
             const std::size_t reach = accessible < maximum_capacity ? accessible : maximum_capacity;
             stay_end_ = static_cast<std::uint32_t>(reach / 2);
@@ -450,7 +445,7 @@ public:
     // A movable slot's stay bound: half its reach (`bound`), or none (a
     // fitted buffer, which never moves at a pin scope's entry).
     void set_stay_bound(bool bound) noexcept {
-        if (!is_slot() || !movable_) return;
+        if (!movable()) return;
         stay_end_ = bound ? static_cast<std::uint32_t>(reservation_limit() / 2) : no_stay_bound;
     }
     // A relocating buffer's VM owner: its maximum becomes `maximum`, above
@@ -464,7 +459,7 @@ public:
     // stay bound follows its new reach.
     void set_maximum(std::size_t maximum) noexcept {
         maximum_capacity_ = maximum;
-        if (is_slot() && movable_ && stay_end_ != no_stay_bound) {
+        if (movable() && stay_end_ != no_stay_bound) {
             const std::size_t reach = accessible_bytes_ < maximum ? accessible_bytes_ : maximum;
             stay_end_ = static_cast<std::uint32_t>(reach / 2);
         }
@@ -616,7 +611,6 @@ public:
     // The pool this storage was acquired through (empty when none).
     const VmStoragePool& pool() const noexcept { return pool_; }
     std::size_t reserved_bytes() const noexcept { return reserved_bytes_; }
-    std::size_t mapped_bytes() const noexcept { return mapped_bytes_; }
     // Bytes at or beyond this offset have not been exposed since the OS
     // supplied them; growth below it zeroes what it exposes.
     std::size_t zero_from() const noexcept { return zero_from_; }
@@ -639,7 +633,15 @@ public:
     bool is_slot() const noexcept { return slot_class_ != no_slot; }
     std::size_t slot_class() const noexcept { return slot_class_; }
     // A movable slot owner may be replaced by a larger owner at explicit points.
-    bool movable() const noexcept { return movable_; }
+    bool movable() const noexcept { return placement_ == Placement::Movable; }
+    // A VM reservation asked for by name (XStorage::Pinned): plain
+    // references are kept into it, so its content is not relayouted
+    // implicitly either (XBufferCore::relayout_for_room).
+    bool pinned() const noexcept { return placement_ == Placement::Pinned; }
+    void pin() noexcept { placement_ = Placement::Pinned; }
+    void unpin() noexcept {
+        if (pinned()) placement_ = Placement::Fixed;
+    }
     std::size_t reservation_granularity() const noexcept { return reservation_granularity_; }
     bool empty() const noexcept { return logical_bytes_ == 0; }
 
@@ -680,11 +682,10 @@ public:
     // Discards only whole pages past the logical end; the partial last page
     // stays accessible and regrowth zeroes every newly exposed byte. No caller
     // may map, unmap or protect an owned address.
-    VmReclaimResult reclaim_tail() noexcept { return reclaim_after(logical_bytes_); }
-    VmReclaimResult reclaim_after(std::size_t prefix) noexcept {
+    VmReclaimResult reclaim_tail() noexcept {
         if (!base_ || accessible_bytes_ == 0 || is_slot()) return {};
         std::size_t retained = 0;
-        if (prefix < logical_bytes_ || !checked_vm_payload_round_up(prefix, page_size_, retained) ||
+        if (!checked_vm_payload_round_up(logical_bytes_, page_size_, retained) ||
             retained > accessible_bytes_) return {VmReclaimStatus::Failed};
         const auto bytes = accessible_bytes_ - retained;
         if (bytes == 0) return {};
@@ -746,7 +747,7 @@ private:
         swap(page_size_, other.page_size_);
         swap(reservation_granularity_, other.reservation_granularity_);
         swap(slot_class_, other.slot_class_);
-        swap(movable_, other.movable_);
+        swap(placement_, other.placement_);
         swap(stay_end_, other.stay_end_);
     }
 
@@ -809,7 +810,7 @@ private:
         zero_from_ = 0;
         page_size_ = reservation_granularity_ = 0;
         slot_class_ = no_slot;
-        movable_ = false;
+        placement_ = Placement::Fixed;
         stay_end_ = no_stay_bound;
     }
 
@@ -829,6 +830,7 @@ private:
         reserved_bytes_ = mapped_bytes_ = maximum_capacity_ = accessible_bytes_ = logical_bytes_ = 0;
         zero_from_ = 0;
         page_size_ = reservation_granularity_ = 0;
+        placement_ = Placement::Fixed;
     }
 
     // data() and size() first: every access reads them together, and an
@@ -849,77 +851,13 @@ private:
     std::size_t reservation_granularity_{0};
     static constexpr std::uint8_t no_slot = 0xff;
     std::uint8_t slot_class_{no_slot};
-    bool movable_{false};
+    // Fixed: a VM reservation or slot that is not replaced by itself;
+    // Movable and Pinned: see movable() and pinned().
+    enum class Placement : std::uint8_t { Fixed, Movable, Pinned };
+    Placement placement_{Placement::Fixed};
     static constexpr std::uint32_t no_stay_bound = 0xFFFFFFFFu;
     std::uint32_t stay_end_{no_stay_bound};  // see stay_end()
     VmStoragePool pool_;
-};
-
-// Stable owners without a shared pool can reuse the most recently
-// returned mapping on the destroying thread. No cross-thread pointers
-// and no shared ownership, locks or allocations on the hit path.
-struct StableCache {
-    VirtualMemoryStorage idle;
-    std::uint64_t hits = 0, misses = 0;
-    std::size_t last_large = 0;
-
-    static bool& available() noexcept {
-#if XBUFFER_THREAD_CACHES
-        static thread_local bool active = true;
-#else
-        static bool active = false;
-#endif
-        return active;
-    }
-    static StableCache& local() noexcept {
-        static thread_local StableCache cache;
-        return cache;
-    }
-    ~StableCache() { available() = false; }
-
-    static vstatus create_v(VirtualMemoryStorage& owner, std::size_t initial, std::size_t maximum) {
-        if (available()) {
-            auto& cache = local();
-            if (cache.idle.maximum_capacity() == maximum) {
-                if (consume_vm_failure(VmOperation::Reserve)) XBUFFER_VFAIL_BAD_ALLOC();
-                ++cache.hits;
-                owner.swap(cache.idle);
-                if (!owner.grow_to(initial)) XBUFFER_VFAIL_BAD_ALLOC();
-                return vok();
-            }
-            ++cache.misses;
-        }
-        return VirtualMemoryStorage::create_v(owner, initial, maximum);
-    }
-    static void put(VirtualMemoryStorage& owner) noexcept {
-        constexpr std::size_t limit = (sizeof(void*) == 8 ? 68u : 20u) << 20;
-        if (!available() || !owner.data() || owner.pool().enabled() || owner.is_slot() ||
-            owner.mapped_bytes() > limit) return;
-        auto& cache = local();
-        // Keep the first burst small. Two consecutive large returns of
-        // the same class justify a larger working set until a small return.
-        const auto large = owner.size() + VirtualMemoryStorage::host_header > 65536
-            ? owner.maximum_capacity() : 0;
-        const std::size_t budget = large && cache.last_large == large ? 1024 * 1024 : 65536;
-        cache.last_large = large;
-        owner.resize_logical(0);
-        owner.set_host_owner(nullptr);
-        const auto keep = (std::max)(owner.page_size(), budget) - VirtualMemoryStorage::host_header;
-        if (owner.accessible_bytes() > keep && !owner.reclaim_after(keep).complete()) return;
-        owner.swap(cache.idle);
-    }
-    static VmStoragePool::Stats stats() noexcept {
-        if (!available()) return {};
-        const auto& c = local();
-        return {std::size_t(c.idle.data() != nullptr), c.idle.reserved_bytes(), c.idle.accessible_bytes(),
-                c.hits, c.misses, c.idle.mapped_bytes()};
-    }
-    static void clear() noexcept {
-        if (available()) {
-            local().last_large = 0;
-            local().idle = VirtualMemoryStorage{};
-        }
-    }
 };
 
 struct VmStoragePool::State {
@@ -951,7 +889,6 @@ inline void VmStoragePool::clear() const noexcept {
     state_->statistics.cached_blocks = 0;
     state_->statistics.cached_reserved_bytes = 0;
     state_->statistics.cached_accessible_bytes = 0;
-    state_->statistics.cached_mapped_bytes = 0;
 }
 
 inline bool VirtualMemoryStorage::acquire_from_pool() noexcept {
@@ -962,7 +899,6 @@ inline bool VirtualMemoryStorage::acquire_from_pool() noexcept {
         if (state.cached[i].maximum_capacity_ != maximum_capacity_) continue;
         state.statistics.cached_reserved_bytes -= state.cached[i].reserved_bytes_;
         state.statistics.cached_accessible_bytes -= state.cached[i].accessible_bytes_;
-        state.statistics.cached_mapped_bytes -= state.cached[i].mapped_bytes_;
         swap_storage(state.cached[i]);
         if (i + 1 != state.cached.size()) state.cached[i].swap_storage(state.cached.back());
         state.cached.pop_back();
@@ -983,26 +919,16 @@ inline void VirtualMemoryStorage::release() noexcept {
         return;
     }
     if (base_ && state) {
-        const auto& limits = state->limits;
-        // No shared lock during the OS call. Never cache more pages than
-        // promised, even on a failed discard or protection change.
-        if (limits.max_idle_pages == 0 || limits.max_cached_blocks == 0 ||
-            reserved_bytes_ > limits.max_reserved_bytes || mapped_bytes_ > limits.max_mapped_bytes)
-            return release_mapping();
-        if (limits.max_idle_pages < (accessible_bytes_ + host_header) / page_size_) {
-            logical_bytes_ = 0;
-            if (!reclaim_after(limits.max_idle_pages * page_size_ - host_header).complete()) return release_mapping();
-        }
         std::lock_guard<std::mutex> lock(state->mutex);
+        const auto& limits = state->limits;
         auto& statistics = state->statistics;
         if (state->cached.size() < limits.max_cached_blocks &&
-            mapped_bytes_ <= limits.max_mapped_bytes - statistics.cached_mapped_bytes &&
             reserved_bytes_ <= limits.max_reserved_bytes - statistics.cached_reserved_bytes &&
             accessible_bytes_ <= limits.max_accessible_bytes - statistics.cached_accessible_bytes) {
             statistics.cached_reserved_bytes += reserved_bytes_;
             statistics.cached_accessible_bytes += accessible_bytes_;
-            statistics.cached_mapped_bytes += mapped_bytes_;
             logical_bytes_ = 0;
+            placement_ = Placement::Fixed;
             set_host_owner(nullptr);
             state->cached.emplace_back();
             swap_storage(state->cached.back());

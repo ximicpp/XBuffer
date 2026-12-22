@@ -23,8 +23,8 @@ of this file and in the pull requests.
     (inside `edit()`, or from `plain_root()`) grow the payload up to the end of its storage, where
     they used to fail as soon as the current size was used up. On VM storage and pinned slots that
     is the maximum; a movable slot still ends at its size. `XGrowPolicy::Explicit` keeps the old rule
-    for programs that ask for it (the enumerators have new values; nothing on the wire does). Proxies, `edit()`'s entry and the memory a buffer takes
-    are as before. USER_GUIDE section 3, "Storage limits and references".
+    for programs that ask for it (the enumerators have new values; nothing on the wire does). Proxies,
+    `edit()`'s entry and the memory a buffer takes are as before. USER_GUIDE section 3, "Storage limits and references".
   - Slot chunks come from ranges of addresses reserved in one piece (2 GiB on 64-bit hosts, 128 MiB on
     iOS, 64 MiB on 32-bit hosts) instead of one mapping each: the same memory, fewer mappings, a larger
     virtual size. `XSlotStorageStats` gains `ranges` and `range_bytes`. DEPLOYMENT.md section 5.
@@ -33,7 +33,10 @@ of this file and in the pull requests.
     still refuse.
   - Proxies in exception builds check the room before growing instead of throwing and catching
     inside the library (16 appends: 348,021 to 9,915 Ir; one append: 1,184 to 1,323). At the
-    maximum a proxy operation relayouts once and retries before it records `capacity_exceeded`.
+    maximum a proxy operation relayouts once and retries before it records `capacity_exceeded`. A
+    buffer created with `XStorage::Pinned` is not relayouted by a write, so plain references into it
+    stay valid, as on `main`: the write records `capacity_exceeded` and the caller decides when to
+    call `relayout()`.
   - Fix: a proxy append near the maximum was refused although it fit (2,500 bytes into an empty
     string under a 4 KiB maximum asked for 5,024). The room check asks for what the string grows
     to, and with exceptions on an operation at the maximum is tried as it is, as on `main`.
@@ -61,16 +64,10 @@ of this file and in the pull requests.
   - Variable-length growth: a proxy asks for the bytes a growth takes (the added bytes for a block at
     the end of the payload, the exact block otherwise) instead of an estimate with slack, reuses space
     already accessible in the slot or VM pages, and installs a string's or a vector's first block
-    itself. Reports: `bench/varlen/README.md`, `THROUGHPUT.md` and `G10.md` to `G14.md`.
+    itself. Reports: `bench/varlen/README.md`, `VM_GROWTH.md` and `G12.md` to `G14.md`.
   - `append_fit(field, text)` and `assign_fit(field, text)` on `XBuffer<T>` (experimental): the
     ordinary write, and at the maximum a smaller reservation at the tail or one relayout with the new
     text fused in. USER_GUIDE section 3, "Growing strings and nested records".
-  - `stable(maximum)` / `XGrowPolicy::Stable` (experimental, opt-in; `create(bytes)` is unchanged): one
-    VM reservation, a fixed base address, no implicit relayout, free neighbours joined and reused in
-    place. One idle mapping per thread is kept (`trim_stable_cache()`, `stable_cache_stats()`;
-    `XBUFFER_THREAD_CACHES=0` turns it off). `mapped_bytes()`, and two optional `XBufferPool` limits:
-    idle pages per block and total mapped bytes. USER_GUIDE section 3, "Fixed address with automatic
-    growth", and `bench/varlen/STABLE.md`.
   - A write through a stale proxy records `stale` in the surviving buffer instead of only returning
     false.
   - Windows: aligned reservations use `VirtualAlloc2` where the system has it, so threads that create

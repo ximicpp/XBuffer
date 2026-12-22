@@ -372,10 +372,9 @@ namespace xbuffer {
             return owner->allocate_block(block, alignof(char));
         }
 
-        // The checks and the owner's expansion, for a block that may grow in
-        // place (see try_expand_dynamic_bytes).
-        inline bool try_expand_dynamic_in(const XArena* arena, void* ptr, std::uint32_t old_bytes,
-                                          std::uint32_t new_bytes, std::size_t alignment) {
+        // The rest of try_expand_dynamic_bytes, for a block at used_end.
+        inline bool try_expand_dynamic_tail(const XArena* arena, void* ptr, std::uint32_t old_bytes,
+                                            std::uint32_t new_bytes, std::size_t alignment) {
             if (!ptr || old_bytes == 0 || new_bytes == 0 || alignment == 0 ||
                 (alignment & (alignment - 1)) != 0 || alignment > XBufferCore::MAX_PAYLOAD ||
                 reinterpret_cast<std::uintptr_t>(ptr) % alignment != 0 ||
@@ -383,22 +382,18 @@ namespace xbuffer {
             return XBufferCore::owner_from_arena(arena).try_expand_block(
                 ptr, block_bytes_of(old_bytes), block_bytes_of(new_bytes));
         }
-
-        // Only a tail, or in a Stable buffer a block next to reusable
-        // space, can grow in place. Any other block (most regrowths after a
-        // reload) is refused inline, in the caller: a load of the owner's
-        // policy, no call (XBufferCore::try_expand_block refuses it too).
+        // Grows a live block in place to new_bytes. Only a block ending at
+        // used_end can, so that is tested first, at the caller: most
+        // regrowths after a reload are of other blocks and skip the call and
+        // the owner lookup (P2996 Clang: 1.4 % of the formal mutate cell).
         XBUFFER_DETAIL_INLINE bool try_expand_dynamic_bytes(const allocator_ref& alloc_ref,
                                                             void* ptr, std::uint32_t old_bytes,
                                                             std::uint32_t new_bytes,
                                                             std::size_t alignment) {
             const auto* arena = alloc_ref.segment;
-            if (!arena) return false;
-            if (reinterpret_cast<std::uintptr_t>(ptr) - reinterpret_cast<std::uintptr_t>(arena) +
-                        block_bytes_of(old_bytes) != arena->used_end &&
-                XBufferCore::owner_from_arena_noexcept(arena)->growth_policy() != XGrowPolicy::Stable)
-                return false;
-            return try_expand_dynamic_in(arena, ptr, old_bytes, new_bytes, alignment);
+            if (!arena || reinterpret_cast<std::uintptr_t>(ptr) - reinterpret_cast<std::uintptr_t>(arena) +
+                              block_bytes_of(old_bytes) != arena->used_end) return false;
+            return try_expand_dynamic_tail(arena, ptr, old_bytes, new_bytes, alignment);
         }
 
         inline void retire_dynamic_bytes(const allocator_ref& alloc_ref,
@@ -511,8 +506,8 @@ namespace xbuffer {
             return array_bytes<E>(next_capacity<E>(capacity));
         }
 
-        // Credit only storage a single allocation can use without relayout.
-        // No credit from holes for compound requests or alignment above 8.
+        // What one allocation takes beyond used_end: a tail block grows in
+        // place. No credit for free blocks (they may not fit the request).
         inline std::size_t block_growth_bytes(const XBufferCore& owner, const void* data,
                                               std::uint32_t old, std::uint32_t fresh) noexcept {
 #if defined(XBUFFER_STRESS_RELOCATE)
@@ -521,25 +516,15 @@ namespace xbuffer {
             const auto* arena = owner.arena();
             const auto end = data ? reinterpret_cast<std::uintptr_t>(data) -
                 reinterpret_cast<std::uintptr_t>(arena) + old : 0;
-            // Tail expansion takes priority over a replacement, including
-            // when the VM must be prepared first.
+            // Also when the VM must be prepared first.
             if (end == arena->used_end && fresh - old <= owner.maximum_capacity() - arena->used_end)
                 return fresh - old;
-            if (owner.growth_policy() == XGrowPolicy::Stable) {
-                if (fresh == old) return 0;
-                if (arena->free_bytes) {
-                    const auto space = owner.stable_space(end);
-                    if (fresh <= space.largest || fresh - old <= space.adjacent) return 0;
-                }
-            }
             return fresh;
         }
 
         inline std::size_t growth_bytes(const XBufferCore& owner, const XString& s, std::size_t requested) noexcept;
         XBUFFER_DETAIL_INLINE void publish_first_chars(XString& s, void* raw, const char* src,
                                                        std::uint32_t count, std::uint32_t cap) noexcept;
-        inline std::size_t append_target(const XBufferCore& owner, const XString& s,
-                                         std::size_t total, std::size_t preferred) noexcept;
 
         // A non-relocatable prefix must be deep-copied into the staged
         // run while the original is still live. Budget the whole operation
@@ -1742,10 +1727,10 @@ namespace xbuffer {
             return *this;
         }
 
-        // rhs may view this string's own characters. Growth normally doubles
-        // capacity. Stable can reduce speculative slack under pressure.
-        // Inline the spare-capacity copy into the proxy. Growth stays
-        // out of line so the common case has no extra forwarding call.
+        // Appends rhs, which may view this string's own characters. Growth at
+        // least doubles the capacity, so a run of appends is amortized O(1)
+        // per character. The spare-capacity copy is inlined into the proxy;
+        // growth stays out of line, so the common case has no extra call.
         XBUFFER_DETAIL_INLINE XString& append(std::string_view rhs) {
             const auto count = rhs.size();
             if (!is_inline() && count - 1u < std::size_t(capacity_ - size_)) [[likely]] {
@@ -1857,13 +1842,10 @@ namespace xbuffer {
                 reinterpret_cast<std::uintptr_t>(old_chars);
             const bool aliases = old_chars && offset < extent;
             const auto grown = std::max<std::uint64_t>(new_size, std::uint64_t(capacity()) * 2u);
-            auto target = static_cast<std::size_t>((std::min<std::uint64_t>)(grown, XBufferCore::MAX_PAYLOAD - 1u));
-            const auto alloc = binding();
-            if (auto* owner = XBufferCore::owner_from_arena_noexcept(alloc.segment))
-                target = fixed_detail::append_target(*owner, *this, new_size, target);
+            const auto target = static_cast<std::uint32_t>(
+                (std::min<std::uint64_t>)(grown, XBufferCore::MAX_PAYLOAD - 1u));
             XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::BlockRequest{target}, );
-            if (!alloc.segment) [[unlikely]] throw_unbound();
-            reserve_bound(alloc, static_cast<std::uint32_t>(target));
+            reserve_bound(bound_binding(), target);
             auto* const chars = fixed_detail::resolve_rel32_live<char>(&data_delta, data_delta);
             std::memmove(chars + old_size, aliases ? chars + offset : rhs.data(), rhs.size());
             size_ = new_size;
@@ -1927,56 +1909,6 @@ namespace xbuffer {
             set_rel32_in_payload(s.data_delta, &s.data_delta, fresh);
             s.size_ = count;
             s.capacity_ = cap;
-        }
-
-        // Both the proxy and the container plan the same append. Under
-        // pressure, share slack in proportion to the current block and
-        // cap it at a single extent. Explicit reserve stays exact.
-        inline std::size_t append_target(const XBufferCore& owner, const XString& s,
-                                         std::size_t total, std::size_t preferred) noexcept {
-            if (owner.growth_policy() != XGrowPolicy::Stable) return preferred;
-            const auto* arena = owner.arena();
-            const auto limit = owner.maximum_capacity();
-            const auto live = arena->used_end - arena->free_bytes;
-            const auto old = s.owned_extent() ? block_bytes_of(s.capacity() + 1u) : 0u;
-            const auto end = old ? reinterpret_cast<std::uintptr_t>(s.data()) -
-                reinterpret_cast<std::uintptr_t>(arena) + old : 0;
-            // Doubling here costs one old block. After a competing
-            // allocation, the next doubling could need four more in a
-            // fresh location. Skip one doubling only while the entire
-            // extent can quadruple and other allocations are significant.
-            // Limit extra speculation to one VM batch. A proxy that
-            // approved a fresh ordinary block must not need more pages.
-            if (end == arena->used_end && arena->free_bytes && end <= limit / 4u &&
-                old <= 128u * 1024u && old / 4u <= live - old && old > (limit - end) / 5u &&
-                4u * old > preferred + 8u &&
-                (!owner.has_room(preferred + 8u) || owner.has_room(3u * old)))
-                return 4u * old - 1u;
-            if (live < limit / 4u && preferred + 8u <= limit - arena->used_end) {
-                // Skip one small replacement only when the extra space is
-                // already committed. Keep an adjacent doubling in place.
-                if (old && old <= 512u && end != arena->used_end) {
-                    // Include alignment slack, leaving the final byte for NUL.
-                    const auto fast = (std::min)(std::size_t(s.capacity() * 4u | 7u), limit / 256u);
-                    if (fast > preferred && owner.has_room(fast + 8u) &&
-                        (!arena->free_bytes || old + owner.stable_space(end).adjacent <= preferred))
-                        return fast;
-                }
-                return preferred;
-            }
-            if (total >= preferred) return preferred;
-            const auto tail = (limit - arena->used_end + (end == arena->used_end ? old : 0u)) & ~std::size_t(7);
-            const auto space = owner.stable_space(end);
-            auto bytes = (std::max)({tail, std::size_t(space.largest), std::size_t(old + space.adjacent)});
-            // Prefer extension, then a whole hole for small replacements.
-            // Preserve tail room for blocks less likely to fit a hole.
-            if (old && space.adjacent && old + space.adjacent > total)
-                bytes = old + space.adjacent;
-            else if (end != arena->used_end && space.largest > total && old < limit / 32u)
-                bytes = space.largest;
-            if (old && live * 2u > limit)
-                bytes = (std::min)(bytes, std::size_t(std::uint64_t(old) * limit / live) & ~std::size_t(7));
-            return bytes <= total ? total : (std::min)(preferred, bytes - 1u);
         }
 
         // Both blocks include the final zero and round to eight bytes.
@@ -3304,18 +3236,6 @@ namespace xbuffer {
                 fixed_detail::retire_dynamic_bytes(
                     alloc, old, static_cast<std::uint32_t>(old_cap * sizeof(T)));
             } else {
-#if !XBUFFER_NO_EXCEPTIONS
-                // edit() may reach this fallback without a proxy preflight.
-                // Reject definite exhaustion before a temporary allocation
-                // changes the image, even allowing for every reusable hole.
-                if constexpr (alignof(T) <= 8 && !fixed_detail::default_construct_reads_binding<T>()) {
-                    auto& owner = XBufferCore::owner_from_arena(bound_binding().segment);
-                    if (size_ && owner.growth_policy() == XGrowPolicy::Stable &&
-                        fixed_detail::staged_bytes(*this, count) >
-                            owner.maximum_capacity() - owner.arena()->used_end + owner.arena()->free_bytes)
-                        detail::throw_capacity_exceeded();
-                }
-#endif
                 const auto alloc = element_binding();
                 rebuild(count, count, [&](T* dst, size_type i) {
                     if (i < size_) fixed_detail::transfer_construct(dst, data()[i], alloc);

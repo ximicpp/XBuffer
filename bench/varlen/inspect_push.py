@@ -16,8 +16,7 @@ def inspect(exe, suite, *, stack=False):
     text = link.read_text(errors="replace")
     base = int(re.search(r"Preferred load address is ([0-9a-fA-F]+)", text)[1], 16)
     symbol = {"varlen": r"\?vector_case@@YA_KHH_N@Z",
-              "integers": r"\?fill@@\S+",
-              "stable": r"\?\?\$fill@\$0A\S+"}[suite]
+              "integers": r"\?fill@@\S+"}[suite]
     start = int(re.search(r"\s" + symbol + r"\s+([0-9a-fA-F]+) f", text)[1], 16)
     end = start + (1500 if suite == "varlen" else 3500)
     dump = subprocess.check_output(["llvm-objdump", "-d", "--x86-asm-syntax=intel",
@@ -71,7 +70,7 @@ if __name__ == "__main__":
     columns = ("suite revision mode pad entry_rva entry_mod64 back_rva back_mod64 span_bytes "
                "hit_bytes instructions forward_jumps hit_sha256").split()
     writer.writerow(columns + (["stack_operands"] if args.g13 else []))
-    suites = ("varlen", "stable", "integers") if args.g13 else ("varlen", "stable")
+    suites = ("varlen", "integers") if args.g13 else ("varlen",)
     revisions = ("g11", "g12", "g13") if args.g13 else ("g10", "g11", "g12")
     for suite in suites:
         for rev in revisions:
