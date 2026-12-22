@@ -175,6 +175,8 @@ struct SoftFailState {
 #if XBUFFER_NO_EXCEPTIONS
     // The last growth's preflight: its container, and the capacity to take
     // instead of the doubled one, which passes the maximum (0: the doubled).
+    // The growth that follows reads and clears it; one that did not follow (a
+    // key was there already) leaves it for the next preflight to overwrite.
     const void* refit_for = nullptr;
     std::uint32_t refit = 0;
 #endif
@@ -208,9 +210,6 @@ public:
         auto& state = soft_fail_state();
         --state.depth;
         state.code = saved_;
-#if XBUFFER_NO_EXCEPTIONS
-        state.refit_for = nullptr;
-#endif
     }
     SoftFailScope(const SoftFailScope&) = delete;
     SoftFailScope& operator=(const SoftFailScope&) = delete;

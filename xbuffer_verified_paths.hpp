@@ -516,7 +516,7 @@ namespace detail {
     // them. The block that grows now has at least a quarter of what is shared,
     // or doubles when it is small.
     struct GrowthShares {
-        std::uint32_t small_width = 32;  // blocks of at most this bit width get none
+        std::uint32_t minor_width = 32;  // blocks of at most this bit width get none
         std::uint32_t own = 0;           // the growing block's share
         std::uint32_t each = 0;          // any other block's
         std::size_t total = 0;
@@ -541,15 +541,16 @@ namespace detail {
         }
         GrowthShares share(std::size_t spare) const noexcept {
             GrowthShares s;
-            s.small_width = static_cast<std::uint32_t>(std::bit_width(static_cast<std::uint32_t>(spare / 4u)));
-            std::size_t small = !found, large = 0;
-            for (std::uint32_t w = 0; w <= 32; ++w) (w <= s.small_width ? small : large) += blocks[w];
-            const std::size_t shared = small != 0 ? spare / 2u : spare;
-            const bool own = found && std::uint32_t(std::bit_width(target_bytes)) > s.small_width;
-            if (own) s.own = static_cast<std::uint32_t>((std::max)(shared / 4u, shared / large)) & ~7u;
+            s.minor_width = static_cast<std::uint32_t>(std::bit_width(static_cast<std::uint32_t>(spare / 4u)));
+            std::size_t minor = found ? 0u : 1u, major = 0;
+            for (std::uint32_t w = 0; w <= 32; ++w) (w <= s.minor_width ? minor : major) += blocks[w];
+            const std::size_t shared = minor != 0 ? spare / 2u : spare;
+            const bool own = found && std::uint32_t(std::bit_width(target_bytes)) > s.minor_width;
+            if (own) s.own = static_cast<std::uint32_t>((std::max)(shared / 4u, shared / major)) & ~7u;
             else if (found) s.own = static_cast<std::uint32_t>((std::min)(shared / 4u, target_bytes)) & ~7u;
-            if (large > own) s.each = static_cast<std::uint32_t>((shared - s.own) / (large - own)) & ~7u;
-            s.total = s.own + (large - own) * std::size_t(s.each);
+            const std::size_t others = major - (own ? 1u : 0u);
+            if (others != 0) s.each = static_cast<std::uint32_t>((shared - s.own) / others) & ~7u;
+            s.total = s.own + others * std::size_t(s.each);
             return s;
         }
     };
@@ -878,7 +879,7 @@ namespace detail {
             const bool own = head == target;
             bytes = (bytes + 7u) & ~std::size_t(7u);
             if (own) return (std::max)(bytes, need) + shares.own;
-            return std::uint32_t(std::bit_width(bytes)) > shares.small_width ? bytes + shares.each : bytes;
+            return std::uint32_t(std::bit_width(bytes)) > shares.minor_width ? bytes + shares.each : bytes;
         }
     };
     inline void direct_string(const XString& src, std::size_t at, GrowthWriter& w) noexcept {

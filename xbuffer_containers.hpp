@@ -373,7 +373,7 @@ namespace xbuffer {
         }
 
         // The rest of try_expand_dynamic_bytes, for a block at used_end.
-        inline bool try_expand_dynamic_tail(const XArena* arena, void* ptr, std::uint32_t old_bytes,
+        XBUFFER_DETAIL_INLINE bool try_expand_dynamic_tail(const XArena* arena, void* ptr, std::uint32_t old_bytes,
                                             std::uint32_t new_bytes, std::size_t alignment) {
             if (!ptr || old_bytes == 0 || new_bytes == 0 || alignment == 0 ||
                 (alignment & (alignment - 1)) != 0 || alignment > XBufferCore::MAX_PAYLOAD ||
@@ -678,9 +678,12 @@ namespace xbuffer {
                                                  [[maybe_unused]] std::size_t need, Grow&& grow, Refit&& refit) {
 #if XBUFFER_NO_EXCEPTIONS
             auto& state = detail::soft_fail_state();
-            if (state.depth != 0 && state.refit_for != &head) [[unlikely]]
-                (void)soft_growth_slow(&head, BlockRequest{doubled}, need, 0);
-            const auto cap = state.depth != 0 ? std::exchange(state.refit, 0u) : 0u;
+            std::uint32_t cap = 0;
+            if (state.depth != 0) {
+                if (state.refit_for != &head) [[unlikely]] (void)soft_growth_slow(&head, BlockRequest{doubled}, need, 0);
+                state.refit_for = nullptr;
+                cap = state.refit;
+            }
             if (cap != 0) [[unlikely]] refit(cap);
             else grow(doubled);
 #else
@@ -2392,7 +2395,9 @@ namespace xbuffer {
         }
 
     private:
-        void reserve_first_or_grow(std::size_t requested) {
+        void reserve_first_or_grow(std::size_t requested) { first_or_grow(requested); }
+        // The growth itself, in the body that grows (grow_one).
+        XBUFFER_DETAIL_INLINE void first_or_grow(std::size_t requested) {
             if (capacity_ != 0 || requested > max_size()) return reserve_grow(requested);
             const auto new_cap = static_cast<size_type>(requested);
             // First storage: nothing to expand, move or retire.
@@ -2407,7 +2412,7 @@ namespace xbuffer {
             capacity_ = new_cap;
         }
 
-        void reserve_grow(std::size_t requested) {
+        XBUFFER_DETAIL_INLINE void reserve_grow(std::size_t requested) {
             auto new_cap = checked_count(requested);
             if (new_cap <= capacity_) return;
             const auto alloc = bound_binding();
@@ -2860,11 +2865,13 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE void grow_one(size_type doubled) {
             fixed_detail::grow_or_refit(*this, doubled, size_ + 1u,
                 [&](size_type cap) XBUFFER_DETAIL_LAMBDA_INLINE {
-                    if constexpr (First) reserve_first_or_grow(cap);
+                    if constexpr (First) first_or_grow(cap);
                     else reserve_grow(cap);
                 },
-                [&](size_type cap) { reserve(cap); });
+                [&](size_type cap) { reserve_refit(cap); });
         }
+        // Out of line, so that the doubled growth is the body's only one.
+        XBUFFER_DETAIL_COLD void reserve_refit(size_type cap) { reserve(cap); }
         template <bool OutOfLine>
         void grow_for_insert() {
             if constexpr (OutOfLine) reserve_for_insert(grown_capacity());

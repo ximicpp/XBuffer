@@ -1742,6 +1742,8 @@ struct SoftFailState {
 #if XBUFFER_NO_EXCEPTIONS
     // The last growth's preflight: its container, and the capacity to take
     // instead of the doubled one, which passes the maximum (0: the doubled).
+    // The growth that follows reads and clears it; one that did not follow (a
+    // key was there already) leaves it for the next preflight to overwrite.
     const void* refit_for = nullptr;
     std::uint32_t refit = 0;
 #endif
@@ -1775,9 +1777,6 @@ public:
         auto& state = soft_fail_state();
         --state.depth;
         state.code = saved_;
-#if XBUFFER_NO_EXCEPTIONS
-        state.refit_for = nullptr;
-#endif
     }
     SoftFailScope(const SoftFailScope&) = delete;
     SoftFailScope& operator=(const SoftFailScope&) = delete;
@@ -9290,7 +9289,7 @@ namespace xbuffer {
         }
 
         // The rest of try_expand_dynamic_bytes, for a block at used_end.
-        inline bool try_expand_dynamic_tail(const XArena* arena, void* ptr, std::uint32_t old_bytes,
+        XBUFFER_DETAIL_INLINE bool try_expand_dynamic_tail(const XArena* arena, void* ptr, std::uint32_t old_bytes,
                                             std::uint32_t new_bytes, std::size_t alignment) {
             if (!ptr || old_bytes == 0 || new_bytes == 0 || alignment == 0 ||
                 (alignment & (alignment - 1)) != 0 || alignment > XBufferCore::MAX_PAYLOAD ||
@@ -9595,9 +9594,12 @@ namespace xbuffer {
                                                  [[maybe_unused]] std::size_t need, Grow&& grow, Refit&& refit) {
 #if XBUFFER_NO_EXCEPTIONS
             auto& state = detail::soft_fail_state();
-            if (state.depth != 0 && state.refit_for != &head) [[unlikely]]
-                (void)soft_growth_slow(&head, BlockRequest{doubled}, need, 0);
-            const auto cap = state.depth != 0 ? std::exchange(state.refit, 0u) : 0u;
+            std::uint32_t cap = 0;
+            if (state.depth != 0) {
+                if (state.refit_for != &head) [[unlikely]] (void)soft_growth_slow(&head, BlockRequest{doubled}, need, 0);
+                state.refit_for = nullptr;
+                cap = state.refit;
+            }
             if (cap != 0) [[unlikely]] refit(cap);
             else grow(doubled);
 #else
@@ -11309,7 +11311,9 @@ namespace xbuffer {
         }
 
     private:
-        void reserve_first_or_grow(std::size_t requested) {
+        void reserve_first_or_grow(std::size_t requested) { first_or_grow(requested); }
+        // The growth itself, in the body that grows (grow_one).
+        XBUFFER_DETAIL_INLINE void first_or_grow(std::size_t requested) {
             if (capacity_ != 0 || requested > max_size()) return reserve_grow(requested);
             const auto new_cap = static_cast<size_type>(requested);
             // First storage: nothing to expand, move or retire.
@@ -11324,7 +11328,7 @@ namespace xbuffer {
             capacity_ = new_cap;
         }
 
-        void reserve_grow(std::size_t requested) {
+        XBUFFER_DETAIL_INLINE void reserve_grow(std::size_t requested) {
             auto new_cap = checked_count(requested);
             if (new_cap <= capacity_) return;
             const auto alloc = bound_binding();
@@ -11777,11 +11781,13 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE void grow_one(size_type doubled) {
             fixed_detail::grow_or_refit(*this, doubled, size_ + 1u,
                 [&](size_type cap) XBUFFER_DETAIL_LAMBDA_INLINE {
-                    if constexpr (First) reserve_first_or_grow(cap);
+                    if constexpr (First) first_or_grow(cap);
                     else reserve_grow(cap);
                 },
-                [&](size_type cap) { reserve(cap); });
+                [&](size_type cap) { reserve_refit(cap); });
         }
+        // Out of line, so that the doubled growth is the body's only one.
+        XBUFFER_DETAIL_COLD void reserve_refit(size_type cap) { reserve(cap); }
         template <bool OutOfLine>
         void grow_for_insert() {
             if constexpr (OutOfLine) reserve_for_insert(grown_capacity());
@@ -22474,7 +22480,7 @@ namespace detail {
     // them. The block that grows now has at least a quarter of what is shared,
     // or doubles when it is small.
     struct GrowthShares {
-        std::uint32_t small_width = 32;  // blocks of at most this bit width get none
+        std::uint32_t minor_width = 32;  // blocks of at most this bit width get none
         std::uint32_t own = 0;           // the growing block's share
         std::uint32_t each = 0;          // any other block's
         std::size_t total = 0;
@@ -22499,15 +22505,16 @@ namespace detail {
         }
         GrowthShares share(std::size_t spare) const noexcept {
             GrowthShares s;
-            s.small_width = static_cast<std::uint32_t>(std::bit_width(static_cast<std::uint32_t>(spare / 4u)));
-            std::size_t small = !found, large = 0;
-            for (std::uint32_t w = 0; w <= 32; ++w) (w <= s.small_width ? small : large) += blocks[w];
-            const std::size_t shared = small != 0 ? spare / 2u : spare;
-            const bool own = found && std::uint32_t(std::bit_width(target_bytes)) > s.small_width;
-            if (own) s.own = static_cast<std::uint32_t>((std::max)(shared / 4u, shared / large)) & ~7u;
+            s.minor_width = static_cast<std::uint32_t>(std::bit_width(static_cast<std::uint32_t>(spare / 4u)));
+            std::size_t minor = found ? 0u : 1u, major = 0;
+            for (std::uint32_t w = 0; w <= 32; ++w) (w <= s.minor_width ? minor : major) += blocks[w];
+            const std::size_t shared = minor != 0 ? spare / 2u : spare;
+            const bool own = found && std::uint32_t(std::bit_width(target_bytes)) > s.minor_width;
+            if (own) s.own = static_cast<std::uint32_t>((std::max)(shared / 4u, shared / major)) & ~7u;
             else if (found) s.own = static_cast<std::uint32_t>((std::min)(shared / 4u, target_bytes)) & ~7u;
-            if (large > own) s.each = static_cast<std::uint32_t>((shared - s.own) / (large - own)) & ~7u;
-            s.total = s.own + (large - own) * std::size_t(s.each);
+            const std::size_t others = major - (own ? 1u : 0u);
+            if (others != 0) s.each = static_cast<std::uint32_t>((shared - s.own) / others) & ~7u;
+            s.total = s.own + others * std::size_t(s.each);
             return s;
         }
     };
@@ -22836,7 +22843,7 @@ namespace detail {
             const bool own = head == target;
             bytes = (bytes + 7u) & ~std::size_t(7u);
             if (own) return (std::max)(bytes, need) + shares.own;
-            return std::uint32_t(std::bit_width(bytes)) > shares.small_width ? bytes + shares.each : bytes;
+            return std::uint32_t(std::bit_width(bytes)) > shares.minor_width ? bytes + shares.each : bytes;
         }
     };
     inline void direct_string(const XString& src, std::size_t at, GrowthWriter& w) noexcept {
