@@ -24,7 +24,7 @@ of this file and in the pull requests.
   rounds). This is still outside the one-thread-per-buffer rule (USER_GUIDE 3.6). The fast path
   reads the block pointer with acquire order: the same instruction on x86-64, `add` + `ldar` instead of
   `ldr` on AArch64.
-- Debug check `XBUFFER_THREAD_CHECK` (default 0 in every build; turn it on in every unit of debug
+- Debug check `XBUFFER_USE_CHECK` (default 0 in every build; turn it on in every unit of debug
   and test builds). A second thread that uses a buffer while another thread is inside an `edit()`,
   `read()` or `build()` scope, a proxy batch, an allocating proxy write, `save_delta_into`,
   `apply_delta_verified` or `touch()` on it stops the program with `XErrc::borrowed` and a message.

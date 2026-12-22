@@ -468,7 +468,7 @@ namespace proxy_detail {
                           "batch(f): f must return void (a value made inside may point into the payload)");
             T* p = batch_enter(expected_growth);
             if (!p) [[unlikely]] return false;
-#if XBUFFER_THREAD_CHECK
+#if XBUFFER_USE_CHECK
             BatchExit exit{a.ctl, detail::ThreadGate::Exit(a.ctl->core->thread_gate())};
 #else
             BatchExit exit{a.ctl};
@@ -480,7 +480,7 @@ namespace proxy_detail {
     private:
         struct BatchExit {
             detail::XCtl* ctl;
-#if XBUFFER_THREAD_CHECK
+#if XBUFFER_USE_CHECK
             // Ends batch_enter's thread hold, after the body below.
             detail::ThreadGate::Exit hold;
 #endif

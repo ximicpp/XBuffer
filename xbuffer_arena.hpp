@@ -481,8 +481,8 @@ namespace xbuffer {
             }
         };
 
-#if XBUFFER_THREAD_CHECK
-        // XBUFFER_THREAD_CHECK: which thread is inside an operation that keeps
+#if XBUFFER_USE_CHECK
+        // XBUFFER_USE_CHECK: which thread is inside an operation that keeps
         // the buffer in use (holder: its token, 0 for none) and how deeply
         // (written by the holder only). The claim stays with the buffer object
         // it was made on, which is where it is released; a move or swap leaves
@@ -492,7 +492,7 @@ namespace xbuffer {
             return reinterpret_cast<std::uintptr_t>(&tag);
         }
         [[noreturn]] XBUFFER_DETAIL_COLD inline void thread_check_failed(const char* what) noexcept {
-            const std::string message = std::string("XBUFFER_THREAD_CHECK: ") + what +
+            const std::string message = std::string("XBUFFER_USE_CHECK: ") + what +
                 " on a buffer that another thread is using (an edit(), read() or build() scope, a proxy batch "
                 "or allocating write, a delta or a touch is running there); a buffer is used by one thread at "
                 "a time (USER_GUIDE 3.6)";
@@ -558,8 +558,8 @@ namespace xbuffer {
         };
 #endif
 // Holds `core` (an XBufferCore) for the rest of the enclosing block, as `what`
-// (XBUFFER_THREAD_CHECK); expands to nothing without the check.
-#if XBUFFER_THREAD_CHECK
+// (XBUFFER_USE_CHECK); expands to nothing without the check.
+#if XBUFFER_USE_CHECK
 #  define XBUFFER_DETAIL_THREAD_HOLD(core, what) \
     const ::xbuffer::detail::ThreadHold xbuffer_thread_hold_((core).thread_gate(), what)
 #else
@@ -568,7 +568,7 @@ namespace xbuffer {
 // The single checks on `core` (XBufferCore::thread_enter, thread_leave,
 // thread_use). Without the check they expand to nothing, so release code is
 // compiled from the same statements as before the check existed.
-#if XBUFFER_THREAD_CHECK
+#if XBUFFER_USE_CHECK
 #  define XBUFFER_DETAIL_THREAD_ENTER(core, what) (core).thread_enter(what)
 #  define XBUFFER_DETAIL_THREAD_LEAVE(core) (core).thread_leave()
 #  define XBUFFER_DETAIL_THREAD_USE(core, what) (core).thread_use(what)
@@ -1174,13 +1174,13 @@ namespace xbuffer {
             return make_room_slow(need);
         }
 
-        // ---- one thread per buffer (XBUFFER_THREAD_CHECK only; called through
+        // ---- one thread per buffer (XBUFFER_USE_CHECK only; called through
         // the XBUFFER_DETAIL_THREAD_* macros, which are empty without it).
         // thread_enter / thread_leave: an operation that keeps the buffer in
         // use starts and ends on this object (the same thread may nest them).
         // thread_use: no other thread is inside one. A failed check stops the
         // program (detail::thread_check_failed).
-#if XBUFFER_THREAD_CHECK
+#if XBUFFER_USE_CHECK
         void thread_enter(const char* what) noexcept { thread_gate_.enter(what); }
         void thread_leave() noexcept { thread_gate_.leave(); }
         void thread_use(const char* what) const noexcept { thread_gate_.use(what); }
@@ -3880,7 +3880,7 @@ namespace xbuffer {
         // The spare watch's heads (note_spare); host only, allocated by the
         // first registration.
         std::unique_ptr<SpareList> spare_list_;
-#if XBUFFER_THREAD_CHECK
+#if XBUFFER_USE_CHECK
         // The thread inside an operation that keeps this object in use.
         mutable detail::ThreadGate thread_gate_;
 #endif
