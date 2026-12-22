@@ -1638,7 +1638,7 @@ namespace xbuffer {
         std::size_t total_size;
         std::size_t free_size;
         std::size_t used_size;
-        double usage_percent() const { return total_size > 0 ? (used_size * 100.0 / total_size) : 0.0; }
+        double usage_percent() const { return total_size > 0 ? (static_cast<double>(used_size) * 100.0 / static_cast<double>(total_size)) : 0.0; }
     };
 
     inline MemoryStats memory_stats(XBufferCore& xbuf) {

@@ -6,8 +6,9 @@
 // XString, the shared publisher with apply_sync, a shared memory publication
 // where there is one), and writes, loads and reads
 // optional and one-of values through proxies. tests/CMakeLists.txt
-// compiles it with -Wall -Wextra on GCC and Clang and /W3 on MSVC, warnings
-// as errors, so a header change that makes every user translation unit warn
+// compiles it with -Wall -Wextra -Wshadow -Wconversion -Wsign-conversion
+// -Wold-style-cast on GCC and Clang and /W3 on MSVC, warnings as errors, so a
+// header change that makes every user translation unit warn
 // (-Wclass-memaccess, -Wc++26-extensions, -Wnontrivial-memcall,
 // -Wstringop-overflow, ...) fails the build instead of reaching users.
 // test_storage_headers_warnings.cpp does the same for the C++17 OS layer.
@@ -368,16 +369,16 @@ int main() {
     auto by_name = index.root().by_name();
     for (std::uint32_t i = 0; i < 20; ++i) by_name["hero " + std::to_string(i)] = i;
     need(by_name.erase("hero 3") && by_name.reserve(40) && by_name.entry(0).value().get() == 0, "hash map through a proxy");
-    need(index.edit([](Index& x) {
-        for (const auto& [name, id] : x.by_name) x.by_id[id].name = name.view();
-        x.by_id.erase(7u);
-        x.by_id.erase(x.by_id.begin());
-        x.by_id.insert_or_assign(5u, x.by_id.at(6u));
-        (void)x.by_id.rebuild();
+    need(index.edit([](Index& ix) {
+        for (const auto& [name, id] : ix.by_name) ix.by_id[id].name = name.view();
+        ix.by_id.erase(7u);
+        ix.by_id.erase(ix.by_id.begin());
+        ix.by_id.insert_or_assign(5u, ix.by_id.at(6u));
+        (void)ix.by_id.rebuild();
     }), "hash map in place");
     auto index_back = XBuffer<Index>::load(index.save_compact(), cap);
-    need(index_back.read([](const Index& x) {
-        return x.by_id.size() == 17 && x.by_name.count("hero 9") == 1 && x.by_id.find(8u) != x.by_id.end();
+    need(index_back.read([](const Index& ix) {
+        return ix.by_id.size() == 17 && ix.by_name.count("hero 9") == 1 && ix.by_id.find(8u) != ix.by_id.end();
     }), "load a hash map");
 
     if (failures != 0) return 1;

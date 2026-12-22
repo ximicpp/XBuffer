@@ -61,6 +61,7 @@ namespace xbuffer {
         consteval bool byte_copy_safe() {
             using U = std::remove_cv_t<T>;
             if constexpr (std::is_trivially_copyable_v<U> && !has_pointer<U>()) return true;
+            else if constexpr (std::is_array_v<U>) return byte_copy_safe<std::remove_extent_t<U>>();
             else if constexpr (std::is_class_v<U> || std::is_union_v<U>) {
                 if constexpr (has_pointer<U>()) return false;
                 else return bases_and_members_safe<U>();

@@ -2745,7 +2745,7 @@ namespace xbuffer {
             // (`totals`: their encoded size).
             static std::size_t header_size(const DeltaHeader& h) noexcept {
                 std::size_t size = XDELTA_HEADER_FIXED + delta_varint_size(h.version) + delta_varint_size(h.block_count);
-                if (h.flags & XDELTA_FLAG_EXTENT) size += delta_varint_size((h.used_bytes - payload_begin) / 8u);
+                if (h.flags & XDELTA_FLAG_EXTENT) size += delta_varint_size(static_cast<std::uint32_t>((h.used_bytes - payload_begin) / 8u));
                 return size;
             }
             static char* put_header(char* p, const DeltaHeader& h) noexcept {
@@ -2757,7 +2757,7 @@ namespace xbuffer {
                 else std::memcpy(p + 4, &h.stream, 8);
                 p += XDELTA_HEADER_FIXED;
                 p = delta_put_varint(p, h.version);
-                if (h.flags & XDELTA_FLAG_EXTENT) p = delta_put_varint(p, (h.used_bytes - payload_begin) / 8u);
+                if (h.flags & XDELTA_FLAG_EXTENT) p = delta_put_varint(p, static_cast<std::uint32_t>((h.used_bytes - payload_begin) / 8u));
                 return delta_put_varint(p, h.block_count);
             }
 
@@ -4483,12 +4483,12 @@ namespace xbuffer {
                     for (unsigned s = sels[k]; s != 0; s &= s - 1) {
                         const unsigned w = static_cast<unsigned>(std::countr_zero(s));
                         const unsigned bits = static_cast<unsigned>(mask >> (8 * w)) & 0xFFu;
-                        char* const word = blk + 8 * w;
+                        char* const to = blk + 8 * w;
                         if (bits == 0xFFu) {
-                            std::memcpy(word, src, 8);
+                            std::memcpy(to, src, 8);
                             src += 8;
                         } else {
-                            for (unsigned bit = bits; bit != 0; bit &= bit - 1) word[std::countr_zero(bit)] = *src++;
+                            for (unsigned bit = bits; bit != 0; bit &= bit - 1) to[std::countr_zero(bit)] = *src++;
                         }
                     }
                 }

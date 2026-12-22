@@ -262,6 +262,7 @@ set(REFLECTION_TESTS
     test_error_message
     test_compact_limit
     test_proxy_first_write
+    test_array_fields
     test_storage_by_content
     test_ordinary_records
     test_schema_describe
@@ -747,6 +748,7 @@ set(NO_EXCEPTIONS_TESTS
     test_error_message
     test_compact_limit
     test_proxy_first_write
+    test_array_fields
     test_storage_by_content
     test_engine_macros
     test_xoptional
@@ -908,8 +910,9 @@ if(TARGET test_version)
         "XBUFFER_TEST_CMAKE_VERSION_PRERELEASE=\"${XBUFFER_VERSION_PRERELEASE}\"")
 endif()
 # Warning guard: one translation unit with every public header, a field list,
-# a schema pin and a family, built with -Wall -Wextra on GCC and Clang (Apple
-# clang included) and /W3 on MSVC, so a header that makes user code warn fails
+# a schema pin and a family, built with -Wall -Wextra and the shadow,
+# conversion and cast warnings strict projects turn on, on GCC and Clang (Apple
+# clang included), and /W3 on MSVC, so a header that makes user code warn fails
 # here. Warnings are errors through COMPILE_WARNING_AS_ERROR (CMake 3.24+), not
 # -Werror or /WX: tests/ ships in the release archive, and a warning a future
 # compiler adds must not break a user's test build for good;
@@ -921,7 +924,8 @@ if(TARGET test_public_headers_warnings)
     if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         target_compile_options(test_public_headers_warnings PRIVATE /W3)
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
-        target_compile_options(test_public_headers_warnings PRIVATE -Wall -Wextra)
+        target_compile_options(test_public_headers_warnings PRIVATE -Wall -Wextra
+            -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast)
     endif()
     set_target_properties(test_public_headers_warnings PROPERTIES COMPILE_WARNING_AS_ERROR ON)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

@@ -4635,8 +4635,7 @@ namespace xbuffer {
         consteval bool order_supported() {
             static_assert(byte_movable<T>,
                 "XVector sort/swap/reverse/rotate, xbuffer::swap: list the element's record types with "
-                "XBUFFER_RECORD or XBUFFER_ORDINARY_RECORDS; none may hold a std::array of strings or "
-                "containers (USER_GUIDE section 3.1)");
+                "XBUFFER_RECORD or XBUFFER_ORDINARY_RECORDS (USER_GUIDE section 3.1)");
             return byte_movable<T>;
         }
         // `mine` becomes a deep copy of `value`, which may lie in the same
@@ -4693,10 +4692,10 @@ namespace xbuffer {
         using Base = XVectorCore<T>;
 
         std::uint32_t index_from(typename Base::const_iterator pos) const noexcept {
-            auto* begin = Base::data();
+            auto* first = Base::data();
             const T* at = std::to_address(pos);
-            if (!begin || !at) return 0;
-            return static_cast<std::uint32_t>(at - begin);
+            if (!first || !at) return 0;
+            return static_cast<std::uint32_t>(at - first);
         }
 
         template <typename Arg>
