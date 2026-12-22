@@ -6,7 +6,8 @@ base and head -- all from the head's benchmark sources, counts the instructions
 of every timed phase of the SLG benchmark (S scale), the formal acceptance
 harness (M fixture), every case of the relocation tax benchmark, the two
 demo-set hole table items (SLGD_*), the add-only type evolution rows
-(bench/evolution/family_ir.cpp, family.*) and the receive-in-place rows
+(bench/evolution/family_ir.cpp, family.*), the borrowed-send rows
+(bench/send/borrow_ir.cpp, borrow.*) and the receive-in-place rows
 (bench/receive/inplace_ir.cpp, inplace.*) under callgrind, and judges head/base
 and head/anchor against the thresholds in docs/PERF_GATE.md.
 
@@ -50,6 +51,7 @@ RELOC_DIR = "bench/reloc"
 # macro that turns callgrind collection on). The binary is <kind>_ir, the metrics are <kind>.<row>.
 ROW_PROGRAMS = {
     "family": ("bench/evolution/family_ir.cpp", "FAMILY_IR_COUNT"),
+    "borrow": ("bench/send/borrow_ir.cpp", "BORROW_IR_COUNT"),
     "inplace": ("bench/receive/inplace_ir.cpp", "INPLACE_IR_COUNT"),
 }
 ANCHOR_FILE = "bench/perf/ANCHOR"
@@ -77,6 +79,11 @@ RELOC_ROUNDS, RELOC_WARMUP, RELOC_SKIP_ROUNDS = "5", "1", "2"   # collect rounds
 # family is the same work as between two programs of one version). ROW_CALLS measured calls per row of
 # every row program.
 ROW_CALLS = "20"
+# Borrowed send (docs/USER_GUIDE.md section 4.6): in the head, borrow_wire() of a small image
+# (BORROW_WIRE) costs at most BORROW_MARGIN instructions per call more than the same decision written by
+# hand (BORROW_HAND), and calls nothing: every function in its profile is the benchmark's own.
+BORROW_WIRE, BORROW_HAND, BORROW_MARGIN = "borrow.small.wire", "borrow.small.hand", 6
+BORROW_OWN_FN = re.compile(r"^main$|\brun_row<|\bborrow_rows::")
 
 # Thresholds (docs/PERF_GATE.md, design H3 section 5.3).
 TOTAL_WARN, TOTAL_FAIL = 1.003, 1.010          # head/base, scenario totals and formal judged phases
@@ -371,7 +378,8 @@ def cmd_build(a):
             else:
                 text += "\n--- reloc_bench ---\n"
         # The row programs are optional the same way: a tree older than the interface a program
-        # measures (XSpare and XBUFFER_SCHEMA_FAMILY for family.*, prepare() for the inplace.*.prepare rows)
+        # measures (XSpare and XBUFFER_SCHEMA_FAMILY for family.*, borrow_wire() for borrow.*, prepare() for
+        # the inplace.*.prepare rows)
         # only loses that program's rows.
         row_status = {}
         for kind in ROW_PROGRAMS:
@@ -1063,6 +1071,24 @@ def cmd_compare(a):
                      "send, receive or delta must cost what it costs between two programs of one version")
             else:
                 notes.append(f"{metric} equals {same} ({hm[metric]} Ir)")
+
+    # Borrowed send: borrow_wire() next to the same decision written by hand, and no call in it.
+    if BORROW_WIRE in hm:
+        if BORROW_HAND not in hm:
+            fail(f"{BORROW_WIRE}: head has no {BORROW_HAND} to compare with")
+        else:
+            calls = int(ROW_CALLS)
+            extra = (hm[BORROW_WIRE] - hm[BORROW_HAND]) / calls
+            text = f"{BORROW_WIRE} {hm[BORROW_WIRE] / calls:.1f} Ir per call, {BORROW_HAND} {hm[BORROW_HAND] / calls:.1f}"
+            if extra > BORROW_MARGIN:
+                fail(f"{text}: borrow_wire() of a small image may cost at most {BORROW_MARGIN} instructions more than "
+                     "the same decision written by hand")
+            else:
+                notes.append(text)
+        profile = head_tree.get("functions", {}).get(BORROW_WIRE) or {}
+        calls_made = sorted(fn for fn in profile.get("self", {}) if not BORROW_OWN_FN.search(fn))
+        if calls_made:
+            fail(f"{BORROW_WIRE} calls {', '.join(fn[:FN_NAME_MAX] for fn in calls_made)}: the small case is inline")
 
     # Receive in place (docs/USER_GUIDE.md section 4.7): prepare() + commit() is a reload() without its copy.
     for metric in sorted(hm):

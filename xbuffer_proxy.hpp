@@ -148,6 +148,7 @@ namespace proxy_detail {
             auto* core = ctl->core;
             if (!core) return false;
             XBUFFER_DETAIL_THREAD_HOLD(*core, "a proxy write that allocates");
+            XBUFFER_DETAIL_CHANGE(*core, "a proxy write that allocates");
             if (bytes > XBufferCore::MAX_PAYLOAD) {
                 fail(XErrc::capacity_exceeded);
                 return false;
@@ -529,6 +530,7 @@ namespace proxy_detail {
                 a.miss();
                 return nullptr;
             }
+            XBUFFER_DETAIL_CHANGE(*core, "a proxy batch");
             if (expected_growth != 0 && !core->pinned() && !a.room(expected_growth)) {
                 const XErrc room = expected_growth > XBufferCore::MAX_PAYLOAD
                     ? XErrc::capacity_exceeded

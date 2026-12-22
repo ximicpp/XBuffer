@@ -13,7 +13,8 @@ using the same C++ type definitions:
 - Objects are built directly in one contiguous arena and read and modified in place (including
   variable-length changes).
 - The arena bytes are the message: sending copies the whole block, receiving validates and then copies,
-  with no field-by-field encoding or decoding. Each end copies once; it is not zero-copy.
+  with no field-by-field encoding or decoding. By default each end copies once; a sender can send the
+  arena itself instead (`borrow_wire`).
 - The receiver keeps modifying in place and sends again; free space travels with the message, and
   further edits do not degrade.
 - When the peer already has a copy, only the changed bytes are sent: deltas for whole state, shared
@@ -134,6 +135,8 @@ held.read([](const WorldView& v) { draw(v); });       // read plain members in p
 - The server modifies data: scattered fields through the `root()` proxy (still valid after the buffer
   moves), loops and bulk changes with `edit()` (plain references while pinned, as fast as a plain struct).
 - Sending: `save_verified_into` reuses the same string and stops allocating once it is large enough.
+  A program that sends the bytes at once can skip the copy with `borrow_wire`
+  ([USER_GUIDE.md](USER_GUIDE.md) section 4.6).
   Keep the default emission: a buffer that churn has left with much free space or spare capacity goes
   out compact, any other buffer as its image.
 - Each message gets its own length frame, and frames that are too long are rejected by the limit before

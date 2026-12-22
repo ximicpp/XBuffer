@@ -326,6 +326,32 @@ def main():
     rc, out = run_case(t_head)
     expect("head family_ir check failure fails", rc == 1 and any("family_ir" in x for x in out["failures"]))
 
+    # Borrowed-send rows: at most 6 instructions per call above the hand-written row, and no call.
+    own = ["main", "borrow_rows::wire(xbuffer::XBuffer<unit_model::Unit>&)"]
+
+    def borrow_tree(wire, functions=own, **rows):
+        t = tree()
+        t["borrow"] = dict({"small.hand": 800, "small.wire": wire, "small.scratch": 980, "large.wire": 1900}, **rows)
+        t["borrow_status"] = "ok"
+        t.setdefault("functions", {})["borrow.small.wire"] = {"self": {f: 1 for f in functions}, "edges": []}
+        return t
+
+    rc, out = run_case(borrow_tree(920))
+    expect("borrow rows new in head, 6 per call above the hand-written row: pass",
+           rc == 0 and row(out, "borrow.small.wire")["verdict"] == "new"
+           and any("borrow.small.wire 46.0 Ir per call" in x for x in out.get("notes", [])))
+    rc, out = run_case(borrow_tree(921))
+    expect("borrow_wire() above the margin fails", rc == 1 and any("borrow.small.wire" in x for x in out["failures"]))
+    called = "bool xbuffer::detail::VerifiedPathsAccess::image_is_wire<unit_model::Unit>(xbuffer::XBufferCore&, xbuffer::XWireEmission)"
+    rc, out = run_case(borrow_tree(900, own + [called]))
+    expect("a call in borrow_wire()'s small case fails", rc == 1 and any("image_is_wire" in x for x in out["failures"]))
+    t_head = borrow_tree(900); del t_head["borrow"]["small.hand"]
+    rc, out = run_case(t_head)
+    expect("borrow.small.wire without its hand-written row fails", rc == 1 and any("small.hand" in x for x in out["failures"]))
+    rc, out = run_case(borrow_tree(900, **{"large.wire": 2100}), base_tree=borrow_tree(900))
+    expect("a borrow row +10% fails as a phase", rc == 1 and row(out, "borrow.large.wire")["class"] == "phase"
+           and row(out, "borrow.large.wire")["verdict"] == "fail")
+
     # Receive-in-place rows: each prepare row costs less than its reload row in the head.
     def inplace_tree(prepare, **rows):
         t = tree()

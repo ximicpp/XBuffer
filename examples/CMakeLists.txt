@@ -4,6 +4,9 @@ configure_xbuffer_target(helloworld)
 add_executable(stable_storage stable_storage.cpp)
 configure_xbuffer_target(stable_storage)
 
+add_executable(borrowed_send_example borrowed_send.cpp)
+configure_xbuffer_target(borrowed_send_example)
+
 add_executable(schema_handshake schema_handshake.cpp)
 configure_xbuffer_target(schema_handshake)
 
@@ -41,7 +44,7 @@ endif()
 # The examples above run under CTest too, with assert() on, so an example that
 # no longer matches the library fails the test run instead of going unnoticed.
 if(XBUFFER_BUILD_TESTS)
-    set(xbuffer_example_programs helloworld stable_storage schema_handshake try_online)
+    set(xbuffer_example_programs helloworld stable_storage borrowed_send_example schema_handshake try_online)
     if(xbuffer_examples_little_endian)
         list(APPEND xbuffer_example_programs delta_sync_example shared_delta_example)
     endif()

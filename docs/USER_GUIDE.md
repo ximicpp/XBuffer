@@ -604,6 +604,9 @@ touch log.
 - To send one state to many connections, save it once and share the bytes: `save_verified` and
   `save_verified_into` write a copy the caller owns, which any number of threads can read and send.
   A shared-delta publisher (`xsync::XSyncPublisher`) and its tables are also used from one thread.
+- Reading the bytes of an `XBorrowedWire` (section 4.6) is using the buffer they belong to. The buffer
+  can go to a sending thread together with its borrowed wire and come back when the send is over;
+  the first thread does not use it meanwhile.
 - Different buffers can be used on different threads at the same time; the process-wide structures
   behind them (slot storage, the owner lookup, the control-block pool) lock internally. One
   `XBufferPool` and one `XReceiver` can be shared by several threads, each loading into its own
@@ -630,19 +633,20 @@ a compare-and-swap, so both threads get the same one. Overlapping scopes on one 
 not safe in any build.
 
 **Checking the rule in debug and test builds.** Define `XBUFFER_USE_CHECK=1` in every unit of a
-debug or test build. While one thread runs an `edit()`, `read()` or `build()` scope, a proxy batch,
-a proxy write that allocates, `save_delta_into`, `apply_delta_verified` or `touch()` on a buffer,
-another thread that starts one of these on it, makes a proxy (`root()`, `ref()`), saves it
-(`save_verified`, `save_compact`, `clone` and their `try_*` and `_into` forms), grows it, moves it
-or destroys it stops the program: the fatal handler runs with `XErrc::borrowed` and a message that
-names what the second thread did, then the process aborts. The same thread may nest these operations, and a buffer
-handed to another thread between them passes.
+debug or test build. It checks this rule and the one for borrowed wires (section 4.6). While one
+thread runs an `edit()`, `read()` or `build()` scope, a proxy batch, a proxy write that allocates,
+`save_delta_into`, `apply_delta_verified` or `touch()` on a buffer, another thread that starts one
+of these on it, makes a proxy (`root()`, `ref()`), saves it (`save_verified`, `save_compact`,
+`borrow_wire`, `clone` and their `try_*` and `_into` forms), grows it, moves it or destroys it stops
+the program: the fatal handler runs with `XErrc::borrowed` and a message that names what the second
+thread did, then the process aborts. The same thread may nest these operations, and a buffer handed
+to another thread between them passes.
 
 The check does not see everything. Proxy reads and writes that do not allocate, plain references
 from `root<T>()` or `plain_root()`, and two threads that use a buffer one after the other without
 synchronizing the hand-over are not reported; run ThreadSanitizer for those. The check adds a
-member to every buffer and an atomic operation to each checked call, so release builds leave it
-off.
+member to every buffer, an atomic operation to each checked call and two passes over the content to
+each borrowed wire, so release builds leave it off.
 
 It is off by default in every build, `NDEBUG` or not. The member changes the buffer's layout, so
 `XBUFFER_USE_CHECK` is part of the configuration check (section 5) and units built with and
@@ -917,6 +921,92 @@ if (auto v = view_fixed_batch<Move>(received))              // the size, the ali
 
 Rules and the byte layout: [FIXED_MESSAGE.md](FIXED_MESSAGE.md).
 
+### 4.6 Sending without the copy: `borrow_wire()`
+
+`save_verified` writes a copy that the caller owns. A program that sends the bytes at once does not
+need one: `borrow_wire()` gives the buffer's own memory, with exactly the bytes `save_verified` would
+write at that moment. `examples/borrowed_send.cpp` is a complete program.
+
+```cpp
+std::string scratch;                              // reused for every send
+{
+    auto wire = unit.borrow_wire(scratch);        // XBorrowedWire: a pointer and a length
+    send_all(socket, wire.data(), wire.size());
+}                                                 // the borrow ends; now unit may change
+```
+
+This form always has a wire to send. Some buffers cannot be sent as they stand (a save would write
+something else than the image, see the table); `borrow_wire(scratch)` then saves into `scratch`, as
+`save_verified_into` does, and gives those bytes. To send many objects in one call, use the form
+without a string, which gives a `std::optional`, and save only the objects it refuses:
+
+```cpp
+std::vector<XBorrowedWire> rows;
+std::deque<std::string> saved;                    // a deque: earlier strings do not move
+for (auto* unit : changed) {
+    if (auto wire = unit->borrow_wire()) rows.push_back(*wire);
+    else rows.push_back(unit->borrow_wire(saved.emplace_back()));
+}
+send_gather(socket, rows);                        // writev, or one buffer per row
+```
+
+An `XBorrowedWire` converts to `std::string_view` and `std::span<const std::byte>`; every receive
+entry takes it. Both forms take the `XSaveOptions` of `save_verified`. `try_borrow_wire(scratch)`
+returns an `XResult` instead of throwing.
+
+**The rule: while an `XBorrowedWire` exists, neither the buffer nor `scratch` may change.** A pointer
+or a view taken from it is valid only as long. The left column is the whole list of what the buffer
+can be used for meanwhile; anything else counts as a change, whether or not it would move or write
+anything:
+
+| Allowed while borrowed | First end the borrow (examples) |
+| --- | --- |
+| `read()` and proxy reads | `edit()`, even when it writes nothing |
+| `save_*`, `save_delta*`, `borrow_wire` again | Writes through proxies or plain references, `touch()` |
+| `clone()`, and `clone_into(dst)` as the source | `reset`, `grow`, `shrink_to_fit`, `relayout`, `set_growth_policy` |
+| `ok()`, `error()`, `has_root()`, `get_size()` and the other queries | As the destination: `reload`, `prepare`, `apply_delta`, `clone_into` |
+| | Moving, swapping or destroying the buffer |
+
+- **Asynchronous sends.** When the system still reads the memory after the call returns (io_uring,
+  zero-copy sends, IOCP), keep the `XBorrowedWire` and do not change the buffer until the completion
+  arrives.
+- **Threads.** Reading borrowed bytes is using the buffer (section 3.6).
+- **Inside `edit()`** a wire can be borrowed too: it is the state at that point, and it ends before the
+  next write and before the scope ends.
+- Keep the `XBorrowedWire` itself for as long as the bytes are used, not only a `string_view` of it:
+  the check below sees only the object. After a move only the target holds the wire.
+
+When a buffer cannot be borrowed, and what each form does then:
+
+| State | Without a string | With one |
+| --- | --- | --- |
+| A save would send it compact (many free blocks or much spare capacity) | `nullopt` | Saves the compact wire |
+| 4 KiB or more of free blocks: a save may skip some | `nullopt` | Saves the wire without the skipped blocks |
+| The free state is incomplete (section 3.4) | `nullopt`; it is not rebuilt | Rebuilds it, then saves |
+| No root, or a recorded failure | `nullopt` | The error `save_verified` gives |
+| Big-endian host | `nullopt` | Converts and saves |
+| Inside a scope in `XBUFFER_HARDENED` and `XBUFFER_PIN_QUARANTINE` builds | `nullopt` | `borrowed`, as `save_verified` |
+
+`XWireEmission::dense` removes the first two rows: the image is borrowed with its free blocks, which are
+then sent too. `nullopt` is a normal result and a later version may give it in other states, so never
+assume that a state can be borrowed; an object that is edited often is refused often with the default
+options. The form without a string never allocates, moves, writes or reports anything.
+
+What `save_verified` may send, `borrow_wire` may send: the switches that zero old data
+(`XBUFFER_SCRUB_*`) act when data is written, so they cover both, and data received from a client is
+still rebuilt with `save_compact` before it is forwarded.
+
+**Checking the rule.** Release builds check nothing, as with a `std::string_view`: breaking the rule is
+undefined behavior. With `XBUFFER_USE_CHECK=1` (section 3.6) the fatal handler runs with
+`XErrc::borrowed`, then the process aborts:
+
+| What broke the rule | Stops | The message names |
+| --- | --- | --- |
+| An operation outside the list, a proxy write that allocates included | At the call | The operation |
+| A write through a plain reference, or a proxy write that allocates nothing | When the `XBorrowedWire` ends (the content has another digest) | The borrowed content changed |
+| A wire borrowed inside an `edit()` scope or a batch outlives it | When the scope ends | The scope ended first |
+| Only a `string_view` was kept, or `scratch` was changed | Not found | |
+
 ### 4.7 Receive in place: `XReceiver::prepare()` / `commit()`
 
 A receive usually collects a whole message in a packet buffer, and `reload()` copies it into the held
@@ -970,6 +1060,7 @@ if (XStatus s = rx.commit(player, size); !s) log(s.error()); // the result of re
 | Memory allocated by hand through the low-level interface (section 11) that is not reachable from the root must be freed before `save_verified` | The saved wire fails validation on load (the tiling check fails) |
 | One buffer, with its proxies, baselines and scopes, is used by one thread at a time, reads included (section 3.6) | Data race, undefined behavior: a buffer can stay pinned for good (later growth fails with `borrowed`). With `XBUFFER_USE_CHECK=1` most overlaps stop the program instead |
 | With `XBUFFER_HARDENED=1` or `XBUFFER_PIN_QUARANTINE=1`, nothing is saved, sent or cloned inside a pin scope (`edit`, `read`; section 3.6); `save_compact` is allowed | The call is refused with `borrowed` (the buffer is unchanged, nothing is recorded on it) |
+| While an `XBorrowedWire` exists, neither its buffer nor the string given to `borrow_wire` changes (section 4.6) | Undefined behavior: the bytes being sent change or go away. With `XBUFFER_USE_CHECK=1` a change of the buffer stops the program instead |
 | Never move-assign a container into a container in its own subtree (or the other way round, section 3.3) | Undefined behavior in Release builds |
 | The buffer outlives the plain references and borrowed spans taken from it | Dangling access |
 | All translation units in one executable use the same header version, compile options and toolchain | Inconsistent layout or schema identity; two XBuffer versions in one linked image are refused by the configuration check (next row) |
@@ -1023,7 +1114,7 @@ if (XStatus s = rx.reload(held, wire); !s) drop(s.error());   // XReceiver (sect
 `XBuffer<T>::load` and `try_load` take the wire as a `std::string`, a `std::string_view` or a byte
 span (`XByteView`); every `XReceiver` entry returns `XStatus` or `XResult`. There are also
 non-throwing lifecycle entries `try_create`, `try_clone` and `try_clone_into`, and non-throwing emit
-entries `try_save_verified*`, `try_save_compact*`, `try_save_delta*` and
+entries `try_save_verified*`, `try_borrow_wire`, `try_save_compact*`, `try_save_delta*` and
 `XDeltaBaseline::try_key_delta*`. `XResult::value()` throws when there is no value (in no-exception builds it calls the
 fatal handler). `*r` / `r->` do not check in release builds; builds without `NDEBUG` (and
 `XBUFFER_HARDENED=1` builds) call the fatal handler when there is no value. `r.error()` on a result
@@ -1036,11 +1127,11 @@ It detects `__cpp_exceptions` / `_CPPUNWIND`; `-DXBUFFER_NO_EXCEPTIONS=1` forces
 required.
 
 - The lifecycle, receive and emit paths (`try_create`, `try_load`, `try_clone`, `try_clone_into`,
-  `try_save_verified*`, `try_save_compact*`, `try_save_delta*`, `XDeltaBaseline::try_key_delta*`,
-  `relayout`, every `XReceiver` entry, `grow`) return the first failure up the call chain without
-  throwing or calling the fatal handler. The same wire gives the same result and the same error text
-  in builds with and without exceptions (`tools/no_exceptions_differential.sh` compares 200,000 mutated
-  wires one by one).
+  `try_save_verified*`, `try_borrow_wire`, `try_save_compact*`, `try_save_delta*`,
+  `XDeltaBaseline::try_key_delta*`, `relayout`, every `XReceiver` entry, `grow`) return the first
+  failure up the call chain without throwing or calling the fatal handler. The same wire gives the
+  same result and the same error text in builds with and without exceptions
+  (`tools/no_exceptions_differential.sh` compares 200,000 mutated wires one by one).
 - Mutations inside `buf.edit(...)` and `buf.root()` proxies run under `SoftFailScope`: arena
   allocation failures leave the failing operation without effect and record the code in `buf.error()`
   (`buf.ok() == false`) instead of aborting. The code after the failing operation still runs, so pass
@@ -1049,12 +1140,12 @@ required.
   of the storage it can refuse an operation that would just fit.
 - Other failures (bare `plain_root()` writes that run out of space, `plain_root()` with no root,
   calling throwing `save_*` entries on invalid state, ...) have no caller to return to; they call
-  the fatal handler and then `abort()`. That includes `save_verified_into`, `save_compact_into` and
-  `save_delta_into` on a buffer with a recorded failure (`!buf.ok()`): with exceptions they throw,
-  without them they call the fatal handler instead of writing an empty wire; clients send with the
-  `try_save_*` entries and check the `XStatus`. Engines plug in their own crash reporting with
-  `set_fatal_handler(fn)`; `fn(XErrc, const char*)` must not return. Without a handler the code and
-  the message are written to `stderr` before the abort.
+  the fatal handler and then `abort()`. That includes `save_verified_into`, `borrow_wire(scratch)`,
+  `save_compact_into` and `save_delta_into` on a buffer with a recorded failure (`!buf.ok()`): with
+  exceptions they throw, without them they call the fatal handler instead of writing an empty wire;
+  clients send with the `try_save_*` entries or `try_borrow_wire` and check the `XStatus`. Engines
+  plug in their own crash reporting with `set_fatal_handler(fn)`; `fn(XErrc, const char*)` must not
+  return. Without a handler the code and the message are written to `stderr` before the abort.
 - A failing host `operator new` terminates as the standard library does without exceptions.
 - When an allocation fails during a library container modification, the original logical content is
   kept, but capacity and allocator accounting are not necessarily rolled back. Multi-step business
@@ -1088,7 +1179,7 @@ The stable interface is what the guarantees name: `XBuffer<T>` with the member l
 containers (`XString`, `XVector`, `XSet`, `XMap`), `XOptional`, `XVariant`, the `XRef` proxies and
 their field accessors, the record, schema-name and pin macros, `XReceiver<XLink>`, `XView`, `XCheck`,
 `XStatus`, `XResult`, `XErrc` and the exceptions, `maximum_capacity`, `relocating`, `XGrowPolicy`,
-`XSaveOptions` (automatic, dense, free_runs), `XCompactOptions`, the deltas (`XDeltaBaseline`,
+`XSaveOptions` (automatic, dense, free_runs), `XBorrowedWire`, `XCompactOptions`, the deltas (`XDeltaBaseline`,
 `XDeltaCursor`), `apply_sync` and the shared-delta wire, `XSpare`, `XBUFFER_SCHEMA_FAMILY`, the
 handshake functions, the fixed-size messages (every name `xbuffer_fixed_message.hpp` declares in
 `xbuffer`, section 4.5) and the version macros. Add-ons (section 9) are experimental; the low-level
@@ -1102,7 +1193,7 @@ interface (section 11) carries no promise.
 | Limits | `maximum_capacity()`, `growth_policy()`, `set_growth_policy(p)`, `grow(extra)`, `shrink_to_fit()`, `get_size()`, `address_stable()`, `prefetch_for_update()`; at namespace scope `maximum_capacity(bytes)` and `relocating(maximum)` (with `.with_growth`; `.with_pool` and `.with_storage` are storage tuning, section 9), type `MaximumCapacity` |
 | Access | `root()`, `edit(f, expected_growth = 0)`, `read(f)`, `plain_root()`, `reset()`, `has_root()` |
 | Errors | `ok()`, `error()`, `clear_error()` |
-| Send | `save_verified(options)`, `save_verified_into(out, options)`, `try_save_verified`, `try_save_verified_into`; `save_compact(options)`, `save_compact_into(out, options)`, `try_save_compact`, `try_save_compact_into` |
+| Send | `save_verified(options)`, `save_verified_into(out, options)`, `try_save_verified`, `try_save_verified_into`; `borrow_wire(scratch, options)`, `try_borrow_wire(scratch, options)`, `borrow_wire(options)` (`std::optional<XBorrowedWire>`; section 4.6); `save_compact(options)`, `save_compact_into(out, options)`, `try_save_compact`, `try_save_compact_into` |
 | Receive into a new buffer | static `load(data, cap)` (throws) and `try_load(data, cap)` (`XResult<XBuffer<T>>`), both with the full check |
 | Deltas | `save_delta_into` (string and span), `save_delta`, their `try_` forms, `touch`, `touch_set` |
 | Copies and layout | `clone()`, `clone_into(dst)`, `try_clone()`, `try_clone_into(dst)`, `relayout()`, `relayout_advised()` |
@@ -1119,7 +1210,7 @@ buffer that has storage is bounded by its own limit.
 | K0 | Relocatable: the payload has no absolute addresses, so after any modification the whole region can be copied to any address, process or machine and used there | Compile-time admission (`is_byte_copy_safe_v`) rejects raw pointers, member pointers, references and vtables; container heads hold relative offsets |
 | K1 | Schemas are plain C++ aggregates, no IDL; C++26 reflection or a C++20 field list, with identical wire bytes | `XBUFFER_RECORD`, `XBUFFER_RECORD_DERIVED`, `XBUFFER_REGISTER_SCHEMA_NAME`, the containers |
 | K2 | Objects are built and modified in place in the arena, including variable-length changes, with free-block reuse | `XBuffer<T>::create`, `root()`, `edit` / `read`, the containers, `maximum_capacity`, `XGrowPolicy` |
-| K3 | What is sent is a copy owned by the caller; the sender keeps modifying | `save_verified`, `save_compact` |
+| K3 | By default what is sent is a copy owned by the caller, and the sender keeps modifying. `borrow_wire` sends the buffer's own memory instead: the same bytes, and the buffer must not change while they are borrowed (section 4.6) | `save_verified`, `save_compact`; `borrow_wire` |
 | K4 | Receive checks in three tiers (below), the same for `reload` and `commit`; the full tier rejects truncation, out-of-bounds, overlap, incomplete tiling, invalid values and schema mismatch, deltas included; one ASan fuzz round with no findings before every release | `XReceiver`, `XBuffer<T>::load`, `apply_delta` |
 | K5 | A received buffer is modified and sent again; free space travels in the image (the free directory and the free blocks) | Same as K3, K4 |
 | K6 | Schema fingerprints must match exactly; versions of one add-only family share one fingerprint (K10) | Wire header `schema_hash` |

@@ -45,6 +45,16 @@ of this file and in the pull requests.
   rounds). This is still outside the one-thread-per-buffer rule (USER_GUIDE 3.6). The fast path
   reads the block pointer with acquire order: the same instruction on x86-64, `add` + `ldar` instead of
   `ldr` on AArch64.
+- Borrowed send: `XBuffer<T>::borrow_wire(scratch, options)`, `try_borrow_wire(scratch, options)` and
+  `borrow_wire(options)` (`std::optional`) give an `XBorrowedWire`, a pointer and a length: the bytes
+  `save_verified(options)` would write now, in the buffer's own memory, without the copy. When a save
+  would write something else than the image (a compact wire, skipped free runs, an incomplete free
+  state) the forms with a string save into it. While an `XBorrowedWire` exists the buffer must not
+  change; USER_GUIDE 4.6 lists what is allowed. K3 now reads: by default the caller's own copy. Wires
+  and existing entries do not change. `test_borrowed_send`, `examples/borrowed_send.cpp`.
+- `XBUFFER_USE_CHECK=1` (next entry) also checks that rule: an operation that changes a buffer with
+  borrowed bytes, content found changed when an `XBorrowedWire` ends, and a scope that ends before a wire
+  borrowed inside it stop the program with `XErrc::borrowed`.
 - Debug check `XBUFFER_USE_CHECK` (default 0 in every build; turn it on in every unit of debug
   and test builds). A second thread that uses a buffer while another thread is inside an `edit()`,
   `read()` or `build()` scope, a proxy batch, an allocating proxy write, `save_delta_into`,
