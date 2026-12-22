@@ -372,28 +372,34 @@ namespace xbuffer {
             return owner->allocate_block(block, alignof(char));
         }
 
-        // The rest of try_expand_dynamic_bytes, for a block at used_end.
-        inline bool try_expand_dynamic_tail(const XArena* arena, void* ptr, std::uint32_t old_bytes,
-                                            std::uint32_t new_bytes, std::size_t alignment) {
+        // The rest of try_expand_dynamic_bytes, for a block that may end at the
+        // payload's used_end.
+        inline void* try_expand_dynamic_tail(const XArena* arena, void* ptr, std::uint32_t old_bytes,
+                                             std::uint32_t new_bytes, std::size_t alignment, std::int32_t* head) {
             if (!ptr || old_bytes == 0 || new_bytes == 0 || alignment == 0 ||
                 (alignment & (alignment - 1)) != 0 || alignment > XBufferCore::MAX_PAYLOAD ||
                 reinterpret_cast<std::uintptr_t>(ptr) % alignment != 0 ||
-                new_bytes > XBufferCore::MAX_PAYLOAD - 8u) return false;
+                new_bytes > XBufferCore::MAX_PAYLOAD - 8u) return nullptr;
             return XBufferCore::owner_from_arena(arena).try_expand_block(
-                ptr, block_bytes_of(old_bytes), block_bytes_of(new_bytes));
+                ptr, block_bytes_of(old_bytes), block_bytes_of(new_bytes), head);
         }
         // Grows a live block in place to new_bytes. Only a block ending at
         // used_end can, so that is tested first, at the caller: most
         // regrowths after a reload are of other blocks and skip the call and
-        // the owner lookup (P2996 Clang: 1.4 % of the formal mutate cell).
-        XBUFFER_DETAIL_INLINE bool try_expand_dynamic_bytes(const allocator_ref& alloc_ref,
-                                                            void* ptr, std::uint32_t old_bytes,
-                                                            std::uint32_t new_bytes,
-                                                            std::size_t alignment) {
+        // the owner lookup (P2996 Clang: 1.4 % of the formal mutate cell). (No
+        // block ends past used_end, but in the window of a split buffer, whose
+        // header has none: there the owner answers.) Returns the block, which
+        // has moved when `head` (its container's distance, given when it holds
+        // no heads) lies in a pin scope whose storage ended there; null when it
+        // did not grow.
+        XBUFFER_DETAIL_INLINE void* try_expand_dynamic_bytes(const allocator_ref& alloc_ref,
+                                                             void* ptr, std::uint32_t old_bytes,
+                                                             std::uint32_t new_bytes,
+                                                             std::size_t alignment, std::int32_t* head = nullptr) {
             const auto* arena = alloc_ref.segment;
             if (!arena || reinterpret_cast<std::uintptr_t>(ptr) - reinterpret_cast<std::uintptr_t>(arena) +
-                              block_bytes_of(old_bytes) != arena->used_end) return false;
-            return try_expand_dynamic_tail(arena, ptr, old_bytes, new_bytes, alignment);
+                              block_bytes_of(old_bytes) < arena->used_end) return nullptr;
+            return try_expand_dynamic_tail(arena, ptr, old_bytes, new_bytes, alignment, head);
         }
 
         inline void retire_dynamic_bytes(const allocator_ref& alloc_ref,
@@ -517,7 +523,7 @@ namespace xbuffer {
             const auto end = data ? reinterpret_cast<std::uintptr_t>(data) -
                 reinterpret_cast<std::uintptr_t>(arena) + old : 0;
             // Also when the VM must be prepared first.
-            if (end == arena->used_end && fresh - old <= owner.maximum_capacity() - arena->used_end)
+            if (end == arena->used_end && fresh - old <= owner.raw_maximum() - arena->used_end)
                 return fresh - old;
             return fresh;
         }
@@ -562,6 +568,28 @@ namespace xbuffer {
             }
         }
 
+        // The distance of a container whose block holds no heads
+        // (XBufferCore::carry_tail), else null.
+        template <class E>
+        XBUFFER_DETAIL_INLINE std::int32_t* carried_head(XVectorCore<E>& v) noexcept {
+            if constexpr (std::is_trivially_copyable_v<E>) return &v.data_delta;
+            else return nullptr;
+        }
+#if XBUFFER_NO_EXCEPTIONS
+        // A container's block (none: no bytes) and its carried_head.
+        struct HeldBlock {
+            const void* at;
+            std::uint32_t bytes;
+            std::int32_t* head;
+        };
+        template <class E>
+        HeldBlock held_block(XVectorCore<E>& v) noexcept {
+            return {v.data(), v.capacity() == 0 ? 0u : block_bytes_of(static_cast<std::uint32_t>(v.capacity() * sizeof(E))),
+                    carried_head(v)};
+        }
+        inline HeldBlock held_block(XString& s) noexcept;
+#endif
+
         // The source must stay readable until a replacement is built.
         // A whole hole is usable, a tail delta is not.
         template <class E>
@@ -591,8 +619,20 @@ namespace xbuffer {
                 (void)detail::soft_fail(XErrc::invalid_state);
                 return false;
             }
-            if constexpr (Replace) bytes = replacement_bytes(*owner, *head, bytes);
-            else if constexpr (!std::is_void_v<Head>) bytes = growth_bytes(*owner, *head, bytes);
+            if constexpr (Replace) {
+                bytes = replacement_bytes(*owner, *head, bytes);
+            } else if constexpr (!std::is_void_v<Head>) {
+                bytes = growth_bytes(*owner, *head, bytes);
+                // The last block past the end of a scope's storage: carried
+                // into a window now, where it grows in place, or moved to a
+                // fresh block by the operation.
+                const HeldBlock held = held_block(*const_cast<Head*>(head));
+                if (bytes != 0 && held.bytes != 0 && bytes <= XBufferCore::MAX_PAYLOAD - held.bytes &&
+                    owner->ends_blocks(held.at, held.bytes) && owner->leaves_scope_storage(bytes)) [[unlikely]] {
+                    const auto fresh = static_cast<std::uint32_t>(bytes + held.bytes);
+                    if (!held.head || !owner->carry_tail(held.at, held.bytes, fresh, *held.head)) bytes = fresh;
+                }
+            }
             const XErrc code = owner->reserve_in_place(bytes);
             if (code == XErrc::ok) return true;
             (void)detail::soft_fail(code);
@@ -1573,10 +1613,9 @@ namespace xbuffer {
                 move_to_heap(alloc, inline_bytes(), count, new_cap);
                 return;
             }
-            auto* old_storage = data();
-            if (fixed_detail::try_expand_dynamic_bytes(
-                    alloc, old_storage, static_cast<std::uint32_t>(capacity_ + 1),
-                    static_cast<std::uint32_t>(new_cap + 1), alignof(char))) {
+            if (void* const old_storage = fixed_detail::try_expand_dynamic_bytes(
+                    alloc, data(), static_cast<std::uint32_t>(capacity_ + 1),
+                    static_cast<std::uint32_t>(new_cap + 1), alignof(char), &data_delta)) {
                 const auto extent = std::size_t(new_cap) + 1u;
 #if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
                 const auto old_extent = std::size_t(capacity_) + 1u;
@@ -1677,17 +1716,18 @@ namespace xbuffer {
             }
 
             const auto alloc = binding();
-            if (fixed_detail::try_expand_dynamic_bytes(
+            if (void* const block = fixed_detail::try_expand_dynamic_bytes(
                     alloc, old_data, static_cast<std::uint32_t>(capacity_ + 1),
-                    static_cast<std::uint32_t>(new_size + 1), alignof(char))) {
+                    static_cast<std::uint32_t>(new_size + 1), alignof(char), &data_delta)) {
                 // A disjoint assignment replaces every character and the NUL.
                 // A self-view can only fit if it spans the entire old array
                 // including the terminator. Preserve it across the restart.
-                const bool aliases_old = rhs.data() == old_data && rhs.size() == std::size_t(capacity_) + 1u;
+                // (A block that moved left the old array as it was.)
+                const bool aliases_old = rhs.data() == block && rhs.size() == std::size_t(capacity_) + 1u;
                 const auto extent = std::size_t(new_size) + 1u;
                 auto* expanded = aliases_old
-                    ? detail::rebuild_dynamic_array<char>(old_data, extent, size_ + 1u)
-                    : detail::begin_dynamic_array<char>(old_data, extent);
+                    ? detail::rebuild_dynamic_array<char>(block, extent, size_ + 1u)
+                    : detail::begin_dynamic_array<char>(block, extent);
                 if (!aliases_old) std::memmove(expanded, rhs.data(), rhs.size());
                 expanded[new_size] = '\0';
                 size_ = new_size;
@@ -1912,6 +1952,11 @@ namespace xbuffer {
         }
 
         // Both blocks include the final zero and round to eight bytes.
+#if XBUFFER_NO_EXCEPTIONS
+        inline HeldBlock held_block(XString& s) noexcept {
+            return {s.data(), s.is_inline() || s.data_delta == 0 ? 0u : block_bytes_of(s.capacity() + 1u), &s.data_delta};
+        }
+#endif
         inline std::size_t growth_bytes(const XBufferCore& owner, const XString& s, std::size_t requested) noexcept {
             if (requested <= s.capacity()) return 0;
             if (requested > XBufferCore::MAX_PAYLOAD - 9u) return XBufferCore::MAX_PAYLOAD + 1u;
@@ -2249,10 +2294,10 @@ namespace xbuffer {
                 capacity_ = new_cap;
                 return;
             }
-            if (fixed_detail::try_expand_dynamic_bytes(
+            if (void* const block = fixed_detail::try_expand_dynamic_bytes(
                     alloc, data(), static_cast<std::uint32_t>(capacity_ * sizeof(T)),
-                    static_cast<std::uint32_t>(new_cap * sizeof(T)), alignof(T))) {
-                (void)detail::rebuild_dynamic_array<T>(data(), new_cap, size_);
+                    static_cast<std::uint32_t>(new_cap * sizeof(T)), alignof(T), fixed_detail::carried_head(*this))) {
+                (void)detail::rebuild_dynamic_array<T>(block, new_cap, size_);
                 capacity_ = new_cap;
                 return;
             }
@@ -3043,7 +3088,8 @@ namespace xbuffer {
                 const auto alloc = bound_binding();
                 const auto new_bytes = static_cast<std::uint32_t>(new_cap * sizeof(T));
                 if (fixed_detail::try_expand_dynamic_bytes(
-                        alloc, data(), static_cast<std::uint32_t>(capacity_ * sizeof(T)), new_bytes, alignof(T))) {
+                        alloc, data(), static_cast<std::uint32_t>(capacity_ * sizeof(T)), new_bytes, alignof(T),
+                        nullptr)) {
                     (void)detail::rebuild_dynamic_array<T>(data(), new_cap, size_);
                     capacity_ = new_cap;
                     construct(data() + size_);
@@ -3170,13 +3216,12 @@ namespace xbuffer {
             const auto count = checked_count(requested);
             const auto old_size = size_;
             const auto alloc = bound_binding();
-            auto* old = data();
             const auto bytes = static_cast<std::uint32_t>(count * sizeof(T));
-            if (fixed_detail::try_expand_dynamic_bytes(
-                    alloc, old, static_cast<std::uint32_t>(capacity_ * sizeof(T)), bytes, alignof(T))) {
+            if (void* const block = fixed_detail::try_expand_dynamic_bytes(
+                    alloc, data(), static_cast<std::uint32_t>(capacity_ * sizeof(T)), bytes, alignof(T), &data_delta)) {
                 // VM preparation completed before publishing the enlarged
                 // allocation. Required suffix initialization is nonthrowing.
-                auto* expanded = detail::rebuild_dynamic_array<T>(old, count, old_size);
+                auto* expanded = detail::rebuild_dynamic_array<T>(block, count, old_size);
                 std::uninitialized_value_construct_n(expanded + old_size, count - old_size);
                 size_ = count;
                 capacity_ = count;

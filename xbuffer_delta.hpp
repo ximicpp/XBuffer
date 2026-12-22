@@ -2276,7 +2276,7 @@ namespace xbuffer {
                 const char* cur = static_cast<const char*>(core.get_address());
                 const auto* sm = core.arena();
                 const std::size_t used = sm ? static_cast<std::size_t>(sm->used_end) : 0u;
-                if (!sm || used < payload_begin || used > XBufferCore::MAX_PAYLOAD || used > core.get_size())
+                if (!sm || used < payload_begin || used > XBufferCore::MAX_PAYLOAD || used > core.raw_size())
                     XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_delta<T>(): payload extent out of range");
 #if XBUFFER_DETAIL_BIG_ENDIAN
                 // The delta is of the little-endian image: a copy, converted.
@@ -2524,7 +2524,7 @@ namespace xbuffer {
             }
             XBUFFER_DETAIL_NOINLINE static void touch_range_cut(XBufferCore& core, DeltaTouchLog& log, std::uint64_t at,
                                                                 std::size_t bytes) noexcept {
-                const std::uint64_t used = core.arena()->used_end, size = core.get_size();
+                const std::uint64_t used = core.arena()->used_end, size = core.raw_size();
                 if (bytes == 0) return;
                 if (at < payload_begin || at > size || bytes > size - at) return log.lose();
                 if (at < used) log.add(static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(used - at));
@@ -2623,7 +2623,7 @@ namespace xbuffer {
                 const unsigned lo = static_cast<unsigned>(std::countr_zero(x)) >> 3;
                 const unsigned bytes = ((71u - static_cast<unsigned>(std::countl_zero(x))) >> 3) - lo;
                 const char* const first = static_cast<const char*>(p) + lo;
-                if (core.get_size() >= sizeof(XBufferCore::arena_header)) [[likely]] {
+                if (core.raw_size() >= sizeof(XBufferCore::arena_header)) [[likely]] {
                     const char* const image = core.data();
                     const std::uint64_t at = std::uint64_t(first - image);
                     const std::uint64_t used = used_of(image);
@@ -3253,7 +3253,7 @@ namespace xbuffer {
                 } XBUFFER_CATCH(const std::bad_alloc&) {
                     XBUFFER_VFAIL_BAD_ALLOC();
                 }
-                if (used > core.get_size() && !core.grow(used - core.get_size()))
+                if (used > core.raw_size() && !core.grow(used - core.raw_size()))
                     XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
                 char* const base = core.data();
                 std::memcpy(saved.data(), base, old_used);
@@ -4073,6 +4073,8 @@ namespace xbuffer {
             static vstatus apply_key(XUntypedBuffer& xbuf, const Parsed& parsed, XDeltaCursor& cursor, const char* who) {
                 XBufferCore& core = xbuf;
                 const std::size_t used = parsed.header.used_bytes;
+                if (core.scope_refuses(used))
+                    XBUFFER_VFAIL(XException, XErrc::borrowed, XBufferCore::scope_refused_message);
                 cursor.clear();
                 if constexpr (!Admit) XBUFFER_VTRY(size_checks(cursor, used));
                 XBUFFER_ROLLBACK_BEGIN
@@ -4228,7 +4230,7 @@ namespace xbuffer {
                 }
                 // Room for the map the whole verification leaves to be built.
                 if (check == XDeltaCheck::full) XBUFFER_VTRY(size_checks(cursor, used));
-                if (used > core.get_size() && !core.grow(used - core.get_size()))
+                if (used > core.raw_size() && !core.grow(used - core.raw_size()))
                     XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
 
                 // Save, then patch. Bytes at or past old_used are zero (zero tail).
@@ -4316,7 +4318,7 @@ namespace xbuffer {
                         XBUFFER_VFAIL_BAD_ALLOC();
                     }
                 }
-                if (used > core.get_size() && !core.grow(used - core.get_size()))
+                if (used > core.raw_size() && !core.grow(used - core.raw_size()))
                     XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
 
                 // Bytes at or past old_used are zero (zero tail).
@@ -4363,7 +4365,7 @@ namespace xbuffer {
                 const auto* const sm = core.arena();
                 if (sm == nullptr) return false;
                 const std::size_t used = static_cast<std::size_t>(sm->used_end);
-                return used <= core.get_size() && used >= XBufferCore::root_at + sizeof(Storage);
+                return used <= core.raw_size() && used >= XBufferCore::root_at + sizeof(Storage);
             }
             // A short path's end after the bytes are written: new epoch (root
             // and key stay), bytes as touches of a relay, cursor at
@@ -4798,6 +4800,8 @@ namespace xbuffer {
             out_stats = detail::DeltaAccess::take_pending(baseline, out);
             return detail::vok();
         }
+        const XBufferCore::WholeImage whole(*this);
+        XBUFFER_VTRY(whole.status());
         T* root_ptr;
         if (this->template root_is<T>()) [[likely]] {
             // The root key is T's: the checks below hold (root<T>()).
@@ -4818,6 +4822,8 @@ namespace xbuffer {
                                                                          XDeltaOptions options) {
         if (refuse_failed_emit(out)) return XDeltaStats{};
         if (detail::DeltaAccess::has_pending(baseline)) [[unlikely]] return detail::DeltaAccess::take_pending(baseline, out);
+        const XBufferCore::WholeImage whole(*this);
+        XBUFFER_VREQUIRE(whole.status());
         T* root_ptr;
         if (this->template root_is<T>()) [[likely]] {
             // The root key is T's: the checks below hold (root<T>()).

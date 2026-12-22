@@ -1,5 +1,5 @@
 // Slot chunks and windows share reserved address ranges (detail::SlotRanges):
-// chunks from a range's low half, windows from its high half. Checked here: a
+// chunks from a range's low end, windows from the rest of it. Checked here: a
 // window lies after every slot of its range and ends within a 32-bit offset of
 // it, windows do not overlap and read as zero each time they are taken, chunks
 // stay available when the windows run out, and a process with little address
@@ -66,7 +66,7 @@ void windows_follow_slots() {
     }
     const auto stats = SlotSlab::stats();
     need(stats.ranges > 0 && stats.chunks >= 4, "the chunks come from a range");
-    need(stats.range_bytes >= 2 * stats.chunks * kUnit, "half of a range is for chunks");
+    need(stats.range_bytes >= 2 * stats.chunks * kUnit, "at most half of a range is for chunks");
     for (const SlotHeader* slot : slots) {
         std::vector<Window> taken;
         for (const std::size_t bytes : {kUnit, 2 * kUnit, kUnit}) {
@@ -103,7 +103,9 @@ void windows_follow_slots() {
     // Windows run out; chunks do not. What was given back is taken again.
     std::vector<char*> all;
     while (char* begin = SlotRanges::take_window(slots[0], kUnit)) all.push_back(begin);
-    need(!all.empty() && all.size() <= SlotRanges::range_bytes / kUnit / 2, "windows come from half of a range");
+    const std::size_t units = SlotRanges::range_bytes / kUnit;
+    const std::size_t windows = units - std::min<std::size_t>(units / 2, 64);  // 256 MiB for chunks at most
+    need(!all.empty() && all.size() <= windows, "windows come from the rest of a range");
     for (std::size_t i = 0; i < 2 * per_chunk; ++i) {
         slots.push_back(SlotSlab::acquire(SlotGeometry::classes - 1));
         need(slots.back() != nullptr, "a chunk without free windows");
@@ -114,10 +116,15 @@ void windows_follow_slots() {
     SlotRanges::give_window(middle, kUnit);
     need(SlotRanges::take_window(slots[0], kUnit) == middle, "the window given back is the free one");
     for (char* begin : all) SlotRanges::give_window(begin, kUnit);
-    // Neighbours given back serve a larger window.
-    char* const half = SlotRanges::take_window(slots[0], all.size() * kUnit);
-    need(half == all.front(), "all windows together");
-    SlotRanges::give_window(half, all.size() * kUnit);
+    // Neighbours given back serve a larger window. From the end: the last one.
+    std::size_t large = kUnit;
+    while (2 * large <= all.size() * kUnit) large *= 2;
+    char* const last = SlotRanges::take_window(slots[0], large, true);
+    need(last && last + large == all.back() + kUnit, "the last units together");
+    char* const small = SlotRanges::take_window(slots[0], kUnit, true);
+    need(all.size() * kUnit == large ? small == nullptr : small && at(small) + kUnit == at(last), "the one before");
+    if (small) SlotRanges::give_window(small, kUnit);
+    SlotRanges::give_window(last, large);
 
     need(SlotRanges::take_window(slots[0], kUnit / 2) == nullptr, "below the unit");
     need(SlotRanges::take_window(slots[0], 3 * kUnit) == nullptr, "not a power of two");

@@ -131,11 +131,7 @@ void edit_never_moves() {
         const std::size_t before = reach(b);
         const auto epoch = b.raw().epoch();
         need(b.edit([](Player& p) { p.gold += 1; }), "scalar edit");
-        if (fitted) {
-            need(reach(b) == before && b.raw().epoch() == epoch, "fitted: edit's entry moved the buffer");
-        } else {
-            need(reach(b) > before && b.raw().epoch() != epoch, "default: edit's entry did not move");
-        }
+        need(reach(b) == before && b.raw().epoch() == epoch, "edit's entry moved the buffer");
     }
     // With a control block (proxies taken), the scope's slow entry: no move either.
     auto b = Buffer::create(4096, xo::fitted());
@@ -159,16 +155,17 @@ void grows_to_the_slot_edge() {
     need(b.edit([&](Player& p) { p.items.push_back(Item{}); p.items.back().note = str(room / 4, 'x'); }),
          "edit grows inside the slot: " + std::string(xo::to_string(b.error())));
     need(reach(b) == edge, "still in its slot");
-    // Past the edge: the operation fails and leaves nothing.
-    const std::string image = image_of(b);
-    need(!b.edit([&](Player& p) { p.name = str(edge, 'b'); }), "edit past the slot's edge must fail");
-    // (Without exceptions the preflight answers borrowed: the room needs a move.)
-    need(b.error() == xo::XErrc::out_of_storage || b.error() == xo::XErrc::borrowed,
-         std::string("past the edge: ") + xo::to_string(b.error()));
-    need(image_of(b) == image, "a failed in-scope growth changed bytes");
-    b.clear_error();
-    // The default grows inside its slot as well; Explicit refuses any growth
-    // inside the scope.
+    // Past the edge: the scope goes on, and its end leaves the content in the
+    // slot that fits.
+    need(b.edit([&](Player& p) {
+        std::int64_t& gold = p.gold;
+        p.name = str(edge, 'b');
+        gold = 7;
+    }), "edit past the slot's edge: " + std::string(xo::to_string(b.error())));
+    need(b.plain_root().name.size() == edge && b.plain_root().gold == 7, "the content past the edge");
+    need(reach(b) == slot_for(used_of(b)), "past the edge: the slot that fits");
+    // The default does the same; Explicit refuses any growth inside the
+    // scope.
     for (const auto policy : {xo::XGrowPolicy::InPlace, xo::XGrowPolicy::Explicit}) {
         auto d = Buffer::create(4096, xo::maximum_capacity(std::size_t(1) << 20).with_growth(policy));
         need(set_name(d, 1000, 'a'), "default grow");
@@ -228,8 +225,7 @@ void shrinks_after_relayout() {
     std::printf("  shrinks after relayout ok (%zu -> %zu)\n", full, now);
 }
 
-// Proxies grow each object; one scalar edit each: a fitted buffer's
-// storage stays (a default one more than half full moves to twice the slot).
+// Proxies grow each object; one scalar edit each: the storage stays.
 void edit_after_commit() {
     for (int fitted = 0; fitted < 2; ++fitted) {
         std::vector<Buffer> all;
@@ -246,8 +242,7 @@ void edit_after_commit() {
             need(b.edit([](Player& p) { p.gold += 1; }), "scalar edit");
             after += b.raw().reserved_bytes();
         }
-        if (fitted) need(after == before, "fitted: reserved bytes changed after scalar edits");
-        else need(after > before, "default: expected the edit-entry move");
+        need(after == before, "reserved bytes changed after scalar edits");
         std::printf("  edit after commit %-7s reserved %zu -> %zu\n", fitted ? "fitted" : "default", before, after);
     }
 }
@@ -260,7 +255,7 @@ void policy_switches() {
     const std::size_t at = reach(b);
     need(b.edit([](Player& p) { p.gold = 1; }) && reach(b) == at, "switched to Fitted: edit stays");
     b.set_growth_policy(xo::XGrowPolicy::InPlace);
-    need(b.edit([](Player& p) { p.gold = 2; }) && reach(b) > at, "back to the default: edit's entry moves again");
+    need(b.edit([](Player& p) { p.gold = 2; }) && reach(b) == at, "back to the default: edit stays");
     // set_maximum_capacity on a fitted buffer in a VM reservation: by content.
     auto v = Buffer::create(Core::SLOT_MAX + 1, xo::fitted(std::size_t(1) << 20));
     need(set_name(v, Core::SLOT_MAX + 100, 'v'), "grow");
