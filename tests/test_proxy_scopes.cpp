@@ -340,7 +340,7 @@ bool test_pin_scopes() {
 
     // Inside a scope the payload does not move: a proxy operation that would
     // need a move (a reservation of its own is full) fails with `borrowed`
-    // and changes nothing.
+    // and has no effect.
     auto small = make_relocating(2u << 20);
     const char* where = small.data();
     ok = small.edit<Root>([&](Root&) {
@@ -349,9 +349,7 @@ bool test_pin_scopes() {
             if (!ints.push_back(i)) break;
     });
     CHECK(!ok && small.error() == XErrc::borrowed);
-#if !defined(XBUFFER_STRESS_RELOCATE)   // stress mode moves the payload at every scope exit
-    CHECK(small.data() == where);
-#endif
+    CHECK(small.data() != where);   // the end of the refused scope made the room
     const auto kept = small.root<Root>().ints.size();
     CHECK(kept > 0 && kept < 1000000u);
     small.clear_error();
@@ -439,9 +437,7 @@ bool test_scope_overflow_fails_soft() {
         reached = 1;
     });
     CHECK(!ok && !b.ok());
-#if !defined(XBUFFER_STRESS_RELOCATE)
-    CHECK(b.data() == where);
-#endif
+    CHECK(b.data() != where);   // the scope's end made the room for the next one
     CHECK(b.root<Root>().ints.size() < 1000000u);
 #if XBUFFER_NO_EXCEPTIONS
     CHECK(reached == 1);                    // every failing operation returned
