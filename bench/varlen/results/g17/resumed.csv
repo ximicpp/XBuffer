@@ -1,0 +1,14 @@
+begin,end,begin_phase,end_phase,total_cpu_pct,available_mib
+21:23:10,21:23:20,test,typed_outliers,10.01,98632
+21:23:20,21:23:30,typed_outliers,review_g14,14.66,99010
+21:23:30,21:23:40,review_g14,review_g14,12.43,99697
+21:23:40,21:23:50,review_g14,review_g14,14.22,100032
+21:23:50,21:24:00,review_g14,review_g14,5.47,100001
+21:24:00,21:24:10,review_g14,review_g14,7.63,100049
+21:24:10,21:24:20,review_g14,review_g14,9.07,99636
+21:24:20,21:24:30,review_g14,review_g14,6.04,99512
+21:24:30,21:24:40,review_g14,measure_tails,8.51,100077
+21:24:40,21:24:50,measure_tails,measure_tails,5.95,100023
+21:24:50,21:25:00,measure_tails,measure_tails,8.21,99442
+21:25:00,21:25:10,measure_tails,measure_tails,22.4,99234
+21:25:10,21:25:20,measure_tails,end,9.97,99936

@@ -121,7 +121,7 @@ def operations(root, builds=('main', 'g15', 'g16'), *, common_only=False):
         remaining.remove((key, old))
         samples = data[key]
         assert len(samples) == 24
-        x, y = ([v[tag] for v in samples.values()] for tag in (old, 'g16'))
+        x, y = ([v[tag] for v in samples.values()] for tag in (old, builds[-1]))
         ratios = [100 * (b / a - 1) for a, b in zip(x, y, strict=True)]
 
         def offsets(values):
@@ -132,8 +132,9 @@ def operations(root, builds=('main', 'g15', 'g16'), *, common_only=False):
             by_pad = offsets(values)
             return 100 * (max(by_pad) / min(by_pad) - 1)
 
-        fields = ('ref_ns g16_ns paired_pct wins n ref_spread_pct g16_spread_pct '
-                  'pad0_pct pad1_pct pad16_pct pad32_pct g16_million_per_s').split()
+        candidate = builds[-1]
+        fields = (f'ref_ns {candidate}_ns paired_pct wins n ref_spread_pct {candidate}_spread_pct '
+                  f'pad0_pct pad1_pct pad16_pct pad32_pct {candidate}_million_per_s').split()
         wanted = (median(x), median(y), median(ratios), sum(v < 0 for v in ratios), 24,
                   spread(x), spread(y), *offsets(ratios), 1000 / median(y))
         assert [round(v, 5) for v in wanted] == [float(r[k]) for k in fields]

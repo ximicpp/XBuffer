@@ -64,7 +64,7 @@ def replay_pairs(root, pilot):
         assert round(median(pct), digits) == float(row["paired_pct"])
 
 
-def replay_tails(root, batches=1024):
+def replay_tails(root, batches=1024, tags=("g15", "g16")):
     raw, summary = read(root, "tail_long"), read(root, "tail_long_summary")
     cases = ("even_cold", "even_warm", "skew_cold", "skew_warm")
     stats = "p50 p95 p99 grow_p50 grow_p95 grow_p99".split()
@@ -75,7 +75,7 @@ def replay_tails(root, batches=1024):
         assert int(r["pad"]) == PADS[(turn // 2 + 2 * (turn % 2)) % 4]
         events = 70 if r["case"].startswith("even") else 68
         assert int(r["n"]) == batches and int(r["growth"]) == batches * events
-        for prefix in ("g15_", "g16_", "g15_grow_", "g16_grow_"):
+        for prefix in (t + suffix for t in tags for suffix in ("_", "_grow_")):
             lo, mid, hi = (int(r[prefix + q]) for q in ("p50", "p95", "p99"))
             assert 0 < lo <= mid <= hi
     assert not expected
@@ -84,9 +84,9 @@ def replay_tails(root, batches=1024):
         stat = r["stat"]
         expected.remove((r["mode"], r["case"], stat))
         samples = [x for x in raw if x["mode"] == r["mode"] and x["case"] == r["case"]]
-        for tag in ("g15", "g16"):
+        for tag in tags:
             assert median(int(x[tag + "_" + stat]) for x in samples) == float(r[tag + "_ns"])
-        pct = [100 * (int(x["g16_" + stat]) / int(x["g15_" + stat]) - 1) for x in samples]
+        pct = [100 * (int(x[tags[1] + "_" + stat]) / int(x[tags[0] + "_" + stat]) - 1) for x in samples]
         assert len(samples) == int(r["pairs"]) == 32
         assert sum(v < 0 for v in pct) == int(r["wins"])
         assert round(median(pct), 3) == float(r["paired_pct"])

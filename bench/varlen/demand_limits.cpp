@@ -26,18 +26,39 @@ using C = detail::StableCache;
 struct Item { std::uint32_t id{}; XString text; };
 XBUFFER_RECORD(Item, id, text)
 XBUFFER_REGISTER_SCHEMA_NAME(Item, "sample.demand.Item")
+#ifdef TEST_PAGE
+template<> inline constexpr std::size_t xbuffer::default_maximum_capacity<Item> = 4032;
+#endif
 using B = XBuffer<Item>;
 using Owners = std::vector<B>;
-static_assert(C::max_units == 32 && C::per_batch == 128);
+static_assert(C::per_batch == 128);
 constexpr unsigned base = C::max_units / 4 * C::per_batch;
+// Extra full groups of 16 after the last hot entry also test the
+// one-page spill path. The default range retains its original workload.
+#ifdef TEST_PAGE
+// Leave enough hits for a 1,024-hit demand review even after a spill.
+static_assert(C::max_units == 64);
+constexpr unsigned peak = base * 2 + 1 + 256;
+constexpr unsigned maximum = 4032;
+constexpr unsigned slack = 15;
+#else
+static_assert(C::max_units == 32);
 constexpr unsigned peak = base * 2 + 256;
+constexpr unsigned maximum = 4194240;
+constexpr unsigned slack = 0;
+#endif
+
+static bool saturated(std::size_t count, unsigned budgets) {
+    const auto target = budgets * base + 1;
+    return count <= target && count >= target - slack;
+}
 
 static Owners fill(unsigned n) {
     Owners v;
     v.reserve(n);
     for (unsigned i = 0; i < n; ++i) {
         auto& b = v.emplace_back(B::create());
-        CHECK(b.ok() && b.address_stable() && b.maximum_capacity() == 4194240);
+        CHECK(b.ok() && b.address_stable() && b.maximum_capacity() == maximum);
         CHECK(b.plain_root().text.empty() && !b.plain_root().id);
         b.root().id() = i + 1;
         CHECK(b.root().text().assign("retained"));
@@ -54,23 +75,23 @@ static void refusal(Pressure value) {
     empty();
     samples = 0;
     fill(peak).clear();
-    CHECK(!samples && stable_cache_stats().cached_blocks == base + 1);
+    CHECK(!samples && saturated(stable_cache_stats().cached_blocks, 1));
     auto v = fill(peak);
     const auto stale = v.front().root();
     pressure = value;
     v.clear();
     const auto count = stable_cache_stats().cached_blocks;
     CHECK(samples == 1 && !stale.valid() && C::allocated.load() == C::max_units);
-    CHECK(count == 1 + base * (value == Pressure::None ? 2 : 1));
+    CHECK(saturated(count, value == Pressure::None ? 2 : 1));
     CHECK(C::borrowed_units.load() == (value == Pressure::None ? C::max_units : 0));
     pressure = Pressure::None;
     auto retry = fill(peak);
     CHECK(!stale.valid());
     retry.clear();
-    CHECK(samples == 2 && stable_cache_stats().cached_blocks == 2 * base + 1);
+    CHECK(samples == 2 && saturated(stable_cache_stats().cached_blocks, 2));
     pressure = Pressure::Commit;
     fill(peak).clear();
-    CHECK(samples == 3 && !C::borrowed_units.load() && stable_cache_stats().cached_blocks == base + 1);
+    CHECK(samples == 3 && !C::borrowed_units.load() && saturated(stable_cache_stats().cached_blocks, 1));
     pressure = Pressure::None;
     trim_stable_cache();
     CHECK(C::local().demand == C::Demand::Normal && !C::local().shed);
@@ -82,12 +103,13 @@ static void simultaneous() {
     // Prime eligibility directly to force contenders into both budgets
     // at once, independent of the order in which the OS runs the workers.
     constexpr unsigned workers = 8;
+    constexpr unsigned per_worker = 1 + base / 2;
     std::array<std::size_t, workers> entries{};
     std::barrier sync(workers);
     std::vector<std::thread> threads;
     for (unsigned id = 0; id < workers; ++id) {
         threads.emplace_back([&, id] {
-            auto v = fill(513);
+            auto v = fill(per_worker);
             auto stale = v.back().root();
             C::local().demand = C::Demand::Repeated;
             sync.arrive_and_wait();
@@ -102,10 +124,10 @@ static void simultaneous() {
                 CHECK(C::allocated.load() == C::max_units && C::borrowed_units.load() == C::max_units);
             }
             sync.arrive_and_wait();
-            auto use = fill(513);
+            auto use = fill(per_worker);
             CHECK(!stale.valid());
             if (id % 2) trim_stable_cache();
-            CHECK(use.back().plain_root().id == 513);
+            CHECK(use.back().plain_root().id == per_worker);
         });
     }
     for (auto& t : threads) t.join();

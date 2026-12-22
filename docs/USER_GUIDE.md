@@ -378,6 +378,43 @@ length is in payload bytes. Thus `create(4096)` needs two 4 KiB pages.
 An initial length above the default maximum requires an explicit limit.
 The build override `XBUFFER_DEFAULT_MAXIMUM_CAPACITY` is a payload count.
 
+#### Many small buffers with a known maximum
+
+When a root type has a predictable upper bound, set its default once
+beside the schema. Put the specialization in the shared header before
+the first use of `XBuffer<T>`. All translation units must agree.
+
+```cpp
+struct Label {
+    std::uint32_t id{};
+    xbuffer::XString text;
+};
+XBUFFER_RECORD(Label, id, text)
+XBUFFER_REGISTER_SCHEMA_NAME(Label, "example.Label")
+template<> inline constexpr std::size_t xbuffer::default_maximum_capacity<Label> = 960;
+
+using Labels = xbuffer::XBuffer<Label>;
+auto label = Labels::create();                           // 960 B maximum
+auto large = Labels::create(256, xbuffer::stable());      // general maximum
+auto received = Labels::try_load(label.save_verified()); // checks 960 B
+```
+
+The limit counts the entire arena, including header, root, dynamic
+capacity, padding and unused blocks. Allow space for the largest
+intermediate state too. The separate 64 B host prefix is added by the
+allocator. The typed default applies to `create()`, `create(initial)`,
+`load(wire)` and their `try_` versions. An explicit capacity wins.
+Receivers use their own explicit capacity for new storage. A destination
+that already owns storage retains its limit. The type default does not
+change wire format, schema identity or the default of another root.
+
+At 960 B the allocator can fit four independent owners on a 4 KiB
+page on Win64. If the bound is unknown, keep the general default.
+See the size table below and the
+[G17 measurements](../bench/varlen/G17.md) for mixed populations.
+
+#### Capacity and storage
+
 Supply `stable(maximum)` for a different maximum at creation or load.
 An independent mapping rounds up in units of 4 MiB including the prefix, so
 `stable(4u << 20)` requires 8 MiB of address space. Use `try_create`
@@ -391,10 +428,8 @@ After clearing an error, the caller can choose `relayout()` and retry.
 When it installs a new image, reacquire all plain references and
 views. Proxies re-resolve their paths.
 
-For many simultaneously live small records with a known hard maximum, pass
-it once, for example `XBuffer<Small>::create(256, stable(960))`. Allow for
-the arena, the root, all containers, alignment and growth slack in that
-maximum. A small initial length alone leaves the default limit unchanged.
+To limit just one instance use `XBuffer<Small>::create(256, stable(960))`.
+A small initial length alone leaves the type's default limit unchanged.
 
 If you know how many buffers a `std::vector<XBuffer<Small>>` will hold,
 call `owners.reserve(count)` on that vector before filling it. This reserves
@@ -480,8 +515,9 @@ charged to cached owners. The batch cache is disabled on 32-bit hosts.
 
 **Repeated large bursts on Win64.** With 4 KiB pages, a thread that
 drains its batches and records at least 32,768 hits since the last
-review can request more room for the default 4 MiB range. This happens
-only when the base budget cannot admit another batch. A second budget
+review can request more room for a 4 MiB range or a one-page range
+(1,985 to 4,032 B of payload). This happens only when the base budget
+cannot admit another batch. A second budget
 shared across threads can retain at most another 256 GiB of mappings
 and 256 MiB of enabled pages. Admission needs a successful Windows
 memory query reporting at least 2 GiB each of available physical memory
@@ -496,6 +532,12 @@ and cache metadata cost extra. In particular, idle private memory
 can approach 1 GiB. For strict idle limits, use an explicit
 [`XBufferPool`](#sizing-an-explicit-pool) or disable thread caching.
 See the [measurements and budget tradeoffs](../bench/varlen/G16_DEMAND.md).
+
+When a full batch of one-page mappings cannot grow, returning an
+owner can release up to 16 consecutive idle pages at once. This can
+leave up to 15 fewer cached entries after a burst. On trim, adjacent
+idle slices can be released together when they cover complete pages
+in one reservation. A live neighbour retains its storage.
 
 An emptied local batch can leave its descriptor on the thread for reuse.
 Detached descriptors hold no mappings or accessible pages. The shared

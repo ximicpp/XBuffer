@@ -34,15 +34,16 @@ def measure(build, batches):
         print("Tail round", turn + 1, flush=True)
 
 
-def save(data, out, batches):
+def save(data, out, batches, tags=("g15", "g16")):
     with (out / "tail_long.csv").open("x", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow("round mode pad case n growth".split() +
-                   [t + "_" + k for t in ("g15", "g16") for k in METRICS])
+                   [t + "_" + k for t in tags for k in METRICS])
         w.writerows(data)
     with (out / "tail_long_summary.csv").open("x", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
-        w.writerow("mode case stat g15_ns g16_ns paired_pct wins pairs pad0 pad1 pad16 pad32".split())
+        w.writerow(["mode", "case", "stat", *(t + "_ns" for t in tags),
+                    "paired_pct", "wins", "pairs", "pad0", "pad1", "pad16", "pad32"])
         for mode in MODES:
             for case in CASES:
                 sample = [r for r in data if r[1] == mode and r[3] == case]
@@ -54,7 +55,7 @@ def save(data, out, batches):
                     w.writerow([mode, case, key, median(r[k] for r in sample),
                                 median(r[k + len(METRICS)] for r in sample), round(median(changes), 3),
                                 sum(c < 0 for c in changes), len(changes), *(round(v, 3) for v in by_pad)])
-    replay_tails(out, batches)
+    replay_tails(out, batches, tags)
 
 
 if __name__ == "__main__":
@@ -63,9 +64,11 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--batches", type=int, default=1024, choices=(1024, 2048, 4096))
     parser.add_argument("--cpu", type=int, default=6)
+    parser.add_argument("--g17", action="store_true", help="Use G16 and G17 images in this order")
     args = parser.parse_args()
     if not __debug__:
         parser.error("enable assertions")
     pin(args.cpu)
     args.out.mkdir()
-    save(list(measure(args.build.resolve(), args.batches)), args.out, args.batches)
+    save(list(measure(args.build.resolve(), args.batches)), args.out, args.batches,
+         ("g16", "g17") if args.g17 else ("g15", "g16"))
