@@ -172,10 +172,11 @@ int main(int argc, char** argv) {
         }
     }
     std::printf("test_proxy_touch: %zu steps, %zu ops (%zu failed), %zu touches deltas (%llu bytes), "
-                "%zu touched_only deltas comparing %llu of %llu bytes (shorter in %zu steps)%s\n",
+                "%zu touched_only deltas comparing %llu of %llu bytes (shorter in %zu steps), "
+                "%zu relayouts for a lost free table%s\n",
                 totals.steps, totals.ops, totals.failed, totals.touches_deltas,
                 (unsigned long long)totals.touches_bytes, totals.touched_deltas,
                 (unsigned long long)totals.compared_touched, (unsigned long long)totals.compared_whole, totals.shorter,
-                g_failures ? " FAILED" : "");
+                totals.table_relayouts, g_failures ? " FAILED" : "");
     return g_failures ? 1 : 0;
 }

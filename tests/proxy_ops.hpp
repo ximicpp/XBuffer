@@ -115,7 +115,7 @@ Buffer replica() {
 }
 
 struct Totals {
-    std::size_t steps = 0, ops = 0, failed = 0, touches_deltas = 0, touched_deltas = 0, shorter = 0;
+    std::size_t steps = 0, ops = 0, failed = 0, touches_deltas = 0, touched_deltas = 0, shorter = 0, table_relayouts = 0;
     std::uint64_t compared_touched = 0, compared_whole = 0, touches_bytes = 0;
 } totals;
 
@@ -130,9 +130,31 @@ struct Stream {
 
     Stream(Buffer b, std::uint64_t seed) : src(std::move(b)), tb(seed * 2 + 1), wb(seed * 2 + 1) {}
 
+    // A buffer at its maximum can lose its free table (a retired block it
+    // had no room to record) and then lack the room to rebuild it, so its
+    // delta refuses (capacity_exceeded). An application compacts it then,
+    // and so does the test: the streams compare everything next, as after
+    // op_whole_buffer.
+    void settle_free_table() {
+        if (src.raw().free_table_complete()) return;
+        Root* const root = detail::image_root<Root>(src.raw());
+#if XBUFFER_NO_EXCEPTIONS
+        if (src.raw().ensure_hole_table_v(*root)) return;
+#else
+        try {
+            src.raw().ensure_hole_table(*root);
+            return;
+        } catch (const XException&) {
+        }
+#endif
+        ++totals.table_relayouts;
+        REQUIRE(src.relayout());
+    }
+
     // Sends and applies both streams; the replicas must equal the source.
     void sync() {
         if (!src.ok()) src.clear_error();
+        settle_free_table();
         std::string dx = "stale";
         const auto sx = src.save_delta_into(dx, xb);
         REQUIRE(src.ok());
