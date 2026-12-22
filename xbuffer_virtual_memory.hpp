@@ -1372,14 +1372,28 @@ struct StableCache {
         // The host-owner word is a live null pointer in this thread's
         // idle storage. Touching it starts address translation ahead of
         // reuse. No speculative access outside the cache or into user data.
+#if defined(_WIN64)
+        // Hint a group at a time so first writes to a fresh owner array
+        // don't interrupt a long chain of individual lookahead loads.
+        // Like take() below, entry requires a nonempty batch. Every
+        // positive multiple of 32 therefore has 32 live idle mappings.
+        if (batch.used % 32 == 0) {
+            for (unsigned i = 1; i <= 32; ++i) {
+                auto* next = batch.blocks[batch.used - i].base;
+                XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next - sizeof(void*), 0);
+                XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next, 1);
+            }
+        }
+        constexpr unsigned ahead = 4;
+#else
         if (batch.used >= 17) {
             auto* next = batch.blocks[batch.used - 17].base;
             (void)*reinterpret_cast<void* const volatile*>(next - sizeof(void*));
         }
-        // Revisit halfway through the lookahead, after the translation
-        // has had time to arrive. Only hint the first payload cache line.
-        if (batch.used >= 9) {
-            auto* next = batch.blocks[batch.used - 9].base;
+        constexpr unsigned ahead = 8;
+#endif
+        if (batch.used > ahead) {
+            auto* next = batch.blocks[batch.used - (ahead + 1)].base;
             (void)*reinterpret_cast<void* const volatile*>(next - sizeof(void*));
             XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next, 1);
         }

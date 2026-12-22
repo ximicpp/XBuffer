@@ -1371,6 +1371,23 @@ void stable_repeated_demand() {
     v.clear();
     xo::trim_stable_cache();
     need(!Cache::allocated.load() && !Cache::borrowed_units.load(), "demand: release all charges");
+
+    // The first return goes to the hot entry. Exercise the last few
+    // mappings, partial groups and both sides of a descriptor boundary.
+    for (auto spares : {1u, 4u, 5u, 31u, 32u, 33u, 63u, 64u, 65u, 127u, 128u, 129u}) {
+        fill(spares + 1);
+        auto stale = v.back().root();
+        v.clear();
+        const auto before = xo::stable_cache_stats();
+        need(before.cached_blocks == spares + 1, "demand: partial group retained");
+        fill(spares + 1);
+        const auto after = xo::stable_cache_stats();
+        need(!stale.valid() && !after.cached_blocks && after.hits == before.hits + spares + 1,
+             "demand: partial group gives fresh lifetimes");
+        for (auto& b : v) need(b.plain_root().gold == 77, "demand: lookahead leaves values intact");
+        v.clear();
+        xo::trim_stable_cache();
+    }
 #endif
 }
 
