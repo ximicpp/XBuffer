@@ -348,13 +348,56 @@ a high rate (an order book per instrument, a matching engine's shard) keeps them
 one buffer per book. The root and arena header of every VM-backed buffer sit at the same offset
 modulo 2 MiB, so many hot buffers evict each other from the same cache sets. On 2.0.0, one buffer
 per book took 1.74x to 2.19x the time of a hand-written pool on a cloud Xeon VM (1.69x to 1.77x on
-Apple M4), where the same layouts in one buffer took 1.00x to 1.39x (0.84x to 1.29x); details in
-[USER_GUIDE.md](USER_GUIDE.md) section 4.2. Per-entity buffers suit state that is saved, migrated
+Apple M4), where the same layouts in one buffer took 1.00x to 1.39x (0.84x to 1.29x;
+[bench/hft](../bench/hft/README.md)). Per-entity buffers suit state that is saved, migrated
 or synced entity by entity ([GAME_SERVER_ARCHITECTURE.md](GAME_SERVER_ARCHITECTURE.md) section 2).
 
 Also limit the number of concurrent buffers, queue lengths, total memory and per-request processing
 time: one valid buffer does not bound total resources. The 1 MiB and "2x" above are starting points,
 not measurements.
+
+### 5.1 Where buffers live, and when they move
+
+Which storage a buffer gets, and the one rule for references, are in
+[USER_GUIDE.md section 3.4](USER_GUIDE.md#34-storage-vm-pinned-slot-movable-slot). This section is for
+sizing and tuning a process.
+
+**Moves.** A buffer on a movable slot moves to a slot of about twice the size, and past `SLOT_MAX` to VM
+storage, where it stays. It moves at these points, never inside a scope:
+
+- a container operation through a proxy that needs more room (a default `create(4096)` buffer that
+  receives 20,000 `int64` `push_back` calls through a proxy moves 6 times and ends in VM storage);
+- the end of an `edit()` whose content outgrew the slot: one copy of the content;
+- the entry of `edit(f, expected_growth)` when that many bytes do not fit, which saves the copy at the end;
+- `grow()` past the slot, and `set_growth_policy(XGrowPolicy::Automatic)`;
+- a reload whose content does not fit (the old content is not copied);
+- a send after a free that could not be recorded because the free directory had no room. Inside a
+  scope the buffer stays where it is, and the send takes the image from a copy.
+
+**Scopes that grow far.** Inside a scope, content that outgrows its slot goes into the windows described
+above. On Linux x86-64, 26 buffers whose scopes are open at the same moment can each grow to 64 MiB, and
+many more while they stay under 4 MiB. Past that an operation is refused with `borrowed`; run the scope
+again. A buffer on VM storage reaches its whole limit inside a scope and needs no window.
+
+**Free slots.** Released slots stay in the process for the next buffer (zeroed before use) and count
+toward resident memory. Their pages are kept up to `XBUFFER_SLOT_RETAIN_BYTES` (64 MiB by default) and
+discarded above it: a free slot of a page or more counts with every page it used, and then keeps no page
+at all; a smaller one shares its page with other slots and keeps it. A process that builds and destroys
+more buffers than the budget holds, again and again, gets those pages from the system each time; a larger
+budget avoids that. `trim_slot_storage()` drops the pages of free slots and `slot_storage_stats()` reports
+usage. Each thread keeps some free slots, idle windows and up to 64 free control blocks (4 KiB; a buffer
+takes one with its first proxy) for its own next buffers, so threads that build and destroy buffers do not
+wait for each other; `trim_slot_storage()` gives back those of the calling thread. Where GCC targets MinGW
+or Cygwin there are no such caches (`XBUFFER_THREAD_CACHES` is 0: its emulated thread-local storage may be
+freed before destructors run at thread exit).
+
+**Limits on a trusted link (experimental, since 2.3.0).** On `from_server` and `server_peer` with the
+`admit` check, a reload, load or delta whose content the sender grew past the destination's limit raises
+that limit and runs once more: to what the content needs or twice the old limit, whichever is larger, up
+to the payload limit. If the second attempt fails the old limit is put back. The full check (also
+`admit` where `XBUFFER_FORCE_FULL_CHECK` turns it into full) and `from_client` keep refusing with
+`capacity_exceeded`. So a limit bounds what a client can make a server allocate, not what your own
+servers send each other.
 
 ## 6. Network transport
 
@@ -365,7 +408,7 @@ not measurements.
   `save_compact_into`. The automatic emission does not count the spare capacity of containers inside
   container elements (a book's level queues), so `save_verified_into` sends the whole image: 20.9 MB
   against 13.5 MB compact in `bench/hft`, and a cold late join on a cloud VM was ready in 37.1 ms
-  against 16.4 ms ([USER_GUIDE.md](USER_GUIDE.md) section 4).
+  against 16.4 ms (measured on 2.0.0).
 - Links inside a data center usually need no compression. **On client links add zstd (or lz4) outside
   the library**: compress after saving, decompress before receiving, and limit the decompressed length.
 - For incremental updates use delta sync ([DELTA_SYNC.md](DELTA_SYNC.md),

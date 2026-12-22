@@ -60,7 +60,9 @@ of this file and in the pull requests.
     `clone_into` or `reset()` inside a scope whose content does not fit the scope's storage is refused
     with `borrowed` and changes nothing; it used to fail after the old content was gone. A scope that
     finds no addresses to grow into is refused with `borrowed`, and its end makes the room, so the same
-    scope works when it is run again. USER_GUIDE section 3.4.
+    scope works when it is run again. USER_GUIDE section 3.4. When upgrading, drop `expected_growth` from
+    small edits: they are faster without it (a 100-byte message received, edited and sent: 465
+    instructions against 714). It pays only when one scope outgrows the storage.
   - Fix: a send inside a `read()` or `edit()` scope failed with `capacity_exceeded` ("no room for the
     free directory") when a small free before the scope could not be recorded. It now takes the image
     from a copy that has the room; at the maximum it goes as outside a scope (the compact wire, below).
@@ -252,6 +254,10 @@ of this file and in the pull requests.
   2.2.0 have the wrong sentence): a program that sends one `reset()` buffer to different clients turns on
   `XBUFFER_SCRUB_RESET=1` or sends with `save_compact`. DEPLOYMENT 4.1 now gives one recommendation for
   what a program that sends to clients switches on. ALPHA_COMPATIBILITY keeps its version and toolchain part.
+- Documentation, shorter: USER_GUIDE is about 15% shorter and has a new table, "Choose by what you want
+  to do" (section 1.1). Its section numbers and rules are as before. How to receive with `XReceiver` moved
+  from section 8 to section 4; when buffers move, the free slots a process keeps and the limits on a trusted
+  link moved from section 3.4 to DEPLOYMENT section 5.1.
 
 ## 2.2.0: send and receive without the extra copy, fixed-size messages
 

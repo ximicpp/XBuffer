@@ -323,5 +323,6 @@ All library headers installed by CMake (`xbuffer*.hpp`) are required for full
 consumers. Keep header versions, compile-time options and toolchain settings
 consistent across translation units.
 Incompatible wire or source API changes come only in a new major version; ABI is
-never promised. The core guarantees K0–K11 and the three receive check tiers
-are in [user guide section 8](USER_GUIDE.md#8-core-guarantees-and-api-stability).
+never promised. The core guarantees K0–K11 are in
+[user guide section 8](USER_GUIDE.md#8-core-guarantees-and-api-stability), the three receive check tiers in
+[section 4](USER_GUIDE.md#receiving-one-xreceiver-per-link).

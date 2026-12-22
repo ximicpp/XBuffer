@@ -28,6 +28,9 @@ usually the better choice, and this page says which.
 | The values must be proven authentic | Validation guarantees memory safety and a schema match; it does not detect a changed field value | Sign or authenticate the bytes at the transport layer, with any format |
 | The host has no virtual memory (no MMU) | Buffers are backed by reserved virtual memory | A serialization library such as zpp::bits |
 
+Once you have chosen XBuffer, the table
+[Choose by what you want to do](USER_GUIDE.md#11-choose-by-what-you-want-to-do) gives the call for each task.
+
 ## How the alternatives compare
 
 Each column is one property of the full round trip: receive the bytes, change them (including

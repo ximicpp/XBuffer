@@ -92,7 +92,9 @@ buf.save_delta_into(d, base, o);         // compares the touched blocks only
 
 `touch(value)` marks the object's bytes and everything it reaches (the blocks
 of its strings and containers, nested); `touch(p, bytes)` marks raw payload
-bytes. A delta with `touched_only` compares the 64-byte blocks touched since
+bytes. So to add or remove an element of a container whose elements own strings
+or containers, write through a proxy (`buf.root().names().push_back(s)`), which
+marks only what it writes: a touch of the container marks every string in it. A delta with `touched_only` compares the 64-byte blocks touched since
 the baseline's previous delta from this buffer and the bytes past the
 baseline's used size. The allocator's own writes are touches too (a block
 taken from or given back to a free list, the free directory, the header's
@@ -506,6 +508,11 @@ slots, each tick 30% move a few cells, 5% lose hp, 2 leave and 2 enter):
 about 260 bytes per tick in 39 blocks, against 5946 bytes for `save_compact`
 and 7090 bytes for `save_verified` of the same view; the key delta is 3210
 bytes.
+
+`relayout()` on the sender (Character fixture, GCC 16): 0.5 us for 8 KB of used
+bytes, 9.7 us for 129 KB. Under steady churn with relayouts as advised, the
+instructions per tick of a delta compare fall by 13-26%, those of a `touches`
+delta by up to 35%, and the used bytes of the sender and its replicas by 28-42%.
 
 ## 7. Not in format 2.0
 

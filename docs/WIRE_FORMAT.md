@@ -250,7 +250,7 @@ thread-local lookup. The host header is never part of the image.
 
 ## 5. Validation
 
-A receiver chooses a tier (`XReceiver`, docs/USER_GUIDE.md section 8):
+A receiver chooses a tier (`XReceiver`, docs/USER_GUIDE.md section 4):
 
 - **admit** (trusted links): the wire header (magic and version, header size,
   fingerprint, `used_bytes` at least 48 and at most the format's limit, a

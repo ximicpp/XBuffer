@@ -50,7 +50,7 @@ build, `ctest --test-dir build -C Release -L examples` runs them with the others
 | Matching schema versions on connect | Both directions | `xbuffer_handshake.hpp` | — | [`schema_handshake.cpp`](../examples/schema_handshake.cpp) |
 
 The check tier follows the link and is decided by the receiver's type; there is no global switch
-([user guide section 8](USER_GUIDE.md#8-core-guarantees-and-api-stability)):
+([user guide section 4](USER_GUIDE.md#receiving-one-xreceiver-per-link)):
 
 - **Trusted tier**: the default for server to server and server to client. It checks only the wire header
   (schema fingerprint, limit, sizes) and that the root fits, without walking the object graph. It
@@ -143,6 +143,8 @@ held.read([](const WorldView& v) { draw(v); });       // read plain members in p
   ([USER_GUIDE.md](USER_GUIDE.md) section 4.6).
   Keep the default emission: a buffer that churn has left with much free space or spare capacity goes
   out compact, any other buffer as its image.
+- An object built with many `push_back` calls and then sent many times: call `relayout()` once when it is
+  built ([user guide section 4.4](USER_GUIDE.md#44-a-sender-that-edits-in-place-for-a-long-time-relayout)).
 - Each message gets its own length frame, and frames that are too long are rejected by the limit before
   copying (the library does not define a frame format).
 - `XReceiver` is in `xbuffer_receiver.hpp`, which `xbuffer.hpp` does not include; the handshake is in
@@ -279,6 +281,8 @@ player.save_verified_into(out);
 - [TRADING.md](TRADING.md): the state layer of a trading system (one buffer per shard with its order-id
   index, a replica that replays the feed, deltas to readers, late joiners, checkpoints, shared memory
   readers, failover), with a runnable example ([`examples/trading`](../examples/trading/trading_state.cpp)).
+- [Choose by what you want to do](USER_GUIDE.md#11-choose-by-what-you-want-to-do): one table with the
+  call for each task.
 - [User guide](USER_GUIDE.md): all the rules for defining types, modifying, saving and loading, when
   references are invalidated, and error handling.
 - [Deployment guide](DEPLOYMENT.md): same-version releases, untrusted input, capacity limits, networking
