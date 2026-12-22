@@ -6398,7 +6398,7 @@ namespace xbuffer {
             if (need > buffer_.maximum_capacity()) return XErrc::capacity_exceeded;
             if (packed_.growth_policy == XGrowPolicy::Explicit) return XErrc::out_of_storage;
             if (need > buffer_.reservation_limit()) return packed_.pinned ? window_room(need) : XErrc::out_of_storage;
-            // ensure_allocation_extent's growth, without its throw.
+            // extend_allocation's growth, without its throw.
             note_growth();
             return grow_for_room(extent_target(need, buffer_.reservation_limit()), need);
         }
@@ -6434,10 +6434,13 @@ namespace xbuffer {
             return room == XErrc::capacity_exceeded ? refused : room;
         }
         // make_proxy_room at the entry of a pin scope that names its growth:
-        // the content laid out first when that pays.
+        // the content laid out first when that pays (make_write_room refuses).
         XErrc make_scope_room(size_type bytes) noexcept {
             const XErrc room = make_write_room(bytes);
-            if (room != XErrc::capacity_exceeded || !layout_pays()) [[likely]] return room;
+            return room == XErrc::capacity_exceeded ? make_scope_room_laid_out(bytes) : room;
+        }
+        XBUFFER_DETAIL_COLD XErrc make_scope_room_laid_out(size_type bytes) noexcept {
+            if (!layout_pays()) return XErrc::capacity_exceeded;
             return relayout_for_growth({0, 0, bytes}) == XErrc::ok ? XErrc::ok : make_proxy_room(bytes);
         }
 
@@ -7032,12 +7035,15 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE void end_lineage() noexcept {
             if (tx_) [[unlikely]] tx_abandon();
             if (split_) [[unlikely]] drop_split();
-            quarantine_.clear();
-            packed_.quarantined = 0;
+            if (packed_.quarantined != 0) [[unlikely]] {  // (else nothing is listed: quarantine_block marks it)
+                quarantine_.clear();
+                packed_.quarantined = 0;
+            }
             if (!ctl_) return;
             ctl_->version += 2;
             ctl_->birth = ctl_->version;
-            ctl_->settle();
+            // settle(), as neither the version's parity nor the hooks changed.
+            if (ctl_->plain_version != detail::XCtl::no_version) ctl_->plain_version = ctl_->version;
             ctl_->sticky = XErrc::ok;
         }
         // retire_block inside a pin scope: list the block (host memory). If
@@ -7102,8 +7108,12 @@ namespace xbuffer {
         }
         // The storage gets longer in a pin scope or a transaction, where the
         // content is not laid out: the end asks whether that pays.
+        // One compare inline (half_free), the rest is rare.
         void note_growth() noexcept {
-            if ((!packed_.pinned && !tx_) || !half_free()) return;
+            if (half_free()) [[unlikely]] note_growth_half_free();
+        }
+        XBUFFER_DETAIL_COLD void note_growth_half_free() noexcept {
+            if (!packed_.pinned && !tx_) return;
             if (tx_) tx_->grew = true;
             else packed_.quarantined |= scope_grew;
         }
@@ -7526,8 +7536,11 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE XErrc make_room_slow(size_type need, bool proxy, bool lays_out) noexcept {
             XBUFFER_DETAIL_THREAD_USE(*this, "growing the buffer");
             XBUFFER_DETAIL_CHANGE(*this, "growing the buffer");
-            if (need > buffer_.maximum_capacity() || (lays_out && layout_pays())) return XErrc::capacity_exceeded;
-            note_growth();
+            if (need > buffer_.maximum_capacity()) [[unlikely]] return XErrc::capacity_exceeded;
+            if (half_free()) [[unlikely]] {
+                if (lays_out && layout_pays()) return XErrc::capacity_exceeded;
+                note_growth_half_free();
+            }
             const size_type limit = buffer_.reservation_limit();
             if (need <= limit) {
                 size_type target = need;
@@ -8946,15 +8959,19 @@ namespace xbuffer {
             auto* sm = arena();
             if (allow_growth && split_due()) (void)open_window(bytes + alignment, arena()->used_end);
             const size_type current_end = used_end_clamped();
-            // Align the address (the base is page aligned on VM, 64-byte on
-            // a slot); for alignment <= 8 that is the offset.
-            const auto base = reinterpret_cast<std::uintptr_t>(buffer_.data());
-            const auto limit = (std::numeric_limits<std::uintptr_t>::max)();
-            const auto align = std::max<std::size_t>(alignment, 8u);
-            if (current_end > limit - base || align - 1u > limit - base - current_end) XBUFFER_THROW(XBadAlloc());
-            const size_type start = align_up(base + current_end, align) - base;
+            // Align the address. The base is page aligned on VM, 64-byte on a
+            // slot: for alignment <= 8 that is the offset, which cannot
+            // overflow (current_end <= MAX_PAYLOAD).
+            size_type start = align_up(current_end, 8u);
+            if (alignment > 8u) [[unlikely]] {
+                const auto base = reinterpret_cast<std::uintptr_t>(buffer_.data());
+                const auto limit = (std::numeric_limits<std::uintptr_t>::max)();
+                if (current_end > limit - base || alignment - 1u > limit - base - current_end)
+                    XBUFFER_THROW(XBadAlloc());
+                start = align_up(base + current_end, alignment) - base;
+            }
             if (start > MAX_PAYLOAD || bytes > MAX_PAYLOAD - start) throw_no_room(past_reach(start + bytes - current_end));
-            if (!ensure_allocation_extent(start + bytes, allow_growth)) [[unlikely]] {
+            if (!extend_allocation(start + bytes, allow_growth)) [[unlikely]] {
                 // A pin scope goes on in a window (open_window). Its payload
                 // is aligned as the slot's.
                 if (allow_growth && packed_.pinned) {
@@ -9519,7 +9536,7 @@ namespace xbuffer {
         static constexpr std::size_t regrow_step = 4096;
         static constexpr std::uint32_t first_dirty_step = 256;
 
-        bool ensure_allocation_extent(size_type required, bool allow_growth = true) {
+        XBUFFER_DETAIL_INLINE bool extend_allocation(size_type required, bool allow_growth) {
             if (required <= buffer_.size()) return true;
             if (!allow_growth || packed_.growth_policy == XGrowPolicy::Explicit || buffer_.empty()) return false;
             // In place, up to the edge of the storage or of a split
@@ -9532,6 +9549,9 @@ namespace xbuffer {
             if (!buffer_.grow_to(extent_target(required, maximum))) XBUFFER_THROW(XBadAlloc());
             return true;
         }
+        // The same for a container that grows in place: a call. (Inlined there
+        // too, GCC 16 no longer inlines insert() into its callers.)
+        bool ensure_allocation_extent(size_type required) { return extend_allocation(required, true); }
 
         // A reload can leave a large dirty tail. Start clearing it in
         // small steps, resetting the budget lazily on an epoch change.
@@ -9545,7 +9565,7 @@ namespace xbuffer {
             return step;
         }
 
-        // The logical length ensure_allocation_extent grows to for
+        // The logical length extend_allocation grows to for
         // `required` bytes, at most `maximum`.
         size_type extent_target(size_type required, size_type maximum) noexcept {
             const auto current = buffer_.size();
@@ -10368,7 +10388,7 @@ namespace xbuffer {
         alignas(64) Flags flags_;
 
     private:
-        // Next growth step below zero_from() (ensure_allocation_extent).
+        // Next growth step below zero_from() (extend_allocation).
         std::uint32_t dirty_step_ = first_dirty_step;
         std::uint64_t m_epoch = 0;
         // The root type the content admits typed access for (root<T>()
@@ -36320,22 +36340,13 @@ public:
     /// check C. Maps fresh memory every call: use reload() on a hot path.
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XResult<XBuffer<T>> load(XByteView wire) {
-        auto loaded = load_untyped<T, C>(wire);
-        if (!loaded) return loaded.error();
-        return XResult<XBuffer<T>>(XBuffer<T>(std::move(*loaded)));
+        return load_as<XBuffer<T>, T, C>(wire);
     }
 
     /// load() as a low-level XUntypedBuffer (like load_verified<T>).
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XResult<XUntypedBuffer> load_untyped(XByteView wire) {
-        check_mutable<C>();
-        if constexpr (raises<C>) {
-            XResult<XUntypedBuffer> loaded = load_with<T, C>(wire, cap_);
-            if (!loaded) [[unlikely]] load_raised<T, C>(wire, loaded);
-            return loaded;
-        } else {
-            return load_with<T, C>(wire, cap_);
-        }
+        return load_as<XUntypedBuffer, T, C>(wire);
     }
 
     /// Applies `delta` to `dst`, the replica `cursor` follows, like
@@ -36472,17 +36483,28 @@ private:
             return detail::try_v([&] { return detail::ReceiverAccess::reload_admit<T>(dst, wire, cap); });
         }
     }
-    template <typename T, XCheck C>
-    XResult<XUntypedBuffer> load_with(std::span<const std::byte> wire, const MaximumCapacity& cap) {
-        if constexpr (C == XCheck::full || detail::force_full_check) {
-            return detail::try_v_emplace<XUntypedBuffer>([&](XUntypedBuffer& out) {
-                return detail::ReceiverAccess::load_full<T>(out, wire, cap, "XReceiver::load<T, full>()");
-            });
-        } else {
-            return detail::try_v_emplace<XUntypedBuffer>([&](XUntypedBuffer& out) {
-                return detail::ReceiverAccess::load_admit<T>(out, wire, cap);
-            });
-        }
+    // load() and load_untyped(): the buffer is made in the returned object, no
+    // move on the way out. (`loaded` is one object at the function's scope for
+    // that: GCC before 14 moves a local of an inner block.)
+    template <typename Buffer, typename T, XCheck C>
+    XResult<Buffer> load_as(std::span<const std::byte> wire) {
+        check_mutable<C>();
+        XResult<Buffer> loaded = load_with<Buffer, T, C>(wire, cap_);
+        if constexpr (raises<C>)
+            if (!loaded) [[unlikely]] load_raised<T, C>(wire, loaded);
+        return loaded;
+    }
+    static XUntypedBuffer& raw_of(XUntypedBuffer& buffer) noexcept { return buffer; }
+    template <typename T>
+    static XUntypedBuffer& raw_of(XBuffer<T>& buffer) noexcept { return buffer.raw(); }
+    template <typename Buffer, typename T, XCheck C>
+    XResult<Buffer> load_with(std::span<const std::byte> wire, const MaximumCapacity& cap) {
+        return detail::try_v_emplace<Buffer>([&](Buffer& out) {
+            if constexpr (C == XCheck::full || detail::force_full_check)
+                return detail::ReceiverAccess::load_full<T>(raw_of(out), wire, cap, "XReceiver::load<T, full>()");
+            else
+                return detail::ReceiverAccess::load_admit<T>(raw_of(out), wire, cap);
+        });
     }
     template <typename T, XCheck C>
     XStatus apply_with(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor,
@@ -36507,12 +36529,12 @@ private:
         result = reload_with<T, C>(dst, wire, cap);
         if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
     }
-    template <typename T, XCheck C>
-    XBUFFER_DETAIL_COLD void load_raised(std::span<const std::byte> wire, XResult<XUntypedBuffer>& result) {
+    template <typename T, XCheck C, typename Buffer>
+    XBUFFER_DETAIL_COLD void load_raised(std::span<const std::byte> wire, XResult<Buffer>& result) {
         if (result.error().code != XErrc::capacity_exceeded) return;
         MaximumCapacity cap = cap_;
         if (!detail::ReceiverAccess::raise_cap(detail::wire_used(wire), cap)) return;
-        result = load_with<T, C>(wire, cap);
+        result = load_with<Buffer, T, C>(wire, cap);
     }
     // (The delta comes back from the cursor, which a refusal for the
     // maximum gives it: the caller keeps no copy of it across the call.)

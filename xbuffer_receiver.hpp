@@ -356,22 +356,13 @@ public:
     /// check C. Maps fresh memory every call: use reload() on a hot path.
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XResult<XBuffer<T>> load(XByteView wire) {
-        auto loaded = load_untyped<T, C>(wire);
-        if (!loaded) return loaded.error();
-        return XResult<XBuffer<T>>(XBuffer<T>(std::move(*loaded)));
+        return load_as<XBuffer<T>, T, C>(wire);
     }
 
     /// load() as a low-level XUntypedBuffer (like load_verified<T>).
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XResult<XUntypedBuffer> load_untyped(XByteView wire) {
-        check_mutable<C>();
-        if constexpr (raises<C>) {
-            XResult<XUntypedBuffer> loaded = load_with<T, C>(wire, cap_);
-            if (!loaded) [[unlikely]] load_raised<T, C>(wire, loaded);
-            return loaded;
-        } else {
-            return load_with<T, C>(wire, cap_);
-        }
+        return load_as<XUntypedBuffer, T, C>(wire);
     }
 
     /// Applies `delta` to `dst`, the replica `cursor` follows, like
@@ -508,17 +499,28 @@ private:
             return detail::try_v([&] { return detail::ReceiverAccess::reload_admit<T>(dst, wire, cap); });
         }
     }
-    template <typename T, XCheck C>
-    XResult<XUntypedBuffer> load_with(std::span<const std::byte> wire, const MaximumCapacity& cap) {
-        if constexpr (C == XCheck::full || detail::force_full_check) {
-            return detail::try_v_emplace<XUntypedBuffer>([&](XUntypedBuffer& out) {
-                return detail::ReceiverAccess::load_full<T>(out, wire, cap, "XReceiver::load<T, full>()");
-            });
-        } else {
-            return detail::try_v_emplace<XUntypedBuffer>([&](XUntypedBuffer& out) {
-                return detail::ReceiverAccess::load_admit<T>(out, wire, cap);
-            });
-        }
+    // load() and load_untyped(): the buffer is made in the returned object, no
+    // move on the way out. (`loaded` is one object at the function's scope for
+    // that: GCC before 14 moves a local of an inner block.)
+    template <typename Buffer, typename T, XCheck C>
+    XResult<Buffer> load_as(std::span<const std::byte> wire) {
+        check_mutable<C>();
+        XResult<Buffer> loaded = load_with<Buffer, T, C>(wire, cap_);
+        if constexpr (raises<C>)
+            if (!loaded) [[unlikely]] load_raised<T, C>(wire, loaded);
+        return loaded;
+    }
+    static XUntypedBuffer& raw_of(XUntypedBuffer& buffer) noexcept { return buffer; }
+    template <typename T>
+    static XUntypedBuffer& raw_of(XBuffer<T>& buffer) noexcept { return buffer.raw(); }
+    template <typename Buffer, typename T, XCheck C>
+    XResult<Buffer> load_with(std::span<const std::byte> wire, const MaximumCapacity& cap) {
+        return detail::try_v_emplace<Buffer>([&](Buffer& out) {
+            if constexpr (C == XCheck::full || detail::force_full_check)
+                return detail::ReceiverAccess::load_full<T>(raw_of(out), wire, cap, "XReceiver::load<T, full>()");
+            else
+                return detail::ReceiverAccess::load_admit<T>(raw_of(out), wire, cap);
+        });
     }
     template <typename T, XCheck C>
     XStatus apply_with(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor,
@@ -543,12 +545,12 @@ private:
         result = reload_with<T, C>(dst, wire, cap);
         if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
     }
-    template <typename T, XCheck C>
-    XBUFFER_DETAIL_COLD void load_raised(std::span<const std::byte> wire, XResult<XUntypedBuffer>& result) {
+    template <typename T, XCheck C, typename Buffer>
+    XBUFFER_DETAIL_COLD void load_raised(std::span<const std::byte> wire, XResult<Buffer>& result) {
         if (result.error().code != XErrc::capacity_exceeded) return;
         MaximumCapacity cap = cap_;
         if (!detail::ReceiverAccess::raise_cap(detail::wire_used(wire), cap)) return;
-        result = load_with<T, C>(wire, cap);
+        result = load_with<Buffer, T, C>(wire, cap);
     }
     // (The delta comes back from the cursor, which a refusal for the
     // maximum gives it: the caller keeps no copy of it across the call.)
