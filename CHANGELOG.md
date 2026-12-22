@@ -129,6 +129,12 @@ of this file and in the pull requests.
     default buffers left 410 MB, now 77 MB. A program that builds and destroys more buffers than the
     budget holds, again and again, now gets those pages from the system each time (100,000 at once: about
     6 times as long per buffer); a larger budget avoids that. `test_slot_storage`.
+  - Threads that build and destroy buffers with proxies no longer wait for each other. The first
+    `root()` of a buffer and its destruction took one lock of the whole process for the buffer's
+    control block; each thread now keeps up to 64 free ones (4 KiB). Create, write two fields and
+    destroy: four threads about 1,500 to 100 ns per buffer, one thread 783 to 649 instructions. The
+    pool no longer allocates under that lock, so an allocation handler may use buffers itself (it could
+    hang). `test_control_blocks`.
   - Trusted receivers (`from_server`, `server_peer` with `admit`) raise a destination's maximum that
     the sender outgrew, up to the format limit, instead of refusing; full check and `from_client`
     still refuse. `XReceiver::prepare()` and `commit()` do the same; `prepare` takes the check as a
@@ -196,7 +202,8 @@ of this file and in the pull requests.
     `std::vector<char>`, `std::vector<std::uint8_t>`, `std::string_view`, `{pointer, size}` and
     `{first, last}` included. An argument that converts only to `std::string` (a
     `std::reference_wrapper<std::string>`, a `std::filesystem::path`) no longer compiles: pass the
-    string. `test_receive_arguments`.
+    string. Nor does `view({char*, size})`, which gave a view of a temporary string that was already
+    gone: pass a `std::string_view`. `test_receive_arguments`.
   - The message of a failed receive starts with the function that was called:
     `XReceiver::reload<T, full>()`, `XReceiver::commit<T>()`, `XBuffer<T>::load()`; with the full check
     it used to name `reload_verified<T>()` and the other low-level functions. `read(f)` and
