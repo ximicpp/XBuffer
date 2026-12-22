@@ -42,7 +42,7 @@ of this file and in the pull requests.
     (inside `edit()`, or from `plain_root()`) grow the payload up to the end of its storage, where
     they used to fail as soon as the current size was used up. `XGrowPolicy::Explicit` keeps the old
     rule for programs that ask for it (the enumerators have new values; nothing on the wire does).
-    Proxies are as before. USER_GUIDE section 3, "Storage limits and references".
+    Proxies are as before. USER_GUIDE section 3.
   - An `edit()` or `build()` scope on a movable slot (the default `create(n)`) grows past the slot, up to
     the maximum, without moving a byte while it runs: later blocks go into addresses after the slot,
     and the end of the scope copies the content once into storage that holds it. Such an operation used

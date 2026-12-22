@@ -372,6 +372,24 @@ def main():
     expect("a prepare row without its reload row fails",
            rc == 1 and any("inplace.trusted.unit.prepare" in x for x in out["failures"]))
 
+    # Rows of a buffer that grew in a scope: each grown row equals its fresh row in the head.
+    def scope_tree(grown, **rows):
+        t = tree()
+        t["scope"] = dict({"edit.fresh": 500, "edit.grown": grown}, **rows)
+        t["scope_status"] = "ok"
+        return t
+
+    rc, out = run_case(scope_tree(500), base_tree=scope_tree(1780))
+    expect("a grown row at its fresh row's cost passes",
+           rc == 0 and any("scope.edit.grown equals" in x for x in out.get("notes", [])))
+    rc, out = run_case(scope_tree(501))
+    expect("a grown row one Ir above its fresh row fails",
+           rc == 1 and any("scope.edit.grown" in x for x in out["failures"]))
+    t_head = scope_tree(500); del t_head["scope"]["edit.fresh"]
+    rc, out = run_case(t_head)
+    expect("a grown row without its fresh row fails",
+           rc == 1 and any("scope.edit.grown" in x for x in out["failures"]))
+
     # --cache-sim: misses per phase, head/base; warnings only, never a failure, the Ir verdict and rc unchanged.
     ev = pg.cache_events("version: 1\nevents: Ir Dr Dw I1mr D1mr D1mw ILmr DLmr DLmw\n", "100 40 20 3 7 5 2 1 4")
     expect("cache_events maps the collected counts to the event names",

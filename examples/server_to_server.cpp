@@ -33,9 +33,7 @@ namespace {
 
 constexpr std::size_t kPlayerLimit = 256 << 10;
 
-MaximumCapacity player_cap() {
-    return maximum_capacity(kPlayerLimit).with_growth(XGrowPolicy::Automatic);
-}
+MaximumCapacity player_cap() { return maximum_capacity(kPlayerLimit); }
 
 struct ZoneServer {
     const char* name;
@@ -85,23 +83,21 @@ int main() {
         p.name() = "Alice";
         for (std::uint32_t item : {7u, 8u, 9u}) p.items().push_back(item);
     }
-    a.player.edit([](PlayerState& p) { p.quests.emplace(100u, 3); }, 256);
+    a.player.edit([](PlayerState& p) { p.quests.emplace(100u, 3); });
 
     // A -> B.
     ZoneServer b{"zone B"};
     if (!a.connect(b) || !b.admit(a.leave())) return 1;
 
     // B plays: scalars through the proxy, a batch of allocating changes in
-    // one pin scope (expected_growth reserves room so it cannot fail midway).
+    // one pin scope, where the buffer grows as they need, up to its limit.
     b.player.root().gold() += 250;
-    const bool ok = b.player.edit(
-        [](PlayerState& p) {
-            p.level += 1;
-            for (std::uint32_t item = 20; item < 40; ++item) p.items.push_back(item);
-            p.quests[100u] = 4;
-            p.quests.emplace(101u, 1);
-        },
-        1024);
+    const bool ok = b.player.edit([](PlayerState& p) {
+        p.level += 1;
+        for (std::uint32_t item = 20; item < 40; ++item) p.items.push_back(item);
+        p.quests[100u] = 4;
+        p.quests.emplace(101u, 1);
+    });
     if (!ok || !b.player.ok()) {
         std::printf("zone B: change failed: %s\n", to_string(b.player.error()));
         return 1;
