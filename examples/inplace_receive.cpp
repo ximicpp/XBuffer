@@ -27,9 +27,7 @@ namespace {
 
 constexpr std::size_t kPlayerLimit = 256 << 10;
 
-MaximumCapacity player_cap() {
-    return maximum_capacity(kPlayerLimit).with_growth(XGrowPolicy::Automatic);
-}
+MaximumCapacity player_cap() { return maximum_capacity(kPlayerLimit); }
 
 // A stream socket: the bytes arrive in pieces, whatever the message sizes.
 class Stream {

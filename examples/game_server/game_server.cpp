@@ -62,6 +62,7 @@ using game::Building;
 using game::CommandKind;
 
 // ---- Limits: every buffer and every receiver has one ------------------------
+// Buffers grow up to theirs on demand, through proxies and inside edit().
 
 constexpr std::size_t kPlayerLimit = 256 << 10;
 constexpr std::size_t kCityLimit = 64 << 10;
@@ -70,12 +71,6 @@ constexpr std::size_t kConfigLimit = 64 << 10;
 constexpr std::size_t kCommandLimit = 4096;  // a command is small: the gateway drops larger frames
 constexpr std::size_t kMaxAllianceMembers = 50;
 constexpr int kShards = 4;
-
-// Server-side buffers grow on demand below their limit, so an in-place
-// change never runs out of room.
-MaximumCapacity grow_to(std::size_t bytes) {
-    return maximum_capacity(bytes).with_growth(XGrowPolicy::Automatic);
-}
 
 std::mutex g_log_mutex;
 
@@ -242,17 +237,15 @@ public:
             p.food() = 500;
             p.name() = std::string(name);
         }
-        e.player.edit(
-            [](game::Player& p) {
-                for (std::uint32_t hero = 1; hero <= 3; ++hero) {
-                    game::Hero& h = p.heroes.emplace_back();
-                    h.id = hero;
-                    h.level = 1;
-                    h.star = 1;
-                }
-                p.items.emplace(100u, std::int64_t{5});  // starter items
-            },
-            256);
+        e.player.edit([](game::Player& p) {
+            for (std::uint32_t hero = 1; hero <= 3; ++hero) {
+                game::Hero& h = p.heroes.emplace_back();
+                h.id = hero;
+                h.level = 1;
+                h.star = 1;
+            }
+            p.items.emplace(100u, std::int64_t{5});  // starter items
+        });
         {
             auto c = e.city.root();
             c.city_id() = city_id;
@@ -264,13 +257,13 @@ public:
         e.city.edit([](game::City& c) {
             c.buildings.emplace(std::uint32_t(Building::town_hall), 1);
             c.buildings.emplace(std::uint32_t(Building::farm), 1);
-        }, 64);
+        });
         save(e);
         log("shard %d: created player %llu \"%s\" with city %llu\n", id_, ull(player_id), name, ull(city_id));
     }
 
     void create_alliance(std::uint64_t alliance_id, std::uint64_t leader_id, const char* name) {
-        auto a = XBuffer<game::Alliance>::create(1024, grow_to(kAllianceLimit));
+        auto a = XBuffer<game::Alliance>::create(1024, maximum_capacity(kAllianceLimit));
         {
             auto r = a.root();
             r.alliance_id() = alliance_id;
@@ -278,7 +271,7 @@ public:
             r.name() = std::string(name);
             r.notice() = std::string("Welcome!");
         }
-        a.edit([&](game::Alliance& al) { al.members.push_back(leader_id); }, 64);
+        a.edit([&](game::Alliance& al) { al.members.push_back(leader_id); });
         a.save_verified_into(out_);
         cluster_.storage.put(key("alliance", alliance_id), out_);
         alliances_.insert_or_assign(alliance_id, std::move(a));
@@ -412,8 +405,8 @@ private:
     };
 
     static OwnedPlayer make_owned() {
-        return OwnedPlayer{XBuffer<game::Player>::create(1024, grow_to(kPlayerLimit)),
-                           XBuffer<game::City>::create(512, grow_to(kCityLimit)), {}, {}, nullptr, false};
+        return OwnedPlayer{XBuffer<game::Player>::create(1024, maximum_capacity(kPlayerLimit)),
+                           XBuffer<game::City>::create(512, maximum_capacity(kCityLimit)), {}, {}, nullptr, false};
     }
 
     OwnedPlayer* find(std::uint64_t player_id) {
@@ -481,12 +474,10 @@ private:
         const std::int64_t gold = e.player.read([](const game::Player& p) { return p.gold; });
         if (gold < cost) return refuse(e, "not enough gold");
         e.player.root().gold() -= cost;
-        e.city.edit(
-            [&](game::City& c) {
-                c.buildings[building] = level + 1;
-                if (Building(building) == Building::town_hall) c.level = level + 1;
-            },
-            64);
+        e.city.edit([&](game::City& c) {
+            c.buildings[building] = level + 1;
+            if (Building(building) == Building::town_hall) c.level = level + 1;
+        });
         e.dirty = true;
         return true;
     }
@@ -495,7 +486,7 @@ private:
         if (name.empty() || name.size() > 16) return refuse(e, "name length");
         for (char ch : name)
             if (ch < 0x20 || ch > 0x7E) return refuse(e, "name characters");
-        e.player.edit([&](game::Player& p) { p.name.assign(name); }, 64);
+        e.player.edit([&](game::Player& p) { p.name.assign(name); });
         e.dirty = true;
         return true;
     }
@@ -543,9 +534,9 @@ private:
     std::unordered_map<std::uint64_t, OwnedPlayer> players_;
     std::unordered_map<std::uint64_t, XBuffer<game::Alliance>> alliances_;
     std::unordered_set<std::uint64_t> dirty_alliances_;
-    XBuffer<game::ConfigTable> config_ = XBuffer<game::ConfigTable>::create(512, grow_to(kConfigLimit));
+    XBuffer<game::ConfigTable> config_ = XBuffer<game::ConfigTable>::create(512, maximum_capacity(kConfigLimit));
     bool config_ok_ = false;
-    XReceiver<XLink::server_peer> peer_rx_{grow_to(kAllianceLimit)};           // storage, other shards
+    XReceiver<XLink::server_peer> peer_rx_{maximum_capacity(kAllianceLimit)};   // storage, other shards
     XReceiver<XLink::from_client> client_rx_{maximum_capacity(kCommandLimit)};  // client commands
     std::string out_;  // reused for every save and delta
 };
@@ -685,7 +676,7 @@ void Shard::add_member(std::uint64_t alliance_id, std::uint64_t player_id) {
             return true;
         });
         if (admitted) {
-            alliance.edit([&](game::Alliance& a) { a.members.push_back(player_id); }, 64);
+            alliance.edit([&](game::Alliance& a) { a.members.push_back(player_id); });
             dirty_alliances_.insert(alliance_id);
         }
     }
@@ -806,28 +797,26 @@ private:
 // ---- Offline tools: the configuration table and a save of the last release -----
 
 std::string build_config() {
-    auto t = XBuffer<game::ConfigTable>::create(512, grow_to(kConfigLimit));
+    auto t = XBuffer<game::ConfigTable>::create(512, maximum_capacity(kConfigLimit));
     t.root().version() = 7;
-    t.edit(
-        [](game::ConfigTable& c) {
-            auto add = [&](Building b, std::int32_t max_level, std::int64_t gold) {
-                game::BuildingConfig& e = c.buildings.emplace_back();
-                e.building = std::uint32_t(b);
-                e.max_level = max_level;
-                e.gold_per_level = gold;
-            };
-            add(Building::town_hall, 25, 200);
-            add(Building::farm, 20, 100);
-            add(Building::barracks, 20, 150);
-        },
-        256);
+    t.edit([](game::ConfigTable& c) {
+        auto add = [&](Building b, std::int32_t max_level, std::int64_t gold) {
+            game::BuildingConfig& e = c.buildings.emplace_back();
+            e.building = std::uint32_t(b);
+            e.max_level = max_level;
+            e.gold_per_level = gold;
+        };
+        add(Building::town_hall, 25, 200);
+        add(Building::farm, 20, 100);
+        add(Building::barracks, 20, 150);
+    });
     return t.save_compact();
 }
 
 // What the previous release (game_v1) wrote for a player who has not logged
 // in since: v2 servers load it as it is, vip_level reads 0.
 void write_v1_save(KvStore& kv, std::uint64_t player_id, std::uint64_t city_id) {
-    auto p = XBuffer<game_v1::Player>::create(1024, grow_to(kPlayerLimit));
+    auto p = XBuffer<game_v1::Player>::create(1024, maximum_capacity(kPlayerLimit));
     {
         auto r = p.root();
         r.player_id() = player_id;
@@ -837,10 +826,10 @@ void write_v1_save(KvStore& kv, std::uint64_t player_id, std::uint64_t city_id) 
         r.food() = 800;
         r.name() = std::string("Carol");
     }
-    p.edit([](game_v1::Player& v) { v.heroes.emplace_back().id = 1; }, 64);
+    p.edit([](game_v1::Player& v) { v.heroes.emplace_back().id = 1; });
     kv.put(key("player", player_id), p.save_verified());
 
-    auto c = XBuffer<game::City>::create(512, grow_to(kCityLimit));
+    auto c = XBuffer<game::City>::create(512, maximum_capacity(kCityLimit));
     {
         auto r = c.root();
         r.city_id() = city_id;
@@ -852,7 +841,7 @@ void write_v1_save(KvStore& kv, std::uint64_t player_id, std::uint64_t city_id) 
     c.edit([](game::City& v) {
         v.buildings.emplace(std::uint32_t(Building::town_hall), 3);
         v.buildings.emplace(std::uint32_t(Building::farm), 4);
-    }, 64);
+    });
     kv.put(key("city", city_id), c.save_verified());
 }
 
@@ -991,7 +980,7 @@ int main() {
 
     log("\n== GM: inspect saves straight from storage ==\n");
     {
-        XReceiver<XLink::server_peer> rx(grow_to(kPlayerLimit));
+        XReceiver<XLink::server_peer> rx(maximum_capacity(kPlayerLimit));
         auto alice_save = rx.load<game::Player>(*cluster.storage.get(key("player", alice)));
         auto carol_save = rx.load<game::Player>(*cluster.storage.get(key("player", carol)));
         // A tool of the previous release still reads the new saves.

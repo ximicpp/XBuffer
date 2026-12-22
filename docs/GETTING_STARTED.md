@@ -132,8 +132,11 @@ if (XStatus s = rx.reload(held, wire); !s) ask_for_whole_state();
 held.read([](const WorldView& v) { draw(v); });       // read plain members in place
 ```
 
-- The server modifies data: scattered fields through the `root()` proxy (still valid after the buffer
-  moves), loops and bulk changes with `edit()` (plain references while pinned, as fast as a plain struct).
+- The server modifies data with one rule for references: inside `edit()` or `read()` use the plain
+  references the scope gives (loops and bulk changes, as fast as a plain struct); outside use the
+  `root()` proxy (scattered fields), which stays valid when the buffer moves. Growth is automatic in
+  both, up to `maximum_capacity`: nothing has to be sized or estimated in advance
+  ([user guide section 3](USER_GUIDE.md#3-building-and-modifying)).
 - Sending: `save_verified_into` reuses the same string and stops allocating once it is large enough.
   A program that sends the bytes at once can skip the copy with `borrow_wire`
   ([USER_GUIDE.md](USER_GUIDE.md) section 4.6).
@@ -213,7 +216,8 @@ player.save_verified_into(out);
 ```
 
 - `server_peer` is only for servers you control, never for client data.
-- Buffers that grow in place use `XGrowPolicy::Automatic` and an explicit `maximum_capacity`.
+- Give every buffer an explicit `maximum_capacity`. A limit costs no memory: the storage follows the
+  content.
 - After allocating bulk changes in `edit()`, check `ok()`: reaching `maximum_capacity` stops the
   changes midway. Take plain references inside `edit()`, not before it: its end may move the content.
 - When your transport can write to an address you give it, `rx.prepare(player, size)` gives the held
@@ -255,7 +259,8 @@ player.save_verified_into(out);
 | Set `maximum_capacity` on every buffer and receiver; reject overlong messages by length first | Receive without a limit (even a single valid wire can fill memory) |
 | `reload` into a long-lived buffer again and again, `save_verified_into` the same send string again and again | `load` a new buffer for every message on hot paths |
 | Receive a message you will keep straight into its held buffer: `prepare`, `recv`, `commit` | Let an async read still write after `commit` |
-| Use the `root()` proxy for scattered fields and `edit()` / `read()` for loops and bulk changes | Hold `plain_root()` references long-term (they dangle when the buffer moves) |
+| Inside `edit()` / `read()` use plain references (loops, bulk changes); outside use the `root()` proxy (scattered fields) | Keep a plain reference past its scope, or hold `plain_root()` references (they dangle when the buffer moves) |
+| Let buffers grow by themselves and check `ok()` after a batch | Estimate how many bytes a change will need |
 | Once the peer has a copy, send deltas or shared deltas; send whole state only on join and reconnect | Send the whole state to every client every tick |
 | Use `view` read-only for client uplink and check content against the server's state | Treat structural checks as content checks |
 | Keeping or forwarding client data: full-tier `reload`, and `save_compact` before forwarding | `save_verified` received client data and pass it on unchanged |
