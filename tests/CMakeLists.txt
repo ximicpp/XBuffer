@@ -231,6 +231,7 @@ set(REFLECTION_TESTS
     test_shift_relocate
     test_append_grow
     test_staged_insert
+    test_element_order
     test_assign_sorted
     test_first_block
     test_subtree_copy
@@ -250,10 +251,12 @@ set(REFLECTION_TESTS
     test_received_mutation
     test_received_fuzz
     test_write_arguments
+    test_hash_map
     test_proxy_fuzz
     test_proxy_touch
     test_transact
     test_proxy_limit
+    test_compact_limit
     test_storage_by_content
     test_ordinary_records
     test_schema_describe
@@ -313,6 +316,8 @@ set(REFLECTION_TESTS
 foreach(test_name ${REFLECTION_TESTS})
     add_xbuffer_test(${test_name} reflection)
 endforeach()
+# A file that includes only xbuffer_buffer.hpp compiles.
+target_sources(test_element_order PRIVATE header_buffer_alone.cpp)
 
 # Delta sync and the publisher on a big-endian host (XBUFFER_PORTABLE=1): the
 # entries that are not templates refuse there (every host builds this one),
@@ -430,6 +435,7 @@ set(EVOLUTION_TESTS
     test_schema_family_xs  # add-only versions: shared deltas in the first version's numbering (every build)
     test_schema_handshake
     test_schema_snapshot   # a frozen snapshot used by a client (every build)
+    test_schema_fingerprints  # the fingerprint of every kind of field, as 2.1.1 wrote it (every build)
 )
 foreach(test_name ${EVOLUTION_TESTS})
     add_xbuffer_test(${test_name} "reflection;evolution")
@@ -674,6 +680,7 @@ set(NO_EXCEPTIONS_TESTS
     test_save_compact
     test_schema_pin
     test_shift_relocate
+    test_element_order
     test_stability_contract
     test_string_append
     test_type_safety
@@ -720,10 +727,12 @@ set(NO_EXCEPTIONS_TESTS
     test_received_mutation
     test_received_fuzz
     test_write_arguments
+    test_hash_map
     test_proxy_fuzz
     test_proxy_touch
     test_transact
     test_proxy_limit
+    test_compact_limit
     test_storage_by_content
     test_engine_macros
     test_xoptional
@@ -784,6 +793,7 @@ set(HARDENED_TESTS
     test_proxy_touch
     test_transact
     test_proxy_limit
+    test_compact_limit
     test_storage_by_content
     test_pin_scope_emit
     test_pin_quarantine

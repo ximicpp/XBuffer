@@ -1482,6 +1482,7 @@ namespace xbuffer {
     // these.
     template<class T> struct StableEraseOrdinaryMembers : std::false_type {};
     template<std::size_t N> struct StableEraseOrdinaryMembers<XSpare<N>> : std::true_type {};
+    template<class E, std::size_t N> struct StableEraseOrdinaryMembers<std::array<E, N>> : std::true_type {};
     template<class T> struct StableEraseOrdinaryMembers<XOptional<T>> : std::true_type {};
     template<class... Ts> struct StableEraseOrdinaryMembers<XVariant<Ts...>> : std::true_type {};
 
@@ -1716,7 +1717,9 @@ namespace xbuffer {
         // Vectors of at least 8 elements (not strings) keep size / slack_div + 1
         // zeroed spare elements, so an editing receiver does not relocate on the
         // first insert. 0: capacity == size, byte-identical to member-by-member
-        // compaction plus save_verified (stored or read-only receivers).
+        // compaction plus save_verified (stored or read-only receivers). A wire
+        // that only the spare elements take past the buffer's maximum_capacity()
+        // is written without them: a receiver with the same maximum takes it.
         std::uint32_t slack_div = 8;
     };
 

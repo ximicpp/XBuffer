@@ -635,7 +635,7 @@ void maximum() {
             }
             check(b.get_size() <= limit && b.maximum_capacity() == limit, "the maximum counts the image");
             const auto wire = b.save_verified();
-            auto loaded = xo::XBuffer<Doc>::load(wire);
+            auto loaded = xo::XBuffer<Doc>::load(wire, xo::maximum_capacity(limit));   // (it bounds save_compact's slack)
             check(loaded.save_compact() == b.save_compact(), "the image at the maximum");
             if (ok) check(model_of(loaded.plain_root()) == m, "content below the maximum");
         }
