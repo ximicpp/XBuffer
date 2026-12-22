@@ -1,5 +1,10 @@
 # Variable-length field growth
 
+[G16 small-owner results](G16_MEDIUM.md) compares cold activation,
+retained populations, cache saturation and the final string append paths.
+[The preceding study](G16_APPEND.md) covers aliasing, control pool
+alternatives and separating proxy checks from growth.
+
 [G16 function placement](G16_PLACEMENT.md) isolates the exception-enabled
 regression above the spare budget and tests the revised acquisition path.
 

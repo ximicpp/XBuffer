@@ -9,6 +9,7 @@ import sys
 from review_stable import MODES, PADS, pin
 
 HERE = Path(__file__).resolve().parent
+LENGTHS = (1, 4, 8, 10, 15, 16, 17, 24, 31, 32, 33, 63)
 
 
 def build(out, tag, headers, mode):
@@ -57,18 +58,19 @@ def measure(out, headers):
             f.flush()
 
 
-def summarize(path, rounds=512):
+def summarize(path, rounds=512, lengths=LENGTHS):
     data = {}
+    mixed = sum(lengths[i * 7 % len(lengths)] for i in range(128))
     with path.open(newline="") as f:
         for turn, pad, tag, mode, proxy, reserve, length, size, steps, ns in list(csv.reader(f))[1:]:
             key = (mode, int(proxy), int(reserve), int(length))
             assert int(steps) == rounds * 128 and int(ns) > 0
-            assert int(size) == (int(length) * 128 if int(length) else 2704)
+            assert int(size) == (int(length) * 128 if int(length) else mixed)
             pairs = data.setdefault(key, {}).setdefault(tag, {})
             sample = (int(turn), int(pad))
             assert sample not in pairs
             pairs[sample] = int(ns) / int(steps)
-    assert len(data) == 104
+    assert set(data) == {(m, p, r, n) for m in MODES for p in (0, 1) for r in (0, 1) for n in (*lengths, 0)}
     out = ["mode proxy reserve length tag prior_ns current_ns paired_pct wins pairs".split()]
     for key, runs in sorted(data.items()):
         assert len(runs) >= 2

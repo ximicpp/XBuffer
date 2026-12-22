@@ -61,7 +61,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--batches", type=int, default=1024, choices=(1024, 2048))
+    parser.add_argument("--batches", type=int, default=1024, choices=(1024, 2048, 4096))
     parser.add_argument("--cpu", type=int, default=6)
     args = parser.parse_args()
     if not __debug__:

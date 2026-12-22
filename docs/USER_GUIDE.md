@@ -405,6 +405,12 @@ For repeated waves, `owners.clear()` destroys every buffer and invalidates
 its handles while keeping the array capacity for the next wave. Release
 the vector itself when that host memory is no longer worth retaining.
 
+If the population persists between messages, `owner.reset()` constructs
+a fresh root in the same buffer and returns its new proxy. Discard every
+old handle first. This keeps all live mappings, even above the idle cache
+budget. For a burst followed by a much smaller population, destroy the
+excess owners. See [the time and memory comparison](../bench/varlen/G16_MEDIUM.md#repeated-messages).
+
 On 64-bit Windows with 4 KiB pages and thread caching, the Stable allocator
 can share a 4 MiB reservation among independent owners. Their addresses
 remain fixed and each header and payload belongs to one owner.
