@@ -321,14 +321,14 @@ clearing. A larger request gets the space it needs. No extra page or slot is
 requested for headroom. The logical size (`get_size()`) includes that headroom.
 The message excludes it. The hard limit, initial size, slot selection and
 explicit growth hints keep their existing rules. See the
-[VM growth measurements](../bench/varlen/VM_GROWTH.md).
+VM growth measurements in `bench/varlen/VM_GROWTH.md` of the repository.
 
 An assignment that needs a larger string block requests the new length plus the final
 zero, rounded up to eight bytes. An append can request twice the old character capacity.
 A smaller final text alone does not guarantee that an append fits. For a single block
 at the arena tail the proxy can charge only the added bytes. A live block followed by
 another allocation may require room for a complete replacement. Deep copies and other
-multi-block operations use conservative estimates. See the [growth benchmark](../bench/varlen/README.md).
+multi-block operations use conservative estimates. See the growth benchmark in `bench/varlen/README.md` of the repository.
 
 When a hard limit matters, use the typed buffer's `append_fit` or `assign_fit`
 with an `XString` proxy from that buffer. Use them for the write itself, before
@@ -350,7 +350,7 @@ a temporary image and is disabled in a pin scope, on a delta replica or
 with `stable(maximum)`.
 Use a transaction for all-or-nothing changes to several fields. On
 `stable(maximum)`, ordinary and fit writes use the same local growth rules. See the
-[capacity and timing comparisons](../bench/varlen/FIT.md).
+capacity and timing comparisons in `bench/varlen/FIT.md` of the repository.
 
 ### Fixed address with automatic growth (experimental)
 
@@ -378,8 +378,8 @@ neighbouring free blocks and extend a string or vector into a free block
 on its right. A string append can skip a small reallocation when there is
 plenty of committed room, then reduce spare capacity as the arena fills.
 For skewed input with a predictable hot string, reserve that field in
-`edit` before populating its neighbours. See the [measurements and limits
-of local reuse](../bench/varlen/FRAGMENTATION.md). A reallocation
+`edit` before populating its neighbours. See the measurements and limits
+of local reuse in `bench/varlen/FRAGMENTATION.md` of the repository. A reallocation
 invalidates references, iterators and views into that container, including elements of nested records. Treat
 string views as expired after mutation of their own string even when the
 character address happens to match. Reacquire plain references after
@@ -394,7 +394,7 @@ return. `trim_stable_cache()` releases the current thread's idle mapping.
 `stable_cache_stats()` reports its budgets in use and cumulative hits
 and misses. Disable with `XBUFFER_THREAD_CACHES=0` or supply an explicit
 pool to share mappings across threads. See the
-[design, performance and lifetime tests](../bench/varlen/STABLE.md).
+design, performance and lifetime tests in `bench/varlen/STABLE.md` of the repository.
 
 ### Storage limits and references
 
