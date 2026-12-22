@@ -33,7 +33,8 @@ namespace detail {
     template<class T>
     XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::rebuild_free_table_v(T& root, XBufferCore& source) {
         std::vector<XBufferCore::WireHole> holes;
-        XBUFFER_VTRY(verify_loaded_image(root, source, default_memory_resource(), nullptr, "", &holes));
+        XBUFFER_VTRY(verify_structural_wire_graph(root, source, default_memory_resource(),
+                                                  nullptr, 0, false, &holes));
         return source.replace_free_blocks_v(holes);
     }
 
@@ -1841,6 +1842,6 @@ namespace detail {
         ::xbuffer::XBufferCore&, std::string&);                                                                       \
     Prefix template ::xbuffer::detail::vstatus ::xbuffer::detail::verify_loaded_image<__VA_ARGS__>(                   \
         const __VA_ARGS__&, ::xbuffer::XBufferCore&, ::xbuffer::XMemoryResource*,                                     \
-        ::xbuffer::detail::WireValidationScratch*, const char*, std::vector<::xbuffer::XBufferCore::WireHole>*);
+        ::xbuffer::detail::WireValidationScratch*, const char*);
 #define XBUFFER_EXTERN_TYPE(...) XBUFFER_DETAIL_TYPE_FUNCTIONS(extern, __VA_ARGS__)
 #define XBUFFER_INSTANTIATE_TYPE(...) XBUFFER_DETAIL_TYPE_FUNCTIONS(, __VA_ARGS__)

@@ -272,7 +272,9 @@ void recomputed_runs() {
                 std::fill_n((f ? dead : live).begin() + std::ptrdiff_t(b), n, char(1));
             }
             Ranges runs, truth;
-            wd::for_each_unowned_run(ctx, [&](std::size_t b, std::size_t e) { runs.emplace_back(b, e); });
+            std::vector<xo::XBufferCore::WireHole> holes;
+            wd::collect_unowned_runs(ctx, holes);
+            for (const auto& h : holes) runs.emplace_back(h.offset, std::size_t(h.offset) + h.bytes);
             for (std::size_t x = 0; x < extent;) {
                 if (live[x]) { ++x; continue; }
                 const auto start = x;

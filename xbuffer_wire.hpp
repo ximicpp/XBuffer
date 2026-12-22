@@ -1188,18 +1188,12 @@ namespace xbuffer {
         // The graph walk of an image loaded with its in-band free state: the
         // directory and its stacks are checked and tile the image with the
         // live blocks (load_verified, reload_verified, a delta key).
-        // With `recomputed` the image's free state is not read: the free regions
-        // are written there instead (an incomplete free state).
         template <typename T>
         vstatus verify_loaded_image(const T& root, XBufferCore& xbuf, XMemoryResource* upstream,
-                                    WireValidationScratch* retained, const char* who,
-                                    std::vector<XBufferCore::WireHole>* recomputed = nullptr) {
+                                    WireValidationScratch* retained, const char* who) {
             return verify_structural_wire_graph_with(root, xbuf, upstream,
-                [&](WireValidationContext& ctx) -> vstatus {
-                    if (recomputed) [[unlikely]] return vok();
-                    XBUFFER_VTRY(register_inband_free_regions(xbuf, ctx, who));
-                    return require_exact_coverage(ctx);
-                }, false, recomputed, retained);
+                [&](WireValidationContext& ctx) -> vstatus { return register_inband_free_regions(xbuf, ctx, who); },
+                true, nullptr, retained);
         }
 
         // register_free(ctx) registers the free regions (after the live
