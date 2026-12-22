@@ -372,27 +372,33 @@ namespace xbuffer {
             return owner->allocate_block(block, alignof(char));
         }
 
-        // Only a tail, or in a Stable buffer a block next to reusable
-        // space, can grow in place. Any other block (most regrowths after a
-        // reload) is refused here, before the owner's out-of-line test:
-        // XBufferCore::try_expand_block refuses it too.
-        inline bool try_expand_dynamic_bytes(const allocator_ref& alloc_ref,
-                                             void* ptr, std::uint32_t old_bytes,
-                                             std::uint32_t new_bytes,
-                                             std::size_t alignment) {
-            const auto* arena = alloc_ref.segment;
-            if (!arena) return false;
-            const auto old = block_bytes_of(old_bytes), fresh = block_bytes_of(new_bytes);
-            if (reinterpret_cast<std::uintptr_t>(ptr) - reinterpret_cast<std::uintptr_t>(arena) + old != arena->used_end) {
-                if (fresh > old && fresh - old > arena->free_bytes) return false;
-                const auto* owner = XBufferCore::owner_from_arena_noexcept(arena);
-                if (!owner || owner->growth_policy() != XGrowPolicy::Stable) return false;
-            }
+        // The checks and the owner's expansion, for a block that may grow in
+        // place (see try_expand_dynamic_bytes).
+        inline bool try_expand_dynamic_in(const XArena* arena, void* ptr, std::uint32_t old_bytes,
+                                          std::uint32_t new_bytes, std::size_t alignment) {
             if (!ptr || old_bytes == 0 || new_bytes == 0 || alignment == 0 ||
                 (alignment & (alignment - 1)) != 0 || alignment > XBufferCore::MAX_PAYLOAD ||
                 reinterpret_cast<std::uintptr_t>(ptr) % alignment != 0 ||
                 new_bytes > XBufferCore::MAX_PAYLOAD - 8u) return false;
-            return XBufferCore::owner_from_arena(arena).try_expand_block(ptr, old, fresh);
+            return XBufferCore::owner_from_arena(arena).try_expand_block(
+                ptr, block_bytes_of(old_bytes), block_bytes_of(new_bytes));
+        }
+
+        // Only a tail, or in a Stable buffer a block next to reusable
+        // space, can grow in place. Any other block (most regrowths after a
+        // reload) is refused inline, in the caller: a load of the owner's
+        // policy, no call (XBufferCore::try_expand_block refuses it too).
+        XBUFFER_DETAIL_INLINE bool try_expand_dynamic_bytes(const allocator_ref& alloc_ref,
+                                                            void* ptr, std::uint32_t old_bytes,
+                                                            std::uint32_t new_bytes,
+                                                            std::size_t alignment) {
+            const auto* arena = alloc_ref.segment;
+            if (!arena) return false;
+            if (reinterpret_cast<std::uintptr_t>(ptr) - reinterpret_cast<std::uintptr_t>(arena) +
+                        block_bytes_of(old_bytes) != arena->used_end &&
+                XBufferCore::owner_from_arena_noexcept(arena)->growth_policy() != XGrowPolicy::Stable)
+                return false;
+            return try_expand_dynamic_in(arena, ptr, old_bytes, new_bytes, alignment);
         }
 
         inline void retire_dynamic_bytes(const allocator_ref& alloc_ref,
