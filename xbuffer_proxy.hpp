@@ -125,16 +125,16 @@ namespace proxy_detail {
             return !(ctl->version & 1u) && version >= ctl->birth && ctl->base;
         }
         bool live() const noexcept { return live_at(ctl, version); }
-        // Records a failure in the buffer (the first one stays).
-        static XBUFFER_DETAIL_NOINLINE void fail_at(detail::XCtl* ctl, std::uint64_t version, XErrc code) noexcept {
+        // Records a failure in the buffer (the first one stays), with its
+        // sentence (null: the code's).
+        static XBUFFER_DETAIL_NOINLINE void fail_at(detail::XCtl* ctl, std::uint64_t version, XErrc code,
+                                                    const char* text = nullptr) noexcept {
             if (!live_at(ctl, version)) {
                 if (!stale_of_live(ctl, version)) return;
                 code = XErrc::stale;
+                text = nullptr;
             }
-            if (ctl->sticky == XErrc::ok) {
-                ctl->sticky = code;
-                if (ctl->core) ctl->core->failure_recorded();
-            }
+            XBufferCore::record_in(*ctl, code, text);
         }
         // The proxy is of content its buffer has since replaced (reload,
         // reset, clone_into), and that buffer is still alive.
@@ -145,16 +145,11 @@ namespace proxy_detail {
         // for replaced content (so the dropped write is not silent);
         // nothing recorded when the buffer is gone.
         static XBUFFER_DETAIL_NOINLINE void miss_at(detail::XCtl* ctl, std::uint64_t version) noexcept {
-            XErrc code;
-            if (live_at(ctl, version)) code = XErrc::out_of_range;
-            else if (stale_of_live(ctl, version)) code = XErrc::stale;
-            else return;
-            if (ctl->sticky == XErrc::ok) {
-                ctl->sticky = code;
-                if (ctl->core) ctl->core->failure_recorded();
-            }
+            fail_at(ctl, version, XErrc::out_of_range);
         }
-        XBUFFER_DETAIL_INLINE void fail(XErrc code) const noexcept { fail_at(ctl, version, code); }
+        XBUFFER_DETAIL_INLINE void fail(XErrc code, const char* text = nullptr) const noexcept {
+            fail_at(ctl, version, code, text);
+        }
         // An out-of-line write's result: the anchor's version after it (a
         // resync may have moved it on) and whether it wrote.
         struct Wrote {
@@ -215,26 +210,29 @@ namespace proxy_detail {
                 }
             }
             version = ctl->version;
-            const XErrc code = run_guarded(op);
+            const XErrc code = run_guarded(op, false);
             if (code == XErrc::ok) [[likely]] return true;
-            return run_again(core, bytes, op, code);
+            return code == XErrc::out_of_storage && run_again(core, bytes, op);
         }
         // The operation failed (and changed nothing) with the room it asked
         // for. The free directory can have taken some of it: splitting a free
         // block may add an entry the directory has to grow for. It has grown
         // now, so the operation runs again, then with more room.
         template <class Op>
-        XBUFFER_DETAIL_COLD bool run_again(XBufferCore* core, std::size_t bytes, Op& op, XErrc code) noexcept {
-            for (int attempt = 0; attempt < 3 && code == XErrc::out_of_storage; ++attempt) {
-                if (attempt != 0) bytes *= 2u;
-                code = bytes > XBufferCore::MAX_PAYLOAD
+        XBUFFER_DETAIL_COLD bool run_again(XBufferCore* core, std::size_t bytes, Op& op) noexcept {
+            constexpr int attempts = 3;
+            for (int attempt = 1; attempt <= attempts; ++attempt) {
+                if (attempt != 1) bytes *= 2u;
+                const XErrc room = bytes > XBufferCore::MAX_PAYLOAD
                     ? XErrc::capacity_exceeded : core->make_proxy_room(static_cast<XBufferCore::size_type>(bytes));
-                if (code != XErrc::ok) break;
+                if (room != XErrc::ok) {
+                    fail(room);
+                    return false;
+                }
                 version = ctl->version;
-                code = run_guarded(op);
-                if (code == XErrc::ok) return true;
+                const XErrc code = run_guarded(op, attempt == attempts);
+                if (code != XErrc::out_of_storage) return code == XErrc::ok;
             }
-            fail(code);
             return false;
         }
 
@@ -268,23 +266,29 @@ namespace proxy_detail {
             return request.block == 0 ? XErrc::capacity_exceeded : core->relayout_for_growth(request);
         }
 
-        // Runs op(base): ok, or the code of its failure.
+        // Runs op(base): ok, or the code of its failure, recorded unless the
+        // caller runs op again (out_of_storage, not `last`).
         template <class Op>
-        XErrc run_guarded(Op& op) noexcept {
+        XErrc run_guarded(Op& op, bool last) noexcept {
+            const auto failed = [&](XErrc code, const char* text) {
+                if (last || code != XErrc::out_of_storage) fail(code, text);
+                return code;
+            };
 #if XBUFFER_NO_EXCEPTIONS
-            detail::SoftFailScope soft;
-            op(ctl->base);
-            return soft.code();
+            return detail::run_fail_soft([&] { op(ctl->base); }, failed);
 #else
+            // (run_fail_soft's two and a third in one block: GCC spends two
+            // instructions per call on a second one around it.)
             try {
                 op(ctl->base);
                 return XErrc::ok;
             } catch (const XException& e) {
-                return e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code();
+                const XErrc code = e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code();
+                return failed(code, e.what());
             } catch (const std::bad_alloc&) {
-                return XErrc::host_allocation_failed;
+                return failed(XErrc::host_allocation_failed, nullptr);
             } catch (...) {
-                return XErrc::unspecified;
+                return failed(XErrc::unspecified, nullptr);
             }
 #endif
         }
@@ -805,7 +809,7 @@ namespace proxy_detail {
 #else
             BatchExit exit{a.ctl};
 #endif
-            if (const XErrc e = detail::run_fail_soft([&] { f(*p); }); e != XErrc::ok) [[unlikely]] a.fail(e);
+            detail::run_fail_soft([&] { f(*p); }, [&](XErrc code, const char* text) { a.fail(code, text); });
             // f wrote through a plain reference: a touch log gets the whole
             // object and every block it reaches.
             if (hooked(a)) [[unlikely]] touch_value(a, *p);

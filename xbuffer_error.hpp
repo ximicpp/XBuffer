@@ -104,11 +104,52 @@ inline constexpr const char* arena_failure_message = "XBuffer arena allocation f
 // An allocation past the buffer's maximum_capacity, or a container, string
 // or block past the payload limit (XErrc::capacity_exceeded).
 inline constexpr const char* capacity_failure_message =
-    "XBuffer allocation exceeds maximum_capacity or the payload limit of 2 GiB - 8 bytes";
+    "XBuffer allocation exceeds maximum_capacity or the payload limit of 2 GiB - 8 bytes; "
+    "raise the maximum (set_maximum_capacity) or shed freed space (relayout)";
+// A string or container with content that is no part of a buffer (a local
+// record, XErrc::invalid_state).
+inline constexpr const char* unbound_failure_message =
+    "a container, or a string of more than 10 bytes, cannot hold content outside a buffer; "
+    "add the element first (auto& x = v.emplace_back()) and fill it there";
 // A maximum capacity (or a payload) above XBufferCore::MAX_PAYLOAD.
 inline constexpr const char* payload_limit_message =
     "XBuffer maximum capacity exceeds the payload limit of 2 GiB - 8 bytes "
     "(XBufferCore::MAX_PAYLOAD; offsets inside a payload are 32-bit)";
+
+// What a buffer's recorded failure means and what to do instead, for a
+// failure that came without a sentence of its own (error_message()).
+XBUFFER_DETAIL_COLD inline const char* failure_advice(XErrc code) noexcept {
+    switch (code) {
+        case XErrc::ok: return "";
+        case XErrc::capacity_exceeded: return capacity_failure_message;
+        case XErrc::out_of_storage:
+            return "the buffer's storage is full and may not grow here (XGrowPolicy::Explicit), or the system "
+                   "refused the memory; make room first: edit(f, expected_growth) or grow()";
+        case XErrc::borrowed:
+            return "the open pin scope (edit, read, build) has used up its storage, and the content may not move "
+                   "inside it; clear_error() and run the scope again (its end makes room), or use "
+                   "edit(f, expected_growth)";
+        case XErrc::stale:
+            return "a write through a proxy of content the buffer has replaced since (load, reset, clone_into, key "
+                   "delta); take a new proxy from root()";
+        case XErrc::out_of_range:
+            return "a write through a proxy that names no element; check the index against size() or the key with "
+                   "contains(), or add the element first";
+        case XErrc::invalid_argument:
+            return "the operation refuses its argument (a NaN key; assign_sorted() input that is not strictly "
+                   "ascending); correct the input";
+        case XErrc::invalid_state:
+            return "not possible in the buffer's present state; inside transact() write through its proxies, "
+                   "without edit(), build() or a change of storage";
+        case XErrc::no_root:
+            return "the buffer has no root of this type; create() or load() one, or start over with reset()";
+        case XErrc::host_allocation_failed:
+            return "the host allocator is out of memory; free some, clear_error() and run the operation again";
+        case XErrc::unspecified:
+            return "an exception that is not XBuffer's left the operation (a comparison or conversion of yours)";
+        default: return to_string(code);
+    }
+}
 } // namespace detail
 
 class XBadAlloc : public XException {
@@ -172,6 +213,9 @@ namespace detail {
 struct SoftFailState {
     int depth = 0;
     XErrc code = XErrc::ok;
+    // The last failure's sentence (null: its code's), and the region's depth.
+    const char* text = nullptr;
+    int text_depth = 0;
 #if XBUFFER_NO_EXCEPTIONS
     // The last growth's preflight: its container, and the capacity to take
     // instead of the doubled one, which passes the maximum (0: the doubled).
@@ -185,11 +229,16 @@ inline SoftFailState& soft_fail_state() noexcept {
     static thread_local SoftFailState state;
     return state;
 }
-// True (and `code` recorded) inside a fail-soft region.
-inline bool soft_fail(XErrc code) noexcept {
+// True (and `code` recorded, with `text`, a literal) inside a fail-soft
+// region.
+XBUFFER_DETAIL_COLD inline bool soft_fail(XErrc code, const char* text = nullptr) noexcept {
     auto& state = soft_fail_state();
     if (state.depth == 0) return false;
-    if (state.code == XErrc::ok) state.code = code;
+    if (state.code == XErrc::ok) {
+        state.code = code;
+        state.text = text;
+        state.text_depth = state.depth;
+    }
     return true;
 }
 inline bool soft_fail_active() noexcept { return soft_fail_state().depth != 0; }
@@ -219,6 +268,12 @@ public:
 private:
     XErrc saved_;
 };
+// The sentence of the failed region that closed just now (null: its code's;
+// also when a region inside it failed later).
+XBUFFER_DETAIL_COLD inline const char* closed_soft_fail_text() noexcept {
+    const auto& state = soft_fail_state();
+    return state.text_depth == state.depth + 1 ? state.text : nullptr;
+}
 } // namespace detail
 
 // expected-style result of a try_* entry: a value or an XError. Union storage
@@ -564,18 +619,24 @@ inline bool record_failure(XErrc code, std::string message) {
 // Inside a catch block: the error a try_* entry reports for the exception
 // in flight. Exceptions that are not std::exception propagate.
 XBUFFER_DETAIL_COLD inline XError current_exception_error() {
+    // No memory for the text: the code alone.
+    const auto error = [](XErrc code, const char* text) {
+        XError out{code, {}};
+        try { out.message = text; } catch (const std::bad_alloc&) {}
+        return out;
+    };
     try {
         throw;
     } catch (const XException& e) {
-        return {e.code(), e.what()};
+        return error(e.code(), e.what());
     } catch (const std::bad_alloc& e) {
-        return {XErrc::host_allocation_failed, e.what()};
+        return error(XErrc::host_allocation_failed, e.what());
     } catch (const std::invalid_argument& e) {
-        return {XErrc::invalid_argument, e.what()};
+        return error(XErrc::invalid_argument, e.what());
     } catch (const std::length_error& e) {
-        return {XErrc::length_error, e.what()};
+        return error(XErrc::length_error, e.what());
     } catch (const std::exception& e) {
-        return {XErrc::unspecified, e.what()};
+        return error(XErrc::unspecified, e.what());
     }
 }
 #endif
@@ -630,22 +691,34 @@ XBUFFER_DETAIL_INLINE XResult<T> try_v_emplace(Step&& step) {
     return out;
 }
 
+struct IgnoreFailure {
+    void operator()(XErrc, const char*) const noexcept {}
+};
 // Runs f in a fail-soft region (a pin scope): the code of a failed arena
 // allocation, or ok. With exceptions, an XException or std::bad_alloc that f
-// lets out is caught and turned into its code; others propagate.
-template <class F>
-XBUFFER_DETAIL_INLINE XErrc run_fail_soft(F&& f) {
+// lets out is caught and turned into its code; others propagate. A failure
+// goes to fail(code, text) after the region (text null: the code's sentence).
+template <class F, class Fail = IgnoreFailure>
+XBUFFER_DETAIL_INLINE XErrc run_fail_soft(F&& f, Fail&& fail = {}) {
 #if XBUFFER_NO_EXCEPTIONS
-    SoftFailScope soft;
-    f();
-    return soft.code();
+    XErrc code;
+    {
+        SoftFailScope soft;
+        f();
+        code = soft.code();
+    }
+    if (code != XErrc::ok) XBUFFER_DETAIL_UNLIKELY fail(code, closed_soft_fail_text());
+    return code;
 #else
     try {
         f();
         return XErrc::ok;
     } catch (const XException& e) {
-        return e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code();
+        const XErrc code = e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code();
+        fail(code, e.what());
+        return code;
     } catch (const std::bad_alloc&) {
+        fail(XErrc::host_allocation_failed, nullptr);
         return XErrc::host_allocation_failed;
     }
 #endif

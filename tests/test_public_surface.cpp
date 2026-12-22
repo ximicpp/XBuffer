@@ -101,6 +101,7 @@ static_assert(requires(B& b) {
 static_assert(requires(B& b) {
     { b.ok() } -> std::same_as<bool>;
     { b.error() } -> std::same_as<XErrc>;
+    { b.error_message() } -> std::same_as<const char*>;
     b.clear_error();
 });
 

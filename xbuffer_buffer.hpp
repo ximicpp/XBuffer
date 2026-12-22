@@ -516,9 +516,11 @@ namespace xbuffer {
                               "transact(): the content was replaced or moved inside f; its writes stay"};
             }
             if (const XErrc failed = this->error(); failed != XErrc::ok) [[unlikely]] {
+                std::string message = std::string("transact(): an operation inside f failed; rolled back: ") +
+                    this->error_message();
                 this->tx_rollback();
                 tx_free(&log);
-                return XError{failed, "transact(): an operation inside f failed; rolled back"};
+                return XError{failed, std::move(message)};
             }
             if (!keep) {
                 this->tx_rollback();
@@ -576,7 +578,8 @@ namespace xbuffer {
             }
 #if XBUFFER_NO_EXCEPTIONS
             PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
-            record_error(detail::run_fail_soft([&] { f(*entry.root); }));
+            detail::run_fail_soft([&] { f(*entry.root); },
+                                  [&](XErrc code, const char* text) { record_error(code, text); });
             XBUFFER_DETAIL_SCOPE_END(*this, "an edit() scope");
             return scope.close();
 #else
@@ -598,7 +601,7 @@ namespace xbuffer {
             try {
                 throw;
             } catch (const XException& e) {
-                record_error(e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code());
+                record_error(e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code(), e.what());
             } catch (const std::bad_alloc&) {
                 record_error(XErrc::host_allocation_failed);
             } catch (...) {
@@ -662,7 +665,8 @@ namespace xbuffer {
                 if (!entry.root) return build_again<T>(f);
             }
             PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
-            record_error(detail::run_fail_soft([&] { f(*entry.root); }));
+            detail::run_fail_soft([&] { f(*entry.root); },
+                                  [&](XErrc code, const char* text) { record_error(code, text); });
             XBUFFER_DETAIL_SCOPE_END(*this, "a build() scope");
             if (scope.close()) [[likely]] return true;
             return build_again<T>(f);
@@ -723,7 +727,8 @@ namespace xbuffer {
                 const ScopeEntry<T> entry = build_enter<T>(0);
                 if (!entry.root) continue;
                 PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
-                record_error(detail::run_fail_soft([&] { f(*entry.root); }));
+                detail::run_fail_soft([&] { f(*entry.root); },
+                                      [&](XErrc code, const char* text) { record_error(code, text); });
                 XBUFFER_DETAIL_SCOPE_END(*this, "a build() scope");
                 if (scope.close()) return true;
             }
@@ -1584,7 +1589,7 @@ namespace xbuffer {
                 if (!sm) XBUFFER_VFAIL(XException, XErrc::invalid_state, "clone(): buffer has no arena");
                 XBUFFER_VTRY(out.init_bytes_v(reinterpret_cast<const char*>(sm),
                                               static_cast<std::size_t>(sm->used_end), this->clone_capacity()));
-                out.copy_clone_state(*this);
+                XBUFFER_VTRY(out.copy_clone_state_v(*this));
                 return detail::vok();
             });
         }
@@ -2323,6 +2328,7 @@ namespace xbuffer {
         // ---- Errors -------------------------------------------------------
         using XUntypedBuffer::ok;
         using XUntypedBuffer::error;
+        using XUntypedBuffer::error_message;
         using XUntypedBuffer::clear_error;
 
         // ---- Send ---------------------------------------------------------

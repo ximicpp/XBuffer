@@ -153,22 +153,22 @@ namespace xbuffer::schema {
         template <class Field, member_hint H>
         struct member_type_check {
             static_assert(H != member_hint::pointer,
-                "XBuffer: the member named in fields<Record>::field_<member> above holds a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element holds a "
                 "pointer or smart pointer; an arena holds no addresses: store an index or id");
             static_assert(H != member_hint::string,
-                "XBuffer: the member named in fields<Record>::field_<member> above is a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
                 "std::string or std::string_view: use XString");
             static_assert(H != member_hint::sequence,
-                "XBuffer: the member named in fields<Record>::field_<member> above is a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
                 "std::vector or std::span; use XVector");
             static_assert(H != member_hint::map,
-                "XBuffer: the member named in fields<Record>::field_<member> above is a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
                 "std::map or std::unordered_map; use XMap (or XSet)");
             static_assert(H != member_hint::optional,
-                "XBuffer: the member named in fields<Record>::field_<member> above is a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
                 "std::optional; use xbuffer::XOptional<T>");
             static_assert(H != member_hint::variant,
-                "XBuffer: the member named in fields<Record>::field_<member> above is a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
                 "std::variant; use xbuffer::XVariant<...>");
             static constexpr bool value = H == member_hint::none;
         };
@@ -362,9 +362,19 @@ namespace xbuffer::schema {
         !is_described_v<T>;
 
     namespace describe_detail {
-        template <class T>
+        template <class T, bool = description<T>::described>
         struct of {
-            static_assert(description<T>::described,
+            using type = description<T>;
+        };
+        // Not a record: a std type or a pointer, also as a container's element
+        // (XVector<std::string>), is told what to use instead. <set> is not
+        // included for it; a set is a class with a key_type and no mapped_type.
+        template <class T>
+        struct of<T, false> : member_type_check<T, member_hint_v<T>> {
+            static constexpr bool is_set = !std::is_aggregate_v<T> && requires { typename T::key_type; } &&
+                                           !requires { typename T::mapped_type; };
+            static_assert(!is_set, "XBuffer: std::set and std::unordered_set cannot be in a buffer: use XSet");
+            static_assert(is_set || member_hint_v<T> != member_hint::none,
                 "XBuffer: this record has no field list. Add XBUFFER_RECORD(T, members...) "
                 "(or XBUFFER_RECORD_DERIVED) at global scope after its definition; "
                 "tools/describe_dump prints the line. See the instantiation context for T.");
