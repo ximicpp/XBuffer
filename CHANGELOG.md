@@ -74,6 +74,14 @@ of this file and in the pull requests.
     across a proxy operation can now dangle on VM storage below the maximum too, and a buffer above
     256 KiB that is not at its maximum gets a pause for one copy of its whole content, once per as
     many freed bytes. USER_GUIDE sections 3.4 and 4.4, `test_layout_before_growth`.
+  - `XVector` gains `sort(comp, projection)` (stable), `swap(i, j)`, `reverse()` and `rotate(n)`, and
+    `xbuffer::swap(a, b)` trades two strings, containers or records of one buffer. They move the
+    elements' bytes and allocate nothing in the buffer. `std::sort` and `std::swap` hold an element
+    outside the buffer and fail at run time when it owns a string or container. USER_GUIDE section 3,
+    "Sorting and swapping elements".
+  - No-exception builds: after the first failure of an `edit()` scope, assigning a string or container
+    from another one has no effect. It used to replace live contents with a source that the failure
+    had left empty, for example in a hand-written swap. USER_GUIDE section 6.2.
   - Slot chunks come from ranges of addresses reserved in one piece (2 GiB on 64-bit hosts, 128 MiB on
     iOS, 64 MiB on 32-bit hosts) instead of one mapping each: the same memory, fewer mappings, a larger
     virtual size. `XSlotStorageStats` gains `ranges` and `range_bytes`. DEPLOYMENT.md section 5.

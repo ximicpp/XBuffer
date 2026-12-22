@@ -115,6 +115,12 @@ void common_failures() {
         need(moving.edit([&](ErrRoot& r) { r.ints.reserve(past / sizeof(std::int32_t)); }),
              "the refused scope again", moving.error_message());
     }
+    {   // Two buffers.
+        auto a = Buffer::create();
+        auto b = Buffer::create();
+        need(!a.edit([&](ErrRoot& r) { xbuffer::swap(r.ints, b.plain_root().ints); }), "swap across buffers");
+        need_failure(a, XErrc::invalid_argument, "copy them instead", "swap across buffers");
+    }
     {   // Proxies.
         auto b = Buffer::create();
         b.root().ints()[3] = 1;
