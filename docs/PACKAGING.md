@@ -15,8 +15,8 @@ wires; save/load copy bytes into a working buffer rather than borrowing unaligne
 
 | Deliverable | Contents | Environment inputs not included |
 | --- | --- | --- |
-| `xbuffer-<VERSION>.tar.gz` source archive | All 31 `xbuffer*.hpp` library headers, CMake, tests/examples, required tools, every current document (`docs/*.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`) and the benchmark and demo reports they link to, plus the 851 pinned Boost/TypeLayout headers and their licenses for C++26 reflection builds | Compiler, libc++/system runtime, SDK, build outputs, experiment directories and large historical evidence |
-| `xbuffer-<VERSION>-full.tar.gz` install archive | All 31 `xbuffer*.hpp` headers, `XBuffer::xbuffer` and `XBuffer::storage`, CMake config, version/compatibility documents and licenses (C++20/C++23 installs have zero third-party headers; C++26 installs also include the 851 private dependency headers under `include/xbuffer-deps/`) | Compiler, SDK, runtime, native program binaries |
+| `xbuffer-<VERSION>.tar.gz` source archive | All 28 `xbuffer*.hpp` library headers, CMake, tests/examples, required tools, every current document (`docs/*.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`) and the benchmark and demo reports they link to, plus the 851 pinned Boost/TypeLayout headers and their licenses for C++26 reflection builds | Compiler, libc++/system runtime, SDK, build outputs, experiment directories and large historical evidence |
+| `xbuffer-<VERSION>-full.tar.gz` install archive | All 28 `xbuffer*.hpp` headers, `XBuffer::xbuffer` and `XBuffer::storage`, CMake config, version/compatibility documents and licenses (C++20/C++23 installs have zero third-party headers; C++26 installs also include the 851 private dependency headers under `include/xbuffer-deps/`) | Compiler, SDK, runtime, native program binaries |
 | `xbuffer-<VERSION>-storage.tar.gz` install archive | The OS storage headers (`xbuffer_virtual_memory.hpp`, `xbuffer_slot_storage.hpp`, `xbuffer_error.hpp`, `xbuffer_config.hpp`, `xbuffer_version.hpp`), `XBuffer::storage`, CMake config, version/compatibility documents and the project license | Full buffer/container headers, Boost, TypeLayout, compiler, SDK, runtime |
 
 The source archive's dependency closure can be checked by content lock in an extracted directory with
@@ -228,7 +228,7 @@ Or via `add_subdirectory(path/to/XBuffer)` followed by
 
 ## Install contents and licenses
 
-- A **C++20 / C++23 full install** installs all 31 `xbuffer*.hpp` headers under `include/`, CMake config
+- A **C++20 / C++23 full install** installs all 28 `xbuffer*.hpp` headers under `include/`, CMake config
   files under `lib/cmake/XBuffer/`, `share/XBuffer/xbuffer-third-party-manifest.txt`
   recording zero third-party dependencies, and the project MIT license under
   `share/XBuffer/licenses/LICENSE`. `tools/prepare_release.py pack-prefix --component full`

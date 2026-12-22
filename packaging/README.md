@@ -18,7 +18,7 @@ with the flags is in [BUILD_AND_PLATFORMS.md](../docs/BUILD_AND_PLATFORMS.md#32-
 | --- | --- | --- |
 | `vcpkg/ports/xbuffer/` | `vcpkg.json`, `portfile.cmake`, `usage` | [microsoft/vcpkg](https://github.com/microsoft/vcpkg) |
 | `conan/` | `config.yml`, `all/conanfile.py`, `all/conandata.yml`, `all/test_package/` | [conan-io/conan-center-index](https://github.com/conan-io/conan-center-index) |
-| `test_consumer/` | A CMake project that finds the installed package and runs a round trip | Used by the checks below |
+| `test_consumer/` | A CMake project that finds the installed package and runs a round trip (with fixed-size messages from 2.2.0 on) | Used by the checks below |
 
 ## Check locally
 

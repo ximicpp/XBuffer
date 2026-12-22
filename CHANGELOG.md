@@ -5,6 +5,18 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Fixed-size messages (`xbuffer_fixed_message.hpp`: records with no container, sent as their own bytes,
+  one or a batch) are part of the library and of the stable interface (USER_GUIDE sections 4.5 and 8,
+  K11). The header moves from `contrib/trading/` to the library's headers, so CMake, vcpkg and Conan
+  install it and `#include <xbuffer_fixed_message.hpp>` is all a program needs; `xbuffer.hpp` still does
+  not include it. Names and bytes are unchanged since 2.0.0, and `contrib/trading/xbuffer_fixed_message.hpp`
+  forwards to it. The cross-version corpus gains fixed messages; every release reads and writes the same
+  ones. `XIdIndex` and shared memory publication stay in `contrib/trading`.
+- Fix (32-bit hosts, 2.1.0 and 2.1.1): `view_fixed_batch` computed the size of a batch in `size_t`, so a
+  received count such as 0x10000001 of 16-byte records wrapped to the size of a short batch: a 24-byte
+  message was accepted with 268,435,457 records, and reading them left the message. `place_fixed_batch`
+  accepted such a count the same way. The size is now computed in 64 bits (`fixed_batch_bytes`). 64-bit
+  hosts were not affected and run the same code. `test_fixed_message`.
 - Fix: two threads making the first proxy (`root()`, `ref<T>()`) of one buffer at the same time
   could each create a control block; one proxy then stayed valid after the buffer was destroyed and
   read and wrote released memory (238 of 300 rounds in a probe). The block is now published with a

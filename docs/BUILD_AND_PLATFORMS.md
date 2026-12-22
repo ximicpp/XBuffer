@@ -234,7 +234,7 @@ and shared delta messages with every other host, byte for byte for the same edit
 the same image). Nothing changes for the little-endian hosts. The cost stays on the big-endian host: no zero-copy, and a trusted receive or send of a 1 MiB
 game state takes about 5 times as long as on a little-endian host (Apple M4 measurement of the
 conversion walk). An image sent in host order by mistake is refused by the receiver's magic check;
-fixed-size messages (contrib/trading) fail to compile there. Details:
+fixed-size messages (`xbuffer_fixed_message.hpp`) fail to compile there. Details:
 [DEPLOYMENT.md section 3.1](DEPLOYMENT.md#31-a-big-endian-host-in-the-deployment). The `s390x-c++20`
 column checks it. The vcpkg port in `packaging/vcpkg` has the feature `big-endian`, off by default:
 `xbuffer[big-endian]` turns the switch on for consumers and installs the conversion header as
