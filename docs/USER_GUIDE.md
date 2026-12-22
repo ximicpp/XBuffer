@@ -500,7 +500,8 @@ claim. A trim or thread exit releases that thread's unclaimed offers.
 Claimed mappings remain with the receiving thread. For a complete purge,
 quiesce the workers and trim each of them. Use an explicit `XBufferPool`
 when small transfers or several limits need a dedicated shared pool.
-See the [handoff measurements](../bench/varlen/G16_HANDOFF.md).
+See the [handoff measurements](../bench/varlen/G16_HANDOFF.md) and
+[sizing an explicit pool](#sizing-an-explicit-pool).
 
 After at least 1,024 cache hits, the next return into an empty hot entry
 retires at most one unused spare. The check counts both single-owner and
@@ -1576,11 +1577,46 @@ pages per block (including the host page) and total mapped address space
 the mapping. `pool.clear()` releases all idle mappings. Use
 `pool.stats().cached_mapped_bytes` and `buf.mapped_bytes()` for full VM
 spans. Slots share slabs and report zero individual mapped bytes.
-A mapping reserves its maximum capacity rounded up to whole pages (`reserved_bytes()`),
-so a reserved-bytes limit of exactly n x `cap_bytes` keeps only n - 1 mappings.
+For independent mappings, round the maximum **plus the 64-byte header**
+up to whole pages, then subtract 64 to get `reserved_bytes()`. A budget
+of n times the maximum may therefore keep fewer than n idle owners.
 `trim_slot_storage()` and `slot_storage_stats()` manage the slots of section 3.4;
 `with_storage(XStorage::Pinned)` asks for an address that never changes; `accessible_bytes()` and
 `reclaim_tail_pages()` report and give back the committed pages of one buffer.
+
+#### Sizing an explicit pool
+
+Use ordinary `create()` first. If repeated waves exceed the thread
+cache budget, a dedicated pool can keep a known number of mappings.
+For example, this pool can retain 8,192 default-size ranges with one
+page open on a 64-bit Windows host with 4 KiB pages.
+
+```cpp
+constexpr std::size_t count = 8192;
+constexpr std::size_t span = 4u << 20;
+constexpr std::size_t cap = span - 64;
+constexpr std::size_t initial = 4096 - 64;
+xbuffer::XBufferPool pool({count, count * cap, count * initial, 1, count * span});
+const auto limit = xbuffer::stable(cap).with_pool(pool);
+{
+    auto message = xbuffer::XBuffer<Msg>::create(initial, limit);
+    // Use message here. Keep pool and limit for the next wave.
+}
+pool.clear();  // Release idle mappings when the burst is over.
+```
+
+At capacity this example retains 32 GiB of address space and 32 MiB of
+open pages including headers. Private commit can be substantially higher.
+These are idle limits. Live owners and other caches count separately.
+The pool allocates its index and mapping records at construction. It
+indexes exact maxima, including different maxima with the same rounded
+size. A hit or return needs no new index allocation. `clear()` leaves the
+index storage available and preserves hit and miss counts. Destroy the
+last handle, including any limit or live buffer carrying it, to release
+the index. An explicit pool uses independent mappings and bypasses the
+thread cache, including subpage packing for small maxima. Measure cold
+creation, repeated use and final cleanup together before increasing
+retention. See the [pool measurements](../bench/varlen/G16_POOL.md).
 
 **Prefault before a latency-critical period.** The OS supplies a page of a buffer's storage on its
 first write: a minor page fault. A long-running state service (an order book replica, a game world)
