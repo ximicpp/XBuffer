@@ -531,6 +531,98 @@ void alternatives() {
     whole(b, "alternatives");
 }
 
+// The value of an absent optional: reads give the T{} that is there, each write
+// records out_of_range and changes nothing.
+void absent_optionals() {
+    using Ref = decltype(Buffer::create().root().hero());
+    const std::string longer = kLong + kLong;
+    Buffer other = Buffer::create();
+    fill(other.root().hero(), 5);
+    const std::pair<const char*, std::function<void(Ref)>> writes[] = {
+        {"->id = ", [](Ref u) { u.best()->id() = 5; }},
+        {"->id +=", [](Ref u) { u.best()->id() += 5; }},
+        {"->id update", [](Ref u) { (void)u.best()->id().update([](std::int32_t& id) { id = 5; }); }},
+        {"(*o).id =", [](Ref u) { (*u.best()).id() = 5; }},
+        {"value() =", [&](Ref u) { u.best().value() = other.root().hero().items()[0]; }},
+        {"value().batch", [](Ref u) { (void)u.best().value().batch([](pc::Item& i) { i.id = 5; }); }},
+        {"->name = short", [](Ref u) { u.best()->name() = "x"; }},
+        {"->name = long", [&](Ref u) { u.best()->name() = longer; }},
+        {"->name append", [&](Ref u) { (void)u.best()->name().append(longer); }},
+        {"->name = string of a buffer", [&](Ref u) { u.best()->name() = other.plain_root().hero.name; }},
+        {"->name = proxy", [&](Ref u) { u.best()->name() = other.root().hero().name(); }},
+        {"->values push_back", [](Ref u) { (void)u.best()->values().push_back(5); }},
+        {"->values emplace_back", [](Ref u) { (void)u.best()->values().emplace_back(5); }},
+        {"->values insert", [](Ref u) { (void)u.best()->values().insert(0, 5); }},
+        {"->values resize", [](Ref u) { (void)u.best()->values().resize(5); }},
+        {"->values reserve", [](Ref u) { (void)u.best()->values().reserve(5); }},
+        {"->values =", [](Ref u) { u.best()->values() = Ints{1, 2}; }},
+        {"->values append_range", [](Ref u) { (void)u.best()->values().append_range(Ints{1, 2}); }},
+        {"->values = proxy", [&](Ref u) { u.best()->values() = other.root().numbers(); }},
+        {"*string = short", [](Ref u) { *u.note() = "x"; }},
+        {"*string = long", [&](Ref u) { *u.note() = longer; }},
+        {"*string append", [&](Ref u) { (void)u.note()->append("x"); }},
+        {"value().assign", [&](Ref u) { (void)u.note().value().assign(longer); }},
+    };
+    enum Way { plain, transaction, tracked };
+    for (const auto& [what, write] : writes) {
+        for (const Way way : {plain, transaction, tracked}) {
+            const std::string name = std::string("an absent optional: ") + what + (way == plain ? "" : way == transaction ? ", transaction" : ", tracked");
+            Buffer b = Buffer::create();
+            fill(b.root().hero(), 3);
+            b.root().hero().best().reset();
+            b.root().hero().note().reset();
+            xo::XDeltaBaseline base;
+            std::string delta;
+            if (way == tracked) check(bool(b.try_save_delta_into(delta, base)), name + ": the first delta");
+            const std::string before = *b.try_save_verified();
+            if (way == transaction) {
+                const auto done = b.transact([&, &write = write](auto root) {
+                    root.counter() = 9;
+                    write(root.hero());
+                    return true;
+                });
+                check(done.code() == xo::XErrc::out_of_range && b.ok(), name + ": committed");
+            } else {
+                write(b.root().hero());
+                recorded(b, xo::XErrc::out_of_range, name);
+            }
+            check(*b.try_save_verified() == before, name + ": the content changed");
+            // Present, the same write works.
+            b.root().hero().best().emplace();
+            b.root().hero().note().emplace();
+            write(b.root().hero());
+            ok(b, name + ", present");
+            check(*b.try_save_verified() != before, name + ": no write to a present value");
+            whole(b, name);
+        }
+    }
+
+    // Through every kind of path, and read-only elements stay read-only.
+    Buffer b = Buffer::create();
+    fill(b.root().units().emplace_back(), 3);
+    auto unit = b.root().units()[0];
+    unit.best().reset();
+    auto id = unit.best()->id();   // (made while absent)
+    check(id.valid() && id == 0 && unit.best()->values().size() == 0 && unit.best()->name().copy().empty(),
+          "reads of an absent value");
+    b.root().hero().bag()[3].set(unit.best().value());
+    ok(b, "a copy of an absent value");
+    id = 6;
+    recorded(b, xo::XErrc::out_of_range, "a proxy made while absent");
+    unit.best().emplace();
+    id = 6;
+    check(id == 6 && b.ok(), "the proxy follows the optional");
+    unit.best() = std::nullopt;
+    id = 7;
+    recorded(b, xo::XErrc::out_of_range, "absent again");
+    check(id == 0, "absent again: a read");
+    // Removing nothing from nothing is no failure, as for an empty container.
+    unit.best()->values().clear();
+    unit.best()->values().pop_back();
+    ok(b, "clear() and pop_back() of an absent value");
+    whole(b, "absent optionals");
+}
+
 void no_root() {
     Buffer empty;
     auto early = empty.root();
@@ -627,6 +719,7 @@ int main() {
     strings_of_a_buffer();
     missing_keys();
     alternatives();
+    absent_optionals();
     no_root();
     content_after_a_proxy();
     std::cout << "test_proxy_copy passed\n";

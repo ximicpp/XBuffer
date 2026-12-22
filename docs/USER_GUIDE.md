@@ -207,9 +207,11 @@ u.nick.reset();                    // absent; the string's block is freed. Also:
   `XOptional<XString>` takes and returns a `std::string_view`.
 - **Proxies** (section 3.5): the field's proxy (`u.hp()`, `field<&Unit::hp>()`) has `has_value()`,
   `explicit operator bool` (which means `has_value()`, not "the proxy names an object"), `value()`
-  (the value's proxy; it never changes the state; also `*p` and `p->`), `emplace()` and `emplace(v)`
-  (they return the value's proxy), `set(v)`, `= v`, `reset()` and `= std::nullopt`. A proxy that names
-  nothing reads absent and records its writes as misses, as other proxies do.
+  (the value's proxy; also `*p` and `p->`), `emplace()` and `emplace(v)`
+  (they return the value's proxy), `set(v)`, `= v`, `reset()` and `= std::nullopt`. The value's proxy
+  never changes the state: while the optional is absent it reads the `T{}`, and a write through it
+  changes nothing and records `out_of_range`. A proxy that names nothing reads absent and records its
+  writes as misses, as other proxies do.
 - **Schema evolution.** An `XOptional` of a type without containers can be taken from `XSpare`
   bytes: zero bytes are an absent optional ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md), section 3).
 
@@ -784,8 +786,9 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
   counts, when nothing was done; `error()` has the reason.
 - **A proxy that names nothing** reads as an empty value. A write through it does nothing and records
   why: `out_of_range` for an index past the end, for `find(key)` of a missing key (also when the key is
-  inserted later: like `end()`, take `find` again) and for `get<A>()` while the variant does not hold
-  `A`; `no_root` for the root of a default-constructed or moved-from buffer.
+  inserted later: like `end()`, take `find` again), for `get<A>()` while the variant does not hold
+  `A` and for the value of an absent `XOptional`; `no_root` for the root of a default-constructed or
+  moved-from buffer.
 - **Field accessors**: `XBUFFER_RECORD` / `XBUFFER_RECORD_DERIVED` generate a member function of the
   same name for each listed field that returns the field's proxy; when the bases also have field
   lists, derived records get accessors for the base fields too. When a field name equals one of

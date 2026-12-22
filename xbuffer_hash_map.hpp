@@ -381,8 +381,9 @@ namespace xbuffer {
             mutable std::uint32_t hint = 0;
             std::uint32_t sub = 0;
 
+            template <bool Read = false>
             XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
-                auto* const map = reinterpret_cast<Map*>(parent.resolve(base));
+                auto* const map = reinterpret_cast<Map*>(parent.template resolve<Read>(base));
                 if (!map) [[unlikely]] return nullptr;
                 if (hint >= map->size() || !(map->entries_.data()[hint].first == key)) [[unlikely]] {
                     const auto it = map->find(key);

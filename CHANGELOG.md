@@ -112,9 +112,10 @@ of this file and in the pull requests.
     `append_range` and take strings in `push_back` and `insert`. Optional proxies have `->`, `*` and
     `= std::nullopt`; string proxies convert to `std::string` and print; scalar proxies have `x++`.
   - Fix: some proxy writes with nowhere to go were dropped without a trace. They now record an error:
-    `out_of_range` for `find(missing_key) = v` and for an alternative that an `XVariant` does not hold,
-    `no_root` for a default-constructed or moved-from buffer. A proxy of an alternative checks on each
-    access that it is still held; it used to write into the new alternative's bytes.
+    `out_of_range` for `find(missing_key) = v`, for an alternative that an `XVariant` does not hold and
+    for the value of an absent `XOptional` (`u.hp().value() = 5`: write `u.hp() = 5`), `no_root` for a
+    default-constructed or moved-from buffer. A proxy of an alternative checks on each access that it is
+    still held; it used to write into the new alternative's bytes. Reads give the same values as before.
   - Fix: an `XMap` insertion with a key of a wider or differently signed number (`map[-1]` on
     `XMap<std::uint32_t, V>`, `map[0.1]` on `XMap<float, V>`) could store the converted key out of order
     or twice, and later lookups missed it. `find(0.1)` and the other lookups in containers with `float`
