@@ -14428,15 +14428,17 @@ namespace xbuffer {
         concept byte_movable = std::is_trivially_copyable_v<T> || detail::shift_relocate_supported<T>();
 
         // Begins, in the dead slot `to`, the element that lived at `from` and
-        // whose bytes are now at `bytes`.
-        template <byte_movable T>
+        // whose bytes are now at `bytes`. This and swap_elements() are not
+        // constrained: XString's friend swap is compiled wherever this header
+        // is, and byte_movable is defined only with all of xbuffer.hpp.
+        template <typename T>
         XBUFFER_DETAIL_INLINE void place_element(T* to, const void* bytes, const T* from) noexcept {
             std::memcpy(static_cast<void*>(to), bytes, sizeof(T));
             if constexpr (!std::is_trivially_copyable_v<T>)
                 detail::shift_rebase_moved(to, 1, static_cast<std::int32_t>(
                     reinterpret_cast<const char*>(from) - reinterpret_cast<const char*>(to)));
         }
-        template <byte_movable T>
+        template <typename T>
         void swap_elements(T* a, T* b) noexcept {
             alignas(T) std::byte held[sizeof(T)];
             std::memcpy(held, static_cast<const void*>(a), sizeof(T));

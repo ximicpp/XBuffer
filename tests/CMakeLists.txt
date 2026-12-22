@@ -314,6 +314,8 @@ set(REFLECTION_TESTS
 foreach(test_name ${REFLECTION_TESTS})
     add_xbuffer_test(${test_name} reflection)
 endforeach()
+# A file that includes only xbuffer_buffer.hpp compiles.
+target_sources(test_element_order PRIVATE header_buffer_alone.cpp)
 
 # Delta sync and the publisher on a big-endian host (XBUFFER_PORTABLE=1): the
 # entries that are not templates refuse there (every host builds this one),
