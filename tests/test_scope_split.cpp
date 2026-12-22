@@ -7,6 +7,7 @@
 // deltas of both baselines) and after it; the maximum, exceptions, proxies;
 // the content moved, swapped, replaced or destroyed while split; and where the
 // content ends up.
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
 
