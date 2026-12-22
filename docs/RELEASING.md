@@ -2,8 +2,8 @@
 
 Releases and prereleases are cut from `main`. GitHub runs public checks on every pull request and every
 push to `main` (`.github/workflows/checks.yml`: the C++20 build and the full CTest with GCC 13, Clang 18,
-MSVC and Apple clang), but they do not decide a release; release evidence comes from
-running the local validation scripts in this repository. Tags are created and pushed by a repository
+MSVC and Apple clang); they are part of the evidence for a merge and a release, and the rest comes from
+running the local validation scripts in this repository ([PERF_GATE.md](PERF_GATE.md), section 3 below). Tags are created and pushed by a repository
 maintainer after validation and the release PR pass (pushing tags from automated runners is disabled).
 
 ## 1. Version numbers
@@ -165,7 +165,8 @@ ten minutes under ASan+UBSan with no findings, on C, or on the pull request that
 C has the same code:
 
 ```sh
-tools/fuzz_hosted.sh <target> --seconds 600 --corpus build/fuzz/corpus-<target> --out build/fuzz/<target>
+tools/fuzz_hosted.sh inplace_receive --seconds 600 \
+  --corpus build/fuzz/corpus-inplace_receive --out build/fuzz/inplace_receive   # target names without fuzz_
 ```
 
 `.github/workflows/nightly-fuzz.yml`, started by hand, runs the same for every target on GitHub's

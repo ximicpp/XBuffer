@@ -32,9 +32,9 @@
       "sha256": "f1f7f98c21afb92057a18d0917892d568ff5b4ede2586bbcac0bdfc97d523ba6"
     },
     "CHANGELOG.md": {
-      "bytes": 121995,
+      "bytes": 122264,
       "mode": 420,
-      "sha256": "37668bd71b06fd4eb60c694556f2a45a02e7e3ac2425c1427cc2f8f8b6589966"
+      "sha256": "940d5eaff0cb85789b8b319959eb3b5aa249b4f32697af282e134b01a18419ff"
     },
     "CMakeLists.txt": {
       "bytes": 10150,
@@ -527,9 +527,9 @@
       "sha256": "d811fe85180d2b9ebd832c124c5f502ce3e21f2def63e08f73f85a7403ff7e39"
     },
     "docs/CLIENT_TARGETS.md": {
-      "bytes": 16237,
+      "bytes": 16274,
       "mode": 420,
-      "sha256": "22afba9979d04a3aecdf1d522fbcf9a4dcc1ded9e1cf57842f4b006d06e1bf39"
+      "sha256": "4049c6240d8ad8a7b6fd28572e5da25eefd99032461ae5112a234146a4a6cc82"
     },
     "docs/DELTA_SYNC.md": {
       "bytes": 30326,
@@ -537,9 +537,9 @@
       "sha256": "06d474580c5b169b4e7a0cc6f3716d50137a74404b00a9b199ce1704688f7845"
     },
     "docs/DEPLOYMENT.md": {
-      "bytes": 33197,
+      "bytes": 33212,
       "mode": 420,
-      "sha256": "ba91bd23a135e50a3518e12c17dacc1906f9f9646d115b1d2fe17bc04ec4285e"
+      "sha256": "6458711d60cca1e6c4532d28b169340f3dd2ec38a2e6fe0a16a186ef84463f11"
     },
     "docs/DEVICE_TESTING.md": {
       "bytes": 13039,
@@ -567,9 +567,9 @@
       "sha256": "43c5c86dd8292986643cc45d710977121c66d7ed80218b55b10850de80c82954"
     },
     "docs/PACKAGING.md": {
-      "bytes": 23860,
+      "bytes": 23785,
       "mode": 420,
-      "sha256": "a67a77f4a2aafc1d557fa619d9ed56c7afeeae3f93f39f3c1fadb0ac42535c64"
+      "sha256": "aa9f24ef6b6d711ff3e6ec1088c26635275d82044240b4fd12efabaa12ac4cd6"
     },
     "docs/PERFORMANCE.md": {
       "bytes": 29957,
@@ -577,14 +577,14 @@
       "sha256": "6caa6bd358b5cabcb9390b52ec6a3d4ed048ed5d382529ba8b9a0a71485dd561"
     },
     "docs/PERF_GATE.md": {
-      "bytes": 29697,
+      "bytes": 30312,
       "mode": 420,
-      "sha256": "e74491ec01bdc7980c196d3abe94234cae6414f99fc1718162db7f8a9f8eca55"
+      "sha256": "133eaa00033d4318aa54f80bd57441f0ed497fb28319ccb99c512f6a1da146ff"
     },
     "docs/RELEASING.md": {
-      "bytes": 15322,
+      "bytes": 15445,
       "mode": 420,
-      "sha256": "e9802aec9bd80191e293e168b3d0e24823759c2c815581823f0a2af72731fb22"
+      "sha256": "504ba345091d7f26d4a478e30586e3f7d614d2da52dc33f4582435c337b74630"
     },
     "docs/ROADMAP.md": {
       "bytes": 745,
@@ -617,14 +617,14 @@
       "sha256": "ee5e970f993103235923cf0a66adeabcde230079772f9fe40b1cca5d0c02ccf4"
     },
     "docs/USER_GUIDE.md": {
-      "bytes": 113622,
+      "bytes": 114035,
       "mode": 420,
-      "sha256": "b14e5d0b8a53991fe80f31f9e5af1bbc472351b0c9c87ec4b2557a50ba5a4157"
+      "sha256": "336250b74692c1c3f4778efe55891b97eccab1d2c374a99941b44357bd9d9b4a"
     },
     "docs/V2_THREAT_MODEL.md": {
-      "bytes": 38681,
+      "bytes": 38737,
       "mode": 420,
-      "sha256": "263417bdfaaff36318464cd43db4fcaedd5380bef9b363df122cf4ee75d40e19"
+      "sha256": "f8d05f2d254a2b0fd6f1f767db610b5f848fe3ffbc26f12ebfb27c265215be32"
     },
     "docs/VALIDATION_RUNNER.md": {
       "bytes": 11084,

@@ -74,8 +74,8 @@ layout change, or a fingerprint change declared neither as an added field nor as
 
 ## 3. Build consistency
 
-Toolchains verified for internal-3.1.0 (local platform matrix, internal-3.1.0 RC 1a1b210; GitHub CI has been off since
-2026-10-23):
+Toolchains verified for internal-3.1.0 (local platform matrix, internal-3.1.0 RC 1a1b210; later releases
+run the same platforms again, section 1):
 
 | Use | Platform | Compiler and standard library |
 | --- | --- | --- |

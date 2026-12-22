@@ -77,7 +77,7 @@ in section 5.
 
 | ID | Threat | Status | Basis / gap |
 | --- | --- | --- | --- |
-| T1 | A crafted wire makes the receiver read or write out of bounds | **Protected** (a server built with `XBUFFER_CHECK_UPLINK=0` is not protected against client uplink, see 4.1) | Full validation (WIRE_FORMAT section 5); every library PR runs the `pr` tier of `tools/local_validate.sh` (a GCC 16 ASan+UBSan build with the full CTest, and a short `test_v2_fuzz` differential run); receive code that changed is fuzzed with libFuzzer under ASan+UBSan before the release, which ships only with no findings (section 5). Gap: no continuous fuzzing (section 5) |
+| T1 | A crafted wire makes the receiver read or write out of bounds | **Protected** (a server built with `XBUFFER_CHECK_UPLINK=0` is not protected against client uplink, see 4.1) | Full validation (WIRE_FORMAT section 5); every library PR runs the full CTest, `test_v2_fuzz` included, with four compilers on GitHub and in a local GCC 16 ASan+UBSan build ([PERF_GATE.md](PERF_GATE.md)), and the release candidate a longer `test_v2_fuzz` differential run; receive code that changed is fuzzed with libFuzzer under ASan+UBSan before the release, which ships only with no findings (section 5). Gap: no continuous fuzzing (section 5) |
 | T2 | Tampering with field values (A3) | **Not protected** | A wire that only changes scalar values passes validation; the wire header has no checksum (format 2.1 removed the always-zero `crc32c`) and no MAC. TLS or message signatures must be used outside the library |
 | T3 | Forging schema identity | No privilege gained | The schema fingerprint (64-bit FNV-1a) is a consistency check, not authentication: an attacker copying the fingerprint can only make the receiver fully validate against **the receiver's own type** |
 | T4 | Resource exhaustion | **Bounded by default** (M1: 64 MiB default when no limit is passed) | See 3.1; servers receiving client data should still set a smaller limit (DEPLOYMENT section 5) |
@@ -309,8 +309,8 @@ Status (0.3.0-beta.1): F1–F3 were implemented and F4's short PR runs ran in CI
 workflow was written, but GitHub scheduled jobs only trigger on the default branch, so it did not run,
 and a 4.8-million-case GCC 16 ASan+UBSan differential fuzz run before release stood in for it.
 
-Status (beta.2, since 2026-10-23): the project no longer uses GitHub Actions; `fuzz.yml` and `ci.yml`
-are kept but do not run. The daily long runs moved to a cloud Docker host running
+Status (beta.2, from 2026-10-23; history, none of it is scheduled any more): `fuzz.yml` and `ci.yml` were
+switched off and are kept but do not run. The daily long runs moved to a cloud Docker host running
 `tools/fuzz_nightly.sh` (every day at 02:23 Beijing time):
 
 - GCC 16 ASan+UBSan differential fuzzing: `test_v2_fuzz` with 4 processes, seeds rotating by date
@@ -337,7 +337,7 @@ are kept but do not run. The daily long runs moved to a cloud Docker host runnin
   (`v2_wire`, `wire_schemas`), then `tools/fuzz_outcome_diff.sh` replays the same corpus in the
   reflection, field-list and no-exception builds and compares each entry point's result and error text
   one by one.
-- Remaining gap: no short PR runs (the merge evidence for PRs is `tools/local_validate.sh`).
+- Remaining gap: no short PR runs of the libFuzzer targets.
 
 - **F1 coverage-guided fuzzing**: libFuzzer harnesses (`LLVMFuzzerTestOneInput`) with entry points
   the checked loads, built with P2996 Clang and the
@@ -349,8 +349,8 @@ are kept but do not run. The daily long runs moved to a cloud Docker host runnin
   checks.
 - **F4 how it runs**: a short run (for example 5 minutes) on every PR and a long daily scheduled run;
   crashing inputs are added to the regression corpus automatically. (What runs now is the status at the
-  top of this section: the short differential run in every PR's local validation, and ten minutes for a
-  target whose receive code changed instead of the daily run.)
+  top of this section: `test_v2_fuzz` in the full CTest of every library PR, and ten minutes for a target
+  whose receive code changed instead of the daily run.)
 
 ## 6. How to reproduce
 
