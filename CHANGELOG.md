@@ -40,8 +40,13 @@ of this file and in the pull requests.
     larger one before the scope, so repeated small edits keep the smaller slot. Saves, deltas and
     clones made inside such a scope copy the content into one piece first. A reload, key delta,
     `clone_into` or `reset()` inside a scope whose content does not fit the scope's storage is refused
-    with `borrowed` and changes nothing; it used to fail after the old content was gone. USER_GUIDE
-    section 3.4.
+    with `borrowed` and changes nothing; it used to fail after the old content was gone. A scope that
+    finds no addresses to grow into is refused with `borrowed`, and its end makes the room, so the same
+    scope works when it is run again. USER_GUIDE section 3.4.
+  - Fix: a send inside a `read()` or `edit()` scope failed with `capacity_exceeded` ("no room for the
+    free directory") when a small free before the scope could not be recorded. It now takes the image
+    from a copy that has the room; at the maximum it goes as outside a scope (the compact wire, below).
+    `test_free_directory_room`.
   - Slot chunks come from ranges of addresses reserved in one piece (2 GiB on 64-bit hosts, 128 MiB on
     iOS, 64 MiB on 32-bit hosts) instead of one mapping each: the same memory, fewer mappings, a larger
     virtual size. `XSlotStorageStats` gains `ranges` and `range_bytes`. DEPLOYMENT.md section 5.

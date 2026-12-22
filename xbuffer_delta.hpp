@@ -4805,8 +4805,10 @@ namespace xbuffer {
             out_stats = detail::DeltaAccess::take_pending(baseline, out);
             return detail::vok();
         }
-        const XBufferCore::WholeImage whole(*this);
+        XBufferCore::WholeImage whole(*this);
         XBUFFER_VTRY(whole.status());
+        if (this->incomplete_in_scope()) [[unlikely]]
+            XBUFFER_VTRY(detail::VerifiedPathsAccess::complete_in_scope_v<T>(*this, whole));
         T* root_ptr;
         if (this->template root_is<T>()) [[likely]] {
             // The root key is T's: the checks below hold (root<T>()).
@@ -4827,8 +4829,10 @@ namespace xbuffer {
                                                                          XDeltaOptions options) {
         if (refuse_failed_emit(out)) return XDeltaStats{};
         if (detail::DeltaAccess::has_pending(baseline)) [[unlikely]] return detail::DeltaAccess::take_pending(baseline, out);
-        const XBufferCore::WholeImage whole(*this);
+        XBufferCore::WholeImage whole(*this);
         XBUFFER_VREQUIRE(whole.status());
+        if (this->incomplete_in_scope()) [[unlikely]]
+            XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::complete_in_scope_v<T>(*this, whole));
         T* root_ptr;
         if (this->template root_is<T>()) [[likely]] {
             // The root key is T's: the checks below hold (root<T>()).

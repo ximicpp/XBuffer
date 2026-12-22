@@ -548,7 +548,10 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
   - `grow()` past the current slot;
   - a send (`save_verified`, `save_delta`, their `_into` and `try_` forms) after a free that could not
     be recorded: a small block freed when the free directory had no room. The send recomputes the
-    free blocks and first makes room for the directory, as a proxy's growth would.
+    free blocks and first makes room for the directory, as a proxy's growth would. Inside a `read()`
+    or `edit()` scope the buffer stays where it is, and the send takes the image from a copy that has
+    the room;
+  - the end of a scope in which an operation was refused with `borrowed` (below).
 
   A `relayout()`, or the one a proxy operation makes at the maximum, that leaves the content under a
   quarter of its slot moves it to a smaller slot (after the commit, inside a transaction). A reload
@@ -575,11 +578,14 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
   within the 2 GiB that a 32-bit offset reaches. Buffers whose scopes are open at the same moment
   share those addresses: 26 of them can grow to 64 MiB at once (measured on Linux x86-64), many more
   while they stay under 4 MiB. Past that the operation has no effect and the buffer records
-  `borrowed`. When many threads fill large buffers at once, or one buffer grows further, tell the
-  scope how much is coming: `edit(f, expected_growth)` moves the buffer into its own reservation
-  first and needs none of the shared addresses. Several scopes or proxies do as well, and a buffer
-  on VM storage reaches its whole limit inside a scope. A root type that contains itself (a tree of
-  nodes, for local use only) stops at the end of its slot, also with `borrowed`.
+  `borrowed`; the end of that scope moves the buffer to storage with the room it asked for, so the
+  same scope works when it is run again (after `clear_error()`). When many threads fill large
+  buffers at once, or one buffer grows further, tell the scope how much is coming:
+  `edit(f, expected_growth)` moves the buffer into its own reservation first and needs none of the
+  shared addresses. Several scopes or proxies do as well, and a buffer on VM storage reaches its
+  whole limit inside a scope. A root type that contains itself (a tree of nodes, for local use only)
+  uses no such addresses: a scope that needs more than its slot records `borrowed` and works when it
+  is run again.
 - Inside a scope, use `bytes()` for the image, not the address of the root with `get_size()`:
   a buffer that grew past its slot is in more than one piece until the scope ends, and `bytes()`,
   the `save*` calls and `clone()` read it as one (they copy it first). What `bytes()` returned
@@ -683,8 +689,8 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
   (section 3.4). So take plain references inside the scope, not before it, and do not keep them past
   it. `edit(f, expected_growth)` makes room for that many bytes before the scope opens: a hint that
   saves the copy at the end when a batch will outgrow a movable slot. A `relocating()` buffer in a
-  reservation does not grow past it inside a scope (`borrowed`); `edit(f)` moves it first when more
-  than half is used. Containers keep their own invalidation rules (table above, same as
+  reservation does not grow past it inside a scope (`borrowed`, and the same scope works when it is
+  run again); `edit(f)` moves it first when more than half is used. Containers keep their own invalidation rules (table above, same as
   `std::vector`): after growth or erasure, earlier references must not be used, and reclaimed blocks
   may be reused by another container right away. When compiled with `XBUFFER_PIN_QUARANTINE=1`
   (the default with `XBUFFER_HARDENED=1`), reclaimed blocks are reused only after the scope ends, so

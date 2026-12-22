@@ -90,6 +90,8 @@ namespace xbuffer {
             template<class T> static bool image_is_wire(XBufferCore&, XWireEmission) noexcept;
             template<class T> static void rebuild_free_table(T&, XBufferCore&);
             template<class T> static vstatus rebuild_free_table_v(T&, XBufferCore&, bool* listed = nullptr);
+            template<class T>
+            static vstatus complete_in_scope_v(XBufferCore&, XBufferCore::WholeImage&, bool* listed = nullptr);
             template<class T> static bool try_save_compact_into(XBufferCore&, std::string&, std::uint32_t);
             template<class T> static void save_compact_into(XBufferCore&, std::string&, XCompactOptions);
             template<class T> static vstatus save_compact_into_v(XBufferCore&, std::string&, XCompactOptions);
@@ -541,9 +543,11 @@ namespace xbuffer {
         // payload grows while it runs and no byte of it moves; the scope's end
         // may move it (a movable slot that was too small). A relocating
         // reservation cannot go past its end inside a scope (`borrowed`), so it
-        // moves at the entry when more than half of it is used; an Explicit
-        // buffer does not grow inside a scope (`out_of_storage`). On entry the
-        // buffer makes room for `expected_growth` bytes, on every kind of
+        // moves at the entry when more than half of it is used. The end of a
+        // scope refused with `borrowed` moves the buffer to storage with the
+        // room it asked for: the same scope works when it is run again. An
+        // Explicit buffer does not grow inside a scope (`out_of_storage`). On
+        // entry the buffer makes room for `expected_growth` bytes, on every kind of
         // storage. False when an operation inside failed (the first failure is
         // error()); that operation has no effect, and with exceptions the rest
         // of f is skipped. f may not return a pointer, reference, string_view or
@@ -687,24 +691,28 @@ namespace xbuffer {
             return {nullptr, nullptr};
         }
         // A failure a larger reservation can cure: the scope could not move
-        // the payload, and the buffer can still grow.
-        bool build_outgrew() const noexcept {
+        // the payload, and its close did (`moved`) or the buffer can still
+        // grow.
+        bool build_outgrew(bool moved) const noexcept {
             const XErrc e = error();
-            if (e != XErrc::out_of_storage && e != XErrc::borrowed) return false;
-            return !this->pinned() && !this->address_stable() && reservation_limit() < maximum_capacity();
+            if ((e != XErrc::out_of_storage && e != XErrc::borrowed) || this->pinned()) return false;
+            return moved || (!this->address_stable() && reservation_limit() < maximum_capacity());
         }
         // build's later attempts (at most 16) while a larger reservation can
-        // cure the failure: a reservation of at least twice the size
-        // reached, then build's entry and f again (its one other copy).
+        // cure the failure: the one the scope's close moved to, else one of
+        // at least twice the size reached, then build's entry and f again
+        // (its one other copy).
         template<typename T, typename F>
         XBUFFER_DETAIL_NOINLINE bool build_again(F& f) {
-            for (int attempt = 0; attempt < 16 && build_outgrew(); ++attempt) {
+            for (int attempt = 0; attempt < 16; ++attempt) {
+                const bool moved = this->take_refused_room();
+                if (!build_outgrew(moved)) return false;
                 const size_type limit = reservation_limit();
                 const size_type reached = arena() ? static_cast<size_type>(arena()->used_end) : 0;
                 (void)reset_cold<T>();
                 const size_type target = std::min<size_type>(std::max(limit, reached) * 2u, maximum_capacity());
                 const size_type used = arena() ? static_cast<size_type>(arena()->used_end) : 0;
-                if (target <= used || make_room(target - used) != XErrc::ok || reservation_limit() <= limit) {
+                if (!moved && (target <= used || make_room(target - used) != XErrc::ok || reservation_limit() <= limit)) {
                     record_error(XErrc::out_of_storage);
                     return false;
                 }
@@ -1145,8 +1153,11 @@ namespace xbuffer {
             }
             require_typed_root_access("save_verified<T>(): unverified payload cannot be relabeled as verified");
             require_schema_match<T>("save_verified<T>(): schema mismatch for requested root type");
-            const XBufferCore::WholeImage whole(*this);
+            XBufferCore::WholeImage whole(*this);
             XBUFFER_VREQUIRE(whole.status());
+            bool listed = true;
+            if (this->incomplete_in_scope()) [[unlikely]]
+                XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::complete_in_scope_v<T>(*this, whole, &listed));
             auto* root_ptr = detail::find_root<T>(*this);
             if (!root_ptr) {
                 XBUFFER_THROW(XException(XErrc::no_root, "save_verified<T>(): no root object of requested type"));
@@ -1154,7 +1165,6 @@ namespace xbuffer {
             if constexpr (detail::compact_direct_supported<T>()) {
                 // Free blocks that cannot be listed (no room for the directory
                 // at the maximum): the compact wire has none.
-                bool listed = true;
                 XBUFFER_VREQUIRE(ensure_hole_table_v(*root_ptr, &listed));
                 if (!listed) [[unlikely]] return save_compact<T>(XCompactOptions{.slack_div = 0});
             } else {
