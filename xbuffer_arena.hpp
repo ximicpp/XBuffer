@@ -3264,10 +3264,10 @@ namespace xbuffer {
         void prefetch_for_update() const noexcept {
             const char* const base = buffer_.data();
             if (!base) return;
-            XBUFFER_DETAIL_PREFETCH(
+            XBUFFER_DETAIL_PREFETCH_WITH_MSVC(
                 detail::OwnerMap::entry_address(reinterpret_cast<std::uintptr_t>(base)), 0);
-            XBUFFER_DETAIL_PREFETCH(base - sizeof(void*), 0);
-            XBUFFER_DETAIL_PREFETCH(base, 1);
+            XBUFFER_DETAIL_PREFETCH_WITH_MSVC(base - sizeof(void*), 0);
+            XBUFFER_DETAIL_PREFETCH_WITH_MSVC(base, 1);
         }
 
         // Free blocks by size, each size's stack from its head (inband_for_each).

@@ -250,8 +250,8 @@
 #endif
 
 // A cache prefetch hint for reading (rw 0) or writing (rw 1). PREFETCH is
-// emitted by GCC and Clang only; PREFETCH_WITH_MSVC also by MSVC on x64 (the
-// delta and receiver loops).
+// emitted by GCC and Clang only. PREFETCH_WITH_MSVC also works with MSVC
+// on x64 for selected loops and the public prefetch_for_update() hint.
 #if defined(__GNUC__) || defined(__clang__)
 #define XBUFFER_DETAIL_PREFETCH(p, rw) __builtin_prefetch((p), (rw))
 #define XBUFFER_DETAIL_PREFETCH_WITH_MSVC(p, rw) __builtin_prefetch((p), (rw))
@@ -8026,10 +8026,10 @@ namespace xbuffer {
         void prefetch_for_update() const noexcept {
             const char* const base = buffer_.data();
             if (!base) return;
-            XBUFFER_DETAIL_PREFETCH(
+            XBUFFER_DETAIL_PREFETCH_WITH_MSVC(
                 detail::OwnerMap::entry_address(reinterpret_cast<std::uintptr_t>(base)), 0);
-            XBUFFER_DETAIL_PREFETCH(base - sizeof(void*), 0);
-            XBUFFER_DETAIL_PREFETCH(base, 1);
+            XBUFFER_DETAIL_PREFETCH_WITH_MSVC(base - sizeof(void*), 0);
+            XBUFFER_DETAIL_PREFETCH_WITH_MSVC(base, 1);
         }
 
         // Free blocks by size, each size's stack from its head (inband_for_each).

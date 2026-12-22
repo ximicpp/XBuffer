@@ -165,8 +165,8 @@
 #endif
 
 // A cache prefetch hint for reading (rw 0) or writing (rw 1). PREFETCH is
-// emitted by GCC and Clang only; PREFETCH_WITH_MSVC also by MSVC on x64 (the
-// delta and receiver loops).
+// emitted by GCC and Clang only. PREFETCH_WITH_MSVC also works with MSVC
+// on x64 for selected loops and the public prefetch_for_update() hint.
 #if defined(__GNUC__) || defined(__clang__)
 #define XBUFFER_DETAIL_PREFETCH(p, rw) __builtin_prefetch((p), (rw))
 #define XBUFFER_DETAIL_PREFETCH_WITH_MSVC(p, rw) __builtin_prefetch((p), (rw))

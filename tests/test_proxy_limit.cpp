@@ -1231,8 +1231,19 @@ void default_owners() {
         owners.push_back(Buffer::create());
         owners.back().root().gold() = i + 1;
         need(owners.back().root().name().assign(std::string(1000, 'v')), "default: dirty");
+        // After a reset an owner may have a short image and a longer
+        // dirty prefix. Reuse below must clear both kinds of owner.
+        if (i % 2) owners.back().reset().gold() = i + 1;
     }
     auto old = owners.front().root();
+    const auto before_hints = xo::stable_cache_stats();
+    for (const auto& b : owners) b.prefetch_for_update();
+    const auto after_hints = xo::stable_cache_stats();
+    need(before_hints.hits == after_hints.hits && before_hints.misses == after_hints.misses &&
+         before_hints.cached_blocks == after_hints.cached_blocks && old.valid(), "default: hint changed lifetime");
+    for (unsigned i = 0; i < n; ++i)
+        need(owners[i].plain_root().gold == i + 1 && owners[i].plain_root().name.size() == (i % 2 ? 0u : 1000u),
+             "default: hint changed live data");
     owners.clear();
     const auto stats = xo::stable_cache_stats();
     xo::detail::fail_next_vm_operation(Op::Reserve);
