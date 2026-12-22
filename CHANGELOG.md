@@ -233,6 +233,9 @@ of this file and in the pull requests.
     receive) costs about 30 KB with GCC 13 `-O2`, from 57 KB on this branch before. Inside an `edit()`
     that grew past its slot, `save_verified_into` now picks the compact form in the same cases as
     `save_verified`.
+  - `XReceiver::load()` makes the buffer in the object it returns instead of moving it there: a 100-byte
+    message takes 722 instructions, 1,191 in 2.2.0 (GCC 13 `-O2`). Growth of the storage and a receive into
+    a kept buffer take 20 to 50 fewer than on this branch before.
 - Documentation, corrected: BUFFER_REUSE said that no byte of earlier content reaches the next message of
   a reused buffer. After `reset()` it can, in the default build (this behaviour is not new; 2.0.0 to
   2.2.0 have the wrong sentence): a program that sends one `reset()` buffer to different clients turns on
