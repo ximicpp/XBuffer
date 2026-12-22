@@ -4,11 +4,9 @@
 //    receiver reload, reset) drops the old content's held blocks, also for a
 //    scope that holds no block of the new content: the scope's close retires
 //    nothing into the new content;
-//  - a recomputed free state with no room for its directory is returned as
-//    capacity_exceeded by try_save_verified and try_save_verified_into (also
-//    without exceptions), and the buffer stays usable; with pin quarantine a
-//    compact save does not recompute the free directory, inside the scope or
-//    after it;
+//  - with no room for the directory of a recomputed free state every save
+//    writes the compact wire, which has none, inside the scope and after it
+//    (with pin quarantine a compact save does not recompute the directory);
 //  - a held block whose listing fails is lost to reuse until the next image
 //    recovers it from the live graph: inside the scope neither held block is
 //    reused or touched, and the save after it is a complete image a full
@@ -115,26 +113,18 @@ void no_directory_space() {
         r.value = 39;
         auto alloc = purse.raw().allocator<std::uint64_t>();
         alloc.deallocate(alloc.allocate(1), 1);
-        // With pin quarantine a compact save does not recompute the free
-        // directory (it walks the live graph); builds without it keep the
-        // ordinary compact path, which recomputes it first and needs room.
-        if constexpr (detail::pin_quarantine) {
-            auto compact = purse.try_save_compact();
-            require(compact && bool(Coin::try_load(*compact)), "compact needs only the live root");
-        }
-    }), "capacity error leaves edit usable");
-    // No room for the directory the retired block needs: the image is
-    // refused with the error returned, the buffer stays usable.
-    auto image = purse.try_save_verified(dense);
-    require(!image && image.code() == XErrc::capacity_exceeded, "unrepresentable image returns its error");
-    std::string out = "previous";
-    const XStatus into = purse.try_save_verified_into(out, dense);
-    require(!into && into.code() == XErrc::capacity_exceeded, "unrepresentable image returns its error (into)");
-    require(purse.plain_root().value == 39, "the buffer stays usable");
-    if constexpr (detail::pin_quarantine) {
         auto compact = purse.try_save_compact();
-        require(compact && Coin::load(*compact).plain_root().value == 39, "recover after release of tiny hole");
-    }
+        require(compact && bool(Coin::try_load(*compact)), "compact needs only the live root");
+    }), "a compact save in the scope");
+    // No room for the directory the retired block needs: the compact wire
+    // goes instead of the image, the buffer stays usable.
+    auto image = purse.try_save_verified(dense);
+    require(image && image->size() < size && Coin::load(*image).plain_root().value == 39, "the compact wire");
+    std::string out = "previous";
+    require(bool(purse.try_save_verified_into(out, dense)) && out == *image, "the compact wire (into)");
+    require(purse.plain_root().value == 39, "the buffer stays usable");
+    auto compact = purse.try_save_compact();
+    require(compact && Coin::load(*compact).plain_root().value == 39, "after the scope");
 }
 
 void unlisted_block() {

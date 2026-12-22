@@ -786,6 +786,17 @@ bool violations() {
                                  values[4321] = 1;
                              });
                          }});
+        // A read() scope is no change, but a proxy may split the buffer in it.
+        cases.push_back({"a split read() scope ends first",
+                         "a scope that grew past its slot ended while an XBorrowedWire made inside it still exists",
+                         [](Buf&, Str& s) {
+                             Buf b = Buf::create(1024);
+                             std::optional<XBorrowedWire> w;
+                             (void)b.read([&](const Unit&) {
+                                 (void)b.root().items().emplace_back().values().resize(5000);
+                                 if (b.raw().split()) w = b.borrow_wire(s);
+                             });
+                         }});
         cases.push_back({"an edit() scope ends first",
                          "an edit() scope ended while an XBorrowedWire made inside it still exists", [](Buf& b, Str& s) {
                              std::optional<XBorrowedWire> w;

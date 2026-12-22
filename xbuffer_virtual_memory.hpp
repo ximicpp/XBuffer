@@ -661,7 +661,7 @@ public:
     bool movable() const noexcept { return placement_ == Placement::Movable; }
     // A VM reservation asked for by name (XStorage::Pinned): plain
     // references are kept into it, so its content is not relayouted
-    // implicitly either (XBufferCore::relayout_for_room).
+    // implicitly either (XBufferCore::relayout_for_growth).
     bool pinned() const noexcept { return placement_ == Placement::Pinned; }
     void pin() noexcept { placement_ = Placement::Pinned; }
     void unpin() noexcept {

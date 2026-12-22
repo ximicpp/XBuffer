@@ -86,9 +86,15 @@ of this file and in the pull requests.
     the end of the payload, the exact block otherwise) instead of an estimate with slack, reuses space
     already accessible in the slot or VM pages, and installs a string's or a vector's first block
     itself. Reports: `bench/varlen/README.md`, `VM_GROWTH.md` and `G12.md` to `G14.md`.
-  - `append_fit(field, text)` and `assign_fit(field, text)` on `XBuffer<T>` (experimental): the
-    ordinary write, and at the maximum a smaller reservation at the tail or one relayout with the new
-    text fused in. USER_GUIDE section 3, "Growing strings and nested records".
+  - Writes fill the buffer up to `maximum_capacity`. Containers still double; when the doubled block
+    does not fit, they take a smaller one instead of failing, and a proxy's relayout at the maximum
+    leaves room for the container that grows. One growing string or vector used to stop at half of
+    the maximum, several at two thirds. Growth below the maximum is unchanged.
+    `bench/varlen/LIMIT.md`.
+  - Fix: a buffer at its maximum whose only free blocks are smaller than 24 bytes could not be sent
+    (`capacity_exceeded`, "no room for the free directory"; 2.1.1 too). `save_verified` and
+    `save_compact` now write the compact wire, which has no free blocks. A delta still needs
+    `relayout()` first; the message says so.
   - A write through a stale proxy records `stale` in the surviving buffer instead of only returning
     false.
   - Windows: aligned reservations use `VirtualAlloc2` where the system has it, so threads that create
