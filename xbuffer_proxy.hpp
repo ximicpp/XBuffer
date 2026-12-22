@@ -493,8 +493,14 @@ namespace proxy_detail {
         // cache has version zero, and hooks and dead lineages use no_version.
         // Return the match directly: MSVC tests a nullable pointer again
         // on every push even with the non-null assumption used by find().
-        XBUFFER_DETAIL_INLINE bool write_find(const Anchor& a, const RootPath&, T*& result) const noexcept {
-            if (a.ctl->plain_version != version) [[unlikely]] return false;
+        // The first write of a new proxy resolves here too: its cache is
+        // known to be empty when it is compiled, so it is one compare.
+        XBUFFER_DETAIL_INLINE bool write_find(const Anchor& a, const RootPath& path, T*& result) noexcept {
+            if (a.ctl->plain_version != version) [[unlikely]] {
+                if (version != 0 || a.ctl->plain_version != a.version) return false;
+                at = reinterpret_cast<T*>(a.ctl->base + path.off);
+                version = a.version;
+            }
             result = at;
             return true;
         }

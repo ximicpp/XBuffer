@@ -27,6 +27,10 @@ of this file and in the pull requests.
     they write when the buffer keeps a touch log, and a growth move keeps the log. Without a touch
     log or a transaction a proxy write compares one version, as on `main` (control blocks carry a
     plain version; every other case goes out of line).
+  - Single writes through a proxy taken anew from the root: `root.items().push_back(v)` had become
+    twice as long on this branch and is as short as in 2.2.0 again (push and pop: 49 instructions
+    against 112, 2.2.0 56; GCC 13). The `proxy.*` rows of the instruction gate now cover it.
+    `test_proxy_first_write`.
   - `set_maximum_capacity(bytes)` (experimental) changes a buffer's limit. USER_GUIDE section 3.4.
   - **Changed: a default buffer with a limit of at most 256 KiB no longer has a fixed address.** It
     sits in the slot its content needs, as buffers with a larger limit do, and moves when a proxy

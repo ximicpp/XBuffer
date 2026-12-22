@@ -427,17 +427,16 @@ namespace xbuffer {
         // Both true when inserted.
         template <class... Args>
         bool try_emplace(key_arg key, Args&&... args) noexcept {
-            return write<false>(key, std::forward<Args>(args)...);
+            return write<false>(key, std::forward<Args>(args)...).second;
         }
         template <class Value>
         bool insert_or_assign(key_arg key, Value&& value) noexcept {
-            return write<true>(key, std::forward<Value>(value));
+            return write<true>(key, std::forward<Value>(value)).second;
         }
         // The value of `key`, inserted value-initialized when absent.
         mapped_ref operator[](key_arg key) noexcept {
             LookupKey k(key);   // it may lie in this map, whose entries move
-            (void)try_emplace(k);
-            const std::uint32_t at = position_of(k);
+            const std::uint32_t at = write<false>(k).first;
             return value_ref(std::move(k), at);
         }
         bool erase(key_arg key) noexcept {
@@ -483,14 +482,15 @@ namespace xbuffer {
             return mapped_ref(Base::a, ValuePath{Base::path, std::move(key), at, proxy_detail::member_offset(&Entry::second)});
         }
         // An insertion, or with Assign also an assignment: saved for a
-        // rollback, room made, then the operation itself.
+        // rollback, room made, then the operation itself. Returns where the key
+        // is now (none: a failure) and whether it was inserted.
         template <bool Assign, class... Args>
-        bool write(key_arg key, Args&&... args) noexcept {
+        std::pair<std::uint32_t, bool> write(key_arg key, Args&&... args) noexcept {
             const T* const m = Base::get_ptr();
-            const Spot spot = m ? m->locate(key) : Spot{0, 0};
+            const Spot spot = m ? m->locate(key) : Spot{T::none, 0};
             if (!m) Base::a.miss();
             const bool present = spot.position != T::none;
-            if (!m || (present && !Assign)) return false;
+            if (!m || (present && !Assign)) return {spot.position, false};
             Growth growth{m->size()};
             if (!present) growth = save_growth(*m, spot, m->size() + 1u);
             else proxy_detail::save_value(Base::a, m->entries_.data()[spot.position]);
@@ -506,7 +506,7 @@ namespace xbuffer {
                 if constexpr (Assign) inserted = w->insert_or_assign(k, at(std::forward<Args>(args))...).second;
                 else inserted = w->try_emplace(k, at(std::forward<Args>(args))...).second;
             }, [&] { return origin.at_maximum(Base::a, [&] { return room_at_maximum(growth); }, args...); });
-            return inserted;
+            return {inserted ? std::uint32_t(growth.n) - 1u : spot.position, inserted};
         }
 
         // An operation that makes n entries, and the bytes it allocates: for

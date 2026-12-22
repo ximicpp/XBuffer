@@ -7,8 +7,9 @@ of every timed phase of the SLG benchmark (S scale), the formal acceptance
 harness (M fixture), every case of the relocation tax benchmark, the two
 demo-set hole table items (SLGD_*), the add-only type evolution rows
 (bench/evolution/family_ir.cpp, family.*), the borrowed-send rows
-(bench/send/borrow_ir.cpp, borrow.*) and the receive-in-place rows
-(bench/receive/inplace_ir.cpp, inplace.*) under callgrind, and judges head/base
+(bench/send/borrow_ir.cpp, borrow.*), the receive-in-place rows
+(bench/receive/inplace_ir.cpp, inplace.*) and the single proxy writes
+(bench/proxy/proxy_ir.cpp, proxy.*) under callgrind, and judges head/base
 and head/anchor against the thresholds in docs/PERF_GATE.md.
 
 Instruction counts only block regressions. They are never evidence that code
@@ -53,6 +54,7 @@ ROW_PROGRAMS = {
     "family": ("bench/evolution/family_ir.cpp", "FAMILY_IR_COUNT"),
     "borrow": ("bench/send/borrow_ir.cpp", "BORROW_IR_COUNT"),
     "inplace": ("bench/receive/inplace_ir.cpp", "INPLACE_IR_COUNT"),
+    "proxy": ("bench/proxy/proxy_ir.cpp", "PROXY_IR_COUNT"),
 }
 ANCHOR_FILE = "bench/perf/ANCHOR"
 LEDGER_FILE = "bench/perf/ledger.json"
