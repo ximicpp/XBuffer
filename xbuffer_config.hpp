@@ -325,22 +325,35 @@
 #    define XBUFFER_MOVE_OWNERSHIP_CHECKS 1
 #  endif
 #endif
-// One thread per buffer (USER_GUIDE 3.6). Off by default in every build, NDEBUG or not; turn it on in
+// The two rules a buffer's user keeps: one thread per buffer (USER_GUIDE 3.6), and no change while an
+// XBorrowedWire of it exists (USER_GUIDE 4.6). Off by default in every build, NDEBUG or not; turn it on in
 // every unit of a debug or test build:
-//   XBUFFER_USE_CHECK             an operation that keeps a buffer in use while it runs (an edit(),
+//   XBUFFER_USE_CHECK             Threads: an operation that keeps a buffer in use while it runs (an edit(),
 //                                 read() or build() scope, a proxy batch, a proxy write that allocates,
 //                                 save_delta_into, apply_delta_verified, touch) marks the buffer with its
 //                                 thread; another thread that starts one of these, makes a proxy (root(),
 //                                 ref()), saves, clones, moves or destroys the buffer meanwhile stops the
 //                                 program (the fatal handler with XErrc::borrowed, then abort). The same
 //                                 thread may nest them. With none running, another thread may take the
-//                                 buffer over. It adds a member to every buffer, so it is part of the
+//                                 buffer over. Borrowed wires: each XBorrowedWire is counted on its buffer
+//                                 and holds a digest of the borrowed content. The program stops the same
+//                                 way when an operation would change the buffer meanwhile (edit(), a proxy
+//                                 write that allocates, reset(), grow(), a reload, a move, the
+//                                 destruction, ...), when the content is found changed as an XBorrowedWire
+//                                 ends, and when an edit() scope or a batch ends before the XBorrowedWire
+//                                 made in it. The check adds a member to every buffer, so it is part of the
 //                                 configuration check below. It does not follow NDEBUG: in a program that
 //                                 links units built with and without NDEBUG, the start and the end of one
 //                                 operation could run function bodies of different settings and leave a
 //                                 stale mark, which would stop the program for nothing.
+// XBUFFER_STRESS_RELOCATE (this repository's test builds) moves the payload when a read() scope closes, which
+// the library itself never does; it turns the check on by default, so that a buffer with borrowed bytes stays.
 #if !defined(XBUFFER_USE_CHECK)
-#  define XBUFFER_USE_CHECK 0
+#  if defined(XBUFFER_STRESS_RELOCATE)
+#    define XBUFFER_USE_CHECK 1
+#  else
+#    define XBUFFER_USE_CHECK 0
+#  endif
 #endif
 // XReceiver: every admit runs the full check instead (a sender bug is then
 // rejected rather than used). Also on under AddressSanitizer or ThreadSanitizer.

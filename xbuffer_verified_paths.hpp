@@ -669,6 +669,23 @@ namespace detail {
         return auto_compact_choice<T>(source);
     }
 
+    // borrow_wire's test past its fast path: true when the wire that
+    // save_verified writes with `emission` is the image as it stands. The
+    // caller checked the root and that no failure is recorded. An incomplete
+    // free state is recomputed by a save, never here; from
+    // wire_free_run_min_gap free bytes a save may skip a run, so the answer is
+    // no without looking for one.
+    template<class T>
+    XBUFFER_DETAIL_NOINLINE bool VerifiedPathsAccess::image_is_wire(XBufferCore& source, XWireEmission emission) noexcept {
+        if (!source.free_table_complete()) return false;
+        if (emission == XWireEmission::dense) return true;
+        if (source.arena()->free_bytes >= wire_free_run_min_gap) return false;
+        if constexpr (compact_direct_supported<T>()) {
+            if (emission == XWireEmission::automatic) return !auto_compact_choice<T>(source);
+        }
+        return true;
+    }
+
     // Automatic emission from wire_spare_scan_min of a T root with a
     // complete free state (save_into's small path without watched heads,
     // or save_into_general after recomputing): compact when

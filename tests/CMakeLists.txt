@@ -385,6 +385,21 @@ if(TARGET test_thread_check)
     set_tests_properties(test_thread_check_on PROPERTIES LABELS "reflection")
 endif()
 
+# Borrowed send (USER_GUIDE 4.6): the borrowed bytes against save_verified, the
+# operations allowed meanwhile, the refusals; with XBUFFER_USE_CHECK=1 also every
+# operation the check must stop. test_borrowed_send_on always has the check.
+add_xbuffer_test(test_borrowed_send reflection)
+if(TARGET test_borrowed_send)
+    target_link_libraries(test_borrowed_send PRIVATE Threads::Threads)
+    add_executable(test_borrowed_send_on test_borrowed_send.cpp)
+    configure_xbuffer_target(test_borrowed_send_on)
+    xbuffer_enable_test_assertions(test_borrowed_send_on)
+    target_compile_definitions(test_borrowed_send_on PRIVATE XBUFFER_USE_CHECK=1)
+    target_link_libraries(test_borrowed_send_on PRIVATE Threads::Threads)
+    add_test(NAME test_borrowed_send_on COMMAND test_borrowed_send_on)
+    set_tests_properties(test_borrowed_send_on PROPERTIES LABELS "reflection")
+endif()
+
 # Relocating storage under the phone rule: a 4 MiB first move, then doubling.
 if(TARGET test_relocating_storage)
     add_executable(test_relocating_storage_step test_relocating_storage.cpp)
@@ -659,6 +674,7 @@ set(NO_EXCEPTIONS_TESTS
     test_engine_macros
     test_xoptional
     test_xvariant
+    test_borrowed_send
 )
 foreach(test_name ${NO_EXCEPTIONS_TESTS})
     if(NOT XBUFFER_TESTS_REFLECTION AND test_name IN_LIST XBUFFER_CXX26_ONLY_TESTS)
@@ -731,6 +747,7 @@ set(HARDENED_TESTS
     test_relayout
     test_free_directory_size
     test_free_directory_room
+    test_borrowed_send
 )
 if(NOT XBUFFER_HARDENED)
     foreach(test_name ${HARDENED_TESTS})
@@ -750,6 +767,12 @@ if(NOT XBUFFER_HARDENED)
         set_tests_properties(${test_name}_hardened PROPERTIES LABELS "reflection;hardened")
     endforeach()
 endif()
+# test_borrowed_send hands a buffer to another thread.
+foreach(variant _noexc _hardened)
+    if(TARGET test_borrowed_send${variant})
+        target_link_libraries(test_borrowed_send${variant} PRIVATE Threads::Threads)
+    endif()
+endforeach()
 # The try_* entries' refusal inside a pin scope, and the pin quarantine's
 # returned failures, with the pin quarantine and without exceptions (a build
 # configured with XBUFFER_HARDENED=ON has them as <name>_noexc already).
