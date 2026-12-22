@@ -95,8 +95,10 @@ Fixes (2.0.0 to 2.1.1 have these defects unless an entry says otherwise):
   for the free directory and the storage had no room past the used bytes, the free state became
   incomplete, and the next `save_verified` or `save_delta` failed with `capacity_exceeded` ("no room for the
   free directory"). The send now makes room for the directory first, as a proxy's growth would (in
-  place, or a movable slot moves); only a buffer at its maximum still refuses until a free block of 24
-  bytes or more can hold the directory. `test_free_directory_room`.
+  place, or a movable slot moves). Two cases still refuse: a buffer at its maximum, until a free block of
+  24 bytes or more can hold the directory, and a save inside a `read()` scope, where a movable slot
+  cannot move, at any size. The content is intact; save after the scope returns, or save a `clone()` made
+  inside it (USER_GUIDE section 3.6). `test_free_directory_room`.
 - `reset()` threw `XBadAlloc` ("arena allocation failed"; without exceptions: the fatal handler) on a
   buffer whose last reload, or key delta, had failed, unless its growth policy was Automatic or
   Relocating. It now makes room for the root in the storage it kept, for every growth policy. Reloading

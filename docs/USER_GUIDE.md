@@ -632,6 +632,12 @@ touch log.
   there or, better, save after the scope returns; a delta stream simply continues with the next
   call. `save_compact` writes a new layout and works inside a scope. Default builds are not
   affected.
+- In every build, save after the scope returns when you can. A buffer on a movable slot (the default
+  `create(n)`) that is full and has just freed a small block may need a few more bytes to describe its
+  free blocks. Outside a scope the save moves the buffer to get them; inside a `read()` scope the buffer
+  cannot move, so `save_verified`, `save_compact` and `save_delta` can fail there with
+  `capacity_exceeded` ("no room for the free directory"), however far the maximum is. The content is
+  intact, and the same save succeeds after the scope; inside it, save a `clone()`.
 
 Several threads reading one buffer at the same time is not supported. To let several
 threads read one state that no longer changes, such as a configuration table, save it once with
