@@ -14298,19 +14298,19 @@ namespace xbuffer {
             }
             swap_elements(&a, &b);
         }
+        // xbuffer::swap(a, b) trades two records, strings or containers of one
+        // buffer in place (std::swap would hold one of them outside it). Two
+        // objects outside every buffer own no block and trade places too.
+        // Argument lookup does not follow a using-directive, so it never finds
+        // this template beside std::swap (MSVC cannot order the two): strings
+        // and containers have a friend swap for the std algorithms.
+        namespace qualified {
+            template <typename T>
+                requires (schema::is_described_v<T> && detail::shift_relocate_supported<T>())
+            void swap(T& a, T& b) { swap_objects(a, b); }
+        }
     }
-    // xbuffer::swap(a, b) trades two records, strings or containers of one
-    // buffer in place (std::swap would hold one of them outside it). Two objects
-    // outside every buffer own no block and trade places too. Argument lookup
-    // does not follow a using-directive, so it never finds this template beside
-    // std::swap (MSVC cannot order the two): strings and containers have a
-    // friend swap for the std algorithms.
-    namespace in_place {
-        template <typename T>
-            requires (schema::is_described_v<T> && detail::shift_relocate_supported<T>())
-        void swap(T& a, T& b) { fixed_detail::swap_objects(a, b); }
-    }
-    using namespace in_place;
+    using namespace fixed_detail::qualified;
 
     template <typename T>
     class XVector : public XVectorCore<T> {
