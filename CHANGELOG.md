@@ -49,6 +49,23 @@ of this file and in the pull requests.
     with exceptions on (`main` 6,367); cloud Ir 0.69 to 0.83 of `main` with exceptions on, 0.59 to
     0.72 off; Apple M4 0.84 to 0.85 of `main` with exceptions on (was 1.05 to 1.08), 0.73 off.
     PERFORMANCE.md section 7.
+  - Variable-length growth: a proxy asks for the bytes a growth takes (the added bytes for a block at
+    the end of the payload, the exact block otherwise) instead of an estimate with slack, reuses space
+    already accessible in the slot or VM pages, and installs a string's or a vector's first block
+    itself. Reports: `bench/varlen/README.md`, `THROUGHPUT.md` and `G10.md` to `G14.md`.
+  - `append_fit(field, text)` and `assign_fit(field, text)` on `XBuffer<T>` (experimental): the
+    ordinary write, and at the maximum a smaller reservation at the tail or one relayout with the new
+    text fused in. USER_GUIDE section 3, "Growing strings and nested records".
+  - `stable(maximum)` / `XGrowPolicy::Stable` (experimental, opt-in; `create(bytes)` is unchanged): one
+    VM reservation, a fixed base address, no implicit relayout, free neighbours joined and reused in
+    place. One idle mapping per thread is kept (`trim_stable_cache()`, `stable_cache_stats()`;
+    `XBUFFER_THREAD_CACHES=0` turns it off). `mapped_bytes()`, and two optional `XBufferPool` limits:
+    idle pages per block and total mapped bytes. USER_GUIDE section 3, "Fixed address with automatic
+    growth", and `bench/varlen/STABLE.md`.
+  - A write through a stale proxy records `stale` in the surviving buffer instead of only returning
+    false.
+  - Windows: aligned reservations use `VirtualAlloc2` where the system has it, so threads that create
+    buffers at the same time no longer race for the hole a probe found.
   - `single_include/xbuffer_single.hpp` carries the branch's changes (it was still `main`'s).
 - Fix: a buffer could become impossible to send after one small free. A freed block is recorded in
   the free directory, a block of the payload; when no freed block was large enough to hold it and
