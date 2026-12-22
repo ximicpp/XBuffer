@@ -846,6 +846,9 @@ in.read([](const Profile& r) { print(r.name.view()); });   // read plain members
   is copied in one go.
   `XSaveOptions{.emission = XWireEmission::free_runs}` always sends the image, and
   `XSaveOptions{.emission = XWireEmission::dense}` forces a full copy of it.
+- A buffer at its maximum whose only free blocks are smaller than 24 bytes has no room to list them:
+  every emission then writes the compact wire. A delta patches the image and cannot do that: it
+  fails with `capacity_exceeded` until `relayout()` or a larger free makes room.
 - The receiver needs no setting and accepts every wire kind, also the zero-run wires a 2.0.0 sender
   can emit (`XWireEmission::zero_runs`, removed in 2.1.0).
 - To make the wire smaller, use `save_compact()` (or `save_compact_into(out)`): it walks the object

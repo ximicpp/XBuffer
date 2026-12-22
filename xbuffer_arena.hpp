@@ -3243,19 +3243,26 @@ namespace xbuffer {
         template <typename Fn>
         void for_each_free_block_at_least(std::uint32_t min_bytes, Fn&& fn) const { inband_for_each(fn, min_bytes); }
 
+        static constexpr const char* no_directory_room_message =
+            "XBufferCore: no room for the free directory (relayout() makes room)";
+
         // Replaces the free state with an exact recomputation (after an
         // unverified load or a lost block). A directory holding exactly these
         // blocks is kept, each block cleared past its link; else all are
         // recorded anew.
         void replace_free_blocks(const std::vector<WireHole>& holes) {
             if (!replace_free_blocks_done(holes)) [[unlikely]]
-                XBUFFER_THROW(XException(XErrc::capacity_exceeded, "XBufferCore: no room for the free directory"));
+                XBUFFER_THROW(XException(XErrc::capacity_exceeded, no_directory_room_message));
         }
         // replace_free_blocks for the paths that return their failure (the
-        // try_* entries, without exceptions too).
-        detail::vstatus replace_free_blocks_v(const std::vector<WireHole>& holes) {
-            if (!replace_free_blocks_done(holes)) [[unlikely]]
-                XBUFFER_VFAIL(XException, XErrc::capacity_exceeded, "XBufferCore: no room for the free directory");
+        // try_* entries, without exceptions too). With `listed` there is no
+        // failure: it tells whether the directory found room (a buffer at its
+        // maximum whose only free blocks are too small has none).
+        detail::vstatus replace_free_blocks_v(const std::vector<WireHole>& holes, bool* listed = nullptr) {
+            const bool done = replace_free_blocks_done(holes);
+            if (listed) *listed = done;
+            else if (!done) [[unlikely]]
+                XBUFFER_VFAIL(XException, XErrc::capacity_exceeded, no_directory_room_message);
             return detail::vok();
         }
 

@@ -70,6 +70,10 @@ of this file and in the pull requests.
     leaves room for the container that grows. One growing string or vector used to stop at half of
     the maximum, several at two thirds. Growth below the maximum is unchanged.
     `bench/varlen/LIMIT.md`.
+  - Fix: a buffer at its maximum whose only free blocks are smaller than 24 bytes could not be sent
+    (`capacity_exceeded`, "no room for the free directory"; 2.1.1 too). `save_verified` and
+    `save_compact` now write the compact wire, which has no free blocks. A delta still needs
+    `relayout()` first; the message says so.
   - A write through a stale proxy records `stale` in the surviving buffer instead of only returning
     false.
   - Windows: aligned reservations use `VirtualAlloc2` where the system has it, so threads that create

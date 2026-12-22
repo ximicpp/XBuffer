@@ -68,7 +68,10 @@ namespace xbuffer {
                 return XBufferCore::require_record_owner_v(value, out);
             }
             template<class T> static XWireHeader header(XBufferCore&);
-            template<class T, bool ImageDirectory = true> static vstatus header_v(XBufferCore&, XWireHeader&);
+            // `listed`: see XBufferCore::replace_free_blocks_v (null: no room for
+            // the free directory is a failure).
+            template<class T, bool ImageDirectory = true>
+            static vstatus header_v(XBufferCore&, XWireHeader&, bool* listed = nullptr);
             // A compact wire writes its own free state, so with pin
             // quarantine its header check does not recompute the free
             // directory (inside a scope that would make held blocks
@@ -85,7 +88,7 @@ namespace xbuffer {
             template<class T> static vstatus save_root_spare_into_v(XBufferCore&, std::string&, bool&);
             template<class T> static bool auto_compact(XBufferCore&);
             template<class T> static void rebuild_free_table(T&, XBufferCore&);
-            template<class T> static vstatus rebuild_free_table_v(T&, XBufferCore&);
+            template<class T> static vstatus rebuild_free_table_v(T&, XBufferCore&, bool* listed = nullptr);
             template<class T> static bool try_save_compact_into(XBufferCore&, std::string&, std::uint32_t);
             template<class T> static void save_compact_into(XBufferCore&, std::string&, XCompactOptions);
             template<class T> static vstatus save_compact_into_v(XBufferCore&, std::string&, XCompactOptions);
@@ -906,12 +909,12 @@ namespace xbuffer {
         }
 
         template <typename T>
-        detail::vstatus ensure_hole_table_v(const T& root) {
+        detail::vstatus ensure_hole_table_v(const T& root, bool* listed = nullptr) {
             if (this->free_table_complete()) return detail::vok();
             std::vector<WireHole> holes;
             XBUFFER_VTRY(detail::verify_structural_wire_graph(root, *this, default_memory_resource(),
                                                               nullptr, 0, false, &holes));
-            return this->replace_free_blocks_v(holes);
+            return this->replace_free_blocks_v(holes, listed);
         }
 
         // The wire header of this image as T's: the image's own header with
@@ -1037,7 +1040,15 @@ namespace xbuffer {
             if (!root_ptr) {
                 XBUFFER_THROW(XException(XErrc::no_root, "save_verified<T>(): no root object of requested type"));
             }
-            ensure_hole_table(*root_ptr);
+            if constexpr (detail::compact_direct_supported<T>()) {
+                // Free blocks that cannot be listed (no room for the directory
+                // at the maximum): the compact wire has none.
+                bool listed = true;
+                XBUFFER_VREQUIRE(ensure_hole_table_v(*root_ptr, &listed));
+                if (!listed) [[unlikely]] return save_compact<T>(XCompactOptions{.slack_div = 0});
+            } else {
+                ensure_hole_table(*root_ptr);
+            }
             const char* base = static_cast<const char*>(this->get_address());
             const auto header = image_wire_header<T>();
             if (options.emission == XWireEmission::automatic) {
