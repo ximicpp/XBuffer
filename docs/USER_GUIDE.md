@@ -327,8 +327,9 @@ it is a matter of speed only.
 Containers double, and near `maximum_capacity` they take less: a block at the end of
 the payload grows by half of what is left, another one takes what the write needs.
 When that does not fit either, a proxy write lays the content out once more, without
-free blocks and spare capacity but with room for the container that grows. A write
-fails with `capacity_exceeded` only when the content itself does not fit, and the
+free blocks and spare capacity but with room for the container that grows. Below the
+maximum the library does so too, once half of the used bytes are free (section 3.4). A
+write fails with `capacity_exceeded` only when the content itself does not fit, and the
 earlier writes stay. That relayout needs a temporary image. A pin scope, a delta replica
 and a buffer created with `XStorage::Pinned` do without it: there, blocks freed by growth
 can stay unused.
@@ -456,7 +457,7 @@ the buffer as the destination, a key delta, a `prepare()`) they are stale: take 
 | `save_verified`, `save_verified_into`, `save_compact` | Unchanged (only shrinks the logical length) | Valid | Unchanged |
 | `XReceiver::reload`, `XReceiver::prepare` (section 4.7), `reset()` | Unchanged (mapping reused); a movable slot that cannot hold the new content switches storage (section 3.4) | All invalidated; proxies are stale (take `root()` again) | +1 |
 | `XReceiver::commit` | Unchanged | The span `prepare()` gave is invalid | +1 |
-| `relayout()` (section 4.4) | Unchanged (rewritten in place); a movable slot it leaves under a quarter full is exchanged for a smaller one | All invalidated; proxies (`XRef`, nested ones too) stay valid and re-resolve | +1 (unchanged when nothing is shed or the call is refused) |
+| `relayout()` (section 4.4), and the one the library makes when the storage would get longer or pass the maximum (section 3.4) | Unchanged (rewritten in place); a movable slot it leaves under a quarter full is exchanged for a smaller one | All invalidated; proxies (`XRef`, nested ones too) stay valid and re-resolve | +1 (unchanged when nothing is shed or the call is refused) |
 | `src.clone_into(dst)` | dst unchanged (mapping reused); a movable-slot dst that cannot hold it switches storage (section 3.4) | Everything previously in dst invalidated, dst's proxies are stale (take `root()` again); `src` unaffected | dst +1 (unchanged when a self-copy is rejected) |
 | `clone()` | The result is a new buffer with the source's limit, growth policy, pool and `XStorage::Pinned`; its storage is chosen as at creation (section 3.4) | Source unaffected | New buffer starts at 0 |
 | `XBuffer<T>::load`, `XReceiver::load` | The result is a new buffer | Other buffers unaffected | New buffer starts at 0 |
@@ -504,8 +505,8 @@ lists the cases with other rules, then says where buffers live and when they mov
 - **An address that must never change**: a plain reference kept outside a scope, a pointer handed to
   other code. Create or load the buffer with `with_storage(XStorage::Pinned)`; a small limit does not
   give a fixed address, and `address_stable()` tells which buffers have one. Such a buffer (its
-  `clone()` too) is not laid out again by a write at the maximum either, so plain references into it
-  stay valid across proxy operations on other fields. An operation that finds no room records
+  `clone()` too) is never laid out again by the library either, so plain references into it stay valid
+  across proxy operations on other fields. An operation that finds no room records
   `capacity_exceeded`: call `relayout()` yourself, take the references again and retry.
 - **`plain_root()` outside a scope.** Operations on it never move the payload: they grow it up to the
   end of its storage and then throw `XBadAlloc`. The reference itself dangles after the next move, so
@@ -531,7 +532,8 @@ lists the cases with other rules, then says where buffers live and when they mov
 - **Growth policies other than the default** (`maximum_capacity(bytes).with_growth(...)`).
   `XGrowPolicy::Explicit` never grows the payload under plain references (inside a scope the buffer
   records `out_of_storage` when the current size is used up); it is for programs that must see every
-  growth. `XGrowPolicy::Automatic` takes storage of the whole limit at once, so its address is fixed.
+  growth. `XGrowPolicy::Automatic` takes storage of the whole limit at once, so its address is fixed
+  (its content can still be laid out again, below).
   `relocating(maximum)` starts in a reservation sized from the first content: twice the initial size
   (or the loaded payload) rounded up to a power of two, from 64 KiB to 1 MiB
   (`relocating_first_reserve`; `with_reserve(bytes)` chooses it). It moves to a larger one when that
@@ -585,10 +587,24 @@ address-stable from then on):
 - a reload (`XReceiver::reload`) whose content does not fit (without copying the old content);
 - `set_growth_policy(XGrowPolicy::Automatic)`, which moves to storage of the whole limit.
 
-A `relayout()`, or the one a proxy operation makes at the maximum, rewrites the content inside its
-storage: plain references dangle, proxies re-resolve. When it leaves the content under a quarter of its
-slot, the buffer moves to a smaller one (after the commit, inside a transaction). `read()`,
-`shrink_to_fit` and `reset()` never move.
+`read()`, `shrink_to_fit` and `reset()` never move.
+
+**When the content is laid out again.** Freed blocks are reused but not joined, so before the storage
+gets longer the library looks at them. When they are at least half of the used bytes, it does a
+`relayout()` (section 4.4) instead, which sheds them and the spare capacity and leaves room for the
+container that grows. It also does one for a proxy operation that would pass the maximum. So an object
+of steady size stays at about two to three times its content however long it is edited. The spare
+capacity of containers does not count as free: an object whose containers are appended to or reserved
+again and again can hold more, and your own `relayout()` drops it.
+
+- It happens in a proxy operation, at the entry of `edit(f, expected_growth)` and of a proxy `batch`,
+  at the end of a scope that grew and at the commit of a transaction that grew: never inside a scope
+  or transaction, except for a proxy operation of a transaction at the maximum.
+- Plain references dangle and proxies re-resolve, as after a move, but on every storage. Under the one
+  rule of section 3 nothing changes for your code. When the content is left under a quarter of its
+  slot, the buffer moves to a smaller one (after the commit, inside a transaction).
+- It never happens to a buffer with `XStorage::Pinned`, to a replica that applies deltas, or to a root
+  that `relayout()` does not take (one without a schema name, for local use).
 
 **Slots in the process.** Released slots stay in the process for the next buffer to reuse (zeroed
 before being exposed again) and count toward resident memory like a pool; `trim_slot_storage()` drops
@@ -686,7 +702,7 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
   refuse inside any pin scope with `borrowed`: save, send and clone after the scope returns
   (section 3.6).
 - **`plain_root()`** is an unprotected plain reference that dangles when the buffer moves. Use it only
-  on storage that never moves (`with_storage(XStorage::Pinned)`, Automatic growth), or not at all.
+  on a buffer created or loaded with `with_storage(XStorage::Pinned)`, or not at all.
 
 ### 3.6 Threads: one thread per buffer
 
@@ -783,7 +799,7 @@ block is saved once. That covers proxy writes and the allocator's own blocks, so
 the image back byte for byte, holes included. A commit touches the written blocks, so a delta
 stream sends them without `touch()` calls; a rollback sends nothing. The storage may grow or move
 inside `f` as with any proxy write, and a relayout at the maximum works too (the rollback restores
-the image from before it).
+the image from before it). A commit after the storage grew may relayout the content (section 3.4).
 
 **Results** (`XStatus`, `[[nodiscard]]`):
 
@@ -1030,9 +1046,11 @@ if (XStatus r = rx.apply_delta(held, d, cursor); !r) ask_for_key_delta();
 
 ### 4.4 A sender that edits in place for a long time: `relayout()`
 
-Nothing here is needed for correctness. Later writes reuse freed blocks, the automatic emission
-(section 4) sends the compact image when that pays, and a proxy write that would pass the maximum lays
-the content out again by itself. Call `relayout()` to give the spare bytes back at a moment you choose.
+Nothing here is needed for correctness. Later writes reuse freed blocks, and the automatic emission
+(section 4) sends the compact image when that pays. The library also lays the content out by itself,
+in a write that needs longer storage while half of the used bytes are free, and in one that would pass
+the maximum (section 3.4): a pause of one copy of the content. Calling `relayout()` yourself chooses
+the moment of that copy, and keeps `used_end` lower.
 
 It pays for a buffer that is edited in place tick after tick: freed blocks become holes
 and grown vectors keep their doubled capacity, so `used_end` drifts to two or more times the size of
