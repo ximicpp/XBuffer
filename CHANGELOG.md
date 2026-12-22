@@ -27,10 +27,14 @@ of this file and in the pull requests.
     they write when the buffer keeps a touch log, and a growth move keeps the log. Without a touch
     log or a transaction a proxy write compares one version, as on `main` (control blocks carry a
     plain version; every other case goes out of line).
-  - Single writes through a proxy taken anew from the root: `root.items().push_back(v)` had become
-    twice as long on this branch and is as short as in 2.2.0 again (push and pop: 49 instructions
-    against 112, 2.2.0 56; GCC 13). The `proxy.*` rows of the instruction gate now cover it.
-    `test_proxy_first_write`.
+  - Single writes through proxies. `push_back` and `pop_back`, `erase(i)` and `clear()` of a vector had
+    become longer on this branch and are shorter than in 2.2.0 now (GCC 13: `root.items()` taken anew,
+    push and pop 112 to 40 instructions, 2.2.0 56; ten of each through one held proxy 539 to 361, 2.2.0
+    400). `emplace_back(text)` writes the string in place when there is room (30 characters: 522 to
+    293, 2.2.0 477), and `insert_or_assign` finds a present key once and assigns a text in place
+    (string key and value: 1,930 to 794, 2.2.0 1,886). `append` to a string that has the room: 67 to
+    37 instructions for 8 characters (2.2.0 38), 177 to 28 for one character added to a string of at
+    most 9 (2.2.0 143). The `proxy.*` rows of the instruction gate cover them. `test_proxy_first_write`.
   - `set_maximum_capacity(bytes)` (experimental) changes a buffer's limit. USER_GUIDE section 3.4.
   - **Changed: a default buffer with a limit of at most 256 KiB no longer has a fixed address.** It
     sits in the slot its content needs, as buffers with a larger limit do, and moves when a proxy
@@ -99,10 +103,9 @@ of this file and in the pull requests.
     also `insert({…})`, `count`, `lower_bound`, `erase(pos)`; `XMap::at`; `erase_if(container, pred)`.
     `XOptional` gains `value()`, `= std::nullopt`, `==` with a value or `std::nullopt`, and `value_or` for
     strings; `XString` converts to `std::string`, takes `+= char` and has every order (`std::greater<>`).
-    A buffer loads from any contiguous range of single bytes, `std::vector<char>` and
-    `std::vector<std::uint8_t>` included. USER_GUIDE section 3, "Whole ranges, and the calls known from
-    the standard containers". A call of a function with overloads for both `std::string_view` and
-    `const std::string&` becomes ambiguous for an `XString`: pass `s.view()`.
+    USER_GUIDE section 3, "Whole ranges, and the calls known from the standard containers". A call of a
+    function with overloads for both `std::string_view` and `const std::string&` becomes ambiguous for an
+    `XString`: pass `s.view()`.
   - `=` between proxies writes data: `u.items()[0] = u.items()[1]` copies the record, with its strings and
     containers, also between buffers (in 2.2.0 it does not compile, before that it had no effect).
     `set(proxy)` is the same with a result, and `rebind(proxy)` makes a named proxy name another object.
@@ -132,6 +135,12 @@ of this file and in the pull requests.
     default buffers left 410 MB, now 77 MB. A program that builds and destroys more buffers than the
     budget holds, again and again, now gets those pages from the system each time (100,000 at once: about
     6 times as long per buffer); a larger budget avoids that. `test_slot_storage`.
+  - Threads that build and destroy buffers with proxies no longer wait for each other. The first
+    `root()` of a buffer and its destruction took one lock of the whole process for the buffer's
+    control block; each thread now keeps up to 64 free ones (4 KiB). Create, write two fields and
+    destroy: four threads about 1,500 to 100 ns per buffer, one thread 783 to 649 instructions. The
+    pool no longer allocates under that lock, so an allocation handler may use buffers itself (it could
+    hang). `test_control_blocks`.
   - Trusted receivers (`from_server`, `server_peer` with `admit`) raise a destination's maximum that
     the sender outgrew, up to the format limit, instead of refusing; full check and `from_client`
     still refuse. `XReceiver::prepare()` and `commit()` do the same; `prepare` takes the check as a
@@ -194,6 +203,19 @@ of this file and in the pull requests.
     A refused save and a rolled-back `transact()` repeat it. Nothing is added to the buffer, the wire or
     the success path. The texts thrown at the maximum, when a scope runs out of storage, and by a
     string or container outside a buffer now name the way out. USER_GUIDE section 6.
+  - A wire or delta may lie in any contiguous range of single bytes: `XBuffer<T>::load` and `try_load`
+    and `XReceiver`'s `load`, `reload`, `apply_delta`, `apply_sync` and `view` take the same arguments,
+    `std::vector<char>`, `std::vector<std::uint8_t>`, `std::string_view`, `{pointer, size}` and
+    `{first, last}` included. An argument that converts only to `std::string` (a
+    `std::reference_wrapper<std::string>`, a `std::filesystem::path`) no longer compiles: pass the
+    string. Nor does `view({char*, size})`, which gave a view of a temporary string that was already
+    gone: pass a `std::string_view`. `test_receive_arguments`.
+  - The message of a failed receive starts with the function that was called:
+    `XReceiver::reload<T, full>()`, `XReceiver::commit<T>()`, `XBuffer<T>::load()`; with the full check
+    it used to name `reload_verified<T>()` and the other low-level functions. `read(f)` and
+    `plain_root()` of an `XBuffer<T>` without content say that nothing was created or received in it yet,
+    and what does that. Codes, and the texts of the low-level interface, are unchanged. USER_GUIDE
+    section 6.1.
   - Fix: without exceptions `try_clone()` and `try_clone_into()` ended the program when the system
     refused the storage for the source's size (2.1.1 too); they return `out_of_storage`. With
     exceptions a `try_*` entry no longer throws `std::bad_alloc` when its error text cannot be
@@ -224,6 +246,9 @@ of this file and in the pull requests.
     receive) costs about 30 KB with GCC 13 `-O2`, from 57 KB on this branch before. Inside an `edit()`
     that grew past its slot, `save_verified_into` now picks the compact form in the same cases as
     `save_verified`.
+  - `XReceiver::load()` makes the buffer in the object it returns instead of moving it there: a 100-byte
+    message takes 722 instructions, 1,191 in 2.2.0 (GCC 13 `-O2`). Growth of the storage and a receive into
+    a kept buffer take 20 to 50 fewer than on this branch before.
 - Documentation, corrected: BUFFER_REUSE said that no byte of earlier content reaches the next message of
   a reused buffer. After `reset()` it can, in the default build (this behaviour is not new; 2.0.0 to
   2.2.0 have the wrong sentence): a program that sends one `reset()` buffer to different clients turns on

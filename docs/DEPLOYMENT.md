@@ -385,8 +385,10 @@ discarded above it: a free slot of a page or more counts with every page it used
 at all; a smaller one shares its page with other slots and keeps it. A process that builds and destroys
 more buffers than the budget holds, again and again, gets those pages from the system each time; a larger
 budget avoids that. `trim_slot_storage()` drops the pages of free slots and `slot_storage_stats()` reports
-usage. The slot list, the host free list and the owner lookup have a per-thread cache, except where GCC
-targets MinGW or Cygwin (`XBUFFER_THREAD_CACHES` is 0 there: its emulated thread-local storage may be
+usage. Each thread keeps some free slots, idle windows and up to 64 free control blocks (4 KiB; a buffer
+takes one with its first proxy) for its own next buffers, so threads that build and destroy buffers do not
+wait for each other; `trim_slot_storage()` gives back those of the calling thread. Where GCC targets MinGW
+or Cygwin there are no such caches (`XBUFFER_THREAD_CACHES` is 0: its emulated thread-local storage may be
 freed before destructors run at thread exit).
 
 **Limits on a trusted link (experimental, since 2.3.0).** On `from_server` and `server_peer` with the

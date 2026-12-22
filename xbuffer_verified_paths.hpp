@@ -684,7 +684,7 @@ namespace detail {
     // would show, and only a type that is borrowed has it.
     template<class T>
     XBUFFER_DETAIL_NOINLINE bool VerifiedPathsAccess::image_is_wire(XBufferCore& source, XWireEmission emission) noexcept {
-        if (source.split() || !source.free_table_complete()) return false;
+        if (source.split_or_table_lost()) return false;
         if (emission == XWireEmission::dense) return true;
         if (source.arena()->free_bytes >= wire_free_run_min_gap) return false;
         if constexpr (compact_direct_supported<T>())

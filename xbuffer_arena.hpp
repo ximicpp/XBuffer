@@ -494,17 +494,24 @@ namespace xbuffer {
             return last;
         }
 
+        // Free control blocks: a list of each thread, up to 4 KiB, in front of
+        // a global one, with the rules of SlotSlab's thread caches. Blocks
+        // are never returned to the system: stale proxies still read them.
         class XCtlPool {
         public:
             // A control block for a new lineage: even version, birth = version.
             static XCtl* acquire() {
-                auto& state = global();
-                XCtl* ctl = nullptr;
-                {
-                    std::lock_guard<std::mutex> lock(state.mutex);
-                    if (!state.free) refill(state);
-                    ctl = state.free;
-                    if (ctl) state.free = ctl->link;
+                XCtl* ctl;
+                if (cache_available()) [[likely]] {
+                    auto& cache = thread_cache();
+                    if (!cache.head) [[unlikely]] cache.refill();
+                    ctl = cache.head;
+                    if (ctl) {
+                        cache.head = ctl->link;
+                        --cache.count;
+                    }
+                } else {
+                    ctl = take(1).first;
                 }
                 if (!ctl) return nullptr;
                 ctl->link = nullptr;
@@ -524,33 +531,113 @@ namespace xbuffer {
                 ctl->core = nullptr;
                 ctl->hooks = 0;
                 ctl->settle();
-                auto& state = global();
-                std::lock_guard<std::mutex> lock(state.mutex);
-                ctl->link = state.free;
-                state.free = ctl;
+                if (!cache_available()) [[unlikely]] {
+                    ctl->link = nullptr;
+                    give(ctl);
+                    return;
+                }
+                auto& cache = thread_cache();
+                ctl->link = cache.head;
+                cache.head = ctl;
+                if (++cache.count > batch) [[unlikely]] cache.keep(batch / 2u);
+            }
+            // This thread's free blocks go to the global list.
+            static void trim() noexcept {
+                if (cache_available()) thread_cache().keep(0);
             }
 
         private:
+            static constexpr unsigned batch = 4096 / sizeof(XCtl);
+            // Linked blocks, the last one's link null.
+            struct Chain {
+                XCtl* first = nullptr;
+                XCtl* last = nullptr;
+                unsigned count = 0;
+            };
             struct State {
                 std::mutex mutex;
                 XCtl* free = nullptr;
             };
+            struct ThreadCache {
+                XCtl* head = nullptr;
+                unsigned count = 0;
+                // (An allocation in take() may have run a handler that uses
+                // buffers itself: the list need not be empty any more.)
+                XBUFFER_DETAIL_NOINLINE void refill() {
+                    const Chain more = take(batch / 2u);
+                    if (!more.first) return;
+                    more.last->link = head;
+                    head = more.first;
+                    count += more.count;
+                }
+                // Gives back all but the n blocks freed last.
+                XBUFFER_DETAIL_NOINLINE void keep(unsigned n) noexcept {
+                    if (count <= n) return;
+                    count = n;
+                    XCtl** end = &head;
+                    for (; n != 0; --n) end = &(*end)->link;
+                    give(std::exchange(*end, nullptr));
+                }
+                ~ThreadCache() {
+                    cache_available() = false;
+                    keep(0);
+                }
+            };
+            // As SlotSlab's: the flag outlives the cache, so late thread and
+            // static destructors use the global list.
+            static bool& cache_available() noexcept {
+#if XBUFFER_THREAD_CACHES
+                static thread_local bool available = true;
+#else
+                static bool available = false; // never set: see XBUFFER_THREAD_CACHES
+#endif
+                return available;
+            }
+            static ThreadCache& thread_cache() noexcept {
+                static thread_local ThreadCache cache;
+                return cache;
+            }
             static State& global() noexcept {
                 alignas(State) static unsigned char storage[sizeof(State)];
                 static State* state = ::new (static_cast<void*>(storage)) State;
                 return *state;
             }
-            // 4 KiB of blocks at a time, never returned.
-            static void refill(State& state) noexcept {
-                constexpr std::size_t count = 4096 / sizeof(XCtl);
-                auto* blocks = static_cast<XCtl*>(
-                    ::operator new(count * sizeof(XCtl), std::align_val_t{alignof(XCtl)}, std::nothrow));
-                if (!blocks) return;
-                for (std::size_t i = 0; i < count; ++i) {
-                    ::new (static_cast<void*>(blocks + i)) XCtl;
-                    blocks[i].link = state.free;
-                    state.free = blocks + i;
+            static void give(XCtl* first) noexcept {
+                XCtl* last = first;
+                while (last->link) last = last->link;
+                auto& state = global();
+                std::lock_guard<std::mutex> lock(state.mutex);
+                last->link = state.free;
+                state.free = first;
+            }
+            // 1 to n blocks of the global list, which grows by 4 KiB when it
+            // is empty; none when there is no memory for that.
+            static Chain take(unsigned n) {
+                auto& state = global();
+                for (;;) {
+                    {
+                        std::lock_guard<std::mutex> lock(state.mutex);
+                        if (state.free) {
+                            Chain chain{state.free, state.free, 1};
+                            for (; chain.count < n && chain.last->link; ++chain.count) chain.last = chain.last->link;
+                            state.free = std::exchange(chain.last->link, nullptr);
+                            return chain;
+                        }
+                    }
+                    if (!grow()) return {};
                 }
+            }
+            // Not under the lock: an allocation handler may use buffers.
+            static bool grow() noexcept {
+                auto* const blocks = static_cast<XCtl*>(
+                    ::operator new(batch * sizeof(XCtl), std::align_val_t{alignof(XCtl)}, std::nothrow));
+                if (!blocks) return false;
+                for (unsigned i = 0; i < batch; ++i) {
+                    ::new (static_cast<void*>(blocks + i)) XCtl;
+                    blocks[i].link = i + 1u < batch ? blocks + i + 1u : nullptr;
+                }
+                give(blocks);
+                return true;
             }
         };
 
@@ -1664,10 +1751,12 @@ namespace xbuffer {
             return packed_.growth_policy == XGrowPolicy::Relocating && !buffer_.is_slot() &&
                    buffer_.reservation_limit() < buffer_.maximum_capacity();
         }
-        // Discards the pages of free slots (see xbuffer_slot_storage.hpp).
+        // Discards the pages of free slots (see xbuffer_slot_storage.hpp);
+        // this thread's free control blocks go to the other threads.
         static void trim_slot_storage() noexcept {
             detail::SplitWindows::clear();
             detail::SlotSlab::trim();
+            detail::XCtlPool::trim();
         }
         static XSlotStorageStats slot_storage_stats() noexcept { return detail::SlotSlab::stats(); }
         // Inside a transaction: Failed, nothing reclaimed, invalid_state
@@ -1784,7 +1873,7 @@ namespace xbuffer {
             if (need > buffer_.maximum_capacity()) return XErrc::capacity_exceeded;
             if (packed_.growth_policy == XGrowPolicy::Explicit) return XErrc::out_of_storage;
             if (need > buffer_.reservation_limit()) return packed_.pinned ? window_room(need) : XErrc::out_of_storage;
-            // ensure_allocation_extent's growth, without its throw.
+            // extend_allocation's growth, without its throw.
             note_growth();
             return grow_for_room(extent_target(need, buffer_.reservation_limit()), need);
         }
@@ -1820,10 +1909,13 @@ namespace xbuffer {
             return room == XErrc::capacity_exceeded ? refused : room;
         }
         // make_proxy_room at the entry of a pin scope that names its growth:
-        // the content laid out first when that pays.
+        // the content laid out first when that pays (make_write_room refuses).
         XErrc make_scope_room(size_type bytes) noexcept {
             const XErrc room = make_write_room(bytes);
-            if (room != XErrc::capacity_exceeded || !layout_pays()) [[likely]] return room;
+            return room == XErrc::capacity_exceeded ? make_scope_room_laid_out(bytes) : room;
+        }
+        XBUFFER_DETAIL_COLD XErrc make_scope_room_laid_out(size_type bytes) noexcept {
+            if (!layout_pays()) return XErrc::capacity_exceeded;
             return relayout_for_growth({0, 0, bytes}) == XErrc::ok ? XErrc::ok : make_proxy_room(bytes);
         }
 
@@ -2418,12 +2510,15 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE void end_lineage() noexcept {
             if (tx_) [[unlikely]] tx_abandon();
             if (split_) [[unlikely]] drop_split();
-            quarantine_.clear();
-            packed_.quarantined = 0;
+            if (packed_.quarantined != 0) [[unlikely]] {  // (else nothing is listed: quarantine_block marks it)
+                quarantine_.clear();
+                packed_.quarantined = 0;
+            }
             if (!ctl_) return;
             ctl_->version += 2;
             ctl_->birth = ctl_->version;
-            ctl_->settle();
+            // settle(), as neither the version's parity nor the hooks changed.
+            if (ctl_->plain_version != detail::XCtl::no_version) ctl_->plain_version = ctl_->version;
             ctl_->sticky = XErrc::ok;
         }
         // retire_block inside a pin scope: list the block (host memory). If
@@ -2488,8 +2583,12 @@ namespace xbuffer {
         }
         // The storage gets longer in a pin scope or a transaction, where the
         // content is not laid out: the end asks whether that pays.
+        // One compare inline (half_free), the rest is rare.
         void note_growth() noexcept {
-            if ((!packed_.pinned && !tx_) || !half_free()) return;
+            if (half_free()) [[unlikely]] note_growth_half_free();
+        }
+        XBUFFER_DETAIL_COLD void note_growth_half_free() noexcept {
+            if (!packed_.pinned && !tx_) return;
             if (tx_) tx_->grew = true;
             else packed_.quarantined |= scope_grew;
         }
@@ -2546,6 +2645,7 @@ namespace xbuffer {
         // into one storage (merge_split). Nothing outside a scope sees a split
         // buffer; what reads the image inside one takes a WholeImage.
         Split* split_state() const noexcept { return split() ? split_ : nullptr; }
+        XBUFFER_DETAIL_COLD size_type split_size() const noexcept { return size_type(split_->map(arena()->used_end)); }
 
         // Whether a pin scope of this buffer grows past its storage: a movable
         // slot, or a window the content stayed in (other storage is a
@@ -2911,8 +3011,11 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE XErrc make_room_slow(size_type need, bool proxy, bool lays_out) noexcept {
             XBUFFER_DETAIL_THREAD_USE(*this, "growing the buffer");
             XBUFFER_DETAIL_CHANGE(*this, "growing the buffer");
-            if (need > buffer_.maximum_capacity() || (lays_out && layout_pays())) return XErrc::capacity_exceeded;
-            note_growth();
+            if (need > buffer_.maximum_capacity()) [[unlikely]] return XErrc::capacity_exceeded;
+            if (half_free()) [[unlikely]] {
+                if (lays_out && layout_pays()) return XErrc::capacity_exceeded;
+                note_growth_half_free();
+            }
             const size_type limit = buffer_.reservation_limit();
             if (need <= limit) {
                 size_type target = need;
@@ -3035,7 +3138,8 @@ namespace xbuffer {
             return bytes.empty() ? std::string{} : std::string(bytes.data(), bytes.size());
         }
         size_type get_size() const {
-            return split() ? size_type(split_state()->map(arena()->used_end)) : buffer_.size();
+            if (split()) [[unlikely]] return split_size();
+            return buffer_.size();
         }
         struct WireHole;
         // The image in one piece while this lives, for what reads it whole (a
@@ -4043,6 +4147,11 @@ namespace xbuffer {
         // False after a lost free block or an unverified load, until a
         // verified load or save_verified recomputes the free blocks.
         bool free_table_complete() const noexcept { return !flags_.free_table_lost; }
+        // split() || !free_table_complete(), in one test.
+        bool split_or_table_lost() const noexcept {
+            constexpr auto either = std::bit_cast<std::uint32_t>(Flags{true, split_on, 0, false});
+            return (std::bit_cast<std::uint32_t>(flags_) & either) != 0;
+        }
         // Incomplete inside a pin scope: what reads the image completes it
         // first (VerifiedPathsAccess::complete_in_scope_v).
         bool incomplete_in_scope() const noexcept { return flags_.free_table_lost && packed_.pinned; }
@@ -4325,15 +4434,19 @@ namespace xbuffer {
             auto* sm = arena();
             if (allow_growth && split_due()) (void)open_window(bytes + alignment, arena()->used_end);
             const size_type current_end = used_end_clamped();
-            // Align the address (the base is page aligned on VM, 64-byte on
-            // a slot); for alignment <= 8 that is the offset.
-            const auto base = reinterpret_cast<std::uintptr_t>(buffer_.data());
-            const auto limit = (std::numeric_limits<std::uintptr_t>::max)();
-            const auto align = std::max<std::size_t>(alignment, 8u);
-            if (current_end > limit - base || align - 1u > limit - base - current_end) XBUFFER_THROW(XBadAlloc());
-            const size_type start = align_up(base + current_end, align) - base;
+            // Align the address. The base is page aligned on VM, 64-byte on a
+            // slot: for alignment <= 8 that is the offset, which cannot
+            // overflow (current_end <= MAX_PAYLOAD).
+            size_type start = align_up(current_end, 8u);
+            if (alignment > 8u) [[unlikely]] {
+                const auto base = reinterpret_cast<std::uintptr_t>(buffer_.data());
+                const auto limit = (std::numeric_limits<std::uintptr_t>::max)();
+                if (current_end > limit - base || alignment - 1u > limit - base - current_end)
+                    XBUFFER_THROW(XBadAlloc());
+                start = align_up(base + current_end, alignment) - base;
+            }
             if (start > MAX_PAYLOAD || bytes > MAX_PAYLOAD - start) throw_no_room(past_reach(start + bytes - current_end));
-            if (!ensure_allocation_extent(start + bytes, allow_growth)) [[unlikely]] {
+            if (!extend_allocation(start + bytes, allow_growth)) [[unlikely]] {
                 // A pin scope goes on in a window (open_window). Its payload
                 // is aligned as the slot's.
                 if (allow_growth && packed_.pinned) {
@@ -4898,7 +5011,7 @@ namespace xbuffer {
         static constexpr std::size_t regrow_step = 4096;
         static constexpr std::uint32_t first_dirty_step = 256;
 
-        bool ensure_allocation_extent(size_type required, bool allow_growth = true) {
+        XBUFFER_DETAIL_INLINE bool extend_allocation(size_type required, bool allow_growth) {
             if (required <= buffer_.size()) return true;
             if (!allow_growth || packed_.growth_policy == XGrowPolicy::Explicit || buffer_.empty()) return false;
             // In place, up to the edge of the storage or of a split
@@ -4911,6 +5024,9 @@ namespace xbuffer {
             if (!buffer_.grow_to(extent_target(required, maximum))) XBUFFER_THROW(XBadAlloc());
             return true;
         }
+        // The same for a container that grows in place: a call. (Inlined there
+        // too, GCC 16 no longer inlines insert() into its callers.)
+        bool ensure_allocation_extent(size_type required) { return extend_allocation(required, true); }
 
         // A reload can leave a large dirty tail. Start clearing it in
         // small steps, resetting the budget lazily on an epoch change.
@@ -4924,7 +5040,7 @@ namespace xbuffer {
             return step;
         }
 
-        // The logical length ensure_allocation_extent grows to for
+        // The logical length extend_allocation grows to for
         // `required` bytes, at most `maximum`.
         size_type extent_target(size_type required, size_type maximum) noexcept {
             const auto current = buffer_.size();
@@ -5747,7 +5863,7 @@ namespace xbuffer {
         alignas(64) Flags flags_;
 
     private:
-        // Next growth step below zero_from() (ensure_allocation_extent).
+        // Next growth step below zero_from() (extend_allocation).
         std::uint32_t dirty_step_ = first_dirty_step;
         std::uint64_t m_epoch = 0;
         // The root type the content admits typed access for (root<T>()

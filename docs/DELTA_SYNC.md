@@ -315,8 +315,8 @@ total length. Then, after patching: the digest, then the check of section 3.
 block or run out of bounds, a zero mask byte or an empty run,
 `invalid_payload`, `root_mismatch`, `capacity_exceeded`), plus two codes:
 `delta_base_mismatch` (the delta is for another state than the replica
-holds, or the replica holds no key delta) and `digest_mismatch`. The messages start with `apply_delta_verified<T>()`
-(the name of the full check's low-level form) or `XReceiver::apply_delta<T, admit>()` for admit.
+holds, or the replica holds no key delta) and `digest_mismatch`. The messages start with the function
+called and its check, `XReceiver::apply_delta<T, full>()` or `XReceiver::apply_delta<T, admit>()`.
 
 ## 3. What the receiver checks
 
