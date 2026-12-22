@@ -370,7 +370,7 @@ find_package(Threads REQUIRED)
 target_link_libraries(test_owner_identity PRIVATE Threads::Threads)
 
 # One thread per buffer (USER_GUIDE 3.6): the control block's compare-and-swap,
-# hand-overs and nesting in every build; with XBUFFER_THREAD_CHECK=1 also the
+# hand-overs and nesting in every build; with XBUFFER_USE_CHECK=1 also the
 # cross-thread overlaps the check must stop. test_thread_check takes the
 # configured setting (on in Debug test builds), test_thread_check_on always has
 # the check. Both run in the tsan step.
@@ -380,7 +380,7 @@ if(TARGET test_thread_check)
     add_executable(test_thread_check_on test_thread_check.cpp)
     configure_xbuffer_target(test_thread_check_on)
     xbuffer_enable_test_assertions(test_thread_check_on)
-    target_compile_definitions(test_thread_check_on PRIVATE XBUFFER_THREAD_CHECK=1)
+    target_compile_definitions(test_thread_check_on PRIVATE XBUFFER_USE_CHECK=1)
     target_link_libraries(test_thread_check_on PRIVATE Threads::Threads)
     add_test(NAME test_thread_check_on COMMAND test_thread_check_on)
     set_tests_properties(test_thread_check_on PROPERTIES LABELS "reflection")
@@ -1121,8 +1121,8 @@ foreach(variant IN LISTS xbuffer_config_check_variants)
         set(save_definitions XBUFFER_SLOT_MAX_BYTES=65536u)
         set(load_definitions XBUFFER_SLOT_MAX_BYTES=262144u)
     elseif(variant STREQUAL "thread")
-        set(save_definitions XBUFFER_THREAD_CHECK=1)
-        set(load_definitions XBUFFER_THREAD_CHECK=0)
+        set(save_definitions XBUFFER_USE_CHECK=1)
+        set(load_definitions XBUFFER_USE_CHECK=0)
     endif()
     if(variant STREQUAL "version")
         # Two XBuffer versions in one program: the save unit sees another
