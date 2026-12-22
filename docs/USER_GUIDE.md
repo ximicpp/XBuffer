@@ -68,11 +68,11 @@ XBUFFER_REGISTER_SCHEMA_NAME(Profile, "example.Profile")
   and C++26 builds check it entry by entry against reflection, so the same source compiles in both
   builds with identical wire bytes, and every field gets an accessor of the same name (section 3.5).
   Code compiled only as C++26 may omit it; layout and schema identity then come from P2996 reflection.
-- Members may only be scalars, enums, fixed-size arrays, library containers (`XString`, `XVector`,
-  `XSet`, `XMap`), optional values (`XOptional`, section 2.4), one-of values (`XVariant`, section
-  2.5) and structs that recursively satisfy these rules. Raw pointers,
-  references, `union`, polymorphic types, `std::string`/`std::vector` and the like are rejected at
-  compile time.
+- Members may only be scalars, enums, library containers (`XString`, `XVector`, `XSet`, `XMap`),
+  optional values (`XOptional`, section 2.4), one-of values (`XVariant`, section 2.5), structs that
+  recursively satisfy these rules, and fixed-size arrays of any of these (`std::array<XString, 4>`,
+  `std::array<Unit, 8>`; C arrays too). Raw pointers, references, `union`, polymorphic types,
+  `std::string`/`std::vector` and the like are rejected at compile time.
 - Register a unique and stable name for each root type with `XBUFFER_REGISTER_SCHEMA_NAME`.
 
 ### 2.1 Field lists: `XBUFFER_RECORD`
@@ -458,8 +458,7 @@ buf.edit([](World& w) {
   the buffer. `sort` is stable, and a comparison that throws leaves the order unchanged. While it
   runs it uses up to 6 bytes of ordinary memory per element.
 - An element type that owns strings or containers must be listed with `XBUFFER_RECORD` (or
-  `XBUFFER_ORDINARY_RECORDS`), as for `stable_erase_if`. A `std::array` of numbers in it is fine; an
-  element with a `std::array` of strings or containers cannot be sorted or swapped.
+  `XBUFFER_ORDINARY_RECORDS`), as for `stable_erase_if`.
 - `std::sort`, `std::swap`, `std::reverse` and `std::rotate` do not compile on such elements; the next
   section says why.
 
@@ -694,8 +693,8 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
   after the buffer is destroyed or its content is replaced (`reset`, a reload, `clone_into` with this
   buffer as the destination, a key delta) it becomes stale: reads give value-initialized results and
   writes return false.
-  A write through a stale proxy of a buffer that still exists also records `stale` in that buffer,
-  which then refuses to send until `clear_error()`. Take `root()` again after the content is replaced.
+  A write or a removal (`pop_back()`, `erase()`, `clear()`) through a stale proxy of a buffer that still
+  exists also records `stale` in that buffer, which then refuses to send until `clear_error()`. Take `root()` again after the content is replaced.
   The argument of a write may lie in the same buffer (a string, a key, a record).
 - **`=` writes data**, and `rebind()` makes a proxy name another object:
 
@@ -725,16 +724,16 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
 
   Each write among these runs in a pin scope of its own (below). A function returns false, or 0 where it
   counts, when nothing was done; `error()` has the reason.
-- **A proxy that names nothing** reads as an empty value. A write through it does nothing and records
-  why: `out_of_range` for an index past the end, for `find(key)` of a missing key (also when the key is
+- **A proxy that names nothing** reads as an empty value. A write or a removal through it does nothing
+  and records why: `out_of_range` for an index past the end, for `find(key)` of a missing key (also when the key is
   inserted later: like `end()`, take `find` again) and for `get<A>()` while the variant does not hold
   `A`; `no_root` for the root of a default-constructed or moved-from buffer.
 - **Field accessors**: `XBUFFER_RECORD` / `XBUFFER_RECORD_DERIVED` generate a member function of the
   same name for each listed field that returns the field's proxy; when the bases also have field
   lists, derived records get accessors for the base fields too. When a field name equals one of
   the proxy's own functions (`get`, `set`, `rebind`, `field`, `member`, `valid`, `error`) the proxy's function
-  wins; use `field<&T::m>()` for that field. Proxies of C array fields have `size()`, subscripts and
-  iterators; out of range gives an empty proxy. Accessors are ordinary member functions with no
+  wins; use `field<&T::m>()` for that field. Proxies of `std::array` and C array fields have
+  `size()`, subscripts and iterators (`u.slots()[1].id() = 5`); out of range gives an empty proxy. Accessors are ordinary member functions with no
   reflection or exceptions, and work on MSVC and in no-exception builds.
 - **Failures do not throw or crash**: an allocating operation that cannot be done has no effect,
   returns false (or an empty proxy), and records the first error in the buffer (`error()`:

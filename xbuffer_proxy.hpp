@@ -707,8 +707,8 @@ namespace proxy_detail {
         using E = typename C::value_type;
         const std::size_t new_cap =
             std::max(need, std::min<std::size_t>(max_elements<typename C::value_type>, std::size_t(c->capacity_) * 2u));
-        return a.run_allocating(new_cap * sizeof(E) + alignof(E) + 24u, [&](char* base) {
-            if (C* w = reinterpret_cast<C*>(path.resolve(base)); w && w->capacity_ < need) w->reserve(new_cap);
+        return a.run_allocating(new_cap * sizeof(E) + alignof(E) + 24u, [&](char* now) {
+            if (C* w = reinterpret_cast<C*>(path.resolve(now)); w && w->capacity_ < need) w->reserve(new_cap);
         }, [&] { return a.room_at_maximum<C>(path, need, 0); });
     }
 
@@ -753,6 +753,9 @@ namespace proxy_detail {
     template <class K, class V> std::true_type is_map_test(const XMap<K, V>*);
     std::false_type is_map_test(...);
 
+    template <class E, std::size_t N> std::bool_constant<(N != 0)> is_std_array_test(const std::array<E, N>*);
+    std::false_type is_std_array_test(...);
+
     template <class T>
     consteval Kind kind_of() {
         if constexpr (std::is_base_of_v<XString, T>) return Kind::string;
@@ -761,6 +764,7 @@ namespace proxy_detail {
         else if constexpr (decltype(is_vec_test(static_cast<T*>(nullptr)))::value) return Kind::vector;
         else if constexpr (detail::is_xoptional_v<T>) return Kind::optional;
         else if constexpr (detail::is_xvariant_v<T>) return Kind::variant;
+        else if constexpr (decltype(is_std_array_test(static_cast<T*>(nullptr)))::value) return Kind::array;
         else if constexpr (std::is_class_v<T> && schema::is_described_v<T>) return Kind::record;
         else if constexpr (std::is_array_v<T> && std::extent_v<T> != 0) return Kind::array;
         else return Kind::value;
@@ -1686,17 +1690,17 @@ public:
         return *this;
     }
     void clear() noexcept {
-        if (T* p = Base::get_ptr()) {
-            if (proxy_detail::hooked(Base::a)) [[unlikely]] {
-                const Chars was = chars_of(*p, Base::a.ctl->base);
-                // (The terminator, or every character where clear zeroes them.)
-                save_chars(Base::a, *p, 0, detail::scrub_erased ? std::size_t(was.size) + 1u : 1u);
-                p->clear();
-                touch_written(Base::a.copy(), Base::path.copy(), was, 0);
-                return;
-            }
+        T* const p = Base::get_ptr();
+        if (!p) [[unlikely]] return Base::a.miss();
+        if (proxy_detail::hooked(Base::a)) [[unlikely]] {
+            const Chars was = chars_of(*p, Base::a.ctl->base);
+            // (The terminator, or every character where clear zeroes them.)
+            save_chars(Base::a, *p, 0, detail::scrub_erased ? std::size_t(was.size) + 1u : 1u);
             p->clear();
+            touch_written(Base::a.copy(), Base::path.copy(), was, 0);
+            return;
         }
+        p->clear();
     }
 
 private:
@@ -1944,12 +1948,12 @@ namespace proxy_detail {
     };
 } // namespace proxy_detail
 
-// ---- C arrays (a field `int slots[2][3]`: u.slots()[1][2] = 5) ----------------
+// ---- std::array and C arrays (`std::array<Slot, 8> slots`: u.slots()[1].id() = 5) ----
 template <class T, class Path>
 class XRef<T, Path, proxy_detail::Kind::array> : public proxy_detail::RefBase<T, Path> {
     using Base = proxy_detail::RefBase<T, Path>;
-    using E = std::remove_extent_t<T>;
-    static constexpr std::uint32_t N = static_cast<std::uint32_t>(std::extent_v<T>);
+    using E = std::remove_reference_t<decltype(std::declval<T&>()[0])>;
+    static constexpr std::uint32_t N = static_cast<std::uint32_t>(sizeof(T) / sizeof(E));
     using ElemPath = proxy_detail::ArrayPath<Path, E, N>;
 
 public:
@@ -1968,6 +1972,28 @@ public:
     }
     iterator begin() const noexcept { return iterator(*this, 0); }
     proxy_detail::IterEnd end() const noexcept { return {}; }
+
+    // The elements as one C array: schema member 0 of std::array.
+    template <std::size_t I> requires (std::is_class_v<T> && I == 0)
+    auto member() const noexcept { return Base::template member_at<E[N]>(0u); }
+    // A whole std::array of plain values, as for a record of them.
+    XRef& operator=(const T& value) noexcept requires (std::is_class_v<T> && std::is_trivially_copyable_v<T>) {
+        (void)set(value);
+        return *this;
+    }
+    auto get() const noexcept requires (std::is_class_v<T> && std::is_trivially_copyable_v<T>) {
+        if (const T* p = Base::get_ptr()) return *p;
+        return T{};
+    }
+    bool set(const T& value) noexcept requires (std::is_class_v<T> && std::is_trivially_copyable_v<T>) {
+        if (T* p = Base::get_ptr()) {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] return proxy_detail::hooked_store(Base::a.copy(), p, value);
+            *p = value;
+            return true;
+        }
+        Base::a.miss();
+        return false;
+    }
 };
 
 // ---- XVector -------------------------------------------------------------------
@@ -2526,7 +2552,10 @@ private:
     template <Remove what>
     static XBUFFER_DETAIL_NOINLINE Grow remove_other_of(proxy_detail::Anchor a, Path path, std::uint32_t i) noexcept {
         T* const v = a.template at<T>(path);
-        if (!v) return {a.version, 0, false};
+        if (!v) {
+            a.miss();
+            return {a.version, 0, false};
+        }
         const std::uint32_t n = v->size_;
         if constexpr (what == Remove::last) i = n - 1u;
         if constexpr (what != Remove::all)
@@ -2819,21 +2848,21 @@ public:
     template <class Key>
     bool erase(const Key& key) noexcept {
         T* s = Base::get_ptr();
-        if (!s) return false;
+        if (!s) return missing();
         if (proxy_detail::hooked(Base::a)) [[unlikely]] return erase_hooked(Base::a.copy(), Base::path.copy(), key);
         return s->erase(key) != 0;
     }
     void clear() noexcept {
-        if (T* s = Base::get_ptr()) {
-            if (proxy_detail::hooked(Base::a)) [[unlikely]] {
-                const proxy_detail::Shape was = proxy_detail::shape_of(s, Base::a.ctl->base);
-                proxy_detail::save_removed(Base::a, s, 0, s->size_);
-                s->clear();
-                proxy_detail::touch_elements<T>(Base::a.copy(), Base::path.copy(), was, proxy_detail::Rewritten::removed(0));
-                return;
-            }
+        T* const s = Base::get_ptr();
+        if (!s) return (void)missing();
+        if (proxy_detail::hooked(Base::a)) [[unlikely]] {
+            const proxy_detail::Shape was = proxy_detail::shape_of(s, Base::a.ctl->base);
+            proxy_detail::save_removed(Base::a, s, 0, s->size_);
             s->clear();
+            proxy_detail::touch_elements<T>(Base::a.copy(), Base::path.copy(), was, proxy_detail::Rewritten::removed(0));
+            return;
         }
+        s->clear();
     }
 
 private:
@@ -3166,7 +3195,7 @@ public:
     template <class Key>
     bool erase(const Key& key) noexcept {
         T* m = Base::get_ptr();
-        if (!m) return false;
+        if (!m) return missing();
         if (proxy_detail::hooked(Base::a)) [[unlikely]] {
             const bool erased = erase_hooked(Base::a.copy(), Base::path.copy(), key);
             csize_ = size();
@@ -3177,15 +3206,15 @@ public:
         return erased;
     }
     void clear() noexcept {
-        if (T* m = Base::get_ptr()) {
-            const bool hooked = proxy_detail::hooked(Base::a);
-            const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(m, Base::a.ctl->base) : proxy_detail::Shape{};
-            if (hooked) [[unlikely]] proxy_detail::save_removed(Base::a, m, 0, m->size_);
-            m->clear();
-            csize_ = 0;
-            if (hooked) [[unlikely]]
-                proxy_detail::touch_elements<T>(Base::a.copy(), Base::path.copy(), was, proxy_detail::Rewritten::removed(0));
-        }
+        T* const m = Base::get_ptr();
+        if (!m) return (void)missing();
+        const bool hooked = proxy_detail::hooked(Base::a);
+        const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(m, Base::a.ctl->base) : proxy_detail::Shape{};
+        if (hooked) [[unlikely]] proxy_detail::save_removed(Base::a, m, 0, m->size_);
+        m->clear();
+        csize_ = 0;
+        if (hooked) [[unlikely]]
+            proxy_detail::touch_elements<T>(Base::a.copy(), Base::path.copy(), was, proxy_detail::Rewritten::removed(0));
     }
 
     // Entry i in key order: key() and value() proxies.

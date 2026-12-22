@@ -86,8 +86,15 @@ namespace {
         }                                                                                                \
     } while (0)
 
+// Test builds as <name>_layout: any free block brings a layout on.
+#if defined(XBUFFER_STRESS_LAYOUT)
+constexpr bool kStressLayout = true;
+#else
+constexpr bool kStressLayout = false;
+#endif
+
 struct TxTotals {
-    std::size_t steps = 0, commits = 0, compared = 0, aborts = 0, failed = 0, thrown = 0, relayouts = 0, moves = 0, tables = 0, refits = 0;
+    std::size_t steps = 0, commits = 0, compared = 0, aborts = 0, failed = 0, thrown = 0, relayouts = 0, moves = 0, tables = 0, refits = 0, other_room = 0;
 } tx;
 
 // The image as a transaction found it: payload, holes, and which bytes past
@@ -183,6 +190,7 @@ void fuzz(const Kind& k, std::uint64_t seed, int steps) {
                 // the same image after each (until one fails).
                 for (int i = 0; i < n; ++i) {
                     const std::uint64_t src_epoch = s.src.raw().epoch();
+                    const bool same_room = s.src.raw().get_size() == twin.raw().get_size();
                     ops.op(s.src, false);
                     names.push_back(g_op);
                     if (!twin_live) continue;
@@ -202,6 +210,28 @@ void fuzz(const Kind& k, std::uint64_t seed, int steps) {
                     if ((twin.raw().storage_kind() == XStorageKind::MovableSlot &&
                          twin_moves > s.src.raw().epoch() - src_epoch) ||
                         (twin_moves != 0 && twin.raw().arena()->used_end < s.src.raw().arena()->used_end)) {
+                        ++tx.refits;
+                        twin_live = false;
+                        continue;
+                    }
+                    // Storage of another length: a clone's may be shorter
+                    // than its source's, and a range written in a transaction
+                    // gets its room before the write, outside of one only
+                    // when it needs it. The shorter one cuts a free block
+                    // (or has no room for a larger free directory) where the
+                    // longer one uses its tail: blocks lie elsewhere from
+                    // here on.
+                    if ((!same_room || s.src.raw().get_size() != twin.raw().get_size()) &&
+                        twin.raw().arena()->used_end != s.src.raw().arena()->used_end) {
+                        ++tx.other_room;
+                        twin_live = false;
+                        continue;
+                    }
+                    // Stress mode lays the twin out at any growth that finds
+                    // a free block; the source, in a transaction, only when
+                    // the maximum leaves nothing else, so later in the same
+                    // operation: with other bytes in the blocks by then.
+                    if (kStressLayout && twin_moves != 0) {
                         ++tx.refits;
                         twin_live = false;
                         continue;
@@ -266,8 +296,9 @@ void fuzz(const Kind& k, std::uint64_t seed, int steps) {
             REQUIRE(s.src.ok());
             // The commit of a transaction that grew the storage lays the source
             // out when that pays, the twin does so at its next growth.
+            // (Stress mode: for any free block, so not always to fewer bytes.)
             if (twin_live && s.src.raw().epoch() != before_commit &&
-                s.src.raw().arena()->used_end < twin.raw().arena()->used_end) {
+                (kStressLayout || s.src.raw().arena()->used_end < twin.raw().arena()->used_end)) {
                 ++tx.refits;
                 twin_live = false;
             }
@@ -927,9 +958,9 @@ int main(int argc, char** argv) {
         ++g_failures;
     }
     std::printf("test_transact: %zu steps: %zu commits (%zu operations compared with a clone), %zu aborts, %zu failed inside, "
-                "%zu thrown; %zu relayouts, %zu moves (%zu refits of a twin), %zu free tables replaced; deltas: %zu touched_only comparing %llu of %llu bytes; "
+                "%zu thrown; %zu relayouts, %zu moves (%zu refits of a twin, %zu twins of another length), %zu free tables replaced; deltas: %zu touched_only comparing %llu of %llu bytes; "
                 "%zu relayouts for a lost free table%s\n",
-                tx.steps, tx.commits, tx.compared, tx.aborts, tx.failed, tx.thrown, tx.relayouts, tx.moves, tx.refits, tx.tables,
+                tx.steps, tx.commits, tx.compared, tx.aborts, tx.failed, tx.thrown, tx.relayouts, tx.moves, tx.refits, tx.other_room, tx.tables,
                 totals.touched_deltas, (unsigned long long)totals.compared_touched,
                 (unsigned long long)totals.compared_whole, totals.table_relayouts, g_failures ? " FAILED" : "");
     return g_failures ? 1 : 0;

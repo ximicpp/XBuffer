@@ -197,7 +197,16 @@ of this file and in the pull requests.
     past `maximum_capacity`, and a receiver with the same maximum refused it. Such a wire is now
     written without slack. Every other wire keeps its bytes.
   - A write through a stale proxy records `stale` in the surviving buffer instead of only returning
-    false.
+    false. So do `pop_back()`, `erase()` and `clear()`, which did nothing without a trace; through a
+    proxy that names nothing they record `out_of_range` or `no_root`, as other writes do. Erasing a key
+    that is not there still only returns false.
+  - A record may hold a `std::array` or C array of strings, containers or records of them
+    (`std::array<XString, 4>`, `std::array<Unit, 8>`): it did not compile. The proxy of a `std::array`
+    field has `[i]`, `size()` and iterators, as that of a C array has: `u.slots()[1].id() = 5` instead
+    of a copy of the whole array. Elements with such arrays can be sorted and swapped too. USER_GUIDE
+    sections 2 and 3.5, `test_array_fields`.
+  - The headers give no warnings under `-Wshadow -Wconversion -Wsign-conversion -Wold-style-cast` either;
+    `test_public_headers_warnings` builds with them.
   - `error_message()` on `XBuffer<T>`: one sentence for the recorded failure, what cannot be done and
     what to do instead, with and without exceptions. `edit()` and proxies used to leave only the code.
     A refused save and a rolled-back `transact()` repeat it. Nothing is added to the buffer, the wire or

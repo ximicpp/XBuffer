@@ -11,8 +11,9 @@
 //   - moved: the payload moved after the proxy was made, so the write lands in
 //     the new one;
 //   - stale: the buffer loaded other content since, or is gone: the write is
-//     refused, records XErrc::stale (nothing for a buffer that is gone, nor
-//     for a removal) and changes nothing.
+//     refused, records XErrc::stale (nothing for a buffer that is gone) and
+//     changes nothing. A removal counts as a write; one that finds nothing to
+//     remove through a valid proxy records nothing.
 // Then random texts, of every type and from the buffer itself, against std.
 // No try/catch: also built as test_proxy_first_write_noexc.
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
@@ -27,6 +28,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace xo = xbuffer;
@@ -40,10 +42,15 @@ struct State {
     xo::XHashMap<std::int32_t, std::int32_t> hashed;
     xo::XMap<std::int32_t, xo::XString> texts;
     xo::XString title;
+    xo::XSet<std::int32_t> ids;
+    xo::XVector<xo::XVector<std::int32_t>> rows;
+    xo::XVector<xo::XSet<std::int32_t>> sets;
+    xo::XVector<xo::XMap<std::int32_t, std::int32_t>> maps;
+    xo::XVector<xo::XHashMap<std::int32_t, std::int32_t>> hashes;
     std::int32_t last{};
 };
 } // namespace first_write
-XBUFFER_RECORD(first_write::State, n, lines, ints, names, hashed, texts, title, last)
+XBUFFER_RECORD(first_write::State, n, lines, ints, names, hashed, texts, title, ids, rows, sets, maps, hashes, last)
 XBUFFER_REGISTER_SCHEMA_NAME(first_write::State, "test.first_write.State")
 
 namespace {
@@ -136,7 +143,6 @@ struct AssignText {
 enum class Op { pop, erase, clear };
 template <Op op, class V>
 struct Remove {
-    static constexpr bool records = false;   // through a stale proxy
     static auto proxy(auto root) { return V::at(root); }
     static bool write(auto& p, int i) {
         const std::uint32_t n = p.size();
@@ -259,8 +265,7 @@ void states(int entries, int i) {
         auto p = W::proxy(b.root());
         REQUIRE(bool(b.raw().template try_reload_verified<State>(xo::XByteView(other))));
         const std::string was = bytes(b);
-        constexpr bool silent = requires { W::records; };
-        REQUIRE(!W::write(p, i) && b.error() == (silent ? xo::XErrc::ok : xo::XErrc::stale) && bytes(b) == was);
+        REQUIRE(!W::write(p, i) && b.error() == xo::XErrc::stale && bytes(b) == was);
     }
     {   // the buffer is gone, or gave its content away
         std::optional<Buffer> b(make(entries));
@@ -274,6 +279,52 @@ void states(int entries, int i) {
         const bool wrote = W::write(q, i);   // the proxy follows the content or refuses
         REQUIRE(to.ok() && (wrote ? done<W>(to, i, before) : size_of<W>(to) == before));
     }
+}
+
+// Removals from the other containers, each through a stale proxy, one that
+// names nothing (an element past the end) and a valid one that finds nothing.
+void removals() {
+    const auto each = [](auto root, std::uint32_t line, auto&& f) {
+        f([=] { root.title().clear(); }, false);
+        f([=] { root.lines()[line].clear(); }, true);
+        f([=] { root.lines().pop_back(); }, false);
+        f([=] { root.lines().clear(); }, false);
+        f([=] { return root.lines().erase(line); }, false);
+        f([=] { return root.ids().erase(-1); }, false);
+        f([=] { root.ids().clear(); }, false);
+        f([=] { return root.ints().erase(-1); }, false);
+        f([=] { root.ints().clear(); }, false);
+        f([=] { return root.names().erase("none"); }, false);
+        f([=] { return root.hashed().erase(-1); }, false);
+        f([=] { root.hashed().clear(); }, false);
+        f([=] { root.rows()[line].clear(); }, true);
+        f([=] { root.rows()[line].pop_back(); }, true);
+        f([=] { return root.rows()[line].erase(0); }, true);
+        f([=] { root.sets()[line].clear(); }, true);
+        f([=] { return root.sets()[line].erase(1); }, true);
+        f([=] { root.maps()[line].clear(); }, true);
+        f([=] { return root.maps()[line].erase(1); }, true);
+        f([=] { root.hashes()[line].clear(); }, true);
+        f([=] { return root.hashes()[line].erase(1); }, true);
+    };
+    const auto refuses = [](auto&& removal) {   // a removal that tells returns false
+        if constexpr (std::is_void_v<decltype(removal())>) return removal(), true;
+        else return !removal();
+    };
+    auto b = make(3);
+    each(b.root(), 99, [&](auto&& removal, bool names_nothing) {
+        REQUIRE(refuses(removal) && b.error() == (names_nothing ? xo::XErrc::out_of_range : xo::XErrc::ok));
+        b.clear_error();
+    });
+    REQUIRE(b.read([](const State& s) { return s.lines.empty() && s.ints.empty() && s.hashed.empty() && s.names.size() == 3; }));
+    b = make(3);
+    const auto old = b.root();
+    REQUIRE(bool(b.raw().template try_reload_verified<State>(xo::XByteView(make(4).save_verified()))));
+    const std::string was = bytes(b);
+    each(old, 0, [&](auto&& removal, bool) {
+        REQUIRE(refuses(removal) && b.error() == xo::XErrc::stale && bytes(b) == was);
+        b.clear_error();
+    });
 }
 
 template <class W>
@@ -354,6 +405,8 @@ int main() {
     run<Remove<Op::pop, Lines>>("lines.pop_back");
     run<Remove<Op::erase, Lines>>("lines.erase");
     run<Remove<Op::clear, Lines>>("lines.clear");
+    g_where = "removals";
+    removals();
     g_where = "random texts";
     for (unsigned seed = 0; seed < 8; ++seed) random_texts(seed);
     std::printf("ok\n");

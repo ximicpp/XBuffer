@@ -442,13 +442,16 @@ namespace xbuffer {
         }
         bool erase(key_arg key) noexcept {
             T* const m = Base::get_ptr();
-            if (!m) return false;
+            if (!m) {
+                Base::a.miss();
+                return false;
+            }
             if (proxy_detail::tx_of(Base::a)) [[unlikely]] save_erase(*m, m->locate(key));
             return m->erase(key) != 0;
         }
         void clear() noexcept {
             T* const m = Base::get_ptr();
-            if (!m) return;
+            if (!m) return Base::a.miss();
             proxy_detail::save_removed(Base::a, &m->entries_, 0, m->size());
             proxy_detail::save_elements(Base::a, &m->index_, 0, m->index_.size(), false);
             m->clear();
