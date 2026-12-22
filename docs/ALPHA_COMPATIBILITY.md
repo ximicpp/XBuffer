@@ -1,4 +1,4 @@
-# 2.1.1 compatibility and input boundaries
+# 2.2.0 compatibility and input boundaries
 
 (The file name dates from the alpha period and is kept for link stability.) 2.0.0 is the first
 public stable release of XBuffer V2: versions follow Semantic Versioning, with the wire format part of
@@ -6,7 +6,7 @@ the contract, so incompatible wire, delta or public API changes come only in a n
 (`docs/RELEASING.md` section 1.1; the 2.0.0 previews and the pre-public `internal-3.x` and
 `internal-4.x` iterations before it promised no compatibility). Teams pin their compiler,
 schemas and wire format 3.0 (`docs/WIRE_FORMAT.md`) and run release acceptance tests for their
-target platforms. The core guarantees K0–K9 are defined in `docs/STABILITY_TESTS.md`; wire format
+target platforms. The core guarantees K0–K11 are defined in `docs/STABILITY_TESTS.md`; wire format
 3.0 is the current fixed wire contract (older 1.x / 2.0 / 2.1 wires are not read). Cross-version
 ABI compatibility across arbitrary compilers, standard libraries, or unvalidated layouts is not
 claimed.
@@ -14,7 +14,7 @@ claimed.
 ## Version and toolchain
 
 `XBUFFER_VERSION` at the source root (`share/XBuffer/VERSION` after install) is the single
-text source of the full version `2.1.1`; the CMake project's numeric version is `2.1.1`.
+text source of the full version `2.2.0`; the CMake project's numeric version is `2.2.0`.
 Installed consumers request any compatible version of the same major version:
 
 ```cmake

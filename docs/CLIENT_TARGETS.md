@@ -53,9 +53,9 @@ In a Git checkout, `tools/local_validate.sh` has the client columns `msvc-c++20`
 `mingw-c++20`, `ndk29-c++20`, `ndk30-c++20`, the 32-bit `msvc-x86-c++20`, `ndk-armv7-c++20`,
 `mingw-i686-c++20` and `armhf-c++20`, the big-endian `s390x-c++20` (it reads the
 `--write-portable` corpus through contrib/portable instead of the plain one: its images are in host
-order), and `freebsd-c++20`. Every PR tier runs at least one of them (the first that can run locally); `--clients`,
-`--tier daily` and `--release` run all; a missing toolchain fails the 32-bit and big-endian columns
-instead of leaving them "not run". To install MSVC in a fresh cloud container:
+order), and `freebsd-c++20`. They all run once on each release candidate (`--release`, or `--clients`
+for these columns alone); the `pr` tier runs one of them (the first that can run locally). A missing
+toolchain fails the 32-bit and big-endian columns instead of leaving them "not run". To install MSVC in a fresh cloud container:
 `tools/msvc-wine/fetch_msvc.py /opt/msvc` (the x64 and x86 targets), then
 `tools/msvc-wine/case_links.py /opt/msvc` for clang-cl. The 32-bit Windows columns need 32-bit wine
 (`dpkg --add-architecture i386`, `apt-get install wine32:i386`, then a fresh prefix).

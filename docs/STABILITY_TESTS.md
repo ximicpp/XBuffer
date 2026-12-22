@@ -1,6 +1,6 @@
-# Stability promises and the automated tests behind them (K0–K9)
+# Stability promises and the automated tests behind them (K0–K11)
 
-K0–K9 are V2's stable API scope (see [USER_GUIDE.md](USER_GUIDE.md)). This table maps each promise to the
+K0–K11 are V2's stable API scope (see [USER_GUIDE.md](USER_GUIDE.md)). This table maps each promise to the
 tests that fail in CI when it breaks. Test names are CTest names; "CI job" means a job in
 `.github/workflows/ci.yml` (disabled since 2026-10-23; these checks are run by the local validation
 `tools/local_validate.sh`, and `.github/workflows/checks.yml` runs the C++20 CTest on GitHub). When
@@ -53,11 +53,11 @@ native compiler, using the same library and the same wire as the server. It is n
 client target runs [tools/native_targets.sh](../tools/native_targets.sh) once. The
 [source archive instructions](CLIENT_TARGETS.md) cover the runtime and server corpus inputs.
 
-| Check | What it tests | Status (internal-4.2.0 and internal-4.3.0) |
+| Check | What it tests | Status (2.2.0) |
 |---|---|---|
-| Full CTest on the target (Release) | The tests of K0–K7 above that run in both builds pass on the target's compiler and standard library | Windows x64 (native MSVC 19.44 C++20 and C++23, 214/214 each), macOS 12.0 arm64 (Apple clang 21, C++20 and C++23, 214/214 each) and the iOS 14.0 simulator (Apple clang 21, C++20, 214/214) all pass on internal-4.2.0; physical real devices verified on 2026-11-24 with Wire 3.0: Android 11 arm64-v8a (NDK 27, 206/206) and iPhone 15 Pro Max arm64 (`minos 14.0`, `XBUFFER_USE_PMR=0`, 207/207) ([CLIENT_TARGETS.md](CLIENT_TARGETS.md), [DEVICE_TESTING.md](DEVICE_TESTING.md)). On internal-4.3.0 the cloud Wine/QEMU columns (MSVC 19.44 C++20 and C++23, clang-cl 19 and MinGW GCC 16 under Wine; Android NDK r29 and r30 under QEMU) pass 247/247 each plus 52 no-exceptions tests |
-| Reading the reference corpus | All corpus files written by the server's C++26 reflection build are accepted by the target's full-check load | Accepted by all of the targets above (27/27 Wire 3.0 files across Linux, Windows, macOS, iOS simulator, physical Android 11 and physical iPhone 15 Pro Max; on internal-4.3.0 also every cloud column, 8 builds, 64 reads) |
-| Writing the corpus, `diff -r` | The corpus written by the target is byte-identical to the reference | Byte-identical on all of the targets above |
+| Full CTest on the target (Release) | The tests of K0–K7 above that run in both builds pass on the target's compiler and standard library | Passed: Windows x64 (MSVC 19.44 C++20 and C++23, clang-cl 19, MinGW-w64 GCC) and Windows x86 (MSVC 19.44, MinGW-w64 GCC) under Wine, Android arm64-v8a (NDK r29 and r30) and armeabi-v7a (NDK r29) under QEMU, each with its no-exceptions tests; natively, MSVC on Windows x64 and Apple clang 21 on macOS arm64. Dated, before 2.0.0: the iOS simulator, a physical Android 11 phone and a physical iPhone 15 Pro Max ([CLIENT_TARGETS.md](CLIENT_TARGETS.md), [DEVICE_TESTING.md](DEVICE_TESTING.md)) |
+| Reading the reference corpus | All corpus files written by the server's C++26 reflection build are accepted by the target's full-check load | Accepted by every target above that runs `tools/native_targets.sh` (the two native GitHub runs check CTest only) |
+| Writing the corpus, `diff -r` | The corpus written by the target is byte-identical to the reference | Byte-identical on the same targets |
 | Engine macros (`test_engine_macros`, `test_engine_macros_noexc`, in the full CTest) | The client headers build and run after the function-like macros engines define first (Unreal Engine's `check`, `verify`, `ensure`, `LIKELY`; Apple `AssertMacros.h`'s `check`, `verify`, `require`) | Added in internal-4.3.0; runs wherever the full CTest runs |
 
 The scope of the guarantee is in [USER_GUIDE.md](USER_GUIDE.md) section 8, and per-target results in
@@ -143,7 +143,7 @@ stops the build. `test_public_headers_warnings`: the header compiles without war
 The compatibility policy ([RELEASING.md](RELEASING.md) section 1.1) holds K3–K5 and K9–K11 between
 releases: each release reads, with the same meaning, what any other release of its major version
 writes. `test_compat_corpus` (C++20 and reflection builds, little-endian hosts) reads the corpora that
-2.0.0, 2.1.0 and 2.1.1 wrote ([tests/compat](../tests/compat/README.md)): whole wires in every send form,
+2.0.0, 2.1.0, 2.1.1 and 2.2.0 wrote ([tests/compat](../tests/compat/README.md)): whole wires in every send form,
 image delta streams of every baseline kind and a late joiner's key delta, shared deltas (XS 2.0), and an
 add-only family's wires, delta stream, shared deltas and handshake messages, each through every receive
 tier, with the writer's content digest and image required. Fixed-size messages are in the corpora
@@ -169,14 +169,12 @@ other releases' corpora, and still writes its frozen corpus byte for byte.
   equivalent dense wire before validation, because versions may accept different sparse encodings (since
   0.3.0-beta.2 gap bytes need not fall in holes). Within one version, "a sparse wire gives the same result
   as its dense equivalent" is checked by `test_v2_fuzz`.
-- Pre-release fuzz for K4 (since 2026-11-04; the cloud nightly long run stopped on 2026-10-28, and since
-  2026-12-15 `.github/workflows/nightly-fuzz.yml` fuzzes the C++20 field-list build on GitHub's runners,
-  every night until 2026-12-22 and by hand after a change to receive code from then on): before every
-  release, one round of ASan+UBSan fuzz runs in the cloud on every receive entry point (trusted, bounds and
-  full tiers, including delta apply), and a release ships only with no findings
-  ([RELEASING.md](RELEASING.md)). The entry point is `tools/fuzz_prerelease.sh` (staged, produces
-  `VERDICT.md`), which calls the scripts below.
-- Long-run tools for K4 (threat model F4): `tools/fuzz_nightly.sh` runs GCC 16 ASan+UBSan differential
+- Fuzzing for K4: a receive entry point whose code changed since the previous release has its target
+  fuzzed for ten minutes with ASan+UBSan before the release, and a release ships only with no findings
+  ([RELEASING.md](RELEASING.md) section 3.1): `tools/fuzz_hosted.sh`, or `.github/workflows/nightly-fuzz.yml`
+  started by hand. From 2026-11-04 to 2.1.1 every release ran a round over all entry points
+  (`tools/fuzz_prerelease.sh`, which calls the scripts below).
+- Long-run tools for K4 (threat model F4), not scheduled any more: `tools/fuzz_nightly.sh` runs GCC 16 ASan+UBSan differential
   fuzz (`test_v2_fuzz`, 4 seeds, about 45 minutes) and regression corpus replay on a cloud Docker host;
   on a crash, `tools/fuzz_report.py` opens a `fuzz-crash` issue per signature and pushes a
   `fuzz-crash/<signature>` branch. Results are not in CTest; they are kept in the release fuzz archive under
