@@ -171,6 +171,11 @@ of this file and in the pull requests.
   - A container of a standard type (`XVector<std::string>`, `XMap<int, std::vector<int>>`) fails to
     compile with the type to use instead (`XString`, `XVector`, `XMap`, `XSet`) in C++20 and C++23
     builds. The error used to ask for an `XBUFFER_RECORD` line.
+  - Several threads can read one buffer: `read(f)`, `plain_root()` and `has_root()` of a
+    `const XBuffer<T>` write nothing in it, so any number of threads may call them at the same time
+    while none changes the buffer. `read(f)` and `edit(f)` on a buffer that is not const do not
+    change. With `XBUFFER_USE_CHECK=1` a change of the buffer during such a read, on any thread, stops
+    the program. USER_GUIDE 3.6.
   - Windows: aligned reservations use `VirtualAlloc2` where the system has it, so threads that create
     buffers at the same time no longer race for the hole a probe found.
   - Debuggers show XBuffer values: `contrib/debugger` has scripts for gdb and lldb and a natvis file

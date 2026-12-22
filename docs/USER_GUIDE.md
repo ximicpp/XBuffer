@@ -550,8 +550,8 @@ Three things you cannot do; they are limits of this kind of data structure:
    wires rejected (section 7). Update the type definition on both ends together.
 2. **One buffer is used by one thread at a time.** The library does not lock, and reading also
    updates the buffer's own bookkeeping, so all use of one buffer, reads included, happens on one
-   thread at a time (section 3.6). Several processes reading and writing one buffer through shared
-   memory at the same time is not supported.
+   thread at a time (section 3.6, which also says how several threads can read one). Several
+   processes reading and writing one buffer through shared memory at the same time is not supported.
 3. **Ownership is a tree.** Each block belongs to exactly one container header: two containers
    cannot share child data, objects cannot reference each other, and there are no cycles. Raw
    pointers and references are rejected at compile time (section 2); to express a graph, store
@@ -779,7 +779,8 @@ touch log.
 
 - One buffer, together with its proxies (`XRef`), delta baselines and `edit()` / `read()` scopes,
   is used by one thread at a time. Every call counts as use, reads included: `root()`,
-  `plain_root()`, `read()`, `edit()`, the `save_*` calls and `save_delta_into`.
+  `plain_root()`, `read()`, `edit()`, the `save_*` calls and `save_delta_into`. The exception is
+  reading through a const buffer, below.
 - Another thread can take a buffer over when the hand-over synchronizes (a mutex, a queue, a thread
   join); after that the first thread no longer uses it.
 - To send one state to many connections, save it once and share the bytes: `save_verified` and
@@ -806,7 +807,26 @@ touch log.
   call. `save_compact` writes a new layout and works inside a scope. Default builds are not
   affected.
 
-Several threads reading one buffer at the same time is not supported.
+**Several threads that read the same state.** Two ways, both while no thread changes the buffer:
+
+- Read it through a const buffer (since 2.3.0). `read(f)`, `plain_root()` and `has_root()` of a
+  `const XBuffer<T>&` write nothing in the buffer, so any number of threads may call them on one
+  buffer at the same time. As with a standard container, no thread may call anything else on that
+  buffer meanwhile, and the hand-over from the thread that wrote it synchronizes.
+
+  ```cpp
+  int price(const XBuffer<Config>& cfg, int id) {
+      return cfg.read([&](const Config& c) { return c.items[id].price; });
+  }
+  std::as_const(cfg).read(f);   // cfg is not const here: cfg.read(f) would be the other read()
+  ```
+
+  On a buffer that is not const, `cfg.read(f)` opens a pin scope, which counts in the buffer: two
+  threads must not do that at once. A const `read(f)` pins nothing, so `f` must not change the buffer
+  another way either (a `push_back` through a proxy could move what `f` is reading); no build but one
+  with `XBUFFER_USE_CHECK=1` reports it.
+- Save it once with `XSaveOptions{XWireEmission::dense}` and give every thread a view of the bytes,
+  which start on an 8-byte boundary: `XReceiver::view<T>(wire)` (section 8).
 
 Two threads that make the first proxy of one buffer at the same time break this rule too, but
 since 2.2.0 they no longer leave a proxy on a released control block: the block is published with
@@ -821,7 +841,9 @@ starts one of these on it, makes a proxy (`root()`, `ref()`), saves it (`save_ve
 `save_compact`, `borrow_wire`, `clone` and their `try_*` and `_into` forms), grows it, moves it or
 destroys it stops the program: the fatal handler runs with `XErrc::borrowed` and a message that names
 what the second thread did, then the process aborts. The same thread may nest these operations, and a
-buffer handed to another thread between them passes.
+buffer handed to another thread between them passes. `read(f)` through a const buffer runs beside
+others of its kind; while one runs, any other of these operations on another thread stops the program,
+and so does one that changes the buffer on the same thread.
 
 The check does not see everything. Proxy reads and writes that do not allocate, plain references
 from `root<T>()` or `plain_root()`, and two threads that use a buffer one after the other without
@@ -1400,7 +1422,7 @@ if (XStatus s = rx.commit(player, size); !s) log(s.error()); // the result of re
 | Constraint | Consequence if broken |
 | --- | --- |
 | Memory allocated by hand through the low-level interface (section 11) that is not reachable from the root must be freed before `save_verified` | The saved wire fails validation on load (the tiling check fails) |
-| One buffer, with its proxies, baselines and scopes, is used by one thread at a time, reads included (section 3.6) | Data race, undefined behavior: a buffer can stay pinned for good (later growth fails with `borrowed`). With `XBUFFER_USE_CHECK=1` most overlaps stop the program instead |
+| One buffer, with its proxies, baselines and scopes, is used by one thread at a time, reads included unless every thread reads through a const buffer (section 3.6) | Data race, undefined behavior: a buffer can stay pinned for good (later growth fails with `borrowed`). With `XBUFFER_USE_CHECK=1` most overlaps stop the program instead |
 | With `XBUFFER_HARDENED=1` or `XBUFFER_PIN_QUARANTINE=1`, nothing is saved, sent or cloned inside a pin scope (`edit`, `read`; section 3.6); `save_compact` is allowed | The call is refused with `borrowed` (the buffer is unchanged, nothing is recorded on it) |
 | While an `XBorrowedWire` exists, neither its buffer nor the string given to `borrow_wire` changes (section 4.6) | Undefined behavior: the bytes being sent change or go away. With `XBUFFER_USE_CHECK=1` a change of the buffer stops the program instead |
 | Never move-assign a container into a container in its own subtree (or the other way round, section 3.3) | Undefined behavior in Release builds |
@@ -1578,7 +1600,7 @@ interface (section 11) carries no promise.
 | --- | --- |
 | Create | `create(initial = 4096)`, `create(initial, cap)`, `try_create(...)` (both forms); default construction (an empty buffer for `XReceiver::reload`), move, `swap` |
 | Limits | `maximum_capacity()`, `growth_policy()`, `set_growth_policy(p)`, `grow(extra)`, `shrink_to_fit()`, `get_size()`, `address_stable()`, `prefetch_for_update()`; at namespace scope `maximum_capacity(bytes)` and `relocating(maximum)` (with `.with_growth`; `.with_pool` and `.with_storage` are storage tuning, section 9), type `MaximumCapacity` |
-| Access | `root()`, `edit(f, expected_growth = 0)`, `read(f)`, `plain_root()`, `reset()`, `has_root()` |
+| Access | `root()`, `edit(f, expected_growth = 0)`, `read(f)`, `plain_root()`, `reset()`, `has_root()`; on a `const XBuffer<T>` `read(f)`, `plain_root()` and `has_root()` (section 3.6) |
 | Errors | `ok()`, `error()`, `error_message()`, `clear_error()` |
 | Send | `save_verified(options)`, `save_verified_into(out, options)`, `try_save_verified`, `try_save_verified_into`; `borrow_wire(scratch, options)`, `try_borrow_wire(scratch, options)`, `borrow_wire(options)` (`std::optional<XBorrowedWire>`; section 4.6); `save_compact(options)`, `save_compact_into(out, options)`, `try_save_compact`, `try_save_compact_into` |
 | Receive into a new buffer | static `load(data, cap)` (throws) and `try_load(data, cap)` (`XResult<XBuffer<T>>`), both with the full check |
