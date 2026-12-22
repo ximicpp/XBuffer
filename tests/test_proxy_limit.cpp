@@ -36,6 +36,7 @@
 namespace xo = xbuffer;
 
 namespace pl {
+struct Small { std::uint32_t id{}; xo::XString text; };
 struct Item {
     std::int32_t id{};
     std::int32_t count{};
@@ -61,6 +62,9 @@ struct Ints {
     xo::XVector<std::int32_t> v;
 };
 } // namespace pl
+XBUFFER_RECORD(pl::Small, id, text)
+XBUFFER_REGISTER_SCHEMA_NAME(pl::Small, "test.proxy_limit.Small")
+template<> inline constexpr std::size_t xbuffer::default_maximum_capacity<pl::Small> = 960;
 XBUFFER_RECORD(pl::Item, id, count, note)
 XBUFFER_RECORD(pl::Player, gold, name, items, bag)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Player, "test.proxy_limit.Player")
@@ -1189,6 +1193,47 @@ void stable_pool() {
     need(bounded.stats().cached_mapped_bytes == 0, "stable: clear");
 }
 
+void typed_maximum() {
+    using Small = xo::XBuffer<pl::Small>;
+    using Op = xo::detail::VmOperation;
+    static_assert(xo::default_maximum_capacity<Player> == xo::XBufferCore::DEFAULT_MAXIMUM_CAPACITY);
+    xo::trim_stable_cache();
+    auto a = Small::create();
+    auto peer = Small::try_create(128);
+    need(a.address_stable() && a.maximum_capacity() == 960 && a.get_size() == 960 &&
+         peer && peer->maximum_capacity() == 960 && peer->get_size() == 128, "typed: default and initial");
+    auto* base = a.raw().data();
+    auto text = a.root().text();
+    peer->root().id() = 73;
+    need(peer->grow(832) && !peer->grow(1) && text.assign("small"), "typed: exact end");
+    auto wire = a.save_verified();
+    auto copy = Small::load(wire);
+    auto checked = Small::try_load(wire);
+    need(copy.maximum_capacity() == 960 && checked && checked->maximum_capacity() == 960 &&
+         checked->plain_root().text.view() == "small", "typed: load");
+    auto oversized = Small::try_create(961);
+    need(!oversized && oversized.error().code == xo::XErrc::capacity_exceeded, "typed: initial too large");
+    auto large = Small::create(961, xo::stable(8192));
+    std::string body(1800, 'l');
+    need(large.root().text().assign(body), "typed: explicit limit");
+    auto big = large.save_verified();
+    auto refused = Small::try_load(big);
+    auto accepted = Small::try_load(big, xo::stable(8192));
+    need(!refused && refused.error().code == xo::XErrc::capacity_exceeded &&
+         accepted && accepted->root().text().copy() == body, "typed: wire guard and override");
+    auto tx = a.transact([](auto r) { r.id() = 12; return false; });
+    need(!tx && a.plain_root().id == 0 && text.copy() == "small", "typed: rollback");
+    need(!text.assign(body) && a.error() == xo::XErrc::capacity_exceeded && a.raw().data() == base &&
+         a.plain_root().text.view() == "small", "typed: implicit increase");
+    xo::detail::fail_next_vm_operation(Op::Reserve);
+    need(!a.set_maximum_capacity(8192) && a.maximum_capacity() == 960 && a.raw().data() == base &&
+         text.valid() && a.plain_root().text.view() == "small", "typed: failed raise");
+    need(a.set_maximum_capacity(8192) && !text.valid() && a.root().text().assign(body) &&
+         peer->root().id().get() == 73 && checked->root().text().copy() == "small", "typed: retry");
+    xo::trim_stable_cache();
+    need(peer->root().id().get() == 73 && a.root().text().copy() == body, "typed: trim");
+}
+
 void default_owners() {
     using Op = xo::detail::VmOperation;
     const auto policy = xo::XGrowPolicy::Stable;
@@ -1699,6 +1744,91 @@ void stable_group_limits() {
 #endif
 }
 
+void stable_release_runs() {
+#if defined(_WIN64) && XBUFFER_THREAD_CACHES
+    using Map = xo::detail::OwnerMap;
+    using Cache = xo::detail::StableCache;
+    if (xo::detail::SlotSlab::page_size() != 4096) return;
+    need(!Cache::can_extend(1984) && Cache::can_extend(1985) &&
+         Cache::can_extend(4032) && !Cache::can_extend(4033), "pages: budget boundaries");
+
+    // With only one descriptor available the first excess return can
+    // free up to 16 pages. Exercise every remainder and the next refill.
+    xo::trim_stable_cache();
+    const auto held = Cache::max_units - Cache::units(4096);
+    need(!Cache::allocated.load() && !Cache::borrowed_units.load(), "pages: initial charge");
+    Cache::allocated.store(held);
+    for (unsigned extra = 1; extra <= 17; ++extra) {
+        std::vector<Buffer> owners;
+        auto fill = [&](std::size_t count) {
+            while (count--) {
+                auto& b = owners.emplace_back(Buffer::create(128, xo::stable(4032)));
+                need(!b.plain_root().gold && b.maximum_capacity() == 4032, "pages: dirty spill");
+                b.root().gold() = 93;
+            }
+        };
+        const auto count = Cache::per_batch + 1 + extra;
+        fill(count);
+        auto stale = owners.back().root();
+        owners.clear();
+        const auto idle = xo::stable_cache_stats();
+        need(idle.cached_blocks == count - ((extra + 15) / 16) * 16 &&
+             idle.cached_accessible_bytes == idle.cached_blocks * 4032 && !stale.valid() &&
+             Cache::allocated.load() == Cache::max_units && !Cache::borrowed_units.load(), "pages: spill");
+        fill(count);
+        need(xo::stable_cache_stats().hits == idle.hits + idle.cached_blocks && !stale.valid(),
+             "pages: refill");
+        auto& c = Cache::local();
+        c.review_demand(Cache::reuse_threshold);
+        need(c.demand == Cache::Demand::Repeated, "pages: repeated demand");
+        c.demand = Cache::Demand::Extended;
+        owners.clear();
+        need(xo::stable_cache_stats().cached_blocks == count && Cache::borrowed_units.load() == 4,
+             "pages: bounded second budget");
+        xo::trim_stable_cache();
+        need(Cache::allocated.load() == held && !Cache::borrowed_units.load(), "pages: leaked charge");
+    }
+    Cache::allocated.store(0);
+
+    // Straddle a reservation boundary. Keep a partial page at either
+    // end and an interior hole alive through trim, in both directions.
+    for (unsigned width : {256u, 512u, 1024u, 2048u, 4096u}) {
+        for (bool reverse : {false, true}) {
+            xo::trim_stable_cache();
+            const auto k = Map::granule_bytes / width;
+            const std::size_t n = k + 263;
+            std::vector<Buffer> v;
+            v.reserve(n);
+            for (std::size_t j = 0; j < n; ++j) {
+                auto& b = v.emplace_back(Buffer::create(128, xo::stable(width - 64)));
+                b.root().gold() = j + 1;
+            }
+            auto* first = v.front().raw().data();
+            auto* second = v[k].raw().data();
+            auto* interior = v[256].raw().data();
+            auto old = v[68].root();
+            auto keep = [&](std::size_t i) { return i == 1 || i == 67 || i == k - 2 || i == k + 1 || i == n - 1; };
+            for (std::size_t j = 0; j < n; ++j) {
+                const auto i = reverse ? n - 1 - j : j;
+                if (!keep(i)) v[i] = Buffer{};
+            }
+            need(xo::stable_cache_stats().cached_blocks == n - 5, "pages: missing spare");
+            xo::trim_stable_cache();
+            need(!old.valid() && !xo::stable_cache_stats().cached_blocks, "pages: stale after trim");
+            MEMORY_BASIC_INFORMATION info{};
+            need(::VirtualQuery(interior, &info, sizeof info) && info.State == MEM_RESERVE,
+                 "pages: idle run still committed");
+            for (std::size_t i = 0; i < n; ++i)
+                if (keep(i)) need(v[i].root().gold().get() == static_cast<std::int64_t>(i + 1) &&
+                                  v[i].root().name().assign("still live"), "pages: lost neighbour");
+            v.clear();
+            xo::trim_stable_cache();
+            need(!Map::payload_of(first) && !Map::payload_of(second), "pages: leaked reservation");
+        }
+    }
+#endif
+}
+
 void stable_page_limits() {
     using Op = xo::detail::VmOperation;
     using Map = xo::detail::OwnerMap;
@@ -2177,6 +2307,7 @@ int main() {
     fitting_strings();
     stable_lifetimes(false);
     stable_lifetimes(true);
+    typed_maximum();
     default_owners();
     stable_after_peak();
     stable_repeated_demand();
@@ -2186,6 +2317,7 @@ int main() {
     stable_mixed_limits();
     stable_occupied_hint();
     stable_group_limits();
+    stable_release_runs();
     stable_page_limits();
     stable_interleaved();
     stable_holes();

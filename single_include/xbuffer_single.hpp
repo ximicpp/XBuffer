@@ -4236,6 +4236,14 @@ struct StableCache {
     // Only a second large wave can borrow another base budget. Keep
     // separate accounts so a borrowed batch cannot block a normal refill.
     static constexpr auto default_limit = OwnerMap::granule_bytes - VirtualMemoryStorage::host_header;
+    // A full page per owner exhausts the ordinary byte budget at the
+    // same population as the 4 MiB default. Smaller slices already fit
+    // at least twice as many owners in the first budget.
+    static bool can_extend(std::size_t maximum) noexcept {
+        constexpr auto header = VirtualMemoryStorage::host_header;
+        return maximum == default_limit ||
+               (maximum > Run::page / 2 - header && maximum <= Run::page - header);
+    }
     static constexpr auto reuse_threshold = max_units / 8 * per_batch;
     inline static std::atomic<unsigned> borrowed_units{0};
     enum class Demand { Normal, Repeated, Extended };
@@ -4249,8 +4257,8 @@ struct StableCache {
         return m.ullAvailPhys >= (2ull << 30) && m.ullAvailPageFile >= (2ull << 30) &&
                m.ullAvailVirtual >= (1ull << 40);
     }
-    bool allow_borrow() noexcept {
-        if (idle.maximum_capacity() != default_limit || idle.page_size() != 4096) return false;
+    XBUFFER_DETAIL_NOINLINE bool allow_borrow() noexcept {
+        if (!can_extend(idle.maximum_capacity()) || idle.page_size() != Run::page) return false;
         if (demand == Demand::Repeated) {
             MEMORYSTATUSEX m{};
             m.dwLength = sizeof(m);
@@ -4258,10 +4266,10 @@ struct StableCache {
         }
         return demand == Demand::Extended;
     }
-    void review_demand(std::uint64_t recent) noexcept {
+    XBUFFER_DETAIL_NOINLINE void review_demand(std::uint64_t recent) noexcept {
         shed = 0;
         if (!top || !top->used) {
-            demand = recent >= reuse_threshold && top && top->maximum == default_limit
+            demand = recent >= reuse_threshold && top && can_extend(top->maximum)
                 ? Demand::Repeated : Demand::Normal;
             return;
         }
@@ -4275,7 +4283,7 @@ struct StableCache {
         // count known unused entries, excluding the one retired below.
         unsigned unused = 0;
         auto* p = top;
-        for (unsigned i = 0; i < 8 && p && p->maximum == default_limit; ++i, p = p->previous)
+        for (unsigned i = 0; i < 8 && p && can_extend(p->maximum); ++i, p = p->previous)
             unused += static_cast<unsigned>(p->used);
         if (unused)
             shed = static_cast<unsigned>((std::min)(recent / per_batch, std::uint64_t(unused - 1)));
@@ -4352,11 +4360,44 @@ struct StableCache {
         }
         return false;
     }
+#if defined(_WIN64)
+    // Only an exclusively held batch may be drained. Take a whole number of
+    // adjacent pages, in either release order, from one reservation.
+    // A gap, a partial page or a live neighbour stays on the normal path.
+    XBUFFER_DETAIL_NOINLINE static bool release_run(Batch& b, std::size_t limit = per_batch) noexcept {
+        const auto width = b.mapped;
+        if (b.used < 2) return false;
+        auto address = [&](std::size_t i) {
+            return reinterpret_cast<std::uintptr_t>(b.blocks[b.used - 1 - i].base) -
+                   VirtualMemoryStorage::host_header;
+        };
+        const auto first = address(0);
+        const bool ascending = address(1) > first;
+        const auto boundary = ascending ? first : first + width;
+        if (boundary % Run::page) return false;
+        const auto offset = first % Run::span;
+        const auto room = ascending ? Run::span - offset : offset + width;
+        const auto count = (std::min)((std::min)(b.used, limit), room / width);
+        std::size_t n = 1;
+        while (n < count && address(n) == (ascending ? first + n * width : first - n * width)) ++n;
+        const auto bytes = n * width / Run::page * Run::page;
+        if (bytes < 2 * width) return false;
+        auto* start = reinterpret_cast<char*>(ascending ? first : boundary - bytes);
+        // Every slice is present. Consume the page references directly.
+        Run::release(start, bytes, bytes);
+        b.used -= bytes / width;
+        b.bytes -= bytes;
+        return true;
+    }
+#endif
     XBUFFER_DETAIL_NOINLINE void pop(bool reuse = false) noexcept {
         auto* p = top;
         top = p->previous;
         if (!top && count) top = parked[--count];
         while (p->used) {
+#if defined(_WIN64)
+            if (p->mapped <= Run::page && release_run(*p)) continue;
+#endif
             VirtualMemoryStorage retired;
             p->take(retired);
         }
@@ -4389,7 +4430,13 @@ struct StableCache {
         auto* account = &allocated;
         if (!charge(*account, cost)) {
 #if defined(_WIN64)
-            if (!allow_borrow() || !charge(borrowed_units, cost)) return false;
+            if (!allow_borrow() || !charge(borrowed_units, cost)) {
+                // Keep a full working set bounded without an individual
+                // decommit for every excess page in a long return burst.
+                return !park && mapped == Run::page && top && top->used == per_batch &&
+                       top->maximum == idle.maximum_capacity() && top->mapped == mapped &&
+                       release_run(*top, 16);
+            }
             account = &borrowed_units;
 #else
             return false;
@@ -4404,7 +4451,7 @@ struct StableCache {
         p->borrowed = account == &borrowed_units;
         // Reclaim at most one mapping at a batch boundary. No extra
         // branch or counter update on the individual return path.
-        if (shed && !park && top && top->used == per_batch && top->maximum == default_limit) {
+        if (shed && !park && top && top->used == per_batch && can_extend(top->maximum)) {
             --shed;
             VirtualMemoryStorage retired;
             top->take(retired);
@@ -4456,8 +4503,17 @@ struct StableCache {
                                     static_cast<std::uint32_t>(block.zero_from_)};
         block.base_ = nullptr;
     }
-    // Keep the lookahead and the take in the caller on MSVC. A separate
-    // call made repeated acquisition sensitive to relative code placement.
+#if defined(_WIN64)
+    // Share the unrolled hint loop between acquisition and retirement.
+    // It runs once per 32 owners. Keep the individual take inline.
+    XBUFFER_DETAIL_NOINLINE static void hint_batch(Batch& batch) noexcept {
+        for (unsigned i = 1; i <= 32; ++i) {
+            auto* next = batch.blocks[batch.used - i].base;
+            XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next - sizeof(void*), 0);
+            XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next, 1);
+        }
+    }
+#endif
     XBUFFER_DETAIL_INLINE_MSVC void take_spare(VirtualMemoryStorage& dst) noexcept {
         auto& batch = *top;
         // The host-owner word is a live null pointer in this thread's
@@ -4468,13 +4524,7 @@ struct StableCache {
         // don't interrupt a long chain of individual lookahead loads.
         // Like take() below, entry requires a nonempty batch. Every
         // positive multiple of 32 therefore has 32 live idle mappings.
-        if (batch.used % 32 == 0) {
-            for (unsigned i = 1; i <= 32; ++i) {
-                auto* next = batch.blocks[batch.used - i].base;
-                XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next - sizeof(void*), 0);
-                XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next, 1);
-            }
-        }
+        if (batch.used % 32 == 0) hint_batch(batch);
         constexpr unsigned ahead = 4;
 #else
         if (batch.used >= 17) {
@@ -19936,6 +19986,12 @@ namespace xbuffer {
         std::span<const std::byte> bytes_;
     };
 
+    // Optional per-root payload limit for typed create/load. Specialize
+    // beside the schema, before first use, identically in every TU.
+    // A short initial value alone says nothing about future growth.
+    template<class T>
+    inline constexpr std::size_t default_maximum_capacity = XBufferCore::DEFAULT_MAXIMUM_CAPACITY;
+
     class XUntypedBuffer : public XBufferCore {
     public:
         XUntypedBuffer() = default;
@@ -21057,7 +21113,7 @@ namespace xbuffer {
             // M1: without an explicit limit a wire may claim at most the
             // default maximum; a sparse wire of a few hundred bytes could
             // otherwise make the receiver reserve up to MAX_PAYLOAD.
-            const auto capacity = cap ? *cap : stable_default ? XBufferCore::stable()
+            const auto capacity = cap ? *cap : stable_default ? XBufferCore::stable(default_maximum_capacity<T>)
                                                               : MaximumCapacity{DEFAULT_MAXIMUM_CAPACITY};
             XBUFFER_VTRY(detail::require_wire_within_capacity(used, capacity.value, cap.has_value(),
                                                               "load_verified<T>()"));
@@ -21677,13 +21733,16 @@ namespace xbuffer {
     // which carries no compatibility promise.
     template<typename T>
     class XBuffer : private XUntypedBuffer {
+        static_assert(default_maximum_capacity<T> >= sizeof(arena_header) &&
+                      default_maximum_capacity<T> <= XBufferCore::MAX_PAYLOAD,
+                      "default_maximum_capacity<T> must be a valid arena payload limit");
         // XUntypedBuffer's constructors, for create() only. Forced inline,
         // capacity copied once into the base's parameter, so create()'s machine
         // code is what the inherited constructors gave.
         struct construct_tag {};
         // Charge the host-only prefix to the same first page as the root.
         static std::size_t default_initial() noexcept {
-            return (std::min)(XBufferCore::DEFAULT_MAXIMUM_CAPACITY,
+            return (std::min)(default_maximum_capacity<T>,
                               detail::SlotSlab::page_size() - detail::VirtualMemoryStorage::host_header);
         }
         XBUFFER_DETAIL_INLINE XBuffer(construct_tag, std::size_t size, const MaximumCapacity& cap)
@@ -21705,7 +21764,7 @@ namespace xbuffer {
 
         // ---- Create -------------------------------------------------------
         static XBuffer create(std::size_t reserve_bytes = default_initial()) {
-            return create(reserve_bytes, xbuffer::stable());
+            return create(reserve_bytes, xbuffer::stable(default_maximum_capacity<T>));
         }
 
         static XBuffer create(std::size_t initial_bytes, MaximumCapacity cap) {
@@ -21716,7 +21775,7 @@ namespace xbuffer {
 
         /// Non-throwing buffer creation (safe in -fno-exceptions builds).
         static XResult<XBuffer> try_create(std::size_t reserve_bytes = default_initial()) {
-            return try_create(reserve_bytes, xbuffer::stable());
+            return try_create(reserve_bytes, xbuffer::stable(default_maximum_capacity<T>));
         }
 
         static XResult<XBuffer> try_create(std::size_t initial_bytes, MaximumCapacity cap) {

@@ -130,6 +130,12 @@ namespace xbuffer {
         std::span<const std::byte> bytes_;
     };
 
+    // Optional per-root payload limit for typed create/load. Specialize
+    // beside the schema, before first use, identically in every TU.
+    // A short initial value alone says nothing about future growth.
+    template<class T>
+    inline constexpr std::size_t default_maximum_capacity = XBufferCore::DEFAULT_MAXIMUM_CAPACITY;
+
     class XUntypedBuffer : public XBufferCore {
     public:
         XUntypedBuffer() = default;
@@ -1251,7 +1257,7 @@ namespace xbuffer {
             // M1: without an explicit limit a wire may claim at most the
             // default maximum; a sparse wire of a few hundred bytes could
             // otherwise make the receiver reserve up to MAX_PAYLOAD.
-            const auto capacity = cap ? *cap : stable_default ? XBufferCore::stable()
+            const auto capacity = cap ? *cap : stable_default ? XBufferCore::stable(default_maximum_capacity<T>)
                                                               : MaximumCapacity{DEFAULT_MAXIMUM_CAPACITY};
             XBUFFER_VTRY(detail::require_wire_within_capacity(used, capacity.value, cap.has_value(),
                                                               "load_verified<T>()"));
@@ -1871,13 +1877,16 @@ namespace xbuffer {
     // which carries no compatibility promise.
     template<typename T>
     class XBuffer : private XUntypedBuffer {
+        static_assert(default_maximum_capacity<T> >= sizeof(arena_header) &&
+                      default_maximum_capacity<T> <= XBufferCore::MAX_PAYLOAD,
+                      "default_maximum_capacity<T> must be a valid arena payload limit");
         // XUntypedBuffer's constructors, for create() only. Forced inline,
         // capacity copied once into the base's parameter, so create()'s machine
         // code is what the inherited constructors gave.
         struct construct_tag {};
         // Charge the host-only prefix to the same first page as the root.
         static std::size_t default_initial() noexcept {
-            return (std::min)(XBufferCore::DEFAULT_MAXIMUM_CAPACITY,
+            return (std::min)(default_maximum_capacity<T>,
                               detail::SlotSlab::page_size() - detail::VirtualMemoryStorage::host_header);
         }
         XBUFFER_DETAIL_INLINE XBuffer(construct_tag, std::size_t size, const MaximumCapacity& cap)
@@ -1899,7 +1908,7 @@ namespace xbuffer {
 
         // ---- Create -------------------------------------------------------
         static XBuffer create(std::size_t reserve_bytes = default_initial()) {
-            return create(reserve_bytes, xbuffer::stable());
+            return create(reserve_bytes, xbuffer::stable(default_maximum_capacity<T>));
         }
 
         static XBuffer create(std::size_t initial_bytes, MaximumCapacity cap) {
@@ -1910,7 +1919,7 @@ namespace xbuffer {
 
         /// Non-throwing buffer creation (safe in -fno-exceptions builds).
         static XResult<XBuffer> try_create(std::size_t reserve_bytes = default_initial()) {
-            return try_create(reserve_bytes, xbuffer::stable());
+            return try_create(reserve_bytes, xbuffer::stable(default_maximum_capacity<T>));
         }
 
         static XResult<XBuffer> try_create(std::size_t initial_bytes, MaximumCapacity cap) {
