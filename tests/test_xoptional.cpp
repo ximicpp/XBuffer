@@ -449,8 +449,10 @@ void proxies() {
     CHECK(u0.hp().set(78) && u0.hp().value() == 78);
     u0.hp().reset();
     CHECK(!u0.hp() && u0.hp().value().get() == 0);
-    // value() never changes the state; writes through it do not either.
-    CHECK(u0.hp().value().set(5) && !u0.hp() && w.plain_root().units[0].hp.value_ == 5);
+    // value() never changes the state: a write while absent is recorded.
+    CHECK(!u0.hp().value().set(5) && !u0.hp() && w.plain_root().units[0].hp.value_ == 0);
+    CHECK(w.error() == XErrc::out_of_range);
+    w.clear_error();
     // A string value: the value proxy allocates (the buffer may move).
     const std::string longer(300, 'z');
     CHECK(u0.nick().set(longer) && u0.nick() && u0.nick().value().copy() == longer);

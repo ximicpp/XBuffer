@@ -60,6 +60,9 @@ versions follow Semantic Versioning, with the wire format part of the contract:
   Nor is a changed default an incompatible change when its only effect is that an operation that used to
   fail now succeeds (2.3.0: the default growth policy). The CHANGELOG names the default and how to ask
   for the old behaviour.
+  Nor is it an incompatible change when a write whose value was lost without a sign now records an error
+  and changes nothing (2.3.0: a write through a proxy to a missing key, to an alternative that is not
+  held or to the value of an absent `XOptional`). The CHANGELOG says what to write instead.
 - **Patch** (`2.Y.Z`): fixes only. A fix may reject an input that a check should always have rejected
   (a malformed wire, a security fix); it does not reject a wire a correct writer produces.
 - Not covered: ABI (the library is header-only; one executable or process uses one version), names in
