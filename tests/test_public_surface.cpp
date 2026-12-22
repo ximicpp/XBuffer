@@ -179,6 +179,9 @@ using Rx = XReceiver<XLink::from_server>;
 static_assert(requires(Rx& rx, B& b, const std::string& wire, XDeltaCursor& cursor) {
     { rx.template load<SurfaceRoot>(wire) } -> std::same_as<XResult<B>>;
     { rx.reload(b, wire) } -> std::same_as<XStatus>;
+    { rx.prepare(b, std::size_t{}) } -> std::same_as<XResult<std::span<std::byte>>>;
+    { rx.commit(b, std::size_t{}) } -> std::same_as<XStatus>;
+    { rx.template commit<XCheck::full>(b, std::size_t{}) } -> std::same_as<XStatus>;
     { rx.apply_delta(b, wire, cursor) } -> std::same_as<XStatus>;
     { rx.template load_untyped<SurfaceRoot>(wire) } -> std::same_as<XResult<U>>;
 });

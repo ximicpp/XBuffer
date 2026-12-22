@@ -58,7 +58,7 @@ endif()
 # Getting-started use cases (docs/GETTING_STARTED.md). Each is also built
 # without exceptions (-fno-exceptions, MSVC /EHs-c-), as client engines are,
 # and runs under CTest.
-foreach(use_case server_to_client client_uplink server_to_server)
+foreach(use_case server_to_client client_uplink server_to_server inplace_receive)
     add_executable(${use_case} ${use_case}.cpp)
     configure_xbuffer_target(${use_case})
     add_executable(${use_case}_noexc ${use_case}.cpp)

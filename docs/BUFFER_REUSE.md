@@ -103,9 +103,13 @@ builds check the output against the draft only.
 - After reuse, bytes left by earlier content never show up in the new content: gaps in the wire, the tail
   and bytes grown later all read as zero.
 
+- `XReceiver::prepare()` / `commit()` (USER_GUIDE section 4.7) reuse the buffer as a reload does, without a
+  packet buffer: `prepare()` drops the content and gives the buffer's own bytes to receive into, and
+  `commit()` has the checks and the result of `reload()`.
+
 ## Invalidation rules
 
-After a reload or `reset()`:
+After a reload, a `prepare()` or `reset()`:
 
 - Plain references (from `plain_root()` or a scope), element pointers or references, `string_view`s from
   `view()` and borrowed spans obtained earlier are all invalid and must not be used again;
@@ -118,7 +122,7 @@ After a reload or `reset()`:
 
 When a reload fails, it returns the code and message of the failed check (for a full-check reload, the
 same as `XBuffer<T>::try_load` on that wire), and the buffer becomes empty with no usable root: `has_root()` returns false, and `plain_root()` and `save_verified()`
-throw `XException`. Afterwards a reload or `reset()` can be called again. The old content is not kept;
+throw `XException`. Afterwards a reload, a `prepare()` or `reset()` can be called again. The old content is not kept;
 when "keep the old content on failure" is needed, build a new buffer with `XReceiver::load` or
 `XBuffer<T>::load`.
 

@@ -415,14 +415,16 @@ child data of other containers never move.
 **Buffer operations affect the whole region.** The epoch is a counter on the buffer object;
 proxies (`XRef`) compare it on access. After the storage or the `XBuffer<T>` object moves, or
 `relayout()`, they re-resolve; after the content is replaced (a reload, `reset()`, `clone_into` with
-the buffer as the destination, a key delta) they are stale: take `root()` again (section 3.5).
+the buffer as the destination, a key delta, a `prepare()`) they are stale: take `root()` again
+(section 3.5).
 
 | Operation | Root and region address | References, spans, iterators into the payload | Epoch |
 | --- | --- | --- | --- |
 | Automatic growth triggered by container operations; explicit `grow()` within current storage | Unchanged (extends within the reservation or slot) | Invalidated only per the table above | Unchanged |
 | On a movable slot (section 3.4): a proxy operation or an `edit()` entry that needs more room than the slot has; explicit `grow()` past the slot | Changes: moves to new storage | All invalidated; proxies re-resolve | +1 |
 | `save_verified`, `save_verified_into`, `save_compact` | Unchanged (only shrinks the logical length) | Valid | Unchanged |
-| `XReceiver::reload`, `reset()` | Unchanged (mapping reused); a movable slot that cannot hold the new content switches storage (section 3.4) | All invalidated; proxies are stale (take `root()` again) | +1 |
+| `XReceiver::reload`, `XReceiver::prepare` (section 4.7), `reset()` | Unchanged (mapping reused); a movable slot that cannot hold the new content switches storage (section 3.4) | All invalidated; proxies are stale (take `root()` again) | +1 |
+| `XReceiver::commit` | Unchanged | The span `prepare()` gave is invalid | +1 |
 | `relayout()` (section 4.4) | Unchanged (rewritten in place) | All invalidated; proxies (`XRef`, nested ones too) stay valid and re-resolve | +1 (unchanged when nothing is shed or the call is refused) |
 | `src.clone_into(dst)` | dst unchanged (mapping reused); a movable-slot dst that cannot hold it switches storage (section 3.4) | Everything previously in dst invalidated, dst's proxies are stale (take `root()` again); `src` unaffected | dst +1 (unchanged when a self-copy is rejected) |
 | `clone()` | The result is a new buffer with the same storage kind as the source (movable slot or address-stable) | Source unaffected | New buffer starts at 0 |
@@ -727,7 +729,8 @@ in.read([](const Profile& r) { print(r.name.view()); });   // read plain members
   image (the free blocks and their directory) and keeps being reused.
 - `load` makes a new buffer each time and always runs the full check. A receiver that reuses one
   buffer per connection, or that serves a trusted link, uses `XReceiver` (section 8): it picks the
-  check for the link and reloads in place.
+  check for the link and reloads in place. A transport that can write to an address you give it
+  receives straight into that buffer (section 4.7).
 
 ### 4.1 Whole-buffer copies in one process: `clone()` / `clone_into()`
 
@@ -893,6 +896,52 @@ if (world.relayout_advised()) (void)world.relayout();   // XBuffer<World>
   and of a `touches` delta up to 35% (more for larger content), and the sender's and the replicas'
   `used_end` by 28-42%.
 
+### 4.7 Receive in place: `XReceiver::prepare()` / `commit()`
+
+A receive usually collects a whole message in a packet buffer, and `reload()` copies it into the held
+buffer. `prepare()` gives the held buffer's own bytes to receive into, and `commit()` checks them where
+they lie: the same receive without the packet buffer and without that copy
+([`examples/inplace_receive.cpp`](../examples/inplace_receive.cpp)).
+
+```cpp
+XReceiver<XLink::server_peer> rx(cap);
+XBuffer<Player> player;                              // one held buffer per peer
+
+if (size > max_message) return drop();               // size: from your own framing
+auto room = rx.prepare(player, size);                // XResult<std::span<std::byte>>
+if (!room) return drop();
+if (!recv_all(socket, room->data(), size)) return drop();   // in as many parts as it arrives
+if (XStatus s = rx.commit(player, size); !s) log(s.error()); // the result of reload(player, wire)
+```
+
+- `prepare(dst, bytes)` drops dst's content, as `reload()` does, and gives `bytes` bytes of its storage,
+  aligned to 8. It clears nothing: the bytes there are old content until you write them. A dst without
+  storage gets it from the receiver's capacity; one whose storage is too small grows, up to its own
+  maximum.
+- `commit(dst, bytes)` takes the first `bytes` bytes of that room as the wire (at most what was
+  prepared): the checks of the link's tier, the error codes and the resulting buffer are those of
+  `reload(dst, wire)`, and so is a failure (dst is empty, without a root). `commit<XCheck::full>` asks for the
+  full check on a trusted link. A client uplink cannot commit with `XCheck::admit`. A length above
+  dst's maximum is refused by `prepare()` with `capacity_exceeded`, before any byte has arrived.
+- **Every write into the room must have ended before `commit()`**: an async read or a DMA still running
+  would change the content after its check. The span is invalid from `commit()` on, and after any other
+  call that changes dst.
+- **Between the two calls dst has no content.** `has_root()` is false, `get_size()` is 0, proxies are
+  stale or report `no_root`, and `save_verified()` and `clone()` refuse. Nothing in the library reads the
+  received bytes before `commit()`.
+- A receive that will not finish (the connection closed) needs no clean-up: `prepare()` or `reload()` into
+  dst again, `reset()` it, or let it go. `reload()`, `reset()`, `clone_into(dst)` and a key delta end the
+  receive, and so may `set_growth_policy()` and `reclaim_tail_pages()`, which can take the bytes away; a
+  `commit()` after that returns `invalid_state` and changes nothing. Moving the `XBuffer` object does not
+  end it: the bytes stay where they are, and the object moved to commits.
+- `prepare()` inside an `edit()`, `read()` or `build()` of dst is refused with `borrowed` and changes nothing.
+- A wire with an extent table (what a sender with long free runs emits, section 4) cannot lie in the
+  buffer as it was sent: `commit()` copies it once and reloads it. A malformed wire takes that way too. Both
+  give the result of `reload()`.
+- Use it where the transport can write to an address you give it. When the message already lies in a
+  packet buffer or in a library's string, `reload()` from there is the cheaper call. A client's uplink
+  that is only read uses `view` (section 8), which copies nothing at all.
+
 ## 5. Constraints you must follow
 
 | Constraint | Consequence if broken |
@@ -1039,9 +1088,10 @@ interface (section 11) carries no promise.
 | Copies and layout | `clone()`, `clone_into(dst)`, `try_clone()`, `try_clone_into(dst)`, `relayout()`, `relayout_advised()` |
 
 `XReceiver<L>`: the constructor from a capacity, `maximum_capacity()`, `reload(XBuffer<T>&, wire)`,
+`prepare(XBuffer<T>&, bytes)` and `commit(XBuffer<T>&, bytes)` (section 4.7, since 2.2.0),
 `load<T>(wire)` (`XResult<XBuffer<T>>`), `view<T>(wire)`, `apply_delta(XBuffer<T>&, delta, cursor)`
 and `apply_sync(...)`. The receiver's capacity describes every buffer it gives storage to: `load`,
-and a `reload` or key delta into a buffer without storage (default constructed or moved from); a
+and a `reload`, `prepare` or key delta into a buffer without storage (default constructed or moved from); a
 buffer that has storage is bounded by its own limit.
 
 | # | Guarantee | Interface / mechanism |
@@ -1050,7 +1100,7 @@ buffer that has storage is bounded by its own limit.
 | K1 | Schemas are plain C++ aggregates, no IDL; C++26 reflection or a C++20 field list, with identical wire bytes | `XBUFFER_RECORD`, `XBUFFER_RECORD_DERIVED`, `XBUFFER_REGISTER_SCHEMA_NAME`, the containers |
 | K2 | Objects are built and modified in place in the arena, including variable-length changes, with free-block reuse | `XBuffer<T>::create`, `root()`, `edit` / `read`, the containers, `maximum_capacity`, `XGrowPolicy` |
 | K3 | What is sent is a copy owned by the caller; the sender keeps modifying | `save_verified`, `save_compact` |
-| K4 | Receive checks in three tiers (below); the full tier rejects truncation, out-of-bounds, overlap, incomplete tiling, invalid values and schema mismatch, deltas included; one ASan fuzz round with no findings before every release | `XReceiver`, `XBuffer<T>::load`, `apply_delta` |
+| K4 | Receive checks in three tiers (below), the same for `reload` and `commit`; the full tier rejects truncation, out-of-bounds, overlap, incomplete tiling, invalid values and schema mismatch, deltas included; one ASan fuzz round with no findings before every release | `XReceiver`, `XBuffer<T>::load`, `apply_delta` |
 | K5 | A received buffer is modified and sent again; free space travels in the image (the free directory and the free blocks) | Same as K3, K4 |
 | K6 | Schema fingerprints must match exactly; versions of one add-only family share one fingerprint (K10) | Wire header `schema_hash` |
 | K7 | The same object representation on every verified compiler and platform | `XBUFFER_PIN_SCHEMA`; library signature baselines in `tools/sigs/`; the cross-compiler wire corpus |

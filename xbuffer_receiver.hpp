@@ -87,6 +87,14 @@ namespace detail {
                                     const XUntypedBuffer::MaximumCapacity& cap) {
             return dst.template reload_admit_v<T>(wire, cap);
         }
+        static vstatus prepare(XUntypedBuffer& dst, std::size_t bytes, const XUntypedBuffer::MaximumCapacity& cap,
+                               std::span<std::byte>& out) {
+            return dst.prepare_v(bytes, cap, out);
+        }
+        template <typename T, bool Admit>
+        static vstatus commit(XUntypedBuffer& dst, std::size_t bytes, const XUntypedBuffer::MaximumCapacity& cap) {
+            return dst.template commit_v<T, Admit>(bytes, cap);
+        }
         template <typename T>
         static vstatus load_admit(XUntypedBuffer& dst, std::span<const std::byte> wire, XUntypedBuffer::MaximumCapacity cap) {
             return dst.template load_admit_v<T>(wire, cap);
@@ -277,6 +285,43 @@ public:
     template <XCheck C = default_mutable_check<L>, typename T>
     [[nodiscard]] XStatus reload(XBuffer<T>& dst, const std::string& wire) {
         return reload<T, C>(dst.raw(), detail::as_wire(wire));
+    }
+
+    /// Receive in place, a reload() without its copy: prepare() gives `bytes`
+    /// bytes of dst's own storage (aligned to 8) to write the wire into, in as
+    /// many parts as it arrives; commit() checks what is there and makes it
+    /// dst's content.
+    ///
+    ///     auto room = rx.prepare(dst, size);     // size from your framing
+    ///     // write the wire to room->data(): recv(), a ring, an async read
+    ///     if (!rx.commit(dst, size)) ...         // the reload() result
+    ///
+    /// prepare() drops the old content and clears nothing: until commit()
+    /// dst has no root, and references and proxies into it are invalid. A dst
+    /// without storage gets this receiver's capacity, as in reload(). To drop
+    /// a receive that will not finish, do nothing: prepare() or reload() into
+    /// dst again, or reset() it. Errors: capacity_exceeded or out_of_storage
+    /// (dst is empty, as after a failed reload), borrowed inside an edit(),
+    /// read() or build() of dst (dst is unchanged).
+    template <typename T>
+    [[nodiscard]] XResult<std::span<std::byte>> prepare(XBuffer<T>& dst, std::size_t bytes) {
+        std::span<std::byte> room;
+        return detail::try_v_into(room, [&] {
+            return detail::ReceiverAccess::prepare(dst.raw(), bytes, cap_, room);
+        });
+    }
+
+    /// The first `bytes` bytes written since prepare(dst, n), n >= bytes, are
+    /// the wire: the checks, codes and result of reload<C>(dst, wire). They
+    /// are checked where they lie, so every write to them (an async read, a
+    /// DMA) must have ended before this call. A dense wire is not copied; one
+    /// with an extent table, or malformed, is copied once and reloaded.
+    /// invalid_state without such a prepare(), dst unchanged.
+    template <XCheck C = default_mutable_check<L>, typename T>
+    [[nodiscard]] XStatus commit(XBuffer<T>& dst, std::size_t bytes) {
+        check_mutable<C>();
+        constexpr bool admit = C == XCheck::admit && !detail::force_full_check;
+        return detail::try_v([&] { return detail::ReceiverAccess::commit<T, admit>(dst.raw(), bytes, cap_); });
     }
 
     /// A new buffer holding `wire` (at most maximum_capacity()), with the

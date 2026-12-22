@@ -5,6 +5,16 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- New: receive in place. `XReceiver::prepare(dst, bytes)` gives `bytes` bytes of the destination's own
+  storage to write a wire into (a socket read, a ring, an async read), and `commit(dst, bytes)` checks
+  the bytes where they lie and makes them the content: `reload()` without its copy and without a packet
+  buffer, with the same checks per link, error codes and result. Between the two calls the destination
+  has no content; a receive that will not finish needs no clean-up. A wire with an extent table is
+  copied once and reloaded. A 2.9 KB message on a trusted link takes 393 instructions from the
+  transport's buffer against 674 with a packet buffer and `reload()`, a 21 KB one 2,073 against 4,036; with
+  the full check 3,348 against 3,601 and 23,436 against 25,371 (GCC 13, `bench/receive/inplace_ir.cpp`,
+  `inplace.*` in the perf gate). USER_GUIDE 4.7, `examples/inplace_receive.cpp`,
+  `test_inplace_receive`, `fuzz_inplace_receive`.
 - Fix: `reset()` threw `XBadAlloc` ("arena allocation failed"; without exceptions: the fatal handler)
   on a buffer whose last reload, or key delta, had failed, unless its growth policy was Automatic or
   Relocating. A failed receive leaves the 40-byte image header as the logical length, and `reset()` did
@@ -56,7 +66,7 @@ of this file and in the pull requests.
   BUILD_AND_PLATFORMS.md "32-bit hosts".
 - Checks on GitHub (no library change): `.github/workflows/checks.yml` builds C++20 and runs the full
   CTest natively with GCC 13, Clang 18, MSVC and Apple clang on every pull request and every push to
-  `main`; `.github/workflows/nightly-fuzz.yml` fuzzes the nine libFuzzer targets of the C++20 build
+  `main`; `.github/workflows/nightly-fuzz.yml` fuzzes the ten libFuzzer targets of the C++20 build
   every night (`tools/fuzz_hosted.sh`, Clang 18, ASan+UBSan). Merges and releases are still decided by
   `tools/local_validate.sh` and the pre-release fuzz round; the older workflow files stay disabled.
 - Tests: a cross-version corpus ([tests/compat](tests/compat/README.md)). 2.0.0, 2.1.0 and 2.1.1 each

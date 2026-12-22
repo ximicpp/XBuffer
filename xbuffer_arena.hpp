@@ -3480,6 +3480,56 @@ namespace xbuffer {
             return as_arena_alloc_failure([&] { return buffer_.expose_for_overwrite_v(size, clean_from); });
         }
 
+        // A receive its caller writes in place (XReceiver::prepare / commit).
+        // open_overwrite drops the content and exposes `size` bytes; until
+        // close_overwrite the logical length is 0, so every entry finds a
+        // buffer without an arena and nothing reads the bytes. reset_dirty_end
+        // holds the prepared size meanwhile (nothing else reads it at length
+        // 0); zero_from covers the bytes, so growth clears them. Any entry that
+        // gives the buffer a length again (a reset, a load) ends the receive.
+        //
+        // In place, when the storage holds the size and no pin scope is open:
+        // writes this object's own fields only. The payload is not read, not
+        // even its header (it is cold, and the receive overwrites it); so
+        // the zero watermark is not lowered as a shrinking reload does.
+        // False: an injected storage failure, nothing changed.
+        XBUFFER_DETAIL_INLINE bool can_open_overwrite_in_place(size_type size) const noexcept {
+            return !packed_.pinned && size != 0 && buffer_.holds_in_place(size);
+        }
+        XBUFFER_DETAIL_INLINE bool open_overwrite_in_place(size_type size) noexcept {
+            if (!buffer_.open_in_place(size)) [[unlikely]] return false;
+            begin_reinit();
+            packed_.reset_dirty_end = static_cast<std::uint32_t>(size);
+            return true;
+        }
+        // Any size, with reload's admission: the storage grows, or a movable
+        // slot moves (nothing is copied). At least the 40 bytes a failed
+        // receive leaves.
+        detail::vstatus open_overwrite(size_type size) {
+            size_type clean_from = 0;
+            XBUFFER_VTRY(reinit_for_overwrite(std::max(size, min_payload_size()), clean_from));
+            buffer_.set_length(0);
+            send_flags_.free_table_lost = false;
+            packed_.reset_dirty_end = static_cast<std::uint32_t>(size);
+            return detail::vok();
+        }
+        // Whether `size` received bytes lie within an open receive. The
+        // storage may have shrunk since (reclaim_tail_pages).
+        XBUFFER_DETAIL_INLINE bool overwrite_open(size_type size) const noexcept {
+            return buffer_.empty() && buffer_.data() != nullptr && size <= packed_.reset_dirty_end &&
+                   size <= buffer_.accessible_bytes();
+        }
+        // The received bytes [0, size), a dense image of `size` bytes, become
+        // the content; the caller publishes the root or resets the arena.
+        // What was used in between (a proxy that recorded no_root) ends.
+        XBUFFER_DETAIL_INLINE void close_overwrite(size_type size) noexcept {
+            if (ctl_ || has_deferred_frees()) [[unlikely]] end_lineage();
+            advance_epoch();
+            send_flags_.free_table_lost = false;
+            packed_.reset_dirty_end = 0;
+            buffer_.set_length(size);
+        }
+
         // clone()/clone_into(): the host state that travels with a payload
         // copied from a live buffer. The logical size grows to src's (at
         // most this maximum; the tail reads zero); the free state, typed
@@ -3653,10 +3703,10 @@ namespace xbuffer {
             else return used > packed_.reset_dirty_end ? used : size_type(packed_.reset_dirty_end);
         }
         // The storage was replaced, or everything a reset left lies past the
-        // logical length (the storage's zero_from covers it from there).
-        void forget_reset_dirt() noexcept {
-            if constexpr (!detail::scrub_reset) packed_.reset_dirty_end = 0;
-        }
+        // logical length (the storage's zero_from covers it from there). Also
+        // with XBUFFER_SCRUB_RESET, whose only mark is an open receive's
+        // size (open_overwrite).
+        void forget_reset_dirt() noexcept { packed_.reset_dirty_end = 0; }
 
         // An empty image: no root, no free block. The fingerprint words
         // are left as they are (a make<T>() writes them).

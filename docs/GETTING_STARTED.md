@@ -26,15 +26,16 @@ and build the examples:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DXBUFFER_CXX_STANDARD=20
-cmake --build build --config Release --target helloworld server_to_client client_uplink server_to_server
+cmake --build build --config Release --target helloworld server_to_client client_uplink server_to_server inplace_receive
 ./build/bin/Release/helloworld
 ./build/bin/Release/server_to_client
 ./build/bin/Release/client_uplink
 ./build/bin/Release/server_to_server
+./build/bin/Release/inplace_receive
 ```
 
-The three examples also have no-exception builds (`server_to_client_noexc` and so on); after a full
-build, `ctest --test-dir build -C Release -L examples` runs all six.
+The last four examples also have no-exception builds (`server_to_client_noexc` and so on); after a full
+build, `ctest --test-dir build -C Release -L examples` runs them with the others.
 
 | Use case | Sender → receiver | Receiver (link) | Default check tier | Example |
 | --- | --- | --- | --- | --- |
@@ -44,6 +45,7 @@ build, `ctest --test-dir build -C Release -L examples` runs all six.
 | Uplink commands | Client → server | `XReceiver<XLink::from_client>::view` | Bounds (read-only) | [`client_uplink.cpp`](../examples/client_uplink.cpp) |
 | Keeping, modifying or forwarding client data | Client → server | `XReceiver<XLink::from_client>::reload` | Full | [`client_uplink.cpp`](../examples/client_uplink.cpp) |
 | Player migration, saving | Server ↔ server | `XReceiver<XLink::server_peer>` | Trusted | [`server_to_server.cpp`](../examples/server_to_server.cpp) |
+| Receiving straight from the socket into the held buffer | Any receive that keeps the data | `prepare` / `commit` of the same receivers | The link's | [`inplace_receive.cpp`](../examples/inplace_receive.cpp) |
 | Matching schema versions on connect | Both directions | `xbuffer_handshake.hpp` | — | [`schema_handshake.cpp`](../examples/schema_handshake.cpp) |
 
 The check tier follows the link and is decided by the receiver's type; there is no global switch
@@ -211,6 +213,10 @@ player.save_verified_into(out);
 - Buffers that grow in place use `XGrowPolicy::Automatic` and an explicit `maximum_capacity`.
 - When making allocating bulk changes in `edit()`, pass `expected_growth` and check `ok()` afterwards;
   without it the buffer cannot move while pinned, and running out of space stops the changes midway.
+- When your transport can write to an address you give it, `rx.prepare(player, size)` gives the held
+  buffer's own bytes to receive into and `rx.commit(player, size)` runs the checks of `reload` on them:
+  one copy and the packet buffer less (`inplace_receive.cpp`,
+  [user guide section 4.7](USER_GUIDE.md#47-receive-in-place-xreceiverprepare--commit)).
 - Do the schema handshake first on every server link (`make_schema_hello<...>(label,
   XSchemaRole::server)`): during a rolling update, servers of one add-only family keep exchanging
   state and servers of another generation are refused (`server_to_server.cpp`,
@@ -245,6 +251,7 @@ player.save_verified_into(out);
 | Build receivers per link: `server_peer`, `from_server`, `from_client` | Use the server-to-server trusted tier to receive client data |
 | Set `maximum_capacity` on every buffer and receiver; reject overlong messages by length first | Receive without a limit (even a single valid wire can fill memory) |
 | `reload` into a long-lived buffer again and again, `save_verified_into` the same send string again and again | `load` a new buffer for every message on hot paths |
+| Receive a message you will keep straight into its held buffer: `prepare`, `recv`, `commit` | Let an async read still write after `commit` |
 | Use the `root()` proxy for scattered fields and `edit()` / `read()` for loops and bulk changes | Hold `plain_root()` references long-term (they dangle when the buffer moves) |
 | Once the peer has a copy, send deltas or shared deltas; send whole state only on join and reconnect | Send the whole state to every client every tick |
 | Use `view` read-only for client uplink and check content against the server's state | Treat structural checks as content checks |

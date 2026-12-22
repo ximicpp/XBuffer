@@ -56,6 +56,7 @@ jobs:
           - schema_handshake
           - id_index
           - portable_reverse
+          - inplace_receive
           - delta_wire_path
     env:
       FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && '120' || inputs.seconds || '3600' }}

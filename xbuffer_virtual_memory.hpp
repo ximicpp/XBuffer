@@ -570,6 +570,21 @@ public:
         return vok();
     }
 
+    // A receive its caller writes in place (XBufferCore::open_overwrite):
+    // while the bytes arrive the logical length is 0, so nothing reads them,
+    // and zero_from_ covers them, so growth clears them. open_in_place: for a
+    // length the accessible prefix already holds (holds_in_place); the
+    // storage itself is not touched. False: an injected Prepare failure,
+    // nothing changed. set_length: the logical length alone, at most what was
+    // opened (0 takes the bytes back).
+    bool open_in_place(std::size_t length) noexcept {
+        if (consume_vm_failure(VmOperation::Prepare)) return false;
+        logical_bytes_ = 0;
+        if (zero_from_ < length) zero_from_ = length;
+        return true;
+    }
+    void set_length(std::size_t length) noexcept { logical_bytes_ = length; }
+
     XBUFFER_DETAIL_INLINE ~VirtualMemoryStorage() {
         if (is_slot()) XBUFFER_DETAIL_LIKELY {
             auto* slot = SlotHeader::from_payload(base_);
