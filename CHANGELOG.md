@@ -93,6 +93,21 @@ of this file and in the pull requests.
     with `operator[]` or `try_emplace` in a full map no longer fails.
   - `test_received_mutation` runs 63 writes on messages of 1 to 40 elements on every kind of storage;
     `test_received_fuzz [steps] [first seed]` changes and forwards messages at random against a std model.
+- Fix: writes that lost a value without an error. `test_write_arguments`.
+  - `XOptional`: `opt = v`, `set(v)` and `emplace(v)` through a proxy cleared the old value first. When `v`
+    was part of it (`tag = part of tag`) the result was an empty value with `ok()` true, and when there
+    was no room the old value was gone. The value is now assigned first and marked present afterwards; a
+    write that fails changes nothing. `XOptional::emplace(v)` in a build without exceptions marked the
+    value present even when the assignment had failed.
+  - Proxies: when a write had to move the buffer, an argument in the same buffer (a string, a key or a
+    record for `emplace_back`, `push_back`, `insert`, `append`, `try_emplace`, `insert_or_assign`) was read at
+    its old address. It is now read at the new one, and records may live in this buffer too.
+  - `XMap` proxy: `map[key] = v` with a new key that is a view of one of the map's own keys wrote nothing,
+    or to another entry.
+  - `=` on a temporary proxy of a record, container, optional, variant or array
+    (`u.items()[0] = u.items()[1]`) made the temporary name another object and copied nothing. It no longer
+    compiles; only code that had no effect is refused. `=` between named proxies, scalars and strings is
+    unchanged (USER_GUIDE section 3.5).
 - Platforms: FreeBSD and OpenBSD. The storage layer takes the POSIX paths there; a reclaimed tail is
   replaced by a fresh PROT_NONE mapping (their `MADV_DONTNEED` keeps page content) and free slot
   pages go back with `MADV_FREE`. Other targets compile the same code (machine code identical with

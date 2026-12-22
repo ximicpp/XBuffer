@@ -197,6 +197,8 @@ u.nick.reset();                    // absent; the string's block is freed
   defined when absent (they read the `T{}`, and never throw), but writing through them does not change
   the state: `u.hp.emplace() = 5`, not `*u.hp = 5`. `reset()` makes the value a new `T{}` (a string or
   container frees its block) and the optional absent; `emplace()` does the same and marks it present.
+  `v` may be part of the old value. When a write of `v` fails, the state stays as it was; so does the
+  value (inside `edit()`, a record is assigned member by member, up to the one that failed).
 - **Initialization.** The state is a library enum no value converts to, so `XOptional<int>{5}` and
   brace elision into a record (`Unit{1, 100}`) do not compile. Use `{}`, assignment, or
   `XOptional<int>::of(5)`. `of` and `value_or` need a trivially copyable `T`.
@@ -557,6 +559,11 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
   writes return false.
   A write through a stale proxy of a buffer that still exists also records `stale` in that buffer,
   which then refuses to send until `clear_error()`. Take `root()` again after the content is replaced.
+  `a = b` between proxies of scalars and strings copies the value. For records, containers, optionals,
+  variants and arrays it makes the proxy `a` name the object of `b` and copies nothing; on a temporary
+  (`u.items()[0] = u.items()[1]`) that would have no effect, so it does not compile. To copy, pass the
+  source to a write: `u.items().push_back(u.items()[1])`.
+  The argument of a write may lie in the same buffer (a string, a key, a record).
 - **Field accessors**: `XBUFFER_RECORD` / `XBUFFER_RECORD_DERIVED` generate a member function of the
   same name for each listed field that returns the field's proxy; when the bases also have field
   lists, derived records get accessors for the base fields too. When a field name equals one of
