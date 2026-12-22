@@ -1,7 +1,9 @@
 // K0 admission cross test (C++26 only): XBuffer's own admission
 // (xbuffer_admission.hpp, walking the schema field interface) must give the
 // same answer as TypeLayout's is_byte_copy_safe, which the library used
-// before it stopped including TypeLayout.
+// before it stopped including TypeLayout. One difference is intended: XBuffer
+// admits an array of strings, containers or records with them, by its element;
+// TypeLayout's member walk refuses it.
 //
 // Compared per type: the recursive predicate (what a member walk sees), and
 // for everything but XBuffer's containers the top-level trait as well. The
@@ -45,6 +47,8 @@ namespace admission_cases {
     struct PointerArray { int* p[2]; };
     struct Owning { xo::XString name; xo::XVector<std::int32_t> values; };
     struct OwningArray { xo::XString names[2]; };
+    struct OwningWithPointer { xo::XString name; int* p; };
+    struct OwningPointerArray { OwningWithPointer items[2]; };
     struct OwningNested { Owning inner; xo::XMap<xo::XString, Plain> by_name; xo::XSet<std::int32_t> ids; };
     struct StdTypes { std::array<std::int32_t, 3> a; std::pair<std::int32_t, float> p; };
     struct UserDestructor { std::int32_t a; ~UserDestructor() {} };
@@ -73,6 +77,15 @@ namespace {
         }
     }
 
+    // An array of owning elements (or a record with one): admitted, unlike by TypeLayout.
+    template <class T>
+    void admitted(const char* name) {
+        if (!xo::admission_detail::byte_copy_safe<T>() || !xo::is_byte_copy_safe_v<T>) {
+            std::cout << "  NOT ADMITTED " << name << "\n";
+            ++failures;
+        }
+    }
+
     // XBuffer's containers: walk equal, top level = walk && element(s) admitted.
     template <class C, class... E>
     void container(const char* name) {
@@ -97,7 +110,10 @@ int main() {
     same<Color>("enum class"); same<Legacy>("legacy enum");
     same<int*>("int*"); same<void (*)()>("fn ptr"); same<int Plain::*>("member ptr");
     same<std::nullptr_t>("nullptr_t");
-    same<std::int32_t[3]>("i32[3]"); same<int* [2]>("ptr[2]"); same<xo::XString[2]>("XString[2]");
+    same<std::int32_t[3]>("i32[3]"); same<int* [2]>("ptr[2]");
+    admitted<xo::XString[2]>("XString[2]"); admitted<xo::XString[2][3]>("XString[2][3]");
+    admitted<OwningArray>("OwningArray"); admitted<std::array<Owning, 2>>("array<Owning, 2>");
+    same<OwningWithPointer[2]>("OwningWithPointer[2]"); same<OwningPointerArray>("OwningPointerArray");
     same<Plain>("Plain"); same<WithPointer>("WithPointer"); same<WithReference>("WithReference");
     same<WithMemberPointer>("WithMemberPointer"); same<WithFunctionPointer>("WithFunctionPointer");
     same<WithNull>("WithNull"); same<Poly>("Poly"); same<HasPolyMember>("HasPolyMember");
@@ -105,7 +121,7 @@ int main() {
     same<WithEmpty>("WithEmpty"); same<DerivedFromEmpty>("DerivedFromEmpty"); same<Bits>("Bits");
     same<ScalarUnion>("ScalarUnion"); same<PointerUnion>("PointerUnion"); same<HasUnion>("HasUnion");
     same<HasPointerUnion>("HasPointerUnion"); same<Arrays>("Arrays"); same<PointerArray>("PointerArray");
-    same<Owning>("Owning"); same<OwningArray>("OwningArray"); same<OwningNested>("OwningNested");
+    same<Owning>("Owning"); same<OwningNested>("OwningNested");
     same<StdTypes>("StdTypes"); same<UserDestructor>("UserDestructor"); same<Private>("Private");
     same<MultiDerived>("MultiDerived"); same<Deep>("Deep"); same<const Plain>("const Plain");
 
