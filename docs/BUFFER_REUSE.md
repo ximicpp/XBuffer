@@ -25,6 +25,10 @@ for (...) {
 }
 ```
 
+When the messages go to receivers that must not see each other's data, build the sender with
+`XBUFFER_SCRUB_RESET=1` or send with `save_compact_into`: `reset()` does not zero the previous message
+(Semantics, below).
+
 The receiver's link decides the check (`XReceiver`, USER_GUIDE section 8); `rx.reload<XCheck::full>(in,
 wire)` asks for the full check on any link.
 
@@ -97,12 +101,17 @@ builds check the output against the draft only.
 - A full-check reload accepts and rejects exactly what `XBuffer<T>::load(wire, that buffer's
   maximum capacity)` does (the same validator, the same rejection set). A wire larger than the buffer's
   `maximum_capacity()` is rejected with `capacity_exceeded` before anything is copied.
-- `reset()` is equivalent to `create(current size, current maximum capacity)`.
+- `reset()` gives the root and the state of `create(current size, current maximum capacity)`; only the
+  bytes of the previous content may still be there (below).
 - The output of `save_verified_into(out)` is byte-identical to `save_verified()`; `out` is a copy owned
   by the caller, unaffected by later changes to the buffer.
-- After reuse, bytes left by earlier content never show up in the new content: gaps in the wire, the tail
+- **`reset()` does not zero the previous content in the default build.** The new content's blocks are
+  taken from the same bytes, and the parts of them that nothing is written to (spare capacity, the tail of
+  a shortened string, record padding) still hold what was there. `save_verified`, `borrow_wire` and deltas
+  send those bytes. `XBUFFER_SCRUB_RESET=1` makes `reset()` zero them, and `save_compact` leaves them out
+  except in record padding ([DEPLOYMENT.md section 4.1](DEPLOYMENT.md#41-no-stale-data-in-the-wires-you-send), row P4).
+- After a reload no byte of the earlier content shows up in the new content: gaps in the wire, the tail
   and bytes grown later all read as zero.
-
 - `XReceiver::prepare()` / `commit()` (USER_GUIDE section 4.7) reuse the buffer as a reload does, without a
   packet buffer: `prepare()` drops the content and gives the buffer's own bytes to receive into, and
   `commit()` has the checks and the result of `reload()`.
@@ -163,7 +172,7 @@ Failure:
 - A failed `clone()` only throws; the source is unchanged.
 - `try_clone()` and `try_clone_into(dst)` return the same failures as `XResult` / `XStatus`.
 
-Inside a pin scope (`edit`, `read`, `build`) of a build with pin quarantine (`XBUFFER_HARDENED=1`),
+Inside a pin scope (`edit`, `read`) of a build with pin quarantine (`XBUFFER_HARDENED=1`),
 `clone` and `clone_into` refuse with `borrowed`: copy after the scope returns.
 
 ## Memory

@@ -17,9 +17,9 @@
 //     assumes a link the servers control (TLS / mTLS or an internal network);
 //     never use it for client data. Debug and sanitizer builds run the full
 //     check anyway.
-//   - One held buffer per slot, reloaded for every incoming player; Automatic
-//     growth so in-place changes never run out of room below the limit.
-//   - edit() with an expected growth for a batch of changes that allocate.
+//   - One held buffer per slot, reloaded for every incoming player. It grows
+//     by itself, up to its maximum_capacity.
+//   - edit() for a batch of changes that allocate; check its result.
 #include "game_protocol.hpp"
 #include "../xbuffer_handshake.hpp"
 #include "../xbuffer_receiver.hpp"

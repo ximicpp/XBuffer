@@ -199,6 +199,11 @@ of this file and in the pull requests.
   the full check 2,958 against 3,227 and 20,238 against 22,189 (GCC 16, `bench/receive/inplace_ir.cpp`,
   `inplace.*` in the perf gate). USER_GUIDE 4.7, `examples/inplace_receive.cpp`,
   `test_inplace_receive`, `fuzz_inplace_receive`.
+- Documentation, corrected: BUFFER_REUSE said that no byte of earlier content reaches the next message of
+  a reused buffer. After `reset()` it can, in the default build (this behaviour is not new; 2.0.0 to
+  2.2.0 have the wrong sentence): a program that sends one `reset()` buffer to different clients turns on
+  `XBUFFER_SCRUB_RESET=1` or sends with `save_compact`. DEPLOYMENT 4.1 now gives one recommendation for
+  what a program that sends to clients switches on. ALPHA_COMPATIBILITY keeps its version and toolchain part.
 - Fix: `reset()` threw `XBadAlloc` ("arena allocation failed"; without exceptions: the fatal handler)
   on a buffer whose last reload, or key delta, had failed, unless its growth policy was Automatic or
   Relocating. A failed receive leaves the 40-byte image header as the logical length, and `reset()` did

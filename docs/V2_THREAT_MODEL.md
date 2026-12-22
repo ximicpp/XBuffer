@@ -99,8 +99,8 @@ inside holes. A 184-byte wire can declare a `used_bytes` close to 2 GiB:
 
 Without a limit, a checked load reserves the size the wire declares. (On the trusted links,
 `from_server` and `server_peer`, the `admit` check raises the destination's limit to what the sender
-declares, up to the payload limit, because those links trust the sender: experimental, on the
-feature/txn-update branch. `from_client` and every full check keep the limit and reject as below.)
+declares, up to the payload limit, because those links trust the sender: experimental, since 2.3.0.
+`from_client` and every full check keep the limit and reject as below.)
 Consequences:
 
 - Server: every 184-byte message takes 2 GiB of address space and about 140 ms of CPU. A few dozen
@@ -268,10 +268,11 @@ Not switches and unchanged:
 - The M1 default limit, argument checks, `XBUFFER_FORCE_FULL_CHECK` (default 1 in debug and sanitizer
   builds, where the trusted tier runs full validation anyway).
 
-When sending to receivers that must not see deleted data, either build with `XBUFFER_HARDENED=1` (or
-its four zeroing switches `XBUFFER_SCRUB_ERASED`, `XBUFFER_SCRUB_POPPED`, `XBUFFER_SCRUB_PADDING`,
-`XBUFFER_SCRUB_RESET`), or send on that path with `save_compact` and give the sent types no implicit
-padding (`XBUFFER_REQUIRE_NO_PADDING(T)` or `XBUFFER_REJECT_IMPLICIT_PADDING`).
+When sending to receivers that must not see deleted data, turn on `XBUFFER_SCRUB_PADDING`,
+`XBUFFER_SCRUB_POPPED` and `XBUFFER_SCRUB_ERASED`, and `XBUFFER_SCRUB_RESET` when one send buffer is used
+for different receivers in turn ([DEPLOYMENT.md](DEPLOYMENT.md) section 4.1); `XBUFFER_HARDENED=1` turns on
+all four. Or send on that path with `save_compact` and give the sent types no implicit padding
+(`XBUFFER_REQUIRE_NO_PADDING(T)` or `XBUFFER_REJECT_IMPLICIT_PADDING`).
 
 ## 5. Continuous fuzzing
 
