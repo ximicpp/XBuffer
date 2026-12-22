@@ -128,6 +128,10 @@ extents' sum. Every offset on the wire is an image offset.
 multiple of 8 bytes, and the first starts at 40. Gaps (between extents and
 after the last one) load as zero bytes; the receiver writes the header with
 `extent_count` 0. The loaded image is then checked exactly like a dense one.
+A trusted receiver that raises its maximum to a wire's `used_bytes` relies on
+what senders skip: only bodies of free blocks, so at most `free_bytes` in all,
+or zero runs as a 2.0.0 sender does, each after a nonzero word or at offset 48.
+Larger gaps of any other shape mean a damaged header (`capacity_exceeded`).
 
 **Versions.** A reader reads the first four bytes before anything else: a
 buffer shorter than 4 bytes or not starting with `XO` is `not an XBuffer wire
