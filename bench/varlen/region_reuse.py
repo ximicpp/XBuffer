@@ -73,7 +73,15 @@ def metrics(data, case, mode):
         assert r["leaves"] > 0 and r["leaves"] >= prev
         prev = r["leaves"]
         assert r["hits"] == hits and hits + r["misses"] == n * (i + 1)
-        assert r["idle"] == (0 if trim or i == rounds - 1 else min(n, 65537))
+        if trim or i == rounds - 1:
+            assert r["idle"] == 0
+        else:
+            allowed = {min(n, 65537)}
+            if i and not case[3]:
+                # Includes the fixed-budget historical images and fallback
+                # when the second budget is unavailable.
+                allowed.add(min(n, 131073))
+            assert r["idle"] in allowed
         hits += r["idle"]
     last = rows[-1]
     times = [sum(r[k] for r in rows) / (rounds * n) for k in ("create_ns", "destroy_ns", "trim_ns")]

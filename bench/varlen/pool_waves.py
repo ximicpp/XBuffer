@@ -70,7 +70,14 @@ def check(path, save=False):
                     assert (v["hits"], v["misses"], v["cached"]) == (wave * n, n, n)
                     assert v["mapped"] == (n << 22) and v["accessible"] == n * 4032
                 elif tag in ("before", "after"):
-                    assert v["hits"] == wave * min(n, 65537)
+                    # A large second wave may retain more if Windows reports
+                    # headroom. Preserve replay of the fixed-budget images.
+                    assert v["hits"] == (prev["hits"] + prev["cached"] if prev else 0)
+                    allowed = {min(n, 65537)}
+                    if wave:
+                        allowed.add(min(n, 131073))
+                    assert v["cached"] in allowed and v["mapped"] == v["cached"] << 22
+                    assert v["accessible"] == v["cached"] * 4032
                     assert v["hits"] + v["misses"] == n * (wave + 1)
                 if not obs:
                     assert v["live"] == v["ws"] == v["idle"] == 0

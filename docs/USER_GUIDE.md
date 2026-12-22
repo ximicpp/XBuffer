@@ -469,12 +469,29 @@ share the existing budget. On a 64-bit build all threads in the same
 library image share the extra cache budget. A batch holds at most 128
 owners and 512 KiB of enabled storage including headers. A batch of
 slices up to 1 KiB costs 128 KiB. A batch of 2 KiB slices costs 256 KiB.
-Other batches cost 512 KiB even when partially filled. The budget allows
+Other batches cost 512 KiB even when partially filled. The base budget allows
 512 full-size batches or up to 2,048 batches of slices up to 1 KiB.
-The additional limits are 256 GiB of mappings and 256 MiB of enabled
-storage charged to cached owners. OS page tables, owner objects, partially
-occupied regions and cache bookkeeping cost extra. The extra
-cache is disabled on 32-bit hosts.
+That covers up to 256 GiB of mappings and 256 MiB of enabled storage
+charged to cached owners. The batch cache is disabled on 32-bit hosts.
+
+**Repeated large bursts on Win64.** With 4 KiB pages, a thread that
+drains its batches and records at least 32,768 hits since the last
+review can request more room for the default 4 MiB range. This happens
+only when the base budget cannot admit another batch. A second budget
+shared across threads can retain at most another 256 GiB of mappings
+and 256 MiB of enabled pages. Admission needs a successful Windows
+memory query reporting at least 2 GiB each of available physical memory
+and process commit, and at least 1 TiB of free virtual address space.
+That sample cannot guarantee future availability.
+
+The first wave starting from a trimmed cache uses only the base budget.
+With enough headroom, subsequent waves can retain up to 512 GiB of
+batch mappings and 512 MiB of enabled pages in total. The thread's
+hot entry, OS page tables, owner objects, partially occupied regions
+and cache metadata cost extra. In particular, idle private memory
+can approach 1 GiB. For strict idle limits, use an explicit
+[`XBufferPool`](#sizing-an-explicit-pool) or disable thread caching.
+See the [measurements and budget tradeoffs](../bench/varlen/G16_DEMAND.md).
 
 An emptied local batch can leave its descriptor on the thread for reuse.
 Detached descriptors hold no mappings or accessible pages. The shared
@@ -503,11 +520,13 @@ when small transfers or several limits need a dedicated shared pool.
 See the [handoff measurements](../bench/varlen/G16_HANDOFF.md) and
 [sizing an explicit pool](#sizing-an-explicit-pool).
 
-After at least 1,024 cache hits, the next return into an empty hot entry
-retires at most one unused spare. The check counts both single-owner and
-batch hits. If a burst uses every mapping, there is no spare to retire.
-Smaller repeat bursts gradually release budget for other threads. An
-inactive thread does not automatically return pages. There is no timer.
+Normally the first return into an empty hot entry after at least 1,024
+hits reviews the cache and retires at most one unused mapping. The check
+counts both single-owner and batch hits. After using the second budget,
+a smaller working set can trigger reviews every 128 hits and retire
+one more mapping at each full batch boundary. Each review limits that
+work to observed spare entries. A fully drained cache sheds nothing.
+An inactive thread does not automatically return pages. There is no timer.
 To release the current thread's idle mappings immediately,
 call `trim_stable_cache()` on that thread. `stable_cache_stats()` reports
 the local idle counts, mapped bytes, enabled payload bytes (add 64 per
@@ -1586,8 +1605,8 @@ of n times the maximum may therefore keep fewer than n idle owners.
 
 #### Sizing an explicit pool
 
-Use ordinary `create()` first. If repeated waves exceed the thread
-cache budget, a dedicated pool can keep a known number of mappings.
+Use ordinary `create()` first. A dedicated pool can keep a known number
+of mappings when the adaptive budget does not suit the workload.
 For example, this pool can retain 8,192 default-size ranges with one
 page open on a 64-bit Windows host with 4 KiB pages.
 

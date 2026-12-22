@@ -167,12 +167,16 @@ if __name__ == "__main__":
     labels = parser.add_mutually_exclusive_group()
     labels.add_argument("--g15", action="store_true", help="Use main, G14 and G15 roots and labels")
     labels.add_argument("--g16", action="store_true", help="Compare main, G15 and G16 defaults")
+    labels.add_argument("--g16-pair", action="store_true", help="Compare G15, previous G16 and current G16 defaults")
     args = parser.parse_args()
     if args.g15:
         SLOTS = ("main", "g14", "g15")
         GROUPS = {"default": SLOTS, "stable": SLOTS[1:]}
     if args.g16:
         SLOTS = ("main", "g15", "g16")
+        GROUPS = {"default": SLOTS}
+    if args.g16_pair:
+        SLOTS = ("g15", "previous", "g16")
         GROUPS = {"default": SLOTS}
     if not __debug__ or args.ms < 1:
         parser.error("use positive times and enable assertions")

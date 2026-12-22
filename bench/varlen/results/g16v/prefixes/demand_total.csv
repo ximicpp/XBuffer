@@ -1,0 +1,5 @@
+case,tag,samples,owners,work_and_trim_ms,ns_per_owner,total_change,wins
+two,before,8,262144,857.43,3270.834,0.0,0
+two,after,8,262144,838.747,3199.566,-2.723,5
+three,before,8,393216,1190.562,3027.755,0.0,0
+three,after,8,393216,903.966,2298.904,-23.192,8
