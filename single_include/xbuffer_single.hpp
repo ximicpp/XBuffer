@@ -13633,7 +13633,8 @@ namespace xbuffer {
         consteval bool order_supported() {
             static_assert(byte_movable<T>,
                 "XVector sort/swap/reverse/rotate, xbuffer::swap: list the element's record types with "
-                "XBUFFER_RECORD or XBUFFER_ORDINARY_RECORDS (USER_GUIDE section 3.1)");
+                "XBUFFER_RECORD or XBUFFER_ORDINARY_RECORDS; none may hold a std::array of strings or "
+                "containers (USER_GUIDE section 3.1)");
             return byte_movable<T>;
         }
     } // namespace fixed_detail
@@ -15458,6 +15459,7 @@ namespace xbuffer {
     // these.
     template<class T> struct StableEraseOrdinaryMembers : std::false_type {};
     template<std::size_t N> struct StableEraseOrdinaryMembers<XSpare<N>> : std::true_type {};
+    template<class E, std::size_t N> struct StableEraseOrdinaryMembers<std::array<E, N>> : std::true_type {};
     template<class T> struct StableEraseOrdinaryMembers<XOptional<T>> : std::true_type {};
     template<class... Ts> struct StableEraseOrdinaryMembers<XVariant<Ts...>> : std::true_type {};
 
@@ -24785,6 +24787,9 @@ template<class K, class V> struct wire_record_layout<XKeyValue<K, V>> {
     static constexpr bool ordinary_members = true;
 };
 template<std::size_t N> struct wire_record_layout<XSpare<N>> {
+    static constexpr bool ordinary_members = true;
+};
+template<class E, std::size_t N> struct wire_record_layout<std::array<E, N>> {
     static constexpr bool ordinary_members = true;
 };
 template<class T> struct wire_record_layout<XOptional<T>> {

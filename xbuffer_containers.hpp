@@ -3924,7 +3924,8 @@ namespace xbuffer {
         consteval bool order_supported() {
             static_assert(byte_movable<T>,
                 "XVector sort/swap/reverse/rotate, xbuffer::swap: list the element's record types with "
-                "XBUFFER_RECORD or XBUFFER_ORDINARY_RECORDS (USER_GUIDE section 3.1)");
+                "XBUFFER_RECORD or XBUFFER_ORDINARY_RECORDS; none may hold a std::array of strings or "
+                "containers (USER_GUIDE section 3.1)");
             return byte_movable<T>;
         }
     } // namespace fixed_detail

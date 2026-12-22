@@ -7,6 +7,7 @@
 #include "xbuffer.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
@@ -31,6 +32,7 @@ struct Node {
     xo::XVector<Kid> kids;
     xo::XOptional<xo::XString> note;
     xo::XMap<xo::XString, std::int32_t> tags;
+    std::array<std::int32_t, 2> at{};
 };
 struct Plain {
     std::int32_t id{};
@@ -55,6 +57,7 @@ struct NodeModel {
     std::vector<KidModel> kids;
     std::string note;   // empty: absent
     std::map<std::string, std::int32_t> tags;
+    std::array<std::int32_t, 2> at{};
 };
 struct Model {
     std::vector<NodeModel> nodes;
@@ -65,7 +68,7 @@ struct Model {
 };
 } // namespace eo
 XBUFFER_RECORD(eo::Kid, id, name)
-XBUFFER_RECORD(eo::Node, id, name, numbers, kids, note, tags)
+XBUFFER_RECORD(eo::Node, id, name, numbers, kids, note, tags, at)
 XBUFFER_RECORD(eo::Plain, id, weight)
 XBUFFER_RECORD(eo::Root, nodes, lines, lists, plain, numbers)
 XBUFFER_REGISTER_SCHEMA_NAME(eo::Root, "test.element_order.Root")
@@ -95,7 +98,7 @@ static_assert(!swappable_in_place<std::string> && !swappable_in_place<std::vecto
 static_assert(!swappable_in_place<NoFieldList>);
 
 bool same(const eo::Node& a, const eo::NodeModel& b) {
-    if (a.id != b.id || a.name.view() != b.name || a.note.has_value() != !b.note.empty()) return false;
+    if (a.id != b.id || a.at != b.at || a.name.view() != b.name || a.note.has_value() != !b.note.empty()) return false;
     if (a.note && a.note->view() != b.note) return false;
     if (!std::equal(a.numbers.begin(), a.numbers.end(), b.numbers.begin(), b.numbers.end())) return false;
     if (!std::equal(a.kids.begin(), a.kids.end(), b.kids.begin(), b.kids.end(),
@@ -129,6 +132,7 @@ void add_elements(eo::Root& r, eo::Model& m, Random& random, std::size_t count) 
         eo::NodeModel n;
         n.id = random.below(20);   // repeats: the order of equal elements shows
         n.name = random.word();
+        n.at = {static_cast<std::int32_t>(n.id), static_cast<std::int32_t>(i)};
         for (auto k = random.below(4); k--;) n.numbers.push_back(static_cast<std::int32_t>(random.below(100)));
         for (auto k = random.below(3); k--;) n.kids.push_back({static_cast<std::int32_t>(random.below(9)), random.word()});
         if (random.below(2)) n.note = random.word();
@@ -136,6 +140,7 @@ void add_elements(eo::Root& r, eo::Model& m, Random& random, std::size_t count) 
         eo::Node& x = r.nodes.emplace_back();
         x.id = n.id;
         x.name = std::string_view(n.name);
+        x.at = n.at;
         for (const auto v : n.numbers) x.numbers.push_back(v);
         for (const auto& k : n.kids) {
             eo::Kid& kid = x.kids.emplace_back();

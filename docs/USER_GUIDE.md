@@ -443,7 +443,8 @@ buf.edit([](World& w) {
   the buffer. `sort` is stable, and a comparison that throws leaves the order unchanged. While it
   runs it uses up to 6 bytes of ordinary memory per element.
 - An element type that owns strings or containers must be listed with `XBUFFER_RECORD` (or
-  `XBUFFER_ORDINARY_RECORDS`), as for `stable_erase_if`.
+  `XBUFFER_ORDINARY_RECORDS`), as for `stable_erase_if`. A `std::array` of numbers in it is fine; an
+  element with a `std::array` of strings or containers cannot be sorted or swapped.
 - Do not use `std::sort`, `std::swap`, `std::reverse` or `std::rotate` on such elements: they hold
   one outside the buffer, where a string or container has no storage, and the scope fails with
   `invalid_state`. For the same reason a record with strings is built in place (`emplace_back()`,
