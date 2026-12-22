@@ -401,6 +401,9 @@ call `owners.reserve(count)` on that vector before filling it. This reserves
 space for the C++ objects only. Growing the vector moves existing owners
 and invalidates references to those owners. The live Stable arenas retain
 their addresses, and proxies follow the transferred content.
+For repeated waves, `owners.clear()` destroys every buffer and invalidates
+its handles while keeping the array capacity for the next wave. Release
+the vector itself when that host memory is no longer worth retaining.
 
 On 64-bit Windows with 4 KiB pages and thread caching, the Stable allocator
 can share a 4 MiB reservation among independent owners. Their addresses
@@ -466,6 +469,14 @@ The additional limits are 256 GiB of mappings and 256 MiB of enabled
 storage charged to cached owners. OS page tables, owner objects, partially
 occupied regions and cache bookkeeping cost extra. The extra
 cache is disabled on 32-bit hosts.
+
+An emptied local batch can leave its descriptor on the thread for reuse.
+Detached descriptors hold no mappings or accessible pages. The shared
+limit is 512 per library image, about 1.04 MiB in total on MSVC x64,
+in addition to the metadata for attached batches. There is no reservation
+for this list at startup. `trim_stable_cache()` releases the calling
+thread's detached descriptors. Thread exit does the same. Cache statistics
+count mappings and exclude empty descriptors.
 
 If one thread creates owners and another destroys them, the returning
 thread can offer full batches to the creating thread or another matching

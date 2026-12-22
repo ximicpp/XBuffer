@@ -1121,6 +1121,31 @@ struct StableCache {
     inline static Batch* offered = nullptr;
     bool published = false;
 
+    // Draining a local batch leaves a reusable descriptor with zero
+    // entries and bytes. Only this thread can reach its list. The shared
+    // count bounds empty metadata across threads independently of the
+    // mapping budget. Keep at most one full default burst (~1 MiB).
+    static constexpr unsigned max_empty = max_units / 4;
+    inline static std::atomic<unsigned> empty_count{0};
+    Batch* empty_batches = nullptr;
+
+    Batch* acquire_batch() noexcept {
+        if (!empty_batches) return Batch::create();
+        auto* p = empty_batches;
+        empty_batches = p->previous;
+        empty_count.fetch_sub(1, std::memory_order_relaxed);
+        return p;
+    }
+    void release_empty_batches() noexcept {
+        unsigned released = 0;
+        while (auto* p = empty_batches) {
+            empty_batches = p->previous;
+            Batch::destroy(p);
+            ++released;
+        }
+        if (released) empty_count.fetch_sub(released, std::memory_order_relaxed);
+    }
+
     // Keep the infrequent exchange out of the batch allocation path.
     XBUFFER_DETAIL_NOINLINE void offer_surplus() noexcept {
         if (returns < hits + misses + per_batch) return;
@@ -1174,7 +1199,7 @@ struct StableCache {
         }
         return false;
     }
-    XBUFFER_DETAIL_NOINLINE void pop() noexcept {
+    XBUFFER_DETAIL_NOINLINE void pop(bool reuse = false) noexcept {
         auto* p = top;
         top = p->previous;
         if (!top && count) top = parked[--count];
@@ -1183,13 +1208,22 @@ struct StableCache {
             p->take(retired);
         }
         allocated.fetch_sub(units(p->mapped), std::memory_order_relaxed);
+        if (reuse && !p->source) {
+            // A contended claim can simply fall back to freeing the block.
+            auto n = empty_count.load(std::memory_order_relaxed);
+            if (n < max_empty && empty_count.compare_exchange_strong(n, n + 1, std::memory_order_relaxed)) {
+                p->previous = empty_batches;
+                empty_batches = p;
+                return;
+            }
+        }
         Batch::destroy(p);
     }
     XBUFFER_DETAIL_NOINLINE bool add_batch(std::size_t mapped, bool park) noexcept {
         if (!park && top && top->used == per_batch) offer_surplus();
         const auto cost = units(mapped);
         if (allocated.fetch_add(cost, std::memory_order_relaxed) + cost <= max_units) {
-            if (auto* p = Batch::create()) {
+            if (auto* p = acquire_batch()) {
                 if (park) {
                     parked[count++] = top;
                     top = nullptr;
@@ -1259,7 +1293,7 @@ struct StableCache {
             XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next, 1);
         }
         batch.take(dst);
-        if (!batch.used && (batch.previous || count || batch.source)) pop();
+        if (!batch.used && (batch.previous || count || batch.source)) pop(true);
     }
 
     // Check on the first return into an empty hot entry. A fully drained
@@ -1290,6 +1324,7 @@ struct StableCache {
         available() = false;
         withdraw();
         while (top) pop();
+        release_empty_batches();
     }
 
     static vstatus create_v(VirtualMemoryStorage& owner, std::size_t initial, std::size_t maximum,
@@ -1385,6 +1420,7 @@ struct StableCache {
             local().returns = local().hits + local().misses;
             local().withdraw();
             while (local().top) local().pop();
+            local().release_empty_batches();
 #if defined(_WIN64)
             for (auto& run : local().pages) run.clear();
             local().regions.clear();

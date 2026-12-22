@@ -261,6 +261,41 @@ void stable_batch_reentry() {
     need(!host::calls, "batch allocation invoked new_handler");
     need(stats.cached_blocks == 2 && stats.cached_mapped_bytes == 2 * mapped,
          "trim during batch allocation published an invalid mapping");
+
+    // Two descriptors and one hot mapping. A full drain leaves the
+    // primary head attached and one empty descriptor available locally.
+    using Buffer = xo::XBuffer<OwnerRoot>;
+    const auto empty = Cache::empty_count.load();
+    const auto exercise = [] {
+        std::vector<Buffer> live;
+        live.reserve(Cache::per_batch + 2);
+        for (unsigned wave = 0; wave < 2; ++wave) {
+            for (std::size_t i = 0; i < Cache::per_batch + 2; ++i)
+                live.emplace_back(Buffer::create());
+            if (!wave) live.clear();
+        }
+        return live;
+    };
+    {
+        auto live = exercise();
+        need(Cache::empty_count.load() == empty + 1, "drained descriptor was lost");
+        need(!xo::stable_cache_stats().cached_blocks, "empty descriptor retained a mapping");
+        auto first = live.front().root();
+        xo::trim_stable_cache();
+        need(first.valid() && Cache::empty_count.load() == empty, "trim affected live owner or kept metadata");
+        live.clear();
+        need(!first.valid(), "descriptor reuse revived a proxy");
+    }
+    xo::trim_stable_cache();
+    // Keep all mappings live on the parent through worker cache teardown.
+    std::vector<Buffer> transferred;
+    std::thread worker([&] { transferred = exercise(); });
+    worker.join();
+    need(Cache::allocated.load() == charged && Cache::empty_count.load() == empty,
+         "worker exit kept batch charges");
+    need(transferred.front().root().valid(), "worker exit invalidated transferred owner");
+    transferred.clear();
+    xo::trim_stable_cache();
 #endif
 }
 
