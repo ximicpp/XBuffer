@@ -706,6 +706,15 @@ in.read([](const Profile& r) { print(r.name.view()); });   // read plain members
   `save_verified` directly: the latter carries whatever bytes A wrote into holes and container
   slack to B unchanged. The rules and what `save_compact` does not cover are in
   [DEPLOYMENT.md](DEPLOYMENT.md) section 4.2.
+- **A program that sends to clients should turn on three zeroing switches:**
+  `XBUFFER_SCRUB_PADDING=1`, `XBUFFER_SCRUB_POPPED=1` and `XBUFFER_SCRUB_ERASED=1`, in every unit of
+  the program (section 5). In the default build, elements removed by `pop_back` or `erase` and the
+  padding of records can go out in the image as they are, and a client can read that old data. In a
+  pilot-scale measurement of one game world, turning on the three switches changed the time of
+  migration, full view and client increments by no more than the run-to-run noise (about 10%), and
+  the bytes by less than 0.1%. The library's defaults stay off. [DEPLOYMENT.md](DEPLOYMENT.md)
+  section 4.1 lists what each switch covers and what it does not, such as a send buffer reused for
+  another receiver (`XBUFFER_SCRUB_RESET`).
 - To assemble one message from several pieces of existing state without assigning them into a
   draft first, `save_compact_into` has a composing overload (experimental, section 9).
 - Validation on load covers: header and version, schema identity, the free directory and its free
