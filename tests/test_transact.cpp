@@ -536,8 +536,7 @@ void case_storage_calls_inside() {
     g_op = "storage_calls_inside";
     for (int which = 0; which < 5; ++which) {
         Buffer b = Buffer::create(4096, XUntypedBuffer::maximum_capacity(std::size_t(1) << 20)
-                                            .with_growth(XGrowPolicy::Automatic)
-                                            .with_storage(XStorage::Pinned));
+                                            .with_growth(XGrowPolicy::Automatic));
         auto names = b.root().names();
         const std::string name(1000, 'a');
         for (std::int32_t k = 0; names[k].assign(name); ++k) {}
