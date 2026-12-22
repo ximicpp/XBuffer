@@ -13,6 +13,12 @@ of this file and in the pull requests.
     log saves each block once before its first write; the commit touches the write set, so a
     `touches` or `touched_only` delta compares only those blocks. USER_GUIDE section 3.7,
     `examples/transact.cpp`. No transaction open: at most +0.8% Ir on `edit()` and proxies.
+  - `XHashMap<K, V>` (experimental, `xbuffer_hash_map.hpp`; target 2.3.0): a map for thousands of
+    entries that come and go. An insert or erase costs the same at any size (10,000 records with a
+    string: about 1,000 instructions against 141,000 for `XMap`), a delta carries only the changed entries, and
+    a full message is 7% larger for such records and 41% for 8-byte values. Entries are not in key
+    order. It is a record of two vectors: no new wire kind, no other header changed. USER_GUIDE section
+    3.8; `test_hash_map`, `test_received_mutation`, and `h.*` in the cross-version corpus.
   - Fix: a `touched_only` sender that wrote through proxies sent nothing. Proxies now touch what
     they write when the buffer keeps a touch log, and a growth move keeps the log. Without a touch
     log or a transaction a proxy write compares one version, as on `main` (control blocks carry a

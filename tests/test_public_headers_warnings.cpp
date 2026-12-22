@@ -30,6 +30,7 @@
 #include "../xbuffer_receiver.hpp"
 #include "../xbuffer_handshake.hpp"
 #include "../xbuffer_fixed_message.hpp"
+#include "../xbuffer_hash_map.hpp"
 #include "../xbuffer_fixed_string.hpp"
 #include "../xbuffer_delta.hpp"
 #include "../xbuffer_shared_delta.hpp"
@@ -81,6 +82,10 @@ struct Hero {
 struct Roster {
     XVector<Hero> heroes;
 };
+struct Index {
+    XHashMap<std::uint32_t, Hero> by_id;
+    XHashMap<XString, std::uint32_t> by_name;
+};
 // The shared publisher: table 0 is the head, table 1 the units, at slots the
 // server gives each connection.
 struct Head {
@@ -109,6 +114,8 @@ XBUFFER_SCHEMA_FAMILY(warn_guard::Root, warn_guard::RootV1)
 XBUFFER_RECORD(warn_guard::Hero, id, name)
 XBUFFER_RECORD(warn_guard::Roster, heroes)
 XBUFFER_REGISTER_SCHEMA_NAME(warn_guard::Roster, "warn_guard.Roster")
+XBUFFER_RECORD(warn_guard::Index, by_id, by_name)
+XBUFFER_REGISTER_SCHEMA_NAME(warn_guard::Index, "warn_guard.Index")
 XBUFFER_RECORD(warn_guard::Head, tick)
 XBUFFER_RECORD(warn_guard::Unit, id, hp, name)
 XBUFFER_RECORD(warn_guard::View, head, units)
@@ -355,6 +362,23 @@ int main() {
         for (const auto& m : e.marks) m.visit([&](const auto& v) { sum += static_cast<std::int64_t>(v); });
         return e.bonus.value_or(0) == 5 && e.title && e.event.holds<warn_guard::Hit>() && sum == -1;
     }), "load optional and one-of values");
+
+    using warn_guard::Index;
+    auto index = XBuffer<Index>::create(4096, cap);
+    auto by_name = index.root().by_name();
+    for (std::uint32_t i = 0; i < 20; ++i) by_name["hero " + std::to_string(i)] = i;
+    need(by_name.erase("hero 3") && by_name.reserve(40) && by_name.entry(0).value().get() == 0, "hash map through a proxy");
+    need(index.edit([](Index& x) {
+        for (const auto& [name, id] : x.by_name) x.by_id[id].name = name.view();
+        x.by_id.erase(7u);
+        x.by_id.erase(x.by_id.begin());
+        x.by_id.insert_or_assign(5u, x.by_id.at(6u));
+        (void)x.by_id.rebuild();
+    }), "hash map in place");
+    auto index_back = XBuffer<Index>::load(index.save_compact(), cap);
+    need(index_back.read([](const Index& x) {
+        return x.by_id.size() == 17 && x.by_name.count("hero 9") == 1 && x.by_id.find(8u) != x.by_id.end();
+    }), "load a hash map");
 
     if (failures != 0) return 1;
     std::puts("test_public_headers_warnings: passed");

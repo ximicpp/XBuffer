@@ -3,6 +3,7 @@ void mutate_owner(Owner& owner) {
 #ifdef XBUFFER_CONSUMER_FULL
     for (std::uint32_t i = 0; i != 20000; ++i) owner.plain_root().values.push_back(i);
     owner.plain_root().text = "allocated in another translation unit";
+    for (std::uint32_t i = 0; i != 100; ++i) owner.plain_root().table[i] = i + 1;
 #else
     assert(owner.grow_to(100000));
     for (std::size_t i = 1; i != 100000; ++i) {
@@ -17,6 +18,7 @@ void validate_owner(Owner& owner) {
     assert(owner.plain_root().values.size() == 20000);
     for (std::uint32_t i = 0; i != 20000; ++i) assert(owner.plain_root().values[i] == i);
     assert(owner.plain_root().text.size() == 37);
+    assert(owner.plain_root().table.size() == 100 && owner.plain_root().table.at(42) == 43);
 #else
     assert(owner.data()[0] == 42);
     for (std::size_t i = 1; i != 100000; ++i) assert(owner.data()[i] == static_cast<char>(i % 113));
