@@ -34,13 +34,50 @@
 // length); a storage move inside f; the commit's
 // touches keep the delta short (touched_only compares the written blocks,
 // a touches delta is no key delta) and a rollback sends nothing; a
-// free-table replacement inside f (whole image saved).
+// free-table replacement inside f (whole image saved); removing and replacing
+// records whose containers hold strings and containers themselves.
 //
 // Built with and without exceptions (test_transact_noexc).
 //
 //   test_transact [steps] [first-seed]     (default 600 steps per storage kind)
 #include <stdexcept>
 #include "proxy_ops.hpp"
+
+namespace nested {
+struct Toy {
+    std::int32_t id{0};
+    XString name;
+};
+struct Kid {
+    std::int32_t id{0};
+    XString name;
+    XVector<XString> tags;
+    XVector<Toy> toys;
+};
+struct Node {
+    std::int32_t id{0};
+    XString name;
+    XVector<Kid> kids;
+    XMap<std::int32_t, Kid> by_id;
+    XOptional<Kid> best;
+    friend bool operator<(const Node& a, const Node& b) { return a.id < b.id; }
+    friend bool operator==(const Node& a, const Node& b) { return a.id == b.id; }
+};
+struct Tree {
+    XVector<std::int32_t> pad;   // its length moves the blocks after it
+    XVector<Node> items;
+    XMap<std::int32_t, Node> bag;
+    XMap<XString, Node> named;
+    XSet<Node> roster;
+    XOptional<Node> best;
+    XVector<XVector<Kid>> grid;
+};
+} // namespace nested
+XBUFFER_RECORD(nested::Toy, id, name)
+XBUFFER_RECORD(nested::Kid, id, name, tags, toys)
+XBUFFER_RECORD(nested::Node, id, name, kids, by_id, best)
+XBUFFER_RECORD(nested::Tree, pad, items, bag, named, roster, best, grid)
+XBUFFER_REGISTER_SCHEMA_NAME(nested::Tree, "test.transact.Tree")
 
 namespace {
 
@@ -704,6 +741,111 @@ void case_free_table_inside() {
     }
 }
 
+// Removing or replacing a record destroys what its containers hold, down to
+// the innermost string, in blocks the removed element itself does not lie in.
+// Each operation twice: rolled back, the payload is byte for byte the one
+// before; committed, a delta of the touches gives a replica the same payload.
+void fill(nested::Kid& k, int i) {
+    k.id = i;
+    k.name = "a kid's name of more than ten bytes " + std::to_string(i);
+    for (int t = 0; t < 2; ++t) k.tags.emplace_back() = "a tag of more than ten bytes " + std::to_string(t);
+    auto& toy = k.toys.emplace_back();
+    toy.id = i;
+    toy.name = "a toy's name of more than ten bytes";
+}
+void fill(nested::Node& n, int i) {
+    n.id = i;
+    n.name = "a node's name of more than ten bytes " + std::to_string(i);
+    for (int k = 0; k < 3; ++k) fill(n.kids.emplace_back(), k);
+    for (int k = 0; k < 2; ++k) fill(n.by_id.try_emplace(k).first->second, k);
+    fill(n.best.emplace(), i);
+}
+std::string key_of(int i) { return "a key of more than ten bytes " + std::to_string(i); }
+
+void case_nested() {
+    using nested::Node;
+    using Trees = XBuffer<nested::Tree>;
+    using Ref = XRef<nested::Tree>;
+    const auto bytes_of = [](const Trees& b) {
+        return std::string(static_cast<const char*>(b.raw().get_address()),
+                           static_cast<std::size_t>(b.raw().arena()->used_end));
+    };
+    auto one = XBuffer<Node>::create(8192);
+    one.edit([](Node& n) { fill(n, 2); });
+    const Node& node = one.plain_root();
+    struct Op {
+        const char* name;
+        void (*run)(Ref, const Node&);
+    };
+    const Op ops[] = {
+        {"items.erase", [](Ref r, const Node&) { (void)r.items().erase(1); }},
+        {"items.erase last", [](Ref r, const Node&) { (void)r.items().erase(3); }},
+        {"items.pop_back", [](Ref r, const Node&) { r.items().pop_back(); }},
+        {"items.clear", [](Ref r, const Node&) { r.items().clear(); }},
+        {"items.resize", [](Ref r, const Node&) { (void)r.items().resize(2); }},
+        {"items.insert", [](Ref r, const Node& n) { (void)r.items().insert(1, n); }},
+        {"items.reserve", [](Ref r, const Node&) { (void)r.items().reserve(40); }},
+        {"bag.erase", [](Ref r, const Node&) { (void)r.bag().erase(1); }},
+        {"bag.clear", [](Ref r, const Node&) { r.bag().clear(); }},
+        {"bag.insert_or_assign", [](Ref r, const Node& n) { (void)r.bag().insert_or_assign(2, n); }},
+        {"named.erase", [](Ref r, const Node&) { (void)r.named().erase(key_of(1)); }},
+        {"named.clear", [](Ref r, const Node&) { r.named().clear(); }},
+        {"named.insert_or_assign", [](Ref r, const Node& n) { (void)r.named().insert_or_assign(key_of(2), n); }},
+        {"roster.erase", [](Ref r, const Node& n) { (void)r.roster().erase(n); }},
+        {"roster.clear", [](Ref r, const Node&) { r.roster().clear(); }},
+        {"best.reset", [](Ref r, const Node&) { r.best().reset(); }},
+        {"best.emplace", [](Ref r, const Node&) { (void)r.best().emplace(); }},
+        {"best.batch", [](Ref r, const Node&) { (void)r.best().batch([](XOptional<Node>& o) { o.reset(); }); }},
+        {"grid.erase", [](Ref r, const Node&) { (void)r.grid().erase(0); }},
+        {"grid[].clear", [](Ref r, const Node&) { r.grid()[1].clear(); }},
+        // One level down: two levels below the element instead of three.
+        {"kids.erase", [](Ref r, const Node&) { (void)r.items()[1].kids().erase(0); }},
+        {"kids.pop_back", [](Ref r, const Node&) { r.bag().find(1).kids().pop_back(); }},
+        {"kids.clear", [](Ref r, const Node&) { r.items()[2].kids().clear(); }},
+        {"by_id.erase", [](Ref r, const Node&) { (void)r.items()[0].by_id().erase(1); }},
+        {"by_id.clear", [](Ref r, const Node&) { r.items()[0].by_id().clear(); }},
+        {"kid best.reset", [](Ref r, const Node&) { r.items()[3].best().reset(); }},
+    };
+    for (int pad = 0; pad < 16; pad += 2) {   // every place in a 64-byte block
+        g_step = pad;
+        auto b = Trees::create(4096);
+        b.edit([&](nested::Tree& t) {
+            t.pad.resize(static_cast<std::uint32_t>(pad));
+            for (int i = 0; i < 4; ++i) {
+                fill(t.items.emplace_back(), i);
+                fill(t.bag.try_emplace(i).first->second, i);
+                fill(t.named.try_emplace(key_of(i)).first->second, i);
+                auto& row = t.grid.emplace_back();
+                for (int k = 0; k < 2; ++k) fill(row.emplace_back(), k);
+            }
+            (void)t.roster.insert(node);
+            fill(t.best.emplace(), 9);
+        });
+        REQUIRE(b.ok());
+        const std::string before = bytes_of(b);
+        for (const Op& op : ops) {
+            g_op = op.name;
+            const XStatus aborted = b.transact([&](Ref r) {
+                op.run(r, node);
+                return false;
+            });
+            REQUIRE(aborted.code() == XErrc::aborted && b.ok() && bytes_of(b) == before);
+
+            auto src = b.clone();
+            auto dst = Trees::create(4096);
+            XDeltaBaseline base(XDeltaRecord::touches, 1);
+            XDeltaCursor cursor;
+            std::string delta;
+            (void)src.save_delta_into(delta, base);
+            REQUIRE(bool(dst.raw().template try_apply_delta_verified<nested::Tree>(delta, cursor)));
+            REQUIRE(bool(src.transact([&](Ref r) { op.run(r, node); })) && bytes_of(src) != before);
+            (void)src.save_delta_into(delta, base);
+            REQUIRE(bool(dst.raw().template try_apply_delta_verified<nested::Tree>(delta, cursor)));
+            REQUIRE(bytes_of(dst) == bytes_of(src));
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -725,6 +867,7 @@ int main(int argc, char** argv) {
     case_storage_move();
     case_touches();
     case_free_table_inside();
+    case_nested();
     std::uint64_t seed = first;
     for (const Kind& k : kKinds) {
         if (g_failures) break;
