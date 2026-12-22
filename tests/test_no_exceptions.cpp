@@ -131,8 +131,11 @@ void load_rejections(const std::vector<Rejection>& cases) {
              std::string("load_verified threw ") + describe(thrown) + " for " + r.name);
 #endif
         auto typed = XBuffer<NoExcRoot>::try_load(r.wire, cap());
-        need(!typed && typed.code() == loaded.code() && typed.error().message == loaded.error().message,
-             std::string("XBuffer::try_load_verified differs for ") + r.name);
+        // The same text, under the name of the function called.
+        std::string text = loaded.error().message;
+        if (const auto at = text.find("load_verified<T>()"); at == 0) text.replace(0, 18, "XBuffer<T>::try_load()");
+        need(!typed && typed.code() == loaded.code() && typed.error().message == text,
+             std::string("XBuffer::try_load differs for ") + r.name);
     }
 }
 

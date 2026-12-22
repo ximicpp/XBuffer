@@ -456,9 +456,9 @@
 #endif
 
 // ---- Per-thread caches -----------------------------------------------------
-// The slab's free lists and the owner cache each keep a trivial thread_local
-// flag their cache clears on thread exit, so late destructors take the global
-// path. GCC on MinGW and Cygwin emulates TLS: blocks can be freed before
+// Free slots, free control blocks and idle windows each have a trivial
+// thread_local flag that their cache clears on thread exit, so late destructors
+// take the global path. GCC on MinGW and Cygwin emulates TLS: blocks can be freed before
 // thread_local destructors run and a late access gets a fresh block, so
 // neither is reliable and those targets use only the global structures. Clang
 // on MinGW has native TLS and keeps them.
@@ -1744,7 +1744,8 @@ XBUFFER_DETAIL_COLD inline const char* failure_advice(XErrc code) noexcept {
             return "not possible in the buffer's present state; inside transact() write through its proxies, "
                    "without edit(), build() or a change of storage";
         case XErrc::no_root:
-            return "the buffer has no root of this type; create() or load() one, or start over with reset()";
+            return "the buffer has no root of this type: nothing was created or received in it yet, or its last "
+                   "receive failed; create() or load() one, receive into it (XReceiver), or start with reset()";
         case XErrc::host_allocation_failed:
             return "the host allocator is out of memory; free some, clear_error() and run the operation again";
         case XErrc::unspecified:
@@ -2251,19 +2252,43 @@ XBUFFER_DETAIL_COLD inline XError take_pending_error() noexcept {
     return error;
 }
 
+// A failure of the receive path starts with the name of the function that
+// checks ("reload_verified<T>(): bad magic"). Here it takes the name of the
+// one the user called, `entry`; a text without such a start stays as it is.
+XBUFFER_DETAIL_COLD inline XError entered_as(const char* entry, XError error) noexcept {
+    const std::size_t at = error.message.find(">(): ");
+    if (at == std::string::npos) return error;
+#if XBUFFER_NO_EXCEPTIONS
+    error.message.replace(0, at + 3, entry);
+#else
+    try { error.message.replace(0, at + 3, entry); } catch (const std::bad_alloc&) {}
+#endif
+    return error;
+}
+// What a try_* entry reports, under the name of `entry`.
+XBUFFER_DETAIL_COLD inline XError failure_of(const char* entry) {
+#if XBUFFER_NO_EXCEPTIONS
+    return entered_as(entry, take_pending_error());
+#else
+    return entered_as(entry, current_exception_error());
+#endif
+}
+
 // A try_* entry around a receive-path call `step` (returning vstatus): its
 // failure comes back as an XError instead of an exception or a fatal error.
+// `entry`: see entered_as (null: the step's function is the one called).
 template <class Step>
-XBUFFER_DETAIL_INLINE XStatus try_v(Step&& step) {
+XBUFFER_DETAIL_INLINE XStatus try_v(Step&& step, const char* entry = nullptr) {
 #if XBUFFER_NO_EXCEPTIONS
-    if (!step()) XBUFFER_DETAIL_UNLIKELY return take_pending_error();
+    if (!step()) XBUFFER_DETAIL_UNLIKELY
+        return entry ? failure_of(entry) : take_pending_error();
     return {};
 #else
     try {
         step();
         return {};
     } catch (...) {
-        return current_exception_error();
+        return entry ? failure_of(entry) : current_exception_error();
     }
 #endif
 }
@@ -4994,17 +5019,24 @@ namespace xbuffer {
             return last;
         }
 
+        // Free control blocks: a list of each thread, up to 4 KiB, in front of
+        // a global one, with the rules of SlotSlab's thread caches. Blocks
+        // are never returned to the system: stale proxies still read them.
         class XCtlPool {
         public:
             // A control block for a new lineage: even version, birth = version.
             static XCtl* acquire() {
-                auto& state = global();
-                XCtl* ctl = nullptr;
-                {
-                    std::lock_guard<std::mutex> lock(state.mutex);
-                    if (!state.free) refill(state);
-                    ctl = state.free;
-                    if (ctl) state.free = ctl->link;
+                XCtl* ctl;
+                if (cache_available()) [[likely]] {
+                    auto& cache = thread_cache();
+                    if (!cache.head) [[unlikely]] cache.refill();
+                    ctl = cache.head;
+                    if (ctl) {
+                        cache.head = ctl->link;
+                        --cache.count;
+                    }
+                } else {
+                    ctl = take(1).first;
                 }
                 if (!ctl) return nullptr;
                 ctl->link = nullptr;
@@ -5024,33 +5056,113 @@ namespace xbuffer {
                 ctl->core = nullptr;
                 ctl->hooks = 0;
                 ctl->settle();
-                auto& state = global();
-                std::lock_guard<std::mutex> lock(state.mutex);
-                ctl->link = state.free;
-                state.free = ctl;
+                if (!cache_available()) [[unlikely]] {
+                    ctl->link = nullptr;
+                    give(ctl);
+                    return;
+                }
+                auto& cache = thread_cache();
+                ctl->link = cache.head;
+                cache.head = ctl;
+                if (++cache.count > batch) [[unlikely]] cache.keep(batch / 2u);
+            }
+            // This thread's free blocks go to the global list.
+            static void trim() noexcept {
+                if (cache_available()) thread_cache().keep(0);
             }
 
         private:
+            static constexpr unsigned batch = 4096 / sizeof(XCtl);
+            // Linked blocks, the last one's link null.
+            struct Chain {
+                XCtl* first = nullptr;
+                XCtl* last = nullptr;
+                unsigned count = 0;
+            };
             struct State {
                 std::mutex mutex;
                 XCtl* free = nullptr;
             };
+            struct ThreadCache {
+                XCtl* head = nullptr;
+                unsigned count = 0;
+                // (An allocation in take() may have run a handler that uses
+                // buffers itself: the list need not be empty any more.)
+                XBUFFER_DETAIL_NOINLINE void refill() {
+                    const Chain more = take(batch / 2u);
+                    if (!more.first) return;
+                    more.last->link = head;
+                    head = more.first;
+                    count += more.count;
+                }
+                // Gives back all but the n blocks freed last.
+                XBUFFER_DETAIL_NOINLINE void keep(unsigned n) noexcept {
+                    if (count <= n) return;
+                    count = n;
+                    XCtl** end = &head;
+                    for (; n != 0; --n) end = &(*end)->link;
+                    give(std::exchange(*end, nullptr));
+                }
+                ~ThreadCache() {
+                    cache_available() = false;
+                    keep(0);
+                }
+            };
+            // As SlotSlab's: the flag outlives the cache, so late thread and
+            // static destructors use the global list.
+            static bool& cache_available() noexcept {
+#if XBUFFER_THREAD_CACHES
+                static thread_local bool available = true;
+#else
+                static bool available = false; // never set: see XBUFFER_THREAD_CACHES
+#endif
+                return available;
+            }
+            static ThreadCache& thread_cache() noexcept {
+                static thread_local ThreadCache cache;
+                return cache;
+            }
             static State& global() noexcept {
                 alignas(State) static unsigned char storage[sizeof(State)];
                 static State* state = ::new (static_cast<void*>(storage)) State;
                 return *state;
             }
-            // 4 KiB of blocks at a time, never returned.
-            static void refill(State& state) noexcept {
-                constexpr std::size_t count = 4096 / sizeof(XCtl);
-                auto* blocks = static_cast<XCtl*>(
-                    ::operator new(count * sizeof(XCtl), std::align_val_t{alignof(XCtl)}, std::nothrow));
-                if (!blocks) return;
-                for (std::size_t i = 0; i < count; ++i) {
-                    ::new (static_cast<void*>(blocks + i)) XCtl;
-                    blocks[i].link = state.free;
-                    state.free = blocks + i;
+            static void give(XCtl* first) noexcept {
+                XCtl* last = first;
+                while (last->link) last = last->link;
+                auto& state = global();
+                std::lock_guard<std::mutex> lock(state.mutex);
+                last->link = state.free;
+                state.free = first;
+            }
+            // 1 to n blocks of the global list, which grows by 4 KiB when it
+            // is empty; none when there is no memory for that.
+            static Chain take(unsigned n) {
+                auto& state = global();
+                for (;;) {
+                    {
+                        std::lock_guard<std::mutex> lock(state.mutex);
+                        if (state.free) {
+                            Chain chain{state.free, state.free, 1};
+                            for (; chain.count < n && chain.last->link; ++chain.count) chain.last = chain.last->link;
+                            state.free = std::exchange(chain.last->link, nullptr);
+                            return chain;
+                        }
+                    }
+                    if (!grow()) return {};
                 }
+            }
+            // Not under the lock: an allocation handler may use buffers.
+            static bool grow() noexcept {
+                auto* const blocks = static_cast<XCtl*>(
+                    ::operator new(batch * sizeof(XCtl), std::align_val_t{alignof(XCtl)}, std::nothrow));
+                if (!blocks) return false;
+                for (unsigned i = 0; i < batch; ++i) {
+                    ::new (static_cast<void*>(blocks + i)) XCtl;
+                    blocks[i].link = i + 1u < batch ? blocks + i + 1u : nullptr;
+                }
+                give(blocks);
+                return true;
             }
         };
 
@@ -6164,10 +6276,12 @@ namespace xbuffer {
             return packed_.growth_policy == XGrowPolicy::Relocating && !buffer_.is_slot() &&
                    buffer_.reservation_limit() < buffer_.maximum_capacity();
         }
-        // Discards the pages of free slots (see xbuffer_slot_storage.hpp).
+        // Discards the pages of free slots (see xbuffer_slot_storage.hpp);
+        // this thread's free control blocks go to the other threads.
         static void trim_slot_storage() noexcept {
             detail::SplitWindows::clear();
             detail::SlotSlab::trim();
+            detail::XCtlPool::trim();
         }
         static XSlotStorageStats slot_storage_stats() noexcept { return detail::SlotSlab::stats(); }
         // Inside a transaction: Failed, nothing reclaimed, invalid_state
@@ -7046,6 +7160,7 @@ namespace xbuffer {
         // into one storage (merge_split). Nothing outside a scope sees a split
         // buffer; what reads the image inside one takes a WholeImage.
         Split* split_state() const noexcept { return split() ? split_ : nullptr; }
+        XBUFFER_DETAIL_COLD size_type split_size() const noexcept { return size_type(split_->map(arena()->used_end)); }
 
         // Whether a pin scope of this buffer grows past its storage: a movable
         // slot, or a window the content stayed in (other storage is a
@@ -7535,7 +7650,8 @@ namespace xbuffer {
             return bytes.empty() ? std::string{} : std::string(bytes.data(), bytes.size());
         }
         size_type get_size() const {
-            return split() ? size_type(split_state()->map(arena()->used_end)) : buffer_.size();
+            if (split()) [[unlikely]] return split_size();
+            return buffer_.size();
         }
         struct WireHole;
         // The image in one piece while this lives, for what reads it whole (a
@@ -8543,6 +8659,11 @@ namespace xbuffer {
         // False after a lost free block or an unverified load, until a
         // verified load or save_verified recomputes the free blocks.
         bool free_table_complete() const noexcept { return !flags_.free_table_lost; }
+        // split() || !free_table_complete(), in one test.
+        bool split_or_table_lost() const noexcept {
+            constexpr auto either = std::bit_cast<std::uint32_t>(Flags{true, split_on, 0, false});
+            return (std::bit_cast<std::uint32_t>(flags_) & either) != 0;
+        }
         // Incomplete inside a pin scope: what reads the image completes it
         // first (VerifiedPathsAccess::complete_in_scope_v).
         bool incomplete_in_scope() const noexcept { return flags_.free_table_lost && packed_.pinned; }
@@ -17318,7 +17439,7 @@ namespace xbuffer {
                           " exceeds " + (explicit_limit ? "maximum_capacity " :
                                          "the default maximum_capacity ") +
                           std::to_string(limit) +
-                          (explicit_limit ? "" : "; pass XUntypedBuffer::maximum_capacity() for larger wires"));
+                          (explicit_limit ? "" : "; pass maximum_capacity(bytes) for larger wires"));
         }
 
         // Validates used_bytes, the extent table and the length of a wire of
@@ -22312,8 +22433,9 @@ struct std::tuple_element<I, xbuffer::proxy_detail::EntryRef<T, Path>> {
 
 namespace xbuffer {
     // The bytes of a wire or delta as the load, reload and apply entries take
-    // them: a std::string, a std::string_view or anything that converts to
-    // std::span<const std::byte>. A view: the bytes must outlive the call.
+    // them: a std::string, a std::string_view, anything that converts to
+    // std::span<const std::byte>, any other run of bytes, {pointer, size} or
+    // {first, last}. A view: the bytes must outlive the call.
     class XByteView {
     public:
         template <typename S>
@@ -22333,7 +22455,15 @@ namespace xbuffer {
         XByteView(const R& bytes) noexcept
             : bytes_(std::as_bytes(std::span(std::ranges::data(bytes), std::ranges::size(bytes)))) {}
 
-        operator std::span<const std::byte>() const noexcept { return bytes_; }
+        template <typename B>
+            requires (sizeof(B) == 1)
+        XByteView(const B* data, std::size_t size) noexcept : bytes_(std::as_bytes(std::span(data, size))) {}
+        template <typename B>
+            requires (sizeof(B) == 1)
+        XByteView(const B* first, const B* last) noexcept : bytes_(std::as_bytes(std::span(first, last))) {}
+
+        // By its parts: GCC 16 keeps a span copied whole on the stack.
+        operator std::span<const std::byte>() const noexcept { return {bytes_.data(), bytes_.size()}; }
 
     private:
         static std::span<const std::byte> bytes_of(std::string_view text) noexcept {
@@ -22587,21 +22717,32 @@ namespace xbuffer {
         // T, reset<T>(), a clone of such a buffer) it is at root_at, read
         // with one compare. Anything else takes the checked path.
         template<typename T>
-        T& root() {
-            if (this->template root_is<T>()) [[likely]] return *detail::image_root<std::remove_cv_t<T>>(*this);
-            return root_checked<T>();
-        }
+        T& root() { return root_as<T, false>(); }
 
         template<typename T>
         const T& root() const { return const_cast<XUntypedBuffer*>(this)->template root<T>(); }  // it writes nothing
 
     private:
+        // `Typed`: for XBuffer<T>, whose buffer without content says so in
+        // the terms of that interface.
+        template<typename T, bool Typed>
+        XBUFFER_DETAIL_INLINE T& root_as() {
+            if (this->template root_is<T>()) [[likely]] return *detail::image_root<std::remove_cv_t<T>>(*this);
+            return root_checked<T, Typed>();
+        }
+        XBUFFER_DETAIL_COLD void require_content() const {
+            const auto* sm = this->arena();
+            if (!sm || sm->used_end <= root_at)
+                XBUFFER_THROW(XException(XErrc::no_root, detail::failure_advice(XErrc::no_root)));
+        }
+
         // root<T>()'s checked path, out of line so the inlined compare
         // stays a compare and a load: a root read through another type
         // (same fingerprint, or any type when the root type has no schema
         // name), or a failure.
-        template<typename T>
+        template<typename T, bool Typed>
         XBUFFER_DETAIL_NOINLINE T& root_checked() {
+            if constexpr (Typed) require_content();
             require_typed_root_access(
                 "root<T>(): typed root access requires local construction or load_verified<T>()");
             require_schema_match<T>("root<T>(): schema mismatch for requested root type");
@@ -22957,12 +23098,22 @@ namespace xbuffer {
         // Read-only pin scope: returns f(const T& root). The result may not
         // be (or hold) a pointer, reference, string_view or span.
         template<typename T, typename F>
-        decltype(auto) read(F&& f) {
+        decltype(auto) read(F&& f) { return read_as<T, false>(std::forward<F>(f)); }
+
+        // read(f) through a const buffer: it writes nothing in the buffer, so
+        // several threads may read one at the same time while none changes it.
+        // Not a pin scope, so f must not change the buffer another way either.
+        template<typename T, typename F>
+        auto read(F&& f) const { return read_as<T, false>(std::forward<F>(f)); }
+
+    private:
+        template<typename T, bool Typed, typename F>
+        decltype(auto) read_as(F&& f) {
             using R = std::invoke_result_t<F&, const T&>;
             static_assert(!proxy_detail::escapes<std::remove_cv_t<R>>::value && !std::is_reference_v<R>,
                 "read(f): f may not return a pointer, reference, string_view or span "
                 "(it would point into the payload after the scope)");
-            const T& root_ref = root<T>();
+            const T& root_ref = root_as<T, Typed>();
             const bool bare = this->pin_bare_free();
             detail::XCtl* entered = nullptr;
             if (bare) [[likely]] this->pin_open_bare();
@@ -22975,20 +23126,16 @@ namespace xbuffer {
             }
         }
 
-        // read(f) through a const buffer: it writes nothing in the buffer, so
-        // several threads may read one at the same time while none changes it.
-        // Not a pin scope, so f must not change the buffer another way either.
-        template<typename T, typename F>
-        auto read(F&& f) const {
+        template<typename T, bool Typed, typename F>
+        auto read_as(F&& f) const {
             using R = std::invoke_result_t<F&, const T&>;
             static_assert(!proxy_detail::escapes<std::remove_cv_t<R>>::value && !std::is_reference_v<R>,
                 "read(f): f may not return a pointer, reference, string_view or span "
                 "(it would point into the payload after the read)");
             XBUFFER_DETAIL_READ_HOLD(*this);
-            return static_cast<R>(f(root<T>()));  // also for void
+            return static_cast<R>(f(const_cast<XUntypedBuffer*>(this)->template root_as<T, Typed>()));  // also for void
         }
 
-    private:
         // read's scope on a lineage with a block, or nested in another
         // scope: counted on the block (null: not entered).
         XBUFFER_DETAIL_NOINLINE detail::XCtl* read_enter() noexcept {
@@ -23590,8 +23737,8 @@ namespace xbuffer {
         template <typename T>
         XBUFFER_DETAIL_INLINE detail::vstatus load_verified_v(std::span<const std::byte> data,
                                                               std::optional<MaximumCapacity> cap,
-                                                              XMemoryResource* upstream) {
-            constexpr const char* who = "load_verified<T>()";
+                                                              XMemoryResource* upstream,
+                                                              const char* who = "load_verified<T>()") {
             if (!upstream) [[unlikely]]
                 XBUFFER_VFAIL_STD(std::invalid_argument, XErrc::invalid_argument, "validation scratch: null upstream");
             const std::size_t size = data.size_bytes();
@@ -23609,22 +23756,22 @@ namespace xbuffer {
                 publish_loaded_root<T>(root_ptr);
                 return detail::vok();
             }
-            return load_verified_general<T>(data, cap, upstream);
+            return load_verified_general<T>(data, cap, upstream, who);
         }
 
         template <typename T>
         XBUFFER_DETAIL_NOINLINE detail::vstatus load_verified_general(std::span<const std::byte> data,
                                                                       std::optional<MaximumCapacity> cap,
-                                                                      XMemoryResource* upstream) {
+                                                                      XMemoryResource* upstream, const char* who) {
             std::size_t used = 0;
-            XBUFFER_VTRY(load_image_general(data, cap, detail::wire_root_type_id<T>(), detail::wire_schema_hash<T>(), used));
-            return finish_verified_load<T>(used, upstream, "load_verified<T>()");
+            XBUFFER_VTRY(load_image_general(data, cap, detail::wire_root_type_id<T>(), detail::wire_schema_hash<T>(), used,
+                                            who));
+            return finish_verified_load<T>(used, upstream, who);
         }
         XBUFFER_DETAIL_NOINLINE detail::vstatus load_image_general(std::span<const std::byte> data,
                                                                    const std::optional<MaximumCapacity>& cap,
                                                                    std::uint64_t root_type_id, std::uint64_t schema_hash,
-                                                                   std::size_t& used_out) {
-            constexpr const char* who = "load_verified<T>()";
+                                                                   std::size_t& used_out, const char* who) {
             XWireHeader header{};
             detail::WireLayout layout;
             XBUFFER_VTRY(admit_wire_header_of(data, header, who, layout, root_type_id, schema_hash));
@@ -23633,8 +23780,7 @@ namespace xbuffer {
             // default maximum; a sparse wire of a few hundred bytes could
             // otherwise make the receiver reserve up to MAX_PAYLOAD.
             const auto capacity = cap ? *cap : MaximumCapacity{DEFAULT_MAXIMUM_CAPACITY};
-            XBUFFER_VTRY(detail::require_wire_within_capacity(used, capacity.value, cap.has_value(),
-                                                              "load_verified<T>()"));
+            XBUFFER_VTRY(detail::require_wire_within_capacity(used, capacity.value, cap.has_value(), who));
             used_out = used;
             return init_wire_v(WirePayload{layout.stored, layout.extents, layout.extent_count}, used, capacity);
         }
@@ -24150,15 +24296,18 @@ namespace xbuffer {
         // failed reload does; inside a pin scope it is unchanged (borrowed).
         // The storage already holding them is the steady state: one straight
         // run of code that touches this object only, everything else is cold.
+        // `Raise`: on a trusted link (XReceiver::raises) a maximum below
+        // `bytes` is raised, and put back when that fails.
+        template <bool Raise>
         XBUFFER_DETAIL_INLINE detail::vstatus prepare_v(std::size_t bytes, const MaximumCapacity& fresh,
                                                         std::span<std::byte>& out) {
             XBUFFER_DETAIL_CHANGE(*this, "prepare()");
-            if (!this->can_open_overwrite_in_place(bytes)) [[unlikely]] return prepare_general(bytes, fresh, out);
+            if (!this->can_open_overwrite_in_place(bytes)) [[unlikely]] return prepare_general(bytes, fresh, Raise, out);
             if (!this->open_overwrite_in_place(bytes)) [[unlikely]] return reload_storage_failed();
             out = {reinterpret_cast<std::byte*>(this->data()), bytes};
             return detail::vok();
         }
-        XBUFFER_DETAIL_COLD detail::vstatus prepare_general(std::size_t bytes, const MaximumCapacity& fresh,
+        XBUFFER_DETAIL_COLD detail::vstatus prepare_general(std::size_t bytes, const MaximumCapacity& fresh, bool raise,
                                                             std::span<std::byte>& out) {
             if (this->pinned())
                 XBUFFER_VFAIL(XException, XErrc::borrowed,
@@ -24166,15 +24315,22 @@ namespace xbuffer {
             if (this->data() == nullptr) {
                 // As reload_into_empty: storage with the receiver's
                 // MaximumCapacity, none again on failure.
+                MaximumCapacity cap = fresh;
+                if (raise) (void)raise_cap(bytes, cap);
                 const XGrowPolicy own = this->growth_policy();
                 XBUFFER_ROLLBACK_BEGIN
-                    XBUFFER_VTRY(this->create_receiver_storage(bytes, fresh));
+                    XBUFFER_VTRY(this->create_receiver_storage(bytes, cap));
                     XBUFFER_VTRY(this->open_overwrite(bytes));
                 XBUFFER_ROLLBACK_END(this->drop_receiver_storage(own))
             } else {
+                const size_type own = this->maximum_capacity();
+                if (raise && bytes > own) {
+                    reset_arena(0);   // ends an open receive
+                    (void)this->raise_maximum_for(bytes);
+                }
                 XBUFFER_ROLLBACK_BEGIN
                     XBUFFER_VTRY(this->open_overwrite(bytes));
-                XBUFFER_ROLLBACK_END(reset_arena(0))
+                XBUFFER_ROLLBACK_END(reset_arena(0); if (this->maximum_capacity() > own) (void)this->maximum_to(own))
             }
             out = {reinterpret_cast<std::byte*>(this->data()), bytes};
             return detail::vok();
@@ -24279,6 +24435,15 @@ namespace xbuffer {
             XBUFFER_VTRY(detail::require_wire_within_capacity(used, cap.value, true, who));
             XBUFFER_VTRY(init_wire_v(WirePayload{layout.stored, layout.extents, layout.extent_count}, used, cap));
             return finish_admitted_load<T>(used, who);
+        }
+
+        // XBufferCore::raise_maximum_for, for a buffer yet to be made: false
+        // when `needed` is no matter of the maximum `cap` (nothing changed).
+        static bool raise_cap(std::size_t needed, MaximumCapacity& cap) noexcept {
+            if (needed == 0 || needed > MAX_PAYLOAD || needed <= cap.value) return false;
+            const std::size_t doubled = cap.value > MAX_PAYLOAD / 2 ? std::size_t(MAX_PAYLOAD) : cap.value * 2;
+            cap.value = needed > doubled ? needed : doubled;
+            return true;
         }
 
         void require_typed_root_access(const char* message) const {
@@ -24558,19 +24723,19 @@ namespace xbuffer {
         /// XStorage::Pinned the first three may also lay the content out again
         /// (USER_GUIDE 3.4). Prefer root(), or a pin
         /// scope (edit / read), inside which it cannot move.
-        T& plain_root() { return XUntypedBuffer::root<T>(); }
-        const T& plain_root() const { return XUntypedBuffer::root<T>(); }
+        T& plain_root() { return this->template root_as<T, true>(); }
+        const T& plain_root() const { return const_cast<XBuffer*>(this)->plain_root(); }  // it writes nothing
         /// Pin scopes: f gets a plain reference to the root that cannot dangle.
         template <typename F>
         bool edit(F&& f, size_type expected_growth = 0) { return XUntypedBuffer::edit<T>(std::forward<F>(f), expected_growth); }
         template <typename F>
-        decltype(auto) read(F&& f) { return XUntypedBuffer::read<T>(std::forward<F>(f)); }
+        decltype(auto) read(F&& f) { return this->template read_as<T, true>(std::forward<F>(f)); }
         /// read(f) and plain_root() through a const buffer write nothing in
         /// it: several threads may read one buffer this way at the same time
         /// while none changes it (std::as_const(buf).read(f)). Nothing pins the
         /// content, so f must not change the buffer either.
         template <typename F>
-        auto read(F&& f) const { return XUntypedBuffer::read<T>(std::forward<F>(f)); }
+        auto read(F&& f) const { return this->template read_as<T, true>(std::forward<F>(f)); }
         /// Proxy transaction: f(XRef<T> root) -> void or bool; its proxy
         /// writes all stay or are all rolled back (see XUntypedBuffer).
         template <typename F>
@@ -24663,13 +24828,13 @@ namespace xbuffer {
         /// rejected wire. Receivers that reuse one buffer use XReceiver.
         static XBuffer load(XByteView data, std::optional<MaximumCapacity> cap = std::nullopt) {
             XBuffer xbuf;
-            XBUFFER_VREQUIRE(xbuf.load_verified_v<T>(data, cap, default_memory_resource()));
+            XBUFFER_VREQUIRE(xbuf.load_verified_v<T>(data, cap, default_memory_resource(), "XBuffer<T>::load()"));
             return xbuf;
         }
         /// load without exceptions: the buffer, or the code and message load would have thrown.
         static XResult<XBuffer> try_load(XByteView data, std::optional<MaximumCapacity> cap = std::nullopt) {
             return detail::try_v_emplace<XBuffer>([&](XBuffer& xbuf) {
-                return xbuf.load_verified_v<T>(data, cap, default_memory_resource());
+                return xbuf.load_verified_v<T>(data, cap, default_memory_resource(), "XBuffer<T>::try_load()");
             });
         }
 
@@ -25995,7 +26160,7 @@ namespace detail {
     // would show, and only a type that is borrowed has it.
     template<class T>
     XBUFFER_DETAIL_NOINLINE bool VerifiedPathsAccess::image_is_wire(XBufferCore& source, XWireEmission emission) noexcept {
-        if (source.split() || !source.free_table_complete()) return false;
+        if (source.split_or_table_lost()) return false;
         if (emission == XWireEmission::dense) return true;
         if (source.arena()->free_bytes >= wire_free_run_min_gap) return false;
         if constexpr (compact_direct_supported<T>())
@@ -33690,7 +33855,7 @@ static_assert(xbuffer::schema_name_digest_v<xbuffer::XSchemaHelloAck> == 0xf6ebf
 #define XBUFFER_RECEIVER_HPP
 
 // XReceiver: receives wires and deltas with the check its link type calls
-// for (docs/USER_GUIDE.md section 8, docs/V2_THREAT_MODEL.md). server_peer
+// for (docs/USER_GUIDE.md section 4, docs/V2_THREAT_MODEL.md). server_peer
 // and from_server default to XCheck::admit; from_client checks what a client
 // sends (bounds for a view, full for a mutable result) and admit does not
 // compile there unless XBUFFER_CHECK_UPLINK=0. A client connection built as
@@ -35953,13 +36118,19 @@ namespace detail {
                                     const XUntypedBuffer::MaximumCapacity& cap) {
             return dst.template reload_admit_v<T>(wire, cap);
         }
+        template <bool Raise>
         static vstatus prepare(XUntypedBuffer& dst, std::size_t bytes, const XUntypedBuffer::MaximumCapacity& cap,
                                std::span<std::byte>& out) {
-            return dst.prepare_v(bytes, cap, out);
+            return dst.template prepare_v<Raise>(bytes, cap, out);
         }
         template <typename T, bool Admit, bool Raise>
         static vstatus commit(XUntypedBuffer& dst, std::size_t bytes, const XUntypedBuffer::MaximumCapacity& cap) {
             return dst.template commit_v<T, Admit, Raise>(bytes, cap);
+        }
+        template <typename T>
+        static vstatus load_full(XUntypedBuffer& dst, std::span<const std::byte> wire, XUntypedBuffer::MaximumCapacity cap,
+                                 const char* who) {
+            return dst.template load_verified_v<T>(wire, cap, default_memory_resource(), who);
         }
         template <typename T>
         static vstatus load_admit(XUntypedBuffer& dst, std::span<const std::byte> wire, XUntypedBuffer::MaximumCapacity cap) {
@@ -35973,7 +36144,7 @@ namespace detail {
         static bool raise_for(XUntypedBuffer& dst, std::size_t needed, XUntypedBuffer::MaximumCapacity& cap) noexcept {
             if (needed == 0 || needed > XBufferCore::MAX_PAYLOAD) return false;
             if (static_cast<XBufferCore&>(dst).data() != nullptr) return dst.raise_maximum_for(needed) == XErrc::ok;
-            return raise_cap(needed, cap);
+            return XUntypedBuffer::raise_cap(needed, cap);
         }
         // A raise whose second call failed: the maximum `own` again, where
         // the content still fits it (a buffer without storage has none).
@@ -35982,17 +36153,9 @@ namespace detail {
                 (void)dst.maximum_to(own);
         }
         static bool raise_cap(std::size_t needed, XUntypedBuffer::MaximumCapacity& cap) noexcept {
-            if (needed == 0 || needed > XBufferCore::MAX_PAYLOAD || needed <= cap.value) return false;
-            const std::size_t doubled =
-                cap.value > XBufferCore::MAX_PAYLOAD / 2 ? std::size_t(XBufferCore::MAX_PAYLOAD) : cap.value * 2;
-            cap.value = needed > doubled ? needed : doubled;
-            return true;
+            return XUntypedBuffer::raise_cap(needed, cap);
         }
     };
-
-    inline std::span<const std::byte> as_wire(std::string_view data) noexcept {
-        return {reinterpret_cast<const std::byte*>(data.data()), data.size()};
-    }
 
     // ---- XCheck::bounds (views of client uplinks) -------------------------
     // One walk from the root over the heads it reaches, in the wire's bytes; addresses are image offsets
@@ -36161,7 +36324,7 @@ public:
     /// dst's free table has its size. A dst without storage is loaded as
     /// load() would; one with storage keeps its own maximum.
     template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XStatus reload(XUntypedBuffer& dst, std::span<const std::byte> wire) {
+    [[nodiscard]] XStatus reload(XUntypedBuffer& dst, XByteView wire) {
         check_mutable<C>();
         if constexpr (raises<C>) {
             XStatus status = reload_with<T, C>(dst, wire, cap_);
@@ -36172,20 +36335,10 @@ public:
         }
     }
 
-    template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XStatus reload(XUntypedBuffer& dst, const std::string& wire) {
-        return reload<T, C>(dst, detail::as_wire(wire));
-    }
-
     /// The same for a typed buffer: rx.reload(buffer, wire), rx.reload<XCheck::full>(buffer, wire).
     template <XCheck C = default_mutable_check<L>, typename T>
-    [[nodiscard]] XStatus reload(XBuffer<T>& dst, std::span<const std::byte> wire) {
+    [[nodiscard]] XStatus reload(XBuffer<T>& dst, XByteView wire) {
         return reload<T, C>(dst.raw(), wire);
-    }
-
-    template <XCheck C = default_mutable_check<L>, typename T>
-    [[nodiscard]] XStatus reload(XBuffer<T>& dst, const std::string& wire) {
-        return reload<T, C>(dst.raw(), detail::as_wire(wire));
     }
 
     /// Receive in place, a reload() without its copy: prepare() gives `bytes`
@@ -36209,11 +36362,10 @@ public:
     template <XCheck C = default_mutable_check<L>, typename T>
     [[nodiscard]] XResult<std::span<std::byte>> prepare(XBuffer<T>& dst, std::size_t bytes) {
         check_mutable<C>();
-        XResult<std::span<std::byte>> room = prepare_with(dst.raw(), bytes, cap_);
-        if constexpr (raises<C>) {
-            if (!room) [[unlikely]] prepare_raised(dst.raw(), bytes, room);
-        }
-        return room;
+        std::span<std::byte> room;
+        return detail::try_v_into(room, [&] {
+            return detail::ReceiverAccess::prepare<raises<C>>(dst.raw(), bytes, cap_, room);
+        });
     }
 
     /// The first `bytes` bytes written since prepare(dst, n), n >= bytes, are
@@ -36228,26 +36380,21 @@ public:
         constexpr bool admit = C == XCheck::admit && !detail::force_full_check;
         return detail::try_v([&] {
             return detail::ReceiverAccess::commit<T, admit, raises<C>>(dst.raw(), bytes, cap_);
-        });
+        }, "XReceiver::commit<T>()");
     }
 
     /// A new buffer holding `wire` (at most maximum_capacity()), with the
     /// check C. Maps fresh memory every call: use reload() on a hot path.
     template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XResult<XBuffer<T>> load(std::span<const std::byte> wire) {
+    [[nodiscard]] XResult<XBuffer<T>> load(XByteView wire) {
         auto loaded = load_untyped<T, C>(wire);
         if (!loaded) return loaded.error();
         return XResult<XBuffer<T>>(XBuffer<T>(std::move(*loaded)));
     }
 
-    template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XResult<XBuffer<T>> load(const std::string& wire) {
-        return load<T, C>(detail::as_wire(wire));
-    }
-
     /// load() as a low-level XUntypedBuffer (like load_verified<T>).
     template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XResult<XUntypedBuffer> load_untyped(std::span<const std::byte> wire) {
+    [[nodiscard]] XResult<XUntypedBuffer> load_untyped(XByteView wire) {
         check_mutable<C>();
         if constexpr (raises<C>) {
             XResult<XUntypedBuffer> loaded = load_with<T, C>(wire, cap_);
@@ -36256,11 +36403,6 @@ public:
         } else {
             return load_with<T, C>(wire, cap_);
         }
-    }
-
-    template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XResult<XUntypedBuffer> load_untyped(const std::string& wire) {
-        return load_untyped<T, C>(detail::as_wire(wire));
     }
 
     /// Applies `delta` to `dst`, the replica `cursor` follows, like
@@ -36275,7 +36417,7 @@ public:
     /// with this receiver's capacity (above it: capacity_exceeded, nothing
     /// changed); a dst with storage keeps its own maximum.
     template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XStatus apply_delta(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor) {
+    [[nodiscard]] XStatus apply_delta(XUntypedBuffer& dst, XByteView delta, XDeltaCursor& cursor) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         check_mutable<C>();
         if constexpr (raises<C>) {
@@ -36287,23 +36429,11 @@ public:
         }
     }
 
-    template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XStatus apply_delta(XUntypedBuffer& dst, const std::string& delta, XDeltaCursor& cursor) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
-        return apply_delta<T, C>(dst, detail::as_wire(delta), cursor);
-    }
-
     /// The same for a typed buffer: rx.apply_delta(buffer, delta, cursor).
     template <XCheck C = default_mutable_check<L>, typename T>
-    [[nodiscard]] XStatus apply_delta(XBuffer<T>& dst, std::span<const std::byte> delta, XDeltaCursor& cursor) {
+    [[nodiscard]] XStatus apply_delta(XBuffer<T>& dst, XByteView delta, XDeltaCursor& cursor) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         return apply_delta<T, C>(dst.raw(), delta, cursor);
-    }
-
-    template <XCheck C = default_mutable_check<L>, typename T>
-    [[nodiscard]] XStatus apply_delta(XBuffer<T>& dst, const std::string& delta, XDeltaCursor& cursor) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
-        return apply_delta<T, C>(dst.raw(), detail::as_wire(delta), cursor);
     }
 
     /// Applies the shared delta `msg` (XS 2.0) to the records `target` keeps
@@ -36316,16 +36446,10 @@ public:
     /// message changes nothing and the records' buffer stays one
     /// load_verified<T> accepts.
     template <XCheck C = default_mutable_check<L>, class Target>
-    [[nodiscard]] XStatus apply_sync(std::span<const std::byte> msg, xsync::XSyncCursor& cursor, Target& target) {
+    [[nodiscard]] XStatus apply_sync(XByteView msg, xsync::XSyncCursor& cursor, Target& target) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Target);
         using Access = xsync::sd_detail::SyncAccess;
         return sync_apply<C>(msg, Access::state(cursor), target, Access::scratch(cursor));
-    }
-
-    template <XCheck C = default_mutable_check<L>, class Target>
-    [[nodiscard]] XStatus apply_sync(std::string_view msg, xsync::XSyncCursor& cursor, Target& target) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Target);
-        return apply_sync<C>(detail::as_wire(msg), cursor, target);
     }
 
     /// A read-only view of `wire`'s root in its own bytes (XView<T>). XCheck::bounds (default on
@@ -36387,15 +36511,17 @@ public:
                 return view_error(XErrc::invalid_payload, who, walk.why);
         }
         if constexpr (detail::force_full_check) {
-            auto full = XUntypedBuffer::try_load_verified<T>(wire, cap_);
+            XUntypedBuffer copy;
+            XStatus full = detail::try_v([&] { return detail::ReceiverAccess::load_full<T>(copy, wire, cap_, who); });
             if (!full) return std::move(full).error();
         }
         return XView<T>(object, wire, C);
     }
 
-    template <typename T, XCheck C = default_view_check<L>>
-    [[nodiscard]] XResult<XView<T>> view(const std::string& wire) const {
-        return view<T, C>(detail::as_wire(wire));
+    template <typename T, XCheck C = default_view_check<L>, typename W>
+        requires (!std::is_convertible_v<const W&, std::span<const std::byte>> && std::is_convertible_v<const W&, XByteView>)
+    [[nodiscard]] XResult<XView<T>> view(const W& wire) const {
+        return view<T, C>(std::span<const std::byte>(XByteView(wire)));
     }
 
 private:
@@ -36407,7 +36533,8 @@ private:
     template <typename T, XCheck C>
     XStatus reload_with(XUntypedBuffer& dst, std::span<const std::byte> wire, const MaximumCapacity& cap) {
         if constexpr (C == XCheck::full || detail::force_full_check) {
-            return detail::try_v([&] { return detail::ReceiverAccess::reload_full<T>(dst, wire, cap); });
+            return detail::try_v([&] { return detail::ReceiverAccess::reload_full<T>(dst, wire, cap); },
+                                 "XReceiver::reload<T, full>()");
         } else {
             return detail::try_v([&] { return detail::ReceiverAccess::reload_admit<T>(dst, wire, cap); });
         }
@@ -36415,7 +36542,9 @@ private:
     template <typename T, XCheck C>
     XResult<XUntypedBuffer> load_with(std::span<const std::byte> wire, const MaximumCapacity& cap) {
         if constexpr (C == XCheck::full || detail::force_full_check) {
-            return XUntypedBuffer::try_load_verified<T>(wire, cap);
+            return detail::try_v_emplace<XUntypedBuffer>([&](XUntypedBuffer& out) {
+                return detail::ReceiverAccess::load_full<T>(out, wire, cap, "XReceiver::load<T, full>()");
+            });
         } else {
             return detail::try_v_emplace<XUntypedBuffer>([&](XUntypedBuffer& out) {
                 return detail::ReceiverAccess::load_admit<T>(out, wire, cap);
@@ -36426,7 +36555,8 @@ private:
     XStatus apply_with(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor,
                        const MaximumCapacity& cap) {
         if constexpr (C == XCheck::full || detail::force_full_check) {
-            return detail::try_v([&] { return detail::DeltaAccess::apply<T, false>(dst, delta, cursor, cap); });
+            return detail::try_v([&] { return detail::DeltaAccess::apply<T, false>(dst, delta, cursor, cap); },
+                                 "XReceiver::apply_delta<T, full>()");
         } else {
             return detail::try_v([&] { return detail::DeltaAccess::apply<T, true>(dst, delta, cursor, cap); });
         }
@@ -36442,18 +36572,6 @@ private:
         const std::size_t own = dst.maximum_capacity();
         if (!detail::ReceiverAccess::raise_for(dst, detail::wire_used(wire), cap)) return;
         result = reload_with<T, C>(dst, wire, cap);
-        if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
-    }
-    XResult<std::span<std::byte>> prepare_with(XUntypedBuffer& dst, std::size_t bytes, const MaximumCapacity& cap) {
-        std::span<std::byte> room;
-        return detail::try_v_into(room, [&] { return detail::ReceiverAccess::prepare(dst, bytes, cap, room); });
-    }
-    XBUFFER_DETAIL_COLD void prepare_raised(XUntypedBuffer& dst, std::size_t bytes, XResult<std::span<std::byte>>& result) {
-        if (result.error().code != XErrc::capacity_exceeded) return;
-        MaximumCapacity cap = cap_;
-        const std::size_t own = dst.maximum_capacity();
-        if (!detail::ReceiverAccess::raise_for(dst, bytes, cap)) return;
-        result = prepare_with(dst, bytes, cap);
         if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
     }
     template <typename T, XCheck C>

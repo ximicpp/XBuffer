@@ -246,6 +246,7 @@ set(REFLECTION_TESTS
     test_proxy_scopes
     test_scope_split
     test_scope_windows
+    test_control_blocks
     test_pin_scope_emit
     test_pin_quarantine
     test_retire_discard
@@ -390,6 +391,9 @@ find_package(Threads REQUIRED)
 target_link_libraries(test_owner_identity PRIVATE Threads::Threads)
 if(TARGET test_error_message)
     target_link_libraries(test_error_message PRIVATE Threads::Threads)
+endif()
+if(TARGET test_control_blocks)
+    target_link_libraries(test_control_blocks PRIVATE Threads::Threads)
 endif()
 
 # One thread per buffer (USER_GUIDE 3.6): the control block's compare-and-swap,
@@ -568,6 +572,7 @@ endforeach()
 # they hold in a build that turns it off globally).
 add_xbuffer_test(test_receiver reflection)
 add_xbuffer_test(test_receiver_forced reflection)
+add_xbuffer_test(test_receive_arguments reflection)
 # XReceiver::prepare / commit (a receive written into the buffer's storage)
 # against reload; a second time with every check forced full.
 add_xbuffer_test(test_inplace_receive reflection)
@@ -711,6 +716,7 @@ set(NO_EXCEPTIONS_TESTS
     test_fixed_message
     test_receiver
     test_receiver_forced
+    test_receive_arguments
     test_inplace_receive
     test_free_directory_size
     test_fresh_fast_paths
@@ -724,6 +730,7 @@ set(NO_EXCEPTIONS_TESTS
     test_relocating_storage
     test_proxy_scopes
     test_scope_split
+    test_control_blocks
     test_pin_scope_emit
     test_pin_quarantine
     test_retire_discard
@@ -764,6 +771,9 @@ foreach(test_name ${NO_EXCEPTIONS_TESTS})
 endforeach()
 if(TARGET test_error_message_noexc)
     target_link_libraries(test_error_message_noexc PRIVATE Threads::Threads)
+endif()
+if(TARGET test_control_blocks_noexc)
+    target_link_libraries(test_control_blocks_noexc PRIVATE Threads::Threads)
 endif()
 # Shared memory publication (contrib/trading/xbuffer_shm_publish.hpp): Linux and macOS only
 # (POSIX shared memory, fork). A writer and readers in processes and in

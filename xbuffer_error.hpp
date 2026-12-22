@@ -142,7 +142,8 @@ XBUFFER_DETAIL_COLD inline const char* failure_advice(XErrc code) noexcept {
             return "not possible in the buffer's present state; inside transact() write through its proxies, "
                    "without edit(), build() or a change of storage";
         case XErrc::no_root:
-            return "the buffer has no root of this type; create() or load() one, or start over with reset()";
+            return "the buffer has no root of this type: nothing was created or received in it yet, or its last "
+                   "receive failed; create() or load() one, receive into it (XReceiver), or start with reset()";
         case XErrc::host_allocation_failed:
             return "the host allocator is out of memory; free some, clear_error() and run the operation again";
         case XErrc::unspecified:
@@ -649,19 +650,43 @@ XBUFFER_DETAIL_COLD inline XError take_pending_error() noexcept {
     return error;
 }
 
+// A failure of the receive path starts with the name of the function that
+// checks ("reload_verified<T>(): bad magic"). Here it takes the name of the
+// one the user called, `entry`; a text without such a start stays as it is.
+XBUFFER_DETAIL_COLD inline XError entered_as(const char* entry, XError error) noexcept {
+    const std::size_t at = error.message.find(">(): ");
+    if (at == std::string::npos) return error;
+#if XBUFFER_NO_EXCEPTIONS
+    error.message.replace(0, at + 3, entry);
+#else
+    try { error.message.replace(0, at + 3, entry); } catch (const std::bad_alloc&) {}
+#endif
+    return error;
+}
+// What a try_* entry reports, under the name of `entry`.
+XBUFFER_DETAIL_COLD inline XError failure_of(const char* entry) {
+#if XBUFFER_NO_EXCEPTIONS
+    return entered_as(entry, take_pending_error());
+#else
+    return entered_as(entry, current_exception_error());
+#endif
+}
+
 // A try_* entry around a receive-path call `step` (returning vstatus): its
 // failure comes back as an XError instead of an exception or a fatal error.
+// `entry`: see entered_as (null: the step's function is the one called).
 template <class Step>
-XBUFFER_DETAIL_INLINE XStatus try_v(Step&& step) {
+XBUFFER_DETAIL_INLINE XStatus try_v(Step&& step, const char* entry = nullptr) {
 #if XBUFFER_NO_EXCEPTIONS
-    if (!step()) XBUFFER_DETAIL_UNLIKELY return take_pending_error();
+    if (!step()) XBUFFER_DETAIL_UNLIKELY
+        return entry ? failure_of(entry) : take_pending_error();
     return {};
 #else
     try {
         step();
         return {};
     } catch (...) {
-        return current_exception_error();
+        return entry ? failure_of(entry) : current_exception_error();
     }
 #endif
 }
