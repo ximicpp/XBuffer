@@ -290,12 +290,13 @@ every entry point of section 2, and a release ships only with no findings. Entry
 Stages and budgets are described at the top of the script; one release fuzz round takes about 6.9 hours
 (GCC 45 minutes, 20 minutes per libFuzzer target per build). Earlier records follow.
 
-Status (since 2026-12-15): `.github/workflows/nightly-fuzz.yml` fuzzes the nine libFuzzer targets every
-night on GitHub's hosted runners, one job per target, one hour each: the C++20 field-list build with
-Clang 18 and ASan+UBSan (`tools/fuzz_hosted.sh`), the corpus kept in the Actions cache from night to
-night. A job with a finding fails and uploads the inputs. A pull request that changes `tests/fuzz`, the
-script or the workflow gets a two-minute run per target. The reflection build and the GCC 16 differential
-are fuzzed only in the pre-release round.
+Status (since 2026-12-22): `.github/workflows/nightly-fuzz.yml` fuzzes the nine libFuzzer targets on
+GitHub's hosted runners when started by hand, after a change to receive code: one job per target, ten
+minutes each by default, the C++20 field-list build with Clang 18 and ASan+UBSan (`tools/fuzz_hosted.sh`),
+the corpus kept in the Actions cache between runs until GitHub evicts it. From 2026-12-16 to 2026-12-22 it
+ran every night, one hour per target: seven runs, no findings. A job with a finding fails and uploads the
+inputs. A pull request that changes `tests/fuzz`, the script or the workflow gets a two-minute run per
+target. The reflection build and the GCC 16 differential are fuzzed only in the pre-release round.
 
 Status (0.3.0-beta.1): F1–F3 were implemented and F4's short PR runs ran in CI; the daily long-run
 workflow was written, but GitHub scheduled jobs only trigger on the default branch, so it did not run,
