@@ -5,6 +5,10 @@
 //
 //   fresh.push_pop  b.root().n().push_back(i), then pop_back()
 //   held.push_pop   the same on one proxy, held for the 50 rounds
+//   text.push_pop   b.root().lines().emplace_back(30 characters), then pop_back()
+//   text.append     8 characters appended to one string through one proxy,
+//                   which clear() empties before the 50 rounds
+//   map.assign      b.root().names().insert_or_assign(a present key, 5 characters)
 //
 //   proxy_ir --list            the rows
 //   proxy_ir --check           every row leaves the content that it should
@@ -17,6 +21,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <string_view>
 
 #if PROXY_IR_COUNT
@@ -30,9 +35,12 @@ namespace proxy_model {
 using namespace xbuffer;
 struct State {
     XVector<std::int64_t> n;
+    XVector<XString> lines;
+    XMap<std::int32_t, XString> names;
+    XString title;
 };
 } // namespace proxy_model
-XBUFFER_RECORD(proxy_model::State, n)
+XBUFFER_RECORD(proxy_model::State, n, lines, names, title)
 XBUFFER_REGISTER_SCHEMA_NAME(proxy_model::State, "bench.proxy.State")
 
 namespace {
@@ -44,6 +52,9 @@ Buffer make_state() {
     (void)b.edit([](proxy_model::State& s) {
         s.n.reserve(2 * kEntries);
         for (std::int32_t i = 0; i < kEntries; ++i) s.n.push_back(i);
+        s.lines.reserve(8);
+        s.title = std::string(8 * kRounds, 'z');
+        for (std::int32_t i = 0; i < kRounds; ++i) s.names.try_emplace(i, "name");
     });
     return b;
 }
@@ -61,25 +72,50 @@ Buffer make_state() {
         n.pop_back();
     }
 }
+[[gnu::noinline]] void text_push_pop(Buffer& b) {
+    static const std::string text(30, 'x');
+    for (std::int32_t i = 0; i < kRounds; ++i) {
+        b.root().lines().emplace_back(text);
+        b.root().lines().pop_back();
+    }
+}
+[[gnu::noinline]] void text_append(Buffer& b) {
+    static const std::string text(8, 'z');
+    auto title = b.root().title();
+    title.clear();
+    for (std::int32_t i = 0; i < kRounds; ++i) title.append(text);
+}
+[[gnu::noinline]] void map_assign(Buffer& b) {
+    static const std::string text(5, 'y');
+    for (std::int32_t i = 0; i < kRounds; ++i) b.root().names().insert_or_assign(i, text);
+}
 
 struct Row {
     const char* name;
     void (*run)(Buffer&);
 };
-constexpr Row kRows[] = {{"fresh.push_pop", fresh_push_pop}, {"held.push_pop", held_push_pop}};
+constexpr Row kRows[] = {{"fresh.push_pop", fresh_push_pop},
+                         {"held.push_pop", held_push_pop},
+                         {"text.push_pop", text_push_pop},
+                         {"text.append", text_append},
+                         {"map.assign", map_assign}};
 
-// Every row leaves the vector as it was, and the last push below its end.
+// Every row leaves the vectors as they were, the last push below its end, and
+// the last one the names it wrote.
 int check() {
     for (const Row& r : kRows) {
         auto b = make_state();
         b.root().n().push_back(-1);
         b.root().n().pop_back();
         r.run(b);
-        const bool ok = b.read([](const proxy_model::State& s) {
-            if (s.n.size() != std::uint32_t(kEntries) || s.n.data()[kEntries] != kRounds - 1) return false;
+        const bool ok = b.read([&](const proxy_model::State& s) {
+            const std::int64_t last = r.run == fresh_push_pop || r.run == held_push_pop ? kRounds - 1 : -1;
+            if (s.n.size() != std::uint32_t(kEntries) || s.n.data()[kEntries] != last) return false;
             for (std::int32_t i = 0; i < kEntries; ++i)
                 if (s.n[std::uint32_t(i)] != i) return false;
-            return true;
+            for (const auto& [key, name] : s.names)
+                if (name.view() != (r.run == map_assign ? "yyyyy" : "name")) return false;
+            return s.lines.empty() && s.title.view() == std::string(8 * kRounds, 'z') && s.names.size() == std::uint32_t(kRounds);
         });
         if (!ok) {
             std::fprintf(stderr, "proxy_ir: %s leaves the wrong content\n", r.name);
