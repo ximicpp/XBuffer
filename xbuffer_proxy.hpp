@@ -201,14 +201,11 @@ namespace proxy_detail {
                 : core->make_proxy_room(static_cast<XBufferCore::size_type>(bytes));
             if (room != XErrc::ok) [[unlikely]] {
                 if (room == XErrc::capacity_exceeded) room = at_maximum();
-#if !XBUFFER_NO_EXCEPTIONS
                 // `bytes` bounds the need from above (a block may grow in
                 // place, or a free block fit): at the maximum the operation
-                // is tried as it is, and its exception, if it has no room,
+                // is tried as it is, and what it reports, if it has no room,
                 // is the failure.
-                if (room == XErrc::capacity_exceeded) room = XErrc::ok;
-#endif
-                if (room != XErrc::ok) {
+                if (room != XErrc::ok && room != XErrc::capacity_exceeded) {
                     fail(room);
                     return false;
                 }
@@ -256,7 +253,7 @@ namespace proxy_detail {
                     if (room == XErrc::ok) reinterpret_cast<C*>(path.resolve(ctl->base))->reserve_refit(fit.capacity);
                     return room;
                 }
-            } else if (extra != 0 && core->make_proxy_room(static_cast<XBufferCore::size_type>(extra)) == XErrc::ok) {
+            } else if (extra == 0 || core->make_proxy_room(static_cast<XBufferCore::size_type>(extra)) == XErrc::ok) {
                 return XErrc::ok;
             }
             const auto block = fixed_detail::capacity_block<C>(need);
@@ -2254,6 +2251,7 @@ private:
             }
             if (replace) w->clear();
             if (w->capacity_ < target) w->reserve(new_cap);
+            if (w->capacity_ < target) return;   // refused, without exceptions
             E* at = fixed_detail::resolve_rel32_live<E>(&w->data_delta, w->data_delta) + w->size_;
             if (src) std::memcpy(at, src, count * sizeof(E));
             else std::fill_n(at, count, value);

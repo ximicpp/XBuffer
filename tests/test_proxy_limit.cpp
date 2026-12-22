@@ -1021,6 +1021,28 @@ void first_block_at_the_maximum() {
     }
 }
 
+// An insertion before the end into spare capacity needs no byte: not refused
+// in a full buffer, and no reason to lay its content out again.
+void insert_into_spare_capacity() {
+    using B = xo::XBuffer<pl::Full>;
+    constexpr std::size_t maximum = 8192;
+    for (const bool scoped : {false, true}) {
+        B b = B::create(maximum, xo::maximum_capacity(maximum));
+        auto r = b.root();
+        need(r.v().reserve(32) && r.v().append({1, 2, 3}), "spare capacity: setup");
+        const std::size_t left = maximum - b.raw().arena()->used_end;
+        need(r.c().assign(std::string(left - 1, 'c')) && b.raw().arena()->used_end == maximum, "spare capacity: not full");
+        const auto epoch = b.raw().epoch();
+        bool ok = false;
+        if (scoped) (void)b.edit([&](pl::Full&) { ok = b.root().v().insert(1, 9); });
+        else ok = r.v().insert(1, 9);
+        need(ok && b.ok(), std::string("spare capacity: ") + xo::to_string(b.error()));
+        const auto& v = b.plain_root().v;
+        need(b.raw().epoch() == epoch && v.capacity() == 32, "spare capacity: laid out again");
+        need(v.size() == 4 && v[0] == 1 && v[1] == 9 && v[2] == 2 && v[3] == 3, "spare capacity: value");
+    }
+}
+
 // A live tail block needs only its growth, including the final zero and
 // rounding. A fresh block of the same length would not fit.
 void string_boundary() {
@@ -1421,6 +1443,7 @@ int main() {
     cached_writes();
     interleaved_growth();
     first_block_at_the_maximum();
+    insert_into_spare_capacity();
     filled_to_the_maximum();
     filled_in_one_scope();
     free_block_at_the_maximum();

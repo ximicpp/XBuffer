@@ -724,10 +724,13 @@ namespace xbuffer {
             }
         }
         // Whether a free block takes the container's array of `capacity`.
+        // (False for elements whose growth allocates, as a copy does.)
         template <class C>
         bool free_block_holds(const XBufferCore& owner, std::size_t capacity) noexcept {
-            if constexpr (!std::is_base_of_v<XString, C>)
-                if constexpr (alignof(typename C::value_type) > 8) return false;
+            if constexpr (!std::is_base_of_v<XString, C>) {
+                using E = typename C::value_type;
+                if constexpr (alignof(E) > 8 || !can_relocate_without_allocation<E>()) return false;
+            }
             const std::uint32_t block = capacity_block<C>(capacity);
             return block != 0 && owner.holds_free_block(block);
         }
@@ -792,10 +795,10 @@ namespace xbuffer {
                 (void)detail::soft_fail(XErrc::invalid_state);
                 return false;
             }
-            if constexpr (Replace) {
-                bytes = replacement_bytes(*owner, *head, bytes);
-            } else if constexpr (!std::is_void_v<Head>) {
-                bytes = carry_growth(*owner, *const_cast<Head*>(head), growth_bytes(*owner, *head, bytes));
+            if constexpr (!std::is_void_v<Head>) {
+                if (free_block_holds<Head>(*owner, bytes)) return true;
+                if constexpr (Replace) bytes = replacement_bytes(*owner, *head, bytes);
+                else bytes = carry_growth(*owner, *const_cast<Head*>(head), growth_bytes(*owner, *head, bytes));
             }
             const XErrc code = block_alignment != 0 ? owner->reserve_block_in_place(bytes, block_alignment)
                                                     : owner->reserve_in_place(bytes);
@@ -851,10 +854,14 @@ namespace xbuffer {
             } else bytes = request;
             XErrc code = owner->reserve_in_place(bytes);
             if (code == XErrc::capacity_exceeded) {
-                const Refit fit = refit_capacity(*owner, *head, need, extra);
+                Refit fit = refit_capacity(*owner, *head, need, extra);
+                if (fit.capacity == 0 && extra != 0) {
+                    // `extra` bounds the need from above. The element asks for
+                    // its blocks itself, and is undone when one has no room.
+                    extra = 0;
+                    fit = refit_capacity(*owner, *head, need);
+                }
                 if (fit.capacity != 0) {
-                    // (A free block takes the array: the element's own blocks
-                    // are asked for when it is built.)
                     code = fit.bytes == 0 ? XErrc::ok
                         : owner->reserve_in_place(refit_bytes(*owner, *const_cast<Head*>(head), fit) + extra);
                     if (code == XErrc::ok) state.refit = fit.capacity;
@@ -1847,7 +1854,7 @@ namespace xbuffer {
             reserve_bound(bound_binding(), new_cap);
         }
         // Internal: reserve() for a refit_capacity, whose room the growth's
-        // preflight has checked (reserve()'s own counts no free block).
+        // preflight has checked.
         XBUFFER_DETAIL_COLD void reserve_refit(std::uint32_t new_cap) {
             if (new_cap > capacity()) reserve_bound(bound_binding(), new_cap);
         }
@@ -2529,8 +2536,8 @@ namespace xbuffer {
             reserve_first_or_grow(requested);
         }
         // Internal: reserve() for a refit_capacity, whose room the growth's
-        // preflight has checked (reserve()'s own counts no free block). Out of
-        // line, so that the doubled growth is the only one in grow_one's body.
+        // preflight has checked. Out of line, so that the doubled growth is the
+        // only one in grow_one's body.
         XBUFFER_DETAIL_COLD void reserve_refit(size_type cap) {
             if (cap > capacity_) reserve_first_or_grow(cap);
         }
