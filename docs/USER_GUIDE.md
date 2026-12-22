@@ -663,7 +663,7 @@ u.name() = "unit-7";
 u.items().push_back(42);
 std::int32_t hp = u.hp();                  // read: converts to a value
 for (auto x : v.units()) total += x.hp();  // iterators are proxies too
-if (!world.ok()) { /* world.error(): reason for the first failure */ }
+if (!world.ok()) { /* world.error(), world.error_message(): the first failure (section 6) */ }
 
 world.edit([&](View& w) {                  // pinned scope: plain references, as fast as a plain struct
     for (Unit& x : w.units) x.hp -= dmg;
@@ -1311,6 +1311,30 @@ if (XStatus s = rx.commit(player, size); !s) log(s.error()); // the result of re
   needed more than the buffer's slot has (make the room with `edit(f, expected_growth)`, create it
   larger or use Automatic growth), an Explicit buffer is full, or the operating system refused the
   memory.
+- A buffer that recorded a failure (`!buf.ok()`, after a failed `edit()` or proxy write) says in one
+  sentence what cannot be done and what to do instead: `error_message()`, in builds with and without
+  exceptions.
+
+```cpp
+bool done = buf.edit([](World& w) {
+    Item x;                                   // a local record, outside the buffer
+    x.name = "a name of more than 10 bytes";  // no place for the bytes
+    w.items.push_back(x);
+});
+if (!done) log(to_string(buf.error()), buf.error_message());
+// invalid_state: a container, or a string of more than 10 bytes, cannot hold content outside a
+// buffer; add the element first (auto& x = v.emplace_back()) and fill it there
+```
+
+  Each thread keeps the operation's own sentence for its last failure only (at most 199 bytes; an
+  `XException` that `f` throws gives its `what()`), so copy it to keep it. After another failure on
+  the thread, or on another thread, `error_message()` is usually the general sentence of the code. A
+  refused save and a rolled-back `transact()` repeat the sentence in their message. The wording can
+  change in any release: programs decide by `error()`.
+- Host memory: when the process heap is exhausted, the `try_*` entries return
+  `host_allocation_failed`, or the code of what failed without its text. A proxy that copies its
+  argument first (a string key or value that lies in the buffer itself) is `noexcept`: without memory
+  for that copy the program ends.
 
 ### 6.1 Non-throwing receive entry points
 
@@ -1421,7 +1445,7 @@ interface (section 11) carries no promise.
 | Create | `create(initial = 4096)`, `create(initial, cap)`, `try_create(...)` (both forms); default construction (an empty buffer for `XReceiver::reload`), move, `swap` |
 | Limits | `maximum_capacity()`, `growth_policy()`, `set_growth_policy(p)`, `grow(extra)`, `shrink_to_fit()`, `get_size()`, `address_stable()`, `prefetch_for_update()`; at namespace scope `maximum_capacity(bytes)` and `relocating(maximum)` (with `.with_growth`; `.with_pool` and `.with_storage` are storage tuning, section 9), type `MaximumCapacity` |
 | Access | `root()`, `edit(f, expected_growth = 0)`, `read(f)`, `plain_root()`, `reset()`, `has_root()` |
-| Errors | `ok()`, `error()`, `clear_error()` |
+| Errors | `ok()`, `error()`, `error_message()`, `clear_error()` |
 | Send | `save_verified(options)`, `save_verified_into(out, options)`, `try_save_verified`, `try_save_verified_into`; `borrow_wire(scratch, options)`, `try_borrow_wire(scratch, options)`, `borrow_wire(options)` (`std::optional<XBorrowedWire>`; section 4.6); `save_compact(options)`, `save_compact_into(out, options)`, `try_save_compact`, `try_save_compact_into` |
 | Receive into a new buffer | static `load(data, cap)` (throws) and `try_load(data, cap)` (`XResult<XBuffer<T>>`), both with the full check |
 | Deltas | `save_delta_into` (string and span), `save_delta`, their `try_` forms, `touch`, `touch_set` |

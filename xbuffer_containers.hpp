@@ -325,7 +325,7 @@ namespace xbuffer {
         // element types; the common outcomes call nothing and keep no
         // frame, the rest take publish_first_block_general.
         [[noreturn]] XBUFFER_DETAIL_COLD inline void throw_vector_unbound() {
-            XBUFFER_THROW(XException(XErrc::invalid_state, "XVector needs a block but lies outside every XBuffer payload"));
+            XBUFFER_THROW(XException(XErrc::invalid_state, detail::unbound_failure_message));
         }
         XBUFFER_DETAIL_NOINLINE inline void* publish_first_block_general(std::int32_t& data_delta, std::uint32_t bytes) {
             auto* const segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(&data_delta));
@@ -792,7 +792,7 @@ namespace xbuffer {
             auto* segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(head));
             auto* owner = segment ? XBufferCore::owner_from_arena_noexcept(segment) : nullptr;
             if (!owner) {
-                (void)detail::soft_fail(XErrc::invalid_state);
+                (void)detail::soft_fail(XErrc::invalid_state, detail::unbound_failure_message);
                 return false;
             }
             if constexpr (!std::is_void_v<Head>) {
@@ -843,7 +843,7 @@ namespace xbuffer {
             auto* segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(head));
             auto* owner = segment ? XBufferCore::owner_from_arena_noexcept(segment) : nullptr;
             if (!owner) {
-                (void)detail::soft_fail(XErrc::invalid_state);
+                (void)detail::soft_fail(XErrc::invalid_state, detail::unbound_failure_message);
                 return false;
             }
             std::size_t bytes;
@@ -1214,12 +1214,12 @@ namespace xbuffer {
         // fail-soft region without exceptions the recorded code, and
         // the insertion returns without effect.
         XBUFFER_DETAIL_COLD inline void reject_nan_key() {
+            constexpr const char* message = "XSet/XMap: a NaN key is refused (it compares false with every key, so it "
+                "has no place in the sorted order)";
 #if XBUFFER_NO_EXCEPTIONS
-            if (detail::soft_fail(XErrc::invalid_argument)) return;
+            if (detail::soft_fail(XErrc::invalid_argument, message)) return;
 #endif
-            XBUFFER_THROW(XException(XErrc::invalid_argument,
-                "XSet/XMap: a NaN key is refused (it compares false with every key, so it has no place "
-                "in the sorted order)"));
+            XBUFFER_THROW(XException(XErrc::invalid_argument, message));
         }
 
         template <typename L, typename R>
@@ -1785,7 +1785,7 @@ namespace xbuffer {
             return {a};
         }
         [[noreturn]] XBUFFER_DETAIL_COLD static void throw_unbound() {
-            XBUFFER_THROW(XException(XErrc::invalid_state, "XString needs a block but lies outside every XBuffer payload"));
+            XBUFFER_THROW(XException(XErrc::invalid_state, detail::unbound_failure_message));
         }
 
         XBUFFER_DETAIL_INLINE XArena* arena() const noexcept {
@@ -2440,7 +2440,7 @@ namespace xbuffer {
             return {a};
         }
         [[noreturn]] XBUFFER_DETAIL_COLD static void throw_unbound() {
-            XBUFFER_THROW(XException(XErrc::invalid_state, "XVector needs a block but lies outside every XBuffer payload"));
+            XBUFFER_THROW(XException(XErrc::invalid_state, detail::unbound_failure_message));
         }
 
         // Elements without heads never use the binding, so building one does
