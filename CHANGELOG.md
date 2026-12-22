@@ -212,51 +212,27 @@ of this file and in the pull requests.
     one per kind of field to the number release 2.1.1 computes.
   - The library headers no longer include `<chrono>`, which in C++20 brings `<format>` (about a second
     per file). Code that used `std::chrono` through the library's headers adds `#include <chrono>`.
-- New: receive in place. `XReceiver::prepare(dst, bytes)` gives `bytes` bytes of the destination's own
-  storage to write a wire into (a socket read, a ring, an async read), and `commit(dst, bytes)` checks
-  the bytes where they lie and makes them the content: `reload()` without its copy and without a packet
-  buffer, with the same checks per link, error codes and result. Between the two calls the destination
-  has no content; a receive that will not finish needs no clean-up. A wire with an extent table is
-  copied once and reloaded. A 2.9 KB message on a trusted link takes 402 instructions from the
-  transport's buffer against 687 with a packet buffer and `reload()`, a 21 KB one 2,082 against 4,049; with
-  the full check 2,958 against 3,227 and 20,238 against 22,189 (GCC 16, `bench/receive/inplace_ir.cpp`,
-  `inplace.*` in the perf gate). USER_GUIDE 4.7, `examples/inplace_receive.cpp`,
-  `test_inplace_receive`, `fuzz_inplace_receive`.
+  - Code size: the send, receive, relayout and transaction paths outside the per-message fast ones are
+    compiled once instead of once per message type. One more small message type (create, edit, send,
+    receive) costs about 30 KB with GCC 13 `-O2`, from 57 KB on this branch before. Inside an `edit()`
+    that grew past its slot, `save_verified_into` now picks the compact form in the same cases as
+    `save_verified`.
 - Documentation, corrected: BUFFER_REUSE said that no byte of earlier content reaches the next message of
   a reused buffer. After `reset()` it can, in the default build (this behaviour is not new; 2.0.0 to
   2.2.0 have the wrong sentence): a program that sends one `reset()` buffer to different clients turns on
   `XBUFFER_SCRUB_RESET=1` or sends with `save_compact`. DEPLOYMENT 4.1 now gives one recommendation for
   what a program that sends to clients switches on. ALPHA_COMPATIBILITY keeps its version and toolchain part.
-- Fix: `reset()` threw `XBadAlloc` ("arena allocation failed"; without exceptions: the fatal handler)
-  on a buffer whose last reload, or key delta, had failed, unless its growth policy was Automatic or
-  Relocating. A failed receive leaves the 40-byte image header as the logical length, and `reset()` did
-  not make room for the root in the storage it kept. It now does, as a proxy's write would, for every
-  growth policy. Reloading such a buffer always worked. 2.0.0 to 2.1.1 have the defect too.
-  `test_reset_after_failed_reload`.
-- Fix: `clone_into` could write zeros past its destination's accessible pages and crash. It clears what
-  the destination's old content left behind the copied image, and the recorded end of that content could
-  lie past the destination's logical length: address-stable storage, `reset()` after a larger content, a
-  reload of an image up to 4 KiB smaller, then `shrink_to_fit()` and `reclaim_tail_pages()`. It now stops
-  at the logical length; growth clears the rest. 2.0.0 to 2.1.1 have the defect too. `test_clone`.
-- Fixed-size messages (`xbuffer_fixed_message.hpp`: records with no container, sent as their own bytes,
-  one or a batch) are part of the library and of the stable interface (USER_GUIDE sections 4.5 and 8,
-  K11). The header moves from `contrib/trading/` to the library's headers, so CMake, vcpkg and Conan
-  install it and `#include <xbuffer_fixed_message.hpp>` is all a program needs; `xbuffer.hpp` still does
-  not include it. Names and bytes are unchanged since 2.0.0, and `contrib/trading/xbuffer_fixed_message.hpp`
-  forwards to it. The cross-version corpus gains fixed messages; every release reads and writes the same
-  ones. `XIdIndex` and shared memory publication stay in `contrib/trading`.
-- Fix (32-bit hosts, 2.1.0 and 2.1.1): `view_fixed_batch` computed the size of a batch in `size_t`, so a
-  received count such as 0x10000001 of 16-byte records wrapped to the size of a short batch: a 24-byte
-  message was accepted with 268,435,457 records, and reading them left the message. `place_fixed_batch`
-  accepted such a count the same way. The size is now computed in 64 bits (`fixed_batch_bytes`). 64-bit
-  hosts were not affected and run the same code. `test_fixed_message`.
-- Fix: two threads making the first proxy (`root()`, `ref<T>()`) of one buffer at the same time
-  could each create a control block; one proxy then stayed valid after the buffer was destroyed and
-  read and wrote released memory (238 of 300 rounds in a probe). The block is now published with a
-  compare-and-swap: the losing thread returns its block to the pool and uses the winner's (0 of 1000
-  rounds). This is still outside the one-thread-per-buffer rule (USER_GUIDE 3.6). The fast path
-  reads the block pointer with acquire order: the same instruction on x86-64, `add` + `ldar` instead of
-  `ldr` on AArch64.
+
+## 2.2.0: send and receive without the extra copy, fixed-size messages
+
+Minor release after 2.1.1. A sender can send the buffer's own memory (`borrow_wire`), a receiver can
+receive straight into the buffer it keeps (`XReceiver::prepare` / `commit`), and fixed-size messages
+join the stable interface. It also fixes writes that lost a value without an error, and writes and
+sends that reported no room while there was some. The API only gains names; Wire 3.0, Delta 2.0, shared
+delta 2.0 and every schema fingerprint are unchanged, and every 2.x release reads what the others write.
+
+New:
+
 - Borrowed send: `XBuffer<T>::borrow_wire(scratch, options)`, `try_borrow_wire(scratch, options)` and
   `borrow_wire(options)` (`std::optional`) give an `XBorrowedWire`, a pointer and a length: the bytes
   `save_verified(options)` would write now, in the buffer's own memory, without the copy. When a save
@@ -264,48 +240,41 @@ of this file and in the pull requests.
   state) the forms with a string save into it. While an `XBorrowedWire` exists the buffer must not
   change; USER_GUIDE 4.6 lists what is allowed. K3 now reads: by default the caller's own copy. Wires
   and existing entries do not change. `test_borrowed_send`, `examples/borrowed_send.cpp`.
-- `XBUFFER_USE_CHECK=1` (next entry) also checks that rule: an operation that changes a buffer with
-  borrowed bytes, content found changed when an `XBorrowedWire` ends, and a scope that ends before a wire
-  borrowed inside it stop the program with `XErrc::borrowed`.
-- Debug check `XBUFFER_USE_CHECK` (default 0 in every build; turn it on in every unit of debug
-  and test builds). A second thread that uses a buffer while another thread is inside an `edit()`,
-  `read()` or `build()` scope, a proxy batch, an allocating proxy write, `save_delta_into`,
-  `apply_delta_verified` or `touch()` on it stops the program with `XErrc::borrowed` and a message.
-  Same-thread nesting and hand-overs between operations pass; non-allocating proxy reads and writes
-  are left to ThreadSanitizer. The switch is part of the configuration check (it adds a member to
-  every buffer); with it off, the layout is the same and the checks compile to nothing. The Debug tests
-  turn it on. `test_thread_check`, `test_thread_check_on`, `config_check_thread_fail`.
-- Fix: a buffer could become impossible to send after one small free. A freed block is recorded in
-  the free directory, a block of the payload; when no freed block was large enough to hold it and
-  the storage had no room past the used bytes (a buffer that proxies grew to exactly what they needed,
-  as `create(bytes)` buffers grow, or a slot its content fills), the free state became incomplete,
-  and the next `save_verified`, `save_delta` or their `_into` and `try_` forms, which recompute it,
-  failed with `capacity_exceeded` ("no room for the free directory"). The send now makes room for
-  the directory first, as a proxy's growth would (in place, or a movable slot moves); only a buffer
-  at its maximum still refuses until a free block of 24 bytes or more can hold the directory.
-  `test_free_directory_room`.
-- Fix: writes on a received message that failed with room to spare. A received compact message has no
-  spare byte, so an operation has only the room it asks for, and some asked for too little.
-  - Through proxies, `XMap::try_emplace` / `operator[]` of a new key before the last one failed with
-    `out_of_storage` below the maximum in a map of fewer than 8 entries whose values are records with
-    strings or containers: the block such an element is built in first was not counted. `insert_or_assign`,
-    `XSet::insert` and `XVector::insert` had the same gap. An allocation that splits a free block can also
-    let the free directory grow into that room; the operation then makes room again and runs once more.
-  - `XVector::insert(i, value)` through a proxy ended the program (`std::terminate`) when the element type
-    has strings or containers and the value was not empty.
-  - A value already in a full `XSet`, or an assignment to an existing key of an `XMap`, no longer asks
-    for room, so it works at the maximum too.
-  - The first `save_compact` (or `save_verified` with an explicit emission) after such a write could fail
-    with `invalid_state` ("arena owner lookup failed") when it had to recompute the free blocks and
-    a movable slot moved for it; sending again worked.
-  - Without exceptions, 17 kinds of container writes inside `edit()` could abort the program when the
-    storage was full, or keep half an element after a recorded failure: insertions before the end,
-    `insert_or_assign` on an existing key, `assign`, `resize` and copies of elements with strings or
-    containers. They now have no effect and record the failure, as documented. Reading an existing key
-    with `operator[]` or `try_emplace` in a full map no longer fails.
-  - `test_received_mutation` runs 63 writes on messages of 1 to 40 elements on every kind of storage;
-    `test_received_fuzz [steps] [first seed]` changes and forwards messages at random against a std model.
-- Fix: writes that lost a value without an error. `test_write_arguments`.
+- Receive in place: `XReceiver::prepare(dst, bytes)` gives `bytes` bytes of the destination's own
+  storage to write a wire into (a socket read, a ring, an async read), and `commit(dst, bytes)` checks
+  the bytes where they lie and makes them the content: `reload()` without its copy and without a packet
+  buffer, with the same checks per link, error codes and result. Between the two calls the destination
+  has no content; a receive that will not finish needs no clean-up. A wire with an extent table is
+  copied once and reloaded. Instruction counts next to `reload()` are in the perf gate
+  (`bench/receive/inplace_ir.cpp`, `inplace.*`). USER_GUIDE 4.7, `examples/inplace_receive.cpp`,
+  `test_inplace_receive`, `fuzz_inplace_receive`.
+- Fixed-size messages (`xbuffer_fixed_message.hpp`: records with no container, sent as their own bytes,
+  one or a batch) are part of the library and of the stable interface (USER_GUIDE sections 4.5 and 8,
+  K11). The header moves from `contrib/trading/` to the library's headers, so CMake, vcpkg and Conan
+  install it and `#include <xbuffer_fixed_message.hpp>` is all a program needs; `xbuffer.hpp` still does
+  not include it. Names and bytes are unchanged since 2.0.0, and `contrib/trading/xbuffer_fixed_message.hpp`
+  forwards to it. `XIdIndex` and shared memory publication stay in `contrib/trading`.
+- Debug check `XBUFFER_USE_CHECK` (default 0 in every build; turn it on in every unit of debug and test
+  builds). It stops the program with `XErrc::borrowed` and a message in two cases. A second thread uses a
+  buffer while another thread is inside an `edit()`, `read()` or `build()` scope, a proxy batch, an
+  allocating proxy write, `save_delta_into`, `apply_delta_verified` or `touch()` on it. Or the rule of
+  `borrow_wire` is broken: an operation changes a buffer with borrowed bytes, the content has changed
+  when an `XBorrowedWire` ends, or a scope ends before a wire borrowed inside it. Same-thread nesting and
+  hand-overs between operations pass; non-allocating proxy reads and writes on another thread are left to
+  ThreadSanitizer. The switch is part of the configuration check (it adds a member to every buffer);
+  with it off, the layout is the same and the checks compile to nothing. `test_thread_check`,
+  `test_thread_check_on`, `config_check_thread_fail`.
+- Platforms: FreeBSD and OpenBSD. The storage layer takes the POSIX paths there; a reclaimed tail is
+  replaced by a fresh PROT_NONE mapping (their `MADV_DONTNEED` keeps page content) and free slot pages go
+  back with `MADV_FREE`. FreeBSD 15 x86-64 runs the full C++20 CTest and the corpus in a virtual machine
+  (column `freebsd-c++20`, `tools/freebsd_vm.py`); OpenBSD 7.8 x86-64 is compiled and linked, not run.
+- Packaging: the vcpkg port in `packaging/vcpkg` has an optional feature `big-endian` (default off):
+  it builds the package with `XBUFFER_PORTABLE=ON` and installs `contrib/portable/xbuffer_portable.hpp`
+  as `xbuffer_portable.hpp`. Without it a big-endian triplet stops at the endianness check.
+
+Fixes (2.0.0 to 2.1.1 have these defects unless an entry says otherwise):
+
+- Writes that lost a value without an error. `test_write_arguments`.
   - `XOptional`: `opt = v`, `set(v)` and `emplace(v)` through a proxy cleared the old value first. When `v`
     was part of it (`tag = part of tag`) the result was an empty value with `ok()` true, and when there
     was no room the old value was gone. The value is now assigned first and marked present afterwards; a
@@ -320,38 +289,72 @@ of this file and in the pull requests.
     (`u.items()[0] = u.items()[1]`) made the temporary name another object and copied nothing. It no longer
     compiles; only code that had no effect is refused. `=` between named proxies, scalars and strings is
     unchanged (USER_GUIDE section 3.5).
-- Platforms: FreeBSD and OpenBSD. The storage layer takes the POSIX paths there; a reclaimed tail is
-  replaced by a fresh PROT_NONE mapping (their `MADV_DONTNEED` keeps page content) and free slot
-  pages go back with `MADV_FREE`. Other targets compile the same code (machine code identical with
-  GCC 16 and P2996 Clang, Ir 1.0000). FreeBSD 15 x86-64: new `freebsd-c++20` column (Clang against
-  the release's sysroot, programs in a FreeBSD virtual machine through `tools/freebsd_vm.py`), full
-  C++20 CTest and corpus identical. OpenBSD 7.8 x86-64: compiled and linked, not run.
-- Packaging: the vcpkg port in `packaging/vcpkg` has an optional feature `big-endian` (default off):
-  it builds the package with `XBUFFER_PORTABLE=ON` and installs `contrib/portable/xbuffer_portable.hpp`
-  as `xbuffer_portable.hpp`. Checked with an overlay port on x64-linux and on s390x-linux (cross
-  GCC, `qemu-s390x`); without the feature a big-endian triplet stops at the endianness check.
-- Docs: USER_GUIDE section 4 recommends `XBUFFER_SCRUB_PADDING`, `XBUFFER_SCRUB_POPPED` and
-  `XBUFFER_SCRUB_ERASED` for programs that send to clients. The defaults do not change.
-- Docs: a vcpkg custom triplet for i386 System V (`-malign-double -msse2 -mfpmath=sse`) in
-  BUILD_AND_PLATFORMS.md "32-bit hosts".
-- Checks on GitHub (no library change): `.github/workflows/checks.yml` builds C++20 and runs the full
-  CTest natively with GCC 13, Clang 18, MSVC and Apple clang on every pull request and every push to
-  `main`; `.github/workflows/nightly-fuzz.yml` fuzzes the ten libFuzzer targets of the C++20 build
-  when started by hand (`tools/fuzz_hosted.sh`, Clang 18, ASan+UBSan). Merges and releases are still
-  decided by `tools/local_validate.sh` and the pre-release fuzz round; the older workflow files stay
-  disabled.
-- Tests: a cross-version corpus ([tests/compat](tests/compat/README.md)). 2.0.0, 2.1.0 and 2.1.1 each
-  wrote one, frozen in `tests/compat/corpus`: whole wires in every send form, image delta streams of
-  every baseline kind and a late joiner's key delta, shared deltas, and an add-only family's wires,
-  deltas, shared deltas and handshake. `test_compat_corpus` reads them all through every receive tier;
-  `tools/compat_corpus.sh` (the `compat` step of `tools/local_validate.sh`, in the quick, pr, daily and
-  release tiers) also builds each release and has it read what the others and the working tree write.
-  Every release reads every other's corpus with the same content, deltas and shared deltas included,
-  so the 2.1.0 entry no longer asks to upgrade both ends of a delta or shared-delta link together. A
-  release PR freezes its own corpus (RELEASING.md section 4).
-- `demo/gameserver`: a `soak` run longer than 4 hours no longer fails when its bots resume sessions:
-  `gs_bot` signed login tickets for 4 hours, and a resume sends the ticket again. They now outlive the
-  run. `GS_SOAK_BOTS` sets the number of bots, `GS_SOAK_FAULTS` the kinds of faults.
+- Writes that failed with room to spare, on a received message or on any buffer that proxies grew to
+  exactly what they needed (the default `create(bytes)`). Such a buffer has no spare byte, so an operation
+  has only the room it asks for, and some asked for too little. `test_received_mutation`,
+  `test_received_fuzz [steps] [first seed]`.
+  - Through proxies, `XMap::try_emplace` / `operator[]` of a new key before the last one, `insert_or_assign`,
+    `XSet::insert` and `XVector::insert` before the end could fail with `out_of_storage` far below the maximum
+    when the container was full (at 4 or 8 entries, for example) and its elements are records with strings
+    or containers. With growth policy Automatic it did not happen.
+  - `XVector::insert(i, value)` through a proxy ended the program (`std::terminate`) when the element type
+    has strings or containers and the value was not empty.
+  - A value already in a full `XSet`, or an assignment to an existing key of an `XMap`, no longer asks
+    for room, so it works at the maximum too.
+  - The first `save_compact` (or `save_verified` with an explicit emission) after such a write could fail
+    with `invalid_state` ("arena owner lookup failed") when it had to recompute the free blocks and
+    a movable slot moved for it; sending again worked.
+  - Without exceptions, 17 kinds of container writes inside `edit()` could abort the program when the
+    storage was full, or keep half an element after a recorded failure: insertions before the end,
+    `insert_or_assign` on an existing key, `assign`, `resize` and copies of elements with strings or
+    containers. They now have no effect and record the failure, as documented. Reading an existing key
+    with `operator[]` or `try_emplace` in a full map no longer fails.
+- A buffer could become impossible to send after one small free. When no freed block was large enough
+  for the free directory and the storage had no room past the used bytes, the free state became
+  incomplete, and the next `save_verified` or `save_delta` failed with `capacity_exceeded` ("no room for the
+  free directory"). The send now makes room for the directory first, as a proxy's growth would (in
+  place, or a movable slot moves). Two cases still refuse: a buffer at its maximum, until a free block of
+  24 bytes or more can hold the directory, and a save inside a `read()` scope, where a movable slot
+  cannot move, at any size. The content is intact; save after the scope returns, or save a `clone()` made
+  inside it (USER_GUIDE section 3.6). `test_free_directory_room`.
+- `reset()` threw `XBadAlloc` ("arena allocation failed"; without exceptions: the fatal handler) on a
+  buffer whose last reload, or key delta, had failed, unless its growth policy was Automatic or
+  Relocating. It now makes room for the root in the storage it kept, for every growth policy. Reloading
+  such a buffer always worked. `test_reset_after_failed_reload`.
+- `clone_into` could write zeros past its destination's accessible pages and crash, on address-stable
+  storage after `reset()` of a larger content, a reload of an image up to 4 KiB smaller, `shrink_to_fit()`
+  and `reclaim_tail_pages()`. It now stops at the logical length; growth clears the rest. `test_clone`.
+- 32-bit hosts, 2.1.0 and 2.1.1: `view_fixed_batch` computed the size of a batch in `size_t`, so a
+  received count such as 0x10000001 of 16-byte records wrapped to the size of a short batch: a 24-byte
+  message was accepted with 268,435,457 records, and reading them left the message. `place_fixed_batch`
+  accepted such a count the same way. The size is now computed in 64 bits (`fixed_batch_bytes`). 64-bit
+  hosts were not affected and run the same code. `test_fixed_message`.
+- Two threads making the first proxy (`root()`, `ref<T>()`) of one buffer at the same time could each
+  create a control block; one proxy then stayed valid after the buffer was destroyed and read and wrote
+  released memory. The block is now published with a compare-and-swap, and both threads use the same one.
+  This is still outside the one-thread-per-buffer rule (USER_GUIDE 3.6). The fast path reads the block
+  pointer with acquire order: the same instruction on x86-64, `add` + `ldar` instead of `ldr` on AArch64.
+- `demo/gameserver`: a `soak` run longer than 4 hours no longer fails when its bots resume sessions.
+  `GS_SOAK_BOTS` sets the number of bots, `GS_SOAK_FAULTS` the kinds of faults.
+
+Docs, tests and checks (no library change):
+
+- USER_GUIDE: section 4 recommends `XBUFFER_SCRUB_PADDING`, `XBUFFER_SCRUB_POPPED` and `XBUFFER_SCRUB_ERASED`
+  for programs that send to clients (the defaults do not change), section 3.6 says how several threads can
+  read one state that no longer changes (a shared `XView`), and section 5 why `std::sort` and `std::swap` do
+  not work on records with strings or containers and what to do instead.
+  BUILD_AND_PLATFORMS "32-bit hosts" has a vcpkg custom triplet for i386 System V.
+- A cross-version corpus ([tests/compat](tests/compat/README.md)): each release's whole wires, deltas,
+  shared deltas, add-only family messages, handshake and, since 2.2.0, fixed-size messages are frozen in
+  `tests/compat/corpus`. `test_compat_corpus` reads them all through every receive tier, and the `compat`
+  step of `tools/local_validate.sh` builds each release and has it read what the others write. All of
+  them read each other with the same content, so the 2.1.0 entry no longer asks to upgrade both ends of a
+  delta or shared-delta link together.
+- `.github/workflows/checks.yml` builds C++20 and runs the full CTest with GCC 13, Clang 18, MSVC and Apple
+  clang on every pull request and every push to `main`.
+- Receive code is fuzzed when it changes, ten minutes per target (`tools/fuzz_hosted.sh`, or
+  `.github/workflows/nightly-fuzz.yml` started by hand). It replaces the round over every target before each
+  release (RELEASING.md section 3.1).
 
 ## 2.1.1: packaging fixes, a single header and a page on choosing XBuffer
 

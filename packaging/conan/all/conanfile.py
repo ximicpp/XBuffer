@@ -19,7 +19,7 @@ class XBufferConan(ConanFile):
     license = "MIT"
     url = "https://github.com/conan-io/conan-center-index"
     homepage = "https://github.com/ximicpp/XBuffer"
-    topics = ("serialization", "zero-copy", "relocatable", "networking", "header-only")
+    topics = ("serialization", "relocatable", "networking", "game-server", "header-only")
     package_type = "header-library"
     settings = "os", "arch", "compiler", "build_type"
     no_copy_source = True
@@ -58,6 +58,16 @@ class XBufferConan(ConanFile):
             raise ConanInvalidConfiguration(f"{self.ref} supports little-endian hosts only")
         if str(self.settings.os) in ("Emscripten", "baremetal"):
             raise ConanInvalidConfiguration(f"{self.ref} needs a host with virtual memory")
+        if str(self.settings.os) == "FreeBSD" and Version(self.version) < "2.2.0":
+            # The storage layer has the BSD paths since 2.2.0.
+            raise ConanInvalidConfiguration(f"{self.ref} does not support FreeBSD; use 2.2.0 or newer")
+        if str(self.settings.os) == "OpenBSD":
+            # OpenBSD builds since 2.2.0, but its tests have not run there.
+            raise ConanInvalidConfiguration(f"{self.ref} is not tested on OpenBSD")
+        if str(self.settings.arch) == "x86" and str(self.settings.os) in ("Linux", "Android"):
+            # The i386 System V ABI aligns 8-byte scalars to 4; the layout needs 8, which takes
+            # -malign-double -msse2 -mfpmath=sse in every translation unit of the program.
+            raise ConanInvalidConfiguration(f"{self.ref} does not support x86 {self.settings.os} without -malign-double")
 
     def source(self):
         get(self, **self.conan_data["sources"][self.version], strip_root=True)

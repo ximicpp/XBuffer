@@ -12,7 +12,8 @@ installs `contrib/portable/xbuffer_portable.hpp` as `include/xbuffer_portable.hp
 ([contrib/portable](../contrib/portable/README.md)). It changes nothing on a little-endian triplet; a
 big-endian triplet needs it (without it the port stops at the library's endianness check). The port
 leaves out x86 Linux and x86 Android, whose stock triplets lack `-malign-double`; a custom triplet
-with the flags is in [BUILD_AND_PLATFORMS.md](../docs/BUILD_AND_PLATFORMS.md#32-bit-hosts).
+with the flags is in [BUILD_AND_PLATFORMS.md](../docs/BUILD_AND_PLATFORMS.md#32-bit-hosts). It also
+leaves out OpenBSD, where the library is compiled but its tests have not run; FreeBSD is in since 2.2.0.
 
 | Directory | What | Registry it is written for |
 | --- | --- | --- |

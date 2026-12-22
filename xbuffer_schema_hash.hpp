@@ -636,9 +636,8 @@ namespace xbuffer {
         // Wire header of an image of `used` bytes with T's fingerprint and
         // the given free state; the writer sets extent_count. Sizes fit:
         // used_bytes <= MAX_PAYLOAD < 2 GiB.
-        template <typename T>
-        constexpr XWireHeader make_wire_header(std::uint64_t used, std::uint32_t free_dir = 0,
-                                               std::uint32_t free_bytes = 0) noexcept {
+        constexpr XWireHeader make_wire_header_of(std::uint64_t used, std::uint32_t free_dir, std::uint32_t free_bytes,
+                                                  std::uint64_t schema_hash, std::uint64_t root_type_id) noexcept {
             XWireHeader header{};
             header.magic = XWIRE_MAGIC;
             header.header_bytes = static_cast<std::uint32_t>(sizeof(XWireHeader));
@@ -646,9 +645,14 @@ namespace xbuffer {
             header.extent_count = 0;
             header.free_dir = free_dir;
             header.free_bytes = free_bytes;
-            header.schema_hash = wire_schema_hash<T>();
-            header.root_type_id = wire_root_type_id<T>();
+            header.schema_hash = schema_hash;
+            header.root_type_id = root_type_id;
             return header;
+        }
+        template <typename T>
+        constexpr XWireHeader make_wire_header(std::uint64_t used, std::uint32_t free_dir = 0,
+                                               std::uint32_t free_bytes = 0) noexcept {
+            return make_wire_header_of(used, free_dir, free_bytes, wire_schema_hash<T>(), wire_root_type_id<T>());
         }
 
     } // namespace detail (reflection)

@@ -4,20 +4,29 @@
 here as evidence; published speed numbers are in [PERFORMANCE.md](PERFORMANCE.md).
 
 **Merge rules**: all verdicts happen in the cloud. Class S and class L PRs pass the GCC 16 and P2996 Ir
-gates before merging (section 3), then `tools/local_validate.sh` runs on the merge result; class L also
-attaches a cache-sim comparison (section 5a, warning only). Mac batches only review after merges and
-releases and never block a merge. Where the text below says "run Mac L2 before merging", attach the
+gates before merging (section 3), as part of the merge evidence below; class L also attaches a cache-sim
+comparison (section 5a, warning only). Mac batches only review after merges and releases and never block a
+merge. Where the text below says "run Mac L2 before merging", attach the
 function diff table and the cache-sim comparison instead.
 
-**Tiered validation**: `tools/local_validate.sh` runs the PR tier by default
-(`--tier pr`); the merge evidence is every step of that tier passing, with the two Ir gates judged per
-section 3:
+**Merge evidence** (since 2026-12-22): each check runs once, on the merge result.
 
-| Tier | Used for | Steps |
+- PRs that change the library: the GitHub checks (`checks.yml`: the full C++20 CTest with GCC 13,
+  Clang 18, MSVC and Apple clang), and one local run of
+  `tools/local_validate.sh --steps "meta asan ir p2996-ir asm compat"`, with the two Ir gates judged per
+  section 3.
+- PRs that do not touch the library: the GitHub checks (they do not run when only Markdown files change),
+  and `--steps meta`.
+- After a fix only the steps it affects run again. Everything else runs once per release, on the candidate
+  ([RELEASING.md](RELEASING.md) section 3).
+
+The tiers of `tools/local_validate.sh` are named sets of steps. None of them is a condition for a merge:
+
+| Tier | Covers | Steps |
 | --- | --- | --- |
-| `pr` (default) | PRs that change the library (class S and L, and class 0 PRs that change library sources) | meta, gcc, asan, fuzz, diff, smoke, ir, p2996, p2996-ir, asm, compat (the cross-version corpus, [tests/compat](../tests/compat/README.md)), plus diff-c++20 and one C++20 client column (client-c++20, MSVC first) |
-| `quick` | PRs that do not touch the library (only bench/, tools/, tests/, docs/) | meta, gcc, smoke, p2996, compat; refuses to run when top-level sources, CMakeLists.txt or cmake/ differ from the base |
-| `daily` | Once a day, on the latest commit of `main` | tsan, compat, demo (the map state demo end to end), gameserver (the game server demo: unit tests, end-to-end run and fault scenarios, with Redis), the whole C++20/C++23 matrix, all client columns, wire-matrix (the parts the `pr` tier leaves out) |
+| `pr` (default) | A library change checked on one machine, with no GitHub checks | meta, gcc, asan, fuzz, diff, smoke, ir, p2996, p2996-ir, asm, compat (the cross-version corpus, [tests/compat](../tests/compat/README.md)), plus diff-c++20 and one C++20 client column (client-c++20, MSVC first) |
+| `quick` | The same for a change outside the library (only bench/, tools/, tests/, docs/) | meta, gcc, smoke, p2996, compat; refuses to run when top-level sources, CMakeLists.txt or cmake/ differ from the base |
+| `daily` | Not scheduled: it ran every day on `main` until 2026-12-22, and its steps now run once on the release candidate | tsan, compat, demo (the map state demo end to end), gameserver (the game server demo: unit tests, end-to-end run and fault scenarios, with Redis), the whole C++20/C++23 matrix, all client columns, wire-matrix (the parts the `pr` tier leaves out) |
 | `release` (= `--release`) | Release candidates | All steps |
 
 The `meta` step, first in every tier but `daily`, needs no compiler and no submodules: reflection only
@@ -28,15 +37,16 @@ Markdown file resolves inside the archive), so a PR that would break `prepare_re
 fails before the release.
 
 **Stacked PRs**: in a chain of dependent PRs (each one based on the one below
-it), only the top PR runs the full `pr` tier, against `main` (on the merge result, as for any PR); that run
-covers the whole chain. Every PR of the chain, the top included, also runs
+it), only the top PR runs the merge evidence above, against `main` (on the merge result, as for any PR);
+that run covers the whole chain. Every PR of the chain, the top included, also runs
 `tools/local_validate.sh --steps "ir p2996-ir asm" --base <its parent>` (the PR below it, or `main` for the
 lowest), so each PR keeps its own Ir verdict and class. Once all of them pass, merge from the bottom up. When
-a PR of the chain changes, rerun these steps for every PR whose head or base changed, and the top's full tier.
+a PR of the chain changes, rerun these steps for every PR whose head or base changed, and what the change
+affects of the top's run.
 
-Failures found by `daily` get a fix PR the same day, and nothing is released until they are fixed.
-On GitHub only `checks.yml` runs (build and CTest, no perf gate); `perf-gate.yml` is kept but disabled,
-and the gate runs through the local validation script (section 6).
+A failure on the release candidate gets a fix PR first, and nothing is released until it is fixed.
+On GitHub only `checks.yml` runs by itself (build and CTest, no perf gate); `perf-gate.yml` is kept but
+disabled, and the gate runs through the local validation script (section 6).
 
 ## 1. What it does
 
@@ -360,6 +370,9 @@ difference fails. Standalone: `asm_equal.py run --base REV --head REV --compiler
   a placement change can then be falsely reported as a difference, and differing such constants on the
   two sides can be missed. P2996 builds are position-independent and all addresses go through
   rip-relative addressing, so they do not have this problem.
+- Code size: the same step runs `tools/perf_gate/type_size.py`, which compiles one small file with one
+  and with three message types and fails when the code of a further type is more than 10% above the size
+  recorded in the script. Code that does not depend on the type belongs in functions compiled once.
 - Self-test: `tools/perf_gate/test_asm_equal.py [--cxx ...]` verifies with small programs that a rename
   is judged identical, moving addresses is judged "same instructions, different placement", and adding a
   function or changing a constant is judged different and located to the changed function.

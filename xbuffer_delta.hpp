@@ -4823,7 +4823,7 @@ namespace xbuffer {
         XBufferCore::WholeImage whole(*this);
         XBUFFER_VTRY(whole.status());
         if (this->incomplete_in_scope()) [[unlikely]]
-            XBUFFER_VTRY(detail::VerifiedPathsAccess::complete_in_scope_v<T>(*this, whole));
+            XBUFFER_VTRY(detail::VerifiedPathsAccess::complete_in_scope_v(*this, whole, detail::root_type_ops<T>));
         T* root_ptr;
         if (this->template root_is<T>()) [[likely]] {
             // The root key is T's: the checks below hold (root<T>()).
@@ -4847,7 +4847,7 @@ namespace xbuffer {
         XBufferCore::WholeImage whole(*this);
         XBUFFER_VREQUIRE(whole.status());
         if (this->incomplete_in_scope()) [[unlikely]]
-            XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::complete_in_scope_v<T>(*this, whole));
+            XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::complete_in_scope_v(*this, whole, detail::root_type_ops<T>));
         T* root_ptr;
         if (this->template root_is<T>()) [[likely]] {
             // The root key is T's: the checks below hold (root<T>()).
