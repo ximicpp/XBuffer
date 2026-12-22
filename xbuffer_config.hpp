@@ -325,6 +325,23 @@
 #    define XBUFFER_MOVE_OWNERSHIP_CHECKS 1
 #  endif
 #endif
+// One thread per buffer (USER_GUIDE 3.6). Off by default in every build, NDEBUG or not; turn it on in
+// every unit of a debug or test build:
+//   XBUFFER_THREAD_CHECK          an operation that keeps a buffer in use while it runs (an edit(),
+//                                 read() or build() scope, a proxy batch, a proxy write that allocates,
+//                                 save_delta_into, apply_delta_verified, touch) marks the buffer with its
+//                                 thread; another thread that starts one of these, makes a proxy (root(),
+//                                 ref()), saves, clones, moves or destroys the buffer meanwhile stops the
+//                                 program (the fatal handler with XErrc::borrowed, then abort). The same
+//                                 thread may nest them. With none running, another thread may take the
+//                                 buffer over. It adds a member to every buffer, so it is part of the
+//                                 configuration check below. It does not follow NDEBUG: in a program that
+//                                 links units built with and without NDEBUG, the start and the end of one
+//                                 operation could run function bodies of different settings and leave a
+//                                 stale mark, which would stop the program for nothing.
+#if !defined(XBUFFER_THREAD_CHECK)
+#  define XBUFFER_THREAD_CHECK 0
+#endif
 // XReceiver: every admit runs the full check instead (a sender bug is then
 // rejected rather than used). Also on under AddressSanitizer or ThreadSanitizer.
 #ifndef XBUFFER_FORCE_FULL_CHECK
@@ -461,6 +478,7 @@ inline constexpr bool scrub_reset = XBUFFER_SCRUB_RESET != 0;
 inline constexpr bool pin_quarantine = XBUFFER_PIN_QUARANTINE != 0;
 inline constexpr bool save_self_check = XBUFFER_SAVE_SELF_CHECK != 0;
 inline constexpr bool check_sorted = XBUFFER_CHECK_SORTED != 0;
+inline constexpr bool thread_check = XBUFFER_THREAD_CHECK != 0;
 } // namespace xbuffer::detail
 
 // ---- Configuration check ------------------------------------------------------
@@ -486,6 +504,7 @@ inline constexpr bool check_sorted = XBUFFER_CHECK_SORTED != 0;
 // No data path changes. The check is per linked image: a shared library may have its own configuration if
 // no XBuffer object crosses its boundary. NDEBUG-only checks (CHECK_SORTED, SYNC_CHECKS,
 // MOVE_OWNERSHIP_CHECKS, FORCE_FULL_CHECK) are not part of it, so debug and release units may link.
+// XBUFFER_THREAD_CHECK is (it adds a member to every buffer); it is 0 unless set, so this still holds.
 // -DXBUFFER_NO_CONFIG_CHECK=1 leaves it out (GCC on MinGW and Cygwin always does).
 #define XBUFFER_DETAIL_STR2(...) #__VA_ARGS__
 #define XBUFFER_DETAIL_STR(x) XBUFFER_DETAIL_STR2(x)
@@ -501,7 +520,7 @@ inline constexpr bool check_sorted = XBUFFER_CHECK_SORTED != 0;
     XBUFFER_PIN_QUARANTINE != 0, XBUFFER_SAVE_SELF_CHECK != 0, XBUFFER_SCRUB_RESET != 0,     \
     XBUFFER_CHECK_UPLINK != 0, XBUFFER_USE_PMR != 0, XBUFFER_NO_EXCEPTIONS != 0,             \
     XBUFFER_THREAD_CACHES != 0, XBUFFER_SLOT_MAX_BYTES, XBUFFER_RELOCATE_STEP_BYTES,         \
-    XBUFFER_SLOT_RETAIN_BYTES, XBUFFER_RETIRE_DISCARD_BYTES,                                 \
+    XBUFFER_SLOT_RETAIN_BYTES, XBUFFER_RETIRE_DISCARD_BYTES, XBUFFER_THREAD_CHECK != 0,      \
     XBUFFER_VERSION_MAJOR, XBUFFER_VERSION_MINOR, XBUFFER_VERSION_PATCH,                    \
     XBUFFER_DETAIL_VERSION_PRERELEASE_CODE
 #if !XBUFFER_NO_CONFIG_CHECK
@@ -520,6 +539,7 @@ inline constexpr bool check_sorted = XBUFFER_CHECK_SORTED != 0;
 #    pragma detect_mismatch("XBUFFER_RELOCATE_STEP_BYTES", XBUFFER_DETAIL_STR(XBUFFER_RELOCATE_STEP_BYTES))
 #    pragma detect_mismatch("XBUFFER_SLOT_RETAIN_BYTES", XBUFFER_DETAIL_STR(XBUFFER_SLOT_RETAIN_BYTES))
 #    pragma detect_mismatch("XBUFFER_RETIRE_DISCARD_BYTES", XBUFFER_DETAIL_STR(XBUFFER_RETIRE_DISCARD_BYTES))
+#    pragma detect_mismatch("XBUFFER_THREAD_CHECK", XBUFFER_DETAIL_STR(XBUFFER_THREAD_CHECK))
 #    pragma detect_mismatch("XBUFFER_VERSION", XBUFFER_VERSION_STRING)
 #  elif defined(__APPLE__) && (defined(__GNUC__) || defined(__clang__))
 #    include <cstdio>

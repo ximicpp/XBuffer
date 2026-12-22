@@ -5,6 +5,21 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Fix: two threads making the first proxy (`root()`, `ref<T>()`) of one buffer at the same time
+  could each create a control block; one proxy then stayed valid after the buffer was destroyed and
+  read and wrote released memory (238 of 300 rounds in a probe). The block is now published with a
+  compare-and-swap: the losing thread returns its block to the pool and uses the winner's (0 of 1000
+  rounds). This is still outside the one-thread-per-buffer rule (USER_GUIDE 3.6). The fast path
+  reads the block pointer with acquire order: the same instruction on x86-64, `add` + `ldar` instead of
+  `ldr` on AArch64.
+- Debug check `XBUFFER_THREAD_CHECK` (default 0 in every build; turn it on in every unit of debug
+  and test builds). A second thread that uses a buffer while another thread is inside an `edit()`,
+  `read()` or `build()` scope, a proxy batch, an allocating proxy write, `save_delta_into`,
+  `apply_delta_verified` or `touch()` on it stops the program with `XErrc::borrowed` and a message.
+  Same-thread nesting and hand-overs between operations pass; non-allocating proxy reads and writes
+  are left to ThreadSanitizer. The switch is part of the configuration check (it adds a member to
+  every buffer); with it off, the layout is the same and the checks compile to nothing. The Debug tests
+  turn it on. `test_thread_check`, `test_thread_check_on`, `config_check_thread_fail`.
 - Fix: a buffer could become impossible to send after one small free. A freed block is recorded in
   the free directory, a block of the payload; when no freed block was large enough to hold it and
   the storage had no room past the used bytes (a buffer that proxies grew to exactly what they needed,
