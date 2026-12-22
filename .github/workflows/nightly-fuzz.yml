@@ -1,30 +1,29 @@
-name: Nightly fuzz
+name: Fuzz on hosted runners
 
-# libFuzzer over the receive paths every night, on GitHub's standard hosted
-# runners: the C++20 field-list build with Clang 18 and ASan+UBSan, one job
-# per target (tools/fuzz_hosted.sh). Each target keeps its corpus in the
-# Actions cache from one night to the next. A job fails when it has a finding;
-# the inputs are in its `fuzz-<target>` artifact.
+# libFuzzer over the receive paths, on GitHub's standard hosted runners: the
+# C++20 field-list build with Clang 18 and ASan+UBSan, one job per target
+# (tools/fuzz_hosted.sh). Started by hand after a change to receive code; the
+# nightly schedule stopped on 2026-12-22 (seven runs of one hour per target,
+# no findings). Each target keeps its corpus in the Actions cache between runs
+# until GitHub evicts it; a run without one starts from the seeds. A job fails
+# when it has a finding; the inputs are in its `fuzz-<target>` artifact.
 #
 # The release round is tools/fuzz_prerelease.sh (docs/RELEASING.md): it also
 # fuzzes the C++26 reflection build and runs the GCC 16 differential, which
 # these runners cannot.
 #
-#   schedule      3600 s per target
-#   manual        workflow_dispatch with `seconds`
+#   manual        workflow_dispatch with `seconds` (default 600 per target)
 #   pull request  120 s per target, only when a pull request changes this
 #                 file, tools/fuzz_hosted.sh or tests/fuzz; reads the cached
 #                 corpus and does not write it back
 
 on:
-  schedule:
-    - cron: '23 19 * * *'   # 03:23 in Beijing
   workflow_dispatch:
     inputs:
       seconds:
         description: 'Seconds per target'
         required: false
-        default: '3600'
+        default: '600'
   pull_request:
     branches: [ main ]
     paths:
@@ -59,7 +58,7 @@ jobs:
           - inplace_receive
           - delta_wire_path
     env:
-      FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && '120' || inputs.seconds || '3600' }}
+      FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && '120' || inputs.seconds || '600' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

@@ -79,8 +79,9 @@ of this file and in the pull requests.
 - Checks on GitHub (no library change): `.github/workflows/checks.yml` builds C++20 and runs the full
   CTest natively with GCC 13, Clang 18, MSVC and Apple clang on every pull request and every push to
   `main`; `.github/workflows/nightly-fuzz.yml` fuzzes the ten libFuzzer targets of the C++20 build
-  every night (`tools/fuzz_hosted.sh`, Clang 18, ASan+UBSan). Merges and releases are still decided by
-  `tools/local_validate.sh` and the pre-release fuzz round; the older workflow files stay disabled.
+  when started by hand (`tools/fuzz_hosted.sh`, Clang 18, ASan+UBSan). Merges and releases are still
+  decided by `tools/local_validate.sh` and the pre-release fuzz round; the older workflow files stay
+  disabled.
 - Tests: a cross-version corpus ([tests/compat](tests/compat/README.md)). 2.0.0, 2.1.0 and 2.1.1 each
   wrote one, frozen in `tests/compat/corpus`: whole wires in every send form, image delta streams of
   every baseline kind and a late joiner's key delta, shared deltas, and an add-only family's wires,
