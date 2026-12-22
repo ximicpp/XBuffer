@@ -573,11 +573,26 @@ namespace xbuffer {
         }
         // The borrow checks (XBorrowedWire): `what` changes the buffer, or a
         // scope or a borrow ends, against borrow_wire()'s rule.
-        [[noreturn]] XBUFFER_DETAIL_COLD inline void borrow_check_failed(const char* what, const char* problem) noexcept {
-            const std::string message = std::string("XBUFFER_USE_CHECK: ") + what + problem +
-                " (borrow_wire(), USER_GUIDE 4.6)";
+        [[noreturn]] XBUFFER_DETAIL_COLD inline void borrow_check_failed(
+            const char* what, const char* problem, const char* rule = " (borrow_wire(), USER_GUIDE 4.6)") noexcept {
+            const std::string message = std::string("XBUFFER_USE_CHECK: ") + what + problem + rule;
             fatal(XErrc::borrowed, message.c_str());
         }
+        struct ThreadGate;
+        // A read() through a const buffer, listed by its thread. Any number of
+        // threads may be in one; nothing may change the buffer meanwhile.
+        struct ReadHold {
+            const ThreadGate& gate;
+            ReadHold* const outer;
+            static ReadHold*& top() noexcept {
+                static thread_local ReadHold* innermost = nullptr;
+                return innermost;
+            }
+            explicit ReadHold(const ThreadGate& g) noexcept;
+            ~ReadHold();
+            ReadHold(const ReadHold&) = delete;
+            ReadHold& operator=(const ReadHold&) = delete;
+        };
         struct ThreadGate {
             // A claim whose end may outlive the buffer object: a proxy batch
             // follows the content when its f moves the buffer elsewhere, and
@@ -602,6 +617,7 @@ namespace xbuffer {
 
             std::atomic<std::uintptr_t> holder{0};
             std::uint32_t depth = 0;
+            mutable std::atomic<std::uint32_t> readers{0};  // the open ReadHolds, of all threads
             // The XBorrowedWire objects of this buffer (BorrowHold). They stay
             // with the object: moving the content away is refused while it
             // is not zero.
@@ -616,11 +632,12 @@ namespace xbuffer {
             ThreadGate(const ThreadGate&) noexcept {}
             ThreadGate& operator=(const ThreadGate&) noexcept { return *this; }
 
+            // Sequentially consistent, as in ReadHold: each side makes its own
+            // claim before it looks for the other's, so one of them sees both.
             void enter(const char* what) noexcept {
                 const std::uintptr_t me = thread_token();
                 std::uintptr_t seen = 0;
-                if (!holder.compare_exchange_strong(seen, me, std::memory_order_acquire, std::memory_order_relaxed) &&
-                    seen != me)
+                if ((!holder.compare_exchange_strong(seen, me) && seen != me) || others_read())
                     thread_check_failed(what);
                 ++depth;
             }
@@ -629,11 +646,24 @@ namespace xbuffer {
                 if (--depth == 0) holder.store(0, std::memory_order_release);
             }
             void use(const char* what) const noexcept {
-                const std::uintptr_t seen = holder.load(std::memory_order_relaxed);
+                read(what);
+                if (others_read()) thread_check_failed(what);
+            }
+            // A read() through a const buffer: beside others of its kind only.
+            void read(const char* what) const noexcept {
+                const std::uintptr_t seen = holder.load();
                 if (seen != 0 && seen != thread_token()) thread_check_failed(what);
+            }
+            bool others_read() const noexcept {
+                std::uint32_t own = 0;
+                for (const ReadHold* h = ReadHold::top(); h; h = h->outer) own += &h->gate == this;
+                return readers.load() != own;
             }
             // `what` is about to change the buffer.
             void change(const char* what) const noexcept {
+                if (readers.load() != 0) [[unlikely]]
+                    borrow_check_failed(what, " while a read() through a const XBuffer runs on it; what it reads could "
+                                              "move or go away; do this after it returns", " (USER_GUIDE 3.6)");
                 if (borrows != 0) [[unlikely]]
                     borrow_check_failed(what, " while an XBorrowedWire of the buffer exists; the buffer must not "
                                               "change before every XBorrowedWire of it is destroyed");
@@ -646,6 +676,15 @@ namespace xbuffer {
                                               "before the scope ends");
             }
         };
+        inline ReadHold::ReadHold(const ThreadGate& g) noexcept : gate(g), outer(top()) {
+            top() = this;
+            gate.readers.fetch_add(1);
+            gate.read("a read() through a const XBuffer");
+        }
+        inline ReadHold::~ReadHold() {
+            gate.readers.fetch_sub(1);
+            top() = outer;
+        }
         // What one XBorrowedWire holds in a checked build: its place in the
         // gate's count and the content as it was borrowed. The digest is over
         // the buffer's image also when the wire is a saved copy: the caller's
@@ -710,7 +749,9 @@ namespace xbuffer {
 #if XBUFFER_USE_CHECK
 #  define XBUFFER_DETAIL_THREAD_HOLD(core, what) \
     const ::xbuffer::detail::ThreadHold xbuffer_thread_hold_((core).thread_gate(), what)
+#  define XBUFFER_DETAIL_READ_HOLD(core) const ::xbuffer::detail::ReadHold xbuffer_read_hold_((core).thread_gate())
 #else
+#  define XBUFFER_DETAIL_READ_HOLD(core) static_cast<void>(0)
 #  define XBUFFER_DETAIL_THREAD_HOLD(core, what) static_cast<void>(0)
 #endif
 // The single checks on `core` (XBufferCore::thread_enter, thread_leave,
@@ -2026,7 +2067,7 @@ namespace xbuffer {
         void thread_enter(const char* what) noexcept { thread_gate_.enter(what); }
         void thread_leave() noexcept { thread_gate_.leave(); }
         void thread_use(const char* what) const noexcept { thread_gate_.use(what); }
-        detail::ThreadGate& thread_gate() noexcept { return thread_gate_; }
+        detail::ThreadGate& thread_gate() const noexcept { return thread_gate_; }
         // The borrow checks (XBUFFER_DETAIL_CHANGE, XBUFFER_DETAIL_SCOPE_END)
         // and the hold of an XBorrowedWire of this buffer.
         void borrow_change(const char* what) const noexcept { thread_gate_.change(what); }

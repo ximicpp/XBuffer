@@ -386,6 +386,9 @@ namespace xbuffer {
             return root_checked<T>();
         }
 
+        template<typename T>
+        const T& root() const { return const_cast<XUntypedBuffer*>(this)->template root<T>(); }  // it writes nothing
+
     private:
         // root<T>()'s checked path, out of line so the inlined compare
         // stays a compare and a load: a root read through another type
@@ -758,6 +761,19 @@ namespace xbuffer {
             }
         }
 
+        // read(f) through a const buffer: it writes nothing in the buffer, so
+        // several threads may read one at the same time while none changes it.
+        // Not a pin scope, so f must not change the buffer another way either.
+        template<typename T, typename F>
+        auto read(F&& f) const {
+            using R = std::invoke_result_t<F&, const T&>;
+            static_assert(!proxy_detail::escapes<std::remove_cv_t<R>>::value && !std::is_reference_v<R>,
+                "read(f): f may not return a pointer, reference, string_view or span "
+                "(it would point into the payload after the read)");
+            XBUFFER_DETAIL_READ_HOLD(*this);
+            return static_cast<R>(f(root<T>()));  // also for void
+        }
+
     private:
         // read's scope on a lineage with a block, or nested in another
         // scope: counted on the block (null: not entered).
@@ -768,9 +784,9 @@ namespace xbuffer {
     public:
 
         template<typename T>
-        bool has_root() {
+        bool has_root() const {
             if (this->root_named() && !matches_schema<T>()) return false;
-            return detail::find_root<T>(*this) != nullptr;
+            return detail::find_root<T>(const_cast<XUntypedBuffer&>(*this)) != nullptr;  // it writes nothing
         }
 
         template<typename T>
@@ -2307,11 +2323,18 @@ namespace xbuffer {
         /// (USER_GUIDE 3.4). Prefer root(), or a pin
         /// scope (edit / read), inside which it cannot move.
         T& plain_root() { return XUntypedBuffer::root<T>(); }
+        const T& plain_root() const { return XUntypedBuffer::root<T>(); }
         /// Pin scopes: f gets a plain reference to the root that cannot dangle.
         template <typename F>
         bool edit(F&& f, size_type expected_growth = 0) { return XUntypedBuffer::edit<T>(std::forward<F>(f), expected_growth); }
         template <typename F>
         decltype(auto) read(F&& f) { return XUntypedBuffer::read<T>(std::forward<F>(f)); }
+        /// read(f) and plain_root() through a const buffer write nothing in
+        /// it: several threads may read one buffer this way at the same time
+        /// while none changes it (std::as_const(buf).read(f)). Nothing pins the
+        /// content, so f must not change the buffer either.
+        template <typename F>
+        auto read(F&& f) const { return XUntypedBuffer::read<T>(std::forward<F>(f)); }
         /// Proxy transaction: f(XRef<T> root) -> void or bool; its proxy
         /// writes all stay or are all rolled back (see XUntypedBuffer).
         template <typename F>
@@ -2323,7 +2346,7 @@ namespace xbuffer {
             return XUntypedBuffer::ref<T>();
         }
         /// Returns true if a root object exists.
-        bool has_root() { return XUntypedBuffer::has_root<T>(); }
+        bool has_root() const { return XUntypedBuffer::has_root<T>(); }
 
         // ---- Errors -------------------------------------------------------
         using XUntypedBuffer::ok;
