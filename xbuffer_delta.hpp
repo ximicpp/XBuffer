@@ -3661,7 +3661,7 @@ namespace xbuffer {
             // first false.
             template <typename VectorFn, typename HeadFn, typename BoolFn>
             static bool for_each_checked_write(const Parsed& parsed, const DeltaCheckBits* bits, VectorFn&& on_vector,
-                                               HeadFn&& on_head, BoolFn&& on_bool) noexcept {
+                                               HeadFn&& on_head, BoolFn&& on_bool) {
                 std::size_t last_head = 0;
                 for (std::size_t k = 0; k < parsed.block_count; ++k) {
                     const DeltaBlockRef& r = parsed.blocks[k];
@@ -3962,7 +3962,9 @@ namespace xbuffer {
                         [&](std::size_t offset) { return static_cast<unsigned char>(base[offset]) <= 1u; });
                     if (!held) return false;
                     if (c.moves_.empty() && !structural) return true;
-                    // Room for the map after the commit, which cannot fail.
+                    if (!cover(c, base, used, old_used)) return false;
+                    // Room for the map after the commit, which cannot fail
+                    // (after cover, which adds the nodes of new elements).
                     std::size_t nodes = c.nodes_.size();
                     for (const DeltaMove& mv : c.moves_) nodes += mv.node == DeltaMove::new_node;
                     reserve_room(c.nodes_, nodes);
@@ -3973,7 +3975,7 @@ namespace xbuffer {
                 } XBUFFER_CATCH(const std::bad_alloc&) {
                     return false;
                 }
-                return cover(c, base, used, old_used);
+                return true;
             }
             // The node ranges, from the nodes (after nodes came, went or moved);
             // nodes that are no longer containers are dropped.

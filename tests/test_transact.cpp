@@ -35,13 +35,30 @@
 // touches keep the delta short (touched_only compares the written blocks,
 // a touches delta is no key delta) and a rollback sends nothing; a
 // free-table replacement inside f (whole image saved); removing and replacing
-// records whose containers hold strings and containers themselves.
+// records whose containers hold strings and containers themselves; no memory
+// for the text of a failure (rolled back all the same, the code alone).
 //
 // Built with and without exceptions (test_transact_noexc).
 //
 //   test_transact [steps] [first-seed]     (default 600 steps per storage kind)
+#include <cstdlib>
+#include <new>
 #include <stdexcept>
 #include "proxy_ops.hpp"
+
+#if !XBUFFER_NO_EXCEPTIONS
+static bool g_no_memory = false;
+void* operator new(std::size_t bytes) {
+    if (!g_no_memory)
+        if (void* p = std::malloc(bytes ? bytes : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
+    return g_no_memory ? nullptr : std::malloc(bytes ? bytes : 1);
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+#endif
 
 namespace nested {
 struct Kid {
@@ -386,6 +403,36 @@ void case_failure_inside() {
 }
 
 #if !XBUFFER_NO_EXCEPTIONS
+// No memory for the text of the failure: the transaction ends and rolls back
+// as ever, and the status has the code alone.
+void case_no_memory_for_the_text() {
+    g_op = "no_memory_for_the_text";
+    for (const bool fails : {true, false}) {
+        Buffer b = automatic(24 * 1024);
+        auto r = b.root();
+        REQUIRE(r.ints().push_back(1));
+        const Snapshot before = snap(b);
+        XStatus st = b.transact([&](XRef<Root> root) {
+            root.counter() = 9;
+            if (fails) (void)root.ints().resize(100000);
+            g_no_memory = true;
+            return false;
+        });
+        g_no_memory = false;
+        REQUIRE(!st && st.code() == (fails ? XErrc::capacity_exceeded : XErrc::aborted) && st.error().message.empty());
+        REQUIRE(b.ok() && rolled_back(b, before) && r.counter().get() == 0);
+        st = b.transact([](XRef<Root> root) { root.counter() = 5; });
+        REQUIRE(st && r.counter().get() == 5);
+    }
+    // Refused before f.
+    Buffer b = automatic(24 * 1024);
+    (void)b.root().ints().resize(100000);
+    g_no_memory = true;
+    const XStatus st = b.transact([](XRef<Root>) {});
+    g_no_memory = false;
+    REQUIRE(!st && st.code() == XErrc::capacity_exceeded && st.error().message.empty());
+}
+
 void case_throw() {
     g_op = "throw";
     Buffer b = automatic(std::size_t(1) << 22);
@@ -930,6 +977,7 @@ int main(int argc, char** argv) {
     case_commit_abort();
     case_failure_inside();
 #if !XBUFFER_NO_EXCEPTIONS
+    case_no_memory_for_the_text();
     case_throw();
 #endif
     case_refused_before();
