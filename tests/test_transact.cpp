@@ -733,9 +733,10 @@ int main(int argc, char** argv) {
         ++g_failures;
     }
     std::printf("test_transact: %zu steps: %zu commits (%zu operations compared with a clone), %zu aborts, %zu failed inside, "
-                "%zu thrown; %zu relayouts, %zu moves (%zu refits of a twin), %zu free tables replaced; deltas: %zu touched_only comparing %llu of %llu bytes%s\n",
+                "%zu thrown; %zu relayouts, %zu moves (%zu refits of a twin), %zu free tables replaced; deltas: %zu touched_only comparing %llu of %llu bytes; "
+                "%zu relayouts for a lost free table%s\n",
                 tx.steps, tx.commits, tx.compared, tx.aborts, tx.failed, tx.thrown, tx.relayouts, tx.moves, tx.refits, tx.tables,
                 totals.touched_deltas, (unsigned long long)totals.compared_touched,
-                (unsigned long long)totals.compared_whole, g_failures ? " FAILED" : "");
+                (unsigned long long)totals.compared_whole, totals.table_relayouts, g_failures ? " FAILED" : "");
     return g_failures ? 1 : 0;
 }

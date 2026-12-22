@@ -127,6 +127,49 @@ bool test_proxy_survives_moves() {
     return true;
 }
 
+// A fixed head can skip a second pointer test, but a matching plain
+// version must still be checked on every write, including after reserve.
+bool test_reserved_proxy_writes() {
+    auto b = XBuffer<Root>::create();
+    auto v = b.root().ints();
+    decltype(v) empty;
+    CHECK(!empty.push_back(1) && !empty.emplace_back().valid());
+    CHECK(v.reserve(2048));
+    const auto epoch = b.raw().epoch();
+    const auto used = b.raw().arena()->used_end;
+    auto other = v;
+    for (int i = 0; i < 2048; i += 2) {
+        CHECK(v.push_back(i));
+        CHECK(other.push_back(i + 1));
+    }
+    CHECK(v.size() == 2048 && b.raw().epoch() == epoch && b.raw().arena()->used_end == used);
+    for (int i = 0; i < 2048; ++i) CHECK(v.get(i) == i);
+
+    other.clear();
+    CHECK(v.push_back(7) && other.emplace_back().valid() && v.size() == 2 && v.get(1) == 0);
+    bool wrote = false;
+    const auto st = b.transact([&](XRef<Root>) {
+        wrote = v.push_back(8) && other.emplace_back().valid() && v.size() == 4;
+        return false;
+    });
+    CHECK(wrote && st.code() == XErrc::aborted && b.ok() && v.size() == 2);
+    CHECK(other.push_back(9) && v.get(2) == 9);
+
+    // A nested path still needs resolution when the parent has shrunk.
+    auto players = b.root().players();
+    auto items = players.emplace_back().items();
+    CHECK(items.push_back(3));
+    players.pop_back();
+    CHECK(!items.push_back(4) && b.error() == XErrc::out_of_range);
+    b.clear_error();
+    CHECK(!items.emplace_back().valid() && b.error() == XErrc::out_of_range);
+    b.clear_error();
+    CHECK(other.push_back(10));
+    b.reset();
+    CHECK(!other.push_back(11) && b.root().ints().empty());
+    return true;
+}
+
 bool test_records_and_elements() {
     auto b = make_relocating();
     auto r = b.ref<Root>();
@@ -797,6 +840,7 @@ bool test_bare_edit_scopes() {
 int main() {
     bool ok = true;
     ok = test_proxy_survives_moves() && ok;
+    ok = test_reserved_proxy_writes() && ok;
     ok = test_records_and_elements() && ok;
     ok = test_base_members() && ok;
     ok = test_maps_sets_strings() && ok;

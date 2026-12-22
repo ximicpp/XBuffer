@@ -1,0 +1,4 @@
+tag,cases,more,less,equal,worst_live_pct,total_live_pct,moves_pct,copied_pct,round_steps,hot_steps
+base,4692,0,0,4692,0.0,0.0,0.0,0.0,1150,1282
+less,4692,941,828,2923,-38.43,0.796,2.474,6.206,1197,1282
+more,4692,736,768,3188,-44.09,-0.562,-1.587,-2.608,1136,1282

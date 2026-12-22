@@ -1,0 +1,10 @@
+tag,case,reserves,fallbacks,refinds,hooked
+g11,automatic,0,9,5,0
+g11,reserved,0,0,0,0
+g11,transaction,0,2048,2048,2048
+g12,automatic,0,9,5,0
+g12,reserved,0,0,0,0
+g12,transaction,0,2048,2048,2048
+fewer,automatic,0,9,13,0
+fewer,reserved,0,0,0,0
+fewer,transaction,0,2048,4096,2048
