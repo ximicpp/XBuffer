@@ -20570,6 +20570,10 @@ public:
         assign(std::string_view(value));
         return *this;
     }
+    XBUFFER_DETAIL_INLINE XRef& operator=(const T& value) noexcept {
+        assign(value.view());
+        return *this;
+    }
     template <class P2>
     XRef& operator=(const XRef<T, P2>& other) noexcept {
         // Copy first: the source may be in this buffer, which may move.

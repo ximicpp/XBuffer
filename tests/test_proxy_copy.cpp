@@ -447,6 +447,48 @@ void values() {
     whole(b, "values");
 }
 
+// A string proxy takes a string that lies in a buffer: another one, or its own,
+// which may move while the string is written.
+void strings_of_a_buffer() {
+    Buffer from = Buffer::create();
+    fill(from.root().hero(), 3);
+    from.root().lines().push_back(kLong + "a line");
+    const xo::XString& name = from.plain_root().hero.name;
+    Buffer b = Buffer::create();
+    auto hero = b.root().hero();
+    hero.name() = name;
+    b.root().lines().resize(2);
+    b.root().lines()[0] = name;
+    b.root().lines()[1] = from.plain_root().lines[0];
+    hero.items().emplace_back().name() = name;
+    hero.items().emplace_back();
+    hero.items()[1].name() = from.plain_root().hero.items[1].name;
+    hero.bag()[3].name() = name;
+    hero.bag()[4].name() = from.plain_root().hero.bag.at(3).name;
+    hero.note() = *from.plain_root().hero.note;
+    *hero.note() = *from.plain_root().hero.note;
+    ok(b, "strings of another buffer");
+    const pc::Root& got = b.plain_root();
+    check(got.hero.name == name && got.lines[0] == name && got.lines[1] == from.plain_root().lines[0] &&
+              got.hero.items[0].name == name && got.hero.items[1].name == from.plain_root().hero.items[1].name &&
+              got.hero.bag.at(3).name == name && got.hero.bag.at(4).name == from.plain_root().hero.bag.at(3).name &&
+              *got.hero.note == *from.plain_root().hero.note,
+          "strings of another buffer");
+
+    const std::string text = name;
+    for (int i = 0; i < 400; ++i) {
+        auto line = b.root().lines().emplace_back();  // (moves the buffer: before the reference)
+        line = b.plain_root().hero.name;
+    }
+    ok(b, "a string of the same buffer");
+    check(b.read([&](const pc::Root& r) {
+        std::size_t same = 0;
+        for (const auto& line : r.lines) same += line == text;
+        return same == 401;
+    }), "a string of the same buffer");
+    whole(b, "strings of a buffer");
+}
+
 // ---- writes that have nowhere to go -------------------------------------------------------
 void missing_keys() {
     Buffer b = Buffer::create();
@@ -582,6 +624,7 @@ int main() {
     transactions();
     at_the_maximum();
     values();
+    strings_of_a_buffer();
     missing_keys();
     alternatives();
     no_root();
