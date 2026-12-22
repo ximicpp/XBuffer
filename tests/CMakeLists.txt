@@ -250,11 +250,13 @@ set(REFLECTION_TESTS
     test_received_mutation
     test_received_fuzz
     test_write_arguments
+    test_hash_map
     test_proxy_fuzz
     test_proxy_touch
     test_transact
     test_proxy_limit
     test_error_message
+    test_compact_limit
     test_storage_by_content
     test_ordinary_records
     test_schema_describe
@@ -434,6 +436,7 @@ set(EVOLUTION_TESTS
     test_schema_family_xs  # add-only versions: shared deltas in the first version's numbering (every build)
     test_schema_handshake
     test_schema_snapshot   # a frozen snapshot used by a client (every build)
+    test_schema_fingerprints  # the fingerprint of every kind of field, as 2.1.1 wrote it (every build)
 )
 foreach(test_name ${EVOLUTION_TESTS})
     add_xbuffer_test(${test_name} "reflection;evolution")
@@ -724,11 +727,13 @@ set(NO_EXCEPTIONS_TESTS
     test_received_mutation
     test_received_fuzz
     test_write_arguments
+    test_hash_map
     test_proxy_fuzz
     test_proxy_touch
     test_transact
     test_proxy_limit
     test_error_message
+    test_compact_limit
     test_storage_by_content
     test_engine_macros
     test_xoptional
@@ -792,6 +797,7 @@ set(HARDENED_TESTS
     test_proxy_touch
     test_transact
     test_proxy_limit
+    test_compact_limit
     test_storage_by_content
     test_pin_scope_emit
     test_pin_quarantine

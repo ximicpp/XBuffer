@@ -1494,6 +1494,18 @@ namespace xbuffer::fixed_text {
     template <std::size_t N>
     FixedString(const char (&)[N]) -> FixedString<N - 1>;
 
+    // The parts one after another, each copied once (a + b + c copies a twice).
+    template <std::size_t... N>
+    consteval auto join(const FixedString<N>&... parts) noexcept {
+        FixedString<(N + ... + 0)> result;
+        [[maybe_unused]] std::size_t at = 0;
+        [[maybe_unused]] const auto append = [&](const char* text, std::size_t size) {
+            for (std::size_t i = 0; i < size; ++i) result.value[at++] = text[i];
+        };
+        (append(parts.value, N), ...);
+        return result;
+    }
+
     template <std::size_t N>
     std::ostream& operator<<(std::ostream& os, const FixedString<N>& str) {
         return os << str.value;
@@ -16525,7 +16537,9 @@ namespace xbuffer {
         // Vectors of at least 8 elements (not strings) keep size / slack_div + 1
         // zeroed spare elements, so an editing receiver does not relocate on the
         // first insert. 0: capacity == size, byte-identical to member-by-member
-        // compaction plus save_verified (stored or read-only receivers).
+        // compaction plus save_verified (stored or read-only receivers). A wire
+        // that only the spare elements take past the buffer's maximum_capacity()
+        // is written without them: a receiver with the same maximum takes it.
         std::uint32_t slack_div = 8;
     };
 
@@ -17397,8 +17411,14 @@ namespace xbuffer {
         template <typename T>
         inline constexpr bool is_xkeyvalue_v = is_xkeyvalue<std::remove_cv_t<T>>::value;
 
+        // Built once per type: a record's text holds the text of every type inside it, and
+        // Clang evaluates a consteval call again at every use.
         template <typename T>
-        consteval auto wire_abi_signature();
+        consteval auto compute_wire_abi_signature();
+        template <typename T>
+        inline constexpr auto wire_signature_value = compute_wire_abi_signature<T>();
+        template <typename T>
+        consteval auto wire_abi_signature() { return wire_signature_value<std::remove_cv_t<T>>; }
 
         // Does a set or map key order by plain char? char is signed on x86-64,
         // Apple arm64 and Windows and unsigned on Linux and Android arm64, so
@@ -17507,10 +17527,8 @@ namespace xbuffer {
             static_assert(!member::is_bit_field,
                 "wire_abi_signature() does not support bit-fields in v1");
             using FieldType = typename member::type;
-            return ft::FixedString{"@"} +
-                   ft::to_fixed_string<member::offset>() +
-                   ft::FixedString{":"} +
-                   wire_abi_signature<FieldType>();
+            return ft::join(ft::FixedString{"@"}, ft::to_fixed_string<member::offset>(), ft::FixedString{":"},
+                            wire_abi_signature<FieldType>());
         }
 
         template <typename T, std::size_t Index>
@@ -17524,11 +17542,7 @@ namespace xbuffer {
 
         template <typename T, std::size_t... Is>
         consteval auto wire_record_fields(std::index_sequence<Is...>) {
-            if constexpr (sizeof...(Is) == 0) {
-                return ft::FixedString{""};
-            } else {
-                return (wire_record_field_signature_with_sep<T, Is>() + ...);
-            }
+            return ft::join(wire_record_field_signature_with_sep<T, Is>()...);
         }
 
         template <typename T>
@@ -17552,13 +17566,9 @@ namespace xbuffer {
                 "(no schema name).");
             if constexpr (schema::base_count_v<U> == 0) require_natural_layout<U>();
             constexpr std::size_t field_count = schema::member_count_v<U>;
-            return ft::FixedString{"record[s:"} +
-                   ft::to_fixed_string<sizeof(U)>() +
-                   ft::FixedString{",a:"} +
-                   ft::to_fixed_string<alignof(U)>() +
-                   ft::FixedString{"]{"} +
-                   wire_record_fields<U>(std::make_index_sequence<field_count>{}) +
-                   ft::FixedString{"}"};
+            return ft::join(ft::FixedString{"record[s:"}, ft::to_fixed_string<sizeof(U)>(),
+                            ft::FixedString{",a:"}, ft::to_fixed_string<alignof(U)>(), ft::FixedString{"]{"},
+                            wire_record_fields<U>(std::make_index_sequence<field_count>{}), ft::FixedString{"}"});
         }
 
         // An XVariant's alternatives joined by '|'; reserves are not listed
@@ -17590,7 +17600,7 @@ namespace xbuffer {
         }
 
         template <typename T>
-        consteval auto wire_abi_signature() {
+        consteval auto compute_wire_abi_signature() {
             using U = std::remove_cv_t<T>;
             if constexpr (detail::fixed_size_scalar<U>) {
                 return wire_scalar_signature<U>();
@@ -17690,8 +17700,16 @@ namespace xbuffer {
             }
         }
 
+        // Evaluated once per type, as the signature.
         template <typename T>
-        consteval std::uint64_t wire_schema_hash() {
+        consteval std::uint64_t compute_wire_schema_hash();
+        template <typename T>
+        inline constexpr std::uint64_t schema_hash_value = compute_wire_schema_hash<T>();
+        template <typename T>
+        consteval std::uint64_t wire_schema_hash() { return schema_hash_value<T>; }
+
+        template <typename T>
+        consteval std::uint64_t compute_wire_schema_hash() {
             if constexpr (in_schema_family_v<T>) {
                 // A later version of a family carries the first version's
                 // fingerprint: the same image bytes under one hash.
@@ -17701,10 +17719,8 @@ namespace xbuffer {
                     "schema name (XBUFFER_REGISTER_SCHEMA_NAME), since the fingerprint covers it");
                 return wire_schema_hash<First>();
             } else {
-                constexpr auto sig = wire_abi_signature<T>();
-                std::uint64_t hash = fnv1a(schema_name<T>::value);
-                hash = fnv1a_append(hash, std::string_view(sig));
-                return hash;
+                return fnv1a_append(fnv1a(schema_name<T>::value),
+                                    std::string_view(wire_signature_value<std::remove_cv_t<T>>));
             }
         }
 
@@ -25422,6 +25438,40 @@ namespace detail {
         return sizeof(XWireHeader) + w.cursor;
     }
 
+    // The wire of save_compact, as write_compact_wire: with the slack asked for,
+    // or without it when only the slack takes the payload past `maximum`, the
+    // source buffer's: a receiver with the same maximum would refuse it. (A
+    // composed payload past that maximum without slack too keeps its slack.)
+    template <class T, class... M>
+    XBUFFER_DETAIL_INLINE std::size_t compact_emit(char* out, std::size_t limit, const T& root, std::uint32_t slack_div,
+                                                   const ComposeSet<M...>& set, std::size_t maximum) noexcept {
+        static_assert(sizeof(XWireHeader) == XWIRE_PAYLOAD_BEGIN);   // a wire's size is its used_bytes
+        if (slack_div != 0) {
+            const auto size = write_compact_wire<false>(out, limit, root, slack_div, set);
+            if (size <= maximum) [[likely]] return size;
+            if constexpr (sizeof...(M) != 0)
+                if (measure_composed(root, maximum, 0, set) == 0) return size;
+        }
+        return write_compact_wire<true>(out, limit, root, 0, set);
+    }
+
+    // Payload bytes of that wire, or 0 past the format's limit. slack_div
+    // becomes 0 when the slack is left out.
+    template <class T, class... M>
+    std::size_t compact_measure(const T& root, std::uint32_t& slack_div, const ComposeSet<M...>& set,
+                                std::size_t maximum) noexcept {
+        const auto measure = [&](std::size_t limit, std::uint32_t div) {
+            if constexpr (sizeof...(M) == 0) return measure_compact(root, limit, div);
+            else return measure_composed(root, limit, div, set);
+        };
+        const auto size = measure(XBufferCore::MAX_PAYLOAD, slack_div);
+        if (slack_div == 0 || (size != 0 && size <= maximum)) return size;
+        const auto plain = measure(maximum, 0);
+        if (plain == 0) return size;
+        slack_div = 0;
+        return plain;
+    }
+
 
     template <class Root, std::size_t Member, std::size_t... I>
     consteval bool flat_projection_members(std::index_sequence<I...>) {
@@ -25660,8 +25710,7 @@ namespace detail {
         const ComposeSet<> none{};
         std::size_t written = 0;
         auto emit = [&](char* destination) noexcept {
-            return slack_div == 0 ? write_compact_wire<true>(destination, limit, root, 0, none)
-                                  : write_compact_wire<false>(destination, limit, root, slack_div, none);
+            return compact_emit(destination, limit, root, slack_div, none, source.maximum_capacity());
         };
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
         out.resize_and_overwrite(room, [&](char* destination, std::size_t) noexcept {
@@ -25703,9 +25752,7 @@ namespace detail {
             const T& root = *find_root<T>(core);
             std::size_t written = 0;
             auto emit = [&](char* destination) noexcept {
-                return options.slack_div == 0
-                    ? write_compact_wire<true>(destination, limit, root, 0, none)
-                    : write_compact_wire<false>(destination, limit, root, options.slack_div, none);
+                return compact_emit(destination, limit, root, options.slack_div, none, core.maximum_capacity());
             };
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
             out.resize_and_overwrite(capacity, [&](char* destination, std::size_t) noexcept {
@@ -25728,8 +25775,7 @@ namespace detail {
             if (write(*current, out.capacity()) != 0) return vok();
         }
         if (options.slack_div != 0) {
-            bound = measure_compact(*find_root<T>(*current), (std::numeric_limits<std::uint32_t>::max)(),
-                                    options.slack_div);
+            bound = compact_measure(*find_root<T>(*current), options.slack_div, none, current->maximum_capacity());
             if (bound == 0)
                 XBUFFER_VFAIL(XException, XErrc::capacity_exceeded,
                               "save_compact_into: compact payload exceeds the wire limit");
@@ -25820,15 +25866,13 @@ namespace detail {
                               "save_compact_into: assignment target is not a member subobject of the root "
                               "(an element of a container cannot be a target)");
 
-            constexpr std::size_t kMaxLimit = XBufferCore::MAX_PAYLOAD;
+            const std::size_t maximum = source.maximum_capacity();
             auto write = [&](const T& from, std::size_t capacity) -> std::size_t {
                 const auto limit = compact_wire_limit(capacity);
                 if (limit == 0) return 0;
                 std::size_t written = 0;
                 auto emit = [&](char* destination) noexcept {
-                    return options.slack_div == 0
-                        ? write_compact_wire<true>(destination, limit, from, 0, set)
-                        : write_compact_wire<false>(destination, limit, from, options.slack_div, set);
+                    return compact_emit(destination, limit, from, options.slack_div, set, maximum);
                 };
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
                 out.resize_and_overwrite(capacity, [&](char* destination, std::size_t) noexcept {
@@ -25849,7 +25893,7 @@ namespace detail {
                 // write again against the re-resolved owner. Targets are
                 // addresses in the draft: if the draft moved, they are stale.
                 const auto token = identity(source);
-                const auto bound = measure_composed(*root, kMaxLimit, options.slack_div, set);
+                const auto bound = compact_measure(*root, options.slack_div, set, maximum);
                 if (bound == 0)
                     XBUFFER_VFAIL(XException, XErrc::capacity_exceeded,
                                   "save_compact_into: composed payload exceeds the wire limit");
@@ -25987,13 +26031,6 @@ namespace detail {
         return vok();
     }
 
-    template <class T, class... M>
-    XBUFFER_DETAIL_INLINE std::size_t compact_emit(char* out, std::size_t limit, const T& root, std::uint32_t slack_div,
-                                                   const ComposeSet<M...>& set) noexcept {
-        return slack_div == 0 ? write_compact_wire<true>(out, limit, root, 0, set)
-                              : write_compact_wire<false>(out, limit, root, slack_div, set);
-    }
-
     // The string form's output (its object and every character it may
     // hold) against the draft (its object of `object_bytes` and its
     // storage) and the assignments. Before anything is written: a refusal
@@ -26049,7 +26086,8 @@ namespace detail {
             if (compact_assignments_meet(out.data(), out.size(), assigns...))
                 XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_compact_into: output aliases an assignment");
         }
-        const auto slack = options.slack_div;
+        auto slack = options.slack_div;
+        const std::size_t maximum = source.maximum_capacity();
         const auto limit = compact_wire_limit(out.size());
         // Nothing is written before the wire is known to fit. Without
         // assigned containers a tight block is at most its source block, a
@@ -26058,16 +26096,16 @@ namespace detail {
         bool fits = false;
         if constexpr (!(compact_has_heads<M>() || ...)) {
             const std::uint64_t factor = slack == 0 ? 1u : (slack == 1 ? 3u : 2u);
-            fits = std::uint64_t(source.arena()->used_end) * factor <= limit;
+            fits = std::uint64_t(source.arena()->used_end) * factor <= (slack == 0 ? limit : (std::min)(limit, maximum));
         }
         if (!fits) {
-            size = measure_composed(root, XBufferCore::MAX_PAYLOAD, slack, set);
+            size = compact_measure(root, slack, set, maximum);
             if (size == 0)
                 XBUFFER_VFAIL(XException, XErrc::capacity_exceeded,
                               "save_compact_into: compact payload exceeds the wire limit");
             if (size > out.size()) return vok();
         }
-        size = compact_emit(out.data(), limit, root, slack, set);
+        size = compact_emit(out.data(), limit, root, slack, set, maximum);
         if (size == 0)
             XBUFFER_VFAIL(XException, XErrc::capacity_exceeded, "save_compact_into: source graph exceeds its payload");
         return vok();
@@ -26095,14 +26133,15 @@ namespace detail {
         const T& root = *find_root<T>(source);
         const ComposeSet<M...> set{std::tuple<const XAssign<M>&...>(assigns...)};
         XBUFFER_VTRY(compact_assignments_v(root, set, assigns...));
-        const auto slack = options.slack_div;
+        auto slack = options.slack_div;
+        const std::size_t maximum = source.maximum_capacity();
         std::size_t measured = 0;
         std::size_t tried = 0;   // the room of a first write the wire missed: the wire is longer
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
         if (const auto limit = compact_wire_limit(out.capacity() - offset); limit >= compact_root_end<T>()) {
             std::size_t written = 0;
             out.resize_and_overwrite(out.capacity(), [&](char* destination, std::size_t) noexcept {
-                written = compact_emit(destination + offset, limit, root, slack, set);
+                written = compact_emit(destination + offset, limit, root, slack, set, maximum);
                 return offset + written;
             });
             if (written != 0) return vok();
@@ -26112,16 +26151,16 @@ namespace detail {
         // resize() writes every character it adds: first the characters out
         // has past offset, then, measured, as many as the wire needs.
         if (const auto limit = compact_wire_limit(out.size() - offset); limit >= compact_root_end<T>()) {
-            const auto written = compact_emit(out.data() + offset, limit, root, slack, set);
+            const auto written = compact_emit(out.data() + offset, limit, root, slack, set, maximum);
             if (written != 0) {
                 out.resize(offset + written);
                 return vok();
             }
         }
-        measured = measure_composed(root, XBufferCore::MAX_PAYLOAD, slack, set);
+        measured = compact_measure(root, slack, set, maximum);
         if (measured != 0 && measured <= out.capacity() - offset) {
             out.resize(offset + measured);
-            if (compact_emit(out.data() + offset, measured, root, slack, set) == measured) return vok();
+            if (compact_emit(out.data() + offset, measured, root, slack, set, maximum) == measured) return vok();
             XBUFFER_VFAIL(XException, XErrc::invalid_state,
                           At ? "save_compact_at: source changed while it was written"
                              : "save_compact_into: source changed while it was written");
@@ -26130,10 +26169,10 @@ namespace detail {
         char stack_wire[2048];
         const char* wire = stack_wire;
         const bool may_fit = measured != 0 ? measured <= sizeof(stack_wire) : tried < sizeof(stack_wire);
-        std::size_t size = may_fit ? compact_emit(stack_wire, sizeof(stack_wire), root, slack, set) : 0;
+        std::size_t size = may_fit ? compact_emit(stack_wire, sizeof(stack_wire), root, slack, set, maximum) : 0;
         std::unique_ptr<char, decltype(&std::free)> heap(nullptr, &std::free);
         if (size == 0) {
-            if (measured == 0) measured = measure_composed(root, XBufferCore::MAX_PAYLOAD, slack, set);
+            if (measured == 0) measured = compact_measure(root, slack, set, maximum);
             if (measured == 0)
                 XBUFFER_VFAIL(XException, XErrc::capacity_exceeded,
                               At ? "save_compact_at: compact payload exceeds the wire limit"
@@ -26144,7 +26183,7 @@ namespace detail {
                                      : "save_compact_into: output size exceeds string limit");
             heap.reset(static_cast<char*>(std::malloc(measured)));
             if (!heap) XBUFFER_VFAIL_BAD_ALLOC();
-            size = compact_emit(heap.get(), measured, root, slack, set);
+            size = compact_emit(heap.get(), measured, root, slack, set, maximum);
             if (size != measured)
                 XBUFFER_VFAIL(XException, XErrc::invalid_state,
                               At ? "save_compact_at: source changed while it was written"
@@ -26257,23 +26296,18 @@ template<class Key> consteval bool builtin_key_order() {
     } else return std::is_same_v<Key, XString>;
 }
 
-template<class T, std::size_t I, std::size_t J = I + 1>
-consteval bool member_ranges_disjoint() {
-    constexpr auto count = schema::member_count_v<T>;
-    if constexpr (J >= count) return true;
+// Every pair of members in one evaluation, not one instantiation per pair.
+template<class T, std::size_t... Is>
+consteval bool member_ranges_disjoint(std::index_sequence<Is...>) {
+    if constexpr ((schema::member_t<T, Is>::is_bit_field || ...)) return false;
     else {
-        using a = schema::member_t<T, I>;
-        using b = schema::member_t<T, J>;
-        if constexpr (a::is_bit_field || b::is_bit_field)
-            return false;
-        else {
-            using A = typename a::type;
-            using B = typename b::type;
-            constexpr auto x = a::offset;
-            constexpr auto y = b::offset;
-            return (x + sizeof(A) <= y || y + sizeof(B) <= x) &&
-                member_ranges_disjoint<T, I, J + 1>();
-        }
+        constexpr std::size_t count = sizeof...(Is);
+        const std::size_t begin[count + 1] = {schema::member_t<T, Is>::offset..., 0};
+        const std::size_t size[count + 1] = {sizeof(typename schema::member_t<T, Is>::type)..., 0};
+        for (std::size_t i = 0; i < count; ++i)
+            for (std::size_t j = i + 1; j < count; ++j)
+                if (begin[i] + size[i] > begin[j] && begin[j] + size[j] > begin[i]) return false;
+        return true;
     }
 }
 
@@ -26286,7 +26320,7 @@ template<class T, std::size_t I> consteval bool inplace_lifetime_member() {
         using M = typename member::type;
         constexpr auto offset = member::offset;
         return offset <= sizeof(T) && sizeof(M) <= sizeof(T) - offset &&
-            inplace_lifetime_supported<M>() && member_ranges_disjoint<T, I>();
+            inplace_lifetime_supported<M>();
     }
 }
 
@@ -26328,7 +26362,8 @@ template<class T> consteval bool inplace_lifetime_supported() {
                       !wire_record_layout<T>::ordinary_members)
             return false;
         else return []<std::size_t... I>(std::index_sequence<I...>) {
-            return (inplace_lifetime_member<T, I>() && ...);
+            return (inplace_lifetime_member<T, I>() && ...) &&
+                member_ranges_disjoint<T>(std::index_sequence<I...>{});
         }(std::make_index_sequence<schema::member_count_v<T>>{});
     } else return false;
 }
@@ -27022,7 +27057,7 @@ bool subtree_copy_assign(XVectorCore<T>& dst, const XVectorCore<T>& src) {
 #include <cstddef>
 #include <atomic>
 #include <bit>
-#include <chrono>
+#include <ctime>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -27901,10 +27936,25 @@ namespace xbuffer {
             return delta_get_masked_plain(blk, src, mask);
         }
 
-        inline std::uint64_t new_delta_stream() noexcept {
+        // A clock reading. Not <chrono>: in C++20 it brings <format>, about a second of
+        // compile time in every file that includes the library.
+        inline std::uint64_t clock_noise() noexcept {
+#if defined(_WIN32)
+            LARGE_INTEGER ticks{};
+            (void)::QueryPerformanceCounter(&ticks);
+            return static_cast<std::uint64_t>(ticks.QuadPart);
+#else
+            ::timespec now{};
+            (void)::clock_gettime(CLOCK_MONOTONIC, &now);
+            return static_cast<std::uint64_t>(now.tv_sec) * 1000000000u + static_cast<std::uint64_t>(now.tv_nsec);
+#endif
+        }
+
+        // Once per stream: out of line, so its frame stays out of the per-message paths.
+        XBUFFER_DETAIL_COLD inline std::uint64_t new_delta_stream() noexcept {
             static std::atomic<std::uint64_t> counter{0};
             std::uint64_t x = counter.fetch_add(1, std::memory_order_relaxed) * 0x9E3779B97F4A7C15ull;
-            x ^= static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+            x ^= clock_noise();
             x ^= static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&counter)) << 16;
             // splitmix64 finalizer
             x += 0x9E3779B97F4A7C15ull;
@@ -37095,5 +37145,578 @@ namespace xbuffer {
 
 #endif // XBUFFER_FIXED_MESSAGE_HPP
 // ---- end xbuffer_fixed_message.hpp ----
+// ---- begin xbuffer_hash_map.hpp ----
+#ifndef XBUFFER_HASH_MAP_HPP
+#define XBUFFER_HASH_MAP_HPP
+
+// XHashMap<K, V> (experimental; not included by xbuffer.hpp): a map whose
+// inserts and erases cost the same at any size, where XMap moves the entries
+// after the key. Not in key order. It is a record of two vectors, so checks,
+// compact saves, deltas, clones and the schema hash take the paths of any
+// record. Rules: docs/USER_GUIDE.md section 3.8.
+
+
+#include <algorithm>
+#include <bit>
+#include <cstring>
+#include <string_view>
+
+namespace xbuffer {
+    template <class K, class V>
+    struct XHashMap {
+        static constexpr bool text = std::is_same_v<K, XString>;
+        static_assert(text || ((std::is_integral_v<K> || std::is_enum_v<K>) && sizeof(K) <= 8),
+                      "XHashMap: the key must be an integer, an enum or an XString");
+        using key_type = K;
+        using mapped_type = V;
+        using value_type = XKeyValue<K, V>;
+        using size_type = std::uint32_t;
+        using iterator = typename XVector<value_type>::iterator;
+        using const_iterator = typename XVector<value_type>::const_iterator;
+        using key_arg = std::conditional_t<text, std::string_view, K>;  // how a key is passed
+
+        // Goes before the wire signature: another hash function is another type.
+        static constexpr char xbuffer_signature_tag[] = "xhashmap[h:fib64]";
+        // Up to this many entries there is no index: a scan is as fast.
+        static constexpr std::uint32_t scan_limit = 8;
+
+        XVector<value_type> entries_;   // in insertion order, but an erase moves the last one into the hole
+        // Open addressing, linear probing, no tombstones; a slot holds a
+        // position + 1, 0 is empty. A power of two long, at most 3/4 full. Any
+        // bytes are safe: a position is compared with the entry count, a probe
+        // ends after one turn, another length uses its power of two below.
+        XVector<std::uint32_t> index_;
+
+        XHashMap() = default;
+        XHashMap(const XHashMap&) = default;
+        XHashMap(XHashMap&&) = default;
+        XHashMap& operator=(const XHashMap& other) { return assign(other); }
+        XHashMap& operator=(XHashMap&& other) { return assign(std::move(other)); }
+
+        size_type size() const noexcept { return entries_.size(); }
+        bool empty() const noexcept { return entries_.empty(); }
+        iterator begin() noexcept { return entries_.data(); }
+        iterator end() noexcept { return entries_.data() + size(); }
+        const_iterator begin() const noexcept { return entries_.data(); }
+        const_iterator end() const noexcept { return entries_.data() + size(); }
+
+        iterator find(key_arg key) noexcept {
+            return begin() + (std::min)(locate(key).position, size());   // none: end()
+        }
+        const_iterator find(key_arg key) const noexcept { return const_cast<XHashMap*>(this)->find(key); }
+        bool contains(key_arg key) const noexcept { return locate(key).position != none; }
+        size_type count(key_arg key) const noexcept { return contains(key) ? 1u : 0u; }
+        // The value of a key that is there, or XException (out_of_range).
+        V& at(key_arg key) {
+            const std::uint32_t at = locate(key).position;
+            if (at != none) [[likely]] return entries_.data()[at].second;
+#if XBUFFER_NO_EXCEPTIONS
+            if (detail::soft_fail(XErrc::out_of_range)) return fixed_detail::soft_sink<V>();
+#endif
+            XBUFFER_THROW(XException(XErrc::out_of_range, "XHashMap::at: no such key"));
+        }
+        const V& at(key_arg key) const { return const_cast<XHashMap*>(this)->at(key); }
+
+        // Insertions: one that fails leaves the map as it was, and the
+        // arguments may lie in this map.
+        template <class... Args>
+        std::pair<iterator, bool> try_emplace(key_arg key, Args&&... args) {
+            const Spot s = locate(key);
+            if (s.position != none) return {begin() + s.position, false};
+            return append(s, key, std::forward<Args>(args)...);
+        }
+        template <class Value>
+        std::pair<iterator, bool> insert_or_assign(key_arg key, Value&& value) {
+            const Spot s = locate(key);
+            if (s.position == none) return append(s, key, std::forward<Value>(value));
+            const iterator at = begin() + s.position;
+            if constexpr (std::is_nothrow_assignable_v<V&, Value&&>) {
+                at->second = std::forward<Value>(value);
+            } else {
+                auto build = [&](value_type* dst) { construct(dst, at->first, std::forward<Value>(value)); };
+                tracked([&] { Entries::replace(entries_, s.position, build); });
+            }
+            touched([&](XBufferCore& core) { Touch::touch_owned_value(core, *at); });
+            return {at, false};
+        }
+        V& operator[](key_arg key) {
+            const iterator at = try_emplace(key).first;
+#if XBUFFER_NO_EXCEPTIONS
+            if (at == end()) [[unlikely]] return fixed_detail::soft_sink<V>();
+#endif
+            return at->second;
+        }
+
+        size_type erase(key_arg key) {
+            const Spot s = locate(key);
+            if (s.position == none) return 0;
+            remove(s);
+            return 1;
+        }
+        // Returns the same position: the last entry moved there, so a loop
+        // `it = map.erase(it)` visits every entry.
+        iterator erase(const_iterator pos) {
+            const auto at = static_cast<std::uint32_t>(pos - const_iterator(begin()));
+            if (at < size()) remove({at, slot_of(at)});
+            return begin() + at;
+        }
+        void clear() noexcept {
+            touched([&](XBufferCore& core) { touch_block(core, entries_); touch_block(core, index_); });
+            entries_.clear();
+            index_.clear();
+        }
+        // Until the map holds n entries no insert moves one.
+        void reserve(size_type n) {
+            if (n > limit() && !rehash(n)) return;
+            if (n <= entries_.capacity()) return;
+            entries_.reserve(n);
+            touched([&](XBufferCore& core) { touch_block(core, entries_); });
+        }
+        // Makes the index again from the entries, no longer than they need:
+        // for content from an untrusted sender, whose index no check reads (a
+        // wrong one hides keys). False: a key is there twice (find gives the
+        // first). No room is a failure as in an insertion, and false.
+        bool rebuild() {
+            index_.clear();
+            touched([](XBufferCore&) {});
+            if (size() > scan_limit && !rehash(size())) return false;
+            for (std::uint32_t i = 0; i < size(); ++i)
+                if (locate(entries_.data()[i].first).position != i) return false;
+            return true;
+        }
+
+        // The hash, part of the wire content: an integer without its sign
+        // extension, a string's length and zero-padded little-endian words.
+        static std::uint64_t hash(key_arg key) noexcept {
+            constexpr std::uint64_t multiplier = 0x9e3779b97f4a7c15ull;
+            if constexpr (text) {
+                std::uint64_t h = key.size() * multiplier;
+                const auto mix = [&](const char* p, std::size_t bytes) {
+                    std::uint64_t word = 0;
+                    std::memcpy(&word, p, bytes);
+                    h = (h ^ (detail::host_big_endian ? detail::byteswap64(word) : word)) * multiplier;
+                    h ^= h >> 32;
+                };
+                const char* p = key.data();
+                std::size_t left = key.size();
+                for (; left >= 8; left -= 8, p += 8) mix(p, 8);
+                if (left != 0) mix(p, left);
+                return h;
+            } else {
+                constexpr unsigned unused = 64u - 8u * sizeof(K);
+                return (static_cast<std::uint64_t>(key) << unused >> unused) * multiplier;
+            }
+        }
+
+    private:
+        template <class, class, proxy_detail::Kind> friend class XRef;
+        using Touch = detail::DeltaAccess;
+        static constexpr std::uint32_t none = 0xFFFFFFFFu;
+        static constexpr std::size_t no_slot = ~std::size_t(0);
+
+        // Where a key is or goes. No slot: no index, or one (any bytes)
+        // without an empty slot.
+        struct Spot {
+            std::uint32_t position;
+            std::size_t slot;
+        };
+        // XVector's append and replacement that build the element in place: a
+        // failure leaves the vector as it was, arguments may lie in it.
+        struct Entries : XVectorCore<value_type> {
+            using Core = XVectorCore<value_type>;
+            template <class Build>
+            static XBUFFER_DETAIL_INLINE void append(Core& v, Build& build) {
+                (void)(v.*static_cast<iterator (Core::*)(Build&)>(&Entries::template append_after_last_construct<Build&>))(build);
+            }
+            template <class Build>
+            static void replace(Core& v, std::uint32_t at, Build& build) {
+                (v.*static_cast<void (Core::*)(std::uint32_t, Build&)>(&Entries::template replace_construct<Build&>))(at, build);
+            }
+        };
+
+        // The most entries before the index has to grow.
+        std::uint32_t limit() const noexcept {
+            const std::uint32_t slots = std::bit_floor(std::uint32_t(index_.size()));
+            return slots < 2 ? scan_limit : slots - slots / 4;
+        }
+        // For 2^b to 2^(b+1) - 1 slots 64 - b: a hash's own slot is its top b
+        // bits, hash >> shift, and the mask is ~0 >> shift.
+        unsigned shift() const noexcept { return unsigned(std::countl_zero(std::uint64_t(index_.size()))) + 1u; }
+        std::size_t mask() const noexcept { return std::size_t(~std::uint64_t(0) >> shift()); }
+        // The first slot from the hash's own that stops the probe, or no_slot
+        // after one turn. (Two slots or more.)
+        template <class Stop>
+        XBUFFER_DETAIL_INLINE std::size_t probe(std::uint64_t h, Stop stop) const noexcept {
+            const std::uint32_t* const t = index_.data();
+            const std::size_t m = mask();
+            std::size_t i = std::size_t(h >> shift());
+            for (std::size_t left = m + 1; left != 0; --left, i = (i + 1) & m)
+                if (stop(t[i])) return i;
+            return no_slot;
+        }
+        XBUFFER_DETAIL_INLINE Spot locate(key_arg key) const noexcept {
+            const value_type* const e = entries_.data();
+            const std::uint32_t n = size();
+            if (index_.size() < 2) {
+                for (std::uint32_t i = 0; i < n; ++i)
+                    if (key_arg(e[i].first) == key) return {i, no_slot};
+                return {none, no_slot};
+            }
+            const std::size_t slot = probe(hash(key), [&](std::uint32_t p) {
+                return p == 0 || (p <= n && key_arg(e[p - 1u].first) == key);
+            });
+            return {slot == no_slot ? none : index_.data()[slot] - 1u, slot};
+        }
+        std::size_t slot_of(std::uint32_t position) const noexcept {
+            if (index_.size() < 2) return no_slot;
+            const std::size_t slot = probe(hash(entries_.data()[position].first),
+                                           [&](std::uint32_t p) { return p == 0 || p == position + 1u; });
+            return slot == no_slot || index_.data()[slot] == 0 ? no_slot : slot;
+        }
+        // The slots of a new index for n entries: enough for those that are
+        // there (the index of a received map may be too short for them), and
+        // never fewer than now. More than 2^31 is as impossible as 2^31.
+        std::size_t slots_for(std::uint32_t n) const noexcept {
+            const std::uint64_t entries = (std::max)(n, std::uint32_t(size()));
+            const std::uint64_t least = (std::max)(std::bit_floor(std::uint32_t(index_.size())), 16u);
+            return std::size_t(std::clamp(std::bit_ceil((entries * 4u + 2u) / 3u), least, std::uint64_t(1) << 31));
+        }
+        // An index for n entries, made from the entries. False: no room,
+        // nothing changed.
+        XBUFFER_DETAIL_NOINLINE bool rehash(std::uint32_t n) {
+            const std::size_t slots = slots_for(n);
+            index_.resize(slots);
+#if XBUFFER_NO_EXCEPTIONS
+            if (index_.size() != slots) return false;
+#endif
+            std::uint32_t* const t = index_.data();
+            std::memset(t, 0, slots * sizeof *t);
+            for (std::uint32_t i = 0; i < size(); ++i)
+                t[probe(hash(entries_.data()[i].first), [](std::uint32_t p) { return p == 0; })] = i + 1u;
+            touched([&](XBufferCore& core) { touch_block(core, index_); });
+            return true;
+        }
+        // Empties a slot. Each later one of its run moves back, unless that
+        // is before its hash's own. Returns the slot left empty.
+        std::size_t unlink(std::size_t hole) noexcept {
+            std::uint32_t* const t = index_.data();
+            const value_type* const e = entries_.data();
+            const std::uint32_t n = size();
+            const unsigned sh = shift();
+            const std::size_t first = hole, m = mask();
+            for (std::size_t j = (first + 1) & m; j != first && t[j] != 0 && t[j] <= n; j = (j + 1) & m) {
+                const auto own = std::size_t(hash(e[t[j] - 1u].first) >> sh);
+                if (((j - own) & m) < ((j - hole) & m)) continue;
+                t[hole] = t[j];
+                hole = j;
+            }
+            t[hole] = 0;
+            return hole;
+        }
+
+        // A whole map. The index goes first and comes back last: a failure in
+        // between hides no entry.
+        template <class From>
+        XHashMap& assign(From&& other) {
+            if (this == &other) return *this;
+            const value_type* const block = other.entries_.data();
+            tracked([&] {
+                index_.clear();
+                entries_ = std::forward<From>(other).entries_;
+                if (block != nullptr && entries_.data() == block) {   // moved: both maps lie in one payload
+                    index_ = std::move(other.index_);
+                    other.touched([](XBufferCore&) {});
+                } else if (size() > scan_limit) {
+                    (void)rehash(size());
+                }
+            });
+            touched([&](XBufferCore& core) { Touch::touch_owned_value(core, *this); });
+            return *this;
+        }
+        template <class Key, class... Args>
+        void construct(value_type* dst, const Key& key, Args&&... args) {
+            const auto alloc = entries_.element_binding();
+            fixed_detail::construct_bound(&dst->first, alloc, key);
+            XBUFFER_TRY {
+                fixed_detail::construct_bound(&dst->second, alloc, std::forward<Args>(args)...);
+            } XBUFFER_CATCH(...) {
+                std::destroy_at(&dst->first);
+                XBUFFER_RETHROW;
+            }
+            detail::scrub_implicit_padding(dst);
+        }
+        template <class... Args>
+        std::pair<iterator, bool> append(Spot s, key_arg key, Args&&... args) {
+            const std::uint32_t n = size();
+            // The index first: grown without the new entry it is still right.
+            if (n >= limit() || (s.slot == no_slot && index_.size() >= 2)) [[unlikely]] {
+                if (!rehash(n + 1u)) return {end(), false};
+                s = locate(key);
+            }
+            XBUFFER_SOFT_GROWTH_IF(n >= entries_.capacity(), &entries_,
+                fixed_detail::grow_bytes<value_type>(entries_.capacity()) + fixed_detail::insert_extra<value_type>(key, args...),
+                n + 1u, fixed_detail::insert_extra<value_type>(key, args...), {end(), false});
+            const value_type* const before = entries_.data();
+            auto build = [&](value_type* dst) { construct(dst, key, std::forward<Args>(args)...); };
+            tracked([&] { Entries::append(entries_, build); });
+#if XBUFFER_NO_EXCEPTIONS
+            if (size() == n) return {end(), false};
+#endif
+            if (s.slot != no_slot) index_.data()[s.slot] = n + 1u;
+            touched([&](XBufferCore& core) {
+                if (entries_.data() != before) touch_block(core, entries_);
+                Touch::touch_owned_value(core, entries_.data()[n]);
+                if (s.slot != no_slot) Touch::touch_owned(core, index_.data() + s.slot, sizeof(std::uint32_t));
+            });
+            return {begin() + n, true};
+        }
+        void remove(Spot s) {
+            value_type* const e = entries_.data();
+            const std::uint32_t last = size() - 1u;
+            const std::size_t emptied = s.slot == no_slot ? no_slot : unlink(s.slot);
+            const std::size_t moved = s.position == last ? no_slot : slot_of(last);
+            if (moved != no_slot) index_.data()[moved] = s.position + 1u;
+            if (s.position != last) {
+                std::destroy_at(e + s.position);
+                fixed_detail::relocate_construct(e + s.position, e[last]);
+            }
+            entries_.erase(begin() + last);
+            touched([&](XBufferCore& core) {
+                const std::uint32_t* const t = index_.data();
+                Touch::touch_owned(core, e + s.position, sizeof *e);
+                Touch::touch_owned(core, e + last, sizeof *e);
+                if (moved != no_slot) Touch::touch_owned(core, t + moved, sizeof *t);
+                if (emptied == no_slot) return;
+                if (emptied < s.slot) touch_block(core, index_);   // the run goes round the end
+                else Touch::touch_owned(core, t + s.slot, (emptied + 1u - s.slot) * sizeof *t);
+            });
+        }
+
+        // Marks for deltas with touched_only (docs/DELTA_SYNC.md section 1):
+        // the heads and what `write` marks, when the buffer keeps a touch log.
+        template <class Write>
+        XBUFFER_DETAIL_INLINE void touched(Write write) const noexcept {
+            if (XBufferCore* const core = Touch::touch_owner(this)) [[unlikely]] {
+                Touch::touch_owned(*core, this, sizeof *this);
+                write(*core);
+            }
+        }
+        template <class E>
+        static void touch_block(XBufferCore& core, const XVector<E>& v) noexcept {
+            if (v.capacity() != 0) Touch::touch_owned(core, v.data(), std::size_t(v.capacity()) * sizeof(E));
+        }
+        // When op fails it may have written bytes that nobody marks: the next
+        // delta then compares everything.
+        template <class Op>
+        void tracked(Op op) {
+            const auto lost = [this] { if (auto* const core = Touch::touch_owner(this)) Touch::proxy_touch_lost(*core); };
+            XBUFFER_TRY { op(); } XBUFFER_CATCH(...) { lost(); XBUFFER_RETHROW; }
+#if XBUFFER_NO_EXCEPTIONS
+            if (detail::soft_fail_failed()) [[unlikely]] lost();
+#endif
+        }
+    };
+
+    namespace proxy_detail {
+        // The value of `key` in the XHashMap at `parent` (+ `sub` bytes into
+        // the entry). The position is a hint, as in KeyPath.
+        template <class Parent, class Map>
+        struct HashPath {
+            Parent parent;
+            lookup_key_t<typename Map::key_type> key{};
+            mutable std::uint32_t hint = 0;
+            std::uint32_t sub = 0;
+
+            XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
+                auto* const map = reinterpret_cast<Map*>(parent.resolve(base));
+                if (!map) [[unlikely]] return nullptr;
+                if (hint >= map->size() || !(map->entries_.data()[hint].first == key)) [[unlikely]] {
+                    const auto it = map->find(key);
+                    if (it == map->end()) return nullptr;
+                    hint = std::uint32_t(it - map->begin());
+                }
+                return reinterpret_cast<char*>(map->entries_.data() + hint) + sub;
+            }
+            HashPath plus(std::uint32_t bytes) const noexcept { return {parent, key, hint, sub + bytes}; }
+            HashPath copy() const noexcept { return {parent.copy(), key, hint, sub}; }
+        };
+    } // namespace proxy_detail
+
+    // The proxy, with the names of XMap's (docs/USER_GUIDE.md section 3.5), but
+    // no get(key, fallback).
+    template <class K, class V, class Path>
+    class XRef<XHashMap<K, V>, Path, proxy_detail::Kind::record> : public proxy_detail::RefBase<XHashMap<K, V>, Path> {
+        using T = XHashMap<K, V>;
+        using Base = proxy_detail::RefBase<T, Path>;
+        using Entry = typename T::value_type;
+        using ValuePath = proxy_detail::HashPath<Path, T>;
+        using LookupKey = proxy_detail::lookup_key_t<K>;
+        using key_arg = typename T::key_arg;
+
+    public:
+        using value_type = T;
+        using mapped_ref = XRef<V, ValuePath>;
+        using Base::Base;
+        // `a = b` makes `a` name b's map; on a temporary it would do nothing.
+        XRef(const XRef&) = default;
+        XRef(XRef&&) = default;
+        XRef& operator=(const XRef&) & = default;
+        XRef& operator=(const XRef&) && = delete;
+
+        std::uint32_t size() const noexcept {
+            const T* const m = Base::get_ptr();
+            return m ? m->size() : 0u;
+        }
+        bool empty() const noexcept { return size() == 0; }
+        bool contains(key_arg key) const noexcept { return position_of(key) != T::none; }
+        // The value of `key`, or an empty proxy.
+        mapped_ref find(key_arg key) const noexcept { return value_ref(LookupKey(key), position_of(key)); }
+        // Both true when inserted.
+        template <class... Args>
+        bool try_emplace(key_arg key, Args&&... args) noexcept {
+            return write<false>(key, std::forward<Args>(args)...);
+        }
+        template <class Value>
+        bool insert_or_assign(key_arg key, Value&& value) noexcept {
+            return write<true>(key, std::forward<Value>(value));
+        }
+        // The value of `key`, inserted value-initialized when absent.
+        mapped_ref operator[](key_arg key) noexcept {
+            LookupKey k(key);   // it may lie in this map, whose entries move
+            (void)try_emplace(k);
+            const std::uint32_t at = position_of(k);
+            return value_ref(std::move(k), at);
+        }
+        bool erase(key_arg key) noexcept {
+            T* const m = Base::get_ptr();
+            if (!m) return false;
+            if (proxy_detail::tx_of(Base::a)) [[unlikely]] save_erase(*m, m->locate(key));
+            return m->erase(key) != 0;
+        }
+        void clear() noexcept {
+            T* const m = Base::get_ptr();
+            if (!m) return;
+            proxy_detail::save_removed(Base::a, &m->entries_, 0, m->size());
+            proxy_detail::save_elements(Base::a, &m->index_, 0, m->index_.size(), false);
+            m->clear();
+        }
+        // Room for n entries (one regrow).
+        bool reserve(std::uint32_t n) noexcept {
+            const T* const m = Base::get_ptr();
+            const Growth growth = m ? save_growth(*m, {T::none, T::no_slot}, n) : Growth();
+            return Base::a.run_allocating(growth.entries + growth.other, [&](char* base) {
+                if (T* const w = reinterpret_cast<T*>(Base::path.resolve(base))) w->reserve(n);
+            }, [&] { return room_at_maximum(growth); });
+        }
+        // Entry i below size(), in the order of the entries.
+        struct EntryRef {
+            XRef<Entry, proxy_detail::IndexPath<Path, XVector<Entry>>> entry;
+            auto key() const noexcept { return entry.template member_at<K>(proxy_detail::member_offset(&Entry::first)); }
+            auto value() const noexcept { return entry.template member_at<V>(proxy_detail::member_offset(&Entry::second)); }
+        };
+        EntryRef entry(std::uint32_t i) const noexcept {
+            return {{Base::a, {Base::path.plus(proxy_detail::member_offset(&T::entries_)), i, 0}}};
+        }
+
+    private:
+        using Spot = typename T::Spot;
+
+        std::uint32_t position_of(key_arg key) const noexcept {
+            const T* const m = Base::get_ptr();
+            return m ? m->locate(key).position : T::none;
+        }
+        mapped_ref value_ref(LookupKey key, std::uint32_t at) const noexcept {
+            if (at == T::none) return mapped_ref();
+            return mapped_ref(Base::a, ValuePath{Base::path, std::move(key), at, proxy_detail::member_offset(&Entry::second)});
+        }
+        // An insertion, or with Assign also an assignment: saved for a
+        // rollback, room made, then the operation itself.
+        template <bool Assign, class... Args>
+        bool write(key_arg key, Args&&... args) noexcept {
+            const T* const m = Base::get_ptr();
+            const Spot spot = m ? m->locate(key) : Spot{0, 0};
+            if (!m) Base::a.miss();
+            const bool present = spot.position != T::none;
+            if (!m || (present && !Assign)) return false;
+            Growth growth{m->size()};
+            if (!present) growth = save_growth(*m, spot, m->size() + 1u);
+            else proxy_detail::save_value(Base::a, m->entries_.data()[spot.position]);
+            if (!present || !(std::is_nothrow_assignable_v<V&, Args&&> && ...))
+                growth.other += fixed_detail::insert_extra<Entry>(key, args...);
+            const LookupKey k(key);   // see operator[]
+            proxy_detail::Origin origin(Base::a);
+            bool inserted = false;
+            (void)Base::a.run_allocating(growth.entries + growth.other, [&](char* base) {
+                [[maybe_unused]] const auto at = origin.at(base);
+                T* const w = reinterpret_cast<T*>(Base::path.resolve(base));
+                if (!w) return;
+                if constexpr (Assign) inserted = w->insert_or_assign(k, at(std::forward<Args>(args))...).second;
+                else inserted = w->try_emplace(k, at(std::forward<Args>(args))...).second;
+            }, [&] { return origin.at_maximum(Base::a, [&] { return room_at_maximum(growth); }, args...); });
+            return inserted;
+        }
+
+        // An operation that makes n entries, and the bytes it allocates: for
+        // the entries, and besides them.
+        struct Growth {
+            std::size_t n = 0, entries = 0, other = 0;
+        };
+        // When the maximum refuses them: the room it needs at least, as for
+        // XMap (Anchor::room_at_maximum). The entries grow there, before the
+        // map's own operation, so what that writes is marked here.
+        XErrc room_at_maximum(const Growth& growth) noexcept {
+            const T* m = Base::get_ptr();
+            const Entry* const before = m ? m->entries_.data() : nullptr;
+            const XErrc room = Base::a.template room_at_maximum<XVector<Entry>>(
+                Base::path.plus(proxy_detail::member_offset(&T::entries_)), growth.n, growth.other);
+            m = Base::get_ptr();
+            if (m) m->touched([&](XBufferCore& core) { if (m->entries_.data() != before) T::touch_block(core, m->entries_); });
+            return room;
+        }
+        // Before a map grows to n entries: saved for a rollback (the allocator
+        // saves the blocks it takes and frees).
+        Growth save_growth(const T& m, Spot spot, std::uint32_t n) const noexcept {
+            const std::size_t now = m.entries_.capacity();
+            const bool moves = n > now, rehashes = n > m.limit() || (spot.slot == T::no_slot && m.index_.size() >= 2);
+            proxy_detail::save_elements(Base::a, &m.entries_, m.size(), n, moves);
+            const std::size_t slots = m.slots_for(n);
+            proxy_detail::save_elements(Base::a, &m.index_, spot.slot, rehashes ? slots : spot.slot + 1u, rehashes);
+            return {n, moves ? fixed_detail::array_bytes<Entry>((std::max)(std::size_t(n), fixed_detail::next_capacity<Entry>(now))) : 0u,
+                    rehashes && slots > m.index_.capacity() ? fixed_detail::array_bytes<std::uint32_t>(slots) : 0u};
+        }
+        void save_erase(const T& m, Spot spot) const noexcept {
+            if (spot.position == T::none) return;
+            const std::uint32_t last = m.size() - 1u;
+            const std::uint32_t* const t = m.index_.data();
+            const auto save_slot = [&](std::size_t i) { proxy_detail::save(Base::a, t + i, sizeof *t); };
+            proxy_detail::save(Base::a, &m, sizeof m);
+            proxy_detail::save_value(Base::a, m.entries_.data()[spot.position]);
+            proxy_detail::save(Base::a, m.entries_.data() + last, sizeof(Entry));
+            if (const std::size_t slot = m.slot_of(last); slot != T::no_slot) save_slot(slot);
+            if (spot.slot == T::no_slot) return;
+            // What moves back ends before the next empty slot.
+            save_slot(spot.slot);
+            for (std::size_t i = (spot.slot + 1) & m.mask(); i != spot.slot && t[i] != 0; i = (i + 1) & m.mask()) save_slot(i);
+        }
+    };
+} // namespace xbuffer
+
+namespace xbuffer::schema {
+    namespace describe_detail {
+        template <class K, class V>
+        struct hash_map_fields {
+            using C = XHashMap<K, V>;
+            XBUFFER_SCHEMA_DETAIL_NAMED_FIELD(C, entries_)
+            XBUFFER_SCHEMA_DETAIL_NAMED_FIELD(C, index_)
+        };
+    } // namespace describe_detail
+    template <class K, class V> struct description<XHashMap<K, V>>
+        : describe_detail::record<XHashMap<K, V>, false, describe_detail::bases<>,
+              typename describe_detail::hash_map_fields<K, V>::field_entries_,
+              typename describe_detail::hash_map_fields<K, V>::field_index_> {};
+} // namespace xbuffer::schema
+
+#endif // XBUFFER_HASH_MAP_HPP
+// ---- end xbuffer_hash_map.hpp ----
 
 #endif // XBUFFER_SINGLE_HEADER_HPP

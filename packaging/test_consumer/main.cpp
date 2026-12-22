@@ -1,6 +1,7 @@
 // Smoke test of an installed package: create, change in place, save, load
 // (validating), change the received copy and check what was read back; and a
-// batch of fixed-size messages (installed since 2.2.0; little-endian hosts).
+// batch of fixed-size messages (installed since 2.2.0; little-endian hosts);
+// and a hash map (installed since 2.3.0).
 // With the vcpkg feature big-endian (XBUFFER_PORTABLE=1) the wire also goes
 // through contrib/portable, as a big-endian host's would; on a little-endian
 // host those calls do nothing.
@@ -10,6 +11,9 @@
 #include <xbuffer.hpp>
 #if XBUFFER_VERSION_AT_LEAST(2, 2, 0)
 #include <xbuffer_fixed_message.hpp>
+#endif
+#if XBUFFER_VERSION_AT_LEAST(2, 3, 0)
+#include <xbuffer_hash_map.hpp>
 #endif
 
 #include <bit>
@@ -57,6 +61,23 @@ bool fixed_messages_ok() {
     return true;
 }
 
+#if XBUFFER_VERSION_AT_LEAST(2, 3, 0)
+struct Stock {
+    XHashMap<std::uint32_t, std::int32_t> counts;
+};
+XBUFFER_RECORD(Stock, counts)
+XBUFFER_REGISTER_SCHEMA_NAME(Stock, "package.Stock")
+
+bool hash_map_ok() {
+    auto stock = XBuffer<Stock>::create(4096);
+    for (std::uint32_t i = 0; i < 100; ++i) stock.root().counts()[i] = std::int32_t(i);
+    const auto received = XBuffer<Stock>::load(stock.save_compact());
+    return received.read([](const Stock& s) { return s.counts.size() == 100 && s.counts.at(42) == 42; });
+}
+#else
+bool hash_map_ok() { return true; }
+#endif
+
 int main() {
     auto sender = XBuffer<Inventory>::create(1024);
     auto root = sender.root();
@@ -83,6 +104,10 @@ int main() {
     });
     if (!fixed_messages_ok<Move>()) {
         std::cout << "fixed-size messages: MISMATCH\n";
+        return 1;
+    }
+    if (!hash_map_ok()) {
+        std::cout << "hash map: MISMATCH\n";
         return 1;
     }
     std::cout << "XBuffer " << XBUFFER_VERSION_STRING << " package: " << (ok ? "OK" : "MISMATCH") << "\n";
