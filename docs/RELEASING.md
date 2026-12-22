@@ -2,8 +2,8 @@
 
 Releases and prereleases are cut from `main`. GitHub runs public checks on every pull request and every
 push to `main` (`.github/workflows/checks.yml`: the C++20 build and the full CTest with GCC 13, Clang 18,
-MSVC and Apple clang), but they do not decide a release; release evidence comes from
-running the local validation scripts in this repository. Tags are created and pushed by a repository
+MSVC and Apple clang); they are part of the evidence for a merge and a release, and the rest comes from
+running the local validation scripts in this repository ([PERF_GATE.md](PERF_GATE.md), section 3 below). Tags are created and pushed by a repository
 maintainer after validation and the release PR pass (pushing tags from automated runners is disabled).
 
 ## 1. Version numbers
@@ -143,8 +143,11 @@ toolchain) are stated in the release PR. The 32-bit and big-endian columns (`msv
 have no other check, so a missing toolchain fails them instead: `apt-get install
 g++-mingw-w64-i686-posix g++-arm-linux-gnueabihf g++-s390x-linux-gnu qemu-user-static`,
 `wine32:i386` (after `dpkg --add-architecture i386`) with a wine prefix made after it, MSVC with its
-x86 target (`tools/msvc-wine/fetch_msvc.py /opt/msvc`) and NDK r29 (`/opt/android-ndk-r29`). Paste `REPORT.md` into the release PR. Run it in parallel with
-section 3.1.
+x86 target (`tools/msvc-wine/fetch_msvc.py /opt/msvc`) and NDK r29 (`/opt/android-ndk-r29`). Paste `REPORT.md` into the release PR.
+
+Each step runs once on C. The steps can be divided over several machines with `--steps`, at the same
+time. The GitHub checks of C count as its `gcc13-c++20` and `clang18-c++20` columns, and a release needs
+one complete pass of the Apple clang check on C. After a fix, only the steps it affects run again.
 
 The `compat` step (in every tier, `tools/compat_corpus.sh`) checks section 1.1 across releases: C
 reads the corpus every earlier release of the major version wrote ([tests/compat](../tests/compat/README.md)),
@@ -152,26 +155,27 @@ each release reads the corpus C writes, and each release still writes its frozen
 byte. It fetches the tags first. A corpus entry that one side cannot read, or reads differently, is a
 must-fix defect of C, not a note in CHANGELOG asking users to upgrade both ends together.
 
-### 3.1 Pre-release fuzzing (K4)
+### 3.1 Fuzzing changed receive code (K4)
 
-One ASan+UBSan round over every receive entry point, on C, one background job per phase (start dockerd
-first for the GCC phase, see `fuzz-nightly/README.md`):
+Receive code is fuzzed when it changes; a release does not repeat it for code that is the same as in
+the previous release. Look at what changed between the previous tag and C in the library headers and
+`contrib/portable`. For each receive entry point whose code changed (the table in
+[V2_THREAT_MODEL.md](V2_THREAT_MODEL.md) section 5 lists them with their targets), its target has run for
+ten minutes under ASan+UBSan with no findings, on C, or on the pull request that made the change when
+C has the same code:
 
 ```sh
-OUT="$PWD/build/release-X.Y.Z/fuzz"
-tools/fuzz_prerelease.sh --out "$OUT" --phase gcc --budget hour
-tools/fuzz_prerelease.sh --out "$OUT" --phase libfuzzer --budget hour
-tools/fuzz_prerelease.sh --out "$OUT" --phase client --budget hour
-tools/fuzz_prerelease.sh --out "$OUT" --phase verdict --budget hour
+tools/fuzz_hosted.sh inplace_receive --seconds 600 \
+  --corpus build/fuzz/corpus-inplace_receive --out build/fuzz/inplace_receive   # target names without fuzz_
 ```
 
-`--budget hour` is about 115 minutes plus builds (`release` about 7.5 hours; `quick` does not count); all phases
-use the same budget. Each phase writes to a fresh attempt directory. A retry selects a new attempt for
-that phase and preserves the previous reports. VERDICT is PASS only when the latest attempt of every
-phase completed on the clean C with no findings. The verdict lists the attempt paths. On a finding,
-`tools/fuzz_report.py` opens an issue, the fix puts the minimized input in
-`tests/fuzz/regressions/<target>/`, and the round repeats on the new C. Paste `VERDICT.md` into the
-release PR.
+`.github/workflows/nightly-fuzz.yml`, started by hand, runs the same for every target on GitHub's
+runners. The release PR names the targets, the commits and the results, or says that no receive code
+changed. On a finding, the fix puts the minimized input in `tests/fuzz/regressions/<target>/`, and the
+target runs again on the fix.
+
+Up to 2.1.1 every release ran a round over all targets (`tools/fuzz_prerelease.sh`). The script stays
+for a change that reaches every receive entry point, such as a new wire format.
 
 ## 4. Release PR (class 0)
 
@@ -211,7 +215,9 @@ Title `Release X.Y.Z`, base `main`, version and docs only:
    tools/compat_corpus.sh --freeze vX.Y.Z   # writes tests/compat/corpus/vX.Y.Z.xcorpus
    ```
 
-6. Run `tools/local_validate.sh --steps gcc,p2996,compat`, then one storage install:
+6. Check what the new version changes; the results on C hold for the rest, and the pull request's
+   GitHub checks run the full CTest. Run `tools/local_validate.sh --steps meta,compat`, then one storage
+   install:
 
    ```sh
    cmake -S . -B build/release-storage -DXBUFFER_STORAGE_ONLY=ON -DXBUFFER_BUILD_TESTS=OFF \

@@ -215,7 +215,7 @@ include(FetchContent)
 FetchContent_Declare(
     xbuffer
     # The release's source archive (about 3 MB): no Git history, no submodules.
-    URL https://github.com/ximicpp/XBuffer/archive/refs/tags/v2.1.1.tar.gz
+    URL https://github.com/ximicpp/XBuffer/archive/refs/tags/v2.2.0.tar.gz
 )
 set(XBUFFER_CXX_STANDARD 20 CACHE STRING "" FORCE)
 FetchContent_MakeAvailable(xbuffer)
@@ -266,9 +266,8 @@ dynamic plugins, cross-CRT use, mixed toolchains or mixed header versions are no
 acceptance.
 
 Below are recorded baselines from the 0.1.0-alpha.1 (V1 format) era, not V2; V2 validation records are
-in the Validation scope of [BUILD_AND_PLATFORMS.md](BUILD_AND_PLATFORMS.md#validation-scope) (GitHub
-CI has been off since 2026-10-23; since then the local validation of `tools/local_validate.sh` and
-`tools/platform_matrix.sh` is the record). Acceptance of an archive itself
+in the Validation scope of [BUILD_AND_PLATFORMS.md](BUILD_AND_PLATFORMS.md#validation-scope) (the
+GitHub checks and the local validation of `tools/local_validate.sh`). Acceptance of an archive itself
 is reported separately and is not inherited from the baselines:
 
 | Environment/configuration | Recorded result | Scope |

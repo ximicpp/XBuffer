@@ -1,4 +1,4 @@
-# XBuffer User Guide (2.1.1, wire format 3.0)
+# XBuffer User Guide (2.2.0, wire format 3.0)
 
 This guide is for users of the library. It explains how to define types, build,
 modify, save and load them, and the constraints you must follow.
@@ -335,7 +335,8 @@ one in a loop is O(n·k).
 - For bulk erasure use `stable_erase_if`: one pass, original order kept, each kept element moved at
   most once.
 - When elements are record types with `XString`/`XVector`/`XMap` members, declare those record
-  types (and the record types they use as members) with `XBUFFER_ORDINARY_RECORDS`. This enables a
+  types (and the record types they use as members) with `XBUFFER_ORDINARY_RECORDS`. `XBUFFER_RECORD`
+  already declares this; use the macro only for records without a field list. The declaration enables a
   faster path: middle `erase`/`insert`, append growth and `reserve` move the whole element range
   with one memmove/memcpy and only rebuild the inline container headers; `stable_erase_if` becomes
   available too. The declaration is a promise about the **source**: the record has only ordinary
@@ -631,8 +632,18 @@ touch log.
   there or, better, save after the scope returns; a delta stream simply continues with the next
   call. `save_compact` writes a new layout and works inside a scope. Default builds are not
   affected.
+- In every build, save after the scope returns when you can. A buffer on a movable slot (the default
+  `create(n)`) that is full and has just freed a small block may need a few more bytes to describe its
+  free blocks. Outside a scope the save moves the buffer to get them; inside a `read()` scope the buffer
+  cannot move, so `save_verified`, `save_compact` and `save_delta` can fail there with
+  `capacity_exceeded` ("no room for the free directory"), however far the maximum is. The content is
+  intact, and the same save succeeds after the scope; inside it, save a `clone()`.
 
-Several threads reading one buffer at the same time is not supported.
+Several threads reading one buffer at the same time is not supported. To let several
+threads read one state that no longer changes, such as a configuration table, save it once with
+`XSaveOptions{XWireEmission::dense}` and let them share a view of the bytes: `rx.view<T>(wire)` gives
+an `XView<T>` (or an error), and reading through it writes nothing. The bytes start on an 8-byte
+boundary and stay in place, unchanged, while any thread uses the view; a memory-mapped file works too.
 
 Two threads that make the first proxy of one buffer at the same time break this rule too, but
 since 2.2.0 they no longer leave a proxy on a released control block: the block is published with
@@ -1056,6 +1067,9 @@ if (XStatus s = rx.commit(player, size); !s) log(s.error()); // the result of re
 - A wire with an extent table (what a sender with long free runs emits, section 4) cannot lie in the
   buffer as it was sent: `commit()` copies it once and reloads it. A malformed wire takes that way too. Both
   give the result of `reload()`.
+- `commit()` updates the `XBuffer` object itself, not only its storage. A program that receives into
+  many buffers in turn often finds that object out of the cache: prefetch it (its `sizeof(XBuffer<T>)`
+  bytes) while the message arrives.
 - Use it where the transport can write to an address you give it. When the message already lies in a
   packet buffer or in a library's string, `reload()` from there is the cheaper call. A client's uplink
   that is only read uses `view` (section 8), which copies nothing at all.
@@ -1069,6 +1083,7 @@ if (XStatus s = rx.commit(player, size); !s) log(s.error()); // the result of re
 | With `XBUFFER_HARDENED=1` or `XBUFFER_PIN_QUARANTINE=1`, nothing is saved, sent or cloned inside a pin scope (`edit`, `read`; section 3.6); `save_compact` is allowed | The call is refused with `borrowed` (the buffer is unchanged, nothing is recorded on it) |
 | While an `XBorrowedWire` exists, neither its buffer nor the string given to `borrow_wire` changes (section 4.6) | Undefined behavior: the bytes being sent change or go away. With `XBUFFER_USE_CHECK=1` a change of the buffer stops the program instead |
 | Never move-assign a container into a container in its own subtree (or the other way round, section 3.3) | Undefined behavior in Release builds |
+| Do not use `std::sort`, `std::swap`, `std::reverse` or `std::rotate`, or a local copy, on records that hold an `XString`, `XVector`, `XSet` or `XMap`: they move elements through an object on the stack, which cannot own arena blocks. Sort an index of positions instead, and copy the records in that order into a new vector | The write fails with `invalid_state`; without exceptions the strings of the elements already moved are lost |
 | The buffer outlives the plain references and borrowed spans taken from it | Dangling access |
 | All translation units in one executable use the same header version, compile options and toolchain | Inconsistent layout or schema identity; two XBuffer versions in one linked image are refused by the configuration check (next row) |
 | All translation units of one executable or shared library set the `XBUFFER_` hardening switches, `XBUFFER_CHECK_UPLINK`, `XBUFFER_USE_PMR`, `XBUFFER_NO_EXCEPTIONS`, `XBUFFER_THREAD_CACHES`, `XBUFFER_USE_CHECK` and the storage sizes (`XBUFFER_SLOT_MAX_BYTES` and the others in `xbuffer_config.hpp`) the same way (the CMake option `XBUFFER_HARDENED` does this for every target that links XBuffer), and include the same XBuffer version (`xbuffer_version.hpp`: major, minor, patch and prerelease) | The program does not link: a duplicate symbol `XBUFFER_CONFIG_MISMATCH__...` (GCC, Clang on Linux and Android; with LTO the assembler reports it already defined) or `LNK2038` (MSVC, clang-cl, which compare the macro text; a version mismatch names `XBUFFER_VERSION`). On Apple it aborts before `main` with "XBuffer configuration mismatch" (the message also names different XBuffer versions). The `NDEBUG`-dependent checks are exempt, so debug and release units may link together; `-DXBUFFER_NO_CONFIG_CHECK=1` turns the check off |
@@ -1218,12 +1233,12 @@ buffer that has storage is bounded by its own limit.
 | K1 | Schemas are plain C++ aggregates, no IDL; C++26 reflection or a C++20 field list, with identical wire bytes | `XBUFFER_RECORD`, `XBUFFER_RECORD_DERIVED`, `XBUFFER_REGISTER_SCHEMA_NAME`, the containers |
 | K2 | Objects are built and modified in place in the arena, including variable-length changes, with free-block reuse | `XBuffer<T>::create`, `root()`, `edit` / `read`, the containers, `maximum_capacity`, `XGrowPolicy` |
 | K3 | By default what is sent is a copy owned by the caller, and the sender keeps modifying. `borrow_wire` sends the buffer's own memory instead: the same bytes, and the buffer must not change while they are borrowed (section 4.6) | `save_verified`, `save_compact`; `borrow_wire` |
-| K4 | Receive checks in three tiers (below), the same for `reload` and `commit`; the full tier rejects truncation, out-of-bounds, overlap, incomplete tiling, invalid values and schema mismatch, deltas included; one ASan fuzz round with no findings before every release | `XReceiver`, `XBuffer<T>::load`, `apply_delta` |
+| K4 | Receive checks in three tiers (below), the same for `reload` and `commit`; the full tier rejects truncation, out-of-bounds, overlap, incomplete tiling, invalid values and schema mismatch, deltas included; receive code that changed is fuzzed with ASan before the release, with no findings | `XReceiver`, `XBuffer<T>::load`, `apply_delta` |
 | K5 | A received buffer is modified and sent again; free space travels in the image (the free directory and the free blocks) | Same as K3, K4 |
 | K6 | Schema fingerprints must match exactly; versions of one add-only family share one fingerprint (K10) | Wire header `schema_hash` |
 | K7 | The same object representation on every verified compiler and platform | `XBUFFER_PIN_SCHEMA`; library signature baselines in `tools/sigs/`; the cross-compiler wire corpus |
 | K8 | Clients (Windows, iOS, Android) build as C++20 with their native compilers and use the same library and wire as servers ([CLIENT_TARGETS.md](CLIENT_TARGETS.md)) | Field-list backend; `tools/native_targets.sh` |
-| K9 | Native delta sync: whole-state deltas (format 2.0) and shared viewport deltas (XS 2.0), checked at the link's tier and fuzzed before release | `save_delta_into`, `apply_delta`, `apply_sync` ([DELTA_SYNC.md](DELTA_SYNC.md), [SHARED_DELTA.md](SHARED_DELTA.md)) |
+| K9 | Native delta sync: whole-state deltas (format 2.0) and shared viewport deltas (XS 2.0), checked at the link's tier and fuzzed when their code changes | `save_delta_into`, `apply_delta`, `apply_sync` ([DELTA_SYNC.md](DELTA_SYNC.md), [SHARED_DELTA.md](SHARED_DELTA.md)) |
 | K10 | Versions of one add-only family interoperate without conversion, in both directions; a peer of another generation is refused at connect time | `XSpare`, `XBUFFER_SCHEMA_FAMILY`, `make_schema_hello`, `accept_schema_hello`, `read_schema_ack` ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md)) |
 | K11 | Records with no container are sent as their own bytes and read in place, one or a batch; the view refuses bytes of the wrong size, alignment, batch type or `bool` value. Little-endian hosts only: a big-endian build refuses at compile time. Since 2.2.0 | `xbuffer_fixed_message.hpp` ([FIXED_MESSAGE.md](FIXED_MESSAGE.md)) |
 
