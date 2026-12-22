@@ -5,6 +5,9 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- `XSegVector<T, X = 4096>` (prototype branch, experimental): a vector that grows by fixed extents
+  above one extent instead of doubling one block. A new opt-in type; existing types, their wire form
+  and their instruction counts are unchanged. USER_GUIDE section 3.8.
 - Branch `feature/txn-update` (not on `main`): proxy transactions and fitted storage. The cost on
   existing paths, what each change fixes, and the decision of 2026-12-18 to accept that cost without a
   compile switch are recorded in [PERFORMANCE.md](docs/PERFORMANCE.md) section 7.

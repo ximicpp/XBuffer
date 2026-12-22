@@ -1182,6 +1182,17 @@ namespace xbuffer {
                 for (const auto& elem : value) delta_mark_value(elem, m);
             } else if constexpr (is_fixed_string_v<CleanT>) {
                 delta_mark_string(static_cast<const XString&>(value), m);
+            } else if constexpr (is_seg_vector_v<CleanT>) {
+                // No node: the head and the directory are checked as a
+                // whole (a change verifies the payload again); every owned
+                // block is live; elements as verification reads them.
+                using Elem = typename CleanT::value_type;
+                m.mark(&value, sizeof(CleanT), false);
+                value.for_each_block([&](const void* block, std::uint32_t bytes) { m.live(block, bytes); });
+                if (value.is_indexed())
+                    m.mark(value.directory(), CleanT::dir_bytes_for(value.extent_count()), false);
+                if constexpr (wire_value_needs_validation_v<Elem>)
+                    for (const Elem& element : value) delta_mark_value(element, m);
             } else if constexpr (is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
                                  is_fixed_vector_v<CleanT>) {
                 using Elem = typename CleanT::value_type;
@@ -1287,6 +1298,12 @@ namespace xbuffer {
                     m.pin(delta_heap_data<char>(s.data_delta), std::size_t(s.size_) + 1u);
                     m.live(delta_heap_data<char>(s.data_delta), std::size_t(s.capacity_) + 1u);
                 }
+            } else if constexpr (is_seg_vector_v<CleanT>) {
+                value.for_each_block([&](const void* block, std::uint32_t bytes) {
+                    m.pin(block, bytes);
+                    m.live(block, bytes);
+                });
+                for (const auto& element : value) delta_mark_pinned(element, m);
             } else if constexpr (is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
                                  is_fixed_vector_v<CleanT>) {
                 using Elem = typename CleanT::value_type;
@@ -1382,6 +1399,9 @@ namespace xbuffer {
                 }
                 std::size_t begin, bytes;
                 return v.block(&s, true, 1, begin, bytes);
+            } else if constexpr (is_seg_vector_v<CleanT>) {
+                (void)value;
+                return false;  // the whole verification decides
             } else if constexpr (is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
                                  is_fixed_vector_v<CleanT>) {
                 using Elem = typename CleanT::value_type;
@@ -2581,6 +2601,12 @@ namespace xbuffer {
                     const auto& str = static_cast<const XString&>(value);
                     if (!str.is_inline() && str.capacity_ != 0)
                         save(delta_heap_data<char>(str.data_delta), XBufferCore::arena_header::block_size(str.capacity_ + 1u));
+                } else if constexpr (is_seg_vector_v<CleanT>) {
+                    value.for_each_block([&](const void* block, std::uint32_t bytes) {
+                        save(block, XBufferCore::arena_header::block_size(bytes));
+                    });
+                    if constexpr (wire_value_needs_validation_v<typename CleanT::value_type>)
+                        for (const auto& element : value) save_reached(base, tx, element);
                 } else if constexpr (is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
                                      is_fixed_vector_v<CleanT>) {
                     using Elem = typename CleanT::value_type;
@@ -2661,6 +2687,12 @@ namespace xbuffer {
                     if (!str.is_inline() && str.capacity_ != 0)
                         touch_range(core, log, delta_heap_data<char>(str.data_delta),
                                     XBufferCore::arena_header::block_size(str.capacity_ + 1u));
+                } else if constexpr (is_seg_vector_v<CleanT>) {
+                    value.for_each_block([&](const void* block, std::uint32_t bytes) {
+                        touch_range(core, log, block, XBufferCore::arena_header::block_size(bytes));
+                    });
+                    if constexpr (wire_value_needs_validation_v<typename CleanT::value_type>)
+                        for (const auto& element : value) touch_reached(core, log, element);
                 } else if constexpr (is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
                                      is_fixed_vector_v<CleanT>) {
                     using Elem = typename CleanT::value_type;

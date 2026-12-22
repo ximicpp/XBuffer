@@ -87,7 +87,7 @@ namespace xbuffer {
                 out += ',';
                 append_signature<typename U::mapped_type>(out);
                 out += '>';
-            } else if constexpr (is_fixed_vector_v<U> || is_fixed_flat_set_v<U>) {
+            } else if constexpr (is_fixed_vector_v<U> || is_fixed_flat_set_v<U> || is_seg_vector_v<U>) {
                 out += '<';
                 append_signature<typename U::value_type>(out);
                 out += '>';

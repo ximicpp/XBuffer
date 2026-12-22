@@ -147,7 +147,13 @@ namespace detail {
         // The block of `bytes` at head-relative `delta` (head at &delta).
         template <std::size_t Align>
         XBUFFER_DETAIL_INLINE bool block(const std::int32_t& delta, std::uint64_t bytes, const char*& out) noexcept {
-            const std::uint64_t head = reinterpret_cast<std::uintptr_t>(&delta) - base;
+            return block_at<Align>(&delta, delta, bytes, out);
+        }
+        // The block of `bytes` at origin + delta.
+        template <std::size_t Align>
+        XBUFFER_DETAIL_INLINE bool block_at(const void* origin, std::int32_t delta, std::uint64_t bytes,
+                                            const char*& out) noexcept {
+            const std::uint64_t head = reinterpret_cast<std::uintptr_t>(origin) - base;
             const std::int64_t off = std::int64_t(head) + delta;
             if (off < std::int64_t(XWIRE_PAYLOAD_BEGIN) || std::uint64_t(off) > used ||
                 bytes > used - std::uint64_t(off) || (std::uint64_t(off) & 7u) != 0) [[unlikely]]
@@ -198,6 +204,57 @@ namespace detail {
         return true;
     }
 
+    // A segmented vector as a view reads it: its directory (count and the
+    // entries of extents holding live elements) and those extents. The
+    // tail offset is used only by appends, which a view does not make.
+    template <typename E, std::uint32_t X>
+    inline bool bounds_seg_vector(const XSegVector<E, X>& value, BoundsWalk& walk) noexcept {
+        using V = XSegVector<E, X>;
+        const std::uint32_t size = value.size_;
+        if (size > value.capacity_) [[unlikely]] return walk.fail("vector size exceeds capacity");
+        if (value.dir_delta == 0) return size == 0 || walk.fail("empty vector with a size");
+        auto elements = [&](const char* raw, std::uint32_t count) {
+            if constexpr (wire_value_needs_validation_v<E>) {
+                const std::uint64_t bytes = std::uint64_t(count) * sizeof(E);
+                if (bytes > walk.budget) [[unlikely]] return walk.fail("walk exceeds the payload (overlapping blocks)");
+                walk.budget -= bytes;
+                const auto* data = reinterpret_cast<const E*>(raw);
+                for (std::uint32_t i = 0; i < count; ++i)
+                    if (!bounds_value(data[i], walk)) [[unlikely]] return false;
+            } else {
+                (void)raw;
+                (void)count;
+            }
+            return true;
+        };
+        const char* raw;
+        if (!(value.dir_delta & 1)) {
+            if (value.capacity_ > V::extent_elements) [[unlikely]] return walk.fail("direct vector above one extent");
+            if (!walk.block<8>(value.dir_delta, std::uint64_t(value.capacity_) * sizeof(E), raw)) [[unlikely]]
+                return false;
+            return elements(raw, size);
+        }
+        const std::int32_t dir_delta = value.dir_delta & ~std::int32_t(3);
+        if (!walk.block_at<8>(&value, dir_delta, 32u, raw)) [[unlikely]] return false;
+        std::int32_t count;
+        std::memcpy(&count, raw, 4);
+        const auto n = static_cast<std::uint32_t>(count);
+        if (n < 2u || n > (V::max_size() >> V::extent_shift) ||
+            ((std::uint64_t(size) + V::extent_elements - 1u) >> V::extent_shift) > n) [[unlikely]]
+            return walk.fail("vector directory count out of range");
+        if (!walk.block_at<8>(&value, dir_delta, std::uint64_t(fixed_detail::seg_dir_words(n)) * 4u, raw)) [[unlikely]]
+            return false;
+        const auto* const dir = reinterpret_cast<const std::int32_t*>(raw);
+        for (std::uint32_t k = 0, left = size; left != 0; ++k) {
+            const std::uint32_t run = left < V::extent_elements ? left : V::extent_elements;
+            const char* ext;
+            if (!walk.block_at<8>(dir, dir[1 + k], std::uint64_t(run) * sizeof(E), ext)) [[unlikely]] return false;
+            if (!elements(ext, run)) [[unlikely]] return false;
+            left -= run;
+        }
+        return true;
+    }
+
     template <typename T, std::size_t... Bs, std::size_t... Ms>
     XBUFFER_DETAIL_INLINE bool bounds_record(const T& value, BoundsWalk& walk, std::index_sequence<Bs...>,
                                              std::index_sequence<Ms...>) noexcept {
@@ -229,6 +286,8 @@ namespace detail {
             // Sets and maps: their key order is not checked; a lookup in a
             // misordered one stays inside [0, size) and may miss.
             return bounds_vector(static_cast<const XVectorCore<typename CleanT::value_type>&>(value), walk);
+        } else if constexpr (is_seg_vector_v<CleanT>) {
+            return bounds_seg_vector(value, walk);
         } else if constexpr (std::is_class_v<CleanT> && wire_value_needs_validation_v<CleanT>) {
             return bounds_record(value, walk, std::make_index_sequence<schema::base_count_v<CleanT>>{},
                                  std::make_index_sequence<schema::member_count_v<CleanT>>{});

@@ -204,6 +204,10 @@ namespace xbuffer {
             } else if constexpr (is_fixed_vector_v<CleanT>) {
                 return std::is_same_v<CleanT, XVector<typename CleanT::value_type>> &&
                     is_wire_admitted_impl<typename CleanT::value_type>::value;
+            } else if constexpr (is_seg_vector_v<CleanT>) {
+                // The class asserts the extent rules (X a power of two,
+                // sizeof(T) at most X / 2, alignment at most 8).
+                return is_wire_admitted_impl<typename CleanT::value_type>::value;
             } else if constexpr (is_empty_std_array_v<CleanT>) {
                 return false;
             } else if constexpr (is_xvariant_v<CleanT>) {
@@ -898,7 +902,8 @@ namespace xbuffer {
             } else if constexpr (fixed_size_scalar<CleanT> || std::is_enum_v<CleanT>) {
                 return false; // enum values were not range-checked by V1
             } else if constexpr (is_fixed_string_v<CleanT> || is_fixed_vector_v<CleanT> ||
-                                 is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT>) {
+                                 is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
+                                 is_seg_vector_v<CleanT>) {
                 return true; // also covers sorted-key checks and empty bindings
             } else if constexpr (std::is_class_v<CleanT>) {
                 // Admitted classes have no bases. Non-admitted classes took
@@ -1006,7 +1011,8 @@ namespace xbuffer {
             using CleanT = std::remove_cv_t<T>;
             if constexpr (std::is_class_v<CleanT> && !std::is_array_v<CleanT> && !is_fixed_string_v<CleanT> &&
                           !is_fixed_flat_set_v<CleanT> && !is_fixed_flat_map_v<CleanT> &&
-                          !is_fixed_vector_v<CleanT> && wire_value_needs_validation_v<CleanT>)
+                          !is_fixed_vector_v<CleanT> && !is_seg_vector_v<CleanT> &&
+                          wire_value_needs_validation_v<CleanT>)
                 return validate_record(value, ctx, std::make_index_sequence<schema::base_count_v<CleanT>>{},
                                        std::make_index_sequence<schema::member_count_v<CleanT>>{});
             else
@@ -1079,6 +1085,114 @@ namespace xbuffer {
             return validate_vector_with_data(value, ctx, data);
         }
 
+        // One block of a segmented vector at origin + delta: in the payload,
+        // 8-aligned, registered as live (no overlap with any other block).
+        XBUFFER_DETAIL_INLINE vstatus validate_seg_block(const void* origin, std::int32_t delta, std::size_t bytes,
+                                                         WireValidationContext& ctx, const char*& data) {
+            const auto address = static_cast<std::uintptr_t>(
+                static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(origin)) + delta);
+            const auto block = (bytes + 7u) & ~std::size_t(7u);
+            const auto base = reinterpret_cast<std::uintptr_t>(ctx.base);
+            const auto extent = reinterpret_cast<std::uintptr_t>(ctx.end) - base;
+            const auto off = address - base;
+            if (delta == 0 || off > extent || block > extent - off || ((off | base) & 7u) != 0) [[unlikely]]
+                return wire_reject("wire validation failed: XSegVector block out of bounds or misaligned");
+            XBUFFER_VTRY(register_owned_granules(static_cast<std::size_t>(off), block, ctx));
+            data = reinterpret_cast<const char*>(address);
+            return vok();
+        }
+
+        // Invariants I1 to I8 of an XSegVector head (xbuffer_seg_vector.hpp),
+        // then its live elements extent by extent. Blocks register in
+        // compact order: the directory, extents 0..n-1, then the elements'
+        // own blocks.
+        template <typename T, std::uint32_t X>
+        inline vstatus validate_wire_value(const XSegVector<T, X>& value, WireValidationContext& ctx) {
+            using V = XSegVector<T, X>;
+            constexpr std::uint32_t E = V::extent_elements;
+            const std::uint32_t size = value.size_, cap = value.capacity_;
+            if (size > cap || cap > V::max_size()) [[unlikely]]
+                return wire_reject("wire validation failed: XSegVector size exceeds capacity");
+            if (value.dir_delta == 0) {
+                if (cap != 0 || value.tail_delta != 0) [[unlikely]]
+                    return wire_reject("wire validation failed: empty XSegVector has invalid head");
+                return vok();
+            }
+            if (!(value.dir_delta & 1)) {
+                // Direct: one block of cap <= E elements, tail_delta == dir_delta / 4.
+                if (cap == 0 || cap > E || value.tail_delta != value.dir_delta / 4) [[unlikely]]
+                    return wire_reject("wire validation failed: direct XSegVector head is invalid");
+                const char* raw = nullptr;
+                XBUFFER_VTRY(validate_seg_block(&value, value.dir_delta, std::size_t(cap) * sizeof(T), ctx, raw));
+                if constexpr (wire_value_needs_validation_v<T>) {
+                    const T* items = reinterpret_cast<const T*>(raw);
+                    for (std::uint32_t i = 0; i < size; ++i) XBUFFER_VTRY(validate_wire_element(items[i], ctx));
+                }
+                return vok();
+            }
+            if ((value.dir_delta & 2) != 0 || cap == 0) [[unlikely]]
+                return wire_reject("wire validation failed: indexed XSegVector head is invalid");
+            // The directory's first 8 words, then its count, then the rest.
+            const char* raw = nullptr;
+            const std::int32_t dir_delta = value.dir_delta & ~std::int32_t(3);
+            {
+                const auto address = static_cast<std::uintptr_t>(
+                    static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(&value)) + dir_delta);
+                const auto base = reinterpret_cast<std::uintptr_t>(ctx.base);
+                const auto extent = reinterpret_cast<std::uintptr_t>(ctx.end) - base;
+                const auto off = address - base;
+                if (off > extent || 32u > extent - off || ((off | base) & 7u) != 0) [[unlikely]]
+                    return wire_reject("wire validation failed: XSegVector directory out of bounds");
+                raw = reinterpret_cast<const char*>(address);
+            }
+            std::int32_t count_word;
+            std::memcpy(&count_word, raw, 4);
+            const auto n = static_cast<std::uint32_t>(count_word);
+            if (n < 2u || n > (V::max_size() >> V::extent_shift)) [[unlikely]]
+                return wire_reject("wire validation failed: XSegVector extent count out of range");
+            const std::uint32_t words = fixed_detail::seg_dir_words(n);
+            XBUFFER_VTRY(validate_seg_block(&value, dir_delta, std::size_t(words) * 4u, ctx, raw));
+            const auto* const dir = reinterpret_cast<const std::int32_t*>(raw);
+            for (std::uint32_t w = n + 1u; w < words; ++w)
+                if (dir[w] != 0) [[unlikely]]
+                    return wire_reject("wire validation failed: XSegVector directory tail is not zero");
+            const std::uint32_t tail = (cap - 1u) >> V::extent_shift;
+            const bool tail_short = (cap & (E - 1u)) != 0;
+            if (tail >= n || (tail_short && tail + 1u != n) || size < (tail << V::extent_shift)) [[unlikely]]
+                return wire_reject("wire validation failed: XSegVector tail is invalid");
+            const char* tail_extent = nullptr;
+            const char* extents[64];
+            for (std::uint32_t k = 0; k < n; ++k) {
+                const std::uint32_t held = (k + 1u == n && tail_short) ? cap - (k << V::extent_shift) : E;
+                const char* ext = nullptr;
+                XBUFFER_VTRY(validate_seg_block(dir, dir[1 + k], std::size_t(held) * sizeof(T), ctx, ext));
+                if (k == tail) tail_extent = ext;
+                if constexpr (wire_value_needs_validation_v<T>) {
+                    // Elements after every block of this head is registered:
+                    // the first 64 extents keep their address, the rest are
+                    // found again below.
+                    if (k < 64u) extents[k] = ext;
+                }
+            }
+            if (value.tail_delta != V::tail_delta_of(tail_extent - reinterpret_cast<const char*>(&value),
+                                                     tail << V::extent_shift)) [[unlikely]]
+                return wire_reject("wire validation failed: XSegVector tail_delta is invalid");
+            if constexpr (wire_value_needs_validation_v<T>) {
+                std::uint32_t rest = size;
+                for (std::uint32_t k = 0; rest != 0; ++k) {
+                    const char* ext = k < 64u ? extents[k]
+                        : reinterpret_cast<const char*>(dir) + dir[1 + k];
+                    const T* items = reinterpret_cast<const T*>(ext);
+                    const std::uint32_t run = rest < E ? rest : E;
+                    for (std::uint32_t i = 0; i < run; ++i) XBUFFER_VTRY(validate_wire_element(items[i], ctx));
+                    rest -= run;
+                }
+            } else {
+                (void)extents;
+            }
+            return vok();
+        }
+
         template <typename T, std::size_t N>
         XBUFFER_DETAIL_INLINE vstatus validate_base_at(const T& value, WireValidationContext& ctx) {
             using BaseType = schema::base_t<T, N>;
@@ -1145,6 +1259,8 @@ namespace xbuffer {
             } else if constexpr (is_fixed_vector_v<CleanT>) {
                 return validate_wire_value(
                     static_cast<const XVectorCore<typename CleanT::value_type>&>(value), ctx);
+            } else if constexpr (is_seg_vector_v<CleanT>) {
+                return validate_wire_value<typename CleanT::value_type, CleanT::extent_target>(value, ctx);
             } else if constexpr (std::is_class_v<CleanT> && wire_value_needs_validation_v<CleanT>) {
                 return validate_record(value, ctx,
                                        std::make_index_sequence<schema::base_count_v<CleanT>>{},
@@ -1306,6 +1422,7 @@ namespace xbuffer {
         template <typename T> struct is_owning_head<XVector<T>> : std::true_type {};
         template <typename T> struct is_owning_head<XSet<T>> : std::true_type {};
         template <typename K, typename V> struct is_owning_head<XMap<K, V>> : std::true_type {};
+        template <typename T, std::uint32_t X> struct is_owning_head<XSegVector<T, X>> : std::true_type {};
 
         // Whether default_construct<T> passes its allocator to anything that
         // reads it: a custom lifetime policy, or a non-head constructor
@@ -1346,6 +1463,8 @@ namespace xbuffer {
                 return move_assignment_owns_address(value, address);
             } else if constexpr (detail::is_fixed_string_v<CleanT>) {
                 return move_assignment_contains(value.data(), value.owned_extent(), address);
+            } else if constexpr (detail::is_seg_vector_v<CleanT>) {
+                return value.owns_address(address);
             } else if constexpr (std::is_trivially_copyable_v<typename CleanT::value_type>) {
                 return move_assignment_contains(value.data(),
                     std::size_t(value.capacity_) * sizeof(typename CleanT::value_type), address);
@@ -1401,6 +1520,8 @@ namespace xbuffer {
             } else if constexpr (is_owning_head<CleanT>::value) {
                 if constexpr (detail::is_fixed_string_v<CleanT>) {
                     return move_assignment_contains(value.data(), value.owned_extent(), address);
+                } else if constexpr (detail::is_seg_vector_v<CleanT>) {
+                    return value.owns_address(address);
                 } else {
                     const auto* elements = value.data();
                     if (move_assignment_contains(elements,
@@ -1444,7 +1565,7 @@ namespace xbuffer {
                 for (std::size_t i = 0; i < std::extent_v<T>; ++i) relocate_construct(&(*dst)[i], src[i]);
             } else if constexpr (std::is_trivially_copyable_v<T>) {
                 std::memcpy(dst, &src, sizeof(T));
-            } else if constexpr (detail::is_fixed_string_v<T>) {
+            } else if constexpr (detail::is_fixed_string_v<T> || detail::is_seg_vector_v<T>) {
                 std::construct_at(dst);
                 src.relocate_payload_to(*dst);
             } else if constexpr (is_owning_head<T>::value) {
@@ -1613,7 +1734,7 @@ namespace xbuffer {
             static_assert(stable_erase_supported<T>());
             if constexpr (StableEraseRelocator<T>::enabled) {
                 StableEraseRelocator<T>::relocate_construct(destination, source);
-            } else if constexpr (detail::is_fixed_string_v<T>) {
+            } else if constexpr (detail::is_fixed_string_v<T> || detail::is_seg_vector_v<T>) {
                 std::construct_at(destination);
                 source.relocate_payload_to(*destination);
             } else if constexpr (is_owning_head<T>::value) {
@@ -2332,6 +2453,9 @@ namespace xbuffer {
         template <typename E, typename... Seen>
         struct explain_member_types<XVector<E>, explain_seen<Seen...>>
             : explain_member_types<std::remove_cv_t<E>, explain_seen<Seen...>> {};
+        template <typename E, std::uint32_t X, typename... Seen>
+        struct explain_member_types<XSegVector<E, X>, explain_seen<Seen...>>
+            : explain_member_types<std::remove_cv_t<E>, explain_seen<Seen...>> {};
         template <typename E, typename... Seen>
         struct explain_member_types<XSet<E>, explain_seen<Seen...>>
             : explain_member_types<std::remove_cv_t<E>, explain_seen<Seen...>> {};
@@ -2434,6 +2558,8 @@ namespace xbuffer {
             } else if constexpr (is_fixed_vector_v<U>) {
                 static_assert(std::is_same_v<U, XVector<typename U::value_type>>,
                     "XBuffer wire type: use XVector<T> with its default parameters.");
+                return explain_wire_admission<typename U::value_type>();
+            } else if constexpr (is_seg_vector_v<U>) {
                 return explain_wire_admission<typename U::value_type>();
             } else if constexpr (is_empty_std_array_v<U>) {
                 static_assert(wire_explain_false<U>,

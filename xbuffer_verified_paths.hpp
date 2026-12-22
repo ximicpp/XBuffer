@@ -436,7 +436,7 @@ namespace detail {
     }
     template <class U> consteval bool compact_has_heads() {
         using C = std::remove_cv_t<U>;
-        if constexpr (is_fixed_string_v<C> || is_fixed_vector_v<C>) return true;
+        if constexpr (is_fixed_string_v<C> || is_fixed_vector_v<C> || is_seg_vector_v<C>) return true;
         else if constexpr (std::is_array_v<C>) return compact_has_heads<std::remove_all_extents_t<C>>();
         else if constexpr (std::is_class_v<C>) return compact_members_have_heads<C>(); // admitted: no bases
         else return false;
@@ -447,7 +447,8 @@ namespace detail {
         using C = std::remove_cv_t<U>;
         if constexpr (alignof(C) > 8) return false;
         else if constexpr (is_fixed_string_v<C>) return true;
-        else if constexpr (is_fixed_vector_v<C>) return compact_direct_supported<typename C::value_type>();
+        else if constexpr (is_fixed_vector_v<C> || is_seg_vector_v<C>)
+            return compact_direct_supported<typename C::value_type>();
         else if constexpr (std::is_array_v<C>) return compact_direct_supported<std::remove_all_extents_t<C>>();
         else if constexpr (std::is_class_v<C>) return compact_members_supported<C>();
         else return true;
@@ -535,6 +536,32 @@ namespace detail {
         }
     }
 
+    // A segmented vector of n elements: up to one extent one block of
+    // min(compact capacity, E); above, the directory, n_ext - 1 full extents
+    // and a last extent of min(compact capacity of the rest, E), adjacent in
+    // that order; then the elements' own blocks.
+    template <class E, std::uint32_t X, class W>
+    void compact_seg_vector(const XSegVector<E, X>& src, W& w) noexcept {
+        using V = XSegVector<E, X>;
+        const std::uint32_t n = src.size_;
+        if (n == 0) return;
+        if (n <= V::extent_elements) {
+            const auto cap = (std::min)(compact_capacity<E>(n, w.slack_div), V::extent_elements);
+            if (!w.block(std::size_t(cap) * sizeof(E))) return;
+        } else {
+            const std::uint32_t extents = (n + V::extent_elements - 1u) >> V::extent_shift;
+            const std::uint32_t rest = n - ((extents - 1u) << V::extent_shift);
+            const auto last = (std::min)(compact_capacity<E>(rest, w.slack_div), V::extent_elements);
+            if (!w.block(std::size_t(fixed_detail::seg_dir_words(extents)) * 4u)) return;
+            for (std::uint32_t k = 0; k + 1u < extents; ++k)
+                if (!w.block(std::size_t(V::extent_bytes))) return;
+            if (!w.block(std::size_t(last) * sizeof(E))) return;
+        }
+        if constexpr (compact_has_heads<E>()) {
+            for (const E& element : src) compact_value(element, w);
+        }
+    }
+
     template <class U, std::size_t N, class W>
     void compact_member_at(const U& src, W& w) noexcept {
         using member = schema::member_t<U, N>;
@@ -552,6 +579,8 @@ namespace detail {
             compact_string(static_cast<const XString&>(src), w);
         } else if constexpr (is_fixed_vector_v<C>) {
             compact_vector(static_cast<const XVectorCore<typename C::value_type>&>(src), w);
+        } else if constexpr (is_seg_vector_v<C>) {
+            compact_seg_vector(src, w);
         } else if constexpr (std::is_array_v<C>) {
             for (std::size_t i = 0; i < std::extent_v<C>; ++i) compact_value(src[i], w);
         } else {
@@ -591,7 +620,7 @@ namespace detail {
     }
     template <class U> consteval std::size_t root_head_count() {
         using C = std::remove_cv_t<U>;
-        if constexpr (!compact_has_heads<C>() || is_fixed_string_v<C>) return 0;
+        if constexpr (!compact_has_heads<C>() || is_fixed_string_v<C> || is_seg_vector_v<C>) return 0;
         else if constexpr (is_fixed_vector_v<C>) return 1;
         else if constexpr (std::is_array_v<C>) return std::extent_v<C> * root_head_count<std::remove_extent_t<C>>();
         else return root_member_head_count<C>(); // admitted: no bases
@@ -610,7 +639,7 @@ namespace detail {
     template <class U>
     XBUFFER_DETAIL_INLINE std::int64_t root_spare_value(const U& src) noexcept {
         using C = std::remove_cv_t<U>;
-        if constexpr (!compact_has_heads<C>() || is_fixed_string_v<C>) {
+        if constexpr (!compact_has_heads<C>() || is_fixed_string_v<C> || is_seg_vector_v<C>) {
             return 0;
         } else if constexpr (is_fixed_vector_v<C>) {
             using E = typename C::value_type;
@@ -887,6 +916,95 @@ namespace detail {
         }
     }
 
+    // A segmented vector's 16-byte head at `at`.
+    XBUFFER_DETAIL_INLINE void write_seg_head(char* base, std::size_t at, std::int32_t dir_delta, std::uint32_t size,
+                                              std::uint32_t capacity, std::int32_t tail_delta) noexcept {
+        const std::uint64_t low = word_of(static_cast<std::uint32_t>(dir_delta), size);
+        const std::uint64_t high = word_of(capacity, static_cast<std::uint32_t>(tail_delta));
+        std::memcpy(base + at, &low, 8);
+        std::memcpy(base + at + 8, &high, 8);
+    }
+    // count elements' bytes from `from` into dst, then zero to `padded`
+    // (bytes of the last word past the elements cleared; spare zeroed
+    // unless the writer is plain).
+    template <class E, class W>
+    XBUFFER_DETAIL_INLINE void direct_seg_run(char* dst, const E* from, std::uint32_t count, std::size_t padded,
+                                              W&) noexcept {
+        const std::size_t live = std::size_t(count) * sizeof(E);
+        const std::size_t words = (live + 7u) & ~std::size_t(7u);
+        const auto* src = reinterpret_cast<const char*>(from);
+        if (words != 0) {
+            if (words > 8u) direct_copy_words(dst, src, words - 8u);
+            std::uint64_t last;
+            std::memcpy(&last, src + words - 8u, 8);
+            if (const auto keep = live & 7u) last &= first_bytes_mask(keep);
+            std::memcpy(dst + words - 8u, &last, 8);
+        }
+        if constexpr (!W::plain) direct_zero_words(dst + words, padded - words);
+    }
+
+    // The layout compact_seg_vector measures. The source may be in either
+    // mode with retained extents; only its first size_ elements are read.
+    template <class E, std::uint32_t X, class W>
+    void direct_seg_vector(const XSegVector<E, X>& src, std::size_t at, W& w) noexcept {
+        using V = XSegVector<E, X>;
+        const std::uint32_t n = src.size_;
+        if (n == 0) { write_seg_head(w.base, at, 0, 0, 0, 0); return; }
+        if (n <= V::extent_elements) {
+            const auto cap = (std::min)(w.template capacity_for<E>(n), V::extent_elements);
+            const std::size_t padded = (std::size_t(cap) * sizeof(E) + 7u) & ~std::size_t(7u);
+            std::size_t data;
+            if (!w.take(padded, data)) return;
+            const E* elements = &src[0];
+            direct_seg_run(w.base + data, elements, n, padded, w);
+            const auto delta = static_cast<std::int32_t>(data - at);
+            write_seg_head(w.base, at, delta, n, cap, delta >> 2);
+            if constexpr (compact_has_heads<E>()) {
+                for (std::uint32_t i = 0; i < n; ++i) direct_value(elements[i], data + std::size_t(i) * sizeof(E), w);
+            }
+            return;
+        }
+        constexpr std::uint32_t K = V::extent_shift;
+        const std::uint32_t extents = (n + V::extent_elements - 1u) >> K;
+        const std::uint32_t rest = n - ((extents - 1u) << K);
+        const auto last = (std::min)(w.template capacity_for<E>(rest), V::extent_elements);
+        const std::size_t dir_bytes = std::size_t(fixed_detail::seg_dir_words(extents)) * 4u;
+        const std::size_t full = (std::size_t(V::extent_bytes) + 7u) & ~std::size_t(7u);
+        const std::size_t last_padded = (std::size_t(last) * sizeof(E) + 7u) & ~std::size_t(7u);
+        std::size_t dir_at;
+        if (!w.take(dir_bytes + full * (extents - 1u) + last_padded, dir_at)) return;
+        const std::size_t first = dir_at + dir_bytes;
+        // Directory: count, entries relative to it, zeros.
+        char* const dir = w.base + dir_at;
+        std::memset(dir, 0, dir_bytes);
+        const auto count_word = static_cast<std::int32_t>(extents);
+        std::memcpy(dir, &count_word, 4);
+        for (std::uint32_t k = 0; k < extents; ++k) {
+            const auto entry = static_cast<std::int32_t>(first + full * k - dir_at);
+            std::memcpy(dir + 4u * (1u + k), &entry, 4);
+        }
+        // Extents: the source's runs in order (both start a run every E).
+        std::uint32_t k = 0;
+        src.for_each_chunk([&](std::span<const E> run) {
+            const bool is_last = k + 1u == extents;
+            direct_seg_run(w.base + first + full * k, run.data(), static_cast<std::uint32_t>(run.size()),
+                           is_last ? last_padded : full, w);
+            ++k;
+        });
+        const std::uint32_t capacity = ((extents - 1u) << K) + last;
+        const std::size_t tail_at = first + full * (extents - 1u);
+        const std::int32_t tail_delta =
+            V::tail_delta_of(static_cast<std::int64_t>(tail_at) - static_cast<std::int64_t>(at), (extents - 1u) << K);
+        write_seg_head(w.base, at, static_cast<std::int32_t>(dir_at - at) | 1, n, capacity, tail_delta);
+        if constexpr (compact_has_heads<E>()) {
+            std::uint32_t i = 0;
+            for (const E& element : src) {
+                direct_value(element, first + full * (i >> K) + std::size_t(i & (V::extent_elements - 1u)) * sizeof(E), w);
+                ++i;
+            }
+        }
+    }
+
     template <class U, class W>
     void direct_value(const U& src, std::size_t at, W& w) noexcept {
         using C = std::remove_cv_t<U>;
@@ -896,6 +1014,8 @@ namespace detail {
             direct_string(static_cast<const XString&>(src), at, w);
         } else if constexpr (is_fixed_vector_v<C>) {
             direct_vector(static_cast<const XVectorCore<typename C::value_type>&>(src), at, w);
+        } else if constexpr (is_seg_vector_v<C>) {
+            direct_seg_vector(src, at, w);
         } else if constexpr (std::is_array_v<C>) {
             using Elem = std::remove_extent_t<C>;
             for (std::size_t i = 0; i < std::extent_v<C>; ++i) direct_value(src[i], at + i * sizeof(Elem), w);
@@ -997,7 +1117,8 @@ namespace detail {
     // inline bytes.
     template <class C, class... M>
     consteval bool compose_descend() {
-        if constexpr (is_fixed_string_v<C> || is_fixed_vector_v<C> || std::is_scalar_v<C>) return false;
+        if constexpr (is_fixed_string_v<C> || is_fixed_vector_v<C> || is_seg_vector_v<C> || std::is_scalar_v<C>)
+            return false;
         else if constexpr (std::is_array_v<C>) {
             using E = std::remove_cv_t<std::remove_extent_t<C>>;
             return compose_targets<E, M...>() || compose_descend<E, M...>();
@@ -1635,6 +1756,22 @@ namespace detail {
             if constexpr (compact_has_heads<E>()) {
                 for (std::uint32_t i = 0; i < k; ++i)
                     if (compact_reads_meet(elements[i], p, n)) return true;
+            }
+            return false;
+        } else if constexpr (is_seg_vector_v<C>) {
+            using E = typename C::value_type;
+            if (src.size_ == 0) return false;
+            if (src.is_indexed() &&
+                verified_paths_intersect(src.directory(), C::dir_bytes_for(src.extent_count()), p, n))
+                return true;
+            bool met = false;
+            src.for_each_chunk([&](std::span<const E> run) {
+                met = met || verified_paths_intersect(run.data(), (run.size() * sizeof(E) + 7u) & ~std::size_t(7u), p, n);
+            });
+            if (met) return true;
+            if constexpr (compact_has_heads<E>()) {
+                for (const E& element : src)
+                    if (compact_reads_meet(element, p, n)) return true;
             }
             return false;
         } else if constexpr (std::is_array_v<C>) {
