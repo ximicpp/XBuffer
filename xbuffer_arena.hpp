@@ -347,10 +347,17 @@ namespace xbuffer {
 
     class XBufferCore;
     namespace detail {
-        // relayout<T>() through a root key (xbuffer_buffer.hpp): what a proxy at
-        // the maximum calls before it records capacity_exceeded.
+        // What a write the maximum refuses needs: a block of `block` bytes for
+        // the string or container whose head is at payload offset `head` (0:
+        // none), and `extra` bytes at the end of the image.
+        struct GrowthRequest {
+            std::size_t head, block, extra;
+        };
+        // XUntypedBuffer::relayout_growing<T>() through a root key
+        // (xbuffer_buffer.hpp): what a proxy at the maximum calls before it
+        // records capacity_exceeded.
         template <class T>
-        XErrc relayout_root(XBufferCore& core) noexcept;
+        XErrc relayout_root(XBufferCore& core, const GrowthRequest& request) noexcept;
     }
 #if defined(XBUFFER_STRESS_RELOCATE)
     namespace detail {
@@ -1571,19 +1578,16 @@ namespace xbuffer {
         bool content_may_move() const noexcept {
             return !packed_.pinned && !buffer_.pinned() && !follows_delta();
         }
-        // make_room's last try when it answered capacity_exceeded (proxies,
-        // before they record the failure): the content may fit under the
-        // maximum once its freed blocks and spare capacity are shed, so it is
-        // relayouted once (relayout<T>() of the bound root type: proxies stay
-        // valid, plain references do not) and the room asked again.
-        // capacity_exceeded when the content may not move, without a verified
-        // root, and when the relayout fails or does not help (the content may
-        // be relayouted all the same).
-        XBUFFER_DETAIL_NOINLINE XErrc relayout_for_room(size_type bytes) noexcept {
+        // The last try of a proxy write the maximum refuses, before the
+        // failure is recorded: the content may fit once its freed blocks and
+        // spare capacity are shed, so it is laid out again with the room the
+        // write needs (XUntypedBuffer::relayout_growing of the bound root type:
+        // proxies stay valid, plain references do not). capacity_exceeded, and
+        // nothing changed, when the content may not move, without a verified
+        // root, and when it does not fit.
+        XBUFFER_DETAIL_NOINLINE XErrc relayout_for_growth(const detail::GrowthRequest& request) noexcept {
             if (!content_may_move() || !root_key_) return XErrc::capacity_exceeded;
-            if (tx_ && !tx_image()) [[unlikely]] return XErrc::host_allocation_failed;
-            if (root_key_->relayout(*this) != XErrc::ok) return XErrc::capacity_exceeded;
-            return make_room(bytes);
+            return root_key_->relayout(*this, request);
         }
 
         // ---- proxy transactions (XUntypedBuffer::transact) ----------------
@@ -2382,10 +2386,10 @@ namespace xbuffer {
         // folds two), whose address names the type. `named`: the type has a
         // schema name, so the header holds its fingerprint. `relayout`: the
         // type's relayout<T>() for code that knows only the key (a proxy at
-        // the maximum, relayout_for_room).
+        // the maximum, relayout_for_growth).
         struct RootKey {
             bool named;
-            XErrc (*relayout)(XBufferCore&) noexcept;
+            XErrc (*relayout)(XBufferCore&, const detail::GrowthRequest&) noexcept;
         };
         template <typename T>
         static const RootKey* root_key_of() noexcept {
@@ -2730,6 +2734,16 @@ namespace xbuffer {
                 inband_push_zeroed<Hooked>(offset + bytes, found - bytes, 8u);
             }
             return base + offset;
+        }
+
+        // Whether a free block takes a request of `bytes` (alignment <= 8).
+        bool holds_free_block(std::uint32_t bytes) const noexcept {
+            const char* const base = buffer_.data();
+            const std::uint32_t dir = inband_word(base + inband_dir_at);
+            if (dir == 0) return false;
+            const std::uint32_t* e = inband_find(reinterpret_cast<std::uint32_t*>(const_cast<char*>(base) + dir), bytes);
+            while (e[1] == 0 && e[0] != inband_end) e += 2;
+            return e[1] != 0;
         }
 
         // A block of the allocate_block_general request from the directory,
@@ -4567,7 +4581,7 @@ namespace xbuffer {
             relayout_epoch_ = relayout_epoch_tag(m_epoch);
         }
         // A delta was applied (its commit advanced the epoch): until the epoch
-        // advances again the layout is the sender's, so relayout_for_room
+        // advances again the layout is the sender's, so relayout_for_growth
         // leaves it alone.
         // (The whole epoch, untagged: one store after the increment. A
         // commit advanced the epoch, so no applied delta leaves 0, a new

@@ -330,26 +330,17 @@ at the arena tail the proxy can charge only the added bytes. A live block follow
 another allocation may require room for a complete replacement. Deep copies and other
 multi-block operations use conservative estimates. See the growth benchmark in `bench/varlen/README.md` of the repository.
 
-When a hard limit matters, use the typed buffer's `append_fit` or `assign_fit`
-with an `XString` proxy from that buffer. Use them for the write itself, before
-an ordinary operation has recorded a failure.
-
-```cpp
-auto name = player.root().name();
-if (!player.append_fit(name, fragment)) {
-    // Inspect player.error(). Earlier successful writes are still present.
-}
-```
-
-The usual allocation runs when it fits. At the limit, an append can use a
-smaller reservation at the tail. If a replacement block would not fit, the
-buffer can rebuild its live fields and the new text together, sharing spare
-space across non-inline strings. This can change capacities, offsets and
-the epoch. Reacquire plain references and views after a write. Relayout needs
-a temporary image and is disabled in a pin scope, on a delta replica or in a
-buffer created with `XStorage::Pinned`.
-Use a transaction for all-or-nothing changes to several fields. See the
-capacity and timing comparisons in `bench/varlen/FIT.md` of the repository.
+Containers double, and near `maximum_capacity` they take less: a block at the end of
+the payload grows by half of what is left, another one takes what the write needs.
+When that does not fit either, a proxy write lays the content out once more, without
+free blocks and spare capacity but with room for the container that grows. A write
+fails with `capacity_exceeded` only when the content itself does not fit, and the
+earlier writes stay. The relayout changes offsets, capacities and the epoch: take
+plain references and views again after a proxy write (section 3.4). It needs a
+temporary image, and a pin scope, a delta replica and a buffer created with
+`XStorage::Pinned` do without it: there, blocks freed by growth can stay unused.
+Use a transaction for all-or-nothing changes to several fields. The space and the
+number of relayouts are in `bench/varlen/LIMIT.md` of the repository.
 
 ### Storage limits and references
 
@@ -561,8 +552,8 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
   `address_stable()` is true the buffer never moves; write `with_storage(XStorage::Pinned)` when you
   need an address that never changes.
 - The content can move inside a buffer that stays. A proxy operation that would pass the maximum
-  first relayouts the content (`relayout()`), which sheds freed blocks and spare capacity; plain
-  references dangle, proxies re-resolve. A buffer created or loaded with
+  first relayouts the content, which sheds freed blocks and spare capacity and leaves room for the
+  container that grows; plain references dangle, proxies re-resolve. A buffer created or loaded with
   `with_storage(XStorage::Pinned)` is never rearranged this way (nor is its `clone()`): plain
   references into it stay valid across proxy operations on other fields, and an operation without
   room records `capacity_exceeded`. Call `relayout()` yourself, take the references again and retry.
@@ -810,7 +801,7 @@ ratios do not grow with the size.
 | Path | When the storage runs out | At the maximum | Cost | Use for |
 | --- | --- | --- | --- | --- |
 | `edit(f, expected_growth)` + `touch()` | The entry makes room for `expected_growth`; growth past it inside `f` fails and is recorded | The same | Baseline | Scalar changes, and growth known in advance |
-| Proxies (`root()`) | Each operation makes room (the buffer may move) | Relayout once, then that operation fails (recorded); earlier ones stay | W3: 1.5x to 1.6x the transaction on cloud Ir | One or two variable-length operations that need not be whole |
+| Proxies (`root()`) | Each operation makes room (the buffer may move) | Relayout once; an operation whose content does not fit fails (recorded); earlier ones stay | W3: 1.5x to 1.6x the transaction on cloud Ir | One or two variable-length operations that need not be whole |
 | `transact(f)` | As proxies | The failing operation rolls back the whole change | 1.2x to 1.5x `edit()` + `touch()` on cloud Ir (W1 to W3), 1.2x to 1.5x hot on Apple M4 | Several changes that must take effect together |
 
 A buffer without an open transaction pays one test per write path: at most +0.8% Ir, and within
@@ -1091,7 +1082,7 @@ if (world.relayout_advised()) (void)world.relayout();   // XBuffer<World>
 | One payload (one buffer) | 2 GiB - 8 bytes (offsets are 32-bit) | `XBadAlloc` with `capacity_exceeded` when the buffer is created or an allocation would pass it. Split larger data across several buffers |
 | `maximum_capacity` | Default 64 MiB (`XBUFFER_DEFAULT_MAXIMUM_CAPACITY`) or the initial length if larger; at most the payload limit; `set_maximum_capacity(bytes)` changes it (experimental, section 3.4) | An allocation past it fails with `capacity_exceeded` (plain references throw `XBadAlloc`; proxies return false and record the code). A received wire that declares more is rejected before anything is reserved, except on a trusted link with the `admit` check, which raises the limit (section 3.4) |
 | Elements in one `XVector`, `XSet` or `XMap` | `max_size()` = (2 GiB - 16 bytes) / `sizeof(T)`, and what fits in `maximum_capacity` | `capacity_exceeded` |
-| Growth by `push_back` / `insert` | Capacity doubles; when the doubled block does not fit, the operation fails rather than taking a smaller block. One container grown this way reaches about half of `maximum_capacity` (64 MiB: an `XVector<std::int64_t>` stops at 4,194,304 elements, 32 MiB) | `capacity_exceeded`. Call `reserve(n)` first to fill more of the buffer |
+| Growth by `push_back` / `insert` / `append` | Capacity doubles; when the doubled block does not fit, the container takes a smaller one, so one growing container fills `maximum_capacity`. Several that grow in turn leave freed blocks behind: a proxy write sheds them with a relayout, a write through a plain reference cannot | `capacity_exceeded` |
 | `XString` length | Less than 2 GiB - 8 bytes; up to 10 bytes are stored inside the 12-byte header | `capacity_exceeded` |
 | `XString` contents | Any bytes: there is no UTF-8 check and NUL bytes are allowed. Strings compare as unsigned bytes, so UTF-8 text sorts by code point | Not checked |
 | Floating-point keys (`XSet<float>`, `XMap<double, V>`, ...) | NaN is refused: it compares false with every key, so it has no place in the sorted order. -0.0 and +0.0 are the same key, as in `std::set`. Infinities are ordinary keys | Inserting NaN inserts nothing: plain references throw `XException` with `invalid_argument`; proxies return false (batch `insert`: 0) and record `invalid_argument` |

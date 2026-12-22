@@ -508,9 +508,50 @@ namespace detail {
     static_assert(offsetof(XVectorCore<int>, data_delta) == 0 && offsetof(XVectorCore<int>, size_) == 4 &&
                   offsetof(XVectorCore<int>, capacity_) == 8 && sizeof(XVectorCore<int>) == 12);
 
-    // Measures the subtree of the source value `src`.
-    struct FitMeasure : CompactMeasure {
-        std::uint32_t string_blocks = 0;
+    // ---- the shares of a relayout at the maximum (relayout_growing) -----
+    // Spare bytes go to the blocks too large to move into the free end of the
+    // image when they grow: each gets the same share, however much larger one
+    // is, so a large cold block does not take the room of a small busy one.
+    // Smaller blocks get none: half of the spare bytes stay at the end for
+    // them. The block that grows now has at least a quarter of what is shared,
+    // or doubles when it is small.
+    struct GrowthShares {
+        std::uint32_t small_width = 32;  // blocks of at most this bit width get none
+        std::uint32_t own = 0;           // the growing block's share
+        std::uint32_t each = 0;          // any other block's
+        std::size_t total = 0;
+    };
+    // The canonical size with `target`'s block at least `need` bytes, and how
+    // many blocks there are of each bit width.
+    struct GrowthMeasure : CompactMeasure {
+        const void* target;
+        std::size_t need;
+        bool found = false;
+        std::size_t target_bytes = 0;
+        std::uint32_t blocks[33] = {};
+        bool block_of(const void* head, std::size_t bytes) noexcept {
+            bytes = (bytes + 7u) & ~std::size_t(7u);
+            if (head == target) {
+                found = true;
+                bytes = (std::max)(bytes, need);
+                target_bytes = bytes;
+            }
+            ++blocks[std::bit_width(static_cast<std::uint32_t>(bytes))];
+            return this->block(bytes);
+        }
+        GrowthShares share(std::size_t spare) const noexcept {
+            GrowthShares s;
+            s.small_width = static_cast<std::uint32_t>(std::bit_width(static_cast<std::uint32_t>(spare / 4u)));
+            std::size_t small = !found, large = 0;
+            for (std::uint32_t w = 0; w <= 32; ++w) (w <= s.small_width ? small : large) += blocks[w];
+            const std::size_t shared = small != 0 ? spare / 2u : spare;
+            const bool own = found && std::uint32_t(std::bit_width(target_bytes)) > s.small_width;
+            if (own) s.own = static_cast<std::uint32_t>((std::max)(shared / 4u, shared / large)) & ~7u;
+            else if (found) s.own = static_cast<std::uint32_t>((std::min)(shared / 4u, target_bytes)) & ~7u;
+            if (large > own) s.each = static_cast<std::uint32_t>((shared - s.own) / (large - own)) & ~7u;
+            s.total = s.own + (large - own) * std::size_t(s.each);
+            return s;
+        }
     };
     template <class U, class W>
     void compact_value(const U& src, W& w) noexcept;
@@ -519,8 +560,8 @@ namespace detail {
     inline void compact_string(const XString& src, W& w) noexcept {
         const auto n = src.size();
         if (n > XString::inline_max) {
-            if constexpr (std::is_same_v<W, FitMeasure>) ++w.string_blocks;
-            w.block(std::size_t(n) + 1u);
+            if constexpr (std::is_same_v<W, GrowthMeasure>) w.block_of(&src, std::size_t(n) + 1u);
+            else w.block(std::size_t(n) + 1u);
         }
     }
 
@@ -528,7 +569,12 @@ namespace detail {
     void compact_vector(const XVectorCore<E>& src, W& w) noexcept {
         const auto n = src.size_;
         if (n == 0) return;
-        if (!w.block(std::size_t(compact_capacity<E>(n, w.slack_div)) * sizeof(E))) return;
+        const std::size_t bytes = std::size_t(compact_capacity<E>(n, w.slack_div)) * sizeof(E);
+        if constexpr (std::is_same_v<W, GrowthMeasure>) {
+            if (!w.block_of(&src, bytes)) return;
+        } else {
+            if (!w.block(bytes)) return;
+        }
         if constexpr (compact_has_heads<E>()) {
             const E* elements = src.data();
             for (std::uint32_t i = 0; i < n; ++i) compact_value(elements[i], w);
@@ -821,46 +867,40 @@ namespace detail {
         write_string_head(w.base, at, static_cast<std::int32_t>(data - at), n, n);
     }
 
-    // Fuse the new text into a compact image. Source and destination are
-    // disjoint, so even a view into a block that moves stays readable.
-    struct FitWriter : DirectWriter<true> {
-        const XString* target;
-        std::size_t prefix;
-        std::string_view value;
-        std::uint32_t bonus;
-        bool found = false;
-    };
-    inline void direct_string(const XString& src, std::size_t at, FitWriter& w) noexcept {
-        const bool replace = &src == w.target;
-        if (replace) w.found = true;
-        const auto first = replace ? src.view().substr(0, w.prefix) : src.view();
-        const auto last = replace ? w.value : std::string_view{};
-        const auto n = static_cast<std::uint32_t>(first.size() + last.size());
-        if (n <= XString::inline_max) {
-            if (!replace) return direct_string(src, at, static_cast<DirectWriter<true>&>(w));
-            char text[XString::inline_max]{};
-            if (!first.empty()) std::memcpy(text, first.data(), first.size());
-            if (!last.empty()) std::memcpy(text + first.size(), last.data(), last.size());
-            write_inline_string(w.base, at, text, n);
-            return;
+    // The writer of a relayout at the maximum: GrowthMeasure's layout, each
+    // block with its share.
+    struct GrowthWriter : DirectWriter<false> {
+        const void* target;
+        std::size_t need;
+        GrowthShares shares;
+        // The block (a multiple of 8) of `head`, whose content takes `bytes`.
+        std::size_t block_for(const void* head, std::size_t bytes) const noexcept {
+            const bool own = head == target;
+            bytes = (bytes + 7u) & ~std::size_t(7u);
+            if (own) return (std::max)(bytes, need) + shares.own;
+            return std::uint32_t(std::bit_width(bytes)) > shares.small_width ? bytes + shares.each : bytes;
         }
-        const auto block = fixed_detail::block_bytes_of(n + 1u);
-        const auto bytes = block + w.bonus;
+    };
+    inline void direct_string(const XString& src, std::size_t at, GrowthWriter& w) noexcept {
+        const auto text = src.view();
+        const auto n = static_cast<std::uint32_t>(text.size());
+        if (n <= XString::inline_max) return direct_string(src, at, static_cast<DirectWriter<false>&>(w));
+        const std::size_t bytes = w.block_for(&src, std::size_t(n) + 1u);
         std::size_t data;
         if (!w.take(bytes, data)) return;
-        char* dst = w.base + data;
-        if (!first.empty()) std::memcpy(dst, first.data(), first.size());
-        if (!last.empty()) std::memcpy(dst + first.size(), last.data(), last.size());
-        std::memset(dst + n, 0, bytes - n);
-        write_string_head(w.base, at, static_cast<std::int32_t>(data - at), n, bytes - 1);
+        std::memcpy(w.base + data, text.data(), n);
+        std::memset(w.base + data + n, 0, bytes - n);
+        write_string_head(w.base, at, static_cast<std::int32_t>(data - at), n, static_cast<std::uint32_t>(bytes - 1u));
     }
 
     template <class E, class W>
     XBUFFER_DETAIL_INLINE void direct_vector(const XVectorCore<E>& src, std::size_t at, W& w) noexcept {
         const auto n = src.size_;
         if (n == 0) { write_container_head(w.base, at, 0, 0, 0); return; }
-        const auto cap = w.template capacity_for<E>(n);
         const std::size_t live = std::size_t(n) * sizeof(E);
+        std::uint32_t cap;
+        if constexpr (std::is_same_v<W, GrowthWriter>) cap = static_cast<std::uint32_t>(w.block_for(&src, live) / sizeof(E));
+        else cap = w.template capacity_for<E>(n);
         const std::size_t padded = (std::size_t(cap) * sizeof(E) + 7u) & ~std::size_t(7u);
         std::size_t data;
         if (!w.take(padded, data)) return;
@@ -923,50 +963,46 @@ namespace detail {
     }
 }
 
-template <class T>
-XErrc XBuffer<T>::rewrite_string(const XString& field, size_type prefix, std::string_view value) noexcept {
+template <typename T>
+XErrc XUntypedBuffer::relayout_growing(const detail::GrowthRequest& request) noexcept {
     static_assert(detail::compact_direct_supported<T>());
-    if (!this->template root_is<T>()) return XErrc::no_root;
-    if (!this->content_may_move()) return XErrc::capacity_exceeded;
+    if (!this->ok() || !this->template root_is<T>()) return XErrc::capacity_exceeded;
     const auto& root = *detail::image_root<T>(*this);
-    const auto limit = this->maximum_capacity();
+    const size_type limit = this->maximum_capacity();
     constexpr auto start = detail::compact_root_end<T>();
-    detail::FitMeasure measure{{start, limit, 0}};
+    if (request.extra >= limit) return XErrc::capacity_exceeded;
+    const void* const head = request.head != 0 ? this->data() + request.head : nullptr;
+    detail::GrowthMeasure measure{{start, limit - request.extra, 0}, head, request.block};
     detail::compact_value(root, measure);
     if (measure.overflow) return XErrc::capacity_exceeded;
-    const auto block = [](size_type n) {
-        return n <= XString::inline_max ? size_type(0) : (n + 8u) & ~size_type(7);
-    };
-    const auto dense = measure.cursor - block(field.size()) + block(prefix + value.size());
-    if (dense > limit) return XErrc::capacity_exceeded;
-    // Equal shares prevent large, unchanged strings from claiming nearly
-    // all remaining space. Never move to a larger owner just for slack.
-    const auto room = (std::max)(dense, this->reservation_limit()) - dense;
-    const auto spare = (std::min)(room, dense / 4);
-    const auto count = measure.string_blocks + (field.size() <= XString::inline_max);
-    if (!count) return XErrc::invalid_argument;
-    const auto bonus = static_cast<std::uint32_t>(spare / count) & ~7u;
-    const auto bound = dense + count * bonus;
+    // An empty or inline target gets its first block at the end.
+    const std::size_t extra = request.extra + (measure.found ? 0u : request.block);
+    if (extra > limit - measure.cursor) return XErrc::capacity_exceeded;
+    const std::size_t dense = measure.cursor;
+    // Never into larger storage for spare capacity alone.
+    const std::size_t within = (std::max)(dense + extra, std::size_t(this->reservation_limit())) - extra;
+    const detail::GrowthShares shares = measure.share((std::min)(within - dense, dense / 4));
+    const std::size_t bound = dense + shares.total;
     std::unique_ptr<char[]> image(new (std::nothrow) char[bound]);
     if (!image) return XErrc::host_allocation_failed;
     constexpr auto offset = sizeof(arena_header);
-    detail::FitWriter w{{image.get() + offset, start - offset, bound - offset, 0},
-                        &field, prefix, value, bonus};
+    detail::GrowthWriter w{{image.get() + offset, start - offset, bound - offset, 0}, head, request.block, shares};
     std::memcpy(w.base, &root, sizeof(T));
     std::memset(w.base + sizeof(T), 0, start - offset - sizeof(T));
     detail::direct_value(root, 0, w);
-    if (w.overflow || !w.found) return XErrc::invalid_argument;
-    const auto size = offset + w.cursor;
+    if (w.overflow) return XErrc::capacity_exceeded;
+    const auto size = static_cast<size_type>(offset + w.cursor);
     auto header = *this->arena();
     header.used_end = static_cast<std::uint32_t>(size);
     header.free_dir = header.free_bytes = header.extent_count = 0;
     std::memcpy(image.get(), &header, offset);
     if (this->tx_log() && !this->tx_image()) return XErrc::host_allocation_failed;
     if (size > this->get_size()) {
-        const auto room = this->make_room(size - this->arena()->used_end);
+        const XErrc room = this->make_room(size - this->arena()->used_end);
         if (room != XErrc::ok) return room;
     }
-    return this->relayout_in_place(image.get(), size) ? XErrc::ok : XErrc::out_of_storage;
+    if (!this->relayout_in_place(image.get(), size)) return XErrc::out_of_storage;
+    return this->make_proxy_room(static_cast<size_type>(extra));
 }
 
 namespace detail {

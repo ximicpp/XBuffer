@@ -184,26 +184,22 @@ namespace proxy_detail {
         }
 
         // The allocating slow path: room for `bytes` more (the buffer may
-        // move; at the maximum it is relayouted once first, see
-        // XBufferCore::relayout_for_room), then `op(base)` with the new base.
-        // False (and a recorded error) when the room cannot be made or the
-        // operation fails. `Relayout` false: `op` uses a payload offset taken
-        // before the call, which a relayout would not keep.
-        template <bool Relayout = true, class Op>
-        bool run_allocating(std::size_t bytes, Op&& op) noexcept {
+        // move), then `op(base)` with the new base. When the maximum refuses
+        // `bytes`, `at_maximum()` makes the room the write needs at least
+        // (room_at_maximum). False (and a recorded error) when the room cannot
+        // be made or the operation fails.
+        template <class Op, class AtMaximum>
+        bool run_allocating(std::size_t bytes, Op&& op, AtMaximum&& at_maximum) noexcept {
             if (!sync_write()) return false;
             if (ctl->sticky != XErrc::ok) return false;
             auto* core = ctl->core;
             if (!core) return false;
             XBUFFER_DETAIL_THREAD_HOLD(*core, "a proxy write that allocates");
-            if (bytes > XBufferCore::MAX_PAYLOAD) {
-                fail(XErrc::capacity_exceeded);
-                return false;
-            }
-            XErrc room = core->make_proxy_room(static_cast<XBufferCore::size_type>(bytes));
+            XErrc room = bytes > XBufferCore::MAX_PAYLOAD
+                ? XErrc::capacity_exceeded
+                : core->make_proxy_room(static_cast<XBufferCore::size_type>(bytes));
             if (room != XErrc::ok) [[unlikely]] {
-                if (Relayout && room == XErrc::capacity_exceeded)
-                    room = core->relayout_for_room(static_cast<XBufferCore::size_type>(bytes));
+                if (room == XErrc::capacity_exceeded) room = at_maximum();
 #if !XBUFFER_NO_EXCEPTIONS
                 // `bytes` bounds the need from above (a block may grow in
                 // place, or a free block fit): at the maximum the operation
@@ -218,6 +214,32 @@ namespace proxy_detail {
             }
             version = ctl->version;
             return run_guarded(op);
+        }
+
+        // Room at the maximum for `need` elements (characters) in the
+        // container C at `path`, and `extra` bytes besides its block: the
+        // smaller block C's own growth takes there (refit_capacity) when it is
+        // left, taken here, so the operation finds the capacity. Otherwise the
+        // content is laid out again with that room
+        // (XBufferCore::relayout_for_growth).
+        template <class C, class Path>
+        XBUFFER_DETAIL_NOINLINE XErrc room_at_maximum(const Path& path, std::size_t need, std::size_t extra) noexcept {
+            auto* const core = ctl->core;
+            C* c = reinterpret_cast<C*>(path.resolve(ctl->base));
+            if (!c || need > XBufferCore::MAX_PAYLOAD || extra > XBufferCore::MAX_PAYLOAD) return XErrc::capacity_exceeded;
+            if (need > c->capacity()) {
+                const auto fit = fixed_detail::refit_capacity(*core, *c, need, extra);
+                if (fit.capacity != 0) {
+                    const XErrc room = core->make_proxy_room(static_cast<XBufferCore::size_type>(fit.bytes + extra));
+                    if (room == XErrc::ok) reinterpret_cast<C*>(path.resolve(ctl->base))->reserve(fit.capacity);
+                    return room;
+                }
+            } else if (extra != 0 && core->make_proxy_room(static_cast<XBufferCore::size_type>(extra)) == XErrc::ok) {
+                return XErrc::ok;
+            }
+            const auto block = fixed_detail::capacity_block<C>(need);
+            const auto head = static_cast<std::size_t>(reinterpret_cast<const char*>(c) - ctl->base);
+            return block == 0 ? XErrc::capacity_exceeded : core->relayout_for_growth({head, block, extra});
         }
 
         template <class Op>
@@ -547,8 +569,8 @@ namespace proxy_detail {
         const std::size_t new_cap =
             std::max(need, std::min<std::size_t>(max_elements<typename C::value_type>, std::size_t(c->capacity_) * 2u));
         return a.run_allocating(new_cap * sizeof(E) + alignof(E) + 24u, [&](char* base) {
-            if (C* w = reinterpret_cast<C*>(path.resolve(base))) w->reserve(new_cap);
-        });
+            if (C* w = reinterpret_cast<C*>(path.resolve(base)); w && w->capacity_ < need) w->reserve(new_cap);
+        }, [&] { return a.room_at_maximum<C>(path, need, 0); });
     }
 
     // Element `index` of the C array of N elements E at `parent` (+ `sub`
@@ -695,7 +717,7 @@ namespace proxy_detail {
                     ? XErrc::capacity_exceeded
                     : core->make_room(static_cast<XBufferCore::size_type>(expected_growth));
                 if (room == XErrc::capacity_exceeded && expected_growth <= XBufferCore::MAX_PAYLOAD)
-                    room = core->relayout_for_room(static_cast<XBufferCore::size_type>(expected_growth));
+                    room = core->relayout_for_growth({0, 0, expected_growth});
                 if (room != XErrc::ok) {
                     a.fail(room);
                     return nullptr;
@@ -1289,9 +1311,8 @@ private:
     static XBUFFER_DETAIL_INLINE std::size_t append_bytes(const T& s, std::size_t n) noexcept {
         return append_capacity(s, n) + 8u;
     }
-    // A view into this payload is rebased when the payload moves (by its
-    // offset, which a relayout does not keep: such an assignment is not
-    // relayouted at the maximum).
+    // A view into this payload is rebased, by its offset, when the payload
+    // moves (a relayout keeps no offset: write_allocating).
     struct Source {
         std::string_view view;
         std::uintptr_t offset = 0;
@@ -1345,12 +1366,7 @@ private:
             now->assign(value);
             return {a.version, true};
         }
-        const Source src = locate(a, value);
-        const auto op = [&](char* base) {
-            if (T* p = reinterpret_cast<T*>(path.resolve(base))) p->assign(rebase(src, base));
-        };
-        const bool ok = src.inside ? a.run_allocating<false>(bytes, op) : a.run_allocating(bytes, op);
-        return {a.version, ok};
+        return write_allocating(a, path, bytes, value.size(), value, [](T& s, std::string_view text) { s.assign(text); });
     }
     // Where the characters were before a hooked write: the payload offset
     // of the heap block (0: inline or none) and the size.
@@ -1443,11 +1459,28 @@ private:
             now->append(value);
             return {a.version, true};
         }
-        const Source src = locate(a, value);
-        const auto op = [&](char* base) {
-            if (T* p = reinterpret_cast<T*>(path.resolve(base))) p->append(rebase(src, base));
-        };
-        const bool ok = src.inside ? a.run_allocating<false>(bytes, op) : a.run_allocating(bytes, op);
+        return write_allocating(a, path, bytes, total, value, [](T& s, std::string_view text) { s.append(text); });
+    }
+    // write(string, text) in a buffer without room for `bytes`: `total`
+    // characters at least. At the maximum the content may be laid out again,
+    // so a text inside the payload is copied out first.
+    template <class Write>
+    static XBUFFER_DETAIL_INLINE Done write_allocating(proxy_detail::Anchor& a, const Path& path, std::size_t bytes,
+                                                       std::size_t total, std::string_view value, Write write) noexcept {
+        Source src = locate(a, value);
+        std::unique_ptr<char[]> copy;
+        const bool ok = a.run_allocating(bytes, [&](char* base) {
+            if (T* p = reinterpret_cast<T*>(path.resolve(base))) write(*p, rebase(src, base));
+        }, [&]() -> XErrc {
+            if (src.inside) {
+                copy.reset(new (std::nothrow) char[value.size()]);
+                if (!copy) return XErrc::host_allocation_failed;
+                const std::string_view text = rebase(src, a.ctl->base);
+                std::memcpy(copy.get(), text.data(), text.size());
+                src = Source{{copy.get(), text.size()}};
+            }
+            return a.room_at_maximum<T>(path, total, 0);
+        });
         return {a.version, ok};
     }
 };
@@ -1738,7 +1771,7 @@ public:
         }
         const bool ok = Base::a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(Base::path.resolve(base))) w->resize(n);
-        });
+        }, [&] { return Base::a.template room_at_maximum<T>(Base::path, n, 0); });
         csize_ = size();
         hook.done(Base::a.copy(), Base::path.copy(), ok, proxy_detail::Rewritten::appended());
         return ok;
@@ -2019,7 +2052,7 @@ private:
         const auto bytes = fixed_detail::growth_bytes(*a.ctl->core, *v, n);
         const bool ok = a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(path.resolve(base))) w->reserve(n);
-        });
+        }, [&] { return a.room_at_maximum<T>(path, n, 0); });
         hook.done(a.copy(), path.copy(), ok, proxy_detail::Rewritten::none());
         // Growth can move the payload. Only cache the head resolved
         // afterwards, with that version. write_find still checks for hooks.
@@ -2032,7 +2065,7 @@ private:
         const auto bytes = fixed_detail::growth_bytes(*a.ctl->core, *v, fixed_detail::next_capacity<E>(v->capacity_));
         const bool ok = a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(path.resolve(base))) w->push_back(value);
-        });
+        }, [&] { return a.room_at_maximum<T>(path, std::size_t(v->size_) + 1u, 0); });
         const T* w = a.template at<const T>(path);
         return {a.version, w ? w->size_ : char32_t(0), ok};
     }
@@ -2074,12 +2107,12 @@ private:
                 return;
             }
             if (replace) w->clear();
-            w->reserve(new_cap);
+            if (w->capacity_ < target) w->reserve(new_cap);
             E* at = fixed_detail::resolve_rel32_live<E>(&w->data_delta, w->data_delta) + w->size_;
             if (src) std::memcpy(at, src, count * sizeof(E));
             else std::fill_n(at, count, value);
             w->size_ = static_cast<char32_t>(std::size_t(w->size_) + count);
-        });
+        }, [&] { return a.room_at_maximum<T>(path, target, 0); });
         hook.done(a, path, ok, replace ? proxy_detail::Rewritten::all() : proxy_detail::Rewritten::appended());
         const T* w = a.template at<const T>(path);
         return {a.version, w ? w->size_ : char32_t(0), ok};
@@ -2107,6 +2140,8 @@ private:
         hook.save(a, v, first, std::size_t(v->size_) + count, std::size_t(v->size_) + count > v->capacity_);
         const bool ok = a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(path.resolve(base))) op(*w);
+        }, [&] {
+            return a.room_at_maximum<T>(path, std::size_t(v->size_) + count, fixed_detail::insert_extra<E>() + extra);
         });
         hook.done(a, path, ok, rewritten);
         const T* w = a.template at<const T>(path);
@@ -2158,6 +2193,9 @@ public:
         const std::size_t bytes = proxy_detail::grow_bytes<E>(s->capacity_) + proxy_detail::deep_bytes(value);
         (void)Base::a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(Base::path.resolve(base))) inserted = w->insert(copy).second;
+        }, [&] {
+            return Base::a.template room_at_maximum<T>(Base::path, std::size_t(s->size_) + 1u,
+                                                       fixed_detail::insert_extra<E>(value));
         });
         return inserted;
     }
@@ -2246,6 +2284,8 @@ private:
             const std::size_t bytes = proxy_detail::grow_bytes<E>(s->capacity_) + proxy_detail::deep_bytes(value);
             ok = a.run_allocating(bytes, [&](char* at) {
                 if (T* w = reinterpret_cast<T*>(path.resolve(at))) inserted = w->insert(copy).second;
+            }, [&] {
+                return a.room_at_maximum<T>(path, std::size_t(s->size_) + 1u, fixed_detail::insert_extra<E>(value));
             });
         }
         if (!ok) {
@@ -2415,6 +2455,9 @@ public:
             const bool ok = Base::a.run_allocating(bytes, [&](char* base) {
                 if (T* w = reinterpret_cast<T*>(Base::path.resolve(base)))
                     inserted = w->insert_or_assign(k, value).second;
+            }, [&] {
+                return Base::a.template room_at_maximum<T>(Base::path, std::size_t(m->size_) + 1u,
+                                                           fixed_detail::insert_extra<Entry>(key, value));
             });
             csize_ = size();
             if (hooked) [[unlikely]] touch_keyed(Base::a.copy(), Base::path.copy(), was, ok, k, inserted, true);
@@ -2613,6 +2656,8 @@ private:
         const bool ok = a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(path.resolve(base)))
                 inserted = w->try_emplace(key, std::forward<Args>(args)...).second;
+        }, [&] {
+            return a.room_at_maximum<T>(path, std::size_t(m->size_) + 1u, fixed_detail::insert_extra<Entry>(key, args...));
         });
         if (hooked) [[unlikely]] touch_keyed(a, path, was, ok, key, inserted, false);
         const T* w = a.template at<const T>(path);

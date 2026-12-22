@@ -496,9 +496,10 @@ void case_fitted_relayout() {
         Stream s(Buffer::create(256, fitted(std::size_t(64) * 1024)), 41 + commit);
         auto names = s.src.root().names();
         const std::string name(200, 'a');
-        for (std::int32_t k = 0; names[k].assign(name); ++k) {}
+        std::int32_t n = 0;
+        while (names[n].assign(name)) ++n;
         s.src.clear_error();
-        const std::int32_t n = std::int32_t(names.size());
+        (void)names.erase(n);  // an entry whose text found no room
         for (std::int32_t k = 0; k + 4 < n; ++k) REQUIRE(names.erase(k));
         s.sync();
         const std::size_t reach = s.src.raw().reservation_limit();
@@ -539,9 +540,10 @@ void case_storage_calls_inside() {
                                             .with_growth(XGrowPolicy::Automatic));
         auto names = b.root().names();
         const std::string name(1000, 'a');
-        for (std::int32_t k = 0; names[k].assign(name); ++k) {}
+        std::int32_t n = 0;
+        while (names[n].assign(name)) ++n;
         b.clear_error();
-        const std::int32_t n = std::int32_t(names.size());
+        (void)names.erase(n);  // an entry whose text found no room
         for (std::int32_t k = 0; k + 4 < n; ++k) REQUIRE(names.erase(k));
         const Snapshot before = snap(b);
         const std::size_t maximum = b.maximum_capacity(), accessible = b.raw().accessible_bytes();

@@ -172,6 +172,12 @@ namespace detail {
 struct SoftFailState {
     int depth = 0;
     XErrc code = XErrc::ok;
+#if XBUFFER_NO_EXCEPTIONS
+    // The last growth's preflight: its container, and the capacity to take
+    // instead of the doubled one, which passes the maximum (0: the doubled).
+    const void* refit_for = nullptr;
+    std::uint32_t refit = 0;
+#endif
 };
 inline SoftFailState& soft_fail_state() noexcept {
     static thread_local SoftFailState state;
@@ -202,6 +208,9 @@ public:
         auto& state = soft_fail_state();
         --state.depth;
         state.code = saved_;
+#if XBUFFER_NO_EXCEPTIONS
+        state.refit_for = nullptr;
+#endif
     }
     SoftFailScope(const SoftFailScope&) = delete;
     SoftFailScope& operator=(const SoftFailScope&) = delete;

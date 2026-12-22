@@ -1469,16 +1469,6 @@ namespace xbuffer {
                 this->record_error(XErrc::invalid_state);
                 return XError{XErrc::invalid_state, "relayout<T>(): a transaction is open (it rolls back)"};
             }
-            return relayout_in_any_state<T>();
-        }
-
-    private:
-        template <typename T>
-        friend XErrc detail::relayout_root(XBufferCore& core) noexcept;
-        // relayout<T>() also inside a transaction: relayout_root (a proxy at
-        // the maximum), after the transaction kept the image.
-        template <typename T>
-        XStatus relayout_in_any_state() {
             using U = std::remove_cv_t<T>;
             if (!this->ok()) [[unlikely]]
                 return XError{this->error(), "relayout<T>(): the buffer has a recorded failure (see clear_error())"};
@@ -1516,6 +1506,14 @@ namespace xbuffer {
         }
 
     private:
+        // The relayout of a proxy write at the maximum: the content dense, the
+        // block and bytes `request` asks for, and part of what is left shared
+        // among the containers (xbuffer_verified_paths.hpp).
+        template <typename T>
+        friend XErrc detail::relayout_root(XBufferCore& core, const detail::GrowthRequest& request) noexcept;
+        template <typename T>
+        XErrc relayout_growing(const detail::GrowthRequest& request) noexcept;
+
         // Past admission: the image with slack into `scratch`, the plain
         // one when that is not smaller than used_end, nothing when neither
         // is; then the image replaces the content in place.
@@ -1821,27 +1819,23 @@ namespace xbuffer {
                   "XUntypedBuffer grew: put the new field into XBufferCore's padding");
 
     namespace detail {
-        // A root key's relayout (XBufferCore::relayout_for_room): relayout<T>()
-        // of the buffer, as a code. Every XBufferCore that binds a root is an
-        // XUntypedBuffer. A type relayout<T>() does not take (no schema name, or
-        // one save_compact does not admit) is not relayouted (capacity_exceeded,
-        // the failure the caller had).
+        // A root key's relayout (XBufferCore::relayout_for_growth). Every
+        // XBufferCore that binds a root is an XUntypedBuffer. A type
+        // relayout<T>() does not take (no schema name, or one save_compact does
+        // not admit) is not relayouted (capacity_exceeded, the failure the
+        // caller had).
         // The two conditions are nested so that compact_direct_supported<T>
         // is not instantiated for a type without a schema name: a fresh root
         // first binds the key of its construction wrapper (ReflectRoot<T>),
         // which the field-list backend has no field list for.
         template <class T>
-        XErrc relayout_root(XBufferCore& core) noexcept {
+        XErrc relayout_root(XBufferCore& core, const GrowthRequest& request) noexcept {
             if constexpr (has_schema_name_v<T>) {
-                if constexpr (compact_direct_supported<T>()) {
-                    XBUFFER_TRY {
-                        return static_cast<XUntypedBuffer&>(core).template relayout_in_any_state<T>().code();
-                    } XBUFFER_CATCH(...) {
-                    }
-                    return XErrc::host_allocation_failed;  // a refusal's message could not be made
-                }
+                if constexpr (compact_direct_supported<T>())
+                    return static_cast<XUntypedBuffer&>(core).template relayout_growing<T>(request);
             }
             (void)core;
+            (void)request;
             return XErrc::capacity_exceeded;
         }
     } // namespace detail
@@ -1942,80 +1936,6 @@ namespace xbuffer {
         // have named accessors: buf.root().units().emplace_back().hp() = 5.
         XRef<T> root() noexcept { return XUntypedBuffer::ref<T>(); }
 
-        // Keep ordinary proxy semantics unless a string's requested block
-        // would exceed the maximum. Only then trade spare space for a fit.
-        template <class Path>
-        [[nodiscard]] bool append_fit(XRef<XString, Path> field, std::string_view value) noexcept {
-            return write_fit<true>(field, value);
-        }
-        template <class Path>
-        [[nodiscard]] bool assign_fit(XRef<XString, Path> field, std::string_view value) noexcept {
-            return write_fit<false>(field, value);
-        }
-
-    private:
-        template <bool Append, class Path>
-        XBUFFER_DETAIL_INLINE bool write_fit(XRef<XString, Path>& field, std::string_view value) noexcept {
-            if (!this->ok()) return false;
-            if (field.a.ctl->core != &this->raw()) {
-                this->record_error(XErrc::invalid_argument);
-                return false;
-            }
-            auto* s = field.get_ptr();
-            if (!s) {
-                field.a.miss();
-                return false;
-            }
-            const size_type prefix = Append ? s->size() : 0;
-            if (value.size() > this->maximum_capacity() - prefix) {
-                field.a.fail(XErrc::capacity_exceeded);
-                return false;
-            }
-            const auto total = prefix + value.size();
-            const auto preferred = Append ? field.append_capacity(*s, total) : total;
-            if (!proxy_detail::hooked(field.a) && (field.fits(*s, total) || this->has_room(preferred + 8u))) {
-                if constexpr (Append) s->append(value);
-                else s->assign(value);
-                return true;
-            }
-            return fit_slow<Append>(field, *s, value, total, preferred);
-        }
-
-        template <bool Append, class Path>
-        XBUFFER_DETAIL_NOINLINE bool fit_slow(XRef<XString, Path>& field, XString& s, std::string_view value,
-                                              size_type total, size_type preferred) noexcept {
-            const auto free = this->maximum_capacity() - this->arena()->used_end;
-            if (field.fits(s, total) || fixed_detail::growth_bytes(*this, s, preferred) <= free) {
-                if constexpr (Append) return field.append(value);
-                else return field.assign(value);
-            }
-            if constexpr (Append) {
-                // Only a live tail can grow without a replacement. Take
-                // half the remaining capacity, or enough for this write.
-                const auto block = fixed_detail::block_bytes_of(s.capacity() + 1u);
-                const auto bytes = fixed_detail::growth_bytes(*this, s, total);
-                const auto fresh = fixed_detail::block_bytes_of(static_cast<std::uint32_t>(total + 1u));
-                if (bytes < fresh && bytes <= free) {
-                    const auto ceiling = block + (free & ~size_type(7)) - 1u;
-                    const auto cap = (std::max)(total, s.capacity() + (ceiling - s.capacity()) / 2);
-                    const auto src = field.locate(field.a, value);
-                    const auto extra = fixed_detail::growth_bytes(*this, s, cap);
-                    return field.a.template run_allocating<false>(extra, [&](char* base) {
-                        auto* p = reinterpret_cast<XString*>(field.path.resolve(base));
-                        proxy_detail::save_value(field.a, *p);
-                        p->reserve(cap);
-                        if (p->capacity() >= total) p->append(field.rebase(src, base));
-                        proxy_detail::touch_value(field.a, *p);
-                    });
-                }
-            }
-            const auto status = rewrite_string(s, total - value.size(), value);
-            if (status != XErrc::ok) field.a.fail(status);
-            return status == XErrc::ok;
-        }
-        XErrc rewrite_string(const XString& field, size_type prefix, std::string_view value) noexcept;
-
-    public:
         /// A plain reference to the root with no protection: it dangles when
         /// the payload moves: on a movable slot or a Relocating buffer, a proxy
         /// operation or edit() entry that needs room, grow() past the
