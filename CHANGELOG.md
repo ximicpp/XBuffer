@@ -13,6 +13,10 @@ of this file and in the pull requests.
     log saves each block once before its first write; the commit touches the write set, so a
     `touches` or `touched_only` delta compares only those blocks. USER_GUIDE section 3.7,
     `examples/transact.cpp`. No transaction open: at most +0.8% Ir on `edit()` and proxies.
+  - Fix: a transaction that removed or replaced a record whose containers hold strings or containers of
+    their own (`XVector<Node>`, `Node` with an `XVector<Kid>`, `Kid` with an `XString`) and rolled back
+    left the inner strings empty. `insert_or_assign()` on a present string key also lost the key's own
+    bytes, after a commit in the next `touches` or `touched_only` delta too.
   - Fix: a `touched_only` sender that wrote through proxies sent nothing. Proxies now touch what
     they write when the buffer keeps a touch log, and a growth move keeps the log. Without a touch
     log or a transaction a proxy write compares one version, as on `main` (control blocks carry a
