@@ -15,7 +15,10 @@
 //        a body store;
 //   f.*  an add-only family (XSpare, XBUFFER_SCHEMA_FAMILY): whole wires of both
 //        versions, a delta stream and shared deltas from the newer version, and
-//        the handshake hello and ack of both versions.
+//        the handshake hello and ack of both versions;
+//   m.*  fixed messages: one record, a batch, and a batch of each version of an
+//        add-only family (from 2.2.0's revision of this file on, so the corpora
+//        frozen before it have none).
 // Each entry carries what the writer's library made of it: the digest of the
 // content (every field the types name, read through the public API) and, for
 // wires and image deltas, the hash of the image the entry loads as (its dense
@@ -49,6 +52,11 @@
 #include "xbuffer_handshake.hpp"
 #include "xbuffer_receiver.hpp"
 #include "xbuffer_shared_delta.hpp"
+#if __has_include("xbuffer_fixed_message.hpp")
+#  include "xbuffer_fixed_message.hpp"
+#else   // 2.1.0 and 2.1.1 keep it here
+#  include "contrib/trading/xbuffer_fixed_message.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -160,8 +168,28 @@ struct View {
 };
 } // namespace ccs
 
-// The add-only family: version 2 takes star and vip from version 1's spare.
+// Fixed messages: every scalar width, an array, an enum and bools.
+namespace ccm {
+struct Tick {
+    std::uint64_t seq{};
+    double price{};
+    std::int32_t qty{};
+    float ratio{};
+    std::array<std::int16_t, 3> levels{};
+    cc::Kind kind{};
+    bool firm{};
+};
+} // namespace ccm
+
+// The add-only family: version 2 takes star and vip from version 1's spare
+// (rank from Move's, a fixed message).
 namespace fam1 {
+struct Move {
+    std::uint32_t unit{};
+    std::int32_t x{};
+    std::int32_t y{};
+    xo::XSpare<4> spare{};
+};
 struct Hero {
     std::int32_t id{};
     std::int32_t level{};
@@ -183,6 +211,12 @@ struct Party {
 };
 } // namespace fam1
 namespace fam2 {
+struct Move {
+    std::uint32_t unit{};
+    std::int32_t x{};
+    std::int32_t y{};
+    std::int32_t rank{};
+};
 struct Hero {
     std::int32_t id{};
     std::int32_t level{};
@@ -216,6 +250,9 @@ XBUFFER_RECORD(ccs::Head, tick, seq, flags)
 XBUFFER_RECORD(ccs::Item, hp, on, level, pos, name, marks)
 XBUFFER_RECORD(ccs::Tile, owner, flags, stamp)
 XBUFFER_RECORD(ccs::View, head, recs, tiles)
+XBUFFER_RECORD(ccm::Tick, seq, price, qty, ratio, levels, kind, firm)
+XBUFFER_RECORD(fam1::Move, unit, x, y, spare)
+XBUFFER_RECORD(fam2::Move, unit, x, y, rank)
 XBUFFER_RECORD(fam1::Hero, id, level, name, spare)
 XBUFFER_RECORD(fam1::Player, uid, gold, gems, nick, heroes, spare)
 XBUFFER_RECORD(fam1::Party, head, recs, tiles)
@@ -229,9 +266,13 @@ XBUFFER_REGISTER_SCHEMA_NAME(fam1::Player, "compat.family.player")
 XBUFFER_REGISTER_SCHEMA_NAME(fam2::Player, "compat.family.player")
 XBUFFER_REGISTER_SCHEMA_NAME(fam1::Party, "compat.family.party1")
 XBUFFER_REGISTER_SCHEMA_NAME(fam2::Party, "compat.family.party2")
+XBUFFER_REGISTER_SCHEMA_NAME(ccm::Tick, "compat.fixed.tick")
+XBUFFER_REGISTER_SCHEMA_NAME(fam1::Move, "compat.family.move")
+XBUFFER_REGISTER_SCHEMA_NAME(fam2::Move, "compat.family.move")
 
 XBUFFER_SCHEMA_FAMILY(fam2::Player, fam1::Player)
 XBUFFER_SCHEMA_FAMILY(fam2::Hero, fam1::Hero)
+XBUFFER_SCHEMA_FAMILY(fam2::Move, fam1::Move)
 
 static_assert(!xo::has_implicit_padding_v<cc::World>);
 static_assert(!xo::has_implicit_padding_v<ccs::View>);
@@ -1353,6 +1394,126 @@ void read_family(Report& r, const Corpus& c) {
     }
 }
 
+// ---- fixed messages (m.*) --------------------------------------------------------------
+
+void add(Fnv& f, const ccm::Tick& t) {
+    f.u(t.seq).d(t.price).u(std::uint64_t(std::int64_t(t.qty))).f(t.ratio);
+    for (const auto v : t.levels) f.u(std::uint64_t(std::int64_t(v)));
+    f.u(std::uint8_t(t.kind)).u(t.firm);
+}
+// The fields of each family version; version 1 does not read its spare bytes.
+void add(Fnv& f, const fam1::Move& m) {
+    f.u(m.unit).u(std::uint64_t(std::int64_t(m.x))).u(std::uint64_t(std::int64_t(m.y)));
+}
+void add(Fnv& f, const fam2::Move& m) {
+    f.u(m.unit).u(std::uint64_t(std::int64_t(m.x))).u(std::uint64_t(std::int64_t(m.y)));
+    f.u(std::uint64_t(std::int64_t(m.rank)));
+}
+
+template <class T>
+std::uint64_t digest(std::span<const T> records) {
+    Fnv f;
+    f.u(records.size());
+    for (const T& v : records) add(f, v);
+    return f.h;
+}
+
+// The bytes of a corpus entry where a view may read them: 8-byte aligned.
+struct AlignedBytes {
+    std::vector<std::uint64_t> words;
+    std::size_t size;
+    explicit AlignedBytes(std::size_t n) : words(n / 8 + 1), size(n) {}
+    explicit AlignedBytes(std::string_view b) : AlignedBytes(b.size()) { std::memcpy(words.data(), b.data(), b.size()); }
+    std::span<std::byte> bytes() { return {reinterpret_cast<std::byte*>(words.data()), size}; }
+    std::string text() const { return {reinterpret_cast<const char*>(words.data()), size}; }
+};
+
+template <class T>
+Entry& put_batch(Corpus& c, const char* name, const std::vector<T>& records) {
+    AlignedBytes out(xo::fixed_batch_bytes<T>(std::uint32_t(records.size())));
+    if (xo::write_fixed_batch<T>(out.bytes(), records) != out.size)
+        throw std::runtime_error(std::string(name) + ": the batch was not written");
+    Entry& e = c.add(name, out.text());
+    e.meta["content"] = digest<T>(records);
+    return e;
+}
+
+// A batch as the other version of the family reads it.
+template <class Other>
+std::uint64_t read_as(const Entry& e) {
+    AlignedBytes in(e.bytes);
+    const auto view = xo::view_fixed_batch<Other>(in.bytes());
+    if (!view) throw std::runtime_error(e.name + ": the writer's other version refused it");
+    return digest<Other>(view.records);
+}
+
+void write_fixed(Corpus& c) {
+    Rng in{0xf1edf1ed00000001ull};
+    std::vector<ccm::Tick> ticks(5);
+    for (auto& t : ticks) {
+        t.seq = in.next();
+        t.price = double(in.below(1u << 30)) / 256.0;
+        t.qty = std::int32_t(in.next());
+        t.ratio = float(in.below(1u << 20)) / 8.0f;
+        for (auto& v : t.levels) v = std::int16_t(in.next());
+        t.kind = cc::Kind(in.below(4));
+        t.firm = in.below(2) == 1;
+    }
+    AlignedBytes one(sizeof(ccm::Tick));
+    if (xo::write_fixed_message(one.bytes(), ticks.front()) != one.size)
+        throw std::runtime_error("m.one: the message was not written");
+    c.add("m.one", one.text()).meta["content"] = digest(std::span<const ccm::Tick>(ticks).first(1));
+    put_batch(c, "m.batch", ticks);
+
+    std::vector<fam1::Move> m1(4);
+    std::vector<fam2::Move> m2(4);
+    for (auto& m : m1) m = {std::uint32_t(in.next()), std::int32_t(in.next()), std::int32_t(in.next()), {}};
+    for (auto& m : m2)
+        m = {std::uint32_t(in.next()), std::int32_t(in.next()), std::int32_t(in.next()), std::int32_t(in.below(9))};
+    Entry& v1 = put_batch(c, "m.v1", m1);
+    v1.meta["other"] = read_as<fam2::Move>(v1);
+    Entry& v2 = put_batch(c, "m.v2", m2);
+    v2.meta["other"] = read_as<fam1::Move>(v2);
+}
+
+template <class T>
+void read_batch(Report& r, const Entry& e, const char* key, const std::string& how) {
+    AlignedBytes in(e.bytes);
+    r.expect(xo::peek_fixed_batch_tag(in.bytes()) == xo::fixed_message_tag_v<T>, how + "tag");
+    const auto view = xo::view_fixed_batch<T>(in.bytes());
+    r.expect(bool(view), how + "view_fixed_batch");
+    if (!view) return;
+    r.same(digest<T>(view.records), e.at(key), how + "content");
+    // The same records written by this build are the same bytes.
+    AlignedBytes again(e.bytes.size());
+    r.expect(xo::write_fixed_batch<T>(again.bytes(), view.records) == e.bytes.size() && again.text() == e.bytes,
+             how + "written again");
+}
+
+void read_fixed(Report& r, const Corpus& c) {
+    if (const Entry* e = c.find("m.one")) {
+        r.entry = e->name;
+        AlignedBytes in(e->bytes);
+        const auto view = xo::view_fixed_message<ccm::Tick>(in.bytes());
+        r.expect(bool(view), "view_fixed_message");
+        if (view) r.same(digest(std::span<const ccm::Tick>(view.record, 1)), e->at("content"), "content");
+    }
+    if (const Entry* e = c.find("m.batch")) {
+        r.entry = e->name;
+        read_batch<ccm::Tick>(r, *e, "content", "");
+    }
+    if (const Entry* e = c.find("m.v1")) {
+        r.entry = e->name;
+        read_batch<fam1::Move>(r, *e, "content", "version 1 ");
+        read_batch<fam2::Move>(r, *e, "other", "version 2 ");
+    }
+    if (const Entry* e = c.find("m.v2")) {
+        r.entry = e->name;
+        read_batch<fam2::Move>(r, *e, "content", "version 2 ");
+        read_batch<fam1::Move>(r, *e, "other", "version 1 ");
+    }
+}
+
 // ---- writing and reading a corpus --------------------------------------------------------
 
 Corpus write_corpus() {
@@ -1362,13 +1523,15 @@ Corpus write_corpus() {
     write_deltas(c);
     write_shared(c);
     write_family(c);
+    write_fixed(c);
     return c;
 }
 
 bool known_entry(const std::string& n) {
     static const char* const fixed[] = {"w.auto", "w.dense", "w.free_runs", "w.auto_churned", "w.compact",
                                         "w.compact0", "w.zero_runs", "d.join", "f.v1.wire", "f.v2.wire",
-                                        "f.hello.v1", "f.hello.v2", "f.ack.v1", "f.ack.v2"};
+                                        "f.hello.v1", "f.hello.v2", "f.ack.v1", "f.ack.v2", "m.one", "m.batch",
+                                        "m.v1", "m.v2"};
     for (const char* f : fixed)
         if (n == f) return true;
     for (const Stream& s : kStreams)
@@ -1405,6 +1568,7 @@ int read_corpus(const Corpus& c, const std::string& label) {
         read_deltas(r, c);
         read_shared(r, c);
         read_family(r, c);
+        read_fixed(r, c);
     } catch (const std::exception& ex) {
         r.fail(std::string("exception: ") + ex.what());
     }

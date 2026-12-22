@@ -14,13 +14,14 @@ holds, for fixed inputs:
 | `d.*` | Image delta streams, a key delta and four deltas each: by compare, `touched_only`, a touches baseline, with the digest, with whole blocks; and a late joiner's key delta (`key_delta_into`) |
 | `s.*` | Shared deltas (XS 2.0): a key message and three deltas with enter, change, leave and diff sections |
 | `f.*` | An add-only family (`XSpare`, `XBUFFER_SCHEMA_FAMILY`): whole wires of both versions, a delta stream and shared deltas from the newer version, and the handshake hello and ack of both versions |
+| `m.*` | Fixed messages: one record, a batch, and a batch of each version of an add-only family; written since this file's 2.2.0 revision, so the corpora frozen before it have none |
 
 Each entry carries the digest of its content (every field, read through the public API) and, for wires
 and image deltas, the hash of the image it loads as. A reader takes each entry every way the stable
 API offers (full-check load, `XReceiver` reload admit and full, the bounds-tier view of a dense wire,
-`apply_delta` admit and full, `apply_sync` admit and full, the other version of the family), requires
-the writer's digest and image, and edits each whole wire and saves it again. An entry that a reader
-cannot read, or reads differently, is a defect to fix before the next release.
+`apply_delta` admit and full, `apply_sync` admit and full, the other version of the family, the views of a fixed message),
+requires the writer's digest and image, and edits each whole wire and saves it again. An entry that a
+reader cannot read, or reads differently, is a defect to fix before the next release.
 
 ## The frozen corpora
 

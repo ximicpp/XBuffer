@@ -21,7 +21,7 @@ and the publisher. Build with `XBUFFER_PORTABLE=1`.
 - Mistakes fail closed: a big-endian build without `XBUFFER_PORTABLE=1` does not compile, nor does
   delta sync without this header first; an image sent in host order by mistake is refused by the
   receiver's magic check (`bad_magic`).
-- Fixed-size messages (`contrib/trading/xbuffer_fixed_message.hpp`) fail to compile on a big-endian
+- Fixed-size messages (`xbuffer_fixed_message.hpp`) fail to compile on a big-endian
   host: they are host-order bytes with nothing to convert them by.
 
 The header is not part of the library: `xbuffer.hpp` does not include it and the CMake package does

@@ -54,7 +54,7 @@
 // after it, the dashboard and the publisher moved to it), and the final
 // checks.
 #include "trading_schema.hpp"
-#include "../../contrib/trading/xbuffer_fixed_message.hpp"
+#include "../../xbuffer_fixed_message.hpp"
 #include "../../xbuffer_handshake.hpp"
 #include "../../xbuffer_receiver.hpp"
 #include "../../contrib/trading/xbuffer_shm_publish.hpp"

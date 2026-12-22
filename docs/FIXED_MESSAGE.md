@@ -1,7 +1,9 @@
 # Fixed-size messages: sent as their own bytes, without a buffer
 
-Contrib, not part of the library ([contrib/trading](../contrib/trading/README.md): it may change or
-go in any release). Header: `contrib/trading/xbuffer_fixed_message.hpp`.
+Header: `xbuffer_fixed_message.hpp`, installed with the library; `xbuffer.hpp` does not include it.
+Since 2.2.0 it is part of the stable interface ([USER_GUIDE.md](USER_GUIDE.md) section 8, K11), the
+bytes on the wire included. In 2.1 it was an experimental header at
+`contrib/trading/xbuffer_fixed_message.hpp`; that path still works and forwards to this one.
 
 A type that contains only scalars, enums, arrays and records made of them, with no arena container
 inside (`XString`, `XVector`, `XSet`, `XMap`, `XBlob`) and no implicit padding, is a fixed-size
@@ -10,7 +12,7 @@ reports. Its bytes contain no offsets, so it needs no arena, root or wire header
 `xbuffer_fixed_message.hpp` sends and receives it directly as its own bytes:
 
 ```cpp
-#include "contrib/trading/xbuffer_fixed_message.hpp"
+#include "xbuffer_fixed_message.hpp"
 
 struct alignas(8) Quote { std::uint64_t ts; std::int64_t price; std::uint32_t qty, instrument;
                           Side side; std::uint8_t flags; std::uint8_t reserved[6]; };
@@ -37,10 +39,14 @@ if (auto v = view_fixed_batch<Quote>(recv_bytes))
   `invalid_value`).
 - A single message carries no tag; send single messages only on a connection that carries one type.
   When a connection carries several fixed-size types, send batches and dispatch on
-  `peek_fixed_batch_tag(bytes)` against `fixed_message_tag_v<T>`.
-- The view reads in place; the received bytes must not be changed or freed until you are done. The
-  bytes must be written by an operation that implicitly creates objects: `memcpy`, reading a socket
-  into a byte buffer, or the write functions here.
+  `peek_fixed_batch_tag(bytes)` against `fixed_message_tag_v<T>`. The tag is 32 bits: when two of the
+  connection's types share one (use the tags as `case` labels, and the compiler reports it), register
+  one of them under another schema name.
+- The view reads in place; the received bytes must not be changed or freed until you are done, and
+  they must start on a multiple of `alignof(T)` (at most 8): copy bytes that arrive elsewhere
+  (`misaligned`) to an aligned buffer first. The bytes must be written by an operation that
+  implicitly creates objects: `memcpy`, reading a socket into a byte buffer, or the write functions
+  here.
 - The same type can also be an element in an ordinary root (for example `XVector<Quote>` in a
   snapshot); the record bytes are the same in both.
 - No exceptions, no allocation.
@@ -51,5 +57,22 @@ if (auto v = view_fixed_batch<Quote>(recv_bytes))
   fails to compile there, with a message that says why. A big-endian host exchanges the same
   records in an `XBuffer` image instead, which contrib/portable converts at the boundary.
 
-Cost: a few instructions more than a hand-written struct, several times fewer than the same record
+## The bytes
+
+| Message | Bytes |
+| --- | --- |
+| One record | The `sizeof(T)` bytes of the record |
+| A batch | `count` (u32), `tag` (u32), then `count` records of `sizeof(T)` bytes each: `fixed_batch_bytes<T>(count)` bytes in all |
+
+Integers are little-endian and a record has its natural layout (USER_GUIDE section 2.1), the same on
+every supported compiler. The tag comes from the two values that name a root type in a wire header
+([WIRE_FORMAT.md](WIRE_FORMAT.md)): with `h = schema_hash ^ root_type_id`, it is the low 32 bits of
+`h ^ (h >> 32)`, or 1 when those are 0. So a batch of another type, or of another layout of the same
+type, is refused with `wrong_tag`, and the versions of one add-only family
+([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md)) share a tag and read each other's messages. Every 2.x
+release writes these bytes and reads the others' ([tests/compat](../tests/compat/README.md)).
+
+## Cost
+
+A few instructions more than a hand-written struct, several times fewer than the same record
 in an `XBuffer<T>` root (`bench/fixedmsg/README.md`).
