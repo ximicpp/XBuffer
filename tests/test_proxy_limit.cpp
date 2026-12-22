@@ -289,6 +289,15 @@ void append_in_place() {
     need(current.append(live.view().substr(1, 17)) && current.copy() == original + original.substr(1, 17) &&
              b.error() == xo::XErrc::capacity_exceeded, "append: sticky in-place write");
     b.clear_error();
+    for (std::size_t count = 31; count <= 65; ++count) {
+        std::string data(count, 'x');
+        for (std::size_t i = 0; i < count; ++i) data[i] = static_cast<char>(i);
+        need(current.assign(data), "append: binary source");
+        live.reserve(2 * count);
+        auto* const at = live.data();
+        need(current.append(live.view()) && current.copy() == data + data && live.data() == at,
+             "append: binary self view in place");
+    }
 
     xo::XDeltaBaseline touched(17), full(17);
     xo::XDeltaOptions options;

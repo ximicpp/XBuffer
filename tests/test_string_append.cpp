@@ -66,6 +66,22 @@ int main() {
         }
     }
 
+    // All overlap distances, including disjoint ranges at count == 64.
+    // Use exact-size allocations at both ends to expose overreads to ASan.
+    for (std::size_t count = 32; count <= 64; ++count) {
+        const auto n = count + 64;
+        std::vector<char> original(n), expect(n), got(n);
+        for (std::size_t i = 0; i < n; ++i) original[i] = static_cast<char>(i + 1);
+        for (std::size_t from = 0; from <= 64; ++from) {
+            for (std::size_t to = 0; to <= 64; ++to) {
+                expect = got = original;
+                std::memmove(expect.data() + to, expect.data() + from, count);
+                fixed_detail::move_medium_bytes(got.data() + to, got.data() + from, count);
+                assert(expect == got);
+            }
+        }
+    }
+
     auto buf = XUntypedBuffer::create<AppendRoot>(64 * 1024,
         XUntypedBuffer::maximum_capacity(std::size_t(64) << 20).with_growth(XGrowPolicy::Automatic));
     auto& root = buf.root<AppendRoot>();

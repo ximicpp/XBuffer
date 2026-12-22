@@ -213,6 +213,17 @@ namespace xbuffer {
             return std::launder(reinterpret_cast<T*>(const_cast<char*>(base + delta)));
         }
 
+        // For 32..64 bytes both chunks fit and together cover the range.
+        // The chunks can overlap each other and the destination can overlap
+        // the source. Read both chunks before either store.
+        XBUFFER_DETAIL_INLINE void move_medium_bytes(char* dst, const char* src, std::size_t count) noexcept {
+            char head[32], tail[32];
+            std::memcpy(head, src, 32);
+            std::memcpy(tail, src + (count - 32), 32);
+            std::memcpy(dst, head, 32);
+            std::memcpy(dst + (count - 32), tail, 32);
+        }
+
         // memmove of 1..16 bytes without a library call: every source byte is
         // loaded before any store, so src may overlap dst.
         inline void move_short_bytes(char* dst, const char* src, std::size_t count) noexcept {
@@ -1698,6 +1709,7 @@ namespace xbuffer {
                 // MAX_PAYLOAD).
                 auto* const chars = fixed_detail::resolve_rel32_live<char>(&data_delta, data_delta);
                 if (count <= 16) fixed_detail::move_short_bytes(chars + size_, rhs.data(), count);
+                else if (count - 32u <= 32u) fixed_detail::move_medium_bytes(chars + size_, rhs.data(), count);
                 else std::memmove(chars + size_, rhs.data(), count);
                 size_ += static_cast<std::uint32_t>(count);
                 chars[size_] = '\0';
