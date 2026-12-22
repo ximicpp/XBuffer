@@ -1573,24 +1573,23 @@ namespace xbuffer {
         // ---- Receive in place (XReceiver::prepare / commit) --------------
         // prepare: `bytes` bytes of this storage for the caller to write; the
         // content is dropped and the length is 0 until commit
-        // (XBufferCore::open_overwrite). Inline when the storage already holds
-        // them; else prepare_general. A failure leaves the buffer as a failed
-        // reload does; inside a pin scope it is unchanged (borrowed).
+        // (XBufferCore::open_overwrite). A failure leaves the buffer as a
+        // failed reload does; inside a pin scope it is unchanged (borrowed).
+        // The storage already holding them is the steady state: one straight
+        // run of code that touches this object only, everything else is cold.
         XBUFFER_DETAIL_INLINE detail::vstatus prepare_v(std::size_t bytes, const MaximumCapacity& fresh,
                                                         std::span<std::byte>& out) {
-            if (this->can_open_overwrite_in_place(bytes)) [[likely]] {
-                if (!this->open_overwrite_in_place(bytes)) [[unlikely]] return reload_storage_failed();
-            } else {
-                XBUFFER_VTRY(prepare_general(bytes, fresh));
-            }
+            if (!this->can_open_overwrite_in_place(bytes)) [[unlikely]] return prepare_general(bytes, fresh, out);
+            if (!this->open_overwrite_in_place(bytes)) [[unlikely]] return reload_storage_failed();
             out = {reinterpret_cast<std::byte*>(this->data()), bytes};
             return detail::vok();
         }
-        XBUFFER_DETAIL_NOINLINE detail::vstatus prepare_general(std::size_t bytes, const MaximumCapacity& fresh) {
+        XBUFFER_DETAIL_COLD detail::vstatus prepare_general(std::size_t bytes, const MaximumCapacity& fresh,
+                                                            std::span<std::byte>& out) {
             if (this->pinned())
                 XBUFFER_VFAIL(XException, XErrc::borrowed,
                               "XReceiver::prepare(): an edit(), read() or build() of the destination is running");
-            if (this->data() == nullptr) [[unlikely]] {
+            if (this->data() == nullptr) {
                 // As reload_into_empty: storage with the receiver's
                 // MaximumCapacity, none again on failure.
                 const XGrowPolicy own = this->growth_policy();
@@ -1598,58 +1597,58 @@ namespace xbuffer {
                     XBUFFER_VTRY(this->create_receiver_storage(bytes, fresh));
                     XBUFFER_VTRY(this->open_overwrite(bytes));
                 XBUFFER_ROLLBACK_END(this->drop_receiver_storage(own))
-                return detail::vok();
+            } else {
+                XBUFFER_ROLLBACK_BEGIN
+                    XBUFFER_VTRY(this->open_overwrite(bytes));
+                XBUFFER_ROLLBACK_END(reset_arena(0))
             }
-            XBUFFER_ROLLBACK_BEGIN
-                XBUFFER_VTRY(this->open_overwrite(bytes));
-            XBUFFER_ROLLBACK_END(reset_arena(0))
+            out = {reinterpret_cast<std::byte*>(this->data()), bytes};
             return detail::vok();
         }
 
         // commit: the first `bytes` of what prepare gave, checked where they
         // are, become the content: reload's checks, codes and result. A dense
         // image is admitted (and, up to small_reload_max bytes, verified)
-        // inline; everything else takes commit_general.
+        // inline; a larger one is verified in commit_checked.
         template <typename T, bool Admit>
         XBUFFER_DETAIL_INLINE detail::vstatus commit_v(std::size_t bytes, const MaximumCapacity& fresh) {
-            constexpr const char* who = "XReceiver::commit<T>()";
-            if (this->overwrite_open(bytes) && admit_image<T>(received(bytes)) &&
-                (Admit || (bytes <= small_reload_max && detail::small_reload_fast_path))) [[likely]] {
-                this->close_overwrite(bytes);
-                auto* root_ptr = detail::image_root<T>(*this);
-                if constexpr (!Admit) {
-                    XBUFFER_ROLLBACK_BEGIN
-                        XBUFFER_VTRY(detail::verify_loaded_image(*root_ptr, *this, detail::default_wire_upstream(),
-                                                                 nullptr, who));
-                    XBUFFER_ROLLBACK_END(reset_arena(0))
-                }
-                publish_loaded_root<T>(root_ptr);
-                return detail::vok();
+            if (!this->overwrite_open(bytes) || !admit_image<T>(received(bytes))) [[unlikely]]
+                return commit_general<T, Admit>(bytes, fresh);
+            if constexpr (!Admit) {
+                if (bytes > small_reload_max || !detail::small_reload_fast_path) return commit_checked<T>(bytes);
             }
-            return commit_general<T, Admit>(bytes, fresh);
+            this->close_overwrite(bytes);
+            auto* root_ptr = detail::image_root<T>(*this);
+            if constexpr (!Admit) {
+                XBUFFER_ROLLBACK_BEGIN
+                    XBUFFER_VTRY(detail::verify_loaded_image(*root_ptr, *this, detail::default_wire_upstream(), nullptr,
+                                                             "XReceiver::commit<T>()"));
+                XBUFFER_ROLLBACK_END(reset_arena(0))
+            }
+            publish_loaded_root<T>(root_ptr);
+            return detail::vok();
+        }
+        // An admitted image of any size: the full check, with the retained scratch.
+        template <typename T>
+        XBUFFER_DETAIL_NOINLINE detail::vstatus commit_checked(std::size_t bytes) {
+            XBUFFER_ROLLBACK_BEGIN
+                if (!reload_scratch_) reload_scratch_ = std::make_unique<detail::WireValidationScratch>();
+                this->close_overwrite(bytes);
+                XBUFFER_VTRY(finish_verified_load<T>(bytes, detail::default_wire_upstream(), "XReceiver::commit<T>()",
+                                                     reload_scratch_.get()));
+            XBUFFER_ROLLBACK_END(reset_arena(0))
+            return detail::vok();
         }
         // Without an open receive of that many bytes: invalid_state, the
-        // buffer unchanged. A large image is verified in place with the
-        // retained scratch. Any other wire (one with an extent table, a
-        // malformed one) is copied out and reloaded: its bytes cannot be
-        // spread, or the first error reported, where they lie.
+        // buffer unchanged. Otherwise a wire that is no dense image of T (one
+        // with an extent table, a malformed one) is copied out and reloaded:
+        // its bytes cannot be spread, or the first error reported, where they
+        // lie.
         template <typename T, bool Admit>
-        XBUFFER_DETAIL_NOINLINE detail::vstatus commit_general(std::size_t bytes, const MaximumCapacity& fresh) {
-            constexpr const char* who = "XReceiver::commit<T>()";
+        XBUFFER_DETAIL_COLD detail::vstatus commit_general(std::size_t bytes, const MaximumCapacity& fresh) {
             if (!this->overwrite_open(bytes))
                 XBUFFER_VFAIL(XException, XErrc::invalid_state,
                               "XReceiver::commit(): no prepare() of at least this many bytes precedes it");
-            if constexpr (!Admit) {
-                if (admit_image<T>(received(bytes))) {
-                    XBUFFER_ROLLBACK_BEGIN
-                        if (!reload_scratch_) reload_scratch_ = std::make_unique<detail::WireValidationScratch>();
-                        this->close_overwrite(bytes);
-                        XBUFFER_VTRY(finish_verified_load<T>(bytes, detail::default_wire_upstream(), who,
-                                                             reload_scratch_.get()));
-                    XBUFFER_ROLLBACK_END(reset_arena(0))
-                    return detail::vok();
-                }
-            }
             const std::unique_ptr<std::byte[]> copy(new (std::nothrow) std::byte[bytes]);
             if (!copy) {
                 reset_arena(0);

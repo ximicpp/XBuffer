@@ -10,9 +10,9 @@ of this file and in the pull requests.
   the bytes where they lie and makes them the content: `reload()` without its copy and without a packet
   buffer, with the same checks per link, error codes and result. Between the two calls the destination
   has no content; a receive that will not finish needs no clean-up. A wire with an extent table is
-  copied once and reloaded. A 2.9 KB message on a trusted link takes 393 instructions from the
-  transport's buffer against 674 with a packet buffer and `reload()`, a 21 KB one 2,073 against 4,036; with
-  the full check 3,348 against 3,601 and 23,436 against 25,371 (GCC 13, `bench/receive/inplace_ir.cpp`,
+  copied once and reloaded. A 2.9 KB message on a trusted link takes 402 instructions from the
+  transport's buffer against 687 with a packet buffer and `reload()`, a 21 KB one 2,082 against 4,049; with
+  the full check 2,958 against 3,227 and 20,238 against 22,189 (GCC 16, `bench/receive/inplace_ir.cpp`,
   `inplace.*` in the perf gate). USER_GUIDE 4.7, `examples/inplace_receive.cpp`,
   `test_inplace_receive`, `fuzz_inplace_receive`.
 - Fix: `reset()` threw `XBadAlloc` ("arena allocation failed"; without exceptions: the fatal handler)
