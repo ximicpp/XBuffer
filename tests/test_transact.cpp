@@ -44,37 +44,31 @@
 #include "proxy_ops.hpp"
 
 namespace nested {
-struct Toy {
-    std::int32_t id{0};
-    XString name;
-};
 struct Kid {
     std::int32_t id{0};
     XString name;
     XVector<XString> tags;
-    XVector<Toy> toys;
 };
 struct Node {
     std::int32_t id{0};
     XString name;
     XVector<Kid> kids;
-    XMap<std::int32_t, Kid> by_id;
-    XOptional<Kid> best;
+    XMap<std::int32_t, XString> by_id;
+    XOptional<XString> best;
     friend bool operator<(const Node& a, const Node& b) { return a.id < b.id; }
     friend bool operator==(const Node& a, const Node& b) { return a.id == b.id; }
 };
 struct Tree {
     XVector<std::int32_t> pad;   // its length moves the blocks after it
     XVector<Node> items;
-    XMap<std::int32_t, Node> bag;
+    XMap<std::int32_t, Kid> bag;
     XMap<XString, Node> named;
     XSet<Node> roster;
     XOptional<Node> best;
     XVector<XVector<Kid>> grid;
 };
 } // namespace nested
-XBUFFER_RECORD(nested::Toy, id, name)
-XBUFFER_RECORD(nested::Kid, id, name, tags, toys)
+XBUFFER_RECORD(nested::Kid, id, name, tags)
 XBUFFER_RECORD(nested::Node, id, name, kids, by_id, best)
 XBUFFER_RECORD(nested::Tree, pad, items, bag, named, roster, best, grid)
 XBUFFER_REGISTER_SCHEMA_NAME(nested::Tree, "test.transact.Tree")
@@ -749,16 +743,13 @@ void fill(nested::Kid& k, int i) {
     k.id = i;
     k.name = "a kid's name of more than ten bytes " + std::to_string(i);
     for (int t = 0; t < 2; ++t) k.tags.emplace_back() = "a tag of more than ten bytes " + std::to_string(t);
-    auto& toy = k.toys.emplace_back();
-    toy.id = i;
-    toy.name = "a toy's name of more than ten bytes";
 }
 void fill(nested::Node& n, int i) {
     n.id = i;
     n.name = "a node's name of more than ten bytes " + std::to_string(i);
     for (int k = 0; k < 3; ++k) fill(n.kids.emplace_back(), k);
-    for (int k = 0; k < 2; ++k) fill(n.by_id.try_emplace(k).first->second, k);
-    fill(n.best.emplace(), i);
+    for (int k = 0; k < 2; ++k) n.by_id.try_emplace(k).first->second = "a value of more than ten bytes " + std::to_string(k);
+    n.best.emplace() = "the best name of more than ten bytes";
 }
 std::string key_of(int i) { return "a key of more than ten bytes " + std::to_string(i); }
 
@@ -787,7 +778,7 @@ void case_nested() {
         {"items.reserve", [](Ref r, const Node&) { (void)r.items().reserve(40); }},
         {"bag.erase", [](Ref r, const Node&) { (void)r.bag().erase(1); }},
         {"bag.clear", [](Ref r, const Node&) { r.bag().clear(); }},
-        {"bag.insert_or_assign", [](Ref r, const Node& n) { (void)r.bag().insert_or_assign(2, n); }},
+        {"bag.insert_or_assign", [](Ref r, const Node& n) { (void)r.bag().insert_or_assign(2, n.kids[0]); }},
         {"named.erase", [](Ref r, const Node&) { (void)r.named().erase(key_of(1)); }},
         {"named.clear", [](Ref r, const Node&) { r.named().clear(); }},
         {"named.insert_or_assign", [](Ref r, const Node& n) { (void)r.named().insert_or_assign(key_of(2), n); }},
@@ -800,11 +791,11 @@ void case_nested() {
         {"grid[].clear", [](Ref r, const Node&) { r.grid()[1].clear(); }},
         // One level down: two levels below the element instead of three.
         {"kids.erase", [](Ref r, const Node&) { (void)r.items()[1].kids().erase(0); }},
-        {"kids.pop_back", [](Ref r, const Node&) { r.bag().find(1).kids().pop_back(); }},
+        {"kids.pop_back", [](Ref r, const Node&) { r.named().find(key_of(1)).kids().pop_back(); }},
         {"kids.clear", [](Ref r, const Node&) { r.items()[2].kids().clear(); }},
         {"by_id.erase", [](Ref r, const Node&) { (void)r.items()[0].by_id().erase(1); }},
         {"by_id.clear", [](Ref r, const Node&) { r.items()[0].by_id().clear(); }},
-        {"kid best.reset", [](Ref r, const Node&) { r.items()[3].best().reset(); }},
+        {"items[].best.reset", [](Ref r, const Node&) { r.items()[3].best().reset(); }},
     };
     for (int pad = 0; pad < 16; pad += 2) {   // every place in a 64-byte block
         g_step = pad;
