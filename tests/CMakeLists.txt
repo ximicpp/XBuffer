@@ -368,6 +368,23 @@ endif()
 find_package(Threads REQUIRED)
 target_link_libraries(test_owner_identity PRIVATE Threads::Threads)
 
+# One thread per buffer (USER_GUIDE 3.6): the control block's compare-and-swap,
+# hand-overs and nesting in every build; with XBUFFER_THREAD_CHECK=1 also the
+# cross-thread overlaps the check must stop. test_thread_check takes the
+# configured setting (on in Debug test builds), test_thread_check_on always has
+# the check. Both run in the tsan step.
+add_xbuffer_test(test_thread_check reflection)
+if(TARGET test_thread_check)
+    target_link_libraries(test_thread_check PRIVATE Threads::Threads)
+    add_executable(test_thread_check_on test_thread_check.cpp)
+    configure_xbuffer_target(test_thread_check_on)
+    xbuffer_enable_test_assertions(test_thread_check_on)
+    target_compile_definitions(test_thread_check_on PRIVATE XBUFFER_THREAD_CHECK=1)
+    target_link_libraries(test_thread_check_on PRIVATE Threads::Threads)
+    add_test(NAME test_thread_check_on COMMAND test_thread_check_on)
+    set_tests_properties(test_thread_check_on PROPERTIES LABELS "reflection")
+endif()
+
 # Relocating storage under the phone rule: a 4 MiB first move, then doubling.
 if(TARGET test_relocating_storage)
     add_executable(test_relocating_storage_step test_relocating_storage.cpp)
@@ -1038,7 +1055,7 @@ xbuffer_write_test_inventory()
 
 
 # Configuration check (xbuffer_config.hpp): two translation units that set a
-# hardening switch, the client uplink check or a storage size differently, or
+# hardening switch, the client uplink check, the thread check or a storage size differently, or
 # that see different XBuffer versions (config_check_version_fail), are refused, at link time (ELF, MSVC: the build of the program fails;
 # lld-link says /failifmismatch instead of LNK2038) or,
 # on Apple, at startup (the program aborts before main). config_check_same
@@ -1067,7 +1084,7 @@ set_target_properties(config_check_same_save PROPERTIES EXCLUDE_FROM_ALL OFF)
 add_test(NAME config_check_same COMMAND config_check_same)
 set_tests_properties(config_check_same PROPERTIES LABELS "config_check" PASS_REGULAR_EXPRESSION "^OK")
 # MinGW and Cygwin builds have no check (XBUFFER_NO_CONFIG_CHECK).
-set(xbuffer_config_check_variants scrub uplink slot version)
+set(xbuffer_config_check_variants scrub uplink slot thread version)
 if(MINGW OR CYGWIN)
     set(xbuffer_config_check_variants "")
 endif()
@@ -1081,6 +1098,9 @@ foreach(variant IN LISTS xbuffer_config_check_variants)
     elseif(variant STREQUAL "slot")
         set(save_definitions XBUFFER_SLOT_MAX_BYTES=65536u)
         set(load_definitions XBUFFER_SLOT_MAX_BYTES=262144u)
+    elseif(variant STREQUAL "thread")
+        set(save_definitions XBUFFER_THREAD_CHECK=1)
+        set(load_definitions XBUFFER_THREAD_CHECK=0)
     endif()
     if(variant STREQUAL "version")
         # Two XBuffer versions in one program: the save unit sees another

@@ -147,6 +147,7 @@ namespace proxy_detail {
             if (ctl->sticky != XErrc::ok) return false;
             auto* core = ctl->core;
             if (!core) return false;
+            XBUFFER_DETAIL_THREAD_HOLD(*core, "a proxy write that allocates");
             if (bytes > XBufferCore::MAX_PAYLOAD) {
                 fail(XErrc::capacity_exceeded);
                 return false;
@@ -467,7 +468,11 @@ namespace proxy_detail {
                           "batch(f): f must return void (a value made inside may point into the payload)");
             T* p = batch_enter(expected_growth);
             if (!p) [[unlikely]] return false;
+#if XBUFFER_THREAD_CHECK
+            BatchExit exit{a.ctl, detail::ThreadGate::Exit(a.ctl->core->thread_gate())};
+#else
             BatchExit exit{a.ctl};
+#endif
             if (const XErrc e = detail::run_fail_soft([&] { f(*p); }); e != XErrc::ok) [[unlikely]] a.fail(e);
             return a.ctl->sticky == XErrc::ok;
         }
@@ -475,6 +480,10 @@ namespace proxy_detail {
     private:
         struct BatchExit {
             detail::XCtl* ctl;
+#if XBUFFER_THREAD_CHECK
+            // Ends batch_enter's thread hold, after the body below.
+            detail::ThreadGate::Exit hold;
+#endif
             ~BatchExit() { XBufferCore::pin_exit(ctl); }
         };
         // Resolves, makes room, pins: the object, or null (nothing pinned).
