@@ -1241,20 +1241,11 @@ public:
         assign(value);
         return *this;
     }
-    bool append(std::string_view value) noexcept {
-        if (T* p = Base::get_ptr()) [[likely]] {
-            if (proxy_detail::hooked(Base::a)) [[unlikely]] {
-                const Done done = write_hooked(Base::a.copy(), Base::path.copy(), value, true);
-                Base::a.version = done.version;
-                return done.ok;
-            }
-            const std::size_t total = std::size_t(p->size()) + value.size();
-            if (fits(*p, total) || Base::a.room(append_bytes(*p, total))) [[likely]] {
-                p->append(value);
-                return true;
-            }
+    XBUFFER_DETAIL_INLINE bool append(std::string_view value) noexcept {
+        if (T* p = Base::write_ptr()) [[likely]] {
+            if (p->try_append_in_place(value)) return true;
         }
-        const Done done = append_slow(Base::a.copy(), Base::path.copy(), value);
+        const Done done = append_other(Base::a.copy(), Base::path.copy(), value);
         Base::a.version = done.version;
         return done.ok;
     }
@@ -1430,6 +1421,18 @@ private:
         if constexpr (!Tx)
             if (ok) touch_written(a, path, was, at_end ? was.size : 0u);
         return {a.version, ok};
+    }
+    static XBUFFER_DETAIL_NOINLINE Done append_other(proxy_detail::Anchor a, Path path,
+                                                     std::string_view value) noexcept {
+        if (T* p = a.template at<T>(path)) {
+            if (proxy_detail::hooked(a)) return write_hooked(a, path, value, true);
+            const std::size_t total = std::size_t(p->size()) + value.size();
+            if (fits(*p, total) || a.room(append_bytes(*p, total))) {
+                p->append(value);
+                return {a.version, true};
+            }
+        }
+        return append_slow(a, path, value);
     }
     static XBUFFER_DETAIL_NOINLINE Done append_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
         char* const base0 = a.sync_write();

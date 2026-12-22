@@ -264,6 +264,55 @@ void long_append() {
     }
 }
 
+void append_in_place() {
+    Buffer b = Buffer::create(4096, xo::stable(4096));
+    auto name = b.root().name();
+    const auto base = b.raw().data();
+    need(name.append({}) && name.append("abc"), "append: null head");
+    auto& raw = b.plain_root().name;
+    need(name.append(raw.view()) && name.append(raw.view().substr(2)) &&
+             raw.is_inline() && name.copy() == "abcabccabc", "append: inline self view");
+    need(name.append(raw.view()) && !raw.is_inline(), "append: inline growth");
+    raw.reserve(128);
+    const auto before = image_of(b);
+    const auto status = b.transact([&](auto r) {
+        need(r.name().append(raw.view()) && r.name().size() == 40, "append: tx in place");
+        return false;
+    });
+    need(!status && status.code() == xo::XErrc::aborted && image_of(b) == before && b.ok(),
+         "append: tx rollback");
+    auto current = b.root().name();
+    const auto original = current.copy();
+    need(!current.append(std::string(5000, 'x')) && b.error() == xo::XErrc::capacity_exceeded,
+         "append: expected refusal");
+    auto& live = b.plain_root().name;
+    need(current.append(live.view().substr(1, 17)) && current.copy() == original + original.substr(1, 17) &&
+             b.error() == xo::XErrc::capacity_exceeded, "append: sticky in-place write");
+    b.clear_error();
+
+    xo::XDeltaBaseline touched(17), full(17);
+    xo::XDeltaOptions options;
+    options.touched_only = true;
+    auto compare = [&] {
+        std::string d, ref;
+        (void)b.save_delta_into(d, touched, options);
+        (void)b.save_delta_into(ref, full);
+        need(!d.empty() && d == ref, "append: missed delta");
+    };
+    compare();
+    need(current.append(live.view().substr(1, 31)), "append: tracked heap");
+    compare();
+    auto item = b.root().items().emplace_back();
+    need(item.note().append("abc"), "append: tracked null");
+    compare();
+    need(item.note().append("def"), "append: tracked inline");
+    compare();
+    need(b.raw().data() == base && b.ok(), "append: fixed base");
+    b.reset();
+    need(!current.append("x") && !item.note().append("y") && b.plain_root().name.empty() &&
+             b.plain_root().items.empty(), "append: stale proxy reached reset root");
+}
+
 // Opting into a fit trades spare capacity for space. The ordinary append
 // contract in long_append() above stays independent.
 void fitting_strings() {
@@ -2021,6 +2070,7 @@ int main() {
     }
     refusals();
     long_append();
+    append_in_place();
     fitting_strings();
     stable_lifetimes(false);
     stable_lifetimes(true);

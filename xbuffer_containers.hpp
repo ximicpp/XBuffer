@@ -1685,6 +1685,12 @@ namespace xbuffer {
         // Inline the spare-capacity copy into the proxy. Growth stays
         // out of line so the common case has no extra forwarding call.
         XBUFFER_DETAIL_INLINE XString& append(std::string_view rhs) {
+            if (!try_append_in_place(rhs)) append_general(rhs);
+            return *this;
+        }
+
+        // A nonempty append that fits. On false nothing changed.
+        XBUFFER_DETAIL_INLINE bool try_append_in_place(std::string_view rhs) noexcept {
             const auto count = rhs.size();
             if (!is_inline() && count - 1u < std::size_t(capacity_ - size_)) [[likely]] {
                 // Nonempty and fits the out-of-line block (capacity_ != 0
@@ -1695,10 +1701,17 @@ namespace xbuffer {
                 else std::memmove(chars + size_, rhs.data(), count);
                 size_ += static_cast<std::uint32_t>(count);
                 chars[size_] = '\0';
-                return *this;
+                return true;
             }
-            append_general(rhs);
-            return *this;
+            // An inline or null head already has a zero tail. Move only
+            // the added bytes before setting the length, even for a self-view.
+            if ((is_inline() || data_delta == 0) && count - 1u < inline_max - size()) {
+                const auto old = size();
+                std::memmove(inline_bytes() + old, rhs.data(), count);
+                inline_bytes()[11] = static_cast<char>(0x80u | (old + count));
+                return true;
+            }
+            return false;
         }
 
         XString& operator+=(std::string_view rhs) { return append(rhs); }
@@ -1768,7 +1781,7 @@ namespace xbuffer {
             std::memcpy(inline_bytes() + 8, &hi, 4);
         }
 
-        // append() when the value is inline or null, or does not fit.
+        // append() for empty input or when growth is necessary.
         XBUFFER_DETAIL_NOINLINE void append_general(std::string_view rhs) {
             if (rhs.empty()) return;
             const std::size_t old_size = size();
@@ -1779,13 +1792,6 @@ namespace xbuffer {
                 detail::throw_capacity_exceeded();
             }
             const auto new_size = static_cast<std::uint32_t>(old_size + rhs.size());
-            if (new_size <= inline_max && (is_inline() || data_delta == 0)) {
-                char bytes[inline_max];
-                if (old_size != 0) std::memcpy(bytes, inline_bytes(), old_size);
-                std::memcpy(bytes + old_size, rhs.data(), rhs.size());
-                store_inline(bytes, new_size);
-                return;
-            }
             // rhs may view the current characters, which reserve() may move
             // (and zero). The new storage repeats the old extent, so read
             // from there after the move.
