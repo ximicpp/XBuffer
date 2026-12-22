@@ -12,7 +12,7 @@
 #include <cstddef>
 #include <atomic>
 #include <bit>
-#include <chrono>
+#include <ctime>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -891,10 +891,25 @@ namespace xbuffer {
             return delta_get_masked_plain(blk, src, mask);
         }
 
-        inline std::uint64_t new_delta_stream() noexcept {
+        // A clock reading. Not <chrono>: in C++20 it brings <format>, about a second of
+        // compile time in every file that includes the library.
+        inline std::uint64_t clock_noise() noexcept {
+#if defined(_WIN32)
+            LARGE_INTEGER ticks{};
+            (void)::QueryPerformanceCounter(&ticks);
+            return static_cast<std::uint64_t>(ticks.QuadPart);
+#else
+            ::timespec now{};
+            (void)::clock_gettime(CLOCK_MONOTONIC, &now);
+            return static_cast<std::uint64_t>(now.tv_sec) * 1000000000u + static_cast<std::uint64_t>(now.tv_nsec);
+#endif
+        }
+
+        // Once per stream: out of line, so its frame stays out of the per-message paths.
+        XBUFFER_DETAIL_COLD inline std::uint64_t new_delta_stream() noexcept {
             static std::atomic<std::uint64_t> counter{0};
             std::uint64_t x = counter.fetch_add(1, std::memory_order_relaxed) * 0x9E3779B97F4A7C15ull;
-            x ^= static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+            x ^= clock_noise();
             x ^= static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&counter)) << 16;
             // splitmix64 finalizer
             x += 0x9E3779B97F4A7C15ull;
@@ -4805,8 +4820,10 @@ namespace xbuffer {
             out_stats = detail::DeltaAccess::take_pending(baseline, out);
             return detail::vok();
         }
-        const XBufferCore::WholeImage whole(*this);
+        XBufferCore::WholeImage whole(*this);
         XBUFFER_VTRY(whole.status());
+        if (this->incomplete_in_scope()) [[unlikely]]
+            XBUFFER_VTRY(detail::VerifiedPathsAccess::complete_in_scope_v<T>(*this, whole));
         T* root_ptr;
         if (this->template root_is<T>()) [[likely]] {
             // The root key is T's: the checks below hold (root<T>()).
@@ -4827,8 +4844,10 @@ namespace xbuffer {
                                                                          XDeltaOptions options) {
         if (refuse_failed_emit(out)) return XDeltaStats{};
         if (detail::DeltaAccess::has_pending(baseline)) [[unlikely]] return detail::DeltaAccess::take_pending(baseline, out);
-        const XBufferCore::WholeImage whole(*this);
+        XBufferCore::WholeImage whole(*this);
         XBUFFER_VREQUIRE(whole.status());
+        if (this->incomplete_in_scope()) [[unlikely]]
+            XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::complete_in_scope_v<T>(*this, whole));
         T* root_ptr;
         if (this->template root_is<T>()) [[likely]] {
             // The root key is T's: the checks below hold (root<T>()).

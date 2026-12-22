@@ -43,6 +43,22 @@ namespace detail {
         XBUFFER_VREQUIRE(rebuild_free_table_v<T>(root, source));
     }
 
+    // A save or delta inside a pin scope, before it reads the image through
+    // `whole`: an incomplete free directory is recomputed, in a copy of the
+    // image when the scope's storage has no room for it. `listed`: see
+    // XBufferCore::replace_free_blocks_v.
+    template<class T>
+    XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::complete_in_scope_v(XBufferCore& source,
+                                                                             XBufferCore::WholeImage& whole,
+                                                                             bool* listed) {
+        XWireHeader unused{};
+        XBUFFER_VTRY(header_v<T, false>(source, unused));
+        std::vector<XBufferCore::WireHole> holes;
+        XBUFFER_VTRY(verify_structural_wire_graph(*find_root<T>(source), source, default_memory_resource(),
+                                                  nullptr, 0, false, &holes));
+        return whole.replace_free_blocks_v(source, holes, listed);
+    }
+
     template<class T, bool ImageDirectory>
     vstatus VerifiedPathsAccess::header_v(XBufferCore& source, XWireHeader& out_header, bool* listed) {
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
@@ -120,7 +136,7 @@ namespace detail {
     template<class T>
     vstatus VerifiedPathsAccess::save_into_v(XBufferCore& source, std::string& out, XSaveOptions options) {
         if (!source.send_flags_clear()) [[unlikely]] {
-            if (source.split()) return save_into_general_v<T>(source, out, options);
+            if (source.split() || source.incomplete_in_scope()) return save_into_general_v<T>(source, out, options);
             if (source.spare_watched() && options.emission == XWireEmission::automatic) {
                 bool handled = false;
                 XBUFFER_VTRY(save_watched_into_v<T>(source, out, handled));
@@ -297,8 +313,11 @@ namespace detail {
         // and no owner to resolve: refused as save_verified refuses it.
         if (!source.arena()) [[unlikely]]
             XBUFFER_VFAIL(XException, XErrc::no_root, "save_verified_into<T>(): no root object of requested type");
-        const XBufferCore::WholeImage whole(source);
+        XBufferCore::WholeImage whole(source);
         XBUFFER_VTRY(whole.status());
+        const bool recomputed = !source.free_table_complete();
+        bool listed = true;
+        if (source.incomplete_in_scope()) [[unlikely]] XBUFFER_VTRY(complete_in_scope_v<T>(source, whole, &listed));
         // 512 or more free bytes that still go as the image (below the
         // compact share, below one run): the small path's copy.
         if ((options.emission == XWireEmission::automatic || options.emission == XWireEmission::free_runs) &&
@@ -308,11 +327,9 @@ namespace detail {
         // with its free blocks listed: without room for the directory (the
         // buffer at its maximum) any emission writes the compact wire, without
         // slack: no larger than the image.
-        const bool recomputed = !source.free_table_complete();
         if constexpr (compact_direct_supported<T>()) {
             if (recomputed) [[unlikely]] {
                 XWireHeader unused{};
-                bool listed = true;
                 XBUFFER_VTRY(header_v<T>(source, unused, &listed));
                 if (!listed) return save_compact_into_v<T>(source, out, XCompactOptions{.slack_div = 0});
             }
@@ -1019,8 +1036,11 @@ XErrc XUntypedBuffer::relayout_growing(const detail::GrowthRequest& request) noe
     const std::size_t extra = request.extra + (measure.found ? 0u : request.block);
     if (extra > limit - measure.cursor) return XErrc::capacity_exceeded;
     const std::size_t dense = measure.cursor;
-    // Never into larger storage for spare capacity alone.
-    const std::size_t within = (std::max)(dense + extra, std::size_t(this->reservation_limit())) - extra;
+    // Never into larger storage for spare capacity alone. (A split buffer's
+    // is its slot: its parts are laid out there or not at all.)
+    const std::size_t reach = (std::min)(this->reservation_limit(), limit);
+    if (this->split() && dense + extra > reach) return XErrc::capacity_exceeded;
+    const std::size_t within = (std::max)(dense + extra, reach) - extra;
     const detail::GrowthShares shares = measure.share((std::min)(within - dense, dense / 4));
     const std::size_t bound = dense + shares.total;
     std::unique_ptr<char[]> image(new (std::nothrow) char[bound]);

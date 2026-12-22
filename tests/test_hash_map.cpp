@@ -13,6 +13,8 @@
 //   full:    a buffer at its maximum: a write that has no room, at any of its
 //            allocations, leaves the content as it was; a proxy write takes
 //            the room that freed blocks and spare capacity hold;
+//   nested:  a rolled-back transaction that removed or replaced a record whose
+//            containers hold records with strings gives all of them back;
 //   aliases: keys and values that lie in the map itself, at every size around
 //            a growth;
 //   whole:   a map assigned from another one, alone and in a record: a copy
@@ -60,6 +62,15 @@ struct Root {
     xo::XHashMap<Kind, xo::XOptional<xo::XString>> kinds;
     xo::XHashMap<std::uint32_t, Shelf> shelves;
 };
+// Containers of records with containers, on both sides of a map.
+struct Crate {
+    xo::XVector<Item> goods;
+    xo::XHashMap<std::int32_t, Item> listed;
+};
+struct Depot {
+    xo::XHashMap<std::uint32_t, Crate> crates;
+    xo::XVector<Crate> spare;
+};
 // The layout of XHashMap<uint64, uint64> under another name.
 struct Lookalike {
     xo::XVector<xo::XKeyValue<std::uint64_t, std::uint64_t>> entries_;
@@ -69,8 +80,11 @@ struct Lookalike {
 XBUFFER_RECORD(hm::Item, id, name, values)
 XBUFFER_RECORD(hm::Shelf, row, counts)
 XBUFFER_RECORD(hm::Root, step, items, names, plain, kinds, shelves)
+XBUFFER_RECORD(hm::Crate, goods, listed)
+XBUFFER_RECORD(hm::Depot, crates, spare)
 XBUFFER_RECORD(hm::Lookalike, entries_, index_)
 XBUFFER_REGISTER_SCHEMA_NAME(hm::Root, "test.hash_map.Root")
+XBUFFER_REGISTER_SCHEMA_NAME(hm::Depot, "test.hash_map.Depot")
 
 namespace {
 using hm::Item;
@@ -799,9 +813,55 @@ void api() {
 }
 } // namespace
 
+// The strings and vectors that a removed record reaches only through its own
+// containers: destroying it empties their heads, which lie in other blocks.
+void nested() {
+    g_part = "nested";
+    using Depots = xo::XBuffer<hm::Depot>;
+    const auto fill = [](hm::Crate& c, std::int32_t n) {
+        for (std::int32_t i = 0; i < n; ++i) {
+            for (Item* item : {&c.goods.emplace_back(), &c.listed[i]}) {
+                item->id = i;
+                item->name = std::string(static_cast<std::size_t>(20 + i), 'g');
+                item->values.push_back(i);
+            }
+        }
+    };
+    const auto build = [&](hm::Depot& d) {
+        d.crates.reserve(12);
+        for (std::uint32_t i = 0; i < 12; ++i) fill(d.crates[i], 1 + static_cast<std::int32_t>(i));
+        fill(d.spare.emplace_back(), 9);
+    };
+    auto from = Depots::create(4096);
+    from.edit(build, std::size_t(1) << 20);
+    const hm::Crate* other = nullptr;
+    from.read([&](const hm::Depot& d) { other = &d.spare[0]; });
+    const auto undone = [&](const char* what, auto change) {
+        auto b = Depots::create(4096, xo::maximum_capacity(std::size_t(1) << 24));
+        b.edit(build, std::size_t(1) << 20);
+        const std::string before = b.save_verified();
+        CHECK(!b.transact([&](xo::XRef<hm::Depot> d) {
+            change(d);
+            return false;
+        }));
+        const bool good = b.ok() && b.save_verified() == before;
+        if (!good) std::fprintf(stderr, "  not undone: %s\n", what);
+        CHECK(good);
+    };
+    undone("erase", [](auto d) { d.crates().erase(3); });
+    undone("erase of the last entry", [](auto d) { d.crates().erase(11); });
+    undone("erase of each", [](auto d) { for (std::uint32_t i = 0; i < 12; ++i) d.crates().erase(i); });
+    undone("clear", [](auto d) { d.crates().clear(); });
+    undone("insert_or_assign", [&](auto d) { d.crates().insert_or_assign(4, *other); });
+    undone("a nested clear", [](auto d) { d.crates()[7].listed().clear(); });
+    undone("a nested erase", [](auto d) { d.crates()[7].listed().erase(2); });
+    undone("a vector's pop_back", [](auto d) { d.spare().pop_back(); });
+}
+
 int main(int argc, char** argv) {
     const int steps = argc > 1 ? std::atoi(argv[1]) : 12000;
     api();
+    nested();
     aliases();
     whole();
     hostile(steps);

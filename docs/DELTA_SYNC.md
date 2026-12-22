@@ -451,10 +451,12 @@ without `NDEBUG` and under ASan or TSan) makes admit the full check.
   deltas to the changed elements and on the cheap checks. Strings of at most
   10 bytes are stored inline in their head.
 - **Relayout of a long-lived sender.** A sender edited in place for a long
-  time keeps its holes and spare capacity, and every delta compares (and
-  every replica holds) its whole `used_end`. `relayout()` between ticks
-  rewrites it in place as its compact image ([USER_GUIDE.md](USER_GUIDE.md)
-  section 4.4; `relayout_advised()` says when). It advances the epoch, so
+  time keeps holes and spare capacity, and every delta compares (and
+  every replica holds) its whole `used_end`. The library rewrites the
+  content without them when the storage would get longer and half of the
+  used bytes are free ([USER_GUIDE.md](USER_GUIDE.md) section 3.4);
+  `relayout()` between ticks does it when you choose (section 4.4;
+  `relayout_advised()` says when). A relayout advances the epoch, so
   no delta code is involved: the next delta of a copy baseline (also with
   `touched_only`, whose touch log belongs to the old epoch) compares the
   whole payload, nearly every block differs and it is about the size of a

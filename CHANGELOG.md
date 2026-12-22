@@ -19,6 +19,10 @@ of this file and in the pull requests.
     a full message is 7% larger for such records and 41% for 8-byte values. Entries are not in key
     order. It is a record of two vectors: no new wire kind, no other header changed. USER_GUIDE section
     3.8; `test_hash_map`, `test_received_mutation`, and `h.*` in the cross-version corpus.
+  - Fix: a transaction that removed or replaced a record whose containers hold strings or containers of
+    their own (`XVector<Node>`, `Node` with an `XVector<Kid>`, `Kid` with an `XString`) and rolled back
+    left the inner strings empty. `insert_or_assign()` on a present string key also lost the key's own
+    bytes, after a commit in the next `touches` or `touched_only` delta too.
   - Fix: a `touched_only` sender that wrote through proxies sent nothing. Proxies now touch what
     they write when the buffer keeps a touch log, and a growth move keeps the log. Without a touch
     log or a transaction a proxy write compares one version, as on `main` (control blocks carry a
@@ -46,8 +50,30 @@ of this file and in the pull requests.
     larger one before the scope, so repeated small edits keep the smaller slot. Saves, deltas and
     clones made inside such a scope copy the content into one piece first. A reload, key delta,
     `clone_into` or `reset()` inside a scope whose content does not fit the scope's storage is refused
-    with `borrowed` and changes nothing; it used to fail after the old content was gone. USER_GUIDE
-    section 3.4.
+    with `borrowed` and changes nothing; it used to fail after the old content was gone. A scope that
+    finds no addresses to grow into is refused with `borrowed`, and its end makes the room, so the same
+    scope works when it is run again. USER_GUIDE section 3.4.
+  - Fix: a send inside a `read()` or `edit()` scope failed with `capacity_exceeded` ("no room for the
+    free directory") when a small free before the scope could not be recorded. It now takes the image
+    from a copy that has the room; at the maximum it goes as outside a scope (the compact wire, below).
+    `test_free_directory_room`.
+  - Fix: a delta from an `XDeltaRecord::touches` baseline went out with an incomplete free state when a
+    small free since the last delta could not be recorded, and a full-check receiver refused it
+    (`invalid_payload`; the stream had to start over; 2.1.1 too). It now recomputes the free state
+    first, as a delta from a copying baseline does. `test_free_directory_room`.
+  - Freed blocks are taken back before the storage grows. They are never joined, so an object of steady
+    size that was edited for a long time grew to 4 to 25 times its content, and under a modest maximum
+    its writes failed (27 KB of content under 128 KiB: after 28,752 writes). When a proxy operation,
+    `edit(f, expected_growth)` or a proxy `batch` needs longer storage, a scope grew, or a transaction
+    that grew commits, and free blocks are at least half of the used bytes, the content is laid out
+    again instead, as `relayout()` does. 200,000 edits of 64 records with lists of up to 200 ids: used
+    bytes 14.9 to 2.6 times the content on average, up to 1,000 ids 23.4 to 2.6. Never inside a scope
+    or transaction, nor for `XStorage::Pinned`, a replica that applies deltas, or a root without a
+    schema name; an object that never gets half free is laid out as before, byte for byte.
+    `relayout_advised()` stays useful to choose the moment. **What to know:** plain references kept
+    across a proxy operation can now dangle on VM storage below the maximum too, and a buffer above
+    256 KiB that is not at its maximum gets a pause for one copy of its whole content, once per as
+    many freed bytes. USER_GUIDE sections 3.4 and 4.4, `test_layout_before_growth`.
   - Slot chunks come from ranges of addresses reserved in one piece (2 GiB on 64-bit hosts, 128 MiB on
     iOS, 64 MiB on 32-bit hosts) instead of one mapping each: the same memory, fewer mappings, a larger
     virtual size. `XSlotStorageStats` gains `ranges` and `range_bytes`. DEPLOYMENT.md section 5.
@@ -112,6 +138,12 @@ of this file and in the pull requests.
     `debugger_gdb`, `debugger_lldb` and `debugger_cdb` tests compare what each one prints. USER_GUIDE
     section 6.3.
   - `single_include/xbuffer_single.hpp` carries the branch's changes (it was still `main`'s).
+  - Compile time: the schema hash and its signature text are computed once per type, and the member
+    overlap check is one evaluation per record. A file with 8 message types and all their operations
+    takes about a third less compiler time with Clang 18. The hashes are unchanged; a new test pins
+    one per kind of field to the number release 2.1.1 computes.
+  - The library headers no longer include `<chrono>`, which in C++20 brings `<format>` (about a second
+    per file). Code that used `std::chrono` through the library's headers adds `#include <chrono>`.
 - New: receive in place. `XReceiver::prepare(dst, bytes)` gives `bytes` bytes of the destination's own
   storage to write a wire into (a socket read, a ring, an async read), and `commit(dst, bytes)` checks
   the bytes where they lie and makes them the content: `reload()` without its copy and without a packet

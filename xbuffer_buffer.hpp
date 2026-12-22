@@ -90,6 +90,8 @@ namespace xbuffer {
             template<class T> static bool image_is_wire(XBufferCore&, XWireEmission) noexcept;
             template<class T> static void rebuild_free_table(T&, XBufferCore&);
             template<class T> static vstatus rebuild_free_table_v(T&, XBufferCore&, bool* listed = nullptr);
+            template<class T>
+            static vstatus complete_in_scope_v(XBufferCore&, XBufferCore::WholeImage&, bool* listed = nullptr);
             template<class T> static bool try_save_compact_into(XBufferCore&, std::string&, std::uint32_t);
             template<class T> static void save_compact_into(XBufferCore&, std::string&, XCompactOptions);
             template<class T> static vstatus save_compact_into_v(XBufferCore&, std::string&, XCompactOptions);
@@ -368,7 +370,7 @@ namespace xbuffer {
                 const size_type limit = reservation_limit();
                 if (used > limit / 2) want = std::max(want, limit - used + 1u);
             }
-            if (want != 0) (void)make_room(want);
+            if (want != 0) (void)this->make_scope_room(want);
             T* root_ptr = find_verified_root_ptr<T>();
             if (!root_ptr) record_error(XErrc::no_root);
             return root_ptr;
@@ -443,7 +445,9 @@ namespace xbuffer {
         // its writes kept: invalid_state. Plain references from proxies
         // write without saving: write through proxies only. Storage may
         // grow or move inside f as with any proxy write, and a relayout at
-        // the maximum works (the rollback restores the image before it).
+        // the maximum works (the rollback restores the image before it). The
+        // commit of a transaction that grew may lay the content out again
+        // (XBufferCore::layout_pays).
         // Each thread keeps one undo log between transactions (released
         // past 64 MiB); a transaction on another buffer inside f uses one
         // of its own. It is not atomic together with this one.
@@ -541,10 +545,14 @@ namespace xbuffer {
         // payload grows while it runs and no byte of it moves; the scope's end
         // may move it (a movable slot that was too small). A relocating
         // reservation cannot go past its end inside a scope (`borrowed`), so it
-        // moves at the entry when more than half of it is used; an Explicit
-        // buffer does not grow inside a scope (`out_of_storage`). On entry the
-        // buffer makes room for `expected_growth` bytes, on every kind of
-        // storage. False when an operation inside failed (the first failure is
+        // moves at the entry when more than half of it is used. The end of a
+        // scope refused with `borrowed` moves the buffer to storage with the
+        // room it asked for: the same scope works when it is run again. An
+        // Explicit buffer does not grow inside a scope (`out_of_storage`). On
+        // entry the buffer makes room for `expected_growth` bytes, on every kind of
+        // storage. That, and the end of a scope that grew, lays the content out
+        // again when half of the used bytes are free (XBufferCore::layout_pays:
+        // plain references from before dangle). False when an operation inside failed (the first failure is
         // error()); that operation has no effect, and with exceptions the rest
         // of f is skipped. f may not return a pointer, reference, string_view or
         // span.
@@ -687,24 +695,28 @@ namespace xbuffer {
             return {nullptr, nullptr};
         }
         // A failure a larger reservation can cure: the scope could not move
-        // the payload, and the buffer can still grow.
-        bool build_outgrew() const noexcept {
+        // the payload, and its close did (`moved`) or the buffer can still
+        // grow.
+        bool build_outgrew(bool moved) const noexcept {
             const XErrc e = error();
-            if (e != XErrc::out_of_storage && e != XErrc::borrowed) return false;
-            return !this->pinned() && !this->address_stable() && reservation_limit() < maximum_capacity();
+            if ((e != XErrc::out_of_storage && e != XErrc::borrowed) || this->pinned()) return false;
+            return moved || (!this->address_stable() && reservation_limit() < maximum_capacity());
         }
         // build's later attempts (at most 16) while a larger reservation can
-        // cure the failure: a reservation of at least twice the size
-        // reached, then build's entry and f again (its one other copy).
+        // cure the failure: the one the scope's close moved to, else one of
+        // at least twice the size reached, then build's entry and f again
+        // (its one other copy).
         template<typename T, typename F>
         XBUFFER_DETAIL_NOINLINE bool build_again(F& f) {
-            for (int attempt = 0; attempt < 16 && build_outgrew(); ++attempt) {
+            for (int attempt = 0; attempt < 16; ++attempt) {
+                const bool moved = this->take_refused_room();
+                if (!build_outgrew(moved)) return false;
                 const size_type limit = reservation_limit();
                 const size_type reached = arena() ? static_cast<size_type>(arena()->used_end) : 0;
                 (void)reset_cold<T>();
                 const size_type target = std::min<size_type>(std::max(limit, reached) * 2u, maximum_capacity());
                 const size_type used = arena() ? static_cast<size_type>(arena()->used_end) : 0;
-                if (target <= used || make_room(target - used) != XErrc::ok || reservation_limit() <= limit) {
+                if (!moved && (target <= used || make_room(target - used) != XErrc::ok || reservation_limit() <= limit)) {
                     record_error(XErrc::out_of_storage);
                     return false;
                 }
@@ -1145,8 +1157,11 @@ namespace xbuffer {
             }
             require_typed_root_access("save_verified<T>(): unverified payload cannot be relabeled as verified");
             require_schema_match<T>("save_verified<T>(): schema mismatch for requested root type");
-            const XBufferCore::WholeImage whole(*this);
+            XBufferCore::WholeImage whole(*this);
             XBUFFER_VREQUIRE(whole.status());
+            bool listed = true;
+            if (this->incomplete_in_scope()) [[unlikely]]
+                XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::complete_in_scope_v<T>(*this, whole, &listed));
             auto* root_ptr = detail::find_root<T>(*this);
             if (!root_ptr) {
                 XBUFFER_THROW(XException(XErrc::no_root, "save_verified<T>(): no root object of requested type"));
@@ -1154,7 +1169,6 @@ namespace xbuffer {
             if constexpr (detail::compact_direct_supported<T>()) {
                 // Free blocks that cannot be listed (no room for the directory
                 // at the maximum): the compact wire has none.
-                bool listed = true;
                 XBUFFER_VREQUIRE(ensure_hole_table_v(*root_ptr, &listed));
                 if (!listed) [[unlikely]] return save_compact<T>(XCompactOptions{.slack_div = 0});
             } else {
@@ -1591,7 +1605,9 @@ namespace xbuffer {
         /// per-used-byte path pays for: delta compares, key deltas, touches,
         /// clone and replica memory. Call it between ticks, after the sends;
         /// relayout_advised() says when. Never for a replica that applies
-        /// deltas (its layout must stay its sender's).
+        /// deltas (its layout must stay its sender's). The library does the
+        /// same by itself, later, when the storage would get longer and half of
+        /// the used bytes are free (USER_GUIDE 3.4).
         ///
         /// Afterwards used_end is the image's size with no free block. root()
         /// and proxies stay valid; plain references, pointers, spans and
@@ -1650,7 +1666,7 @@ namespace xbuffer {
         }
 
     private:
-        // The relayout of a proxy write at the maximum: the content dense, the
+        // The relayout that makes a write's room: the content dense, the
         // block and bytes `request` asks for, and part of what is left shared
         // among the containers (xbuffer_verified_paths.hpp).
         template <typename T>
@@ -2072,23 +2088,23 @@ namespace xbuffer {
 
     namespace detail {
         // A root key's relayout (XBufferCore::relayout_for_growth). Every
-        // XBufferCore that binds a root is an XUntypedBuffer. A type
+        // XBufferCore that binds a root is an XUntypedBuffer. None for a type
         // relayout<T>() does not take (no schema name, or one save_compact does
-        // not admit) is not relayouted (capacity_exceeded, the failure the
-        // caller had).
+        // not admit).
         // The two conditions are nested so that compact_direct_supported<T>
         // is not instantiated for a type without a schema name: a fresh root
         // first binds the key of its construction wrapper (ReflectRoot<T>),
         // which the field-list backend has no field list for.
         template <class T>
         XErrc relayout_root(XBufferCore& core, const GrowthRequest& request) noexcept {
+            return static_cast<XUntypedBuffer&>(core).template relayout_growing<T>(request);
+        }
+        template <class T>
+        constexpr RelayoutRoot relayout_of() noexcept {
             if constexpr (has_schema_name_v<T>) {
-                if constexpr (compact_direct_supported<T>())
-                    return static_cast<XUntypedBuffer&>(core).template relayout_growing<T>(request);
-            }
-            (void)core;
-            (void)request;
-            return XErrc::capacity_exceeded;
+                if constexpr (compact_direct_supported<T>()) return &relayout_root<T>;
+                else return nullptr;
+            } else return nullptr;
         }
 
         // Whether every record reached from T has its description, so that its
@@ -2281,7 +2297,9 @@ namespace xbuffer {
         /// the payload moves: on a movable slot or a Relocating buffer, a proxy
         /// operation that needs room, the end of a scope that grew past the
         /// storage, edit() with an expected_growth, grow() past the
-        /// reservation, or a reload that does not fit. Prefer root(), or a pin
+        /// reservation, or a reload that does not fit. On every storage but
+        /// XStorage::Pinned the first three may also lay the content out again
+        /// (USER_GUIDE 3.4). Prefer root(), or a pin
         /// scope (edit / read), inside which it cannot move.
         T& plain_root() { return XUntypedBuffer::root<T>(); }
         /// Pin scopes: f gets a plain reference to the root that cannot dangle.

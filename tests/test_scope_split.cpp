@@ -59,7 +59,16 @@ struct Local {
     xo::XVector<Titles> rows;
     xo::XVector<std::int64_t> log;
 };
+// A root that contains itself, for local use only: its scopes do not split.
+struct Tree {
+    std::int64_t id;
+    xo::XString name;
+    xo::XVector<Tree> children;
+};
 } // namespace sp
+template<>
+struct xbuffer::is_byte_copy_safe<sp::Tree> : std::true_type {};
+XBUFFER_RECORD_DERIVED(sp::Tree, (), id, name, children)
 XBUFFER_RECORD(sp::Stat, kind, value)
 XBUFFER_RECORD(sp::Rec, id, hp, name, items, nick)
 XBUFFER_RECORD(sp::Titles, main, sub, note)
@@ -523,6 +532,67 @@ bool refused() {
 #endif
 }
 
+// A scope that needs more than its storage and cannot go on elsewhere is
+// refused, and its end makes the room: the same scope works the next time.
+void refused_then_done() {
+    // A root that contains itself, filled by small scopes.
+    auto b = xo::XUntypedBuffer::create<sp::Tree>(1024);
+    const auto child = [](sp::Tree& t, int i) {
+        t.children.resize(static_cast<std::size_t>(i) + 1);  // (also after a refused try)
+        if (t.children.size() <= std::size_t(i)) return;  // refused (without exceptions)
+        t.children[i].id = i;
+        t.children[i].name = "the name of child " + std::to_string(i) + ", past the inline length";
+    };
+    int refused = 0;
+    for (int i = 0; i < 1200; ++i) {
+        const std::size_t before = b.reservation_limit();
+        if (b.edit<sp::Tree>([&](sp::Tree& t) { child(t, i); })) continue;
+        ++refused;
+        check(b.error() == xo::XErrc::borrowed && !b.split(), "a scope of a recursive root is refused");
+        check(b.reservation_limit() > before, "a refused scope makes room");
+        b.clear_error();
+        check(b.edit<sp::Tree>([&](sp::Tree& t) { child(t, i); }), "the scope after a refused one");
+    }
+    check(refused > 0 && refused < 12, "each refusal at least doubles the storage");
+    const sp::Tree& t = b.root<sp::Tree>();
+    check(t.children.size() == 1200, "the children of a recursive root");
+    for (int i = 0; i < 1200; ++i)
+        check(t.children[i].id == i &&
+              t.children[i].name.view() == "the name of child " + std::to_string(i) + ", past the inline length",
+              "a child of a recursive root");
+    // One operation far past the storage: one refusal, then room for it.
+    auto one = xo::XUntypedBuffer::create<sp::Tree>(1024);
+    const std::string large(3 * 1000 * 1000, 'x');
+    check(!one.edit<sp::Tree>([&](sp::Tree& tree) { tree.name = large; }), "a large string in a recursive root");
+    check(one.error() == xo::XErrc::borrowed, "a large string is refused with borrowed");
+    one.clear_error();
+    check(one.edit<sp::Tree>([&](sp::Tree& tree) { tree.name = large; }) && one.root<sp::Tree>().name.view() == large,
+          "the large string the next time");
+    // build() runs f again by itself, on slots and past them.
+    for (const int count : {10, 300, 1200}) {
+        auto built = xo::XUntypedBuffer::create<sp::Tree>(1024);
+        check(built.build<sp::Tree>([&](sp::Tree& tree) {
+            for (int i = 0; i < count; ++i) child(tree, i);
+        }), "build() of a recursive root");
+        check(built.root<sp::Tree>().children.size() == std::size_t(count), "what build() of a recursive root made");
+    }
+    // So does a relocating reservation, which a scope does not leave either.
+    auto world = xo::XBuffer<sp::Local>::create(1u << 20, xo::relocating());
+    const std::uint32_t count = static_cast<std::uint32_t>(world.raw().reservation_limit() / 8);
+    if (world.raw().reservation_limit() < world.maximum_capacity()) {
+        check(!world.edit([&](sp::Local& d) { d.log.reserve(count); }), "past a relocating reservation");
+        check(world.error() == xo::XErrc::borrowed, "a relocating reservation refuses with borrowed");
+        world.clear_error();
+        check(world.edit([&](sp::Local& d) { d.log.reserve(count); }), "a relocating reservation the next time");
+    }
+    // Past the maximum nothing moves.
+    auto small = xo::XUntypedBuffer::create<sp::Tree>(1024, xo::maximum_capacity(8000));
+    const std::size_t limit = small.reservation_limit();
+    check(!small.edit<sp::Tree>([&](sp::Tree& tree) { tree.name = large; }), "past the maximum");
+    check(small.error() == xo::XErrc::capacity_exceeded && small.reservation_limit() == limit,
+          "past the maximum the buffer stays");
+}
+
 // Past the maximum a scope records capacity_exceeded, whatever lies between
 // the parts, and what it left is a valid image.
 void maximum() {
@@ -876,6 +946,37 @@ void refusals() {
         check(b.error() == xo::XErrc::borrowed, "a refused split records borrowed");
         b.clear_error();
         check(!b.raw().split() && model_of(b.plain_root()) == m, "content after a refused split");
+        // The scope's end made the room: no window is needed the next time.
+        const char* const at = b.raw().data();
+        check(b.edit([&](Doc& d) {
+            refuse();
+            d.log.reserve(3000);
+            xo::detail::clear_vm_failures();
+            check(b.raw().data() == at && !b.raw().split(), "the next scope has the room");
+        }) && b.plain_root().log.capacity() >= 3000 && model_of(b.plain_root()) == m, "the scope after a refused split");
+        // The content moves to another buffer inside the scope that was
+        // refused (a proxy: it does not throw): the room is made where the
+        // content is.
+        for (const int way : {0, 1, 2}) {
+            auto from = small_buffer(m);
+            auto to = xo::XBuffer<Doc>::create(1024);
+            const std::size_t limit = to.raw().reservation_limit();
+            std::optional<xo::XBuffer<Doc>> made;
+            (void)from.edit([&](Doc&) {
+                refuse();
+                check(!from.root().log().reserve(3000), "a refused proxy operation in a scope");
+                xo::detail::clear_vm_failures();
+                if (way == 0) made.emplace(std::move(from));
+                else if (way == 1) to = std::move(from);
+                else to.raw().swap(from.raw());
+            });
+            auto& now = way == 0 ? *made : to;
+            check(now.error() == xo::XErrc::borrowed, "the failure goes with the content");
+            now.clear_error();
+            check(now.raw().reservation_limit() > 3000 * 8 && model_of(now.plain_root()) == m,
+                  "the room is made where the content went");
+            check(way != 2 || from.raw().reservation_limit() == limit, "the other buffer stays as it was");
+        }
     }
 #endif
     for (const std::size_t count : {std::size_t(3000), std::size_t(60000), std::size_t(700000)}) {
@@ -1026,6 +1127,7 @@ int main(int argc, char** argv) {
     replaced_content();
     bytes_in_scope();
     refusals();
+    refused_then_done();
 #if !XBUFFER_NO_EXCEPTIONS
     exceptions();
 #endif

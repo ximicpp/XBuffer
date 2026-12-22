@@ -449,7 +449,7 @@ namespace xbuffer {
         void clear() noexcept {
             T* const m = Base::get_ptr();
             if (!m) return;
-            proxy_detail::save_elements(Base::a, &m->entries_, 0, m->size(), false);
+            proxy_detail::save_removed(Base::a, &m->entries_, 0, m->size());
             proxy_detail::save_elements(Base::a, &m->index_, 0, m->index_.size(), false);
             m->clear();
         }
@@ -543,7 +543,7 @@ namespace xbuffer {
             const std::uint32_t* const t = m.index_.data();
             const auto save_slot = [&](std::size_t i) { proxy_detail::save(Base::a, t + i, sizeof *t); };
             proxy_detail::save(Base::a, &m, sizeof m);
-            proxy_detail::save(Base::a, m.entries_.data() + spot.position, sizeof(Entry));
+            proxy_detail::save_value(Base::a, m.entries_.data()[spot.position]);
             proxy_detail::save(Base::a, m.entries_.data() + last, sizeof(Entry));
             if (const std::size_t slot = m.slot_of(last); slot != T::no_slot) save_slot(slot);
             if (spot.slot == T::no_slot) return;
