@@ -24,6 +24,7 @@
 // next log starts over. No try/catch: also built as test_proxy_touch_noexc.
 //
 //   test_proxy_touch [steps] [first-seed]     (default 700 steps per storage kind)
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "proxy_ops.hpp"
 
 namespace {

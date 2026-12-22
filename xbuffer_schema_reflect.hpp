@@ -39,7 +39,7 @@ namespace xbuffer::schema {
         static constexpr std::meta::info info = reflect_detail::members(^^T)[I];
         using type = typename [:std::meta::type_of(info):];
         static constexpr bool is_bit_field = std::meta::is_bit_field(info);
-        static constexpr std::size_t offset = std::meta::offset_of(info).bytes;
+        static constexpr std::size_t offset = static_cast<std::size_t>(std::meta::offset_of(info).bytes);
         static constexpr std::string_view name =
             std::meta::has_identifier(info) ? std::meta::identifier_of(info) : std::string_view{};
 

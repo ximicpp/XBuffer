@@ -5,6 +5,7 @@
 // to go: a missing key, an alternative that is not held, a buffer without a
 // root. test_proxy_touch and test_transact run the same operations at random on
 // every storage, against deltas and rollbacks.
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
 
