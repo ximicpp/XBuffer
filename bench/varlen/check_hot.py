@@ -64,7 +64,7 @@ def replay_pairs(root, pilot):
         assert round(median(pct), digits) == float(row["paired_pct"])
 
 
-def replay_tails(root):
+def replay_tails(root, batches=1024):
     raw, summary = read(root, "tail_long"), read(root, "tail_long_summary")
     cases = ("even_cold", "even_warm", "skew_cold", "skew_warm")
     stats = "p50 p95 p99 grow_p50 grow_p95 grow_p99".split()
@@ -74,7 +74,7 @@ def replay_tails(root):
         expected.remove((turn, r["mode"], r["case"]))
         assert int(r["pad"]) == PADS[(turn // 2 + 2 * (turn % 2)) % 4]
         events = 70 if r["case"].startswith("even") else 68
-        assert int(r["n"]) == 1024 and int(r["growth"]) == 1024 * events
+        assert int(r["n"]) == batches and int(r["growth"]) == batches * events
         for prefix in ("g15_", "g16_", "g15_grow_", "g16_grow_"):
             lo, mid, hi = (int(r[prefix + q]) for q in ("p50", "p95", "p99"))
             assert 0 < lo <= mid <= hi
