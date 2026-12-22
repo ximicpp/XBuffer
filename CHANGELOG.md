@@ -97,10 +97,9 @@ of this file and in the pull requests.
     also `insert({…})`, `count`, `lower_bound`, `erase(pos)`; `XMap::at`; `erase_if(container, pred)`.
     `XOptional` gains `value()`, `= std::nullopt`, `==` with a value or `std::nullopt`, and `value_or` for
     strings; `XString` converts to `std::string`, takes `+= char` and has every order (`std::greater<>`).
-    A buffer loads from any contiguous range of single bytes, `std::vector<char>` and
-    `std::vector<std::uint8_t>` included. USER_GUIDE section 3, "Whole ranges, and the calls known from
-    the standard containers". A call of a function with overloads for both `std::string_view` and
-    `const std::string&` becomes ambiguous for an `XString`: pass `s.view()`.
+    USER_GUIDE section 3, "Whole ranges, and the calls known from the standard containers". A call of a
+    function with overloads for both `std::string_view` and `const std::string&` becomes ambiguous for an
+    `XString`: pass `s.view()`.
   - `=` between proxies writes data: `u.items()[0] = u.items()[1]` copies the record, with its strings and
     containers, also between buffers (in 2.2.0 it does not compile, before that it had no effect).
     `set(proxy)` is the same with a result, and `rebind(proxy)` makes a named proxy name another object.
@@ -198,6 +197,19 @@ of this file and in the pull requests.
     A refused save and a rolled-back `transact()` repeat it. Nothing is added to the buffer, the wire or
     the success path. The texts thrown at the maximum, when a scope runs out of storage, and by a
     string or container outside a buffer now name the way out. USER_GUIDE section 6.
+  - A wire or delta may lie in any contiguous range of single bytes: `XBuffer<T>::load` and `try_load`
+    and `XReceiver`'s `load`, `reload`, `apply_delta`, `apply_sync` and `view` take the same arguments,
+    `std::vector<char>`, `std::vector<std::uint8_t>`, `std::string_view`, `{pointer, size}` and
+    `{first, last}` included. An argument that converts only to `std::string` (a
+    `std::reference_wrapper<std::string>`, a `std::filesystem::path`) no longer compiles: pass the
+    string. Nor does `view({char*, size})`, which gave a view of a temporary string that was already
+    gone: pass a `std::string_view`. `test_receive_arguments`.
+  - The message of a failed receive starts with the function that was called:
+    `XReceiver::reload<T, full>()`, `XReceiver::commit<T>()`, `XBuffer<T>::load()`; with the full check
+    it used to name `reload_verified<T>()` and the other low-level functions. `read(f)` and
+    `plain_root()` of an `XBuffer<T>` without content say that nothing was created or received in it yet,
+    and what does that. Codes, and the texts of the low-level interface, are unchanged. USER_GUIDE
+    section 6.1.
   - Fix: without exceptions `try_clone()` and `try_clone_into()` ended the program when the system
     refused the storage for the source's size (2.1.1 too); they return `out_of_storage`. With
     exceptions a `try_*` entry no longer throws `std::bad_alloc` when its error text cannot be

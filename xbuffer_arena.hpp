@@ -2635,6 +2635,7 @@ namespace xbuffer {
         // into one storage (merge_split). Nothing outside a scope sees a split
         // buffer; what reads the image inside one takes a WholeImage.
         Split* split_state() const noexcept { return split() ? split_ : nullptr; }
+        XBUFFER_DETAIL_COLD size_type split_size() const noexcept { return size_type(split_->map(arena()->used_end)); }
 
         // Whether a pin scope of this buffer grows past its storage: a movable
         // slot, or a window the content stayed in (other storage is a
@@ -3124,7 +3125,8 @@ namespace xbuffer {
             return bytes.empty() ? std::string{} : std::string(bytes.data(), bytes.size());
         }
         size_type get_size() const {
-            return split() ? size_type(split_state()->map(arena()->used_end)) : buffer_.size();
+            if (split()) [[unlikely]] return split_size();
+            return buffer_.size();
         }
         struct WireHole;
         // The image in one piece while this lives, for what reads it whole (a
@@ -4132,6 +4134,11 @@ namespace xbuffer {
         // False after a lost free block or an unverified load, until a
         // verified load or save_verified recomputes the free blocks.
         bool free_table_complete() const noexcept { return !flags_.free_table_lost; }
+        // split() || !free_table_complete(), in one test.
+        bool split_or_table_lost() const noexcept {
+            constexpr auto either = std::bit_cast<std::uint32_t>(Flags{true, split_on, 0, false});
+            return (std::bit_cast<std::uint32_t>(flags_) & either) != 0;
+        }
         // Incomplete inside a pin scope: what reads the image completes it
         // first (VerifiedPathsAccess::complete_in_scope_v).
         bool incomplete_in_scope() const noexcept { return flags_.free_table_lost && packed_.pinned; }

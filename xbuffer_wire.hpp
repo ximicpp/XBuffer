@@ -1905,7 +1905,7 @@ namespace xbuffer {
                           " exceeds " + (explicit_limit ? "maximum_capacity " :
                                          "the default maximum_capacity ") +
                           std::to_string(limit) +
-                          (explicit_limit ? "" : "; pass XUntypedBuffer::maximum_capacity() for larger wires"));
+                          (explicit_limit ? "" : "; pass maximum_capacity(bytes) for larger wires"));
         }
 
         // Validates used_bytes, the extent table and the length of a wire of
