@@ -1,4 +1,4 @@
-"""Compare G15/G16 skew.cpp images prepared by review_stable.py."""
+"""Compare paired skew.cpp images prepared by review_stable.py."""
 import argparse
 import csv
 import json
@@ -64,11 +64,15 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--batches", type=int, default=1024, choices=(1024, 2048, 4096))
     parser.add_argument("--cpu", type=int, default=6)
-    parser.add_argument("--g17", action="store_true", help="Use G16 and G17 images in this order")
+    labels = parser.add_mutually_exclusive_group()
+    labels.add_argument("--g17", dest="tags", action="store_const", const=("g16", "g17"),
+                        help="Use G16 and G17 images in this order")
+    labels.add_argument("--g18", dest="tags", action="store_const", const=("g17", "g18"),
+                        help="Use G17 and G18 images in this order")
+    parser.set_defaults(tags=("g15", "g16"))
     args = parser.parse_args()
     if not __debug__:
         parser.error("enable assertions")
     pin(args.cpu)
     args.out.mkdir()
-    save(list(measure(args.build.resolve(), args.batches)), args.out, args.batches,
-         ("g16", "g17") if args.g17 else ("g15", "g16"))
+    save(list(measure(args.build.resolve(), args.batches)), args.out, args.batches, args.tags)

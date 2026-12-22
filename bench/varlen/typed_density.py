@@ -1,4 +1,4 @@
-"""Win64 mass and vector controls for G17. Use fresh directories in an x64 developer shell."""
+"""Win64 mass and vector controls for G17 and G18. Use fresh directories in an x64 developer shell."""
 import argparse
 import csv
 import json
@@ -25,18 +25,29 @@ RAW = "n mode pad turn position tag wave".split() + METRICS
 MEM = ("n mode tag wave phase used logical mapped committed resident private working_set idle "
        "idle_map idle_commit hits misses slab_map").split()
 VECTOR = ("mode tag wave host capacity moved create check destroy trim index private resident peak idle trimmed").split()
+MATCHED = {"prior": ("g17", 0), "default": ("g18", 0),
+           "bound960": ("g17", 960), "small": ("g18", 960),
+           "bound4032": ("g17", 4032), "page": ("g18", 4032)}
+
+
+def design(roots):
+    if set(roots) == {"g17", "g18"}:
+        return MATCHED, [("prior", "default"), ("bound960", "small"), ("bound4032", "page")]
+    assert set(roots) == {"g14", "g16", "g17"}
+    return TAGS, PAIRS
 
 
 def prepare(out, pads, roots):
     out.mkdir()
     manifest = {"images": {}, "headers": {k: {p.name: digest(p) for p in v.glob("xbuffer*.hpp")}
                                          for k, v in roots.items()}}
-    for tag, (version, cap) in TAGS.items():
+    tags, _ = design(roots)
+    for tag, (version, cap) in tags.items():
         for kind, source in (("mass", "mass.cpp"), ("host", "host_storage.cpp")):
             path = out / f"{kind}_{tag}.cpp"
             text = (HERE / source).read_text(encoding="utf8")
             if cap:
-                if version == "g17":
+                if version in ("g17", "g18"):
                     text = text.replace("using B = XBuffer<Small>;",
                                         "template<> inline constexpr std::size_t "
                                         f"xbuffer::default_maximum_capacity<Small> = {cap};\n"
@@ -72,11 +83,11 @@ def prepare(out, pads, roots):
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
 
-def schedule():
+def schedule(tags=TAGS):
     for n in SIZES:
         for i, pad in enumerate(PADS):
             for mode in (MODES if i % 2 else MODES[::-1]):
-                order = list(TAGS)
+                order = list(tags)
                 k = (i + 4 * (mode == "off")) % len(order)
                 order = order[k:] + order[:k]
                 for turn in range(2):
@@ -87,6 +98,7 @@ def schedule():
 def measure(build, out):
     pin(6)
     meta = json.loads((build / "manifest.json").read_text())
+    tags, _ = design(meta["headers"])
     for exe, (sha, _) in meta["images"].items():
         assert sha == digest(build / exe)
     out.mkdir()
@@ -99,7 +111,7 @@ def measure(build, out):
     with (out / "times.csv").open("x", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow(RAW)
-        for key in schedule():
+        for key in schedule(tags):
             n, mode, pad, turn, pos, tag = key
             rows = run("mass", tag, mode, pad, n, 0, 3, 0)
             assert rows[0][-1] == str(int(mode == "off")) and rows[-1][0] == "trim"
@@ -117,7 +129,7 @@ def measure(build, out):
         w.writerow(MEM)
         h.writerow(VECTOR)
         for mode in MODES:
-            for tag in TAGS:
+            for tag in tags:
                 for n in SIZES:
                     for r in run("mass", tag, mode, 0, n, 0, 3, 1):
                         if r[0] == "mem":
@@ -129,6 +141,8 @@ def measure(build, out):
 
 
 def check(out, save=False):
+    tags, pairs = design(json.loads((out / "manifest.json").read_text())["headers"])
+
     def read(f):
         with (out / f).open(newline="") as fp:
             return list(csv.reader(fp))
@@ -142,7 +156,7 @@ def check(out, save=False):
     rows = iter(read("times.csv"))
     assert next(rows) == RAW
     data = {}
-    for key in schedule():
+    for key in schedule(tags):
         n, mode, pad, turn, _, tag = key
         for wave in range(3):
             row = next(rows)
@@ -155,7 +169,7 @@ def check(out, save=False):
     table = ["n wave control candidate metric ref value paired_pct wins pairs off_pct on_pct".split()]
     for size in SIZES:
         for wave in range(3):
-            for base, tag in PAIRS:
+            for base, tag in pairs:
                 for metric in METRICS:
                     def sample(t):
                         return [data[size, m, p, r, t, wave][metric] for m in MODES for p in PADS for r in range(2)]
@@ -168,7 +182,7 @@ def check(out, save=False):
     mem, hosts = iter(read("memory.csv")), iter(read("host.csv"))
     assert next(mem) == MEM and next(hosts) == VECTOR
     for mode in MODES:
-        for tag, (_, cap) in TAGS.items():
+        for tag, (_, cap) in tags.items():
             for n in SIZES:
                 for cycle, phase in ([(i, p) for i in range(3) for p in ("live", "idle")] + [(3, "trim")]):
                     row = dict(zip(MEM, next(mem), strict=True))
@@ -209,6 +223,7 @@ if __name__ == "__main__":
     parser.add_argument("path", type=Path)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--prepare", type=Path, nargs=4, metavar=("PADS", "G14", "G16", "G17"))
+    group.add_argument("--prepare-pair", type=Path, nargs=3, metavar=("PADS", "G17", "G18"))
     group.add_argument("--measure", type=Path)
     group.add_argument("--check", action="store_true")
     args = parser.parse_args()
@@ -217,6 +232,9 @@ if __name__ == "__main__":
     if args.prepare:
         pads, *roots = [p.resolve() for p in args.prepare]
         prepare(args.path.resolve(), pads, dict(zip(("g14", "g16", "g17"), roots, strict=True)))
+    elif args.prepare_pair:
+        pads, old, current = [p.resolve() for p in args.prepare_pair]
+        prepare(args.path.resolve(), pads, {"g17": old, "g18": current})
     elif args.measure:
         measure(args.path, args.measure)
     else:
