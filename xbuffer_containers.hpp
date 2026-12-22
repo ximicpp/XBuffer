@@ -670,8 +670,10 @@ namespace xbuffer {
 #else
             const bool tail = end == used;
 #endif
+            // `extra` too: a window opened for it would leave the block behind.
             const auto in_place = [&](std::uint32_t more) {
-                return tail && more <= left && (carried || !owner.leaves_scope_storage(more));
+                return tail && more <= left &&
+                       (carried || !owner.leaves_scope_storage(more + static_cast<std::uint32_t>(extra)));
             };
             // Doubled after all: the write may have asked for more than it
             // takes, or found a free block.
