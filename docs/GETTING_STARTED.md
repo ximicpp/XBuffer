@@ -143,6 +143,8 @@ held.read([](const WorldView& v) { draw(v); });       // read plain members in p
   ([USER_GUIDE.md](USER_GUIDE.md) section 4.6).
   Keep the default emission: a buffer that churn has left with much free space or spare capacity goes
   out compact, any other buffer as its image.
+- An object built with many `push_back` calls and then sent many times: call `relayout()` once when it is
+  built ([user guide section 4.4](USER_GUIDE.md#44-a-sender-that-edits-in-place-for-a-long-time-relayout)).
 - Each message gets its own length frame, and frames that are too long are rejected by the limit before
   copying (the library does not define a frame format).
 - `XReceiver` is in `xbuffer_receiver.hpp`, which `xbuffer.hpp` does not include; the handshake is in

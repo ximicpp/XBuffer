@@ -92,7 +92,9 @@ buf.save_delta_into(d, base, o);         // compares the touched blocks only
 
 `touch(value)` marks the object's bytes and everything it reaches (the blocks
 of its strings and containers, nested); `touch(p, bytes)` marks raw payload
-bytes. A delta with `touched_only` compares the 64-byte blocks touched since
+bytes. So to add or remove an element of a container whose elements own strings
+or containers, write through a proxy (`buf.root().names().push_back(s)`), which
+marks only what it writes: a touch of the container marks every string in it. A delta with `touched_only` compares the 64-byte blocks touched since
 the baseline's previous delta from this buffer and the bytes past the
 baseline's used size. The allocator's own writes are touches too (a block
 taken from or given back to a free list, the free directory, the header's

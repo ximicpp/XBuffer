@@ -726,7 +726,8 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
   recorded failure (f does not run then). An `XException` or `std::bad_alloc` that leaves f is recorded
   like a failed operation; any other exception passes through `edit()`, and what f wrote before it stays.
   Use a scope on hot paths and to hand data to existing code that takes `T&`.
-  `edit(f, expected_growth)` is an optional hint for speed (section 3.4).
+  `edit(f, expected_growth)` is an optional hint for speed: it pays only when one scope outgrows the
+  buffer's storage. Leave it out for small changes.
 - **Hardened builds** (`XBUFFER_PIN_QUARANTINE=1`, part of `XBUFFER_HARDENED=1`): blocks freed in a scope
   are reused only after it ends, so invalidated references still read the old content. Save, send and
   clone after the scope returns (section 3.6).
@@ -1111,6 +1112,10 @@ if (XStatus r = rx.apply_delta(held, d, cursor); !r) ask_for_key_delta();
   `examples/shared_delta.cpp`.
 
 ### 4.4 A sender that edits in place for a long time: `relayout()`
+
+**Call `relayout()` once on an object that was built element by element and is then sent many times or
+kept for long.** Growth left holes in it, and `relayout_advised()` is still false at that point. An object
+built to known sizes (`resize`, `assign`, `reserve`) does not need it.
 
 Nothing here is needed for correctness. Writes reuse freed blocks, the default emission sends the
 compact wire when that pays (section 4), and the library lays the content out by itself before the
