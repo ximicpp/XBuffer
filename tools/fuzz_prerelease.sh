@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Pre-release fuzz (K4; susu 2026-11-04 06:15Z): before every release, one
-# ASan+UBSan fuzz round over every receive entry point, on a Linux x86-64
-# cloud host, without GitHub Actions. Nightly fuzz stays off; this replaces it.
-# docs/RELEASING.md section 3 says when to run it; the entry points and the
+# Full fuzz round (K4): one ASan+UBSan round over every receive entry point, on
+# a Linux x86-64 cloud host, without GitHub Actions. Every release up to 2.1.1
+# ran it; since 2.2.0 it is for a change that reaches every receive entry point,
+# and a release fuzzes the targets whose receive code changed
+# (tools/fuzz_hosted.sh, docs/RELEASING.md section 3.1). The entry points and the
 # harness of each are listed in docs/V2_THREAT_MODEL.md section 5.
 #
 # Phases (each writes into its own subdirectory of --out, so they can run as

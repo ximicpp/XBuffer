@@ -1,4 +1,4 @@
-# 2.1.1 version and toolchain compatibility
+# 2.2.0 version and toolchain compatibility
 
 (The file name dates from the alpha period and is kept for link stability.) 2.0.0 is the first
 public stable release of XBuffer V2: versions follow Semantic Versioning, with the wire format part of
@@ -12,7 +12,7 @@ compatibility between versions is never promised.
 ## Version and toolchain
 
 `XBUFFER_VERSION` at the source root (`share/XBuffer/VERSION` after install) is the single
-text source of the full version `2.1.1`; the CMake project's numeric version is `2.1.1`.
+text source of the full version `2.2.0`; the CMake project's numeric version is `2.2.0`.
 Installed consumers request any compatible version of the same major version:
 
 ```cmake
