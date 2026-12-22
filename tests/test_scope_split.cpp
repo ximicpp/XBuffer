@@ -17,6 +17,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <new>
 #include <optional>
 #include <random>
 #include <set>
@@ -26,6 +27,21 @@
 #include <vector>
 
 namespace xo = xbuffer;
+
+// Refuses the pool's requests for new control blocks (XCtlPool::refill).
+static bool g_no_blocks = false;
+void* operator new(std::size_t bytes, std::align_val_t align, const std::nothrow_t&) noexcept {
+    if (g_no_blocks) return nullptr;
+#if XBUFFER_NO_EXCEPTIONS
+    return ::operator new(bytes, align);
+#else
+    try {
+        return ::operator new(bytes, align);
+    } catch (...) {
+        return nullptr;
+    }
+#endif
+}
 
 namespace sp {
 struct Stat {
@@ -850,9 +866,9 @@ void content_moves() {
         check(!a.raw().split() && !b.raw().split(), "one piece each");
         check(model_of(b.plain_root()) == m && model_of(a.plain_root()) == other, "content after a swap");
     }
-    {  // Destroyed inside its scope.
+    for (const bool proxy : {true, false}) {  // Destroyed inside its scope.
         std::optional<xo::XBuffer<Doc>> b(small_buffer(m));
-        (void)b->root().tick().get();
+        if (proxy) (void)b->root().tick().get();
         auto keep = std::make_unique<xo::XBuffer<Doc>>(xo::XBuffer<Doc>::create());
         (void)b->edit([&](Doc& d) {
             outgrow(d, m, 3000);
@@ -860,6 +876,107 @@ void content_moves() {
             keep.reset();
         });
     }
+}
+
+// The control block that the next proxy or counted scope gets; it goes back.
+const xo::detail::XCtl* next_block() {
+    auto* const ctl = xo::detail::XCtlPool::acquire();
+    check(ctl != nullptr, "no control block");
+    xo::detail::XCtlPool::release(ctl);
+    return ctl;
+}
+
+// A split keeps no control block, so the scopes after it stay bare; a proxy
+// made in the split scope keeps the one it takes.
+void split_without_block() {
+    {
+        Model m;
+        auto b = small_buffer(m);
+        const auto* const free = next_block();
+        for (const std::size_t count : {std::size_t(3000), std::size_t(40000)}) {
+            check(b.edit([&](Doc& d) {
+                outgrow(d, m, count);
+                check(b.raw().split() || count > 3000, "the scope did not split");
+            }), "a scope without proxies");
+            check(next_block() == free, "a split scope kept a control block");
+#if !(defined(XBUFFER_PIN_QUARANTINE) && XBUFFER_PIN_QUARANTINE)
+            // Nor does a send inside one.
+            check(b.edit([&](Doc& d) {
+                outgrow(d, m, 2 * count);
+                load_and_compare(b.save_verified(), m, "wire in a scope without proxies");
+            }), "a scope that sends");
+            check(next_block() == free, "a send in a split scope kept a control block");
+#endif
+        }
+        check(model_of(b.plain_root()) == m, "content after scopes without proxies");
+    }
+    Model m;
+    auto b = small_buffer(m);
+    const auto* const free = next_block();
+    std::optional<decltype(b.root())> kept;
+    check(b.edit([&](Doc& d) {
+        outgrow(d, m, 3000);
+        kept = b.root();
+        d.tick = m.tick = 77;
+    }), "a scope with a proxy");
+    check(next_block() != free, "the proxy has no control block");
+    kept->log().push_back(9);
+    m.log.push_back(9);
+    check(b.ok() && kept->tick().get() == 77 && model_of(b.plain_root()) == m, "a proxy made in a split scope");
+}
+
+// A split buffer leaves its object while no control block can be had: the
+// scope goes along all the same, and its plain references stay good.
+void moved_without_block() {
+    for (const int way : {0, 1, 2}) {
+        Model m;
+        auto from = small_buffer(m);
+        auto to = xo::XBuffer<Doc>::create(1024);
+        std::optional<xo::XBuffer<Doc>> made;
+        std::vector<xo::detail::XCtl*> held;
+        const auto now = [&]() -> xo::XBuffer<Doc>& { return way == 0 ? *made : to; };
+        (void)from.edit([&](Doc& d) {
+            outgrow(d, m, 3000);
+            g_no_blocks = true;
+            while (auto* ctl = xo::detail::XCtlPool::acquire()) held.push_back(ctl);
+            std::int64_t& first = d.log[0];
+            if (way == 0) made.emplace(std::move(from));
+            else if (way == 1) to = std::move(from);
+            else to.raw().swap(from.raw());
+            check(now().raw().split(), "the split goes with the content");
+            first = m.log[0] = -7;
+            outgrow(d, m, 500);
+        });
+        g_no_blocks = false;
+        for (auto* ctl : held) xo::detail::XCtlPool::release(ctl);
+        check(now().ok() && !now().raw().split() && model_of(now().plain_root()) == m,
+              "content moved without a control block");
+        load_and_compare(now().save_verified(), m, "wire moved without a control block");
+    }
+    // No block when the scope would split: the growth is refused.
+    Model m;
+    auto b = small_buffer(m);
+    std::vector<xo::detail::XCtl*> held;
+    g_no_blocks = true;
+    while (auto* ctl = xo::detail::XCtlPool::acquire()) held.push_back(ctl);
+    bool refused = false;
+    (void)b.edit([&](Doc& d) {
+#if XBUFFER_NO_EXCEPTIONS
+        d.log.reserve(3000);
+        refused = d.log.capacity() < 3000;
+#else
+        try {
+            d.log.reserve(3000);
+        } catch (const xo::XException& e) {
+            refused = e.code() == xo::XErrc::out_of_storage;
+        }
+#endif
+        check(!b.raw().split(), "split without a control block");
+    });
+    g_no_blocks = false;
+    for (auto* ctl : held) xo::detail::XCtlPool::release(ctl);
+    b.clear_error();
+    check(refused && model_of(b.plain_root()) == m, "a split without a control block was not refused");
 }
 
 // The content replaced inside a scope, split or not: in the slot when that
@@ -1124,6 +1241,8 @@ int main(int argc, char** argv) {
     proxies();
     proxy_touches(steps / 8);
     content_moves();
+    split_without_block();
+    moved_without_block();
     replaced_content();
     bytes_in_scope();
     refusals();

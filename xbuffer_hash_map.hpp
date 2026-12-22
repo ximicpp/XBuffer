@@ -63,10 +63,11 @@ namespace xbuffer {
         V& at(key_arg key) {
             const std::uint32_t at = locate(key).position;
             if (at != none) [[likely]] return entries_.data()[at].second;
+            constexpr const char* message = "XHashMap::at: no such key; ask contains() or find() first";
 #if XBUFFER_NO_EXCEPTIONS
-            if (detail::soft_fail(XErrc::out_of_range)) return fixed_detail::soft_sink<V>();
+            if (detail::soft_fail(XErrc::out_of_range, message)) return fixed_detail::soft_sink<V>();
 #endif
-            XBUFFER_THROW(XException(XErrc::out_of_range, "XHashMap::at: no such key"));
+            XBUFFER_THROW(XException(XErrc::out_of_range, message));
         }
         const V& at(key_arg key) const { return const_cast<XHashMap*>(this)->at(key); }
 

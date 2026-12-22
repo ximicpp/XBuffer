@@ -231,6 +231,7 @@ set(REFLECTION_TESTS
     test_shift_relocate
     test_append_grow
     test_staged_insert
+    test_element_order
     test_assign_sorted
     test_first_block
     test_subtree_copy
@@ -255,6 +256,7 @@ set(REFLECTION_TESTS
     test_proxy_touch
     test_transact
     test_proxy_limit
+    test_error_message
     test_compact_limit
     test_proxy_first_write
     test_storage_by_content
@@ -316,6 +318,8 @@ set(REFLECTION_TESTS
 foreach(test_name ${REFLECTION_TESTS})
     add_xbuffer_test(${test_name} reflection)
 endforeach()
+# A file that includes only xbuffer_buffer.hpp compiles.
+target_sources(test_element_order PRIVATE header_buffer_alone.cpp)
 
 # Delta sync and the publisher on a big-endian host (XBUFFER_PORTABLE=1): the
 # entries that are not templates refuse there (every host builds this one),
@@ -382,6 +386,9 @@ endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(test_owner_identity PRIVATE Threads::Threads)
+if(TARGET test_error_message)
+    target_link_libraries(test_error_message PRIVATE Threads::Threads)
+endif()
 
 # One thread per buffer (USER_GUIDE 3.6): the control block's compare-and-swap,
 # hand-overs and nesting in every build; with XBUFFER_USE_CHECK=1 also the
@@ -678,6 +685,7 @@ set(NO_EXCEPTIONS_TESTS
     test_save_compact
     test_schema_pin
     test_shift_relocate
+    test_element_order
     test_stability_contract
     test_string_append
     test_type_safety
@@ -729,6 +737,7 @@ set(NO_EXCEPTIONS_TESTS
     test_proxy_touch
     test_transact
     test_proxy_limit
+    test_error_message
     test_compact_limit
     test_proxy_first_write
     test_storage_by_content
@@ -753,6 +762,9 @@ foreach(test_name ${NO_EXCEPTIONS_TESTS})
     add_test(NAME ${test_name}_noexc COMMAND ${test_name}_noexc)
     set_tests_properties(${test_name}_noexc PROPERTIES LABELS "reflection;no-exceptions")
 endforeach()
+if(TARGET test_error_message_noexc)
+    target_link_libraries(test_error_message_noexc PRIVATE Threads::Threads)
+endif()
 # Shared memory publication (contrib/trading/xbuffer_shm_publish.hpp): Linux and macOS only
 # (POSIX shared memory, fork). A writer and readers in processes and in
 # threads; the thread case is the one the tsan step checks.
@@ -1097,6 +1109,8 @@ set(XBUFFER_SCHEMA_DESCRIBE_FAIL_TESTS
     "undescribed|this record has no field list"
     "namespace|XBUFFER_RECORD must be used at global namespace scope"
     "std_string|is a std::string or std::string_view: use XString"
+    "std_element|container's element is a std::string or std::string_view: use XString"
+    "std_set|std::set and std::unordered_set cannot be in a buffer: use XSet"
     "pointer|holds a pointer or smart pointer"
     "proxy_undescribed|but no field list: add XBUFFER_RECORD")
 if(NOT XBUFFER_SCHEMA_BACKEND STREQUAL "describe" AND

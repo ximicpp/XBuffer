@@ -61,8 +61,8 @@ a different server) from its members.
 
 **Inside an entity, use the containers.** Heroes are an `XVector<Hero>`, items an
 `XMap<std::uint32_t, std::int64_t>`, buildings an `XMap`. Variable-length changes (a new hero, a
-rename) happen in place; the buffer grows on demand below its limit
-(`with_growth(XGrowPolicy::Automatic)`).
+rename) happen in place; the buffer grows on demand up to its limit, through proxies and inside
+`edit()`.
 
 **Large shared state** (the world map that every client views a part of) is not a per-player entity.
 Keep it on a scene or map service and send each client its viewport with shared deltas

@@ -58,12 +58,12 @@ void demo_basic_usage() {
     print_section("1. Basic Usage - Creating and Accessing Data");
     
     // Create buffer
-    print_subsection("Creating XBuffer<GameData> with 4KB");
-    auto buffer = XBuffer<GameData>::create(4096);
+    print_subsection("Creating XBuffer<GameData>");
+    auto buffer = XBuffer<GameData>::create();
     print_check("Buffer created with a GameData root");
     
     // Write the game data in a pin scope: plain references at plain speed.
-    // expected_growth makes room first, so the batch below needs no move.
+    // The buffer grows as the batch needs, and the references stay valid.
     print_subsection("Creating Game Data");
     buffer.edit([](GameData& game) {
         game.player_name = "Hero";
@@ -92,7 +92,7 @@ void demo_basic_usage() {
         game.quest_progress["Main Quest"] = 75;
         game.quest_progress["Side Quest A"] = 100;
         game.quest_progress["Side Quest B"] = 50;
-    }, 4096);
+    });
     if (!buffer.ok()) throw XBadAlloc();
     
     buffer.read([](const GameData& game) {
@@ -142,8 +142,6 @@ void demo_memory_management() {
     // Pinned storage never moves, so a plain reference stays valid.
     GameData* game = &xbuf.plain_root();
     game->player_name = "TestPlayer";
-    // The allocator exposes the logical extent, so grow before this batch.
-    if (!xbuf.grow(8192)) throw XBadAlloc();
     for (int i = 0; i < 100; i++) {
         game->achievements.insert(i);  // Add achievement IDs
     }
@@ -297,7 +295,7 @@ void demo_compaction() {
     print_section("5. Compact Wires and Relayout");
     
     print_subsection("Creating Fragmented Buffer");
-    auto xbuf = XBuffer<GameData>::create(8192);  // 8KB buffer
+    auto xbuf = XBuffer<GameData>::create();
     
     xbuf.edit([](GameData& game) {
         game.player_name = "FragmentedHero";
@@ -320,7 +318,7 @@ void demo_compaction() {
         for (int i = 0; i < 50; i++) {
             game.achievements.insert(i);
         }
-    }, 8192);
+    });
     if (!xbuf.ok()) throw XBadAlloc();
     print_info("Logical Size", std::to_string(xbuf.get_size()) + " bytes");
     
@@ -402,7 +400,7 @@ void demo_performance() {
     print_info("Compatibility", "x86-64, ARM64, ARMv7, x86");
     
     print_subsection("Benchmarking Example");
-    auto xbuf = XBuffer<GameData>::create(65536);  // 64KB buffer for 1000 items
+    auto xbuf = XBuffer<GameData>::create();  // grows with its content
     
 #if HAS_CHRONO
     auto start = std::chrono::high_resolution_clock::now();
@@ -420,7 +418,7 @@ void demo_performance() {
             std::string item_name = "Item_" + std::to_string(i);
             item.name = item_name.c_str();
         }
-    }, 65536);
+    });
     if (!xbuf.ok()) throw XBadAlloc();
     
 #if HAS_CHRONO
