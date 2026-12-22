@@ -503,6 +503,16 @@ void unnamed_root() {
     check(same, "content of an unnamed root type");
 }
 
+// Whether the open scope refused an operation: without exceptions it goes on,
+// and the model is no longer its content.
+bool refused() {
+#if XBUFFER_NO_EXCEPTIONS
+    return xo::detail::soft_fail_failed();
+#else
+    return false;
+#endif
+}
+
 // Past the maximum a scope records capacity_exceeded, whatever lies between
 // the parts, and what it left is a valid image.
 void maximum() {
@@ -515,7 +525,12 @@ void maximum() {
             Model m;
             check(b.edit([&](Doc& d) { d = Doc{}; }), "clear");
             const bool ok = b.edit([&](Doc& d) {
-                for (int k = 0; k < 400 && b.ok(); ++k) change(d, m, r, r() % 4 == 0);
+                for (int k = 0; k < 400 && !refused(); ++k) change(d, m, r, r() % 4 == 0);
+                // (The changes alone rarely pass it: a write fills up to the maximum.)
+                for (std::size_t n = 0; s % 4 == 3 && n != d.log.size();) {
+                    n = d.log.size();
+                    d.log.push_back(1);
+                }
             });
             if (!ok) {
                 ++failed;
