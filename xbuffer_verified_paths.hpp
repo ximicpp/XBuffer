@@ -330,6 +330,13 @@ namespace detail {
             return save_check_alias_v(out, candidate);
         };
         const auto emission = options.emission;
+        // An incomplete free state is recomputed before the identity is
+        // taken: its directory may need room, for which a slot buffer moves,
+        // and a move ends the identity.
+        if (!source.free_table_complete()) [[unlikely]] {
+            XWireHeader unused{};
+            XBUFFER_VTRY(header_v<T>(source, unused));
+        }
         // A shared record is an identity, not a mapping pin. Resolve it after
         // reserve/new_handler; a moved owner may even be a plain XBufferCore.
         const auto token = identity(source);
@@ -1315,15 +1322,15 @@ namespace detail {
                                                                              XCompactOptions options) {
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
+        auto check_alias = [&](XBufferCore& candidate) -> vstatus { return compact_check_alias_v(out, candidate); };
+        XBUFFER_VTRY(check_alias(source));
+        // The header first: recomputing an incomplete free state may move a
+        // slot buffer (its directory needs room), which ends an identity.
+        XWireHeader h{};
+        XBUFFER_VTRY(header_v<T, compact_rebuilds_directory>(source, h));
         const auto token = identity(source);
         XBufferCore* current = nullptr;
         XBUFFER_VTRY(owner_v(token, current));
-        auto check_alias = [&](XBufferCore& candidate) -> vstatus { return compact_check_alias_v(out, candidate); };
-        XBUFFER_VTRY(check_alias(*current));
-        XWireHeader h{};
-        XBUFFER_VTRY(header_v<T, compact_rebuilds_directory>(*current, h));
-        XBUFFER_VTRY(owner_v(token, current)); // header may have recomputed the free table
-        XBUFFER_VTRY(check_alias(*current));
         const ComposeSet<> none{};
         auto write = [&](XBufferCore& core, std::size_t capacity) -> std::size_t {
             const auto limit = compact_wire_limit(capacity);

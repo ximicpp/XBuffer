@@ -994,8 +994,10 @@ required.
   wires one by one).
 - Mutations inside `buf.edit(...)` and `buf.root()` proxies run under `SoftFailScope`: arena
   allocation failures leave the failing operation without effect and record the code in `buf.error()`
-  (`buf.ok() == false`) instead of aborting. Pass `expected_growth` to `edit()` before multi-step
-  mutations.
+  (`buf.ok() == false`) instead of aborting. The code after the failing operation still runs, so pass
+  `expected_growth` to `edit()` before multi-step mutations. Inside `edit()` the check that an
+  operation has room is slightly stricter than with exceptions: within a few dozen bytes of the end
+  of the storage it can refuse an operation that would just fit.
 - Other failures (bare `plain_root()` writes that run out of space, `plain_root()` with no root,
   calling throwing `save_*` entries on invalid state, ...) have no caller to return to; they call
   the fatal handler and then `abort()`. That includes `save_verified_into`, `save_compact_into` and
@@ -1005,10 +1007,6 @@ required.
   `set_fatal_handler(fn)`; `fn(XErrc, const char*)` must not return. Without a handler the code and
   the message are written to `stderr` before the abort.
 - A failing host `operator new` terminates as the standard library does without exceptions.
-- One internal fallback that recovers from `XBadAlloc` when exceptions are on remains fatal when they
-  are off: the whole-block copy in container copy assignment (with exceptions it falls back to
-  element-by-element copy). Clients that mutate inside `edit()` / proxies or use `try_*` entries are
-  not affected.
 - When an allocation fails during a library container modification, the original logical content is
   kept, but capacity and allocator accounting are not necessarily rolled back. Multi-step business
   operations are not transactions.

@@ -41,6 +41,27 @@ of this file and in the pull requests.
   the directory first, as a proxy's growth would (in place, or a movable slot moves); only a buffer
   at its maximum still refuses until a free block of 24 bytes or more can hold the directory.
   `test_free_directory_room`.
+- Fix: writes on a received message that failed with room to spare. A received compact message has no
+  spare byte, so an operation has only the room it asks for, and some asked for too little.
+  - Through proxies, `XMap::try_emplace` / `operator[]` of a new key before the last one failed with
+    `out_of_storage` below the maximum in a map of fewer than 8 entries whose values are records with
+    strings or containers: the block such an element is built in first was not counted. `insert_or_assign`,
+    `XSet::insert` and `XVector::insert` had the same gap. An allocation that splits a free block can also
+    let the free directory grow into that room; the operation then makes room again and runs once more.
+  - `XVector::insert(i, value)` through a proxy ended the program (`std::terminate`) when the element type
+    has strings or containers and the value was not empty.
+  - A value already in a full `XSet`, or an assignment to an existing key of an `XMap`, no longer asks
+    for room, so it works at the maximum too.
+  - The first `save_compact` (or `save_verified` with an explicit emission) after such a write could fail
+    with `invalid_state` ("arena owner lookup failed") when it had to recompute the free blocks and
+    a movable slot moved for it; sending again worked.
+  - Without exceptions, 17 kinds of container writes inside `edit()` could abort the program when the
+    storage was full, or keep half an element after a recorded failure: insertions before the end,
+    `insert_or_assign` on an existing key, `assign`, `resize` and copies of elements with strings or
+    containers. They now have no effect and record the failure, as documented. Reading an existing key
+    with `operator[]` or `try_emplace` in a full map no longer fails.
+  - `test_received_mutation` runs 63 writes on messages of 1 to 40 elements on every kind of storage;
+    `test_received_fuzz [steps] [first seed]` changes and forwards messages at random against a std model.
 - Platforms: FreeBSD and OpenBSD. The storage layer takes the POSIX paths there; a reclaimed tail is
   replaced by a fresh PROT_NONE mapping (their `MADV_DONTNEED` keeps page content) and free slot
   pages go back with `MADV_FREE`. Other targets compile the same code (machine code identical with

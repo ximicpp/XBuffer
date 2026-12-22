@@ -790,6 +790,13 @@ bool subtree_copy_assign(XVectorCore<T>& dst, const XVectorCore<T>& src) {
     const typename XVectorCore<T>::allocator_type alloc{arena};
     const auto size = src.size_;
     char* fresh = nullptr;
+#if XBUFFER_NO_EXCEPTIONS
+    // Nothing to catch: the room is asked for first.
+    if (XBufferCore::owner_from_arena(arena).reserve_block_in_place(bytes, 8) != XErrc::ok) {
+        XBUFFER_DETAIL_SUBTREE_COUNT(fallback_alloc, 1);
+        return false;
+    }
+#endif
     XBUFFER_TRY {
         fresh = static_cast<char*>(fixed_detail::allocate_dynamic_bytes(alloc, bytes, 8));
     } XBUFFER_CATCH(const XBadAlloc&) {
