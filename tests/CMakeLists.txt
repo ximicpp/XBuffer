@@ -288,6 +288,7 @@ set(REFLECTION_TESTS
     test_reset_used_range
     test_clone
     test_relayout
+    test_layout_before_growth
     test_delta_sync
     test_delta_small
     test_delta_touch_levels
@@ -696,6 +697,7 @@ set(NO_EXCEPTIONS_TESTS
     test_prefault
     test_stop_delta_tracking
     test_relayout
+    test_layout_before_growth
     test_fixed_message
     test_receiver
     test_receiver_forced
@@ -806,6 +808,7 @@ set(HARDENED_TESTS
     test_slot_storage
     test_slot_ranges
     test_relayout
+    test_layout_before_growth
     test_free_directory_size
     test_free_directory_room
     test_borrowed_send
@@ -827,6 +830,23 @@ if(NOT XBUFFER_HARDENED)
         target_compile_definitions(${test_name}_hardened PRIVATE XBUFFER_HARDENED=1)
         add_test(NAME ${test_name}_hardened COMMAND ${test_name}_hardened)
         set_tests_properties(${test_name}_hardened PROPERTIES LABELS "reflection;hardened")
+    endforeach()
+endif()
+# The layout before longer storage (XBufferCore::layout_pays): the random tests
+# and the ones about arguments, scopes and transactions a second time as
+# <name>_layout with XBUFFER_STRESS_LAYOUT=1, where any free block brings it on.
+if(NOT XBUFFER_STRESS_LAYOUT)
+    foreach(test_name test_layout_before_growth test_write_arguments test_proxy_fuzz test_proxy_touch
+            test_transact test_scope_split)
+        if(NOT TARGET ${test_name})
+            continue()
+        endif()
+        add_executable(${test_name}_layout ${test_name}.cpp)
+        configure_xbuffer_target(${test_name}_layout)
+        xbuffer_enable_test_assertions(${test_name}_layout)
+        target_compile_definitions(${test_name}_layout PRIVATE XBUFFER_STRESS_LAYOUT=1)
+        add_test(NAME ${test_name}_layout COMMAND ${test_name}_layout)
+        set_tests_properties(${test_name}_layout PROPERTIES LABELS "reflection;layout")
     endforeach()
 endif()
 # test_borrowed_send hands a buffer to another thread.

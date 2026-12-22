@@ -1,8 +1,9 @@
 // The addresses that growth inside pin scopes takes (detail::SplitWindows) are
 // shared by the buffers of an address range. Checked here: many threads fill
 // their buffers inside one scope each at the same time, and none is refused;
-// how many buffers can be far past their slots at once; and the windows other
-// threads keep idle go back before a scope is refused.
+// how many buffers can be far past their slots at once; the windows other
+// threads keep idle go back before a scope is refused; and a buffer whose scope
+// is refused for want of addresses has the room the next time.
 #include "xbuffer.hpp"
 
 #include <atomic>
@@ -14,6 +15,19 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#if defined(__linux__)
+#  include <sys/resource.h>
+#  include <sys/wait.h>
+#  include <unistd.h>
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#  define TEST_SANITIZED 1
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#    define TEST_SANITIZED 1
+#  endif
+#endif
 
 namespace xo = xbuffer;
 
@@ -118,10 +132,71 @@ void idle_windows_go_back() {
     changed.notify_all();
     other.join();
 }
+
+// 20,000 small scopes on one buffer while no window can be had: a refused one
+// works when it is run again, and every refusal makes the storage larger.
+int scopes_without_windows() {
+    auto b = Buffer::create(4096);
+    int refused = 0;
+    for (int i = 0; i < 20000; ++i) {
+        const auto add = [&](World& w) {
+            w.log.resize(i);  // (again: without what the refused scope did)
+            w.log.push_back(i);
+            w.parts.resize((i + 7) / 8);
+            if (i % 8 == 0) w.parts.emplace_back("a part that does not fit inline, of 48 characters");
+        };
+        if (b.edit(add)) continue;
+        need(b.error() == xo::XErrc::borrowed, "a scope without a window:", xo::to_string(b.error()));
+        b.clear_error();
+        need(b.edit(add), "the scope after a refused one:", xo::to_string(b.error()));
+        ++refused;
+    }
+    const World& w = b.plain_root();
+    need(w.log.size() == 20000 && w.parts.size() == 2500, "the content of a refused buffer");
+    for (int i = 0; i < 20000; ++i) need(w.log[i] == i, "a number of a refused buffer");
+    return refused;
+}
+
+void refused_scopes_get_room() {
+    auto first = Buffer::create(4096);  // so that there is a range
+    xo::XBufferCore::trim_slot_storage();  // (and no window this thread keeps)
+    std::vector<char*> taken;
+    while (char* const w = SlotRanges::take_window(first.raw().data(), SlotRanges::unit)) taken.push_back(w);
+    const int refused = scopes_without_windows();
+    std::printf("  %d of 20000 scopes refused once while other buffers hold every window\n", refused);
+    need((refused > 0 || taken.empty()) && refused <= 10, "refusals double the storage");
+    for (char* const w : taken) SlotRanges::give_window(w, SlotRanges::unit);
+}
+
+#if defined(__linux__) && !defined(TEST_SANITIZED)
+// In a child, before this process has a range: too few addresses for one.
+void little_address_space() {
+    const pid_t child = ::fork();
+    need(child >= 0, "fork");
+    if (child == 0) {
+        constexpr std::size_t limit = std::size_t(250) << 20;
+        rlimit now{};
+        now.rlim_cur = now.rlim_max = limit;
+        if (::setrlimit(RLIMIT_AS, &now) != 0 || ::getrlimit(RLIMIT_AS, &now) != 0 || now.rlim_cur != limit)
+            std::_Exit(0);  // no such limit here (an emulator)
+        const int refused = scopes_without_windows();
+        std::fprintf(stderr, "  %d of 20000 scopes refused once in 250 MiB of addresses\n", refused);
+        need(refused <= 10, "refusals double the storage in a small address space");
+        std::_Exit(0);
+    }
+    int status = 0;
+    need(::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+         "the child with little address space");
+}
+#endif
 } // namespace
 
 int main() {
+#if defined(__linux__) && !defined(TEST_SANITIZED)
+    little_address_space();
+#endif
     idle_windows_go_back();
+    refused_scopes_get_room();
     auto first = Buffer::create(4096);  // so that there is a range
     int at_once = 0;
     const auto stats = SlotSlab::stats();
