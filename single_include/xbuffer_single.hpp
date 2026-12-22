@@ -4123,8 +4123,8 @@ struct StableCache {
 
     static constexpr std::size_t per_batch = 128;
     static constexpr std::size_t byte_budget = 512u << 10;
-    // Across all threads in this image: <= 256 MiB accessible and
-    // <= 256 GiB mapped in addition to the individual hot entries.
+    // Base budget across all threads in this image: <= 256 MiB accessible
+    // and <= 256 GiB mapped in addition to the individual hot entries.
     // Charge each batch for its full potential, even when partly filled.
     // At least one 128 KiB unit per batch. This also bounds metadata.
     static constexpr unsigned max_units = sizeof(void*) == 8 ? 2048 : 0;
@@ -4132,7 +4132,7 @@ struct StableCache {
         return mapped >= 4096 ? 4u : mapped >= 2048 ? 2u : 1u;
     }
     inline static std::atomic<unsigned> allocated{0};
-    std::uint64_t hits_at_review = 0;
+    std::uint64_t next_review = 1024;
     // Eligible returns since trim, offset by the request count at trim
     // and discounted by each batch made available to other threads.
     std::uint64_t returns = 0;
@@ -4152,7 +4152,16 @@ struct StableCache {
         // value tells the last take to release the descriptor charge.
         std::uintptr_t source = 0;
         std::size_t used = 0, bytes = 0;
-        std::size_t maximum, reserved, page, granularity, mapped;
+        std::size_t maximum, reserved, page;
+#if defined(_WIN64)
+        // SYSTEM_INFO supplies a DWORD. Keep the account bit beside it
+        // without changing the descriptor size or the hot count fields.
+        DWORD granularity;
+        bool borrowed = false;
+#else
+        std::size_t granularity;
+#endif
+        std::size_t mapped;
         Block blocks[per_batch];
 
         // The return path holds references into the cache. A replacement
@@ -4222,6 +4231,56 @@ struct StableCache {
     static constexpr unsigned max_empty = max_units / 4;
     inline static std::atomic<unsigned> empty_count{0};
     Batch* empty_batches = nullptr;
+
+#if defined(_WIN64)
+    // Only a second large wave can borrow another base budget. Keep
+    // separate accounts so a borrowed batch cannot block a normal refill.
+    static constexpr auto default_limit = OwnerMap::granule_bytes - VirtualMemoryStorage::host_header;
+    static constexpr auto reuse_threshold = max_units / 8 * per_batch;
+    inline static std::atomic<unsigned> borrowed_units{0};
+    enum class Demand { Normal, Repeated, Extended };
+    Demand demand = Demand::Normal;
+    unsigned shed = 0;
+    std::uint64_t last_review = 0;
+
+    static bool has_headroom(const MEMORYSTATUSEX& m) noexcept {
+        // Leave four times the extra address range and its observed
+        // sparse private charge free at admission. This is a snapshot.
+        return m.ullAvailPhys >= (2ull << 30) && m.ullAvailPageFile >= (2ull << 30) &&
+               m.ullAvailVirtual >= (1ull << 40);
+    }
+    bool allow_borrow() noexcept {
+        if (idle.maximum_capacity() != default_limit || idle.page_size() != 4096) return false;
+        if (demand == Demand::Repeated) {
+            MEMORYSTATUSEX m{};
+            m.dwLength = sizeof(m);
+            demand = ::GlobalMemoryStatusEx(&m) && has_headroom(m) ? Demand::Extended : Demand::Normal;
+        }
+        return demand == Demand::Extended;
+    }
+    void review_demand(std::uint64_t recent) noexcept {
+        shed = 0;
+        if (!top || !top->used) {
+            demand = recent >= reuse_threshold && top && top->maximum == default_limit
+                ? Demand::Repeated : Demand::Normal;
+            return;
+        }
+        if (demand != Demand::Extended ||
+            (recent < reuse_threshold && !borrowed_units.load(std::memory_order_relaxed))) {
+            demand = Demand::Normal;
+            return;
+        }
+        // Reducing the limit immediately can put a full wave of decommits
+        // on a much smaller workload. Spread the work over returns. Only
+        // count known unused entries, excluding the one retired below.
+        unsigned unused = 0;
+        auto* p = top;
+        for (unsigned i = 0; i < 8 && p && p->maximum == default_limit; ++i, p = p->previous)
+            unused += static_cast<unsigned>(p->used);
+        if (unused)
+            shed = static_cast<unsigned>((std::min)(recent / per_batch, std::uint64_t(unused - 1)));
+    }
+#endif
 
     Batch* acquire_batch() noexcept {
         if (!empty_batches) return Batch::create();
@@ -4301,7 +4360,12 @@ struct StableCache {
             VirtualMemoryStorage retired;
             p->take(retired);
         }
-        allocated.fetch_sub(units(p->mapped), std::memory_order_relaxed);
+#if defined(_WIN64)
+        auto& account = p->borrowed ? borrowed_units : allocated;
+#else
+        auto& account = allocated;
+#endif
+        account.fetch_sub(units(p->mapped), std::memory_order_relaxed);
         if (reuse && !p->source) {
             // A contended claim can simply fall back to freeing the block.
             auto n = empty_count.load(std::memory_order_relaxed);
@@ -4313,22 +4377,46 @@ struct StableCache {
         }
         Batch::destroy(p);
     }
+    static bool charge(std::atomic<unsigned>& account, unsigned cost) noexcept {
+        if (account.load(std::memory_order_relaxed) >= max_units) return false;
+        if (account.fetch_add(cost, std::memory_order_relaxed) + cost <= max_units) return true;
+        account.fetch_sub(cost, std::memory_order_relaxed);
+        return false;
+    }
     XBUFFER_DETAIL_NOINLINE bool add_batch(std::size_t mapped, bool park) noexcept {
         if (!park && top && top->used == per_batch) offer_surplus();
         const auto cost = units(mapped);
-        if (allocated.fetch_add(cost, std::memory_order_relaxed) + cost <= max_units) {
-            if (auto* p = acquire_batch()) {
-                if (park) {
-                    parked[count++] = top;
-                    top = nullptr;
-                }
-                p->previous = top;
-                top = p;
-                return true;
-            }
+        auto* account = &allocated;
+        if (!charge(*account, cost)) {
+#if defined(_WIN64)
+            if (!allow_borrow() || !charge(borrowed_units, cost)) return false;
+            account = &borrowed_units;
+#else
+            return false;
+#endif
         }
-        allocated.fetch_sub(cost, std::memory_order_relaxed);
-        return false;
+        auto* p = acquire_batch();
+        if (!p) {
+            account->fetch_sub(cost, std::memory_order_relaxed);
+            return false;
+        }
+#if defined(_WIN64)
+        p->borrowed = account == &borrowed_units;
+        // Reclaim at most one mapping at a batch boundary. No extra
+        // branch or counter update on the individual return path.
+        if (shed && !park && top && top->used == per_batch && top->maximum == default_limit) {
+            --shed;
+            VirtualMemoryStorage retired;
+            top->take(retired);
+        }
+#endif
+        if (park) {
+            parked[count++] = top;
+            top = nullptr;
+        }
+        p->previous = top;
+        top = p;
+        return true;
     }
     // A successful save emptied the hot mapping. For matching geometry
     // only the base, open bytes and dirty watermark have to change.
@@ -4361,7 +4449,7 @@ struct StableCache {
             top->maximum = block.maximum_capacity_;
             top->reserved = block.reserved_bytes_;
             top->page = block.page_size_;
-            top->granularity = block.reservation_granularity_;
+            top->granularity = static_cast<decltype(top->granularity)>(block.reservation_granularity_);
         }
         top->bytes += bytes;
         top->blocks[top->used++] = {block.base_, static_cast<std::uint32_t>(block.accessible_bytes_),
@@ -4395,7 +4483,13 @@ struct StableCache {
     // when every burst needed more than one owner. Bound each review
     // to one retirement, including after a long interval between returns.
     XBUFFER_DETAIL_NOINLINE void retire_one() noexcept {
-        hits_at_review = hits;
+#if defined(_WIN64)
+        review_demand(hits - last_review);
+        last_review = hits;
+        next_review = hits + (shed ? per_batch : 1024);
+#else
+        next_review = hits + 1024;
+#endif
         if (top && top->used) {
             VirtualMemoryStorage retired;
             take_spare(retired);
@@ -4484,7 +4578,7 @@ struct StableCache {
         if (cache.idle.data()) {
             cache.save_spare(owner.maximum_capacity());
             if (cache.take_matching(owner)) return;
-        } else if (cache.hits - cache.hits_at_review >= 1024) {
+        } else if (cache.hits >= cache.next_review) {
             cache.retire_one();
         }
         owner.swap_storage(cache.idle);
@@ -4518,8 +4612,11 @@ struct StableCache {
 #if defined(_WIN64)
             for (auto& run : local().pages) run.clear();
             local().regions.clear();
+            local().last_review = local().hits;
+            local().demand = Demand::Normal;
+            local().shed = 0;
 #endif
-            local().hits_at_review = local().hits;
+            local().next_review = local().hits + 1024;
             local().last_large = 0;
             local().idle = VirtualMemoryStorage{};
         }

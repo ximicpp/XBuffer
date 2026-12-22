@@ -1308,6 +1308,72 @@ void stable_after_peak() {
 #endif
 }
 
+void stable_repeated_demand() {
+#if defined(_WIN64) && XBUFFER_THREAD_CACHES
+    using Cache = xo::detail::StableCache;
+    using Demand = Cache::Demand;
+    if (xo::detail::SlotSlab::page_size() != 4096) return;
+    MEMORYSTATUSEX status{};
+    status.ullAvailPhys = status.ullAvailPageFile = 2ull << 30;
+    status.ullAvailVirtual = 1ull << 40;
+    need(Cache::has_headroom(status), "demand: all three bounds");
+    for (auto* v : {&status.ullAvailPhys, &status.ullAvailPageFile, &status.ullAvailVirtual}) {
+        --*v;
+        need(!Cache::has_headroom(status), "demand: reject below each bound");
+        ++*v;
+    }
+    xo::trim_stable_cache();
+    auto& c = Cache::local();
+    const auto cost = Cache::units(Cache::default_limit);
+    const auto held = Cache::max_units - cost;
+    const auto n = Cache::per_batch;
+    // Leave one descriptor in each account. Model a positive OS sample
+    // directly so this test also runs on hosts with little free memory.
+    need(!Cache::allocated.load() && !Cache::borrowed_units.load(), "demand: clean accounts");
+    Cache::allocated.store(held);
+    Cache::borrowed_units.store(held);
+    std::vector<Buffer> v;
+    v.reserve(2 * n + 2);
+    auto fill = [&](std::size_t count) {
+        while (count--) {
+            auto& b = v.emplace_back(Buffer::create());
+            need(b.ok() && !b.plain_root().gold, "demand: fresh owner");
+            b.root().gold() = 77;
+        }
+    };
+    fill(2 * n + 2);
+    v.clear();
+    need(xo::stable_cache_stats().cached_blocks == n + 1 && Cache::borrowed_units.load() == held,
+         "demand: no extra charge on first wave");
+    fill(n + 1);
+    c.review_demand(Cache::reuse_threshold - 1);
+    need(c.demand == Demand::Normal, "demand: insufficient hits");
+    c.review_demand(Cache::reuse_threshold);
+    need(c.demand == Demand::Repeated, "demand: drained threshold");
+    c.demand = Demand::Extended;
+    fill(n + 1);
+    auto old = v.back().root();
+    v.clear();
+    need(Cache::allocated.load() == Cache::max_units && Cache::borrowed_units.load() == Cache::max_units &&
+         xo::stable_cache_stats().cached_blocks == 2 * n + 1 && !old.valid(),
+         "demand: both accounts bounded");
+    fill(2 * n);
+    c.review_demand(Cache::reuse_threshold);
+    need(!c.shed && !old.valid(), "demand: one unused mapping cannot trigger a second retirement");
+    need(Cache::borrowed_units.load() == held && Cache::allocated.load() == Cache::max_units,
+         "demand: charge follows descriptor");
+    xo::trim_stable_cache();
+    need(Cache::allocated.load() == held && Cache::borrowed_units.load() == held &&
+         c.demand == Demand::Normal && !c.shed, "demand: trim forgets previous wave");
+    for (auto& b : v) need(b.plain_root().gold == 77, "demand: trim keeps live owners");
+    Cache::allocated.store(0);
+    Cache::borrowed_units.store(0);
+    v.clear();
+    xo::trim_stable_cache();
+    need(!Cache::allocated.load() && !Cache::borrowed_units.load(), "demand: release all charges");
+#endif
+}
+
 // Repeatedly refilling one local batch and repeatedly failing to add a
 // second descriptor must not make the active local batch transferable.
 void stable_keep_local_batch() {
@@ -2085,6 +2151,7 @@ int main() {
     stable_lifetimes(true);
     default_owners();
     stable_after_peak();
+    stable_repeated_demand();
     stable_keep_local_batch();
     cross_thread_controls();
     stable_cross_thread_batch();
