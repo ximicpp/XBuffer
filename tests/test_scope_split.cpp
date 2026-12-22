@@ -494,8 +494,9 @@ constexpr unsigned replacements = 5;
 // Addresses in a scope stay through every size a scope reaches, and the end
 // puts the content where its size says.
 void sizes() {
+    // (The last one within the default maximum: 64 MiB, on a 32-bit host 16 MiB.)
     for (const std::size_t count : {std::size_t(200), std::size_t(3000), std::size_t(30000), std::size_t(400000),
-                                    std::size_t(3000000)}) {
+                                    std::size_t(sizeof(void*) == 8 ? 3000000 : 750000)}) {
         Model m;
         auto b = small_buffer(m);
         std::size_t used = 0;
@@ -556,7 +557,9 @@ bool refused() {
 // A scope that needs more than its storage and cannot go on elsewhere is
 // refused, and its end makes the room: the same scope works the next time.
 void refused_then_done() {
-    // A root that contains itself, filled by small scopes.
+    // A root that contains itself, filled by small scopes (their retired
+    // blocks fit the default maximum: 64 MiB, on a 32-bit host 16 MiB).
+    constexpr int many = sizeof(void*) == 8 ? 1200 : 800;
     auto b = xo::XUntypedBuffer::create<sp::Tree>(1024);
     const auto child = [](sp::Tree& t, int i) {
         t.children.resize(static_cast<std::size_t>(i) + 1);  // (also after a refused try)
@@ -565,7 +568,7 @@ void refused_then_done() {
         t.children[i].name = "the name of child " + std::to_string(i) + ", past the inline length";
     };
     int refused = 0;
-    for (int i = 0; i < 1200; ++i) {
+    for (int i = 0; i < many; ++i) {
         const std::size_t before = b.reservation_limit();
         if (b.edit<sp::Tree>([&](sp::Tree& t) { child(t, i); })) continue;
         ++refused;
@@ -576,8 +579,8 @@ void refused_then_done() {
     }
     check(refused > 0 && refused < 12, "each refusal at least doubles the storage");
     const sp::Tree& t = b.root<sp::Tree>();
-    check(t.children.size() == 1200, "the children of a recursive root");
-    for (int i = 0; i < 1200; ++i)
+    check(t.children.size() == many, "the children of a recursive root");
+    for (int i = 0; i < many; ++i)
         check(t.children[i].id == i &&
               t.children[i].name.view() == "the name of child " + std::to_string(i) + ", past the inline length",
               "a child of a recursive root");
@@ -590,7 +593,7 @@ void refused_then_done() {
     check(one.edit<sp::Tree>([&](sp::Tree& tree) { tree.name = large; }) && one.root<sp::Tree>().name.view() == large,
           "the large string the next time");
     // build() runs f again by itself, on slots and past them.
-    for (const int count : {10, 300, 1200}) {
+    for (const int count : {10, 300, many}) {
         auto built = xo::XUntypedBuffer::create<sp::Tree>(1024);
         check(built.build<sp::Tree>([&](sp::Tree& tree) {
             for (int i = 0; i < count; ++i) child(tree, i);
@@ -1101,7 +1104,7 @@ void refusals() {
         }
     }
 #endif
-    for (const std::size_t count : {std::size_t(3000), std::size_t(60000), std::size_t(700000)}) {
+    for (const std::size_t count : {std::size_t(3000), std::size_t(60000), std::size_t(sizeof(void*) == 8 ? 700000 : 200000)}) {
         Model m;
         auto b = small_buffer(m);
         auto log = b.root().log();
