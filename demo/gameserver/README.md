@@ -397,7 +397,7 @@ shard counts are all closed and connected again).
 
 A player buffer may grow to 128 KiB less the 64-byte slot header, a city to 64 KiB less it: at their
 limit they still fit the slot class below the next (`XBUFFER_SLOT_MAX_BYTES` is 256 KiB), so they stay
-in pinned slots inside 4 MiB chunks and never take a memory mapping of their own. A buffer past the slot
+in slots inside 4 MiB chunks and never take a memory mapping of their own. A buffer past the slot
 classes gets its own mapping, and Linux allows 65,530 per process by default (`vm.max_map_count`): with
 a 256 KiB player limit (one mapping per player) the node aborted at about 28,500 players. With these
 limits 40,000 players use about 2,000 mappings.

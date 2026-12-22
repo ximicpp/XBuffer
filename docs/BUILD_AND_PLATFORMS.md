@@ -287,10 +287,10 @@ targets of the C++20 build, Clang against the release's sysroot) but has not run
     `XBufferPool`, with `with_storage(XStorage::Pinned)`, with Automatic growth
     and a maximum above `SLOT_MAX` (256 KiB − 64 B), or when the initial
     size is above `SLOT_MAX`.
-  - **Pinned slot** (a slot of the library slab, address fixed for life): a
-    maximum of at most `SLOT_MAX`.
-  - **Movable slot**: otherwise, which includes the default (in-place growth,
-    64 MiB maximum) for small buffers and loads.
+  - **Pinned slot** (a slot of the library slab, address fixed for life):
+    Automatic or Explicit growth with a maximum of at most `SLOT_MAX`.
+  - **Movable slot** (by content, whatever the maximum): otherwise, which
+    includes the default growth for small buffers and loads.
 - Addresses stay fixed through Automatic growth, container mutation, save,
   `shrink_to_fit` and `reclaim_tail_pages`. On a movable slot, a proxy
   operation, the end of an `edit()` that outgrew the slot and `grow()` may move

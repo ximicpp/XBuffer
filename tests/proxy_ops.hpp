@@ -555,7 +555,7 @@ const Kind kKinds[] = {
          return Buffer::create(4096, XUntypedBuffer::maximum_capacity(24 * 1024).with_growth(XGrowPolicy::Automatic));
      }},
     {"default", [] { return Buffer::create(4096); }},
-    {"fitted", [] { return Buffer::create(4096, fitted(std::size_t(1) << 22)); }},
+    {"small", [] { return Buffer::create(4096, XUntypedBuffer::maximum_capacity(24 * 1024)); }},
 };
 
 } // namespace

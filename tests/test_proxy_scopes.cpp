@@ -455,8 +455,8 @@ bool test_scope_overflow_fails_soft() {
     return true;
 }
 
-// A scope grows a default (InPlace) buffer up to the end of its storage, so
-// a batch on storage that never moves needs no expected_growth. An Explicit
+// A scope grows a default (InPlace) buffer up to its maximum, so a batch
+// needs no expected_growth. An Explicit
 // buffer does not grow inside a pin scope: edit(f, expected_growth) makes
 // the room, on every kind of storage (a buffer that does not move, a pinned
 // slot or XStorage::Pinned, used to get none and stopped midway).
@@ -475,13 +475,16 @@ XBuffer<Root> batch_target(const XUntypedBuffer::MaximumCapacity& cap, bool load
     return XBuffer<Root>::load(b.save_verified(), cap);
 }
 
+// (A slot by content, that of a small maximum too, is another one after the
+// scope; other storage stays where it is.)
 bool grows_in_place(const XUntypedBuffer::MaximumCapacity& cap, XStorageKind kind, bool loaded) {
     auto b = batch_target(cap, loaded);
     CHECK(b.raw().storage_kind() == kind && b.growth_policy() == XGrowPolicy::InPlace);
     CHECK(!loaded || b.raw().get_size() < 4096u);
+    const bool stays = b.address_stable();
     const char* where = b.raw().data();
     CHECK(b.edit(append_batch) && b.ok() && batch_size(b) == std::size_t(kBatch));
-    CHECK(b.raw().data() == where);
+    CHECK((b.raw().data() == where) == stays);
     // Up to the maximum: the operation past it has no effect (and, without
     // exceptions, the scope goes on).
     CHECK(!b.edit([](Root& root) {
@@ -490,7 +493,7 @@ bool grows_in_place(const XUntypedBuffer::MaximumCapacity& cap, XStorageKind kin
             root.ints.push_back(7);
         }
     }));
-    CHECK(b.error() == XErrc::capacity_exceeded && b.raw().data() == where);
+    CHECK(b.error() == XErrc::capacity_exceeded && (b.raw().data() == where) == stays);
     const std::size_t reached = batch_size(b);
     b.clear_error();
     CHECK(reached > std::size_t(kBatch) && b.raw().root<Root>().ints[reached - 1] == 7);
@@ -533,12 +536,12 @@ bool expected_growth_without_moving(const XUntypedBuffer::MaximumCapacity& cap, 
 }
 
 bool test_expected_growth() {
-    const auto pinned_slot = maximum_capacity(200 * 1024);
+    const auto small = maximum_capacity(200 * 1024);
     const auto pinned_vm = maximum_capacity(16u << 20).with_storage(XStorage::Pinned);
     for (const bool loaded : {false, true}) {
-        CHECK(grows_in_place(pinned_slot, XStorageKind::PinnedSlot, loaded));
+        CHECK(grows_in_place(small, XStorageKind::MovableSlot, loaded));
         CHECK(grows_in_place(pinned_vm, XStorageKind::Vm, loaded));
-        auto slot = pinned_slot, vm = pinned_vm;
+        auto slot = small, vm = pinned_vm;
         CHECK(expected_growth_without_moving(slot.with_growth(XGrowPolicy::Explicit), XStorageKind::PinnedSlot, loaded));
         CHECK(expected_growth_without_moving(vm.with_growth(XGrowPolicy::Explicit), XStorageKind::Vm, loaded));
         // A movable slot that is too small for the batch grows inside the
