@@ -254,15 +254,22 @@ void admit_rejects_framing() {
         need(!st, "root object past used");
         need(!dst.has_root<RxRoot>(), "rejected root object left a root");
     }
-    // A wire larger than the receiver's limit: load refuses before reserving.
+    // A wire larger than the receiver's limit: the full check's load refuses
+    // before reserving; admit (a trusted link) raises the limit.
     XReceiver<XLink::server_peer> tight(XUntypedBuffer::maximum_capacity(4096));
     auto big = make_source(9, 20000);
-    auto st = tight.load_untyped<RxRoot>(big.save_verified<RxRoot>());
+    const auto big_wire = big.save_verified<RxRoot>();
+    auto st = tight.load_untyped<RxRoot, XCheck::full>(big_wire);
     need(!st && st.code() == XErrc::capacity_exceeded, "load over the receiver's maximum capacity");
-    // reload is bounded by the destination's own maximum capacity.
+    auto raised = tight.load_untyped<RxRoot>(big_wire);
+    need(raised.has_value() && raised->maximum_capacity() >= big_wire.size(), "admit load raises the limit");
+    // reload with the full check is bounded by the destination's own
+    // maximum capacity; admit raises it.
     auto small = XUntypedBuffer::create<RxRoot>(4096, XUntypedBuffer::maximum_capacity(8192));
-    auto st2 = rx.reload<RxRoot>(small, big.save_verified<RxRoot>());
-    need(!st2, "reload over the destination's maximum capacity");
+    auto st2 = rx.reload<RxRoot, XCheck::full>(small, big_wire);
+    need(!st2 && small.maximum_capacity() == 8192, "reload over the destination's maximum capacity");
+    auto st3 = rx.reload<RxRoot>(small, big_wire);
+    need(st3.has_value() && small.maximum_capacity() >= big_wire.size(), "admit reload raises the destination's limit");
 }
 
 // The free directory and its blocks are image bytes. Admit takes them as the
@@ -681,7 +688,9 @@ void delta_admit_skips_graph() {
 // XReceiver::reload, and a key delta in apply_delta, into a buffer with no
 // storage (default constructed or moved from) give it storage as the
 // receiver's load would: the receiver's MaximumCapacity is the limit. A
-// destination with storage keeps its own limit.
+// destination with storage has its own limit. With the full check a limit
+// refuses what is above it; with admit (these links are trusted) the limit
+// is raised to the larger of what the content needs and twice its value.
 
 constexpr std::size_t kSmallMax = std::size_t(64) << 10;
 auto small_cap() { return maximum_capacity(kSmallMax); }
@@ -734,14 +743,29 @@ void reload_into_empty_uses_receiver_limit() {
     const auto small_wire = make_source(41, 200).save_verified<RxRoot>();
     const auto large_wire = make_large_source().save_verified<RxRoot>();
     need(small_wire.size() < kSmallMax && large_wire.size() > kSmallMax, "test wires straddle the limit");
+    constexpr bool raises = C == XCheck::admit;
     auto loaded = rx.template load<RxRoot, C>(small_wire);
     need(loaded.has_value(), "receiver load of the small wire");
-    need(refused_for_capacity(rx.template load<RxRoot, C>(large_wire)), "receiver load refuses the large wire");
+    if constexpr (raises) {
+        auto large = rx.template load<RxRoot, C>(large_wire);
+        need(large.has_value() && large->maximum_capacity() == std::max(large_wire.size(), 2 * kSmallMax),
+             "admit load raises the receiver's limit for the large wire");
+    } else {
+        need(refused_for_capacity(rx.template load<RxRoot, C>(large_wire)), "receiver load refuses the large wire");
+    }
     each_empty_destination([&](XBuffer<RxRoot>& dst) {
-        // Above the limit: refused as load refuses it; no root, still no storage.
-        need(refused_for_capacity(reload_with<C>(rx, dst, large_wire)),
-             "reload into an empty buffer above the receiver's limit");
-        need(!dst.has_root() && dst.raw().arena() == nullptr, "a refused reload leaves the buffer without storage");
+        if constexpr (raises) {
+            // Above the limit: a buffer with the raised limit.
+            need(reload_with<C>(rx, dst, large_wire).has_value() &&
+                     dst.maximum_capacity() == std::max(large_wire.size(), 2 * kSmallMax),
+                 "admit reload into an empty buffer above the receiver's limit");
+            dst = XBuffer<RxRoot>();
+        } else {
+            // Above the limit: refused as load refuses it; no root, still no storage.
+            need(refused_for_capacity(reload_with<C>(rx, dst, large_wire)),
+                 "reload into an empty buffer above the receiver's limit");
+            need(!dst.has_root() && dst.raw().arena() == nullptr, "a refused reload leaves the buffer without storage");
+        }
         // Within the limit: the buffer the receiver's load gives.
         need(reload_with<C>(rx, dst, small_wire).has_value(), "reload into an empty buffer within the limit");
         need(dst.maximum_capacity() == kSmallMax, "the receiver's limit");
@@ -751,13 +775,20 @@ void reload_into_empty_uses_receiver_limit() {
             need(used_bytes_equal(dst.raw(), loaded->raw()), "payload as the receiver's load");
         }
         // The buffer now has storage: its own limit applies from here on.
-        need(refused_for_capacity(reload_with<C>(rx, dst, large_wire)), "its own limit refuses the large wire");
-        need(dst.maximum_capacity() == kSmallMax, "a failed reload keeps the buffer's own limit");
+        if constexpr (raises) {
+            need(reload_with<C>(rx, dst, large_wire).has_value() && dst.maximum_capacity() >= large_wire.size(),
+                 "admit raises the buffer's own limit");
+        } else {
+            need(refused_for_capacity(reload_with<C>(rx, dst, large_wire)), "its own limit refuses the large wire");
+            need(dst.maximum_capacity() == kSmallMax, "a failed reload keeps the buffer's own limit");
+        }
         need(reload_with<C>(rx, dst, small_wire).has_value() && dst.has_root(), "a later valid reload works");
     });
     // The low-level overload taking XUntypedBuffer& follows the same rule.
     XUntypedBuffer untyped;
-    need(refused_for_capacity(rx.template reload<RxRoot, C>(untyped, large_wire)), "untyped destination above the limit");
+    if constexpr (!raises)
+        need(refused_for_capacity(rx.template reload<RxRoot, C>(untyped, large_wire)),
+             "untyped destination above the limit");
     need(rx.template reload<RxRoot, C>(untyped, small_wire).has_value() && untyped.maximum_capacity() == kSmallMax,
          "untyped destination within the limit");
 }
@@ -771,15 +802,29 @@ void key_delta_into_empty_uses_receiver_limit() {
     std::string small_key, large_key;
     need(small_src.save_delta_into<RxRoot>(small_key, small_base).key, "a first delta is a key delta");
     need(large_src.save_delta_into<RxRoot>(large_key, large_base).key, "a first delta is a key delta (large)");
+    constexpr bool raises = C == XCheck::admit;
     each_empty_destination([&](XBuffer<RxRoot>& dst) {
         XDeltaCursor cursor;
-        need(refused_for_capacity(apply_with<C>(rx, dst, large_key, cursor)), "key delta above the receiver's limit");
-        need(dst.raw().arena() == nullptr && cursor.version() == 0, "a refused key delta changes nothing");
+        if constexpr (raises) {
+            XBuffer<RxRoot> big;
+            XDeltaCursor big_cursor;
+            need(apply_with<C>(rx, big, large_key, big_cursor).has_value() && big.maximum_capacity() > kSmallMax &&
+                     payload_equal(big.raw(), large_src),
+                 "admit key delta above the receiver's limit");
+        } else {
+            need(refused_for_capacity(apply_with<C>(rx, dst, large_key, cursor)), "key delta above the receiver's limit");
+            need(dst.raw().arena() == nullptr && cursor.version() == 0, "a refused key delta changes nothing");
+        }
         need(apply_with<C>(rx, dst, small_key, cursor).has_value(), "key delta within the receiver's limit");
         need(dst.maximum_capacity() == kSmallMax, "key delta storage has the receiver's limit");
         need(dst.has_root() && payload_equal(dst.raw(), small_src), "key delta payload");
         XDeltaCursor other;
-        need(refused_for_capacity(apply_with<C>(rx, dst, large_key, other)), "its own limit refuses the large key delta");
+        if constexpr (raises)
+            need(apply_with<C>(rx, dst, large_key, other).has_value() && dst.maximum_capacity() > kSmallMax &&
+                     payload_equal(dst.raw(), large_src),
+                 "admit raises its own limit for the large key delta");
+        else
+            need(refused_for_capacity(apply_with<C>(rx, dst, large_key, other)), "its own limit refuses the large key delta");
     });
 }
 
@@ -793,12 +838,18 @@ void destination_with_storage_keeps_own_limit() {
     need(reload_with<C>(rx, dst, large_wire).has_value(), "own larger limit accepts the large wire");
     need(dst.maximum_capacity() == kMax, "own limit kept");
     // A 64 KiB buffer behind a receiver with a larger limit: refused, and
-    // the failed reload keeps the buffer's own limit.
+    // the failed reload keeps the buffer's own limit (full); raised (admit).
     XReceiver<XLink::from_server> wide(cap());
     auto narrow = XBuffer<RxRoot>::create(4096, small_cap());
-    need(refused_for_capacity(reload_with<C>(wide, narrow, large_wire)), "own smaller limit refuses the large wire");
-    need(narrow.maximum_capacity() == kSmallMax, "a failed reload keeps the buffer's own limit");
-    need(refused_for_capacity(reload_with<C>(wide, narrow, large_wire)), "and refuses the next one too");
+    if constexpr (C == XCheck::admit) {
+        need(reload_with<C>(wide, narrow, large_wire).has_value() &&
+                 narrow.maximum_capacity() == std::max(large_wire.size(), 2 * kSmallMax),
+             "admit raises the own smaller limit");
+    } else {
+        need(refused_for_capacity(reload_with<C>(wide, narrow, large_wire)), "own smaller limit refuses the large wire");
+        need(narrow.maximum_capacity() == kSmallMax, "a failed reload keeps the buffer's own limit");
+        need(refused_for_capacity(reload_with<C>(wide, narrow, large_wire)), "and refuses the next one too");
+    }
 }
 
 // A failed receive into a buffer without storage leaves it as before, its
@@ -818,21 +869,25 @@ void failed_receive_keeps_own_growth_policy() {
     std::string small_key, large_key;
     need(small_src.save_delta_into<RxRoot>(small_key, small_base).key, "a first delta is a key delta");
     need(large_src.save_delta_into<RxRoot>(large_key, large_base).key, "a first delta is a key delta (large)");
-    for (const XGrowPolicy own : {XGrowPolicy::Explicit, XGrowPolicy::Automatic}) {
+    for (const XGrowPolicy own : {XGrowPolicy::InPlace, XGrowPolicy::Explicit, XGrowPolicy::Automatic}) {
         XBuffer<RxRoot> dst;
         dst.set_growth_policy(own);
         const auto as_before = [&] { return dst.raw().arena() == nullptr && dst.growth_policy() == own; };
         need(!reload_with<C>(impossible, dst, small_wire).has_value(), "reload: storage that cannot be made");
         need(as_before(), "reload: no storage, the buffer's own growth policy");
-        need(refused_for_capacity(reload_with<C>(rx, dst, large_wire)), "reload above the limit");
-        need(as_before(), "a refused reload keeps the buffer's own growth policy");
+        if constexpr (C == XCheck::full) {
+            need(refused_for_capacity(reload_with<C>(rx, dst, large_wire)), "reload above the limit");
+            need(as_before(), "a refused reload keeps the buffer's own growth policy");
+        }
         XDeltaCursor cursor;
         need(!apply_with<C>(impossible, dst, small_key, cursor).has_value(), "key delta: storage that cannot be made");
         need(as_before() && cursor.version() == 0, "key delta: no storage, the buffer's own growth policy");
-        need(refused_for_capacity(apply_with<C>(rx, dst, large_key, cursor)), "key delta above the limit");
-        need(as_before() && cursor.version() == 0, "a refused key delta keeps the buffer's own growth policy");
+        if constexpr (C == XCheck::full) {
+            need(refused_for_capacity(apply_with<C>(rx, dst, large_key, cursor)), "key delta above the limit");
+            need(as_before() && cursor.version() == 0, "a refused key delta keeps the buffer's own growth policy");
+        }
         // Accepted: the receiver's policy, as its load gives.
-        need(reload_with<C>(rx, dst, small_wire).has_value() && dst.growth_policy() == XGrowPolicy::Explicit,
+        need(reload_with<C>(rx, dst, small_wire).has_value() && dst.growth_policy() == XGrowPolicy::InPlace,
              "an accepted reload takes the receiver's growth policy");
     }
 }

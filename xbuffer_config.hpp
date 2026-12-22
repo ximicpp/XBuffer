@@ -329,9 +329,9 @@
 // XBorrowedWire of it exists (USER_GUIDE 4.6). Off by default in every build, NDEBUG or not; turn it on in
 // every unit of a debug or test build:
 //   XBUFFER_USE_CHECK             Threads: an operation that keeps a buffer in use while it runs (an edit(),
-//                                 read() or build() scope, a proxy batch, a proxy write that allocates,
-//                                 save_delta_into, apply_delta_verified, touch) marks the buffer with its
-//                                 thread; another thread that starts one of these, makes a proxy (root(),
+//                                 read() or build() scope, transact(), a proxy batch, a proxy write that
+//                                 allocates, save_delta_into, apply_delta_verified, touch) marks the buffer
+//                                 with its thread; another thread that starts one of these, makes a proxy (root(),
 //                                 ref()), saves, clones, moves or destroys the buffer meanwhile stops the
 //                                 program (the fatal handler with XErrc::borrowed, then abort). The same
 //                                 thread may nest them. With none running, another thread may take the
@@ -371,9 +371,9 @@
 #endif
 
 // ---- Per-thread caches -----------------------------------------------------
-// The slab's free lists and the owner cache each keep a trivial thread_local
-// flag their cache clears on thread exit, so late destructors take the global
-// path. GCC on MinGW and Cygwin emulates TLS: blocks can be freed before
+// Free slots, free control blocks and idle windows each have a trivial
+// thread_local flag that their cache clears on thread exit, so late destructors
+// take the global path. GCC on MinGW and Cygwin emulates TLS: blocks can be freed before
 // thread_local destructors run and a late access gets a fresh block, so
 // neither is reliable and those targets use only the global structures. Clang
 // on MinGW has native TLS and keeps them.

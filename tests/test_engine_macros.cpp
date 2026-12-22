@@ -7,6 +7,14 @@
 // A library identifier with one of these names followed by '(' would be
 // expanded by the preprocessor and break the build.
 //
+// <windows.h> defines object-like macros with plain names: minwindef.h's near,
+// far, pascal and cdecl (in every Windows build, the library's own lean include
+// too), rpcndr.h's small and hyper and combaseapi.h's interface (when a client
+// includes the full <windows.h> first), and upper-case words such as IN, OUT,
+// CONST, DELETE, ERROR and IGNORE. They are defined here as the SDK does, so
+// every build catches a library identifier with one of these names, not only
+// the Windows columns.
+//
 // The standard and platform headers are included first, so the test covers
 // the library's own identifiers, not the toolchain's.
 
@@ -89,11 +97,70 @@
 #define check_noerr(errorCode) do { (void)(errorCode); } while (0)
 #define verify_noerr(errorCode) do { (void)(errorCode); } while (0)
 #define nrequire(assertion, exceptionLabel) require(!(assertion), exceptionLabel)
+// <windows.h> (minwindef.h, winnt.h, winbase.h, wingdi.h, rpcndr.h, combaseapi.h).
+#ifndef near
+#define near
+#endif
+#ifndef far
+#define far
+#endif
+#ifndef pascal
+#define pascal
+#endif
+#ifndef cdecl
+#define cdecl
+#endif
+#ifndef small
+#define small char
+#endif
+#ifndef hyper
+#define hyper long long
+#endif
+#ifndef interface
+#define interface struct
+#endif
+#ifndef IN
+#define IN
+#endif
+#ifndef OUT
+#define OUT
+#endif
+#ifndef OPTIONAL
+#define OPTIONAL
+#endif
+#ifndef CONST
+#define CONST const
+#endif
+#ifndef DELETE
+#define DELETE (0x00010000L)
+#endif
+#ifndef ERROR
+#define ERROR 0
+#endif
+#ifndef IGNORE
+#define IGNORE 0
+#endif
+#ifndef INFINITE
+#define INFINITE 0xFFFFFFFF
+#endif
+#ifndef ABSOLUTE
+#define ABSOLUTE 1
+#endif
+#ifndef RELATIVE
+#define RELATIVE 2
+#endif
+#ifndef OPAQUE
+#define OPAQUE 2
+#endif
+#ifndef TRANSPARENT
+#define TRANSPARENT 1
+#endif
 
 #include "../xbuffer.hpp"
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
 #include "../xbuffer_fixed_message.hpp"
 #include "../xbuffer_handshake.hpp"
+#include "../xbuffer_hash_map.hpp"
 #include "../xbuffer_receiver.hpp"
 #include "../xbuffer_shared_delta.hpp"
 #include "../xbuffer_shared_publisher.hpp"
@@ -113,12 +180,13 @@ struct Unit {
 struct World {
     std::uint64_t tick;
     XVector<Unit> units;
+    XHashMap<std::uint32_t, std::int32_t> scores;
 };
 
 } // namespace engine_macros
 
 XBUFFER_RECORD(engine_macros::Unit, id, hp, name, shield, buff)
-XBUFFER_RECORD(engine_macros::World, tick, units)
+XBUFFER_RECORD(engine_macros::World, tick, units, scores)
 XBUFFER_REGISTER_SCHEMA_NAME(engine_macros::World, "test.engine_macros.World")
 
 namespace {
@@ -144,6 +212,7 @@ int main() {
     unit.shield() = 5;
     unit.buff().emplace<float>(1.5f);
     world.root().tick() = 3;
+    world.root().scores()[7u] = 90;
     expect(world.ok(), "build the state through proxies");
 
     std::string wire;
@@ -155,6 +224,7 @@ int main() {
     held.read([&](const World& w) {
         expect(w.tick == 3 && w.units.size() == 1 && w.units[0].name.view() == "engine client",
                "received state");
+        expect(w.scores.contains(7u) && w.scores.at(7u) == 90, "received hash map");
         expect(w.units[0].shield && *w.units[0].shield == 5 && w.units[0].buff.get_if<float>() &&
                    *w.units[0].buff.get_if<float>() == 1.5f,
                "received optional and one-of values");

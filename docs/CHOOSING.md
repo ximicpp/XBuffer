@@ -28,6 +28,9 @@ usually the better choice, and this page says which.
 | The values must be proven authentic | Validation guarantees memory safety and a schema match; it does not detect a changed field value | Sign or authenticate the bytes at the transport layer, with any format |
 | The host has no virtual memory (no MMU) | Buffers are backed by reserved virtual memory | A serialization library such as zpp::bits |
 
+Once you have chosen XBuffer, the table
+[Choose by what you want to do](USER_GUIDE.md#11-choose-by-what-you-want-to-do) gives the call for each task.
+
 ## How the alternatives compare
 
 Each column is one property of the full round trip: receive the bytes, change them (including
@@ -52,8 +55,8 @@ Performance numbers for these libraries, and the command that reproduces them, a
 
 ## Limits to know before you start
 
-- One thread uses a buffer at a time, reads included; the library does not lock
-  ([USER_GUIDE.md](USER_GUIDE.md) section 3.6).
+- One thread uses a buffer at a time; the library does not lock. Several threads may read one buffer
+  through a `const XBuffer<T>&` while none changes it ([USER_GUIDE.md](USER_GUIDE.md) section 3.6).
 - Both ends must use the same schema family; types only gain fields.
 - Compilers: GCC 13+, Clang 18+, Apple Clang 21+, MSVC 19.44+ for C++20 and C++23; C++26 reflection
   needs GCC 16+ or P2996 Clang ([BUILD_AND_PLATFORMS.md](BUILD_AND_PLATFORMS.md)).

@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Visual Studio, WinDbg and cdb show for XBuffer types (contrib/debugger/README.md).
+     A head is checked before anything is read through it. The casts are for cdb, which does not
+     compare char32_t, the type of size_ and capacity_ in XVector, XSet and XMap. -->
+<AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
+  <Type Name="xbuffer::XString">
+    <DisplayString Condition="(capacity_ &gt;&gt; 31) != 0 &amp;&amp; ((capacity_ &gt;&gt; 24) &amp; 127) &gt; 10">corrupt: inline size {(capacity_ &gt;&gt; 24) &amp; 127,d}</DisplayString>
+    <DisplayString Condition="(capacity_ &gt;&gt; 31) != 0">{(char*)this,[(capacity_ &gt;&gt; 24) &amp; 127]s8}</DisplayString>
+    <DisplayString Condition="(unsigned int)size_ &gt; (unsigned int)capacity_ || (data_delta == 0) != ((unsigned int)capacity_ == 0)">corrupt: size {(unsigned int)size_,d}, capacity {(unsigned int)capacity_,d}, offset {data_delta,d}</DisplayString>
+    <DisplayString Condition="size_ == 0">""</DisplayString>
+    <DisplayString Optional="true">{(char*)this + data_delta,[size_]s8}</DisplayString>
+    <DisplayString>size={size_,d}, not readable</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="xbuffer::XVector&lt;*&gt;">
+    <AlternativeType Name="xbuffer::XSet&lt;*&gt;"/>
+    <DisplayString Condition="(unsigned int)size_ &gt; (unsigned int)capacity_ || (data_delta == 0) != ((unsigned int)capacity_ == 0)">corrupt: size {(unsigned int)size_,d}, capacity {(unsigned int)capacity_,d}, offset {data_delta,d}</DisplayString>
+    <DisplayString>size={(unsigned int)size_,d}</DisplayString>
+    <Expand>
+      <ArrayItems Condition="data_delta != 0 &amp;&amp; (unsigned int)size_ &lt;= (unsigned int)capacity_">
+        <Size>(unsigned int)size_</Size>
+        <ValuePointer>($T1*)((char*)this + data_delta)</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+  <Type Name="xbuffer::XMap&lt;*,*&gt;">
+    <DisplayString Condition="(unsigned int)size_ &gt; (unsigned int)capacity_ || (data_delta == 0) != ((unsigned int)capacity_ == 0)">corrupt: size {(unsigned int)size_,d}, capacity {(unsigned int)capacity_,d}, offset {data_delta,d}</DisplayString>
+    <DisplayString>size={(unsigned int)size_,d}</DisplayString>
+    <Expand>
+      <ArrayItems Condition="data_delta != 0 &amp;&amp; (unsigned int)size_ &lt;= (unsigned int)capacity_">
+        <Size>(unsigned int)size_</Size>
+        <ValuePointer>(xbuffer::XKeyValue&lt;$T1,$T2&gt;*)((char*)this + data_delta)</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+  <Type Name="xbuffer::XKeyValue&lt;*,*&gt;">
+    <DisplayString>[{first}] = {second}</DisplayString>
+  </Type>
+  <Type Name="xbuffer::XOptional&lt;*&gt;">
+    <DisplayString Condition="(int)head_[0] != 1">absent</DisplayString>
+    <DisplayString>{value_}</DisplayString>
+    <Expand><ExpandedItem Condition="(int)head_[0] == 1">value_</ExpandedItem></Expand>
+  </Type>
+  <Type Name="xbuffer::XVariant&lt;*&gt;">
+    <DisplayString Condition="(int)bytes_[storage_size] == 0">empty</DisplayString>
+    <DisplayString>alternative {(int)bytes_[storage_size]}</DisplayString>
+    <Expand>
+      <Item Name="value" Optional="true" Condition="(int)bytes_[storage_size] == 1">*($T1*)this</Item>
+      <Item Name="value" Optional="true" Condition="(int)bytes_[storage_size] == 2">*($T2*)this</Item>
+      <Item Name="value" Optional="true" Condition="(int)bytes_[storage_size] == 3">*($T3*)this</Item>
+      <Item Name="value" Optional="true" Condition="(int)bytes_[storage_size] == 4">*($T4*)this</Item>
+    </Expand>
+  </Type>
+  <Type Name="xbuffer::XBuffer&lt;*&gt;">
+    <DisplayString Condition="buffer_.base_ == 0">no storage</DisplayString>
+    <DisplayString Condition="ctl_ != 0 &amp;&amp; (int)ctl_-&gt;sticky != 0">error {ctl_-&gt;sticky,en}</DisplayString>
+    <DisplayString>ok</DisplayString>
+    <Expand>
+      <Item Name="root" Condition="buffer_.base_ != 0 &amp;&amp; *(unsigned short*)buffer_.base_ == 0x4F58 &amp;&amp; *(unsigned int*)(buffer_.base_ + 24) &gt;= 40 + sizeof($T1)">*($T1*)(buffer_.base_ + 40)</Item>
+    </Expand>
+  </Type>
+  <!-- The other proxies, whose path goes through a container, show their members. -->
+  <Type Name="xbuffer::XRef&lt;*,xbuffer::proxy_detail::RootPath,*&gt;">
+    <DisplayString Condition="(a.ctl-&gt;version &amp; 1) != 0 || a.version &lt; a.ctl-&gt;birth || a.ctl-&gt;base == 0">stale</DisplayString>
+    <DisplayString>{*($T1*)(a.ctl-&gt;base + path.off)}</DisplayString>
+    <Expand>
+      <Item Name="to" Condition="(a.ctl-&gt;version &amp; 1) == 0 &amp;&amp; a.version &gt;= a.ctl-&gt;birth &amp;&amp; a.ctl-&gt;base != 0">*($T1*)(a.ctl-&gt;base + path.off)</Item>
+    </Expand>
+  </Type>
+</AutoVisualizer>

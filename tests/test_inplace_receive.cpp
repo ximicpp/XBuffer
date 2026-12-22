@@ -160,11 +160,15 @@ void need_clean_tail(Buffer& b, const std::string& what) {
         need(p[i] == 0, what + ": a nonzero byte past the content");
 }
 
+// Trusted links raise a maximum the sender outgrew, unless the check is full.
+constexpr bool kRaises =
+    xo::default_mutable_check<XLink::server_peer> == XCheck::admit && !xo::detail::force_full_check;
+
 // prepare() of `room` bytes, the wire written in two parts, garbage after
 // it, commit().
 template <XCheck C, XLink L>
 xo::XStatus receive(xo::XReceiver<L>& rx, Buffer& dst, const std::string& wire, std::size_t room) {
-    auto space = rx.prepare(dst, room);
+    auto space = rx.template prepare<C>(dst, room);
     if (!space) return space.error();
     need(space->size() == room, "prepare() gave another size than asked for");
     need(reinterpret_cast<std::uintptr_t>(space->data()) % 8 == 0, "the prepared bytes are not aligned to 8");
@@ -179,6 +183,8 @@ xo::XStatus receive(xo::XReceiver<L>& rx, Buffer& dst, const std::string& wire, 
 template <XCheck C, XLink L>
 void same_as_reload(xo::XReceiver<L>& rx, Buffer& in_place, Buffer& reloaded, const std::string& wire,
                     std::size_t extra, const std::string& what) {
+    // Here every maximum stays as it was; raises() is about the others.
+    if (kRaises && C == XCheck::admit && wire.size() + extra > rx.maximum_capacity().value) extra = 0;
     auto stale = in_place.root();
     const auto epoch = in_place.raw().epoch();
     const xo::XStatus a = receive<C>(rx, in_place, wire, wire.size() + extra);
@@ -303,6 +309,16 @@ void broken() {
         }
         const auto c = receive<xo::default_mutable_check<XLink::server_peer>>(rx, admit.in_place, h, h.size() + extra);
         const auto d = rx.reload(admit.reloaded, h);
+        // A trusted link reserves the size the header names, broken here to as
+        // much as 2 GiB: a 32-bit host may have addresses for one buffer only.
+        const auto no_addresses = [](const auto& status) {
+            return sizeof(void*) == 4 && !status && status.error().code == XErrc::out_of_storage;
+        };
+        if (no_addresses(c) != no_addresses(d)) {
+            need(admit.in_place.has_root() == bool(c) && admit.reloaded.has_root() == bool(d),
+                 what + ": admit, a buffer without addresses is not empty");
+            continue;
+        }
         need(bool(c) == bool(d), what + ": admit, another verdict than reload's");
         if (c) continue;
         need(c.error().code == d.error().code, what + ": admit, another code than reload's");
@@ -349,11 +365,11 @@ void limits() {
     const std::size_t small = xo::XUntypedBuffer::DEFAULT_MAXIMUM_CAPACITY < 4096 ? 1024 : 4096;
     need(wire.size() > small, "fixture: the wire fits the small maximum");
 
-    // A destination keeps its own maximum.
+    // A destination keeps its own maximum (raises() is about the admit check).
     Peer rx(xo::maximum_capacity(1u << 20));
     auto dst = Buffer::create(1024, xo::maximum_capacity(small));
     dst.root().x() = 5;
-    auto refused = rx.prepare(dst, wire.size());
+    auto refused = rx.prepare<XCheck::full>(dst, wire.size());
     need(!refused && refused.error().code == XErrc::capacity_exceeded, "past the destination's maximum");
     need(!dst.has_root() && dst.get_size() == 40, "past the maximum: the buffer is not empty");
     need(!rx.commit(dst, 0), "commit() after a failed prepare()");
@@ -367,7 +383,7 @@ void limits() {
     // Without storage: the receiver's maximum; refused, none is kept.
     Peer tight(xo::maximum_capacity(small));
     auto bare = Buffer{};
-    refused = tight.prepare(bare, wire.size());
+    refused = tight.prepare<XCheck::full>(bare, wire.size());
     need(!refused && refused.error().code == XErrc::capacity_exceeded, "past the receiver's maximum");
     need(bare.raw().data() == nullptr, "a refused destination got storage");
     need(!tight.commit(bare, 0) && !tight.commit(bare, 40), "commit() without storage");
@@ -404,6 +420,64 @@ void limits() {
                          what + ": another state than reload's");
                 }
                 need(bool(receive<XCheck::full>(any, p.in_place, w, w.size())), what + ": the next receive");
+            }
+        }
+    }
+}
+
+// A trusted receiver takes what its sender sent, in place too: the maximum it
+// outgrew is raised as reload() raises it, by prepare() for the wire's length
+// and by commit() for a wire with an extent table, whose image is larger. The
+// full check keeps every maximum.
+void raises() {
+    if constexpr (kRaises) {
+        const auto large = xo::maximum_capacity(1u << 20).with_growth(XGrowPolicy::Automatic);
+        auto src = Buffer::create(1024, large);
+        std::mt19937 r(14);
+        need(mutate(src, r, 200), "fixture");
+        const std::string whole = dense(src);
+        need(bool(src.root().by_id().try_emplace(100)), "fixture");
+        need(src.root().by_id().find(100).values().resize(20000), "fixture");
+        need(src.root().by_id().try_emplace(101) && src.root().by_id().erase(100), "fixture");
+        const std::string sparse = *src.try_save_verified({.emission = XWireEmission::free_runs});
+        need(has_extents(sparse) == kSendsExtents, "fixture: no extent table");
+        const std::size_t image = src.raw().arena()->used_end;
+        struct Case {
+            const char* name;
+            const std::string& wire;
+            std::size_t maximum;
+        };
+        for (const Case& c : {Case{"a wire above the maximum", whole, whole.size() - 8},
+                              Case{"a sparse wire below it", sparse, sparse.size()}}) {
+            if (c.maximum >= (&c.wire == &whole ? whole.size() : image)) continue;  // (sent dense: big-endian)
+            for (const bool with_storage : {true, false}) {
+                const std::string what = std::string(c.name) + (with_storage ? "" : ", no storage");
+                const auto cap = xo::maximum_capacity(c.maximum);
+                Peer rx(cap);
+                Pair p;
+                if (with_storage) p = {Buffer::create(1024, cap), Buffer::create(1024, cap)};
+                need(!receive<XCheck::full>(rx, p.in_place, c.wire, c.wire.size()) &&
+                         !rx.reload<XCheck::full>(p.reloaded, c.wire),
+                     what + ": taken with the full check");
+                need(!with_storage || p.in_place.maximum_capacity() == cap.value, what + ": the full check raised the maximum");
+                for (int round = 0; round < 2; ++round) {
+                    need(bool(receive<XCheck::admit>(rx, p.in_place, c.wire, c.wire.size())), what + ": refused");
+                    need(bool(rx.reload(p.reloaded, c.wire)), what + ": refused by reload()");
+                    need(dense(p.in_place) == dense(p.reloaded), what + ": the content differs from reload's");
+                    need(p.in_place.maximum_capacity() == p.reloaded.maximum_capacity() &&
+                             p.in_place.maximum_capacity() > c.maximum,
+                         what + ": another maximum than reload's");
+                }
+                // A failure after the raise: commit() puts back what it raised.
+                std::string bad = c.wire;
+                bad[bad.size() / 2] = '\x7f';
+                bad.resize(bad.size() - 8);
+                Pair q = {Buffer::create(1024, cap), Buffer::create(1024, cap)};
+                const auto a = receive<XCheck::admit>(rx, q.in_place, bad, bad.size());
+                const auto b = rx.reload(q.reloaded, bad);
+                need(!a && !b && a.error().code == b.error().code, what + ", cut short: another verdict than reload's");
+                need(q.in_place.maximum_capacity() == cap.value && q.reloaded.maximum_capacity() == cap.value,
+                     what + ", cut short: the maximum stayed raised");
             }
         }
     }
@@ -668,6 +742,7 @@ int main() {
     broken();
     short_wires();
     limits();
+    raises();
     misuse();
     between();
     moved_destination();

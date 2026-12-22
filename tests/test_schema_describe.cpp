@@ -7,6 +7,7 @@
 //     and round-trip through save_verified/load_verified.
 
 #include "xbuffer.hpp"
+#include "xbuffer_hash_map.hpp"
 #include "contrib/trading/xbuffer_id_index.hpp"
 #include "schema_describe/dump_cases.hpp"
 
@@ -145,6 +146,8 @@ static_assert(same_as_reflection<xo::XVectorCore<sd::Item>>());
 static_assert(same_as_reflection<xo::XVector<sd::Item>>());
 static_assert(same_as_reflection<xo::XSet<std::int32_t>>());
 static_assert(same_as_reflection<xo::XMap<std::int32_t, xo::XString>>());
+static_assert(same_as_reflection<xo::XHashMap<std::int32_t, xo::XString>>());
+static_assert(same_as_reflection<xo::XHashMap<xo::XString, sd::Vec3>>());
 static_assert(same_as_reflection<xo::XKeyValue<std::int32_t, std::int64_t>>());
 static_assert(same_as_reflection<xo::XKeyValue<xo::XString, sd::Vec3>>());
 static_assert(same_as_reflection<std::array<std::int32_t, 3>>());

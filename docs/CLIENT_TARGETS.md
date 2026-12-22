@@ -148,8 +148,9 @@ covered then: FreeBSD (its storage came later, with the `freebsd-c++20` column) 
   bionic allocates thread destructor nodes with `operator new`, so tests that replace it see one extra
   allocation the first time a thread uses a cache.
 - **MSVC, clang-cl**: `XBUFFER_RECORD` needs `/Zc:preprocessor` (the CMake target adds it). The library
-  defines `WIN32_LEAN_AND_MEAN` and `NOMINMAX` around `<windows.h>` unless you did; `near` and `far`
-  are still macros. MSVC ignores `[[no_unique_address]]`, so do not use it in shared types: the layout
+  defines `WIN32_LEAN_AND_MEAN` and `NOMINMAX` around `<windows.h>` unless you did; `near`, `far` and
+  the SDK's other object-like macros (`small`, `hyper`, `interface`, `IN`, `OUT`, `ERROR`, ...) stay
+  defined, and the library uses none of those names (`test_engine_macros` defines them in every build). MSVC ignores `[[no_unique_address]]`, so do not use it in shared types: the layout
   differs from GCC/Clang and a pin fails. Sources build with `/utf-8`.
 - **MinGW GCC**: emulated TLS breaks the per-thread caches at thread exit, so they are off
   (`XBUFFER_THREAD_CACHES=0`).

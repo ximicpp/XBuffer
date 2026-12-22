@@ -55,8 +55,29 @@ void inband_makes_no_host_allocation() {
             "in-band free blocks did not travel with the payload");
 }
 
+// A try_ entry whose error text cannot be allocated reports the code alone,
+// and never throws: each host allocation of a refused load fails once.
+void try_entry_without_memory_for_its_text() {
+    const std::string garbage(4096,'x');
+    auto dst=XBuffer<AllocatorFailureRoot>::create();
+    unsigned without_text=0;
+    for(long at=0;at<64;++at) {
+        hits=0;fail_after=at;watch=true;
+        const XStatus refused=dst.raw().try_reload_verified<AllocatorFailureRoot>(garbage);
+        watch=false;fail_after=-1;
+        require(!refused,"garbage was loaded");
+        if(hits==0) {
+            require(!refused.error().message.empty() && without_text!=0,"no failure hit the text");
+            return;
+        }
+        if(refused.code()!=XErrc::host_allocation_failed && refused.error().message.empty()) ++without_text;
+    }
+    require(false,"a refused load makes more than 64 host allocations");
+}
+
 int main() {try {
     inband_makes_no_host_allocation();
+    try_entry_without_memory_for_its_text();
     std::cout<<"{\"status\":\"passed\",\"in_band\":true}\n";
     return 0;
 } catch(const std::exception& e) {watch=false;std::cerr<<e.what()<<'\n';return 1;} }

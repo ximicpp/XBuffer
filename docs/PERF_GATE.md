@@ -66,8 +66,10 @@ both judged:
    comparisons are missing (warning); when head cannot compile it, the build fails. `family_ir`
    (`bench/evolution/family_ir.cpp`) is optional the same way: a base or anchor tree without `XSpare` and
    `XBUFFER_SCHEMA_FAMILY` only loses `family.*`. So are `borrow_ir` (`bench/send/borrow_ir.cpp`), where a
-   tree without `borrow_wire()` only loses `borrow.*`, and `inplace_ir` (`bench/receive/inplace_ir.cpp`),
-   which has the `.reload` rows only with a tree without `XReceiver::prepare()`. The head itself must have
+   tree without `borrow_wire()` only loses `borrow.*`, `inplace_ir` (`bench/receive/inplace_ir.cpp`),
+   which has the `.reload` rows only with a tree without `XReceiver::prepare()`, and `scope_ir`
+   (`bench/scope/scope_ir.cpp`), where a tree whose scopes do not outgrow a slot only loses `scope.*`.
+   `proxy_ir` (`bench/proxy/proxy_ir.cpp`) builds with every 2.x tree. The head itself must have
    every source: without one, the build stops (base and anchor build with the head's bench, so its rows
    would vanish on both sides).
 3. Correctness is checked before counting: SLG `--mode verify --scale S` (xbuffer agrees with cereal,
@@ -76,7 +78,8 @@ both judged:
    side's result digest agrees per round, with the item names); `family_ir --check` (both rows of each
    pair give the same wire, the same reloaded state and the same replica); `borrow_ir --check` (every
    row gives `save_verified()`'s bytes, in the buffer's own memory); `inplace_ir --check` (every row
-   leaves the content of the wire). If head fails any of them, the gate fails right away with no numbers.
+   leaves the content of the wire); `scope_ir --check` (both rows of a pair leave the same content);
+   `proxy_ir --check` (every row leaves the content it should). If head fails any of them, the gate fails right away with no numbers.
 4. Count instructions (Ir) per stage under valgrind callgrind with `--collect-atstart=no`, turning
    collection on only inside the measured stage. One process per stage, `nproc` in parallel.
    - Every process carries
@@ -119,6 +122,8 @@ change when the code does not, and the push results already cover every merge.
 | Add-only type evolution ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md) sections 1 to 4) | `bench/evolution/family_ir.cpp`: the SLG PlayerState with reserved bytes in two versions of one family, one process per row, `--row <row> 20` (20 measured calls after one warm-up, collecting only inside them) | `family.send.same`, `family.recv.same`, `family.delta.same` (a v2 server and a v2 client) and the `.in_family` row of each (the same server and a v1 client) |
 | Borrowed send ([USER_GUIDE.md](USER_GUIDE.md) section 4.6) | `bench/send/borrow_ir.cpp`: a game unit of about 1 KB and one of 23 KB, one process per row, `--row <row> 20` | `borrow.small.wire` (`borrow_wire()`), `borrow.small.hand` (the same decision written by hand against the low-level interface), `borrow.small.scratch` (`borrow_wire(scratch)`), `borrow.large.wire` |
 | Receive in place ([USER_GUIDE.md](USER_GUIDE.md) section 4.7) | `bench/receive/inplace_ir.cpp`: an SLG player of 3 KB (`unit`) and of 21 KB (`player`) from a transport's buffer into a held buffer, on a trusted link and with the full check, one process per row, `--row <row> 20` | `inplace.<tier>.<size>.reload` (a copy into a packet buffer, then `reload()`) and `inplace.<tier>.<size>.prepare` (`prepare()`, the copy into the room it gives, `commit()`) |
+| Growth in a scope ([USER_GUIDE.md](USER_GUIDE.md) section 3.4) | `bench/scope/scope_ir.cpp`: an SLG player of 4 KB that one `edit()` wrote into a buffer created with 256 bytes (`grown`), and its `clone()` (`fresh`), one process per row, `--row <row> 20` | `scope.edit.*` (one scalar), `scope.reload.*` (its own wire on a trusted link), `scope.receive.*` (the same by `prepare()` and `commit()`) |
+| Single proxy writes ([USER_GUIDE.md](USER_GUIDE.md) section 3.5) | `bench/proxy/proxy_ir.cpp`: a root vector of 1,000 integers, one of strings, a map of 50 strings and a string, 50 rounds per call, one process per row, `--row <row> 20` | `proxy.fresh.push_pop` (`push_back` and `pop_back`, each on a proxy taken anew from the root), `proxy.held.push_pop` (the same on one held proxy), `proxy.text.push_pop` (`emplace_back` of 30 characters and `pop_back`), `proxy.text.append` (8 characters appended to one string through a held proxy), `proxy.map.assign` (`insert_or_assign` of 5 characters at a present key) |
 
 SLG builds only XBuffer + cereal (cereal v1.3.2, `ebef1e92`, headers). M-scale SLG exceeds the address
 space under valgrind (512 × 256 MiB reservations), so S is used. The formal harness's M input wire is
@@ -156,6 +161,13 @@ profile that is not the benchmark's own fails the gate. The ledger cannot exempt
 
 Each `inplace.*` row is a scenario of its own too. In the head every `.prepare` row must cost **less** than its
 `.reload` row: a receive in place is a reload without its copy. The ledger cannot exempt that either.
+
+Each `scope.*` row is a scenario of its own too. In the head every `.grown` row must **equal** its `.fresh`
+row: a scope that outgrew its slot leaves nothing behind that later operations pay for. The ledger cannot
+exempt it.
+
+Each `proxy.*` row is a scenario of its own, with no rule beyond the thresholds. The other programs hold a
+reference or a proxy across a loop, so what one write costs on a new proxy shows up only here.
 
 ## 4. Ledger (intentional regressions)
 
@@ -311,6 +323,8 @@ The gate builds with compile commands directly (no CMake), and requires of `benc
 | `bench/evolution/family_ir.cpp` | Single-file entry point; include directories: the library, `external/typelayout/include` and `bench/slg/include`; `--list` prints the rows, `--check` verifies them, `--row <row> N` runs N measured calls after one warm-up, and with `-DFAMILY_IR_COUNT=1` collects only inside them |
 | `bench/send/borrow_ir.cpp` | The same command line and include directories, with `-DBORROW_IR_COUNT=1`; the measured functions are in the namespace `borrow_rows`, which is how the gate tells a call that `borrow_wire()` makes from the benchmark's own code |
 | `bench/receive/inplace_ir.cpp` | The same command line and include directories, with `-DINPLACE_IR_COUNT=1` |
+| `bench/scope/scope_ir.cpp` | The same command line and include directories, with `-DSCOPE_IR_COUNT=1` |
+| `bench/proxy/proxy_ir.cpp` | The same command line and include directories, with `-DPROXY_IR_COUNT=1` |
 
 Exact matching is required: with prefix matching, `C.snapshot` would also count `C.snapshot2`.
 
@@ -356,6 +370,9 @@ difference fails. Standalone: `asm_equal.py run --base REV --head REV --compiler
   a placement change can then be falsely reported as a difference, and differing such constants on the
   two sides can be missed. P2996 builds are position-independent and all addresses go through
   rip-relative addressing, so they do not have this problem.
+- Code size: the same step runs `tools/perf_gate/type_size.py`, which compiles one small file with one
+  and with three message types and fails when the code of a further type is more than 10% above the size
+  recorded in the script. Code that does not depend on the type belongs in functions compiled once.
 - Self-test: `tools/perf_gate/test_asm_equal.py [--cxx ...]` verifies with small programs that a rename
   is judged identical, moving addresses is judged "same instructions, different placement", and adding a
   function or changing a constant is judged different and located to the changed function.

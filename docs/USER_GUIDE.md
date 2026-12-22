@@ -4,8 +4,8 @@ This guide is for users of the library. It explains how to define types, build,
 modify, save and load them, and the constraints you must follow.
 If this is your first time, start with [GETTING_STARTED.md](GETTING_STARTED.md): it has one runnable
 example of the recommended pattern per use case (server to client, client uplink, server to server).
-Deployment requirements are in [DEPLOYMENT.md](DEPLOYMENT.md), format details in [WIRE_FORMAT.md](WIRE_FORMAT.md),
-and the input and compatibility boundary in [ALPHA_COMPATIBILITY.md](ALPHA_COMPATIBILITY.md).
+Deployment requirements and untrusted input are in [DEPLOYMENT.md](DEPLOYMENT.md), format details in
+[WIRE_FORMAT.md](WIRE_FORMAT.md), versions and toolchains in [ALPHA_COMPATIBILITY.md](ALPHA_COMPATIBILITY.md).
 
 ## 1. Basic model
 
@@ -16,11 +16,34 @@ and the input and compatibility boundary in [ALPHA_COMPATIBILITY.md](ALPHA_COMPA
 - `save_verified` copies the arena into a wire (`std::string`) owned by the caller; the sender
   can keep modifying the original buffer afterwards.
 - `XBuffer<T>::load` first validates the whole wire, then copies the bytes into a new arena (a
-  receiver that reuses its buffer, or that trusts the link, uses `XReceiver`, section 8). Once
+  receiver that reuses its buffer, or that trusts the link, uses `XReceiver`, section 4). Once
   validation passes, reading is plain member access.
 - So sending needs no encode or decode, but it is not zero-copy: the sender copies once when
   saving and the receiver copies once when loading (the receive entry point that reads straight
   into the final arena is that same single copy).
+
+### 1.1 Choose by what you want to do
+
+`limit` is `maximum_capacity(bytes)`. Everything not in this table is tuning or a special case.
+
+| I want to | Write | Section |
+| --- | --- | --- |
+| **Change** a few fields, add an element | `b.root().units()[0].hp() -= 3`; check `b.ok()` after the batch | 3 |
+| Loop over much data, or call code that takes `T&` | `b.edit([&](World& w) { ... })`; `false` means something inside failed | 3 |
+| Several changes, all of them or none | `b.transact([&](auto w) { ...; return true; })` (experimental) | 3.7 |
+| Read | `b.read([](const World& w) { return ...; })`; from several threads, through a `const XBuffer<World>&` | 3.6 |
+| **Send** the whole object | `b.save_verified_into(out)` | 4 |
+| Send data that came from a client, or state with nested containers | `b.save_compact_into(out)`; for an archive add `XCompactOptions{.slack_div = 0}`, the smallest wire | 4 |
+| Send again to a peer that has the last version | `b.save_delta_into(out, baseline)`, one `XDeltaBaseline` per stream | 4.3 |
+| Send at once from the buffer's own memory, when the copy shows in a profile | `b.borrow_wire(scratch)`; do not change `b` until the send is over | 4.6 |
+| **Receive** a request from a client, read only | `XReceiver<XLink::from_client> up(limit);` `up.view<Order>(wire)`; the client sends with `save_verified_into(out, XSaveOptions{XWireEmission::dense})` | 4 |
+| Receive an object you keep and change | `rx.reload(held, wire)`, into the same `held` each time | 4 |
+| Receive changes | `rx.apply_delta(held, delta, cursor)`; when it fails, ask for the whole object | 4.3 |
+| Let the socket write into the buffer | `rx.prepare(held, size)`, `recv`, `rx.commit(held, size)` | 4.7 |
+| Load one file | `XBuffer<World>::load(bytes, limit)` | 4 |
+
+`rx` is `XReceiver<XLink::from_server>` in a client and `XReceiver<XLink::server_peer>` between
+servers. Use `plain_root()` only on a buffer created with `XStorage::Pinned`.
 
 ## 2. Defining types
 
@@ -45,11 +68,11 @@ XBUFFER_REGISTER_SCHEMA_NAME(Profile, "example.Profile")
   and C++26 builds check it entry by entry against reflection, so the same source compiles in both
   builds with identical wire bytes, and every field gets an accessor of the same name (section 3.5).
   Code compiled only as C++26 may omit it; layout and schema identity then come from P2996 reflection.
-- Members may only be scalars, enums, fixed-size arrays, library containers (`XString`, `XVector`,
-  `XSet`, `XMap`), optional values (`XOptional`, section 2.4), one-of values (`XVariant`, section
-  2.5) and structs that recursively satisfy these rules. Raw pointers,
-  references, `union`, polymorphic types, `std::string`/`std::vector` and the like are rejected at
-  compile time.
+- Members may only be scalars, enums, library containers (`XString`, `XVector`, `XSet`, `XMap`),
+  optional values (`XOptional`, section 2.4), one-of values (`XVariant`, section 2.5), structs that
+  recursively satisfy these rules, and fixed-size arrays of any of these (`std::array<XString, 4>`,
+  `std::array<Unit, 8>`; C arrays too). Raw pointers, references, `union`, polymorphic types,
+  `std::string`/`std::vector` and the like are rejected at compile time.
 - Register a unique and stable name for each root type with `XBUFFER_REGISTER_SCHEMA_NAME`.
 
 ### 2.1 Field lists: `XBUFFER_RECORD`
@@ -181,7 +204,8 @@ u.stat.emplace().mp = 5;           // present, Stat{0, 5}
 u.nick = "a nickname longer than ten bytes";
 if (u.hp) total += *u.hp;
 const std::int32_t hp = u.hp.value_or(0);
-u.nick.reset();                    // absent; the string's block is freed
+if (u.nick == "bob" || u.hp == std::nullopt) { /* an absent optional equals only nullopt */ }
+u.nick.reset();                    // absent; the string's block is freed. Also: u.nick = std::nullopt
 ```
 
 - **Layout.** `alignof(T)` state bytes, then the `T`: `sizeof` is `alignof(T) + sizeof(T)`, the
@@ -195,18 +219,22 @@ u.nick.reset();                    // absent; the string's block is freed
   (use `std::array<E, N>`), references, const or volatile types and `XSpare` do not compile.
 - **Writes go through `emplace()`, `emplace(v)` or assignment (`opt = v`).** `*opt` and `opt->` are
   defined when absent (they read the `T{}`, and never throw), but writing through them does not change
-  the state: `u.hp.emplace() = 5`, not `*u.hp = 5`. `reset()` makes the value a new `T{}` (a string or
+  the state: `u.hp.emplace() = 5`, not `*u.hp = 5`. `u.hp.value()` is `*u.hp` that fails with
+  `out_of_range` when absent. `reset()` makes the value a new `T{}` (a string or
   container frees its block) and the optional absent; `emplace()` does the same and marks it present.
   `v` may be part of the old value. When a write of `v` fails, the state stays as it was; so does the
   value (inside `edit()`, a record is assigned member by member, up to the one that failed).
 - **Initialization.** The state is a library enum no value converts to, so `XOptional<int>{5}` and
   brace elision into a record (`Unit{1, 100}`) do not compile. Use `{}`, assignment, or
-  `XOptional<int>::of(5)`. `of` and `value_or` need a trivially copyable `T`.
+  `XOptional<int>::of(5)`. `of` needs a trivially copyable `T`; so does `value_or`, except that an
+  `XOptional<XString>` takes and returns a `std::string_view`.
 - **Proxies** (section 3.5): the field's proxy (`u.hp()`, `field<&Unit::hp>()`) has `has_value()`,
   `explicit operator bool` (which means `has_value()`, not "the proxy names an object"), `value()`
-  (the value's proxy; it never changes the state), `emplace()` and `emplace(v)` (they return the value's
-  proxy), `set(v)`, `= v` and `reset()`. A proxy that names nothing reads absent and records its writes
-  as misses, as other proxies do.
+  (the value's proxy; also `*p` and `p->`), `emplace()` and `emplace(v)`
+  (they return the value's proxy), `set(v)`, `= v`, `reset()` and `= std::nullopt`. The value's proxy
+  never changes the state: while the optional is absent it reads the `T{}`, and a write through it
+  changes nothing and records `out_of_range`. A proxy that names nothing reads absent and records its
+  writes as misses, as other proxies do.
 - **Schema evolution.** An `XOptional` of a type without containers can be taken from `XSpare`
   bytes: zero bytes are an absent optional ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md), section 3).
 
@@ -262,8 +290,9 @@ e.what.reset();                          // empty
 - **Initialization.** The bytes are the only member, so `XVariant<int, Mode>{7}` does not compile. Use
   `{}`, assignment or `emplace`.
 - **Proxies** (section 3.5): the field's proxy has `index()`, `empty()`, `holds<T>()`, `get<T>()` (the
-  alternative's proxy, or one that names nothing when T is not held, like a missing map key),
-  `emplace<T>(args...)` (returns the alternative's proxy) and `reset()`.
+  alternative's proxy; it checks on each access that T is held and names nothing while it is not),
+  `emplace<T>(args...)` (returns the alternative's proxy), `reset()` and `= proxy` (copies the whole
+  variant).
 - **Schema evolution.** Alternatives can be appended in a later version of a family, and an `XVariant`
   can be taken from `XSpare` bytes (zero bytes are empty); a pinned snapshot of a released version
   lists its alternatives and reserves ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md), sections 3 and 7).
@@ -275,7 +304,7 @@ The recommended pattern (also used by [HOW_IT_WORKS.md](HOW_IT_WORKS.md) and `ex
 ```cpp
 auto cap = maximum_capacity(32u << 20);   // hard limit
 auto buf = XBuffer<Profile>::create(4096, cap);
-auto p = buf.root();                    // proxy (XRef<Profile>): stays valid when the buffer moves (section 3.5)
+auto p = buf.root();                    // outside a scope: a proxy (XRef<Profile>)
 p.id() = 7;
 p.name() = "Alice";
 p.bio() = "a much longer biography text";
@@ -283,44 +312,68 @@ p.scores().push_back(90);
 p.tags().insert(3);
 p.stats().insert_or_assign("hp", 100);
 
-buf.edit([](Profile& r) {               // hot loop: plain references inside the pinned scope, as fast as a plain struct
-    std::vector<std::int32_t> v{1, 2, 3, 4};
-    r.scores.assign(v.begin(), v.end());   // contiguous and trivially copyable: one exact allocation
+buf.edit([](Profile& r) {               // inside a scope: plain references, as fast as a plain struct
+    for (std::int32_t& s : r.scores) s += 1;
+    r.scores.resize(100000);            // grows as it needs; r stays valid until the scope ends
 });
 if (!buf.ok()) { /* buf.error(): reason for the first failure; failures do not throw */ }
 ```
 
-`root()` returns a proxy (`XRef<T>`), not a plain reference (section 3.5); `edit(f)` and `read(f)`
-hand `f` plain references inside a pinned scope, and `plain_root()` is a plain reference for storage
-that never moves.
+**One rule for references.** Where the code stands decides, not the size of the buffer or where it is
+stored:
 
-- The default growth policy is `XGrowPolicy::Explicit`. An operation through a proxy (`root()`),
-  and the entry of `edit(f, expected_growth)`, make the room they need: the payload grows inside
-  its reservation, and a buffer on a movable slot (the default for `create(n)`, section 3.4) moves
-  to a larger slot, past `SLOT_MAX` to VM storage. Only `maximum_capacity` stops them
-  (`capacity_exceeded`, recorded in `ok()` / `error()`). Inside a pin scope (`edit()`, `read()`)
-  and through a plain reference from `plain_root()` an Explicit buffer does not grow: inside the
-  scope the operation has no effect and the buffer records the failure (`out_of_storage`); through
-  `plain_root()` it throws `XBadAlloc`. Choose `XGrowPolicy::Automatic` explicitly when operations
-  on plain references must grow the buffer (VM storage, which never moves). `maximum_capacity` is
-  always a hard limit.
-- One payload is at most 2 GiB - 8 bytes (offsets inside a payload are 32-bit). If
-  `maximum_capacity` exceeds it, creating the buffer fails immediately with `XBadAlloc`, error
-  code `capacity_exceeded`, and a message stating the limit. Split larger data across several
-  buffers.
-- Automatic growth usually doubles the logical length; after a reload (`XReceiver::reload`), within
-  the range used before, it grows by only 4 KiB at a time (re-exposed bytes must be zeroed, and
-  zeroing on demand is cheaper), and goes back to doubling past the previous high-water mark. The
-  logical length only affects `get_size()`, not the wire.
+- **Inside `edit(f)` or `read(f)`, use the plain references `f` gets.** No byte of the payload moves
+  while the scope runs, so they, and pointers and iterators taken from them, stay valid until it
+  ends. Only the containers' own rules apply, the same as for `std::vector` (section 3.2): growing a
+  vector invalidates the references to its elements. Do not keep any of them past the scope.
+- **Outside a scope, use the proxies `root()` gives.** They work at any time and follow the buffer
+  when it moves (section 3.5).
+
+**Growth is automatic in both places.** Nothing has to be sized in advance: not the buffer, not the
+room a scope will need, not the bytes of a string. An operation fails when the content would pass
+`maximum_capacity` (`capacity_exceeded`) or the system has no memory (`out_of_storage`). It then has
+no effect, and the buffer records the first failure, so one look at `ok()` after a batch is enough.
+The few cases with other rules, such as an address that must never change, are listed in section 3.4.
+
+### Growing strings and nested records
+
+For a `World` with an `XVector<Unit> units` and an `XString name` on each unit, write the values:
+
+```cpp
+auto world = XBuffer<World>::create();
+auto units = world.root().units();
+for (std::string_view name : names) {
+    auto unit = units.emplace_back();
+    if (!world.ok() || !unit.name().assign(name)) break;
+}
+if (!world.ok()) { /* inspect world.error() before publishing */ }
+```
+
+Earlier writes survive a later failure. Use `world.transact(...)` (section 3.7) when the whole batch
+must succeed or roll back. When the item count is known, `units.reserve(count)` saves element moves;
+it is a matter of speed only.
+
+Containers double, and take less near `maximum_capacity`. When a proxy write still does not fit, the
+library lays the content out once more, without free blocks and spare capacity (section 3.4). The write
+fails with `capacity_exceeded` only when the content itself does not fit. A scope, a delta replica and a
+buffer created with `XStorage::Pinned` do without that step: there, blocks freed by growth can stay
+unused.
+
+What growth costs in instructions and bytes is measured in `bench/varlen` of the repository
+(`README.md`, `VM_GROWTH.md` and `LIMIT.md`).
+
+### Limits and container rules
+
+- One payload is at most 2 GiB - 8 bytes; split larger data across several buffers. All limits are in
+  section 5.1.
+- `get_size()` is the logical length, which growth extends in steps ahead of the content; it is not
+  the size of the message.
 - Container headers must live inside their arena. Pass native values such as `std::string_view`
   or `std::string` to insert functions; do not build arena-bound `XString` temporaries on the stack.
 - Growth, insertion and erasure move elements under the same rules as `std::vector`; `XSet` and
   `XMap` are sorted flat arrays with the same rules as `std::flat_set` and `std::flat_map`,
-  **not like `std::set` and `std::map`**. Per-operation rules are in section 3.2. Automatic growth
-  and container operations on plain references (`plain_root()`, inside `edit()`) do not move the
-  arena. On a movable slot, a container operation through a proxy that needs more room than the
-  slot has, the entry of `edit()` and `grow()` may move it (section 3.4).
-- Declare record types used as `XVector` elements ordinary (section 3.1); otherwise middle
+  **not like `std::set` and `std::map`**. Per-operation rules are in section 3.2.
+- List record types used as `XVector` elements with `XBUFFER_RECORD` (section 3.1); otherwise middle
   insert/erase and growth move elements one by one.
 - What you can and cannot change (schema, writers, ownership) is in section 3.3.
 - `XBuffer<T>` is the one buffer class: `create`, `root()`, `edit` / `read`, `plain_root()`,
@@ -330,43 +383,115 @@ that never moves.
 ### 3.1 Erase and insert performance
 
 Erasing or inserting in the middle of an `XVector` shifts all following elements, so erasing one by
-one in a loop is O(n·k).
-
-- For bulk erasure use `stable_erase_if`: one pass, original order kept, each kept element moved at
-  most once.
-- When elements are record types with `XString`/`XVector`/`XMap` members, declare those record
-  types (and the record types they use as members) with `XBUFFER_ORDINARY_RECORDS`. `XBUFFER_RECORD`
-  already declares this; use the macro only for records without a field list. The declaration enables a
-  faster path: middle `erase`/`insert`, append growth and `reserve` move the whole element range
-  with one memmove/memcpy and only rebuild the inline container headers; `stable_erase_if` becomes
-  available too. The declaration is a promise about the **source**: the record has only ordinary
-  non-static members, no bases, `union`, bit-fields or `[[no_unique_address]]`, and members do not
-  overlap.
+one in a loop is O(n·k). For bulk erasure use `stable_erase_if`: one pass, original order kept, each
+kept element moved at most once.
 
 ```cpp
 struct Troop { std::int32_t type{}; std::int32_t count{}; };
-struct March {
-    std::int64_t id{};
-    std::int32_t eta{};
-    XVector<Troop> troops;
-};
+struct March { std::int64_t id{}; std::int32_t eta{}; XVector<Troop> troops; };
+XBUFFER_RECORD(Troop, type, count)
+XBUFFER_RECORD(March, id, eta, troops)
 
-// Global scope, after the type definitions and before first use in a container.
-XBUFFER_ORDINARY_RECORDS(Troop, March)
-
-marches.stable_erase_if([](const March& m) { return m.eta <= 0; });
+marches.stable_erase_if([](const March& m) { return m.eta <= 0; });   // marches: XVector<March>&, inside edit()
 ```
 
-- The macro checks each type at compile time: it must be a class (not a `union`), with no bases or
-  bit-fields, and the members' `[offset, offset + sizeof)` ranges must be pairwise disjoint.
-  `[[no_unique_address]]` members that share storage are detected; members that "could overlap but
-  do not this time" cannot be, so the declaration remains a promise about the source, and a wrong
-  declaration is undefined behavior. The library never assumes it without a declaration.
-- The macro expands to two specializations, `wire_record_layout<T>::ordinary_members = true` and
-  `StableEraseOrdinaryMembers<T>`; writing them by hand has the same effect but no checks.
-- Without the declaration, behavior and results are identical; only the slower element-by-element
-  path is taken, and `stable_erase_if` is unavailable (compile error). Both paths produce the same
-  wire bytes.
+- `stable_erase_if` needs an element record that is declared ordinary, and so do `sort` and `swap` when
+  the record owns strings or containers. The declaration also makes middle `erase` and `insert`, growth
+  and `reserve` move the whole range with one `memmove` instead of one move per element.
+- `XBUFFER_RECORD` declares it (section 2.1). A C++26 record without a field list is declared with
+  `XBUFFER_ORDINARY_RECORDS(Troop, March)`, at global scope after the definitions. Using both macros on
+  one record does not compile.
+- The declaration is a promise about the source: only ordinary non-static members, no bases, `union`,
+  bit-fields or `[[no_unique_address]]`. The macros check what the compiler can see; a wrong declaration
+  is undefined behavior.
+- The results and the wire bytes are the same with and without it.
+
+### Whole ranges, and the calls known from the standard containers
+
+On plain references the containers take whole ranges and have the usual names:
+
+```cpp
+buf.edit([&](World& w) {
+    w.scores = std::vector<int>{3, 1, 2};                           // any range, also {3, 1, 2}
+    w.scores.insert(w.scores.begin() + 1, more.begin(), more.end());
+    w.lines.append_range(names);                                    // std::vector<std::string> into XVector<XString>
+    w.scores.erase(w.scores.begin(), w.scores.begin() + 2);
+    erase_if(w.units, [](const Unit& u) { return u.hp <= 0; });     // found by argument lookup; returns the count
+    w.ids = {7, 7, 3};                                              // XSet and XMap: any order, the first of equal keys stays
+    w.stats = std::map<std::string, int>{{"hp", 1}, {"mp", 2}};
+    w.stats.insert({{"xp", 3}});                                    // keys that are there keep their values
+    w.stats.at("hp") += 1;                                          // out_of_range when the key is missing
+    w.stats.erase(w.stats.lower_bound("m"), w.stats.end());
+});
+```
+
+- `XVector`: `= range`, `assign(range)`, `insert(pos, first, last)`, `insert(pos, {…})`,
+  `append_range(range)`, `erase(first, last)`, `at(i)`. `XSet` and `XMap`: `= range`,
+  `insert(first, last)`, `insert({…})`, `count(key)`, `lower_bound(key)`, `erase(pos)`,
+  `erase(first, last)`; `XMap` also `at(key)` and `insert({key, value})` of one entry. The elements of
+  the range are converted one by one, so nested ranges work too: a `std::vector<std::vector<int>>`
+  fills an `XVector<XVector<int>>`.
+- Each `=`, `assign`, `append_range` and `XVector::insert` asks for one block of the final size before
+  anything old is given up. The range may be the container itself or a part of it, and a failure
+  leaves the container as it was. `insert` of a range into an `XSet` or `XMap` adds one value after the
+  other: those before a failure stay, and into the middle of a large one it costs O(n) for each, so
+  give a large input to `=`.
+- A range `insert` and `erase` move the elements behind them once, whatever the number of elements.
+- An insertion into an `XMap` converts a key of another arithmetic type to `K` first, as `std::map`
+  does, and so do lookups by a floating-point key (`map[0.1]`, then `find(0.1)` in an `XMap<float, V>`).
+  Lookups by an integer key compare the number as it is: `find(1LL << 32)` finds nothing in an
+  `XMap<int, V>`, and neither does `find(-1)` in an `XMap<std::uint32_t, V>` after `map[-1]`, which
+  stored 4294967295. Use the key's own type.
+
+### Sorting and swapping elements
+
+```cpp
+buf.edit([](World& w) {
+    w.units.sort({}, &Unit::hp);                                    // by a member
+    w.units.sort([](const Unit& a, const Unit& b) { return b.name < a.name; });
+    w.units.swap(0, 3);                                             // by position
+    w.units.reverse();
+    w.units.rotate(2);                                              // element 2 becomes the first
+    xbuffer::swap(w.units[0].items, w.units[1].items);              // two strings, containers or records of one buffer
+});
+```
+
+- The elements' bytes change places and what they own stays where it is, so nothing is allocated in
+  the buffer. `sort` is stable, and a comparison that throws leaves the order unchanged. While it
+  runs it uses up to 6 bytes of ordinary memory per element.
+- An element type that owns strings or containers must be listed with `XBUFFER_RECORD` (or
+  `XBUFFER_ORDINARY_RECORDS`), as for `stable_erase_if`.
+- `std::sort`, `std::swap`, `std::reverse` and `std::rotate` do not compile on such elements; the next
+  section says why.
+
+### Strings and containers stay in their buffer
+
+`XString`, `XVector`, `XSet`, `XMap` and `XHashMap` keep their content in the buffer around them. A local
+variable, a by-value parameter or an element of a `std::vector` has no buffer around it, so since 2.3.0
+these types, and every record with one of them, have no copy or move constructor. Code that takes one
+out does not compile; before 2.3.0 it compiled, worked for strings of up to 10 bytes and empty
+containers, and failed at run time for anything longer. Write instead:
+
+| Does not compile | Write |
+| --- | --- |
+| `Unit u = w.units[0];` | `const Unit& u = w.units[0];`, or `w.units.push_back(w.units[0])` for a second one in the buffer |
+| `for (auto u : w.units)`, `for (auto [k, v] : w.stats)` | `for (auto& u : w.units)`, `for (auto& [k, v] : w.stats)` |
+| `int cost(Unit u)` | `int cost(const Unit& u)` |
+| `Unit make() { Unit u; …; return u; }` | `void fill(Unit& u)`, called as `fill(w.units.emplace_back())` |
+| `XString s = u.name;` | `std::string s = u.name;`, or `std::string_view s = u.name;` inside the scope |
+| `std::vector<Unit>`, `std::optional<Unit>` to keep some for later | Their positions or ids, a struct of your own with `std::string` and `std::vector` members, or another buffer: `other.edit([&](World& o) { o.units.push_back(w.units[0]); })` |
+| `std::sort`, `std::swap`, `std::reverse`, `std::rotate` on such records | `sort`, `swap(i, j)`, `reverse`, `rotate` of `XVector`, `xbuffer::swap(a, b)` |
+| `std::shuffle`, `std::partition`, `std::nth_element` | A loop with `swap(i, j)`, or `sort` |
+| `std::ranges::remove_if`, `std::ranges::unique` | `erase_if(w.units, pred)`, `std::remove_if`, `std::unique` |
+| Move an element out, erase it, put it back | `rotate` or `swap(i, j)` |
+
+- GCC and Clang quote the deleted constructor, and the comment beside it says what to write. The
+  algorithms that swap (`std::swap`, `std::reverse`, `std::shuffle`, `std::partition`) report only
+  "no matching function for call to 'swap'", and `std::ranges::sort` and `std::optional` that nothing
+  matches. MSVC reports C2280, "attempting to reference a deleted function".
+- Assignment, `push_back(record)`, references, and records of plain members only are as before.
+- A record declared as a local variable still compiles, but it cannot own a block: the first string
+  longer than 10 bytes or container element put into it fails with `invalid_state`.
 
 ### 3.2 When references and iterators are invalidated
 
@@ -386,27 +511,24 @@ child data of other containers never move.
 | Operation | References, pointers, iterators to this container's elements | Compare |
 | --- | --- | --- |
 | `push_back`, `emplace_back` | All valid without growth; all invalidated on growth | Same as `std::vector` |
-| `insert(pos, …)` | `pos` and later invalidated; all on growth | Same as `std::vector` |
-| `erase(pos)`, `pop_back()` | The erased element and later invalidated | Same as `std::vector` |
+| `insert(pos, …)`, `append_range` | `pos` (the old end) and later invalidated; all on growth | Same as `std::vector` |
+| `erase(pos)`, `erase(first, last)`, `pop_back()` | The first erased element and later invalidated | Same as `std::vector` |
 | `stable_erase_if(pred)` | From the first erased position on | Same as `std::erase_if` |
+| `sort`, `swap(i, j)`, `reverse`, `rotate` | All valid as positions; they name the element that is there now | Same as `std::sort`, `std::swap` |
 | `reserve(n)`, `resize(n)` beyond capacity | All invalidated | Same as `std::vector` |
 | `resize(n)` within capacity | Shrinking invalidates element n and later; growing keeps all valid | Same as `std::vector` |
-| `clear()`, `assign(…)` | All invalidated | Same as `std::vector`; `clear()` keeps capacity. The old elements' bytes stay in the slack by default; `XBUFFER_SCRUB_ERASED=1` zeroes them (DEPLOYMENT section 4.1) |
+| `clear()`, `assign(…)`, `= range` | All invalidated | Same as `std::vector`; `clear()` keeps capacity. The old elements' bytes stay in the slack by default; `XBUFFER_SCRUB_ERASED=1` zeroes them (DEPLOYMENT section 4.1) |
 | `XString` assignment, `clear()`, `reserve()` | Previously obtained `view()`, `data()`, `c_str()` invalidated | Same as `std::string` |
 | `XSet` `insert`, `emplace`; `XMap` `try_emplace`, `emplace`, and `insert_or_assign` / `operator[]` inserting a new key | Insert position and later invalidated; all on growth | Same as `std::flat_set`, `std::flat_map`; **unlike `std::set`, `std::map`** (where inserts do not affect other elements) |
 | `XMap` `insert_or_assign` on an existing key | Other elements unaffected | Same as std |
-| `XSet`, `XMap` `erase(key)` | The erased element and later invalidated | Same as `std::flat_map`; unlike `std::map` |
+| `XSet`, `XMap` `erase(key)`, `erase(pos)`, `erase(first, last)` | The first erased element and later invalidated | Same as `std::flat_map`; unlike `std::map` |
 | Reading or changing existing element values (container length unchanged) | All valid | Same as std |
 | Move assignment within one buffer, `a = std::move(b)` | `b`'s elements do not move; they now belong to `a`, and `b` becomes empty; `a`'s old elements are invalidated. Across buffers it is a copy and `b` is unchanged | Same as `std::vector` move assignment |
 
-- Growth can sometimes happen in place (when the container's block is at the end of the region),
-  and then addresses do not change. That is not promised; write code as if "growth invalidates
-  everything".
-- When an element moves, the child data it owns usually stays put: the container header is rebuilt
-  at the new position and still points at the original block. This is also an implementation detail,
-  like small-string optimization in `std::vector<std::string>`; do not rely on it.
+- Write code as if every growth invalidated everything, also where an address happened to stay the same.
 - `XSet`/`XMap` lookups are O(log n) and inserts and erases O(n); compare them with
-  `std::flat_set`/`std::flat_map`, not the node-based `std::set`/`std::map`.
+  `std::flat_set`/`std::flat_map`, not the node-based `std::set`/`std::map`. For a large map that changes
+  often there is `XHashMap` (section 3.8, experimental).
 - To build an `XSet`/`XMap` from input that is already sorted by key with no duplicates (a
   `std::map`, a sorted `std::vector`, a range or iterator pair), call `assign_sorted(range)`: it
   replaces the content with one exact-size block and no lookups, and a contiguous range of the
@@ -424,24 +546,20 @@ the buffer as the destination, a key delta, a `prepare()`) they are stale: take 
 | Operation | Root and region address | References, spans, iterators into the payload | Epoch |
 | --- | --- | --- | --- |
 | Automatic growth triggered by container operations; explicit `grow()` within current storage | Unchanged (extends within the reservation or slot) | Invalidated only per the table above | Unchanged |
-| On a movable slot (section 3.4): a proxy operation or an `edit()` entry that needs more room than the slot has; explicit `grow()` past the slot | Changes: moves to new storage | All invalidated; proxies re-resolve | +1 |
-| `save_verified`, `save_verified_into`, `save_compact` | Unchanged (only shrinks the logical length) | Valid | Unchanged |
+| On a movable slot (section 3.4): a proxy operation that needs more room than the slot has; the end of an `edit()` that grew past the slot; `edit(f, expected_growth)` for more than the slot has; explicit `grow()` past the slot | Changes: moves to new storage | All invalidated; proxies re-resolve | +1 |
+| `save_verified`, `save_verified_into`, `save_compact` | Unchanged (only shrinks the logical length); on a movable slot a send can now and then move the content (section 3.4) | Valid, unless it moved | Unchanged; +1 when it moved |
 | `XReceiver::reload`, `XReceiver::prepare` (section 4.7), `reset()` | Unchanged (mapping reused); a movable slot that cannot hold the new content switches storage (section 3.4) | All invalidated; proxies are stale (take `root()` again) | +1 |
 | `XReceiver::commit` | Unchanged | The span `prepare()` gave is invalid | +1 |
-| `relayout()` (section 4.4) | Unchanged (rewritten in place) | All invalidated; proxies (`XRef`, nested ones too) stay valid and re-resolve | +1 (unchanged when nothing is shed or the call is refused) |
+| `relayout()` (section 4.4), and the one the library makes when the storage would get longer or pass the maximum (section 3.4) | Unchanged (rewritten in place); a movable slot it leaves under a quarter full is exchanged for a smaller one | All invalidated; proxies (`XRef`, nested ones too) stay valid and re-resolve | +1 (unchanged when nothing is shed or the call is refused) |
 | `src.clone_into(dst)` | dst unchanged (mapping reused); a movable-slot dst that cannot hold it switches storage (section 3.4) | Everything previously in dst invalidated, dst's proxies are stale (take `root()` again); `src` unaffected | dst +1 (unchanged when a self-copy is rejected) |
-| `clone()` | The result is a new buffer with the same storage kind as the source (movable slot or address-stable) | Source unaffected | New buffer starts at 0 |
+| `clone()` | The result is a new buffer with the source's limit, growth policy, pool and `XStorage::Pinned`; its storage is chosen as at creation (section 3.4) | Source unaffected | New buffer starts at 0 |
 | `XBuffer<T>::load`, `XReceiver::load` | The result is a new buffer | Other buffers unaffected | New buffer starts at 0 |
 | `XBuffer<T>` move construction, move assignment, `swap` | Unchanged; storage moves with the object | Still valid, but now belong to the other object | Both +1 |
 | Destruction | Released | All invalidated | n/a |
 
-- A proxy compares the version on every access and re-resolves only when it changed. When
-  handling several events from one packet, **pin once per packet**: one `edit()` scope around the
-  packet, with plain references inside it, instead of a proxy access per event (no operations that
-  move or reload the buffer inside the scope).
-- The payload contains no absolute addresses, so between any two operations the region's bytes can
-  be copied elsewhere as a whole and used there (that is what save and load do); but the copy is a
-  new buffer and references at the old address do not point into it.
+When handling several events from one packet, **pin once per packet**: one `edit()` scope around the
+packet, with plain references inside it, instead of a proxy access per event. Do not reload the buffer
+in the scope.
 
 ### 3.3 What you can and cannot change
 
@@ -455,8 +573,8 @@ Three things you cannot do; they are limits of this kind of data structure:
    wires rejected (section 7). Update the type definition on both ends together.
 2. **One buffer is used by one thread at a time.** The library does not lock, and reading also
    updates the buffer's own bookkeeping, so all use of one buffer, reads included, happens on one
-   thread at a time (section 3.6). Several processes reading and writing one buffer through shared
-   memory at the same time is not supported.
+   thread at a time (section 3.6, which also says how several threads can read one). Several
+   processes reading and writing one buffer through shared memory at the same time is not supported.
 3. **Ownership is a tree.** Each block belongs to exactly one container header: two containers
    cannot share child data, objects cannot reference each other, and there are no cycles. Raw
    pointers and references are rejected at compile time (section 2); to express a graph, store
@@ -467,67 +585,85 @@ Three things you cannot do; they are limits of this kind of data structure:
 
 ### 3.4 Storage: VM, pinned slot, movable slot
 
-When a buffer is created (`create`, `load`, a receiver's `load`) the storage is chosen from the
-parameters (the low-level `storage_kind()`, section 11, reports it):
+**You can write correct code without this section.** Plain references inside `edit()` and `read()`,
+proxies outside, and automatic growth hold for a buffer of any size on any storage. This section has
+the cases with other rules, and says where a buffer lives and when its content moves.
+
+**Cases with other rules**
+
+- **An address that must never change**: a plain reference kept outside a scope, a pointer handed to
+  other code. Create or load the buffer with `with_storage(XStorage::Pinned)`; a small limit does not
+  give a fixed address, and `address_stable()` tells which buffers have one. The library never lays such
+  a buffer (or its `clone()`) out again, so an operation that finds no room records
+  `capacity_exceeded`: call `relayout()` yourself, take the references again and retry.
+- **`plain_root()` outside a scope.** Operations on it never move the payload: they grow it up to the
+  end of its storage and then throw `XBadAlloc`. The reference itself dangles after the next move, so
+  use it on `Pinned` storage only.
+- **`borrowed` from a scope that grew very far.** One scope can take a buffer to about 1 GiB (32 MiB on
+  iOS, 16 MiB on 32-bit hosts), less when many scopes grow at the same moment
+  ([DEPLOYMENT.md section 5.1](DEPLOYMENT.md#51-where-buffers-live-and-when-they-move)). Past that the
+  operation has no effect and the buffer records `borrowed`; the end of the scope makes the room, so the
+  same scope works when it is run again (after `clear_error()`). `edit(f, expected_growth)` avoids this:
+  it makes the room before the scope opens. A root type that contains itself (a tree of nodes, for local
+  use only) records `borrowed` in the same way as soon as a scope needs more than its slot.
+- **Replacing the content inside a scope** (a reload, a key delta, `clone_into` with this buffer as
+  the destination) works as long as the storage the scope started with holds the new content;
+  otherwise the call is refused with `borrowed` and nothing changes.
+- **The image inside a scope**: take it with `save*` or `clone()`, never by copying `get_size()` bytes from
+  the address of the root. A buffer that grew past its slot lies in more than one piece until the scope
+  ends.
+- **Growth policies other than the default.** `maximum_capacity(bytes).with_growth(...)`:
+  `XGrowPolicy::Explicit` never grows the payload under plain references (inside a scope the buffer
+  records `out_of_storage` when the current size is used up); it is for programs that must see every
+  growth. `XGrowPolicy::Automatic` takes storage of the whole limit at once, so its address is fixed
+  (its content can still be laid out again, below). `relocating(maximum)` starts in a reservation of
+  64 KiB to 1 MiB, by the first content (`with_reserve(bytes)` chooses it), and moves to a larger one
+  when that is used up; a scope does not grow past the reservation (`borrowed`, and the same scope works
+  when it is run again).
+- **Host callbacks.** Do not call `grow()` from a host callback of the same buffer (`new_handler`,
+  the predicate of `stable_erase_if`).
+
+**Where a buffer lives.** The storage is chosen when the buffer is created (`create`, `load`, a
+receiver's `load`):
 
 | Storage | Chosen when | Address |
 | --- | --- | --- |
-| VM (`XStorageKind::Vm`) | With an `XBufferPool`; `with_storage(XStorage::Pinned)`; Automatic with a limit above `SLOT_MAX`; initial size above `SLOT_MAX` | Fixed for the whole lifetime |
-| Pinned slot (`PinnedSlot`) | Limit not above `SLOT_MAX` (any growth policy) | Fixed for the whole lifetime |
-| Movable slot (`MovableSlot`) | Everything else: Explicit growth (the default), a larger limit, an initial size that fits a slot | Changes at the points below |
+| VM | With an `XBufferPool`; `with_storage(XStorage::Pinned)`; Automatic with a limit above `SLOT_MAX`; initial size above `SLOT_MAX` | Fixed for the whole lifetime |
+| Pinned slot | Automatic or Explicit with a limit of at most `SLOT_MAX`: one slot of the whole limit | Fixed for the whole lifetime |
+| Movable slot | Everything else, the default: the smallest slot that holds the initial size or the loaded content, whatever the limit | Changes, see below |
 
-- `SLOT_MAX` defaults to 256 KiB − 64 B and can be changed at compile time with
-  `XBUFFER_SLOT_MAX_BYTES` (a power of two; 0 disables slots). Slots come from a slab inside the
-  library, in power-of-two classes, so small messages no longer reserve a range of virtual address
-  space per buffer; creating and destroying a slot takes no system call.
-- A movable slot moves at these points, each time to a larger slot (about twice the size; past
-  `SLOT_MAX` it moves to VM and is address-stable from then on):
-  - a container operation through a proxy (`root()`, field accessors) that needs more room than the
-    slot has. A default `create(4096)` buffer that receives 20,000 `int64` `push_back` calls through
-    a proxy moves 6 times and ends in VM storage;
-  - the entry of `edit(f, expected_growth)` when `expected_growth` bytes do not fit, and the entry of
-    `edit(f)` when more than half of the slot is used (the scope cannot move, so it makes room
-    first);
-  - `grow()` past the current slot;
-  - a send (`save_verified`, `save_delta`, their `_into` and `try_` forms) after a free that could not
-    be recorded: a small block freed when the free directory had no room. The send recomputes the
-    free blocks and first makes room for the directory, as a proxy's growth would.
+`SLOT_MAX` is 256 KiB − 64 B (compile time: `XBUFFER_SLOT_MAX_BYTES`, a power of two; 0 disables slots).
+A limit costs no memory: a default buffer with 1 KB of content sits in a 1 or 2 KiB slot whether its
+limit is 8 KiB or 64 MiB.
 
-  A reload (`XReceiver::reload`) also switches storage first when the incoming content does not fit
-  (without copying the old content); `set_growth_policy(XGrowPolicy::Automatic)` first moves to VM,
-  because automatic growth happens inside container operations, where moving is impossible.
-- After a move, previously obtained plain references, element pointers and borrowed spans are all
-  invalid. Proxies (`root()`) re-resolve; or take `plain_root()` again. A plain reference kept
-  across a proxy operation or an `edit()` call on a movable slot can therefore dangle. When
-  `address_stable()` is true the buffer never moves; write `with_storage(XStorage::Pinned)` when you
-  need an address that never changes.
-- Automatic growth, container operations on plain references (`plain_root()`, inside `edit()`),
-  `read()`, `save*`, `shrink_to_fit` and `reset()` never move.
-- Do not call `grow()` from a host callback of the same buffer (`new_handler`, the predicate of
-  `stable_erase_if`).
-- Released slots stay in the process for the next buffer to reuse (zeroed before being exposed
-  again) and count toward resident memory like a pool; `trim_slot_storage()` drops the pages of
-  free slots and `slot_storage_stats()` reports usage (storage tuning, section 9). The pages of free
-  slots are kept up to `XBUFFER_SLOT_RETAIN_BYTES` (64 MiB by default) and discarded above it.
-- The slot free list, the host free list and the owner lookup each have a per-thread cache. When
-  GCC targets MinGW/Cygwin, TLS is emulated (emutls) and caches may be freed before destructors
-  run at thread exit, so on those targets the caches are off and everything uses the global
-  structures (`XBUFFER_THREAD_CACHES` defaults to 0 there and to 1 elsewhere; Clang targeting
-  MinGW uses native TLS and keeps the caches).
-- A default-constructed (or moved-from) `XBuffer<T>` has no storage and can go straight to
-  `XReceiver::reload`, or to a key delta in `XReceiver::apply_delta`: it gets its storage as the
-  receiver's `load` would, from the receiver's `MaximumCapacity` (limit, growth policy, pool,
-  storage kind), and a wire or key delta above that limit is refused with `capacity_exceeded`. From
-  then on the buffer has its own limit, which later reloads keep.
+**When the content moves.** Never while a scope runs. Proxies follow a move; plain references, element
+pointers and borrowed spans from before it are invalid.
+
+- A movable slot moves to a larger one, or to VM above `SLOT_MAX` where its address is fixed from then on,
+  when an operation outside a scope needs more room than it has (a write through a proxy, `grow()`, a
+  reload, now and then a send), and at the end of an `edit()` that outgrew it. `read()`,
+  `shrink_to_fit()` and `reset()` never move.
+- Freed blocks are reused but not joined. When a proxy operation, the end of a scope that grew or the
+  commit of a transaction that grew needs longer storage and at least half of the used bytes are free, or
+  when a proxy write would pass the maximum, the library lays the content out again, as `relayout()` does
+  (section 4.4), on every kind of storage. So an object of steady size stays at about two to three times
+  its content however long it is edited. Spare capacity does not count as free: your own `relayout()`
+  drops it. This never happens to a buffer with `XStorage::Pinned`, to a replica that applies deltas, or
+  to a root without a schema name.
+
+**Changing the limit (experimental, since 2.3.0).** `set_maximum_capacity(bytes)` makes `bytes` the
+buffer's limit, and moves the content now when its storage cannot reach that limit. It is refused
+(nothing changes) inside a scope, below the storage's current size, past the payload limit and for a
+pooled buffer. The library never raises a sender's limit by itself: when a proxy operation or a
+transaction fails with `capacity_exceeded`, the business code refuses the change, moves the content
+elsewhere, or raises the limit with this call and runs the change again. A receiver on a trusted link
+does raise the limit of its buffer when the sender's content outgrew it
+([DEPLOYMENT.md section 5.1](DEPLOYMENT.md#51-where-buffers-live-and-when-they-move)).
 
 ### 3.5 Buffers that move: proxies, field accessors, pinned scopes
 
-A buffer created with `relocating()` starts in a reservation sized from its first content: twice
-the initial size (or the loaded payload) rounded up to a power of two, from 64 KiB to 1 MiB
-(`relocating_first_reserve`; `with_reserve(bytes)` chooses it). It moves to a larger reservation
-when that is used up, so plain references can dangle. A default buffer on a movable slot moves in
-the same way through its proxies and at `edit()` entries (section 3.4). There are two safe ways to
-access either:
+A buffer can move between any two operations outside a scope, so there are two ways to its content:
+proxies, which follow it, and scopes, which hold it still.
 
 ```cpp
 struct Unit { std::uint32_t id; std::int32_t hp; XString name; XVector<std::int32_t> items; };
@@ -535,7 +671,7 @@ XBUFFER_RECORD(Unit, id, hp, name, items)
 struct View { std::uint64_t tick; XVector<Unit> units; };
 XBUFFER_RECORD(View, tick, units)
 
-auto world = XBuffer<View>::create(4096, relocating());
+auto world = XBuffer<View>::create();
 auto v = world.root();                     // XRef<View>
 auto u = v.units().emplace_back();         // XRef<Unit>; the buffer may move, u stays valid
 u.id() = 7;
@@ -544,10 +680,11 @@ u.name() = "unit-7";
 u.items().push_back(42);
 std::int32_t hp = u.hp();                  // read: converts to a value
 for (auto x : v.units()) total += x.hp();  // iterators are proxies too
-if (!world.ok()) { /* world.error(): reason for the first failure */ }
+if (!world.ok()) { /* world.error(), world.error_message(): the first failure (section 6) */ }
 
 world.edit([&](View& w) {                  // pinned scope: plain references, as fast as a plain struct
     for (Unit& x : w.units) x.hp -= dmg;
+    w.units.emplace_back().id = 8;         // growth is fine here too; w does not move
 });
 ```
 
@@ -558,44 +695,73 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
   after the buffer is destroyed or its content is replaced (`reset`, a reload, `clone_into` with this
   buffer as the destination, a key delta) it becomes stale: reads give value-initialized results and
   writes return false.
-  A write through a stale proxy of a buffer that still exists also records `stale` in that buffer,
-  which then refuses to send until `clear_error()`. Take `root()` again after the content is replaced.
-  `a = b` between proxies of scalars and strings copies the value. For records, containers, optionals,
-  variants and arrays it makes the proxy `a` name the object of `b` and copies nothing; on a temporary
-  (`u.items()[0] = u.items()[1]`) that would have no effect, so it does not compile. To copy, pass the
-  source to a write: `u.items().push_back(u.items()[1])`.
+  A write or a removal (`pop_back()`, `erase()`, `clear()`) through a stale proxy of a buffer that still
+  exists also records `stale` in that buffer, which then refuses to send until `clear_error()`. Take `root()` again after the content is replaced.
   The argument of a write may lie in the same buffer (a string, a key, a record).
+- **`=` writes data**, and `rebind()` makes a proxy name another object:
+
+  ```cpp
+  v.units()[0] = v.units()[1];                 // copies the record with its strings and containers
+  v.units()[0].items() = other.root().items(); // a container of another buffer
+  v.units()[0].pos() = Pos{1, 2};              // a whole record of plain values
+  if (!u.set(v.units()[1])) { /* error() */ }  // the same with a result
+  u.rebind(v.units()[1]);                      // now u names units()[1]; nothing is written
+  ```
+
+  A copy is complete or has no effect; a source that names nothing records `out_of_range`. On a named
+  proxy of anything but a scalar or a string, `u = v.units()[1]` keeps its meaning of 2.x, which is
+  `rebind`, and the compiler warns; 3.0 removes it. So does the implicit assignment of a struct that
+  holds such a proxy.
+- **Containers through proxies** take whole ranges and have `XVector`'s own operations (section 3, "Whole
+  ranges" and "Sorting"):
+
+  ```cpp
+  v.scores() = std::vector<int>{3, 1, 2};      // also {3, 1, 2}, and on XSet and XMap
+  v.units().sort({}, &Unit::hp);               // swap(i, j), reverse(), rotate(n), erase(first, last), append_range(r)
+  erase_if(v.units(), [](const Unit& u) { return u.hp <= 0; });
+  std::vector<int> copy = v.scores().copy();   // XString as std::string, map entries as std::pair
+  for (auto id : v.ids()) { /* XSet: read-only */ }
+  for (auto [key, value] : v.stats()) value += 1;   // XMap: key read-only
+  ```
+
+  Each write among these runs in a pin scope of its own (below). A function returns false, or 0 where it
+  counts, when nothing was done; `error()` has the reason.
+- **A proxy that names nothing** reads as an empty value. A write or a removal through it does nothing
+  and records why: `out_of_range` for an index past the end, for `find(key)` of a missing key (also when the key is
+  inserted later: like `end()`, take `find` again), for `get<A>()` while the variant does not hold
+  `A` and for the value of an absent `XOptional`; `no_root` for the root of a default-constructed or
+  moved-from buffer.
 - **Field accessors**: `XBUFFER_RECORD` / `XBUFFER_RECORD_DERIVED` generate a member function of the
   same name for each listed field that returns the field's proxy; when the bases also have field
   lists, derived records get accessors for the base fields too. When a field name equals one of
-  the proxy's own functions (`get`, `set`, `field`, `member`, `valid`, `error`) the proxy's function
-  wins; use `field<&T::m>()` for that field. Proxies of C array fields have `size()`, subscripts and
-  iterators; out of range gives an empty proxy. Accessors are ordinary member functions with no
+  the proxy's own functions (`get`, `set`, `rebind`, `field`, `member`, `valid`, `error`) the proxy's function
+  wins; use `field<&T::m>()` for that field. Proxies of `std::array` and C array fields have
+  `size()`, subscripts and iterators (`u.slots()[1].id() = 5`); out of range gives an empty proxy. Accessors are ordinary member functions with no
   reflection or exceptions, and work on MSVC and in no-exception builds.
 - **Failures do not throw or crash**: an allocating operation that cannot be done has no effect,
   returns false (or an empty proxy), and records the first error in the buffer (`error()`:
-  `capacity_exceeded`, `out_of_storage`, `borrowed`, `stale`, `out_of_range`, `invalid_argument`); later allocating
-  operations fail immediately and the buffer refuses to send until `clear_error()`.
+  `capacity_exceeded`, `out_of_storage`, `borrowed`, `stale`, `out_of_range`, `no_root`,
+  `invalid_argument`); later allocating operations fail immediately and the buffer refuses to send until
+  `clear_error()`. To make several operations take effect together or not at all, run them in
+  `transact()` (section 3.7, experimental).
 - **Pinned scope** `edit(f)` / `read(f)`: f gets plain references and runs as fast as a plain
-  struct. The buffer does not move inside the scope (operations that would need to move fail and
-  record `borrowed`; on an Explicit buffer, which does not grow inside the scope, they record
-  `out_of_storage`). `edit(f, expected_growth)` makes room for that many bytes before the scope
-  opens, on every kind of storage, because a buffer that may move cannot move inside the scope and an
-  Explicit buffer does not grow inside it: pass the most the batch can add. Making that room may
-  move the buffer, and so may `edit(f)` when more than half of a movable reservation is used:
-  take plain references inside the scope, not before it. Containers keep their own invalidation rules (table above, same as
+  struct. The buffer grows inside the scope and does not move while it runs; its end may move it.
+  So take plain references inside the scope, not before it, and do not keep them past
+  it. Containers keep their own invalidation rules (section 3.2, same as
   `std::vector`): after growth or erasure, earlier references must not be used, and reclaimed blocks
-  may be reused by another container right away. When compiled with `XBUFFER_PIN_QUARANTINE=1`
-  (the default with `XBUFFER_HARDENED=1`), reclaimed blocks are reused only after the scope ends, so
-  invalidated references still read the old content; in those builds the save, delta and clone calls
-  refuse inside any pin scope with `borrowed`: save, send and clone after the scope returns
-  (section 3.6). f must not return a pointer, reference, `string_view` or
-  `span` (checked at compile time). Use it on hot paths and to hand data to existing code that takes
-  `T&`.
-- `plain_root()` is an unprotected plain reference that dangles when the buffer moves. Use it only
-  on storage that never moves (pinned slot, VM, Pinned), or not at all. The default `create(n)`
-  buffer is on a movable slot: a `plain_root()` reference taken before a proxy operation or an
-  `edit()` call on it can dangle afterwards.
+  may be reused by another container right away. The f of `edit(f)` returns nothing; the f of `read(f)`
+  returns a value, but not a pointer, reference, `string_view` or `span` (both checked at compile time).
+  `edit()` returns false when an operation inside failed, and also when the buffer already had a
+  recorded failure (f does not run then). An `XException` or `std::bad_alloc` that leaves f is recorded
+  like a failed operation; any other exception passes through `edit()`, and what f wrote before it stays.
+  Use a scope on hot paths and to hand data to existing code that takes `T&`.
+  `edit(f, expected_growth)` is an optional hint for speed: it pays only when one scope outgrows the
+  buffer's storage. Leave it out for small changes.
+- **Hardened builds** (`XBUFFER_PIN_QUARANTINE=1`, part of `XBUFFER_HARDENED=1`): blocks freed in a scope
+  are reused only after it ends, so invalidated references still read the old content. Save, send and
+  clone after the scope returns (section 3.6).
+- **`plain_root()`** is an unprotected plain reference that dangles when the buffer moves. Use it only
+  on a buffer created or loaded with `with_storage(XStorage::Pinned)`, or not at all.
 
 ### 3.6 Threads: one thread per buffer
 
@@ -606,7 +772,8 @@ touch log.
 
 - One buffer, together with its proxies (`XRef`), delta baselines and `edit()` / `read()` scopes,
   is used by one thread at a time. Every call counts as use, reads included: `root()`,
-  `plain_root()`, `read()`, `edit()`, the `save_*` calls and `save_delta_into`.
+  `plain_root()`, `read()`, `edit()`, the `save_*` calls and `save_delta_into`. The exception is
+  reading through a const buffer, below.
 - Another thread can take a buffer over when the hand-over synchronizes (a mutex, a queue, a thread
   join); after that the first thread no longer uses it.
 - To send one state to many connections, save it once and share the bytes: `save_verified` and
@@ -619,46 +786,44 @@ touch log.
   behind them (slot storage, the owner lookup, the control-block pool) lock internally. One
   `XBufferPool` and one `XReceiver` can be shared by several threads, each loading into its own
   buffer.
-- With `XBUFFER_HARDENED=1` or `XBUFFER_PIN_QUARANTINE=1`, save, send and clone outside pin scopes.
-  Blocks freed inside a scope rejoin the free directory only when it ends, so an image, delta or clone
-  made inside one would not be exactly covered by live blocks and holes, and full-tier receivers would
-  reject it. These builds therefore refuse `save_verified`, `save_verified_into`, `save_delta`,
-  `save_delta_into` (both overloads), `clone`, `clone_into` and their `try_*` forms inside any
-  `edit()` or `read()` scope, whether or not a block was freed: the call throws `XException` with
-  `XErrc::borrowed` (without exceptions the fatal handler runs; the `try_*` forms return the
-  error), the buffer is not changed, no failure is recorded on it and an output string is left
-  empty. An exception that leaves `f` is recorded by `edit()` like any failure inside the scope
-  (section 3.5), so catch it
-  there or, better, save after the scope returns; a delta stream simply continues with the next
-  call. `save_compact` writes a new layout and works inside a scope. Default builds are not
-  affected.
-- In every build, save after the scope returns when you can. A buffer on a movable slot (the default
-  `create(n)`) that is full and has just freed a small block may need a few more bytes to describe its
-  free blocks. Outside a scope the save moves the buffer to get them; inside a `read()` scope the buffer
-  cannot move, so `save_verified`, `save_compact` and `save_delta` can fail there with
-  `capacity_exceeded` ("no room for the free directory"), however far the maximum is. The content is
-  intact, and the same save succeeds after the scope; inside it, save a `clone()`.
+- With `XBUFFER_HARDENED=1` or `XBUFFER_PIN_QUARANTINE=1`, save, send and clone outside pin scopes: inside
+  any `edit()` or `read()` these builds refuse the save, delta and clone calls with `borrowed` (without
+  exceptions the forms without `try_` call the fatal handler). The buffer is unchanged, nothing is recorded
+  and an output string is left empty. `save_compact` works inside a scope too.
 
-Several threads reading one buffer at the same time is not supported. To let several
-threads read one state that no longer changes, such as a configuration table, save it once with
-`XSaveOptions{XWireEmission::dense}` and let them share a view of the bytes: `rx.view<T>(wire)` gives
-an `XView<T>` (or an error), and reading through it writes nothing. The bytes start on an 8-byte
-boundary and stay in place, unchanged, while any thread uses the view; a memory-mapped file works too.
+**Several threads that read the same state.** Two ways, both while no thread changes the buffer:
 
-Two threads that make the first proxy of one buffer at the same time break this rule too, but
-since 2.2.0 they no longer leave a proxy on a released control block: the block is published with
-a compare-and-swap, so both threads get the same one. Overlapping scopes on one buffer are still
-not safe in any build.
+- Read it through a const buffer (since 2.3.0). `read(f)`, `plain_root()` and `has_root()` of a
+  `const XBuffer<T>&` write nothing in the buffer, so any number of threads may call them on one
+  buffer at the same time. As with a standard container, no thread may call anything else on that
+  buffer meanwhile, and the hand-over from the thread that wrote it synchronizes.
+
+  ```cpp
+  int price(const XBuffer<Config>& cfg, int id) {
+      return cfg.read([&](const Config& c) { return c.items[id].price; });
+  }
+  std::as_const(cfg).read(f);   // cfg is not const here: cfg.read(f) would be the other read()
+  ```
+
+  On a buffer that is not const, `cfg.read(f)` opens a pin scope, which counts in the buffer: two
+  threads must not do that at once. A const `read(f)` pins nothing, so `f` must not change the buffer
+  another way either (a `push_back` through a proxy could move what `f` is reading); no build but one
+  with `XBUFFER_USE_CHECK=1` reports it.
+- Save it once with `XSaveOptions{XWireEmission::dense}` and give every thread a view of the bytes,
+  which start on an 8-byte boundary: `XReceiver::view<T>(wire)` (section 4). The bytes stay in place,
+  unchanged, while any thread uses the view; a memory-mapped file works too.
 
 **Checking the rule in debug and test builds.** Define `XBUFFER_USE_CHECK=1` in every unit of a
 debug or test build. It checks this rule and the one for borrowed wires (section 4.6). While one
-thread runs an `edit()`, `read()` or `build()` scope, a proxy batch, a proxy write that allocates,
-`save_delta_into`, `apply_delta_verified` or `touch()` on a buffer, another thread that starts one
-of these on it, makes a proxy (`root()`, `ref()`), saves it (`save_verified`, `save_compact`,
-`borrow_wire`, `clone` and their `try_*` and `_into` forms), grows it, moves it or destroys it stops
-the program: the fatal handler runs with `XErrc::borrowed` and a message that names what the second
-thread did, then the process aborts. The same thread may nest these operations, and a buffer handed
-to another thread between them passes.
+thread runs an `edit()` or `read()` scope, `transact()`, a proxy batch, a proxy write that
+allocates, `save_delta_into`, a delta that is applied or `touch()` on a buffer, another thread that
+starts one of these on it, makes a proxy (`root()`, `ref()`), saves it (`save_verified`,
+`save_compact`, `borrow_wire`, `clone` and their `try_*` and `_into` forms), grows it, moves it or
+destroys it stops the program: the fatal handler runs with `XErrc::borrowed` and a message that names
+what the second thread did, then the process aborts. The same thread may nest these operations, and a
+buffer handed to another thread between them passes. `read(f)` through a const buffer runs beside
+others of its kind; while one runs, any other of these operations on another thread stops the program,
+and so does one that changes the buffer on the same thread.
 
 The check does not see everything. Proxy reads and writes that do not allocate, plain references
 from `root<T>()` or `plain_root()`, and two threads that use a buffer one after the other without
@@ -666,12 +831,157 @@ synchronizing the hand-over are not reported; run ThreadSanitizer for those. The
 member to every buffer, an atomic operation to each checked call and two passes over the content to
 each borrowed wire, so release builds leave it off.
 
-It is off by default in every build, `NDEBUG` or not. The member changes the buffer's layout, so
-`XBUFFER_USE_CHECK` is part of the configuration check (section 5) and units built with and
-without it do not link together. Tying it to `NDEBUG` would make every program that links a debug
-unit with a release unit fail to link; and without that refusal, a hold taken by code from one
-unit could be released by code from the other that never saw it, so the check would stop a
-correct program later. The repository's own tests turn it on in Debug.
+It is off by default in every build, `NDEBUG` or not. It changes the buffer's layout, so it is part of
+the configuration check (section 5): units built with and without it do not link together.
+
+### 3.7 Several changes as one: `transact()` (experimental)
+
+Since 2.3.0. It may change or go in any 2.x release (section 8).
+
+Proxies (`root()`) and `edit()` apply a change one operation at a time. If one operation fails
+halfway (the storage or the maximum runs out), the operations before it stay. `transact(f)` keeps
+every write `f` makes through proxies, or none of them.
+[`examples/transact.cpp`](../examples/transact.cpp) runs the cases below, with and without
+exceptions.
+
+```cpp
+XStatus st = player.transact([&](XRef<Player> p) {
+    if (p.gold().get() < price) return false;      // false rolls back
+    p.gold() -= price;
+    auto item = p.bag().emplace_back();            // may grow the buffer, or fail at the maximum
+    item.id() = id;
+    item.note().assign(note);
+    return true;                                   // or return nothing: f may return void
+});
+if (!st) {
+    // st.code(): aborted, capacity_exceeded, out_of_storage, ...; the player is as it was
+}
+```
+
+`f` runs once with the root's proxy. Before the first write to each 64-byte block of the image, the
+block is saved once. That covers proxy writes and the allocator's own blocks, so a rollback puts
+the image back byte for byte, holes included. A commit touches the written blocks, so a delta
+stream sends them without `touch()` calls; a rollback sends nothing. The storage may grow or move
+inside `f` as with any proxy write, and a relayout at the maximum works too (the rollback restores
+the image from before it). A commit after the storage grew may relayout the content (section 3.4).
+The storage does not grow for a `batch(f)` of your own: inside a transaction it has only what is there
+when it opens, so pass `expected_growth` when it adds much. Without it the write fails with `borrowed`
+and the transaction rolls back. The library's own writes of whole ranges (`= range`, `append_range`,
+`insert(range)`) make that room themselves, unless the range consists of records of the same buffer.
+
+**Results** (`XStatus`, `[[nodiscard]]`):
+
+| Code | Meaning | The buffer |
+| --- | --- | --- |
+| `ok` | `f` returned (or returned true) and no operation inside failed | The writes stay |
+| `aborted` | `f` returned false | As it was |
+| The failing operation's code (`capacity_exceeded`, `out_of_storage`, ...) | An operation inside `f` failed; the recorded failure is cleared | As it was |
+| An exception from `f` | Rethrown after the rollback | As it was |
+| The recorded failure's code, `borrowed`, `no_root`, `invalid_state`, `host_allocation_failed` | Refused before `f`: a recorded failure (`clear_error()` first), a pin scope open, no root, a replica that follows deltas or a transaction already open on this buffer, no memory for the undo log | Unchanged |
+| `invalid_state`, writes kept | `reset`, a reload, `clone_into`, or a move or swap of the buffer object inside `f` ended the transaction | The new content |
+
+**Inside `f`.** Write through proxies only: a plain reference taken from a proxy writes without
+saving, and a rollback would not undo it. On this buffer, these calls are refused with
+`invalid_state`, and the transaction rolls back:
+- `edit()`, `relayout()`, a delta (`save_delta*`) and a nested `transact()`;
+- `shrink_to_fit()`, `reclaim_tail_pages()`, `set_maximum_capacity()` and `set_growth_policy()`.
+  They change nothing; the storage must not shrink under the rollback.
+
+`f` should not do anything that cannot be undone, such as sending or logging, because the
+transaction can still roll back.
+
+A transaction on another buffer inside `f` has its own log. The two are not atomic together.
+Each thread keeps one undo log between transactions, released past 64 MiB.
+
+**Which path.** Each path fits a kind of change, and one program uses all three. Costs are for
+modifying an object and publishing its delta. W1 is two scalars; W2 adds a string and a push or
+pop; W3 is eight appends of a 40-byte item, then eight pops. Objects are 0.25 KiB to 1 MiB, and the
+ratios do not grow with the size.
+
+| Path | When the storage runs out | At the maximum | Cost | Use for |
+| --- | --- | --- | --- | --- |
+| `edit(f)` + `touch()` | The buffer grows inside `f` | An operation that does not fit fails (recorded); no relayout inside `f`; earlier ones stay | Baseline | Scalar changes and bulk changes that need not be whole |
+| Proxies (`root()`) | Each operation makes room (the buffer may move) | Relayout once; an operation whose content does not fit fails (recorded); earlier ones stay | W3: 1.5x to 1.6x the transaction on cloud Ir | One or two variable-length operations that need not be whole |
+| `transact(f)` | As proxies | The failing operation rolls back the whole change | 1.2x to 1.5x `edit()` + `touch()` on cloud Ir (W1 to W3), 1.2x to 1.5x hot on Apple M4 | Several changes that must take effect together |
+
+A buffer without an open transaction pays one test per write path: at most +0.8% Ir, and within
+noise on Apple M4.
+
+**Content over the maximum.** The maximum is a guard: the library never raises it by itself on the
+sender. When `transact` returns `capacity_exceeded`, the object is as it was, and business code
+picks an answer:
+1. Refuse: the bag is full, and the player keeps what they had.
+2. Overflow into another object. Two buffers are two transactions, so run the one that can fail
+   first (the mailbox grows), then the other's changes that cannot fail (the player's scalars).
+3. Raise this object's guard (an explicit choice) with `set_maximum_capacity(bytes)` outside `f`,
+   then run the change again.
+
+### 3.8 Large maps that change often: `XHashMap` (experimental)
+
+Since 2.3.0. It may change or go in any 2.x release (section 8).
+
+`XMap` keeps its entries sorted in one array, so an insert or erase moves the entries after it, and a
+delta sends them. `XHashMap<K, V>` (`xbuffer_hash_map.hpp`, which `xbuffer.hpp` does not include) adds
+an index: an insert or erase costs the same at any size, and a delta carries the entries that changed.
+
+```cpp
+#include "xbuffer.hpp"
+#include "xbuffer_hash_map.hpp"
+
+struct Unit { std::int32_t hp{}; XString name; };
+XBUFFER_RECORD(Unit, hp, name)
+struct Zone { std::uint64_t tick{}; XHashMap<std::uint32_t, Unit> units; };
+XBUFFER_RECORD(Zone, tick, units)
+
+auto zone = XBuffer<Zone>::create(4096);
+zone.root().units()[7u].hp() = 100;               // through proxies, as XMap
+zone.edit([](Zone& z) {
+    z.units.at(7u).hp -= 5;
+    z.units.try_emplace(8u);
+    for (auto it = z.units.begin(); it != z.units.end();)
+        it = it->second.hp <= 0 ? z.units.erase(it) : it + 1;
+});
+```
+
+| Use | For |
+| --- | --- |
+| `XHashMap` | About a thousand entries or more, entries added and removed all the time, no need for an order |
+| `XMap` | Key order or ranges (`lower_bound`), small maps, maps that are built once and read |
+
+10,000 entries of a record with a string, 50 erases, 50 inserts and 100 updates per batch: changing,
+sending and receiving is 6 times as fast as with `XMap` for full states and 12 times for deltas (cloud
+x86-64, GCC 13; compare the ratios only), and the delta has 6 KB instead of 270 KB.
+
+- **Keys** are integers, enums and `XString` (pass a `std::string_view`). `size`, `find`, `contains`,
+  `count`, `at`, `[]`, `try_emplace`, `insert_or_assign`, `erase` (a key or an iterator), `clear`,
+  `reserve` and iteration work as in `std::unordered_map`, except for what follows. There are no
+  buckets and no `lower_bound`. A proxy has `entry(i)` with `key()` and `value()` instead of iterators,
+  and no `get(key, fallback)`.
+- **Order.** Entries are iterated in the order of insertion, but an erase moves the last entry into the
+  hole. `erase(it)` returns the same position, where the entry not yet visited is now.
+- **References.** An insert that does not grow the map moves nothing (`reserve(n)` before a batch);
+  one that grows it invalidates every reference and iterator. An erase invalidates those to the
+  erased entry and to the last one. Do not change the key of an entry through an iterator.
+- **In the records of an `XVector`.** `sort`, `swap`, `reverse`, `rotate`, `erase_if` and `stable_erase_if`
+  do not compile for records that hold an `XHashMap`, nor does `xbuffer::swap` of two of them. To visit
+  them in an order, sort a `std::vector` of positions or pointers inside one `read()` or `edit()`; to erase
+  several, use `erase(std::remove_if(v.begin(), v.end(), pred), v.end())`. `push_back`, `insert`, `erase`
+  and assignment work as usual.
+- **Failures** leave the map as it was, with and without exceptions. Arguments may lie in the map. Only
+  an assignment of a whole map that fails may leave either content; every entry of it is found.
+- **Deltas with `touched_only`.** The map marks its own inserts, assignments and erases, inside `edit()`
+  too. What you write through a reference (`at(k).hp -= 5`) you mark with `touch()`, as everywhere.
+- **Keys from clients.** The hash function is fixed, since it is part of the wire. Whoever chooses the
+  keys can choose keys that collide, and then each lookup reads many slots, as in `std::unordered_map`
+  with a known hash. Do not let untrusted clients choose the keys of a large map; assign ids yourself.
+- **Content from an untrusted sender.** The full check (section 4) reads the index as plain numbers: it
+  does not find a wrong index or a key that is there twice. Neither reads or writes out of bounds, but a
+  wrong index hides entries. Call `rebuild()` on such a map before you use it: it makes the index again
+  from the entries and returns false when a key is there twice; drop that message.
+- **Size.** The index takes 5 to 11 bytes per entry. A full message of 10,000 entries is 7% larger than
+  with `XMap` for records with a string (17% after zstd) and 41% for 8-byte values (50%). The index does
+  not get shorter by erasing: after a map has shrunk for good, `rebuild()` makes it as short as it can
+  be (its block keeps its size until the next `save_compact()` or `relayout()`).
 
 ## 4. Saving and loading
 
@@ -683,76 +993,86 @@ std::int32_t id = in.root().id();                       // a proxy read gives a 
 in.read([](const Profile& r) { print(r.name.view()); });   // read plain members inside a pinned scope
 ```
 
-- A wire is the buffer's image: a 40-byte header, then the payload with its free blocks (a sparse
-  wire has an extent table after the header; see [WIRE_FORMAT.md](WIRE_FORMAT.md) section 3). By
-  default (`XWireEmission::automatic`) a buffer whose free blocks are at least 512 bytes and an
-  eighth of the image (after many edits) is sent as its compact wire (`save_compact`, below):
-  the same contents, laid out afresh, faster to send and receive than the churned image. Spare
-  capacity counts too: a vector that grew to at least 1 KiB of capacity and then shrank to a
-  quarter of it or less (`pop_back`, `erase`, `resize`, `clear`, `stable_erase_if`, a shorter
-  assign) is remembered by its buffer (up to 8 of them, on the host only), and its spare is
-  added to the free bytes for this choice. From 16 KiB of image the choice also reads the
-  containers held directly in the root object (its members and the records it holds by value,
-  not the containers inside container elements): `push_back` doubles capacity, so a freshly built
-  message can be up to half spare, and the spare beyond the slack the compact wire keeps (an
-  eighth of each vector plus one element) counts as well. Below 16 KiB the image copy stays in
-  L1 and is faster than the compact walk, so a small message is sent as its image whatever its
-  spare. Any other buffer is sent as its image; only the
-  bodies of free blocks in runs that are "at least 4 KiB long and made of free blocks of at least
-  1 KiB" are skipped (for example the hole left by deleting many records at once), and the rest
-  is copied in one go.
-  `XSaveOptions{.emission = XWireEmission::free_runs}` always sends the image, and
-  `XSaveOptions{.emission = XWireEmission::dense}` forces a full copy of it.
-- The receiver needs no setting and accepts every wire kind, also the zero-run wires a 2.0.0 sender
-  can emit (`XWireEmission::zero_runs`, removed in 2.1.0).
-- To make the wire smaller, use `save_compact()` (or `save_compact_into(out)`): it walks the object
-  graph in validation order and writes a compact wire (no holes) directly, without a temporary
-  buffer, and leaves the source buffer unchanged. By default containers (except strings) with at
-  least 8 elements get size/8+1 elements of slack, so the receiver does not have to move them as
-  soon as it modifies them. Read-only or archiving receivers pass `XCompactOptions{.slack_div = 0}`:
-  capacity equals length and the wire is smallest, but the receiver must move any container the
-  first time it grows it.
-- **Snapshots of state with nested containers: use `save_compact_into`.** The automatic emission
-  counts the spare capacity of the containers held directly in the root object and of the vectors
-  it remembers shrinking, not of containers inside container elements. In a state such as order
-  books (an `XVector<Book>`, each book an `XVector<Level>` per side, each level an
-  `XVector<Order>` queue) the dead bytes are mostly that uncounted spare, so `save_verified` and
-  `save_verified_into` send the whole image: 20.9 MB in `bench/hft`, against 13.5 MB for
-  `save_compact_into` with the default slack. Write late-join snapshots and checkpoints of such
-  state with `save_compact_into`; a receiver on a trusted link reloads it with
-  `XReceiver<XLink::from_server>::reload` (section 8). Measured on 2.0.0 (2026-12-03), a cold late
-  join was ready in 16.4 ms with the compact wire against 37.1 ms with the image on a cloud Xeon
-  VM. On Apple M4 memory bandwidth hides most of the difference (cold 2.78 against 2.93 ms; into
-  a warm buffer the image was faster, 0.84 against 1.12 ms), which leaves the compact wire as the
-  default that holds up on both machines.
-- When forwarding received data to a third party (for example a server forwarding client A's uplink
-  message to client B), rebuild it with `save_compact` before sending; do not `load` and then
-  `save_verified` directly: the latter carries whatever bytes A wrote into holes and container
-  slack to B unchanged. The rules and what `save_compact` does not cover are in
-  [DEPLOYMENT.md](DEPLOYMENT.md) section 4.2.
-- **A program that sends to clients should turn on three zeroing switches:**
-  `XBUFFER_SCRUB_PADDING=1`, `XBUFFER_SCRUB_POPPED=1` and `XBUFFER_SCRUB_ERASED=1`, in every unit of
-  the program (section 5). In the default build, elements removed by `pop_back` or `erase` and the
-  padding of records can go out in the image as they are, and a client can read that old data. In a
-  pilot-scale measurement of one game world, turning on the three switches changed the bytes by less
-  than 0.1% and the time of migration, full view and client increments by no more than the
-  run-to-run noise. That noise was about 10%, so the measurement cannot show a smaller cost;
-  [V2_THREAT_MODEL.md](V2_THREAT_MODEL.md) section 4.1 has instruction counts per switch. The
-  library's defaults stay off. [DEPLOYMENT.md](DEPLOYMENT.md) section 4.1 lists what each switch
-  covers and what it does not, such as a send buffer reused for another receiver
-  (`XBUFFER_SCRUB_RESET`).
-- To assemble one message from several pieces of existing state without assigning them into a
-  draft first, `save_compact_into` has a composing overload (experimental, section 9).
-- Validation on load covers: header and version, schema identity, the free directory and its free
-  blocks, a full graph walk from the root, and "live blocks + free blocks exactly tile the used area". If any check fails it throws
-  `XException` and the root is never published. To avoid exceptions call `try_load`; see
-  section 6.1.
-- A loaded buffer can be modified and saved again; free space from before the save comes along in the
-  image (the free blocks and their directory) and keeps being reused.
-- `load` makes a new buffer each time and always runs the full check. A receiver that reuses one
-  buffer per connection, or that serves a trusted link, uses `XReceiver` (section 8): it picks the
-  check for the link and reloads in place. A transport that can write to an address you give it
-  receives straight into that buffer (section 4.7).
+- A wire is the buffer's image: a 40-byte header, then the payload with its free blocks. When the
+  free blocks, with the spare capacity that the sender can count cheaply, are at least 512 bytes and an
+  eighth of the image, the default (`XWireEmission::automatic`) sends the compact wire (`save_compact`,
+  below) instead: the same contents in fewer bytes ([WIRE_FORMAT.md section 3](WIRE_FORMAT.md#3-wire) has the exact rule).
+  `XSaveOptions{.emission = XWireEmission::free_runs}` always sends the image without its long runs of
+  free blocks, and `XWireEmission::dense` a full copy of it. The receiver needs no setting and accepts
+  every form.
+- `save_compact()` (or `save_compact_into(out)`) writes a compact wire (no holes) and leaves the
+  buffer unchanged. Containers (except strings) with at least 8 elements get size/8+1 elements of slack,
+  so the receiver does not have to move them as soon as it modifies them. A receiver that only reads
+  or archives does not need it: `XCompactOptions{.slack_div = 0}` gives the smallest wire. When only the
+  slack would take the wire past the buffer's `maximum_capacity()`, it is written without slack. An
+  overload builds one message from several pieces of existing state (experimental, section 9).
+- **Snapshots of state with nested containers: use `save_compact_into`.** The automatic choice does not
+  count the spare capacity of containers inside container elements, such as the levels of an order book
+  ([DEPLOYMENT.md section 6](DEPLOYMENT.md#6-network-transport)).
+- **Forwarding data that a client sent: `save_compact` too**, never `load` and then `save_verified`,
+  which carries whatever bytes the client wrote into holes and slack to the next receiver
+  ([DEPLOYMENT.md section 4.2](DEPLOYMENT.md#42-forwarding-client-uplink-data-rebuild-with-save_compact)).
+- **A program that sends to clients** turns on `XBUFFER_SCRUB_PADDING`, `XBUFFER_SCRUB_POPPED` and
+  `XBUFFER_SCRUB_ERASED`, and `XBUFFER_SCRUB_RESET` as well when it calls `reset()` on one send buffer for
+  different clients in turn, in every unit of the program (section 5). The default build can send bytes of
+  record padding, of removed elements and of earlier content
+  ([DEPLOYMENT.md section 4.1](DEPLOYMENT.md#41-no-stale-data-in-the-wires-you-send)).
+- A buffer filled to its maximum can have no room to list its free blocks. A save then writes the
+  compact wire; a delta fails with `capacity_exceeded` until `relayout()` or a larger free makes room.
+- `load` always runs the full check. When it fails it throws `XException` and the root is never
+  published; `try_load` returns the error (section 6.1). A loaded buffer can be modified and saved
+  again, and the free space that came with the image keeps being reused.
+
+### Receiving: one `XReceiver` per link
+
+`load` makes a new buffer each time. A receiver that keeps one buffer per connection, or that serves a
+trusted link, uses `XReceiver`: it reloads in place, and the type of the link picks the check.
+
+```cpp
+#include "xbuffer_receiver.hpp"
+
+XReceiver<XLink::from_server> rx(maximum_capacity(16 << 20));   // client receiving from the server
+XBuffer<Profile> held;                              // empty until the first reload
+XStatus st = rx.reload(held, wire);                 // trusted tier: check the header, copy
+XStatus full = rx.reload<XCheck::full>(held, wire); // the full check on the same link
+auto fresh = rx.load<Profile>(wire);                // XResult<XBuffer<Profile>>: a new buffer; use reload on hot paths
+XDeltaCursor cur;                                   // which delta stream held follows
+XStatus d = rx.apply_delta(held, delta, cur);
+
+XReceiver<XLink::from_client> up(maximum_capacity(64 << 10));   // server receiving from a client
+if (auto v = up.view<Order>(wire)) {                // bounds tier: read-only in place, no copy
+    const Order& o = v->root();                     // const access only; writes do not compile
+    apply_order(world, o);                          // copy the fields you need into the server's own state
+}
+(void)up.reload(state, wire);                       // to keep and modify a client's data: full tier only
+```
+
+| Tier | Default for | What it checks | What you can do after receiving |
+| --- | --- | --- | --- |
+| Trusted (`XCheck::admit`) | Server to server, server to client, your own saved files | Wire header (fingerprint, limit, root offset) and the image bounds (extent table, total length); no graph walk | Read and write in place, send again |
+| Bounds (`XCheck::bounds`) | Client to server, `view` | The wire header, and one walk of the container headers from the root: every block inside the payload and aligned, size not above capacity, heap strings NUL-terminated, inline strings at most 10 bytes, bools only 0 or 1. Not block overlap, tiling, set/map key order or padding bytes | Read-only in place (`XView<T>`), no copy |
+| Full (`XCheck::full`) | Client to server, `reload` and the others; `XBuffer<T>::load` | The wire header, the schema, the free directory and its blocks, a full graph walk from the root, and that live and free blocks exactly tile the used area | Read and write in place, send again |
+
+- **No tier checks content**: a well-formed message with changed field values is accepted.
+- **The trusted tier** assumes that the sender is your own service from the same build and that the link
+  has TLS or mTLS or is on an internal network. It is not for untrusted input, and `XCheck::admit` does
+  not compile on `from_client`. In builds without `NDEBUG` and under ASan and TSan it runs the full
+  validation (`XBUFFER_FORCE_FULL_CHECK=1`, which a release build can set for a staged rollout).
+- **`-DXBUFFER_CHECK_UPLINK=0`** gives the client link the trusted tier too. It is only for deployments
+  whose clients are their own code over a protected link; do not build a server that faces outside
+  clients that way.
+- **`view` needs** a dense wire (always so under 4 KiB; send larger ones with
+  `XSaveOptions{XWireEmission::dense}`) that starts on an 8-byte boundary, else it returns
+  `XErrc::invalid_argument`, and the bytes must not change or go away until you are done with the view. On
+  the bounds tier the values can be garbage (two containers that share a block, lookups that miss because
+  keys are out of order), but no const access reads outside the wire. On a trusted link `view` checks only
+  the header; `view<T, XCheck::bounds>` asks for the walk. Where `XBUFFER_FORCE_FULL_CHECK` is on (builds
+  without `NDEBUG` by default), every `view` also runs the full check, on a copy, and refuses what that
+  check refuses.
+- A failed `reload` leaves `held` without a root. A buffer without storage takes the receiver's maximum
+  at its first reload and keeps it.
+- Set the receiver's `maximum_capacity` ([DEPLOYMENT.md](DEPLOYMENT.md) section 5). When the transport
+  can write to an address you give it, it can receive straight into the held buffer (section 4.7).
 
 ### 4.1 Whole-buffer copies in one process: `clone()` / `clone_into()`
 
@@ -778,61 +1098,18 @@ buf.clone_into(scratch);            // reuses scratch's mapping and address, lik
   you can `clone_into` or `reset()` again. A failed `clone()` never changes the source.
 - Detailed semantics are in [BUFFER_REUSE.md](BUFFER_REUSE.md).
 
-### 4.2 Design conventions: which costs come from the contract
+### 4.2 Saving work: `reserve()` and `prefetch_for_update()`
 
-Two conventions are prerequisites for whole-region relocation (K0) and "what is sent is the arena
-bytes" (K3, K5). Their cost falls on a few kinds of operations, and the contract will not change to
-remove it. Below are the causes and what users can do.
-
-**Convention one: one arena per buffer, with its own free blocks.** Free space is recorded in the
-buffer's own payload (a directory block and the free blocks themselves) and travels with the image, so
-after a whole-region move or send, further edits do not degrade (K5) and nothing depends on
-process-global allocator state. The cost is that metadata is spread per buffer: the first edit of a
-buffer that has gone cold reads its header and directory from memory.
-
-- Remedies: keep buffers long-lived and reuse them message by message (`XReceiver::reload` /
-  `reset()`, see [BUFFER_REUSE.md](BUFFER_REUSE.md)), so the mapping stays in place; concentrate
-  mergeable edits on a few buffers.
-- When you know which buffers are about to be edited while the data for the edit is still on its way
-  (for example a battle result is being received and decoded), call `prefetch_for_update()` on those
-  buffers first. It only issues non-blocking cache prefetches (owner map entry, owner word, arena
-  header) and changes no content or
-  allocation decision; the cold-metadata misses then overlap with receiving instead of being waited
-  for one by one during the edit.
-- **Many hot structures on one thread: one buffer per shard, not one per structure.** When one
-  thread updates many small structures at a high rate (an order book per instrument, updated on
-  every market data event), keep them in one buffer that the thread owns, with containers or an
-  index-linked pool inside it. VM-backed buffers start on aligned reservations, so the root object
-  and arena header of every buffer sit at the same offset modulo 2 MiB and compete for the same
-  cache sets. With the 64 books of the `bench/hft` window in 64 buffers all 64 roots did, and
-  callgrind's cache simulation counted 2.1 last-level misses per event, against none with all books
-  in one buffer. Measured on 2.0.0 (2026-12-03) against a hand-written pool, one buffer per book
-  took 1.74x (pool layout in each buffer) and 2.19x (nested containers) the pool's time on a cloud
-  Xeon VM, and 1.69x and 1.77x on Apple M4; the same layouts with all books in one buffer took 1.00x
-  and 1.39x (cloud), 0.84x and 1.29x (M4). Per-entity buffers ([GAME_SERVER_ARCHITECTURE.md](GAME_SERVER_ARCHITECTURE.md)
-  section 2) remain the choice for entities that are saved, migrated or synced on their own and
-  edited a few times per tick.
-
-**Convention two: container slack is part of the payload.** Slack is sent with the wire like any
-other bytes, and bytes newly exposed by growth must be zeroed first (uninitialized bytes must never
-be sent). So the library does not reserve extra on your behalf: the first `assign` or copy
-assignment into an empty container allocates only the length (later growth doubles), and
-`save_compact` with `slack_div = 0` also makes capacity equal length. The cost is that when a
-received message is edited on the receiver, the first growth of a container must allocate, move the
-elements and zero the newly exposed part; every new message starts over.
-
-- When the final size is known, call `reserve` on the `XVector` / `XString` first to allocate once
-  instead of doubling several times.
-- When sending to a receiver that edits, use the default slack of `save_compact` (`slack_div = 8`:
-  containers (except strings) with at least 8 elements get size/8+1), so the receiver's first insert
-  does not move; read-only or archiving receivers use `slack_div = 0` for the smallest wire.
-- When sending state across machines, keep the default emission (section 4): a churned buffer goes
-  out compact with slack kept for the receiver's edits.
-- When the receiver reuses buffers, after a reload growth within the previously used range is
-  4 KiB at a time (section 3), with zeroing done on demand.
-
-Neither convention affects correctness or the wire format; the remedies above change only
-performance, not semantics or the set of accepted wires.
+- **`reserve(n)`** on an `XVector` or `XString` when the final size is known: one allocation instead of
+  several doublings. The first assignment into an empty container takes only what it
+  needs, because spare capacity is sent with the wire.
+- **`prefetch_for_update()`** on the buffers that are about to be edited while the data for the edit is
+  still on its way (for example a battle result that is being received and decoded). It only issues
+  cache prefetches and changes nothing.
+- Keep buffers and reuse them message by message ([BUFFER_REUSE.md](BUFFER_REUSE.md)). Many small
+  structures that one thread updates at a high rate belong in one buffer, unless each of them is saved,
+  migrated or synced on its own, as a player or a city is
+  ([DEPLOYMENT.md section 5](DEPLOYMENT.md#5-capacity-and-resource-limits)).
 
 ### 4.3 Delta sync: send only the changed bytes
 
@@ -868,55 +1145,43 @@ if (XStatus r = rx.apply_delta(held, d, cursor); !r) ask_for_key_delta();
 
 ### 4.4 A sender that edits in place for a long time: `relayout()`
 
-A buffer that is edited in place tick after tick never gives bytes back: freed blocks become holes
-and grown vectors keep their doubled capacity, so `used_end` drifts to two or more times the size of
-its compact image. The automatic emission (section 4) sends the compact image when that pays, but
-every path that pays per used byte keeps paying: a delta's comparison, key deltas, a `touches`
-baseline's runs over whole containers, `clone()`, and the memory of every replica, which holds the
-sender's layout. `relayout()` rewrites the content in place as the image `save_compact` writes
-(the same values, preorder blocks, no holes, short strings inline, vectors with the slack of
-`XCompactOptions{}`); `relayout_advised()` says when it pays. Call them between ticks, after
-the tick's sends:
+**Call `relayout()` once on an object that was built element by element and is then sent many times or
+kept for long.** Growth left holes in it, and `relayout_advised()` is still false at that point. An object
+built to known sizes (`resize`, `assign`, `reserve`) does not need it.
+
+Nothing here is needed for correctness. Writes reuse freed blocks, the default emission sends the
+compact wire when that pays (section 4), and the library lays the content out by itself before the
+storage would get longer (section 3.4): a pause of one copy of the content. Calling `relayout()` yourself
+chooses the moment of that pause and keeps the buffer smaller. It pays for a buffer that is edited in
+place tick after tick and sent as deltas, since each delta compares, and each replica holds, all of the
+used bytes, holes and spare capacity included. Call it between ticks, after the tick's sends:
 
 ```cpp
 // The sender's tick: edit, send to every receiver, then
 if (world.relayout_advised()) (void)world.relayout();   // XBuffer<World>
 ```
 
-- `relayout_advised()` is true when `used_end` is at least twice the used size of the last
-  relayout of this content (or of the image a relayout would write, measured with one walk on the
-  first call after the content changed hands: `create`, `reset`, a load, reload or `clone_into`, a
-  move or `swap`). Afterwards it is a compare and a few loads. Under steady churn it fires a few
-  times early on and then rarely; content that grows to twice its size triggers one relayout
-  (which also drops the doubled capacity). After a known large shrink (a cleared inventory) call
-  `relayout()` directly.
-- After a relayout every plain reference, pointer, `span` and `string_view` into the payload is
-  invalid and the epoch advances. `root()` (as a proxy) and proxies of fields and elements stay
-  valid and re-resolve. The address, logical length, committed pages, growth policy and the root's
-  type and fingerprint stay.
-- Each delta stream from the buffer sends one larger delta next: a copy baseline compares the
-  whole payload (about the size of a key delta), a `touches` baseline sends a key delta.
-- **Only for content this process edits.** Never call it on a replica that applies deltas: the
-  next delta assumes the replica's bytes are the sender's (section 4.3). A replica takes the
-  compact layout when its sender relayouts.
-- **Not for spare capacity kept on purpose, nor for content replaced every tick.** The hint counts
-  spare capacity as waste: a buffer laid out once with `reserve()` so that its containers never
-  move is advised at once, and the relayout gives the reserve back, after which the containers
-  move again as they grow (with `touched_only`, touch a container that moved where it is now,
-  docs/DELTA_SYNC.md section 1). A buffer whose content is replaced before each send (a load or
-  `swap` of a received wire) is compact already: the hint measures each new content once (about
-  2,000 instructions for the SLG demo's player) and never fires. Leave the call out in both cases.
-- It returns `XStatus`: ok also when the image would not be smaller (nothing changes then). It is
-  refused, with nothing changed and nothing recorded, inside a pin scope (`borrowed`), on a buffer
-  with a recorded failure (that `error()`), without a verified root of `T` (`no_root`), when the
-  storage fails (`out_of_storage`) or the image's scratch cannot be allocated
-  (`host_allocation_failed`; in no-exception builds, a failing host allocation for the `std::string`
-  scratch terminates as the standard library does, see section 6.2). The scratch is the thread's and
-  is kept up to 256 KiB.
-- Cost (Character fixture, GCC 16): 0.5 us for 8 KB of used bytes, 9.7 us for 129 KB. Under
-  steady churn with relayouts as advised, the instructions per tick of a delta compare fall 13-26%
-  and of a `touches` delta up to 35% (more for larger content), and the sender's and the replicas'
-  `used_end` by 28-42%.
+`relayout()` rewrites the content in place as `save_compact` would: the same values, no holes, vectors
+with the default slack. `relayout_advised()` is true when the used bytes are at least twice those of the
+last relayout, or of the image a relayout would write when there was none yet. After a known large shrink
+(a cleared inventory) call `relayout()` directly.
+
+Leave the call out:
+
+- **On a replica that applies deltas.** The next delta assumes that the replica's bytes are the
+  sender's (section 4.3). The replica gets the new layout when its sender relayouts.
+- **When spare capacity is kept on purpose** with `reserve()`: the relayout gives it back, and the
+  containers move again as they grow.
+- **When the content is replaced before each send** (a reload or `swap`): it is compact already.
+
+What changes:
+
+- Plain references, pointers, `span`s and `string_view`s into the payload are invalid; proxies stay
+  valid. The address stays, unless the content now fills less than a quarter of a movable slot.
+- Each delta stream from the buffer sends one larger delta next, about the size of a key delta.
+- It returns `XStatus`: ok also when nothing could be gained. It is refused, with nothing changed and
+  nothing recorded, inside a scope (`borrowed`), on a buffer with a recorded failure (that `error()`),
+  without a root (`no_root`), and without memory (`out_of_storage`, `host_allocation_failed`).
 
 ### 4.5 Fixed-size messages: records sent as their own bytes
 
@@ -979,7 +1244,7 @@ anything:
 
 | Allowed while borrowed | First end the borrow (examples) |
 | --- | --- |
-| `read()` and proxy reads | `edit()`, even when it writes nothing |
+| `read()` and proxy reads | `edit()` and `transact()`, even when they write nothing |
 | `save_*`, `save_delta*`, `borrow_wire` again | Writes through proxies or plain references, `touch()` |
 | `clone()`, and `clone_into(dst)` as the source | `reset`, `grow`, `shrink_to_fit`, `relayout`, `set_growth_policy` |
 | `ok()`, `error()`, `has_root()`, `get_size()` and the other queries | As the destination: `reload`, `prepare`, `apply_delta`, `clone_into` |
@@ -989,8 +1254,8 @@ anything:
   zero-copy sends, IOCP), keep the `XBorrowedWire` and do not change the buffer until the completion
   arrives.
 - **Threads.** Reading borrowed bytes is using the buffer (section 3.6).
-- **Inside `edit()`** a wire can be borrowed too: it is the state at that point, and it ends before the
-  next write and before the scope ends.
+- **Inside `edit()` or `transact()`** a wire can be borrowed too: it is the state at that point, and it
+  ends before the next write and before the scope ends.
 - Keep the `XBorrowedWire` itself for as long as the bytes are used, not only a `string_view` of it:
   the check below sees only the object. After a move only the target holds the wire.
 
@@ -1000,9 +1265,10 @@ When a buffer cannot be borrowed, and what each form does then:
 | --- | --- | --- |
 | A save would send it compact (many free blocks or much spare capacity) | `nullopt` | Saves the compact wire |
 | 4 KiB or more of free blocks: a save may skip some | `nullopt` | Saves the wire without the skipped blocks |
-| The free state is incomplete (section 3.4) | `nullopt`; it is not rebuilt | Rebuilds it, then saves |
+| The free state is incomplete (a freed block that the free directory had no room to list) | `nullopt`; it is not rebuilt | Rebuilds it, then saves |
 | No root, or a recorded failure | `nullopt` | The error `save_verified` gives |
 | Big-endian host | `nullopt` | Converts and saves |
+| Inside an `edit()` that grew past the buffer's slot (section 3.4): the image lies in parts until the scope ends | `nullopt` | Saves it in one piece |
 | Inside a scope in `XBUFFER_HARDENED` and `XBUFFER_PIN_QUARANTINE` builds | `nullopt` | `borrowed`, as `save_verified` |
 
 `XWireEmission::dense` removes the first two rows: the image is borrowed with its free blocks, which are
@@ -1046,12 +1312,14 @@ if (XStatus s = rx.commit(player, size); !s) log(s.error()); // the result of re
 - `prepare(dst, bytes)` drops dst's content, as `reload()` does, and gives `bytes` bytes of its storage,
   aligned to 8. It clears nothing: the bytes there are old content until you write them. A dst without
   storage gets it from the receiver's capacity; one whose storage is too small grows, up to its own
-  maximum.
+  maximum. On a trusted link with the `admit` check both calls raise a maximum the sender outgrew, as
+  `reload()` does ([DEPLOYMENT.md section 5.1](DEPLOYMENT.md#51-where-buffers-live-and-when-they-move)).
 - `commit(dst, bytes)` takes the first `bytes` bytes of that room as the wire (at most what was
   prepared): the checks of the link's tier, the error codes and the resulting buffer are those of
-  `reload(dst, wire)`, and so is a failure (dst is empty, without a root). `commit<XCheck::full>` asks for the
-  full check on a trusted link. A client uplink cannot commit with `XCheck::admit`. A length above
-  dst's maximum is refused by `prepare()` with `capacity_exceeded`, before any byte has arrived.
+  `reload(dst, wire)`, and so is a failure (dst is empty, without a root). `prepare<XCheck::full>` and
+  `commit<XCheck::full>` ask for the full check on a trusted link. A client uplink cannot commit with
+  `XCheck::admit`. With the full check a length above dst's maximum is refused by `prepare()` with
+  `capacity_exceeded`, before any byte has arrived.
 - **Every write into the room must have ended before `commit()`**: an async read or a DMA still running
   would change the content after its check. The span is invalid from `commit()` on, and after any other
   call that changes dst.
@@ -1063,7 +1331,7 @@ if (XStatus s = rx.commit(player, size); !s) log(s.error()); // the result of re
   receive, and so may `set_growth_policy()` and `reclaim_tail_pages()`, which can take the bytes away; a
   `commit()` after that returns `invalid_state` and changes nothing. Moving the `XBuffer` object does not
   end it: the bytes stay where they are, and the object moved to commits.
-- `prepare()` inside an `edit()`, `read()` or `build()` of dst is refused with `borrowed` and changes nothing.
+- `prepare()` inside an `edit()` or `read()` of dst is refused with `borrowed` and changes nothing.
 - A wire with an extent table (what a sender with long free runs emits, section 4) cannot lie in the
   buffer as it was sent: `commit()` copies it once and reloads it. A malformed wire takes that way too. Both
   give the result of `reload()`.
@@ -1072,18 +1340,18 @@ if (XStatus s = rx.commit(player, size); !s) log(s.error()); // the result of re
   bytes) while the message arrives.
 - Use it where the transport can write to an address you give it. When the message already lies in a
   packet buffer or in a library's string, `reload()` from there is the cheaper call. A client's uplink
-  that is only read uses `view` (section 8), which copies nothing at all.
+  that is only read uses `view` (section 4), which copies nothing at all.
 
 ## 5. Constraints you must follow
 
 | Constraint | Consequence if broken |
 | --- | --- |
 | Memory allocated by hand through the low-level interface (section 11) that is not reachable from the root must be freed before `save_verified` | The saved wire fails validation on load (the tiling check fails) |
-| One buffer, with its proxies, baselines and scopes, is used by one thread at a time, reads included (section 3.6) | Data race, undefined behavior: a buffer can stay pinned for good (later growth fails with `borrowed`). With `XBUFFER_USE_CHECK=1` most overlaps stop the program instead |
+| One buffer, with its proxies, baselines and scopes, is used by one thread at a time, reads included unless every thread reads through a const buffer (section 3.6) | Data race, undefined behavior: a buffer can stay pinned for good (later growth fails with `borrowed`). With `XBUFFER_USE_CHECK=1` most overlaps stop the program instead |
 | With `XBUFFER_HARDENED=1` or `XBUFFER_PIN_QUARANTINE=1`, nothing is saved, sent or cloned inside a pin scope (`edit`, `read`; section 3.6); `save_compact` is allowed | The call is refused with `borrowed` (the buffer is unchanged, nothing is recorded on it) |
 | While an `XBorrowedWire` exists, neither its buffer nor the string given to `borrow_wire` changes (section 4.6) | Undefined behavior: the bytes being sent change or go away. With `XBUFFER_USE_CHECK=1` a change of the buffer stops the program instead |
 | Never move-assign a container into a container in its own subtree (or the other way round, section 3.3) | Undefined behavior in Release builds |
-| Do not use `std::sort`, `std::swap`, `std::reverse` or `std::rotate`, or a local copy, on records that hold an `XString`, `XVector`, `XSet` or `XMap`: they move elements through an object on the stack, which cannot own arena blocks. Sort an index of positions instead, and copy the records in that order into a new vector | The write fails with `invalid_state`; without exceptions the strings of the elements already moved are lost |
+| Do not use `std::sort`, `std::swap`, `std::reverse` or `std::rotate`, or a local copy, on records that hold an `XString`, `XVector`, `XSet` or `XMap`: they move elements through an object on the stack, which cannot own arena blocks. Use `XVector::sort`, `swap(i, j)`, `reverse` and `rotate`, and `xbuffer::swap` (section 3) | The write fails with `invalid_state`; without exceptions the strings of the elements already moved are lost |
 | The buffer outlives the plain references and borrowed spans taken from it | Dangling access |
 | All translation units in one executable use the same header version, compile options and toolchain | Inconsistent layout or schema identity; two XBuffer versions in one linked image are refused by the configuration check (next row) |
 | All translation units of one executable or shared library set the `XBUFFER_` hardening switches, `XBUFFER_CHECK_UPLINK`, `XBUFFER_USE_PMR`, `XBUFFER_NO_EXCEPTIONS`, `XBUFFER_THREAD_CACHES`, `XBUFFER_USE_CHECK` and the storage sizes (`XBUFFER_SLOT_MAX_BYTES` and the others in `xbuffer_config.hpp`) the same way (the CMake option `XBUFFER_HARDENED` does this for every target that links XBuffer), and include the same XBuffer version (`xbuffer_version.hpp`: major, minor, patch and prerelease) | The program does not link: a duplicate symbol `XBUFFER_CONFIG_MISMATCH__...` (GCC, Clang on Linux and Android; with LTO the assembler reports it already defined) or `LNK2038` (MSVC, clang-cl, which compare the macro text; a version mismatch names `XBUFFER_VERSION`). On Apple it aborts before `main` with "XBuffer configuration mismatch" (the message also names different XBuffer versions). The `NDEBUG`-dependent checks are exempt, so debug and release units may link together; `-DXBUFFER_NO_CONFIG_CHECK=1` turns the check off |
@@ -1096,16 +1364,16 @@ if (XStatus s = rx.commit(player, size); !s) log(s.error()); // the result of re
 | Limit | Value | When it is exceeded |
 | --- | --- | --- |
 | One payload (one buffer) | 2 GiB - 8 bytes (offsets are 32-bit) | `XBadAlloc` with `capacity_exceeded` when the buffer is created or an allocation would pass it. Split larger data across several buffers |
-| `maximum_capacity` | Default 64 MiB (`XBUFFER_DEFAULT_MAXIMUM_CAPACITY`) or the initial length if larger; at most the payload limit | An allocation past it fails with `capacity_exceeded` (plain references throw `XBadAlloc`; proxies return false and record the code). A received wire that declares more is rejected before anything is reserved |
+| `maximum_capacity` | Default 64 MiB (`XBUFFER_DEFAULT_MAXIMUM_CAPACITY`) or the initial length if larger; at most the payload limit; `set_maximum_capacity(bytes)` changes it (experimental, section 3.4) | An allocation past it fails with `capacity_exceeded` (plain references throw `XBadAlloc`; proxies return false and record the code). A received wire that declares more is rejected before anything is reserved, except on a trusted link with the `admit` check, which raises the limit ([DEPLOYMENT.md section 5.1](DEPLOYMENT.md#51-where-buffers-live-and-when-they-move)) |
 | Elements in one `XVector`, `XSet` or `XMap` | `max_size()` = (2 GiB - 16 bytes) / `sizeof(T)`, and what fits in `maximum_capacity` | `capacity_exceeded` |
-| Growth by `push_back` / `insert` | Capacity doubles; when the doubled block does not fit, the operation fails rather than taking a smaller block. One container grown this way reaches about half of `maximum_capacity` (64 MiB: an `XVector<std::int64_t>` stops at 4,194,304 elements, 32 MiB) | `capacity_exceeded`. Call `reserve(n)` first to fill more of the buffer |
+| Growth by `push_back` / `insert` / `append` | Capacity doubles; when the doubled block does not fit, the container takes a smaller one, so one growing container fills `maximum_capacity`. Several that grow in turn leave freed blocks behind: a proxy write sheds them with a relayout, a write through a plain reference cannot | `capacity_exceeded` |
 | `XString` length | Less than 2 GiB - 8 bytes; up to 10 bytes are stored inside the 12-byte header | `capacity_exceeded` |
 | `XString` contents | Any bytes: there is no UTF-8 check and NUL bytes are allowed. Strings compare as unsigned bytes, so UTF-8 text sorts by code point | Not checked |
 | Floating-point keys (`XSet<float>`, `XMap<double, V>`, ...) | NaN is refused: it compares false with every key, so it has no place in the sorted order. -0.0 and +0.0 are the same key, as in `std::set`. Infinities are ordinary keys | Inserting NaN inserts nothing: plain references throw `XException` with `invalid_argument`; proxies return false (batch `insert`: 0) and record `invalid_argument` |
 | Alignment | Wire types and the root of every buffer: at most 8. Elements of containers in a local root that is never sent may be over-aligned | Compile error that names the rule (`alignas(16)` and SIMD vector members: use `alignas(8)` or a `float v[4]` array) |
 | Members in one field list | `XBUFFER_RECORD` / `XBUFFER_RECORD_DERIVED` list at most 256 members (Clang's fold-expression nesting limit; GCC accepts up to 342) | Compile error. Group members into nested records |
 | Recursive types | Not supported: a record cannot hold a container of itself, directly or through other records | Compile error when the record is used in a buffer |
-| VM-backed buffers alive at once, Linux | About 32,700 per process: each takes 2 of the default `vm.max_map_count` of 65,530 mappings | Creating one more fails with `out_of_storage`. Buffers on slots do not count (small Explicit buffers and small `relocating(max)` buffers, section 3.4); or raise `vm.max_map_count` |
+| VM-backed buffers alive at once, Linux | About 32,700 per process: each takes 2 of the default `vm.max_map_count` of 65,530 mappings | Creating one more fails with `out_of_storage`. Raise `vm.max_map_count`, or keep the buffers on slots, which do not count (small buffers with the default growth, section 3.4) |
 
 ## 6. Error handling
 
@@ -1115,8 +1383,33 @@ if (XStatus s = rx.commit(player, size); !s) log(s.error()); // the result of re
   `capacity_exceeded`; `to_string(code)` gives the name).
 - Space: `capacity_exceeded` means the request passes `maximum_capacity`, the payload limit or a
   container's `max_size()`, and growing the buffer cannot help (section 5.1). `out_of_storage` means
-  the space is below those limits but was not available: an Explicit buffer is full (create it
-  larger or use Automatic growth), or the operating system refused the memory.
+  the space is below those limits but was not available: the operating system refused the memory, an
+  Explicit buffer is full, or an operation on a `plain_root()` reference outside a scope reached the
+  end of the buffer's storage (do it inside `edit()` or through a proxy).
+- A buffer that recorded a failure (`!buf.ok()`, after a failed `edit()` or proxy write) says in one
+  sentence what cannot be done and what to do instead: `error_message()`, in builds with and without
+  exceptions.
+
+```cpp
+bool done = buf.edit([](World& w) {
+    Item x;                                   // a local record, outside the buffer
+    x.name = "a name of more than 10 bytes";  // no place for the bytes
+    w.items.push_back(x);
+});
+if (!done) log(to_string(buf.error()), buf.error_message());
+// invalid_state: a container, or a string of more than 10 bytes, cannot hold content outside a
+// buffer; add the element first (auto& x = v.emplace_back()) and fill it there
+```
+
+  Each thread keeps the operation's own sentence for its last failure only (at most 199 bytes; an
+  `XException` that `f` throws gives its `what()`), so copy it to keep it. After another failure on
+  the thread, or on another thread, `error_message()` is usually the general sentence of the code. A
+  refused save and a rolled-back `transact()` repeat the sentence in their message. The wording can
+  change in any release: programs decide by `error()`.
+- Host memory: when the process heap is exhausted, the `try_*` entries return
+  `host_allocation_failed`, or the code of what failed without its text. A proxy that copies its
+  argument first (a string key or value that lies in the buffer itself) is `noexcept`: without memory
+  for that copy the program ends.
 
 ### 6.1 Non-throwing receive entry points
 
@@ -1130,12 +1423,18 @@ auto in = XBuffer<Profile>::try_load(wire, cap);         // XResult<XBuffer<Prof
 if (!in) { log(to_string(in.code()), in.error().message); return; }
 in->read([](const Profile& r) { print(r.name.view()); });
 
-if (XStatus s = rx.reload(held, wire); !s) drop(s.error());   // XReceiver (section 8): never throws
+if (XStatus s = rx.reload(held, wire); !s) drop(s.error());   // XReceiver (section 4): never throws
 ```
 
-`XBuffer<T>::load` and `try_load` take the wire as a `std::string`, a `std::string_view` or a byte
-span (`XByteView`); every `XReceiver` entry returns `XStatus` or `XResult`. There are also
-non-throwing lifecycle entries `try_create`, `try_clone` and `try_clone_into`, and non-throwing emit
+`XBuffer<T>::load`, `try_load` and every receive function of `XReceiver` take a wire or delta as a
+`std::string`, a `std::string_view`, any contiguous range of single bytes such as
+`std::vector<std::uint8_t>`, `{pointer, size}` or `{first, last}` (`XByteView`; `view` takes the last two
+with `std::byte` pointers only). The message of a failed receive starts with the function you called and
+the check it ran, such as
+`XReceiver::reload<T, full>(): not an XBuffer wire (bad magic)`.
+
+Every `XReceiver` entry returns `XStatus` or `XResult`. There are also non-throwing lifecycle entries
+`try_create`, `try_clone` and `try_clone_into`, and non-throwing emit
 entries `try_save_verified*`, `try_borrow_wire`, `try_save_compact*`, `try_save_delta*` and
 `XDeltaBaseline::try_key_delta*`. `XResult::value()` throws when there is no value (in no-exception builds it calls the
 fatal handler). `*r` / `r->` do not check in release builds; builds without `NDEBUG` (and
@@ -1156,10 +1455,9 @@ required.
   (`tools/no_exceptions_differential.sh` compares 200,000 mutated wires one by one).
 - Mutations inside `buf.edit(...)` and `buf.root()` proxies run under `SoftFailScope`: arena
   allocation failures leave the failing operation without effect and record the code in `buf.error()`
-  (`buf.ok() == false`) instead of aborting. The code after the failing operation still runs, so pass
-  `expected_growth` to `edit()` before multi-step mutations. Inside `edit()` the check that an
-  operation has room is slightly stricter than with exceptions: within a few dozen bytes of the end
-  of the storage it can refuse an operation that would just fit.
+  (`buf.ok() == false`) instead of aborting. The code after the failing operation still runs. Inside
+  `edit()` the check that an operation has room is for some operations slightly stricter than with
+  exceptions: within a few dozen bytes of the maximum it can refuse one that would just fit.
 - Other failures (bare `plain_root()` writes that run out of space, `plain_root()` with no root,
   calling throwing `save_*` entries on invalid state, ...) have no caller to return to; they call
   the fatal handler and then `abort()`. That includes `save_verified_into`, `borrow_wire(scratch)`,
@@ -1171,7 +1469,28 @@ required.
 - A failing host `operator new` terminates as the standard library does without exceptions.
 - When an allocation fails during a library container modification, the original logical content is
   kept, but capacity and allocator accounting are not necessarily rolled back. Multi-step business
-  operations are not transactions.
+  operations are not transactions, except inside `transact()` (section 3.7, experimental).
+- `edit(f)` runs `f` to its end after a failure; `buf.ok()` reports it once the scope has ended. From
+  then on assigning a string or container from another one has no effect, so that a source the
+  failure left empty does not replace live contents. Everything else goes on. In a loop, count the
+  elements (`for (i = 0; i < n; ++i) v.push_back(x);`) instead of waiting for the size
+  (`while (v.size() < n) v.push_back(x);`): a push that finds no room leaves the size as it is.
+- `at()` of a missing element or key and `value()` of an absent optional record `out_of_range` inside
+  `edit()` and return an empty object outside the buffer; what is written to it is lost.
+
+### 6.3 Values in a debugger
+
+A container is an offset, a size and a capacity, and a debugger shows just that unless it is told more.
+[contrib/debugger](../contrib/debugger/README.md) (installed as `share/XBuffer/debugger`) has the
+scripts that make it show the text of an `XString`, the elements of a container, the value of an
+`XOptional` or `XVariant`, and the root of an `XBuffer<T>` with its error:
+
+- gdb: `source <path>/xbuffer_gdb.py`, or the same line in `~/.gdbinit`;
+- lldb and Xcode: `command script import <path>/xbuffer_lldb.py`, or the same line in `~/.lldbinit`;
+- Visual Studio: add `xbuffer.natvis` to the project; WinDbg and cdb: `.nvload <path>\xbuffer.natvis`.
+
+They read memory and run nothing in the program, so they work on a core dump. A damaged size or
+offset is shown as `corrupt` and not followed.
 
 ## 7. Schema changes
 
@@ -1213,8 +1532,8 @@ interface (section 11) carries no promise.
 | --- | --- |
 | Create | `create(initial = 4096)`, `create(initial, cap)`, `try_create(...)` (both forms); default construction (an empty buffer for `XReceiver::reload`), move, `swap` |
 | Limits | `maximum_capacity()`, `growth_policy()`, `set_growth_policy(p)`, `grow(extra)`, `shrink_to_fit()`, `get_size()`, `address_stable()`, `prefetch_for_update()`; at namespace scope `maximum_capacity(bytes)` and `relocating(maximum)` (with `.with_growth`; `.with_pool` and `.with_storage` are storage tuning, section 9), type `MaximumCapacity` |
-| Access | `root()`, `edit(f, expected_growth = 0)`, `read(f)`, `plain_root()`, `reset()`, `has_root()` |
-| Errors | `ok()`, `error()`, `clear_error()` |
+| Access | `root()`, `edit(f, expected_growth = 0)`, `read(f)`, `plain_root()`, `reset()`, `has_root()`; on a `const XBuffer<T>` `read(f)`, `plain_root()` and `has_root()` (section 3.6) |
+| Errors | `ok()`, `error()`, `error_message()`, `clear_error()` |
 | Send | `save_verified(options)`, `save_verified_into(out, options)`, `try_save_verified`, `try_save_verified_into`; `borrow_wire(scratch, options)`, `try_borrow_wire(scratch, options)`, `borrow_wire(options)` (`std::optional<XBorrowedWire>`; section 4.6); `save_compact(options)`, `save_compact_into(out, options)`, `try_save_compact`, `try_save_compact_into` |
 | Receive into a new buffer | static `load(data, cap)` (throws) and `try_load(data, cap)` (`XResult<XBuffer<T>>`), both with the full check |
 | Deltas | `save_delta_into` (string and span), `save_delta`, their `try_` forms, `touch`, `touch_set` |
@@ -1233,7 +1552,7 @@ buffer that has storage is bounded by its own limit.
 | K1 | Schemas are plain C++ aggregates, no IDL; C++26 reflection or a C++20 field list, with identical wire bytes | `XBUFFER_RECORD`, `XBUFFER_RECORD_DERIVED`, `XBUFFER_REGISTER_SCHEMA_NAME`, the containers |
 | K2 | Objects are built and modified in place in the arena, including variable-length changes, with free-block reuse | `XBuffer<T>::create`, `root()`, `edit` / `read`, the containers, `maximum_capacity`, `XGrowPolicy` |
 | K3 | By default what is sent is a copy owned by the caller, and the sender keeps modifying. `borrow_wire` sends the buffer's own memory instead: the same bytes, and the buffer must not change while they are borrowed (section 4.6) | `save_verified`, `save_compact`; `borrow_wire` |
-| K4 | Receive checks in three tiers (below), the same for `reload` and `commit`; the full tier rejects truncation, out-of-bounds, overlap, incomplete tiling, invalid values and schema mismatch, deltas included; receive code that changed is fuzzed with ASan before the release, with no findings | `XReceiver`, `XBuffer<T>::load`, `apply_delta` |
+| K4 | Receive checks in three tiers (section 4), the same for `reload` and `commit`; the full tier rejects truncation, out-of-bounds, overlap, incomplete tiling, invalid values and schema mismatch, deltas included; receive code that changed is fuzzed with ASan before the release, with no findings | `XReceiver`, `XBuffer<T>::load`, `apply_delta` |
 | K5 | A received buffer is modified and sent again; free space travels in the image (the free directory and the free blocks) | Same as K3, K4 |
 | K6 | Schema fingerprints must match exactly; versions of one add-only family share one fingerprint (K10) | Wire header `schema_hash` |
 | K7 | The same object representation on every verified compiler and platform | `XBUFFER_PIN_SCHEMA`; library signature baselines in `tools/sigs/`; the cross-compiler wire corpus |
@@ -1259,70 +1578,8 @@ version of the headers a translation unit sees, for code that has to work with m
 #endif
 ```
 
-The unit that moves is the whole region (container heads cannot be copied on their own). A buffer moves
-at receive, reload, `clone_into` and `relayout()`, and a buffer on a movable slot also moves when it
-needs more room than the slot has: a container operation through a proxy, an `edit()` entry,
-`grow()`, or a send that makes room for the free directory (section 3.4). Proxies follow it; plain references do not.
-
-Receive checks have three tiers, chosen by the link a `XReceiver` serves (`xbuffer_receiver.hpp`):
-
-| Tier | Default for | What it checks | What you can do after receiving |
-| --- | --- | --- | --- |
-| Trusted | Server to server, server to client, your own saved files | Wire header admission (fingerprint, limit, root offset) and the image bounds (extent table, total length); skips the graph walk and delta check-table maintenance | Read and write directly |
-| Bounds | Client to server (`view`) | Wire header admission as above; one walk of the container headers from the root: every block inside the payload and aligned, size not above capacity, heap strings NUL-terminated, inline strings at most 10 bytes, bools only 0 or 1, total element bytes walked not above the payload size. Does not check block overlap, tiling, set/map key order or padding bytes | Read-only in place (`XView<T>`, const access only), no copy |
-| Full | When modifying data sent by clients in place; can be turned on explicitly on any link | Full graph structure validation | Read and write in place, send again |
-
-The trusted tier assumes the sender is your own service from the same build and the link has TLS or
-mTLS or is on an internal network; it is not an entry point for untrusted input. Debug and sanitizer
-builds still run full validation in the trusted tier. Data sent by clients is untrusted input: the
-bounds tier only guarantees that reads stay in bounds, and the data is used read-only; to modify it
-in place, use the full tier. A deployment whose clients are also its own code over a protected link
-can build with `-DXBUFFER_CHECK_UPLINK=0`, so that the client link defaults to the trusted tier too
-(receiving an SLG uplink order takes 9.6% fewer instructions); do not build a server that faces
-outside clients that way.
-
-```cpp
-#include "xbuffer_receiver.hpp"
-
-// Receivers are built per connection type, and the type decides the tier; there is no global switch and no trusted member on the buffer.
-XReceiver<XLink::from_server> rx(maximum_capacity(16 << 20));   // client receiving from the server
-XBuffer<Profile> held;                              // empty until the first reload
-XStatus st = rx.reload(held, wire);                 // trusted tier: check the header, copy (the free directory comes along), no graph walk
-XStatus full = rx.reload<XCheck::full>(held, wire); // explicit full validation on the same link
-auto fresh = rx.load<Profile>(wire);                // XResult<XBuffer<Profile>>: a new buffer (a new mapping each time; use reload on hot paths)
-XDeltaCursor cur;                                   // which delta stream held follows
-XStatus d = rx.apply_delta(held, delta, cur);       // trusted-tier delta: checks only format, stream and version, block and hole bounds
-
-XReceiver<XLink::from_client> up(maximum_capacity(64 << 10));   // server receiving from a client
-if (auto v = up.view<Order>(wire)) {                // bounds tier: read-only in place, no copy
-    const Order& o = v->root();                     // const access only; writes do not compile
-    apply_order(world, o);                          // read the fields you need and write them into the server's own state
-}
-(void)up.reload(state, wire);                       // keeping and modifying a client's whole data (state: XBuffer<Profile>): full tier only; XCheck::admit does not compile
-```
-
-Preconditions of `view`: the wire is dense (no extent table; wires under 4 KiB are always dense, send
-larger ones with `XSaveOptions{XWireEmission::dense}`), the bytes start on an 8-byte boundary, and
-they are not changed or freed until you are done with the view. Sparse wires and misaligned bytes
-return `XErrc::invalid_argument`. Bounds-tier results may be garbage (for example when two containers
-share a block, or set keys are out of order and lookups miss), but no const access reads outside the
-wire; since blocks may overlap, the walk is capped in total by the payload size, so a small message
-cannot make the walk revisit the same large block over and over. On trusted links `view` defaults to
-the trusted tier (only the wire header and that the root is inside the payload are checked); you can
-also write `view<T, XCheck::bounds>` explicitly. With `XBUFFER_FORCE_FULL_CHECK=1`, `view` also runs
-full validation on a copy and rejects whatever the full tier rejects.
-
-The trusted tier accepts any V2 wire (every `save_verified` emission, `save_compact`), and as with the
-full tier the result can be read and written in place and sent again. The trusted tier for deltas does
-not build or maintain a check table (docs/DELTA_SYNC.md section 3); if the same cursor later switches
-to the full tier, the first full delta validates the whole buffer once and rebuilds the check table.
-`XBUFFER_FORCE_FULL_CHECK=1` makes the trusted tier run full validation: this is the default in builds
-without `NDEBUG` and in ASan and TSan builds, and release builds can turn it on by hand for stress
-tests or staged rollouts.
-
-Preconditions: the receiver sets `maximum_capacity` (limits in [DEPLOYMENT.md](DEPLOYMENT.md)
-section 5). No tier checks content: a well-formed message with changed field values is accepted.
-K7 covers only toolchains that ran the checks ([CLIENT_TARGETS.md](CLIENT_TARGETS.md)).
+Receive checks have three tiers, chosen by the link an `XReceiver` serves: section 4, "Receiving". K7
+covers only toolchains that ran the checks ([CLIENT_TARGETS.md](CLIENT_TARGETS.md)).
 
 The add-ons of section 9 are experimental: they may change or go in any 2.x release, and the
 guarantees above do not cover them.
@@ -1345,24 +1602,14 @@ above. They are experimental: they may change or go in any 2.x release (section 
 | Compact wires into caller storage | `save_compact_into(std::span<char>, options, xassign(...)...)`, `save_compact_at(out, offset, options, xassign(...)...)` and their `try_` forms | below, [BUFFER_REUSE.md](BUFFER_REUSE.md) |
 | Viewport publisher additions | `xsync::XSyncTrackedDirtyTable` (`published_changes`), `xsync::XSyncConn<>`, the slot-aware `release(pub, cold, i, slot)`, a publication's retry and `abandon_publication(pub)`, `XSyncPublisher::interrupted()` | [SHARED_DELTA.md](SHARED_DELTA.md) |
 | Ending delta tracking of a buffer | `stop_delta_tracking()` on `XBuffer<T>` | section 4.3 |
+| Changing the limit (since 2.3.0) | `set_maximum_capacity(bytes)` | section 3.4 |
+| Proxy transactions (since 2.3.0) | `transact(f)` on `XBuffer<T>` (and `transact<T>(f)` on `XUntypedBuffer`), `XErrc::aborted` | section 3.7 |
+| Hash map for large maps that change often (since 2.3.0) | `XHashMap<K, V>` in `xbuffer_hash_map.hpp` | section 3.8 |
 
 The trading add-ons (the id index `XIdIndex` and shared memory publication) are not part of the
 library: they are in [contrib/trading](../contrib/trading/README.md).
 
-**Viewport publisher.** The server encodes each changed entity once per tick and every connection
-that sees it gets the same bytes; receiving them (`XReceiver::apply_sync`, section 4.3) is stable.
-Usage and the target interface: [SHARED_DELTA.md](SHARED_DELTA.md); a complete loop:
-`examples/shared_delta.cpp`.
-
-**Viewport publisher additions.** `XSyncConn<>` serves root-only and fixed-table subscriptions; `XSyncTrackedDirtyTable` lists the
-entities that produced a change body this tick for an interest manager. A dirty table's publication
-that throws is retried, or given up with `abandon_publication(pub)`: the entities not yet sent go
-out with the table's next publish, and an entity whose source keeps failing holds back no other.
-`XSyncPublisher::interrupted()` says whether a publish that threw left such a publication; when it
-did not (the copy of the range threw), the range is passed again. Keep a range until `publish`
-returns: a retry that threw may not have taken it.
-
-**Storage tuning.** Small messages with Explicit growth (the default) land on slots (section 3.4)
+**Storage tuning.** Small messages with the default growth land on slots (section 3.4)
 and need no system call per buffer. A VM-backed buffer (Automatic growth with a large limit)
 reserves and releases its own mapping, which costs microseconds per message; such senders and
 receivers share an `XBufferPool` so a destroyed mapping is reused by the next message:
@@ -1376,48 +1623,21 @@ auto in = XBuffer<Msg>::load(wire, cap);   // still fully validated
 // ... use in; when it goes out of scope the mapping returns to the pool instead of the OS
 ```
 
-The pool only reuses mappings (zeroed before being exposed again); it skips no validation and does
-not change the wire. It matches on the exact `maximum_capacity`, so use the same limit for the same
-kind of message. Free mappings still hold address space and touched pages: the three `Limits`
-(block count, reserved bytes, accessible bytes) cap how much is kept, and `pool.clear()` releases
-everything. A mapping reserves its maximum capacity rounded up to whole pages (`reserved_bytes()`),
-so a reserved-bytes limit of exactly n x `cap_bytes` keeps only n - 1 mappings.
-`trim_slot_storage()` and `slot_storage_stats()` manage the slots of section 3.4;
-`with_storage(XStorage::Pinned)` asks for an address that never changes; `accessible_bytes()` and
-`reclaim_tail_pages()` report and give back the committed pages of one buffer.
+The pool zeroes a mapping before it is used again. It matches on the exact `maximum_capacity`, so use the
+same limit for the same kind of message. The three `Limits` (block count, reserved bytes, accessible
+bytes) cap how much it keeps, and `pool.clear()` releases everything. A mapping reserves its maximum
+capacity rounded up to whole pages (`reserved_bytes()`), so a reserved-bytes limit of exactly
+n x `cap_bytes` keeps only n - 1 mappings. `trim_slot_storage()` and `slot_storage_stats()` manage the
+slots ([DEPLOYMENT.md section 5.1](DEPLOYMENT.md#51-where-buffers-live-and-when-they-move));
+`accessible_bytes()` and `reclaim_tail_pages()` report and give back the committed pages of one buffer.
 
 **Prefault before a latency-critical period.** The OS supplies a page of a buffer's storage on its
-first write: a minor page fault. A long-running state service (an order book replica, a game world)
-pays those faults during the session, on the updates that first write fresh pages (new pool records,
-a pool or level array growing into unused space), and a takeover's copy pays one per page of its new
-buffer. `buf.prefault()` makes every page of the buffer's current storage resident and writable
-beforehand, without changing a byte, the size, the limit or the address. It covers the size `create`
-and `grow()` gave (with the containers' reservations inside it), not the growth limit. On Linux it is
-one `madvise(MADV_POPULATE_WRITE)` (kernel 5.14 and later); elsewhere, or when that call fails, an
-atomic "or 0" on one byte of each page (one write fault each). It works on VM and slot storage (a
-small slot buffer gains little) and can be called again (after a `grow()`, say); it takes
-milliseconds and is not for a hot path. For a state service:
-
-1. Before the open, create the buffer and reserve its containers to the sizes of the worst day (pools,
-   level arrays, `XIdIndex::reserve` from contrib/trading), then call `prefault()`.
-2. On Linux, build the service with `XBUFFER_RETIRE_DISCARD_BYTES=0`. By default the library gives the
-   whole pages of a retired block of 16 KiB or more (a vector that outgrew its block) back to the OS,
-   and they fault again when the block is reused. The switch is part of the configuration check
-   (section 5), so the whole program uses one value; its default does not change.
-3. To promote a replica, create a standby buffer with the replica's size and limit before the open,
-   `prefault()` it, and at the takeover call `replica.clone_into(standby)` instead of
-   `replica.clone()`. [`examples/trading`](../examples/trading/trading_state.cpp) does all three but
-   the build switch; [`demo/trading`](../demo/trading/README.md) does all three between processes.
-
-What it saves depends on what a page fault costs on the platform. In the trading bench
-(`bench/hft/README.md`, `--l6`: ten minutes of Nasdaq ITCH into a 64 MiB state), on a cloud x86_64
-VM (4 KiB pages, about 2 us a fault) `prefault()` took the window's faults from 5,825 to 429 (0 with
-the switch of item 2 at 0), 15 to 16 ms of faulted updates, and the takeover copy from 24.9 ms
-(`clone()`) to 7.2 ms. On an Apple M4 (16 KiB pages; record only) it took the faults from 1,339 to 0,
-about 2 ms over the ten minutes, and the takeover from 2.6 to 1.4 ms. Instructions per update are
-unchanged. The price is the whole storage resident from the open (28 to 39 MiB more peak RSS there)
-and the call itself (2 to 19 ms there). The longest stall left, up to about 0.1 ms on the M4, is a
-pool's copy when it outgrows its reservation, which only a larger reservation per book removes.
+first write: a minor page fault. `buf.prefault()` makes every page of the buffer's current storage
+resident and writable beforehand, without changing a byte, the size, the limit or the address. It covers
+the size `create` and `grow()` gave, not the growth limit, takes milliseconds, and can be called again
+after a `grow()`. The steps for a long-running service, with `XBUFFER_RETIRE_DISCARD_BYTES=0` and a standby
+buffer for a takeover, are in [TRADING.md section 4](TRADING.md#4-sizing-before-the-open); what it saved is in
+[`bench/hft`](../bench/hft/README.md) (`--l6`).
 
 **Composing sender option.** The composing overload of `save_compact_into` writes one message from
 several pieces of existing state without assigning them into the draft first:
@@ -1429,28 +1649,25 @@ req.save_compact_into(out, {}, xassign(msg.attacker, att), xassign(msg.defender,
 ```
 
 The wire equals the result of `msg.attacker = att; msg.defender = def;` followed by
-`save_compact_into` (both tight and default slack), but the draft, `att` and `def` are unchanged and
-nothing is allocated in the draft. Each target is a member subobject or array element of the root
-object (any depth, scalars allowed), not an element inside a container; targets must not overlap; a
-source has the same type as its target and may live in any buffer, or be another part of the draft
-(all sources are read with their values from before the call); a source containing containers must
-be a valid object in some buffer, which the sender does not validate. Implicit padding bytes of a
-target are written as 0. An assignment needs both a source and a target. Breaking a rule or
-exceeding the wire limit throws `XException` (`invalid_argument` for a rule) and leaves `out` empty.
-The string object and its characters must not meet the draft, an assignment descriptor or a source;
-builds with `XBUFFER_SAVE_SELF_CHECK` (part of `XBUFFER_HARDENED`) refuse such an output with
-`invalid_state` and leave it as it was, other builds check it against the draft only.
+`save_compact_into`, but the draft, `att` and `def` are unchanged and nothing is allocated in the draft.
+
+- Each target is a member subobject or array element of the root object (any depth, scalars allowed),
+  not an element inside a container. Targets must not overlap.
+- A source has the same type as its target and may live in any buffer, or be another part of the draft
+  (all sources are read with their values from before the call). A source with containers must be a
+  valid object in some buffer, which the sender does not validate.
+- Implicit padding bytes of a target are written as 0.
+- Breaking a rule or exceeding the wire limit throws `XException` (`invalid_argument` for a rule) and
+  leaves `out` empty.
+- The string object and its characters must not meet the draft, an assignment descriptor or a source.
+  Builds with `XBUFFER_SAVE_SELF_CHECK` (part of `XBUFFER_HARDENED`) refuse such an output with
+  `invalid_state` and leave it as it was; other builds check it against the draft only.
 
 **Compact wires into caller storage.** `save_compact_into(std::span<char>, options, assignments...)`
-writes the compact wire into a caller's packet slot and returns its length: a wire longer than the
-span leaves the span as it was and returns the length it needs (an empty span asks for it).
-`save_compact_at(out, offset, options, assignments...)` writes it at `offset` of a string, after the
-bytes already there (`offset == out.size()` appends), reads its inputs before the string grows,
-and returns its length. Both write the bytes the string form writes after the same assignments,
-under the same rules; an output that meets the draft, an assignment descriptor or a source is
-refused (`invalid_state`) and left as it was, and a failed offset form keeps the bytes before
-`offset` and leaves no partial wire after it. The `try_` forms return the error in every build. An
-untyped buffer names the root (`save_compact_at<Msg>`). Usage: [BUFFER_REUSE.md](BUFFER_REUSE.md).
+writes the compact wire into a caller's packet slot, and `save_compact_at(out, offset, options,
+assignments...)` writes it into a string after the bytes already there. Both return the wire's length; a
+wire longer than the span leaves the span as it was, so compare the length with the span's size. Rules
+and examples: [BUFFER_REUSE.md](BUFFER_REUSE.md).
 
 ## 10. Performance numbers
 

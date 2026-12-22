@@ -116,7 +116,11 @@ template <class P>
 xo::XStatus admit(const std::string& w) {
     static xo::XReceiver<xo::XLink::server_peer> rx(xo::XUntypedBuffer::maximum_capacity(kLimit));
     static xo::XUntypedBuffer target(4096, xo::XUntypedBuffer::maximum_capacity(kLimit));
-    return rx.reload<P>(target, w);
+    const xo::XStatus status = rx.reload<P>(target, w);
+    // A wire above the limit raises it (a trusted link): the next input
+    // starts from the limit again, on storage with nothing to clear.
+    if (target.maximum_capacity() > kLimit) target = xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kLimit));
+    return status;
 }
 
 // An edit of fields all three versions know: the same in each, so it gives

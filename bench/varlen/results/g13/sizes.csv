@@ -1,0 +1,7 @@
+revision,mode,proxy_bytes,result_bytes,owner_bytes,record_bytes
+g11,off,48,32,320,76
+g11,on,48,32,320,76
+g12,off,48,32,320,76
+g12,on,48,32,320,76
+g13,off,48,24,320,76
+g13,on,48,24,320,76

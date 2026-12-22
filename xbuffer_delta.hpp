@@ -12,7 +12,7 @@
 #include <cstddef>
 #include <atomic>
 #include <bit>
-#include <chrono>
+#include <ctime>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -891,10 +891,25 @@ namespace xbuffer {
             return delta_get_masked_plain(blk, src, mask);
         }
 
-        inline std::uint64_t new_delta_stream() noexcept {
+        // A clock reading. Not <chrono>: in C++20 it brings <format>, about a second of
+        // compile time in every file that includes the library.
+        inline std::uint64_t clock_noise() noexcept {
+#if defined(_WIN32)
+            LARGE_INTEGER ticks{};
+            (void)::QueryPerformanceCounter(&ticks);
+            return static_cast<std::uint64_t>(ticks.QuadPart);
+#else
+            ::timespec now{};
+            (void)::clock_gettime(CLOCK_MONOTONIC, &now);
+            return static_cast<std::uint64_t>(now.tv_sec) * 1000000000u + static_cast<std::uint64_t>(now.tv_nsec);
+#endif
+        }
+
+        // Once per stream: out of line, so its frame stays out of the per-message paths.
+        XBUFFER_DETAIL_COLD inline std::uint64_t new_delta_stream() noexcept {
             static std::atomic<std::uint64_t> counter{0};
             std::uint64_t x = counter.fetch_add(1, std::memory_order_relaxed) * 0x9E3779B97F4A7C15ull;
-            x ^= static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+            x ^= clock_noise();
             x ^= static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&counter)) << 16;
             // splitmix64 finalizer
             x += 0x9E3779B97F4A7C15ull;
@@ -1471,6 +1486,12 @@ namespace xbuffer {
             std::vector<char> input;  // a small delta, copied with room past its end
             std::vector<DeltaBlockRef> blocks;
             std::vector<DeltaRunRef> runs;
+            // The delta the last general apply refused for the maximum and
+            // its used size (0: none; XReceiver on trusted links raises the
+            // maximum and applies the same delta again: the caller's bytes,
+            // valid during its call).
+            std::span<const std::byte> refused_delta;
+            std::uint32_t refused_used = 0;
             void release() noexcept {
                 std::vector<char>().swap(undo);
                 std::vector<char>().swap(input);
@@ -1718,6 +1739,16 @@ namespace xbuffer {
             static DeltaReceiveScratch& receive_scratch(XDeltaCursor& c) noexcept {
                 if (DeltaThreadScratch* s = delta_thread_scratch()) return s->receive;
                 return c.own_scratch_;
+            }
+            // The delta the call just made refused for the maximum and its
+            // used size (0: none), taken once.
+            struct RefusedDelta {
+                std::span<const std::byte> delta;
+                std::size_t used = 0;
+            };
+            static RefusedDelta take_refused(XDeltaCursor& c) noexcept {
+                DeltaReceiveScratch& s = receive_scratch(c);
+                return {s.refused_delta, std::exchange(s.refused_used, 0u)};
             }
             // Deltas up to delta_padded_max bytes are read from a copy with
             // delta_padding bytes of room (a whole block plus a word).
@@ -2254,10 +2285,13 @@ namespace xbuffer {
                     out_stats = take_pending(b, out);
                     return vok();
                 }
+                if (core.tx_log()) [[unlikely]]
+                    XBUFFER_VFAIL(XException, XErrc::invalid_state,
+                                  "save_delta<T>(): a transaction is open; send after transact() returns");
                 const char* cur = static_cast<const char*>(core.get_address());
                 const auto* sm = core.arena();
                 const std::size_t used = sm ? static_cast<std::size_t>(sm->used_end) : 0u;
-                if (!sm || used < payload_begin || used > XBufferCore::MAX_PAYLOAD || used > core.get_size())
+                if (!sm || used < payload_begin || used > XBufferCore::MAX_PAYLOAD || used > core.raw_size())
                     XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_delta<T>(): payload extent out of range");
 #if XBUFFER_DETAIL_BIG_ENDIAN
                 // The delta is of the little-endian image: a copy, converted.
@@ -2460,7 +2494,7 @@ namespace xbuffer {
             // Whether the log's list holds every touch since period `since`
             // (only the current period came since, and it did not overflow).
             static bool listed_since(const DeltaTouchLog& log, std::uint32_t since) noexcept {
-                return since + 1u == log.now && !log.overflow;
+                return since + 1u == log.now && log.mode != DeltaTouchLog::mode_overflow;
             }
             // Whether the stamps hold every touch since period `since`.
             static bool stamped_since(const DeltaTouchLog& log, std::uint32_t since) noexcept {
@@ -2478,8 +2512,12 @@ namespace xbuffer {
                     if (!log) return nullptr;
                     log->id = new_delta_stream();
                     log->epoch = core.epoch();
+                    core.sync_hooks();  // proxies touch what they write from now on
                 } else if (log->epoch != core.epoch() || log->lost) {
                     log->restart(core.epoch(), new_delta_stream());
+                    // (A move may have left the allocator's hooks byte
+                    // without the touch bit while the log was stale.)
+                    core.sync_hooks();
                 }
                 return log.get();
             }
@@ -2501,7 +2539,7 @@ namespace xbuffer {
             }
             XBUFFER_DETAIL_NOINLINE static void touch_range_cut(XBufferCore& core, DeltaTouchLog& log, std::uint64_t at,
                                                                 std::size_t bytes) noexcept {
-                const std::uint64_t used = core.arena()->used_end, size = core.get_size();
+                const std::uint64_t used = core.arena()->used_end, size = core.raw_size();
                 if (bytes == 0) return;
                 if (at < payload_begin || at > size || bytes > size - at) return log.lose();
                 if (at < used) log.add(static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(used - at));
@@ -2516,6 +2554,7 @@ namespace xbuffer {
             XBUFFER_DETAIL_COLD static void stop_tracking(XUntypedBuffer& xbuf) noexcept {
                 XBufferCore& core = xbuf;
                 core.touch_log_.reset();
+                core.sync_hooks();
             }
             // The buffer holding p when it keeps a touch log (else null):
             // records that touch what they write look it up once per
@@ -2525,6 +2564,60 @@ namespace xbuffer {
                 if (payload == nullptr) [[unlikely]] return nullptr;
                 XBufferCore* const core = XBufferCore::owner_from_arena_noexcept(payload);
                 return core != nullptr && core->touch_log_ ? core : nullptr;
+            }
+            // A write through a proxy (xbuffer_proxy.hpp) into a buffer that
+            // keeps a touch log: its bytes, and the blocks a written value's
+            // strings and containers own, as touch(p, bytes) and touch(value).
+            static void proxy_touch(XBufferCore& core, const void* p, std::size_t bytes) noexcept {
+                if (DeltaTouchLog* log = core.touch_log_.get()) touch_range(core, *log, p, bytes);
+            }
+            template <typename T>
+            static void proxy_touch_reached(XBufferCore& core, const T& value) noexcept {
+                if (DeltaTouchLog* log = core.touch_log_.get()) touch_reached(core, *log, value);
+            }
+            static void proxy_touch_lost(XBufferCore& core) noexcept {
+                if (DeltaTouchLog* log = core.touch_log_.get()) log->lose();
+            }
+            // Inside a transaction, before a write that may rewrite them:
+            // every block value's strings and containers own, saved (as
+            // touch_reached walks them).
+            template <typename T>
+            static void save_reached(const char* base, TxLog& tx, const T& value) noexcept {
+                using CleanT = std::remove_cv_t<T>;
+                const auto save = [&](const void* p, std::size_t bytes) noexcept {
+                    tx.save(base, reinterpret_cast<std::uintptr_t>(p) - reinterpret_cast<std::uintptr_t>(base), bytes);
+                };
+                if constexpr (!wire_value_needs_validation_v<CleanT>) {
+                    (void)save;
+                    (void)value;
+                } else if constexpr (std::is_array_v<CleanT>) {
+                    for (const auto& elem : value) save_reached(base, tx, elem);
+                } else if constexpr (is_fixed_string_v<CleanT>) {
+                    const auto& str = static_cast<const XString&>(value);
+                    if (!str.is_inline() && str.capacity_ != 0)
+                        save(delta_heap_data<char>(str.data_delta), XBufferCore::arena_header::block_size(str.capacity_ + 1u));
+                } else if constexpr (is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
+                                     is_fixed_vector_v<CleanT>) {
+                    using Elem = typename CleanT::value_type;
+                    const auto& v = static_cast<const XVectorCore<Elem>&>(value);
+                    if (v.capacity_ == 0) return;
+                    const Elem* data = delta_heap_data<Elem>(v.data_delta);
+                    save(data, XBufferCore::arena_header::block_size(
+                                   static_cast<std::uint32_t>(std::size_t(v.capacity_) * sizeof(Elem))));
+                    if constexpr (wire_value_needs_validation_v<Elem>)
+                        for (std::uint32_t i = 0; i < v.size_; ++i) save_reached(base, tx, data[i]);
+                } else if constexpr (std::is_class_v<CleanT>) {
+                    (void)for_each_reflected_subobject_v<CleanT>(
+                        [&](auto index) {
+                            save_reached(base, tx, static_cast<const schema::base_t<CleanT, decltype(index)::value>&>(value));
+                            return vok();
+                        },
+                        [&](auto index) {
+                            using member = schema::member_t<CleanT, decltype(index)::value>;
+                            save_reached(base, tx, member::get(value));
+                            return vok();
+                        });
+                }
             }
             static void touch_owned(XBufferCore& core, const void* p, std::size_t bytes) noexcept {
                 touch_range(core, *core.touch_log_, p, bytes);
@@ -2545,7 +2638,7 @@ namespace xbuffer {
                 const unsigned lo = static_cast<unsigned>(std::countr_zero(x)) >> 3;
                 const unsigned bytes = ((71u - static_cast<unsigned>(std::countl_zero(x))) >> 3) - lo;
                 const char* const first = static_cast<const char*>(p) + lo;
-                if (core.get_size() >= sizeof(XBufferCore::arena_header)) [[likely]] {
+                if (core.raw_size() >= sizeof(XBufferCore::arena_header)) [[likely]] {
                     const char* const image = core.data();
                     const std::uint64_t at = std::uint64_t(first - image);
                     const std::uint64_t used = used_of(image);
@@ -2652,7 +2745,7 @@ namespace xbuffer {
             // (`totals`: their encoded size).
             static std::size_t header_size(const DeltaHeader& h) noexcept {
                 std::size_t size = XDELTA_HEADER_FIXED + delta_varint_size(h.version) + delta_varint_size(h.block_count);
-                if (h.flags & XDELTA_FLAG_EXTENT) size += delta_varint_size((h.used_bytes - payload_begin) / 8u);
+                if (h.flags & XDELTA_FLAG_EXTENT) size += delta_varint_size(static_cast<std::uint32_t>((h.used_bytes - payload_begin) / 8u));
                 return size;
             }
             static char* put_header(char* p, const DeltaHeader& h) noexcept {
@@ -2664,7 +2757,7 @@ namespace xbuffer {
                 else std::memcpy(p + 4, &h.stream, 8);
                 p += XDELTA_HEADER_FIXED;
                 p = delta_put_varint(p, h.version);
-                if (h.flags & XDELTA_FLAG_EXTENT) p = delta_put_varint(p, (h.used_bytes - payload_begin) / 8u);
+                if (h.flags & XDELTA_FLAG_EXTENT) p = delta_put_varint(p, static_cast<std::uint32_t>((h.used_bytes - payload_begin) / 8u));
                 return delta_put_varint(p, h.block_count);
             }
 
@@ -3175,7 +3268,7 @@ namespace xbuffer {
                 } XBUFFER_CATCH(const std::bad_alloc&) {
                     XBUFFER_VFAIL_BAD_ALLOC();
                 }
-                if (used > core.get_size() && !core.grow(used - core.get_size()))
+                if (used > core.raw_size() && !core.grow(used - core.raw_size()))
                     XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
                 char* const base = core.data();
                 std::memcpy(saved.data(), base, old_used);
@@ -3199,6 +3292,7 @@ namespace xbuffer {
                 // apply_incremental_admit commits.
                 if constexpr (!Admit) core.take_loaded_free_state();
                 core.advance_epoch();
+                core.note_delta_applied();
                 if (relay) {
                     touch_written(*relay, parsed);
                     relay->epoch = core.epoch();
@@ -3567,7 +3661,7 @@ namespace xbuffer {
             // first false.
             template <typename VectorFn, typename HeadFn, typename BoolFn>
             static bool for_each_checked_write(const Parsed& parsed, const DeltaCheckBits* bits, VectorFn&& on_vector,
-                                               HeadFn&& on_head, BoolFn&& on_bool) noexcept {
+                                               HeadFn&& on_head, BoolFn&& on_bool) {
                 std::size_t last_head = 0;
                 for (std::size_t k = 0; k < parsed.block_count; ++k) {
                     const DeltaBlockRef& r = parsed.blocks[k];
@@ -3868,7 +3962,9 @@ namespace xbuffer {
                         [&](std::size_t offset) { return static_cast<unsigned char>(base[offset]) <= 1u; });
                     if (!held) return false;
                     if (c.moves_.empty() && !structural) return true;
-                    // Room for the map after the commit, which cannot fail.
+                    if (!cover(c, base, used, old_used)) return false;
+                    // Room for the map after the commit, which cannot fail
+                    // (after cover, which adds the nodes of new elements).
                     std::size_t nodes = c.nodes_.size();
                     for (const DeltaMove& mv : c.moves_) nodes += mv.node == DeltaMove::new_node;
                     reserve_room(c.nodes_, nodes);
@@ -3879,7 +3975,7 @@ namespace xbuffer {
                 } XBUFFER_CATCH(const std::bad_alloc&) {
                     return false;
                 }
-                return cover(c, base, used, old_used);
+                return true;
             }
             // The node ranges, from the nodes (after nodes came, went or moved);
             // nodes that are no longer containers are dropped.
@@ -3994,6 +4090,8 @@ namespace xbuffer {
             static vstatus apply_key(XUntypedBuffer& xbuf, const Parsed& parsed, XDeltaCursor& cursor, const char* who) {
                 XBufferCore& core = xbuf;
                 const std::size_t used = parsed.header.used_bytes;
+                if (core.scope_refuses(used))
+                    XBUFFER_VFAIL(XException, XErrc::borrowed, XBufferCore::scope_refused_message);
                 cursor.clear();
                 if constexpr (!Admit) XBUFFER_VTRY(size_checks(cursor, used));
                 XBUFFER_ROLLBACK_BEGIN
@@ -4034,6 +4132,7 @@ namespace xbuffer {
                                                                            &xbuf.retained_reload_scratch()));
                     }
                 XBUFFER_ROLLBACK_END(core.reset_arena(0))
+                core.note_delta_applied();
                 cursor.stream_ = parsed.header.stream;
                 cursor.version_ = parsed.header.version;
                 cursor.schema_hash_ = wire_schema_hash<T>();
@@ -4148,7 +4247,7 @@ namespace xbuffer {
                 }
                 // Room for the map the whole verification leaves to be built.
                 if (check == XDeltaCheck::full) XBUFFER_VTRY(size_checks(cursor, used));
-                if (used > core.get_size() && !core.grow(used - core.get_size()))
+                if (used > core.raw_size() && !core.grow(used - core.raw_size()))
                     XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
 
                 // Save, then patch. Bytes at or past old_used are zero (zero tail).
@@ -4189,6 +4288,7 @@ namespace xbuffer {
                 // A new epoch: element pointers into the previous content are
                 // invalid; proxies re-resolve.
                 core.advance_epoch();
+                core.note_delta_applied();
                 if (relay) {
                     touch_written(*relay, parsed);
                     relay->epoch = core.epoch();
@@ -4235,7 +4335,7 @@ namespace xbuffer {
                         XBUFFER_VFAIL_BAD_ALLOC();
                     }
                 }
-                if (used > core.get_size() && !core.grow(used - core.get_size()))
+                if (used > core.raw_size() && !core.grow(used - core.raw_size()))
                     XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
 
                 // Bytes at or past old_used are zero (zero tail).
@@ -4256,6 +4356,7 @@ namespace xbuffer {
 
                 // Committed: a new epoch, as for a verified delta.
                 core.advance_epoch();
+                core.note_delta_applied();
                 if (relay) {
                     touch_written(*relay, parsed);
                     relay->epoch = core.epoch();
@@ -4281,7 +4382,7 @@ namespace xbuffer {
                 const auto* const sm = core.arena();
                 if (sm == nullptr) return false;
                 const std::size_t used = static_cast<std::size_t>(sm->used_end);
-                return used <= core.get_size() && used >= XBufferCore::root_at + sizeof(Storage);
+                return used <= core.raw_size() && used >= XBufferCore::root_at + sizeof(Storage);
             }
             // A short path's end after the bytes are written: new epoch (root
             // and key stay), bytes as touches of a relay, cursor at
@@ -4290,6 +4391,7 @@ namespace xbuffer {
             static XBUFFER_DETAIL_INLINE void finish_small(XBufferCore& core, XDeltaCursor& cursor, std::uint32_t version,
                                                            DeltaTouchLog* relay, Touches&& touches) noexcept {
                 core.advance_epoch();
+                core.note_delta_applied();
                 if (relay) [[unlikely]] {
                     touches(*relay);
                     relay->epoch = core.epoch();
@@ -4381,12 +4483,12 @@ namespace xbuffer {
                     for (unsigned s = sels[k]; s != 0; s &= s - 1) {
                         const unsigned w = static_cast<unsigned>(std::countr_zero(s));
                         const unsigned bits = static_cast<unsigned>(mask >> (8 * w)) & 0xFFu;
-                        char* const word = blk + 8 * w;
+                        char* const to = blk + 8 * w;
                         if (bits == 0xFFu) {
-                            std::memcpy(word, src, 8);
+                            std::memcpy(to, src, 8);
                             src += 8;
                         } else {
-                            for (unsigned bit = bits; bit != 0; bit &= bit - 1) word[std::countr_zero(bit)] = *src++;
+                            for (unsigned bit = bits; bit != 0; bit &= bit - 1) to[std::countr_zero(bit)] = *src++;
                         }
                     }
                 }
@@ -4521,6 +4623,7 @@ namespace xbuffer {
                                                                 const XUntypedBuffer::MaximumCapacity& fresh) {
                 XBufferCore& core = xbuf;
                 const XGrowPolicy own = core.growth_policy();
+                receive_scratch(cursor).refused_used = 0;  // (as apply_general starts)
                 XBUFFER_ROLLBACK_BEGIN
                     XBUFFER_VTRY(core.create_receiver_storage(XWIRE_PAYLOAD_BEGIN, fresh));
                     XBUFFER_VTRY(apply_general<T, Admit>(xbuf, data, cursor));
@@ -4544,6 +4647,10 @@ namespace xbuffer {
                 // A small delta is read from a copy with room past its end, so
                 // that every block's bytes are scattered a word at a time.
                 DeltaReceiveScratch& scratch = receive_scratch(cursor);
+                // A refusal for the maximum names this call's delta (the
+                // caller's bytes); none is left from an earlier call.
+                const std::byte* const given = data.data();
+                scratch.refused_used = 0;
                 std::size_t room = 0;
                 if (data.size() <= delta_padded_max) {
                     XBUFFER_TRY {
@@ -4571,7 +4678,11 @@ namespace xbuffer {
                 // checked-byte map (about a third of the payload) and the undo
                 // copy are allocated.
                 if (const std::size_t cap = core.maximum_capacity(); cap != 0 && parsed.header.used_bytes > cap)
-                    [[unlikely]] XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
+                    [[unlikely]] {
+                    scratch.refused_delta = std::span<const std::byte>(given, data.size());
+                    scratch.refused_used = parsed.header.used_bytes;
+                    XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
+                }
                 if (parsed.key) return apply_key<T, Admit>(xbuf, parsed, cursor, who);
                 if (!has_state)
                     XBUFFER_VFAIL(XException, XErrc::delta_base_mismatch,
@@ -4588,6 +4699,42 @@ namespace xbuffer {
             }
         };
     } // namespace detail
+
+    namespace detail {
+        // Declared in xbuffer_proxy.hpp. Big-endian hosts widen a touch to
+        // the 8-byte words it meets, as XUntypedBuffer::touch(p, bytes).
+        inline void proxy_touch(XBufferCore& core, const void* p, std::size_t bytes) noexcept {
+            if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
+                if (bytes == 0) return;
+                const auto at = reinterpret_cast<std::uintptr_t>(p);
+                const std::uintptr_t first = at & ~std::uintptr_t(7);
+                const std::uintptr_t last = (at + bytes + 7u) & ~std::uintptr_t(7);
+                DeltaAccess::proxy_touch(core, reinterpret_cast<const void*>(first), static_cast<std::size_t>(last - first));
+            } else {
+                DeltaAccess::proxy_touch(core, p, bytes);
+            }
+        }
+        template <typename T>
+        void proxy_touch_reached(XBufferCore& core, const T& value) noexcept {
+            DeltaAccess::proxy_touch_reached(core, value);
+        }
+        inline void proxy_touch_lost(XBufferCore& core) noexcept { DeltaAccess::proxy_touch_lost(core); }
+        template <typename T>
+        void tx_save_reached(XBufferCore& core, const T& value) noexcept {
+            if (TxLog* tx = core.tx_log())
+                DeltaAccess::save_reached(reinterpret_cast<const char*>(core.arena()), *tx, value);
+        }
+    } // namespace detail
+
+    namespace proxy_detail {
+        // Declared in xbuffer_proxy.hpp.
+        inline void touch(const Anchor& a, const void* p, std::size_t bytes) noexcept {
+            if (XBufferCore* core = touching(a)) detail::proxy_touch(*core, p, bytes);
+        }
+        inline void touches_lost(const Anchor& a) noexcept {
+            if (XBufferCore* core = touching(a)) detail::proxy_touch_lost(*core);
+        }
+    } // namespace proxy_detail
 
     template <typename T>
     void XUntypedBuffer::touch(const T& value) noexcept {
@@ -4685,6 +4832,10 @@ namespace xbuffer {
             out_stats = detail::DeltaAccess::take_pending(baseline, out);
             return detail::vok();
         }
+        XBufferCore::WholeImage whole(*this);
+        XBUFFER_VTRY(whole.status());
+        if (this->incomplete_in_scope()) [[unlikely]]
+            XBUFFER_VTRY(detail::VerifiedPathsAccess::complete_in_scope_v(*this, whole, detail::root_type_ops<T>));
         T* root_ptr;
         if (this->template root_is<T>()) [[likely]] {
             // The root key is T's: the checks below hold (root<T>()).
@@ -4705,6 +4856,10 @@ namespace xbuffer {
                                                                          XDeltaOptions options) {
         if (refuse_failed_emit(out)) return XDeltaStats{};
         if (detail::DeltaAccess::has_pending(baseline)) [[unlikely]] return detail::DeltaAccess::take_pending(baseline, out);
+        XBufferCore::WholeImage whole(*this);
+        XBUFFER_VREQUIRE(whole.status());
+        if (this->incomplete_in_scope()) [[unlikely]]
+            XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::complete_in_scope_v(*this, whole, detail::root_type_ops<T>));
         T* root_ptr;
         if (this->template root_is<T>()) [[likely]] {
             // The root key is T's: the checks below hold (root<T>()).

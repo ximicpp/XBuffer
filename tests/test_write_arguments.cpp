@@ -9,12 +9,25 @@
 // block, 1 to 9 elements, on a slot buffer and on a large relocating one,
 // whose old address is unmapped after a move.
 //
+// The same writes run at the maximum, where room comes from inside the payload:
+// the container takes a smaller block, or the content is laid out again, so the
+// argument has gone from its place when it is read. And inside an edit() scope,
+// where nothing may move: there a write at the maximum may fail, and one that
+// passes the storage of an Explicit buffer.
+//
+// Every write also runs on a buffer that records what it touches (a delta
+// carries only the touched bytes to a replica, so a write that did not touch
+// what it changed is missing there), and in a transaction, committed and
+// rolled back, with a delta after each.
+//
 // A write to an XOptional that fails leaves the value and the state as they
 // were. Built with and without exceptions (tests/CMakeLists.txt).
 #undef NDEBUG
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -46,6 +59,8 @@ struct Root {
     xo::XMap<xo::XString, xo::XString> by_name;
     xo::XMap<xo::XString, std::int32_t> counts;
     xo::XMap<std::int32_t, Item> items;
+    xo::XOptional<std::int32_t> no_hp;
+    xo::XOptional<xo::XString> no_tag;
     xo::XVector<std::uint8_t> padding;
     xo::XVector<std::uint8_t> filler;
 };
@@ -54,7 +69,7 @@ struct Root {
 
 XBUFFER_RECORD(args_test::Item, id, name, values)
 XBUFFER_RECORD(args_test::Root, hp, tag, nums, item, text, names, rows, ints, words, by_id, by_name, counts, items,
-               padding, filler)
+               no_hp, no_tag, padding, filler)
 XBUFFER_REGISTER_SCHEMA_NAME(args_test::Root, "test.write_arguments.Root")
 
 using namespace args_test;
@@ -65,6 +80,8 @@ namespace {
 int failures = 0;
 int cases = 0;
 int moves = 0;
+int refused = 0;
+int undelivered = 0;
 
 void check(bool ok, const std::string& what) {
     ++cases;
@@ -79,9 +96,10 @@ struct Setup {
     std::uint32_t count;   // elements of every container
     bool inlined;          // strings that fit in their heads
     bool large;            // a relocating buffer above the slot sizes
+    int left = -1;         // at the maximum: the bytes left under it (-1: far from it)
     std::string label() const {
         return std::to_string(count) + " elements, " + (inlined ? "inline" : "long") + " strings, " +
-               (large ? "relocating" : "slot");
+               (large ? "relocating" : "slot") + (left < 0 ? "" : ", " + std::to_string(left) + " bytes left");
     }
     // Text i: "b0ab", "b1ab", ... Its tail from 1 sorts before every text, so
     // a new key made of it goes to the front and moves the others.
@@ -130,27 +148,103 @@ std::string message(const Setup& s) {
     return b.save_compact();
 }
 
+// How a write runs: by itself, in a buffer that records its touches, in a
+// transaction of such a buffer, or in an edit() scope.
+enum class Run { plain, tracked, committed, rolled_back, scoped };
+constexpr std::array<const char*, 5> kRuns = {"", ", tracked", ", committed", ", rolled back", ", in edit()"};
+
+// The receiver of a buffer's deltas, which carry only what was touched.
+struct Replica {
+    xo::XDeltaBaseline baseline{xo::XDeltaRecord::touches};
+    xo::XDeltaCursor cursor;
+    Buffer buffer = Buffer::create(4096, xo::maximum_capacity(std::size_t(4) << 20).with_growth(xo::XGrowPolicy::Automatic));
+
+    // (`full`: `from` is at its maximum and has no room for the directory of
+    // its free blocks. A delta patches the image, so there is none.)
+    bool take(Buffer& from, bool& full) {
+        const auto delta = from.raw().try_save_delta<Root>(baseline);
+        full = !delta && delta.error().code == xo::XErrc::capacity_exceeded;
+        // (Empty: nothing was touched.)
+        return delta && (delta->empty() ||
+                         buffer.raw().try_apply_delta_verified<Root>(xo::XByteView(*delta), cursor).has_value());
+    }
+};
+
 // write(proxy, plain root): the plain root is read for the arguments only.
 // `spare`: the map `counts` has room, so the write only moves its entries.
 template <class Write, class Good>
-void in_the_buffer(const char* name, const Setup& s, const std::string& wire, bool spare, Write write, Good good) {
-    const std::string what = std::string(name) + ", " + s.label();
-    const std::size_t maximum = std::size_t(4) << 20;
+void in_the_buffer(const char* name, const Setup& s, const std::string& wire, bool spare, Run how, Write write, Good good) {
+    const std::string what = std::string(name) + ", " + s.label() + kRuns[std::size_t(how)];
+    // (At the maximum the content is less than a quarter of it: every write
+    // fits once the filler has gone.)
+    const std::size_t maximum = s.left < 0 ? std::size_t(4) << 20 : (wire.size() * 4 + 4096) & ~std::size_t(7);
     xo::XReceiver<xo::XLink::from_client> rx(
-        s.large ? xo::relocating(maximum) : xo::maximum_capacity(maximum).with_growth(xo::XGrowPolicy::Explicit));
+        s.large ? xo::relocating(maximum)
+                : s.left < 0 ? xo::maximum_capacity(maximum).with_growth(xo::XGrowPolicy::Explicit)
+                             : xo::maximum_capacity(maximum));
     auto got = rx.load<Root, xo::XCheck::full>(wire);
     if (!got) return check(false, what + ": message refused");
     Buffer& b = *got;
     // Take the rest of the storage, so a write that needs room moves the buffer.
-    const std::size_t room = b.raw().reservation_limit() - b.raw().arena()->used_end;
     if (spare) check(b.root().counts().reserve(s.count + 4), what + ": reserve");
-    else if (room > 64) check(b.root().filler().reserve(std::uint32_t(room - 48)), what + ": filler");
+    if (s.left >= 0) {
+        const std::size_t rest = maximum - b.raw().arena()->used_end - std::size_t(s.left);
+        check(b.root().filler().reserve(std::uint32_t(rest)), what + ": filler");
+#if !defined(XBUFFER_STRESS_LAYOUT)  // (which laid the content out for the filler)
+        check(b.raw().arena()->used_end + std::size_t(s.left) == maximum, what + ": not at the maximum");
+#endif
+    } else if (const std::size_t room = b.raw().reservation_limit() - b.raw().arena()->used_end; !spare && room > 64) {
+        check(b.root().filler().reserve(std::uint32_t(room - 48)), what + ": filler");
+    }
+    Replica replica;
+    const bool delta = how != Run::plain && how != Run::scoped;
+    bool full = false;
+    if (delta) {
+        // The second delta starts a period with nothing touched.
+        check(replica.take(b, full) && replica.take(b, full), what + ": the first deltas");
+    }
+    const std::string old = how == Run::rolled_back ? b.save_verified({xo::XWireEmission::dense}) : std::string();
     const char* const before = b.raw().data();
-    write(b.root(), b.plain_root());
+    if (how == Run::plain || how == Run::tracked) {
+        write(b.root(), b.plain_root());
+    } else if (how == Run::scoped) {
+        (void)b.edit([&](const Root& p) { write(b.root(), p); });
+        if (!b.ok()) {
+            ++refused;
+            check(b.error() == (s.left < 0 && !s.large ? xo::XErrc::out_of_storage : xo::XErrc::capacity_exceeded), what + ": " + xo::to_string(b.error()));
+            b.clear_error();
+            return check(b.try_save_compact().has_value(), what + ": send refused after the failure");
+        }
+    } else {
+        const auto status = b.raw().transact<Root>([&](xo::XRef<Root>& root) {
+            write(root, b.plain_root());
+            check(b.ok() && good(b.plain_root()), what + ": wrong content in the transaction");
+            return how == Run::committed;
+        });
+        check(status.has_value() == (how == Run::committed), what + ": the transaction's result");
+    }
     moves += b.raw().data() != before;
     check(b.ok(), what + ": " + xo::to_string(b.error()));
-    check(good(b.plain_root()), what + ": wrong content");
+    if (how == Run::rolled_back)
+        check(b.save_verified({xo::XWireEmission::dense}) == old, what + ": the content changed");
+    else
+        check(good(b.plain_root()), what + ": wrong content");
     check(b.try_save_compact().has_value(), what + ": send refused");
+    if (delta) {
+        const bool taken = replica.take(b, full);
+        if (full && s.left >= 0) {
+            ++undelivered;
+            return;
+        }
+        check(taken, what + ": the delta after it");
+        check(replica.buffer.save_verified({xo::XWireEmission::dense}) == b.save_verified({xo::XWireEmission::dense}),
+              what + ": the replica differs");
+    }
+}
+template <class Write, class Good>
+void in_the_buffer(const char* name, const Setup& s, const std::string& wire, bool spare, Write write, Good good) {
+    for (const Run how : {Run::plain, Run::tracked, Run::committed, Run::rolled_back, Run::scoped})
+        in_the_buffer(name, s, wire, spare, how, write, good);
 }
 
 void arguments_in_the_buffer(const Setup& s) {
@@ -177,6 +271,10 @@ void arguments_in_the_buffer(const Setup& s) {
             r.tag() = p.text.view();
         },
         [&](const Root& p) { return p.tag && p.tag->view() == text; });
+    run("absent optional = a scalar", [](auto r, const Root& p) { r.no_hp() = p.ints[0]; },
+        [](const Root& p) { return p.no_hp && *p.no_hp == 0; });
+    run("absent optional = part of another string", [](auto r, const Root& p) { r.no_tag() = p.text.view().substr(1); },
+        [&](const Root& p) { return p.no_tag && p.no_tag->view() == std::string_view(text).substr(1); });
     run("string = part of itself", [](auto r, const Root& p) { r.text() = p.text.view().substr(1); },
         [&](const Root& p) { return p.text.view() == std::string_view(text).substr(1); });
 
@@ -249,6 +347,10 @@ void arguments_in_the_buffer(const Setup& s) {
             return p.by_name.size() == s.count + 1 && p.by_name.begin()->first.view() == tail &&
                    p.by_name.begin()->second.view() == "new";
         });
+    // Present, and a value that is assigned in place.
+    run("counts insert_or_assign(old, 9)",
+        [&](auto r, const Root& p) { (void)r.counts().insert_or_assign((p.counts.end() - 1)->first.view(), 9); },
+        [&](const Root& p) { return p.counts.size() == s.count && (p.counts.end() - 1)->second == 9; });
     for (const bool spare : {false, true})
         in_the_buffer(spare ? "counts[part of its key] = 9, with room" : "counts[part of its key] = 9", s, wire, spare,
             [&](auto r, const Root& p) { r.counts()[(p.counts.end() - 1)->first.view().substr(1)] = 9; },
@@ -352,23 +454,22 @@ void failed_writes(bool present) {
           "a write after a failed one, " + state);
 }
 
-// A named proxy names another object after `=`; the objects stay as they were
-// (on a temporary it does not compile: tests/proxy_assign). Scalars and strings
-// copy the value.
+// A named proxy names another object after rebind(); the objects stay as they
+// were. Scalars and strings copy the value (the rest of `=`: test_proxy_copy).
 void rebinding() {
     Buffer b = Buffer::create(4096);
     auto r = b.root();
     r.rows().emplace_back().id() = 1;
     r.rows().emplace_back().id() = 2;
     auto row = r.rows()[0];
-    row = r.rows()[1];
+    row.rebind(r.rows()[1]);
     row.id() = 3;
     auto names = r.names();
     const auto same = names;
-    names = same;
+    names.rebind(same);
     (void)names.emplace_back("one");
     auto tag = r.tag();
-    tag = r.tag();
+    tag.rebind(r.tag());
     tag = "two";
     r.rows()[0].name() = "three";
     r.rows()[1].name() = r.rows()[0].name();
@@ -390,6 +491,9 @@ int main() {
                 arguments_in_the_buffer({count, inlined, large});
                 check(moves > before, "the buffer must move for some writes");
             }
+    for (const int left : {0, 40, 160, 640})
+        for (const bool inlined : {false, true})
+            for (const std::uint32_t count : {1u, 2u, 4u, 5u, 8u, 9u}) arguments_in_the_buffer({count, inlined, false, left});
     failed_writes(true);
     failed_writes(false);
     rebinding();
@@ -397,6 +501,7 @@ int main() {
         std::printf("test_write_arguments: %d of %d checks failed\n", failures, cases);
         return 1;
     }
-    std::printf("test_write_arguments ok: %d checks, %d moves\n", cases, moves);
+    std::printf("test_write_arguments ok: %d checks, %d moves, %d refused in a scope, %d without a delta\n",
+                cases, moves, refused, undelivered);
     return 0;
 }

@@ -155,10 +155,6 @@ std::string dense_wire(XUntypedBuffer& b) {
 
 // The storage the general path plans for a fresh load of `size` bytes
 // under `cap` (XBufferCore::plan_storage), for caps the fast path takes.
-XStorageKind planned_kind(std::size_t cap) {
-    return cap <= XUntypedBuffer::SLOT_MAX ? XStorageKind::PinnedSlot : XStorageKind::MovableSlot;
-}
-
 enum class Entry { receiver, xbuffer_load_verified, xbuffer_try_load_verified, typed_load_verified, typed_try_load_verified };
 constexpr Entry kEntries[] = {Entry::receiver, Entry::xbuffer_load_verified, Entry::xbuffer_try_load_verified,
                               Entry::typed_load_verified, Entry::typed_try_load_verified};
@@ -265,9 +261,9 @@ void load_equivalence() {
                     need(false, "fast load succeeds");
                     continue;
                 }
-                need(fast.storage_kind() == planned_kind(cap), "fast load: storage kind as planned");
+                need(fast.storage_kind() == XStorageKind::MovableSlot, "fast load: a slot by content");
                 need(fast.maximum_capacity() == cap, "fast load: maximum capacity");
-                need(fast.growth_policy() == XGrowPolicy::Explicit, "fast load: growth policy");
+                need(fast.growth_policy() == XGrowPolicy::InPlace, "fast load: growth policy");
                 need(image_is(fast, wire), "fast load: image is the wire");
                 need(same_free_table(fast, general_auto), "fast load: free table as the general load");
                 need(fast.ok(), "fast load: no recorded failure");
@@ -278,7 +274,7 @@ void load_equivalence() {
                 // source give the same image and free table.
                 auto general = general_auto.clone();
                 auto reference = source.clone();
-                // Explicit growth: room is asked for up front, the same on all.
+                // Room is asked for up front, the same on all.
                 need(fast.grow(8192) && general.grow(8192) && reference.grow(8192), "grow before the edits");
                 mutate(fast, seed);
                 mutate(general, seed);
@@ -340,10 +336,13 @@ void load_failures() {
         if (!entry_may_fail(entry)) continue;
         XUntypedBuffer out;
         XErrc code{};
-        // Over the maximum: the general path refuses it.
-        need(!load(entry, wire, XUntypedBuffer::maximum_capacity(wire.size() - 8), out, code) &&
-                 code == XErrc::capacity_exceeded,
-             "wire over the maximum refused");
+        // Over the maximum: the general path refuses it; the receiver (a
+        // trusted link, admit) raises its limit for the wire.
+        const bool over = load(entry, wire, XUntypedBuffer::maximum_capacity(wire.size() - 8), out, code);
+        if (entry == Entry::receiver)
+            need(over && out.maximum_capacity() >= wire.size(), "receiver: limit raised for a wire over it");
+        else
+            need(!over && code == XErrc::capacity_exceeded, "wire over the maximum refused");
         // Truncated and misaligned wires never pass the image compare.
         const std::string truncated = wire.substr(0, wire.size() - 8);
         need(!load(entry, truncated, cap, out, code) && code != XErrc::ok, "truncated wire refused");

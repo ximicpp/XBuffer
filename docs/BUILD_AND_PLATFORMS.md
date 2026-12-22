@@ -143,9 +143,13 @@ client build needs:
 Engines define function-like macros with common names before any third-party
 header: Unreal Engine's `check`, `checkf`, `verify`, `ensure`, `LIKELY`,
 `UNLIKELY` and `TEXT`, and Apple's `AssertMacros.h` `check`, `verify` and
-`require`. The library's client headers use none of these names; the
-`test_engine_macros` test defines them and then builds and runs the client
-headers in every CTest build, with and without exceptions. In an Unreal Engine
+`require`. `<windows.h>` defines object-like macros with short common names:
+`near`, `far`, `pascal`, `cdecl`, `small`, `hyper`, `interface`, `IN`, `OUT`,
+`OPTIONAL`, `CONST`, `DELETE`, `ERROR`, `IGNORE`, `INFINITE`, `ABSOLUTE`,
+`RELATIVE`, `OPAQUE` and `TRANSPARENT`. The library's client headers use none
+of these names; the `test_engine_macros` test defines them (the Windows ones as
+the SDK does) and then builds and runs the client headers in every CTest build,
+with and without exceptions, so a Linux build fails as a Windows one would. In an Unreal Engine
 module, include the headers between `THIRD_PARTY_INCLUDES_START` and
 `THIRD_PARTY_INCLUDES_END`, and on Windows also between
 `Windows/AllowWindowsPlatformTypes.h` and `Windows/HideWindowsPlatformTypes.h`,
@@ -273,21 +277,23 @@ targets of the C++20 build, Clang against the release's sysroot) but has not run
   owner table opt out of transparent huge pages (`MADV_NOHUGEPAGE`); VM storage keeps them, so with
   THP set to `always` a large VM buffer can be resident up to one huge page past its used bytes
   (2 MiB with 4 KiB pages, 32 MiB with 16 KiB pages).
-- Growth defaults to `XGrowPolicy::Explicit`; exhaustion throws `XBadAlloc`.
-  `XGrowPolicy::Automatic` and `XBufferPool` are opt-in. Pool budgets bound idle
-  cached reservations, not live owners or total process memory.
+- Growth defaults to `XGrowPolicy::InPlace` (in place up to the end of the
+  storage); exhaustion throws `XBadAlloc`. `XGrowPolicy::Automatic` and
+  `XBufferPool` are opt-in. Pool budgets bound idle cached reservations, not
+  live owners or total process memory.
 - Storage is chosen when a buffer is created (the low-level `storage_kind()` reports it,
   [user guide section 3.4](USER_GUIDE.md#34-storage-vm-pinned-slot-movable-slot)):
   - **VM** (a reserved virtual-memory range, address fixed for life): with an
     `XBufferPool`, with `with_storage(XStorage::Pinned)`, with Automatic growth
     and a maximum above `SLOT_MAX` (256 KiB − 64 B), or when the initial
     size is above `SLOT_MAX`.
-  - **Pinned slot** (a slot of the library slab, address fixed for life): a
-    maximum of at most `SLOT_MAX`.
-  - **Movable slot**: otherwise, which includes the default (Explicit growth,
-    64 MiB maximum) for small buffers and loads.
+  - **Pinned slot** (a slot of the library slab, address fixed for life):
+    Automatic or Explicit growth with a maximum of at most `SLOT_MAX`.
+  - **Movable slot** (by content, whatever the maximum): otherwise, which
+    includes the default growth for small buffers and loads.
 - Addresses stay fixed through Automatic growth, container mutation, save,
-  `shrink_to_fit` and `reclaim_tail_pages`. On a movable slot, `grow()` may move
+  `shrink_to_fit` and `reclaim_tail_pages`. On a movable slot, a proxy
+  operation, the end of an `edit()` that outgrew the slot and `grow()` may move
   the payload to a larger slot (or to VM above `SLOT_MAX`, pinned from then on),
   and so may a reload (`XReceiver::reload`) and
   `set_growth_policy(XGrowPolicy::Automatic)`. A move invalidates plain root references,
@@ -300,7 +306,8 @@ targets of the C++20 build, Clang against the release's sysroot) but has not run
   the process for reuse; `trim_slot_storage()` discards their pages.
 - Container mutation can move or destroy elements. Borrowed spans and proxies do
   not own the buffer; a proxy of a destroyed buffer is stale. Use a
-  buffer from one thread at a time, reads included
+  buffer from one thread at a time, reads included; only reads through a const
+  buffer may run on several threads, while none changes it
   ([user guide section 3.6](USER_GUIDE.md#36-threads-one-thread-per-buffer)).
 - Library container mutations preserve logical contents on allocation failure;
   capacities and allocator bookkeeping need not roll back. User operation
@@ -310,11 +317,12 @@ targets of the C++20 build, Clang against the release's sysroot) but has not run
   coverage check rejects unreachable regions.
 - Bound wire size, per-buffer capacity and aggregate in-flight work before
   accepting untrusted input. Verified validation is not cryptographic
-  authentication; see the [compatibility contract](ALPHA_COMPATIBILITY.md).
+  authentication; see [DEPLOYMENT.md section 4](DEPLOYMENT.md#4-untrusted-input).
 
 All library headers installed by CMake (`xbuffer*.hpp`) are required for full
 consumers. Keep header versions, compile-time options and toolchain settings
 consistent across translation units.
-A release does not promise stable source API, ABI or arbitrary cross-toolchain
-wire compatibility; the core guarantees K0–K11 and the three receive check tiers
-are in [user guide section 8](USER_GUIDE.md#8-core-guarantees-and-api-stability).
+Incompatible wire or source API changes come only in a new major version; ABI is
+never promised. The core guarantees K0–K11 are in
+[user guide section 8](USER_GUIDE.md#8-core-guarantees-and-api-stability), the three receive check tiers in
+[section 4](USER_GUIDE.md#receiving-one-xreceiver-per-link).

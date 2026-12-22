@@ -379,7 +379,7 @@ container:= XString: u32 length, bytes | XVector<E>: u32 count, count * sizeof(E
 
 `admit` trusts bodies: they are the sender's own, over a link the deployment
 trusts (server to server, server to client over TLS or an internal network;
-the trust model of [USER_GUIDE.md](USER_GUIDE.md) section 8). Bodies that are
+the trust model of [USER_GUIDE.md](USER_GUIDE.md) section 4). Bodies that are
 not the sender's may be read past their end and may write any byte of a
 record. Under `XBUFFER_FORCE_FULL_CHECK=1` (builds without `NDEBUG`, ASan
 and TSan builds by default) `admit` runs the full check.

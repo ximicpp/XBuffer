@@ -74,6 +74,24 @@ foreach(use_case server_to_client client_uplink server_to_server inplace_receive
     endif()
 endforeach()
 
+# Several changes as one: transact() (docs/USER_GUIDE.md section 3.7,
+# experimental). It sends deltas, so little-endian only, as delta_sync; also
+# built without exceptions, and both run under CTest.
+if(xbuffer_examples_little_endian)
+    add_executable(transact_example transact.cpp)
+    configure_xbuffer_target(transact_example)
+    add_executable(transact_example_noexc transact.cpp)
+    configure_xbuffer_target(transact_example_noexc)
+    xbuffer_disable_exceptions(transact_example_noexc)
+    if(XBUFFER_BUILD_TESTS)
+        foreach(example transact_example transact_example_noexc)
+            xbuffer_enable_test_assertions(${example})
+            add_test(NAME example_${example} COMMAND ${example})
+            set_tests_properties(example_${example} PROPERTIES LABELS "examples")
+        endforeach()
+    endif()
+endif()
+
 # A game server in one process: gateway, logic shards on their own threads,
 # storage and clients (docs/GAME_SERVER_ARCHITECTURE.md).
 if(xbuffer_examples_little_endian)

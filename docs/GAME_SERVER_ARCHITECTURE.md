@@ -61,8 +61,8 @@ a different server) from its members.
 
 **Inside an entity, use the containers.** Heroes are an `XVector<Hero>`, items an
 `XMap<std::uint32_t, std::int64_t>`, buildings an `XMap`. Variable-length changes (a new hero, a
-rename) happen in place; the buffer grows on demand below its limit
-(`with_growth(XGrowPolicy::Automatic)`).
+rename) happen in place; the buffer grows on demand up to its limit, through proxies and inside
+`edit()`.
 
 **Large shared state** (the world map that every client views a part of) is not a per-player entity.
 Keep it on a scene or map service and send each client its viewport with shared deltas
@@ -110,8 +110,8 @@ entities. A service that must keep or forward client data uses `reload` (full ti
 ([GETTING_STARTED.md](GETTING_STARTED.md) section 5).
 
 **Changes in place.** Scattered scalar changes go through the root proxy
-(`e.player.root().gold() -= cost`); loops and allocating changes go into an `edit()` scope with an
-expected growth (`e.city.edit([&](game::City& c) { c.buildings[b] = level + 1; }, 64)`). Reads that
+(`e.player.root().gold() -= cost`); loops and allocating changes go into an `edit()` scope
+(`e.city.edit([&](game::City& c) { c.buildings[b] = level + 1; })`), which grows as it needs. Reads that
 compute a value use `read()`.
 
 **Requests across entities.** Joining an alliance touches two entities on two shards:
@@ -208,8 +208,8 @@ The schema header is a small library of its own that the servers and every clien
 - Different buffers on different threads run in parallel; the library's process-wide structures lock
   internally.
 - Shared read-only data (the configuration table) is shared as bytes; each shard loads its own buffer
-  from them, because two threads reading one buffer at the same time is not supported in this
-  version.
+  from them and replaces it when it is ready to. Threads that can agree on that moment may also read
+  one buffer through a `const XBuffer` ([user guide 3.6](USER_GUIDE.md#36-threads-one-thread-per-buffer)).
 - One `XReceiver` per shard (or one shared by several threads, each loading into its own buffer).
 - With real sockets the hand-over can leave the command path entirely: in
   [`demo/gameserver`](../demo/gameserver/README.md) each shard thread runs its own event loop with one

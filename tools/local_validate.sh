@@ -49,7 +49,9 @@
 #   asm       tools/perf_gate/asm_equal.py, GCC 16 and P2996: do base and head of the three
 #             benchmark programs have the same instructions per function and the same .text
 #             layout (MERGE_RULES_V2 class-0 evidence)? Reuses the Ir builds; a difference is
-#             reported in REPORT.md and fails the step only with --asm-strict
+#             reported in REPORT.md and fails the step only with --asm-strict. Then
+#             tools/perf_gate/type_size.py: fails when the code of one more message type grew
+#             by more than 10%
 #   compat    tools/compat_corpus.sh with the host's g++ (C++20): HEAD's
 #             tests/compat/compat_corpus.cpp built against HEAD and against each release
 #             whose corpus is frozen in tests/compat/corpus (2.0.0 on); each release's
@@ -121,7 +123,8 @@
 #   client-c++20            the rule that every PR runs at least one C++20 client column: the
 #                           first of msvc-c++20, clang-cl-c++20, ndk29-c++20, ndk30-c++20,
 #                           mingw-c++20 that the host can run, unless one of them is selected
-#                           anyway; FAILS when the host can run none (apt-get install wine
+#                           anyway (the report names the earlier ones it could not run and
+#                           why); FAILS when the host can run none (apt-get install wine
 #                           g++-mingw-w64-x86-64-posix is the quickest way to one)
 # The matrix columns run in parallel after the other steps, at most K at a time (--columns,
 # default min(4, columns)), each with -j max(1, N/K), or -j N when there are at most two
@@ -512,7 +515,7 @@ step_trading() {
 
 # Class-0 evidence per compiler, on the Ir builds when those steps ran (else builds them).
 step_asm() {
-    local c rc=0 r
+    local c rc=0 r cxx
     for c in gcc16 p2996; do
         [[ $c == p2996 ]] && (( ! P2996_OK )) && { echo "asm $c: not run (no P2996 toolchain)"; rc=1; continue; }
         [[ -f $WORK/ir-$c/build-$c.json ]] || perf_gate_build "$c" || { echo "asm $c: build failed"; rc=1; continue; }
@@ -520,6 +523,8 @@ step_asm() {
             --summary "$WORK/asm-$c.md" --json "$WORK/asm-$c.json"
         r=$?
         (( r == 2 || (r == 1 && ASM_STRICT) )) && rc=1
+        [[ $c == gcc16 ]] && cxx="$WORK/gxx.sh" || cxx="$P2996_ROOT/bin/clang++"
+        python3 "$REPO/tools/perf_gate/type_size.py" --compiler "$c" --cxx "$cxx" --work "$WORK/ir-$c/size" || rc=1
     done
     return $rc
 }
@@ -744,8 +749,9 @@ print(f"{n} C++26-only tests/tools not built")' "$WORK/m-$s/test-inventory.json"
         demo) grep -E '^summarize: |^(selftest|schema lock check|evil): ' "$f" | paste -sd ';' ;;
         gameserver) { ctest_line "$f"; grep -E '^fault scenario ' "$f" | sed 's/^fault scenario //'; } | paste -sd ';' ;;
         trading) { ctest_line "$f"; grep -oE 'run_demo: .*' "$f" | tail -n 1; } | paste -sd ';' ;;
-        asm) for c in gcc16 p2996; do [[ -f $WORK/asm-$c.json ]] && python3 -c 'import json, sys
-print(sys.argv[2] + ": " + json.load(open(sys.argv[1]))["verdict"])' "$WORK/asm-$c.json" "$c"; done | paste -sd ';' ;;
+        asm) { for c in gcc16 p2996; do [[ -f $WORK/asm-$c.json ]] && python3 -c 'import json, sys
+print(sys.argv[2] + ": " + json.load(open(sys.argv[1]))["verdict"])' "$WORK/asm-$c.json" "$c"; done
+            grep -E '^type_size ' "$f"; } | paste -sd ';' ;;
         ir|p2996-ir)
             w="$WORK/ir-${s%-ir}"; [[ $s == ir ]] && w="$WORK/ir-gcc16"
             [[ -f $w/gate.json ]] && python3 -c 'import json, sys
@@ -816,7 +822,13 @@ if [[ $STEPS == *" client-c++20 "* ]] && (( ! stopped )); then
         whys=()
         for c in $CLIENT_CXX20_ORDER; do
             why=$(matrix_blocker "$c")
-            if [[ -z $why ]]; then STEPS="$STEPS$c "; CLIENT_PICK=$c; CLIENT_RULE="met by $c"; break; fi
+            if [[ -z $why ]]; then
+                STEPS="$STEPS$c "; CLIENT_PICK=$c; CLIENT_RULE="met by $c"
+                # Say which earlier columns could not run: a Linux-hosted pick
+                # compiles no Windows SDK header (its macros, say).
+                (( ${#whys[@]} )) && CLIENT_RULE="$CLIENT_RULE; not run here: $(IFS=';'; echo "${whys[*]}")"
+                break
+            fi
             whys+=("$c: $why")
         done
         if [[ -z $CLIENT_RULE ]]; then

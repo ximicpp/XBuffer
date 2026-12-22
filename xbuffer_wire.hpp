@@ -846,11 +846,18 @@ namespace xbuffer {
             return vok();
         }
 
-        // Calls fn(begin, end) for each maximal run of payload bytes in no
-        // live block, in ascending order (the bytes of a trailing partial
-        // granule are in no block).
-        template <typename Fn>
-        void for_each_unowned_run(WireValidationContext& ctx, Fn&& fn) {
+        // Each maximal run of payload bytes in no live block, in ascending order (the
+        // bytes of a trailing partial granule are in no block), as holes of at most 1 GiB.
+        XBUFFER_DETAIL_COLD inline void collect_unowned_runs(WireValidationContext& ctx,
+                                                             std::vector<XBufferCore::WireHole>& out) {
+            out.clear();
+            auto add = [&](std::size_t begin, std::size_t end) {
+                while (begin < end) {
+                    const auto chunk = std::min<std::size_t>(end - begin, 0x40000000u);
+                    out.push_back({static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(chunk)});
+                    begin += chunk;
+                }
+            };
             const auto used = ctx.extent();
             const auto& index = ctx.general();
             std::size_t g = 0;
@@ -859,10 +866,10 @@ namespace xbuffer {
                 if (index.member(false, g)) { ++g; continue; }
                 const auto start = g;
                 while (g < count && !index.member(false, g)) ++g;
-                if (g == count) { fn(start * 8u, used); return; }
-                fn(start * 8u, g * 8u);
+                if (g == count) { add(start * 8u, used); return; }
+                add(start * 8u, g * 8u);
             }
-            if (count * 8u < used) fn(count * 8u, used);
+            if (count * 8u < used) add(count * 8u, used);
         }
 
         template <typename T>
@@ -1204,7 +1211,7 @@ namespace xbuffer {
             // used_end <= size is an allocator/load invariant: this only turns
             // a corrupted extent into an error instead of an out-of-bounds
             // validation context.
-            if (used > xbuf.get_size())
+            if (used > xbuf.raw_size())
                 return wire_reject("wire validation: payload extent out of bounds");
             const char* validated_end = static_cast<const char*>(xbuf.get_address()) + used;
             // Default-initialized, then assigned: prepare() writes the
@@ -1267,19 +1274,8 @@ namespace xbuffer {
                 stats.first_offset_sum += ctx.stats_first;
             }
 #endif
-            if (recomputed) {
-                // Every byte not covered by a live block is free.
-                recomputed->clear();
-                for_each_unowned_run(ctx,
-                    [&](std::size_t begin, std::size_t end) {
-                        while (begin < end) {
-                            const auto chunk = std::min<std::size_t>(end - begin, 0x40000000u);
-                            recomputed->push_back({static_cast<std::uint32_t>(begin),
-                                                   static_cast<std::uint32_t>(chunk)});
-                            begin += chunk;
-                        }
-                    });
-            }
+            // Every byte not covered by a live block is free.
+            if (recomputed) collect_unowned_runs(ctx, *recomputed);
             return vok();
         }
 
@@ -1482,7 +1478,9 @@ namespace xbuffer {
     // these.
     template<class T> struct StableEraseOrdinaryMembers : std::false_type {};
     template<std::size_t N> struct StableEraseOrdinaryMembers<XSpare<N>> : std::true_type {};
+    template<class E, std::size_t N> struct StableEraseOrdinaryMembers<std::array<E, N>> : std::true_type {};
     template<class T> struct StableEraseOrdinaryMembers<XOptional<T>> : std::true_type {};
+    template<class K, class V> struct StableEraseOrdinaryMembers<XKeyValue<K, V>> : std::true_type {};
     template<class... Ts> struct StableEraseOrdinaryMembers<XVariant<Ts...>> : std::true_type {};
 
     // Mechanical part of XBUFFER_ORDINARY_RECORDS. Physical disjointness
@@ -1640,7 +1638,7 @@ namespace xbuffer {
         std::size_t total_size;
         std::size_t free_size;
         std::size_t used_size;
-        double usage_percent() const { return total_size > 0 ? (used_size * 100.0 / total_size) : 0.0; }
+        double usage_percent() const { return total_size > 0 ? (static_cast<double>(used_size) * 100.0 / static_cast<double>(total_size)) : 0.0; }
     };
 
     inline MemoryStats memory_stats(XBufferCore& xbuf) {
@@ -1716,7 +1714,9 @@ namespace xbuffer {
         // Vectors of at least 8 elements (not strings) keep size / slack_div + 1
         // zeroed spare elements, so an editing receiver does not relocate on the
         // first insert. 0: capacity == size, byte-identical to member-by-member
-        // compaction plus save_verified (stored or read-only receivers).
+        // compaction plus save_verified (stored or read-only receivers). A wire
+        // that only the spare elements take past the buffer's maximum_capacity()
+        // is written without them: a receiver with the same maximum takes it.
         std::uint32_t slack_div = 8;
     };
 
@@ -1839,6 +1839,12 @@ namespace xbuffer {
             }
             return vok();
         }
+        // The used size a wire's header claims (0: no readable header).
+        inline std::size_t wire_used(std::span<const std::byte> wire) {
+            XWireHeader header{};
+            const XStatus status = try_v([&] { return read_wire_header(wire.data(), wire.size_bytes(), "XReceiver", header); });
+            return status ? static_cast<std::size_t>(header.used_bytes) : 0u;
+        }
 
         // used_bytes: the image holds its header and a root block, and ends
         // on a word.
@@ -1899,7 +1905,7 @@ namespace xbuffer {
                           " exceeds " + (explicit_limit ? "maximum_capacity " :
                                          "the default maximum_capacity ") +
                           std::to_string(limit) +
-                          (explicit_limit ? "" : "; pass XUntypedBuffer::maximum_capacity() for larger wires"));
+                          (explicit_limit ? "" : "; pass maximum_capacity(bytes) for larger wires"));
         }
 
         // Validates used_bytes, the extent table and the length of a wire of

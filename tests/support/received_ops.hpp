@@ -11,13 +11,16 @@
 // its used ones, so an operation has only the room it asked for.
 
 #include "xbuffer.hpp"
+#include "xbuffer_hash_map.hpp"
 #include "xbuffer_receiver.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <span>
 #include <string>
@@ -47,10 +50,12 @@ struct Root {
     xo::XVector<xo::XString> lines;
     xo::XVector<std::uint64_t> numbers;
     xo::XString title;
+    xo::XHashMap<std::uint32_t, Item> table;
+    xo::XHashMap<xo::XString, xo::XString> labels;
 };
 } // namespace received
 XBUFFER_RECORD(received::Item, id, name, values, note, tags)
-XBUFFER_RECORD(received::Root, items, by_name, names, plain, words, ids, rows, lines, numbers, title)
+XBUFFER_RECORD(received::Root, items, by_name, names, plain, words, ids, rows, lines, numbers, title, table, labels)
 XBUFFER_REGISTER_SCHEMA_NAME(received::Root, "test.received_ops.Root")
 
 namespace received {
@@ -75,6 +80,8 @@ struct Model {
     std::vector<std::string> lines;
     std::vector<std::uint64_t> numbers;
     std::string title;
+    std::map<std::uint32_t, ItemModel> table;
+    std::map<std::string, std::string> labels;
 };
 
 // ---- content = model -----------------------------------------------------------
@@ -140,6 +147,12 @@ inline const char* differs(const Root& r, const Model& m) {
     for (std::uint32_t i = 0; i < r.numbers.size(); ++i)
         if (r.numbers[i] != m.numbers[i]) return "numbers";
     if (r.title.view() != m.title) return "title";
+    if (r.table.size() != m.table.size()) return "table.size";
+    if (r.labels.size() != m.labels.size()) return "labels.size";
+    for (const auto& [k, v] : m.table)
+        if (const auto it = r.table.find(k); it == r.table.end() || !same_item(it->second, v)) return "table";
+    for (const auto& [k, v] : m.labels)
+        if (const auto it = r.labels.find(k); it == r.labels.end() || it->second.view() != v) return "labels";
     return nullptr;
 }
 inline std::string differs(Buffer& b, const Model& m) {
@@ -168,7 +181,10 @@ inline const Storage storages[] = {
      [](std::size_t m) { return xo::maximum_capacity(m).with_growth(xo::XGrowPolicy::Automatic); }},
     {"relocating", xo::XStorageKind::MovableSlot, [](std::size_t m) { return xo::relocating(m); }},
     {"pinned slot", xo::XStorageKind::PinnedSlot,
-     [](std::size_t m) { return xo::maximum_capacity(m < xo::XUntypedBuffer::SLOT_MAX ? m : xo::XUntypedBuffer::SLOT_MAX); }},
+     [](std::size_t m) {
+         return xo::maximum_capacity(m < xo::XUntypedBuffer::SLOT_MAX ? m : xo::XUntypedBuffer::SLOT_MAX)
+             .with_growth(xo::XGrowPolicy::Automatic);
+     }},
 };
 
 // ---- writes ---------------------------------------------------------------------
@@ -188,8 +204,15 @@ inline const Storage storages[] = {
     X(items_erase) X(by_name_erase) X(names_erase) X(plain_erase) X(words_erase) X(ids_erase)         \
     X(rows_erase) X(lines_erase) X(numbers_erase) X(rows_shrink) X(numbers_shrink)                    \
     X(names_reserve)                                                                                 \
+    X(table_try_emplace) X(table_try_emplace_value) X(table_subscript) X(table_insert_or_assign)      \
+    X(labels_try_emplace) X(labels_subscript) X(labels_insert_or_assign)                              \
+    X(table_field_assign) X(table_erase) X(labels_erase) X(table_reserve)                            \
     X(rows_copy) X(rows_assign_n) X(rows_resize_value) X(items_copy) X(names_assign_sorted)           \
-    X(lines_assign_n) X(lines_assign) X(lines_resize_value) X(words_assign_sorted)
+    X(lines_assign_n) X(lines_assign) X(lines_resize_value) X(words_assign_sorted)           \
+    X(rows_insert_range) X(lines_insert_range) X(numbers_insert_range) X(rows_insert_own)             \
+    X(rows_erase_range) X(lines_erase_range) X(numbers_erase_range) X(items_erase_range)              \
+    X(rows_erase_if) X(items_erase_if) X(words_insert_range) X(names_insert_range)                    \
+    X(words_assign_any_order) X(names_assign_any_order) X(names_assign_own)
 enum class Op {
 #define X(name) name,
     XBUFFER_TEST_RECEIVED_OPS(X)
@@ -234,6 +257,8 @@ inline std::string key_text(std::uint32_t key) {
     return text;
 }
 
+// Which elements the operations that remove by a condition take.
+inline bool chosen(const Args& a, std::uint32_t id) { return (id + a.index) % 3u == 0; }
 // Ascending texts and keys for the operations that take a range.
 inline std::vector<std::string> texts(const Args& a) {
     std::vector<std::string> out;
@@ -245,6 +270,22 @@ inline std::vector<std::pair<std::uint32_t, std::string>> sorted_names(const Arg
     for (const auto& text : texts(a)) out.emplace_back(a.key + static_cast<std::uint32_t>(out.size()), text);
     return out;
 }
+
+// The same, out of order and with some of the keys twice.
+template <class T>
+std::vector<T> any_order(std::vector<T> sorted, const Args& a) {
+    std::vector<T> out;
+    for (std::size_t i = 0; i < sorted.size(); ++i) out.push_back(sorted[(i * 7u + a.index) % sorted.size()]);
+    if (!sorted.empty()) out.push_back(sorted.front());
+    return out;
+}
+// A run [first, last) of n elements.
+struct Run {
+    std::uint32_t first, last;
+    Run(const Args& a, std::size_t n)
+        : first(a.index % (static_cast<std::uint32_t>(n) + 1u)),
+          last(first + a.count % (static_cast<std::uint32_t>(n) - first + 1u)) {}
+};
 
 inline void apply(Op op, const Args& a, Model& m) {
     const auto at = [&](std::size_t n) { return n ? a.index % static_cast<std::uint32_t>(n) : 0u; };
@@ -324,6 +365,17 @@ inline void apply(Op op, const Args& a, Model& m) {
             break;
         case Op::rows_shrink: m.rows.resize(at(m.rows.size() + 1)); break;
         case Op::numbers_shrink: m.numbers.resize(at(m.numbers.size() + 1)); break;
+        case Op::table_try_emplace:
+        case Op::table_subscript: m.table.try_emplace(a.key); break;
+        case Op::table_try_emplace_value: m.table.try_emplace(a.key, a.item_model()); break;
+        case Op::table_insert_or_assign: m.table.insert_or_assign(a.key, a.item_model()); break;
+        case Op::labels_try_emplace: m.labels.try_emplace(key_text(a.key), a.text); break;
+        case Op::labels_subscript: m.labels.try_emplace(key_text(a.key)); break;
+        case Op::labels_insert_or_assign: m.labels.insert_or_assign(key_text(a.key), a.text); break;
+        case Op::table_field_assign: if (!m.table.empty()) nth(m.table)->second.name = a.text; break;
+        case Op::table_erase: if (!m.table.empty()) m.table.erase(nth(m.table)); break;
+        case Op::labels_erase: if (!m.labels.empty()) m.labels.erase(nth(m.labels)); break;
+        case Op::table_reserve: break;
         case Op::rows_copy: m.rows = a.donor_model->rows; break;
         case Op::rows_assign_n: m.rows.assign(a.count, a.item_model()); break;
         case Op::names_assign_sorted:
@@ -342,8 +394,80 @@ inline void apply(Op op, const Args& a, Model& m) {
         }
         case Op::rows_resize_value: m.rows.resize(m.rows.size() + a.count, a.item_model()); break;
         case Op::items_copy: m.items = a.donor_model->items; break;
+        case Op::rows_insert_range:
+            m.rows.insert(m.rows.begin() + place(m.rows.size()), a.donor_model->rows.begin(),
+                          a.donor_model->rows.begin() + a.count % (a.donor_model->rows.size() + 1u));
+            break;
+        case Op::lines_insert_range: {
+            const auto some = texts(a);
+            m.lines.insert(m.lines.begin() + place(m.lines.size()), some.begin(), some.end());
+            break;
+        }
+        case Op::numbers_insert_range: {
+            const std::vector<std::uint64_t> some(a.count, a.key);
+            m.numbers.insert(m.numbers.begin() + place(m.numbers.size()), some.begin(), some.end());
+            break;
+        }
+        case Op::rows_insert_own: {
+            const Run run(a, m.rows.size());
+            const std::vector<ItemModel> some(m.rows.begin() + run.first, m.rows.begin() + run.last);
+            m.rows.insert(m.rows.begin() + run.first, some.begin(), some.end());
+            break;
+        }
+        case Op::rows_erase_range: {
+            const Run run(a, m.rows.size());
+            m.rows.erase(m.rows.begin() + run.first, m.rows.begin() + run.last);
+            break;
+        }
+        case Op::lines_erase_range: {
+            const Run run(a, m.lines.size());
+            m.lines.erase(m.lines.begin() + run.first, m.lines.begin() + run.last);
+            break;
+        }
+        case Op::numbers_erase_range: {
+            const Run run(a, m.numbers.size());
+            m.numbers.erase(m.numbers.begin() + run.first, m.numbers.begin() + run.last);
+            break;
+        }
+        case Op::items_erase_range: {
+            const Run run(a, m.items.size());
+            m.items.erase(std::next(m.items.begin(), run.first), std::next(m.items.begin(), run.last));
+            break;
+        }
+        case Op::rows_erase_if: std::erase_if(m.rows, [&](const ItemModel& x) { return chosen(a, x.id); }); break;
+        case Op::items_erase_if: std::erase_if(m.items, [&](const auto& x) { return chosen(a, x.first); }); break;
+        case Op::words_insert_range: {
+            const auto some = any_order(texts(a), a);
+            m.words.insert(some.begin(), some.end());
+            break;
+        }
+        case Op::names_insert_range: {
+            const auto some = any_order(sorted_names(a), a);
+            m.names.insert(some.begin(), some.end());
+            break;
+        }
+        case Op::words_assign_any_order: {
+            const auto some = texts(a);
+            m.words = {some.begin(), some.end()};
+            break;
+        }
+        case Op::names_assign_any_order: {
+            const auto some = sorted_names(a);
+            m.names = {some.begin(), some.end()};
+            break;
+        }
+        case Op::names_assign_own: std::erase_if(m.names, [&](const auto& x) { return chosen(a, x.first); }); break;
         case Op::count: break;
     }
+}
+
+// The key at place i of a hash map's keys in order (as the model has them).
+template <class Entries, class KeyOf>
+auto key_at(const Entries& entries, std::uint32_t i, KeyOf key_of) {
+    std::vector<decltype(key_of(0u))> keys;
+    for (std::uint32_t k = 0; k < entries.size(); ++k) keys.push_back(key_of(k));
+    std::nth_element(keys.begin(), keys.begin() + i, keys.end());
+    return keys[i];
 }
 
 // The same through proxies. Every result is in the buffer: ok(), error() and
@@ -352,6 +476,9 @@ inline void apply(Op op, const Args& a, xo::XRef<Root> r) {
     const auto at = [&](std::uint32_t n) { return n ? a.index % n : 0u; };
     const auto place = [&](std::uint32_t n) { return a.index % (n + 1u); };
     const std::string key = key_text(a.key);
+    const auto table_key = [&] {
+        return key_at(r.table(), at(r.table().size()), [&](std::uint32_t i) { return r.table().entry(i).key().get(); });
+    };
     std::vector<std::uint32_t> ids;
     std::vector<std::pair<std::uint32_t, std::uint64_t>> pairs;
     for (std::uint32_t i = 0; i < a.count; ++i) {
@@ -462,6 +589,21 @@ inline void apply(Op op, const Args& a, xo::XRef<Root> r) {
         case Op::numbers_erase: if (!r.numbers().empty()) (void)r.numbers().erase(at(r.numbers().size())); break;
         case Op::rows_shrink: (void)r.rows().resize(at(r.rows().size() + 1u)); break;
         case Op::numbers_shrink: (void)r.numbers().resize(at(r.numbers().size() + 1u)); break;
+        case Op::table_try_emplace: (void)r.table().try_emplace(a.key); break;
+        case Op::table_subscript: (void)r.table()[a.key]; break;
+        case Op::table_try_emplace_value: (void)r.table().try_emplace(a.key, a.item()); break;
+        case Op::table_insert_or_assign: (void)r.table().insert_or_assign(a.key, a.item()); break;
+        case Op::labels_try_emplace: (void)r.labels().try_emplace(key, a.text); break;
+        case Op::labels_subscript: (void)r.labels()[key]; break;
+        case Op::labels_insert_or_assign: (void)r.labels().insert_or_assign(key, a.text); break;
+        case Op::table_field_assign: if (!r.table().empty()) (void)r.table()[table_key()].name().assign(a.text); break;
+        case Op::table_erase: if (!r.table().empty()) (void)r.table().erase(table_key()); break;
+        case Op::labels_erase:
+            if (!r.labels().empty())
+                (void)r.labels().erase(key_at(r.labels(), at(r.labels().size()),
+                                              [&](std::uint32_t i) { return r.labels().entry(i).key().copy(); }));
+            break;
+        case Op::table_reserve: (void)r.table().reserve(r.table().size() + a.count); break;
         case Op::rows_copy:
         case Op::rows_assign_n:
         case Op::rows_resize_value:
@@ -471,7 +613,7 @@ inline void apply(Op op, const Args& a, xo::XRef<Root> r) {
         case Op::lines_assign:
         case Op::lines_resize_value:
         case Op::words_assign_sorted:
-        case Op::count: break;   // edit_only
+        default: break;   // edit_only
     }
 }
 
@@ -480,6 +622,9 @@ inline void apply(Op op, const Args& a, Root& r) {
     const auto at = [&](std::uint32_t n) { return n ? a.index % n : 0u; };
     const auto place = [&](std::uint32_t n) { return a.index % (n + 1u); };
     const std::string key = key_text(a.key);
+    const auto table_key = [&] {
+        return key_at(r.table, at(r.table.size()), [&](std::uint32_t i) { return (r.table.begin() + i)->first; });
+    };
     switch (op) {
         case Op::items_try_emplace: (void)r.items.try_emplace(a.key); break;
         case Op::items_subscript: (void)r.items[a.key]; break;
@@ -577,6 +722,22 @@ inline void apply(Op op, const Args& a, Root& r) {
             break;
         case Op::rows_shrink: r.rows.resize(at(r.rows.size() + 1u)); break;
         case Op::numbers_shrink: r.numbers.resize(at(r.numbers.size() + 1u)); break;
+        case Op::table_try_emplace: (void)r.table.try_emplace(a.key); break;
+        case Op::table_subscript: (void)r.table[a.key]; break;
+        case Op::table_try_emplace_value: (void)r.table.try_emplace(a.key, a.item()); break;
+        case Op::table_insert_or_assign: (void)r.table.insert_or_assign(a.key, a.item()); break;
+        case Op::labels_try_emplace: (void)r.labels.try_emplace(key, a.text); break;
+        case Op::labels_subscript: (void)r.labels[key]; break;
+        case Op::labels_insert_or_assign: (void)r.labels.insert_or_assign(key, a.text); break;
+        case Op::table_field_assign: if (!r.table.empty()) r.table.at(table_key()).name = a.text; break;
+        case Op::table_erase: if (!r.table.empty()) (void)r.table.erase(r.table.find(table_key())); break;
+        case Op::labels_erase:
+            if (!r.labels.empty())
+                (void)r.labels.erase(key_at(r.labels, at(r.labels.size()), [&](std::uint32_t i) {
+                    return std::string((r.labels.begin() + i)->first.view());
+                }));
+            break;
+        case Op::table_reserve: r.table.reserve(r.table.size() + a.count); break;
         case Op::rows_copy: r.rows = a.donor->rows; break;
         case Op::rows_assign_n: r.rows.assign(a.count, a.item()); break;
         case Op::names_assign_sorted: r.names.assign_sorted(sorted_names(a)); break;
@@ -586,6 +747,62 @@ inline void apply(Op op, const Args& a, Root& r) {
         case Op::words_assign_sorted: r.words.assign_sorted(texts(a)); break;
         case Op::rows_resize_value: r.rows.resize(r.rows.size() + std::size_t(a.count), a.item()); break;
         case Op::items_copy: r.items = a.donor->items; break;
+        case Op::rows_insert_range:
+            (void)r.rows.insert(r.rows.begin() + place(r.rows.size()), a.donor->rows.begin(),
+                                a.donor->rows.begin() + a.count % (a.donor->rows.size() + 1u));
+            break;
+        case Op::lines_insert_range: {
+            const auto some = texts(a);
+            (void)r.lines.insert(r.lines.begin() + place(r.lines.size()), some.begin(), some.end());
+            break;
+        }
+        case Op::numbers_insert_range: {
+            const std::vector<std::uint64_t> some(a.count, a.key);
+            (void)r.numbers.insert(r.numbers.begin() + place(r.numbers.size()), some.begin(), some.end());
+            break;
+        }
+        case Op::rows_insert_own: {
+            const Run run(a, r.rows.size());
+            (void)r.rows.insert(r.rows.begin() + run.first, r.rows.begin() + run.first, r.rows.begin() + run.last);
+            break;
+        }
+        case Op::rows_erase_range: {
+            const Run run(a, r.rows.size());
+            (void)r.rows.erase(r.rows.begin() + run.first, r.rows.begin() + run.last);
+            break;
+        }
+        case Op::lines_erase_range: {
+            const Run run(a, r.lines.size());
+            (void)r.lines.erase(r.lines.begin() + run.first, r.lines.begin() + run.last);
+            break;
+        }
+        case Op::numbers_erase_range: {
+            const Run run(a, r.numbers.size());
+            (void)r.numbers.erase(r.numbers.begin() + run.first, r.numbers.begin() + run.last);
+            break;
+        }
+        case Op::items_erase_range: {
+            const Run run(a, r.items.size());
+            (void)r.items.erase(r.items.begin() + run.first, r.items.begin() + run.last);
+            break;
+        }
+        case Op::rows_erase_if: (void)erase_if(r.rows, [&](const Item& x) { return chosen(a, x.id); }); break;
+        case Op::items_erase_if: (void)erase_if(r.items, [&](const auto& x) { return chosen(a, x.first); }); break;
+        case Op::words_insert_range: {
+            const auto some = any_order(texts(a), a);
+            r.words.insert(some.begin(), some.end());
+            break;
+        }
+        case Op::names_insert_range: {
+            const auto some = any_order(sorted_names(a), a);
+            r.names.insert(some.begin(), some.end());
+            break;
+        }
+        case Op::words_assign_any_order: r.words = any_order(texts(a), a); break;
+        case Op::names_assign_any_order: r.names = any_order(sorted_names(a), a); break;
+        case Op::names_assign_own:
+            r.names = r.names | std::views::filter([&](const auto& x) { return !chosen(a, x.first); });
+            break;
         case Op::count: break;
     }
 }
@@ -659,6 +876,8 @@ inline std::string message_of(const Model& m) {
         for (const auto& line : m.lines) r.lines.emplace_back() = line;
         r.numbers.assign_range(std::span<const std::uint64_t>(m.numbers));
         r.title = m.title;
+        for (const auto& [k, v] : m.table) fill_item(r.table[k], v);
+        for (const auto& [k, v] : m.labels) r.labels[k] = v;
     });
     auto wire = b.try_save_compact();
     return wire ? std::move(*wire) : std::string();

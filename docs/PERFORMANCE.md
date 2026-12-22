@@ -14,6 +14,7 @@ capacity error, and instruction counts stay within 0.1% of internal-4.3.0 per ru
 | Where the lead holds: message size, receiver checks, churned buffers, five rivals | Section 2 |
 | Memory, relocation tax, phone | Sections 3 and 4 |
 | Trading scorecard: state updates, replay, late join, checkpoints, shared memory, hot path (two report-only rounds) | Section 5 |
+| Proxy transactions branch (`feature/txn-update`): cost on existing paths, development record | Section 7 |
 | Instruction-count regression gate (not a speed claim) | [PERF_GATE.md](PERF_GATE.md) |
 
 ## 1. SLG scorecard (internal-4.3.0)
@@ -363,3 +364,158 @@ Instruction counts were the same in both rounds (one value where they agree to t
   and mutating server-to-server hops, but does not model multi-GB cold-RAM server working sets. The
   L1 effects of section 2 move with the core's cache sizes.
 - A ratio far below 1 says XBuffer leads on this workload, not that the margin holds elsewhere.
+
+## 7. Proxy transactions: cost on existing paths (development record, `feature/txn-update`)
+
+This branch adds proxy transactions (`buf.transact(f)`) and `set_maximum_capacity`, and fixes proxies
+that did not touch what they wrote. The new features are opt-in, but a few checks sit on paths that every program takes. This section records what those checks cost and what the
+changes fix, as measured when each pull request was merged into the branch. Instruction counts (Ir)
+come from callgrind on a cloud x86-64 VM: the `ir` (GCC 16) and `p2996-ir` (P2996 Clang) steps of
+`tools/local_validate.sh` ([PERF_GATE.md](PERF_GATE.md)), and GCC 13.3 for the transaction rows.
+Times come from one Apple M4.
+
+**Decision (2026-12-18).** The cost below is accepted as measured. There is no compile switch that
+removes the checks: transactions and proxy touches work in every build.
+
+**Opt-in: nothing changes until a program uses them.**
+
+| Feature | Chosen by | Without it |
+| --- | --- | --- |
+| `buf.transact(f)` (experimental, [USER_GUIDE](USER_GUIDE.md) section 3.7) | Calling it | Proxy writes and allocator paths check one pointer (the transaction row below) |
+| `set_maximum_capacity(bytes)` (experimental) | Calling it | The maximum stays as created |
+
+**On every program: what it costs and what it buys.**
+
+| Change (pull request) | Cost | What it buys |
+| --- | --- | --- |
+| Proxies touch what they write when the buffer keeps a touch log (#505) | Without a touch log: one load and one branch per proxy write (until the default-path work below). `XCtl` is `alignas(64)` with a hooks byte (+8 B per control block). Largest stage ratio against its parent: GCC 16 1.0034 (`reloc.hero.mid_insert.ord`), P2996 1.0113 (`formal.retire`) | A `touched_only` sender that wrote through proxies sent nothing, since proxy writes never reached the touch log. Now every proxy write is in the next delta, and a growth move keeps the log |
+| Transaction checks with no transaction open (#506) | At most +0.8% Ir against #505 (`edit()`, proxies, proxies with a touch log); on the Apple M4 within run noise (3%). Largest stage ratio against its parent: GCC 16 1.0088, P2996 1.0168 (`reloc.hero.push_back_grow.ord`) | `transact(f)`: several proxy changes commit together or not at all |
+| Proxy growth in exception builds checks the room first (#500) | One append: 1,184 to 1,323 Ir (+11.7%) | No throw and catch inside the library on growth: 4 appends 55,384 to 2,588 Ir, 16 appends 348,021 to 9,915, 200 appends 2,836,905 to 118,213. No-exception builds: 1,369 to 1,394 (one append), 11,204 to 11,365 (16) |
+| A proxy at the maximum relayouts once before it fails (#500) | Only on a path that used to fail | Map churn through proxies at a 64 KiB maximum, 200,000 steps: 146,650 failures to 0 (21 relayouts) |
+| Trusted receivers raise a destination's maximum (#504) | Out of line, only on a path that used to fail with `capacity_exceeded`. Largest stage ratio against its parent: `family.delta.in_family` GCC 16 1.0091, P2996 1.0054 | A trusted receiver whose sender outgrew the maximum keeps up instead of refusing |
+| A send makes room for the free directory (#507, also on `main`) | Only when a recomputed free directory finds no room. Every library function: 0 Ir change. The gate's one warning (`slg.B` 1.0052) is in the benchmark's own `std::to_string` and `std::string::reserve` | A buffer could become impossible to send after one small free: a `create(256)` buffer filled by proxies lost its free state for 113 of 118 sizes, and none of them could be sent |
+
+**Cumulative: the branch (`52f8126`) against `main` (`04231cc`).** Both are before #507. Most metrics
+are within 1%; these are above it, or the largest of their kind:
+
+| Metric | GCC 16 | P2996 | Where the extra instructions are |
+| --- | --- | --- | --- |
+| `family.delta.in_family` | 1.0278 (4,320 to 4,440 Ir) | 1.0163 | All in the benchmark's one function (`delta_row`), where the library calls are inlined; not split further |
+| `slg.C.replace` | 1.0310 (2,196 to 2,264 Ir) | 1.0189 | `XBufferCore::move_from` checks whether either side has a transaction open (+60 Ir) |
+| `slg.B.writeback` | 1.0255 | 1.0190 | `XBufferCore::move_from` (+1,542 Ir) |
+| `reloc.hero.push_back_grow.ord` | 1.0088 | 1.0168 | The allocator's block split and size-class insert, which now check for an open transaction (+21,420 of 2,458,962 Ir) |
+| `reloc.nested.build` | 1.0071 | 1.0083 | |
+| `slg.A.apply` | 1.0054 | 1.0066 | |
+
+**Using a transaction** (modification plus delta publish; W1 two scalars, W2 also a string and a push
+or pop, W3 eight appends of a 40-byte item then eight pops; objects of 0.25 KiB to 1 MiB):
+
+| | Cloud Ir (GCC 13.3) | Apple M4 hot | Apple M4 cold |
+| --- | --- | --- | --- |
+| `transact` / `edit()` + hand touches, W1 | 1.23-1.30 | 1.29-1.34 | 1.01-1.32 |
+| `transact` / `edit()` + hand touches, W2 | 1.17-1.25 | 1.22-1.29 | 1.06-1.27 |
+| `transact` / `edit()` + hand touches, W3 | 1.44-1.51 | 1.47-1.53 | 1.12-1.56 |
+| `transact` / proxies with touches (#505), W3 | 0.64-0.67 | 0.71-0.75 | 0.75-0.97 |
+
+**Default paths after a three-machine test (2026-12-18).** A test of `main` (`a1a4bd1`) against this
+branch (`a0133ce`) on two Windows x86-64 machines and a Linux x86-64 VM confirmed the large wins on
+growth (8.9 to 45 times with exceptions on: `main` throws and catches inside the library on every
+proxy growth) and found three problems. All three are fixed, together with work that brings the
+branch's default paths back to `main`'s instruction counts:
+
+1. A proxy append near the maximum was refused although it fit. The room check asked for twice the
+   new length plus 24 bytes (5,024 bytes for 2,500 appended to an empty string under a 4 KiB
+   maximum), while `XString` grows to the new length or twice its capacity (2,560 bytes). It now asks
+   for what the string grows to; with exceptions on, at the maximum the operation is tried as it is,
+   as on `main`. Appends of 2,500 to 3,600 bytes under a 4 KiB maximum now succeed in every build
+   (on `main` only with exceptions on and a 4,096-byte start).
+2. Integer writes through a proxy were slower. Every write loaded the control block's hooks byte
+   (#505), and with the hooked path joining the write, GCC could no longer keep the version check out
+   of a loop. Control blocks now carry a plain version (the version while no hook is on): a proxy
+   write compares only that, as a read does, and every other case (moved payload, touch log,
+   transaction, nothing named) goes out of line.
+3. Sixteen records appended with enough room were slower with exceptions on: the room check of #500
+   replaced `main`'s plain attempt, and #505 added its test. The plain write path and a one-compare
+   room check bring it back to `main`.
+
+| Through proxies | Cloud Ir, branch before / `main` | Cloud Ir, now / `main` | Apple M4, branch before / `main` | Apple M4, now / `main` |
+| --- | --- | --- | --- | --- |
+| 2,048 indexed int writes `v[i] = x` | 1.22-1.57 | 0.88-1.14 | 0.96-1.05 | 0.70-0.76 |
+| 2,048 `push_back` | 1.09-1.12 | 0.87-1.12 | 1.06-1.09 | 0.78-0.81 |
+| 2,048 `push_back` after `reserve` | 1.10-1.12 | 0.86-1.12 | 1.07 | 0.73 |
+| 16 records appended with room, exceptions on | 1.20-1.36 | 0.92-1.06 | 1.10-1.14 | 1.00-1.08 |
+| 16 records appended with room, exceptions off | 1.05-1.21 | 0.79-0.93 | 1.02-1.05 | 0.91-0.95 |
+
+Cloud Ir: GCC 16 `-O3` and `-O2`, GCC 13.3 and Clang 18 `-O2`, ranges over the compilers (the
+highest "now" values are GCC 16: `-O3` for indexed writes, where `main`'s loop has no version check
+at all, and `-O2` for `push_back`). Apple M4: Apple clang 21, `-O2` and `-O3`, exceptions on and
+off; the median over five rounds of each run's minimum time (records: 256 buffers timed at once).
+A record is `{int64, int32, XString}`, its string 31 bytes.
+
+Writes in a buffer that keeps a touch log or has a transaction open now take their out-of-line path:
+2 to 3% more instructions than before this work (step benchmark W1 to W3). A touch list that fills
+(25 runs) now joins runs that meet or nearly meet and stays usable instead of comparing the whole
+object: eight appends and eight pops per step cost 5.5 to 9.3% fewer instructions with `edit()` and
+hand touches or with proxies.
+
+`ir` and `p2996-ir` against `main` (`a1a4bd1`): every metric within 1.4% (GCC 16) and 0.9%
+(P2996); the largest is `family.delta.in_family` (4,320 to 4,380 Ir on GCC 16). Against the branch
+before (`a0133ce`): `slg.C.replace` and `slg.B.writeback` 0.961, `reloc.hero.push_back_grow` 0.97
+(P2996), nothing above 1.0008.
+
+**GCC 16 follow-up (2026-12-18).** Linux servers build with GCC, and two of the cases above still
+cost more than `main` under GCC 16: indexed writes at `-O3` (16 against 14 instructions per write:
+`main`'s loop has no version check) and `push_back` at `-O2` (19.6 against 17.6; 19.2 against 16.7
+with exceptions on). Three changes bring them back:
+
+1. An element path says its element is never at null. GCC could not prove `elements + i` non-null
+   and kept a test and a branch in every element write; clang already dropped them.
+2. `push_back`'s other path is one out-of-line call that takes the proxy's fields by value and
+   returns them. Inline, GCC kept values of the plain path alive for it (two more instructions per
+   iteration at `-O2`). After a growth it finds the vector again, so the next push is plain.
+3. A push past the capacity whose growth fits in the committed payload grows the vector there (no
+   move, no failure possible), as string appends already do. Only a growth that needs room goes out
+   of line to make it.
+
+| Instructions per write (cloud Ir) | `main` | after #510 | now |
+| --- | --- | --- | --- |
+| `v[i] = x`, GCC 16 `-O3` / `-O2` / GCC 13 / Clang 18 | 14 / 17 / 18 / 16 | 16 / 16 / 16 / 14 | 13 / 13 / 13 / 14 |
+| `push_back`, exceptions off | 17.6 / 17.6 / 21.6 / 22.1 | 16.7 / 19.6 / 18.8 / 20.2 | 17.2 / 17.1 / 18.2 / 18.5 |
+| `push_back`, exceptions on | 18.7 / 16.7 / 20.8 / 21.0 | 19.3 / 19.2 / 18.5 / 19.8 | 17.1 / 17.1 / 18.2 / 18.5 |
+| `push_back` after `reserve`, exceptions off | 16.2 / 16.2 / 20.3 / 20.3 | 15.3 / 18.3 / 17.3 / 18.4 | 16.3 / 16.3 / 17.4 / 17.4 |
+
+`push_back` starts from an empty vector (eleven growths in 2,048 pushes). The one case above `main`
+is GCC 16 `-O2` with exceptions on from empty (2.4%): `main` grows inline in that build. Sixteen
+records appended with room are now 0.91 to 1.03 of `main` with exceptions on and 0.79 to 0.90 with
+exceptions off. The arm64 loops (clang) have #510's instruction counts (15 for `v[i] = x`, 18 for
+`push_back`, against `main`'s 18 and 22); Apple M4 was not timed again.
+
+**Windows follow-up (2026-12-21).** A test of the branch with MSVC 19.44 (`/O2`) found two things.
+
+1. The headers did not compile on Windows: the touch-list helper `near` (from #510) met the `near`
+   macro of `<windows.h>` (minwindef.h, which the library's own lean include brings in). It is now
+   `nearby`, and `test_engine_macros` defines the object-like macros of `<windows.h>` as the SDK
+   does, so every build catches such a name, Linux included. The `pr` tier's C++20 client column
+   had run NDK r29 on a host without MSVC; its report now names the columns it could not run.
+2. Sixteen records appended with enough room were still slower than `main` with exceptions on
+   (Windows; Apple M4 1.04 to 1.12 in median) and faster with them off, although the instruction
+   count was already below `main`'s (MSVC 6,053 against 6,367). With exceptions on, `main` assigns
+   the string with no test before it (a failure throws); the branch tests the room first (#500), a
+   cost `main` pays only without exceptions. Now a long string assigned to a head without a block
+   (an element `emplace_back()` just built, or an inline value) takes a block bumped at the end of
+   the payload in the proxy itself: the bump's own test is the room test, and the allocator's owner
+   lookup goes (the proxy knows its buffer). The bytes are those of the same assignment through
+   `edit()`. A head with a block, a payload with a free block, and a recorded failure take the
+   earlier path.
+
+| 16 records appended with room (instructions per call) | `main` | before | now |
+| --- | --- | --- | --- |
+| MSVC 19.44 `/O2`, exceptions on (single-stepped under wine) | 6,367 | 6,053 | 4,569 |
+| Exceptions on: GCC 16 `-O3` / `-O2` / GCC 13 / Clang 18 (cloud Ir) | 2,645 / 2,680 / 2,943 / 3,307 | 2,715 / 2,633 / 2,941 / 3,014 | 2,206 / 2,204 / 2,349 / 2,294 |
+| Exceptions off: the same | 3,126 / 3,045 / 3,289 / 3,853 | 2,795 / 2,713 / 2,953 / 3,046 | 2,188 / 2,204 / 2,345 / 2,278 |
+
+On Apple M4 (Apple clang 21; 256 buffers timed at once; the median over six rounds of each run's
+median) sixteen records appended with room are now 0.84 (`-O2`) and 0.85 (`-O3`) of `main` with
+exceptions on, where they were 1.05 and 1.08, and 0.73 with them off; 0.79 to 0.81 of the branch
+before. The 2,048 integer writes are unchanged against the branch before (0.98 to 1.00), 0.66 to
+0.79 of `main`.

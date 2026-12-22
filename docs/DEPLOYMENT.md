@@ -1,8 +1,7 @@
 # XBuffer Deployment Guide (2.2.0)
 
 This guide is for engineers integrating XBuffer into servers and clients. It covers the
-prerequisites for releases, security and networking. API usage is in [USER_GUIDE.md](USER_GUIDE.md),
-and the input boundary in [ALPHA_COMPATIBILITY.md](ALPHA_COMPATIBILITY.md).
+prerequisites for releases, security and networking. API usage is in [USER_GUIDE.md](USER_GUIDE.md).
 
 ## 1. Scope
 
@@ -180,20 +179,30 @@ should not be sent. The threat model (`docs/V2_THREAT_MODEL.md`) measured the so
 **Since 2026-11-16 the default build does not zero the second and third kinds of bytes, and since
 2026-11-17 a reset does not zero either** (performance first, V2_THREAT_MODEL section 4.1). Data sent
 by `save_verified` and delta sync may contain elements already erased from
-containers, and content the buffer held before it was reset. When sending to receivers that should not see that
-content (typically clients), choose one:
+containers, and content the buffer held before it was reset.
 
-- Build the server with `-DXBUFFER_HARDENED=1` (CMake: `-DXBUFFER_HARDENED=ON`) to restore zeroing;
-- Or send on that path with `save_compact`: it writes no holes, and rewrites slack and string tails
-  as 0. It copies the implicit padding of records as it is, so this holds only for types without
-  implicit padding (P3 below).
+**A program that sends to receivers that should not see that content (typically clients) turns zeroing
+on**, in every unit of the program:
 
-| Source | Default build | `XBUFFER_HARDENED=1` build | What you need to do |
+- `XBUFFER_SCRUB_PADDING=1`, `XBUFFER_SCRUB_POPPED=1` and `XBUFFER_SCRUB_ERASED=1` always;
+- `XBUFFER_SCRUB_RESET=1` too, when one send buffer is `reset()` and used for different receivers in turn.
+
+In a pilot-scale measurement of one game world, the first three changed the bytes by less than 0.1% and
+the time of migration, full view and client increments by no more than the run-to-run noise. That noise
+was about 10%, so the measurement cannot show a smaller cost; V2_THREAT_MODEL section 4.1 has the
+instruction counts of each switch. `XBUFFER_HARDENED=1` (CMake: `-DXBUFFER_HARDENED=ON`) turns on all
+four, and also checks and restrictions that have nothing to do with stale data.
+
+Where the build cannot change, send on that path with `save_compact`: it writes no holes, and rewrites
+slack and string tails as 0. It copies the implicit padding of records as it is, so this holds only for
+types without implicit padding (P3 below).
+
+| Source | Default build | With the switch | What you need to do |
 | --- | --- | --- | --- |
 | P1 freed blocks (holes): old blocks left after replacing a string with a longer value, erasing elements, or vector migration | Blocks are zeroed when freed, so holes in the arena are themselves 0 (not a switch) | Same | When forwarding received data, the bytes in the sender's wire holes are sent on unchanged (they are the sender's bytes, not this end's memory). Rebuild with `save_compact` before forwarding, see section 4.2 |
-| P2 spare container capacity: old elements in `[size, capacity)` after `clear()`, shrinking `resize()`, `erase`, `pop_back`; old string tails after shortening | Old elements and characters stay in the slack and are sent with the wire until a later append overwrites them | Vacated bytes are zeroed on shrink (`XBUFFER_SCRUB_ERASED`, `XBUFFER_SCRUB_POPPED`; `clear()` is therefore O(n)) | In the default build, send buffers from which content the receiver must not see was erased with `save_compact` |
+| P2 spare container capacity: old elements in `[size, capacity)` after `clear()`, shrinking `resize()`, `erase`, `pop_back`; old string tails after shortening | Old elements and characters stay in the slack and are sent with the wire until a later append overwrites them | Vacated bytes are zeroed on shrink (`XBUFFER_SCRUB_ERASED`, `XBUFFER_SCRUB_POPPED`; `clear()` is therefore O(n)) | Turn both switches on, or send with `save_compact` |
 | P3 implicit padding bytes in structs | Padding carries bytes from the value the element was built from (usually on the stack) or, after a reset, bytes of the previous content; wires with the same content may differ. Every path copies padding as it is, `save_compact` included. `XMap` entries are records too (`XMap<std::int32_t, std::int64_t>` has 4 padding bytes per entry) | Container elements built or moved by the library (including `XMap` key-value pairs) have their padding zeroed (`XBUFFER_SCRUB_PADDING`) | Add `XBUFFER_REQUIRE_NO_PADDING(T)` to schemas sent to clients, or define `XBUFFER_REJECT_IMPLICIT_PADDING` globally, so implicit padding fails to compile; add explicit fields per the error. Types without implicit padding are not affected |
-| P4 content from before a reset: after `reset()`, bytes of the previous content stay in the slack, string tails and padding of the new content's blocks | Not zeroed. **One send buffer that builds messages for different receivers in turn carries content of the previous receiver's message inside the next wire** | `reset` zeroes all used bytes (`XBUFFER_SCRUB_RESET`) | In the default build, for a send buffer used for different receivers in turn: build with `-DXBUFFER_SCRUB_RESET=1`, or send with `save_compact` (only for types without implicit padding, P3), or give each receiver its own buffer |
+| P4 content from before a reset: after `reset()`, bytes of the previous content stay in the slack, string tails and padding of the new content's blocks | Not zeroed. **One send buffer that builds messages for different receivers in turn carries content of the previous receiver's message inside the next wire** | `reset` zeroes all used bytes (`XBUFFER_SCRUB_RESET`) | For a send buffer used for different receivers in turn: turn the switch on, or send with `save_compact` (only for types without implicit padding, P3), or give each receiver its own buffer |
 
 Still keep in mind:
 
@@ -278,8 +287,8 @@ another client, which validates it again. There are four rules.
    buffer lifecycle, receive and send, and mutate only through `buf.edit(...)` or `buf.root()` proxies (not non-const
    `plain_root()`): mutations inside `edit()` and proxies fail softly via `SoftFailScope`, leave the
    failing operation without effect, and record the error in `buf.error()` instead of invoking the
-   fatal handler. Call `buf.grow(bytes)` or pass `expected_growth` to `edit()` before multi-step
-   edits so a later step does not run after an earlier allocation fails, and register
+   fatal handler. A buffer grows inside `edit()` up to its `maximum_capacity`; check `buf.ok()` after a
+   multi-step edit, since a later step still runs after an earlier one failed, and register
    `set_fatal_handler(...)` for diagnostics. Leave headroom in `maximum_capacity` ("largest valid
    message + the most one edit can add") for buffers that will be modified. Read-only views
    (`XReceiver::view`) do not grow and are not affected.
@@ -288,15 +297,24 @@ another client, which validates it again. There are four rules.
 
 `maximum_capacity` also determines the virtual address space a VM-backed buffer reserves. The default
 is 64 MiB (or the initial length, whichever is larger); the hard payload limit is `0x7ffffff8` (about
-2 GiB), which is not a recommended per-request budget. Small buffers created with Explicit growth
+2 GiB), which is not a recommended per-request budget. Small buffers created with the default growth
 and initial size at most `SLOT_MAX` (256 KiB - 64 B) use slab slots rather than individual VM
-reservations.
+reservations. The slab's 4 MiB chunks come from ranges of addresses reserved in one piece: 2 GiB each on
+64-bit desktop, server and Android targets, 128 MiB on iOS, 64 MiB on 32-bit targets, and at most a
+sixteenth of an address-space limit (`RLIMIT_AS`; `RLIMIT_DATA` on OpenBSD). The first 256 MiB of a
+range, at most half of it, are for chunks: a program reserves one range per 256 MiB it keeps in slots.
+The rest is for buffers that outgrow their slot inside an `edit()`: such a buffer uses a window of
+4 MiB there until the scope ends, and past that one as large as its maximum (64 MiB first when the
+maximum is larger). A thread keeps up to four 4 MiB windows for its next use, one in a program with
+one range, each with at most 256 KiB of memory in it (`trim_slot_storage()` gives them back, and so
+does a scope of any thread that finds no other window). A range is address space, not memory: it
+shows in a process's virtual size and does not count toward resident memory or the commit limit.
 
 | Scenario | Recommendation | Basis |
 | --- | --- | --- |
 | Server receiving client data | Default `maximum_capacity` of **1 MiB**; check the length before reading a wire and drop it if larger | Client uplink messages are mostly KB-sized; adjust upward to 2x the largest valid business message |
 | Server to server | Set the limit to the largest valid size of that kind of state (one state block can reach hundreds of MB) | Data between servers counts as authenticated, but abnormal data must still not bring down the process |
-| Client receiving or building | Set `maximum_capacity` to what the client needs instead of the 64 MiB default; keep small and many buffers on slots (`<= SLOT_MAX`), and use `relocating(max)` or `XBufferPool` for large long-lived ones. On iOS, Apple's Extended Virtual Addressing capability adds address space; it has not been run on a device by this project yet | Without the entitlement, an iPhone limits one process to ~3.4 GiB of virtual address space, shared with the rest of the app (~50 64 MiB VM buffers if nothing else used any) |
+| Client receiving or building | Set `maximum_capacity` to what the client needs instead of the 64 MiB default; small buffers sit in slots of their content whatever the limit, and use `relocating(max)` or `XBufferPool` for large long-lived ones. On iOS, Apple's Extended Virtual Addressing capability adds address space; it has not been run on a device by this project yet | Without the entitlement, an iPhone limits one process to ~3.4 GiB of virtual address space, shared with the rest of the app (~50 64 MiB VM buffers if nothing else used any) |
 
 On an iPhone 15 Pro Max (iOS 26.6.2) **without** Extended Virtual Addressing, one process can
 reserve about 3.4 GiB of address space (~50 buffers of the default 64 MiB VM reservation), and the
@@ -322,7 +340,7 @@ lists it as uncovered). Keep three details in mind when enabling it:
 
 On Linux, one process can keep about 32,700 VM-backed buffers alive at once (each takes 2 of the
 default `vm.max_map_count` of 65,530 mappings); past that, creating a buffer fails with
-`out_of_storage`. Buffers on slots (small Explicit and small `relocating(max)` buffers) do
+`out_of_storage`. Buffers on slots (small default and small `relocating(max)` buffers) do
 not count. All size limits are in USER_GUIDE section 5.1.
 
 **Hot state on one thread: one buffer per shard.** A thread that updates many small structures at
@@ -330,13 +348,56 @@ a high rate (an order book per instrument, a matching engine's shard) keeps them
 one buffer per book. The root and arena header of every VM-backed buffer sit at the same offset
 modulo 2 MiB, so many hot buffers evict each other from the same cache sets. On 2.0.0, one buffer
 per book took 1.74x to 2.19x the time of a hand-written pool on a cloud Xeon VM (1.69x to 1.77x on
-Apple M4), where the same layouts in one buffer took 1.00x to 1.39x (0.84x to 1.29x); details in
-[USER_GUIDE.md](USER_GUIDE.md) section 4.2. Per-entity buffers suit state that is saved, migrated
+Apple M4), where the same layouts in one buffer took 1.00x to 1.39x (0.84x to 1.29x;
+[bench/hft](../bench/hft/README.md)). Per-entity buffers suit state that is saved, migrated
 or synced entity by entity ([GAME_SERVER_ARCHITECTURE.md](GAME_SERVER_ARCHITECTURE.md) section 2).
 
 Also limit the number of concurrent buffers, queue lengths, total memory and per-request processing
 time: one valid buffer does not bound total resources. The 1 MiB and "2x" above are starting points,
 not measurements.
+
+### 5.1 Where buffers live, and when they move
+
+Which storage a buffer gets, and the one rule for references, are in
+[USER_GUIDE.md section 3.4](USER_GUIDE.md#34-storage-vm-pinned-slot-movable-slot). This section is for
+sizing and tuning a process.
+
+**Moves.** A buffer on a movable slot moves to a slot of about twice the size, and past `SLOT_MAX` to VM
+storage, where it stays. It moves at these points, never inside a scope:
+
+- a container operation through a proxy that needs more room (a default `create(4096)` buffer that
+  receives 20,000 `int64` `push_back` calls through a proxy moves 6 times and ends in VM storage);
+- the end of an `edit()` whose content outgrew the slot: one copy of the content;
+- the entry of `edit(f, expected_growth)` when that many bytes do not fit, which saves the copy at the end;
+- `grow()` past the slot, and `set_growth_policy(XGrowPolicy::Automatic)`;
+- a reload whose content does not fit (the old content is not copied);
+- a send after a free that could not be recorded because the free directory had no room. Inside a
+  scope the buffer stays where it is, and the send takes the image from a copy.
+
+**Scopes that grow far.** Inside a scope, content that outgrows its slot goes into the windows described
+above. On Linux x86-64, 26 buffers whose scopes are open at the same moment can each grow to 64 MiB, and
+many more while they stay under 4 MiB. Past that an operation is refused with `borrowed`; run the scope
+again. A buffer on VM storage reaches its whole limit inside a scope and needs no window.
+
+**Free slots.** Released slots stay in the process for the next buffer (zeroed before use) and count
+toward resident memory. Their pages are kept up to `XBUFFER_SLOT_RETAIN_BYTES` (64 MiB by default) and
+discarded above it: a free slot of a page or more counts with every page it used, and then keeps no page
+at all; a smaller one shares its page with other slots and keeps it. A process that builds and destroys
+more buffers than the budget holds, again and again, gets those pages from the system each time; a larger
+budget avoids that. `trim_slot_storage()` drops the pages of free slots and `slot_storage_stats()` reports
+usage. Each thread keeps some free slots, idle windows and up to 64 free control blocks (4 KiB; a buffer
+takes one with its first proxy) for its own next buffers, so threads that build and destroy buffers do not
+wait for each other; `trim_slot_storage()` gives back those of the calling thread. Where GCC targets MinGW
+or Cygwin there are no such caches (`XBUFFER_THREAD_CACHES` is 0: its emulated thread-local storage may be
+freed before destructors run at thread exit).
+
+**Limits on a trusted link (experimental, since 2.3.0).** On `from_server` and `server_peer` with the
+`admit` check, a reload, load or delta whose content the sender grew past the destination's limit raises
+that limit and runs once more: to what the content needs or twice the old limit, whichever is larger, up
+to the payload limit. If the second attempt fails the old limit is put back. The full check (also
+`admit` where `XBUFFER_FORCE_FULL_CHECK` turns it into full) and `from_client` keep refusing with
+`capacity_exceeded`. So a limit bounds what a client can make a server allocate, not what your own
+servers send each other.
 
 ## 6. Network transport
 
@@ -347,7 +408,7 @@ not measurements.
   `save_compact_into`. The automatic emission does not count the spare capacity of containers inside
   container elements (a book's level queues), so `save_verified_into` sends the whole image: 20.9 MB
   against 13.5 MB compact in `bench/hft`, and a cold late join on a cloud VM was ready in 37.1 ms
-  against 16.4 ms ([USER_GUIDE.md](USER_GUIDE.md) section 4).
+  against 16.4 ms (measured on 2.0.0).
 - Links inside a data center usually need no compression. **On client links add zstd (or lz4) outside
   the library**: compress after saving, decompress before receiving, and limit the decompressed length.
 - For incremental updates use delta sync ([DELTA_SYNC.md](DELTA_SYNC.md),
@@ -384,7 +445,7 @@ Dictionaries use `contrib/zstd_dict` (separate C++17 component, zstd 1.5.x; see 
 - [ ] Network input only goes through checked loads (`XBuffer<T>::load` / `try_load`, `XReceiver`), with `maximum_capacity` set
 - [ ] A server that faces outside clients is not built with `XBUFFER_CHECK_UPLINK=0`, and the receiver of a client connection is `XReceiver<XLink::from_client>` (section 4)
 - [ ] Schemas sent to clients have no implicit padding (`XBUFFER_REQUIRE_NO_PADDING` or `XBUFFER_REJECT_IMPLICIT_PADDING`), and buffers sent down contain only data visible to the client
-- [ ] When a buffer sent to clients had elements erased that clients must not see, or one send buffer is used for different clients in turn: the server is built with `XBUFFER_HARDENED=1`, or that path sends with `save_compact` (section 4.1; the default build does not zero bytes vacated by containers, and a reset does not zero either)
+- [ ] A server that sends to clients is built with `XBUFFER_SCRUB_PADDING`, `XBUFFER_SCRUB_POPPED` and `XBUFFER_SCRUB_ERASED` at 1, and with `XBUFFER_SCRUB_RESET=1` when one send buffer is used for different clients in turn; or that path sends with `save_compact` (section 4.1; the default build zeroes neither the bytes containers vacate nor those a reset discards)
 - [ ] The server has a wire length limit for client data (suggested starting point 1 MiB)
 - [ ] Client uplink data is rebuilt with `save_compact` before forwarding, and forwarded types have no implicit padding (section 4.2)
 - [ ] When received data is modified and sent again: the receiver fully validates and runs business checks (adding an application-level digest when needed), direct client links are same-version only, and no-exception clients leave limit headroom on buffers they modify (section 4.3)
@@ -393,6 +454,6 @@ Dictionaries use `contrib/zstd_dict` (separate C++17 component, zstd 1.5.x; see 
 - [ ] The number of concurrent buffers and the total memory budget are limited
 - [ ] Hot state that one thread updates at a high rate (order books) is kept in one buffer per shard, not one buffer per book (section 5)
 - [ ] Snapshots and checkpoints of state with nested containers are written with `save_compact_into`, not the default emission of `save_verified_into` (section 6)
-- [ ] Each buffer, with its proxies and delta baselines, is used by one thread at a time, reads included; one state goes to many connections as one saved copy, and builds with `XBUFFER_HARDENED=1` save, send and clone outside pin scopes (`edit`, `read`, `build`): inside one those calls are refused with `borrowed`, and `save_compact` is allowed ([user guide section 3.6](USER_GUIDE.md#36-threads-one-thread-per-buffer))
+- [ ] Each buffer, with its proxies and delta baselines, is used by one thread at a time, reads included, except that several threads may read it through a const buffer while none changes it; one state goes to many connections as one saved copy, and builds with `XBUFFER_HARDENED=1` save, send and clone outside pin scopes (`edit`, `read`): inside one those calls are refused with `borrowed`, and `save_compact` is allowed ([user guide section 3.6](USER_GUIDE.md#36-threads-one-thread-per-buffer))
 - [ ] Client links chose compression per section 6.1 (zstd-3 for large snapshots, dictionary or batching for small messages, lz4 when CPU is tight), with a limit on the decompressed length
 - [ ] When using dictionaries: both ends compare the dictionary id, the dictionary is bound to the schema, and it is retrained with a new id when the schema changes

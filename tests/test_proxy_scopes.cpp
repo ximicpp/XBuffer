@@ -127,6 +127,49 @@ bool test_proxy_survives_moves() {
     return true;
 }
 
+// A fixed head can skip a second pointer test, but a matching plain
+// version must still be checked on every write, including after reserve.
+bool test_reserved_proxy_writes() {
+    auto b = XBuffer<Root>::create();
+    auto v = b.root().ints();
+    decltype(v) empty;
+    CHECK(!empty.push_back(1) && !empty.emplace_back().valid());
+    CHECK(v.reserve(2048));
+    const auto epoch = b.raw().epoch();
+    const auto used = b.raw().arena()->used_end;
+    auto other = v;
+    for (int i = 0; i < 2048; i += 2) {
+        CHECK(v.push_back(i));
+        CHECK(other.push_back(i + 1));
+    }
+    CHECK(v.size() == 2048 && b.raw().epoch() == epoch && b.raw().arena()->used_end == used);
+    for (int i = 0; i < 2048; ++i) CHECK(v.get(i) == i);
+
+    other.clear();
+    CHECK(v.push_back(7) && other.emplace_back().valid() && v.size() == 2 && v.get(1) == 0);
+    bool wrote = false;
+    const auto st = b.transact([&](XRef<Root>) {
+        wrote = v.push_back(8) && other.emplace_back().valid() && v.size() == 4;
+        return false;
+    });
+    CHECK(wrote && st.code() == XErrc::aborted && b.ok() && v.size() == 2);
+    CHECK(other.push_back(9) && v.get(2) == 9);
+
+    // A nested path still needs resolution when the parent has shrunk.
+    auto players = b.root().players();
+    auto items = players.emplace_back().items();
+    CHECK(items.push_back(3));
+    players.pop_back();
+    CHECK(!items.push_back(4) && b.error() == XErrc::out_of_range);
+    b.clear_error();
+    CHECK(!items.emplace_back().valid() && b.error() == XErrc::out_of_range);
+    b.clear_error();
+    CHECK(other.push_back(10));
+    b.reset();
+    CHECK(!other.push_back(11) && b.root().ints().empty());
+    return true;
+}
+
 bool test_records_and_elements() {
     auto b = make_relocating();
     auto r = b.ref<Root>();
@@ -287,24 +330,31 @@ bool test_pin_scopes() {
     CHECK(n == 1000u);
     CHECK(!b.pinned());
 
+    // A slot goes on past its end inside a scope, for proxies too.
+    auto slot = make_relocating(16384);
+    CHECK(slot.edit<Root>([&](Root&) {
+        auto ints = slot.ref<Root>().field<&Root::ints>();
+        for (int i = 0; i < 100000; ++i) (void)ints.push_back(i);
+    }));
+    CHECK(slot.root<Root>().ints.size() == 100000u && slot.root<Root>().ints[99999] == 99999);
+
     // Inside a scope the payload does not move: a proxy operation that would
-    // need a move fails with `borrowed` and changes nothing.
-    auto small = make_relocating(16384);
+    // need a move (a reservation of its own is full) fails with `borrowed`
+    // and has no effect.
+    auto small = make_relocating(2u << 20);
     const char* where = small.data();
     ok = small.edit<Root>([&](Root&) {
         auto ints = small.ref<Root>().field<&Root::ints>();
-        for (int i = 0; i < 100000; ++i)
+        for (int i = 0; i < 1000000; ++i)
             if (!ints.push_back(i)) break;
     });
     CHECK(!ok && small.error() == XErrc::borrowed);
-#if !defined(XBUFFER_STRESS_RELOCATE)   // stress mode moves the payload at every scope exit
-    CHECK(small.data() == where);
-#endif
+    CHECK(small.data() != where);   // the end of the refused scope made the room
     const auto kept = small.root<Root>().ints.size();
-    CHECK(kept > 0 && kept < 100000u);
+    CHECK(kept > 0 && kept < 1000000u);
     small.clear_error();
     auto ints = small.ref<Root>().field<&Root::ints>();
-    for (int i = 0; i < 100000; ++i) CHECK(ints.push_back(i));   // outside: moves
+    for (int i = 0; i < 1000000; ++i) CHECK(ints.push_back(i));   // outside: moves
     CHECK(small.data() != where && small.ok());
 
     // With XBUFFER_PIN_QUARANTINE, blocks retired inside a scope are not
@@ -356,13 +406,16 @@ bool test_pin_scopes() {
     for (int i = 0; i < 2000; ++i) CHECK(churn_scope(4));
     CHECK(churn.save_verified<Root>(kImage).size() == large_wire && churn.ok());
     CHECK(churn.root<Root>().players.empty());
-    // On entry a Relocating buffer whose reservation is more than half used
-    // moves first.
-    auto half = make_relocating(1u << 20);
-    half.root<Root>().ints.resize(160000);   // 640 KB of a 1 MiB reservation, in place
-    const char* before = half.data();
-    CHECK(half.edit<Root>([](Root& root) { root.counter = 1; }));
-    CHECK(half.data() != before && half.root<Root>().ints.size() == 160000u);
+    // On entry a Relocating buffer whose reservation, past a slot, is more
+    // than half used moves first. A slot goes on past its end instead.
+    for (const std::uint32_t mib : {1u, 2u}) {
+        auto half = make_relocating(mib << 20);
+        half.root<Root>().ints.resize(mib * 160000);   // 640 KB of 1 MiB, or 1280 KB of 2 MiB, in place
+        const char* before = half.data();
+        bool entered = false;
+        CHECK(half.edit<Root>([&](Root& root) { root.counter = 1; entered = half.data() != before; }));
+        CHECK(entered == (mib == 2) && half.root<Root>().ints.size() == mib * 160000);
+    }
     return true;
 }
 
@@ -370,24 +423,22 @@ bool test_pin_scopes() {
 // effect (with exceptions the rest of the scope is skipped), edit returns
 // false and the failure is recorded; nothing crashes.
 bool test_scope_overflow_fails_soft() {
-    auto b = make_relocating(16384);
+    auto b = make_relocating(2u << 20);
     const char* where = b.data();
     int reached = 0;
     const bool ok = b.edit<Root>([&](Root& root) {
-        for (int i = 0; i < 100000; ++i) root.ints.push_back(i);
+        for (int i = 0; i < 1000000; ++i) root.ints.push_back(i);
         Player& p = root.players.emplace_back();   // a sink when it fails (no exceptions)
         p.id = 5;
         p.name = "a name that needs a heap block in the payload";
         for (int i = 0; i < 1000; ++i) p.items.push_back(i);
         root.map.try_emplace(1, 2);
-        root.title.append(std::string(100000, 'y'));
+        root.title.append(std::string(1000000, 'y'));
         reached = 1;
     });
     CHECK(!ok && !b.ok());
-#if !defined(XBUFFER_STRESS_RELOCATE)
-    CHECK(b.data() == where);
-#endif
-    CHECK(b.root<Root>().ints.size() < 100000u);
+    CHECK(b.data() != where);   // the scope's end made the room for the next one
+    CHECK(b.root<Root>().ints.size() < 1000000u);
 #if XBUFFER_NO_EXCEPTIONS
     CHECK(reached == 1);                    // every failing operation returned
     CHECK(b.error() == XErrc::borrowed);
@@ -400,10 +451,11 @@ bool test_scope_overflow_fails_soft() {
     return true;
 }
 
-// edit(f, expected_growth) makes room on every kind of storage. An
-// Explicit buffer does not grow inside a pin scope; one that does not move
-// (a pinned slot: a limit up to 256 KiB - 64 B; XStorage::Pinned) used to
-// get no room from expected_growth, so a batch stopped midway.
+// A scope grows a default (InPlace) buffer up to its maximum, so a batch
+// needs no expected_growth. An Explicit
+// buffer does not grow inside a pin scope: edit(f, expected_growth) makes
+// the room, on every kind of storage (a buffer that does not move, a pinned
+// slot or XStorage::Pinned, used to get none and stopped midway).
 constexpr int kBatch = 3000;
 constexpr std::size_t kBatchRoom = 64 * 1024;
 void append_batch(Root& root) {
@@ -417,6 +469,33 @@ XBuffer<Root> batch_target(const XUntypedBuffer::MaximumCapacity& cap, bool load
     if (!loaded) return b;
     b.edit([](Root& root) { root.counter = 1; });
     return XBuffer<Root>::load(b.save_verified(), cap);
+}
+
+// (A slot by content, that of a small maximum too, is another one after the
+// scope; other storage stays where it is.)
+bool grows_in_place(const XUntypedBuffer::MaximumCapacity& cap, XStorageKind kind, bool loaded) {
+    auto b = batch_target(cap, loaded);
+    CHECK(b.raw().storage_kind() == kind && b.growth_policy() == XGrowPolicy::InPlace);
+    CHECK(!loaded || b.raw().get_size() < 4096u);
+    const bool stays = b.address_stable();
+    const char* where = b.raw().data();
+    CHECK(b.edit(append_batch) && b.ok() && batch_size(b) == std::size_t(kBatch));
+    CHECK((b.raw().data() == where) == stays);
+    // Up to the maximum: the operation past it has no effect (and, without
+    // exceptions, the scope goes on).
+    CHECK(!b.edit([](Root& root) {
+        for (std::size_t before = 0; root.ints.size() != before;) {
+            before = root.ints.size();
+            root.ints.push_back(7);
+        }
+    }));
+    CHECK(b.error() == XErrc::capacity_exceeded && (b.raw().data() == where) == stays);
+    const std::size_t reached = batch_size(b);
+    b.clear_error();
+    CHECK(reached > std::size_t(kBatch) && b.raw().root<Root>().ints[reached - 1] == 7);
+    auto again = XBuffer<Root>::load(b.save_verified(), cap);
+    CHECK(batch_size(again) == reached);
+    return true;
 }
 
 bool expected_growth_without_moving(const XUntypedBuffer::MaximumCapacity& cap, XStorageKind kind, bool loaded) {
@@ -453,18 +532,21 @@ bool expected_growth_without_moving(const XUntypedBuffer::MaximumCapacity& cap, 
 }
 
 bool test_expected_growth() {
-    const auto pinned_slot = maximum_capacity(200 * 1024);
+    const auto small = maximum_capacity(200 * 1024);
     const auto pinned_vm = maximum_capacity(16u << 20).with_storage(XStorage::Pinned);
     for (const bool loaded : {false, true}) {
-        CHECK(expected_growth_without_moving(pinned_slot, XStorageKind::PinnedSlot, loaded));
-        CHECK(expected_growth_without_moving(pinned_vm, XStorageKind::Vm, loaded));
-        // Unchanged: an Explicit movable slot needs the argument (it moves
-        // on entry); Automatic grows inside the scope and Relocating moves on
-        // entry, with or without it.
+        CHECK(grows_in_place(small, XStorageKind::MovableSlot, loaded));
+        CHECK(grows_in_place(pinned_vm, XStorageKind::Vm, loaded));
+        auto slot = small, vm = pinned_vm;
+        CHECK(expected_growth_without_moving(slot.with_growth(XGrowPolicy::Explicit), XStorageKind::PinnedSlot, loaded));
+        CHECK(expected_growth_without_moving(vm.with_growth(XGrowPolicy::Explicit), XStorageKind::Vm, loaded));
+        // A movable slot that is too small for the batch grows inside the
+        // scope, or moves on entry with the argument; so do Automatic and
+        // Relocating.
         {
             auto b = batch_target(maximum_capacity(16u << 20), loaded);
             CHECK(b.raw().storage_kind() == XStorageKind::MovableSlot);
-            CHECK(!b.edit(append_batch) && b.error() == XErrc::out_of_storage);
+            CHECK(b.edit(append_batch) && batch_size(b) == std::size_t(kBatch));
             auto c = batch_target(maximum_capacity(16u << 20), loaded);
             CHECK(c.edit(append_batch, kBatchRoom) && batch_size(c) == std::size_t(kBatch));
         }
@@ -635,14 +717,22 @@ bool test_batch_operations() {
     CHECK(s.insert({5, 3, 5, 1}) == 3u && s.size() == 3u && s.get(0) == 1);
     CHECK(b.ok());
 
-    // Inside an edit scope a batch that would need the payload to move
-    // fails with `borrowed` and changes nothing.
+    // Inside an edit scope a batch goes on past a slot; one that would need
+    // the payload to move out of a reservation of its own fails with
+    // `borrowed` and changes nothing.
     auto small = make_relocating(8192);
-    CHECK(!small.edit<Root>([&](Root&) {
+    CHECK(small.edit<Root>([&](Root&) {
         auto v = small.ref<Root>().field<&Root::ints>();
         (void)v.append(std::span<const std::int32_t>(src));
     }));
-    CHECK(small.error() == XErrc::borrowed && small.root<Root>().ints.size() == 0u);
+    CHECK(small.root<Root>().ints.size() == 70000u && small.root<Root>().ints[69999] == 69999 * 3);
+    auto full = make_relocating(2u << 20);
+    std::size_t kept = 0;
+    CHECK(!full.edit<Root>([&](Root&) {
+        auto v = full.ref<Root>().field<&Root::ints>();
+        while (v.append(std::span<const std::int32_t>(src))) kept += src.size();
+    }));
+    CHECK(full.error() == XErrc::borrowed && kept > 0 && full.root<Root>().ints.size() == kept);
     return true;
 }
 // build<T>(f): reset + a pin scope in one step, one message after another.
@@ -658,25 +748,34 @@ bool test_build() {
     CHECK(!b.pinned() && b.root<Root>().counter == 5 && b.root<Root>().ints.size() == 10u);
     const std::string first = b.save_verified<Root>();
     CHECK(!first.empty());
-    // Outgrowing the reservation without asking: the scope cannot move the
+    // Outgrowing a slot without asking: the scope goes on past it.
+    int runs = 0;
+    std::size_t limit = b.reservation_limit();
+    CHECK(b.build<Root>([&](Root& m) {
+        ++runs;
+        for (int i = 0; i < 100000; ++i) m.ints.push_back(i);
+    }));
+    CHECK(runs == 1 && b.ok() && !b.pinned());
+    CHECK(b.root<Root>().ints.size() == 100000u && b.root<Root>().ints[99999] == 99999);
+    CHECK(b.reservation_limit() > limit);
+    // Outgrowing a reservation of its own: the scope cannot move the
     // payload, so build starts over in a reservation twice as large, as
     // often as it takes (f runs again each time).
-    int runs = 0;
-    const std::size_t small_limit = b.reservation_limit();
-    CHECK(b.build<Root>([&](Root& m) {
+    auto large = make_relocating(2u << 20);
+    limit = large.reservation_limit();
+    runs = 0;
+    const auto message = [&](Root& m) {
         ++runs;
-        for (int i = 0; i < 100000; ++i) m.ints.push_back(i);
-    }));
-    CHECK(runs > 1 && b.ok() && !b.pinned());
-    CHECK(b.root<Root>().ints.size() == 100000u && b.root<Root>().ints[99999] == 99999);
-    CHECK(b.reservation_limit() > small_limit);
+        for (int i = 0; i < 1000000; ++i) m.ints.push_back(i);
+    };
+    CHECK(large.build<Root>(message));
+    CHECK(runs > 1 && large.ok() && !large.pinned());
+    CHECK(large.root<Root>().ints.size() == 1000000u && large.root<Root>().ints[999999] == 999999);
+    CHECK(large.reservation_limit() > limit);
     // The buffer keeps the larger reservation: the same message again runs once.
     runs = 0;
-    CHECK(b.build<Root>([&](Root& m) {
-        ++runs;
-        for (int i = 0; i < 100000; ++i) m.ints.push_back(i);
-    }));
-    CHECK(runs == 1 && b.ok());
+    CHECK(large.build<Root>(message));
+    CHECK(runs == 1 && large.ok());
     // At its maximum a buffer cannot start over larger: fails softly.
     auto capped = XUntypedBuffer::create<Root>(256, XUntypedBuffer::relocating(65536).with_reserve(16384));
     CHECK(!capped.build<Root>([](Root& m) {
@@ -797,6 +896,7 @@ bool test_bare_edit_scopes() {
 int main() {
     bool ok = true;
     ok = test_proxy_survives_moves() && ok;
+    ok = test_reserved_proxy_writes() && ok;
     ok = test_records_and_elements() && ok;
     ok = test_base_members() && ok;
     ok = test_maps_sets_strings() && ok;

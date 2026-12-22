@@ -6,8 +6,8 @@ builds** (GCC 16+ or P2996 Clang, with pinned TypeLayout/Boost headers for refle
 From 2.0.0, the first stable release, releases follow Semantic Versioning: incompatible wire, delta or
 public API changes come only in a new major version, and every `2.x` release reads the wires and deltas
 of every other `2.x` release; ABI is not promised ([RELEASING.md](RELEASING.md) section 1.1). The 2.0.0
-previews (`2.0.0-preview.N`) before it promised no compatibility. Read
-[compatibility and input boundary](ALPHA_COMPATIBILITY.md) first.
+previews (`2.0.0-preview.N`) before it promised no compatibility. Versions
+and toolchains: [ALPHA_COMPATIBILITY.md](ALPHA_COMPATIBILITY.md).
 This version uses Wire Format 3.0 ([WIRE_FORMAT.md](WIRE_FORMAT.md)) and does not read Wire 2.1 or V1
 wires; save/load copy bytes into a working buffer rather than borrowing unaligned external memory directly.
 
@@ -238,6 +238,8 @@ Or via `add_subdirectory(path/to/XBuffer)` followed by
   original copyright notices kept), Boost's `LICENSE_1_0.txt` and TypeLayout's `LICENSE` /
   `LICENSE_1_0.txt` under `share/XBuffer/licenses/`, and per-file SHA-256 digests in
   `share/XBuffer/xbuffer-third-party-manifest.txt`.
+- Both full installs also contain `share/XBuffer/debugger/`: what gdb, lldb and Visual Studio need to
+  show XBuffer values ([contrib/debugger](../contrib/debugger/README.md)).
 - Both full and storage installs contain `share/XBuffer/VERSION`, `CHANGELOG.md` and
   `ALPHA_COMPATIBILITY.md`.
 - The include/lib/share subdirectories must be inside the prefix; exported targets only use relocatable

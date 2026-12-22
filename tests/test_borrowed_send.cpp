@@ -647,7 +647,7 @@ bool violations() {
                      touch_set = Str("touch_set()") + kExists, stop = Str("stop_delta_tracking()") + kExists,
                      clear = Str("clear_error()") + kExists, prefault = Str("prefault()") + kExists,
                      reclaim = Str("reclaim_tail_pages()") + kExists, move = Str("a move of the buffer") + kExists,
-                     swap_text = Str("a swap of the buffer") + kExists, gone = Str("the buffer's destruction") + kExists;
+                     transact = Str("transact()") + kExists, swap_text = Str("a swap of the buffer") + kExists, gone = Str("the buffer's destruction") + kExists;
     static constexpr const char* kChanged = "the borrowed content changed while its XBorrowedWire existed";
     std::vector<Violation> cases = {
         {"edit", edit.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.edit([](Unit&) {}); }},
@@ -674,10 +674,16 @@ bool violations() {
              (void)b.edit([](Unit&) {});
          }},
         {"build", build.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.raw().build<Unit>([](Unit&) {}); }},
+        {"transact", transact.c_str(),
+         [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.raw().transact<Unit>([](auto&) { return false; }); }},
+        {"transact ends first", "a transact() ended while an XBorrowedWire made inside it still exists",
+         [](Buf& b, Str& s) {
+             std::optional<XBorrowedWire> w;
+             (void)b.raw().transact<Unit>([&](auto&) { w = b.borrow_wire(s); });
+         }},
         {"proxy batch", batch.c_str(),
          [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.root().items().batch([](XVector<Item>&) {}); }},
-        // Without exceptions the proxy makes the room first.
-        {"proxy push_back", XBUFFER_NO_EXCEPTIONS ? proxy.c_str() : allocation.c_str(),
+        {"proxy push_back", allocation.c_str(),   // in place: there is room
          [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.root().items()[0].values().push_back(1); }},
         {"proxy push_back that grows the buffer", proxy.c_str(),
          [](Buf& b, Str& s) {
@@ -768,6 +774,28 @@ bool violations() {
         cases.push_back({"a write in the scope", kChanged, [](Buf& b, Str& s) {
                              (void)b.edit([&](Unit& u) { auto w = b.borrow_wire(s); u.x = 31; });
                          }});
+        // In a scope that split the buffer: a block in the window.
+        cases.push_back({"a write in a split scope", kChanged, [](Buf&, Str& s) {
+                             Buf b = Buf::create(1024);
+                             (void)b.edit([&](Unit& u) {
+                                 auto& values = u.items.emplace_back().values;
+                                 values.resize(5000);
+                                 if (!b.raw().split()) return;
+                                 auto w = b.borrow_wire(s);
+                                 values[4321] = 1;
+                             });
+                         }});
+        // A read() scope is no change, but a proxy may split the buffer in it.
+        cases.push_back({"a split read() scope ends first",
+                         "a scope that grew past its slot ended while an XBorrowedWire made inside it still exists",
+                         [](Buf&, Str& s) {
+                             Buf b = Buf::create(1024);
+                             std::optional<XBorrowedWire> w;
+                             (void)b.read([&](const Unit&) {
+                                 (void)b.root().items().emplace_back().values().resize(5000);
+                                 if (b.raw().split()) w = b.borrow_wire(s);
+                             });
+                         }});
         cases.push_back({"an edit() scope ends first",
                          "an edit() scope ended while an XBorrowedWire made inside it still exists", [](Buf& b, Str& s) {
                              std::optional<XBorrowedWire> w;
@@ -790,6 +818,14 @@ bool violations() {
                              (void)b.root().items().batch([&](XVector<Item>&) { w = b.borrow_wire(s); });
                          }});
 #if !XBUFFER_NO_EXCEPTIONS
+        cases.push_back({"an exception ends the transact() first",
+                         "a transact() ended while an XBorrowedWire made inside it still exists", [](Buf& b, Str& s) {
+                             std::optional<XBorrowedWire> w;
+                             (void)b.raw().transact<Unit>([&](auto&) {
+                                 w = b.borrow_wire(s);
+                                 throw XException(XErrc::invalid_argument, "leaves the transaction");
+                             });
+                         }});
         cases.push_back({"an exception ends the edit() scope first",
                          "an edit() scope ended while an XBorrowedWire made inside it still exists", [](Buf& b, Str& s) {
                              std::optional<XBorrowedWire> w;

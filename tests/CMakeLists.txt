@@ -231,6 +231,9 @@ set(REFLECTION_TESTS
     test_shift_relocate
     test_append_grow
     test_staged_insert
+    test_element_order
+    test_container_ranges
+    test_proxy_copy
     test_assign_sorted
     test_first_block
     test_subtree_copy
@@ -238,8 +241,12 @@ set(REFLECTION_TESTS
     test_lower_bound_index
     test_stable_storage
     test_slot_storage
+    test_slot_ranges
     test_relocating_storage
     test_proxy_scopes
+    test_scope_split
+    test_scope_windows
+    test_control_blocks
     test_pin_scope_emit
     test_pin_quarantine
     test_retire_discard
@@ -247,7 +254,16 @@ set(REFLECTION_TESTS
     test_received_mutation
     test_received_fuzz
     test_write_arguments
+    test_hash_map
     test_proxy_fuzz
+    test_proxy_touch
+    test_transact
+    test_proxy_limit
+    test_error_message
+    test_compact_limit
+    test_proxy_first_write
+    test_array_fields
+    test_storage_by_content
     test_ordinary_records
     test_schema_describe
     test_vm_lifecycle
@@ -280,6 +296,7 @@ set(REFLECTION_TESTS
     test_reset_used_range
     test_clone
     test_relayout
+    test_layout_before_growth
     test_delta_sync
     test_delta_small
     test_delta_touch_levels
@@ -305,6 +322,11 @@ set(REFLECTION_TESTS
 foreach(test_name ${REFLECTION_TESTS})
     add_xbuffer_test(${test_name} reflection)
 endforeach()
+# A file that includes only xbuffer_buffer.hpp compiles, and no inline function
+# it uses is left undefined.
+target_sources(test_element_order PRIVATE header_buffer_alone.cpp)
+set_source_files_properties(header_buffer_alone.cpp PROPERTIES COMPILE_OPTIONS
+    $<$<CXX_COMPILER_ID:Clang,AppleClang>:-Werror=undefined-inline>)
 
 # Delta sync and the publisher on a big-endian host (XBUFFER_PORTABLE=1): the
 # entries that are not templates refuse there (every host builds this one),
@@ -371,6 +393,12 @@ endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(test_owner_identity PRIVATE Threads::Threads)
+if(TARGET test_error_message)
+    target_link_libraries(test_error_message PRIVATE Threads::Threads)
+endif()
+if(TARGET test_control_blocks)
+    target_link_libraries(test_control_blocks PRIVATE Threads::Threads)
+endif()
 
 # One thread per buffer (USER_GUIDE 3.6): the control block's compare-and-swap,
 # hand-overs and nesting in every build; with XBUFFER_USE_CHECK=1 also the
@@ -422,6 +450,7 @@ set(EVOLUTION_TESTS
     test_schema_family_xs  # add-only versions: shared deltas in the first version's numbering (every build)
     test_schema_handshake
     test_schema_snapshot   # a frozen snapshot used by a client (every build)
+    test_schema_fingerprints  # the fingerprint of every kind of field, as 2.1.1 wrote it (every build)
 )
 foreach(test_name ${EVOLUTION_TESTS})
     add_xbuffer_test(${test_name} "reflection;evolution")
@@ -503,20 +532,6 @@ foreach(entry
         PASS_REGULAR_EXPRESSION "${expected}")
 endforeach()
 
-# Proxies (xbuffer_proxy.hpp): `=` on a temporary proxy of anything but a value
-# or a string would change nothing, so it is a deleted function.
-foreach(variant RECORD VECTOR SET MAP OPTIONAL VARIANT ARRAY NAMED)
-    string(TOLOWER "${variant}" lower)
-    add_executable(proxy_assign_${lower}_fail EXCLUDE_FROM_ALL proxy_assign/assign_fail.cpp)
-    configure_xbuffer_target(proxy_assign_${lower}_fail)
-    target_compile_definitions(proxy_assign_${lower}_fail PRIVATE PROXY_ASSIGN_FAIL_${variant}=1)
-    add_test(NAME proxy_assign_${lower}_fail
-        COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target proxy_assign_${lower}_fail --config $<CONFIG>)
-    set_tests_properties(proxy_assign_${lower}_fail PROPERTIES
-        LABELS schema
-        PASS_REGULAR_EXPRESSION "deleted")
-endforeach()
-
 # XVariant (xbuffer_containers.hpp, xbuffer_wire.hpp): an alternative outside
 # the scope rule (every byte pattern valid, no block), a duplicate alternative
 # and a value put straight into the bytes do not compile; an XVariant whose
@@ -561,6 +576,7 @@ endforeach()
 # they hold in a build that turns it off globally).
 add_xbuffer_test(test_receiver reflection)
 add_xbuffer_test(test_receiver_forced reflection)
+add_xbuffer_test(test_receive_arguments reflection)
 # XReceiver::prepare / commit (a receive written into the buffer's storage)
 # against reload; a second time with every check forced full.
 add_xbuffer_test(test_inplace_receive reflection)
@@ -635,6 +651,16 @@ set_tests_properties(receiver_view_write_fail PROPERTIES
     LABELS reflection
     PASS_REGULAR_EXPRESSION "VIEW_WRITE_MARKER|C2662|C3490|C3892")
 
+# A record with a string does not leave its buffer by copy construction, and
+# the error says what to write.
+add_executable(held_outside_fail EXCLUDE_FROM_ALL held_outside_fail.cpp)
+configure_xbuffer_target(held_outside_fail)
+add_test(NAME held_outside_fail
+    COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target held_outside_fail --config $<CONFIG>)
+set_tests_properties(held_outside_fail PROPERTIES
+    LABELS reflection
+    PASS_REGULAR_EXPRESSION "cannot leave its buffer: read it there|C2280")
+
 # Fixed messages (xbuffer_fixed_message.hpp): records with no arena container,
 # sent as their own bytes and read in place.
 add_xbuffer_test(test_fixed_message reflection)
@@ -666,6 +692,9 @@ set(NO_EXCEPTIONS_TESTS
     test_save_compact
     test_schema_pin
     test_shift_relocate
+    test_element_order
+    test_container_ranges
+    test_proxy_copy
     test_stability_contract
     test_string_append
     test_type_safety
@@ -687,9 +716,11 @@ set(NO_EXCEPTIONS_TESTS
     test_prefault
     test_stop_delta_tracking
     test_relayout
+    test_layout_before_growth
     test_fixed_message
     test_receiver
     test_receiver_forced
+    test_receive_arguments
     test_inplace_receive
     test_free_directory_size
     test_fresh_fast_paths
@@ -702,6 +733,8 @@ set(NO_EXCEPTIONS_TESTS
     test_shared_delta_publisher_abandon
     test_relocating_storage
     test_proxy_scopes
+    test_scope_split
+    test_control_blocks
     test_pin_scope_emit
     test_pin_quarantine
     test_retire_discard
@@ -710,7 +743,16 @@ set(NO_EXCEPTIONS_TESTS
     test_received_mutation
     test_received_fuzz
     test_write_arguments
+    test_hash_map
     test_proxy_fuzz
+    test_proxy_touch
+    test_transact
+    test_proxy_limit
+    test_error_message
+    test_compact_limit
+    test_proxy_first_write
+    test_array_fields
+    test_storage_by_content
     test_engine_macros
     test_xoptional
     test_xvariant
@@ -732,6 +774,12 @@ foreach(test_name ${NO_EXCEPTIONS_TESTS})
     add_test(NAME ${test_name}_noexc COMMAND ${test_name}_noexc)
     set_tests_properties(${test_name}_noexc PROPERTIES LABELS "reflection;no-exceptions")
 endforeach()
+if(TARGET test_error_message_noexc)
+    target_link_libraries(test_error_message_noexc PRIVATE Threads::Threads)
+endif()
+if(TARGET test_control_blocks_noexc)
+    target_link_libraries(test_control_blocks_noexc PRIVATE Threads::Threads)
+endif()
 # Shared memory publication (contrib/trading/xbuffer_shm_publish.hpp): Linux and macOS only
 # (POSIX shared memory, fork). A writer and readers in processes and in
 # threads; the thread case is the one the tsan step checks.
@@ -766,6 +814,12 @@ set(HARDENED_TESTS
     test_subtree_copy
     test_assign_range
     test_proxy_scopes
+    test_scope_split
+    test_proxy_touch
+    test_transact
+    test_proxy_limit
+    test_compact_limit
+    test_storage_by_content
     test_pin_scope_emit
     test_pin_quarantine
     test_runtime_regressions
@@ -785,7 +839,9 @@ set(HARDENED_TESTS
     test_reset_after_failed_reload
     test_regrow_used_range
     test_slot_storage
+    test_slot_ranges
     test_relayout
+    test_layout_before_growth
     test_free_directory_size
     test_free_directory_room
     test_borrowed_send
@@ -807,6 +863,23 @@ if(NOT XBUFFER_HARDENED)
         target_compile_definitions(${test_name}_hardened PRIVATE XBUFFER_HARDENED=1)
         add_test(NAME ${test_name}_hardened COMMAND ${test_name}_hardened)
         set_tests_properties(${test_name}_hardened PROPERTIES LABELS "reflection;hardened")
+    endforeach()
+endif()
+# The layout before longer storage (XBufferCore::layout_pays): the random tests
+# and the ones about arguments, scopes and transactions a second time as
+# <name>_layout with XBUFFER_STRESS_LAYOUT=1, where any free block brings it on.
+if(NOT XBUFFER_STRESS_LAYOUT)
+    foreach(test_name test_layout_before_growth test_write_arguments test_proxy_fuzz test_proxy_touch
+            test_transact test_scope_split)
+        if(NOT TARGET ${test_name})
+            continue()
+        endif()
+        add_executable(${test_name}_layout ${test_name}.cpp)
+        configure_xbuffer_target(${test_name}_layout)
+        xbuffer_enable_test_assertions(${test_name}_layout)
+        target_compile_definitions(${test_name}_layout PRIVATE XBUFFER_STRESS_LAYOUT=1)
+        add_test(NAME ${test_name}_layout COMMAND ${test_name}_layout)
+        set_tests_properties(${test_name}_layout PROPERTIES LABELS "reflection;layout")
     endforeach()
 endif()
 # test_borrowed_send hands a buffer to another thread.
@@ -840,8 +913,9 @@ if(TARGET test_version)
         "XBUFFER_TEST_CMAKE_VERSION_PRERELEASE=\"${XBUFFER_VERSION_PRERELEASE}\"")
 endif()
 # Warning guard: one translation unit with every public header, a field list,
-# a schema pin and a family, built with -Wall -Wextra on GCC and Clang (Apple
-# clang included) and /W3 on MSVC, so a header that makes user code warn fails
+# a schema pin and a family, built with -Wall -Wextra and the shadow,
+# conversion and cast warnings strict projects turn on, on GCC and Clang (Apple
+# clang included), and /W3 on MSVC, so a header that makes user code warn fails
 # here. Warnings are errors through COMPILE_WARNING_AS_ERROR (CMake 3.24+), not
 # -Werror or /WX: tests/ ships in the release archive, and a warning a future
 # compiler adds must not break a user's test build for good;
@@ -853,7 +927,8 @@ if(TARGET test_public_headers_warnings)
     if(MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         target_compile_options(test_public_headers_warnings PRIVATE /W3)
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
-        target_compile_options(test_public_headers_warnings PRIVATE -Wall -Wextra)
+        target_compile_options(test_public_headers_warnings PRIVATE -Wall -Wextra
+            -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast)
     endif()
     set_target_properties(test_public_headers_warnings PROPERTIES COMPILE_WARNING_AS_ERROR ON)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -1051,6 +1126,8 @@ set(XBUFFER_SCHEMA_DESCRIBE_FAIL_TESTS
     "undescribed|this record has no field list"
     "namespace|XBUFFER_RECORD must be used at global namespace scope"
     "std_string|is a std::string or std::string_view: use XString"
+    "std_element|container's element is a std::string or std::string_view: use XString"
+    "std_set|std::set and std::unordered_set cannot be in a buffer: use XSet"
     "pointer|holds a pointer or smart pointer"
     "proxy_undescribed|but no field list: add XBUFFER_RECORD")
 if(NOT XBUFFER_SCHEMA_BACKEND STREQUAL "describe" AND
@@ -1223,6 +1300,48 @@ add_test(NAME config_check_old_cmake_option_fail
 set_tests_properties(config_check_old_cmake_option_fail PROPERTIES
     LABELS "config_check"
     PASS_REGULAR_EXPRESSION "XOFFSET_HARDENED is the old name of XBUFFER_HARDENED")
+
+# What a debugger shows (contrib/debugger): the program runs under each debugger
+# found here, which prints its values and compares the text. Native builds
+# without sanitizers only; not on macOS, where the system asks before a program
+# may be debugged.
+set(debugger_kits "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/Debuggers/x64")
+find_program(XBUFFER_GDB gdb)
+find_program(XBUFFER_LLDB NAMES lldb-20 lldb-19 lldb-18 lldb)
+find_program(XBUFFER_CDB cdb PATHS "${debugger_kits}")
+if(NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_CXX_FLAGS MATCHES "fsanitize" AND
+   (WIN32 AND XBUFFER_CDB OR CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (XBUFFER_GDB OR XBUFFER_LLDB)))
+    add_executable(debugger_program debugger/program.cpp)
+    configure_xbuffer_target(debugger_program)
+    if(MSVC)
+        target_compile_options(debugger_program PRIVATE /Zi /Od)
+        target_link_options(debugger_program PRIVATE /DEBUG)
+    else()
+        target_compile_options(debugger_program PRIVATE -g -O0)
+    endif()
+    set(scripts "${PROJECT_SOURCE_DIR}/contrib/debugger")
+    set(check "${CMAKE_CURRENT_SOURCE_DIR}/debugger/check.py")
+    if(XBUFFER_GDB AND NOT WIN32)
+        add_test(NAME debugger_gdb COMMAND ${XBUFFER_GDB} -nx -batch -x ${scripts}/xbuffer_gdb.py -x ${check}
+            $<TARGET_FILE:debugger_program>)
+    endif()
+    if(XBUFFER_LLDB AND NOT WIN32)
+        add_test(NAME debugger_lldb COMMAND ${XBUFFER_LLDB} -x -b -o "command script import ${scripts}/xbuffer_lldb.py"
+            -o "command script import ${check}" $<TARGET_FILE:debugger_program>)
+    endif()
+    if(XBUFFER_CDB AND WIN32)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        add_test(NAME debugger_cdb COMMAND ${Python3_EXECUTABLE} ${check} ${XBUFFER_CDB} ${scripts}/xbuffer.natvis
+            $<TARGET_FILE:debugger_program>)
+    endif()
+    foreach(name debugger_gdb debugger_lldb debugger_cdb)
+        if(TEST ${name})
+            set_tests_properties(${name} PROPERTIES LABELS "debugger" TIMEOUT 120
+                PASS_REGULAR_EXPRESSION "debugger display: passed"
+                SKIP_REGULAR_EXPRESSION "debugger display: cannot run the program")
+        endif()
+    endforeach()
+endif()
 
 # Test host builds (XBUFFER_TEST_HOST): every program above, the Apple configuration
 # checks included, also becomes a test host module.

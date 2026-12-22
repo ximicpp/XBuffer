@@ -414,9 +414,9 @@
 // XBorrowedWire of it exists (USER_GUIDE 4.6). Off by default in every build, NDEBUG or not; turn it on in
 // every unit of a debug or test build:
 //   XBUFFER_USE_CHECK             Threads: an operation that keeps a buffer in use while it runs (an edit(),
-//                                 read() or build() scope, a proxy batch, a proxy write that allocates,
-//                                 save_delta_into, apply_delta_verified, touch) marks the buffer with its
-//                                 thread; another thread that starts one of these, makes a proxy (root(),
+//                                 read() or build() scope, transact(), a proxy batch, a proxy write that
+//                                 allocates, save_delta_into, apply_delta_verified, touch) marks the buffer
+//                                 with its thread; another thread that starts one of these, makes a proxy (root(),
 //                                 ref()), saves, clones, moves or destroys the buffer meanwhile stops the
 //                                 program (the fatal handler with XErrc::borrowed, then abort). The same
 //                                 thread may nest them. With none running, another thread may take the
@@ -456,9 +456,9 @@
 #endif
 
 // ---- Per-thread caches -----------------------------------------------------
-// The slab's free lists and the owner cache each keep a trivial thread_local
-// flag their cache clears on thread exit, so late destructors take the global
-// path. GCC on MinGW and Cygwin emulates TLS: blocks can be freed before
+// Free slots, free control blocks and idle windows each have a trivial
+// thread_local flag that their cache clears on thread exit, so late destructors
+// take the global path. GCC on MinGW and Cygwin emulates TLS: blocks can be freed before
 // thread_local destructors run and a late access gets a fresh block, so
 // neither is reliable and those targets use only the global structures. Clang
 // on MinGW has native TLS and keeps them.
@@ -883,22 +883,22 @@ namespace xbuffer::schema {
         template <class Field, member_hint H>
         struct member_type_check {
             static_assert(H != member_hint::pointer,
-                "XBuffer: the member named in fields<Record>::field_<member> above holds a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element holds a "
                 "pointer or smart pointer; an arena holds no addresses: store an index or id");
             static_assert(H != member_hint::string,
-                "XBuffer: the member named in fields<Record>::field_<member> above is a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
                 "std::string or std::string_view: use XString");
             static_assert(H != member_hint::sequence,
-                "XBuffer: the member named in fields<Record>::field_<member> above is a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
                 "std::vector or std::span; use XVector");
             static_assert(H != member_hint::map,
-                "XBuffer: the member named in fields<Record>::field_<member> above is a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
                 "std::map or std::unordered_map; use XMap (or XSet)");
             static_assert(H != member_hint::optional,
-                "XBuffer: the member named in fields<Record>::field_<member> above is a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
                 "std::optional; use xbuffer::XOptional<T>");
             static_assert(H != member_hint::variant,
-                "XBuffer: the member named in fields<Record>::field_<member> above is a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
                 "std::variant; use xbuffer::XVariant<...>");
             static constexpr bool value = H == member_hint::none;
         };
@@ -1092,9 +1092,19 @@ namespace xbuffer::schema {
         !is_described_v<T>;
 
     namespace describe_detail {
-        template <class T>
+        template <class T, bool = description<T>::described>
         struct of {
-            static_assert(description<T>::described,
+            using type = description<T>;
+        };
+        // Not a record: a std type or a pointer, also as a container's element
+        // (XVector<std::string>), is told what to use instead. <set> is not
+        // included for it; a set is a class with a key_type and no mapped_type.
+        template <class T>
+        struct of<T, false> : member_type_check<T, member_hint_v<T>> {
+            static constexpr bool is_set = !std::is_aggregate_v<T> && requires { typename T::key_type; } &&
+                                           !requires { typename T::mapped_type; };
+            static_assert(!is_set, "XBuffer: std::set and std::unordered_set cannot be in a buffer: use XSet");
+            static_assert(is_set || member_hint_v<T> != member_hint::none,
                 "XBuffer: this record has no field list. Add XBUFFER_RECORD(T, members...) "
                 "(or XBUFFER_RECORD_DERIVED) at global scope after its definition; "
                 "tools/describe_dump prints the line. See the instantiation context for T.");
@@ -1210,7 +1220,7 @@ namespace xbuffer::schema {
         static constexpr std::meta::info info = reflect_detail::members(^^T)[I];
         using type = typename [:std::meta::type_of(info):];
         static constexpr bool is_bit_field = std::meta::is_bit_field(info);
-        static constexpr std::size_t offset = std::meta::offset_of(info).bytes;
+        static constexpr std::size_t offset = static_cast<std::size_t>(std::meta::offset_of(info).bytes);
         static constexpr std::string_view name =
             std::meta::has_identifier(info) ? std::meta::identifier_of(info) : std::string_view{};
 
@@ -1374,6 +1384,7 @@ namespace xbuffer {
         consteval bool byte_copy_safe() {
             using U = std::remove_cv_t<T>;
             if constexpr (std::is_trivially_copyable_v<U> && !has_pointer<U>()) return true;
+            else if constexpr (std::is_array_v<U>) return byte_copy_safe<std::remove_extent_t<U>>();
             else if constexpr (std::is_class_v<U> || std::is_union_v<U>) {
                 if constexpr (has_pointer<U>()) return false;
                 else return bases_and_members_safe<U>();
@@ -1484,6 +1495,18 @@ namespace xbuffer::fixed_text {
     template <std::size_t N>
     FixedString(const char (&)[N]) -> FixedString<N - 1>;
 
+    // The parts one after another, each copied once (a + b + c copies a twice).
+    template <std::size_t... N>
+    consteval auto join(const FixedString<N>&... parts) noexcept {
+        FixedString<(N + ... + 0)> result;
+        [[maybe_unused]] std::size_t at = 0;
+        [[maybe_unused]] const auto append = [&](const char* text, std::size_t size) {
+            for (std::size_t i = 0; i < size; ++i) result.value[at++] = text[i];
+        };
+        (append(parts.value, N), ...);
+        return result;
+    }
+
     template <std::size_t N>
     std::ostream& operator<<(std::ostream& os, const FixedString<N>& str) {
         return os << str.value;
@@ -1556,6 +1579,7 @@ namespace xbuffer::fixed_text {
 // ---- begin xbuffer_virtual_memory.hpp ----
 
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -1628,6 +1652,7 @@ enum class XErrc : std::uint16_t {
     borrowed = 100,                // the buffer would move while a pin scope (read/edit) is open
     stale = 101,                   // a proxy of a buffer that is gone or whose content was replaced
     out_of_range = 102,            // a write through a proxy that names no element (index or key)
+    aborted = 103,                 // a transaction's function asked for its rollback (returned false)
     unspecified = 255,
 };
 
@@ -1659,6 +1684,7 @@ inline const char* to_string(XErrc code) noexcept {
         case XErrc::borrowed: return "borrowed";
         case XErrc::stale: return "stale";
         case XErrc::out_of_range: return "out_of_range";
+        case XErrc::aborted: return "aborted";
         case XErrc::unspecified: return "unspecified";
     }
     return "unknown";
@@ -1681,11 +1707,53 @@ inline constexpr const char* arena_failure_message = "XBuffer arena allocation f
 // An allocation past the buffer's maximum_capacity, or a container, string
 // or block past the payload limit (XErrc::capacity_exceeded).
 inline constexpr const char* capacity_failure_message =
-    "XBuffer allocation exceeds maximum_capacity or the payload limit of 2 GiB - 8 bytes";
+    "XBuffer allocation exceeds maximum_capacity or the payload limit of 2 GiB - 8 bytes; "
+    "raise the maximum (set_maximum_capacity) or shed freed space (relayout)";
+// A string or container with content that is no part of a buffer (a local
+// record, XErrc::invalid_state).
+inline constexpr const char* unbound_failure_message =
+    "a container, or a string of more than 10 bytes, cannot hold content outside a buffer; "
+    "add the element first (auto& x = v.emplace_back()) and fill it there";
 // A maximum capacity (or a payload) above XBufferCore::MAX_PAYLOAD.
 inline constexpr const char* payload_limit_message =
     "XBuffer maximum capacity exceeds the payload limit of 2 GiB - 8 bytes "
     "(XBufferCore::MAX_PAYLOAD; offsets inside a payload are 32-bit)";
+
+// What a buffer's recorded failure means and what to do instead, for a
+// failure that came without a sentence of its own (error_message()).
+XBUFFER_DETAIL_COLD inline const char* failure_advice(XErrc code) noexcept {
+    switch (code) {
+        case XErrc::ok: return "";
+        case XErrc::capacity_exceeded: return capacity_failure_message;
+        case XErrc::out_of_storage:
+            return "the buffer's storage is full and may not grow here (XGrowPolicy::Explicit), or the system "
+                   "refused the memory; make room first: edit(f, expected_growth) or grow()";
+        case XErrc::borrowed:
+            return "the open pin scope (edit, read, build) has used up its storage, and the content may not move "
+                   "inside it; clear_error() and run the scope again (its end makes room), or use "
+                   "edit(f, expected_growth)";
+        case XErrc::stale:
+            return "a write through a proxy of content the buffer has replaced since (load, reset, clone_into, key "
+                   "delta); take a new proxy from root()";
+        case XErrc::out_of_range:
+            return "a write through a proxy that names no element; check the index against size(), the key with "
+                   "contains(), an XOptional with has_value() or an XVariant with holds<T>(), or add it first";
+        case XErrc::invalid_argument:
+            return "the operation refuses its argument (a NaN key; assign_sorted() input that is not strictly "
+                   "ascending); correct the input";
+        case XErrc::invalid_state:
+            return "not possible in the buffer's present state; inside transact() write through its proxies, "
+                   "without edit(), build() or a change of storage";
+        case XErrc::no_root:
+            return "the buffer has no root of this type: nothing was created or received in it yet, or its last "
+                   "receive failed; create() or load() one, receive into it (XReceiver), or start with reset()";
+        case XErrc::host_allocation_failed:
+            return "the host allocator is out of memory; free some, clear_error() and run the operation again";
+        case XErrc::unspecified:
+            return "an exception that is not XBuffer's left the operation (a comparison or conversion of yours)";
+        default: return to_string(code);
+    }
+}
 } // namespace detail
 
 class XBadAlloc : public XException {
@@ -1749,16 +1817,32 @@ namespace detail {
 struct SoftFailState {
     int depth = 0;
     XErrc code = XErrc::ok;
+    // The last failure's sentence (null: its code's), and the region's depth.
+    const char* text = nullptr;
+    int text_depth = 0;
+#if XBUFFER_NO_EXCEPTIONS
+    // The last growth's preflight: its container, and the capacity to take
+    // instead of the doubled one, which passes the maximum (0: the doubled).
+    // The growth that follows reads and clears it; one that did not follow (a
+    // key was there already) leaves it for the next preflight to overwrite.
+    const void* refit_for = nullptr;
+    std::uint32_t refit = 0;
+#endif
 };
 inline SoftFailState& soft_fail_state() noexcept {
     static thread_local SoftFailState state;
     return state;
 }
-// True (and `code` recorded) inside a fail-soft region.
-inline bool soft_fail(XErrc code) noexcept {
+// True (and `code` recorded, with `text`, a literal) inside a fail-soft
+// region.
+XBUFFER_DETAIL_COLD inline bool soft_fail(XErrc code, const char* text = nullptr) noexcept {
     auto& state = soft_fail_state();
     if (state.depth == 0) return false;
-    if (state.code == XErrc::ok) state.code = code;
+    if (state.code == XErrc::ok) {
+        state.code = code;
+        state.text = text;
+        state.text_depth = state.depth;
+    }
     return true;
 }
 inline bool soft_fail_active() noexcept { return soft_fail_state().depth != 0; }
@@ -1788,6 +1872,12 @@ public:
 private:
     XErrc saved_;
 };
+// The sentence of the failed region that closed just now (null: its code's;
+// also when a region inside it failed later).
+XBUFFER_DETAIL_COLD inline const char* closed_soft_fail_text() noexcept {
+    const auto& state = soft_fail_state();
+    return state.text_depth == state.depth + 1 ? state.text : nullptr;
+}
 } // namespace detail
 
 // expected-style result of a try_* entry: a value or an XError. Union storage
@@ -2129,22 +2219,35 @@ inline bool record_failure(XErrc code, std::string message) {
     fatal(pending_error().code, pending_error().message.c_str());
 }
 
+// A failure that is returned: `code` and the text, without the text when
+// there is no memory for it.
+XBUFFER_DETAIL_COLD inline XError failure(XErrc code, const char* text, const char* more = "") {
+    XError out{code, {}};
+#if XBUFFER_NO_EXCEPTIONS
+    out.message.append(text).append(more);
+#else
+    try { out.message.append(text).append(more); } catch (const std::bad_alloc&) {}
+#endif
+    return out;
+}
+
 #if !XBUFFER_NO_EXCEPTIONS
 // Inside a catch block: the error a try_* entry reports for the exception
 // in flight. Exceptions that are not std::exception propagate.
 XBUFFER_DETAIL_COLD inline XError current_exception_error() {
+    const auto error = [](XErrc code, const char* text) { return failure(code, text); };
     try {
         throw;
     } catch (const XException& e) {
-        return {e.code(), e.what()};
+        return error(e.code(), e.what());
     } catch (const std::bad_alloc& e) {
-        return {XErrc::host_allocation_failed, e.what()};
+        return error(XErrc::host_allocation_failed, e.what());
     } catch (const std::invalid_argument& e) {
-        return {XErrc::invalid_argument, e.what()};
+        return error(XErrc::invalid_argument, e.what());
     } catch (const std::length_error& e) {
-        return {XErrc::length_error, e.what()};
+        return error(XErrc::length_error, e.what());
     } catch (const std::exception& e) {
-        return {XErrc::unspecified, e.what()};
+        return error(XErrc::unspecified, e.what());
     }
 }
 #endif
@@ -2157,19 +2260,43 @@ XBUFFER_DETAIL_COLD inline XError take_pending_error() noexcept {
     return error;
 }
 
+// A failure of the receive path starts with the name of the function that
+// checks ("reload_verified<T>(): bad magic"). Here it takes the name of the
+// one the user called, `entry`; a text without such a start stays as it is.
+XBUFFER_DETAIL_COLD inline XError entered_as(const char* entry, XError error) noexcept {
+    const std::size_t at = error.message.find(">(): ");
+    if (at == std::string::npos) return error;
+#if XBUFFER_NO_EXCEPTIONS
+    error.message.replace(0, at + 3, entry);
+#else
+    try { error.message.replace(0, at + 3, entry); } catch (const std::bad_alloc&) {}
+#endif
+    return error;
+}
+// What a try_* entry reports, under the name of `entry`.
+XBUFFER_DETAIL_COLD inline XError failure_of(const char* entry) {
+#if XBUFFER_NO_EXCEPTIONS
+    return entered_as(entry, take_pending_error());
+#else
+    return entered_as(entry, current_exception_error());
+#endif
+}
+
 // A try_* entry around a receive-path call `step` (returning vstatus): its
 // failure comes back as an XError instead of an exception or a fatal error.
+// `entry`: see entered_as (null: the step's function is the one called).
 template <class Step>
-XBUFFER_DETAIL_INLINE XStatus try_v(Step&& step) {
+XBUFFER_DETAIL_INLINE XStatus try_v(Step&& step, const char* entry = nullptr) {
 #if XBUFFER_NO_EXCEPTIONS
-    if (!step()) XBUFFER_DETAIL_UNLIKELY return take_pending_error();
+    if (!step()) XBUFFER_DETAIL_UNLIKELY
+        return entry ? failure_of(entry) : take_pending_error();
     return {};
 #else
     try {
         step();
         return {};
     } catch (...) {
-        return current_exception_error();
+        return entry ? failure_of(entry) : current_exception_error();
     }
 #endif
 }
@@ -2199,22 +2326,34 @@ XBUFFER_DETAIL_INLINE XResult<T> try_v_emplace(Step&& step) {
     return out;
 }
 
+struct IgnoreFailure {
+    void operator()(XErrc, const char*) const noexcept {}
+};
 // Runs f in a fail-soft region (a pin scope): the code of a failed arena
 // allocation, or ok. With exceptions, an XException or std::bad_alloc that f
-// lets out is caught and turned into its code; others propagate.
-template <class F>
-XBUFFER_DETAIL_INLINE XErrc run_fail_soft(F&& f) {
+// lets out is caught and turned into its code; others propagate. A failure
+// goes to fail(code, text) after the region (text null: the code's sentence).
+template <class F, class Fail = IgnoreFailure>
+XBUFFER_DETAIL_INLINE XErrc run_fail_soft(F&& f, Fail&& fail = {}) {
 #if XBUFFER_NO_EXCEPTIONS
-    SoftFailScope soft;
-    f();
-    return soft.code();
+    XErrc code;
+    {
+        SoftFailScope soft;
+        f();
+        code = soft.code();
+    }
+    if (code != XErrc::ok) XBUFFER_DETAIL_UNLIKELY fail(code, closed_soft_fail_text());
+    return code;
 #else
     try {
         f();
         return XErrc::ok;
     } catch (const XException& e) {
-        return e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code();
+        const XErrc code = e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code();
+        fail(code, e.what());
+        return code;
     } catch (const std::bad_alloc&) {
+        fail(XErrc::host_allocation_failed, nullptr);
         return XErrc::host_allocation_failed;
     }
 #endif
@@ -2292,7 +2431,12 @@ namespace detail {
 // payload - 8 (as in a VM region) and records dirty_end, from which the payload
 // is known zero. Free slots go to bounded per-thread lists that spill to one
 // global list per class. Slots are never unmapped: free slots above the
-// retention budget have their pages discarded (slot_trim() discards all).
+// retention budget (slot_trim(): every free slot) give their pages back. A
+// slot of at least a page then leaves the list for a bare list kept outside
+// the slots, so that none of its pages, header included, stays resident; a
+// smaller slot shares its page and stays listed.
+// Chunks come in order from the low half of ranges of reserved addresses, whose
+// high half serves windows (SlotRanges).
 // Chunks and the owner table avoid transparent huge pages (Linux). No atfork
 // handlers.
 
@@ -2300,6 +2444,7 @@ namespace detail {
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <new>
@@ -2308,7 +2453,11 @@ namespace detail {
 // <windows.h> comes from xbuffer_config.hpp.
 #elif defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
 #  include <sys/mman.h>
+#  include <sys/resource.h>
 #  include <unistd.h>
+#  if defined(__APPLE__)
+#    include <TargetConditionals.h>
+#  endif
 #  if defined(XBUFFER_OWNER_MAP_SHARED)
 #    include <dlfcn.h>
 #  endif
@@ -2336,6 +2485,49 @@ namespace xbuffer {
 // (XBUFFER_DETAIL_INLINE).
 
 namespace detail {
+
+#if defined(_WIN32)
+// Both slot chunks and direct VM owners must start on a granule boundary.
+// Let Windows select and reserve the aligned range in one operation.
+inline void* reserve_aligned_windows(std::size_t bytes, std::size_t alignment, DWORD flags, DWORD protection) noexcept {
+#  if defined(MEM_EXTENDED_PARAMETER_TYPE_BITS)
+    using Allocate = PVOID (WINAPI*)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER*, ULONG);
+    static const Allocate allocate = []() noexcept -> Allocate {
+        const auto module = ::GetModuleHandleW(L"kernelbase.dll");
+        if (!module) return nullptr;
+        const auto proc = ::GetProcAddress(module, "VirtualAlloc2");
+        Allocate fn = nullptr;
+        static_assert(sizeof(fn) == sizeof(proc));
+        std::memcpy(&fn, &proc, sizeof(fn));
+        return fn;
+    }();
+    if (allocate) {
+        MEM_ADDRESS_REQUIREMENTS address{};
+        address.Alignment = alignment;
+        MEM_EXTENDED_PARAMETER parameter{};
+        parameter.Type = MemExtendedParameterAddressRequirements;
+        parameter.Pointer = &address;
+        return allocate(nullptr, nullptr, bytes, flags, protection, &parameter, 1);
+    }
+#  endif
+    // Older SDKs and systems only support probing. Serialize our probes
+    // across both allocators. Unrelated mappings can still win the race.
+    static SRWLOCK lock = SRWLOCK_INIT;
+    ::AcquireSRWLockExclusive(&lock);
+    void* region = nullptr;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        void* probe = ::VirtualAlloc(nullptr, bytes + alignment, MEM_RESERVE, PAGE_NOACCESS);
+        if (!probe) break;
+        const auto aligned = (reinterpret_cast<std::uintptr_t>(probe) + alignment - 1) &
+                             ~std::uintptr_t(alignment - 1);
+        ::VirtualFree(probe, 0, MEM_RELEASE);
+        region = ::VirtualAlloc(reinterpret_cast<void*>(aligned), bytes, flags, protection);
+        if (region || ::GetLastError() != ERROR_INVALID_ADDRESS) break;
+    }
+    ::ReleaseSRWLockExclusive(&lock);
+    return region;
+}
+#endif
 
 constexpr std::size_t slot_log2(std::size_t value) noexcept {
     std::size_t shift = 0;
@@ -2390,9 +2582,19 @@ struct OwnerMap {
 #endif
     }
     static char* payload_of(const void* p) noexcept;
-    // The payload of a if b lies in the same payload, else null. One table
-    // read when both are in one granule (granules are never shared).
+    // The payload of a if b belongs to the same buffer, else null: the same
+    // payload, or the slot and the windows of a split buffer, which name one
+    // owner. One table read when both are in one granule (granules are never
+    // shared).
     static char* same_payload(const void* a, const void* b) noexcept;
+    // The owner a payload names (payload - 8, the end of the host header).
+    static void*& owner_word(char* payload) noexcept { return reinterpret_cast<void**>(payload)[-1]; }
+    // The rest of same_payload, for an address in another granule than a's.
+    XBUFFER_DETAIL_NOINLINE static char* same_owner(char* pa, const void* b) noexcept {
+        char* const pb = payload_of(b);
+        if (pb == pa) return pa;
+        return pb && owner_word(pa) && owner_word(pa) == owner_word(pb) ? pa : nullptr;
+    }
     // Sets (or with entry 0 clears) the entries of [begin, begin + bytes).
     static void set(const void* begin, std::size_t bytes, std::uint8_t value) noexcept;
     static bool reachable(const void* begin, std::size_t bytes) noexcept {
@@ -2494,7 +2696,7 @@ XBUFFER_DETAIL_INLINE char* OwnerMap::same_payload(const void* a, const void* b)
     // a 2^k block: a payload byte is never in its region's first 64 bytes, and
     // a 2^k boundary is a granule boundary when 2^k covers granules.
     if (index(ua) == index(ub)) return ((ua ^ ub) >> (e & 63u)) == 0 ? pa : nullptr;
-    return payload_of(b) == pa ? pa : nullptr;
+    return same_owner(pa, b);
 }
 
 #if defined(__linux__) && defined(MADV_NOHUGEPAGE)
@@ -2600,13 +2802,240 @@ struct SlotHeader {
 static_assert(sizeof(SlotHeader) == SlotGeometry::header_bytes);
 static_assert(offsetof(SlotHeader, owner) == SlotGeometry::header_bytes - sizeof(void*));
 
+// Addresses for slot chunks and windows. A range is reserved address space (no
+// memory). Chunks are taken in order from its low end, at most 256 MiB and at
+// most half of it, and kept for the life of the process; windows are taken from
+// the rest and given back. A window therefore lies after every slot of its range
+// and ends less than 2 GiB after it, so a 32-bit offset from the slot reaches all
+// of it: that is where a buffer whose slot is full inside a pin scope can
+// continue. Where no range can be reserved (an address-space limit) a chunk is
+// mapped alone, without windows.
+class SlotRanges {
+public:
+    static constexpr std::size_t unit = SlotGeometry::chunk_bytes;
+    static constexpr std::size_t range_bytes =
+#if UINTPTR_MAX <= 0xFFFFFFFFu
+        std::size_t(64) << 20;   // 4 GiB of addresses in all
+#elif (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(XBUFFER_OWNER_MAP_SHARED)
+        std::size_t(128) << 20;  // a process has about 3.4 GiB to reserve, or many libraries share one
+#else
+        std::size_t(2) << 30;
+#endif
+    // The smallest range worth reserving: two chunks and two units of windows.
+    static constexpr std::size_t min_range_bytes = 4 * unit;
+
+    struct Stats {
+        std::size_t ranges{0};
+        std::size_t reserved_bytes{0};
+    };
+
+    // One chunk: `unit` bytes at a multiple of `unit`, zero and writable.
+    static char* take_chunk() noexcept {
+        auto& state = global();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        if (!state.newest || state.newest->chunks == state.newest->low_units()) add_range(state);
+        Range* const range = state.newest;
+        if (range && range->chunks < range->low_units()) {
+            char* const chunk = range->begin + std::size_t(range->chunks) * unit;
+            if (!enable(chunk, unit)) return nullptr;
+            ++range->chunks;
+            return chunk;
+        }
+        char* const chunk = reserve(unit, unit);
+        if (chunk && !enable(chunk, unit)) {
+            release(chunk, unit);
+            return nullptr;
+        }
+        return chunk;
+    }
+
+    // A window: `bytes` (a power of two, at least `unit`) at a multiple of
+    // `bytes`, after `after`: a slot or a window of the same range. The first
+    // free one, or the last (`from_end`: one that no other has to follow, so
+    // that the small ones, which others follow, stay in front). Every window
+    // lies after every slot. Addresses only: enable() makes a part usable.
+    // Null when there is none.
+    static char* take_window(const void* after, std::size_t bytes, bool from_end = false) noexcept {
+        if (bytes < unit || (bytes & (bytes - 1)) != 0) return nullptr;
+        auto& state = global();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        Range* const range = find(state, after);
+        const std::size_t n = bytes / unit;
+        if (!range || n > range->units / 2) return nullptr;
+        const std::size_t past = static_cast<std::size_t>(static_cast<const char*>(after) - range->begin) / unit + 1;
+        const std::size_t low = range->low_units(), first = ((past > low ? past : low) + n - 1) / n * n;
+        const std::size_t end = range->units;
+        for (std::size_t k = 0; first + (k + 1) * n <= end; ++k) {
+            const std::size_t at = from_end ? end - (k + 1) * n : first + k * n;
+            if (any_taken(*range, at - low, n)) continue;
+            mark(*range, at - low, n, true);
+            return range->begin + at * unit;
+        }
+        return nullptr;
+    }
+
+    // Gives a window back: its content and its memory are gone. (If the
+    // system refuses, the addresses are not used again.)
+    static void give_window(char* window, std::size_t bytes) noexcept {
+        if (!disable(window, bytes)) return;
+        auto& state = global();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        if (Range* const range = find(state, window))
+            mark(*range, static_cast<std::size_t>(window - range->begin) / unit - range->low_units(), bytes / unit, false);
+    }
+
+    // Makes reserved pages readable and writable; fresh ones read as zero.
+    static bool enable(void* begin, std::size_t bytes) noexcept {
+#if defined(_WIN32)
+        return ::VirtualAlloc(begin, bytes, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+#else
+        return ::mprotect(begin, bytes, PROT_READ | PROT_WRITE) == 0;
+#endif
+    }
+
+    static Stats stats() noexcept {
+        auto& state = global();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        Stats result;
+        for (const Range* range = state.newest; range; range = range->older) {
+            ++result.ranges;
+            result.reserved_bytes += range->units * unit;
+        }
+        return result;
+    }
+
+private:
+    static constexpr std::size_t max_low_units = (std::size_t(256) << 20) / unit;
+    static constexpr std::size_t max_window_units =
+        range_bytes / unit / 2 < max_low_units ? range_bytes / unit / 2 : range_bytes / unit - max_low_units;
+    struct Range {
+        Range* older;
+        char* begin;            // at a multiple of half the range
+        std::size_t units;      // a power of two
+        std::size_t chunks;     // taken, from the low end
+        std::uint8_t taken[(max_window_units + 7) / 8];  // window units, after low_units()
+        // The units for chunks, at the low end.
+        std::size_t low_units() const noexcept { return units / 2 < max_low_units ? units / 2 : max_low_units; }
+    };
+    struct State {
+        std::mutex mutex;
+        Range* newest = nullptr;
+    };
+    static State& global() noexcept {
+        // Process lifetime, as SlotSlab's.
+        alignas(State) static unsigned char storage[sizeof(State)];
+        static State* state = ::new (static_cast<void*>(storage)) State;
+        return *state;
+    }
+
+    static Range* find(State& state, const void* p) noexcept {
+        const auto at = reinterpret_cast<std::uintptr_t>(p);
+        for (Range* range = state.newest; range; range = range->older) {
+            const auto begin = reinterpret_cast<std::uintptr_t>(range->begin);
+            if (at >= begin && at - begin < range->units * unit) return range;
+        }
+        return nullptr;
+    }
+    static bool any_taken(const Range& range, std::size_t from, std::size_t n) noexcept {
+        for (std::size_t i = from; i < from + n; ++i)
+            if (range.taken[i / 8] & (1u << (i % 8))) return true;
+        return false;
+    }
+    static void mark(Range& range, std::size_t from, std::size_t n, bool taken) noexcept {
+        for (std::size_t i = from; i < from + n; ++i) {
+            const auto bit = static_cast<std::uint8_t>(1u << (i % 8));
+            range.taken[i / 8] = static_cast<std::uint8_t>(taken ? range.taken[i / 8] | bit : range.taken[i / 8] & ~bit);
+        }
+    }
+
+    // The largest range the address space gives, from range_bytes down.
+    static void add_range(State& state) noexcept {
+        std::size_t bytes = range_bytes;
+#if !defined(_WIN32)
+        // Under a limit on addresses, a sixteenth of it at most. (OpenBSD has
+        // no RLIMIT_AS: its RLIMIT_DATA counts anonymous mappings.)
+#if defined(RLIMIT_AS)
+        constexpr auto addresses = RLIMIT_AS;
+#else
+        constexpr auto addresses = RLIMIT_DATA;
+#endif
+        struct rlimit limit{};
+        if (::getrlimit(addresses, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY)
+            while (bytes >= min_range_bytes && bytes > static_cast<std::uint64_t>(limit.rlim_cur) / 16) bytes /= 2;
+#endif
+        for (; bytes >= min_range_bytes; bytes /= 2) {
+            char* const begin = reserve(bytes, bytes / 2);
+            if (!begin) continue;
+            auto* const range = static_cast<Range*>(std::malloc(sizeof(Range)));
+            if (!range) {
+                release(begin, bytes);
+                return;
+            }
+            *range = Range{state.newest, begin, bytes / unit, 0, {}};
+            state.newest = range;
+            return;
+        }
+    }
+
+    // Addresses only, at a multiple of `alignment`.
+    static char* reserve(std::size_t bytes, std::size_t alignment) noexcept {
+#if defined(_WIN32)
+        return static_cast<char*>(reserve_aligned_windows(bytes, alignment, MEM_RESERVE, PAGE_NOACCESS));
+#else
+        const std::size_t total = bytes + alignment;
+        void* const raw = ::mmap(nullptr, total, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (raw == MAP_FAILED) return nullptr;
+        const auto start = reinterpret_cast<std::uintptr_t>(raw);
+        const auto aligned = (start + alignment - 1) & ~std::uintptr_t(alignment - 1);
+        if (aligned != start) ::munmap(raw, aligned - start);
+        if (const auto tail = start + total - (aligned + bytes))
+            ::munmap(reinterpret_cast<void*>(aligned + bytes), tail);
+        no_huge_pages(reinterpret_cast<void*>(aligned), bytes);
+        return reinterpret_cast<char*>(aligned);
+#endif
+    }
+    static void release(char* begin, [[maybe_unused]] std::size_t bytes) noexcept {
+#if defined(_WIN32)
+        ::VirtualFree(begin, 0, MEM_RELEASE);
+#else
+        ::munmap(begin, bytes);
+#endif
+    }
+    // Back to addresses only.
+    static bool disable(char* begin, std::size_t bytes) noexcept {
+#if defined(_WIN32)
+        return ::VirtualFree(begin, bytes, MEM_DECOMMIT) != 0;
+#else
+        // A new mapping in place: also ends the commit charge.
+        if (::mmap(begin, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) return false;
+        no_huge_pages(begin, bytes);
+        return true;
+#endif
+    }
+#if !defined(_WIN32)
+    // A buffer touches the pages of its slot it writes (relocating-only
+    // classes: a page or two). With transparent huge pages "always", a
+    // huge page would make up to 2 MiB of a chunk resident for them
+    // (measured under 4 KiB pages: 65.5 KiB per relocating small buffer
+    // instead of 4.0 KiB, 7.4 KiB per default small buffer instead of 4.2).
+    static void no_huge_pages([[maybe_unused]] void* begin, [[maybe_unused]] std::size_t bytes) noexcept {
+#if defined(__linux__) && defined(MADV_NOHUGEPAGE)
+        (void)::madvise(begin, bytes, MADV_NOHUGEPAGE);
+#endif
+    }
+#endif
+};
+
 struct SlotStorageStats {
     std::size_t chunks{0};              // mapped 4 MiB chunks (address space)
     std::size_t carved_bytes{0};        // bytes of chunks handed out as slots so far
     std::size_t global_free_slots{0};   // free slots in the global lists
     std::size_t global_free_bytes{0};   // nominal (slot sizes)
-    std::size_t global_free_dirty_bytes{0}; // dirtied bytes of those slots (the retention budget)
+    std::size_t global_free_dirty_bytes{0}; // memory they keep, in whole pages (slots under a page: dirtied bytes);
+                                            // what the retention budget counts
     std::uint64_t discarded_slots{0};   // slots whose tail pages were discarded
+    std::size_t ranges{0};              // address ranges the chunks come from
+    std::size_t range_bytes{0};         // their size (address space; at most half of it for chunks)
 };
 
 class SlotSlab {
@@ -2660,21 +3089,13 @@ public:
         }
     }
 
-    // Discards the pages of every free slot (this thread's cache is flushed
-    // first). Live slots and other threads' caches are untouched.
+    // Gives back the pages of every free slot (this thread's cache is
+    // flushed first). Live slots and other threads' caches are untouched.
     static void trim() noexcept {
         if (cache_available()) thread_cache().flush();
         auto& state = global();
         std::lock_guard<std::mutex> lock(state.mutex);
-        for (std::size_t cls = 0; cls < classes; ++cls)
-            for (auto* slot = state.free[cls]; slot; slot = slot->next) discard(state, slot);
-    }
-
-    // Bytes a free slot has dirtied: its header and payload below dirty_end
-    // (what the retention budget counts).
-    static std::size_t dirty_bytes(const SlotHeader* slot) noexcept {
-        const auto payload = SlotGeometry::payload_bytes(slot->cls);
-        return SlotGeometry::header_bytes + (slot->dirty_end < payload ? slot->dirty_end : payload);
+        for (std::size_t cls = 0; cls < classes; ++cls) shed(state, cls, state.count[cls]);
     }
 
     static SlotStorageStats stats() noexcept {
@@ -2682,9 +3103,13 @@ public:
         std::lock_guard<std::mutex> lock(state.mutex);
         SlotStorageStats result = state.stats;
         result.global_free_dirty_bytes = state.free_dirty;
+        const auto ranges = SlotRanges::stats();
+        result.ranges = ranges.ranges;
+        result.range_bytes = ranges.reserved_bytes;
         for (std::size_t cls = 0; cls < classes; ++cls) {
-            result.global_free_slots += state.count[cls];
-            result.global_free_bytes += state.count[cls] * SlotGeometry::slot_bytes(cls);
+            const auto free = state.count[cls] + state.bare[cls].count;
+            result.global_free_slots += free;
+            result.global_free_bytes += free * SlotGeometry::slot_bytes(cls);
         }
         return result;
     }
@@ -2704,10 +3129,26 @@ public:
     }
 
 private:
+    // Free slots whose every page, header included, was given back: the
+    // list lives here, as the slots' own bytes are gone, with the dirty_end
+    // each had (0 on Linux, where the pages read back as zero; elsewhere the
+    // content is unspecified and dirty_end stays, for zeroing). Grown with
+    // realloc under the lock; never freed (process lifetime, like the chunks).
+    struct BareSlot {
+        SlotHeader* slot;
+        std::size_t dirty_end;
+    };
+    struct BareList {
+        BareSlot* entries = nullptr;
+        std::size_t count = 0;
+        std::size_t capacity = 0;
+    };
+
     struct State {
         std::mutex mutex;
         SlotHeader* free[classes ? classes : 1] = {};
         std::size_t count[classes ? classes : 1] = {};
+        BareList bare[classes ? classes : 1] = {};
         char* carve[classes ? classes : 1] = {};
         char* carve_end[classes ? classes : 1] = {};
         std::size_t free_dirty = 0; // sum of `accounted` over the global lists
@@ -2787,10 +3228,22 @@ private:
             slot->accounted = 0;
             return slot;
         }
+        if (auto& bare = state.bare[cls]; bare.count) {
+            // Its header page reads back as zero (Linux) or unspecified:
+            // written afresh, like a carved slot's.
+            const BareSlot entry = bare.entries[--bare.count];
+            SlotHeader* const slot = entry.slot;
+            slot->next = nullptr;
+            slot->dirty_end = entry.dirty_end;
+            slot->cls = static_cast<std::uint32_t>(cls);
+            slot->accounted = 0;
+            slot->owner = nullptr;
+            return slot;
+        }
         const auto bytes = SlotGeometry::slot_bytes(cls);
         if (state.carve[cls] == state.carve_end[cls]) {
             if (!OwnerMap::ready()) return nullptr;
-            char* chunk = map_chunk();
+            char* chunk = SlotRanges::take_chunk();
             if (!chunk) return nullptr;
             if (!OwnerMap::reachable(chunk, SlotGeometry::chunk_bytes)) return nullptr;
             OwnerMap::set(chunk, SlotGeometry::chunk_bytes, static_cast<std::uint8_t>(
@@ -2814,17 +3267,70 @@ private:
     static void give_back(SlotHeader* first, SlotHeader* last, std::size_t count,
                           std::size_t cls) noexcept {
         auto& state = global();
+        // The budget counts the memory a free slot keeps: the pages from its
+        // header to dirty_end. A slot smaller than a page shares it and counts
+        // the dirtied bytes.
+        const auto payload = SlotGeometry::payload_bytes(cls), page = page_size();
+        const auto rest = SlotGeometry::slot_bytes(cls) < page ? 0 : page - 1;
         std::lock_guard<std::mutex> lock(state.mutex);
         for (auto* slot = first; ; slot = slot->next) {
-            slot->accounted = static_cast<std::uint32_t>(dirty_bytes(slot));
+            const auto dirty = SlotGeometry::header_bytes + (slot->dirty_end < payload ? slot->dirty_end : payload);
+            slot->accounted = static_cast<std::uint32_t>((dirty + rest) & ~rest);
             state.free_dirty += slot->accounted;
             if (slot == last) break;
         }
         last->next = state.free[cls];
         state.free[cls] = first;
         state.count[cls] += count;
-        if (state.free_dirty > SlotGeometry::retain_bytes)
-            for (auto* slot = first; slot != last->next; slot = slot->next) discard(state, slot);
+        if (state.free_dirty > SlotGeometry::retain_bytes) shed(state, cls, count);
+    }
+
+    // Gives back the pages of the first `n` slots of class cls's list (those
+    // just given back, or all of them for trim()). A slot of at least a page
+    // moves to the bare list with every page discarded; a smaller one, or one
+    // the bare list has no room for, stays listed and keeps its header page.
+    static void shed(State& state, std::size_t cls, std::size_t n) noexcept {
+        const bool whole = SlotGeometry::slot_bytes(cls) >= page_size();
+        SlotHeader** link = &state.free[cls];
+        for (; n && *link; --n) {
+            SlotHeader* const slot = *link;
+            if (whole && make_bare(state, cls, link)) continue; // unlinked: *link is the next one
+            discard(state, slot);
+            link = &slot->next;
+        }
+    }
+
+    // Moves the listed slot `*link` to the bare list (unlinking it) and
+    // discards all its pages. False, changing nothing, when the bare list
+    // cannot grow or the pages cannot be given back.
+    static bool make_bare(State& state, std::size_t cls, SlotHeader** link) noexcept {
+        SlotHeader* const slot = *link;
+        auto& bare = state.bare[cls];
+        if (bare.count == bare.capacity) {
+            const std::size_t capacity = bare.capacity ? 2 * bare.capacity : 256;
+            void* grown = std::realloc(static_cast<void*>(bare.entries), capacity * sizeof(BareSlot));
+            if (!grown) return false;
+            bare.entries = static_cast<BareSlot*>(grown);
+            bare.capacity = capacity;
+        }
+        SlotHeader* const next = slot->next;
+        const std::size_t accounted = slot->accounted;
+        std::size_t dirty_end = slot->dirty_end;
+        const auto bytes = SlotGeometry::slot_bytes(cls);
+#if defined(__linux__)
+        if (::madvise(static_cast<void*>(slot), bytes, MADV_DONTNEED) != 0) return false;
+        dirty_end = 0;
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
+        (void)::madvise(static_cast<void*>(slot), bytes, MADV_FREE);
+#else
+        (void)::VirtualAlloc(static_cast<void*>(slot), bytes, MEM_RESET, PAGE_READWRITE);
+#endif
+        bare.entries[bare.count++] = BareSlot{slot, dirty_end};
+        *link = next;
+        --state.count[cls];
+        state.free_dirty -= accounted;
+        ++state.stats.discarded_slots;
+        return true;
     }
 
     // Discards the whole pages after the header page. Linux reads them back
@@ -2852,40 +3358,6 @@ private:
             slot->accounted = static_cast<std::uint32_t>(page);
         }
         ++state.stats.discarded_slots;
-    }
-
-    static char* map_chunk() noexcept {
-        constexpr auto bytes = SlotGeometry::chunk_bytes;
-#if defined(_WIN32)
-        for (int attempt = 0; attempt < 8; ++attempt) {
-            void* probe = ::VirtualAlloc(nullptr, 2 * bytes, MEM_RESERVE, PAGE_NOACCESS);
-            if (!probe) return nullptr;
-            const auto aligned = (reinterpret_cast<std::uintptr_t>(probe) + bytes - 1) & ~(bytes - 1);
-            ::VirtualFree(probe, 0, MEM_RELEASE);
-            if (void* chunk = ::VirtualAlloc(reinterpret_cast<void*>(aligned), bytes,
-                                             MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))
-                return static_cast<char*>(chunk);
-        }
-        return nullptr;
-#else
-        void* raw = ::mmap(nullptr, 2 * bytes, PROT_READ | PROT_WRITE,
-                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (raw == MAP_FAILED) return nullptr;
-        const auto start = reinterpret_cast<std::uintptr_t>(raw);
-        const auto aligned = (start + bytes - 1) & ~(bytes - 1);
-        if (aligned != start) ::munmap(raw, aligned - start);
-        const auto tail = start + 2 * bytes - (aligned + bytes);
-        if (tail) ::munmap(reinterpret_cast<void*>(aligned + bytes), tail);
-#if defined(__linux__) && defined(MADV_NOHUGEPAGE)
-        // A buffer touches the pages of its slot it writes (relocating-only
-        // classes: a page or two). With transparent huge pages "always", a
-        // huge page would make up to 2 MiB of a chunk resident for them
-        // (measured under 4 KiB pages: 65.5 KiB per relocating small buffer
-        // instead of 4.0 KiB, 7.4 KiB per default small buffer instead of 4.2).
-        (void)::madvise(reinterpret_cast<void*>(aligned), bytes, MADV_NOHUGEPAGE);
-#endif
-        return reinterpret_cast<char*>(aligned);
-#endif
     }
 
     static void poison([[maybe_unused]] SlotHeader* slot) noexcept {
@@ -2941,6 +3413,230 @@ inline bool populate_write_pages(void* p, std::size_t n) noexcept {
 #endif
 }
 
+// The part of a split buffer that lies in a window (XBufferCore::open_window):
+// a region like a slot's or a mapping's, host header, then payload. Bytes past
+// what was written read as zero.
+struct SplitWindow {
+    static constexpr std::size_t header_bytes = SlotGeometry::header_bytes;
+    static constexpr std::size_t least_step = std::size_t(256) * 1024;
+    char* region{nullptr};
+    std::size_t bytes{0};    // a power of two
+    std::size_t enabled{0};  // readable and writable, from the region's start
+
+    char* payload() const noexcept { return region + header_bytes; }
+    std::size_t capacity() const noexcept { return bytes - header_bytes; }
+    std::size_t accessible() const noexcept { return enabled - header_bytes; }
+
+    // Payload bytes [0, need) are usable: at least that many, in steps that
+    // double. False when the system refuses.
+    bool reach(std::size_t need) noexcept {
+        need += header_bytes;
+        if (need <= enabled) return true;
+        if (need > bytes) return false;
+        std::size_t target = enabled > bytes / 2 ? bytes : enabled * 2;
+        if (target < least_step) target = least_step;
+        if (target < need) target = need;
+        const std::size_t page = SlotSlab::page_size();
+        target = (target + page - 1) & ~(page - 1);
+        if (!SlotRanges::enable(region + enabled, target - enabled)) {
+            target = (need + page - 1) & ~(page - 1);
+            if (!SlotRanges::enable(region + enabled, target - enabled)) return false;
+        }
+        enabled = target;
+        return true;
+    }
+    // Zeroes the payload bytes [from, to), which were written.
+    void clear(std::size_t from, std::size_t to) noexcept {
+        if (to > from) std::memset(payload() + from, 0, to - from);
+    }
+    void poison([[maybe_unused]] bool on) const noexcept {
+#if defined(XBUFFER_DETAIL_SLOT_ASAN)
+        if (on) ASAN_POISON_MEMORY_REGION(region, enabled);
+        else ASAN_UNPOISON_MEMORY_REGION(region, enabled);
+#endif
+    }
+};
+
+// Where windows come from: the smallest size, 4 MiB, from the few a thread
+// keeps, larger ones from SlotRanges. A window lies after every slot of its
+// range, so an offset from the slot reaches it.
+class SplitWindows {
+public:
+    static constexpr std::size_t least = SlotRanges::unit;
+    // A kept window's written bytes are zeroed up to here; past it its pages
+    // go back to the system.
+    static constexpr std::size_t keep_written = std::size_t(256) * 1024;
+
+    // A window of `bytes` whose payload lies after `after` (a payload address)
+    // and ends at most `reach` bytes past `origin`, its first `need` payload
+    // bytes usable, named as `owner`'s. `last`: no larger one will follow it.
+    // (One of the smallest size may be kept and then taken by any buffer.)
+    // False: none.
+    static bool take(SplitWindow& out, const char* origin, const char* after, std::size_t bytes, std::size_t need,
+                     std::size_t reach, bool last, void* owner) noexcept {
+        const auto fits = [&](const char* region) noexcept {
+            const auto at = reinterpret_cast<std::uintptr_t>(region), base = reinterpret_cast<std::uintptr_t>(origin);
+            return at > reinterpret_cast<std::uintptr_t>(after) && at + bytes - base <= reach;
+        };
+        SplitWindow window;
+        if (bytes == least && available()) window = local().take(fits);
+        if (!window.region) {
+            window.region = SlotRanges::take_window(after, bytes, last && bytes > least);
+            if (!window.region) return false;
+            window.bytes = bytes;
+            window.enabled = 0;
+            if (!fits(window.region) || !OwnerMap::reachable(window.region, bytes)) {
+                release(window);
+                return false;
+            }
+        }
+        if (!window.reach(need)) {
+            release(window);
+            return false;
+        }
+        OwnerMap::set(window.region, bytes, static_cast<std::uint8_t>(OwnerMap::slot_bit | slot_log2(bytes)));
+        OwnerMap::owner_word(window.payload()) = owner;
+        out = window;
+        return true;
+    }
+
+    // Takes a window back whose payload bytes [0, head) and [from, to) were
+    // written.
+    static void give(SplitWindow& window, std::size_t head, std::size_t from, std::size_t to) noexcept {
+        OwnerMap::set(window.region, window.bytes, 0);
+        const bool few = head + (to - from) <= keep_written;
+        if (window.bytes == least && available() && (few || discard_retired_pages(window.payload(), to))) {
+            OwnerMap::owner_word(window.payload()) = nullptr;
+            if (few) {
+                window.clear(0, head);
+                window.clear(from, to);
+            }
+            local().keep(window);
+            window = SplitWindow{};
+            return;
+        }
+        release(window);
+    }
+
+    // The windows this thread keeps go back to the system.
+    static void clear() noexcept {
+        if (available()) local().drop();
+    }
+    // The windows every thread keeps go back. False: there were none.
+    static bool reclaim() noexcept {
+        auto& all = registry();
+        std::lock_guard<std::mutex> lock(all.mutex);
+        bool any = false;
+        for (Cache* cache = all.first; cache; cache = cache->next) any |= cache->drop();
+        return any;
+    }
+
+private:
+    // One thread's idle windows: a buffer takes one from its slot's range, so
+    // a few, for a process with several ranges. Another thread takes them
+    // only through reclaim(). A word holds a region (a multiple of `least`)
+    // and how much of it is enabled, in units of 4 KiB.
+    struct Cache {
+        static constexpr std::size_t room = 4, step = 4096;
+        static_assert(least / step < least);
+        std::atomic<std::uintptr_t> idle[room] = {};
+        std::size_t oldest = 0;
+        Cache* next = nullptr;
+        Cache* prev = nullptr;
+
+        Cache() noexcept {
+            auto& all = registry();
+            std::lock_guard<std::mutex> lock(all.mutex);
+            next = all.first;
+            if (next) next->prev = this;
+            all.first = this;
+        }
+        ~Cache() {
+            available() = false;
+            {
+                auto& all = registry();
+                std::lock_guard<std::mutex> lock(all.mutex);
+                (prev ? prev->next : all.first) = next;
+                if (next) next->prev = prev;
+            }
+            drop();
+        }
+        Cache(const Cache&) = delete;
+        Cache& operator=(const Cache&) = delete;
+
+        static SplitWindow unpack(std::uintptr_t word) noexcept {
+            SplitWindow window;
+            window.region = reinterpret_cast<char*>(word & ~(std::uintptr_t(least) - 1u));
+            window.bytes = least;
+            window.enabled = static_cast<std::size_t>(word & (least - 1u)) * step;
+            return window;
+        }
+        template <class Fits>
+        SplitWindow take(const Fits& fits) noexcept {
+            for (auto& word : idle) {
+                const std::uintptr_t seen = word.load(std::memory_order_relaxed);
+                if (seen == 0 || !fits(unpack(seen).region)) continue;
+                if (const std::uintptr_t got = word.exchange(0, std::memory_order_acquire)) {
+                    const SplitWindow window = unpack(got);
+                    window.poison(false);
+                    return window;
+                }
+            }
+            return {};
+        }
+        void keep(const SplitWindow& window) noexcept {
+            window.poison(true);
+            const auto word = reinterpret_cast<std::uintptr_t>(window.region) | window.enabled / step;
+            for (auto& place : idle) {
+                if (place.load(std::memory_order_relaxed) != 0) continue;
+                place.store(word, std::memory_order_release);
+                return;
+            }
+            give_up(idle[oldest].exchange(word, std::memory_order_acq_rel));
+            oldest = (oldest + 1u) % room;
+        }
+        bool drop() noexcept {
+            bool any = false;
+            for (auto& word : idle) any |= give_up(word.exchange(0, std::memory_order_acquire));
+            return any;
+        }
+        static bool give_up(std::uintptr_t word) noexcept {
+            if (word == 0) return false;
+            SplitWindow window = unpack(word);
+            window.poison(false);
+            release(window);
+            return true;
+        }
+    };
+    struct Registry {
+        std::mutex mutex;
+        Cache* first = nullptr;
+    };
+    static Registry& registry() noexcept {
+        // Process lifetime, as SlotSlab's.
+        alignas(Registry) static unsigned char storage[sizeof(Registry)];
+        static Registry* all = ::new (static_cast<void*>(storage)) Registry;
+        return *all;
+    }
+    // As SlotSlab's: the flag outlives the cache.
+    static bool& available() noexcept {
+#if XBUFFER_THREAD_CACHES
+        static thread_local bool active = true;
+#else
+        static bool active = false;
+#endif
+        return active;
+    }
+    static Cache& local() noexcept {
+        static thread_local Cache cache;
+        return cache;
+    }
+    static void release(SplitWindow& window) noexcept {
+        SlotRanges::give_window(window.region, window.bytes);
+        window = SplitWindow{};
+    }
+};
+
 } // namespace detail
 } // namespace xbuffer
 // ---- end xbuffer_slot_storage.hpp ----
@@ -2976,12 +3672,17 @@ inline void fail_next_vm_operation(VmOperation operation) noexcept {
 
 inline void clear_vm_failures() noexcept { vm_pending_failures = 0; }
 
-inline bool consume_vm_failure(VmOperation operation) noexcept {
-    if (!vm_failure_injection_used.load(std::memory_order_relaxed)) return false;
+XBUFFER_DETAIL_COLD inline bool consume_armed_vm_failure(VmOperation operation) noexcept {
     const unsigned bit = vm_operation_bit(operation);
     const bool fail = (vm_pending_failures & bit) != 0;
     vm_pending_failures &= ~bit;
     return fail;
+}
+
+// On every load and save path: only the load and the branch are inline.
+XBUFFER_DETAIL_INLINE bool consume_vm_failure(VmOperation operation) noexcept {
+    if (!vm_failure_injection_used.load(std::memory_order_relaxed)) XBUFFER_DETAIL_LIKELY return false;
+    return consume_armed_vm_failure(operation);
 }
 
 inline bool checked_vm_round_up(std::size_t bytes, std::size_t alignment,
@@ -3139,24 +3840,8 @@ private:
             // this owner's first Enable.
             if (consume_vm_failure(VmOperation::Enable)) XBUFFER_VFAIL_BAD_ALLOC();
 #if defined(_WIN32)
-            // Find an aligned hole, release it and reserve exactly there;
-            // another thread may take the hole in between. Only the first
-            // page (host header and the payload's first bytes) is committed.
-            char* region = nullptr;
-            for (int attempt = 0; attempt < 8 && !region; ++attempt) {
-                auto* probe = static_cast<char*>(::VirtualAlloc(
-                    nullptr, span + align, MEM_RESERVE, PAGE_NOACCESS));
-                if (!probe) XBUFFER_VFAIL_BAD_ALLOC();
-                const auto aligned = (reinterpret_cast<std::uintptr_t>(probe) + align - 1) &
-                                     ~std::uintptr_t(align - 1);
-                ::VirtualFree(probe, 0, MEM_RELEASE);
-                auto* want = reinterpret_cast<char*>(aligned);
-                region = static_cast<char*>(::VirtualAlloc(want, span, MEM_RESERVE, PAGE_NOACCESS));
-                if (region && region != want) {
-                    ::VirtualFree(region, 0, MEM_RELEASE);
-                    region = nullptr;
-                }
-            }
+            // Only commit the first page (host header and start of payload).
+            auto* region = static_cast<char*>(reserve_aligned_windows(span, align, MEM_RESERVE, PAGE_NOACCESS));
             if (!region) XBUFFER_VFAIL_BAD_ALLOC();
             if (!OwnerMap::reachable(region, span) ||
                 !::VirtualAlloc(region, page_size_, MEM_COMMIT, PAGE_READWRITE)) {
@@ -3324,11 +4009,7 @@ public:
         owner.zero_from_ = slot->dirty_end;
         owner.page_size_ = owner.reservation_granularity_ = SlotSlab::page_size();
         owner.slot_class_ = static_cast<std::uint8_t>(cls);
-        owner.movable_ = movable;
-        if (movable) {
-            const std::size_t reach = owner.reservation_limit();
-            owner.stay_end_ = static_cast<std::uint32_t>(reach / 2);
-        }
+        owner.placement_ = movable ? Placement::Movable : Placement::Fixed;
         owner.set_host_owner(nullptr);
         return true;
     }
@@ -3336,8 +4017,8 @@ public:
     // Fresh dense load directly into a slot of class `cls` on an empty owner:
     // combines take_slot + assign_bytes + owner publication without a temporary
     // VirtualMemoryStorage or move. Checks both Reserve and Prepare injection.
-    XBUFFER_DETAIL_INLINE bool take_slot_copy(std::size_t cls, std::size_t maximum_capacity, bool movable,
-                                              const char* bytes, std::size_t length, void* host_owner) noexcept {
+    XBUFFER_DETAIL_INLINE bool take_slot_copy(std::size_t cls, std::size_t maximum_capacity, const char* bytes,
+                                              std::size_t length, void* host_owner) noexcept {
         if (consume_vm_failure(VmOperation::Reserve)) XBUFFER_DETAIL_UNLIKELY return false;
         SlotHeader* slot = SlotSlab::acquire(cls);
         if (!slot) XBUFFER_DETAIL_UNLIKELY return false;
@@ -3355,11 +4036,7 @@ public:
         zero_from_ = slot->dirty_end < length ? length : slot->dirty_end;
         page_size_ = reservation_granularity_ = SlotSlab::page_size();
         slot_class_ = static_cast<std::uint8_t>(cls);
-        movable_ = movable;
-        if (movable) {
-            const std::size_t reach = accessible < maximum_capacity ? accessible : maximum_capacity;
-            stay_end_ = static_cast<std::uint32_t>(reach / 2);
-        }
+        placement_ = Placement::Movable;
         slot->owner = host_owner;
         std::memcpy(payload, bytes, length);
         return true;
@@ -3371,15 +4048,44 @@ public:
         const std::size_t limit = is_slot() ? accessible_bytes_ : reserved_bytes_;
         return limit < maximum_capacity_ ? limit : maximum_capacity_;
     }
-    // The used length up to which a pin scope may open without moving
-    // first: half of a movable slot's reach (reservation_limit), and no
-    // bound for storage whose address stays put. Set when a slot is taken.
-    std::uint32_t stay_end() const noexcept { return stay_end_; }
     // A relocating buffer's VM owner: its maximum becomes `maximum`, above
     // its reservation. Growth stops at the reservation (reservation_limit);
     // past it the buffer moves. Only for an owner without a pool.
     void raise_maximum(std::size_t maximum) noexcept {
         if (!is_slot() && !pool_.enabled() && maximum > maximum_capacity_) maximum_capacity_ = maximum;
+    }
+    // XBufferCore::set_maximum_capacity: the maximum becomes `maximum` (at
+    // least the logical length; an owner without a pool).
+    void set_maximum(std::size_t maximum) noexcept { maximum_capacity_ = maximum; }
+
+    // A slot whose buffer is split (XBufferCore::open_window) counts its
+    // length and maximum from this base into the buffer's last window, past
+    // every accessible byte of the slot: nothing here grows or fits any more.
+    // The three values it had come back with the same call.
+    struct Extent {
+        std::size_t logical_bytes, maximum_capacity, zero_from;
+    };
+    Extent extent() const noexcept { return {logical_bytes_, maximum_capacity_, zero_from_}; }
+    void set_extent(const Extent& extent) noexcept {
+        logical_bytes_ = extent.logical_bytes;
+        maximum_capacity_ = extent.maximum_capacity;
+        zero_from_ = extent.zero_from;
+    }
+
+    // An empty owner takes a split buffer's window with `length` bytes of
+    // content as its storage: a reservation of the window's size. The maximum
+    // may lie above that; the buffer moves on its way there.
+    void adopt_window(SplitWindow& window, std::size_t length, std::size_t maximum_capacity) noexcept {
+        base_ = window.payload();
+        logical_bytes_ = zero_from_ = length;
+        reserved_bytes_ = window.capacity();
+        mapped_bytes_ = window.bytes;
+        maximum_capacity_ = maximum_capacity;
+        accessible_bytes_ = window.accessible();
+        page_size_ = reservation_granularity_ = SlotSlab::page_size();
+        placement_ = Placement::Movable;
+        window_ = true;
+        window = SplitWindow{};
     }
 
     // In-place reload: `length` bytes replace the content, keeping the
@@ -3418,9 +4124,9 @@ public:
     bool holds_in_place(std::size_t length) const noexcept {
         return length <= accessible_bytes_ && length <= maximum_capacity_;
     }
-    bool assign_in_place(const char* bytes, std::size_t length, std::size_t at) noexcept {
+    bool assign_in_place(const char* bytes, std::size_t length) noexcept {
         if (consume_vm_failure(VmOperation::Prepare)) return false;
-        std::memcpy(base_ + at, bytes, length - at);
+        std::memcpy(base_, bytes, length);
         logical_bytes_ = length;
         if (zero_from_ < length) zero_from_ = length;
         return true;
@@ -3563,8 +4269,17 @@ public:
     std::size_t accessible_bytes() const noexcept { return accessible_bytes_; }
     std::size_t page_size() const noexcept { return page_size_; }
     bool is_slot() const noexcept { return slot_class_ != no_slot; }
+    std::size_t slot_class() const noexcept { return slot_class_; }
     // A movable slot owner may be replaced by a larger owner at explicit points.
-    bool movable() const noexcept { return movable_; }
+    bool movable() const noexcept { return placement_ == Placement::Movable; }
+    // A VM reservation asked for by name (XStorage::Pinned): plain
+    // references are kept into it, so its content is not relayouted
+    // implicitly either (XBufferCore::relayout_for_growth).
+    bool pinned() const noexcept { return placement_ == Placement::Pinned; }
+    void pin() noexcept { placement_ = Placement::Pinned; }
+    void unpin() noexcept {
+        if (pinned()) placement_ = Placement::Fixed;
+    }
     std::size_t reservation_granularity() const noexcept { return reservation_granularity_; }
     bool empty() const noexcept { return logical_bytes_ == 0; }
 
@@ -3670,8 +4385,8 @@ private:
         swap(page_size_, other.page_size_);
         swap(reservation_granularity_, other.reservation_granularity_);
         swap(slot_class_, other.slot_class_);
-        swap(movable_, other.movable_);
-        swap(stay_end_, other.stay_end_);
+        swap(placement_, other.placement_);
+        swap(window_, other.window_);
     }
 
     bool acquire_from_pool() noexcept;
@@ -3705,8 +4420,11 @@ private:
     }
     vstatus query_page_geometry() {
 #if defined(_WIN32)
-        SYSTEM_INFO info{};
-        ::GetSystemInfo(&info);
+        static const SYSTEM_INFO info = [] {
+            SYSTEM_INFO result{};
+            ::GetSystemInfo(&result);
+            return result;
+        }();
         page_size_ = static_cast<std::size_t>(info.dwPageSize);
         reservation_granularity_ = static_cast<std::size_t>(info.dwAllocationGranularity);
 #else
@@ -3730,8 +4448,7 @@ private:
         zero_from_ = 0;
         page_size_ = reservation_granularity_ = 0;
         slot_class_ = no_slot;
-        movable_ = false;
-        stay_end_ = no_stay_bound;
+        placement_ = Placement::Fixed;
     }
 
     void release_mapping() noexcept {
@@ -3740,16 +4457,22 @@ private:
             // range can be mapped again.
             char* const region = base_ - host_header;
             OwnerMap::set(region, mapped_bytes_, 0);
+            if (window_) {
+                SlotRanges::give_window(region, mapped_bytes_);
+            } else {
 #if defined(_WIN32)
-            ::VirtualFree(region, 0, MEM_RELEASE);
+                ::VirtualFree(region, 0, MEM_RELEASE);
 #else
-            ::munmap(region, mapped_bytes_);
+                ::munmap(region, mapped_bytes_);
 #endif
+            }
         }
         base_ = nullptr;
+        window_ = false;
         reserved_bytes_ = mapped_bytes_ = maximum_capacity_ = accessible_bytes_ = logical_bytes_ = 0;
         zero_from_ = 0;
         page_size_ = reservation_granularity_ = 0;
+        placement_ = Placement::Fixed;
     }
 
     // data() and size() first: every access reads them together, and an
@@ -3770,9 +4493,11 @@ private:
     std::size_t reservation_granularity_{0};
     static constexpr std::uint8_t no_slot = 0xff;
     std::uint8_t slot_class_{no_slot};
-    bool movable_{false};
-    static constexpr std::uint32_t no_stay_bound = 0xFFFFFFFFu;
-    std::uint32_t stay_end_{no_stay_bound};  // see stay_end()
+    // Fixed: a VM reservation or slot that is not replaced by itself;
+    // Movable and Pinned: see movable() and pinned().
+    enum class Placement : std::uint8_t { Fixed, Movable, Pinned };
+    Placement placement_{Placement::Fixed};
+    bool window_{false};  // see adopt_window()
     VmStoragePool pool_;
 };
 
@@ -3844,6 +4569,7 @@ inline void VirtualMemoryStorage::release() noexcept {
             statistics.cached_reserved_bytes += reserved_bytes_;
             statistics.cached_accessible_bytes += accessible_bytes_;
             logical_bytes_ = 0;
+            placement_ = Placement::Fixed;
             set_host_owner(nullptr);
             state->cached.emplace_back();
             swap_storage(state->cached.back());
@@ -4110,24 +4836,36 @@ namespace xbuffer {
     template <typename K, typename V> class XMap;
     template <typename K, typename V> struct XKeyValue;
 
-    // Explicit: the payload grows only at grow(). Automatic: container operations
-    // grow it in place up to the maximum (a reservation of the whole maximum: the
-    // address never changes). Relocating: it starts in a reservation of twice its
+    // InPlace (the default): container operations grow the payload up to the
+    // edge of its storage (a slot's end, or the maximum in a reservation) and
+    // never move it; a proxy operation, grow() or a load that needs more moves
+    // a movable slot to a larger one, and a relayout that leaves it under a
+    // quarter full to a smaller one. Inside a pin scope a movable slot's
+    // payload goes on past the edge, no byte moved, and the scope's end puts it
+    // into storage that holds it (XBufferCore::open_window). Explicit: as
+    // InPlace, but an operation on plain references never grows the payload
+    // (for programs that must catch every growth), and a maximum of at most
+    // SLOT_MAX is one pinned slot. Automatic: InPlace in storage of the whole
+    // maximum (a pinned slot, or a reservation above SLOT_MAX), so the address
+    // never changes. Relocating: it starts in a reservation of twice its
     // first content (a power of two, 64 KiB to 1 MiB: relocating_first_reserve),
     // grows in place inside it, and make_room() / grow() move it to a larger one
     // when full (servers: once, to the whole maximum; phones: 16 MiB on iOS,
     // 64 MiB on Android, then doubling). A move invalidates every pointer into
     // the payload (epoch).
-    enum class XGrowPolicy : std::uint8_t { Explicit, Automatic, Relocating };
+    // (InPlace is 0, so a new buffer's state word is all zeros; edit_quiet
+    // relies on the other values.)
+    enum class XGrowPolicy : std::uint8_t { InPlace, Automatic, Explicit, Relocating };
     using XBufferPool = detail::VmStoragePool;
     // Storage request of a MaximumCapacity. Auto: the rule of
     // XBufferCore::plan_storage; Pinned: a VM reservation (address stable
-    // for life); Movable: a slot, or a throw where the rule gives none.
+    // for life, and no relayout but relayout()'s own); Movable: a slot, or a
+    // throw where the rule gives none.
     enum class XStorage { Auto, Pinned, Movable };
     // Storage an owner is on. A MovableSlot moves to a larger slot when an
-    // operation needs more room (a proxy operation, edit()'s entry, grow(), a
-    // reload, a send that makes room for the free directory); Vm and
-    // PinnedSlot move only under the Relocating policy.
+    // operation needs more room (a proxy operation, grow(), a reload, a send
+    // that makes room for the free directory, the end of a pin scope that grew
+    // past the slot); Vm and PinnedSlot move only under the Relocating policy.
     enum class XStorageKind { Vm, PinnedSlot, MovableSlot };
     using XSlotStorageStats = detail::SlotStorageStats;
 
@@ -4140,6 +4878,28 @@ namespace xbuffer {
     }
 
     class XBufferCore;
+    namespace detail {
+        // What a write needs of a layout that makes its room (at the maximum,
+        // or instead of longer storage): a block of `block` bytes for the
+        // string or container whose head is at payload offset `head` (0: none),
+        // and `extra` bytes at the end of the image.
+        struct GrowthRequest {
+            std::size_t head, block, extra;
+        };
+        // XUntypedBuffer::relayout_growing() through a root key
+        // (xbuffer_buffer.hpp): null for a type relayout<T>() does not take.
+        template <class T>
+        XErrc relayout_root(XBufferCore& core, const GrowthRequest& request) noexcept;
+        using RelayoutRoot = XErrc (*)(XBufferCore& core, const GrowthRequest& request) noexcept;
+        template <class T>
+        constexpr RelayoutRoot relayout_of() noexcept;
+        // Gives every head of the root's copy the distance it has there
+        // (xbuffer_buffer.hpp).
+        struct SplitCopy;
+        using MergeHeads = void (*)(const SplitCopy& copy) noexcept;
+        template <class T>
+        constexpr MergeHeads merge_of() noexcept;
+    }
 #if defined(XBUFFER_STRESS_RELOCATE)
     namespace detail {
         // Stress mode (test builds): written over storage the library
@@ -4219,9 +4979,16 @@ namespace xbuffer {
         // buffer is gone or its content was replaced (reload, reset,
         // clone_into). A version below `birth` is an earlier lineage of the
         // block. Blocks are never freed (a type-stable pool), and a block
-        // follows its content through XUntypedBuffer moves and swaps.
-        struct XCtl {
+        // follows its content through XUntypedBuffer moves and swaps. One
+        // cache line each: a proxy access reads version and base, a write
+        // also the hooks byte, an allocating one sticky and core.
+        struct alignas(64) XCtl {
+            static constexpr std::uint64_t no_version = ~std::uint64_t{0};  // no proxy holds it
             std::uint64_t version = 1;
+            // `version` while the lineage lives and no hook is on, else
+            // no_version: a proxy whose version equals it may write without
+            // testing the hooks (one compare, as a read). Kept by settle().
+            std::uint64_t plain_version = no_version;
             char* base = nullptr;
             std::uint64_t birth = 0;
             // The version when this buffer took the block: proxies from it
@@ -4230,28 +4997,64 @@ namespace xbuffer {
             XBufferCore* core = nullptr;
             std::uint32_t borrow = 0;      // open pin scopes (read/edit)
             XErrc sticky = XErrc::ok;      // the first failure (fail-soft)
-            XCtl* next_free = nullptr;
-        };
+            // What a proxy write must do besides writing (0: nothing). It
+            // shares the version's cache line, so a proxy tests it without
+            // reading the buffer. Kept by XBufferCore::sync_hooks. Not a
+            // character type: a store through a proxy (an int, say) then
+            // cannot change it, so a loop of proxy writes tests it once.
+            std::uint16_t hooks = 0;
+            XCtl* link = nullptr;          // the next free block, in the pool
 
+            static constexpr std::uint16_t hook_touch = 1;  // the buffer keeps a touch log
+            static constexpr std::uint16_t hook_tx = 2;     // a transaction saves before writes
+
+            // After a change of version or hooks.
+            void settle() noexcept { plain_version = !(version & 1u) && hooks == 0 ? version : no_version; }
+        };
+        static_assert(sizeof(XCtl) == 64, "XCtl: one cache line");
+
+        // The sentence of this thread's last recorded failure that had one of
+        // its own, and whose it is: the block, its lineage, the code. Written
+        // only by a failure (XBufferCore::record_in).
+        struct FailureText {
+            const XCtl* ctl = nullptr;
+            std::uint64_t birth = 0;
+            XErrc code = XErrc::ok;
+            char text[200] = {};
+        };
+        inline FailureText& failure_text() noexcept {
+            static thread_local FailureText last;
+            return last;
+        }
+
+        // Free control blocks: a list of each thread, up to 4 KiB, in front of
+        // a global one, with the rules of SlotSlab's thread caches. Blocks
+        // are never returned to the system: stale proxies still read them.
         class XCtlPool {
         public:
             // A control block for a new lineage: even version, birth = version.
             static XCtl* acquire() {
-                auto& state = global();
-                XCtl* ctl = nullptr;
-                {
-                    std::lock_guard<std::mutex> lock(state.mutex);
-                    if (!state.free) refill(state);
-                    ctl = state.free;
-                    if (ctl) state.free = ctl->next_free;
+                XCtl* ctl;
+                if (cache_available()) [[likely]] {
+                    auto& cache = thread_cache();
+                    if (!cache.head) [[unlikely]] cache.refill();
+                    ctl = cache.head;
+                    if (ctl) {
+                        cache.head = ctl->link;
+                        --cache.count;
+                    }
+                } else {
+                    ctl = take(1).first;
                 }
                 if (!ctl) return nullptr;
-                ctl->next_free = nullptr;
+                ctl->link = nullptr;
                 ctl->version = (ctl->version | 1u) + 1u;
                 ctl->birth = ctl->version;
                 ctl->acquired = ctl->version;
                 ctl->borrow = 0;
                 ctl->sticky = XErrc::ok;
+                ctl->hooks = 0;
+                ctl->settle();
                 return ctl;
             }
             // The lineage ends: every proxy of it becomes stale.
@@ -4259,32 +5062,115 @@ namespace xbuffer {
                 ctl->version |= 1u;
                 ctl->base = nullptr;
                 ctl->core = nullptr;
-                auto& state = global();
-                std::lock_guard<std::mutex> lock(state.mutex);
-                ctl->next_free = state.free;
-                state.free = ctl;
+                ctl->hooks = 0;
+                ctl->settle();
+                if (!cache_available()) [[unlikely]] {
+                    ctl->link = nullptr;
+                    give(ctl);
+                    return;
+                }
+                auto& cache = thread_cache();
+                ctl->link = cache.head;
+                cache.head = ctl;
+                if (++cache.count > batch) [[unlikely]] cache.keep(batch / 2u);
+            }
+            // This thread's free blocks go to the global list.
+            static void trim() noexcept {
+                if (cache_available()) thread_cache().keep(0);
             }
 
         private:
+            static constexpr unsigned batch = 4096 / sizeof(XCtl);
+            // Linked blocks, the last one's link null.
+            struct Chain {
+                XCtl* first = nullptr;
+                XCtl* last = nullptr;
+                unsigned count = 0;
+            };
             struct State {
                 std::mutex mutex;
                 XCtl* free = nullptr;
             };
+            struct ThreadCache {
+                XCtl* head = nullptr;
+                unsigned count = 0;
+                // (An allocation in take() may have run a handler that uses
+                // buffers itself: the list need not be empty any more.)
+                XBUFFER_DETAIL_NOINLINE void refill() {
+                    const Chain more = take(batch / 2u);
+                    if (!more.first) return;
+                    more.last->link = head;
+                    head = more.first;
+                    count += more.count;
+                }
+                // Gives back all but the n blocks freed last.
+                XBUFFER_DETAIL_NOINLINE void keep(unsigned n) noexcept {
+                    if (count <= n) return;
+                    count = n;
+                    XCtl** end = &head;
+                    for (; n != 0; --n) end = &(*end)->link;
+                    give(std::exchange(*end, nullptr));
+                }
+                ~ThreadCache() {
+                    cache_available() = false;
+                    keep(0);
+                }
+            };
+            // As SlotSlab's: the flag outlives the cache, so late thread and
+            // static destructors use the global list.
+            static bool& cache_available() noexcept {
+#if XBUFFER_THREAD_CACHES
+                static thread_local bool available = true;
+#else
+                static bool available = false; // never set: see XBUFFER_THREAD_CACHES
+#endif
+                return available;
+            }
+            static ThreadCache& thread_cache() noexcept {
+                static thread_local ThreadCache cache;
+                return cache;
+            }
             static State& global() noexcept {
                 alignas(State) static unsigned char storage[sizeof(State)];
                 static State* state = ::new (static_cast<void*>(storage)) State;
                 return *state;
             }
-            // 4 KiB of blocks at a time, never returned.
-            static void refill(State& state) noexcept {
-                constexpr std::size_t count = 4096 / sizeof(XCtl);
-                auto* blocks = static_cast<XCtl*>(::operator new(count * sizeof(XCtl), std::nothrow));
-                if (!blocks) return;
-                for (std::size_t i = 0; i < count; ++i) {
-                    ::new (static_cast<void*>(blocks + i)) XCtl;
-                    blocks[i].next_free = state.free;
-                    state.free = blocks + i;
+            static void give(XCtl* first) noexcept {
+                XCtl* last = first;
+                while (last->link) last = last->link;
+                auto& state = global();
+                std::lock_guard<std::mutex> lock(state.mutex);
+                last->link = state.free;
+                state.free = first;
+            }
+            // 1 to n blocks of the global list, which grows by 4 KiB when it
+            // is empty; none when there is no memory for that.
+            static Chain take(unsigned n) {
+                auto& state = global();
+                for (;;) {
+                    {
+                        std::lock_guard<std::mutex> lock(state.mutex);
+                        if (state.free) {
+                            Chain chain{state.free, state.free, 1};
+                            for (; chain.count < n && chain.last->link; ++chain.count) chain.last = chain.last->link;
+                            state.free = std::exchange(chain.last->link, nullptr);
+                            return chain;
+                        }
+                    }
+                    if (!grow()) return {};
                 }
+            }
+            // Not under the lock: an allocation handler may use buffers.
+            static bool grow() noexcept {
+                auto* const blocks = static_cast<XCtl*>(
+                    ::operator new(batch * sizeof(XCtl), std::align_val_t{alignof(XCtl)}, std::nothrow));
+                if (!blocks) return false;
+                for (unsigned i = 0; i < batch; ++i) {
+                    ::new (static_cast<void*>(blocks + i)) XCtl;
+                    blocks[i].link = i + 1u < batch ? blocks + i + 1u : nullptr;
+                }
+                give(blocks);
+                return true;
             }
         };
 
@@ -4307,11 +5193,26 @@ namespace xbuffer {
         }
         // The borrow checks (XBorrowedWire): `what` changes the buffer, or a
         // scope or a borrow ends, against borrow_wire()'s rule.
-        [[noreturn]] XBUFFER_DETAIL_COLD inline void borrow_check_failed(const char* what, const char* problem) noexcept {
-            const std::string message = std::string("XBUFFER_USE_CHECK: ") + what + problem +
-                " (borrow_wire(), USER_GUIDE 4.6)";
+        [[noreturn]] XBUFFER_DETAIL_COLD inline void borrow_check_failed(
+            const char* what, const char* problem, const char* rule = " (borrow_wire(), USER_GUIDE 4.6)") noexcept {
+            const std::string message = std::string("XBUFFER_USE_CHECK: ") + what + problem + rule;
             fatal(XErrc::borrowed, message.c_str());
         }
+        struct ThreadGate;
+        // A read() through a const buffer, listed by its thread. Any number of
+        // threads may be in one; nothing may change the buffer meanwhile.
+        struct ReadHold {
+            const ThreadGate& gate;
+            ReadHold* const outer;
+            static ReadHold*& top() noexcept {
+                static thread_local ReadHold* innermost = nullptr;
+                return innermost;
+            }
+            explicit ReadHold(const ThreadGate& g) noexcept;
+            ~ReadHold();
+            ReadHold(const ReadHold&) = delete;
+            ReadHold& operator=(const ReadHold&) = delete;
+        };
         struct ThreadGate {
             // A claim whose end may outlive the buffer object: a proxy batch
             // follows the content when its f moves the buffer elsewhere, and
@@ -4336,6 +5237,7 @@ namespace xbuffer {
 
             std::atomic<std::uintptr_t> holder{0};
             std::uint32_t depth = 0;
+            mutable std::atomic<std::uint32_t> readers{0};  // the open ReadHolds, of all threads
             // The XBorrowedWire objects of this buffer (BorrowHold). They stay
             // with the object: moving the content away is refused while it
             // is not zero.
@@ -4350,11 +5252,12 @@ namespace xbuffer {
             ThreadGate(const ThreadGate&) noexcept {}
             ThreadGate& operator=(const ThreadGate&) noexcept { return *this; }
 
+            // Sequentially consistent, as in ReadHold: each side makes its own
+            // claim before it looks for the other's, so one of them sees both.
             void enter(const char* what) noexcept {
                 const std::uintptr_t me = thread_token();
                 std::uintptr_t seen = 0;
-                if (!holder.compare_exchange_strong(seen, me, std::memory_order_acquire, std::memory_order_relaxed) &&
-                    seen != me)
+                if ((!holder.compare_exchange_strong(seen, me) && seen != me) || others_read())
                     thread_check_failed(what);
                 ++depth;
             }
@@ -4363,16 +5266,29 @@ namespace xbuffer {
                 if (--depth == 0) holder.store(0, std::memory_order_release);
             }
             void use(const char* what) const noexcept {
-                const std::uintptr_t seen = holder.load(std::memory_order_relaxed);
+                read(what);
+                if (others_read()) thread_check_failed(what);
+            }
+            // A read() through a const buffer: beside others of its kind only.
+            void read(const char* what) const noexcept {
+                const std::uintptr_t seen = holder.load();
                 if (seen != 0 && seen != thread_token()) thread_check_failed(what);
+            }
+            bool others_read() const noexcept {
+                std::uint32_t own = 0;
+                for (const ReadHold* h = ReadHold::top(); h; h = h->outer) own += &h->gate == this;
+                return readers.load() != own;
             }
             // `what` is about to change the buffer.
             void change(const char* what) const noexcept {
+                if (readers.load() != 0) [[unlikely]]
+                    borrow_check_failed(what, " while a read() through a const XBuffer runs on it; what it reads could "
+                                              "move or go away; do this after it returns", " (USER_GUIDE 3.6)");
                 if (borrows != 0) [[unlikely]]
                     borrow_check_failed(what, " while an XBorrowedWire of the buffer exists; the buffer must not "
                                               "change before every XBorrowedWire of it is destroyed");
             }
-            // An edit() or build() scope or a batch (`what`) ends. None opens
+            // An edit(), build() or transact() or a batch (`what`) ends. None opens
             // while a borrow exists, so one that exists now was made in it.
             void scope_end(const char* what) const noexcept {
                 if (borrows != 0) [[unlikely]]
@@ -4380,36 +5296,50 @@ namespace xbuffer {
                                               "before the scope ends");
             }
         };
+        inline ReadHold::ReadHold(const ThreadGate& g) noexcept : gate(g), outer(top()) {
+            top() = this;
+            gate.readers.fetch_add(1);
+            gate.read("a read() through a const XBuffer");
+        }
+        inline ReadHold::~ReadHold() {
+            gate.readers.fetch_sub(1);
+            top() = outer;
+        }
         // What one XBorrowedWire holds in a checked build: its place in the
         // gate's count and the content as it was borrowed. The digest is over
         // the buffer's image also when the wire is a saved copy: the caller's
         // string may be gone before the XBorrowedWire, the buffer may not.
+        struct SplitMap;
         class BorrowHold {
         public:
             BorrowHold() noexcept = default;
-            // `bytes`: the used part of the image, a multiple of 8.
-            BorrowHold(ThreadGate& gate, const char* image, std::size_t bytes) noexcept
-                : gate_(&gate), image_(image), bytes_(bytes), digest_(digest(image, bytes)) {
+            // `bytes`: the used part of the image, a multiple of 8. `split`:
+            // where the parts of a split buffer lie (as long as its scope is
+            // open, and it does not close or grow before this ends).
+            BorrowHold(ThreadGate& gate, const char* image, std::size_t bytes, const SplitMap* split) noexcept
+                : gate_(&gate), image_(image), bytes_(bytes), split_(split), digest_(digest()) {
                 ++gate.borrows;
             }
             BorrowHold(const BorrowHold& other) noexcept
-                : gate_(other.gate_), image_(other.image_), bytes_(other.bytes_), digest_(other.digest_) {
+                : gate_(other.gate_), image_(other.image_), bytes_(other.bytes_), split_(other.split_),
+                  digest_(other.digest_) {
                 if (gate_) ++gate_->borrows;
             }
             BorrowHold(BorrowHold&& other) noexcept
                 : gate_(std::exchange(other.gate_, nullptr)), image_(other.image_), bytes_(other.bytes_),
-                  digest_(other.digest_) {}
+                  split_(other.split_), digest_(other.digest_) {}
             BorrowHold& operator=(BorrowHold other) noexcept {
                 std::swap(gate_, other.gate_);
                 std::swap(image_, other.image_);
                 std::swap(bytes_, other.bytes_);
+                std::swap(split_, other.split_);
                 std::swap(digest_, other.digest_);
                 return *this;
             }
             ~BorrowHold() {
                 if (!gate_) return;
                 gate_->use("the end of an XBorrowedWire");
-                if (digest(image_, bytes_) != digest_)
+                if (digest() != digest_)
                     borrow_check_failed("the borrowed content changed", " while its XBorrowedWire existed (a write "
                                         "through a plain reference, or a proxy write that allocates nothing); the "
                                         "wire that was sent may hold a mix of old and new bytes");
@@ -4417,22 +5347,12 @@ namespace xbuffer {
             }
 
         private:
-            // Every step is a bijection of the state, so a change inside one
-            // 8-byte word always changes the result.
-            static std::uint64_t digest(const char* image, std::size_t bytes) noexcept {
-                std::uint64_t h = bytes;
-                for (std::size_t at = 0; at + 8 <= bytes; at += 8) {
-                    std::uint64_t word;
-                    std::memcpy(&word, image + at, 8);
-                    h = (h ^ word) * 0x9E3779B97F4A7C15ull;
-                    h ^= h >> 32;
-                }
-                return h;
-            }
+            std::uint64_t digest() const noexcept;
 
             ThreadGate* gate_ = nullptr;
             const char* image_ = nullptr;
             std::size_t bytes_ = 0;
+            const SplitMap* split_ = nullptr;
             std::uint64_t digest_ = 0;
         };
         // Holds the buffer for one operation (XBUFFER_DETAIL_THREAD_HOLD).
@@ -4449,7 +5369,9 @@ namespace xbuffer {
 #if XBUFFER_USE_CHECK
 #  define XBUFFER_DETAIL_THREAD_HOLD(core, what) \
     const ::xbuffer::detail::ThreadHold xbuffer_thread_hold_((core).thread_gate(), what)
+#  define XBUFFER_DETAIL_READ_HOLD(core) const ::xbuffer::detail::ReadHold xbuffer_read_hold_((core).thread_gate())
 #else
+#  define XBUFFER_DETAIL_READ_HOLD(core) static_cast<void>(0)
 #  define XBUFFER_DETAIL_THREAD_HOLD(core, what) static_cast<void>(0)
 #endif
 // The single checks on `core` (XBufferCore::thread_enter, thread_leave,
@@ -4467,7 +5389,7 @@ namespace xbuffer {
 // The borrow checks on `core`: XBUFFER_DETAIL_CHANGE at every entry that
 // changes the buffer (all but read(), proxy reads, the saves, clone and
 // clone_into as the source, borrow_wire and the queries), and
-// XBUFFER_DETAIL_SCOPE_END where an edit() or build() scope closes.
+// XBUFFER_DETAIL_SCOPE_END where an edit(), build() or transact() closes.
 #if XBUFFER_USE_CHECK
 #  define XBUFFER_DETAIL_CHANGE(core, what) (core).borrow_change(what)
 #  define XBUFFER_DETAIL_SCOPE_END(core, what) (core).borrow_scope_end(what)
@@ -4499,6 +5421,79 @@ namespace xbuffer {
             std::uint32_t latest;       // the latest stamp of its groups (regions)
             std::uint32_t unused;
         };
+        // Where the image offsets of a split buffer lie (XBufferCore::Split).
+        // An address counts from the slot's payload: below slot_end it is the
+        // image offset; from parts[k].begin on, where window k's first block
+        // starts, it is parts[k].shift past it. No block lies between.
+        struct SplitMap {
+            static constexpr unsigned capacity = 12;
+            struct Part {
+                std::uint32_t begin, shift;
+                std::uint32_t from() const noexcept { return begin - shift; }  // its first block's image offset
+            };
+            std::uint32_t slot_end = 0;
+            unsigned count = 0;
+            Part parts[capacity];
+
+            // The image offset of the block byte (or the end of the blocks) at `at`.
+            std::uint32_t operator()(std::uint32_t at) const noexcept {
+                for (unsigned k = count; k-- != 0;)
+                    if (at >= parts[k].begin) return at - parts[k].shift;
+                return at;
+            }
+            // Turns [at, at + bytes) into the image's range; false when it
+            // does not lie in one part.
+            bool range(std::uint32_t& at, std::uint32_t bytes) const noexcept {
+                const std::uint32_t image = (*this)(at);
+                const std::uint32_t shift = at - image;
+                std::uint32_t end = 0xFFFFFFFFu;
+                if (shift == 0) end = slot_end;
+                else for (unsigned k = 0; k + 1 < count; ++k)
+                    if (parts[k].shift == shift) end = parts[k + 1].from();
+                if (image > end || bytes > end - image) return false;
+                at = image;
+                return true;
+            }
+        };
+#if XBUFFER_USE_CHECK
+        // Every step is a bijection of the state, so a change inside one
+        // 8-byte word always changes the result.
+        inline std::uint64_t BorrowHold::digest() const noexcept {
+            std::uint64_t h = bytes_;
+            const unsigned parts = split_ ? split_->count : 0u;
+            std::size_t at = 0;
+            for (unsigned k = 0;; ++k) {
+                // The slot's blocks, then each window's: up to the next part.
+                const std::size_t end = k == parts ? bytes_
+                    : split_->parts[k].from() + (k == 0 ? 0u : split_->parts[k - 1u].shift);
+                for (; at + 8 <= end; at += 8) {
+                    std::uint64_t word;
+                    std::memcpy(&word, image_ + at, 8);
+                    h = (h ^ word) * 0x9E3779B97F4A7C15ull;
+                    h ^= h >> 32;
+                }
+                if (k == parts) return h;
+                at = split_->parts[k].begin;
+            }
+        }
+#endif
+        // The parts of a split buffer copied to `to`, where the heads still
+        // hold their distances in the parts (RootKey::merge).
+        struct SplitCopy {
+            const char* base;
+            char* to;
+            const SplitMap& map;
+
+            std::uint32_t place(const void* p) const noexcept {
+                return map(static_cast<std::uint32_t>(static_cast<const char*>(p) - base));
+            }
+            // The copy of the head at `head`, whose block is at `data`.
+            void set_head(const void* head, const void* data) const noexcept {
+                const std::uint32_t at = place(head);
+                const auto delta = static_cast<std::int32_t>(place(data) - at);
+                std::memcpy(to + at, &delta, sizeof(delta));
+            }
+        };
         struct alignas(64) DeltaTouchLog {
             static constexpr std::uint32_t run_capacity = 25;  // the fields below and the runs: four lines
             static constexpr std::size_t block = 64;            // the bytes one stamp stands for
@@ -4506,6 +5501,7 @@ namespace xbuffer {
             static constexpr std::size_t region = 64;           // groups per entry of `regions`
             static constexpr std::size_t span = 64;             // regions per entry of `spans`
             static constexpr std::uint32_t no_dir = 0xFFFFFFFFu;
+            static constexpr std::uint8_t mode_list = 0, mode_crowded = 1, mode_overflow = 2;
             // Nonzero while the list holds every touch since the last delta of
             // the only pairing baseline (an XDeltaRecord::touches one), mixed
             // with the epoch and root type: that delta is the listed runs, one
@@ -4513,10 +5509,14 @@ namespace xbuffer {
             std::uint64_t token = 0;
             std::uint32_t listed = 0;     // runs in `runs`
             std::uint32_t now = 1;        // the current period
-            bool overflow = false;        // more runs in this period than the list holds: stamped
+            // How this period's touches are kept: mode_list, mode_crowded
+            // (the list filled and was joined: a touch that misses the last
+            // run tries the few before it) or mode_overflow (more runs than
+            // the list holds: stamped).
+            std::uint8_t mode = 0;
             bool shared = false;          // several baselines pair: every touch is stamped
             bool lost = false;            // a touch could not be recorded
-            bool slow = false;            // overflow, shared or a copy to fetch: add takes add_slow
+            bool slow = false;            // crowded, overflow, shared, a copy to fetch or split: add takes add_slow
             // The free directory whose bytes (and the header's free_dir and
             // free_bytes) the allocator recorded in this period (no_dir: none).
             std::uint32_t dir_at = no_dir;
@@ -4533,68 +5533,162 @@ namespace xbuffer {
             std::vector<DeltaTouchGroup> groups;    // per `group` blocks
             std::vector<DeltaTouchLevel> regions;   // per `region` groups
             std::vector<DeltaTouchLevel> spans;     // per `span` regions
+            // The buffer is split: touches come with the places its blocks
+            // have in the parts, and are recorded as image offsets.
+            const SplitMap* split = nullptr;
 
             // Records a touch of image bytes [at, at + bytes) (bytes > 0).
+            // Below: the allocator's, which may end where the last run
+            // starts (a pop loop frees its blocks in reverse).
+            template <bool Below = false>
             XBUFFER_DETAIL_INLINE void add(std::uint32_t at, std::uint32_t bytes) noexcept {
                 const std::uint32_t n = listed;
                 if (!slow && n < run_capacity) [[likely]] {
-                    list(n, at, bytes);
+                    list<Below>(n, at, bytes);
                     return;
                 }
-                add_slow(at, bytes);
+                add_slow<Below>(at, bytes);
             }
             // Into the list of n < run_capacity runs: a touch that starts
-            // inside the last run or at its end extends it.
+            // inside the last run or at its end (Below: or ends inside it or
+            // at its start) joins it.
+            template <bool Below = false>
             XBUFFER_DETAIL_INLINE void list(std::uint32_t n, std::uint32_t at, std::uint32_t bytes) noexcept {
-                if (n != 0 && at - runs[n - 1].at <= runs[n - 1].bytes) {  // (at >= runs[n - 1].at)
-                    DeltaTouchRun& last = runs[n - 1];
-                    if (at + bytes - last.at > last.bytes) last.bytes = at + bytes - last.at;
-                } else {
+                if (n == 0 || !into_last<Below>(n, at, bytes)) {
                     runs[n] = DeltaTouchRun{at, bytes};
                     listed = n + 1;
                 }
             }
+            // The touch joins the last of n != 0 runs if it meets it.
+            template <bool Below = false>
+            XBUFFER_DETAIL_INLINE bool into_last(std::uint32_t n, std::uint32_t at, std::uint32_t bytes) noexcept {
+                DeltaTouchRun& last = runs[n - 1];
+                if (at - last.at <= last.bytes) {  // (at >= last.at)
+                    if (at + bytes - last.at > last.bytes) last.bytes = at + bytes - last.at;
+                    return true;
+                }
+                if (Below && last.at - at <= bytes) {  // (at < last.at)
+                    if (last.at + last.bytes - at > bytes) bytes = last.at + last.bytes - at;
+                    last = DeltaTouchRun{at, bytes};
+                    return true;
+                }
+                return false;
+            }
+            // [at, at + bytes) overlaps run r or ends or starts at its edge.
+            static bool meets(const DeltaTouchRun& r, std::uint32_t at, std::uint32_t bytes) noexcept {
+                return at - r.at <= r.bytes || r.at - at <= bytes;
+            }
+            // Run r grows to cover [at, at + bytes) (and the bytes between).
+            static void unite(DeltaTouchRun& r, std::uint32_t at, std::uint32_t bytes) noexcept {
+                const std::uint64_t end = (std::max)(std::uint64_t(r.at) + r.bytes, std::uint64_t(at) + bytes);
+                if (at < r.at) r.at = at;
+                r.bytes = static_cast<std::uint32_t>(end - r.at);
+            }
             // add() when the list is full or overflowed, stamps are
-            // kept, or the baseline copy is prefetched.
+            // kept, the list is crowded, or the baseline copy is prefetched.
+            template <bool Below = false>
             XBUFFER_DETAIL_NOINLINE void add_slow(std::uint32_t at, std::uint32_t bytes) noexcept {
+                if (split && !split->range(at, bytes)) [[unlikely]] return lose();
                 if (copy) XBUFFER_DETAIL_PREFETCH_WITH_MSVC(reinterpret_cast<const char*>(copy + at), 1);
-                if (!overflow) {
+                if (mode == mode_list) {
                     const std::uint32_t n = listed;
-                    if (n < run_capacity || at - runs[n - 1].at <= runs[n - 1].bytes) {
-                        list(n, at, bytes);
+                    if (n < run_capacity) {
+                        list<Below>(n, at, bytes);
+                    } else if (into_last<Below>(n, at, bytes)) {
                     } else if (join()) {
                         list(listed, at, bytes);
                     } else {
                         overflow_list();  // stamps the list; this touch below
                     }
+                } else if (mode == mode_crowded) {
+                    return add_crowded(at, bytes);
                 }
-                if (overflow || shared) stamp(at, bytes);
+                if (mode == mode_overflow || shared) stamp(at, bytes);
             }
-            // The full list with each run that starts less than a block past
-            // the run before it joined to it (the untouched bytes between are
-            // what the receiver holds; stamps would send their blocks whole).
+            // add_slow to a crowded list: a touch that meets one of the last
+            // few runs joins it. An empty list is a new period (a delta took
+            // the list: next_listed_period), which starts uncrowded.
+            static constexpr std::uint32_t recent_runs = 5;
+            XBUFFER_DETAIL_NOINLINE void add_crowded(std::uint32_t at, std::uint32_t bytes) noexcept {
+                const std::uint32_t n = listed, stop = n > recent_runs ? n - recent_runs : 0u;
+                if (n == 0) {
+                    mode = mode_list;
+                    settle();
+                }
+                for (std::uint32_t k = n; k > stop;) {
+                    --k;
+                    if (meets(runs[k], at, bytes)) {
+                        unite(runs[k], at, bytes);
+                        if (shared) stamp(at, bytes);
+                        return;
+                    }
+                }
+                if (n < run_capacity) {
+                    runs[n] = DeltaTouchRun{at, bytes};
+                    listed = n + 1;
+                } else if (join()) {
+                    list(listed, at, bytes);
+                } else {
+                    overflow_list();  // stamps the list; this touch below
+                }
+                if (mode == mode_overflow || shared) stamp(at, bytes);
+            }
+            // The full list with each run joined to a run kept before it that
+            // it overlaps or comes less than a block from (the untouched bytes
+            // between are what the receiver holds; stamps would send their
+            // blocks whole). A run is tried against the last few kept runs
+            // first: an operation that writes a head, an element and a block
+            // in turn (a vector's append or pop of a record with a string)
+            // lists them interleaved, and they fold back into one run each.
+            // If that leaves too many, the kept runs are sorted and neighbors
+            // joined. The list is crowded for the rest of the period: later
+            // touches try the last few runs too, so it rarely fills again.
             // False when under a quarter of the list would be free: it then
             // overflows, so joins stay rare.
             XBUFFER_DETAIL_NOINLINE bool join() noexcept {
+                constexpr std::uint32_t keep = run_capacity - run_capacity / 4;
                 std::uint32_t w = 1;
                 for (std::uint32_t i = 1; i < run_capacity; ++i) {
-                    DeltaTouchRun& last = runs[w - 1];
                     const DeltaTouchRun r = runs[i];
-                    if (r.at - last.at < std::uint64_t(last.bytes) + block) {  // (r.at >= last.at)
-                        if (r.at + r.bytes - last.at > last.bytes) last.bytes = r.at + r.bytes - last.at;
-                    } else {
-                        runs[w++] = r;
+                    const std::uint32_t stop = w > recent_runs ? w - recent_runs : 0u;
+                    std::uint32_t k = w;
+                    while (k > stop && !nearby(runs[k - 1], r)) --k;
+                    if (k > stop) unite(runs[k - 1], r.at, r.bytes);
+                    else runs[w++] = r;
+                }
+                if (w > keep) {
+                    // In touch order, which is mostly by offset: insertion sort.
+                    for (std::uint32_t i = 1; i < w; ++i) {
+                        if (runs[i - 1].at <= runs[i].at) continue;
+                        const DeltaTouchRun x = runs[i];
+                        std::uint32_t j = i;
+                        for (; j > 0 && runs[j - 1].at > x.at; --j) runs[j] = runs[j - 1];
+                        runs[j] = x;
                     }
+                    std::uint32_t m = 1;
+                    for (std::uint32_t i = 1; i < w; ++i) {
+                        if (nearby(runs[m - 1], runs[i])) unite(runs[m - 1], runs[i].at, runs[i].bytes);
+                        else runs[m++] = runs[i];
+                    }
+                    w = m;
                 }
                 listed = w;
-                return w <= run_capacity - run_capacity / 4;
+                mode = mode_crowded;
+                slow = true;
+                return w <= keep;
             }
-            // slow after overflow, shared or copy changed.
-            void settle() noexcept { slow = overflow || shared || copy != 0; }
+            // Runs a and b overlap or lie less than a block apart.
+            static bool nearby(const DeltaTouchRun& a, const DeltaTouchRun& b) noexcept {
+                return std::uint64_t(b.at) < std::uint64_t(a.at) + a.bytes + block &&
+                       std::uint64_t(a.at) < std::uint64_t(b.at) + b.bytes + block;
+            }
+            // slow after overflow, shared, copy or split changed.
+            void settle() noexcept { slow = mode != mode_list || shared || copy != 0 || split != nullptr; }
             // The list holds no more: its runs go into the stamps, and so
             // does every later touch of the period.
             XBUFFER_DETAIL_NOINLINE void overflow_list() noexcept {
-                overflow = slow = true;
+                mode = mode_overflow;
+                slow = true;
                 token = 0;
                 stamp_list();
             }
@@ -4737,7 +5831,9 @@ namespace xbuffer {
                 token = 0;
                 listed = 0;
                 now = 1;
-                overflow = shared = lost = slow = false;
+                shared = lost = false;
+                slow = split != nullptr;
+                mode = mode_list;
                 dir_at = no_dir;
                 copy = 0;
                 epoch = content_epoch;
@@ -4753,12 +5849,13 @@ namespace xbuffer {
             // what is touched from now on.
             void next_period() noexcept {
                 listed = 0;
-                overflow = false;
+                mode = mode_list;
                 dir_at = no_dir;
                 settle();
             }
             // next_period while the log's token is set: the list held every
-            // touch, alone (no overflow, not shared, no copy: slow is off).
+            // touch, alone (no overflow, not shared, no copy: slow is off
+            // unless the list was crowded, which the next add ends).
             void next_listed_period() noexcept {
                 listed = 0;
                 dir_at = no_dir;
@@ -4782,9 +5879,220 @@ namespace xbuffer {
                 off = ((a + off) & ~std::uintptr_t(page - 1)) + page - a;
             }
         }
+
+        // A proxy transaction's undo log (XUntypedBuffer::transact). Before a
+        // write inside the transaction, each 64-byte block of the image it
+        // writes below the used size the transaction started at is saved,
+        // once: a bit per block says so, and the blocks with a bit are the
+        // commit's write set. A rollback copies the saved bytes back and
+        // clears the bytes from the starting used size on (no content was
+        // there). The 40-byte header and the in-band free directory, which
+        // the allocator rewrites without hooks, are copied whole at the
+        // start. A relayout inside the transaction keeps the whole image once
+        // instead; later writes are not saved. Room for every block is
+        // reserved at the start, so a save never allocates and never fails.
+        // One log per thread, kept between transactions (released when its
+        // reservation passes keep_max).
+        struct TxLog {
+            static constexpr std::size_t keep_max = std::size_t(64) << 20;
+            // Flipped in the touch log's token for the transaction: an epoch
+            // never reaches this bit, so no baseline's token can match.
+            static constexpr std::uint64_t token_flip = std::uint64_t(1) << 62;
+            struct Saved {
+                std::uint32_t at, bytes;  // image bytes [at, at + bytes), copied in order
+            };
+            const void* owner = nullptr;  // the buffer in a transaction (null: none)
+            std::uint64_t token = 0;      // the touch log's token before the transaction
+            bool heap = false;            // made for one transaction (the thread's was busy)
+            std::uint32_t start_used = 0;
+            std::uint32_t hi_used = 0;    // the largest used size a relayout left behind
+            std::uint32_t limit = 0;      // writes below it are saved (0 after an image)
+            bool grew = false;            // the storage got longer while a layout would have paid
+            bool image_taken = false;
+            bool free_table_lost = false;
+            bool free_state = false;      // the allocator wrote the free state (header words, directory)
+            char* bytes = nullptr;        // saved bytes, in save order
+            std::size_t bytes_cap = 0, bytes_n = 0;
+            Saved* saved = nullptr;
+            std::size_t saved_cap = 0, saved_n = 0;
+            std::uint64_t* bits = nullptr;  // one bit per block; zero between transactions
+            std::size_t bits_cap = 0;
+            std::uint32_t reserved = 0;   // the used size the arrays have room for
+            std::uint32_t* dirty = nullptr;  // the words of bits that hold a bit
+            std::size_t dirty_cap = 0, dirty_n = 0;
+            char* dir = nullptr;          // the free directory as it was
+            std::uint32_t dir_cap = 0, dir_at = 0, dir_len = 0;
+            char* image = nullptr;        // the image before a relayout
+            std::size_t image_cap = 0;
+            std::uint32_t image_used = 0;
+            alignas(8) char header[40] = {};
+
+            TxLog() = default;
+            TxLog(const TxLog&) = delete;
+            TxLog& operator=(const TxLog&) = delete;
+            ~TxLog() { release(); }
+
+            void release() noexcept {
+                std::free(bytes);
+                std::free(saved);
+                std::free(bits);
+                std::free(dirty);
+                std::free(dir);
+                std::free(image);
+                bytes = nullptr;
+                saved = nullptr;
+                bits = nullptr;
+                dirty = nullptr;
+                dir = nullptr;
+                image = nullptr;
+                bytes_cap = saved_cap = bits_cap = dirty_cap = image_cap = 0;
+                dir_cap = 0;
+                reserved = 0;
+            }
+            // Room for saving every block below `used` and for a directory
+            // of `dir_bytes`: false when the host allocator refuses.
+            XBUFFER_DETAIL_INLINE bool reserve(std::uint32_t used, std::uint32_t dir_bytes) noexcept {
+                if (used <= reserved && dir_bytes <= dir_cap) [[likely]] return true;
+                return reserve_slow(used, dir_bytes);
+            }
+            XBUFFER_DETAIL_NOINLINE bool reserve_slow(std::uint32_t used, std::uint32_t dir_bytes) noexcept {
+                const std::size_t blocks = (std::size_t(used) + 63u) >> 6;
+                const std::size_t words = (blocks + 63u) >> 6;
+                if (!grow(bytes, bytes_cap, used, 1u) || !grow(saved, saved_cap, blocks, sizeof(Saved)) ||
+                    !grow(dirty, dirty_cap, words, sizeof(std::uint32_t)) || !grow(dir, dir_cap, dir_bytes, 1u))
+                    return false;
+                if (words > bits_cap) {
+                    auto* const next = static_cast<std::uint64_t*>(std::realloc(bits, words * sizeof(std::uint64_t)));
+                    if (!next) return false;
+                    std::memset(next + bits_cap, 0, (words - bits_cap) * sizeof(std::uint64_t));
+                    bits = next;
+                    bits_cap = words;
+                }
+                reserved = used;
+                return true;
+            }
+            template <class P, class N>
+            static bool grow(P*& p, N& cap, std::size_t need, std::size_t unit) noexcept {
+                if (need <= cap) return true;
+                const std::size_t want = (std::max)(need, std::size_t(cap) + cap / 2u);
+                auto* const next = static_cast<P*>(std::realloc(p, want * unit));
+                if (!next) return false;
+                p = next;
+                cap = static_cast<N>(want);
+                return true;
+            }
+
+            XBUFFER_DETAIL_INLINE bool saved_block(std::size_t b) const noexcept {
+                return (bits[b >> 6] >> (b & 63u)) & 1u;
+            }
+            // Before writing image bytes [at, at + n): the blocks below the
+            // limit not saved yet.
+            XBUFFER_DETAIL_INLINE void save(const char* base, std::size_t at, std::size_t n) noexcept {
+                if (at >= limit || n == 0) return;
+                const std::size_t end = n > limit - at ? limit : at + n;
+                const std::size_t b0 = at >> 6, b1 = (end - 1u) >> 6;
+                if (b0 == b1) [[likely]] {
+                    if (!saved_block(b0)) save_one(base, b0);
+                    return;
+                }
+                if (b1 == b0 + 1u) {  // a small range across a block boundary
+                    if (!saved_block(b0)) save_one(base, b0);
+                    if (!saved_block(b1)) save_one(base, b1);
+                    return;
+                }
+                save_blocks(base, b0, b1);
+            }
+            // One block not saved yet (the common write): its bit, its
+            // bytes, joined to the last entry when it follows it.
+            XBUFFER_DETAIL_INLINE void save_one(const char* base, std::size_t b) noexcept {
+                const std::size_t w = b >> 6;
+                if (bits[w] == 0) dirty[dirty_n++] = static_cast<std::uint32_t>(w);
+                bits[w] |= std::uint64_t(1) << (b & 63u);
+                const std::uint32_t from = static_cast<std::uint32_t>(b << 6);
+                if (start_used - from >= 64u) [[likely]] {
+                    std::memcpy(bytes + bytes_n, base + from, 64);
+                    append(from, 64u);
+                } else {
+                    std::memcpy(bytes + bytes_n, base + from, start_used - from);
+                    append(from, start_used - from);
+                }
+            }
+            XBUFFER_DETAIL_INLINE void append(std::uint32_t from, std::uint32_t n) noexcept {
+                bytes_n += n;
+                if (saved_n != 0 && saved[saved_n - 1].at + saved[saved_n - 1].bytes == from) {
+                    saved[saved_n - 1].bytes += n;
+                    return;
+                }
+                saved[saved_n++] = Saved{from, n};
+            }
+            // Before the allocator writes a block and the free state.
+            XBUFFER_DETAIL_INLINE void save_free(const char* base, std::size_t at, std::size_t n) noexcept {
+                free_state = true;
+                save(base, at, n);
+            }
+            // Each run of blocks in [b0, b1] not saved yet: one copy.
+            XBUFFER_DETAIL_NOINLINE void save_blocks(const char* base, std::size_t b0, std::size_t b1) noexcept {
+                std::size_t b = b0;
+                while (b <= b1) {
+                    b = next_block(b, b1, false);  // the first unsaved one
+                    if (b > b1) return;
+                    const std::size_t e = next_block(b, b1, true);  // one past the run
+                    mark(b, e);
+                    const std::uint32_t from = static_cast<std::uint32_t>(b << 6);
+                    const std::uint32_t to = static_cast<std::uint32_t>((std::min)(e << 6, std::size_t(start_used)));
+                    std::memcpy(bytes + bytes_n, base + from, to - from);
+                    append(from, to - from);
+                    b = e;
+                }
+            }
+            // The first block in [b, last] whose bit is `bit`, or last + 1.
+            std::size_t next_block(std::size_t b, std::size_t last, bool bit) const noexcept {
+                while (b <= last) {
+                    std::uint64_t w = bits[b >> 6];
+                    if (!bit) w = ~w;
+                    w >>= (b & 63u);
+                    if (w != 0) return (std::min)(b + static_cast<std::size_t>(std::countr_zero(w)), last + 1u);
+                    b = (b | 63u) + 1u;
+                }
+                return last + 1u;
+            }
+            // Marks blocks [b, e).
+            void mark(std::size_t b, std::size_t e) noexcept {
+                while (b < e) {
+                    const std::size_t w = b >> 6;
+                    const std::size_t stop = (std::min)(e, (w + 1u) << 6);
+                    const unsigned lo = static_cast<unsigned>(b & 63u);
+                    const unsigned count = static_cast<unsigned>(stop - b);
+                    const std::uint64_t m = (count == 64u ? ~std::uint64_t(0) : ((std::uint64_t(1) << count) - 1u)) << lo;
+                    if (bits[w] == 0) dirty[dirty_n++] = static_cast<std::uint32_t>(w);
+                    bits[w] |= m;
+                    b = stop;
+                }
+            }
+            // The bits of the last transaction, cleared.
+            void clear_bits() noexcept {
+                for (std::size_t i = 0; i < dirty_n; ++i) bits[dirty[i]] = 0;
+                dirty_n = 0;
+            }
+            // The write set in order: the dirty words, sorted.
+            void sort_dirty() noexcept {
+                if (dirty_n <= 32u) {
+                    for (std::size_t i = 1; i < dirty_n; ++i) {
+                        const std::uint32_t x = dirty[i];
+                        std::size_t j = i;
+                        for (; j > 0 && dirty[j - 1] > x; --j) dirty[j] = dirty[j - 1];
+                        dirty[j] = x;
+                    }
+                } else {
+                    std::sort(dirty, dirty + dirty_n);
+                }
+            }
+        };
     }
 
     class XBufferCore {
+        struct Split;  // a split buffer's state (open_window)
+
     public:
         using size_type = std::size_t;
 
@@ -4808,7 +6116,7 @@ namespace xbuffer {
             // ptr is a live block of old_bytes. Only the tail block grows,
             // within capacity; failure changes nothing.
             bool try_expand(void* ptr, std::uint32_t old_bytes, std::uint32_t new_bytes) {
-                return owner().try_expand_block(ptr, block_size(old_bytes), block_size(new_bytes));
+                return owner().try_expand_block(ptr, block_size(old_bytes), block_size(new_bytes)) != nullptr;
             }
 
             // ptr must identify a live block of exactly `bytes` (as allocated).
@@ -4817,7 +6125,7 @@ namespace xbuffer {
                     core->retire_block(ptr, block_size(bytes));
             }
 
-            static std::uint32_t block_size(std::uint32_t bytes) noexcept {
+            static constexpr std::uint32_t block_size(std::uint32_t bytes) noexcept {
                 return bytes == 0 ? 8u : (bytes + 7u) & ~7u;
             }
 
@@ -4870,7 +6178,7 @@ namespace xbuffer {
 
         struct MaximumCapacity {
             size_type value;
-            XGrowPolicy growth = XGrowPolicy::Explicit;
+            XGrowPolicy growth = XGrowPolicy::InPlace;
             XBufferPool pool{};
             XStorage storage = XStorage::Auto;
             // Relocating only: the first reservation, the 64-byte host
@@ -4903,7 +6211,9 @@ namespace xbuffer {
         // Largest payload a slot holds (0: slots disabled at build time).
         static constexpr size_type SLOT_MAX = detail::SlotGeometry::max_payload;
         static MaximumCapacity maximum_capacity(size_type bytes) noexcept { return {bytes}; }
-        size_type maximum_capacity() const noexcept { return buffer_.maximum_capacity(); }
+        size_type maximum_capacity() const noexcept {
+            return split() ? split_state()->home.maximum_capacity : buffer_.maximum_capacity();
+        }
         // The largest default first reservation of a relocating buffer: a
         // 1 MiB slot's payload.
         static constexpr size_type RELOCATING_RESERVE = detail::SlotGeometry::relocating_payload;
@@ -4930,12 +6240,14 @@ namespace xbuffer {
         }
         XGrowPolicy growth_policy() const noexcept { return packed_.growth_policy; }
         // Automatic growth runs inside container operations, where the payload
-        // must not move: a movable slot switched to Automatic first moves to a
-        // VM reservation (pinned from then on), invalidating pointers like
-        // grow(); XBadAlloc on failure, nothing changed. Leaving Relocating
-        // for Automatic likewise moves a reservation smaller than the maximum
-        // to one of the whole maximum.
+        // must not move: a movable slot switched to Automatic first moves to
+        // storage of the whole maximum (pinned from then on), invalidating
+        // pointers like grow(); XBadAlloc on failure, nothing changed. Leaving
+        // Relocating for Automatic likewise moves a reservation smaller than
+        // the maximum. Inside a transaction nothing changes and invalid_state
+        // is recorded (it rolls back).
         void set_growth_policy(XGrowPolicy policy) {
+            if (tx_) [[unlikely]] return record_error(XErrc::invalid_state);
             XBUFFER_DETAIL_CHANGE(*this, "set_growth_policy()");
             if (policy == XGrowPolicy::Relocating && buffer_.pool().enabled())
                 XBUFFER_THROW(XException(XErrc::invalid_argument,
@@ -4944,11 +6256,13 @@ namespace xbuffer {
                 (buffer_.movable() || buffer_.reservation_limit() < buffer_.maximum_capacity())) {
                 const auto previous = packed_.growth_policy;
                 packed_.growth_policy = XGrowPolicy::Automatic;
-                if (!replace_storage(buffer_.size(), true, true)) {
+                if (!replace_storage(buffer_.size(), true)) {
                     packed_.growth_policy = previous;
                     XBUFFER_THROW(XBadAlloc());
                 }
             }
+            // (It takes no XStorage::Pinned: plan_storage.)
+            if (policy == XGrowPolicy::Relocating) buffer_.unpin();
             packed_.growth_policy = policy;
         }
         XStorageKind storage_kind() const noexcept {
@@ -4960,13 +6274,33 @@ namespace xbuffer {
             return !buffer_.movable() && packed_.growth_policy != XGrowPolicy::Relocating;
         }
         // The largest payload this buffer reaches without moving (a
-        // relocating buffer's current reservation).
+        // relocating buffer's current reservation). Inside a pin scope it
+        // grows past a slot's too (open_window).
         size_type reservation_limit() const noexcept { return buffer_.reservation_limit(); }
-        // Discards the pages of free slots (see xbuffer_slot_storage.hpp).
-        static void trim_slot_storage() noexcept { detail::SlotSlab::trim(); }
+        // Whether edit()'s entry may move the payload first: a relocating
+        // buffer whose reservation, no longer a slot, is below its maximum. A
+        // scope on a slot needs no room ahead.
+        bool moves_at_edit() const noexcept {
+            return packed_.growth_policy == XGrowPolicy::Relocating && !buffer_.is_slot() &&
+                   buffer_.reservation_limit() < buffer_.maximum_capacity();
+        }
+        // Discards the pages of free slots (see xbuffer_slot_storage.hpp);
+        // this thread's free control blocks go to the other threads.
+        static void trim_slot_storage() noexcept {
+            detail::SplitWindows::clear();
+            detail::SlotSlab::trim();
+            detail::XCtlPool::trim();
+        }
         static XSlotStorageStats slot_storage_stats() noexcept { return detail::SlotSlab::stats(); }
+        // Inside a transaction: Failed, nothing reclaimed, invalid_state
+        // recorded (it rolls back; its rollback writes the old image there).
         detail::VmReclaimResult reclaim_tail_pages() noexcept {
+            if (tx_) [[unlikely]] {
+                record_error(XErrc::invalid_state);
+                return {detail::VmReclaimStatus::Failed};
+            }
             XBUFFER_DETAIL_CHANGE(*this, "reclaim_tail_pages()");
+            if (split()) return {detail::VmReclaimStatus::NoOp};
             return buffer_.reclaim_tail();
         }
         // Makes every page of the current storage (not the limit) resident
@@ -4974,6 +6308,7 @@ namespace xbuffer {
         // Linux, else an atomic "or 0" per page. Cold; repeatable.
         XBUFFER_DETAIL_COLD void prefault() noexcept {
             XBUFFER_DETAIL_CHANGE(*this, "prefault()");
+            if (split()) return;  // (every page its blocks lie on was written)
             if (!detail::populate_write_pages(buffer_.data(), buffer_.size()))
                 detail::touch_pages(buffer_.data(), buffer_.size());
         }
@@ -5032,22 +6367,29 @@ namespace xbuffer {
             // reopen, offset rewrite, or potentially throwing allocator update follows.
             const auto target = buffer_.size() + extra_bytes;
             if (buffer_.grow_to(target)) return true;
+            if (packed_.pinned) return window_room(target) == XErrc::ok;
             // A too-small movable slot or relocating buffer moves: pointers
             // into the payload are invalidated (epoch), proxies re-resolve.
             return (buffer_.movable() || packed_.growth_policy == XGrowPolicy::Relocating) &&
-                target > buffer_.reservation_limit() && replace_storage(target, true);
+                target > buffer_.reservation_limit() && move_keeping_touches(target);
         }
 
         // make_room(bytes): afterwards allocations of `bytes` in total (8-byte multiples, alignment at most 8;
         // add alignment - 8 per block above that) succeed without growth or a move. Grows in place where the
-        // reservation allows (Automatic, Relocating; Explicit up to its storage), else moves a relocating buffer or movable slot (epoch). Never throws: ok,
+        // reservation allows, else moves a relocating buffer or movable slot (epoch). Never throws: ok,
         // capacity_exceeded past the maximum, out_of_storage when the OS refuses, invalid_state without a payload;
         // on failure nothing changed. An allocation that splits a free block may also grow the free directory into
         // that room (a proxy then makes room again).
         // has_room: `bytes` more fit in the committed payload (proxies then run the operation inline).
+        // (The header's used_end as it stands: a payload a proxy reached
+        // has its arena. One below the header or past the size only takes
+        // the slow path, or bumps as the allocator would anyway.)
         XBUFFER_DETAIL_INLINE bool has_room(size_type bytes) const noexcept {
-            const size_type used = used_end_clamped();
-            return used <= buffer_.size() && bytes <= buffer_.size() - used;
+            const size_type size = buffer_.size();
+            if (size < sizeof(arena_header)) [[unlikely]] return false;
+            const size_type used = arena_unchecked()->used_end;
+            // (used_end is 32-bit and bytes a size in memory: no overflow.)
+            return used + bytes <= size;
         }
 
         // Room for `bytes` more without moving (growing in place where the
@@ -5058,17 +6400,15 @@ namespace xbuffer {
             if (ctl_ && ctl_->sticky != XErrc::ok) return ctl_->sticky;
             if (buffer_.empty()) return XErrc::invalid_state;
             const size_type used = used_end_clamped();
-            if (bytes > MAX_PAYLOAD - used) return XErrc::capacity_exceeded;
+            if (bytes > MAX_PAYLOAD - used) return past_reach(bytes);
             const size_type need = used + bytes;
             if (need <= buffer_.size()) return XErrc::ok;
             if (need > buffer_.maximum_capacity()) return XErrc::capacity_exceeded;
             if (packed_.growth_policy == XGrowPolicy::Explicit) return XErrc::out_of_storage;
-            if (need > buffer_.reservation_limit()) return packed_.pinned ? XErrc::borrowed : XErrc::out_of_storage;
-            // ensure_allocation_extent's growth, without its throw.
-            const size_type maximum = packed_.growth_policy == XGrowPolicy::Automatic
-                ? buffer_.maximum_capacity() : buffer_.reservation_limit();
-            if (buffer_.grow_to(extent_target(need, maximum)) || buffer_.grow_to(need)) return XErrc::ok;
-            return XErrc::out_of_storage;
+            if (need > buffer_.reservation_limit()) return packed_.pinned ? window_room(need) : XErrc::out_of_storage;
+            // extend_allocation's growth, without its throw.
+            note_growth();
+            return grow_for_room(extent_target(need, buffer_.reservation_limit()), need);
         }
 
         // reserve_in_place for one block, which a free block can hold too.
@@ -5078,18 +6418,270 @@ namespace xbuffer {
             if (bytes > MAX_PAYLOAD - 8u) return XErrc::capacity_exceeded;
             const size_type block = (static_cast<size_type>(bytes) + 7u) & ~size_type(7u);
             if (alignment > 8) return reserve_in_place(block + (alignment - 8u));
-            return inband_holds(static_cast<std::uint32_t>(block)) ? XErrc::ok : reserve_in_place(block);
+            return holds_free_block(static_cast<std::uint32_t>(block)) ? XErrc::ok : reserve_in_place(block);
         }
 
         XErrc make_room(size_type bytes) noexcept {
-            if (buffer_.empty()) [[unlikely]] return XErrc::invalid_state;
-            const size_type used = used_end_clamped();
-            if (bytes > MAX_PAYLOAD - used) return XErrc::capacity_exceeded;
-            const size_type need = used + bytes;
-            if (need <= buffer_.size()) [[likely]] return XErrc::ok;
-            return make_room_slow(need);
+            return make_room_impl(bytes, false);
         }
 
+        XErrc make_proxy_room(size_type bytes) noexcept {
+            return make_room_impl(bytes, true);
+        }
+        // make_proxy_room for a write that can lay the content out instead
+        // (Anchor::room_at_maximum): refused, as at the maximum, when the
+        // storage would get longer and layout_pays().
+        XErrc make_write_room(size_type bytes) noexcept {
+            return make_room_impl(bytes, true, true);
+        }
+        // The room after all, when the layout it was refused for gave none:
+        // `refused`, its answer, at the maximum.
+        XBUFFER_DETAIL_COLD XErrc make_room_instead(std::size_t bytes, XErrc refused) noexcept {
+            if (bytes > MAX_PAYLOAD) return refused;
+            const XErrc room = make_proxy_room(static_cast<size_type>(bytes));
+            return room == XErrc::capacity_exceeded ? refused : room;
+        }
+        // make_proxy_room at the entry of a pin scope that names its growth:
+        // the content laid out first when that pays (make_write_room refuses).
+        XErrc make_scope_room(size_type bytes) noexcept {
+            const XErrc room = make_write_room(bytes);
+            return room == XErrc::capacity_exceeded ? make_scope_room_laid_out(bytes) : room;
+        }
+        XBUFFER_DETAIL_COLD XErrc make_scope_room_laid_out(size_type bytes) noexcept {
+            if (!layout_pays()) return XErrc::capacity_exceeded;
+            return relayout_for_growth({0, 0, bytes}) == XErrc::ok ? XErrc::ok : make_proxy_room(bytes);
+        }
+
+    private:
+        XErrc make_room_impl(size_type bytes, bool proxy, bool lays_out = false) noexcept {
+            if (buffer_.empty()) [[unlikely]] return XErrc::invalid_state;
+            const size_type used = used_end_clamped();
+            if (bytes > MAX_PAYLOAD - used) return past_reach(bytes);
+            const size_type need = used + bytes;
+            if (need <= buffer_.size()) [[likely]] return XErrc::ok;
+            return make_room_slow(need, proxy, lays_out);
+        }
+
+    public:
+        // Whether a proxy write may rearrange the content by itself. Not in a
+        // pin scope, nor in a buffer created with XStorage::Pinned (plain
+        // references into it are kept outside scopes; address_stable() does
+        // not tell, a default buffer in a VM reservation has it too), nor in
+        // one that applied a delta in this epoch (a replica: its layout is
+        // its sender's).
+        bool content_may_move() const noexcept {
+            return !packed_.pinned && !buffer_.pinned() && !follows_delta();
+        }
+        // Whether a write that needs longer storage lays the content out
+        // first: free blocks are at least half of the used bytes. A layout
+        // leaves none, so as many bytes as the content has are freed before
+        // the next one, and they pay for it. Not in a transaction (its commit
+        // asks).
+        XBUFFER_DETAIL_NOINLINE bool layout_pays() const noexcept {
+            return !tx_ && content_may_move() && root_key_ && root_key_->relayout && half_free();
+        }
+        // The content laid out again with the room a write needs, its freed
+        // blocks and spare capacity shed (XUntypedBuffer::relayout_growing of
+        // the bound root type: proxies stay valid, plain references do not):
+        // instead of longer storage when layout_pays(), and the last try
+        // before the maximum refuses a proxy write. The storage's length goes
+        // back to twice the content, or growth inside pin scopes, which
+        // doubles it, would ask layout_pays() ever later (not in a
+        // transaction: a rollback writes the old image into it).
+        // capacity_exceeded, and nothing changed, when the content may not
+        // move, without a verified root, and when it does not fit.
+        XBUFFER_DETAIL_NOINLINE XErrc relayout_for_growth(const detail::GrowthRequest& request) noexcept {
+            if (!content_may_move() || !root_key_ || !root_key_->relayout) return XErrc::capacity_exceeded;
+            const XErrc room = root_key_->relayout(*this, request);
+            if (room == XErrc::ok && !tx_) {
+                const std::size_t length = std::size_t(arena()->used_end) * 2u + request.block + request.extra;
+                if (length < buffer_.size()) buffer_.resize_logical(length);
+            }
+            return room;
+        }
+
+        // ---- proxy transactions (XUntypedBuffer::transact) ----------------
+        // The undo log of the transaction running on this owner, or null.
+        detail::TxLog* tx_log() const noexcept { return tx_; }
+        // Starts a transaction with `log` (idle): the header and the free
+        // directory copied, room reserved for every block, proxy writes
+        // hooked. host_allocation_failed when the room cannot be reserved
+        // (nothing started).
+        XBUFFER_DETAIL_NOINLINE XErrc tx_begin(detail::TxLog& log) noexcept {
+            char* const base = buffer_.data();
+            const auto used = static_cast<std::uint32_t>(used_end_clamped());
+            std::uint32_t dir_at = 0, dir_len = 0;
+            if (const std::uint32_t dir = inband_word(base + inband_dir_at); dir != 0 && dir < used) {
+                dir_len = (std::min)(inband_dir_bytes(inband_word(base + dir + 4u)), used - dir);
+                dir_at = dir;
+            }
+            if (!log.reserve(used, dir_len)) return XErrc::host_allocation_failed;
+            log.owner = this;
+            log.start_used = used;
+            log.hi_used = used;
+            log.limit = used;
+            log.grew = false;
+            log.image_taken = false;
+            log.free_state = false;
+            log.free_table_lost = flags_.free_table_lost;
+            log.bytes_n = 0;
+            log.saved_n = 0;
+            log.image_used = 0;
+            std::memcpy(log.header, base, sizeof(log.header));
+            log.dir_at = dir_at;
+            log.dir_len = dir_len;
+            if (dir_len != 0) std::memcpy(log.dir, base + dir_at, dir_len);
+            // The touch log's short path stays off until the end (a delta
+            // inside the transaction is refused; its token no longer matches
+            // any baseline's).
+            if (touch_log_) {
+                log.token = touch_log_->token;
+                touch_log_->token ^= detail::TxLog::token_flip;
+            }
+            tx_ = &log;
+            sync_hooks();
+            return XErrc::ok;
+        }
+        // Ends the transaction keeping what it wrote: a touch log gets the
+        // write set (the allocator and the proxies skipped their touches). A
+        // buffer that relayouted inside refits now; one that grew inside is
+        // laid out now when that pays.
+        XBUFFER_DETAIL_NOINLINE void tx_commit() noexcept {
+            detail::TxLog& log = *tx_;
+            tx_touch_write_set(log);
+            const bool relayouted = log.image_taken, grew = log.grew;
+            tx_end(log);
+            if (relayouted) [[unlikely]] refit_smaller(used_end_clamped());
+            else if (grew && layout_pays()) [[unlikely]] (void)relayout_for_growth({});
+        }
+        // Ends the transaction undoing what it wrote: the image before a
+        // relayout, the saved blocks, the bytes past the starting used size
+        // cleared, the directory, the header, the free state flag; the
+        // recorded failure is cleared. After an image the lineage moves on
+        // (cached addresses were the relayout's).
+        XBUFFER_DETAIL_NOINLINE void tx_rollback() noexcept {
+            detail::TxLog& log = *tx_;
+            char* const base = buffer_.data();
+            const std::uint32_t used = static_cast<std::uint32_t>(used_end_clamped());
+            std::uint32_t hi = (std::max)(log.hi_used, used);
+            if (log.image_taken) {
+                std::memcpy(base, log.image, log.image_used);
+                hi = (std::max)(hi, log.image_used);
+            }
+            const char* from = log.bytes;
+            for (std::size_t i = 0; i < log.saved_n; ++i) {
+                std::memcpy(base + log.saved[i].at, from, log.saved[i].bytes);
+                from += log.saved[i].bytes;
+            }
+            if (hi > log.start_used) std::memset(base + log.start_used, 0, hi - log.start_used);
+            if (log.dir_len != 0) std::memcpy(base + log.dir_at, log.dir, log.dir_len);
+            std::memcpy(base, log.header, sizeof(log.header));
+            flags_.free_table_lost = log.free_table_lost;
+            if (log.image_taken) {
+                if (ctl_) {
+                    ctl_->version += 2;
+                    ctl_->settle();
+                }
+                advance_epoch();
+            }
+            drop_error();
+            tx_end(log);
+        }
+        // Before a relayout inside the transaction: the whole image, once;
+        // later writes are not saved. False when it cannot be kept.
+        XBUFFER_DETAIL_NOINLINE bool tx_image() noexcept {
+            detail::TxLog& log = *tx_;
+            const auto used = static_cast<std::uint32_t>(used_end_clamped());
+            log.hi_used = (std::max)(log.hi_used, used);  // a relayout may leave bytes up to here
+            if (log.image_taken) return true;
+            if (!detail::TxLog::grow(log.image, log.image_cap, used, 1u)) return false;
+            std::memcpy(log.image, buffer_.data(), used);
+            log.image_used = used;
+            log.image_taken = true;
+            log.limit = 0;
+            return true;
+        }
+
+        // The allocator is about to write image bytes [offset, offset +
+        // bytes) and the free state: saved (out of line, so the allocator's
+        // inline paths carry only the test).
+        XBUFFER_DETAIL_NOINLINE void tx_save_free(std::uint32_t offset, std::size_t bytes) noexcept {
+            tx_->save_free(buffer_.data(), offset, bytes);
+        }
+        // Ends a transaction whose content was replaced or moved away (a
+        // reset, reload or clone_into, a move or swap of this owner): what
+        // it wrote stays; transact reports invalid_state.
+        XBUFFER_DETAIL_NOINLINE void tx_abandon() noexcept {
+            if (tx_) tx_end(*tx_);
+        }
+        // tx_abandon for a move whose fast path already took this owner's
+        // content and touch log to `now` (move_from).
+        XBUFFER_DETAIL_COLD void tx_end_moved(XBufferCore& now) noexcept {
+            tx_end(*tx_, now);
+            now.sync_hooks();
+        }
+
+    private:
+        // `content`: the owner of the transaction's content and touch log
+        // (this one, unless a move took them).
+        void tx_end(detail::TxLog& log) noexcept { tx_end(log, *this); }
+        void tx_end(detail::TxLog& log, XBufferCore& content) noexcept {
+            log.clear_bits();
+            log.owner = nullptr;
+            if (content.touch_log_ && content.touch_log_->token == (log.token ^ detail::TxLog::token_flip))
+                content.touch_log_->token = log.token;
+            tx_ = nullptr;
+            sync_hooks();
+            if (log.bytes_cap > detail::TxLog::keep_max || log.image_cap > detail::TxLog::keep_max) log.release();
+        }
+        // The commit's touches: the saved blocks as runs (a gap of one block
+        // joins, as the touch list does), the header's directory words and
+        // the directory when they changed, and the bytes past the starting
+        // used size. After an image the write set says nothing: a relayout
+        // advanced the epoch already, a replaced free table loses the log.
+        XBUFFER_DETAIL_NOINLINE void tx_touch_write_set(detail::TxLog& tx) noexcept {
+            detail::DeltaTouchLog* const log = touch_log_.get();
+            if (!log || log->lost || log->epoch != m_epoch) return;
+            if (tx.image_taken) [[unlikely]] return log->lose();
+            const char* const base = buffer_.data();
+            const auto used = static_cast<std::uint32_t>(used_end_clamped());
+            if (tx.free_state && std::memcmp(base + inband_dir_at, tx.header + inband_dir_at, 8) != 0)
+                log->add(static_cast<std::uint32_t>(inband_dir_at), 8u);
+            tx.sort_dirty();
+            const std::uint32_t cut = (std::min)(tx.start_used, used);
+            std::uint32_t run_at = 0, run_end = 0;
+            bool open = false;
+            const auto emit = [&](std::uint32_t at, std::uint32_t end) noexcept {
+                if (at < root_at) at = root_at;
+                if (end > cut) end = cut;
+                if (end > at) log->add(at, end - at);
+            };
+            for (std::size_t i = 0; i < tx.dirty_n; ++i) {
+                std::uint64_t m = tx.bits[tx.dirty[i]];
+                const std::uint32_t first = tx.dirty[i] << 6;  // its first block
+                while (m != 0) {
+                    const unsigned lo = static_cast<unsigned>(std::countr_zero(m));
+                    const std::uint64_t rest = ~m >> lo;
+                    const unsigned len = rest != 0 ? static_cast<unsigned>(std::countr_zero(rest)) : 64u - lo;
+                    const std::uint32_t at = (first + lo) << 6, end = (first + lo + len) << 6;
+                    if (open && at <= run_end + 64u) {
+                        run_end = end;
+                    } else {
+                        if (open) emit(run_at, run_end);
+                        run_at = at;
+                        run_end = end;
+                        open = true;
+                    }
+                    m = lo + len >= 64u ? 0 : m & (~std::uint64_t(0) << (lo + len));
+                }
+            }
+            if (open) emit(run_at, run_end);
+            if (tx.free_state && tx.dir_len != 0 && std::memcmp(base + tx.dir_at, tx.dir, tx.dir_len) != 0)
+                log->add(tx.dir_at, tx.dir_len);
+            if (used > tx.start_used) log->add(tx.start_used, used - tx.start_used);
+        }
+
+    public:
         // ---- one thread per buffer (XBUFFER_USE_CHECK only; called through
         // the XBUFFER_DETAIL_THREAD_* macros, which are empty without it).
         // thread_enter / thread_leave: an operation that keeps the buffer in
@@ -5100,13 +6692,14 @@ namespace xbuffer {
         void thread_enter(const char* what) noexcept { thread_gate_.enter(what); }
         void thread_leave() noexcept { thread_gate_.leave(); }
         void thread_use(const char* what) const noexcept { thread_gate_.use(what); }
-        detail::ThreadGate& thread_gate() noexcept { return thread_gate_; }
+        detail::ThreadGate& thread_gate() const noexcept { return thread_gate_; }
         // The borrow checks (XBUFFER_DETAIL_CHANGE, XBUFFER_DETAIL_SCOPE_END)
         // and the hold of an XBorrowedWire of this buffer.
         void borrow_change(const char* what) const noexcept { thread_gate_.change(what); }
         void borrow_scope_end(const char* what) const noexcept { thread_gate_.scope_end(what); }
         detail::BorrowHold borrow_hold() const noexcept {
-            return detail::BorrowHold(thread_gate_, buffer_.data(), used_end_clamped());
+            const Split* const split = split_state();
+            return detail::BorrowHold(thread_gate_, buffer_.data(), used_end_clamped(), split ? &split->map : nullptr);
         }
 #endif
 
@@ -5114,7 +6707,7 @@ namespace xbuffer {
 
         // This lineage's control block (made on first use; null when no
         // block can be allocated).
-        detail::XCtl* control() noexcept {
+        XBUFFER_DETAIL_INLINE detail::XCtl* control() noexcept {
             XBUFFER_DETAIL_THREAD_USE(*this, "a proxy (root(), ref()) or a pin scope");
             // Acquire: a block another thread published (make_ctl) is seen
             // whole; the same instruction as a plain load on x86-64. The
@@ -5133,32 +6726,54 @@ namespace xbuffer {
         // failed buffer refuses the emission entries until clear_error().
         XErrc error() const noexcept { return ctl_ ? ctl_->sticky : XErrc::ok; }
         bool ok() const noexcept { return error() == XErrc::ok; }
+        // What failed and what to do instead, in one sentence ("" without a
+        // failure): the failing operation's own on the thread it failed on,
+        // until another failure there; otherwise the code's. Copy it to keep it.
+        const char* error_message() const noexcept {
+            const XErrc code = error();
+            const detail::FailureText& last = detail::failure_text();
+            const bool own = code != XErrc::ok && last.ctl == ctl_ && last.birth == ctl_->birth && last.code == code;
+            return own ? last.text : detail::failure_advice(code);
+        }
         void clear_error() noexcept {
             XBUFFER_DETAIL_CHANGE(*this, "clear_error()");
-            if (ctl_) ctl_->sticky = XErrc::ok;
+            drop_error();
         }
-        // Records `code` unless an earlier failure is recorded.
-        void record_error(XErrc code) noexcept {
-            if (code == XErrc::ok) return;
-            if (auto* ctl = control(); ctl && ctl->sticky == XErrc::ok) {
-                ctl->sticky = code;
-                failure_recorded();
+        // This thread's sentence too: the next failure, perhaps on another
+        // thread, may have the same code.
+        void drop_error() noexcept {
+            if (!ctl_) return;
+            ctl_->sticky = XErrc::ok;
+            detail::FailureText& last = detail::failure_text();
+            if (last.ctl == ctl_) last.ctl = nullptr;
+        }
+        // Records a failure (never ok) and its sentence (null: the code's)
+        // unless an earlier one is recorded.
+        XBUFFER_DETAIL_COLD void record_error(XErrc code, const char* text = nullptr) noexcept {
+            if (auto* ctl = control()) record_in(*ctl, code, text);
+        }
+        static XBUFFER_DETAIL_COLD void record_in(detail::XCtl& ctl, XErrc code, const char* text) noexcept {
+            if (ctl.sticky != XErrc::ok) return;
+            ctl.sticky = code;
+            detail::FailureText& last = detail::failure_text();
+            if (text) {
+                last.ctl = &ctl;
+                last.birth = ctl.birth;
+                last.code = code;
+                std::snprintf(last.text, sizeof(last.text), "%s", text);
+            } else if (last.ctl == &ctl) {
+                last.ctl = nullptr;
             }
-        }
-        // A failure was recorded: drop the touch log's token (the delta
-        // short path checks only it), so the general path refuses the
-        // delta; it pairs again after clear_error().
-        void failure_recorded() noexcept {
-            if (touch_log_) [[unlikely]] touch_log_->token = 0;
+            // Drop the touch log's token (the delta short path checks only
+            // it), so the general path refuses the delta; it pairs again
+            // after clear_error().
+            if (ctl.core && ctl.core->touch_log_) ctl.core->touch_log_->token = 0;
         }
         // An open pin scope: the payload does not move, retired blocks wait.
         bool pinned() const noexcept { return packed_.pinned; }
-        // Pin quarantine builds: an open scope holds blocks it retired (set
-        // while the scope is open, also when listing failed). False in other
-        // builds.
-        bool has_deferred_frees() const noexcept {
-            return detail::pin_quarantine && packed_.quarantined != 0;
-        }
+        // The scope grew past the payload's slot, so its blocks lie in more
+        // than one place (open_window).
+        bool split() const noexcept { return (flags_.spare_watch & split_on) != 0; }
 
         // A buffer with a recorded failure emits nothing: `out` is cleared,
         // then XException(error()) or, without exceptions, the fatal
@@ -5170,8 +6785,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE bool emit_failed() const noexcept { return ctl_ && ctl_->sticky != XErrc::ok; }
         XBUFFER_DETAIL_NOINLINE bool refuse_failed_emit_slow(std::string& out) {
             out.clear();
-            const std::string message = std::string("the buffer has a recorded failure (") +
-                to_string(ctl_->sticky) + "); it emits no wire until clear_error()";
+            const std::string message = failed_emit_message();
 #if XBUFFER_NO_EXCEPTIONS
             detail::fatal(ctl_->sticky, message.c_str());
 #else
@@ -5184,9 +6798,11 @@ namespace xbuffer {
         }
         XBUFFER_DETAIL_NOINLINE detail::vstatus refuse_failed_emit_v_slow(std::string& out) {
             out.clear();
-            XBUFFER_VFAIL(XException, ctl_->sticky,
-                std::string("the buffer has a recorded failure (") + to_string(ctl_->sticky) +
-                "); it emits no wire until clear_error()");
+            XBUFFER_VFAIL(XException, ctl_->sticky, failed_emit_message());
+        }
+        std::string failed_emit_message() const {
+            return std::string("the buffer has a recorded failure (") + to_string(ctl_->sticky) +
+                "); it emits no wire until clear_error(): " + error_message();
         }
 
         // Pin quarantine builds (XBUFFER_PIN_QUARANTINE, part of
@@ -5253,16 +6869,12 @@ namespace xbuffer {
         // scope may open when no scope is open and there is no block, handoff or
         // quarantined block: Packed's bytes 1 to 3 are zero.
         XBUFFER_DETAIL_INLINE bool pin_bare_free() const noexcept { return packed_low_word() < 0x100u; }
-        // edit's fast entry: a bare scope may open, the policy is not
-        // Relocating (edit may move that first), and the payload stays put
-        // (address-stable storage, or a movable slot at most half used). One
-        // compare on Packed's low word and one on used_end. Only for an
-        // owner with an arena.
+        // edit's fast entry: a bare scope may open and the policy is not
+        // Relocating (edit may move that first): one compare of Packed's low
+        // word.
         XBUFFER_DETAIL_INLINE bool edit_quiet() const noexcept {
-            static_assert(static_cast<int>(XGrowPolicy::Explicit) < 2 &&
-                          static_cast<int>(XGrowPolicy::Automatic) < 2 &&
-                          static_cast<int>(XGrowPolicy::Relocating) == 2);
-            return packed_low_word() < 2u && arena_unchecked()->used_end <= buffer_.stay_end();
+            static_assert(static_cast<int>(XGrowPolicy::Relocating) == 3);
+            return packed_low_word() < 3u;
         }
         void pin_open_bare() noexcept {
             XBUFFER_DETAIL_THREAD_ENTER(*this, "an edit(), read() or build() scope");
@@ -5318,14 +6930,14 @@ namespace xbuffer {
         // stays null when no block can be allocated.
         XBUFFER_DETAIL_NOINLINE void make_ctl() noexcept {
             detail::XCtl* made = nullptr;
-            XBUFFER_TRY {
-                made = detail::XCtlPool::acquire();
-            } XBUFFER_CATCH(...) {
-                made = nullptr;
-            }
+            if (split_) made = std::atomic_ref<detail::XCtl*>(split_->block).exchange(nullptr, std::memory_order_acq_rel);
+            if (!made) made = new_block();
             if (!made) return;
             made->core = this;
             made->base = buffer_.data();
+            // The hooks byte sync_hooks() would give it, before a proxy sees it.
+            made->hooks = proxy_hooks();
+            made->settle();
             // Pinned without a block: a bare scope is open on this owner.
             // The block counts it, and the scope closes on it.
             const bool bare_open = packed_.pinned;
@@ -5339,11 +6951,36 @@ namespace xbuffer {
             // compare-and-swap may touch it meanwhile).
             packed_.blocked = 1;
         }
+        static detail::XCtl* new_block() noexcept {
+            XBUFFER_TRY {
+                return detail::XCtlPool::acquire();
+            } XBUFFER_CATCH(...) {
+            }
+            return nullptr;
+        }
         // make_ctl lost to another thread's block: `made` goes back unused.
         XBUFFER_DETAIL_COLD static void lost_ctl_race(detail::XCtl* made) noexcept {
             detail::XCtlPool::release(made);
         }
         void sync_blocked() noexcept { packed_.blocked = ctl_ != nullptr || handoff_ != nullptr; }
+        // The hooks bytes from this owner's state. The block's (proxies): a
+        // transaction saves before writes (its commit touches the write
+        // set), else a touch log records them. The allocator's
+        // (flags_.hooks): both bits.
+        void sync_hooks() noexcept {
+            const unsigned touch = touch_log_ ? detail::XCtl::hook_touch : 0u;
+            flags_.hooks = static_cast<std::uint8_t>(touch | (tx_ ? detail::XCtl::hook_tx : 0u));
+            if (ctl_) {
+                ctl_->hooks = proxy_hooks();
+                ctl_->settle();
+            }
+        }
+        std::uint16_t proxy_hooks() const noexcept {
+            return tx_ ? detail::XCtl::hook_tx : touch_log_ ? detail::XCtl::hook_touch : std::uint16_t{0};
+        }
+        // The allocator's one test: a touch log or a transaction may need
+        // its writes (the checked path tests each).
+        XBUFFER_DETAIL_INLINE bool alloc_hooked() const noexcept { return flags_.hooks != 0; }
         // packed_ as one integer (see Packed). 0 is the default word.
         std::uint64_t packed_bits() const noexcept {
             std::uint64_t bits;
@@ -5369,16 +7006,27 @@ namespace xbuffer {
         void promote_bare_pin() noexcept {
             if (packed_.pinned && !ctl_) [[unlikely]] make_ctl();
         }
+        // The payload has a new address: proxies resolve again.
+        void move_ctl() noexcept {
+            if (!ctl_) return;
+            ctl_->base = buffer_.data();
+            ctl_->version += 2;
+            ctl_->settle();
+        }
         // After ctl_ changed hands: point it at this owner, mirror its pins.
         void adopt_ctl() noexcept {
             if (ctl_) {
                 ctl_->core = this;
                 ctl_->base = buffer_.data();
+                sync_hooks();
             }
+            if (split_) [[unlikely]] name_windows();
             packed_.pinned = ctl_ && ctl_->borrow != 0;
             sync_blocked();
         }
         void retire_ctl() noexcept {
+            if (scope_marks() == 0) [[likely]] return;
+            if (split_) [[unlikely]] drop_split();
             if (!ctl_) return;
             detail::XCtlPool::release(ctl_);
             ctl_ = nullptr;
@@ -5389,16 +7037,21 @@ namespace xbuffer {
         }
         // The content is replaced (reload, reset, clone_into): proxies of it
         // go stale. An open scope keeps its block, which starts a new lineage
-        // in place. Callers test ctl_ || has_deferred_frees(): a bare scope
-        // can hold retired blocks of the old content, which must not be
-        // retired into the new one.
+        // in place. Callers test scope_marks(): a bare scope can have split
+        // the buffer, or hold retired blocks of the old content, which must
+        // not be retired into the new one.
         XBUFFER_DETAIL_NOINLINE void end_lineage() noexcept {
-            quarantine_.clear();
-            packed_.quarantined = 0;
-            if constexpr (detail::pin_quarantine)
-                if (!ctl_) return;
+            if (tx_) [[unlikely]] tx_abandon();
+            if (split_) [[unlikely]] drop_split();
+            if (packed_.quarantined != 0) [[unlikely]] {  // (else nothing is listed: quarantine_block marks it)
+                quarantine_.clear();
+                packed_.quarantined = 0;
+            }
+            if (!ctl_) return;
             ctl_->version += 2;
             ctl_->birth = ctl_->version;
+            // settle(), as neither the version's parity nor the hooks changed.
+            if (ctl_->plain_version != detail::XCtl::no_version) ctl_->plain_version = ctl_->version;
             ctl_->sticky = XErrc::ok;
         }
         // retire_block inside a pin scope: list the block (host memory). If
@@ -5414,17 +7067,28 @@ namespace xbuffer {
             } XBUFFER_CATCH(...) {
                 inband_lose();
             }
-            packed_.quarantined = 1;
+            packed_.quarantined |= scope_blocks;
         }
+        // Packed::quarantined, what a pin scope's close has to do besides
+        // clearing the pin flag: retire the listed blocks (the bit also covers
+        // a block whose listing failed), before that make a split buffer one
+        // piece again, and after it move one that was refused room
+        // (refuse_in_scope), else lay out one that grew (note_growth).
+        // scope_whole, only while the image is read inside the scope: it stays
+        // in one piece (splits()).
+        static constexpr std::uint8_t scope_blocks = 1, scope_split = 2, scope_refused = 4, scope_whole = 8,
+                                      scope_grew = 16;
         void release_quarantine() noexcept {
-            // The flag also covers a block whose listing failed.
-            if constexpr (detail::pin_quarantine) {
-                if (packed_.quarantined) [[unlikely]] release_quarantine_slow();
-            } else {
-                if (!quarantine_.empty()) [[unlikely]] release_quarantine_slow();
-            }
+            if (packed_.quarantined) [[unlikely]] release_quarantine_slow();
         }
         XBUFFER_DETAIL_NOINLINE void release_quarantine_slow() noexcept {
+            const bool grew = (packed_.quarantined & (scope_grew | scope_split)) != 0;
+            if (packed_.quarantined & scope_split) {
+                // (The blocks it listed go with the old layout.)
+                if (lay_out_at_end()) quarantine_.clear();
+                else merge_split();
+            }
+            const bool refused = (packed_.quarantined & scope_refused) != 0;
             auto blocks = std::move(quarantine_);
             quarantine_.clear();
             packed_.quarantined = 0;
@@ -5440,7 +7104,419 @@ namespace xbuffer {
                 blocks.clear();
                 quarantine_.swap(blocks);
             }
+            if (refused) [[unlikely]] make_refused_room();
+            else if (grew) (void)lay_out_at_end();
         }
+        // The end of a pin scope that grew: the content laid out when that
+        // pays (a split buffer's from its parts, into its slot).
+        bool lay_out_at_end() noexcept {
+            if (!layout_pays()) return false;
+            XBUFFER_DETAIL_SCOPE_END(*this, "a scope that laid the content out again");
+            return relayout_for_growth({}) == XErrc::ok;
+        }
+        // The storage gets longer in a pin scope or a transaction, where the
+        // content is not laid out: the end asks whether that pays.
+        // One compare inline (half_free), the rest is rare.
+        void note_growth() noexcept {
+            if (half_free()) [[unlikely]] note_growth_half_free();
+        }
+        XBUFFER_DETAIL_COLD void note_growth_half_free() noexcept {
+            if (!packed_.pinned && !tx_) return;
+            if (tx_) tx_->grew = true;
+            else packed_.quarantined |= scope_grew;
+        }
+        // Whether free blocks are at least half of the used bytes. (Stress
+        // mode, test builds, XBUFFER_STRESS_LAYOUT: whether there are any.)
+        bool half_free() const noexcept {
+            const Split* const split = split_state();
+            const std::uint64_t free = inband_free_bytes(), used = arena()->used_end;
+#if defined(XBUFFER_STRESS_LAYOUT)
+            if (free != 0) return true;
+#endif
+            return free * 2u >= (split ? split->map(static_cast<std::uint32_t>(used)) : used);
+        }
+        // An operation in the open scope needs a payload of `need` bytes, which
+        // the storage cannot reach while plain references may point into it.
+        // The scope's close moves the content to storage that can, as the
+        // operation would have outside the scope, so the next scope finds the
+        // room.
+        XErrc refuse_in_scope(size_type need) noexcept {
+            const std::uint32_t before = packed_.quarantined & scope_refused ? refused_need_ : 0u;
+            refused_need_ = std::max(before, static_cast<std::uint32_t>(need));
+            packed_.quarantined |= scope_refused;
+            return XErrc::borrowed;
+        }
+        XBUFFER_DETAIL_COLD void make_refused_room() noexcept {
+            if (tx_ || refused_need_ <= buffer_.reservation_limit()) return;
+            if (!buffer_.movable() && packed_.growth_policy != XGrowPolicy::Relocating) return;
+            XBUFFER_DETAIL_SCOPE_END(*this, "a scope that was refused room");
+            if (move_keeping_touches(refused_need_)) return;
+#if XBUFFER_NO_EXCEPTIONS
+            (void)detail::take_pending_error();
+#endif
+        }
+
+    protected:
+        // Whether the scope that just closed was refused room and its close
+        // made it (asked once).
+        bool take_refused_room() noexcept {
+            const std::uint32_t need = std::exchange(refused_need_, 0u);
+            return need != 0 && need <= buffer_.reservation_limit();
+        }
+
+    private:
+        // ---- Split buffers -------------------------------------------------
+        // The payload does not move inside a pin scope: plain references may
+        // point into it. A buffer whose slot is full there splits. The slot
+        // keeps what it holds, and later blocks lie in a window, each as far
+        // from the window's payload as it will be from the image's start once
+        // the parts are one piece. The window's payload lies `shift` bytes
+        // past the slot's, so a block at image offset x is at x + shift from
+        // the slot: heads, used_end and the free blocks all count from that one
+        // base, and buffer_'s length is the window's end counted from it. A
+        // larger window follows a full one. The scope's close copies the parts
+        // into one storage (merge_split). Nothing outside a scope sees a split
+        // buffer; what reads the image inside one takes a WholeImage.
+        Split* split_state() const noexcept { return split() ? split_ : nullptr; }
+        XBUFFER_DETAIL_COLD size_type split_size() const noexcept { return size_type(split_->map(arena()->used_end)); }
+
+        // Whether a pin scope of this buffer grows past its storage: a movable
+        // slot, or a window the content stayed in (other storage is a
+        // reservation of the maximum, or chosen not to grow), of a root type
+        // whose heads can be found. Not inside a transaction, whose undo log
+        // names offsets of the slot, nor while the image is read (scope_whole).
+        bool splits() const noexcept {
+            return buffer_.movable() && root_key_ && root_key_->merge && !tx_ &&
+                   packed_.growth_policy != XGrowPolicy::Explicit && !(packed_.quarantined & scope_whole);
+        }
+        // Stress mode (test builds, XBUFFER_STRESS_SPLIT): every pin scope
+        // that takes bytes past the used end splits the buffer.
+#if defined(XBUFFER_STRESS_SPLIT)
+        bool split_due() const noexcept { return packed_.pinned && !split() && splits(); }
+#else
+        static constexpr bool split_due() noexcept { return false; }
+#endif
+
+        // More room inside a pin scope, need > reservation_limit(): the
+        // window's, or a new one. ok; capacity_exceeded; borrowed when there
+        // is no window; what unsplit_refusal says when the buffer cannot
+        // split.
+        XBUFFER_DETAIL_COLD XErrc window_room(size_type need) noexcept {
+            return extend_window(need) ? XErrc::ok : open_window(need - used_end_clamped(), arena()->used_end);
+        }
+
+        // `bytes` more end past what an offset reaches: past every maximum,
+        // but on a split buffer, whose offsets count the gap, maybe only past
+        // the last window there can be (borrowed).
+        XErrc past_reach(size_type bytes) const noexcept {
+            return split() && bytes <= split_state()->home.maximum_capacity - get_size() ? XErrc::borrowed
+                                                                                        : XErrc::capacity_exceeded;
+        }
+
+        // Why storage that does not split has no room for a payload of `need`
+        // bytes: the maximum, the policy or the system (out_of_storage), or
+        // the open scope, outside of which the payload could move.
+        XErrc unsplit_refusal(size_type need) noexcept {
+            if (need > buffer_.maximum_capacity()) return XErrc::capacity_exceeded;
+            if (packed_.growth_policy == XGrowPolicy::Explicit || need <= buffer_.reservation_limit())
+                return XErrc::out_of_storage;
+            // (Reading the image asks for no room: scope_whole.)
+            return packed_.pinned && !(packed_.quarantined & scope_whole) ? refuse_in_scope(need) : XErrc::borrowed;
+        }
+
+        // The split buffer's length becomes at least `required`, inside its
+        // last window. False: not split, the window is too small, or the
+        // system refused.
+        XBUFFER_DETAIL_COLD bool extend_window(size_type required) noexcept {
+            Split* const split = split_state();
+            if (!split || required > buffer_.maximum_capacity()) return false;
+            if (!split->last().reach(required - split->map.parts[split->map.count - 1u].shift)) return false;
+            show_window(*split);
+            return true;
+        }
+        // buffer_'s extent for the last window. (zero_from past the length:
+        // no reload may take a split buffer's tail for the slot's,
+        // settled_zero_tail.)
+        void show_window(Split& split) noexcept {
+            const size_type shift = split.map.parts[split.map.count - 1u].shift;
+            const size_type length = shift + std::min(split.last().accessible(), split.home.maximum_capacity);
+            buffer_.set_extent({length, shift + split.home.maximum_capacity, length + 1u});
+        }
+
+        // Splits the buffer (or, split already, opens a larger window) so that
+        // `bytes` more fit. The last part ends at `at`: the end of the blocks,
+        // or the start of the last one (carry_tail). Answers as window_room.
+        XBUFFER_DETAIL_COLD XErrc open_window(size_type bytes, std::uint32_t at) noexcept {
+            if (!packed_.pinned || !splits()) return unsplit_refusal(used_end_clamped() + bytes);
+            Split* split = split_state();
+            // The block a bare scope needs if the content leaves this object
+            // while split (Split::block).
+            struct Spare {
+                detail::XCtl* block;
+                ~Spare() { if (block) detail::XCtlPool::release(block); }
+            } spare{split || ctl_ ? nullptr : new_block()};
+            if (!split && !ctl_ && !spare.block) return XErrc::out_of_storage;
+            const unsigned n = split ? split->map.count : 0u;
+            const size_type used = split ? split->map(at) : at;
+            const size_type maximum = split ? split->home.maximum_capacity : buffer_.maximum_capacity();
+            if (bytes > maximum - used) return XErrc::capacity_exceeded;
+            if (n == detail::SplitMap::capacity || detail::consume_vm_failure(detail::VmOperation::Reserve))
+                return refuse_in_scope(used + bytes);
+            char* const base = buffer_.data();
+            // After the first the next one holds the maximum, or 64 MiB, then
+            // four times as much: addresses that are not written take no
+            // memory. Smaller ones that hold `bytes` when there is none; the
+            // windows other threads keep idle go back before this gives up.
+            using Window = detail::SplitWindow;
+            using Windows = detail::SplitWindows;
+            constexpr size_type second = size_type(64) << 20;
+            const size_type need = used + bytes;
+            const size_type low = std::max(std::bit_ceil(need + Window::header_bytes), Windows::least);
+            // (Not the maximum and the header: the last 64 bytes are not worth twice the addresses.)
+            const size_type high = std::max(std::bit_ceil(maximum), Windows::least);
+            const char* const after = n ? split->last().payload() : base;
+            const size_type wanted = std::max(low, n == 0 ? Windows::least
+                : std::min(high, std::max(split->last().bytes * 4u, second)));
+            Window window;
+            for (bool reclaimed = false;;) {
+                size_type size = wanted;
+                while (!Windows::take(window, base, after, size, need, MAX_PAYLOAD, size >= high, this) && size != low)
+                    size /= 2u;
+                if (window.region) break;
+                if (reclaimed || !Windows::reclaim()) return refuse_in_scope(need);
+                reclaimed = true;
+            }
+            if (!split) {
+                // From malloc: no new_handler runs.
+                void* const memory = std::malloc(sizeof(Split));
+                if (!memory) {
+                    Windows::give(window, 0, 0, 0);
+                    return XErrc::out_of_storage;
+                }
+                split = ::new (memory) Split;
+                split->block = std::exchange(spare.block, nullptr);
+                split->core = this;
+                split->map.slot_end = at;
+                split->home = buffer_.extent();
+                split_ = split;
+                flags_.spare_watch |= split_on;
+                packed_.quarantined |= scope_split;
+                // A replica that grows by itself no longer holds its sender's
+                // image: no delta applies to it, as after a move.
+                if (follows_delta()) {
+                    if (touch_log_ && touch_log_->epoch == m_epoch) ++touch_log_->epoch;
+                    advance_epoch();
+                }
+                follow_split(&split->map);
+            }
+            // A head in the window finds the owner here. This header has no
+            // block and says there are free ones, so the inline bump and
+            // tail expansion leave the work to the owner.
+            inband_set(window.payload() + inband_bytes_at, 8u);
+            const auto shift = static_cast<std::uint32_t>(window.payload() - base);
+            split->written[n] = split->map(arena()->used_end);
+            split->map.parts[n] = {static_cast<std::uint32_t>(shift + used), shift};
+            split->windows[n] = window;
+            split->map.count = n + 1u;
+            arena()->used_end = static_cast<std::uint32_t>(shift + used);
+            show_window(*split);
+            return XErrc::ok;
+        }
+        // The touch log records image offsets while the buffer is split, also
+        // one made meanwhile. (Its token stays 0, so no delta takes the short
+        // path, which reads the parts as the image.)
+        void follow_split(const detail::SplitMap* map) noexcept {
+            if (!touch_log_) return;
+            touch_log_->split = map;
+            touch_log_->dir_at = detail::DeltaTouchLog::no_dir;
+            touch_log_->token = 0;
+            touch_log_->settle();
+        }
+        // The content has a new owner.
+        XBUFFER_DETAIL_COLD void name_windows() noexcept {
+            Split& split = *split_;
+            split.core = this;
+            for (unsigned k = 0; k < split.map.count; ++k)
+                detail::OwnerMap::owner_word(split.windows[k].payload()) = this;
+        }
+
+        // Storage for a split buffer's `used` bytes that reaches `room`, `want`
+        // the size to aim at under Relocating: the smallest slot that does,
+        // else a reservation of the maximum. The length is `used`, nothing
+        // cleared.
+        bool storage_for(detail::VirtualMemoryStorage& next, size_type used, size_type room, size_type maximum,
+                         size_type want) noexcept {
+            XBUFFER_TRY {
+                if (packed_.growth_policy == XGrowPolicy::Relocating) {
+                    if (!relocating_owner(next, used, maximum, want)) return false;
+                } else if (const auto cls = detail::SlotGeometry::class_for(room); cls != detail::SlotGeometry::classes) {
+                    if (!next.take_slot(cls, maximum, true)) return false;
+                } else {
+                    XBUFFER_VTRY_OR(false, detail::VirtualMemoryStorage::create_v(next, 0, maximum));
+                }
+                std::size_t clean_from = 0;
+                XBUFFER_VTRY_OR(false, next.expose_for_overwrite_v(used, clean_from));
+                return true;
+            } XBUFFER_CATCH(...) {
+            }
+            return false;
+        }
+
+        // The image in one piece at `to`: the parts' bytes, then the heads
+        // and the free blocks' links, which held the parts' distances. The
+        // parts keep theirs. `to` may be the last window's payload (its bytes
+        // are in place, before them only the header of open_window).
+        XBUFFER_DETAIL_NOINLINE void write_whole(const Split& split, char* to, std::uint32_t used) const noexcept {
+            const char* const base = buffer_.data();
+            const detail::SplitMap& map = split.map;
+            std::memcpy(to, base, map.slot_end);
+            for (unsigned k = 0; k < map.count; ++k) {
+                const char* const window = split.windows[k].payload();
+                const size_type from = map.parts[k].from();
+                if (window != to) std::memcpy(to + from, window + from, split.end_of(k, used) - from);
+            }
+            auto* const sm = std::launder(reinterpret_cast<arena_header*>(to));
+            sm->used_end = used;
+            if (map.count == 0) return;  // (open_copy)
+            root_key_->merge(detail::SplitCopy{base, to, map});
+            if (const std::uint32_t dir = inband_word(base + inband_dir_at); dir != 0) {
+                sm->free_dir = map(dir);
+                for (std::uint32_t k = 0, n = inband_word(base + dir); k < n; ++k) {
+                    const std::uint32_t entry = dir + 8u + 8u * k + 4u;
+                    for (std::uint32_t link = map(entry), at = inband_word(base + entry); at != 0;) {
+                        const std::uint32_t next = inband_word(base + at);
+                        inband_set(to + link, map(at));
+                        link = map(at);
+                        at = next;
+                    }
+                }
+            }
+        }
+
+        // A pin scope of a split buffer closes: its content moves into one
+        // storage of its own, the windows go back. Same lineage at a new
+        // address, as replace_storage. When no storage can be had it stays in
+        // the last window, which has room for all of it before its own blocks.
+        XBUFFER_DETAIL_COLD void merge_split() noexcept {
+            // (A read() scope too, where proxies may have written: a borrow made
+            // in it reads the parts.)
+            XBUFFER_DETAIL_SCOPE_END(*this, "a scope that grew past its slot");
+            Split* const split = split_state();
+            const std::uint32_t used = split->map(arena()->used_end);
+            const size_type maximum = split->home.maximum_capacity;
+            for (auto& entry : quarantine_)
+                entry = (std::uint64_t(split->map(static_cast<std::uint32_t>(entry >> 32))) << 32) |
+                        static_cast<std::uint32_t>(entry);
+            buffer_.set_extent(split->home);
+            detail::VirtualMemoryStorage next;
+            if (storage_for(next, used, used, maximum, relocation_target(used))) {
+                write_whole(*split, next.data(), used);
+            } else {
+#if XBUFFER_NO_EXCEPTIONS
+                (void)detail::take_pending_error();
+#endif
+                write_whole(*split, split->last().payload(), used);
+                next.adopt_window(split->last(), used, maximum);
+            }
+            unregister_registry();
+            buffer_.swap(next);
+            forget_reset_dirt();
+            publish_host_owner();
+            follow_split(nullptr);
+            if (touch_log_ && touch_log_->epoch == m_epoch) ++touch_log_->epoch;  // (as move_keeping_touches)
+            advance_epoch();
+            end_split(split, used);
+            move_ctl();
+#if defined(XBUFFER_STRESS_RELOCATE)
+            if (packed_.growth_policy == XGrowPolicy::Relocating) detail::StressGraveyard::bury(std::move(next));
+#endif
+            // `next` (the slot) is released here.
+        }
+        // A split buffer's content is about to be replaced: the slot is as it
+        // was before the split, its blocks' bytes still there, the windows'
+        // gone.
+        XBUFFER_DETAIL_COLD void drop_split() noexcept {
+            Split* const split = split_;
+            if (split->entered) leave_whole();
+            const std::uint32_t used = split->map(arena()->used_end);
+            buffer_.set_extent(split->home);
+            arena()->used_end = split->written[0];
+            follow_split(nullptr);
+            end_split(split, used);
+        }
+        // Gives the windows back (one adopted as storage is no longer there).
+        void end_split(Split* split, size_type used) noexcept {
+            for (unsigned k = split->map.count; k-- != 0;)
+                if (split->windows[k].region)
+                    detail::SplitWindows::give(split->windows[k], sizeof(arena_header), split->map.parts[k].from(),
+                                               k + 1u < split->map.count ? split->written[k + 1u] : used);
+            if (split->block) detail::XCtlPool::release(split->block);
+            if (split->reader) split->reader->split_ = nullptr;
+            split->~Split();
+            std::free(split);
+            split_ = nullptr;
+            flags_.spare_watch &= static_cast<std::uint8_t>(~split_on);
+            packed_.quarantined &= static_cast<std::uint8_t>(~scope_split);
+        }
+
+        // WholeImage: the image in one piece, in storage that reaches `room`
+        // bytes, stands in for the slot. False when there is no storage for it.
+        XBUFFER_DETAIL_COLD bool enter_whole(size_type room = 0) noexcept {
+            Split& split = *split_;
+            const std::uint32_t used = split.map(arena()->used_end);
+            const size_type maximum = split.home.maximum_capacity;
+            split.whole = detail::VirtualMemoryStorage{};
+            room = std::max<size_type>(room, used);
+            if (!storage_for(split.whole, used, room, maximum, room)) {
+#if XBUFFER_NO_EXCEPTIONS
+                (void)detail::take_pending_error();
+#endif
+                return false;
+            }
+            write_whole(split, split.whole.data(), used);
+            split.record = std::move(owner_record_);
+            split.flags = flags_;
+            flags_.spare_watch = 0;
+            packed_.quarantined |= scope_whole;
+            follow_split(nullptr);
+            buffer_.swap(split.whole);
+            publish_host_owner();
+            split.entered = true;
+            return true;
+        }
+        XBUFFER_DETAIL_COLD void leave_whole() noexcept {
+            Split& split = *split_;
+            unregister_registry();
+            buffer_.swap(split.whole);
+            split.entered = false;
+            publish_host_owner();
+            // A host callback may have moved the content or made its block.
+            if (ctl_ && ctl_->base != buffer_.data()) [[unlikely]] move_ctl();
+            owner_record_ = std::move(split.record);
+            flags_.free_table_lost = split.flags.free_table_lost;
+            flags_.spare_watch = split.flags.spare_watch;
+            packed_.quarantined &= static_cast<std::uint8_t>(~scope_whole);
+            follow_split(&split.map);
+        }
+        // A buffer in one piece, for a WholeImage of it: a Split without a
+        // window. False when there is no memory for it.
+        XBUFFER_DETAIL_COLD bool open_copy() noexcept {
+            void* const memory = std::malloc(sizeof(Split));
+            if (!memory) return false;
+            Split* const split = ::new (memory) Split;
+            split->map.slot_end = split->written[0] = arena()->used_end;
+            split->home = buffer_.extent();
+            split->core = this;
+            split_ = split;
+            return true;
+        }
+        XBUFFER_DETAIL_COLD void close_copy() noexcept {
+            Split* const split = split_;
+            if (split->map.count != 0) return;
+            follow_split(nullptr);
+            end_split(split, 0);
+        }
+
 #if defined(XBUFFER_STRESS_RELOCATE)
         void stress_poison_block(void* ptr, std::uint32_t bytes) noexcept {
             const auto base = reinterpret_cast<std::uintptr_t>(buffer_.data());
@@ -5462,25 +7538,120 @@ namespace xbuffer {
         }
 #endif
 
-        XBUFFER_DETAIL_NOINLINE XErrc make_room_slow(size_type need) noexcept {
+        XErrc grow_for_room(size_type target, size_type need) noexcept {
+            return buffer_.grow_to(target) || buffer_.grow_to(need) ? XErrc::ok : XErrc::out_of_storage;
+        }
+        XBUFFER_DETAIL_NOINLINE XErrc make_room_slow(size_type need, bool proxy, bool lays_out) noexcept {
             XBUFFER_DETAIL_THREAD_USE(*this, "growing the buffer");
             XBUFFER_DETAIL_CHANGE(*this, "growing the buffer");
-            if (need > buffer_.maximum_capacity()) return XErrc::capacity_exceeded;
+            if (need > buffer_.maximum_capacity()) [[unlikely]] return XErrc::capacity_exceeded;
+            if (half_free()) [[unlikely]] {
+                if (lays_out && layout_pays()) return XErrc::capacity_exceeded;
+                note_growth_half_free();
+            }
             const size_type limit = buffer_.reservation_limit();
             if (need <= limit) {
-                const size_type target = packed_.growth_policy == XGrowPolicy::Explicit
-                    ? need : extent_target(need, limit);
-                return buffer_.grow_to(target) || buffer_.grow_to(need) ? XErrc::ok : XErrc::out_of_storage;
+                size_type target = need;
+                const bool in_place = packed_.growth_policy == XGrowPolicy::InPlace;
+                if (in_place ? packed_.pinned : packed_.growth_policy != XGrowPolicy::Explicit) {
+                    target = extent_target(need, limit);
+                } else if (proxy && !packed_.pinned) {
+                    // Reuse accessible bytes only. Keep the exact request
+                    // when crossing into another page.
+                    const auto cap = (std::min)(limit, buffer_.accessible_bytes());
+                    const auto current = buffer_.size();
+                    const auto step = !buffer_.is_slot() && need < buffer_.zero_from()
+                        ? next_dirty_step() : (std::min)(current, regrow_step);
+                    target = (std::max)(need, (std::min)(cap, current + step));
+                }
+                return grow_for_room(target, need);
             }
             if (!buffer_.movable() && packed_.growth_policy != XGrowPolicy::Relocating) return XErrc::out_of_storage;
-            if (packed_.pinned) return XErrc::borrowed;
-            return replace_storage(need, true) ? XErrc::ok : XErrc::out_of_storage;
+            if (packed_.pinned) return window_room(need);
+            return move_keeping_touches(need) ? XErrc::ok : XErrc::out_of_storage;
+        }
+        // replace_storage with the used bytes copied, for growth: the content
+        // stays as it was, so a touch log that described it still does and
+        // follows to the new epoch (the next touched_only delta compares only
+        // what was touched, not everything).
+        bool move_keeping_touches(size_type logical) noexcept {
+            const std::uint64_t before = m_epoch;
+            if (!replace_storage(logical, true)) return false;
+            if (touch_log_ && touch_log_->epoch == before) [[unlikely]] touch_log_->epoch = m_epoch;
+            return true;
         }
 
     public:
+        /// Experimental: this buffer's maximum becomes `bytes`, for content
+        /// that has to grow past it (update() reports the bytes it needs).
+        /// Outside pin scopes. Raising it past what storage that does not move
+        /// by itself can reach (a pinned slot, or a VM reservation without
+        /// Relocating) moves the buffer now, to the storage a buffer created
+        /// with the new maximum and this content gets; a movable slot or a
+        /// relocating buffer moves on its next growth. Refused (nothing
+        /// changed): borrowed in a pin scope;
+        /// invalid_argument below the storage's current size (see
+        /// shrink_to_fit, relayout) or past the format limit, or for storage
+        /// from a pool; out_of_storage when the move fails; invalid_state
+        /// inside a transaction (recorded: it rolls back).
+        XStatus set_maximum_capacity(std::size_t bytes) {
+            if (tx_) [[unlikely]] {
+                record_error(XErrc::invalid_state);
+                return XStatus(XError{XErrc::invalid_state, "set_maximum_capacity: a transaction is open (it rolls back)"});
+            }
+            switch (maximum_to(bytes)) {
+            case XErrc::ok:
+                return XStatus();
+            case XErrc::invalid_state:
+                return XStatus(XError{XErrc::invalid_state, "set_maximum_capacity: no storage"});
+            case XErrc::borrowed:
+                return XStatus(XError{XErrc::borrowed, "set_maximum_capacity: inside a pin scope"});
+            case XErrc::invalid_argument:
+                return XStatus(XError{XErrc::invalid_argument,
+                                      "set_maximum_capacity: below the storage's size, past the format limit, "
+                                      "or storage from a pool"});
+            default:
+                return XStatus(XError{XErrc::out_of_storage, "set_maximum_capacity: the move failed; nothing changed"});
+            }
+        }
+
+    protected:
+        // set_maximum_capacity's work: ok, or why not (nothing changed).
+        // Storage that cannot reach the new maximum by itself moves now.
+        XErrc maximum_to(std::size_t bytes) noexcept {
+            if (buffer_.empty()) return XErrc::invalid_state;
+            if (packed_.pinned) return XErrc::borrowed;
+            if (bytes > MAX_PAYLOAD || bytes < buffer_.size() || buffer_.pool().enabled())
+                return XErrc::invalid_argument;
+            const size_type old = buffer_.maximum_capacity();
+            buffer_.set_maximum(bytes);
+            if (bytes > old && !buffer_.movable() && packed_.growth_policy != XGrowPolicy::Relocating &&
+                buffer_.reservation_limit() < bytes && !replace_storage(buffer_.size(), true)) {
+                buffer_.set_maximum(old);
+                return XErrc::out_of_storage;
+            }
+            return XErrc::ok;
+        }
+        // A trusted receiver's destination whose maximum is below `needed`
+        // (what its sender sent): the maximum becomes the larger of `needed`
+        // and twice the current one (at most the format limit). ok, or why
+        // not (nothing changed).
+        XBUFFER_DETAIL_COLD XErrc raise_maximum_for(size_type needed) noexcept {
+            const size_type old = buffer_.maximum_capacity();
+            if (needed <= old) return XErrc::capacity_exceeded;  // not a matter of the maximum
+            if (needed > MAX_PAYLOAD) return XErrc::capacity_exceeded;
+            const size_type doubled = old > MAX_PAYLOAD / 2 ? MAX_PAYLOAD : old * 2;
+            return maximum_to(std::max(needed, doubled));
+        }
+
+    public:
+
+        // Inside a transaction nothing changes and invalid_state is recorded
+        // (it rolls back; its rollback writes the old image into this length).
         void shrink_to_fit() {
             XBUFFER_DETAIL_CHANGE(*this, "shrink_to_fit()");
-            if (buffer_.empty()) return;
+            if (buffer_.empty() || split()) return;
+            if (tx_) [[unlikely]] return record_error(XErrc::invalid_state);
             auto used = used_end_clamped();
             if (used < buffer_.size()) {
                 buffer_.resize_logical(used);
@@ -5490,12 +7661,112 @@ namespace xbuffer {
         const void* get_address() const { return buffer_.data(); }
         char* data() noexcept { return buffer_.data(); }
         const char* data() const noexcept { return buffer_.data(); }
-        std::span<char> get_buffer() noexcept { return {buffer_.data(), buffer_.size()}; }
-        std::span<const char> get_buffer() const noexcept { return {buffer_.data(), buffer_.size()}; }
-        std::string copy_bytes() const {
-            return buffer_.empty() ? std::string{} : std::string(buffer_.data(), buffer_.size());
+        std::span<char> get_buffer() noexcept {
+            const auto bytes = image_bytes();
+            return {const_cast<char*>(bytes.data()), bytes.size()};
         }
-        size_type get_size() const { return buffer_.size(); }
+        std::span<const char> get_buffer() const noexcept { return image_bytes(); }
+        std::string copy_bytes() const {
+            const auto bytes = image_bytes();
+            return bytes.empty() ? std::string{} : std::string(bytes.data(), bytes.size());
+        }
+        size_type get_size() const {
+            if (split()) [[unlikely]] return split_size();
+            return buffer_.size();
+        }
+        struct WireHole;
+        // The image in one piece while this lives, for what reads it whole (a
+        // save, a clone, a delta) inside the scope that split the buffer: a
+        // copy stands in for the slot. Nothing happens to any other buffer, but
+        // see replace_free_blocks_v. False: there is no storage for the copy.
+        class WholeImage {
+        public:
+            explicit WholeImage(const XBufferCore& core) noexcept {
+                if (core.split()) [[unlikely]] enter(const_cast<XBufferCore&>(core));
+            }
+            ~WholeImage() {
+                if (split_) [[unlikely]] leave();
+            }
+            WholeImage(const WholeImage&) = delete;
+            WholeImage& operator=(const WholeImage&) = delete;
+            explicit operator bool() const noexcept { return ok_; }
+            detail::vstatus status() const {
+                if (!ok_) [[unlikely]] XBUFFER_VFAIL(XBadAlloc, XErrc::out_of_storage, detail::arena_failure_message);
+                return detail::vok();
+            }
+            // replace_free_blocks_v for an operation that reads core's image.
+            // The storage of a pin scope that has no room for the directory
+            // gets none while plain references may point into it: the image
+            // goes on in a copy with room (its root lies elsewhere). The
+            // buffer's own free state then stays incomplete.
+            detail::vstatus replace_free_blocks_v(XBufferCore& core, const std::vector<WireHole>& holes, bool* listed) {
+                bool done = core.replace_free_blocks_done(holes);
+                if (!done && core.packed_.pinned && !core.tx_ && core.arena()) {
+                    const std::uint64_t need = core.arena()->used_end + directory_room(holes);
+                    if (need <= core.buffer_.maximum_capacity()) {
+                        ok_ = enter_larger(core, static_cast<size_type>(need));
+                        XBUFFER_VTRY(status());
+                        done = core.buffer_.grow_to(static_cast<size_type>(need)) && core.replace_free_blocks_done(holes);
+                    }
+                }
+                return directory_status_v(done, listed);
+            }
+
+        private:
+            XBUFFER_DETAIL_COLD void enter(XBufferCore& core, size_type room = 0) noexcept {
+                ok_ = core.enter_whole(room);
+                if (!ok_) return;
+                split_ = core.split_;
+                split_->reader = this;
+            }
+            // A copy of the image that reaches `room` bytes, in place of the
+            // pinned storage or of a smaller copy.
+            XBUFFER_DETAIL_COLD bool enter_larger(XBufferCore& core, size_type room) noexcept {
+                if (split_) {
+                    core.leave_whole();
+                    std::exchange(split_, nullptr)->reader = nullptr;
+                } else if (!core.open_copy()) {
+                    return false;
+                }
+                enter(core, room);
+                if (!ok_) core.close_copy();
+                return ok_;
+            }
+            // A host callback may have moved the content; one that replaced
+            // it left no state to leave (end_split).
+            XBUFFER_DETAIL_COLD void leave() noexcept {
+                XBufferCore& core = *split_->core;
+                split_->reader = nullptr;
+                core.leave_whole();
+                split_->whole = detail::VirtualMemoryStorage{};
+                core.close_copy();
+            }
+            friend class XBufferCore;
+            Split* split_ = nullptr;  // null: core's image is read where it lies
+            bool ok_ = true;
+        };
+        // The image's bytes. Inside a scope that split the buffer they are a
+        // copy, valid until the next read of the image or the scope's end;
+        // empty when there is no storage for it.
+        XBUFFER_DETAIL_INLINE std::span<const char> image_bytes() const noexcept {
+            if (split()) [[unlikely]] return whole_bytes();
+            return {buffer_.data(), buffer_.size()};
+        }
+        XBUFFER_DETAIL_COLD std::span<const char> whole_bytes() const noexcept {
+            XBufferCore& self = const_cast<XBufferCore&>(*this);
+            if (!self.enter_whole()) return {};
+            self.leave_whole();
+            const auto& whole = split_state()->whole;
+            return {whole.data(), whole.size()};
+        }
+        // The payload's length counted from data(), and the maximum on the
+        // same scale: on a split buffer they reach its last window's end.
+        size_type raw_size() const noexcept { return buffer_.size(); }
+        // The length of the storage this buffer has outside the scope.
+        size_type home_size() const noexcept {
+            return split() ? split_state()->home.logical_bytes : buffer_.size();
+        }
+        size_type raw_maximum() const noexcept { return buffer_.maximum_capacity(); }
         size_type reserved_capacity() const { return buffer_.capacity(); }
         size_type reserved_bytes() const noexcept { return buffer_.reserved_bytes(); }
         size_type accessible_bytes() const noexcept { return buffer_.accessible_bytes(); }
@@ -5506,6 +7777,10 @@ namespace xbuffer {
             XBUFFER_DETAIL_THREAD_USE(other, "a swap of the buffer");
             XBUFFER_DETAIL_CHANGE(*this, "a swap of the buffer");
             XBUFFER_DETAIL_CHANGE(other, "a swap of the buffer");
+            if (tx_ || other.tx_) [[unlikely]] {
+                tx_abandon();
+                other.tx_abandon();
+            }
             promote_bare_pin();
             other.promote_bare_pin();
             std::swap(ctl_, other.ctl_);
@@ -5517,20 +7792,21 @@ namespace xbuffer {
                 other.set_packed_bits(mine);
             }
             quarantine_.swap(other.quarantine_);
+            std::swap(refused_need_, other.refused_need_);
+            std::swap(split_, other.split_);
             buffer_.swap(other.buffer_);
             // A touch log follows the content (its epoch no longer matches,
-            // so it starts over before its next use).
+            // so it starts over before its next use), and with it the flags:
+            // free state, spare watch, the allocator's hooks, typed access.
             touch_log_.swap(other.touch_log_);
+            std::swap(flags_, other.flags_);
             // After the payloads swapped: each block names its content's base.
             adopt_ctl();
             other.adopt_ctl();
             owner_record_.swap(other.owner_record_);
-            // The free state and the spare watch flag follow the content.
-            std::swap(send_flags_, other.send_flags_);
             publish_host_owner();
             other.publish_host_owner();
             std::swap(root_key_, other.root_key_);
-            std::swap(typed_root_access_allowed_, other.typed_root_access_allowed_);
             advance_epoch();
             other.advance_epoch();
             if (spare_list_ || other.spare_list_) [[unlikely]] swap_spare_lists(other);
@@ -5545,6 +7821,7 @@ namespace xbuffer {
 
         size_type get_free_memory() const {
             if (buffer_.empty()) return 0;
+            if (split()) return inband_free_bytes();
             size_type used = used_end_clamped();
             size_type tail = buffer_.size() > used ? buffer_.size() - used : 0;
             return tail + static_cast<size_type>(inband_free_bytes());
@@ -5601,9 +7878,15 @@ namespace xbuffer {
 
         // A root type's key: one writable static per type (so no linker
         // folds two), whose address names the type. `named`: the type has a
-        // schema name, so the header holds its fingerprint.
+        // schema name, so the header holds its fingerprint. `relayout`: the
+        // type's relayout<T>() for code that knows only the key (a proxy at
+        // the maximum, relayout_for_growth).
         struct RootKey {
             bool named;
+            detail::RelayoutRoot relayout;
+            // Fixes the heads of a split buffer's copy (write_whole). Null for
+            // a type with an undescribed record inside: its buffer cannot split.
+            detail::MergeHeads merge;
         };
         template <typename T>
         static const RootKey* root_key_of() noexcept {
@@ -5611,7 +7894,8 @@ namespace xbuffer {
         }
         template <typename T>
         static const RootKey* root_key_for() noexcept {
-            static RootKey key{has_schema_name_v<T>};
+            // (constinit: a guard would be tested on every root access.)
+            constinit static RootKey key{has_schema_name_v<T>, detail::relayout_of<T>(), detail::merge_of<T>()};
             return &key;
         }
 
@@ -5622,7 +7906,7 @@ namespace xbuffer {
         bool root_is() const noexcept {
             const bool is = root_key_ == root_key_of<T>();
 #if !defined(NDEBUG)
-            if (is && !typed_root_access_allowed_) [[unlikely]] root_key_without_access();
+            if (is && !flags_.typed_root_access_allowed) [[unlikely]] root_key_without_access();
 #endif
             return is;
         }
@@ -5732,7 +8016,7 @@ namespace xbuffer {
             // used_end is 8-aligned (every image's is: see
             // check_reinit_payload), and so is the payload base.
             const std::uint64_t start = sm->used_end;
-            if (start + bytes > buffer_.size()) [[unlikely]] return nullptr;
+            if (start + bytes > buffer_.size() || split_due()) [[unlikely]] return nullptr;
             sm->used_end = static_cast<std::uint32_t>(start + bytes);
             return payload_byte_address(static_cast<size_type>(start));
         }
@@ -5743,31 +8027,69 @@ namespace xbuffer {
             auto* const sm = std::launder(reinterpret_cast<arena_header*>(data));
             if (inband_word(data + inband_bytes_at) != 0) return nullptr;
             const std::uint64_t start = sm->used_end;
-            if (start + bytes > buffer_.size()) [[unlikely]] return nullptr;
+            if (start + bytes > buffer_.size() || split_due()) [[unlikely]] return nullptr;
             sm->used_end = static_cast<std::uint32_t>(start + bytes);
             return data + start;
         }
 
-        bool try_expand_block(void* ptr, std::uint32_t old_bytes, std::uint32_t new_bytes) {
+        // The last block, which has no room to grow where it lies in a pin
+        // scope, goes on in a new window: at the image offset it has, so the
+        // image is as if it had grown in place (left behind it would count
+        // toward the maximum). A copy: the old bytes stay readable, in no part
+        // any more. `head` is the distance of the container that holds it.
+        // Not for a block with heads in it, whose copy would hold them twice.
+        // The window has room for `new_bytes`. Null: none, nothing changed.
+        XBUFFER_DETAIL_COLD char* carry_tail(const void* block, std::uint32_t old_bytes,
+                                                                     std::uint32_t new_bytes,
+                                                                     std::int32_t& head) noexcept {
+            const auto at = static_cast<std::uint32_t>(static_cast<const char*>(block) - buffer_.data());
+            if (open_window(new_bytes, at) != XErrc::ok) return nullptr;
+            char* const to = buffer_.data() + arena()->used_end;
+            std::memcpy(to, block, old_bytes);
+            arena()->used_end += old_bytes;
+            head = static_cast<std::int32_t>(to - reinterpret_cast<const char*>(&head));
+            return to;
+        }
+        // Whether `bytes` more at the end of the blocks leave the storage of
+        // the open pin scope (its slot, or its last window) for a new window.
+        XBUFFER_DETAIL_COLD bool leaves_scope_storage(size_type bytes) noexcept {
+            if (!packed_.pinned || !splits()) return false;
+            const size_type need = used_end_clamped() + bytes;
+            return split_due() || (need > buffer_.size() && need > buffer_.reservation_limit() && !extend_window(need));
+        }
+        // Whether [block, block + bytes) is the last block.
+        bool ends_blocks(const void* block, std::uint32_t bytes) const noexcept {
+            return static_cast<std::uint64_t>(static_cast<const char*>(block) - buffer_.data()) + bytes == arena()->used_end;
+        }
+
+        // The last block grown: where it lies, or, when a pin scope's storage
+        // ends there and `head` is given, in a new window (carry_tail). Null:
+        // another block, or no room.
+        XBUFFER_DETAIL_INLINE void* try_expand_block(void* ptr, std::uint32_t old_bytes, std::uint32_t new_bytes,
+                                                     std::int32_t* head = nullptr) {
             XBUFFER_DETAIL_THREAD_USE(*this, "an allocation (a container or string that grows)");
             XBUFFER_DETAIL_CHANGE(*this, "an allocation (a container or string that grows)");
             if (!ptr || buffer_.empty() || old_bytes == 0 || new_bytes == 0 ||
-                ((old_bytes | new_bytes) & 7u) != 0 || new_bytes > MAX_PAYLOAD) return false;
+                ((old_bytes | new_bytes) & 7u) != 0 || new_bytes > MAX_PAYLOAD) return nullptr;
             const auto base = reinterpret_cast<std::uintptr_t>(buffer_.data());
             const auto address = reinterpret_cast<std::uintptr_t>(ptr);
-            if (address < base || address - base >= buffer_.size()) return false;
+            if (address < base || address - base >= buffer_.size()) return nullptr;
             const auto offset = static_cast<size_type>(address - base);
-            if (std::uint64_t(offset) + old_bytes != arena()->used_end) return false;
-            if (new_bytes <= old_bytes) return true;
+            if (std::uint64_t(offset) + old_bytes != arena()->used_end) return nullptr;
+            if (new_bytes <= old_bytes) return ptr;
 #if defined(XBUFFER_STRESS_RELOCATE)
             // Stress mode: a Relocating buffer's container always regrows
             // into a fresh block (the old one poisoned), as std::vector
             // would.
-            if (packed_.growth_policy == XGrowPolicy::Relocating) return false;
+            if (packed_.growth_policy == XGrowPolicy::Relocating) return nullptr;
 #endif
-            if (new_bytes > MAX_PAYLOAD - offset || !ensure_allocation_extent(offset + new_bytes)) return false;
-            arena()->used_end = static_cast<std::uint32_t>(offset + new_bytes);
-            return true;
+            if (split_due() || new_bytes > MAX_PAYLOAD - offset || !ensure_allocation_extent(offset + new_bytes)) [[unlikely]] {
+                if (!head || !packed_.pinned) return nullptr;
+                ptr = carry_tail(ptr, old_bytes, new_bytes, *head);
+                if (!ptr) return nullptr;
+            }
+            arena()->used_end += new_bytes - old_bytes;
+            return ptr;
         }
 
         // ptr/bytes is exactly one live block, or a run of adjacent live
@@ -5806,7 +8128,7 @@ namespace xbuffer {
         // entries, else at the payload's end). A full directory drops its empty entries when at most half hold a
         // block, else moves to twice the entries. Placement: exact size, smallest larger block (split), end of
         // the payload. No host allocation, storage grows in place only: a block that cannot be recorded is
-        // lost and the free state marked incomplete (send_flags_.free_table_lost).
+        // lost and the free state marked incomplete (flags_.free_table_lost).
         static constexpr std::size_t inband_dir_at = 32;
         static constexpr std::size_t inband_bytes_at = 36;
         static constexpr std::uint32_t inband_end = 0xFFFFFFFFu;  // an unused entry's size
@@ -5873,10 +8195,13 @@ namespace xbuffer {
             if (const std::uint32_t dir = inband_word(base + inband_dir_at); dir != 0) {
                 std::uint32_t* const e = inband_find(reinterpret_cast<std::uint32_t*>(base + dir), bytes);
                 if (const std::uint32_t offset = e[1]; e[0] == bytes && offset != 0) [[likely]] {
-                    e[1] = inband_word(base + offset);
-                    inband_set(base + offset, 0);
-                    inband_set(base + inband_bytes_at, inband_word(base + inband_bytes_at) - bytes);
-                    if (touch_log_) [[unlikely]] inband_log(offset, 4u);
+                    if (alloc_hooked()) [[unlikely]] {
+                        if (tx_) [[unlikely]] return inband_take_exact_tx(e, offset, bytes);
+                        inband_take_head(base, e, offset, bytes);
+                        if (touch_log_) inband_log(offset, 4u);
+                        return base + offset;
+                    }
+                    inband_take_head(base, e, offset, bytes);
                     return base + offset;
                 }
                 // The first larger size whose stack holds a block: split.
@@ -5888,29 +8213,77 @@ namespace xbuffer {
             auto* const sm = std::launder(reinterpret_cast<arena_header*>(base));
             const std::uint64_t start = sm->used_end;
             if (((reinterpret_cast<std::uintptr_t>(base) + start) & 7u) == 0 &&
-                start + bytes <= buffer_.size()) [[likely]] {
+                start + bytes <= buffer_.size() && !split_due()) [[likely]] {
                 sm->used_end = static_cast<std::uint32_t>(start + bytes);
                 return base + start;
             }
             return nullptr;
         }
 
+        // The head `offset` of entry e (`bytes` each) taken.
+        XBUFFER_DETAIL_INLINE static void inband_take_head(char* base, std::uint32_t* e, std::uint32_t offset,
+                                                           std::uint32_t bytes) noexcept {
+            e[1] = inband_word(base + offset);
+            inband_set(base + offset, 0);
+            inband_set(base + inband_bytes_at, inband_word(base + inband_bytes_at) - bytes);
+        }
+        // inband_allocate_small's exact take in a transaction, which saves
+        // first (a tail call, so the inline path keeps no value across it;
+        // a touch log records the write set at commit).
+        XBUFFER_DETAIL_NOINLINE void* inband_take_exact_tx(std::uint32_t* e, std::uint32_t offset,
+                                                           std::uint32_t bytes) noexcept {
+            char* const base = buffer_.data();
+            tx_->save_free(base, offset, bytes);
+            inband_take_head(base, e, offset, bytes);
+            return base + offset;
+        }
+
         // The head of entry e (a size of at least `bytes` whose stack holds
-        // a block): taken, its tail beyond `bytes` freed again.
+        // a block): taken, its tail beyond `bytes` freed again. One test of
+        // the hooks; the path without them tests nothing else.
         XBUFFER_DETAIL_NOINLINE void* inband_split(std::uint32_t* e, std::uint32_t bytes) noexcept {
+            if (alloc_hooked()) [[unlikely]] return inband_split_hooked(e, bytes);
+            return inband_split_as<false>(e, bytes);
+        }
+        // (A touch log alone needs no saved registers here: the
+        // transaction's saves are a call of their own.)
+        XBUFFER_DETAIL_NOINLINE void* inband_split_hooked(std::uint32_t* e, std::uint32_t bytes) noexcept {
+            if (tx_) [[unlikely]] return inband_split_tx(e, bytes);
+            return inband_split_as<true>(e, bytes);
+        }
+        XBUFFER_DETAIL_NOINLINE void* inband_split_tx(std::uint32_t* e, std::uint32_t bytes) noexcept {
+            return inband_split_as<true>(e, bytes);
+        }
+        template <bool Hooked>
+        XBUFFER_DETAIL_INLINE void* inband_split_as(std::uint32_t* e, std::uint32_t bytes) noexcept {
             char* const base = buffer_.data();
             const std::uint32_t offset = e[1], found = e[0];
+            // (A transaction saves the part taken and the tail's header; the
+            // rest of the tail stays zero.)
+            if constexpr (Hooked)
+                if (tx_) tx_save_free(offset, found > bytes ? bytes + 8u : found);
             e[1] = inband_word(base + offset);
             inband_set(base + offset, 0);
             inband_set(base + inband_bytes_at, inband_word(base + inband_bytes_at) - found);
-            if (touch_log_) [[unlikely]] inband_log(offset, 4u);
+            if constexpr (Hooked)
+                if (touch_log_) inband_log(offset, 4u);
             // The tail becomes a free block: clear its header first (a
             // wire load writes only each block's own).
             if (found > bytes) {
                 std::memset(base + offset + bytes, 0, 8);
-                inband_push_zeroed(offset + bytes, found - bytes, 8u);
+                inband_push_zeroed<Hooked>(offset + bytes, found - bytes, 8u);
             }
             return base + offset;
+        }
+
+        // Whether a free block takes a request of `bytes` (alignment <= 8).
+        bool holds_free_block(std::uint32_t bytes) const noexcept {
+            const char* const base = buffer_.data();
+            const std::uint32_t dir = inband_word(base + inband_dir_at);
+            if (dir == 0) return false;
+            const std::uint32_t* e = inband_find(reinterpret_cast<std::uint32_t*>(const_cast<char*>(base) + dir), bytes);
+            while (e[1] == 0 && e[0] != inband_end) e += 2;
+            return e[1] != 0;
         }
 
         // A block of the allocate_block_general request from the directory,
@@ -5924,25 +8297,31 @@ namespace xbuffer {
             return e[1] == 0 ? nullptr : inband_split(e, bytes);
         }
 
-        // Whether inband_take(bytes) finds a block.
-        bool inband_holds(std::uint32_t bytes) noexcept {
-            char* const base = buffer_.data();
-            const std::uint32_t dir = inband_word(base + inband_dir_at);
-            if (dir == 0) return false;
-            const std::uint32_t* e = inband_find(reinterpret_cast<std::uint32_t*>(base + dir), bytes);
-            while (e[1] == 0 && e[0] != inband_end) e += 2;
-            return e[1] != 0;
-        }
-
         // In-band retire_block of a small block in range: cleared (M3),
         // pushed on its size's stack; a new size takes inband_add_class.
+        // One test of the hooks on the path without them; a touch log
+        // records inline, as the take above.
         XBUFFER_DETAIL_INLINE void inband_retire_small(void* ptr, std::uint32_t bytes, std::uint32_t offset) noexcept {
+            if (alloc_hooked()) [[unlikely]] {
+                if (tx_) [[unlikely]] return inband_retire_small_tx(ptr, bytes, offset);
+                zero_retired(ptr, bytes);
+                return inband_push_zeroed<true>(offset, bytes, bytes);
+            }
             zero_retired(ptr, bytes);
-            inband_push_zeroed(offset, bytes, bytes);
+            inband_push_zeroed<false>(offset, bytes, bytes);
+        }
+        // In a transaction, which saves first (a tail call, as above).
+        XBUFFER_DETAIL_NOINLINE void inband_retire_small_tx(void* ptr, std::uint32_t bytes,
+                                                            std::uint32_t offset) noexcept {
+            tx_->save_free(buffer_.data(), offset, bytes);
+            zero_retired(ptr, bytes);
+            inband_push_zeroed<true>(offset, bytes, bytes);
         }
 
         // Records a free block whose bytes are all zero; its first `changed`
-        // bytes were just written (a touch log records them).
+        // bytes were just written (a touch log records them). Hooked false:
+        // the caller found no hooks (alloc_hooked()).
+        template <bool Hooked = true>
         XBUFFER_DETAIL_INLINE void inband_push_zeroed(std::uint32_t offset, std::uint32_t bytes,
                                                       std::uint32_t changed) noexcept {
             char* const base = buffer_.data();
@@ -5952,15 +8331,17 @@ namespace xbuffer {
                     inband_set(base + offset, e[1]);
                     e[1] = offset;
                     inband_set(base + inband_bytes_at, inband_word(base + inband_bytes_at) + bytes);
-                    if (touch_log_) [[unlikely]] inband_log(offset, changed);
+                    if constexpr (Hooked)
+                        if (touch_log_) [[unlikely]] inband_log(offset, changed);
                     return;
                 }
             }
-            inband_add_class(offset, bytes, changed);
+            inband_add_class<Hooked>(offset, bytes, changed);
         }
 
         // inband_push_zeroed for a size the directory has no entry for (or
         // with no directory yet).
+        template <bool Hooked>
         XBUFFER_DETAIL_NOINLINE void inband_add_class(std::uint32_t offset, std::uint32_t bytes,
                                                       std::uint32_t changed) noexcept {
             // Whatever happens below, the block's changed bytes and the
@@ -5969,7 +8350,8 @@ namespace xbuffer {
                 XBufferCore* core;
                 std::uint32_t offset, changed;
                 ~Log() {
-                    if (core->touch_log_) [[unlikely]] core->inband_log(offset, changed);
+                    if constexpr (Hooked)
+                        if (core->touch_log_) [[unlikely]] core->inband_log(offset, changed);
                 }
             } const log{this, offset, changed};
             char* const base = buffer_.data();
@@ -5982,6 +8364,9 @@ namespace xbuffer {
                     cap = (std::min)((bytes - 8u) / 8u, inband_hosted_cap_max);
                     bytes -= inband_dir_bytes(cap);
                     dir = offset + bytes;
+                    // (A transaction saved only the head of a split's tail.)
+                    if constexpr (Hooked)
+                        if (tx_) [[unlikely]] tx_->save(base, dir, inband_dir_bytes(cap));
                 } else {
                     cap = inband_first_cap;
                     dir = inband_bump(inband_dir_bytes(cap));
@@ -6014,6 +8399,8 @@ namespace xbuffer {
                         // The block's end holds the new directory.
                         bytes -= size;
                         at = offset + bytes;
+                        if constexpr (Hooked)
+                            if (tx_) [[unlikely]] tx_->save(base, at, size);
                     } else {
                         at = inband_bump(size);
                         if (at == 0) return inband_lose();
@@ -6025,7 +8412,7 @@ namespace xbuffer {
                     // The old directory's block becomes free.
                     const std::uint32_t old_bytes = inband_dir_bytes(cap);
                     for (std::uint32_t k = 0; k < old_bytes / 4u; ++k) d[k] = 0;
-                    inband_push_zeroed(dir, old_bytes, old_bytes);
+                    inband_push_zeroed<Hooked>(dir, old_bytes, old_bytes);
                     d = nd;
                     if (bytes == 0) return;
                 }
@@ -6053,6 +8440,7 @@ namespace xbuffer {
         // from touch marks (header words and directory once per period,
         // again after the directory moved).
         XBUFFER_DETAIL_NOINLINE void inband_log(std::uint32_t at, std::uint32_t bytes) noexcept {
+            if (tx_) return;  // a transaction's commit touches its write set
             detail::DeltaTouchLog& log = *touch_log_;
             const char* const base = buffer_.data();
             const std::uint32_t dir = inband_word(base + inband_dir_at);
@@ -6061,7 +8449,7 @@ namespace xbuffer {
                 if (dir != 0) log.add(dir, inband_dir_bytes(inband_word(base + dir + 4u)));
                 log.dir_at = dir;
             }
-            if (bytes != 0) log.add(at, bytes);
+            if (bytes != 0) log.add<true>(at, bytes);
         }
         // The free state was rewritten as a whole: a touch log no longer
         // says what changed.
@@ -6071,26 +8459,34 @@ namespace xbuffer {
 
         // `bytes` at the end of the payload (a directory, fully written by
         // its writer). Retirements run inside container operations that hold
-        // payload pointers, so this grows in place only, as the policy
-        // allows. 0 when they do not fit.
+        // payload pointers, so this grows in place only (in a pin scope into
+        // a window too), as the policy allows. 0 when they do not fit.
         std::uint32_t inband_bump(std::uint32_t bytes) noexcept {
             auto* const sm = arena();
-            const std::uint64_t start = sm->used_end;
+            std::uint64_t start = sm->used_end;
             if ((start & 7u) != 0) return 0;
             if (start + bytes > buffer_.size()) {
                 if (start + bytes > MAX_PAYLOAD || packed_.growth_policy == XGrowPolicy::Explicit) return 0;
+                const auto end = static_cast<size_type>(start + bytes);
                 const size_type maximum = buffer_.reservation_limit();
-                if (start + bytes > maximum ||
-                    !buffer_.grow_to(extent_target(static_cast<size_type>(start + bytes), maximum)))
+                if (end > maximum) {
+                    if (!packed_.pinned || window_room(end) != XErrc::ok) return 0;
+                    start = sm->used_end;
+                } else if (!buffer_.grow_to(extent_target(end, maximum))) {
                     return 0;
+                }
             }
             sm->used_end = static_cast<std::uint32_t>(start + bytes);
             return static_cast<std::uint32_t>(start);
         }
 
         // A free block could not be recorded: save_verified recomputes the
-        // free blocks from the live graph (inband_rebuild).
-        void inband_lose() noexcept { send_flags_.free_table_lost = true; }
+        // free blocks from the live graph (inband_rebuild). So does a delta
+        // past its short path, which checks only the touch log's token.
+        void inband_lose() noexcept {
+            flags_.free_table_lost = true;
+            if (touch_log_) touch_log_->token = 0;
+        }
 
         std::uint32_t inband_dir() const noexcept {
             const auto* sm = arena();
@@ -6141,7 +8537,7 @@ namespace xbuffer {
             if (count == 0) {
                 inband_set(base + inband_dir_at, 0);
                 inband_set(base + inband_bytes_at, 0);
-                send_flags_.free_table_lost = false;
+                flags_.free_table_lost = false;
                 return inband_adopted::kept;
             }
             std::size_t dir = count;
@@ -6219,7 +8615,7 @@ namespace xbuffer {
             inband_set(base + inband_dir_at, directory.offset);
             inband_set(base + inband_bytes_at, static_cast<std::uint32_t>(total));
             inband_log_lost();
-            send_flags_.free_table_lost = false;
+            flags_.free_table_lost = false;
             return inband_adopted::kept;
         }
 
@@ -6239,7 +8635,7 @@ namespace xbuffer {
             inband_set(base + inband_dir_at, 0);
             inband_set(base + inband_bytes_at, 0);
             inband_log_lost();
-            send_flags_.free_table_lost = false;
+            flags_.free_table_lost = false;
             if (count == 0) return true;
             // The distinct sizes, counted up to 32 (more grow the directory).
             std::uint32_t seen[32], sizes = 0;
@@ -6278,12 +8674,20 @@ namespace xbuffer {
                 const WireHole hole = entry(i);
                 inband_push_zeroed(static_cast<std::uint32_t>(hole.offset), static_cast<std::uint32_t>(hole.bytes), 0u);
             }
-            return !send_flags_.free_table_lost;
+            return !flags_.free_table_lost;
         }
 
         // False after a lost free block or an unverified load, until a
         // verified load or save_verified recomputes the free blocks.
-        bool free_table_complete() const noexcept { return !send_flags_.free_table_lost; }
+        bool free_table_complete() const noexcept { return !flags_.free_table_lost; }
+        // split() || !free_table_complete(), in one test.
+        bool split_or_table_lost() const noexcept {
+            constexpr auto either = std::bit_cast<std::uint32_t>(Flags{true, split_on, 0, false});
+            return (std::bit_cast<std::uint32_t>(flags_) & either) != 0;
+        }
+        // Incomplete inside a pin scope: what reads the image completes it
+        // first (VerifiedPathsAccess::complete_in_scope_v).
+        bool incomplete_in_scope() const noexcept { return flags_.free_table_lost && packed_.pinned; }
 
         // ---- Spare capacity watch (host only, never on the wire) ---------
         // Spare capacity lies inside live blocks, uncounted by the header's
@@ -6298,9 +8702,13 @@ namespace xbuffer {
         // only steers the choice: both wires are exact.
         static constexpr std::uint32_t spare_watch_min_bytes = 1024;
         static constexpr std::uint32_t spare_watch_slots = 8;
-        bool spare_watched() const noexcept { return send_flags_.spare_watch; }
+        bool spare_watched() const noexcept { return (flags_.spare_watch & spare_on) != 0; }
         // A complete free state and no watched head: one load and compare.
-        bool send_flags_clear() const noexcept { return std::bit_cast<std::uint16_t>(send_flags_) == 0; }
+        bool send_flags_clear() const noexcept {
+            std::uint16_t flags;
+            std::memcpy(&flags, &flags_, sizeof(flags));
+            return flags == 0;
+        }
         // A shrink crossed a quarter (the containers' only call): registers
         // the head with the owner of its payload. Cold.
         XBUFFER_DETAIL_COLD static void note_spare_head(const void* head, std::uint32_t elem_bytes) noexcept {
@@ -6328,7 +8736,7 @@ namespace xbuffer {
                 }
             }
             list->count = keep;
-            if (keep == 0) send_flags_.spare_watch = false;
+            if (keep == 0) unwatch_spare();
             return total < used ? total : used;
         }
         // Spare of listed heads at offset `outside_from` or later, as last
@@ -6391,27 +8799,45 @@ namespace xbuffer {
         template <typename Fn>
         void for_each_free_block_at_least(std::uint32_t min_bytes, Fn&& fn) const { inband_for_each(fn, min_bytes); }
 
+        static constexpr const char* no_directory_room_message =
+            "XBufferCore: no room for the free directory (relayout() makes room)";
+
         // Replaces the free state with an exact recomputation (after an
         // unverified load or a lost block). A directory holding exactly these
         // blocks is kept, each block cleared past its link; else all are
         // recorded anew.
         void replace_free_blocks(const std::vector<WireHole>& holes) {
             if (!replace_free_blocks_done(holes)) [[unlikely]]
-                XBUFFER_THROW(XException(XErrc::capacity_exceeded, "XBufferCore: no room for the free directory"));
+                XBUFFER_THROW(XException(XErrc::capacity_exceeded, no_directory_room_message));
         }
         // replace_free_blocks for the paths that return their failure (the
-        // try_* entries, without exceptions too).
-        detail::vstatus replace_free_blocks_v(const std::vector<WireHole>& holes) {
-            if (!replace_free_blocks_done(holes)) [[unlikely]]
-                XBUFFER_VFAIL(XException, XErrc::capacity_exceeded, "XBufferCore: no room for the free directory");
-            return detail::vok();
+        // try_* entries, without exceptions too). With `listed` there is no
+        // failure: it tells whether the directory found room (a buffer at its
+        // maximum whose only free blocks are too small has none).
+        detail::vstatus replace_free_blocks_v(const std::vector<WireHole>& holes, bool* listed = nullptr) {
+            return directory_status_v(replace_free_blocks_done(holes), listed);
         }
 
     private:
+        static detail::vstatus directory_status_v(bool done, bool* listed) {
+            if (listed) *listed = done;
+            else if (!done) [[unlikely]]
+                XBUFFER_VFAIL(XException, XErrc::capacity_exceeded, no_directory_room_message);
+            return detail::vok();
+        }
         // The replacement; false when the free state is still incomplete
         // (no room for the directory).
         XBUFFER_DETAIL_INLINE bool replace_free_blocks_done(const std::vector<WireHole>& holes) noexcept {
+            // Inside a transaction the replacement writes the image without
+            // hooks: the whole image is saved first (rare: only a lost free
+            // table is replaced). Without room for that copy the table stays
+            // lost.
+            if (tx_ && !tx_image()) [[unlikely]] return false;
             const std::uint32_t used = arena() ? arena()->used_end : 0u;
+            // The caller goes on to read the image: in a pin scope a directory
+            // without room does not split the buffer.
+            const std::uint8_t marks = packed_.quarantined;
+            if (packed_.pinned) packed_.quarantined |= scope_whole;
             const auto adopted = arena() ? inband_adopt_table(holes.data(), holes.size(), true)
                                          : inband_adopted::rejected;
             if (adopted == inband_adopted::kept) {
@@ -6424,9 +8850,10 @@ namespace xbuffer {
             }
             // Recorded anew (rebuilt or rejected) without room for the
             // directory: room, then once more.
-            if (adopted != inband_adopted::kept && arena() && send_flags_.free_table_lost) [[unlikely]]
+            if (adopted != inband_adopted::kept && arena() && flags_.free_table_lost) [[unlikely]]
                 rebuild_with_room(holes, used);
-            return arena() && !send_flags_.free_table_lost;
+            if (!(marks & scope_whole)) packed_.quarantined &= static_cast<std::uint8_t>(~scope_whole);
+            return arena() && !flags_.free_table_lost;
         }
 
         // inband_rebuild found no room for a directory: no hole holds one
@@ -6446,9 +8873,18 @@ namespace xbuffer {
                 std::memset(buffer_.data() + used, 0, sm->used_end - used);
                 sm->used_end = used;
             }
-            // The directory needs an entry per hole size and two spare. Each
-            // directory past the used bytes is at most the last one, and they
-            // double: twice a directory of twice those entries bounds them.
+            const std::uint64_t room = directory_room(holes);
+            // (A pin scope's storage gets none past its end: the caller goes on
+            // with a copy, WholeImage::replace_free_blocks_v.)
+            if (packed_.pinned && sm->used_end + room > buffer_.reservation_limit()) return;
+            if (room > MAX_PAYLOAD || make_room(static_cast<size_type>(room)) != XErrc::ok) return;
+            (void)inband_rebuild(holes.data(), holes.size());
+        }
+        // The bytes past the used ones that hold every directory inband_rebuild
+        // may place there. A directory needs an entry per hole size and two
+        // spare; each is at most the last one, and they double: twice a
+        // directory of twice those entries bounds them.
+        static std::uint64_t directory_room(const std::vector<WireHole>& holes) noexcept {
             std::uint32_t seen[64], sizes = 0;
             for (const WireHole& hole : holes) {
                 std::uint32_t k = 0;
@@ -6460,9 +8896,7 @@ namespace xbuffer {
                 }
                 seen[sizes++] = static_cast<std::uint32_t>(hole.bytes);
             }
-            const std::uint64_t room = 2u * std::uint64_t(inband_dir_bytes(2u * (sizes + 2u)));
-            if (room > MAX_PAYLOAD || make_room(static_cast<size_type>(room)) != XErrc::ok) return;
-            (void)inband_rebuild(holes.data(), holes.size());
+            return 2u * std::uint64_t(inband_dir_bytes(2u * (sizes + 2u)));
         }
 
     private:
@@ -6490,13 +8924,16 @@ namespace xbuffer {
             // (Linux, XBUFFER_RETIRE_DISCARD_BYTES): a long-lived buffer's
             // outgrown vector block would otherwise keep dirty pages resident.
             const std::size_t cleared = std::min<std::size_t>(bytes, buffer_.size() - offset);
+            const bool hooked = alloc_hooked();
+            if (hooked && tx_) [[unlikely]] tx_save_free(offset, cleared);
             if (!detail::discard_retired_pages(ptr, cleared)) std::memset(ptr, 0, cleared);
             // A block that ends past the payload is not a block of it.
             if ((bytes & 7u) != 0 || cleared != bytes) {
                 if (touch_log_) [[unlikely]] inband_log(offset, static_cast<std::uint32_t>(cleared));
                 return;
             }
-            inband_push_zeroed(offset, bytes, bytes);
+            if (hooked) [[unlikely]] return inband_push_zeroed<true>(offset, bytes, bytes);
+            inband_push_zeroed<false>(offset, bytes, bytes);
         }
 
         // M3 zeroing of a retired block: 8..64 bytes (most blocks) use two
@@ -6516,26 +8953,44 @@ namespace xbuffer {
         // A free block whose bytes may hold anything (alignment padding):
         // cleared, then recorded.
         void push_free_block(std::uint32_t offset, std::uint32_t bytes) noexcept {
+            if (tx_) [[unlikely]] tx_save_free(offset, bytes);
             std::memset(buffer_.data() + offset, 0, bytes);
             inband_push_zeroed(offset, bytes, bytes);
         }
 
+        [[noreturn]] XBUFFER_DETAIL_COLD static void throw_no_room(XErrc code) {
+            if (code == XErrc::capacity_exceeded) detail::throw_capacity_exceeded();
+            XBUFFER_THROW(XBadAlloc(code, detail::failure_advice(code)));
+        }
+
         void* bump_block(std::uint32_t bytes, std::size_t alignment, bool allow_growth) {
             auto* sm = arena();
+            if (allow_growth && split_due()) (void)open_window(bytes + alignment, arena()->used_end);
             const size_type current_end = used_end_clamped();
-            // Align the address (the base is page aligned on VM, 64-byte on
-            // a slot); for alignment <= 8 that is the offset.
-            const auto base = reinterpret_cast<std::uintptr_t>(buffer_.data());
-            const auto limit = (std::numeric_limits<std::uintptr_t>::max)();
-            const auto align = std::max<std::size_t>(alignment, 8u);
-            if (current_end > limit - base || align - 1u > limit - base - current_end) XBUFFER_THROW(XBadAlloc());
-            const size_type start = align_up(base + current_end, align) - base;
-            if (start > MAX_PAYLOAD || bytes > MAX_PAYLOAD - start) detail::throw_capacity_exceeded();
-            if (!ensure_allocation_extent(start + bytes, allow_growth)) [[unlikely]] {
+            // Align the address. The base is page aligned on VM, 64-byte on a
+            // slot: for alignment <= 8 that is the offset, which cannot
+            // overflow (current_end <= MAX_PAYLOAD).
+            size_type start = align_up(current_end, 8u);
+            if (alignment > 8u) [[unlikely]] {
+                const auto base = reinterpret_cast<std::uintptr_t>(buffer_.data());
+                const auto limit = (std::numeric_limits<std::uintptr_t>::max)();
+                if (current_end > limit - base || alignment - 1u > limit - base - current_end)
+                    XBUFFER_THROW(XBadAlloc());
+                start = align_up(base + current_end, alignment) - base;
+            }
+            if (start > MAX_PAYLOAD || bytes > MAX_PAYLOAD - start) throw_no_room(past_reach(start + bytes - current_end));
+            if (!extend_allocation(start + bytes, allow_growth)) [[unlikely]] {
+                // A pin scope goes on in a window (open_window). Its payload
+                // is aligned as the slot's.
+                if (allow_growth && packed_.pinned) {
+                    const XErrc room = open_window(start + bytes - current_end, sm->used_end);
+                    if (room == XErrc::ok) return bump_block(bytes, alignment, allow_growth);
+                    throw_no_room(room);
+                }
                 // Past the maximum: capacity_exceeded, as reserve_in_place answers;
                 // otherwise the policy or the OS refused the storage.
                 if (!buffer_.empty() && start + bytes > buffer_.maximum_capacity()) detail::throw_capacity_exceeded();
-                XBUFFER_THROW(XBadAlloc());
+                throw_no_room(XErrc::out_of_storage);
             }
             // Publish the allocation before any host callback can observe it.
             sm->used_end = static_cast<std::uint32_t>(start + bytes);
@@ -6601,8 +9056,9 @@ namespace xbuffer {
         }
 
         // Storage rule. VM: a pool, Pinned, Automatic with a maximum above
-        // SLOT_MAX, or an initial size above it. Pinned slot: maximum <=
-        // SLOT_MAX. Movable slot: otherwise, sized for the initial size.
+        // SLOT_MAX, or an initial size above it. Pinned slot of the maximum:
+        // Automatic and Explicit with a maximum of at most SLOT_MAX. Movable
+        // slot: otherwise, sized for the initial size.
         struct StoragePlan {
             std::size_t slot_class; // SlotGeometry::classes: VM
             bool movable;
@@ -6624,11 +9080,11 @@ namespace xbuffer {
                 if (request == XStorage::Movable)
                     XBUFFER_VFAIL_STD(std::invalid_argument, XErrc::invalid_argument,
                         "XStorage::Movable needs slot storage: no pool, initial size <= SLOT_MAX, "
-                        "and Explicit growth or maximum <= SLOT_MAX");
+                        "and maximum <= SLOT_MAX with Automatic growth");
                 return detail::vok();
             };
             if (!Geometry::enabled || pooled) return refuse();
-            if (maximum <= Geometry::max_payload) {
+            if (maximum <= Geometry::max_payload && growth != XGrowPolicy::InPlace) {
                 plan = {Geometry::class_for(maximum), false};
                 return detail::vok();
             }
@@ -6696,8 +9152,12 @@ namespace xbuffer {
             StoragePlan plan;
             XBUFFER_VTRY(plan_storage(size, max_reserved, packed_.growth_policy, pool.enabled(), request, plan));
             XBUFFER_VTRY(as_arena_failure([&]() -> detail::vstatus {
-                send_flags_.free_table_lost = false;
-                detail::VirtualMemoryStorage owner;
+                flags_.free_table_lost = false;
+                detail::VirtualMemoryStorage temporary;
+                // A fresh slot can initialize the destination directly. A
+                // Prepare failure must release it just like a failed temporary.
+                // VM creation still stages all steps before publication.
+                auto& owner = plans_slot(plan) && !buffer_.data() ? buffer_ : temporary;
                 if (packed_.growth_policy == XGrowPolicy::Relocating) {
                     if (!relocating_owner(owner, size, max_reserved, std::max(size, reserve_or_default(reserve, size))))
                         XBUFFER_VFAIL_BAD_ALLOC();
@@ -6705,11 +9165,15 @@ namespace xbuffer {
                 } else if (plans_slot(plan)) {
                     XBUFFER_VTRY(detail::VirtualMemoryStorage::for_slot_v(owner, plan.slot_class, max_reserved,
                                                                           plan.movable));
-                    if (!owner.grow_to(size)) XBUFFER_VFAIL_BAD_ALLOC();
+                    if (!owner.grow_to(size)) {
+                        owner = {};
+                        XBUFFER_VFAIL_BAD_ALLOC();
+                    }
                 } else {
                     XBUFFER_VTRY(detail::VirtualMemoryStorage::create_v(owner, size, max_reserved, pool));
                 }
-                buffer_ = std::move(owner);
+                if (&owner != &buffer_) buffer_ = std::move(owner);
+                if (request == XStorage::Pinned) buffer_.pin();
                 forget_reset_dirt();
                 return detail::vok();
             }));
@@ -6723,7 +9187,7 @@ namespace xbuffer {
                                         size_type reserve = 0) {
             StoragePlan plan;
             XBUFFER_VTRY(plan_storage(size, max_reserved, packed_.growth_policy, pool.enabled(), request, plan));
-            return init_from_storage(data, size, max_reserved, [&](detail::VirtualMemoryStorage& owner) -> detail::vstatus {
+            return init_from_storage(data, size, max_reserved, request, [&](detail::VirtualMemoryStorage& owner) -> detail::vstatus {
                 if (packed_.growth_policy == XGrowPolicy::Relocating) {
                     if (!relocating_owner(owner, size, max_reserved, std::max(size, reserve_or_default(reserve, size))))
                         XBUFFER_VFAIL_BAD_ALLOC();
@@ -6743,7 +9207,7 @@ namespace xbuffer {
                                        size_type reserve = 0) {
             StoragePlan plan;
             XBUFFER_VTRY(plan_storage(size, max_reserved, packed_.growth_policy, pool.enabled(), request, plan));
-            return init_from_storage(wire.stored, size, max_reserved,
+            return init_from_storage(wire.stored, size, max_reserved, request,
                                      [&](detail::VirtualMemoryStorage& owner) -> detail::vstatus {
                 const char* extents = static_cast<const char*>(wire.extents) + wire.extent_count * 8u;
                 if (packed_.growth_policy == XGrowPolicy::Relocating && size <= max_reserved) {
@@ -6772,14 +9236,15 @@ namespace xbuffer {
                 if (wire.extent_count != 0) copy_wire_header(owner.data(), wire.stored);
                 // The image carries its free blocks: the caller's check takes
                 // them (or rejects the load).
-                send_flags_.free_table_lost = false;
+                flags_.free_table_lost = false;
                 return detail::vok();
             });
         }
 
         // `make` fills an empty owner (returning detail::vstatus).
         template <typename Make>
-        detail::vstatus init_from_storage(const char* data, size_type size, size_type max_reserved, Make&& make) {
+        detail::vstatus init_from_storage(const char* data, size_type size, size_type max_reserved,
+                                          XStorage request, Make&& make) {
             if (size > MAX_PAYLOAD || max_reserved > MAX_PAYLOAD)
                 XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, detail::payload_limit_message);
             if (!data || size < sizeof(arena_header)) {
@@ -6789,14 +9254,15 @@ namespace xbuffer {
             XBUFFER_VTRY(as_arena_failure([&]() -> detail::vstatus {
                 // Free blocks of an unverified payload are unknown until a verified
                 // load checks its free directory (or a typed walk recomputes it).
-                send_flags_.free_table_lost = true;
+                flags_.free_table_lost = true;
                 detail::VirtualMemoryStorage owner;
                 XBUFFER_VTRY(make(owner));
                 buffer_ = std::move(owner);
+                if (request == XStorage::Pinned) buffer_.pin();
                 forget_reset_dirt();
                 return detail::vok();
             }));
-            typed_root_access_allowed_ = false;
+            flags_.typed_root_access_allowed = false;
             XBUFFER_VTRY(check_reinit_payload());
             publish_host_owner();
             return detail::vok();
@@ -6813,24 +9279,37 @@ namespace xbuffer {
                 // Nothing to retire (a new or moved-from target, as in all
                 // three moves of std::swap): take other's storage, record,
                 // free and schema state; other keeps this empty storage and
-                // the default state. Each epoch still advances by one.
+                // the default state. Each epoch still advances by one. (No
+                // transaction runs here: one needs content. One on other
+                // ends below, after its content and touch log came here: it
+                // has a block, as its root's proxy made one.)
                 buffer_.swap(other.buffer_);
                 owner_record_.swap(other.owner_record_);
-                send_flags_ = std::exchange(other.send_flags_, SendFlags{});
+                // other gets the default flags and the hooks of the touch
+                // log it gets: one word each way.
+                const auto mine = std::bit_cast<std::uint32_t>(flags_);
+                flags_ = other.flags_;
+                other.flags_ = std::bit_cast<Flags>((mine & flags_hooks_bits) | flags_moved_from_bits);
                 touch_log_.swap(other.touch_log_);
                 publish_host_owner();
                 if (ctl_ || other.ctl_ || packed_.pinned || other.packed_.pinned || handoff_ || other.handoff_)
                     [[unlikely]] {
+                    if (tx_ || other.tx_) [[unlikely]] {
+                        tx_abandon();
+                        if (other.tx_) other.tx_end_moved(*this);
+                    }
                     promote_bare_pin();
                     other.promote_bare_pin();
                     retire_ctl();
                     ctl_ = std::exchange(other.ctl_, nullptr);
                     quarantine_.swap(other.quarantine_);
                     packed_.quarantined = std::exchange(other.packed_.quarantined, std::uint8_t{0});
+                    refused_need_ = other.refused_need_;
+                    split_ = std::exchange(other.split_, nullptr);
                     adopt_ctl();
                     other.adopt_ctl();
                     // adopt_ctl set each pin flag: the rest moves by member.
-                    packed_.growth_policy = std::exchange(other.packed_.growth_policy, XGrowPolicy::Explicit);
+                    packed_.growth_policy = std::exchange(other.packed_.growth_policy, XGrowPolicy::InPlace);
                     packed_.reset_dirty_end = std::exchange(other.packed_.reset_dirty_end, 0u);
                 } else {
                     // Neither side is pinned or has a block or handoff:
@@ -6840,12 +9319,15 @@ namespace xbuffer {
                     set_packed_bits(theirs);
                 }
                 root_key_ = std::exchange(other.root_key_, nullptr);
-                typed_root_access_allowed_ = std::exchange(other.typed_root_access_allowed_, true);
                 advance_epoch();
                 other.advance_epoch();
                 if (other.spare_list_) [[unlikely]] take_spare_list(other);
                 update_registry_owner();
                 return;
+            }
+            if (tx_ || other.tx_) [[unlikely]] {
+                tx_abandon();
+                other.tx_abandon();
             }
             const auto target_epoch = m_epoch;
             const auto source_epoch = other.m_epoch;
@@ -6887,7 +9369,7 @@ namespace xbuffer {
     public:
         // This owner's record (OwnerRecord), made on first use: what the
         // paths that run a host callback (host allocation, predicate)
-        // re-resolve after it: stable_erase_if, save_into_general,
+        // re-resolve after it: stable_erase_if, save_general_v,
         // save_compact_into. Its one allocation (new_handler reentry
         // included) precedes its publication. Throws XBadAlloc.
         OwnerRecordPtr owner_identity() {
@@ -6911,24 +9393,27 @@ namespace xbuffer {
 
     private:
 
-        // Moves this owner to storage of at least `logical` bytes: a larger slot, or a VM
-        // reservation (pinned from then on) above SLOT_MAX or with `pin`. With `copy` the
-        // used bytes come along (the rest reads zero); without it the caller overwrites
-        // the content (reload). Same lineage at a new address. All is prepared first; on
-        // failure nothing changed (false).
-        XBUFFER_DETAIL_NOINLINE bool replace_storage(size_type logical, bool copy, bool pin = false) noexcept {
+        // Moves this owner to the storage a buffer of its maximum and policy, created with
+        // `logical` bytes, gets (plan_storage; no pool). With `copy` the used bytes come
+        // along (the rest reads zero); without it the caller overwrites the content
+        // (reload). Same lineage at a new address. All is prepared first; on failure
+        // nothing changed (false).
+        XBUFFER_DETAIL_NOINLINE bool replace_storage(size_type logical, bool copy) noexcept {
             const auto maximum = buffer_.maximum_capacity();
             if (logical > maximum) return false;
             // A pin scope holds plain references into the payload.
             if (packed_.pinned) return false;
             detail::VirtualMemoryStorage next;
             XBUFFER_TRY {
-                const auto cls = pin ? detail::SlotGeometry::classes : detail::SlotGeometry::class_for(logical);
-                if (packed_.growth_policy == XGrowPolicy::Relocating && !pin) {
+                StoragePlan plan;
+                XBUFFER_VTRY_OR(false, plan_storage(logical, maximum, packed_.growth_policy, false,
+                                                    buffer_.pinned() ? XStorage::Pinned : XStorage::Auto, plan));
+                if (packed_.growth_policy == XGrowPolicy::Relocating) {
                     if (!relocating_owner(next, logical, maximum, relocation_target(logical))) return false;
                     if (copy) XBUFFER_VTRY_OR(false, next.assign_bytes_v(buffer_.data(), used_end_clamped()));
-                } else if (cls != detail::SlotGeometry::classes) {
-                    XBUFFER_VTRY_OR(false, detail::VirtualMemoryStorage::for_slot_v(next, cls, maximum, true));
+                } else if (plans_slot(plan)) {
+                    XBUFFER_VTRY_OR(false, detail::VirtualMemoryStorage::for_slot_v(next, plan.slot_class, maximum,
+                                                                                    plan.movable));
                     if (copy) XBUFFER_VTRY_OR(false, next.assign_bytes_v(buffer_.data(), used_end_clamped()));
                 } else if (copy) {
                     XBUFFER_VTRY_OR(false, detail::VirtualMemoryStorage::from_bytes_v(
@@ -6943,14 +9428,12 @@ namespace xbuffer {
             // The record names the old storage: it reads as released, and a
             // new one is made on its next use (owner_identity).
             unregister_registry();
+            if (buffer_.pinned()) next.pin();
             buffer_.swap(next);
             forget_reset_dirt();  // the new storage holds the used bytes and zeros
             publish_host_owner();
             advance_epoch();
-            if (ctl_) {
-                ctl_->base = buffer_.data();
-                ctl_->version += 2;
-            }
+            move_ctl();
 #if defined(XBUFFER_STRESS_RELOCATE)
             // Stress mode: a Relocating buffer's old storage becomes
             // inaccessible instead.
@@ -6977,7 +9460,9 @@ namespace xbuffer {
         XBUFFER_DETAIL_COLD detail::vstatus create_receiver_storage(size_type size, const MaximumCapacity& cap) {
             if (size > cap.value) XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, detail::arena_failure_message);
             packed_.growth_policy = cap.growth;
-            return init_fresh_body(std::max(size, min_payload_size()), cap.value, cap.pool, cap.storage, cap.reserve);
+            XBUFFER_VTRY(init_fresh_body(std::max(size, min_payload_size()), cap.value, cap.pool, cap.storage, cap.reserve));
+            move_ctl();  // a proxy made while there was no storage made the block
+            return detail::vok();
         }
         // The same buffer after the reload or delta failed: without storage
         // again, with the growth policy it had before (`own`).
@@ -6993,7 +9478,9 @@ namespace xbuffer {
             if (size > DEFAULT_MAXIMUM_CAPACITY)
                 XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, detail::arena_failure_message);
             const auto initial = std::max(size, min_payload_size());
-            return init_fresh(initial, DEFAULT_MAXIMUM_CAPACITY);
+            XBUFFER_VTRY(init_fresh(initial, DEFAULT_MAXIMUM_CAPACITY));
+            move_ctl();  // as create_receiver_storage
+            return detail::vok();
         }
 
         size_type used_end_clamped() const noexcept {
@@ -7057,20 +9544,36 @@ namespace xbuffer {
         static constexpr std::size_t regrow_step = 4096;
         static constexpr std::uint32_t first_dirty_step = 256;
 
-        bool ensure_allocation_extent(size_type required, bool allow_growth = true) {
+        XBUFFER_DETAIL_INLINE bool extend_allocation(size_type required, bool allow_growth) {
             if (required <= buffer_.size()) return true;
             if (!allow_growth || packed_.growth_policy == XGrowPolicy::Explicit || buffer_.empty()) return false;
-            // Relocating: in place up to the current reservation only.
-            const auto maximum = packed_.growth_policy == XGrowPolicy::Automatic
-                ? buffer_.maximum_capacity() : buffer_.reservation_limit();
-            if (required > maximum) return false;
+            // In place, up to the edge of the storage or of a split
+            // buffer's window only.
+            const auto maximum = buffer_.reservation_limit();
+            if (required > maximum) return extend_window(required);
+            note_growth();
             // Throw on an OS/preparation failure. In particular, a container's
             // failed tail expansion must not silently retry via a new allocation.
             if (!buffer_.grow_to(extent_target(required, maximum))) XBUFFER_THROW(XBadAlloc());
             return true;
         }
+        // The same for a container that grows in place: a call. (Inlined there
+        // too, GCC 16 no longer inlines insert() into its callers.)
+        bool ensure_allocation_extent(size_type required) { return extend_allocation(required, true); }
 
-        // The logical length ensure_allocation_extent grows to for
+        // A reload can leave a large dirty tail. Start clearing it in
+        // small steps, resetting the budget lazily on an epoch change.
+        size_type next_dirty_step() noexcept {
+            if (dirty_epoch_ != m_epoch) [[unlikely]] {
+                dirty_epoch_ = m_epoch;
+                dirty_step_ = first_dirty_step;
+            }
+            const auto step = dirty_step_;
+            if (dirty_step_ < regrow_step) dirty_step_ *= 2;
+            return step;
+        }
+
+        // The logical length extend_allocation grows to for
         // `required` bytes, at most `maximum`.
         size_type extent_target(size_type required, size_type maximum) noexcept {
             const auto current = buffer_.size();
@@ -7086,12 +9589,7 @@ namespace xbuffer {
             // so the reload path does not pay. The wire does not depend on the
             // logical length.
             if (required < buffer_.zero_from()) {
-                if (dirty_epoch_ != m_epoch) [[unlikely]] {
-                    dirty_epoch_ = m_epoch;
-                    dirty_step_ = first_dirty_step;
-                }
-                target = std::max<std::size_t>(required, std::min<std::size_t>(geometric, std::size_t(current) + dirty_step_));
-                if (dirty_step_ < regrow_step) dirty_step_ *= 2;
+                target = (std::max)(required, (std::min)(geometric, current + next_dirty_step()));
             }
             return target;
         }
@@ -7195,20 +9693,31 @@ namespace xbuffer {
 
         // Fast fresh load of an admitted dense image into slot storage on a
         // default-constructed buffer (load_admit_v fast path).
-        XBUFFER_DETAIL_INLINE bool init_slot_image_direct(std::size_t cls, size_type max_reserved, bool movable,
+        XBUFFER_DETAIL_INLINE bool init_slot_image_direct(std::size_t cls, size_type max_reserved,
                                                           const char* image, size_type size) noexcept {
-            return buffer_.take_slot_copy(cls, max_reserved, movable, image, size, this);
+            return buffer_.take_slot_copy(cls, max_reserved, image, size, this);
         }
+
+        // An open pin scope keeps its storage, and a split buffer's content is
+        // replaced in its slot (drop_split). A reload, key delta, clone_into or
+        // reset whose `size` bytes only other storage can hold is refused with
+        // borrowed before anything changes.
+        XBUFFER_DETAIL_INLINE bool scope_refuses(size_type size) const noexcept {
+            return packed_.pinned && size > buffer_.reservation_limit() && size <= maximum_capacity();
+        }
+        static constexpr const char* scope_refused_message =
+            "the new content does not fit the storage of the open pin scope (edit, read, build); "
+            "replace the content after the scope";
 
         // In-place reload/reset: mapping, address and registration stay; typed
         // pointers into the old content are invalidated (epoch) and typed root
         // access is off until the caller finishes verification.
         XBUFFER_DETAIL_INLINE void begin_reinit() noexcept {
             XBUFFER_DETAIL_CHANGE(*this, "replacing the content");
-            if (ctl_ || has_deferred_frees()) [[unlikely]] end_lineage();
+            if (scope_marks() != 0) [[unlikely]] end_lineage();
             advance_epoch();
-            send_flags_.free_table_lost = false;
-            typed_root_access_allowed_ = false;
+            flags_.free_table_lost = false;
+            flags_.typed_root_access_allowed = false;
             root_key_ = nullptr;
         }
 
@@ -7221,10 +9730,10 @@ namespace xbuffer {
         template <bool MayHaveBlock = true>
         XBUFFER_DETAIL_INLINE char* reset_keeping_root(std::uint32_t root_block) noexcept {
             if constexpr (MayHaveBlock) {
-                if (ctl_ || has_deferred_frees()) [[unlikely]] end_lineage();
+                if (scope_marks() != 0) [[unlikely]] end_lineage();
             }
             advance_epoch();
-            send_flags_.free_table_lost = false;
+            flags_.free_table_lost = false;
             char* const base = buffer_.data();
             arena_header* const sm = arena_unchecked();
             const std::uint32_t used = sm->used_end;
@@ -7247,7 +9756,7 @@ namespace xbuffer {
         // and has no root.
         void forget_root() noexcept {
             root_key_ = nullptr;
-            typed_root_access_allowed_ = false;
+            flags_.typed_root_access_allowed = false;
             clear_used_payload();
         }
 
@@ -7289,7 +9798,7 @@ namespace xbuffer {
         }
         ZeroTail settled_zero_tail() const noexcept {
             const auto logical = buffer_.size();
-            if (buffer_.zero_from() != logical || send_flags_.free_table_lost || logical < min_payload_size()) return {};
+            if (buffer_.zero_from() != logical || flags_.free_table_lost || logical < min_payload_size()) return {};
             const auto used = tail_clean_from();
             return {buffer_.data(), used < logical ? used : logical};
         }
@@ -7321,7 +9830,7 @@ namespace xbuffer {
                 !replace_storage(size, false))
                 XBUFFER_VFAIL(XBadAlloc, XErrc::out_of_storage, detail::arena_failure_message);
             // Free blocks are unknown until verification checks the free directory.
-            send_flags_.free_table_lost = true;
+            flags_.free_table_lost = true;
             return detail::vok();
         }
 
@@ -7340,7 +9849,7 @@ namespace xbuffer {
             }
             // The free blocks of loaded bytes are unknown until a verified
             // load (or a clone's source) supplies them: no directory.
-            if (send_flags_.free_table_lost) { sm->free_dir = 0; sm->free_bytes = 0; }
+            if (flags_.free_table_lost) { sm->free_dir = 0; sm->free_bytes = 0; }
             zero_past_used_end();
             return detail::vok();
         }
@@ -7351,7 +9860,7 @@ namespace xbuffer {
 
         // An image written into the storage in place (a delta key) carries
         // its free blocks: the caller's check takes them.
-        void take_loaded_free_state() noexcept { send_flags_.free_table_lost = false; }
+        void take_loaded_free_state() noexcept { flags_.free_table_lost = false; }
 
         // The header of a sparse wire (its extent count names the form; an
         // image is dense).
@@ -7371,7 +9880,7 @@ namespace xbuffer {
                 }
                 // The image carries its free blocks: the caller's check takes
                 // them (or rejects the load).
-                send_flags_.free_table_lost = false;
+                flags_.free_table_lost = false;
                 return detail::vok();
             });
         }
@@ -7391,10 +9900,10 @@ namespace xbuffer {
         // one of the type was) or resets the arena on failure. False: an
         // injected storage failure, nothing copied.
         XBUFFER_DETAIL_INLINE bool reload_image_in_place(const char* image, size_type size) noexcept {
-            if (ctl_ || has_deferred_frees()) [[unlikely]] end_lineage();
+            if (scope_marks() != 0) [[unlikely]] end_lineage();
             ++m_epoch;
-            send_flags_.free_table_lost = false;
-            return buffer_.assign_in_place(image, size, 0);
+            flags_.free_table_lost = false;
+            return buffer_.assign_in_place(image, size);
         }
 
         // relayout<T>(): `image` (the dense image save_compact writes, smaller
@@ -7404,12 +9913,29 @@ namespace xbuffer {
         // spare watch is dropped). No free block. Dirt in [size, old used_end) is
         // remembered as a reset does; the relayout mark becomes `size`. False: an
         // injected storage failure, nothing changed. Outside pin scopes only.
+        // At the end of the scope that split the buffer, from its parts: into the
+        // slot, which holds `size` bytes, and the windows go back.
         XBUFFER_DETAIL_NOINLINE bool relayout_in_place(const char* image, size_type size) noexcept {
-            const auto old_used = used_end_clamped();
-            if (!buffer_.overwrite_in_place(image, size)) return false;
-            if (ctl_) ctl_->version += 2;
+            auto old_used = used_end_clamped();
+            if (Split* const split = split_state()) {
+                const auto used = split->map(static_cast<std::uint32_t>(old_used));
+                buffer_.set_extent(split->home);
+                if ((size > buffer_.size() && !buffer_.grow_to(size)) || !buffer_.overwrite_in_place(image, size)) {
+                    show_window(*split);
+                    return false;
+                }
+                old_used = split->written[0];
+                follow_split(nullptr);
+                end_split(split, used);
+            } else if (!buffer_.overwrite_in_place(image, size)) {
+                return false;
+            }
+            if (ctl_) {
+                ctl_->version += 2;
+                ctl_->settle();
+            }
             advance_epoch();
-            send_flags_.free_table_lost = false;
+            flags_.free_table_lost = false;
             drop_spare_watch();
             if (old_used > size) {
                 if constexpr (detail::scrub_reset) {
@@ -7422,7 +9948,18 @@ namespace xbuffer {
                 }
             }
             set_relayout_mark(size);
+            refit_smaller(size);
             return true;
+        }
+
+        // A buffer whose content `used` fills less than a quarter of its
+        // movable slot moves to the slot that fits it (used only shrinks in a
+        // relayout). Nothing changes when no smaller slot is free, nor while
+        // a transaction is open (its rollback writes the image from before
+        // the relayout into this storage; the commit refits).
+        XBUFFER_DETAIL_NOINLINE void refit_smaller(size_type used) noexcept {
+            if (!buffer_.movable() || tx_ || used >= buffer_.accessible_bytes() / 4) return;
+            if (detail::SlotGeometry::class_for(used) < buffer_.slot_class()) (void)replace_storage(used, true);
         }
 
         // An image written in place (a delta key, apply_key): reinit's admission, then [0, size) exposed uncleared.
@@ -7461,7 +9998,7 @@ namespace xbuffer {
             size_type clean_from = 0;
             XBUFFER_VTRY(reinit_for_overwrite(std::max(size, min_payload_size()), clean_from));
             buffer_.set_length(0);
-            send_flags_.free_table_lost = false;
+            flags_.free_table_lost = false;
             packed_.reset_dirty_end = static_cast<std::uint32_t>(size);
             return detail::vok();
         }
@@ -7475,9 +10012,9 @@ namespace xbuffer {
         // the content; the caller publishes the root or resets the arena.
         // What was used in between (a proxy that recorded no_root) ends.
         XBUFFER_DETAIL_INLINE void close_overwrite(size_type size) noexcept {
-            if (ctl_ || has_deferred_frees()) [[unlikely]] end_lineage();
+            if (scope_marks() != 0) [[unlikely]] end_lineage();
             advance_epoch();
-            send_flags_.free_table_lost = false;
+            flags_.free_table_lost = false;
             packed_.reset_dirty_end = 0;
             buffer_.set_length(size);
         }
@@ -7488,21 +10025,26 @@ namespace xbuffer {
         // root access and root/schema binding are copied, since the bytes
         // are src's. Throws XBadAlloc, leaving the state the copy left.
         void copy_clone_state(const XBufferCore& src) {
-            const auto logical = std::min(src.buffer_.size(), buffer_.maximum_capacity());
+            XBUFFER_VREQUIRE(copy_clone_state_v(src));
+        }
+        detail::vstatus copy_clone_state_v(const XBufferCore& src) {
+            const auto logical = std::min(src.buffer_.size(), packed_.pinned ? buffer_.reservation_limit()
+                                                                             : buffer_.maximum_capacity());
             if (logical > buffer_.size() && !buffer_.grow_to(logical) &&
                 !((buffer_.movable() || packed_.growth_policy == XGrowPolicy::Relocating) && replace_storage(logical, true)))
-                XBUFFER_THROW(XBadAlloc());
+                XBUFFER_VFAIL(XBadAlloc, XErrc::out_of_storage, detail::arena_failure_message);
             // The payload copy holds src's free blocks; its header words
             // (cleared by the load) are src's again.
-            if (!src.send_flags_.free_table_lost) {
+            if (!src.flags_.free_table_lost) {
                 arena()->free_dir = src.arena()->free_dir;
                 arena()->free_bytes = src.arena()->free_bytes;
                 inband_log_lost();
-                send_flags_.free_table_lost = false;
+                flags_.free_table_lost = false;
             }
-            typed_root_access_allowed_ = src.typed_root_access_allowed_;
+            flags_.typed_root_access_allowed = src.flags_.typed_root_access_allowed;
             root_key_ = src.root_key_;
-            if (src.send_flags_.spare_watch) [[unlikely]] copy_spare_watch(src);
+            if (src.spare_watched()) [[unlikely]] copy_spare_watch(src);
+            return detail::vok();
         }
 
         // clone_into(): src's used payload replaces this content in place,
@@ -7521,10 +10063,10 @@ namespace xbuffer {
                 XBUFFER_VFAIL(XException, XErrc::invalid_state,
                     "clone_into(): source and destination are the same buffer");
             const size_type logical = buffer_.size();
-            if (src.buffer_.size() == logical && src.send_flags_clear() && logical >= min_payload_size()) {
+            if (src.buffer_.size() == logical && src.send_flags_clear() && logical >= min_payload_size() && !split()) {
                 const size_type used = src.arena()->used_end;
                 const size_type dirty = tail_clean_from();
-                if (ctl_ || has_deferred_frees()) [[unlikely]] end_lineage();
+                if (scope_marks() != 0) [[unlikely]] end_lineage();
                 advance_epoch();
                 if (!buffer_.overwrite_in_place(src.buffer_.data(), used)) [[unlikely]] {
                     reset_arena(0);
@@ -7534,17 +10076,19 @@ namespace xbuffer {
                     std::memset(buffer_.data() + used, 0, std::min(dirty, logical) - used);
                     forget_reset_dirt();
                 }
-                send_flags_.free_table_lost = false;
-                typed_root_access_allowed_ = src.typed_root_access_allowed_;
+                flags_.free_table_lost = false;
+                flags_.typed_root_access_allowed = src.flags_.typed_root_access_allowed;
                 root_key_ = src.root_key_;
                 return detail::vok();
             }
+            if (src.arena() && scope_refuses(src.arena()->used_end))
+                XBUFFER_VFAIL(XException, XErrc::borrowed, scope_refused_message);
             XBUFFER_ROLLBACK_BEGIN
                 const auto* sm = src.arena();
                 if (!sm) XBUFFER_VFAIL(XException, XErrc::invalid_state, "clone_into(): source buffer has no arena");
                 XBUFFER_VTRY(reinit_from_bytes(reinterpret_cast<const char*>(sm),
                                                static_cast<size_type>(sm->used_end)));
-                copy_clone_state(src);
+                XBUFFER_VTRY(copy_clone_state_v(src));
             XBUFFER_ROLLBACK_END(reset_arena(0))
             return detail::vok();
         }
@@ -7563,7 +10107,10 @@ namespace xbuffer {
             // src.size() >= 40: its header is there, and used_end <= size().
             const size_type used = src.arena()->used_end;
             const size_type dirty = tail_clean_from();
-            if (ctl_ || has_deferred_frees()) [[unlikely]] end_lineage();
+            if (scope_marks() != 0) [[unlikely]] {
+                if (split()) return false;  // (its length counts the gap)
+                end_lineage();
+            }
             advance_epoch();
             if (!buffer_.overwrite_in_place(src.buffer_.data(), used)) [[unlikely]] {
                 reset_arena(0);
@@ -7578,13 +10125,15 @@ namespace xbuffer {
             }
             // A touch log describes the epoch it was made in: the new epoch
             // starts it over at its next use.
-            send_flags_.free_table_lost = false;
-            typed_root_access_allowed_ = src.typed_root_access_allowed_;
+            flags_.free_table_lost = false;
+            flags_.typed_root_access_allowed = src.flags_.typed_root_access_allowed;
             root_key_ = src.root_key_;
             return true;
         }
         XBUFFER_DETAIL_NOINLINE void clone_state_general(const XBufferCore& src) {
             if (this == &src) XBUFFER_THROW(XException(XErrc::invalid_state, "clone_into(): source and destination are the same buffer"));
+            if (src.arena() && scope_refuses(src.arena()->used_end))
+                XBUFFER_THROW(XException(XErrc::borrowed, scope_refused_message));
             XBUFFER_TRY {
                 const auto* sm = src.arena();
                 if (!sm) XBUFFER_THROW(XException(XErrc::invalid_state, "clone_into(): source buffer has no arena"));
@@ -7598,16 +10147,10 @@ namespace xbuffer {
         }
 
     protected:
-        // clone(): a new owner with src's maximum, policy, pool and kind of
-        // storage (movable slot, VM or pinned slot; Auto picks one, since
-        // the maximum fits a slot).
+        // clone(): a new owner with src's maximum, policy, pool and pin.
         MaximumCapacity clone_capacity() const noexcept {
-            if (packed_.growth_policy == XGrowPolicy::Relocating)
-                return MaximumCapacity{buffer_.maximum_capacity(), packed_.growth_policy, {}, XStorage::Auto, 0};
-            const auto storage = buffer_.movable() ? XStorage::Movable
-                                 : buffer_.is_slot() ? XStorage::Auto
-                                                     : XStorage::Pinned;
-            return MaximumCapacity{buffer_.maximum_capacity(), packed_.growth_policy, buffer_.pool(), storage};
+            return MaximumCapacity{buffer_.maximum_capacity(), packed_.growth_policy, buffer_.pool(),
+                                   buffer_.pinned() ? XStorage::Pinned : XStorage::Auto};
         }
 
         // Empty arena: header only, no root, no free block. Zero tail invariant: every
@@ -7693,13 +10236,22 @@ namespace xbuffer {
         // The current mark, reached: used_end is at least twice the mark.
         // Only with relayout_mark_current() and a verified root (so an arena).
         bool relayout_mark_reached() const noexcept {
-            return arena_unchecked()->used_end >= 2u * std::uint64_t(relayout_mark_);
+            const std::uint64_t twice = 2u * std::uint64_t(relayout_mark_);
+            return arena_unchecked()->used_end >= twice && (!split() || get_size() >= twice);
         }
         void set_relayout_mark(size_type mark) noexcept {
             relayout_mark_ = mark < (std::numeric_limits<std::uint32_t>::max)()
                 ? static_cast<std::uint32_t>(mark) : (std::numeric_limits<std::uint32_t>::max)();
             relayout_epoch_ = relayout_epoch_tag(m_epoch);
         }
+        // A delta was applied (its commit advanced the epoch): until the epoch
+        // advances again the layout is the sender's, so relayout_for_growth
+        // leaves it alone.
+        // (The whole epoch, untagged: one store after the increment. A
+        // commit advanced the epoch, so no applied delta leaves 0, a new
+        // owner's epoch.)
+        void note_delta_applied() noexcept { follow_epoch_ = m_epoch; }
+        bool follows_delta() const noexcept { return m_epoch != 0 && follow_epoch_ == m_epoch; }
 
     private:
         // The watched heads (at most spare_watch_slots), by payload offset.
@@ -7733,7 +10285,7 @@ namespace xbuffer {
         }
         void drop_spare_watch() noexcept {
             if (spare_list_) spare_list_->count = 0;
-            send_flags_.spare_watch = false;
+            unwatch_spare();
         }
         // The list was read from content of epoch `from`, which this owner
         // holds: carry it to the current epoch, or drop it when older.
@@ -7764,7 +10316,7 @@ namespace xbuffer {
             }
             *spare_list_ = *src.spare_list_;
             spare_list_->epoch = m_epoch;
-            send_flags_.spare_watch = spare_list_->count != 0;
+            if (spare_list_->count != 0) flags_.spare_watch |= spare_on; else unwatch_spare();
         }
         // Registers or refreshes the head at offset `head`; a full list
         // replaces its least-spare entry when this one has more. Without
@@ -7782,7 +10334,7 @@ namespace xbuffer {
                 list.count = 0;
                 list.epoch = m_epoch;
             }
-            send_flags_.spare_watch = true;
+            flags_.spare_watch |= spare_on;
             for (std::uint32_t i = 0; i < list.count; ++i)
                 if (list.entries[i].head == head) {
                     list.entries[i] = entry;
@@ -7809,27 +10361,42 @@ namespace xbuffer {
         // path) and the storage's base and size (at 24 and 32), for
         // root<T>(), reset<T>() and a fresh message's allocations. Growth
         // state and the owner record follow; keep this declaration order.
-        // free_table_lost: a free block was lost or the content is
-        // unverified; spare_watch: spare_list_ may hold heads.
-        // save_small_into reads both in one load (send_flags_clear()).
-        struct SendFlags {
-            bool free_table_lost = false;
-            bool spare_watch = false;
-        };
-        static_assert(sizeof(SendFlags) == 2);
-        alignas(64) SendFlags send_flags_;
-
     protected:
-        // Storage-associated access/schema state belongs to the owner so even
-        // transfers through XBufferCore cannot leave derived flags behind.
-        bool typed_root_access_allowed_ = true;
+        // The owner's flags, one 4-byte word that fills the bytes before
+        // dirty_step_ (the first eight bytes have no padding, so Clang sets
+        // them with one store: without that, P2996 swap<XUntypedBuffer> runs
+        // one more instruction per call), and a move carries it with one
+        // load and one store per side.
+        // free_table_lost: a free block was lost or the content is
+        // unverified; spare_watch: spare_list_ may hold heads (spare_on), or
+        // the buffer is split (split_on), which every path that reads the
+        // image has to look at too.
+        // save_small_into reads both in one load (send_flags_clear()).
+        // hooks: what the allocator does besides its writes, one test for
+        // it (alloc_hooked()): hook_touch, a touch log records them;
+        // hook_tx, a transaction saves before them. Never 0 while either
+        // holds (sync_hooks); it may stay set a little longer, which only
+        // takes the allocator's checked path. It follows the content with
+        // the touch log (a move or swap ends a transaction first).
+        // typed_root_access_allowed: storage-associated access/schema state
+        // belongs to the owner, so even transfers through XBufferCore cannot
+        // leave derived flags behind.
+        struct Flags {
+            bool free_table_lost = false;
+            std::uint8_t spare_watch = 0;
+            std::uint8_t hooks = 0;
+            bool typed_root_access_allowed = true;
+        };
+        static_assert(sizeof(Flags) == 4);
+        static constexpr std::uint8_t spare_on = 1, split_on = 2;  // Flags::spare_watch
+        void unwatch_spare() noexcept { flags_.spare_watch &= static_cast<std::uint8_t>(~spare_on); }
+        // The hooks byte, and a moved-from owner's flags without it, as words.
+        static constexpr std::uint32_t flags_hooks_bits = std::bit_cast<std::uint32_t>(Flags{false, 0, 0xff, false});
+        static constexpr std::uint32_t flags_moved_from_bits = std::bit_cast<std::uint32_t>(Flags{false, 0, 0, true});
+        alignas(64) Flags flags_;
 
     private:
-        // Fills the byte before dirty_step_, so that the first eight bytes
-        // have no padding and Clang sets them with one store (without it,
-        // P2996 swap<XUntypedBuffer> runs one more instruction per call).
-        [[maybe_unused]] std::uint8_t first_word_fill_ = 0;
-        // Next growth step below zero_from() (ensure_allocation_extent).
+        // Next growth step below zero_from() (extend_allocation).
         std::uint32_t dirty_step_ = first_dirty_step;
         std::uint64_t m_epoch = 0;
         // The root type the content admits typed access for (root<T>()
@@ -7853,12 +10420,24 @@ namespace xbuffer {
         // content (a move or swap advances the epoch).
         std::uint32_t relayout_mark_ = 0;
         std::uint32_t relayout_epoch_ = 0;
+        // The epoch of the last delta applied (note_delta_applied; 0: none).
+        // Never moved with the content.
+        std::uint64_t follow_epoch_ = 0;
+        // The undo log of a transaction on this owner (transact; null:
+        // none). Fills padding; stays with this object, not the content.
+        detail::TxLog* tx_ = nullptr;
+        // Image bytes the refused operations of the last such scope need
+        // (refuse_in_scope). Fills padding too.
+        std::uint32_t refused_need_ = 0;
+        // A split buffer's state (open_window; also a copy's, open_copy). It
+        // follows the content. Fills padding too.
+        Split* split_ = nullptr;
         // Three small members in one 8-byte word: a move or swap carries
         // them with one load and one store per side. It starts ctl_'s line,
         // which reset and reload read anyway. No padding (copied as one
         // integer).
         struct Packed {
-            XGrowPolicy growth_policy = XGrowPolicy::Explicit;
+            XGrowPolicy growth_policy = XGrowPolicy::InPlace;
             // An open pin scope (mirrors ctl_->borrow, or a bare scope).
             bool pinned = false;
             // ctl_ or handoff_ is set: edit's fast entry and a bare scope's
@@ -7872,6 +10451,35 @@ namespace xbuffer {
         };
         static_assert(sizeof(Packed) == sizeof(std::uint64_t) && std::has_unique_object_representations_v<Packed>);
         alignas(64) Packed packed_;
+        // A split buffer's state (split_).
+        struct Split {
+            detail::SplitMap map;
+            detail::SplitWindow windows[detail::SplitMap::capacity];
+            // The image offset where the blocks ended when window k opened:
+            // what the storage before it holds, with the block that went on
+            // in the window (carry_tail).
+            std::uint32_t written[detail::SplitMap::capacity];
+            detail::VirtualMemoryStorage::Extent home;  // the slot's own
+            // The image in one piece, for what reads it inside the scope
+            // (WholeImage), and what the slot's owner keeps meanwhile.
+            detail::VirtualMemoryStorage whole;
+            OwnerRecordPtr record;
+            Flags flags;
+            bool entered = false;
+            WholeImage* reader = nullptr;  // the one that entered
+            XBufferCore* core = nullptr;   // the content's owner
+            // The control block of a buffer that had none (make_ctl), got
+            // before the split: a move or swap inside the scope then always
+            // takes the scope along, and plain references go on pointing at
+            // the parts. Unused, it goes back with the split.
+            detail::XCtl* block = nullptr;
+
+            detail::SplitWindow& last() noexcept { return windows[map.count - 1u]; }
+            // The image offset where window k's blocks end.
+            size_type end_of(unsigned k, size_type used) const noexcept {
+                return k + 1u < map.count ? map.parts[k + 1u].from() : used;
+            }
+        };
         // The lineage's control block, and blocks retired inside a pin scope
         // (payload offset << 32 | bytes).
         detail::XCtl* ctl_ = nullptr;
@@ -7902,6 +10510,7 @@ namespace xbuffer {
 // XString, XVector, XSet, XMap, their core XVectorCore and their field
 // lists. Part of xbuffer.hpp; include that. Semantics: docs/USER_GUIDE.md.
 
+#include <cassert>
 
 namespace xbuffer {
     // ---- Container implementation details.
@@ -8221,7 +10830,7 @@ namespace xbuffer {
         // element types; the common outcomes call nothing and keep no
         // frame, the rest take publish_first_block_general.
         [[noreturn]] XBUFFER_DETAIL_COLD inline void throw_vector_unbound() {
-            XBUFFER_THROW(XException(XErrc::invalid_state, "XVector needs a block but lies outside every XBuffer payload"));
+            XBUFFER_THROW(XException(XErrc::invalid_state, detail::unbound_failure_message));
         }
         XBUFFER_DETAIL_NOINLINE inline void* publish_first_block_general(std::int32_t& data_delta, std::uint32_t bytes) {
             auto* const segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(&data_delta));
@@ -8244,11 +10853,10 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE inline void* publish_first_block(std::int32_t& data_delta, std::uint32_t bytes) {
             auto* const segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(&data_delta));
             auto* const owner = segment ? XBufferCore::owner_from_arena_noexcept(segment) : nullptr;
-            // bytes - 1 < small_block_max is both request checks (bytes is
-            // nonzero). A payload with no free block (a message built anew
-            // after a reset) bumps here without a frame; any other takes
-            // allocate_block.
-            if (!owner || bytes - 1u >= XBufferCore::small_block_max) [[unlikely]]
+            // With no free blocks an aligned, already accessible extent
+            // needs only a bump, even above small_block_max. Use the same
+            // bound as the general path before rounding to eight bytes.
+            if (!owner || bytes - 1u >= XBufferCore::MAX_PAYLOAD - 8u) [[unlikely]]
                 return publish_first_block_general(data_delta, bytes);
             void* const block = owner->try_bump_first_at(reinterpret_cast<char*>(segment), (bytes + 7u) & ~7u);
             if (!block) [[unlikely]]
@@ -8269,22 +10877,37 @@ namespace xbuffer {
             return owner->allocate_block(block, alignof(char));
         }
 
-        // Grows a live block in place to new_bytes. Only a block ending at
-        // used_end can, so that is tested first: most regrowths after a
-        // reload are of other blocks and skip the owner lookup.
-        inline bool try_expand_dynamic_bytes(const allocator_ref& alloc_ref,
-                                             void* ptr, std::uint32_t old_bytes,
-                                             std::uint32_t new_bytes,
-                                             std::size_t alignment) {
-            const auto* arena = alloc_ref.segment;
-            if (!arena || reinterpret_cast<std::uintptr_t>(ptr) - reinterpret_cast<std::uintptr_t>(arena) +
-                              block_bytes_of(old_bytes) != arena->used_end) return false;
+        // The rest of try_expand_dynamic_bytes, for a block that may end at the
+        // payload's used_end.
+        XBUFFER_DETAIL_INLINE void* try_expand_dynamic_tail(const XArena* arena, void* ptr, std::uint32_t old_bytes,
+                                                            std::uint32_t new_bytes, std::size_t alignment,
+                                                            std::int32_t* head) {
             if (!ptr || old_bytes == 0 || new_bytes == 0 || alignment == 0 ||
                 (alignment & (alignment - 1)) != 0 || alignment > XBufferCore::MAX_PAYLOAD ||
                 reinterpret_cast<std::uintptr_t>(ptr) % alignment != 0 ||
-                new_bytes > XBufferCore::MAX_PAYLOAD - 8u) return false;
-            return XBufferCore::owner_from_arena(alloc_ref.segment).try_expand_block(
-                ptr, block_bytes_of(old_bytes), block_bytes_of(new_bytes));
+                new_bytes > XBufferCore::MAX_PAYLOAD - 8u) return nullptr;
+            // (Without an owner the fresh block's allocation reports it.)
+            auto* const owner = XBufferCore::owner_from_arena_noexcept(arena);
+            return owner ? owner->try_expand_block(ptr, block_bytes_of(old_bytes), block_bytes_of(new_bytes), head)
+                         : nullptr;
+        }
+        // Grows a live block in place to new_bytes. Only a block ending at
+        // used_end can, so that is tested first, at the caller: most
+        // regrowths after a reload are of other blocks and skip the call and
+        // the owner lookup (P2996 Clang: 1.4 % of the formal mutate cell). (No
+        // block ends past used_end, but in the window of a split buffer, whose
+        // header has none: there the owner answers.) Returns the block, which
+        // has moved when `head` (its container's distance, given when it holds
+        // no heads) lies in a pin scope whose storage ended there; null when it
+        // did not grow.
+        XBUFFER_DETAIL_INLINE void* try_expand_dynamic_bytes(const allocator_ref& alloc_ref,
+                                                             void* ptr, std::uint32_t old_bytes,
+                                                             std::uint32_t new_bytes,
+                                                             std::size_t alignment, std::int32_t* head = nullptr) {
+            const auto* arena = alloc_ref.segment;
+            if (!arena || reinterpret_cast<std::uintptr_t>(ptr) - reinterpret_cast<std::uintptr_t>(arena) +
+                              block_bytes_of(old_bytes) < arena->used_end) return nullptr;
+            return try_expand_dynamic_tail(arena, ptr, old_bytes, new_bytes, alignment, head);
         }
 
         inline void retire_dynamic_bytes(const allocator_ref& alloc_ref,
@@ -8324,35 +10947,45 @@ namespace xbuffer {
 
         // Arena bytes copying `value` into a payload can take beyond its own
         // slot (an upper bound): string blocks and container arrays, deeply.
-        template <class T>
+        // Tight is for fresh copies of described payloads. Count their
+        // rounded blocks once, excluding spare capacity and inline strings.
+        template <bool Tight = false, class T>
         std::size_t deep_bytes(const T& value) noexcept;
-        template <class T, std::size_t... I>
+        template <bool Tight, class T, std::size_t... I>
         std::size_t deep_member_bytes(const T& value, std::index_sequence<I...>) noexcept {
-            return (std::size_t(0) + ... + deep_bytes(schema::member_t<T, I>::get(value)));
+            return (std::size_t(0) + ... + deep_bytes<Tight>(schema::member_t<T, I>::get(value)));
         }
-        template <class T, std::size_t... I>
+        template <bool Tight, class T, std::size_t... I>
         std::size_t deep_base_bytes(const T& value, std::index_sequence<I...>) noexcept {
-            return (std::size_t(0) + ... + deep_bytes(static_cast<const schema::base_t<T, I>&>(value)));
+            return (std::size_t(0) + ... + deep_bytes<Tight>(static_cast<const schema::base_t<T, I>&>(value)));
         }
-        template <class T>
+        template <bool Tight, class T>
         std::size_t deep_bytes(const T& value) noexcept {
             using U = std::remove_cvref_t<T>;
             if constexpr (std::is_base_of_v<XString, U>) {
+                if constexpr (Tight)
+                    return value.size() <= U::inline_max ? 0 : block_bytes_of(value.size() + 1u);
                 return value.size() == 0 ? 0 : std::size_t(value.size()) + 24u;
-            } else if constexpr (std::is_convertible_v<const U&, std::string_view> && !std::is_arithmetic_v<U>) {
+            } else if constexpr (!Tight && std::is_convertible_v<const U&, std::string_view> && !std::is_arithmetic_v<U>) {
                 const std::string_view view = value;
                 return view.size() + 24u;
             } else if constexpr (std::is_trivially_copyable_v<U>) {
                 return 0;
             } else if constexpr (decltype(deep_is_vector(static_cast<const U*>(nullptr)))::value) {
                 using E = typename U::value_type;
-                std::size_t bytes = std::size_t(value.size()) * sizeof(E) + alignof(E) + 24u;
+                auto bytes = std::size_t(value.size()) * sizeof(E);
+                if constexpr (Tight && alignof(E) <= 8) bytes = (bytes + 7u) & ~std::size_t(7);
+                else bytes += alignof(E) + 24u;
                 if constexpr (!std::is_trivially_copyable_v<E>)
-                    for (const auto& element : value) bytes += deep_bytes(element);
+                    for (const auto& element : value) bytes += deep_bytes<Tight>(element);
+                return bytes;
+            } else if constexpr (Tight && std::is_array_v<U>) {
+                std::size_t bytes = 0;
+                for (const auto& e : value) bytes += deep_bytes<true>(e);
                 return bytes;
             } else if constexpr (std::is_class_v<U> && schema::is_described_v<U>) {
-                return deep_base_bytes(value, std::make_index_sequence<schema::base_count_v<U>>{}) +
-                       deep_member_bytes(value, std::make_index_sequence<schema::member_count_v<U>>{});
+                return deep_base_bytes<Tight>(value, std::make_index_sequence<schema::base_count_v<U>>{}) +
+                       deep_member_bytes<Tight>(value, std::make_index_sequence<schema::member_count_v<U>>{});
             } else {
                 return 0;
             }
@@ -8377,10 +11010,14 @@ namespace xbuffer {
         constexpr std::uint32_t first_capacity() noexcept {
             return sizeof(E) >= 8u ? 4u : static_cast<std::uint32_t>(32u / sizeof(E));
         }
+        template <class E>
+        constexpr std::size_t next_capacity(std::size_t capacity) noexcept {
+            return capacity ? capacity * 2u : first_capacity<E>();
+        }
         // ... of a container of `capacity` that grows by one element.
         template <class E>
         constexpr std::size_t grow_bytes(std::size_t capacity) noexcept {
-            return array_bytes<E>(capacity ? capacity * 2u : first_capacity<E>());
+            return array_bytes<E>(next_capacity<E>(capacity));
         }
         // ... and more than that when a full container takes the element
         // before its end: one with heads is built in a block of its own first
@@ -8398,19 +11035,277 @@ namespace xbuffer {
             }
         }
 
+        // What inserting one E built from `args` takes besides the array: an
+        // element staged in the payload, and its own blocks.
+        template <class E, class... Args>
+        std::size_t insert_extra(const Args&... args) noexcept {
+            if constexpr (std::is_trivially_copyable_v<E>) return 0;
+            else return array_bytes<E>(1) + (std::size_t(0) + ... + deep_bytes(args));
+        }
+
+        // What one allocation takes beyond used_end: a tail block grows in
+        // place. No credit for free blocks (they may not fit the request).
+        inline std::size_t block_growth_bytes(const XBufferCore& owner, const void* data,
+                                              std::uint32_t old, std::uint32_t fresh) noexcept {
+#if defined(XBUFFER_STRESS_RELOCATE)
+            if (owner.growth_policy() == XGrowPolicy::Relocating) return fresh;
+#endif
+            const auto* arena = owner.arena();
+            const auto end = data ? reinterpret_cast<std::uintptr_t>(data) -
+                reinterpret_cast<std::uintptr_t>(arena) + old : 0;
+            // Also when the VM must be prepared first.
+            if (end == arena->used_end && fresh - old <= owner.raw_maximum() - arena->used_end)
+                return fresh - old;
+            return fresh;
+        }
+
+        inline std::size_t growth_bytes(const XBufferCore& owner, const XString& s, std::size_t requested) noexcept;
+        XBUFFER_DETAIL_INLINE void publish_first_chars(XString& s, void* raw, const char* src,
+                                                       std::uint32_t count, std::uint32_t cap) noexcept;
+
+        // A non-relocatable prefix must be deep-copied into the staged
+        // run while the original is still live. Budget the whole operation
+        // without spending a single hole twice.
+        template <class E>
+        inline std::size_t staged_bytes(const XVectorCore<E>& v, std::size_t count) noexcept {
+            if (count > (XBufferCore::MAX_PAYLOAD - 8u) / sizeof(E))
+                return XBufferCore::MAX_PAYLOAD + 1u;
+            auto bytes = array_bytes<E>(count);
+            if constexpr (alignof(E) <= 8 && !default_construct_reads_binding<E>())
+                bytes = block_bytes_of(static_cast<std::uint32_t>(count * sizeof(E)));
+            if constexpr (!can_relocate_without_allocation<E>()) {
+                for (const auto& element : v) {
+                    const auto extra = deep_bytes<true>(element);
+                    if (bytes > XBufferCore::MAX_PAYLOAD || extra > XBufferCore::MAX_PAYLOAD - bytes)
+                        return XBufferCore::MAX_PAYLOAD + 1u;
+                    bytes += extra;
+                }
+            }
+            return bytes;
+        }
+
+        template <class E>
+        inline std::size_t growth_bytes(const XBufferCore& owner, const XVectorCore<E>& v,
+                                        std::size_t requested) noexcept {
+            if (requested <= v.capacity()) return 0;
+            if (requested > (XBufferCore::MAX_PAYLOAD - 8u) / sizeof(E)) return XBufferCore::MAX_PAYLOAD + 1u;
+            if constexpr (alignof(E) > 8 || !can_relocate_without_allocation<E>()) {
+                return staged_bytes(v, requested);
+            } else {
+                const auto fresh = block_bytes_of(static_cast<std::uint32_t>(requested * sizeof(E)));
+                if (!v.capacity()) return block_growth_bytes(owner, nullptr, 0, fresh);
+                return block_growth_bytes(owner, v.data(),
+                    block_bytes_of(static_cast<std::uint32_t>(v.capacity() * sizeof(E))), fresh);
+            }
+        }
+
+        // The distance of a container whose block holds no heads
+        // (XBufferCore::carry_tail), else null.
+        template <class E>
+        XBUFFER_DETAIL_INLINE std::int32_t* carried_head(XVectorCore<E>& v) noexcept {
+            if constexpr (std::is_trivially_copyable_v<E>) return &v.data_delta;
+            else return nullptr;
+        }
+        // A container's block (none: no bytes) and its carried_head.
+        struct HeldBlock {
+            const void* at;
+            std::uint32_t bytes;
+            std::int32_t* head;
+        };
+        template <class E>
+        HeldBlock held_block(XVectorCore<E>& v) noexcept {
+            return {v.data(), v.capacity() == 0 ? 0u : block_bytes_of(static_cast<std::uint32_t>(v.capacity() * sizeof(E))),
+                    carried_head(v)};
+        }
+        inline HeldBlock held_block(XString& s) noexcept;
+        // What the image grows by when the container `head` grows by `bytes`
+        // (growth_bytes). The last block past the end of a pin scope's storage
+        // is carried into a window now, where it grows in place; when it
+        // cannot be, the operation takes a fresh block.
+        template <class Head>
+        std::size_t carry_growth(XBufferCore& owner, Head& head, std::size_t bytes) noexcept {
+            const HeldBlock held = held_block(head);
+            if (bytes != 0 && held.bytes != 0 && bytes <= XBufferCore::MAX_PAYLOAD - held.bytes &&
+                owner.ends_blocks(held.at, held.bytes) && owner.leaves_scope_storage(bytes)) [[unlikely]] {
+                const auto fresh = static_cast<std::uint32_t>(bytes + held.bytes);
+                if (!held.head || !owner.carry_tail(held.at, held.bytes, fresh, *held.head)) return fresh;
+            }
+            return bytes;
+        }
+
+        // The source must stay readable until a replacement is built.
+        // A whole hole is usable, a tail delta is not.
+        template <class E>
+        inline std::size_t replacement_bytes(const XBufferCore& owner, const XVectorCore<E>& v,
+                                             std::size_t count) noexcept {
+            if (count > (XBufferCore::MAX_PAYLOAD - 8u) / sizeof(E)) return XBufferCore::MAX_PAYLOAD + 1u;
+            if constexpr (alignof(E) > 8 || !can_relocate_without_allocation<E>() ||
+                          default_construct_reads_binding<E>()) return staged_bytes(v, count);
+            const auto bytes = block_bytes_of(static_cast<std::uint32_t>(count * sizeof(E)));
+            return block_growth_bytes(owner, nullptr, 0, bytes);
+        }
+
+        struct BlockRequest { std::size_t capacity; };
+        struct Replacement { std::size_t capacity; };
+
+        // ---- growth at the maximum ------------------
+        // Containers double. When the doubled block passes the buffer's
+        // maximum they take a smaller one: a block that ends the image grows
+        // in place by half of what is left, another one, which needs a whole
+        // new block, takes no more than the write needs. Only asked after the
+        // doubled block was refused, so growth below the maximum pays nothing.
+        struct Refit {
+            std::uint32_t capacity = 0;  // elements (characters); 0: `need` does not fit
+            std::uint32_t bytes = 0;     // what the image grows by; 0: a free block takes it
+            bool in_place = false;       // the last block grows by `bytes`
+        };
+        // `old` and `need` are block sizes, `extra` payload bytes the write
+        // takes besides; the answer's capacity is a block size too. `carried`:
+        // the block may go on in a window (carry_growth).
+        inline Refit refit_block(XBufferCore& owner, const void* data, std::uint32_t old,
+                                 std::uint32_t need, std::size_t extra, bool carried) noexcept {
+            const auto used = owner.arena()->used_end;
+            const std::size_t rest = owner.raw_maximum() - used;
+            if (extra > rest) return {};
+            const auto left = static_cast<std::uint32_t>(rest - extra) & ~7u;
+            const auto end = data ? reinterpret_cast<std::uintptr_t>(data) -
+                reinterpret_cast<std::uintptr_t>(owner.arena()) + old : 0;
+#if defined(XBUFFER_STRESS_RELOCATE)
+            const bool tail = end == used && owner.growth_policy() != XGrowPolicy::Relocating;
+#else
+            const bool tail = end == used;
+#endif
+            // `extra` too: a window opened for it would leave the block behind.
+            const auto in_place = [&](std::uint32_t more) {
+                return tail && more <= left &&
+                       (carried || !owner.leaves_scope_storage(more + static_cast<std::uint32_t>(extra)));
+            };
+            // Doubled after all: the write may have asked for more than it
+            // takes, or found a free block.
+            const std::uint32_t doubled = (std::max)(need, 2u * old);
+            if (in_place(doubled - old)) return {doubled, doubled - old, true};
+            if (owner.holds_free_block(doubled)) return {doubled, 0};
+            if (doubled <= left) return {doubled, doubled};
+            if (in_place(need - old)) {
+                const auto half = (left / 2u) & ~7u;
+                const auto more = half > need - old && in_place(half) ? half : need - old;
+                return {old + more, more, true};
+            }
+            if (owner.holds_free_block(need)) return {need, 0};
+            return need <= left ? Refit{need, need} : Refit{};
+        }
+        // Types whose growth copies deeply have no smaller block.
+        inline Refit refit_capacity(XBufferCore& owner, const XString& s, std::size_t need,
+                                    std::size_t extra = 0) noexcept;
+        template <class E>
+        Refit refit_capacity(XBufferCore& owner, const XVectorCore<E>& v, std::size_t need,
+                             std::size_t extra = 0) noexcept {
+            if constexpr (alignof(E) > 8 || !can_relocate_without_allocation<E>()) {
+                return {};
+            } else {
+                if (need > (XBufferCore::MAX_PAYLOAD - 8u) / sizeof(E)) return {};
+                const std::uint32_t cap = v.capacity();
+                Refit fit = refit_block(owner, cap ? v.data() : nullptr,
+                                        cap ? block_bytes_of(static_cast<std::uint32_t>(cap * sizeof(E))) : 0u,
+                                        block_bytes_of(static_cast<std::uint32_t>(need * sizeof(E))), extra,
+                                        std::is_trivially_copyable_v<E>);
+                fit.capacity /= static_cast<std::uint32_t>(sizeof(E));
+                return fit;
+            }
+        }
+        // What the image must have room for before `head` takes `fit`: a last
+        // block that leaves its pin scope's storage is carried first.
+        template <class Head>
+        std::size_t refit_bytes(XBufferCore& owner, Head& head, const Refit& fit) noexcept {
+            return fit.in_place ? carry_growth(owner, head, fit.bytes) : fit.bytes;
+        }
+        // The block `need` elements (characters) take, 0 past the format's limit.
+        template <class C>
+        std::uint32_t capacity_block(std::size_t need) noexcept {
+            if constexpr (std::is_base_of_v<XString, C>) {
+                return need > XBufferCore::MAX_PAYLOAD - 9u ? 0u : block_bytes_of(static_cast<std::uint32_t>(need + 1u));
+            } else {
+                using E = typename C::value_type;
+                return need > (XBufferCore::MAX_PAYLOAD - 8u) / sizeof(E)
+                    ? 0u : block_bytes_of(static_cast<std::uint32_t>(need * sizeof(E)));
+            }
+        }
+        // Whether a free block takes the container's array of `capacity`.
+        // (False for elements whose growth allocates, as a copy does.)
+        template <class C>
+        bool free_block_holds(const XBufferCore& owner, std::size_t capacity) noexcept {
+            if constexpr (!std::is_base_of_v<XString, C>) {
+                using E = typename C::value_type;
+                if constexpr (alignof(E) > 8 || !can_relocate_without_allocation<E>()) return false;
+            }
+            const std::uint32_t block = capacity_block<C>(capacity);
+            return block != 0 && owner.holds_free_block(block);
+        }
+#if !XBUFFER_NO_EXCEPTIONS
+        // In the handler of a refused growth: the capacity to take instead.
+        // Any failure but the maximum's is thrown on.
+        template <class Head>
+        XBUFFER_DETAIL_COLD std::uint32_t refit_or_rethrow(const Head& head, std::size_t need, const XBadAlloc& refused) {
+            auto* segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(&head));
+            auto* owner = segment ? XBufferCore::owner_from_arena_noexcept(segment) : nullptr;
+            if (!owner || refused.code() != XErrc::capacity_exceeded) throw;
+            const Refit fit = refit_capacity(*owner, head, need);
+            if (fit.capacity == 0) throw;
+            return fit.capacity;
+        }
+#endif
+#if XBUFFER_NO_EXCEPTIONS
+        template <class Head, class Request>
+        bool soft_growth_slow(const Head* head, Request request, std::size_t need, std::size_t extra) noexcept;
+#endif
+        // Runs grow(capacity) for the doubled capacity, or when that one
+        // passes the maximum `refit` for the smaller one. Without exceptions
+        // the growth's preflight has made the choice (made again when the
+        // element built in between grew a container of its own).
+        template <class Head, class Grow, class Refit>
+        XBUFFER_DETAIL_INLINE void grow_or_refit([[maybe_unused]] const Head& head, std::uint32_t doubled,
+                                                 [[maybe_unused]] std::size_t need, Grow&& grow, Refit&& refit) {
+#if XBUFFER_NO_EXCEPTIONS
+            auto& state = detail::soft_fail_state();
+            std::uint32_t cap = 0;
+            if (state.depth != 0) {
+                if (state.refit_for != &head) [[unlikely]] (void)soft_growth_slow(&head, BlockRequest{doubled}, need, 0);
+                state.refit_for = nullptr;
+                cap = state.refit;
+            }
+            if (cap != 0) [[unlikely]] refit(cap);
+            else grow(doubled);
+#else
+            std::uint32_t cap = 0;
+            try {
+                grow(doubled);
+                return;
+            } catch (const XBadAlloc& refused) {
+                cap = refit_or_rethrow(head, need, refused);
+            }
+            refit(cap);
+#endif
+        }
+
 #if XBUFFER_NO_EXCEPTIONS
         // In a fail-soft region (pin scope or proxy operation, no-exception
         // builds) an allocating operation first checks that its allocations
         // fit without moving the payload; if not, it records the failure and
         // returns without effect (a reference return gives soft_sink<T>())
         // instead of calling the fatal handler.
-        XBUFFER_DETAIL_NOINLINE inline bool soft_preflight_slow(const void* head, std::size_t bytes,
+        template <bool Replace = false, class Head>
+        XBUFFER_DETAIL_NOINLINE inline bool soft_preflight_slow(const Head* head, std::size_t bytes,
                                                                 std::size_t block_alignment) noexcept {
             auto* segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(head));
             auto* owner = segment ? XBufferCore::owner_from_arena_noexcept(segment) : nullptr;
             if (!owner) {
-                (void)detail::soft_fail(XErrc::invalid_state);
+                (void)detail::soft_fail(XErrc::invalid_state, detail::unbound_failure_message);
                 return false;
+            }
+            if constexpr (!std::is_void_v<Head>) {
+                if (free_block_holds<Head>(*owner, bytes)) return true;
+                if constexpr (Replace) bytes = replacement_bytes(*owner, *head, bytes);
+                else bytes = carry_growth(*owner, *const_cast<Head*>(head), growth_bytes(*owner, *head, bytes));
             }
             const XErrc code = block_alignment != 0 ? owner->reserve_block_in_place(bytes, block_alignment)
                                                     : owner->reserve_in_place(bytes);
@@ -8444,6 +11339,60 @@ namespace xbuffer {
             }
             return code == XErrc::ok || !detail::soft_fail(code);
         }
+        // The preflight of a growth (grow_or_refit): `request` for the doubled
+        // block, else the smaller one for `need` elements and `extra` bytes.
+        template <class Head, class Request>
+        XBUFFER_DETAIL_NOINLINE bool soft_growth_slow(const Head* head, Request request, std::size_t need,
+                                                      std::size_t extra) noexcept {
+            auto& state = detail::soft_fail_state();
+            state.refit_for = head;
+            state.refit = 0;
+            auto* segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(head));
+            auto* owner = segment ? XBufferCore::owner_from_arena_noexcept(segment) : nullptr;
+            if (!owner) {
+                (void)detail::soft_fail(XErrc::invalid_state, detail::unbound_failure_message);
+                return false;
+            }
+            std::size_t bytes;
+            if constexpr (std::is_same_v<Request, Replacement>) bytes = replacement_bytes(*owner, *head, request.capacity);
+            else if constexpr (std::is_same_v<Request, BlockRequest>) {
+                if (free_block_holds<Head>(*owner, request.capacity)) return true;
+                bytes = carry_growth(*owner, *const_cast<Head*>(head), growth_bytes(*owner, *head, request.capacity));
+            } else bytes = request;
+            XErrc code = owner->reserve_in_place(bytes);
+            if (code == XErrc::capacity_exceeded) {
+                Refit fit = refit_capacity(*owner, *head, need, extra);
+                if (fit.capacity == 0 && extra != 0) {
+                    // `extra` bounds the need from above. The element asks for
+                    // its blocks itself, and is undone when one has no room.
+                    extra = 0;
+                    fit = refit_capacity(*owner, *head, need);
+                }
+                if (fit.capacity != 0) {
+                    code = fit.bytes == 0 ? XErrc::ok
+                        : owner->reserve_in_place(refit_bytes(*owner, *const_cast<Head*>(head), fit) + extra);
+                    if (code == XErrc::ok) state.refit = fit.capacity;
+                }
+            }
+            if (code == XErrc::ok) return true;
+            (void)detail::soft_fail(code);
+            return false;
+        }
+        template <class Head, class Request>
+        XBUFFER_DETAIL_INLINE bool soft_growth(const Head* head, Request request, std::size_t need,
+                                               std::size_t extra) noexcept {
+            return !detail::soft_fail_active() || soft_growth_slow(head, request, need, extra);
+        }
+        // Resolve a single-block request only inside a soft scope, using
+        // the same owner lookup as a conservative byte estimate.
+        template <class Head>
+        XBUFFER_DETAIL_INLINE bool soft_preflight(const Head* head, BlockRequest request) noexcept {
+            return !detail::soft_fail_active() || soft_preflight_slow(head, request.capacity, 0);
+        }
+        template <class Head>
+        XBUFFER_DETAIL_INLINE bool soft_preflight(const Head* head, Replacement request) noexcept {
+            return !detail::soft_fail_active() || soft_preflight_slow<true>(head, request.capacity, 0);
+        }
         // Where a failed reference-returning operation points: a
         // value-initialized T in host memory, per thread; operations on its
         // containers fail softly too.
@@ -8471,12 +11420,25 @@ namespace xbuffer {
          else if (!::xbuffer::fixed_detail::soft_built([&] { build; })) { __VA_ARGS__ } } while (0)
 // Whether an insertion that returned `at` took place.
 #define XBUFFER_SOFT_PLACED(at) ((at) != this->end())
+// The preflight of a growth to `need` elements (soft_growth), when `cond`.
+#define XBUFFER_SOFT_GROWTH_IF(cond, head, bytes, need, extra, ...) \
+    do { \
+        if ((cond) && !::xbuffer::fixed_detail::soft_growth((head), (bytes), (need), (extra))) return __VA_ARGS__; \
+    } while (0)
+// Without exceptions a scope runs on after its first failure. Assignment from
+// another string or container then returns without effect: a source which that
+// failure left empty would replace live contents. Operations that need no room
+// (erase, clear, swap, ...) go on, since a loop may wait for their effect.
+#define XBUFFER_SOFT_STOP(...) \
+    do { if (::xbuffer::detail::soft_fail_failed()) [[unlikely]] return __VA_ARGS__; } while (0)
 #else
 #define XBUFFER_SOFT_PREFLIGHT(head, bytes, ...) ((void)0)
 #define XBUFFER_SOFT_PREFLIGHT_IF(cond, head, bytes, ...) ((void)0)
 #define XBUFFER_SOFT_PREFLIGHT_BLOCK(head, bytes, alignment, ...) ((void)0)
 #define XBUFFER_SOFT_BUILD(E, build, ...) build
 #define XBUFFER_SOFT_PLACED(at) true
+#define XBUFFER_SOFT_GROWTH_IF(cond, head, bytes, need, extra, ...) ((void)0)
+#define XBUFFER_SOFT_STOP(...) ((void)0)
 #endif
 
         template <typename T>
@@ -8654,6 +11616,71 @@ namespace xbuffer {
             detail::scrub_implicit_padding(dst);
         }
 
+        // commit(T&) with a T that construct(T*) built in a block of its own,
+        // in the payload that `head` lies in; the block goes back afterwards. A
+        // construct that fails leaves everything as it was.
+        template <typename T, typename Alloc, typename Construct, typename Commit>
+        void with_staged([[maybe_unused]] const void* head, const Alloc& alloc, Construct&& construct, Commit&& commit) {
+            XBUFFER_SOFT_PREFLIGHT_BLOCK(head, sizeof(T), alignof(T), );
+            auto* staged = detail::begin_dynamic_array<T>(
+                fixed_detail::allocate_dynamic_bytes(alloc, sizeof(T), alignof(T)), 1u);
+            bool built = false;
+            XBUFFER_TRY {
+                XBUFFER_SOFT_BUILD(T, (construct(staged)), std::destroy_at(staged);
+                                   fixed_detail::retire_dynamic_bytes(alloc, staged, sizeof(T)); return;);
+                built = true;
+                commit(*staged);
+            } XBUFFER_CATCH(...) {
+                if (built) std::destroy_at(staged);
+                fixed_detail::retire_dynamic_bytes(alloc, staged, sizeof(T));
+                XBUFFER_RETHROW;
+            }
+            std::destroy_at(staged);
+            fixed_detail::retire_dynamic_bytes(alloc, staged, sizeof(T));
+        }
+
+        // Refuses a call: throws, or in a fail-soft region without exceptions
+        // records the code and returns, and the caller returns without effect.
+        XBUFFER_DETAIL_COLD inline void refuse(XErrc code, const char* why) {
+#if XBUFFER_NO_EXCEPTIONS
+            if (detail::soft_fail(code, why)) return;
+#endif
+            XBUFFER_THROW(XException(code, why));
+        }
+        // at() and value() of what is not there. Without exceptions an empty T
+        // outside the buffer stands in for it.
+        template <typename T>
+        T& nothing_there(const char* why) {
+#if XBUFFER_NO_EXCEPTIONS
+            refuse(XErrc::out_of_range, why);
+            return soft_sink<T>();
+#else
+            XBUFFER_THROW(XException(XErrc::out_of_range, why));
+#endif
+        }
+
+        template <typename Alloc>
+        concept names_payload = requires(const Alloc& alloc) { allocator_ref_of(alloc); };
+        // An element T can be made from a U.
+        template <typename T, typename U>
+        concept made_from = std::is_same_v<T, std::remove_cvref_t<U>> || std::is_constructible_v<T, U> ||
+                            std::is_assignable_v<T&, U>;
+        // A range that XVector<T> takes whole. Not a string literal, whose
+        // terminator would become an element.
+        template <typename R, typename T>
+        concept elements_for = std::ranges::forward_range<R> && made_from<T, std::ranges::range_reference_t<R>> &&
+                               !std::is_convertible_v<R, const char*>;
+        // What a braced list of T holds: views for strings, which cannot live
+        // outside a buffer, and pairs for map entries.
+        template <typename T>
+        struct listed { using type = T; };
+        template <>
+        struct listed<XString> { using type = std::string_view; };
+        template <typename T>
+        using listed_t = typename listed<T>::type;
+        template <typename K, typename V>
+        struct listed<XKeyValue<K, V>> { using type = std::pair<listed_t<K>, listed_t<V>>; };
+
         template <typename T>
         concept string_view_like = std::is_convertible_v<T, std::string_view>;
 
@@ -8762,16 +11789,11 @@ namespace xbuffer {
                 }
             }
         }
-        // Refuses a NaN key: XException invalid_argument, or in a
-        // fail-soft region without exceptions the recorded code, and
-        // the insertion returns without effect.
+        // A NaN key is refused and the insertion returns without effect.
         XBUFFER_DETAIL_COLD inline void reject_nan_key() {
-#if XBUFFER_NO_EXCEPTIONS
-            if (detail::soft_fail(XErrc::invalid_argument)) return;
-#endif
-            XBUFFER_THROW(XException(XErrc::invalid_argument,
+            refuse(XErrc::invalid_argument,
                 "XSet/XMap: a NaN key is refused (it compares false with every key, so it has no place "
-                "in the sorted order)"));
+                "in the sorted order)");
         }
 
         template <typename L, typename R>
@@ -8784,6 +11806,20 @@ namespace xbuffer {
             } else {
                 return lhs == rhs;
             }
+        }
+
+        // A number that may change when it is stored as a K. An insertion
+        // converts it first, so that the key goes where the stored one belongs.
+        template <typename Arg, typename K>
+        concept narrowed_key = std::is_arithmetic_v<K> && std::is_arithmetic_v<std::remove_cvref_t<Arg>> &&
+                               !requires(const std::remove_cvref_t<Arg>& key) { K{key}; };
+        // What a lookup compares with: for floating-point keys the number as it
+        // would be stored (0.1 finds the float it became), else the key as it
+        // is (2^32 is not the int key 0).
+        template <typename K, typename Arg>
+        XBUFFER_DETAIL_INLINE decltype(auto) sought_key(const Arg& key) noexcept {
+            if constexpr (std::is_floating_point_v<K> && std::is_arithmetic_v<Arg>) return static_cast<K>(key);
+            else return static_cast<const Arg&>(key);
         }
 
         // Is every key of [first, last) below the next one (the
@@ -8952,6 +11988,21 @@ namespace xbuffer {
             requires std::is_trivially_copyable_v<T> {
             return has_value() ? value_ : fallback;
         }
+        // The string's characters or the fallback's: a view, not a copy.
+        std::string_view value_or(std::string_view fallback) const noexcept
+            requires std::is_same_v<T, XString> {
+            return has_value() ? value_.view() : fallback;
+        }
+        // operator* that refuses an absent value (out_of_range).
+        const T& value() const { return const_cast<XOptional&>(*this).value(); }
+        T& value() {
+            return has_value() ? value_ : fixed_detail::nothing_there<T>("XOptional::value(): no value");
+        }
+        bool operator==(std::nullopt_t) const noexcept { return !has_value(); }
+        template <class U>
+            requires(!std::is_same_v<U, XOptional>) &&
+                    requires(const T& v, const U& u) { { v == u } -> std::convertible_to<bool>; }
+        bool operator==(const U& u) const { return has_value() && value_ == u; }
         // value_ becomes a fresh T{}; present.
         T& emplace() {
             clear_value();
@@ -8983,6 +12034,10 @@ namespace xbuffer {
             requires(!std::is_same_v<std::remove_cvref_t<U>, XOptional> && std::is_assignable_v<T&, U &&>)
         XOptional& operator=(U&& u) {
             emplace(std::forward<U>(u));
+            return *this;
+        }
+        XOptional& operator=(std::nullopt_t) {
+            reset();
             return *this;
         }
         // value_ becomes a fresh T{} (a container frees its block); absent.
@@ -9216,6 +12271,10 @@ namespace xbuffer {
         static_assert(sizeof(xstring_capacity_t) == 4 && alignof(xstring_capacity_t) == 4);
     } // namespace detail
 
+    namespace fixed_detail {
+        template <typename T> void swap_objects(T& a, T& b);   // xbuffer::swap
+    }
+
     // A container head is {data_delta, size_, capacity_}, 12 bytes,
     // 4-aligned. It belongs to the payload it lies in: the owner is found from
     // the head's address (detail::OwnerMap), never stored in the head.
@@ -9234,10 +12293,11 @@ namespace xbuffer {
         std::uint32_t size_ = 0;
         detail::xstring_capacity_t capacity_ = 0;   // std::uint32_t; little-endian on every host
 
+        friend void swap(XString& a, XString& b) { fixed_detail::swap_objects(a, b); }
         XString() = default;
         // The allocator names the payload this head lies in; the library reads that
         // from the head's address, so the argument is not stored.
-        template <typename Alloc>
+        template <fixed_detail::names_payload Alloc>
         explicit XString(const Alloc& alloc) noexcept(noexcept(fixed_detail::allocator_ref_of(alloc))) {
             static_cast<void>(fixed_detail::allocator_ref_of(alloc));
         }
@@ -9249,15 +12309,12 @@ namespace xbuffer {
             release_live();
         }
 
-        // Move construction copies too; only move assignment (below) can
-        // take the source's block, when both heads lie in one payload.
-        XString(const XString& other)
-            : XString() {
-            *this = other;
-        }
-
-        XString(XString&& other)
-            : XString(static_cast<const XString&>(other)) {}
+        // A new object has no buffer to put the content in, so there is no copy
+        // or move construction; assignment does both. GCC and Clang quote the
+        // deleted line in their error, so it says what to write instead; the
+        // same two lines stand in XSet, XMap, XVector and XHashMap.
+        XString(const XString&) = delete;  // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
+        XString(XString&&) = delete;       // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
 
         template <fixed_detail::string_view_like ViewLike, typename Alloc>
         XString(const ViewLike& value, const Alloc& alloc)
@@ -9273,6 +12330,7 @@ namespace xbuffer {
 
         XString& operator=(const XString& other) {
             if (this == &other) return *this;
+            XBUFFER_SOFT_STOP(*this);
             if (other.is_inline() && is_inline()) [[likely]] {
                 // Inline into inline: the 12 bytes are the whole value, as
                 // store_inline would write them.
@@ -9285,6 +12343,7 @@ namespace xbuffer {
         }
         XString& operator=(XString&& other) {
             if (this == &other) return *this;
+            XBUFFER_SOFT_STOP(*this);
             if (other.is_inline()) {
                 // An inline source owns no storage: copy its bytes, no allocator.
                 release();
@@ -9337,7 +12396,7 @@ namespace xbuffer {
             return {a};
         }
         [[noreturn]] XBUFFER_DETAIL_COLD static void throw_unbound() {
-            XBUFFER_THROW(XException(XErrc::invalid_state, "XString needs a block but lies outside every XBuffer payload"));
+            XBUFFER_THROW(XException(XErrc::invalid_state, detail::unbound_failure_message));
         }
 
         XBUFFER_DETAIL_INLINE XArena* arena() const noexcept {
@@ -9377,6 +12436,7 @@ namespace xbuffer {
         }
 
         operator std::string_view() const noexcept { return view(); }
+        operator std::string() const { return std::string(view()); }
 
         const char* c_str() const noexcept {
             auto* ptr = data();
@@ -9399,22 +12459,54 @@ namespace xbuffer {
         }
 
         void reserve(std::size_t requested) {
-            XBUFFER_SOFT_PREFLIGHT_IF(requested > capacity(), this, requested + 24u, );
+            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::BlockRequest{requested}, );
             if (requested >= XBufferCore::MAX_PAYLOAD) detail::throw_capacity_exceeded();
             auto new_cap = static_cast<std::uint32_t>(requested);
             if (new_cap <= capacity()) return;
+            reserve_bound(bound_binding(), new_cap);
+        }
+        // Internal: reserve() for a refit_capacity, whose room the growth's
+        // preflight has checked.
+        XBUFFER_DETAIL_COLD void reserve_refit(std::uint32_t new_cap) {
+            if (new_cap > capacity()) reserve_bound(bound_binding(), new_cap);
+        }
 
-            const auto alloc = bound_binding();
+    private:
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
+        // MSVC emits a CRT self-move over the entire new array. On a large
+        // jump this faults in pages that the caller may never use. Keep the
+        // bounded scratch frame off the ordinary append and doubling paths.
+        static constexpr std::size_t saved_char_limit = 8192;
+        XBUFFER_DETAIL_NOINLINE static void extend_chars(void* storage, std::size_t old_extent,
+                                                         std::size_t extent) noexcept {
+            assert(old_extent <= saved_char_limit && old_extent < extent);
+            // Save the complete old representation (including NUL and any
+            // aliased spare bytes) BEFORE replacing the array. Only use the
+            // new array pointer afterwards. No allocation or failure here.
+            unsigned char saved[saved_char_limit];
+            std::memcpy(saved, storage, old_extent);
+            auto* fresh = detail::begin_dynamic_array<char>(storage, extent);
+            std::memcpy(fresh, saved, old_extent);
+        }
+#endif
+
+        void reserve_bound(allocator_type alloc, std::uint32_t new_cap) {
             if (is_inline()) {
                 const auto count = inline_size();
                 move_to_heap(alloc, inline_bytes(), count, new_cap);
                 return;
             }
-            auto* old_storage = data();
-            if (fixed_detail::try_expand_dynamic_bytes(
-                    alloc, old_storage, static_cast<std::uint32_t>(capacity_ + 1),
-                    static_cast<std::uint32_t>(new_cap + 1), alignof(char))) {
-                (void)detail::rebuild_dynamic_array<char>(old_storage, std::size_t(new_cap) + 1u, size_ + 1u);
+            if (void* const old_storage = fixed_detail::try_expand_dynamic_bytes(
+                    alloc, data(), static_cast<std::uint32_t>(capacity_ + 1),
+                    static_cast<std::uint32_t>(new_cap + 1), alignof(char), &data_delta)) {
+                const auto extent = std::size_t(new_cap) + 1u;
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
+                const auto old_extent = std::size_t(capacity_) + 1u;
+                if (old_extent <= saved_char_limit && extent >= 4096 && extent > 2 * old_extent)
+                    extend_chars(old_storage, old_extent, extent);
+                else
+#endif
+                    (void)detail::rebuild_dynamic_array<char>(old_storage, extent, size_ + 1u);
                 capacity_ = new_cap;
                 return;
             }
@@ -9434,7 +12526,13 @@ namespace xbuffer {
             capacity_ = new_cap;
         }
 
+    public:
         XBUFFER_DETAIL_INLINE void assign(std::string_view rhs) {
+            if (!try_assign_in_place(rhs)) assign_general(rhs);
+        }
+        // Nonempty overwrite without allocation. On false nothing changed.
+        // Shared by plain strings and proxies after their write checks.
+        XBUFFER_DETAIL_INLINE bool try_assign_in_place(std::string_view rhs) noexcept {
             // An inline head, or a null one (as emplace_back() builds it),
             // takes a nonempty short value inline: the general path below
             // would do the same after its checks.
@@ -9454,16 +12552,16 @@ namespace xbuffer {
                     if constexpr (detail::scrub_erased)
                         if (old_size > new_size) std::memset(chars + new_size + 1, 0, old_size - new_size);
                     size_ = new_size;
-                    return;
+                    return true;
                 }
                 inline_head = data_delta == 0;
             }
             // rhs may alias the inline bytes (store_inline reads them all first).
             if (inline_head && rhs.size() - 1u < inline_max) [[likely]] {
                 store_inline(rhs.data(), static_cast<std::uint32_t>(rhs.size()));
-                return;
+                return true;
             }
-            assign_general(rhs);
+            return false;
         }
 
     private:
@@ -9471,7 +12569,7 @@ namespace xbuffer {
         // Clang already needed to inline assign()), so a caller keeps only
         // assign()'s checks and copy inline.
         XBUFFER_DETAIL_NOINLINE void assign_general(std::string_view rhs) {
-            XBUFFER_SOFT_PREFLIGHT_IF(rhs.size() > inline_max && rhs.size() > capacity(), this, rhs.size() + 24u, );
+            if (rhs.size() > inline_max) XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::BlockRequest{rhs.size()}, );
             if (rhs.size() >= XBufferCore::MAX_PAYLOAD) detail::throw_capacity_exceeded();
             if (rhs.empty()) { clear(); return; }
             const auto new_size = static_cast<std::uint32_t>(rhs.size());
@@ -9483,7 +12581,7 @@ namespace xbuffer {
                     store_inline(rhs.data(), new_size);
                     return;
                 }
-                move_to_heap(bound_binding(), rhs.data(), new_size, new_size);
+                move_to_heap_inline(bound_binding(), rhs.data(), new_size, new_size);
                 return;
             }
             auto* old_data = data();
@@ -9501,22 +12599,19 @@ namespace xbuffer {
             }
 
             const auto alloc = binding();
-            const auto old_address = reinterpret_cast<std::uintptr_t>(old_data);
-            const auto rhs_address = reinterpret_cast<std::uintptr_t>(rhs.data());
-            const auto old_extent = std::size_t(capacity_) + 1u;
-            const bool aliases_old = old_data && rhs_address >= old_address &&
-                rhs_address - old_address <= old_extent &&
-                rhs.size() <= old_extent - (rhs_address - old_address);
-            const auto alias_offset = aliases_old ? rhs_address - old_address : 0u;
-            if (fixed_detail::try_expand_dynamic_bytes(
+            if (void* const block = fixed_detail::try_expand_dynamic_bytes(
                     alloc, old_data, static_cast<std::uint32_t>(capacity_ + 1),
-                    static_cast<std::uint32_t>(new_size + 1), alignof(char))) {
-                auto* expanded = detail::rebuild_dynamic_array<char>(
-                    old_data, std::size_t(new_size) + 1u, size_ + 1u);
-                // An old self-view does not automatically retarget through a
-                // differently bounded parent array. Reacquire from new array.
-                const char* input = aliases_old ? expanded + alias_offset : rhs.data();
-                std::memmove(expanded, input, rhs.size());
+                    static_cast<std::uint32_t>(new_size + 1), alignof(char), &data_delta)) {
+                // A disjoint assignment replaces every character and the NUL.
+                // A self-view can only fit if it spans the entire old array
+                // including the terminator. Preserve it across the restart.
+                // (A block that moved left the old array as it was.)
+                const bool aliases_old = rhs.data() == block && rhs.size() == std::size_t(capacity_) + 1u;
+                const auto extent = std::size_t(new_size) + 1u;
+                auto* expanded = aliases_old
+                    ? detail::rebuild_dynamic_array<char>(block, extent, size_ + 1u)
+                    : detail::begin_dynamic_array<char>(block, extent);
+                if (!aliases_old) std::memmove(expanded, rhs.data(), rhs.size());
                 expanded[new_size] = '\0';
                 size_ = new_size;
                 capacity_ = new_size;
@@ -9557,8 +12652,16 @@ namespace xbuffer {
 
         // Appends rhs, which may view this string's own characters. Growth at
         // least doubles the capacity, so a run of appends is amortized O(1)
-        // per character.
-        XString& append(std::string_view rhs) {
+        // per character. The spare-capacity copy is inlined into the proxy;
+        // growth stays out of line, so the common case has no extra call.
+        XBUFFER_DETAIL_INLINE XString& append(std::string_view rhs) {
+            if (!try_append_in_place(rhs)) append_general(rhs);
+            return *this;
+        }
+
+        // append() of at least one character when all of them fit where the
+        // string is; false, and nothing changed, when it cannot.
+        XBUFFER_DETAIL_INLINE bool try_append_in_place(std::string_view rhs) noexcept {
             const auto count = rhs.size();
             if (!is_inline() && count - 1u < std::size_t(capacity_ - size_)) [[likely]] {
                 // Nonempty and fits the out-of-line block (capacity_ != 0
@@ -9569,18 +12672,32 @@ namespace xbuffer {
                 else std::memmove(chars + size_, rhs.data(), count);
                 size_ += static_cast<std::uint32_t>(count);
                 chars[size_] = '\0';
-                return *this;
+                return true;
             }
-            append_general(rhs);
-            return *this;
+            // Inline or null: the bytes after the characters are zero.
+            if ((is_inline() || data_delta == 0) && count - 1u < inline_max - size()) {
+                const std::uint32_t old_size = size();
+                fixed_detail::move_short_bytes(inline_bytes() + old_size, rhs.data(), count);
+                inline_bytes()[11] = static_cast<char>(0x80u | (old_size + count));
+                return true;
+            }
+            return false;
         }
 
         XString& operator+=(std::string_view rhs) { return append(rhs); }
+        template <std::same_as<char> C>   // not a number
+        XString& operator+=(C rhs) { return append(std::string_view(&rhs, 1)); }
 
         bool operator==(const XString& rhs) const noexcept { return view() == rhs.view(); }
         bool operator==(std::string_view rhs) const noexcept { return view() == rhs; }
         bool operator==(const char* rhs) const noexcept {
             return view() == (rhs ? std::string_view(rhs) : std::string_view{});
+        }
+        // The other orders, and std::greater<> for sort().
+        std::strong_ordering operator<=>(const XString& rhs) const noexcept { return view() <=> rhs.view(); }
+        std::strong_ordering operator<=>(std::string_view rhs) const noexcept { return view() <=> rhs; }
+        std::strong_ordering operator<=>(const char* rhs) const noexcept {
+            return view() <=> (rhs ? std::string_view(rhs) : std::string_view());
         }
         bool operator<(const XString& rhs) const noexcept { return view() < rhs.view(); }
         bool operator<(std::string_view rhs) const noexcept { return view() < rhs; }
@@ -9642,20 +12759,17 @@ namespace xbuffer {
             std::memcpy(inline_bytes() + 8, &hi, 4);
         }
 
-        // append() when the value is inline or null, or does not fit.
+        // append() when try_append_in_place() cannot.
         XBUFFER_DETAIL_NOINLINE void append_general(std::string_view rhs) {
             if (rhs.empty()) return;
             const std::size_t old_size = size();
-            XBUFFER_SOFT_PREFLIGHT_IF(old_size + rhs.size() > inline_max, this, 2u * (old_size + rhs.size()) + 24u, );
-            if (rhs.size() >= XBufferCore::MAX_PAYLOAD - old_size) detail::throw_capacity_exceeded();
-            const auto new_size = static_cast<std::uint32_t>(old_size + rhs.size());
-            if (new_size <= inline_max && (is_inline() || data_delta == 0)) {
-                char bytes[inline_max];
-                if (old_size != 0) std::memcpy(bytes, inline_bytes(), old_size);
-                std::memcpy(bytes + old_size, rhs.data(), rhs.size());
-                store_inline(bytes, new_size);
-                return;
+            if (rhs.size() >= XBufferCore::MAX_PAYLOAD - old_size) {
+#if XBUFFER_NO_EXCEPTIONS
+                if (detail::soft_fail(XErrc::capacity_exceeded)) return;
+#endif
+                detail::throw_capacity_exceeded();
             }
+            const auto new_size = static_cast<std::uint32_t>(old_size + rhs.size());
             // rhs may view the current characters, which reserve() may move
             // (and zero). The new storage repeats the old extent, so read
             // from there after the move.
@@ -9665,7 +12779,11 @@ namespace xbuffer {
                 reinterpret_cast<std::uintptr_t>(old_chars);
             const bool aliases = old_chars && offset < extent;
             const auto grown = std::max<std::uint64_t>(new_size, std::uint64_t(capacity()) * 2u);
-            reserve(static_cast<std::size_t>(std::min<std::uint64_t>(grown, XBufferCore::MAX_PAYLOAD - 1u)));
+            const auto target = static_cast<std::uint32_t>(
+                (std::min<std::uint64_t>)(grown, XBufferCore::MAX_PAYLOAD - 1u));
+            XBUFFER_SOFT_GROWTH_IF(true, this, fixed_detail::BlockRequest{target}, new_size, 0, );
+            const auto grow = [&](std::uint32_t cap) XBUFFER_DETAIL_LAMBDA_INLINE { reserve_bound(bound_binding(), cap); };
+            fixed_detail::grow_or_refit(*this, target, new_size, grow, [&](std::uint32_t cap) { reserve_refit(cap); });
             auto* const chars = fixed_detail::resolve_rel32_live<char>(&data_delta, data_delta);
             std::memmove(chars + old_size, aliases ? chars + offset : rhs.data(), rhs.size());
             size_ = new_size;
@@ -9674,23 +12792,16 @@ namespace xbuffer {
 
         // The head has no out-of-line storage (inline or null). src may alias
         // the inline bytes: it is copied before the head is rewritten.
-        void move_to_heap(const allocator_type& alloc, const char* src,
-                          std::uint32_t count, std::uint32_t new_cap) {
-            auto* fresh = detail::begin_dynamic_array<char>(fixed_detail::allocate_first_chars(
-                alloc, static_cast<std::uint32_t>(new_cap + 1)), std::size_t(new_cap) + 1u);
-            std::int32_t incoming_delta = 0;
-            XBUFFER_TRY {
-                fixed_detail::set_rel32_in_payload(incoming_delta, &data_delta, fresh);
-            } XBUFFER_CATCH(...) {
-                fixed_detail::retire_dynamic_bytes(
-                    alloc, fresh, static_cast<std::uint32_t>(new_cap + 1));
-                XBUFFER_RETHROW;
-            }
-            if (count != 0) std::memmove(fresh, src, count);
-            fresh[count] = '\0';
-            data_delta = incoming_delta;
-            size_ = count;
-            capacity_ = new_cap;
+        void move_to_heap(const allocator_type& alloc, const char* src, std::uint32_t count, std::uint32_t new_cap) {
+            move_to_heap_inline(alloc, src, count, new_cap);
+        }
+        // The same, inlined into assign_general (out of line itself): a call
+        // there cost a long assign about 20 instructions (GCC stopped
+        // inlining it once the allocator's hook paths grew).
+        XBUFFER_DETAIL_INLINE void move_to_heap_inline(const allocator_type& alloc, const char* src,
+                                                       std::uint32_t count, std::uint32_t new_cap) {
+            void* const raw = fixed_detail::allocate_first_chars(alloc, new_cap + 1u);
+            fixed_detail::publish_first_chars(*this, raw, src, count, new_cap);
         }
 
         XBUFFER_DETAIL_NOINLINE void release_live() noexcept {
@@ -9726,6 +12837,39 @@ namespace xbuffer {
     };
 
     namespace fixed_detail {
+        // Fresh storage and head are in the same payload (rel32 cannot fail).
+        // Consume any aliased inline source before publishing the new head.
+        XBUFFER_DETAIL_INLINE void publish_first_chars(XString& s, void* raw, const char* src,
+                                                       std::uint32_t count, std::uint32_t cap) noexcept {
+            auto* fresh = detail::begin_dynamic_array<char>(raw, std::size_t(cap) + 1u);
+            if (count != 0) std::memmove(fresh, src, count);
+            fresh[count] = '\0';
+            set_rel32_in_payload(s.data_delta, &s.data_delta, fresh);
+            s.size_ = count;
+            s.capacity_ = cap;
+        }
+
+        // Both blocks include the final zero and round to eight bytes.
+        inline HeldBlock held_block(XString& s) noexcept {
+            return {s.data(), s.is_inline() || s.data_delta == 0 ? 0u : block_bytes_of(s.capacity() + 1u), &s.data_delta};
+        }
+        inline std::size_t growth_bytes(const XBufferCore& owner, const XString& s, std::size_t requested) noexcept {
+            if (requested <= s.capacity()) return 0;
+            if (requested > XBufferCore::MAX_PAYLOAD - 9u) return XBufferCore::MAX_PAYLOAD + 1u;
+            const auto fresh = block_bytes_of(static_cast<std::uint32_t>(requested + 1u));
+            if (s.is_inline() || s.data_delta == 0) return block_growth_bytes(owner, nullptr, 0, fresh);
+            return block_growth_bytes(owner, s.data(), block_bytes_of(s.capacity() + 1u), fresh);
+        }
+        inline Refit refit_capacity(XBufferCore& owner, const XString& s, std::size_t need,
+                                    std::size_t extra) noexcept {
+            if (need > XBufferCore::MAX_PAYLOAD - 9u) return {};
+            const bool own = !s.is_inline() && s.data_delta != 0;
+            Refit fit = refit_block(owner, own ? s.data() : nullptr, own ? block_bytes_of(s.capacity() + 1u) : 0u,
+                                    block_bytes_of(static_cast<std::uint32_t>(need + 1u)), extra, true);
+            if (fit.capacity != 0) --fit.capacity;
+            return fit;
+        }
+
         // XVectorCore's iterator: a pointer whose operator* returns T&, which
         // tells the optimizer every element is dereferenceable, so user loops
         // load fields unconditionally (select, vectorization) as over
@@ -9803,6 +12947,7 @@ namespace xbuffer {
         XVectorCore(const XVectorCore&) = delete;
         XVectorCore(XVectorCore&&) = delete;
         XVectorCore& operator=(const XVectorCore& other) {
+            XBUFFER_SOFT_STOP(*this);
             if constexpr (detail::subtree_copy_supported<T>() && std::is_trivially_copyable_v<T> &&
                           std::is_trivially_copy_constructible_v<T> &&
                           std::is_trivially_destructible_v<T> &&
@@ -9868,6 +13013,7 @@ namespace xbuffer {
     public:
         XVectorCore& operator=(XVectorCore&& other) {
             if (this == &other) return *this;
+            XBUFFER_SOFT_STOP(*this);
             if constexpr (fixed_detail::can_relocate_without_allocation<T>()) {
                 if (auto* const shared = reinterpret_cast<XArena*>(detail::OwnerMap::same_payload(this, &other))) {
                     // Both heads lie in one payload (one owner-table read).
@@ -9922,7 +13068,7 @@ namespace xbuffer {
             return {a};
         }
         [[noreturn]] XBUFFER_DETAIL_COLD static void throw_unbound() {
-            XBUFFER_THROW(XException(XErrc::invalid_state, "XVector needs a block but lies outside every XBuffer payload"));
+            XBUFFER_THROW(XException(XErrc::invalid_state, detail::unbound_failure_message));
         }
 
         // Elements without heads never use the binding, so building one does
@@ -9986,6 +13132,14 @@ namespace xbuffer {
         T& back() noexcept { return live_data()[size_ - 1]; }
         const T& back() const noexcept { return live_data()[size_ - 1]; }
 
+        // The elements at a position or in a range leave; those behind them
+        // move up in one step. Returns the position after them.
+        iterator erase(const_iterator first, const_iterator last) {
+            const auto index = static_cast<size_type>(first - begin());
+            erase_index(index, static_cast<size_type>(last - first));
+            return data() + index;
+        }
+
         // truncate(0), with the old-size hook (note_cleared).
         void clear() noexcept {
             const auto old_size = size_;
@@ -10014,14 +13168,30 @@ namespace xbuffer {
         // reserve_grow.
         XBUFFER_DETAIL_INLINE void reserve(std::size_t requested) {
             if (requested <= capacity_) return;
-            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::array_bytes<T>(requested), );
+            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::BlockRequest{requested}, );
             reserve_first_or_grow(requested);
+        }
+        // Internal: reserve() for a refit_capacity, whose room the growth's
+        // preflight has checked. Out of line, so that the doubled growth is the
+        // only one in grow_one's body.
+        XBUFFER_DETAIL_COLD void reserve_refit(size_type cap) {
+            if (cap > capacity_) reserve_first_or_grow(cap);
         }
 
     private:
+        // reserve(): the first storage without the growth, which stays a call,
+        // so that compilers can take this into the caller.
         void reserve_first_or_grow(std::size_t requested) {
+            if (capacity_ != 0 || requested > max_size()) return reserve_more(requested);
+            first_storage(static_cast<size_type>(requested));
+        }
+        void reserve_more(std::size_t requested) { reserve_grow(requested); }
+        // The growth itself, in the body that grows (grow_one).
+        XBUFFER_DETAIL_INLINE void first_or_grow(std::size_t requested) {
             if (capacity_ != 0 || requested > max_size()) return reserve_grow(requested);
-            const auto new_cap = static_cast<size_type>(requested);
+            first_storage(static_cast<size_type>(requested));
+        }
+        XBUFFER_DETAIL_INLINE void first_storage(size_type new_cap) {
             // First storage: nothing to expand, move or retire.
             if constexpr (alignof(T) <= 8) {
                 (void)detail::begin_dynamic_array<T>(fixed_detail::publish_first_block(
@@ -10034,7 +13204,7 @@ namespace xbuffer {
             capacity_ = new_cap;
         }
 
-        void reserve_grow(std::size_t requested) {
+        XBUFFER_DETAIL_INLINE void reserve_grow(std::size_t requested) {
             auto new_cap = checked_count(requested);
             if (new_cap <= capacity_) return;
             const auto alloc = bound_binding();
@@ -10046,10 +13216,10 @@ namespace xbuffer {
                 capacity_ = new_cap;
                 return;
             }
-            if (fixed_detail::try_expand_dynamic_bytes(
+            if (void* const block = fixed_detail::try_expand_dynamic_bytes(
                     alloc, data(), static_cast<std::uint32_t>(capacity_ * sizeof(T)),
-                    static_cast<std::uint32_t>(new_cap * sizeof(T)), alignof(T))) {
-                (void)detail::rebuild_dynamic_array<T>(data(), new_cap, size_);
+                    static_cast<std::uint32_t>(new_cap * sizeof(T)), alignof(T), fixed_detail::carried_head(*this))) {
+                (void)detail::rebuild_dynamic_array<T>(block, new_cap, size_);
                 capacity_ = new_cap;
                 return;
             }
@@ -10122,32 +13292,75 @@ namespace xbuffer {
             if (added > max_size() - old_size) detail::throw_capacity_exceeded();
             const auto wanted = static_cast<size_type>(old_size + added);
             const auto new_capacity = std::max(wanted, grown_capacity());
-            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::array_bytes<T>(new_capacity), );
-            const auto* old = data();
-            rebuild(wanted, new_capacity, [&](T* dst, size_type i) {
-                const auto& element = i < old_size ? old[i] : values[i - old_size];
-                std::construct_at(dst, element);
-                detail::scrub_implicit_padding(dst);
-            });
+            XBUFFER_SOFT_GROWTH_IF(true, this, fixed_detail::Replacement{new_capacity}, wanted, 0, );
+            fixed_detail::grow_or_refit(*this, new_capacity, wanted,
+                [&](size_type cap) XBUFFER_DETAIL_LAMBDA_INLINE {
+                    const auto* old = data();
+                    rebuild(wanted, cap, [&](T* dst, size_type i) {
+                        const auto& element = i < old_size ? old[i] : values[i - old_size];
+                        std::construct_at(dst, element);
+                        detail::scrub_implicit_padding(dst);
+                    });
+                },
+                [&](size_type cap) {
+                    append_range({static_cast<const T*>(reserve_keeping(cap, values.data())), values.size()});
+                });
         }
 
-        // Appends deep copies of `values`, elements with heads outside this
-        // vector (a proxy's append): the block expanded in place or one exact
-        // new block. They are built before the old block is retired, because
-        // recording that free block may itself take room (a free directory).
+        // reserve_refit(cap), and where `src`, which may view this vector's own
+        // elements, is afterwards.
+        const void* reserve_keeping(size_type cap, const void* src) {
+            const auto* const old = reinterpret_cast<const char*>(data());
+            const auto offset = reinterpret_cast<std::uintptr_t>(src) - reinterpret_cast<std::uintptr_t>(old);
+            const bool inside = old && offset < std::size_t(capacity_) * sizeof(T);
+            reserve_refit(cap);
+            return inside ? reinterpret_cast<const char*>(data()) + offset : src;
+        }
+
+        // The capacity for growth to `count` elements by a range: doubled as by
+        // push_back, so that repeated calls stay linear, and less near the
+        // maximum (refit_capacity). Elements that may take blocks of their own
+        // keep half of what is left for them.
+        size_type range_capacity(size_type count) const noexcept {
+            const auto* const arena = reinterpret_cast<const XArena*>(detail::OwnerMap::payload_of(this));
+            auto* const owner = XBufferCore::owner_from_arena_noexcept(arena);
+            if (!owner) return count;
+            if constexpr (std::is_trivially_copyable_v<T>) {
+                return std::max(count, fixed_detail::refit_capacity(*owner, *this, count).capacity);
+            } else {
+                const auto wanted = std::max(std::size_t(count), std::size_t(capacity_) * 2u);
+                return fixed_detail::growth_bytes(*owner, *this, wanted) <= (owner->raw_maximum() - arena->used_end) / 2u
+                    ? static_cast<size_type>(wanted) : count;
+            }
+        }
+
+        // Appends `added` elements built by construct(dst): in place when the
+        // block expands, else in one new block of `cap` elements or more. They
+        // are built before the old block is retired, because they may be made
+        // from elements of it, and because recording that free block may itself
+        // take room (a free directory). On a failure nothing has changed. The
+        // caller has checked the new size against max_size().
+        template <typename Construct>
+        void append_elements(size_type added, size_type cap, Construct&& construct) {
+            const auto count = static_cast<size_type>(size_ + added);
+            const auto room = std::max(count, cap);
+            // (An expansion that carries the block leaves its old bytes readable.)
+            if (void* const block = count > capacity_ && capacity_ != 0 ? fixed_detail::try_expand_dynamic_bytes(
+                    binding(), data(), static_cast<std::uint32_t>(capacity_ * sizeof(T)),
+                    static_cast<std::uint32_t>(room * sizeof(T)), alignof(T), fixed_detail::carried_head(*this)) : nullptr) {
+                (void)detail::rebuild_dynamic_array<T>(block, room, size_);
+                capacity_ = room;
+            }
+            resize_construct(count, construct, room);
+        }
+        // Appends deep copies of `values` (a proxy's append).
         void append_copies(std::span<const T> values) requires (!std::is_trivially_copyable_v<T>) {
             const std::size_t wanted = std::size_t(size_) + values.size();
-            XBUFFER_SOFT_PREFLIGHT(this, soft_count_bytes(wanted), );
-            const auto count = checked_count(wanted);
+            XBUFFER_SOFT_PREFLIGHT_IF(wanted > max_size(), this, soft_count_bytes(wanted), );
+            const auto added = static_cast<size_type>(checked_count(wanted) - size_);
             const auto alloc = element_binding();
-            if (count > capacity_ && capacity_ != 0 && fixed_detail::try_expand_dynamic_bytes(
-                    alloc, data(), static_cast<std::uint32_t>(capacity_ * sizeof(T)),
-                    static_cast<std::uint32_t>(count * sizeof(T)), alignof(T))) {
-                (void)detail::rebuild_dynamic_array<T>(data(), count, size_);
-                capacity_ = count;
-            }
             const T* next = values.data();
-            resize_construct(count, [&](T* dst) { fixed_detail::transfer_construct(dst, *next++, alloc); });
+            append_elements(added, 0, [&](T* dst) { fixed_detail::transfer_construct(dst, *next++, alloc); });
         }
 
         // assign_range from the bytes of count elements at src, which need not
@@ -10176,7 +13389,7 @@ namespace xbuffer {
             // memmove into inline SIMD stores with a single publish_first_block call.
             if constexpr (alignof(T) <= 8) {
                 if (capacity_ == 0 && count - 1u < std::size_t(max_size())) {
-                    XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::array_bytes<T>(count), );
+                    XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::Replacement{count}, );
                     const auto n = static_cast<size_type>(count);
                     const auto bytes = static_cast<std::uint32_t>(n * sizeof(T));
                     T* const fresh = detail::begin_dynamic_array<T>(
@@ -10199,24 +13412,19 @@ namespace xbuffer {
                       std::is_trivially_copy_constructible_v<T> &&
                       std::is_trivially_destructible_v<T>) {
             if (count == 0) { clear(); return; }
-            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::array_bytes<T>(count), );
+            const auto cap = (std::max)(count, (std::min)(std::size_t(max_size()), 2u * std::size_t(capacity_)));
+            XBUFFER_SOFT_GROWTH_IF(true, this, fixed_detail::Replacement{cap}, count, 0, );
             const auto n = checked_count(count);
             const auto bytes = static_cast<std::uint32_t>(n * sizeof(T));
-            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::array_bytes<T>(std::max<std::size_t>(n, 2u * capacity_)), );
-            assign_range_regrow(src, n, bytes);
+            fixed_detail::grow_or_refit(*this, static_cast<size_type>(cap), n,
+                [&](size_type to) XBUFFER_DETAIL_LAMBDA_INLINE { assign_range_regrow(src, n, bytes, to); },
+                [&](size_type to) { assign_bytes(reserve_keeping(to, src), count); });
         }
 
-        // Inline in assign_bytes_slow, its only caller: a second call level
-        // cost each regrowth ~7 instructions (formal.mutate, slg.A.apply).
+        // Keep the first allocation exact and double existing storage.
         XBUFFER_DETAIL_INLINE void assign_range_regrow(const void* src, size_type count,
-                                                         std::uint32_t bytes) {
+                                                       std::uint32_t bytes, size_type new_cap) {
             const auto alloc = bound_binding();
-            // A container that already has capacity regrows to
-            // max(count, 2 * capacity), like libc++ assign; the first block
-            // stays exact.
-            const size_type new_cap = capacity_ == 0 ? count
-                : std::max(count, static_cast<size_type>(
-                      std::min<std::uint64_t>(max_size(), std::uint64_t(capacity_) * 2u)));
             const auto cap_bytes = static_cast<std::uint32_t>(new_cap * sizeof(T));
             // Read the complete source before publishing/retiring old storage.
             // Retirement is allowed to overwrite its first bytes as free-list
@@ -10250,9 +13458,11 @@ namespace xbuffer {
                           std::is_trivially_destructible_v<T> &&
                           !std::is_const_v<T> && !std::is_volatile_v<T>) {
                 const auto count = static_cast<std::size_t>(last - first);
+                XBUFFER_SOFT_STOP();
                 assign_range(std::span<const T>(count ? std::to_address(first) : nullptr, count));
             } else {
                 const auto distance = static_cast<std::size_t>(std::ranges::distance(first, last));
+                XBUFFER_SOFT_STOP();
                 XBUFFER_SOFT_PREFLIGHT(this, soft_count_bytes(distance), );
                 const auto count = checked_count(distance);
                 if (count == 0) { clear(); return; }
@@ -10274,7 +13484,13 @@ namespace xbuffer {
                 size_ = n + 1u;
                 return;
             }
-            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::grow_bytes<T>(capacity_) + fixed_detail::deep_bytes(value), );
+            if constexpr (std::is_trivially_copyable_v<T>) {
+                XBUFFER_SOFT_GROWTH_IF(true, this, fixed_detail::BlockRequest{fixed_detail::next_capacity<T>(capacity_)},
+                                       n + 1u, 0, );
+            } else {
+                XBUFFER_SOFT_GROWTH_IF(true, this, fixed_detail::grow_bytes<T>(capacity_) + fixed_detail::deep_bytes(value),
+                                       n + 1u, fixed_detail::insert_extra<T>(value), );
+            }
             const Grown grown = push_back_full(value);
 #if XBUFFER_NO_EXCEPTIONS
             if (size_ == n) return;   // the element could not be built
@@ -10373,16 +13589,17 @@ namespace xbuffer {
                 size_ = n + 1u;
                 return *slot;
             }
-            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::grow_bytes<T>(capacity_), fixed_detail::soft_sink<T>());
+            XBUFFER_SOFT_GROWTH_IF(true, this, fixed_detail::BlockRequest{fixed_detail::next_capacity<T>(capacity_)},
+                                   n + 1u, fixed_detail::insert_extra<T>(), fixed_detail::soft_sink<T>());
             return emplace_back_general();
         }
 
         template <typename... Args>
             requires (sizeof...(Args) > 0)
         T& emplace_back(Args&&... args) {
-            XBUFFER_SOFT_PREFLIGHT_IF(size_ >= capacity_, this, fixed_detail::grow_bytes<T>(capacity_) +
-                                      (std::size_t(0) + ... + fixed_detail::deep_bytes(args)),
-                                      fixed_detail::soft_sink<T>());
+            XBUFFER_SOFT_GROWTH_IF(size_ >= capacity_, this, fixed_detail::grow_bytes<T>(capacity_) +
+                                   (std::size_t(0) + ... + fixed_detail::deep_bytes(args)),
+                                   size_ + 1u, fixed_detail::insert_extra<T>(args...), fixed_detail::soft_sink<T>());
             if constexpr (std::is_trivially_copyable_v<T>) {
                 // The append fast path at the caller; a full vector stages
                 // the element (Staged), so no reference to args leaves this
@@ -10466,7 +13683,7 @@ namespace xbuffer {
                 // checks. An empty vector takes reserve's first-storage
                 // path.
                 const size_type n = size_;
-                if (n >= capacity_) [[likely]] reserve_first_or_grow(grown_capacity());
+                if (n >= capacity_) [[likely]] grow_one<true>(grown_capacity());
                 T* const slot = fixed_detail::resolve_rel32_live<T>(&data_delta, data_delta) + n;
                 fixed_detail::transfer_construct(slot, static_cast<const T&>(value), element_binding());
                 size_ = n + 1u;
@@ -10507,12 +13724,23 @@ namespace xbuffer {
                                                                   : fixed_detail::first_capacity<T>())));
         }
 
-        template <bool OutOfLine>
-        void grow_for_insert() {
-            if constexpr (OutOfLine) reserve_for_insert(grown_capacity());
-            else reserve_grow(grown_capacity());
+        // Room for one more element in a full vector: `doubled`, or less at
+        // the maximum (fixed_detail::grow_or_refit). First: it may be empty.
+        template <bool First>
+        XBUFFER_DETAIL_INLINE void grow_one(size_type doubled) {
+            fixed_detail::grow_or_refit(*this, doubled, size_ + 1u,
+                [&](size_type cap) XBUFFER_DETAIL_LAMBDA_INLINE {
+                    if constexpr (First) first_or_grow(cap);
+                    else reserve_grow(cap);
+                },
+                [&](size_type cap) { reserve_refit(cap); });
         }
-        XBUFFER_DETAIL_NOINLINE void reserve_for_insert(size_type new_cap) { reserve_grow(new_cap); }
+        template <bool OutOfLine>
+        XBUFFER_DETAIL_INLINE void grow_for_insert() {
+            if constexpr (OutOfLine) reserve_for_insert(grown_capacity());
+            else grow_one<false>(grown_capacity());
+        }
+        XBUFFER_DETAIL_NOINLINE void reserve_for_insert(size_type new_cap) { grow_one<false>(new_cap); }
 
         // Build in arena storage and publish only after all potentially throwing work.
         template <typename Construct>
@@ -10579,6 +13807,40 @@ namespace xbuffer {
                 XBUFFER_RETHROW;
             }
             size_ = n;
+        }
+
+        // Replaces the elements of a set or map with those of a range in any
+        // order; of equal keys the first stays. Sorted input is built from as
+        // it is, other input through a list of its positions in key order. As
+        // fill_construct: one exact block, built before the old is released.
+        template <typename Key, typename It, typename S, typename KeyOf, typename Construct>
+        void assign_keyed(It first, S last, KeyOf key_of, Construct construct) {
+            XBUFFER_SOFT_STOP();
+            // Keys compare as they will be stored.
+            const auto less = [&](const auto& a, const auto& b) {
+                if constexpr (std::is_scalar_v<Key>)
+                    return fixed_detail::ordered_less(static_cast<Key>(key_of(a)), static_cast<Key>(key_of(b)));
+                else return fixed_detail::ordered_less(key_of(a), key_of(b));
+            };
+            if constexpr (std::is_floating_point_v<Key>)
+                for (It it = first; it != last; ++it)
+                    if (fixed_detail::nan_key<Key>(key_of(*it))) [[unlikely]] return fixed_detail::reject_nan_key();
+            const auto alloc = element_binding();
+            It behind = first;
+            std::size_t sorted = first != last ? 1 : 0;
+            if (first != last) for (It it = std::next(first); it != last && less(*behind, *it); behind = it, ++it) ++sorted;
+            const auto count = static_cast<std::size_t>(std::ranges::distance(first, last));
+            if (sorted == count)
+                return fill_construct(first, last, count, [&](T* dst, auto&& value) {
+                    construct(dst, alloc, std::forward<decltype(value)>(value));
+                });
+            std::vector<It> order;
+            order.reserve(count);
+            for (; first != last; ++first) order.push_back(first);
+            std::stable_sort(order.begin(), order.end(), [&](const It& a, const It& b) { return less(*a, *b); });
+            order.erase(std::unique(order.begin(), order.end(), [&](const It& a, const It& b) { return !less(*a, *b); }),
+                        order.end());
+            fill_construct(order.begin(), order.end(), order.size(), [&](T* dst, const It& at) { construct(dst, alloc, *at); });
         }
 
         // Appends with arguments keep the general path inline: under Clang a
@@ -10662,7 +13924,7 @@ namespace xbuffer {
         // between. An empty vector takes reserve's first-storage path.
         XBUFFER_DETAIL_NOINLINE T* grow_back_slot() {
             const size_type n = size_;
-            if (n >= capacity_) [[likely]] reserve_first_or_grow(grown_capacity());
+            if (n >= capacity_) [[likely]] grow_one<true>(grown_capacity());
             T* const slot = fixed_detail::resolve_rel32_live<T>(&data_delta, data_delta) + n;
             size_ = n + 1u;
             return slot;
@@ -10671,7 +13933,7 @@ namespace xbuffer {
         // One more element at index < size_ in a full vector: grows, moves
         // the tail up one slot, counts the new element and returns the gap.
         XBUFFER_DETAIL_NOINLINE T* grow_gap_slot(size_type index) {
-            reserve_grow(grown_capacity());
+            grow_one<false>(grown_capacity());
             const size_type n = size_;
             T* const items = fixed_detail::resolve_rel32_live<T>(&data_delta, data_delta);
             size_ = n + 1u;
@@ -10768,7 +14030,7 @@ namespace xbuffer {
             } else if constexpr (detail::shift_relocate_supported<T>()) {
                 with_staged(construct, [&](T& staged) {
                     if (size_ == capacity_) {
-                        XBUFFER_SOFT_PREFLIGHT_BLOCK(this, std::size_t(grown_capacity()) * sizeof(T), alignof(T), );
+                        XBUFFER_SOFT_GROWTH_IF(true, this, fixed_detail::BlockRequest{grown_capacity()}, size_ + 1u, 0, );
                         grow_for_insert<GrowOutOfLine>();
                     }
                     // Ordinary records: same bytes and deltas as the loop below, in one
@@ -10786,7 +14048,7 @@ namespace xbuffer {
             } else if constexpr (fixed_detail::can_relocate_without_allocation<T>()) {
                 with_staged(construct, [&](T& staged) {
                     if (size_ == capacity_) {
-                        XBUFFER_SOFT_PREFLIGHT_BLOCK(this, std::size_t(grown_capacity()) * sizeof(T), alignof(T), );
+                        XBUFFER_SOFT_GROWTH_IF(true, this, fixed_detail::BlockRequest{grown_capacity()}, size_ + 1u, 0, );
                         grow_for_insert<GrowOutOfLine>();
                     }
                     for (size_type i = size_; i > index; --i) {
@@ -10810,11 +14072,19 @@ namespace xbuffer {
             return data() + index;
         }
 
+        // Removes `count` elements from `index` on, one unless said otherwise
+        // (a constant in the type: the erase of one is compiled for one).
         // One hook for every branch below (a second inline copy of it was
         // enough for clang to stop inlining the flat map and set erase).
-        XBUFFER_DETAIL_INLINE_MSVC void erase_index(size_type index) {
+        template <typename Count = std::integral_constant<size_type, 1>>
+        XBUFFER_DETAIL_INLINE_MSVC void erase_index(size_type index, Count count = {}) {
+            constexpr bool one = !std::is_same_v<Count, size_type>;
             if (index >= size_) return;
-            if (index + 1 == size_) {
+            if constexpr (!one) {
+                if (count == 0) return;
+                if (index + count == size_) return truncate(index);
+            }
+            if (one && index + 1 == size_) {
                 // With XBUFFER_SCRUB_ERASED, erase zeroes the slot when
                 // pop_back does not.
                 pop_last();
@@ -10822,44 +14092,49 @@ namespace xbuffer {
             } else if constexpr (std::is_trivially_copyable_v<T>) {
                 // size_ > 1 names a live block. The head stays in registers
                 // across the move (compilers reload it after the memmove
-                // otherwise); the vacated slot is zeroed as by scrub(n - 1, n).
+                // otherwise); vacated slots are zeroed as by scrub(n - count, n).
                 const size_type n = size_;
                 T* const items = fixed_detail::resolve_rel32_live<T>(&data_delta, data_delta);
-                std::memmove(items + index, items + index + 1, std::size_t(n - index - 1) * sizeof(T));
-                size_ = n - 1u;
-                if constexpr (detail::scrub_erased) std::memset(static_cast<void*>(items + (n - 1u)), 0, sizeof(T));
+                std::memmove(items + index, items + index + count, std::size_t(n - index - count) * sizeof(T));
+                size_ = n - count;
+                if constexpr (detail::scrub_erased) std::memset(static_cast<void*>(items + (n - count)), 0, count * sizeof(T));
             } else if constexpr (detail::shift_relocate_supported<T>()) {
                 // Ordinary records: same bytes and deltas as the loop below, in one
                 // memmove plus an inline-head restart of the moved run.
                 auto* items = data();
-                const auto moved = size_ - index - 1;
-                std::destroy_at(items + index);
-#if defined(__linux__)
-                fixed_detail::overlap_move_down(static_cast<void*>(items + index), static_cast<const void*>(items + index + 1), std::size_t(moved) * sizeof(T));
+                const auto moved = size_ - index - count;
+                for (size_type i = 0; i < count; ++i) std::destroy_at(items + index + i);
+#if defined(__linux__) && UINTPTR_MAX > 0xFFFFFFFFu
+                fixed_detail::overlap_move_down(static_cast<void*>(items + index), static_cast<const void*>(items + index + count), std::size_t(moved) * sizeof(T));
 #else
-                std::memmove(static_cast<void*>(items + index), static_cast<const void*>(items + index + 1), std::size_t(moved) * sizeof(T));
+                // GCC warns here (-Warray-bounds, -Wstringop-overread) when it cannot rule out data() == nullptr.
+                T* const live = live_data();
+                std::memmove(static_cast<void*>(live + index), static_cast<const void*>(live + index + count), std::size_t(moved) * sizeof(T));
 #endif
-                detail::shift_rebase_moved(items + index, moved, static_cast<std::int32_t>(sizeof(T)));
-                detail::empty_vacated_slot(items + size_ - 1);
-                std::destroy_at(items + size_ - 1);
-                --size_;
-                scrub(size_, size_ + 1);
-            } else if constexpr (fixed_detail::can_relocate_without_allocation<T>()) {
-                std::destroy_at(data() + index);
-                for (size_type i = index; i + 1 < size_; ++i) {
-                    fixed_detail::relocate_construct(data() + i, data()[i + 1]);
-                    std::destroy_at(data() + i + 1);
+                detail::shift_rebase_moved(items + index, moved, static_cast<std::int32_t>(count * sizeof(T)));
+                for (size_type i = size_ - count; i < size_; ++i) {
+                    detail::empty_vacated_slot(items + i);
+                    std::destroy_at(items + i);
                 }
-                --size_;
-                scrub(size_, size_ + 1);
+                size_ -= count;
+                scrub(size_, size_ + count);
+            } else if constexpr (fixed_detail::can_relocate_without_allocation<T>()) {
+                for (size_type i = 0; i < count; ++i) std::destroy_at(data() + index + i);
+                for (size_type i = index; i + count < size_; ++i) {
+                    fixed_detail::relocate_construct(data() + i, data()[i + count]);
+                    std::destroy_at(data() + i + count);
+                }
+                size_ -= count;
+                scrub(size_, size_ + count);
             } else {
                 const auto alloc = element_binding();
-                rebuild(size_ - 1, capacity_, [&](T* dst, size_type i) {
-                    fixed_detail::transfer_construct(dst, data()[i < index ? i : i + 1], alloc);
+                rebuild(size_ - count, capacity_, [&](T* dst, size_type i) {
+                    fixed_detail::transfer_construct(dst, data()[i < index ? i : i + count], alloc);
                 });
                 return;
             }
-            note_popped(size_);
+            if constexpr (one) note_popped(size_);
+            else note_shrunk(size_ + count, size_);
         }
 
         template <typename Construct>
@@ -10891,19 +14166,29 @@ namespace xbuffer {
                           !fixed_detail::can_relocate_without_allocation<T>()) {
                 return false;
             } else {
-                const auto new_cap = grown_capacity();
+                auto new_cap = grown_capacity();
                 const auto alloc = bound_binding();
-                const auto new_bytes = static_cast<std::uint32_t>(new_cap * sizeof(T));
-                if (fixed_detail::try_expand_dynamic_bytes(
-                        alloc, data(), static_cast<std::uint32_t>(capacity_ * sizeof(T)), new_bytes, alignof(T))) {
+                void* block = nullptr; // null: grown in place
+                const auto grow = [&](size_type cap) XBUFFER_DETAIL_LAMBDA_INLINE {
+                    const auto bytes = static_cast<std::uint32_t>(cap * sizeof(T));
+                    if (!fixed_detail::try_expand_dynamic_bytes(
+                            alloc, data(), static_cast<std::uint32_t>(capacity_ * sizeof(T)), bytes, alignof(T),
+                            nullptr))
+                        block = fixed_detail::allocate_dynamic_bytes(alloc, bytes, alignof(T));
+                };
+                fixed_detail::grow_or_refit(*this, new_cap, size_ + 1u, grow, [&](size_type cap) {
+                    new_cap = cap;
+                    grow(cap);
+                });
+                if (!block) {
                     (void)detail::rebuild_dynamic_array<T>(data(), new_cap, size_);
                     capacity_ = new_cap;
                     XBUFFER_SOFT_BUILD(T, (construct(data() + size_)), std::destroy_at(data() + size_); return true;);
                     ++size_;
                     return true;
                 }
-                auto* fresh = detail::begin_dynamic_array<T>(
-                    fixed_detail::allocate_dynamic_bytes(alloc, new_bytes, alignof(T)), new_cap);
+                const auto new_bytes = static_cast<std::uint32_t>(new_cap * sizeof(T));
+                auto* fresh = detail::begin_dynamic_array<T>(block, new_cap);
                 std::int32_t delta = 0;
                 XBUFFER_TRY {
                     fixed_detail::set_rel32_in_payload(delta, &data_delta, fresh);
@@ -10954,23 +14239,7 @@ namespace xbuffer {
 
         template <typename Construct, typename Commit>
         void with_staged(Construct&& construct, Commit&& commit) {
-            XBUFFER_SOFT_PREFLIGHT_BLOCK(this, sizeof(T), alignof(T), );
-            const auto alloc = bound_binding();
-            auto* staged = detail::begin_dynamic_array<T>(
-                fixed_detail::allocate_dynamic_bytes(alloc, sizeof(T), alignof(T)), 1u);
-            bool built = false;
-            XBUFFER_TRY {
-                XBUFFER_SOFT_BUILD(T, (construct(staged)), std::destroy_at(staged);
-                                   fixed_detail::retire_dynamic_bytes(alloc, staged, sizeof(T)); return;);
-                built = true;
-                commit(*staged);
-            } XBUFFER_CATCH(...) {
-                if (built) std::destroy_at(staged);
-                fixed_detail::retire_dynamic_bytes(alloc, staged, sizeof(T));
-                XBUFFER_RETHROW;
-            }
-            std::destroy_at(staged);
-            fixed_detail::retire_dynamic_bytes(alloc, staged, sizeof(T));
+            fixed_detail::with_staged<T>(this, bound_binding(), construct, commit);
         }
 
         XBUFFER_DETAIL_INLINE bool try_resize_trivial_in_place(std::size_t count) noexcept {
@@ -11021,17 +14290,16 @@ namespace xbuffer {
         }
 
         XBUFFER_DETAIL_NOINLINE void resize_default_scalar_grow(std::size_t requested) requires std::is_scalar_v<T> {
-            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::array_bytes<T>(requested), );
+            XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::BlockRequest{requested}, );
             const auto count = checked_count(requested);
             const auto old_size = size_;
             const auto alloc = bound_binding();
-            auto* old = data();
             const auto bytes = static_cast<std::uint32_t>(count * sizeof(T));
-            if (fixed_detail::try_expand_dynamic_bytes(
-                    alloc, old, static_cast<std::uint32_t>(capacity_ * sizeof(T)), bytes, alignof(T))) {
+            if (void* const block = fixed_detail::try_expand_dynamic_bytes(
+                    alloc, data(), static_cast<std::uint32_t>(capacity_ * sizeof(T)), bytes, alignof(T), &data_delta)) {
                 // VM preparation completed before publishing the enlarged
                 // allocation. Required suffix initialization is nonthrowing.
-                auto* expanded = detail::rebuild_dynamic_array<T>(old, count, old_size);
+                auto* expanded = detail::rebuild_dynamic_array<T>(block, count, old_size);
                 std::uninitialized_value_construct_n(expanded + old_size, count - old_size);
                 size_ = count;
                 capacity_ = count;
@@ -11042,8 +14310,15 @@ namespace xbuffer {
             });
         }
 
-        template <typename Construct>
-        void resize_construct(size_type count, Construct&& construct) {
+        // A new block has `count` elements, or `room` when that is more (left
+        // out: a constant in the type, so that growth to `count` does not
+        // compute it).
+        template <typename Construct, typename Room = std::integral_constant<size_type, 0>>
+        void resize_construct(size_type count, Construct&& construct, Room room = {}) {
+            const size_type cap = [&] {
+                if constexpr (std::is_same_v<Room, size_type>) return std::max(room, count);
+                else return count;
+            }();
             if (count > max_size()) detail::throw_capacity_exceeded();
             if (count <= size_) {
                 truncate(count);
@@ -11065,14 +14340,14 @@ namespace xbuffer {
                 // Stage every potentially throwing operation before touching the
                 // old prefix. In particular, fill arguments may refer to an old
                 // element or one of its owned subobjects.
-                XBUFFER_SOFT_PREFLIGHT_BLOCK(this, std::size_t(count) * sizeof(T), alignof(T), );
+                XBUFFER_SOFT_PREFLIGHT_BLOCK(this, std::size_t(cap) * sizeof(T), alignof(T), );
                 const auto alloc = bound_binding();
                 const auto old_size = size_;
                 const auto old_cap = capacity_;
                 auto* old = data();
-                const auto bytes = static_cast<std::uint32_t>(count * sizeof(T));
+                const auto bytes = static_cast<std::uint32_t>(cap * sizeof(T));
                 auto* fresh = detail::begin_dynamic_array<T>(fixed_detail::allocate_dynamic_bytes(
-                    alloc, bytes, alignof(T)), count);
+                    alloc, bytes, alignof(T)), cap);
                 size_type tail_built = 0;
                 std::int32_t delta = 0;
                 XBUFFER_TRY {
@@ -11094,12 +14369,12 @@ namespace xbuffer {
                 fixed_detail::destroy_n(old, old_size);
                 data_delta = delta;
                 size_ = count;
-                capacity_ = count;
+                capacity_ = cap;
                 fixed_detail::retire_dynamic_bytes(
                     alloc, old, static_cast<std::uint32_t>(old_cap * sizeof(T)));
             } else {
                 const auto alloc = element_binding();
-                rebuild(count, count, [&](T* dst, size_type i) {
+                rebuild(count, cap, [&](T* dst, size_type i) {
                     if (i < size_) fixed_detail::transfer_construct(dst, data()[i], alloc);
                     else construct(dst);
                 });
@@ -11271,19 +14546,15 @@ namespace xbuffer {
         using iterator = typename Base::iterator;
         using const_iterator = typename Base::const_iterator;
 
+        friend void swap(XSet& a, XSet& b) { fixed_detail::swap_objects(a, b); }
         XSet() = default;
 
-        template <typename Alloc>
+        template <fixed_detail::names_payload Alloc>
         explicit XSet(const Alloc& alloc) noexcept(noexcept(fixed_detail::allocator_ref_of(alloc)))
             : Base(fixed_detail::allocator_ref_of(alloc)) {}
 
-        XSet(const XSet& other)
-            : Base() {
-            Base::operator=(other);
-        }
-
-        XSet(XSet&& other)
-            : XSet(static_cast<const XSet&>(other)) {}
+        XSet(const XSet&) = delete;  // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
+        XSet(XSet&&) = delete;       // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
 
         template <typename Alloc>
         XSet(const XSet& other, const Alloc& alloc)
@@ -11297,9 +14568,10 @@ namespace xbuffer {
         template <typename KeyLike>
         iterator find(const KeyLike& key) {
             auto* items = Base::data();
+            const auto& sought = fixed_detail::sought_key<T>(key);
             auto index = fixed_detail::lower_bound_index(
-                items, Base::size(), key, [](const T& value) -> const T& { return value; });
-            if (index < Base::size() && fixed_detail::ordered_equal(items[index], key)) {
+                items, Base::size(), sought, [](const T& value) -> const T& { return value; });
+            if (index < Base::size() && fixed_detail::ordered_equal(items[index], sought)) {
                 return items + index;
             }
             return Base::end();
@@ -11308,9 +14580,10 @@ namespace xbuffer {
         template <typename KeyLike>
         const_iterator find(const KeyLike& key) const {
             auto* items = Base::data();
+            const auto& sought = fixed_detail::sought_key<T>(key);
             auto index = fixed_detail::lower_bound_index(
-                items, Base::size(), key, [](const T& value) -> const T& { return value; });
-            if (index < Base::size() && fixed_detail::ordered_equal(items[index], key)) {
+                items, Base::size(), sought, [](const T& value) -> const T& { return value; });
+            if (index < Base::size() && fixed_detail::ordered_equal(items[index], sought)) {
                 return items + index;
             }
             return Base::end();
@@ -11372,14 +14645,16 @@ namespace xbuffer {
                 fixed_detail::transfer_construct(dst, value, Base::element_binding());
             };
             if (size == 0 || fixed_detail::ordered_less(items[size - 1], value)) {
-                XBUFFER_SOFT_PREFLIGHT_IF(size >= Base::capacity_, this, Base::soft_grow_bytes(value), {Base::end(), false});
+                XBUFFER_SOFT_GROWTH_IF(size >= Base::capacity_, this, Base::soft_grow_bytes(value), size + 1u,
+                                       fixed_detail::insert_extra<T>(value), {Base::end(), false});
                 const iterator at = Base::append_after_last_construct(construct);
                 return {at, XBUFFER_SOFT_PLACED(at)};
             }
             const auto index = fixed_detail::insert_index_below_last(
                 items, size, value, [](const T& item) -> const T& { return item; });
             if (fixed_detail::ordered_equal(items[index], value)) return {items + index, false};
-            XBUFFER_SOFT_PREFLIGHT_IF(size >= Base::capacity_, this, Base::soft_grow_bytes(value), {Base::end(), false});
+            XBUFFER_SOFT_GROWTH_IF(size >= Base::capacity_, this, Base::soft_grow_bytes(value), size + 1u,
+                                   fixed_detail::insert_extra<T>(value), {Base::end(), false});
             const iterator at = Base::template insert_before_end_construct<true>(index, construct);
             return {at, XBUFFER_SOFT_PLACED(at)};
         }
@@ -11398,14 +14673,16 @@ namespace xbuffer {
                 fixed_detail::construct_bound(dst, Base::element_binding(), std::forward<Arg>(arg));
             };
             if (size == 0 || fixed_detail::ordered_less(items[size - 1], arg)) {
-                XBUFFER_SOFT_PREFLIGHT_IF(size >= Base::capacity_, this, Base::soft_grow_bytes(arg), {Base::end(), false});
+                XBUFFER_SOFT_GROWTH_IF(size >= Base::capacity_, this, Base::soft_grow_bytes(arg), size + 1u,
+                                       fixed_detail::insert_extra<T>(arg), {Base::end(), false});
                 const iterator at = Base::append_after_last_construct(construct);
                 return {at, XBUFFER_SOFT_PLACED(at)};
             }
             const auto index = fixed_detail::insert_index_below_last(
                 items, size, arg, [](const T& item) -> const T& { return item; });
             if (fixed_detail::ordered_equal(items[index], arg)) return {items + index, false};
-            XBUFFER_SOFT_PREFLIGHT_IF(size >= Base::capacity_, this, Base::soft_grow_bytes(arg), {Base::end(), false});
+            XBUFFER_SOFT_GROWTH_IF(size >= Base::capacity_, this, Base::soft_grow_bytes(arg), size + 1u,
+                                   fixed_detail::insert_extra<T>(arg), {Base::end(), false});
             const iterator at = Base::template insert_before_end_construct<true>(index, construct);
             return {at, XBUFFER_SOFT_PLACED(at)};
         }
@@ -11438,9 +14715,46 @@ namespace xbuffer {
             }
         }
 
+        template <typename KeyLike>
+        std::size_t count(const KeyLike& key) const { return contains(key); }
+        template <typename KeyLike>
+        const_iterator lower_bound(const KeyLike& key) const {
+            return Base::begin() + fixed_detail::lower_bound_index(
+                Base::data(), Base::size(), fixed_detail::sought_key<T>(key),
+                [](const T& value) -> const T& { return value; });
+        }
+        // Each value as by insert(value); in key order this appends.
+        template <std::input_iterator It, std::sentinel_for<It> S>
+            requires fixed_detail::made_from<T, std::iter_reference_t<It>>
+        void insert(It first, S last) {
+            for (; first != last; ++first) insert(*first);
+        }
+        void insert(std::initializer_list<fixed_detail::listed_t<T>> values) { insert(values.begin(), values.end()); }
+        // Replaces the values with those of a range, in any order.
+        template <std::ranges::forward_range R>
+            requires (!std::is_base_of_v<XSet, std::remove_cvref_t<R>> &&
+                      fixed_detail::made_from<T, std::ranges::range_reference_t<R>>)
+        XSet& operator=(R&& values) {
+            Base::template assign_keyed<T>(std::ranges::begin(values), std::ranges::end(values), std::identity{},
+                [](T* dst, const allocator_type& alloc, auto&& value) {
+                    fixed_detail::construct_bound(dst, alloc, std::forward<decltype(value)>(value));
+                });
+            return *this;
+        }
+        XSet& operator=(std::initializer_list<fixed_detail::listed_t<T>> values) {
+            return *this = std::span(values.begin(), values.size());
+        }
+
+        using Base::erase;
+        iterator erase(const_iterator pos) {
+            const auto index = static_cast<std::uint32_t>(pos - Base::begin());
+            Base::erase_index(index);
+            return Base::data() + index;
+        }
         // Clang: inline at the caller (find plus one erase_index), as it
         // chose before the spare watch's hook made erase_index larger.
         template <typename KeyLike>
+            requires (!std::is_convertible_v<const KeyLike&, const_iterator>)
         XBUFFER_DETAIL_INLINE_CLANG std::uint32_t erase(const KeyLike& key) {
             auto it = find(key);
             if (it == Base::end()) return 0;
@@ -11463,6 +14777,7 @@ namespace xbuffer {
     template <typename K, typename V>
     class XMap : public XVectorCore<XKeyValue<K, V>> {
         using value_base = XVectorCore<XKeyValue<K, V>>;
+        using listed = fixed_detail::listed_t<XKeyValue<K, V>>;
 
     public:
         using key_type = K;
@@ -11472,19 +14787,15 @@ namespace xbuffer {
         using iterator = typename value_base::iterator;
         using const_iterator = typename value_base::const_iterator;
 
+        friend void swap(XMap& a, XMap& b) { fixed_detail::swap_objects(a, b); }
         XMap() = default;
 
-        template <typename Alloc>
+        template <fixed_detail::names_payload Alloc>
         explicit XMap(const Alloc& alloc) noexcept(noexcept(fixed_detail::allocator_ref_of(alloc)))
             : value_base(fixed_detail::allocator_ref_of(alloc)) {}
 
-        XMap(const XMap& other)
-            : value_base() {
-            value_base::operator=(other);
-        }
-
-        XMap(XMap&& other)
-            : XMap(static_cast<const XMap&>(other)) {}
+        XMap(const XMap&) = delete;  // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
+        XMap(XMap&&) = delete;       // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
 
         template <typename Alloc>
         XMap(const XMap& other, const Alloc& alloc)
@@ -11498,10 +14809,11 @@ namespace xbuffer {
         template <typename KeyLike>
         iterator find(const KeyLike& key) {
             auto* items = value_base::data();
+            const auto& sought = fixed_detail::sought_key<K>(key);
             auto index = fixed_detail::lower_bound_index(
-                items, value_base::size(), key,
+                items, value_base::size(), sought,
                 [](const value_type& item) -> const K& { return item.first; });
-            if (index < value_base::size() && fixed_detail::ordered_equal(items[index].first, key)) {
+            if (index < value_base::size() && fixed_detail::ordered_equal(items[index].first, sought)) {
                 return items + index;
             }
             return value_base::end();
@@ -11510,10 +14822,11 @@ namespace xbuffer {
         template <typename KeyLike>
         const_iterator find(const KeyLike& key) const {
             auto* items = value_base::data();
+            const auto& sought = fixed_detail::sought_key<K>(key);
             auto index = fixed_detail::lower_bound_index(
-                items, value_base::size(), key,
+                items, value_base::size(), sought,
                 [](const value_type& item) -> const K& { return item.first; });
-            if (index < value_base::size() && fixed_detail::ordered_equal(items[index].first, key)) {
+            if (index < value_base::size() && fixed_detail::ordered_equal(items[index].first, sought)) {
                 return items + index;
             }
             return value_base::end();
@@ -11537,18 +14850,25 @@ namespace xbuffer {
                 construct_entry(dst, std::forward<KeyArg>(key), std::forward<Args>(args)...);
             };
             if (size == 0 || fixed_detail::ordered_less(items[size - 1].first, key)) {
-                XBUFFER_SOFT_PREFLIGHT_IF(size >= value_base::capacity_, this, value_base::soft_grow_bytes(key, args...),
-                                          {value_base::end(), false});
+                XBUFFER_SOFT_GROWTH_IF(size >= value_base::capacity_, this, value_base::soft_grow_bytes(key, args...),
+                                       size + 1u, fixed_detail::insert_extra<value_type>(key, args...),
+                                       {value_base::end(), false});
                 const iterator at = value_base::append_after_last_construct(construct);
                 return {at, XBUFFER_SOFT_PLACED(at)};
             }
             const auto index = fixed_detail::insert_index_below_last(
                 items, size, key, [](const value_type& item) -> const K& { return item.first; });
             if (fixed_detail::ordered_equal(items[index].first, key)) return {items + index, false};
-            XBUFFER_SOFT_PREFLIGHT_IF(size >= value_base::capacity_, this, value_base::soft_grow_bytes(key, args...),
-                                      {value_base::end(), false});
+            XBUFFER_SOFT_GROWTH_IF(size >= value_base::capacity_, this, value_base::soft_grow_bytes(key, args...),
+                                   size + 1u, fixed_detail::insert_extra<value_type>(key, args...),
+                                   {value_base::end(), false});
             const iterator at = value_base::template insert_before_end_construct<true>(index, construct);
             return {at, XBUFFER_SOFT_PLACED(at)};
+        }
+
+        template <fixed_detail::narrowed_key<K> KeyArg, typename... Args>
+        std::pair<iterator, bool> try_emplace(KeyArg&& key, Args&&... args) {
+            return try_emplace(static_cast<K>(key), std::forward<Args>(args)...);
         }
 
         template <typename KeyArg, typename ValueArg>
@@ -11617,6 +14937,11 @@ namespace xbuffer {
             return try_emplace(std::forward<KeyArg>(key), std::forward<ValueArg>(value));
         }
 
+        template <fixed_detail::narrowed_key<K> KeyArg, typename ValueArg>
+        std::pair<iterator, bool> insert_or_assign(KeyArg&& key, ValueArg&& value) {
+            return insert_or_assign(static_cast<K>(key), std::forward<ValueArg>(value));
+        }
+
         template <typename KeyArg>
         V& operator[](KeyArg&& key) {
             auto [it, inserted] = try_emplace(std::forward<KeyArg>(key));
@@ -11625,6 +14950,55 @@ namespace xbuffer {
             if (it == value_base::end()) [[unlikely]] return fixed_detail::soft_sink<V>();
 #endif
             return it->second;
+        }
+
+        // The value of a key that is there; out_of_range when it is not.
+        template <typename KeyLike>
+        V& at(const KeyLike& key) {
+            const auto it = find(key);
+            return it != value_base::end() ? it->second : fixed_detail::nothing_there<V>("XMap::at(): no such key");
+        }
+        template <typename KeyLike>
+        const V& at(const KeyLike& key) const { return const_cast<XMap&>(*this).at(key); }
+        template <typename KeyLike>
+        std::size_t count(const KeyLike& key) const { return contains(key); }
+        template <typename KeyLike>
+        const_iterator lower_bound(const KeyLike& key) const {
+            return value_base::begin() + fixed_detail::lower_bound_index(
+                value_base::data(), value_base::size(), fixed_detail::sought_key<K>(key),
+                [](const value_type& item) -> const K& { return item.first; });
+        }
+        // Each entry (.first, .second) as by try_emplace; in key order this
+        // appends.
+        template <std::input_iterator It, std::sentinel_for<It> S>
+            requires requires(It it) { (*it).first; (*it).second; }
+        void insert(It first, S last) {
+            for (; first != last; ++first) {
+                auto&& entry = *first;
+                try_emplace(entry.first, entry.second);
+            }
+        }
+        void insert(std::initializer_list<listed> entries) { insert(entries.begin(), entries.end()); }
+        // One entry, as by try_emplace.
+        template <typename Entry>
+            requires requires(const Entry& e) { e.first; e.second; }
+        std::pair<iterator, bool> insert(const Entry& entry) { return try_emplace(entry.first, entry.second); }
+        std::pair<iterator, bool> insert(const listed& entry) { return try_emplace(entry.first, entry.second); }
+        // Replaces the entries with those of a range, in any order.
+        template <std::ranges::forward_range R>
+            requires (!std::is_base_of_v<value_base, std::remove_cvref_t<R>> &&
+                      requires(std::ranges::iterator_t<R> it) { (*it).first; (*it).second; })
+        XMap& operator=(R&& entries) {
+            value_base::template assign_keyed<K>(std::ranges::begin(entries), std::ranges::end(entries),
+                [](const auto& entry) -> const auto& { return entry.first; },
+                [](value_type* dst, const allocator_type& alloc, auto&& entry) {
+                    construct_entry_in(alloc, dst, std::forward<decltype(entry)>(entry).first,
+                                       std::forward<decltype(entry)>(entry).second);
+                });
+            return *this;
+        }
+        XMap& operator=(std::initializer_list<listed> entries) {
+            return *this = std::span(entries.begin(), entries.size());
         }
 
         // Erase a position returned by this map. As with other flat-map
@@ -11637,8 +15011,11 @@ namespace xbuffer {
             return value_base::data() + index;
         }
 
+        using value_base::erase;
+        iterator erase(const_iterator pos) { return erase_at(pos); }
         // Clang: inline at the caller, as XSet::erase.
         template <typename KeyLike>
+            requires (!std::is_convertible_v<const KeyLike&, const_iterator>)
         XBUFFER_DETAIL_INLINE_CLANG std::uint32_t erase(const KeyLike& key) {
             auto it = find(key);
             if (it == value_base::end()) return 0;
@@ -11653,7 +15030,7 @@ namespace xbuffer {
         }
 
         template <typename KeyArg, typename... Args>
-        XBUFFER_DETAIL_INLINE void construct_entry_in(const allocator_type& alloc, value_type* dst, KeyArg&& key, Args&&... args) {
+        XBUFFER_DETAIL_INLINE static void construct_entry_in(const allocator_type& alloc, value_type* dst, KeyArg&& key, Args&&... args) {
             fixed_detail::construct_bound(&dst->first, alloc, std::forward<KeyArg>(key));
             if constexpr (std::is_trivially_destructible_v<K>) {
                 fixed_detail::construct_bound(&dst->second, alloc, std::forward<Args>(args)...);
@@ -11678,21 +15055,160 @@ namespace xbuffer {
     static_assert(sizeof(XMap<int, int>) == sizeof(XVectorCore<XKeyValue<int, int>>),
         "XMap ABI must stay frozen at 12 bytes");
 
+    namespace fixed_detail {
+        // Elements change places without touching what they own: their bytes
+        // move, their heads are rebased by the distance, blocks stay where they
+        // are and no payload is allocated.
+        template <typename T>
+        concept byte_movable = std::is_trivially_copyable_v<T> || detail::shift_relocate_supported<T>();
+
+        // Begins, in the dead slot `to`, the element that lived at `from` and
+        // whose bytes are now at `bytes`. This and swap_elements() are not
+        // constrained: XString's friend swap is compiled wherever this header
+        // is, and byte_movable is defined only with all of xbuffer.hpp.
+        template <typename T>
+        XBUFFER_DETAIL_INLINE void place_element(T* to, const void* bytes, const T* from) noexcept {
+            std::memcpy(static_cast<void*>(to), bytes, sizeof(T));
+            if constexpr (!std::is_trivially_copyable_v<T>)
+                detail::shift_rebase_moved(to, 1, static_cast<std::int32_t>(
+                    reinterpret_cast<const char*>(from) - reinterpret_cast<const char*>(to)));
+        }
+        template <typename T>
+        void swap_elements(T* a, T* b) noexcept {
+            alignas(T) std::byte held[sizeof(T)];
+            std::memcpy(held, static_cast<const void*>(a), sizeof(T));
+            place_element(a, b, b);
+            place_element(b, held, a);
+        }
+        // The elements on the cycle through `start` move one step: slot `to`
+        // takes the element of slot take(to). Returns how many moved.
+        template <byte_movable T, typename Take>
+        std::uint32_t move_cycle(T* items, std::uint32_t start, Take take) noexcept {
+            alignas(T) std::byte held[sizeof(T)];
+            std::memcpy(held, static_cast<const void*>(items + start), sizeof(T));
+            std::uint32_t to = start, moved = 1;
+            for (std::uint32_t from = take(to); from != start; from = take(to), ++moved) {
+                place_element(items + to, items + from, items + from);
+                to = from;
+            }
+            place_element(items + to, held, items + start);
+            return moved;
+        }
+        // items[i] becomes the old items[order[i]]; `order` is used up.
+        template <byte_movable T>
+        void reorder_elements(T* items, std::uint32_t* order, std::uint32_t count) noexcept {
+            for (std::uint32_t start = 0; start < count; ++start)
+                if (order[start] != start)
+                    move_cycle(items, start, [&](std::uint32_t to) { return std::exchange(order[to], to); });
+        }
+        // [0, middle) and [middle, count) trade places.
+        template <byte_movable T>
+        void rotate_elements(T* items, std::uint32_t middle, std::uint32_t count) noexcept {
+            if (middle == 0 || middle >= count) return;
+            const std::uint32_t back = count - middle;
+            const auto bytes = [](std::uint32_t n) { return std::size_t(n) * sizeof(T); };
+            std::byte held[512];
+            if (bytes(std::min(middle, back)) <= sizeof(held)) {
+                // The shorter side aside, the longer one moved at once.
+                void* const front = items;
+                if (middle <= back) {
+                    std::memcpy(held, front, bytes(middle));
+                    std::memmove(front, items + middle, bytes(back));
+                    std::memcpy(static_cast<void*>(items + back), held, bytes(middle));
+                } else {
+                    std::memcpy(held, static_cast<const void*>(items + middle), bytes(back));
+                    std::memmove(static_cast<void*>(items + back), front, bytes(middle));
+                    std::memcpy(front, held, bytes(back));
+                }
+                if constexpr (!std::is_trivially_copyable_v<T>) {
+                    detail::shift_rebase_moved(items, back, static_cast<std::int32_t>(bytes(middle)));
+                    detail::shift_rebase_moved(items + back, middle, -static_cast<std::int32_t>(bytes(back)));
+                }
+            } else if constexpr (std::is_trivially_copyable_v<T>) {
+                std::rotate(items, items + middle, items + count);
+            } else {
+                for (std::uint32_t start = 0, left = count; left != 0; ++start)
+                    left -= move_cycle(items, start, [&](std::uint32_t to) {
+                        return to < back ? to + middle : to - back;
+                    });
+            }
+        }
+        // The order of XSet and XMap keys, for any two values that compare.
+        struct element_less {
+            template <typename L, typename R>
+            bool operator()(const L& lhs, const R& rhs) const { return ordered_less(lhs, rhs); }
+        };
+        template <typename T>
+        consteval bool order_supported() {
+            static_assert(byte_movable<T>,
+                "XVector sort/swap/reverse/rotate, xbuffer::swap: list the element's record types with "
+                "XBUFFER_RECORD or XBUFFER_ORDINARY_RECORDS (USER_GUIDE section 3.1)");
+            return byte_movable<T>;
+        }
+        // `mine` becomes a deep copy of `value`, which may lie in the same
+        // payload: copied beside it first, so a failure leaves `mine` as it was.
+        template <typename T>
+        void replace_with_copy(T& mine, const T& value) {
+            if (std::addressof(mine) == std::addressof(value)) return;
+            if constexpr (std::is_trivially_copyable_v<T>) {
+                std::memmove(static_cast<void*>(std::addressof(mine)), std::addressof(value), sizeof(T));
+            } else {
+                const allocator_ref alloc{reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(&mine))};
+                with_staged<T>(&mine, alloc, [&](T* staged) { transfer_construct(staged, value, alloc); }, [&](T& staged) {
+                    if constexpr (can_relocate_without_allocation<T>()) {
+                        std::destroy_at(&mine);
+                        relocate_construct(&mine, staged);
+                    } else {
+                        mine = std::move(staged);
+                    }
+                });
+            }
+        }
+    } // namespace fixed_detail
+
+    namespace fixed_detail {
+        template <typename T>
+        void swap_objects(T& a, T& b) {
+            if (&a == &b) return;
+            if (!detail::OwnerMap::same_payload(&a, &b) &&
+                (detail::OwnerMap::payload_of(&a) || detail::OwnerMap::payload_of(&b))) [[unlikely]]
+                return refuse(XErrc::invalid_argument, "xbuffer::swap: the two objects are not in one XBuffer; copy them instead");
+            swap_elements(&a, &b);
+        }
+        // xbuffer::swap(a, b) trades two records, strings or containers of one
+        // buffer in place (std::swap would hold one of them outside it). Two
+        // objects outside every buffer own no block and trade places too.
+        // Argument lookup does not follow a using-directive, so it never finds
+        // this template beside std::swap (MSVC cannot order the two): strings
+        // and containers have a friend swap for the std algorithms.
+        namespace qualified {
+            template <typename T>
+                requires (schema::is_described_v<T> && detail::shift_relocate_supported<T>())
+            void swap(T& a, T& b) { swap_objects(a, b); }
+        }
+    }
+    using namespace fixed_detail::qualified;
+
+    // As std::erase_if, for every container with stable_erase_if and for proxies.
+    template <typename C, typename Predicate>
+        requires requires(C& c, Predicate& predicate) { c.stable_erase_if(predicate); }
+    auto erase_if(C&& c, Predicate predicate) { return c.stable_erase_if(predicate); }
+
     template <typename T>
     class XVector : public XVectorCore<T> {
         using Base = XVectorCore<T>;
 
         std::uint32_t index_from(typename Base::const_iterator pos) const noexcept {
-            auto* begin = Base::data();
+            auto* first = Base::data();
             const T* at = std::to_address(pos);
-            if (!begin || !at) return 0;
-            return static_cast<std::uint32_t>(at - begin);
+            if (!first || !at) return 0;
+            return static_cast<std::uint32_t>(at - first);
         }
 
         template <typename Arg>
         typename Base::iterator insert_value(typename Base::const_iterator pos, Arg&& arg) {
-            XBUFFER_SOFT_PREFLIGHT_IF(Base::size_ >= Base::capacity_, this, fixed_detail::grow_bytes<T>(Base::capacity_) + fixed_detail::deep_bytes(arg),
-                                      Base::end());
+            XBUFFER_SOFT_GROWTH_IF(Base::size_ >= Base::capacity_, this, fixed_detail::grow_bytes<T>(Base::capacity_) + fixed_detail::deep_bytes(arg),
+                                   Base::size_ + 1u, fixed_detail::insert_extra<T>(arg), Base::end());
             auto index = index_from(pos);
             return Base::insert_construct(index, [&](T* dst) {
                 fixed_detail::construct_bound(dst, Base::element_binding(), std::forward<Arg>(arg));
@@ -11723,19 +15239,15 @@ namespace xbuffer {
         using Base::pop_back;
         using Base::emplace_back;
 
+        friend void swap(XVector& a, XVector& b) { fixed_detail::swap_objects(a, b); }
         XVector() = default;
 
-        template <typename Alloc>
+        template <fixed_detail::names_payload Alloc>
         explicit XVector(const Alloc& alloc) noexcept(noexcept(fixed_detail::allocator_ref_of(alloc)))
             : Base(fixed_detail::allocator_ref_of(alloc)) {}
 
-        XVector(const XVector& other)
-            : Base() {
-            Base::operator=(other);
-        }
-
-        XVector(XVector&& other)
-            : XVector(static_cast<const XVector&>(other)) {}
+        XVector(const XVector&) = delete;  // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
+        XVector(XVector&&) = delete;       // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
 
         template <typename Alloc>
         XVector(const XVector& other, const Alloc& alloc)
@@ -11768,6 +15280,100 @@ namespace xbuffer {
             return insert_value(pos, std::forward<Arg>(arg));
         }
 
+        // ---- whole ranges (std::vector, std::span, another container, ...).
+        // Built before anything old is released: a source in this vector is
+        // fine, and a failure changes nothing.
+        template <fixed_detail::elements_for<T> R>
+        void assign(R&& values) { assign(std::ranges::begin(values), std::ranges::end(values)); }
+        void assign(std::initializer_list<fixed_detail::listed_t<T>> values) { assign(values.begin(), values.end()); }
+        template <fixed_detail::elements_for<T> R>
+            requires (!std::is_base_of_v<XVector, std::remove_cvref_t<R>>)
+        XVector& operator=(R&& values) {
+            assign(std::ranges::begin(values), std::ranges::end(values));
+            return *this;
+        }
+        XVector& operator=(std::initializer_list<fixed_detail::listed_t<T>> values) {
+            assign(values.begin(), values.end());
+            return *this;
+        }
+        template <std::forward_iterator It, std::sentinel_for<It> S>
+            requires fixed_detail::made_from<T, std::iter_reference_t<It>>
+        iterator insert(const_iterator pos, It first, S last) {
+            const auto index = index_from(pos), old_size = Base::size();
+            const auto added = static_cast<std::size_t>(std::ranges::distance(first, last));
+            if (added == 0) return Base::data() + index;
+            XBUFFER_SOFT_PREFLIGHT_IF(old_size + added > Base::max_size(), this,
+                                      Base::soft_count_bytes(old_size + added), Base::end());
+            const auto count = Base::checked_count(old_size + added);
+            const auto cap = count > Base::capacity() ? Base::range_capacity(count) : Base::capacity();
+            const auto construct = [&, alloc = Base::element_binding()](T* dst) {
+                fixed_detail::construct_bound(dst, alloc, *first);
+                ++first;
+            };
+            if constexpr (fixed_detail::byte_movable<T>) {
+                // At the end, then into place.
+                Base::append_elements(static_cast<size_type>(added), cap, construct);
+                fixed_detail::rotate_elements(Base::data() + index, old_size - index, Base::size() - index);
+            } else {
+                const auto alloc = Base::element_binding();
+                Base::rebuild(count, cap, [&](T* dst, size_type i) {
+                    if (i >= index && i - index < added) construct(dst);
+                    else fixed_detail::transfer_construct(dst, Base::data()[i < index ? i : i - added], alloc);
+                });
+            }
+            return Base::data() + index;
+        }
+        iterator insert(const_iterator pos, std::initializer_list<fixed_detail::listed_t<T>> values) {
+            return insert(pos, values.begin(), values.end());
+        }
+        // (A span of plain elements has its own append_range, one copy.)
+        template <fixed_detail::elements_for<T> R>
+            requires (!std::is_trivially_copyable_v<T> || !std::is_convertible_v<R, std::span<const T>>)
+        void append_range(R&& values) { insert(Base::end(), std::ranges::begin(values), std::ranges::end(values)); }
+
+        T& at(std::size_t index) {
+            return index < Base::size() ? Base::data()[index]
+                                        : fixed_detail::nothing_there<T>("XVector::at(): no such element");
+        }
+        const T& at(std::size_t index) const { return const_cast<XVector&>(*this).at(index); }
+
+        // ---- order: elements move, what they own stays where it is and nothing
+        // is allocated in the buffer. For elements that own strings or
+        // containers use these instead of std::sort, std::swap, std::reverse and
+        // std::rotate, which hold elements outside the buffer.
+        void swap(size_type i, size_type j) noexcept {
+            static_assert(fixed_detail::order_supported<T>());
+            if (i != j) fixed_detail::swap_elements(Base::data() + i, Base::data() + j);
+        }
+        void reverse() noexcept {
+            for (size_type i = 0, j = Base::size(); i + 1 < j; ++i) swap(i, --j);
+        }
+        // Element `middle` becomes the first.
+        void rotate(size_type middle) noexcept {
+            static_assert(fixed_detail::order_supported<T>());
+            fixed_detail::rotate_elements(Base::data(), middle, Base::size());
+        }
+        // Stable. `comp` and `proj` as for std::ranges::sort: sort({}, &Unit::id);
+        // the default order is that of XSet and XMap keys. The elements move
+        // after the last comparison, so when one throws nothing has changed.
+        template <typename Compare = fixed_detail::element_less, typename Projection = std::identity>
+        void sort(Compare comp = {}, Projection proj = {}) {
+            static_assert(fixed_detail::order_supported<T>());
+            T* const items = Base::data();
+            const size_type count = Base::size();
+            const auto less = [&](const T& a, const T& b) -> bool {
+                return std::invoke(comp, std::invoke(proj, a), std::invoke(proj, b));
+            };
+            if (std::is_sorted(items, items + count, less)) return;
+            std::uint32_t few[64];
+            const std::unique_ptr<std::uint32_t[]> many(count > 64 ? new std::uint32_t[count] : nullptr);
+            std::uint32_t* const order = many ? many.get() : few;
+            for (size_type i = 0; i < count; ++i) order[i] = i;
+            std::stable_sort(order, order + count, [&](std::uint32_t a, std::uint32_t b) { return less(items[a], items[b]); });
+            fixed_detail::reorder_elements(items, order, count);
+        }
+
+        using Base::erase;
         iterator erase(const_iterator pos) {
             auto index = index_from(pos);
             if (index >= Base::size()) return Base::end();
@@ -11786,6 +15392,8 @@ namespace xbuffer {
         }
 
         XBUFFER_DETAIL_NOINLINE void resize_grow_or_general(std::size_t count) requires (!std::is_scalar_v<T>) {
+            if (count > Base::capacity_)
+                XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::Replacement{count}, );
             XBUFFER_SOFT_PREFLIGHT(this, Base::soft_count_bytes(count), );
             auto n = Base::checked_count(count);
             const auto alloc = Base::element_binding();
@@ -11795,6 +15403,8 @@ namespace xbuffer {
         }
 
         void resize(std::size_t count, const T& value) {
+            if (count > Base::capacity_)
+                XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::Replacement{count}, );
             XBUFFER_SOFT_PREFLIGHT(this, Base::soft_count_bytes(count), );
             auto n = Base::checked_count(count);
             const auto alloc = Base::element_binding();
@@ -12799,11 +16409,18 @@ namespace xbuffer {
             return vok();
         }
 
-        // Calls fn(begin, end) for each maximal run of payload bytes in no
-        // live block, in ascending order (the bytes of a trailing partial
-        // granule are in no block).
-        template <typename Fn>
-        void for_each_unowned_run(WireValidationContext& ctx, Fn&& fn) {
+        // Each maximal run of payload bytes in no live block, in ascending order (the
+        // bytes of a trailing partial granule are in no block), as holes of at most 1 GiB.
+        XBUFFER_DETAIL_COLD inline void collect_unowned_runs(WireValidationContext& ctx,
+                                                             std::vector<XBufferCore::WireHole>& out) {
+            out.clear();
+            auto add = [&](std::size_t begin, std::size_t end) {
+                while (begin < end) {
+                    const auto chunk = std::min<std::size_t>(end - begin, 0x40000000u);
+                    out.push_back({static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(chunk)});
+                    begin += chunk;
+                }
+            };
             const auto used = ctx.extent();
             const auto& index = ctx.general();
             std::size_t g = 0;
@@ -12812,10 +16429,10 @@ namespace xbuffer {
                 if (index.member(false, g)) { ++g; continue; }
                 const auto start = g;
                 while (g < count && !index.member(false, g)) ++g;
-                if (g == count) { fn(start * 8u, used); return; }
-                fn(start * 8u, g * 8u);
+                if (g == count) { add(start * 8u, used); return; }
+                add(start * 8u, g * 8u);
             }
-            if (count * 8u < used) fn(count * 8u, used);
+            if (count * 8u < used) add(count * 8u, used);
         }
 
         template <typename T>
@@ -13157,7 +16774,7 @@ namespace xbuffer {
             // used_end <= size is an allocator/load invariant: this only turns
             // a corrupted extent into an error instead of an out-of-bounds
             // validation context.
-            if (used > xbuf.get_size())
+            if (used > xbuf.raw_size())
                 return wire_reject("wire validation: payload extent out of bounds");
             const char* validated_end = static_cast<const char*>(xbuf.get_address()) + used;
             // Default-initialized, then assigned: prepare() writes the
@@ -13220,19 +16837,8 @@ namespace xbuffer {
                 stats.first_offset_sum += ctx.stats_first;
             }
 #endif
-            if (recomputed) {
-                // Every byte not covered by a live block is free.
-                recomputed->clear();
-                for_each_unowned_run(ctx,
-                    [&](std::size_t begin, std::size_t end) {
-                        while (begin < end) {
-                            const auto chunk = std::min<std::size_t>(end - begin, 0x40000000u);
-                            recomputed->push_back({static_cast<std::uint32_t>(begin),
-                                                   static_cast<std::uint32_t>(chunk)});
-                            begin += chunk;
-                        }
-                    });
-            }
+            // Every byte not covered by a live block is free.
+            if (recomputed) collect_unowned_runs(ctx, *recomputed);
             return vok();
         }
 
@@ -13435,7 +17041,9 @@ namespace xbuffer {
     // these.
     template<class T> struct StableEraseOrdinaryMembers : std::false_type {};
     template<std::size_t N> struct StableEraseOrdinaryMembers<XSpare<N>> : std::true_type {};
+    template<class E, std::size_t N> struct StableEraseOrdinaryMembers<std::array<E, N>> : std::true_type {};
     template<class T> struct StableEraseOrdinaryMembers<XOptional<T>> : std::true_type {};
+    template<class K, class V> struct StableEraseOrdinaryMembers<XKeyValue<K, V>> : std::true_type {};
     template<class... Ts> struct StableEraseOrdinaryMembers<XVariant<Ts...>> : std::true_type {};
 
     // Mechanical part of XBUFFER_ORDINARY_RECORDS. Physical disjointness
@@ -13593,7 +17201,7 @@ namespace xbuffer {
         std::size_t total_size;
         std::size_t free_size;
         std::size_t used_size;
-        double usage_percent() const { return total_size > 0 ? (used_size * 100.0 / total_size) : 0.0; }
+        double usage_percent() const { return total_size > 0 ? (static_cast<double>(used_size) * 100.0 / static_cast<double>(total_size)) : 0.0; }
     };
 
     inline MemoryStats memory_stats(XBufferCore& xbuf) {
@@ -13669,7 +17277,9 @@ namespace xbuffer {
         // Vectors of at least 8 elements (not strings) keep size / slack_div + 1
         // zeroed spare elements, so an editing receiver does not relocate on the
         // first insert. 0: capacity == size, byte-identical to member-by-member
-        // compaction plus save_verified (stored or read-only receivers).
+        // compaction plus save_verified (stored or read-only receivers). A wire
+        // that only the spare elements take past the buffer's maximum_capacity()
+        // is written without them: a receiver with the same maximum takes it.
         std::uint32_t slack_div = 8;
     };
 
@@ -13792,6 +17402,12 @@ namespace xbuffer {
             }
             return vok();
         }
+        // The used size a wire's header claims (0: no readable header).
+        inline std::size_t wire_used(std::span<const std::byte> wire) {
+            XWireHeader header{};
+            const XStatus status = try_v([&] { return read_wire_header(wire.data(), wire.size_bytes(), "XReceiver", header); });
+            return status ? static_cast<std::size_t>(header.used_bytes) : 0u;
+        }
 
         // used_bytes: the image holds its header and a root block, and ends
         // on a word.
@@ -13852,7 +17468,7 @@ namespace xbuffer {
                           " exceeds " + (explicit_limit ? "maximum_capacity " :
                                          "the default maximum_capacity ") +
                           std::to_string(limit) +
-                          (explicit_limit ? "" : "; pass XUntypedBuffer::maximum_capacity() for larger wires"));
+                          (explicit_limit ? "" : "; pass maximum_capacity(bytes) for larger wires"));
         }
 
         // Validates used_bytes, the extent table and the length of a wire of
@@ -14535,8 +18151,14 @@ namespace xbuffer {
         template <typename T>
         inline constexpr bool is_xkeyvalue_v = is_xkeyvalue<std::remove_cv_t<T>>::value;
 
+        // Built once per type: a record's text holds the text of every type inside it, and
+        // Clang evaluates a consteval call again at every use.
         template <typename T>
-        consteval auto wire_abi_signature();
+        consteval auto compute_wire_abi_signature();
+        template <typename T>
+        inline constexpr auto wire_signature_value = compute_wire_abi_signature<T>();
+        template <typename T>
+        consteval auto wire_abi_signature() { return wire_signature_value<std::remove_cv_t<T>>; }
 
         // Does a set or map key order by plain char? char is signed on x86-64,
         // Apple arm64 and Windows and unsigned on Linux and Android arm64, so
@@ -14645,10 +18267,8 @@ namespace xbuffer {
             static_assert(!member::is_bit_field,
                 "wire_abi_signature() does not support bit-fields in v1");
             using FieldType = typename member::type;
-            return ft::FixedString{"@"} +
-                   ft::to_fixed_string<member::offset>() +
-                   ft::FixedString{":"} +
-                   wire_abi_signature<FieldType>();
+            return ft::join(ft::FixedString{"@"}, ft::to_fixed_string<member::offset>(), ft::FixedString{":"},
+                            wire_abi_signature<FieldType>());
         }
 
         template <typename T, std::size_t Index>
@@ -14662,11 +18282,7 @@ namespace xbuffer {
 
         template <typename T, std::size_t... Is>
         consteval auto wire_record_fields(std::index_sequence<Is...>) {
-            if constexpr (sizeof...(Is) == 0) {
-                return ft::FixedString{""};
-            } else {
-                return (wire_record_field_signature_with_sep<T, Is>() + ...);
-            }
+            return ft::join(wire_record_field_signature_with_sep<T, Is>()...);
         }
 
         template <typename T>
@@ -14690,13 +18306,9 @@ namespace xbuffer {
                 "(no schema name).");
             if constexpr (schema::base_count_v<U> == 0) require_natural_layout<U>();
             constexpr std::size_t field_count = schema::member_count_v<U>;
-            return ft::FixedString{"record[s:"} +
-                   ft::to_fixed_string<sizeof(U)>() +
-                   ft::FixedString{",a:"} +
-                   ft::to_fixed_string<alignof(U)>() +
-                   ft::FixedString{"]{"} +
-                   wire_record_fields<U>(std::make_index_sequence<field_count>{}) +
-                   ft::FixedString{"}"};
+            return ft::join(ft::FixedString{"record[s:"}, ft::to_fixed_string<sizeof(U)>(),
+                            ft::FixedString{",a:"}, ft::to_fixed_string<alignof(U)>(), ft::FixedString{"]{"},
+                            wire_record_fields<U>(std::make_index_sequence<field_count>{}), ft::FixedString{"}"});
         }
 
         // An XVariant's alternatives joined by '|'; reserves are not listed
@@ -14728,7 +18340,7 @@ namespace xbuffer {
         }
 
         template <typename T>
-        consteval auto wire_abi_signature() {
+        consteval auto compute_wire_abi_signature() {
             using U = std::remove_cv_t<T>;
             if constexpr (detail::fixed_size_scalar<U>) {
                 return wire_scalar_signature<U>();
@@ -14828,8 +18440,16 @@ namespace xbuffer {
             }
         }
 
+        // Evaluated once per type, as the signature.
         template <typename T>
-        consteval std::uint64_t wire_schema_hash() {
+        consteval std::uint64_t compute_wire_schema_hash();
+        template <typename T>
+        inline constexpr std::uint64_t schema_hash_value = compute_wire_schema_hash<T>();
+        template <typename T>
+        consteval std::uint64_t wire_schema_hash() { return schema_hash_value<T>; }
+
+        template <typename T>
+        consteval std::uint64_t compute_wire_schema_hash() {
             if constexpr (in_schema_family_v<T>) {
                 // A later version of a family carries the first version's
                 // fingerprint: the same image bytes under one hash.
@@ -14839,10 +18459,8 @@ namespace xbuffer {
                     "schema name (XBUFFER_REGISTER_SCHEMA_NAME), since the fingerprint covers it");
                 return wire_schema_hash<First>();
             } else {
-                constexpr auto sig = wire_abi_signature<T>();
-                std::uint64_t hash = fnv1a(schema_name<T>::value);
-                hash = fnv1a_append(hash, std::string_view(sig));
-                return hash;
+                return fnv1a_append(fnv1a(schema_name<T>::value),
+                                    std::string_view(wire_signature_value<std::remove_cv_t<T>>));
             }
         }
 
@@ -15097,9 +18715,8 @@ namespace xbuffer {
         // Wire header of an image of `used` bytes with T's fingerprint and
         // the given free state; the writer sets extent_count. Sizes fit:
         // used_bytes <= MAX_PAYLOAD < 2 GiB.
-        template <typename T>
-        constexpr XWireHeader make_wire_header(std::uint64_t used, std::uint32_t free_dir = 0,
-                                               std::uint32_t free_bytes = 0) noexcept {
+        constexpr XWireHeader make_wire_header_of(std::uint64_t used, std::uint32_t free_dir, std::uint32_t free_bytes,
+                                                  std::uint64_t schema_hash, std::uint64_t root_type_id) noexcept {
             XWireHeader header{};
             header.magic = XWIRE_MAGIC;
             header.header_bytes = static_cast<std::uint32_t>(sizeof(XWireHeader));
@@ -15107,9 +18724,14 @@ namespace xbuffer {
             header.extent_count = 0;
             header.free_dir = free_dir;
             header.free_bytes = free_bytes;
-            header.schema_hash = wire_schema_hash<T>();
-            header.root_type_id = wire_root_type_id<T>();
+            header.schema_hash = schema_hash;
+            header.root_type_id = root_type_id;
             return header;
+        }
+        template <typename T>
+        constexpr XWireHeader make_wire_header(std::uint64_t used, std::uint32_t free_dir = 0,
+                                               std::uint32_t free_bytes = 0) noexcept {
+            return make_wire_header_of(used, free_dir, free_bytes, wire_schema_hash<T>(), wire_root_type_id<T>());
         }
 
     } // namespace detail (reflection)
@@ -15392,14 +19014,81 @@ namespace xbuffer {
             static thread_local RelayoutScratch scratch;
             return &scratch.image;
         }
+        inline bool& tx_log_available() noexcept {
+            static thread_local bool available = true;  // trivial: outlives the log
+            return available;
+        }
+        struct ThreadTxLog {
+            TxLog log;
+            ~ThreadTxLog() { tx_log_available() = false; }
+        };
+        // The thread's transaction undo log (XUntypedBuffer::transact); null
+        // once it is destroyed.
+        inline TxLog* tx_thread_log() noexcept {
+            if (!tx_log_available()) return nullptr;
+            static thread_local ThreadTxLog local;
+            return &local.log;
+        }
 #else
         // No per-thread caches (XBUFFER_THREAD_CACHES): each relayout uses
-        // its own scratch.
+        // its own scratch, and each transaction its own undo log.
         constexpr std::string* relayout_thread_scratch() noexcept { return nullptr; }
+        constexpr TxLog* tx_thread_log() noexcept { return nullptr; }
 #endif
+
+        // The send and relayout paths outside the per-message fast ones are
+        // compiled once: what they need of a root type T is in these tables.
+
+        // The compact wire of an image's T root (null: save_compact does not
+        // admit T), without the slack that would pass the buffer's maximum.
+        struct CompactImageOps {
+            std::size_t (*write)(XBufferCore&, char* out, std::size_t limit, std::uint32_t slack_div) noexcept;
+            // Its payload bytes; slack_div becomes 0 when the slack is left out.
+            std::size_t (*measure)(XBufferCore&, std::uint32_t& slack_div) noexcept;
+        };
+        // The two walks of a relayout at the maximum (relayout_growing). A
+        // table of its own: every root key has it (relayout_root), and must not
+        // bring in the walks of a send.
+        struct GrowthMeasure;
+        struct GrowthWriter;
+        struct GrowthOps {
+            void (*measure)(XBufferCore&, GrowthMeasure&) noexcept;
+            void (*write)(XBufferCore&, GrowthWriter&) noexcept;  // what the root holds, after its bytes
+            std::uint32_t root_bytes, root_end;                   // the root object's size; where the first block goes
+        };
+        struct RootTypeOps {
+            std::uint64_t schema_hash;
+            std::uint64_t root_type_id;
+            bool (*keyed)(const XBufferCore&) noexcept;         // the root key is T's
+            bool (*has_root)(XBufferCore&);                     // the image holds a T root
+            vstatus (*free_blocks)(XBufferCore&, std::vector<XBufferCore::WireHole>&);  // listed from the live graph
+            CompactImageOps compact;
+            std::int64_t (*root_spare)(XBufferCore&) noexcept;  // the root's own spare bytes (null: not read)
+            std::uint32_t root_end;                             // where the root object ends
+        };
+        template <class T> consteval CompactImageOps make_compact_image_ops();
+        template <class T> consteval GrowthOps make_growth_ops();
+        template <class T> consteval RootTypeOps make_root_type_ops();
+        template <class T> inline constexpr CompactImageOps compact_image_ops = make_compact_image_ops<T>();
+        template <class T> inline constexpr GrowthOps growth_ops = make_growth_ops<T>();
+        template <class T> inline constexpr RootTypeOps root_type_ops = make_root_type_ops<T>();
 
         // Internal friend bridge; no Core/container/wire field is added.
         struct VerifiedPathsAccess {
+            // Compiled once (the _in forms: inline in another of these).
+            // `listed`: see XBufferCore::replace_free_blocks_v (null: no room for
+            // the free directory is a failure).
+            static vstatus header_of(XBufferCore&, const RootTypeOps&, bool image_directory, XWireHeader&,
+                                     bool* listed = nullptr);
+            static vstatus header_in(XBufferCore&, const RootTypeOps&, bool image_directory, XWireHeader&,
+                                     bool* listed = nullptr);
+            static vstatus save_general_v(XBufferCore&, std::string&, XWireEmission, const RootTypeOps&);
+            static vstatus save_image_v(XBufferCore&, std::string&, XWireEmission, const RootTypeOps&);
+            static vstatus save_compact_v(XBufferCore&, std::string&, XCompactOptions, const RootTypeOps&);
+            static bool auto_compact(XBufferCore&, const RootTypeOps&, bool keyed) noexcept;
+            static bool auto_compact_in(XBufferCore&, const RootTypeOps&, bool keyed) noexcept;
+            static bool try_compact(XBufferCore&, std::string&, std::uint32_t slack_div, const CompactImageOps&);
+            template<class T> static bool keyed(const XBufferCore& source) noexcept { return source.template root_is<T>(); }
             using Identity = XBufferCore::OwnerRecordPtr;
             static Identity identity(XBufferCore& source) { return source.owner_identity(); }
             static XBufferCore& owner(const Identity& value) { return XBufferCore::require_record_owner(value); }
@@ -15407,7 +19096,8 @@ namespace xbuffer {
                 return XBufferCore::require_record_owner_v(value, out);
             }
             template<class T> static XWireHeader header(XBufferCore&);
-            template<class T, bool ImageDirectory = true> static vstatus header_v(XBufferCore&, XWireHeader&);
+            template<class T, bool ImageDirectory = true>
+            static vstatus header_v(XBufferCore&, XWireHeader&, bool* listed = nullptr);
             // A compact wire writes its own free state, so with pin
             // quarantine its header check does not recompute the free
             // directory (inside a scope that would make held blocks
@@ -15415,18 +19105,14 @@ namespace xbuffer {
             static constexpr bool compact_rebuilds_directory = !pin_quarantine;
             template<class T> static void save_into(XBufferCore&, std::string&, XSaveOptions);
             template<class T> static vstatus save_into_v(XBufferCore&, std::string&, XSaveOptions);
-            template<class T, bool Band> static bool save_small_into(XBufferCore&, std::string&, XWireEmission);
-            template<class T> static void save_into_general(XBufferCore&, std::string&, XSaveOptions);
-            template<class T> static vstatus save_into_general_v(XBufferCore&, std::string&, XSaveOptions);
-            template<class T> static bool save_watched_into(XBufferCore&, std::string&);
-            template<class T> static vstatus save_watched_into_v(XBufferCore&, std::string&, bool&);
-            template<class T> static bool save_root_spare_into(XBufferCore&, std::string&);
-            template<class T> static vstatus save_root_spare_into_v(XBufferCore&, std::string&, bool&);
-            template<class T> static bool auto_compact(XBufferCore&);
+            template<class T> static bool save_small_into(XBufferCore&, std::string&, XWireEmission);
             template<class T> static bool image_is_wire(XBufferCore&, XWireEmission) noexcept;
-            template<class T> static void rebuild_free_table(T&, XBufferCore&);
-            template<class T> static vstatus rebuild_free_table_v(T&, XBufferCore&);
+            static bool copy_image_into(XBufferCore&, std::string&, const char* image, std::size_t used);
+            static vstatus rebuild_free_table_v(XBufferCore&, const RootTypeOps&, bool* listed = nullptr);
+            static vstatus complete_in_scope_v(XBufferCore&, XBufferCore::WholeImage&, const RootTypeOps&,
+                                               bool* listed = nullptr);
             template<class T> static bool try_save_compact_into(XBufferCore&, std::string&, std::uint32_t);
+            template<class Write> static bool compact_into(XBufferCore&, std::string&, std::uint32_t, Write write);
             template<class T> static void save_compact_into(XBufferCore&, std::string&, XCompactOptions);
             template<class T> static vstatus save_compact_into_v(XBufferCore&, std::string&, XCompactOptions);
             template<class T, class... M> static void save_composed_into(XBufferCore&, std::string&, XCompactOptions,
@@ -15460,6 +19146,17 @@ namespace xbuffer {
 
 namespace xbuffer {
 
+namespace detail {
+    // Defined in xbuffer_delta.hpp: a proxy wrote [p, p + bytes) of core's
+    // payload, or a value whose strings and containers own blocks it wrote;
+    // the buffer's touch log records them (proxy_detail::touch below).
+    inline void proxy_touch(XBufferCore& core, const void* p, std::size_t bytes) noexcept;
+    template <typename T>
+    void proxy_touch_reached(XBufferCore& core, const T& value) noexcept;
+    inline void proxy_touch_lost(XBufferCore& core) noexcept;
+    template <typename T>
+    void tx_save_reached(XBufferCore& core, const T& value) noexcept;
+} // namespace detail
 
 namespace proxy_detail {
     // The block of every empty proxy: odd version, never live.
@@ -15504,6 +19201,10 @@ namespace proxy_detail {
             a.version = v;
             return a;
         }
+        // Of a buffer without a root object: it names nothing, and a write
+        // records no_root. No block's version has the top bit.
+        static constexpr std::uint64_t rootless = std::uint64_t{1} << 63;
+        static Anchor no_root(detail::XCtl* c) noexcept { return make(c, c->version | rootless); }
         // A copy built from the fields (see copy() of the paths).
         XBUFFER_DETAIL_INLINE Anchor copy() const noexcept { return make(ctl, version); }
 
@@ -15516,11 +19217,17 @@ namespace proxy_detail {
 
         // The payload base, or null when the lineage is gone or replaced
         // (or the proxy is empty).
+        // One compare on the common path: the plain version matches only
+        // while the lineage lives and no hook is on, and a write's hooks
+        // test (hooked) is the same compare, which the compiler drops. A
+        // hooked buffer compares the version too.
         XBUFFER_DETAIL_INLINE char* sync() noexcept {
-            if (ctl->version != version) [[unlikely]] {
-                const std::uint64_t now = resync_of(ctl, version);
-                if (now & 1u) return nullptr;
-                version = now;
+            if (ctl->plain_version != version) [[unlikely]] {
+                if (ctl->version != version) {
+                    const std::uint64_t now = resync_of(ctl, version);
+                    if (now & 1u) return nullptr;
+                    version = now;
+                }
             }
             char* const base = ctl->base;
             // A live lineage always has a payload (resync_of refuses a null
@@ -15531,135 +19238,316 @@ namespace proxy_detail {
         // The current version, or 1 (odd: stale) when the proxy's lineage
         // is gone or replaced.
         static XBUFFER_DETAIL_NOINLINE std::uint64_t resync_of(const detail::XCtl* ctl, std::uint64_t version) noexcept {
-            const auto now = ctl->version;
-            if ((now & 1u) || version < ctl->birth || !ctl->base) return 1;
-            return now;
+            const std::uint64_t now = ctl->version;
+            return live_at(ctl, version) ? now : 1u;
         }
-        // The object at `path` now, or null (stale, out of range, missing).
-        template <class T, class P>
+        // The object at `path` now, or null (stale, out of range, missing;
+        // unless Read: in an absent optional).
+        template <class T, bool Read = false, class P>
         XBUFFER_DETAIL_INLINE T* at(const P& path) noexcept {
             char* const base = sync();
-            return base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+            return base ? reinterpret_cast<T*>(path.template resolve<Read>(base)) : nullptr;
         }
+        // The payload base for a write that needs nothing more (the
+        // version is current and plain: no hook is on), or null, and the
+        // caller takes its other path out of line. No path rejoins this
+        // one before the write, so a loop of writes is one compare.
+        XBUFFER_DETAIL_INLINE char* write_base() const noexcept {
+            if (ctl->plain_version != version) [[unlikely]] return nullptr;
+            char* const base = ctl->base;
+            XBUFFER_DETAIL_ASSUME(base != nullptr);
+            return base;
+        }
+        // (Signed: a rootless version is below every birth.)
         static bool live_at(const detail::XCtl* ctl, std::uint64_t version) noexcept {
-            return !(ctl->version & 1u) && version >= ctl->birth && ctl->base;
+            return !(ctl->version & 1u) && ctl->base &&
+                   static_cast<std::int64_t>(version) >= static_cast<std::int64_t>(ctl->birth);
         }
         bool live() const noexcept { return live_at(ctl, version); }
-        // Records a failure in the buffer (the first one stays).
-        static XBUFFER_DETAIL_NOINLINE void fail_at(detail::XCtl* ctl, std::uint64_t version, XErrc code) noexcept {
-            if (!live_at(ctl, version)) {
-                if (!stale_of_live(ctl, version)) return;
-                code = XErrc::stale;
-            }
-            if (ctl->sticky == XErrc::ok) {
-                ctl->sticky = code;
-                if (ctl->core) ctl->core->failure_recorded();
-            }
+        // Records a failure in the buffer (the first one stays), with its
+        // sentence (null: the code's): no_root for a proxy of a buffer without
+        // a root, stale for one of content the buffer has since replaced (so a
+        // dropped write is not silent), nothing when the buffer is gone.
+        static XBUFFER_DETAIL_NOINLINE void fail_at(detail::XCtl* ctl, std::uint64_t version, XErrc code,
+                                                    const char* text = nullptr) noexcept {
+            const std::uint64_t seen = version & ~rootless;
+            if ((ctl->version & 1u) || seen < ctl->acquired) return;
+            if (seen == version && !ctl->base) return;
+            if (seen < ctl->birth) code = XErrc::stale, text = nullptr;
+            else if (seen != version) code = XErrc::no_root, text = nullptr;
+            XBufferCore::record_in(*ctl, code, text);
         }
-        // The proxy is of content its buffer has since replaced (reload,
-        // reset, clone_into), and that buffer is still alive.
-        static bool stale_of_live(const detail::XCtl* ctl, std::uint64_t version) noexcept {
-            return !(ctl->version & 1u) && ctl->base && version >= ctl->acquired && version < ctl->birth;
-        }
-        // A write through a proxy that names nothing: out_of_range; stale
-        // for replaced content (so the dropped write is not silent);
-        // nothing recorded when the buffer is gone.
+        // A write through a proxy that names nothing.
         static XBUFFER_DETAIL_NOINLINE void miss_at(detail::XCtl* ctl, std::uint64_t version) noexcept {
-            XErrc code;
-            if (live_at(ctl, version)) code = XErrc::out_of_range;
-            else if (stale_of_live(ctl, version)) code = XErrc::stale;
-            else return;
-            if (ctl->sticky == XErrc::ok) {
-                ctl->sticky = code;
-                if (ctl->core) ctl->core->failure_recorded();
-            }
+            fail_at(ctl, version, XErrc::out_of_range);
         }
-        XBUFFER_DETAIL_INLINE void fail(XErrc code) const noexcept { fail_at(ctl, version, code); }
+        XBUFFER_DETAIL_INLINE void fail(XErrc code, const char* text = nullptr) const noexcept {
+            fail_at(ctl, version, code, text);
+        }
+        // An out-of-line write's result: the anchor's version after it (a
+        // resync may have moved it on) and whether it wrote.
+        struct Wrote {
+            std::uint64_t version;
+            bool ok;
+        };
+        XBUFFER_DETAIL_INLINE bool take(const Wrote& w) noexcept {
+            version = w.version;
+            return w.ok;
+        }
         // An allocation of up to `bytes` can run in place now: no recorded
         // failure, and the committed payload has the room (so the operation
         // can neither fail nor move the payload).
+        // (Callers resolved the anchor first, so its buffer is live; a size
+        // past the format's limit is past the payload's too.)
         XBUFFER_DETAIL_INLINE bool room(std::size_t bytes) const noexcept {
-            auto* core = ctl->core;
-            return ctl->sticky == XErrc::ok && core && bytes <= XBufferCore::MAX_PAYLOAD &&
-                   core->has_room(static_cast<XBufferCore::size_type>(bytes));
+            return ctl->sticky == XErrc::ok && ctl->core->has_room(static_cast<XBufferCore::size_type>(bytes));
         }
         XBUFFER_DETAIL_INLINE void miss() const noexcept { miss_at(ctl, version); }
 
+        // Reads through an old proxy just give an empty result. An
+        // attempted write must also report stale to the surviving owner.
+        XBUFFER_DETAIL_INLINE char* sync_write() noexcept {
+            auto* base = sync();
+            if (!base) [[unlikely]] miss();
+            return base;
+        }
+
         // The allocating slow path: room for `bytes` more (the buffer may
-        // move), then `op(base)` with the new base. False (and a recorded
-        // error) when the room cannot be made or the operation fails.
-        template <class Op>
-        bool run_allocating(std::size_t bytes, Op&& op) noexcept {
-            if (!sync()) return false;
+        // move), then `op(base)` with the new base. When the maximum refuses
+        // `bytes`, or laying the content out comes before longer storage,
+        // `at_maximum()` makes the room the write needs at least
+        // (room_at_maximum). False (and a recorded error) when the room cannot
+        // be made or the operation fails.
+        template <class Op, class AtMaximum>
+        bool run_allocating(std::size_t bytes, Op&& op, AtMaximum&& at_maximum) noexcept {
+            if (!sync_write()) return false;
             if (ctl->sticky != XErrc::ok) return false;
             auto* core = ctl->core;
             if (!core) return false;
             XBUFFER_DETAIL_THREAD_HOLD(*core, "a proxy write that allocates");
             XBUFFER_DETAIL_CHANGE(*core, "a proxy write that allocates");
-            if (bytes > XBufferCore::MAX_PAYLOAD) {
-                fail(XErrc::capacity_exceeded);
-                return false;
-            }
-            const XErrc room = core->make_room(static_cast<XBufferCore::size_type>(bytes));
+            XErrc room = bytes > XBufferCore::MAX_PAYLOAD
+                ? XErrc::capacity_exceeded
+                : core->make_write_room(static_cast<XBufferCore::size_type>(bytes));
             if (room != XErrc::ok) [[unlikely]] {
-                fail(room);
-                return false;
+                if (room == XErrc::capacity_exceeded) {
+                    room = at_maximum();
+                    if (room != XErrc::ok) room = core->make_room_instead(bytes, room);
+                }
+                // `bytes` bounds the need from above (a block may grow in
+                // place, or a free block fit): at the maximum the operation
+                // is tried as it is, and what it reports, if it has no room,
+                // is the failure.
+                if (room != XErrc::ok && room != XErrc::capacity_exceeded) {
+                    fail(room);
+                    return false;
+                }
             }
             version = ctl->version;
-            const XErrc code = run_guarded(op);
+            const XErrc code = run_guarded(op, false);
             if (code == XErrc::ok) [[likely]] return true;
-            return run_again(core, bytes, op, code);
+            return code == XErrc::out_of_storage && run_again(core, bytes, op);
         }
         // The operation failed (and changed nothing) with the room it asked
         // for. The free directory can have taken some of it: splitting a free
         // block may add an entry the directory has to grow for. It has grown
         // now, so the operation runs again, then with more room.
         template <class Op>
-        XBUFFER_DETAIL_COLD bool run_again(XBufferCore* core, std::size_t bytes, Op& op, XErrc code) noexcept {
-            for (int attempt = 0; attempt < 3 && code == XErrc::out_of_storage; ++attempt) {
-                if (attempt != 0) bytes *= 2u;
-                code = bytes > XBufferCore::MAX_PAYLOAD
-                    ? XErrc::capacity_exceeded : core->make_room(static_cast<XBufferCore::size_type>(bytes));
-                if (code != XErrc::ok) break;
+        XBUFFER_DETAIL_COLD bool run_again(XBufferCore* core, std::size_t bytes, Op& op) noexcept {
+            constexpr int attempts = 3;
+            for (int attempt = 1; attempt <= attempts; ++attempt) {
+                if (attempt != 1) bytes *= 2u;
+                const XErrc room = bytes > XBufferCore::MAX_PAYLOAD
+                    ? XErrc::capacity_exceeded : core->make_proxy_room(static_cast<XBufferCore::size_type>(bytes));
+                if (room != XErrc::ok) {
+                    fail(room);
+                    return false;
+                }
                 version = ctl->version;
-                code = run_guarded(op);
-                if (code == XErrc::ok) return true;
+                const XErrc code = run_guarded(op, attempt == attempts);
+                if (code != XErrc::out_of_storage) return code == XErrc::ok;
             }
-            fail(code);
             return false;
         }
 
-        // Runs op(base): ok, or the code of its failure.
+        // Room for `need` elements (characters) in the container C at `path`,
+        // and `extra` bytes besides its block, without longer storage. The
+        // content is laid out again with that room when that pays
+        // (XBufferCore::layout_pays, relayout_for_growth). Otherwise this is
+        // the maximum: the smaller block C's own growth takes there
+        // (refit_capacity) when it is left, taken here, so the operation finds
+        // the capacity, else a layout as well.
+        template <class C, class Path>
+        XBUFFER_DETAIL_NOINLINE XErrc room_at_maximum(const Path& path, std::size_t need, std::size_t extra) noexcept {
+            auto* const core = ctl->core;
+            C* c = reinterpret_cast<C*>(path.resolve(ctl->base));
+            if (!c || need > XBufferCore::MAX_PAYLOAD || extra > XBufferCore::MAX_PAYLOAD) return XErrc::capacity_exceeded;
+            const auto head = static_cast<std::size_t>(reinterpret_cast<const char*>(c) - ctl->base);
+            const detail::GrowthRequest request{head, fixed_detail::capacity_block<C>(need), extra};
+            if (request.block != 0 && core->layout_pays() && core->relayout_for_growth(request) == XErrc::ok)
+                return XErrc::ok;
+            if (need > c->capacity()) {
+                const auto fit = fixed_detail::refit_capacity(*core, *c, need, extra);
+                if (fit.capacity != 0) {
+                    const auto bytes = fixed_detail::refit_bytes(*core, *c, fit) + extra;
+                    const XErrc room = core->make_proxy_room(static_cast<XBufferCore::size_type>(bytes));
+                    if (room == XErrc::ok) reinterpret_cast<C*>(path.resolve(ctl->base))->reserve_refit(fit.capacity);
+                    return room;
+                }
+            } else if (extra == 0 || core->make_proxy_room(static_cast<XBufferCore::size_type>(extra)) == XErrc::ok) {
+                return XErrc::ok;
+            }
+            return request.block == 0 ? XErrc::capacity_exceeded : core->relayout_for_growth(request);
+        }
+
+        // Runs op(base): ok, or the code of its failure, recorded unless the
+        // caller runs op again (out_of_storage, not `last`).
         template <class Op>
-        XErrc run_guarded(Op& op) noexcept {
+        XErrc run_guarded(Op& op, bool last) noexcept {
+            const auto failed = [&](XErrc code, const char* text) {
+                if (last || code != XErrc::out_of_storage) fail(code, text);
+                return code;
+            };
 #if XBUFFER_NO_EXCEPTIONS
-            detail::SoftFailScope soft;
-            op(ctl->base);
-            return soft.code();
+            return detail::run_fail_soft([&] { op(ctl->base); }, failed);
 #else
+            // (run_fail_soft's two and a third in one block: GCC spends two
+            // instructions per call on a second one around it.)
             try {
                 op(ctl->base);
                 return XErrc::ok;
             } catch (const XException& e) {
-                return e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code();
+                const XErrc code = e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code();
+                return failed(code, e.what());
             } catch (const std::bad_alloc&) {
-                return XErrc::host_allocation_failed;
+                return failed(XErrc::host_allocation_failed, nullptr);
             } catch (...) {
-                return XErrc::unspecified;
+                return failed(XErrc::unspecified, nullptr);
             }
 #endif
         }
     };
+
+    // ---- write hooks -------------------------------------------------------
+    // A buffer that keeps a touch log (a touched_only sender) has every proxy
+    // write touch what it wrote, so its next delta carries the change. The
+    // block's hooks word says so; a hooked write takes an out-of-line path
+    // that touches the bytes the operation wrote (the allocator records its
+    // own: links, directory, header words).
+    // A write must take its hooked path: the anchor was just synced, and its
+    // version is not the plain version. This is the compare sync made, so a
+    // write without hooks costs nothing more. (On an anchor not synced it
+    // may say true for nothing: every hooked path tests the hooks again.)
+    XBUFFER_DETAIL_INLINE bool hooked(const Anchor& a) noexcept { return a.ctl->plain_version != a.version; }
+    // The buffer whose touch log records the anchor's writes, or null.
+    XBUFFER_DETAIL_INLINE XBufferCore* touching(const Anchor& a) noexcept {
+        return (a.ctl->hooks & detail::XCtl::hook_touch) ? a.ctl->core : nullptr;
+    }
+    // Defined in xbuffer_delta.hpp, like the detail functions it calls: a file
+    // that includes only xbuffer_buffer.hpp uses neither, and compiles without
+    // a warning about them.
+    inline void touch(const Anchor& a, const void* p, std::size_t bytes) noexcept;
+    // The blocks value's strings and containers own (not value's own bytes).
+    template <class V>
+    void touch_reached(const Anchor& a, const V& value) noexcept {
+        if (XBufferCore* core = touching(a)) detail::proxy_touch_reached(*core, value);
+    }
+    // value's bytes and the blocks it reaches.
+    template <class V>
+    void touch_value(const Anchor& a, const V& value) noexcept {
+        if (XBufferCore* core = touching(a)) {
+            detail::proxy_touch(*core, &value, sizeof(V));
+            detail::proxy_touch_reached(*core, value);
+        }
+    }
+    // A hooked operation failed after it may have written: the next delta
+    // compares everything. Defined in xbuffer_delta.hpp.
+    inline void touches_lost(const Anchor& a) noexcept;
+    // A transaction on the anchor's buffer (XUntypedBuffer::transact):
+    // its undo log, which saves image bytes before a write (null: none).
+    // While one runs the touch bit is off: its commit touches the write set.
+    XBUFFER_DETAIL_INLINE detail::TxLog* tx_of(const Anchor& a) noexcept {
+        return (a.ctl->hooks & detail::XCtl::hook_tx) ? a.ctl->core->tx_log() : nullptr;
+    }
+    // Before a hooked write of [p, p + bytes): saved for a rollback.
+    XBUFFER_DETAIL_INLINE void save_in_tx(const detail::XCtl* ctl, const void* p, std::size_t bytes) noexcept {
+        if (detail::TxLog* tx = ctl->core->tx_log())
+            tx->save(ctl->base, reinterpret_cast<std::uintptr_t>(p) - reinterpret_cast<std::uintptr_t>(ctl->base), bytes);
+    }
+    XBUFFER_DETAIL_NOINLINE inline void save_tx(const detail::XCtl* ctl, const void* p, std::size_t bytes) noexcept {
+        save_in_tx(ctl, p, bytes);
+    }
+    XBUFFER_DETAIL_INLINE void save(const Anchor& a, const void* p, std::size_t bytes) noexcept {
+        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] save_tx(a.ctl, p, bytes);
+    }
+    // Before a hooked write of `value` in place (a plain reference, or an
+    // assignment that may rewrite its strings' and containers' blocks):
+    // its bytes and every block it reaches.
+    template <class V>
+    XBUFFER_DETAIL_NOINLINE void save_value_tx(const detail::XCtl* ctl, const V& value) noexcept {
+        save_in_tx(ctl, &value, sizeof(V));
+        if constexpr (!std::is_trivially_copyable_v<V>) detail::tx_save_reached(*ctl->core, value);
+    }
+    template <class V>
+    XBUFFER_DETAIL_INLINE void save_value(const Anchor& a, const V& value) noexcept {
+        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] save_value_tx(a.ctl, value);
+    }
+    // A write of a whole object that cannot move the payload, hooked.
+    // (A transaction takes a path of its own, so a buffer that only keeps
+    // a touch log runs the lean one.)
+    // A small trivially copyable value goes by value (in registers): a
+    // reference would make a caller's loop keep it in memory.
+    template <class T>
+    using arg_t = std::conditional_t<std::is_trivially_copyable_v<T> && sizeof(T) <= 2 * sizeof(void*), T, const T&>;
+    template <class T>
+    XBUFFER_DETAIL_NOINLINE bool tx_store(Anchor a, T* p, arg_t<T> value) noexcept {
+        save_in_tx(a.ctl, p, sizeof(T));
+        *p = value;
+        return true;
+    }
+    // (Hooked, live, no transaction: the hooks word is hook_touch. The
+    // _in forms are for an out-of-line caller.)
+    template <class T>
+    XBUFFER_DETAIL_INLINE bool hooked_store_in(const Anchor& a, T* p, arg_t<T> value) noexcept {
+        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] return tx_store<T>(a.copy(), p, value);
+        *p = value;
+        detail::proxy_touch(*a.ctl->core, p, sizeof(T));
+        return true;
+    }
+    template <class T>
+    XBUFFER_DETAIL_NOINLINE bool hooked_store(Anchor a, T* p, arg_t<T> value) noexcept {
+        return hooked_store_in<T>(a, p, value);
+    }
+    template <class T, class F>
+    XBUFFER_DETAIL_NOINLINE bool tx_update(Anchor a, T* p, F& f) noexcept {
+        save_in_tx(a.ctl, p, sizeof(T));
+        f(*p);
+        return true;
+    }
+    template <class T, class F>
+    XBUFFER_DETAIL_INLINE bool hooked_update_in(const Anchor& a, T* p, F& f) noexcept {
+        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] return tx_update(a.copy(), p, f);
+        f(*p);
+        detail::proxy_touch(*a.ctl->core, p, sizeof(T));
+        return true;
+    }
+    template <class T, class F>
+    XBUFFER_DETAIL_NOINLINE bool hooked_update(Anchor a, T* p, F& f) noexcept {
+        return hooked_update_in(a, p, f);
+    }
 
     // ---- paths: where the object is, given the payload base ----------------
 
     // Path fields are word-sized: a compiler passes two 32-bit fields of a
     // struct in one register and keeps them packed, unpacking on every
     // access.
+    // resolve<Read>(base): the object, or null when there is none. The value of
+    // an absent optional is there for a read only (PresentPath).
 
     // A fixed payload offset: the root and the members of fixed objects.
     struct RootPath {
         std::size_t off = 0;
+        template <bool Read = false>
         XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept { return base + off; }
         RootPath plus(std::uint32_t bytes) const noexcept { return {off + bytes}; }
         // A copy built from the fields: what the proxies hand to an
@@ -15674,14 +19562,19 @@ namespace proxy_detail {
         Parent parent;
         std::size_t index = 0;
         std::size_t sub = 0;
+        template <bool Read = false>
         XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
-            char* at = parent.resolve(base);
+            char* at = parent.template resolve<Read>(base);
             if (!at) [[unlikely]] return nullptr;
             auto* vec = reinterpret_cast<Vec*>(at);
             if (index >= vec->size_) [[unlikely]] return nullptr;
             using E = typename Vec::value_type;
-            return reinterpret_cast<char*>(
-                       fixed_detail::resolve_rel32_live<E>(&vec->data_delta, vec->data_delta) + index) + sub;
+            char* const r = reinterpret_cast<char*>(
+                                fixed_detail::resolve_rel32_live<E>(&vec->data_delta, vec->data_delta) + index) + sub;
+            // An element is never at null: said, so that GCC drops the
+            // caller's null test from a write loop.
+            XBUFFER_DETAIL_ASSUME(r != nullptr);
+            return r;
         }
         IndexPath plus(std::uint32_t bytes) const noexcept { return {parent, index, sub + bytes}; }
         XBUFFER_DETAIL_INLINE IndexPath copy() const noexcept { return {parent.copy(), index, sub}; }
@@ -15690,21 +19583,24 @@ namespace proxy_detail {
     // Where a container proxy's container is now. One at a fixed payload
     // offset (a root member) caches its address with the version, so a
     // loop compares one word and keeps the address in a register; other
-    // paths resolve per access. Null with `absent` false: stale; with
-    // `absent` true: the path names nothing.
+    // paths resolve per access. Anchor::miss() distinguishes an
+    // absent path from a stale lineage on a failed write.
     template <class T, class Path>
     struct Head {
-        XBUFFER_DETAIL_INLINE T* find(Anchor& a, const Path& path, bool& absent) noexcept {
+        XBUFFER_DETAIL_INLINE T* find(Anchor& a, const Path& path) noexcept {
             char* const base = a.sync();
-            if (!base) [[unlikely]] {
-                absent = false;
-                return nullptr;
-            }
-            T* const at = reinterpret_cast<T*>(path.resolve(base));
-            absent = at == nullptr;
-            return at;
+            return base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
         }
         XBUFFER_DETAIL_INLINE Anchor anchor(const Anchor& a) const noexcept { return a.copy(); }
+        // After find: a write must take its hooked path (find synced `a`).
+        XBUFFER_DETAIL_INLINE bool hooked(const Anchor& a) const noexcept { return proxy_detail::hooked(a); }
+        // True when a plain write can use result. A dynamic path can
+        // disappear even while the payload is current.
+        XBUFFER_DETAIL_INLINE bool write_find(const Anchor& a, const Path& path, T*& result) const noexcept {
+            char* const base = a.write_base();
+            result = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+            return result != nullptr;
+        }
         XBUFFER_DETAIL_INLINE void forget() noexcept {}
     };
     template <class T>
@@ -15712,9 +19608,13 @@ namespace proxy_detail {
         T* at = nullptr;
         std::uint64_t version = 0;   // never a block's version: the first use resolves
 
-        XBUFFER_DETAIL_INLINE T* find(Anchor& a, const RootPath& path, bool& absent) noexcept {
-            absent = false;
-            if (a.ctl->version == version) [[likely]] {
+        XBUFFER_DETAIL_INLINE T* find(Anchor& a, const RootPath& path) noexcept {
+            if (a.ctl->plain_version == version) [[likely]] {
+                T* const p = at;
+                XBUFFER_DETAIL_ASSUME(p != nullptr);
+                return p;
+            }
+            if (a.ctl->version == version) {  // a hooked buffer
                 T* const p = at;
                 XBUFFER_DETAIL_ASSUME(p != nullptr);
                 return p;
@@ -15731,6 +19631,24 @@ namespace proxy_detail {
         // so a loop on this container carries one version, not two.)
         XBUFFER_DETAIL_INLINE Anchor anchor(const Anchor& a) const noexcept {
             return Anchor::make(a.ctl, version > a.version ? version : a.version);
+        }
+        // After find: a write must take its hooked path (the compare find
+        // made with this cache's version, which the compiler reuses).
+        XBUFFER_DETAIL_INLINE bool hooked(const Anchor& a) const noexcept { return a.ctl->plain_version != version; }
+        // Only a resolved head has a matching plain version. An empty
+        // cache has version zero, and hooks and dead lineages use no_version.
+        // Return the match directly: MSVC tests a nullable pointer again
+        // on every push even with the non-null assumption used by find().
+        // The first write of a new proxy resolves here too: its cache is
+        // known to be empty when it is compiled, so it is one compare.
+        XBUFFER_DETAIL_INLINE bool write_find(const Anchor& a, const RootPath& path, T*& result) noexcept {
+            if (a.ctl->plain_version != version) [[unlikely]] {
+                if (version != 0 || a.ctl->plain_version != a.version) return false;
+                at = reinterpret_cast<T*>(a.ctl->base + path.off);
+                version = a.version;
+            }
+            result = at;
+            return true;
         }
         // The out-of-line path may have moved the payload: resolve again.
         XBUFFER_DETAIL_INLINE void forget() noexcept {
@@ -15755,24 +19673,28 @@ namespace proxy_detail {
     using lookup_key_t = std::conditional_t<std::is_base_of_v<XString, K>, std::string, K>;
 
     // The value of `key` in the map at `parent` (+ `sub` bytes into the
-    // entry). The index is a hint, checked against the key on every access.
+    // entry). The index is a hint, checked against the key on every access;
+    // `absent`: no entry (find() of a missing key), and it stays so.
     template <class Parent, class Map>
     struct KeyPath {
         using K = typename Map::key_type;
         using Entry = typename Map::value_type;
+        static constexpr std::uint32_t absent = ~std::uint32_t(0);
         Parent parent;
         lookup_key_t<K> key{};
         mutable std::uint32_t hint = 0;
         std::uint32_t sub = 0;
 
+        template <bool Read = false>
         XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
-            char* at = parent.resolve(base);
+            char* at = parent.template resolve<Read>(base);
             if (!at) [[unlikely]] return nullptr;
             auto* map = reinterpret_cast<Map*>(at);
             const std::uint32_t n = map->size_;
             if (n == 0) return nullptr;
             Entry* items = fixed_detail::resolve_rel32_live<Entry>(&map->data_delta, map->data_delta);
             if (hint >= n || !(items[hint].first == key)) [[unlikely]] {
+                if (hint == absent) return nullptr;
                 auto it = map->find(key);
                 if (it == map->end()) return nullptr;
                 hint = static_cast<std::uint32_t>(std::to_address(it) - items);
@@ -15803,7 +19725,7 @@ namespace proxy_detail {
         if (!src || count == 0 || !core) return src;
         const auto lo = reinterpret_cast<std::uintptr_t>(a.ctl->base);
         const auto at = reinterpret_cast<std::uintptr_t>(src);
-        if (at < lo || at - lo >= core->get_buffer().size()) return src;
+        if (at < lo || at - lo >= core->raw_size()) return src;
         XBUFFER_TRY {
             keep.assign(src, src + count);
         } XBUFFER_CATCH(...) {
@@ -15819,11 +19741,15 @@ namespace proxy_detail {
     // place in the payload that now starts at `base` (host arguments as they
     // are). Containers build an element before they change, so an argument is
     // read while it is still there.
+    // At the maximum the room comes from moving blocks inside the payload
+    // (Anchor::room_at_maximum), so arguments that lie there are read from a
+    // copy of the payload made before (at_maximum).
     struct Origin {
         std::uintptr_t base = 0;
         std::size_t size = 0;
+        std::unique_ptr<char[]> kept;
         explicit Origin(const Anchor& a) noexcept : base(reinterpret_cast<std::uintptr_t>(a.ctl->base)) {
-            if (const auto* core = a.ctl->core) size = core->get_buffer().size();
+            if (const auto* core = a.ctl->core) size = core->raw_size();
         }
         struct At {
             std::uintptr_t from;
@@ -15849,16 +19775,45 @@ namespace proxy_detail {
                     *reinterpret_cast<std::remove_reference_t<U>*>(place(std::addressof(u))));
             }
         };
-        At at(char* now) const noexcept { return {base, size, now}; }
+        At at(char* now) const noexcept { return {base, size, kept ? kept.get() : now}; }
+
+        // Whether an argument, or what a view names, lies in the payload.
+        template <class U>
+        bool holds(const U& u) const noexcept {
+            const void* p;
+            if constexpr (std::is_pointer_v<U>) p = u;
+            else if constexpr (is_view_v<U>) p = u.data();
+            else p = std::addressof(u);
+            return reinterpret_cast<std::uintptr_t>(p) - base < size;
+        }
+        // room() for the write that reads `args`. Where the content may not be
+        // laid out again (a pin scope, a pinned buffer), the operation is run
+        // as it is when they lie in it: it reads them before its container
+        // takes the smaller block.
+        template <class Room, class... Args>
+        XErrc at_maximum(const Anchor& a, Room&& room, const Args&... args) noexcept {
+            if ((holds(args) || ...)) {
+                const XBufferCore& core = *a.ctl->core;
+                if (!core.content_may_move()) return XErrc::ok;
+                const std::size_t used = core.arena()->used_end;
+                kept.reset(new (std::nothrow) char[used]);
+                if (!kept) return XErrc::host_allocation_failed;
+                std::memcpy(kept.get(), a.ctl->base, used);
+            }
+            return room();
+        }
     };
 
-    // Where a key goes in a sorted container: it is there, or a new element
-    // goes before the last one or after it.
+    // Where a key goes in a sorted container: it is there (`at`: its index),
+    // or a new element goes before the last one or after it.
     enum class Spot { present, inside, end };
     template <class C, class Key, class KeyOf>
-    Spot spot_of(const C& c, const Key& key, KeyOf key_of) noexcept {
+    Spot spot_of(const C& c, const Key& key, KeyOf key_of, std::uint32_t* at = nullptr) noexcept {
         if (c.size_ == 0 || fixed_detail::ordered_less(key_of(c.back()), key)) return Spot::end;
-        return c.contains(key) ? Spot::present : Spot::inside;
+        const auto it = c.find(key);
+        if (it == c.end()) return Spot::inside;
+        if (at) *at = static_cast<std::uint32_t>(it - c.begin());
+        return Spot::present;
     }
     // Room for the container's own blocks when it takes one more element at
     // `spot` (deep_bytes: for the element's); present: when it replaces one.
@@ -15875,7 +19830,7 @@ namespace proxy_detail {
     // cannot be had.
     template <class C, class Path>
     bool reserve_at(Anchor& a, const Path& path, std::size_t need) noexcept {
-        char* const base = a.sync();
+        char* const base = a.sync_write();
         if (!base) return false;
         const C* c = reinterpret_cast<const C*>(path.resolve(base));
         if (!c) {
@@ -15890,9 +19845,9 @@ namespace proxy_detail {
         using E = typename C::value_type;
         const std::size_t new_cap =
             std::max(need, std::min<std::size_t>(max_elements<typename C::value_type>, std::size_t(c->capacity_) * 2u));
-        return a.run_allocating(new_cap * sizeof(E) + alignof(E) + 24u, [&](char* base) {
-            if (C* w = reinterpret_cast<C*>(path.resolve(base))) w->reserve(new_cap);
-        });
+        return a.run_allocating(new_cap * sizeof(E) + alignof(E) + 24u, [&](char* now) {
+            if (C* w = reinterpret_cast<C*>(path.resolve(now)); w && w->capacity_ < need) w->reserve(new_cap);
+        }, [&] { return a.room_at_maximum<C>(path, need, 0); });
     }
 
     // Element `index` of the C array of N elements E at `parent` (+ `sub`
@@ -15902,14 +19857,49 @@ namespace proxy_detail {
         Parent parent;
         std::size_t index = 0;
         std::size_t sub = 0;
+        template <bool Read = false>
         XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
             if (index >= N) [[unlikely]] return nullptr;
-            char* at = parent.resolve(base);
+            char* at = parent.template resolve<Read>(base);
             if (!at) [[unlikely]] return nullptr;
             return at + index * sizeof(E) + sub;
         }
         ArrayPath plus(std::uint32_t bytes) const noexcept { return {parent, index, sub + bytes}; }
         ArrayPath copy() const noexcept { return {parent.copy(), index, sub}; }
+    };
+
+    // The alternative A of the variant at `parent` (+ `sub` bytes into it),
+    // while A is held.
+    template <class Parent, class Variant, class A>
+    struct HeldPath {
+        Parent parent;
+        std::size_t sub = 0;
+        template <bool Read = false>
+        XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
+            char* const at = parent.template resolve<Read>(base);
+            if (!at || !reinterpret_cast<const Variant*>(at)->template holds<A>()) [[unlikely]] return nullptr;
+            return at + sub;
+        }
+        HeldPath plus(std::uint32_t bytes) const noexcept { return {parent, sub + bytes}; }
+        XBUFFER_DETAIL_INLINE HeldPath copy() const noexcept { return {parent.copy(), sub}; }
+    };
+
+    // The value of the optional at `parent` (+ `sub` bytes into it): for a read
+    // always, for a write while it is present.
+    template <class Parent, class Optional>
+    struct PresentPath {
+        Parent parent;
+        std::size_t sub = 0;
+        template <bool Read = false>
+        XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
+            char* const at = parent.template resolve<Read>(base);
+            if (!at) [[unlikely]] return nullptr;
+            if constexpr (!Read)
+                if (!reinterpret_cast<const Optional*>(at)->has_value()) [[unlikely]] return nullptr;
+            return at + sub;
+        }
+        PresentPath plus(std::uint32_t bytes) const noexcept { return {parent, sub + bytes}; }
+        XBUFFER_DETAIL_INLINE PresentPath copy() const noexcept { return {parent.copy(), sub}; }
     };
 
     enum class Kind { value, record, string, vector, set, map, array, optional, variant };
@@ -15921,6 +19911,9 @@ namespace proxy_detail {
     template <class K, class V> std::true_type is_map_test(const XMap<K, V>*);
     std::false_type is_map_test(...);
 
+    template <class E, std::size_t N> std::bool_constant<(N != 0)> is_std_array_test(const std::array<E, N>*);
+    std::false_type is_std_array_test(...);
+
     template <class T>
     consteval Kind kind_of() {
         if constexpr (std::is_base_of_v<XString, T>) return Kind::string;
@@ -15929,6 +19922,7 @@ namespace proxy_detail {
         else if constexpr (decltype(is_vec_test(static_cast<T*>(nullptr)))::value) return Kind::vector;
         else if constexpr (detail::is_xoptional_v<T>) return Kind::optional;
         else if constexpr (detail::is_xvariant_v<T>) return Kind::variant;
+        else if constexpr (decltype(is_std_array_test(static_cast<T*>(nullptr)))::value) return Kind::array;
         else if constexpr (std::is_class_v<T> && schema::is_described_v<T>) return Kind::record;
         else if constexpr (std::is_array_v<T> && std::extent_v<T> != 0) return Kind::array;
         else return Kind::value;
@@ -15956,6 +19950,39 @@ struct XRecordAccess : Next {
 };
 
 namespace proxy_detail {
+    // An element outside the buffer: std::string for a string, std::pair for a
+    // map entry, a plain value as it is; none for what owns blocks.
+    template <class T> struct outside {};
+    template <class T> requires std::is_trivially_copyable_v<T> struct outside<T> { using type = T; };
+    template <> struct outside<XString> { using type = std::string; };
+    template <class K, class V> requires requires { typename outside<K>::type; typename outside<V>::type; }
+    struct outside<XKeyValue<K, V>> { using type = std::pair<typename outside<K>::type, typename outside<V>::type>; };
+    template <class E, class V>
+    typename outside<E>::type copy_outside(const V& v) {
+        if constexpr (requires { v.first; v.second; }) return typename outside<E>::type(v.first, v.second);
+        else return static_cast<typename outside<E>::type>(v);
+    }
+    // An upper bound of the bytes that `value` takes as a T beyond the T
+    // itself; a container's block may double while it grows.
+    template <class T, class V>
+    std::size_t range_bytes(V& value) {
+        if constexpr (std::is_trivially_copyable_v<T>) return 0;
+        else if constexpr (std::is_same_v<T, std::remove_cv_t<V>> || std::is_convertible_v<const V&, std::string_view>)
+            return fixed_detail::deep_bytes(value);
+        else if constexpr (requires { value.first; value.second; })
+            return range_bytes<std::remove_cv_t<decltype(T::first)>>(value.first) +
+                   range_bytes<std::remove_cv_t<decltype(T::second)>>(value.second);
+        else if constexpr (std::ranges::range<V&>) {
+            using E = typename T::value_type;
+            std::size_t count = 0, bytes = 64;
+            for (auto&& v : value) {
+                ++count;
+                bytes += range_bytes<E>(v);
+            }
+            return bytes + count * 4u * sizeof(E);
+        } else return 0;
+    }
+
     // Common state of every proxy: the lineage and the path.
     template <class T, class Path>
     struct RefBase {
@@ -15964,13 +19991,21 @@ namespace proxy_detail {
 
         RefBase() noexcept = default;
         RefBase(const Anchor& anchor, const Path& p) noexcept : a(anchor), path(p) {}
+        RefBase(const Anchor& anchor, Path&& p) noexcept : a(anchor), path(std::move(p)) {}
 
-        // The object, or null (stale, out of range, missing key).
+        // The object, or null (stale, out of range, missing key): for a write,
+        // and from the const functions for a read.
         XBUFFER_DETAIL_INLINE T* get_ptr() noexcept {
             return a.template at<T>(path);
         }
         XBUFFER_DETAIL_INLINE const T* get_ptr() const noexcept {
-            return const_cast<RefBase*>(this)->get_ptr();
+            return const_cast<RefBase*>(this)->a.template at<T, true>(path);
+        }
+        // The object for a write that needs nothing more, or null (then
+        // the write's other path: see Anchor::write_base).
+        XBUFFER_DETAIL_INLINE T* write_ptr() const noexcept {
+            char* const base = a.write_base();
+            return base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
         }
 
         // Proxy present: names an object now.
@@ -15979,9 +20014,10 @@ namespace proxy_detail {
         // The buffer's first recorded failure.
         XErrc error() const noexcept { return a.live() ? a.ctl->sticky : XErrc::stale; }
 
+        // A member of a read-only object (a set's element) is read-only.
         template <class M>
-        XRef<M, Path> member_at(std::uint32_t offset) const noexcept {
-            return XRef<M, Path>(a, path.plus(offset));
+        auto member_at(std::uint32_t offset) const noexcept {
+            return XRef<std::conditional_t<std::is_const_v<T>, const M, M>, Path>(a, path.plus(offset));
         }
 
         // Batch scope: f(T&) with a plain reference, the path resolved once.
@@ -15996,13 +20032,89 @@ namespace proxy_detail {
                           "batch(f): f must return void (a value made inside may point into the payload)");
             T* p = batch_enter(expected_growth);
             if (!p) [[unlikely]] return false;
+            // In a transaction: the object and its blocks saved first.
+            if (hooked(a)) [[unlikely]] save_value(a, *p);
 #if XBUFFER_USE_CHECK
             BatchExit exit{a.ctl, detail::ThreadGate::Exit(a.ctl->core->thread_gate())};
 #else
             BatchExit exit{a.ctl};
 #endif
-            if (const XErrc e = detail::run_fail_soft([&] { f(*p); }); e != XErrc::ok) [[unlikely]] a.fail(e);
+            detail::run_fail_soft([&] { f(*p); }, [&](XErrc code, const char* text) { a.fail(code, text); });
+            // f wrote through a plain reference: a touch log gets the whole
+            // object and every block it reaches.
+            if (hooked(a)) [[unlikely]] touch_value(a, *p);
             return a.ctl->sticky == XErrc::ok;
+        }
+
+        // batch for a write of a range: f(T&, values), which changes nothing
+        // when it fails (or can be repeated: a set's or map's insert). A scope
+        // inside a transaction has only the storage that is there, so room for
+        // the values is made before it opens. At the maximum the content is
+        // laid out again and f runs once more. Both move the buffer: strings
+        // and plain values are copied out first; for records that lie in the
+        // buffer neither is done (the write fails with borrowed or
+        // capacity_exceeded if it needs the room).
+        template <class R, class F>
+        bool batch_range(R& values, F&& f) {
+            using E = typename T::value_type;
+            const auto run = [&](auto& from) { return batch([&](T& c) { f(c, from); }); };
+            const auto run_after = [&](auto&& make_room) {
+                if constexpr (requires { typename outside<E>::type; }) {
+                    std::vector<typename outside<E>::type> kept;
+                    for (auto&& v : values) kept.push_back(copy_outside<E>(v));
+                    make_room();
+                    return run(kept);
+                } else {
+                    bool within = false;
+                    for (auto&& v : values) within |= Origin(a).holds(v);
+                    if (!within) make_room();
+                    return run(values);
+                }
+            };
+            // (The elements that are there may move to a larger block.)
+            const auto bytes = [&] {
+                const T* const now = get_ptr();
+                return range_bytes<T>(values) + (now ? now->size_ * std::size_t(2) * sizeof(E) : 0u);
+            };
+            if (!a.live() || a.ctl->sticky != XErrc::ok) return run(values);
+            XBufferCore& core = *a.ctl->core;
+            if (tx_of(a) && !core.pinned() && !a.room(bytes()) ? run_after([&] { make_some_room(bytes()); }) : run(values))
+                return true;
+            if (!a.live() || a.ctl->sticky != XErrc::capacity_exceeded || !core.content_may_move()) return false;
+            return run_after([&] {
+                a.ctl->sticky = XErrc::ok;
+                if (core.relayout_for_growth({0, 0, bytes()}) != XErrc::ok) (void)core.relayout_for_growth({0, 0, 0});
+            });
+        }
+
+        // The whole object becomes a copy of what `other` names, in this
+        // buffer or another. False (the object as it was, the error recorded)
+        // when it cannot, or when `other` names nothing.
+        template <class P2>
+        bool copy_in(const RefBase<T, P2>& other) noexcept {
+            const T* const from = other.get_ptr();
+            T* const mine = get_ptr();
+            if (!from || !mine) [[unlikely]] {
+                a.miss();
+                return false;
+            }
+            if (hooked(a)) [[unlikely]] save_value(a, *mine);
+            bool ok = true;
+            if constexpr (std::is_trivially_copyable_v<T>) {
+                fixed_detail::replace_with_copy(*mine, *from);
+            } else {
+                // Both are found again: making room may move this buffer.
+                const std::size_t bytes = deep_bytes(*from) + fixed_detail::array_bytes<T>(1);
+                ok = a.run_allocating(bytes, [&](char* base) {
+                    T* const to = reinterpret_cast<T*>(path.resolve(base));
+                    if (const T* now = other.get_ptr(); to && now) fixed_detail::replace_with_copy(*to, *now);
+                }, [&] { return a.ctl->core->relayout_for_growth({0, 0, bytes}); });
+            }
+            if (hooked(a)) [[unlikely]] {
+                if (const T* now = get_ptr(); ok && now) touch_value(a, *now);
+                else touches_lost(a);
+            }
+            return ok;
         }
 
     private:
@@ -16014,9 +20126,15 @@ namespace proxy_detail {
 #endif
             ~BatchExit() { XBufferCore::pin_exit(ctl); }
         };
+        // Up to `bytes` of room, less at the maximum.
+        void make_some_room(std::size_t bytes) noexcept {
+            XBufferCore& core = *a.ctl->core;
+            const std::size_t left = core.maximum_capacity() - core.arena()->used_end;
+            (void)core.make_room(static_cast<XBufferCore::size_type>(std::min(bytes, left)));
+        }
         // Resolves, makes room, pins: the object, or null (nothing pinned).
         XBUFFER_DETAIL_NOINLINE T* batch_enter(std::size_t expected_growth) noexcept {
-            char* const base = a.sync();
+            char* const base = a.sync_write();
             if (!base || a.ctl->sticky != XErrc::ok) return nullptr;
             auto* core = a.ctl->core;
             if (!core || !path.resolve(base)) {
@@ -16025,9 +20143,11 @@ namespace proxy_detail {
             }
             XBUFFER_DETAIL_CHANGE(*core, "a proxy batch");
             if (expected_growth != 0 && !core->pinned() && !a.room(expected_growth)) {
-                const XErrc room = expected_growth > XBufferCore::MAX_PAYLOAD
+                XErrc room = expected_growth > XBufferCore::MAX_PAYLOAD
                     ? XErrc::capacity_exceeded
-                    : core->make_room(static_cast<XBufferCore::size_type>(expected_growth));
+                    : core->make_scope_room(static_cast<XBufferCore::size_type>(expected_growth));
+                if (room == XErrc::capacity_exceeded && expected_growth <= XBufferCore::MAX_PAYLOAD)
+                    room = core->relayout_for_growth({0, 0, expected_growth});
                 if (room != XErrc::ok) {
                     a.fail(room);
                     return nullptr;
@@ -16069,19 +20189,215 @@ namespace proxy_detail {
     XBUFFER_DETAIL_INLINE const T* ptr_of(const XRef<T, Path, K>& ref) noexcept {
         return static_cast<const RefBase<T, Path>&>(ref).get_ptr();
     }
+
+    // ---- hooked container writes (vector, set, map) -----------------------
+    // A container before a hooked operation: its block's payload offset (0:
+    // none) and its size.
+    struct Shape {
+        std::size_t block = 0;
+        std::uint32_t size = 0;
+    };
+    template <class C>
+    Shape shape_of(const C* c, const char* base) noexcept {
+        using E = typename C::value_type;
+        if (!c) return {};
+        if (c->data_delta == 0) return {0, static_cast<std::uint32_t>(c->size_)};
+        const E* items = fixed_detail::resolve_rel32_live<const E>(&c->data_delta, c->data_delta);
+        return {static_cast<std::size_t>(reinterpret_cast<const char*>(items) - base), static_cast<std::uint32_t>(c->size_)};
+    }
+    // The elements a hooked operation rewrote: bytes [first, end) and the
+    // blocks of the new ones [fresh, fresh_end). old_size and new_size stand
+    // for the sizes before and after; an `end` of new_size means the larger.
+    struct Rewritten {
+        static constexpr std::uint32_t old_size = ~std::uint32_t(0) - 1u;
+        static constexpr std::uint32_t new_size = ~std::uint32_t(0);
+        std::uint32_t first, end, fresh, fresh_end;
+
+        // Added at the end.
+        static Rewritten appended() noexcept { return {old_size, new_size, old_size, new_size}; }
+        // One inserted at i, the rest shifted up.
+        static Rewritten inserted(std::uint32_t i) noexcept { return {i, new_size, i, i + 1u}; }
+        // From i on removed or shifted down.
+        static Rewritten removed(std::uint32_t i) noexcept { return {i, new_size, 0, 0}; }
+        // Element i written in place.
+        static Rewritten assigned(std::uint32_t i) noexcept { return {i, i + 1u, i, i + 1u}; }
+        // Every element.
+        static Rewritten all() noexcept { return {0, new_size, 0, new_size}; }
+        // No element (the head only, and the block if it moved).
+        static Rewritten none() noexcept { return {new_size, new_size, 0, 0}; }
+    };
+    // After a hooked operation: the head, the rewritten elements and the
+    // blocks of the new ones; every element when they moved to another
+    // block (and every block they reach when moving them may allocate).
+    template <class C, class P>
+    XBUFFER_DETAIL_NOINLINE void touch_elements(Anchor a, P path, Shape was, Rewritten r) noexcept {
+        using E = typename C::value_type;
+        if (!touching(a)) return;
+        char* const base = a.sync();
+        const C* c = base ? reinterpret_cast<const C*>(path.resolve(base)) : nullptr;
+        if (!c) return;
+        touch(a, c, sizeof(C));
+        if (c->data_delta == 0) return;
+        const E* const items = fixed_detail::resolve_rel32_live<const E>(&c->data_delta, c->data_delta);
+        const std::uint32_t n = static_cast<std::uint32_t>(c->size_);
+        const auto at = [&](std::uint32_t i, std::uint32_t larger) noexcept {
+            return i == Rewritten::old_size ? was.size : i == Rewritten::new_size ? larger : i;
+        };
+        const bool moved = static_cast<std::size_t>(reinterpret_cast<const char*>(items) - base) != was.block;
+        std::uint32_t first = moved ? 0u : at(r.first, n);
+        std::uint32_t end = moved ? n : at(r.end, std::max(was.size, n));
+        if (end > c->capacity_) end = static_cast<std::uint32_t>(c->capacity_);
+        if (end > first) touch(a, items + first, std::size_t(end - first) * sizeof(E));
+        if constexpr (!std::is_trivially_copyable_v<E>) {
+            std::uint32_t fresh = at(r.fresh, n), fresh_end = at(r.fresh_end, n);
+            if constexpr (!fixed_detail::can_relocate_without_allocation<E>()) {
+                fresh = first;  // moved elements were copied: new blocks
+                fresh_end = n;
+            }
+            for (std::uint32_t i = fresh; i < fresh_end && i < n; ++i) touch_reached(a, items[i]);
+        }
+    }
+    // Before a hooked container write inside a transaction: the head and
+    // elements [first, end) of the current block (end at most the
+    // capacity). An operation that may regrow saves from element 0: the
+    // move empties the old block, and a block grown in place at the
+    // payload's end writes past the old size.
+    // Compiled once: `head` is the container's XVectorCore, whose three words
+    // are the same for every element type.
+    XBUFFER_DETAIL_NOINLINE inline void save_head_tx(const detail::XCtl* ctl, const void* head, std::size_t elem_bytes,
+                                                     std::size_t first, std::size_t end, bool regrow) noexcept {
+        detail::TxLog* const tx = ctl->core->tx_log();
+        if (!tx) return;
+        char* const base = ctl->base;
+        const auto at = [base](const void* p) noexcept {  // payload offset
+            return reinterpret_cast<std::uintptr_t>(p) - reinterpret_cast<std::uintptr_t>(base);
+        };
+        struct Head {
+            std::int32_t data_delta;
+            std::uint32_t size, capacity;
+        } h;
+        std::memcpy(&h, head, sizeof(h));
+        tx->save(base, at(head), sizeof(h));
+        if (h.data_delta == 0) return;
+        if (regrow) {
+            first = 0;
+            end = (std::max)(end, std::size_t(h.size));
+        }
+        end = (std::min)(end, std::size_t(h.capacity));
+        if (end > first)
+            tx->save(base, at(static_cast<const char*>(head) + h.data_delta) + first * elem_bytes, (end - first) * elem_bytes);
+    }
+    template <class C>
+    XBUFFER_DETAIL_INLINE void save_elements_tx(const Anchor& a, const C* c, std::size_t first, std::size_t end,
+                                                bool regrow) noexcept {
+        using E = typename C::value_type;
+        using Head = XVectorCore<E>;
+        static_assert(sizeof(C) == 12 && sizeof(Head) == 12 && offsetof(Head, data_delta) == 0 &&
+                      offsetof(Head, size_) == 4 && offsetof(Head, capacity_) == 8);
+        if (c) save_head_tx(a.ctl, static_cast<const Head*>(c), sizeof(E), first, end, regrow);
+    }
+    template <class C>
+    XBUFFER_DETAIL_INLINE void save_elements(const Anchor& a, const C* c, std::size_t first, std::size_t end,
+                                             bool regrow) noexcept {
+        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] save_elements_tx(a, c, first, end, regrow);
+    }
+    // Before elements [first, last) are removed inside a transaction: the
+    // elements from first on, and every block the removed ones reach. An
+    // element that is destroyed destroys what its containers hold, which
+    // empties the string and container heads in those blocks before the
+    // allocator saves and frees them. (A string's block holds no heads.)
+    template <class C>
+    XBUFFER_DETAIL_NOINLINE void save_removed_tx(Anchor a, const C* c, std::size_t first, std::size_t last) noexcept {
+        using E = typename C::value_type;
+        save_elements_tx(a.copy(), c, first, c->size_, false);
+        if constexpr (!std::is_trivially_copyable_v<E> && !std::is_base_of_v<XString, E>) {
+            if (first >= last) return;
+            const E* const items = fixed_detail::resolve_rel32_live<const E>(&c->data_delta, c->data_delta);
+            for (std::size_t i = first; i < last; ++i) detail::tx_save_reached(*a.ctl->core, items[i]);
+        }
+    }
+    template <class C>
+    XBUFFER_DETAIL_INLINE void save_removed(const Anchor& a, const C* c, std::size_t first, std::size_t last) noexcept {
+        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] save_removed_tx(a.copy(), c, first, last);
+    }
 } // namespace proxy_detail
 
-// A copy of a proxy names the same object, and `a = b` makes the proxy `a` name
-// the object of `b`: records, containers, optionals, variants and arrays are
-// not copied. On a temporary (`u.items()[0] = u.items()[1]`) that would change
-// nothing, so it does not compile. (Scalars and strings copy the value.)
-#define XBUFFER_PROXY_NAMES                      \
-    XRef(const XRef&) = default;                 \
-    XRef(XRef&&) = default;                      \
-    XRef& operator=(const XRef&) & = default;    \
-    XRef& operator=(XRef&&) & = default;         \
-    XRef& operator=(const XRef&) && = delete;    \
-    XRef& operator=(XRef&&) && = delete
+namespace proxy_detail {
+    // X is a proxy of a T, whatever its path.
+    template <class T, class X> inline constexpr bool names_a = false;
+    template <class T, class P, Kind K> inline constexpr bool names_a<T, XRef<T, P, K>> = true;
+
+    // A range that vector C copies as one block of bytes.
+    template <class C, class R>
+    concept one_block = kind_of<C>() == Kind::vector && std::is_trivially_copyable_v<typename C::value_type> &&
+                        std::is_convertible_v<R, std::span<const typename C::value_type>>;
+
+    template <class C>
+    auto copy_out(const C* c) {
+        std::vector<typename outside<typename C::value_type>::type> out;
+        if (!c) return out;
+        out.reserve(c->size());
+        for (const auto& e : *c) {
+            if constexpr (requires { typename C::mapped_type; }) out.emplace_back(e.first, e.second);
+            else out.emplace_back(e);
+        }
+        return out;
+    }
+} // namespace proxy_detail
+
+// A copy of a proxy names the same object. `=` writes the data, never the
+// proxy: `u.items()[0] = u.items()[1]` copies the element. rebind(other) makes a
+// named proxy name another object.
+#define XBUFFER_PROXY_REBIND                                                                               \
+    XRef(const XRef&) = default;                                                                           \
+    XRef(XRef&&) = default;                                                                                \
+    XRef& rebind(XRef other) noexcept {                                                                    \
+        std::destroy_at(this);                                                                             \
+        return *std::construct_at(this, std::move(other));                                                 \
+    }
+// Everything but scalars and strings: set(other) is `=` with a result. On a
+// named proxy `=` used to name the other object; it still does, with a warning,
+// until 3.0.
+#define XBUFFER_PROXY_ASSIGN                                                                               \
+    XBUFFER_PROXY_REBIND                                                                                   \
+    [[deprecated("makes the proxy name another object: write a.rebind(b), or a.set(b) to copy the data")]] \
+    XRef& operator=(const XRef& other) & noexcept { return rebind(other); }                                \
+    XRef&& operator=(const XRef& other) && { (void)set(other); return std::move(*this); }                  \
+    template <class P2>                                                                                    \
+    XRef&& operator=(const XRef<T, P2>& other) && { (void)set(other); return std::move(*this); }           \
+    template <class P2>                                                                                    \
+    bool set(const XRef<T, P2>& other) { return Base::copy_in(other); }
+// The containers also take a whole range or a braced list, give a copy as a
+// std::vector (strings as std::string, map entries as std::pair), and erase by
+// predicate (erase_if(proxy, f) works too).
+#define XBUFFER_PROXY_RANGES                                                                               \
+    template <class R>                                                                                     \
+        requires (std::ranges::forward_range<R> && requires(T& c, R&& r) { c = std::forward<R>(r); })      \
+    bool assign(R&& values) {                                                                              \
+        if constexpr (proxy_detail::one_block<T, R>)                                                       \
+            return assign(std::span<const typename T::value_type>(values));                                \
+        else return Base::batch_range(values, [](T& c, auto& v) { c = v; });                               \
+    }                                                                                                      \
+    template <class R>                                                                                     \
+        requires (std::ranges::forward_range<R> && requires(T& c, R&& r) { c = std::forward<R>(r); })      \
+    XRef& operator=(R&& values) {                                                                          \
+        (void)assign(std::forward<R>(values));                                                             \
+        return *this;                                                                                      \
+    }                                                                                                      \
+    XRef& operator=(std::initializer_list<fixed_detail::listed_t<typename T::value_type>> values) {        \
+        (void)assign(values);                                                                              \
+        return *this;                                                                                      \
+    }                                                                                                      \
+    auto copy() const requires requires { typename proxy_detail::outside<typename T::value_type>::type; } { \
+        return proxy_detail::copy_out(Base::get_ptr());                                                    \
+    }                                                                                                      \
+    template <class Predicate>                                                                             \
+        requires requires(T& c, Predicate& p) { c.stable_erase_if(p); }                                    \
+    std::uint32_t stable_erase_if(Predicate predicate) {                                                   \
+        std::uint32_t erased = 0;                                                                          \
+        (void)Base::batch([&](T& c) { erased = c.stable_erase_if(predicate); });                           \
+        return erased;                                                                                     \
+    }
 
 // ---- scalars, enums and other trivially copyable values ---------------------
 template <class T, class Path>
@@ -16096,7 +20412,7 @@ class XRef<T, Path, proxy_detail::Kind::value> : public proxy_detail::RefBase<T,
 public:
     using value_type = T;
     using Base::Base;
-    XRef(const XRef&) noexcept = default;
+    XBUFFER_PROXY_REBIND
 
     // Read: the value, or T{} when the proxy names nothing.
     XBUFFER_DETAIL_INLINE T get() const noexcept {
@@ -16108,12 +20424,11 @@ public:
     // Write: false (and out_of_range / stale recorded) when the proxy
     // names nothing.
     XBUFFER_DETAIL_INLINE bool set(const T& value) noexcept {
-        if (T* p = Base::get_ptr()) [[likely]] {
+        if (T* p = Base::write_ptr()) [[likely]] {
             *p = value;
             return true;
         }
-        miss();
-        return false;
+        return Base::a.take(set_other(Base::a.copy(), Base::path.copy(), value));
     }
     XBUFFER_DETAIL_INLINE XRef& operator=(const T& value) noexcept {
         set(value);
@@ -16126,12 +20441,11 @@ public:
     }
     template <class F>
     XBUFFER_DETAIL_INLINE bool update(F&& f) noexcept {
-        if (T* p = Base::get_ptr()) [[likely]] {
+        if (T* p = Base::write_ptr()) [[likely]] {
             f(*p);
             return true;
         }
-        miss();
-        return false;
+        return Base::a.take(update_other(Base::a.copy(), Base::path.copy(), f));
     }
 #define XBUFFER_PROXY_COMPOUND(op)                                             \
     template <class U>                                                         \
@@ -16149,9 +20463,36 @@ public:
 #undef XBUFFER_PROXY_COMPOUND
     XBUFFER_DETAIL_INLINE XRef& operator++() noexcept { update([](T& v) { ++v; }); return *this; }
     XBUFFER_DETAIL_INLINE XRef& operator--() noexcept { update([](T& v) { --v; }); return *this; }
+    XBUFFER_DETAIL_INLINE T operator++(int) noexcept { const T was = get(); ++*this; return was; }
+    XBUFFER_DETAIL_INLINE T operator--(int) noexcept { const T was = get(); --*this; return was; }
 
 private:
     XBUFFER_DETAIL_INLINE void miss() const noexcept { Base::a.miss(); }
+    using Wrote = proxy_detail::Anchor::Wrote;
+    // A write off its plain path: the payload moved (resync), a hook is
+    // on, or the proxy names nothing (miss recorded).
+    static XBUFFER_DETAIL_NOINLINE Wrote set_other(proxy_detail::Anchor a, Path path,
+                                                   proxy_detail::arg_t<T> value) noexcept {
+        T* const p = a.template at<T>(path);
+        if (!p) [[unlikely]] {
+            a.miss();
+            return {a.version, false};
+        }
+        if (proxy_detail::hooked(a)) return {a.version, proxy_detail::hooked_store_in<T>(a, p, value)};
+        *p = value;
+        return {a.version, true};
+    }
+    template <class F>
+    static XBUFFER_DETAIL_NOINLINE Wrote update_other(proxy_detail::Anchor a, Path path, F& f) noexcept {
+        T* const p = a.template at<T>(path);
+        if (!p) [[unlikely]] {
+            a.miss();
+            return {a.version, false};
+        }
+        if (proxy_detail::hooked(a)) return {a.version, proxy_detail::hooked_update_in(a, p, f)};
+        f(*p);
+        return {a.version, true};
+    }
 };
 
 // ---- records: members by member pointer or by name ------------------------
@@ -16170,7 +20511,7 @@ public:
     using value_type = T;
     using Chain::Chain;
     XRef() noexcept = default;
-    XBUFFER_PROXY_NAMES;
+    XBUFFER_PROXY_ASSIGN
     using Base::valid;
     using Base::error;
 
@@ -16190,6 +20531,11 @@ public:
         return Base::template member_at<typename F::type>(static_cast<std::uint32_t>(F::offset));
     }
 
+    // A whole record of plain values: u.pos() = Pos{1, 2}.
+    XRef& operator=(const T& value) noexcept requires std::is_trivially_copyable_v<T> {
+        (void)set(value);
+        return *this;
+    }
     // A copy of a record of plain values.
     T get() const noexcept requires std::is_trivially_copyable_v<T> {
         if (const T* p = Base::get_ptr()) return *p;
@@ -16197,6 +20543,7 @@ public:
     }
     bool set(const T& value) noexcept requires std::is_trivially_copyable_v<T> {
         if (T* p = Base::get_ptr()) {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] return proxy_detail::hooked_store(Base::a.copy(), p, value);
             *p = value;
             return true;
         }
@@ -16237,9 +20584,9 @@ class XRef<T, Path, proxy_detail::Kind::optional> : public proxy_detail::RefBase
 
 public:
     using value_type = T;
-    using value_ref = XRef<V, Path>;
+    using value_ref = XRef<std::conditional_t<std::is_const_v<T>, const V, V>, proxy_detail::PresentPath<Path, T>>;
     using Base::Base;
-    XBUFFER_PROXY_NAMES;
+    XBUFFER_PROXY_ASSIGN
 
     bool has_value() const noexcept {
         const T* p = Base::get_ptr();
@@ -16247,21 +20594,25 @@ public:
     }
     // The state, not whether the proxy names an object (that is valid()).
     explicit operator bool() const noexcept { return has_value(); }
-    // The value (T{} when absent); never changes the state.
+    // The value; never changes the state. While absent (checked on each
+    // access) it reads T{}, and a write records out_of_range.
     XBUFFER_DETAIL_INLINE value_ref value() const noexcept {
-        return Base::template member_at<V>(value_offset);
+        return value_ref(Base::a, {Base::path, value_offset});
     }
     // Present with a fresh T{}: the value's proxy.
     value_ref emplace() noexcept {
         if (T* p = Base::get_ptr()) [[likely]] {
+            const bool hooked = proxy_detail::hooked(Base::a);
+            if (hooked) [[unlikely]] proxy_detail::save_value(Base::a, *p);
             p->emplace();
+            if (hooked) [[unlikely]] proxy_detail::touch(Base::a, p, sizeof(T));
         } else {
             Base::a.miss();
         }
         return value();
     }
     template <class U>
-        requires(!std::is_base_of_v<proxy_detail::RefBase<T, Path>, std::remove_cvref_t<U>>)
+        requires(!proxy_detail::names_a<T, std::remove_cvref_t<U>>)
     value_ref emplace(U&& u) noexcept {
         (void)set(std::forward<U>(u));
         return value();
@@ -16269,36 +20620,56 @@ public:
     // emplace(u): false (no effect, error recorded) when the proxy names
     // nothing or the value cannot be written.
     template <class U>
-        requires(!std::is_base_of_v<proxy_detail::RefBase<T, Path>, std::remove_cvref_t<U>>)
+        requires(!proxy_detail::names_a<T, std::remove_cvref_t<U>>)
     bool set(U&& u) noexcept {
         if (!Base::get_ptr()) [[unlikely]] {
             Base::a.miss();
             return false;
         }
-        value_ref v = value();
+        auto v = Base::template member_at<V>(value_offset);   // written before it is present
         if (!assign_value(v, std::forward<U>(u))) return false;
         Base::a.version = v.a.version;   // the value's write may have moved the buffer
         T* const p = Base::get_ptr();
         if (!p) [[unlikely]] return false;
+        const bool hooked = proxy_detail::hooked(Base::a);   // the value's write recorded only the value
+        if (hooked) [[unlikely]] proxy_detail::save(Base::a, p, value_offset);
         p->head_[0] = std::remove_reference_t<decltype(p->head_[0])>::present;
+        if (hooked) [[unlikely]] proxy_detail::touch(Base::a, p, value_offset);
         return true;
     }
     template <class U>
-        requires(!std::is_base_of_v<proxy_detail::RefBase<T, Path>, std::remove_cvref_t<U>>)
+        requires(!proxy_detail::names_a<T, std::remove_cvref_t<U>>)
     XRef& operator=(U&& u) noexcept {
         (void)set(std::forward<U>(u));
         return *this;
     }
+    XRef& operator=(std::nullopt_t) noexcept {
+        reset();
+        return *this;
+    }
+    // o()->name() is o().value().name().
+    struct Arrow {
+        value_ref ref;
+        value_ref* operator->() noexcept { return &ref; }
+    };
+    Arrow operator->() const noexcept { return {value()}; }
+    value_ref operator*() const noexcept { return value(); }
     // Absent, the value a fresh T{} (a container frees its block).
     void reset() noexcept {
-        if (T* p = Base::get_ptr()) [[likely]] p->reset();
-        else Base::a.miss();
+        if (T* p = Base::get_ptr()) [[likely]] {
+            const bool hooked = proxy_detail::hooked(Base::a);
+            if (hooked) [[unlikely]] proxy_detail::save_value(Base::a, *p);
+            p->reset();
+            if (hooked) [[unlikely]] proxy_detail::touch(Base::a, p, sizeof(T));
+        } else {
+            Base::a.miss();
+        }
     }
 };
 
 // ---- XVariant -----------------------------------------------------------------
-// index(), empty() and holds<A>() read the index; get<A>() is the proxy of A when
-// held, else one naming nothing. emplace<A>() holds A{args...} and returns its
+// index(), empty() and holds<A>() read the index; get<A>() is the proxy of A: it
+// names nothing while A is not held. emplace<A>() holds A{args...} and returns its
 // proxy; reset() empties. An XVariant owns no block, so none of these allocates
 // or moves the buffer.
 template <class T, class Path>
@@ -16308,9 +20679,9 @@ class XRef<T, Path, proxy_detail::Kind::variant> : public proxy_detail::RefBase<
 public:
     using value_type = T;
     template <class A>
-    using alternative_ref = XRef<A, Path>;
+    using alternative_ref = XRef<A, proxy_detail::HeldPath<Path, T, A>>;
     using Base::Base;
-    XBUFFER_PROXY_NAMES;
+    XBUFFER_PROXY_ASSIGN
 
     // 0 when empty or when the proxy names nothing.
     std::uint8_t index() const noexcept {
@@ -16323,32 +20694,66 @@ public:
         const T* p = Base::get_ptr();
         return p && p->template holds<A>();
     }
-    // The alternative A, or a proxy that names nothing when A is not held.
+    // The alternative A. While A is not held (checked on each access) it
+    // names nothing: reads give A{}'s values, a write records out_of_range.
     template <class A>
     alternative_ref<A> get() const noexcept {
-        const T* p = Base::get_ptr();
-        if (!p || !p->template holds<A>()) return alternative_ref<A>();
-        return Base::template member_at<A>(0);
+        return alternative_ref<A>(Base::a, {Base::path, 0});
     }
-    // Holds A{args...}: its proxy (one that names nothing, with the miss
-    // recorded, when this proxy names nothing).
+    // Holds A{args...}: its proxy (the miss is recorded when this proxy names
+    // nothing).
     template <class A, class... Args>
     alternative_ref<A> emplace(Args&&... args) noexcept {
         if (T* p = Base::get_ptr()) [[likely]] {
+            const bool hooked = proxy_detail::hooked(Base::a);
+            if (hooked) [[unlikely]] proxy_detail::save(Base::a, p, sizeof(T));
             p->template emplace<A>(std::forward<Args>(args)...);
-            return Base::template member_at<A>(0);
+            if (hooked) [[unlikely]] proxy_detail::touch(Base::a, p, sizeof(T));
+        } else {
+            Base::a.miss();
         }
-        Base::a.miss();
-        return alternative_ref<A>();
+        return get<A>();
     }
     // Empty: every byte 0.
     void reset() noexcept {
-        if (T* p = Base::get_ptr()) [[likely]] p->reset();
-        else Base::a.miss();
+        if (T* p = Base::get_ptr()) [[likely]] {
+            const bool hooked = proxy_detail::hooked(Base::a);
+            if (hooked) [[unlikely]] proxy_detail::save(Base::a, p, sizeof(T));
+            p->reset();
+            if (hooked) [[unlikely]] proxy_detail::touch(Base::a, p, sizeof(T));
+        } else {
+            Base::a.miss();
+        }
     }
 };
 
 // ---- XString -----------------------------------------------------------------
+namespace proxy_detail {
+    // A live, unhooked head needs a first block (8-aligned, at most
+    // small_block_max). Without room for it at the tail nothing is taken from
+    // a free block either: the write goes through the same growth/relayout
+    // preflight as a transactional or tracked one (block_growth_bytes), so
+    // both leave the same image.
+    XBUFFER_DETAIL_NOINLINE inline void* first_block_slow(XBufferCore& owner, std::uint32_t bytes) noexcept {
+        return owner.has_room(bytes) ? owner.try_allocate_small(bytes) : nullptr;
+    }
+    XBUFFER_DETAIL_INLINE void* first_block(const Anchor& a, std::uint32_t bytes) noexcept {
+        if (a.ctl->sticky != XErrc::ok) return nullptr;
+        auto& owner = *a.ctl->core;
+        if (void* fresh = owner.try_bump_first<false>(bytes)) return fresh;
+        return first_block_slow(owner, bytes);
+    }
+
+    XBUFFER_DETAIL_INLINE bool try_first_chars(const Anchor& a, XString& s,
+                                              std::string_view value) noexcept {
+        const auto n = static_cast<std::uint32_t>(value.size());
+        void* raw = first_block(a, fixed_detail::block_bytes_of(n + 1u));
+        if (!raw) return false;
+        fixed_detail::publish_first_chars(s, raw, value.data(), n, n);
+        return true;
+    }
+} // namespace proxy_detail
+
 template <class T, class Path>
 class XRef<T, Path, proxy_detail::Kind::string> : public proxy_detail::RefBase<T, Path> {
     using Base = proxy_detail::RefBase<T, Path>;
@@ -16356,7 +20761,7 @@ class XRef<T, Path, proxy_detail::Kind::string> : public proxy_detail::RefBase<T
 public:
     using value_type = T;
     using Base::Base;
-    XRef(const XRef&) noexcept = default;
+    XBUFFER_PROXY_REBIND
 
     std::uint32_t size() const noexcept {
         const T* p = Base::get_ptr();
@@ -16369,6 +20774,10 @@ public:
         return p ? std::string(p->view()) : std::string();
     }
     std::string str() const { return copy(); }
+    operator std::string() const { return copy(); }
+    friend std::ostream& operator<<(std::ostream& out, const XRef& s) {
+        return s.with_view([&](std::string_view chars) -> std::ostream& { return out << chars; });
+    }
     // Calls f(std::string_view) with the characters; the view is valid only
     // during the call.
     template <class F>
@@ -16381,24 +20790,22 @@ public:
         return p ? p->view() == rhs : rhs.empty();
     }
 
-    // Assign: in place when it fits, else make room (the buffer may move)
-    // and assign. False (no effect, error recorded) when it cannot be done.
+    // Assign: in place when it fits or the committed payload has the room
+    // (so the assignment can neither fail nor move the payload), else make
+    // room (the buffer may move) and assign. False (no effect, error
+    // recorded) when it cannot be done. Builds with and without exceptions
+    // take the same path: nothing is thrown and caught inside the library.
     XBUFFER_DETAIL_INLINE bool assign(std::string_view value) noexcept {
-        if (T* p = Base::get_ptr()) [[likely]] {
-#if XBUFFER_NO_EXCEPTIONS
-            if (fits(*p, value.size()) || Base::a.room(value.size() + 24u)) [[likely]] {
+        if (T* p = Base::write_ptr()) [[likely]] {
+            if (p->try_assign_in_place(value)) return true;
+            if (value.size() > T::inline_max && value.size() < XBufferCore::small_block_max &&
+                (p->is_inline() || p->data_delta == 0) && proxy_detail::try_first_chars(Base::a, *p, value)) return true;
+            if (value.empty() || Base::a.room(value.size() + 8u)) [[likely]] {
                 p->assign(value);
                 return true;
             }
-#else
-            try {
-                p->assign(value);
-                return true;
-            } catch (...) {
-            }
-#endif
         }
-        const Done done = assign_slow(Base::a.copy(), Base::path.copy(), value);
+        const Done done = write_other(Base::a.copy(), Base::path.copy(), value, false);
         Base::a.version = done.version;
         return done.ok;
     }
@@ -16414,6 +20821,10 @@ public:
         assign(std::string_view(value));
         return *this;
     }
+    XBUFFER_DETAIL_INLINE XRef& operator=(const T& value) noexcept {
+        assign(value.view());
+        return *this;
+    }
     template <class P2>
     XRef& operator=(const XRef<T, P2>& other) noexcept {
         // Copy first: the source may be in this buffer, which may move.
@@ -16426,23 +20837,11 @@ public:
         assign(value);
         return *this;
     }
-    bool append(std::string_view value) noexcept {
-        if (T* p = Base::get_ptr()) [[likely]] {
-#if XBUFFER_NO_EXCEPTIONS
-            if (fits(*p, std::size_t(p->size()) + value.size()) ||
-                Base::a.room(2u * (std::size_t(p->size()) + value.size()) + 24u)) [[likely]] {
-                p->append(value);
-                return true;
-            }
-#else
-            try {
-                p->append(value);
-                return true;
-            } catch (...) {
-            }
-#endif
+    XBUFFER_DETAIL_INLINE bool append(std::string_view value) noexcept {
+        if (T* p = Base::write_ptr()) [[likely]] {
+            if (p->try_append_in_place(value) || value.empty()) [[likely]] return true;
         }
-        const Done done = append_slow(Base::a.copy(), Base::path.copy(), value);
+        const Done done = write_other(Base::a.copy(), Base::path.copy(), value, true);
         Base::a.version = done.version;
         return done.ok;
     }
@@ -16451,15 +20850,36 @@ public:
         return *this;
     }
     void clear() noexcept {
-        if (T* p = Base::get_ptr()) p->clear();
+        T* const p = Base::get_ptr();
+        if (!p) [[unlikely]] return Base::a.miss();
+        if (proxy_detail::hooked(Base::a)) [[unlikely]] {
+            const Chars was = chars_of(*p, Base::a.ctl->base);
+            // (The terminator, or every character where clear zeroes them.)
+            save_chars(Base::a, *p, 0, detail::scrub_erased ? std::size_t(was.size) + 1u : 1u);
+            p->clear();
+            touch_written(Base::a.copy(), Base::path.copy(), was, 0);
+            return;
+        }
+        p->clear();
     }
 
 private:
+    template <typename> friend class XBuffer;
     static XBUFFER_DETAIL_INLINE bool fits(const T& s, std::size_t n) noexcept {
         return n <= (s.is_inline() || s.data_delta == 0 ? std::size_t(XString::inline_max)
                                                          : std::size_t(s.capacity()));
     }
-    // A view into this payload is rebased when the payload moves.
+    // The capacity append() grows to for n characters.
+    static XBUFFER_DETAIL_INLINE std::size_t append_capacity(const T& s, std::size_t n) noexcept {
+        return (std::max)(n, 2u * std::size_t(s.capacity()));
+    }
+    // One zero and at most seven alignment bytes. Keep the tail check off
+    // the fast path when a whole fresh block fits.
+    static XBUFFER_DETAIL_INLINE std::size_t append_bytes(const T& s, std::size_t n) noexcept {
+        return append_capacity(s, n) + 8u;
+    }
+    // A view into this payload is rebased, by its offset, when the payload
+    // moves (a relayout keeps no offset: write_allocating).
     struct Source {
         std::string_view view;
         std::uintptr_t offset = 0;
@@ -16471,7 +20891,7 @@ private:
         if (!core || value.empty()) return s;
         const auto base = reinterpret_cast<std::uintptr_t>(a.ctl->base);
         const auto at = reinterpret_cast<std::uintptr_t>(value.data());
-        if (at >= base && at - base < core->get_buffer().size()) {
+        if (at >= base && at - base < core->raw_size()) {
             s.inside = true;
             s.offset = at - base;
         }
@@ -16484,31 +20904,154 @@ private:
         std::uint64_t version;
         bool ok;
     };
-    static XBUFFER_DETAIL_NOINLINE Done assign_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
-        char* const base0 = a.sync();
-        if (!base0) return {a.version, false};
-        if (!path.resolve(base0)) {
+    // A plain write can miss on version, path or capacity. Recheck hooks
+    // after resync. An in-place overwrite remains legal with a sticky error.
+    static XBUFFER_DETAIL_NOINLINE Done write_other(proxy_detail::Anchor a, Path path, std::string_view value,
+                                                     bool at_end) noexcept {
+        T* const p = a.template at<T>(path);
+        if (!p) {
             a.miss();
             return {a.version, false};
         }
-        const Source src = locate(a, value);
-        const bool ok = a.run_allocating(value.size() + 24u, [&](char* base) {
-            if (T* p = reinterpret_cast<T*>(path.resolve(base))) p->assign(rebase(src, base));
-        });
-        return {a.version, ok};
+        if (proxy_detail::hooked(a)) return write_hooked(a, path, value, at_end);
+        // The first characters, as assign() writes them (from this length on
+        // append() too takes a block of exactly the characters).
+        if (at_end && p->empty() && value.size() >= 2u * T::inline_max && value.size() < XBufferCore::small_block_max &&
+            (p->is_inline() || p->data_delta == 0) && proxy_detail::try_first_chars(a, *p, value)) return {a.version, true};
+        return write_now(a, path, *p, value, at_end);
+    }
+    // assign, or append (`at_end`), to the current string s.
+    static XBUFFER_DETAIL_INLINE Done write_now(const proxy_detail::Anchor& a, const Path& path, T& s,
+                                                std::string_view value, bool at_end) noexcept {
+        const std::size_t n = at_end ? std::size_t(s.size()) + value.size() : value.size();
+        if (!fits(s, n) && !a.room(at_end ? append_bytes(s, n) : n + 8u))
+            return at_end ? append_slow(a.copy(), path.copy(), value) : assign_slow(a.copy(), path.copy(), value);
+        if (at_end) s.append(value);
+        else s.assign(value);
+        return {a.version, true};
+    }
+    static XBUFFER_DETAIL_NOINLINE Done assign_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
+        char* const base0 = a.sync_write();
+        if (!base0) return {a.version, false};
+        T* now = reinterpret_cast<T*>(path.resolve(base0));
+        if (!now) {
+            a.miss();
+            return {a.version, false};
+        }
+        const auto bytes = fixed_detail::growth_bytes(*a.ctl->core, *now, value.size());
+        if (a.room(bytes)) {
+            now->assign(value);
+            return {a.version, true};
+        }
+        return write_allocating(a, path, bytes, value.size(), value, [](T& s, std::string_view text) { s.assign(text); });
+    }
+    // Where the characters were before a hooked write: the payload offset
+    // of the heap block (0: inline or none) and the size.
+    struct Chars {
+        std::size_t block;
+        std::uint32_t size;
+    };
+    static Chars chars_of(const T& s, const char* base) noexcept {
+        if (s.is_inline() || s.data_delta == 0) return {0, s.size()};
+        return {static_cast<std::size_t>(s.data() - base), s.size()};
+    }
+    // After a hooked write: the head, and the characters from `from` to the
+    // longer of the old and new terminators; the whole block when the
+    // string got a new one.
+    static void touch_written(proxy_detail::Anchor a, const Path& path, const Chars& was, std::uint32_t from) noexcept {
+        char* const base = a.sync();
+        const T* p = base ? reinterpret_cast<const T*>(path.resolve(base)) : nullptr;
+        if (!p) return;
+        proxy_detail::touch(a, p, sizeof(T));
+        if (p->is_inline() || p->data_delta == 0) return;
+        const char* const chars = p->data();
+        if (static_cast<std::size_t>(chars - base) != was.block) {
+            proxy_detail::touch(a, chars, fixed_detail::block_bytes_of(p->capacity() + 1u));
+            return;
+        }
+        const std::uint32_t end = std::max(was.size, p->size()) + 1u;
+        if (end > from) proxy_detail::touch(a, chars + from, end - from);
+    }
+    // Before a hooked write inside a transaction: the head, and characters
+    // [from, end) of the current block (a block grown in place at the
+    // payload's end writes past its old capacity).
+    static XBUFFER_DETAIL_INLINE void save_chars(const proxy_detail::Anchor& a, const T& s, std::size_t from,
+                                                 std::size_t end) noexcept {
+        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] save_chars_tx(a.copy(), s, from, end);
+    }
+    static XBUFFER_DETAIL_NOINLINE void save_chars_tx(proxy_detail::Anchor a, const T& s, std::size_t from,
+                                                      std::size_t end) noexcept {
+        proxy_detail::save_in_tx(a.ctl, &s, sizeof(T));
+        if (!s.is_inline() && s.data_delta != 0 && end > from) proxy_detail::save_in_tx(a.ctl, s.data() + from, end - from);
+    }
+    // assign, or append (`at_end`), when hooked: written as above, then
+    // touched for a touch log; inside a transaction (a path of its own)
+    // saved first, and the commit touches.
+    static XBUFFER_DETAIL_NOINLINE Done write_hooked(proxy_detail::Anchor a, Path path, std::string_view value,
+                                                      bool at_end) noexcept {
+        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] return write_tx(a, path, value, at_end);
+        return write_with<false>(a, path, value, at_end);
+    }
+    static XBUFFER_DETAIL_NOINLINE Done write_tx(proxy_detail::Anchor a, Path path, std::string_view value,
+                                                  bool at_end) noexcept {
+        return write_with<true>(a, path, value, at_end);
+    }
+    template <bool Tx>
+    static XBUFFER_DETAIL_INLINE Done write_with(proxy_detail::Anchor& a, const Path& path, std::string_view value,
+                                                 bool at_end) noexcept {
+        char* const base0 = a.sync_write();
+        T* const p = base0 ? reinterpret_cast<T*>(path.resolve(base0)) : nullptr;
+        if (!p) {
+            if (base0) a.miss();
+            return {a.version, false};
+        }
+        const Chars was = chars_of(*p, base0);
+        if constexpr (Tx) {
+            const std::size_t n = at_end ? std::size_t(was.size) + value.size() : value.size();
+            save_chars_tx(a.copy(), *p, at_end ? was.size : 0u, (std::max)(std::size_t(was.size), n) + 1u);
+        }
+        const Done done = write_now(a, path, *p, value, at_end);
+        a.version = done.version;
+        if constexpr (!Tx)
+            if (done.ok) touch_written(a, path, was, at_end ? was.size : 0u);
+        return done;
     }
     static XBUFFER_DETAIL_NOINLINE Done append_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
-        char* const base0 = a.sync();
+        char* const base0 = a.sync_write();
         if (!base0) return {a.version, false};
-        const T* now = reinterpret_cast<const T*>(path.resolve(base0));
+        T* now = reinterpret_cast<T*>(path.resolve(base0));
         if (!now) {
             a.miss();
             return {a.version, false};
         }
         const std::size_t total = std::size_t(now->size()) + value.size();
-        const Source src = locate(a, value);
-        const bool ok = a.run_allocating(2u * total + 24u, [&](char* base) {
-            if (T* p = reinterpret_cast<T*>(path.resolve(base))) p->append(rebase(src, base));
+        auto& owner = *a.ctl->core;
+        const auto bytes = fixed_detail::growth_bytes(owner, *now, append_capacity(*now, total));
+        if (a.room(bytes)) {
+            now->append(value);
+            return {a.version, true};
+        }
+        return write_allocating(a, path, bytes, total, value, [](T& s, std::string_view text) { s.append(text); });
+    }
+    // write(string, text) in a buffer without room for `bytes`: `total`
+    // characters at least. At the maximum the content may be laid out again,
+    // so a text inside the payload is copied out first.
+    template <class Write>
+    static XBUFFER_DETAIL_INLINE Done write_allocating(proxy_detail::Anchor& a, const Path& path, std::size_t bytes,
+                                                       std::size_t total, std::string_view value, Write write) noexcept {
+        Source src = locate(a, value);
+        std::unique_ptr<char[]> copy;
+        const bool ok = a.run_allocating(bytes, [&](char* base) {
+            if (T* p = reinterpret_cast<T*>(path.resolve(base))) write(*p, rebase(src, base));
+        }, [&]() -> XErrc {
+            if (src.inside) {
+                copy.reset(new (std::nothrow) char[value.size()]);
+                if (!copy) return XErrc::host_allocation_failed;
+                const std::string_view text = rebase(src, a.ctl->base);
+                std::memcpy(copy.get(), text.data(), text.size());
+                src = Source{{copy.get(), text.size()}};
+            }
+            return a.room_at_maximum<T>(path, total, 0);
         });
         return {a.version, ok};
     }
@@ -16516,7 +21059,25 @@ private:
 
 namespace proxy_detail {
     struct IterEnd {};
-    // Iterator over a proxied vector or set: element `i` of the container,
+    // Entry i of a proxied map in key order: key(), read-only, and value(), or
+    // `auto [key, value]`.
+    template <class T, class Path>
+    struct EntryRef {
+        using Entry = typename T::value_type;
+        XRef<Entry, IndexPath<Path, T>> entry;
+        auto key() const noexcept {
+            return entry.template member_at<const typename T::key_type>(member_offset(&Entry::first));
+        }
+        auto value() const noexcept {
+            return entry.template member_at<typename T::mapped_type>(member_offset(&Entry::second));
+        }
+        template <std::size_t I>
+        auto get() const noexcept {
+            if constexpr (I == 0) return key();
+            else return value();
+        }
+    };
+    // Iterator over a proxied vector, set or map: element `i` of the container,
     // valid across moves; it ends when `i` reaches the current size.
     template <class C, class Path, class Elem>
     class Iter {
@@ -16525,7 +21086,16 @@ namespace proxy_detail {
         using difference_type = std::ptrdiff_t;
         Iter() noexcept = default;
         Iter(const XRef<C, Path>& c, std::uint32_t i) noexcept : c_(c), i_(i) {}
-        Elem operator*() const noexcept { return c_[i_]; }
+        Iter(const Iter&) noexcept = default;
+        Iter& operator=(const Iter& other) noexcept {
+            c_.rebind(other.c_);
+            i_ = other.i_;
+            return *this;
+        }
+        Elem operator*() const noexcept {
+            if constexpr (requires { c_.entry(i_); }) return c_.entry(i_);  // a set, a map
+            else return c_[i_];
+        }
         Iter& operator++() noexcept { ++i_; return *this; }
         Iter operator++(int) noexcept { auto t = *this; ++i_; return t; }
         friend bool operator==(const Iter& it, IterEnd) noexcept { return it.i_ >= it.c_.size(); }
@@ -16538,12 +21108,12 @@ namespace proxy_detail {
     };
 } // namespace proxy_detail
 
-// ---- C arrays (a field `int slots[2][3]`: u.slots()[1][2] = 5) ----------------
+// ---- std::array and C arrays (`std::array<Slot, 8> slots`: u.slots()[1].id() = 5) ----
 template <class T, class Path>
 class XRef<T, Path, proxy_detail::Kind::array> : public proxy_detail::RefBase<T, Path> {
     using Base = proxy_detail::RefBase<T, Path>;
-    using E = std::remove_extent_t<T>;
-    static constexpr std::uint32_t N = static_cast<std::uint32_t>(std::extent_v<T>);
+    using E = std::remove_reference_t<decltype(std::declval<T&>()[0])>;
+    static constexpr std::uint32_t N = static_cast<std::uint32_t>(sizeof(T) / sizeof(E));
     using ElemPath = proxy_detail::ArrayPath<Path, E, N>;
 
 public:
@@ -16552,7 +21122,7 @@ public:
     using iterator = proxy_detail::Iter<T, Path, element_ref>;
     using Base::Base;
     XRef() noexcept = default;
-    XBUFFER_PROXY_NAMES;
+    XBUFFER_PROXY_ASSIGN
 
     static constexpr std::uint32_t size() noexcept { return N; }
     // Element i (an empty proxy past the end: reads give E{}, writes fail
@@ -16562,6 +21132,28 @@ public:
     }
     iterator begin() const noexcept { return iterator(*this, 0); }
     proxy_detail::IterEnd end() const noexcept { return {}; }
+
+    // The elements as one C array: schema member 0 of std::array.
+    template <std::size_t I> requires (std::is_class_v<T> && I == 0)
+    auto member() const noexcept { return Base::template member_at<E[N]>(0u); }
+    // A whole std::array of plain values, as for a record of them.
+    XRef& operator=(const T& value) noexcept requires (std::is_class_v<T> && std::is_trivially_copyable_v<T>) {
+        (void)set(value);
+        return *this;
+    }
+    auto get() const noexcept requires (std::is_class_v<T> && std::is_trivially_copyable_v<T>) {
+        if (const T* p = Base::get_ptr()) return *p;
+        return T{};
+    }
+    bool set(const T& value) noexcept requires (std::is_class_v<T> && std::is_trivially_copyable_v<T>) {
+        if (T* p = Base::get_ptr()) {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] return proxy_detail::hooked_store(Base::a.copy(), p, value);
+            *p = value;
+            return true;
+        }
+        Base::a.miss();
+        return false;
+    }
 };
 
 // ---- XVector -------------------------------------------------------------------
@@ -16579,10 +21171,28 @@ public:
     using iterator = proxy_detail::Iter<T, Path, element_ref>;
 
     XRef() noexcept = default;
-    XBUFFER_PROXY_NAMES;
+    XBUFFER_PROXY_ASSIGN
+    XBUFFER_PROXY_RANGES
     // Makes no access: the cached size starts at 0 and, as always, is
     // compared with memory before it is used.
     XRef(const proxy_detail::Anchor& anchor, const Path& p) noexcept : Base(anchor, p) {}
+
+    // ---- XVector's own operations, run on it in a pin scope (batch): the
+    // same names, results and rules. False when nothing was done (error()).
+    template <class Compare = fixed_detail::element_less, class Projection = std::identity>
+    bool sort(Compare comp = {}, Projection proj = {}) { return Base::batch([&](T& v) { v.sort(comp, proj); }); }
+    bool reverse() { return Base::batch([](T& v) { v.reverse(); }); }
+    bool rotate(std::uint32_t n) { return within(0, n, [&](T& v) { v.rotate(n); }); }
+    bool swap(std::uint32_t i, std::uint32_t j) {
+        return within(0, std::size_t(std::max(i, j)) + 1u, [&](T& v) { v.swap(i, j); });
+    }
+    // Elements [first, last).
+    bool erase(std::uint32_t first, std::uint32_t last) {
+        return within(first, last, [&](T& v) { v.erase(v.begin() + first, v.begin() + last); });
+    }
+    template <class R>
+        requires requires(T& v, R&& r) { v.append_range(std::forward<R>(r)); }
+    bool append_range(R&& values) { return Base::batch_range(values, [](T& v, auto& r) { v.append_range(r); }); }
 
     std::uint32_t size() const noexcept {
         const T* v = Base::get_ptr();
@@ -16612,52 +21222,89 @@ public:
         return E{};
     }
     XBUFFER_DETAIL_INLINE bool set(std::uint32_t i, const E& value) noexcept requires plain {
-        T* v = Base::get_ptr();
+        T* v = Base::write_ptr();
         if (v && i < v->size_) [[likely]] {
             fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta)[i] = value;
             return true;
         }
-        Base::a.miss();
-        return false;
+        return Base::a.take(set_other(Base::a.copy(), Base::path.copy(), i, value));
     }
 
     iterator begin() const noexcept { return iterator(*this, 0); }
     proxy_detail::IterEnd end() const noexcept { return {}; }
 
-    // Appends a plain value. The size stays in a register; memory's size is
-    // only compared (another proxy may have changed it). The value is taken
-    // by value and the full case is one out-of-line call, so its address is
-    // never taken.
+    // Another proxy can change the length without changing the version.
+    // Validate the cached index against the live size before using it.
+    // Reload only on a mismatch so the next index can stay in a register.
+    // On MSVC a shared fallback puts a jump over the slow path on every
+    // successful push (see bench/varlen/G12.md).
     XBUFFER_DETAIL_INLINE bool push_back(E value) noexcept requires plain {
-        bool absent;
-        T* const v = head_.find(Base::a, Base::path, absent);
-        if (!v) [[unlikely]] return absent ? missing() : false;
+        T* v;
+        if (!head_.write_find(Base::a, Base::path, v)) [[unlikely]]
+            return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
         if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
+        const auto i = csize_;
+        if (i >= v->capacity_) [[unlikely]]
+            return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
+        fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta)[i] = value;
+        v->size_ = csize_ = i + 1;
+        return true;
+    }
+    // Return the refreshed cache without exposing the proxy's address.
+    // A resolved root and its anchor can share the version observed at
+    // lookup. Without a root, keep the anchor for future stale checks.
+    struct Pushed {
+        std::uint64_t version;
+        T* at;
+        char32_t csize;
+        bool ok;
+    };
+    // Resolve the live length after finding the vector again. The caller
+    // passes the head and value by copy, without exposing the proxy address.
+    static XBUFFER_DETAIL_NOINLINE Pushed push_other_of(proxy_detail::Anchor a, Path path, proxy_detail::Head<T, Path> head,
+                                                        E value) noexcept requires plain {
+        XRef self(a, path);
+        self.head_ = head;
+        const bool ok = self.push_other(value);
+        if constexpr (std::is_same_v<Path, proxy_detail::RootPath>) {
+            // A push that grew the vector forgot where it is: find it now,
+            // so the next push takes the plain path.
+            if (auto* v = self.head_.find(self.Base::a, self.Base::path))
+                return {self.head_.version, v, self.csize_, ok};
+        }
+        return {self.Base::a.version, nullptr, self.csize_, ok};
+    }
+    // push_back off its plain path (no rejoin before the plain path's
+    // write): found again, then hooked, missing, or full.
+    XBUFFER_DETAIL_INLINE bool push_other(E value) noexcept requires plain {
+        T* const v = head_.find(Base::a, Base::path);
+        if (!v) [[unlikely]] return missing();
+        if (head_.hooked(Base::a)) [[unlikely]] return take(push_hooked(head_.anchor(Base::a), Base::path.copy(), value));
+        csize_ = v->size_;
         if (csize_ < v->capacity_) [[likely]] {
             fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta)[csize_] = value;
             v->size_ = ++csize_;
             return true;
         }
-#if !XBUFFER_NO_EXCEPTIONS
-        // Past the capacity: grow in place first (inside the reservation the
-        // payload cannot move; a throw changed nothing), else make room.
-        try {
-            const auto g = v->push_back_full(value);
-            v->data_delta = g.data_delta;
-            v->capacity_ = g.capacity;
-            v->size_ = ++csize_;
+        // Past the capacity, with the room in the committed payload: grown
+        // here (the payload cannot move, and the growth cannot fail).
+        if (Base::a.room(proxy_detail::grow_bytes<E>(v->capacity_))) [[likely]] {
+            v->push_back(value);
+            csize_ = v->size_;
             return true;
-        } catch (...) {
         }
-#endif
+        // Else out of line, which makes room first (the buffer may move),
+        // in every build.
         return take(push_slow(head_.anchor(Base::a), Base::path.copy(), value));
     }
     // Appends a copy of a record (strings and containers copied deeply); it
     // may live in this buffer.
     bool push_back(const E& value) noexcept requires (!plain) {
         return take(append_slow(head_.anchor(Base::a), Base::path.copy(), proxy_detail::deep_bytes(value),
-                                [&](T& v, const auto& at) { v.push_back(at(value)); }));
+                                [&](T& v, const auto& at) { v.push_back(at(value)); },
+                                proxy_detail::Rewritten::appended(), 1, value));
     }
+    bool push_back(std::string_view value) noexcept requires std::is_same_v<E, XString> { return append_text(value); }
     // Appends a copy of another proxy's element (it may live in this buffer).
     template <class P2>
     bool push_back(const XRef<E, P2>& value) noexcept {
@@ -16665,98 +21312,131 @@ public:
             return push_back(value.get());
         } else {
             const E* src = proxy_detail::ptr_of(value);
-            if (!src) return false;
+            if (!src) return missing();
             auto source = value;
             return take(append_slow(head_.anchor(Base::a), Base::path.copy(), proxy_detail::deep_bytes(*src),
                                     [&](T& v, const auto&) {
                 if (const E* s = proxy_detail::ptr_of(source)) v.push_back(*s);
-            }));
+            }, proxy_detail::Rewritten::appended(), 1));
         }
     }
     // Appends a value-initialized element and returns its proxy. Inside
     // the capacity this allocates nothing (an empty record owns no blocks).
     XBUFFER_DETAIL_INLINE element_ref emplace_back() noexcept {
-        bool absent;
-        T* const v = head_.find(Base::a, Base::path, absent);
+        T* v;
+        if (head_.write_find(Base::a, Base::path, v)) [[likely]] {
+            if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
+            if (csize_ < v->capacity_) [[likely]] {
+                v->size_ = csize_;
+                (void)v->emplace_back();
+                ++csize_;
+                return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
+            }
+        }
+        return emplace_other();
+    }
+    // emplace_back() off its plain path (see push_other).
+    XBUFFER_DETAIL_INLINE element_ref emplace_other() noexcept {
+        T* const v = head_.find(Base::a, Base::path);
         if (!v) [[unlikely]] {
-            if (absent) missing();
+            missing();
             return element_ref();
         }
-        if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
-        if (csize_ < v->capacity_) [[likely]] {
-            v->size_ = csize_;
-            (void)v->emplace_back();
-            ++csize_;
-        } else if (!grow_emplace(v)) {
-            return element_ref();
+        if (head_.hooked(Base::a)) [[unlikely]] {
+            if (!take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()))) return element_ref();
+        } else {
+            if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
+            if (csize_ < v->capacity_) [[likely]] {
+                v->size_ = csize_;
+                (void)v->emplace_back();
+                ++csize_;
+            } else if (!try_first(*v) && !grow_emplace()) {
+                return element_ref();
+            }
         }
         return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
     }
     template <class... Args>
     element_ref emplace_back(Args&&... args) noexcept requires (sizeof...(Args) > 0) {
-        const std::size_t extra = (std::size_t(0) + ... + proxy_detail::deep_bytes(args));
-        if (!take(append_slow(head_.anchor(Base::a), Base::path.copy(), extra,
-                              [&](T& v, const auto& at) { (void)v.emplace_back(at(std::forward<Args>(args))...); })))
-            return element_ref();
-        return (*this)[csize_ - 1u];
-    }
-    void pop_back() noexcept {
-        if (T* v = Base::get_ptr(); v && v->size_ != 0) {
-            v->pop_back();
-            csize_ = v->size_;
+        if constexpr (std::is_same_v<E, XString> && sizeof...(Args) == 1 && (fixed_detail::string_view_like<Args> && ...)) {
+            if (!append_text(std::string_view(args...))) return element_ref();
+        } else {
+            const std::size_t extra = (std::size_t(0) + ... + proxy_detail::deep_bytes(args));
+            if (!take(append_slow(head_.anchor(Base::a), Base::path.copy(), extra,
+                                  [&](T& v, const auto& at) { (void)v.emplace_back(at(std::forward<Args>(args))...); },
+                                  proxy_detail::Rewritten::appended(), 1, args...)))
+                return element_ref();
         }
+        return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
+    }
+    // pop_back(), clear() and erase(i) test once, as push_back does: the
+    // vector is current and no hook is on. Else remove_other.
+    void pop_back() noexcept {
+        T* const v = Base::write_ptr();
+        if (!v) [[unlikely]] return (void)remove_other<Remove::last>();
+        v->pop_back();
+        csize_ = v->size_;
     }
     void clear() noexcept {
-        if (T* v = Base::get_ptr()) {
-            v->clear();
-            csize_ = 0;
-        }
+        T* const v = Base::write_ptr();
+        if (!v) [[unlikely]] return (void)remove_other<Remove::all>();
+        v->clear();
+        csize_ = 0;
     }
-    bool reserve(std::uint32_t n) noexcept {
+    // Keep the resolved root head for the first push. Cache the vector
+    // header only. Other writers can still change its size or storage.
+    XBUFFER_DETAIL_INLINE bool reserve(std::uint32_t n) noexcept {
         T* v = Base::get_ptr();
         if (!v) return missing();
-        if (n <= v->capacity_) return true;
-        return Base::a.run_allocating(std::size_t(n) * sizeof(E) + alignof(E) + 24u, [&](char* base) {
-            if (T* w = reinterpret_cast<T*>(Base::path.resolve(base))) w->reserve(n);
-        });
+        if (n <= v->capacity_) {
+            if constexpr (plain && std::is_same_v<Path, proxy_detail::RootPath>) {
+                head_ = {v, Base::a.version};
+                csize_ = v->size_;
+            }
+            return true;
+        }
+        return take(reserve_slow(Base::a.copy(), Base::path.copy(), n));
     }
     bool resize(std::uint32_t n) noexcept {
         T* v = Base::get_ptr();
         if (!v) return missing();
+        const Hook hook = hook_of(v);
         if (n <= v->size_) {
+            hook.save_removed(Base::a, v, n, v->size_);
             v->resize(n);
             csize_ = v->size_;
+            hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(n));
             return true;
         }
-        const bool ok = Base::a.run_allocating(std::size_t(n) * sizeof(E) * 2u + alignof(E) + 24u,
-                                               [&](char* base) {
+        hook.save(Base::a, v, v->size_, n, n > v->capacity_);
+        // Scalar resize can extend in place. Record construction
+        // stages a fresh run. Both grow to the requested count.
+        std::size_t bytes = 0;
+        if (n > v->capacity_) {
+            auto& owner = *Base::a.ctl->core;
+            if constexpr (std::is_scalar_v<E>) bytes = fixed_detail::growth_bytes(owner, *v, n);
+            else bytes = fixed_detail::replacement_bytes(owner, *v, n);
+        }
+        const bool ok = Base::a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(Base::path.resolve(base))) w->resize(n);
-        });
+        }, [&] { return Base::a.template room_at_maximum<T>(Base::path, n, 0); });
         csize_ = size();
+        hook.done(Base::a.copy(), Base::path.copy(), ok, proxy_detail::Rewritten::appended());
         return ok;
     }
     // Removes element i (false past the end).
     bool erase(std::uint32_t i) noexcept {
-        T* v = Base::get_ptr();
-        if (!v || i >= v->size_) return false;
+        T* const v = Base::write_ptr();
+        if (!v) [[unlikely]] return remove_other<Remove::one>(i);
+        if (i >= v->size_) return false;
         v->erase(v->begin() + i);
         csize_ = v->size_;
         return true;
     }
     // Inserts before element i (i <= size).
-    bool insert(std::uint32_t i, const E& value) noexcept {
-        T* v = Base::get_ptr();
-        if (!v) return missing();
-        if (i > v->size_) {
-            Base::a.fail(XErrc::out_of_range);
-            return false;
-        }
-        const E& copy = value_copy(value);   // read once: a plain value may lie in this vector
-        std::size_t extra = proxy_detail::deep_bytes(value);
-        if (i < v->size_ && v->size_ == v->capacity_) extra += fixed_detail::stage_bytes<E>(v->capacity_);
-        return take(append_slow(head_.anchor(Base::a), Base::path.copy(), extra, [&](T& w, const auto& at) {
-            w.insert(w.begin() + i, at(copy));
-        }));
+    bool insert(std::uint32_t i, const E& value) noexcept { return insert_value(i, value); }
+    bool insert(std::uint32_t i, std::string_view value) noexcept requires std::is_same_v<E, XString> {
+        return insert_value(i, value);
     }
 
     // ---- batch operations: one resolve, at most one
@@ -16764,18 +21444,21 @@ public:
 
     // Appends `values` (they may live in this buffer, even in this vector).
     XBUFFER_DETAIL_INLINE bool append(std::span<const E> values) noexcept requires plain {
-        char* const base = Base::a.sync();
+        char* const base = Base::a.sync_write();
         if (!base) [[unlikely]] return false;
         T* v = reinterpret_cast<T*>(Base::path.resolve(base));
         if (!v) [[unlikely]] return missing();
         const std::size_t n = v->size_;
         const std::size_t count = values.size();
         if (count <= std::size_t(v->capacity_) - n) [[likely]] {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] proxy_detail::save_elements(Base::a, v, n, n + count, false);
             if (count != 0)
                 std::memmove(fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta) + n,
                              values.data(), count * sizeof(E));
             v->size_ = static_cast<char32_t>(n + count);
             csize_ = v->size_;
+            if (proxy_detail::hooked(Base::a)) [[unlikely]]
+                touch_appended(Base::a.copy(), v, static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(n + count));
             return true;
         }
         return take(fill_slow(head_.anchor(Base::a), Base::path.copy(), values.data(), count, E{}, false));
@@ -16789,15 +21472,18 @@ public:
     }
     // Appends `count` copies of `value`.
     bool append(std::uint32_t count, const E& value) noexcept requires plain {
-        char* const base = Base::a.sync();
+        char* const base = Base::a.sync_write();
         if (!base) [[unlikely]] return false;
         T* v = reinterpret_cast<T*>(Base::path.resolve(base));
         if (!v) [[unlikely]] return missing();
         const std::size_t n = v->size_;
         if (count <= std::size_t(v->capacity_) - n) [[likely]] {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] proxy_detail::save_elements(Base::a, v, n, n + count, false);
             std::fill_n(fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta) + n, count, value);
             v->size_ = static_cast<char32_t>(n + count);
             csize_ = v->size_;
+            if (proxy_detail::hooked(Base::a)) [[unlikely]]
+                touch_appended(Base::a.copy(), v, static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(n + count));
             return true;
         }
         return take(fill_slow(head_.anchor(Base::a), Base::path.copy(), nullptr, count, value, false));
@@ -16808,17 +21494,21 @@ public:
         std::size_t extra = std::size_t(values.size()) * sizeof(E);
         for (const E& value : values) extra += proxy_detail::deep_bytes(value);
         return take(append_slow(head_.anchor(Base::a), Base::path.copy(), extra,
-                                [&](T& w, const auto& at) { w.append_copies(at(values)); }));
+                                [&](T& w, const auto& at) { w.append_copies(at(values)); },
+                                proxy_detail::Rewritten::appended(), values.size(), values));
     }
     // Replaces the elements with `values` (they may live in this buffer).
     bool assign(std::span<const E> values) noexcept requires plain {
-        char* const base = Base::a.sync();
+        char* const base = Base::a.sync_write();
         if (!base) [[unlikely]] return false;
         T* v = reinterpret_cast<T*>(Base::path.resolve(base));
         if (!v) [[unlikely]] return missing();
         if (values.size() <= v->capacity_) [[likely]] {
+            const Hook hook = hook_of(v);
+            hook.save(Base::a, v, 0, (std::max)(std::size_t(v->size_), values.size()), false);
             v->assign_range(values);
             csize_ = v->size_;
+            hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::all());
             return true;
         }
         return take(fill_slow(head_.anchor(Base::a), Base::path.copy(), values.data(), values.size(), E{}, true));
@@ -16848,11 +21538,63 @@ private:
     char32_t csize_ = 0;
     proxy_detail::Head<T, Path> head_;
 
+    template <class Arg>
+    bool insert_value(std::uint32_t i, const Arg& value) noexcept {
+        T* v = Base::get_ptr();
+        if (!v) return missing();
+        if (i > v->size_) {
+            Base::a.fail(XErrc::out_of_range);
+            return false;
+        }
+        const Arg& copy = value_copy(value);   // read once: a plain value may lie in this vector
+        std::size_t extra = proxy_detail::deep_bytes(value);
+        if (i < v->size_ && v->size_ == v->capacity_) extra += fixed_detail::stage_bytes<E>(v->capacity_);
+        return take(append_slow(head_.anchor(Base::a), Base::path.copy(), extra, [&](T& w, const auto& at) {
+            w.insert(w.begin() + i, at(copy));
+        }, proxy_detail::Rewritten::inserted(i), 1, copy));
+    }
+    // f(vector) in a batch when [first, last) is a range of its positions,
+    // else out_of_range.
+    template <class F>
+    bool within(std::size_t first, std::size_t last, F&& f) {
+        return Base::batch([&](T& v) {
+            if (first > last || last > v.size()) return Base::a.fail(XErrc::out_of_range);
+            f(v);
+        });
+    }
+
     static E value_copy(const E& value) noexcept requires plain { return value; }
-    static const E& value_copy(const E& value) noexcept requires (!plain) { return value; }
+    template <class Arg>
+    static const Arg& value_copy(const Arg& value) noexcept requires (!plain) { return value; }
 
     static XBUFFER_DETAIL_NOINLINE char32_t reload_size(const T* v) noexcept { return v->size_; }
 
+    // emplace_back(text), once for every type of text.
+    bool append_text(std::string_view text) noexcept requires std::is_same_v<E, XString> {
+        T* v;
+        if (head_.write_find(Base::a, Base::path, v) && place_text(Base::a, *v, text)) [[likely]] {
+            csize_ = v->size_;
+            return true;
+        }
+        return take(append_text_other(head_.anchor(Base::a), Base::path.copy(), text));
+    }
+    // Within the capacity, a string that fits inline or in a first block:
+    // made in place, as emplace_back() = text does. Else false, and nothing
+    // changed. Hooked writes ask here too, so that a transaction leaves the
+    // image that the same write leaves without one.
+    static XBUFFER_DETAIL_INLINE bool place_text(const proxy_detail::Anchor& a, T& v, std::string_view text) noexcept {
+        if (v.size_ >= v.capacity_) return false;
+        const auto n = static_cast<std::uint32_t>(text.size());
+        void* raw = nullptr;
+        if (text.size() > XString::inline_max) {
+            if (text.size() < XBufferCore::small_block_max) raw = proxy_detail::first_block(a, fixed_detail::block_bytes_of(n + 1u));
+            if (!raw) return false;
+        }
+        XString& s = v.emplace_back();
+        if (raw) fixed_detail::publish_first_chars(s, raw, text.data(), n, n);
+        else (void)s.try_assign_in_place(text);
+        return true;
+    }
     XBUFFER_DETAIL_INLINE bool missing() const noexcept {
         Base::a.miss();
         return false;
@@ -16862,22 +21604,47 @@ private:
         char32_t csize;
         bool ok;
     };
-    // emplace_back() past the capacity: in place inside the current
-    // reservation (with exceptions; a throw changed nothing), else out of
-    // line.
-    XBUFFER_DETAIL_INLINE bool grow_emplace(T* v) noexcept {
-#if !XBUFFER_NO_EXCEPTIONS
-        try {
-            (void)v->emplace_back();
-            csize_ = v->size_;
+    // Unhooked and full. Only install first storage when construction
+    // cannot fail or need a binding. No growth or callback during allocation,
+    // so v stays live. Use the same count and array lifetime as reserve.
+    XBUFFER_DETAIL_NOINLINE bool try_first(T& v) noexcept {
+        if constexpr (alignof(E) <= 8 && sizeof(E) <= XBufferCore::small_block_max / 4 &&
+                      !fixed_detail::default_construct_reads_binding<E>() &&
+                      detail::reflect_default_init_nothrow<E, fixed_detail::allocator_ref>()) {
+            if (v.capacity_) return false;
+            constexpr auto count = fixed_detail::first_capacity<E>();
+            const auto bytes = fixed_detail::block_bytes_of(count * sizeof(E));
+            void* raw = proxy_detail::first_block(Base::a, bytes);
+            if (!raw) return false;
+            auto* fresh = detail::begin_dynamic_array<E>(raw, count);
+            fixed_detail::set_rel32_in_payload(v.data_delta, &v.data_delta, fresh);
+            v.capacity_ = count;
+            (void)v.emplace_back();
+            csize_ = 1;
             return true;
-        } catch (...) {
         }
-#else
-        (void)v;
-#endif
-        return take(append_slow(head_.anchor(Base::a), Base::path.copy(), 0,
-                                [](T& w, const auto&) { (void)w.emplace_back(); }));
+        return false;
+    }
+    // append_slow's operation of emplace_back(): one type, so that its two
+    // callers share one append_slow.
+    struct EmplaceBack {
+        void operator()(T& w, const auto&) const { (void)w.emplace_back(); }
+    };
+    // All remaining cases preflight growth, including possible relocation.
+    XBUFFER_DETAIL_INLINE bool grow_emplace() noexcept {
+        return take(append_slow<true>(head_.anchor(Base::a), Base::path.copy(), 0, EmplaceBack{},
+                                      proxy_detail::Rewritten::appended(), 1));
+    }
+
+    XBUFFER_DETAIL_INLINE bool take(const Pushed& r) noexcept {
+        Base::a.version = r.version;
+        // A failed reserve can leave a live anchor but no cached address.
+        if constexpr (plain && std::is_same_v<Path, proxy_detail::RootPath>)
+            head_ = {r.at, r.at ? r.version : 0};
+        else
+            head_.forget();
+        csize_ = r.csize;
+        return r.ok;
     }
 
     XBUFFER_DETAIL_INLINE bool take(const Grow& g) noexcept {
@@ -16886,12 +21653,155 @@ private:
         csize_ = g.csize;
         return g.ok;
     }
+
+    // A hooked operation (the buffer keeps a touch log): the vector's shape
+    // before, and the touches after (or, when it failed, a touch log that
+    // no longer knows).
+    struct Hook {
+        bool on = false;  // a touch log: touches after the write
+        bool tx = false;  // a transaction: saves before it
+        proxy_detail::Shape was;
+        // Before the write, inside a transaction: see save_elements_tx.
+        XBUFFER_DETAIL_INLINE void save(const proxy_detail::Anchor& a, const T* v, std::size_t first, std::size_t end,
+                                        bool regrow) const noexcept {
+            if (tx) [[unlikely]] proxy_detail::save_elements_tx(a, v, first, end, regrow);
+        }
+        // Before elements [first, last) are removed: see save_removed_tx.
+        XBUFFER_DETAIL_INLINE void save_removed(const proxy_detail::Anchor& a, const T* v, std::size_t first,
+                                                std::size_t last) const noexcept {
+            if (tx) [[unlikely]] proxy_detail::save_removed_tx(a.copy(), v, first, last);
+        }
+        XBUFFER_DETAIL_INLINE void done(proxy_detail::Anchor a, Path path, bool ok, proxy_detail::Rewritten r) const noexcept {
+            if (!on) [[likely]] return;
+            if (ok) proxy_detail::touch_elements<T>(a, path, was, r);
+            else proxy_detail::touches_lost(a);
+        }
+    };
+    static XBUFFER_DETAIL_INLINE Hook hook_at(const proxy_detail::Anchor& a, const T* v) noexcept {
+        if (!proxy_detail::hooked(a)) [[likely]] return {};
+        const std::uint16_t hooks = a.ctl->hooks;
+        if (!hooks) return {};
+        if (hooks & detail::XCtl::hook_tx) [[unlikely]] return {false, true, {}};
+        return {true, false, proxy_detail::shape_of(v, a.ctl->base)};
+    }
+    XBUFFER_DETAIL_INLINE Hook hook_of(const T* v) const noexcept { return hook_at(Base::a, v); }
+    // append_text() off its plain path: hooked, or growing.
+    static XBUFFER_DETAIL_NOINLINE Grow append_text_other(proxy_detail::Anchor a, Path path, std::string_view text) noexcept {
+        if (T* const v = a.template at<T>(path)) {
+            const Hook hook = hook_at(a, v);
+            hook.save(a, v, v->size_, std::size_t(v->size_) + 1u, false);
+            if (place_text(a, *v, text)) {
+                hook.done(a, path, true, proxy_detail::Rewritten::appended());
+                return {a.version, v->size_, true};
+            }
+        }
+        return append_slow(a, path, proxy_detail::deep_bytes(text),
+                           [&](T& w, const auto& at) { (void)w.emplace_back(at(text)); },
+                           proxy_detail::Rewritten::appended(), 1, text);
+    }
+    // pop_back(), erase(i) and clear() off their plain path: the vector is
+    // found again (it may have moved, or be gone), and hooks may be on.
+    enum class Remove : std::uint8_t { last, one, all };
+    template <Remove what>
+    XBUFFER_DETAIL_INLINE bool remove_other(std::uint32_t i = 0) noexcept {
+        const Grow r = remove_other_of<what>(head_.anchor(Base::a), Base::path.copy(), i);
+        Base::a.version = r.version;
+        csize_ = r.csize;
+        return r.ok;   // (nothing moved: head_ is as good as before)
+    }
+    template <Remove what>
+    static XBUFFER_DETAIL_NOINLINE Grow remove_other_of(proxy_detail::Anchor a, Path path, std::uint32_t i) noexcept {
+        T* const v = a.template at<T>(path);
+        if (!v) {
+            a.miss();
+            return {a.version, 0, false};
+        }
+        const std::uint32_t n = v->size_;
+        if constexpr (what == Remove::last) i = n - 1u;
+        if constexpr (what != Remove::all)
+            if (i >= n) return {a.version, n, false};
+        const Hook hook = hook_at(a, v);
+        hook.save_removed(a, v, i, what == Remove::all ? n : std::size_t(i) + 1u);
+        if constexpr (what == Remove::last) v->pop_back();
+        else if constexpr (what == Remove::one) v->erase(v->begin() + i);
+        else v->clear();
+        hook.done(a.copy(), path.copy(), true, proxy_detail::Rewritten::removed(i));
+        return {a.version, v->size_, true};
+    }
+    // Elements [from, to) written in place, and the head.
+    static XBUFFER_DETAIL_NOINLINE void touch_appended(proxy_detail::Anchor a, const T* v, std::uint32_t from,
+                                                       std::uint32_t to) noexcept {
+        proxy_detail::touch(a, v, sizeof(T));
+        proxy_detail::touch(a, fixed_detail::resolve_rel32_live<const E>(&v->data_delta, v->data_delta) + from,
+                            std::size_t(to - from) * sizeof(E));
+    }
+    // push_back / emplace_back() when hooked: in place or grown, touched.
+    static XBUFFER_DETAIL_NOINLINE Grow push_hooked(proxy_detail::Anchor a, Path path, E value) noexcept {
+        char* const base = a.sync();
+        T* const v = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+        if (!v) return {a.version, 0, false};
+        const Hook hook = hook_at(a, v);
+        hook.save(a, v, v->size_, std::size_t(v->size_) + 1u, v->size_ >= v->capacity_);
+        bool ok = true;
+        if (v->size_ < v->capacity_) {
+            fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta)[v->size_] = value;
+            v->size_ = v->size_ + 1u;
+        } else {
+            const Grow g = push_slow(a, path, value);
+            a.version = g.version;
+            ok = g.ok;
+        }
+        hook.done(a, path, ok, proxy_detail::Rewritten::appended());
+        const T* w = a.template at<const T>(path);
+        return {a.version, w ? w->size_ : char32_t(0), ok};
+    }
+    static XBUFFER_DETAIL_NOINLINE Grow emplace_hooked(proxy_detail::Anchor a, Path path) noexcept {
+        char* const base = a.sync();
+        T* const v = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+        if (!v) return {a.version, 0, false};
+        if (v->size_ >= v->capacity_)
+            return append_slow<true>(a, path, 0, EmplaceBack{}, proxy_detail::Rewritten::appended(), 1);
+        const Hook hook = hook_at(a, v);
+        hook.save(a, v, v->size_, std::size_t(v->size_) + 1u, false);
+        (void)v->emplace_back();
+        hook.done(a, path, true, proxy_detail::Rewritten::appended());
+        return {a.version, v->size_, true};
+    }
+    // set(i, value) off its plain path (see XRef<value>::set_other).
+    static XBUFFER_DETAIL_NOINLINE proxy_detail::Anchor::Wrote set_other(proxy_detail::Anchor a, Path path, std::uint32_t i,
+                                                                         proxy_detail::arg_t<E> value) noexcept {
+        T* const v = a.template at<T>(path);
+        if (!v || i >= v->size_) [[unlikely]] {
+            a.miss();
+            return {a.version, false};
+        }
+        E* const slot = fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta) + i;
+        if (proxy_detail::hooked(a)) return {a.version, proxy_detail::hooked_store_in<E>(a, slot, value)};
+        *slot = value;
+        return {a.version, true};
+    }
+    static XBUFFER_DETAIL_NOINLINE Pushed reserve_slow(proxy_detail::Anchor a, Path path, std::uint32_t n) noexcept {
+        T* const v = a.template at<T>(path);
+        if (!v) return {a.version, nullptr, 0, false};
+        const Hook hook = hook_at(a, v);
+        hook.save(a, v, 0, v->size_, true);
+        const auto bytes = fixed_detail::growth_bytes(*a.ctl->core, *v, n);
+        const bool ok = a.run_allocating(bytes, [&](char* base) {
+            if (T* w = reinterpret_cast<T*>(path.resolve(base))) w->reserve(n);
+        }, [&] { return a.room_at_maximum<T>(path, n, 0); });
+        hook.done(a.copy(), path.copy(), ok, proxy_detail::Rewritten::none());
+        // Growth can move the payload. Only cache the head resolved
+        // afterwards, with that version. write_find still checks for hooks.
+        T* const w = a.template at<T>(path);
+        return {a.version, ok ? w : nullptr, w ? w->size_ : char32_t(0), ok};
+    }
     static XBUFFER_DETAIL_NOINLINE Grow push_slow(proxy_detail::Anchor a, Path path, E value) noexcept {
         T* v = a.template at<T>(path);
-        const std::size_t bytes = proxy_detail::grow_bytes<E>(v ? v->capacity_ : 0);
+        if (!v) return {a.version, 0, false};
+        const auto bytes = fixed_detail::growth_bytes(*a.ctl->core, *v, fixed_detail::next_capacity<E>(v->capacity_));
         const bool ok = a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(path.resolve(base))) w->push_back(value);
-        });
+        }, [&] { return a.room_at_maximum<T>(path, std::size_t(v->size_) + 1u, 0); });
         const T* w = a.template at<const T>(path);
         return {a.version, w ? w->size_ : char32_t(0), ok};
     }
@@ -16900,7 +21810,7 @@ private:
     // A source inside the payload is copied out first: the payload may move.
     static XBUFFER_DETAIL_NOINLINE Grow fill_slow(proxy_detail::Anchor a, Path path, const E* src, std::size_t count,
                                                   E value, bool replace) noexcept requires plain {
-        char* const base0 = a.sync();
+        char* const base0 = a.sync_write();
         if (!base0) return {a.version, 0, false};
         T* v = reinterpret_cast<T*>(path.resolve(base0));
         if (!v) {
@@ -16920,7 +21830,12 @@ private:
         const std::size_t target = n + count;
         const std::size_t doubled = std::min<std::size_t>(proxy_detail::max_elements<E>, std::size_t(v->capacity_) * 2u);
         const std::size_t new_cap = std::max(target, doubled);
-        const bool ok = a.run_allocating(new_cap * sizeof(E) + alignof(E) + 24u, [&](char* base) {
+        const Hook hook = hook_at(a, v);
+        hook.save(a, v, replace ? 0u : n, replace ? (std::max)(std::size_t(v->size_), count) : target, true);
+        auto& owner = *a.ctl->core;
+        const auto bytes = replace ? fixed_detail::replacement_bytes(owner, *v, new_cap)
+                                   : fixed_detail::growth_bytes(owner, *v, new_cap);
+        const bool ok = a.run_allocating(bytes, [&](char* base) {
             T* w = reinterpret_cast<T*>(path.resolve(base));
             if (!w) return;
             if (replace && src) {
@@ -16928,29 +21843,47 @@ private:
                 return;
             }
             if (replace) w->clear();
-            w->reserve(new_cap);
+            if (w->capacity_ < target) w->reserve(new_cap);
+            if (w->capacity_ < target) return;   // refused, without exceptions
             E* at = fixed_detail::resolve_rel32_live<E>(&w->data_delta, w->data_delta) + w->size_;
             if (src) std::memcpy(at, src, count * sizeof(E));
             else std::fill_n(at, count, value);
             w->size_ = static_cast<char32_t>(std::size_t(w->size_) + count);
-        });
+        }, [&] { return a.room_at_maximum<T>(path, target, 0); });
+        hook.done(a, path, ok, replace ? proxy_detail::Rewritten::all() : proxy_detail::Rewritten::appended());
         const T* w = a.template at<const T>(path);
         return {a.version, w ? w->size_ : char32_t(0), ok};
     }
-    template <class Op>
-    static XBUFFER_DETAIL_NOINLINE Grow append_slow(proxy_detail::Anchor a, Path path, std::size_t extra, Op&& op) noexcept {
-        char* const base0 = a.sync();
+    // (`args`: what `op` reads that may lie in the payload.)
+    template <bool DefaultEmplace = false, class Op, class... Args>
+    static XBUFFER_DETAIL_NOINLINE Grow append_slow(proxy_detail::Anchor a, Path path, std::size_t extra, Op&& op,
+                                                    proxy_detail::Rewritten rewritten, std::size_t count,
+                                                    const Args&... args) noexcept {
+        char* const base0 = a.sync_write();
         if (!base0) return {a.version, 0, false};
         T* v = reinterpret_cast<T*>(path.resolve(base0));
         if (!v) {
             a.miss();
             return {a.version, 0, false};
         }
-        const std::size_t bytes = proxy_detail::grow_bytes<E>(v->capacity_) + extra;
-        const proxy_detail::Origin origin(a);
+        const std::size_t bytes = DefaultEmplace
+            ? fixed_detail::growth_bytes(*a.ctl->core, *v, fixed_detail::next_capacity<E>(v->capacity_))
+            : proxy_detail::grow_bytes<E>(v->capacity_) + extra;
+        const Hook hook = hook_at(a, v);
+        // Appended (or one inserted at rewritten.first): elements from the
+        // first written up to the new size, from 0 when it may regrow.
+        const std::size_t first = rewritten.first == proxy_detail::Rewritten::old_size ? std::size_t(v->size_)
+                                                                                         : std::size_t(rewritten.first);
+        hook.save(a, v, first, std::size_t(v->size_) + count, std::size_t(v->size_) + count > v->capacity_);
+        proxy_detail::Origin origin(a);
         const bool ok = a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(path.resolve(base))) op(*w, origin.at(base));
+        }, [&] {
+            return origin.at_maximum(a, [&] {
+                return a.room_at_maximum<T>(path, std::size_t(v->size_) + count, fixed_detail::insert_extra<E>() + extra);
+            }, args...);
         });
+        hook.done(a, path, ok, rewritten);
         const T* w = a.template at<const T>(path);
         return {a.version, w ? w->size_ : char32_t(0), ok};
     }
@@ -16966,9 +21899,17 @@ class XRef<T, Path, proxy_detail::Kind::set> : public proxy_detail::RefBase<T, P
 
 public:
     using value_type = T;
+    using element_ref = XRef<const E, ElemPath>;
+    using iterator = proxy_detail::Iter<T, Path, element_ref>;
     using Base::Base;
     XRef() noexcept = default;
-    XBUFFER_PROXY_NAMES;
+    XBUFFER_PROXY_ASSIGN
+    XBUFFER_PROXY_RANGES
+
+    // Element i in order, read-only: its value decides its place.
+    element_ref entry(std::uint32_t i) const noexcept { return element_ref(Base::a, ElemPath{Base::path, i, 0}); }
+    iterator begin() const noexcept { return iterator(*this, 0); }
+    proxy_detail::IterEnd end() const noexcept { return {}; }
 
     std::uint32_t size() const noexcept {
         const T* s = Base::get_ptr();
@@ -16993,6 +21934,7 @@ public:
             if (fixed_detail::nan_key<E>(value)) [[unlikely]] return refuse_nan();
         T* s = Base::get_ptr();
         if (!s) return missing();
+        if (proxy_detail::hooked(Base::a)) [[unlikely]] return insert_hooked(Base::a.copy(), Base::path.copy(), value);
         if constexpr (plain) {
             if (s->size_ < s->capacity_) [[likely]] return s->insert(E(value)).second;
         }
@@ -17001,13 +21943,15 @@ public:
         bool inserted = false;
         const auto copy = value_copy(value);
         const std::size_t bytes = proxy_detail::insert_bytes(*s, spot) + proxy_detail::deep_bytes(value);
-        const proxy_detail::Origin origin(Base::a);
+        proxy_detail::Origin origin(Base::a);
         (void)Base::a.run_allocating(bytes, [&](char* base) {
             T* w = reinterpret_cast<T*>(Base::path.resolve(base));
-            if (!w) return;
-            if constexpr (plain) inserted = w->insert(copy).second;
-            else if constexpr (std::is_convertible_v<const Arg&, std::string_view>) inserted = w->insert(copy).second;
-            else inserted = w->insert(origin.at(base)(value)).second;
+            if (w) inserted = insert_at(*w, copy, value, origin.at(base));
+        }, [&] {
+            return origin.at_maximum(Base::a, [&] {
+                return Base::a.template room_at_maximum<T>(Base::path, std::size_t(s->size_) + 1u,
+                                                           fixed_detail::insert_extra<E>(value));
+            }, read_from(copy, value));
         });
         return inserted;
     }
@@ -17026,31 +21970,133 @@ public:
             missing();
             return 0;
         }
-        if (!proxy_detail::reserve_at<T>(Base::a, Base::path, std::size_t(now->size_) + values.size())) return 0;
+        const proxy_detail::Shape was = proxy_detail::hooked(Base::a) ? proxy_detail::shape_of(now, Base::a.ctl->base)
+                                                                      : proxy_detail::Shape{};
+        const std::size_t target = std::size_t(now->size_) + values.size();
+        if (proxy_detail::hooked(Base::a)) [[unlikely]]
+            proxy_detail::save_elements(Base::a, now, 0, target, target > now->capacity_);
+        if (!proxy_detail::reserve_at<T>(Base::a, Base::path, target)) {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] proxy_detail::touches_lost(Base::a);
+            return 0;
+        }
         T* s = reinterpret_cast<T*>(Base::path.resolve(Base::a.ctl->base));
         if (!s) [[unlikely]] return 0;
         std::uint32_t inserted = 0;
         for (std::size_t i = 0; i < values.size(); ++i) inserted += s->insert(src[i]).second ? 1u : 0u;
+        if (proxy_detail::hooked(Base::a)) [[unlikely]]
+            proxy_detail::touch_elements<T>(Base::a.copy(), Base::path.copy(), was, proxy_detail::Rewritten::all());
         return inserted;
     }
     std::uint32_t insert(std::initializer_list<E> values) noexcept requires plain {
         return insert(std::span<const E>(values.begin(), values.size()));
     }
+    std::uint32_t insert(std::initializer_list<fixed_detail::listed_t<E>> values) requires (!plain) {
+        return insert(std::span(values.begin(), values.size()));
+    }
+    // Any other range, value by value. The number inserted.
+    template <std::ranges::forward_range R>
+        requires (!std::is_convertible_v<const R&, E> && !std::is_convertible_v<const R&, std::string_view>)
+    std::uint32_t insert(const R& values) {
+        if constexpr (plain && std::is_convertible_v<const R&, std::span<const E>>) {
+            return insert(std::span<const E>(values));
+        } else {
+            const std::uint32_t before = size();
+            (void)Base::batch_range(values, [](T& s, auto& r) { s.insert(std::ranges::begin(r), std::ranges::end(r)); });
+            return size() - before;
+        }
+    }
     template <class Key>
     bool erase(const Key& key) noexcept {
         T* s = Base::get_ptr();
-        return s && s->erase(key) != 0;
+        if (!s) return missing();
+        if (proxy_detail::hooked(Base::a)) [[unlikely]] return erase_hooked(Base::a.copy(), Base::path.copy(), key);
+        return s->erase(key) != 0;
     }
     void clear() noexcept {
-        if (T* s = Base::get_ptr()) s->clear();
+        T* const s = Base::get_ptr();
+        if (!s) return (void)missing();
+        if (proxy_detail::hooked(Base::a)) [[unlikely]] {
+            const proxy_detail::Shape was = proxy_detail::shape_of(s, Base::a.ctl->base);
+            proxy_detail::save_removed(Base::a, s, 0, s->size_);
+            s->clear();
+            proxy_detail::touch_elements<T>(Base::a.copy(), Base::path.copy(), was, proxy_detail::Rewritten::removed(0));
+            return;
+        }
+        s->clear();
     }
 
 private:
+    // The index of `key` (where it is or would go).
+    template <class Key>
+    static std::uint32_t index_of(const T* s, const Key& key) noexcept {
+        if (s->size_ == 0) return 0;
+        const E* items = fixed_detail::resolve_rel32_live<const E>(&s->data_delta, s->data_delta);
+        return fixed_detail::lower_bound_index(items, static_cast<std::uint32_t>(s->size_), key,
+                                               [](const E& value) -> const E& { return value; });
+    }
+    // insert / erase when the buffer keeps a touch log: as above, touched.
+    template <class Arg>
+    static XBUFFER_DETAIL_NOINLINE bool insert_hooked(proxy_detail::Anchor a, Path path, const Arg& value) noexcept {
+        char* const base = a.sync();
+        T* s = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+        if (!s) return false;
+        const auto spot = proxy_detail::spot_of(*s, value, [](const E& item) -> const E& { return item; });
+        if (spot == proxy_detail::Spot::present) return false;
+        const proxy_detail::Shape was = proxy_detail::shape_of(s, base);
+        const std::uint32_t index = index_of(s, value);   // now: `value` may lie in the payload
+        proxy_detail::save_elements(a, s, index, std::size_t(s->size_) + 1u, s->size_ >= s->capacity_);
+        bool inserted = false, ok = true, in_place = false;
+        if constexpr (plain) {
+            if (s->size_ < s->capacity_) {
+                inserted = s->insert(E(value)).second;
+                in_place = true;
+            }
+        }
+        if (!in_place) {
+            const auto copy = value_copy(value);
+            const std::size_t bytes = proxy_detail::insert_bytes(*s, spot) + proxy_detail::deep_bytes(value);
+            proxy_detail::Origin origin(a);
+            ok = a.run_allocating(bytes, [&](char* now) {
+                if (T* w = reinterpret_cast<T*>(path.resolve(now))) inserted = insert_at(*w, copy, value, origin.at(now));
+            }, [&] {
+                return origin.at_maximum(a, [&] {
+                    return a.room_at_maximum<T>(path, std::size_t(s->size_) + 1u, fixed_detail::insert_extra<E>(value));
+                }, read_from(copy, value));
+            });
+        }
+        if (!ok) proxy_detail::touches_lost(a);
+        else if (inserted) proxy_detail::touch_elements<T>(a, path, was, proxy_detail::Rewritten::inserted(index));
+        return inserted;
+    }
+    template <class Key>
+    static XBUFFER_DETAIL_NOINLINE bool erase_hooked(proxy_detail::Anchor a, Path path, const Key& key) noexcept {
+        char* const base = a.sync();
+        T* s = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+        if (!s) return false;
+        const proxy_detail::Shape was = proxy_detail::shape_of(s, base);
+        const std::uint32_t at = index_of(s, key);
+        if (proxy_detail::tx_of(a) && s->contains(key)) proxy_detail::save_removed(a, s, at, std::size_t(at) + 1u);
+        const bool erased = s->erase(key) != 0;
+        if (erased) proxy_detail::touch_elements<T>(a, path, was, proxy_detail::Rewritten::removed(at));
+        return erased;
+    }
     template <class Arg>
     static auto value_copy(const Arg& value) noexcept {
         if constexpr (plain) return E(value);
         else if constexpr (std::is_convertible_v<const Arg&, std::string_view>) return std::string(std::string_view(value));
         else return nullptr;   // read in place
+    }
+    // What insert_at reads: the copy, or `value` in place.
+    template <class Copy, class Arg>
+    static const auto& read_from(const Copy& copy, const Arg& value) noexcept {
+        if constexpr (std::is_null_pointer_v<Copy>) return value;
+        else return copy;
+    }
+    // The insertion with the payload where it is now: the copy, or `value` in place.
+    template <class Copy, class Arg>
+    static bool insert_at(T& s, const Copy& copy, const Arg& value, const proxy_detail::Origin::At& at) {
+        if constexpr (std::is_null_pointer_v<Copy>) return s.insert(at(value)).second;
+        else return s.insert(copy).second;
     }
     XBUFFER_DETAIL_INLINE bool missing() const noexcept {
         Base::a.miss();
@@ -17077,9 +22123,14 @@ class XRef<T, Path, proxy_detail::Kind::map> : public proxy_detail::RefBase<T, P
 public:
     using value_type = T;
     using mapped_ref = XRef<V, ValuePath>;
+    using EntryRef = proxy_detail::EntryRef<T, Path>;
+    using iterator = proxy_detail::Iter<T, Path, EntryRef>;
 
     XRef() noexcept = default;
-    XBUFFER_PROXY_NAMES;
+    XBUFFER_PROXY_ASSIGN
+    XBUFFER_PROXY_RANGES
+    iterator begin() const noexcept { return iterator(*this, 0); }
+    proxy_detail::IterEnd end() const noexcept { return {}; }
     // Makes no access (the cached size is compared before use).
     XRef(const proxy_detail::Anchor& anchor, const Path& p) noexcept : Base(anchor, p) {}
 
@@ -17093,13 +22144,15 @@ public:
         const T* m = Base::get_ptr();
         return m && m->contains(key);
     }
-    // The value of `key`, or an empty proxy.
+    // The value of `key`, or a proxy that names nothing, also when the key
+    // is inserted later: like end(), but a write through it is recorded as
+    // out_of_range.
     template <class Key>
     mapped_ref find(const Key& key) const noexcept {
         const T* m = Base::get_ptr();
-        if (!m) return mapped_ref();
+        if (!m) return value_ref({}, ValuePath::absent);
         auto it = m->find(key);
-        if (it == m->end()) return mapped_ref();
+        if (it == m->end()) return value_ref({}, ValuePath::absent);
         return value_ref(LookupKey(key), static_cast<std::uint32_t>(std::to_address(it) - std::to_address(m->begin())));
     }
     // A copy of the value of `key` in a plain map (`fallback` when absent).
@@ -17119,14 +22172,20 @@ public:
         if constexpr (std::is_floating_point_v<K>)
             if (fixed_detail::nan_key<K>(key)) [[unlikely]] return refuse_nan();
         if constexpr (plain) {
-            bool absent;
-            T* const m = head_.find(Base::a, Base::path, absent);
-            if (!m) [[unlikely]] return absent ? missing() : false;
+            T* const m = head_.find(Base::a, Base::path);
+            if (!m) [[unlikely]] return missing();
             if (m->size_ != csize_) [[unlikely]] csize_ = reload_size(m);
             // Key and value by value: the full case is one out-of-line call
             // (growth is rare) and the caller's values keep no address.
             const K k(key);
             const V value(std::forward<Args>(args)...);
+            if (head_.hooked(Base::a)) [[unlikely]] {
+                const Inserted r = emplace_hooked_plain(head_.anchor(Base::a), Base::path.copy(), k, value);
+                Base::a.version = r.version;
+                head_.forget();
+                csize_ = r.csize;
+                return r.inserted;
+            }
             if (csize_ < m->capacity_) [[likely]] {
                 // Restated, so the inlined insertion sees the size in a
                 // register; the new size is counted, not reloaded (a load
@@ -17136,12 +22195,6 @@ public:
                 csize_ += inserted ? 1u : 0u;
                 return inserted;
             }
-#if !XBUFFER_NO_EXCEPTIONS
-            if (const int inserted = insert_in_place(m, k, value); inserted >= 0) {
-                csize_ = m->size_;
-                return inserted != 0;
-            }
-#endif
             const Inserted r = emplace_slow_plain(head_.anchor(Base::a), Base::path.copy(), k, value);
             Base::a.version = r.version;
             head_.forget();
@@ -17161,6 +22214,12 @@ public:
             if constexpr (plain) {
                 auto it = m->find(key);
                 if (it != m->end()) {
+                    if (proxy_detail::hooked(Base::a)) [[unlikely]] {
+                        proxy_detail::save(Base::a, &it->second, sizeof(V));
+                        it->second = value;
+                        proxy_detail::touch(Base::a, &it->second, sizeof(V));
+                        return false;
+                    }
                     it->second = value;
                     return false;
                 }
@@ -17172,22 +22231,43 @@ public:
         } else {
             T* m = Base::get_ptr();
             if (!m) return missing();
-            const auto spot = proxy_detail::spot_of(*m, key, [](const Entry& entry) -> const K& { return entry.first; });
-            if constexpr (std::is_nothrow_assignable_v<V&, const Value&>) {
+            std::uint32_t at = 0;
+            const auto spot = proxy_detail::spot_of(*m, key, [](const Entry& entry) -> const K& { return entry.first; }, &at);
+            if constexpr (std::is_same_v<V, XString> && fixed_detail::string_view_like<const Value&>) {
                 if (spot == proxy_detail::Spot::present) {
-                    m->find(key)->second = value;
+                    (void)entry(at).value().assign(std::string_view(value));
+                    return false;
+                }
+            } else if constexpr (std::is_nothrow_assignable_v<V&, const Value&>) {
+                if (spot == proxy_detail::Spot::present) {
+                    V& held = (m->begin() + at)->second;
+                    const bool hooked = proxy_detail::hooked(Base::a);
+                    if (hooked) [[unlikely]] proxy_detail::save_value(Base::a, held);
+                    held = value;
+                    if (hooked) [[unlikely]] proxy_detail::touch_value(Base::a, held);
                     return false;
                 }
             }
             const std::size_t bytes = proxy_detail::insert_bytes(*m, spot) +
                                       proxy_detail::deep_bytes(key) + proxy_detail::deep_bytes(value);
             const LookupKey k(key);
-            const proxy_detail::Origin origin(Base::a);
-            (void)Base::a.run_allocating(bytes, [&](char* base) {
+            const bool hooked = proxy_detail::hooked(Base::a);
+            const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(m, Base::a.ctl->base) : proxy_detail::Shape{};
+            const std::uint32_t index = hooked ? index_of(m, k) : 0u;
+            if (hooked) [[unlikely]] save_keyed(Base::a, m, index, spot);
+            proxy_detail::Origin origin(Base::a);
+            const bool ok = Base::a.run_allocating(bytes, [&](char* base) {
                 if (T* w = reinterpret_cast<T*>(Base::path.resolve(base)))
                     inserted = w->insert_or_assign(k, origin.at(base)(value)).second;
+            }, [&] {
+                return origin.at_maximum(Base::a, [&] {
+                    return Base::a.template room_at_maximum<T>(
+                        Base::path, std::size_t(m->size_) + (spot == proxy_detail::Spot::present ? 0u : 1u),
+                        fixed_detail::insert_extra<Entry>(key, value));
+                }, value);
             });
             csize_ = size();
+            if (hooked) [[unlikely]] touch_keyed(Base::a.copy(), Base::path.copy(), was, ok, index, inserted, true);
         }
         return inserted;
     }
@@ -17209,15 +22289,24 @@ public:
             missing();
             return 0;
         }
-        const bool room = proxy_detail::reserve_at<T>(Base::a, Base::path, std::size_t(now->size_) + entries.size());
+        const bool hooked = proxy_detail::hooked(Base::a);
+        const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(now, Base::a.ctl->base) : proxy_detail::Shape{};
+        const std::size_t target = std::size_t(now->size_) + entries.size();
+        if (hooked) [[unlikely]] proxy_detail::save_elements(Base::a, now, 0, target, target > now->capacity_);
+        const bool room = proxy_detail::reserve_at<T>(Base::a, Base::path, target);
         head_.forget();   // reserve_at may have moved the payload
-        if (!room) return 0;
+        if (!room) {
+            if (hooked) [[unlikely]] proxy_detail::touches_lost(Base::a);
+            return 0;
+        }
         T* m = reinterpret_cast<T*>(Base::path.resolve(Base::a.ctl->base));
         if (!m) [[unlikely]] return 0;
         std::uint32_t inserted = 0;
         for (std::size_t i = 0; i < entries.size(); ++i)
             inserted += m->try_emplace(K(src[i].first), V(src[i].second)).second ? 1u : 0u;
         csize_ = m->size_;
+        if (hooked) [[unlikely]]
+            proxy_detail::touch_elements<T>(Base::a.copy(), Base::path.copy(), was, proxy_detail::Rewritten::all());
         return inserted;
     }
     template <class Pair>
@@ -17225,10 +22314,30 @@ public:
         requires plain && requires(const Pair& e) { K(e.first); V(e.second); } {
         return insert(std::span<const Pair>(entries));
     }
+    // insert({key, value}): as by try_emplace.
+    bool insert(const fixed_detail::listed_t<Entry>& entry) { return try_emplace(entry.first, entry.second); }
+    std::uint32_t insert(std::initializer_list<fixed_detail::listed_t<Entry>> entries) {
+        return insert(std::span(entries.begin(), entries.size()));
+    }
+    // Any other range (a std::map), entry by entry. The number inserted.
+    template <std::ranges::forward_range R>
+    std::uint32_t insert(const R& entries) {
+        const std::uint32_t before = size();
+        (void)Base::batch_range(entries, [](T& m, auto& r) { m.insert(std::ranges::begin(r), std::ranges::end(r)); });
+        return size() - before;
+    }
     // Capacity for n entries (one regrow).
     bool reserve(std::uint32_t n) noexcept {
+        const T* now = Base::get_ptr();
+        const bool hooked = now && proxy_detail::hooked(Base::a);
+        const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(now, Base::a.ctl->base) : proxy_detail::Shape{};
+        if (hooked && n > now->capacity_) [[unlikely]] proxy_detail::save_elements(Base::a, now, 0, now->size_, true);
         const bool room = proxy_detail::reserve_at<T>(Base::a, Base::path, n);
         head_.forget();
+        if (hooked) [[unlikely]] {
+            if (room) proxy_detail::touch_elements<T>(Base::a.copy(), Base::path.copy(), was, proxy_detail::Rewritten::none());
+            else proxy_detail::touches_lost(Base::a);
+        }
         return room;
     }
 
@@ -17237,37 +22346,38 @@ public:
     mapped_ref operator[](const Key& key) noexcept {
         // Copied first: the key may be part of this map, whose entries move.
         LookupKey k(key);
-        (void)try_emplace(k);
-        const T* m = Base::get_ptr();
-        if (!m) return mapped_ref();
-        auto it = m->find(k);
-        if (it == m->end()) return mapped_ref();
-        const auto index = static_cast<std::uint32_t>(std::to_address(it) - std::to_address(m->begin()));
-        return value_ref(std::move(k), index);
+        // The entry is, or goes, where the key is found to belong.
+        const T* const m = Base::get_ptr();
+        const std::uint32_t at = m ? index_of(m, k) : 0u;
+        if (!m || at == m->size_ || !(m->data()[at].first == k)) (void)try_emplace(k);
+        return value_ref(std::move(k), at);
     }
     template <class Key>
     bool erase(const Key& key) noexcept {
         T* m = Base::get_ptr();
-        if (!m) return false;
+        if (!m) return missing();
+        if (proxy_detail::hooked(Base::a)) [[unlikely]] {
+            const bool erased = erase_hooked(Base::a.copy(), Base::path.copy(), key);
+            csize_ = size();
+            return erased;
+        }
         const bool erased = m->erase(key) != 0;
         csize_ = m->size_;
         return erased;
     }
     void clear() noexcept {
-        if (T* m = Base::get_ptr()) {
-            m->clear();
-            csize_ = 0;
-        }
+        T* const m = Base::get_ptr();
+        if (!m) return (void)missing();
+        const bool hooked = proxy_detail::hooked(Base::a);
+        const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(m, Base::a.ctl->base) : proxy_detail::Shape{};
+        if (hooked) [[unlikely]] proxy_detail::save_removed(Base::a, m, 0, m->size_);
+        m->clear();
+        csize_ = 0;
+        if (hooked) [[unlikely]]
+            proxy_detail::touch_elements<T>(Base::a.copy(), Base::path.copy(), was, proxy_detail::Rewritten::removed(0));
     }
 
     // Entry i in key order: key() and value() proxies.
-    struct EntryRef {
-        XRef<Entry, proxy_detail::IndexPath<Path, T>> entry;
-        auto key() const noexcept { return entry.template member_at<K>(offsetof_first()); }
-        auto value() const noexcept { return entry.template member_at<V>(offsetof_second()); }
-        static std::uint32_t offsetof_first() noexcept { return proxy_detail::member_offset(&Entry::first); }
-        static std::uint32_t offsetof_second() noexcept { return proxy_detail::member_offset(&Entry::second); }
-    };
     EntryRef entry(std::uint32_t i) const noexcept {
         return EntryRef{XRef<Entry, proxy_detail::IndexPath<Path, T>>(Base::a, {Base::path, i, 0})};
     }
@@ -17285,6 +22395,44 @@ private:
         Base::a.miss();
         return false;
     }
+    // The index of `key` (where it is or would go).
+    template <class Key>
+    static std::uint32_t index_of(const T* m, const Key& key) noexcept {
+        if (m->size_ == 0) return 0;
+        const Entry* items = fixed_detail::resolve_rel32_live<const Entry>(&m->data_delta, m->data_delta);
+        return fixed_detail::lower_bound_index(items, static_cast<std::uint32_t>(m->size_), key,
+                                               [](const Entry& item) -> const K& { return item.first; });
+    }
+    // Before a hooked insertion or assignment of the key at `index`, inside a
+    // transaction. Assigned: the entry and its blocks (it is built again, the
+    // key too); inserted: the entries from the key's place.
+    static XBUFFER_DETAIL_NOINLINE void save_keyed(const proxy_detail::Anchor& a, const T* m, std::uint32_t index,
+                                                   proxy_detail::Spot spot) noexcept {
+        if (spot == proxy_detail::Spot::present)
+            proxy_detail::save_value(a, fixed_detail::resolve_rel32_live<const Entry>(&m->data_delta, m->data_delta)[index]);
+        else proxy_detail::save_elements(a, m, index, std::size_t(m->size_) + 1u, m->size_ >= m->capacity_);
+    }
+    // After a hooked insertion or assignment of the key at `index` (taken
+    // before it: the key may lie in the payload): the entries it rewrote (or,
+    // when it failed, a touch log that no longer knows).
+    static void touch_keyed(proxy_detail::Anchor a, Path path, const proxy_detail::Shape& was, bool ok, std::uint32_t index,
+                            bool inserted, bool assigned) noexcept {
+        if (!ok) return proxy_detail::touches_lost(a);
+        if (!inserted && !assigned) return;
+        proxy_detail::touch_elements<T>(a, path, was, inserted ? proxy_detail::Rewritten::inserted(index)
+                                                               : proxy_detail::Rewritten::assigned(index));
+    }
+    template <class Key>
+    static XBUFFER_DETAIL_NOINLINE bool erase_hooked(proxy_detail::Anchor a, Path path, const Key& key) noexcept {
+        T* const m = a.template at<T>(path);
+        if (!m) return false;
+        const proxy_detail::Shape was = proxy_detail::shape_of(m, a.ctl->base);
+        const std::uint32_t at = index_of(m, key);
+        if (proxy_detail::tx_of(a) && m->contains(key)) proxy_detail::save_removed(a, m, at, std::size_t(at) + 1u);
+        const bool erased = m->erase(key) != 0;
+        if (erased) proxy_detail::touch_elements<T>(a, path, was, proxy_detail::Rewritten::removed(at));
+        return erased;
+    }
     // A NaN key (floating-point keys): invalid_argument, nothing inserted.
     XBUFFER_DETAIL_NOINLINE bool refuse_nan() noexcept {
         if (Base::a.sync()) Base::a.fail(XErrc::invalid_argument);
@@ -17295,24 +22443,26 @@ private:
         char32_t csize;
         bool inserted;
     };
-#if !XBUFFER_NO_EXCEPTIONS
-    // Insertion past the capacity inside the current reservation: 1 inserted,
-    // 0 present, -1 threw (nothing changed).
-    static XBUFFER_DETAIL_NOINLINE int insert_in_place(T* m, K key, V value) noexcept requires plain {
-        try {
-            return m->try_emplace(key, value).second ? 1 : 0;
-        } catch (...) {
-            return -1;
-        }
+    // try_emplace of a plain map when the buffer keeps a touch log.
+    static XBUFFER_DETAIL_NOINLINE Inserted emplace_hooked_plain(proxy_detail::Anchor a, Path path, K key, V value) noexcept {
+        T* const m = a.template at<T>(path);
+        if (!m) return {a.version, 0, false};
+        if (m->size_ >= m->capacity_) return emplace_slow(a, path, key, value);  // hooked there
+        if (m->contains(key)) return {a.version, m->size_, false};
+        const proxy_detail::Shape was = proxy_detail::shape_of(m, a.ctl->base);
+        const std::uint32_t index = index_of(m, key);
+        proxy_detail::save_elements(a, m, index, std::size_t(m->size_) + 1u, false);
+        const bool inserted = m->try_emplace(key, value).second;
+        touch_keyed(a, path, was, true, index, inserted, false);
+        return {a.version, m->size_, inserted};
     }
-#endif
     static XBUFFER_DETAIL_NOINLINE Inserted emplace_slow_plain(proxy_detail::Anchor a, Path path, K key, V value) noexcept {
         return emplace_slow(a, path, key, value);
     }
     template <class Key, class... Args>
     static XBUFFER_DETAIL_NOINLINE Inserted emplace_slow(proxy_detail::Anchor a, Path path, const Key& key,
                                                          Args&&... args) noexcept {
-        char* const base0 = a.sync();
+        char* const base0 = a.sync_write();
         if (!base0) return {a.version, 0, false};
         T* m = reinterpret_cast<T*>(path.resolve(base0));
         if (!m) {
@@ -17323,9 +22473,14 @@ private:
         if (spot == proxy_detail::Spot::present) return {a.version, m->size_, false};
         const std::size_t bytes = proxy_detail::insert_bytes(*m, spot) + proxy_detail::deep_bytes(key) +
                                   (std::size_t(0) + ... + proxy_detail::deep_bytes(args));
+        const bool hooked = proxy_detail::hooked(a);
+        const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(m, base0) : proxy_detail::Shape{};
+        const std::uint32_t index = hooked ? index_of(m, key) : 0u;
+        if (hooked) [[unlikely]]
+            proxy_detail::save_elements(a, m, index, std::size_t(m->size_) + 1u, m->size_ >= m->capacity_);
         bool inserted = false;
-        const proxy_detail::Origin origin(a);
-        (void)a.run_allocating(bytes, [&](char* base) {
+        proxy_detail::Origin origin(a);
+        const bool ok = a.run_allocating(bytes, [&](char* base) {
             T* w = reinterpret_cast<T*>(path.resolve(base));
             if (!w) return;
             if constexpr (plain) {
@@ -17334,23 +22489,38 @@ private:
                 const auto at = origin.at(base);
                 inserted = w->try_emplace(at(key), at(std::forward<Args>(args))...).second;
             }
+        }, [&] {
+            return origin.at_maximum(a, [&] {
+                return a.room_at_maximum<T>(path, std::size_t(m->size_) + 1u, fixed_detail::insert_extra<Entry>(key, args...));
+            }, key, args...);
         });
+        if (hooked) [[unlikely]] touch_keyed(a, path, was, ok, index, inserted, false);
         const T* w = a.template at<const T>(path);
         return {a.version, w ? w->size_ : char32_t(0), inserted};
     }
 };
 
-#undef XBUFFER_PROXY_NAMES
+#undef XBUFFER_PROXY_RANGES
+#undef XBUFFER_PROXY_ASSIGN
+#undef XBUFFER_PROXY_REBIND
 
 } // namespace xbuffer
+
+template <class T, class Path>
+struct std::tuple_size<xbuffer::proxy_detail::EntryRef<T, Path>> : std::integral_constant<std::size_t, 2> {};
+template <std::size_t I, class T, class Path>
+struct std::tuple_element<I, xbuffer::proxy_detail::EntryRef<T, Path>> {
+    using type = decltype(std::declval<const xbuffer::proxy_detail::EntryRef<T, Path>&>().template get<I>());
+};
 
 #endif
 // ---- end xbuffer_proxy.hpp ----
 
 namespace xbuffer {
     // The bytes of a wire or delta as the load, reload and apply entries take
-    // them: a std::string, a std::string_view or anything that converts to
-    // std::span<const std::byte>. A view: the bytes must outlive the call.
+    // them: a std::string, a std::string_view, anything that converts to
+    // std::span<const std::byte>, any other run of bytes, {pointer, size} or
+    // {first, last}. A view: the bytes must outlive the call.
     class XByteView {
     public:
         template <typename S>
@@ -17362,7 +22532,23 @@ namespace xbuffer {
                       !std::is_convertible_v<const R&, std::string_view>)
         XByteView(const R& bytes) noexcept : bytes_(bytes) {}
 
-        operator std::span<const std::byte>() const noexcept { return bytes_; }
+        // Any other run of bytes: std::vector<char>, std::span<const std::uint8_t>.
+        template <typename R>
+            requires (!std::is_convertible_v<const R&, std::string_view> &&
+                      !std::is_convertible_v<const R&, std::span<const std::byte>> &&
+                      std::ranges::contiguous_range<const R> && sizeof(std::ranges::range_value_t<const R>) == 1)
+        XByteView(const R& bytes) noexcept
+            : bytes_(std::as_bytes(std::span(std::ranges::data(bytes), std::ranges::size(bytes)))) {}
+
+        template <typename B>
+            requires (sizeof(B) == 1)
+        XByteView(const B* data, std::size_t size) noexcept : bytes_(std::as_bytes(std::span(data, size))) {}
+        template <typename B>
+            requires (sizeof(B) == 1)
+        XByteView(const B* first, const B* last) noexcept : bytes_(std::as_bytes(std::span(first, last))) {}
+
+        // By its parts: GCC 16 keeps a span copied whole on the stack.
+        operator std::span<const std::byte>() const noexcept { return {bytes_.data(), bytes_.size()}; }
 
     private:
         static std::span<const std::byte> bytes_of(std::string_view text) noexcept {
@@ -17419,23 +22605,23 @@ namespace xbuffer {
         XUntypedBuffer(const char* data, std::size_t size)
             : XBufferCore(data, size)
         {
-            typed_root_access_allowed_ = false;
+            flags_.typed_root_access_allowed = false;
         }
 
         XUntypedBuffer(const char* data, std::size_t size, std::size_t max_reserved)
             : XBufferCore(data, size, max_reserved)
         {
-            typed_root_access_allowed_ = false;
+            flags_.typed_root_access_allowed = false;
         }
 
         XUntypedBuffer(const char* data, std::size_t size, MaximumCapacity cap)
             : XBufferCore(data, size, cap) {
-            typed_root_access_allowed_ = false;
+            flags_.typed_root_access_allowed = false;
         }
 
         XUntypedBuffer(WirePayload wire, std::size_t size, MaximumCapacity cap)
             : XBufferCore(wire, size, cap) {
-            typed_root_access_allowed_ = false;
+            flags_.typed_root_access_allowed = false;
         }
 
         /// Legacy minimum reservation hint. Use maximum_capacity() for a hard limit.
@@ -17510,9 +22696,8 @@ namespace xbuffer {
             if constexpr (sizeof(StorageT) > MAX_PAYLOAD)
                 XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, detail::payload_limit_message);
             const size_type root_block = arena_header::block_size(static_cast<std::uint32_t>(sizeof(StorageT)));
-            const XErrc room = (this->growth_policy() == XGrowPolicy::Relocating)
-                ? this->make_room(root_block)
-                : this->reserve_in_place(root_block);
+            const XErrc room = this->growth_policy() == XGrowPolicy::Explicit ? this->reserve_in_place(root_block)
+                                                                              : this->make_room(root_block);
             if (room != XErrc::ok) XBUFFER_VFAIL(XBadAlloc, room, detail::arena_failure_message);
 #if XBUFFER_NO_EXCEPTIONS
             const XErrc err = detail::run_fail_soft([&] { (void)detail::construct_root<T>(*this); });
@@ -17523,7 +22708,7 @@ namespace xbuffer {
 #else
             (void)detail::construct_root<T>(*this);
 #endif
-            typed_root_access_allowed_ = true;
+            flags_.typed_root_access_allowed = true;
             this->template bind_root<T>();
             if constexpr (has_schema_name_v<T>) write_fingerprint<T>();
             return detail::vok();
@@ -17540,8 +22725,13 @@ namespace xbuffer {
                 XBUFFER_THROW(XException(XErrc::invalid_state, "make<T>(): root object already exists. "
                     "Call root<T>() to access the existing object."));
             }
+            // A root the smallest slot may not hold: the slot of a small
+            // initial size moves to one that does.
+            constexpr size_type root_block = arena_header::block_size(sizeof(detail::root_storage_t<T>));
+            if constexpr (root_at + root_block > detail::SlotGeometry::payload_bytes(0))
+                if (this->growth_policy() != XGrowPolicy::Explicit) (void)this->make_room(root_block);
             auto* result = detail::construct_root<T>(*this);
-            typed_root_access_allowed_ = true;
+            flags_.typed_root_access_allowed = true;
             this->template bind_root<T>();
             if constexpr (has_schema_name_v<T>) write_fingerprint<T>();
             return result;
@@ -17583,26 +22773,25 @@ namespace xbuffer {
         template<typename T>
         T* find_verified_root_ptr() noexcept {
             if (this->template root_is<T>()) [[likely]] return detail::image_root<std::remove_cv_t<T>>(*this);
-            if (!typed_root_access_allowed_) return nullptr;
+            if (!flags_.typed_root_access_allowed) return nullptr;
             if (this->root_named() && !matches_schema<T>()) return nullptr;
             return detail::find_root<T>(*this);
         }
 
-        // The root for a pin scope, after the entry move and room for
-        // `expected_growth`. A payload that may move moves now, as it cannot
-        // inside the scope; one that does not (or an open scope) grows in
-        // place up to the limit, as an Explicit buffer does not grow inside
-        // the scope. Room that cannot be made is left to the operation
-        // inside.
+        // The root for a pin scope, after room for `expected_growth`. A
+        // relocating reservation more than half full moves now, as it cannot
+        // inside the scope; other storage grows in place up to its limit, as
+        // an Explicit buffer does not grow inside the scope. Room that cannot
+        // be made is left to the operation inside.
         template<typename T>
         T* pin_root(size_type expected_growth) {
             size_type want = expected_growth;
-            if (!pinned() && !address_stable()) {
+            if (!pinned() && moves_at_edit()) {
                 const size_type used = arena() ? static_cast<size_type>(arena()->used_end) : 0;
                 const size_type limit = reservation_limit();
                 if (used > limit / 2) want = std::max(want, limit - used + 1u);
             }
-            if (want != 0) (void)make_room(want);
+            if (want != 0) (void)this->make_scope_room(want);
             T* root_ptr = find_verified_root_ptr<T>();
             if (!root_ptr) record_error(XErrc::no_root);
             return root_ptr;
@@ -17613,18 +22802,32 @@ namespace xbuffer {
         // T, reset<T>(), a clone of such a buffer) it is at root_at, read
         // with one compare. Anything else takes the checked path.
         template<typename T>
-        T& root() {
-            if (this->template root_is<T>()) [[likely]] return *detail::image_root<std::remove_cv_t<T>>(*this);
-            return root_checked<T>();
-        }
+        T& root() { return root_as<T, false>(); }
+
+        template<typename T>
+        const T& root() const { return const_cast<XUntypedBuffer*>(this)->template root<T>(); }  // it writes nothing
 
     private:
+        // `Typed`: for XBuffer<T>, whose buffer without content says so in
+        // the terms of that interface.
+        template<typename T, bool Typed>
+        XBUFFER_DETAIL_INLINE T& root_as() {
+            if (this->template root_is<T>()) [[likely]] return *detail::image_root<std::remove_cv_t<T>>(*this);
+            return root_checked<T, Typed>();
+        }
+        XBUFFER_DETAIL_COLD void require_content() const {
+            const auto* sm = this->arena();
+            if (!sm || sm->used_end <= root_at)
+                XBUFFER_THROW(XException(XErrc::no_root, detail::failure_advice(XErrc::no_root)));
+        }
+
         // root<T>()'s checked path, out of line so the inlined compare
         // stays a compare and a load: a root read through another type
         // (same fingerprint, or any type when the root type has no schema
         // name), or a failure.
-        template<typename T>
+        template<typename T, bool Typed>
         XBUFFER_DETAIL_NOINLINE T& root_checked() {
+            if constexpr (Typed) require_content();
             require_typed_root_access(
                 "root<T>(): typed root access requires local construction or load_verified<T>()");
             require_schema_match<T>("root<T>(): schema mismatch for requested root type");
@@ -17640,26 +22843,161 @@ namespace xbuffer {
         // ---- proxies and pin scopes (xbuffer_proxy.hpp)
 
         // A proxy of the root: valid across moves of the payload (and of this
-        // XUntypedBuffer object); fail-soft. An empty proxy when the buffer has no
-        // root of type T.
+        // XUntypedBuffer object); fail-soft. When the buffer has no root of type
+        // T the proxy names nothing, and a write through it records no_root.
         template<typename T>
         XRef<T> ref() noexcept {
-            T* root_ptr = find_verified_root_ptr<T>();
-            auto* ctl = root_ptr ? control() : nullptr;
-            if (!ctl) return XRef<T>();
-            return XRef<T>(proxy_detail::Anchor(ctl),
-                           proxy_detail::RootPath{static_cast<std::uint32_t>(
-                               reinterpret_cast<char*>(root_ptr) - data())});
+            const proxy_detail::RootPath path{root_at};
+            if (this->template root_is<T>()) [[likely]]
+                if (auto* const ctl = control()) [[likely]] return XRef<T>(proxy_detail::Anchor(ctl), path);
+            return XRef<T>(anchor_checked<T>(), path);
         }
 
+    private:
+        // ref<T>()'s checked path, out of line as root_checked().
+        template<typename T>
+        XBUFFER_DETAIL_NOINLINE proxy_detail::Anchor anchor_checked() noexcept {
+            auto* const ctl = control();
+            if (!ctl) return proxy_detail::Anchor();
+            return find_verified_root_ptr<T>() ? proxy_detail::Anchor(ctl) : proxy_detail::Anchor::no_root(ctl);
+        }
+
+    public:
+        // Proxy transaction: f(XRef<T> root) runs once, and either all of
+        // its writes through proxies of this buffer stay or none do. Each
+        // 64-byte block a write reaches is saved before its first write
+        // (one copy per block; the allocator's blocks too), so a rollback
+        // puts the image back as it was, holes included. A touch log gets
+        // the blocks written (delta streams send them), not each write.
+        //
+        // f returns void or bool. ok: f returned (true) and no operation
+        // inside failed; the writes stay. Rolled back, with nothing kept:
+        // f returned false (aborted); an operation inside failed (its
+        // code, as error() would give it; the recorded failure is cleared);
+        // f threw (rethrown after the rollback). Refused before f, nothing
+        // changed: a recorded failure (its code), no root of T (no_root), a
+        // pin scope open (borrowed), a replica that follows deltas, or a
+        // transaction already open on this buffer (invalid_state; the open
+        // one rolls back), no host memory for the undo log
+        // (host_allocation_failed).
+        //
+        // Inside f: edit, build and relayout of this buffer are refused
+        // with invalid_state (rolls back), and so is a delta of it (send
+        // after transact returns). A reset, reload or clone_into of it, or
+        // a move or swap of this buffer object, ends the transaction with
+        // its writes kept: invalid_state. Plain references from proxies
+        // write without saving: write through proxies only. Storage may
+        // grow or move inside f as with any proxy write, and a relayout at
+        // the maximum works (the rollback restores the image before it). The
+        // commit of a transaction that grew may lay the content out again
+        // (XBufferCore::layout_pays).
+        // Each thread keeps one undo log between transactions (released
+        // past 64 MiB); a transaction on another buffer inside f uses one
+        // of its own. It is not atomic together with this one.
+        template<typename T, typename F>
+        [[nodiscard]] XBUFFER_DETAIL_INLINE XStatus transact(F&& f) {
+            using R = std::invoke_result_t<F&, XRef<T>&>;
+            static_assert(std::is_void_v<R> || std::is_same_v<R, bool>,
+                          "transact(f): f must return void or bool (false rolls back)");
+            XBUFFER_DETAIL_THREAD_HOLD(*this, "transact()");
+            XBUFFER_DETAIL_CHANGE(*this, "transact()");
+            detail::TxLog* log = nullptr;
+            XRef<T> root;
+            if (XStatus refused = tx_enter<T>(log, root); !refused) [[unlikely]] return refused;
+#if XBUFFER_NO_EXCEPTIONS
+            bool keep = true;
+            if constexpr (std::is_void_v<R>) f(root);
+            else keep = f(root);
+            return tx_leave(*log, keep);
+#else
+            bool keep = true;
+            try {
+                if constexpr (std::is_void_v<R>) f(root);
+                else keep = f(root);
+            } catch (...) {
+                tx_unwind(*log);
+                throw;
+            }
+            return tx_leave(*log, keep);
+#endif
+        }
+
+    private:
+        // transact's start: the checks, the root's proxy, the undo log.
+        template<typename T>
+        XBUFFER_DETAIL_NOINLINE XStatus tx_enter(detail::TxLog*& log, XRef<T>& root) {
+            if (!this->ok()) [[unlikely]]
+                return detail::failure(this->error(), "transact(): the buffer has a recorded failure (see clear_error())");
+            if (this->tx_log()) {
+                this->record_error(XErrc::invalid_state);
+                return detail::failure(XErrc::invalid_state, "transact(): a transaction is open on this buffer (it rolls back)");
+            }
+            if (this->pinned())
+                return detail::failure(XErrc::borrowed, "transact(): a pin scope (edit, read, build) is open");
+            if (this->follows_delta())
+                return detail::failure(XErrc::invalid_state, "transact(): a replica follows deltas; write on the sender");
+            root.rebind(ref<T>());
+            if (!root) return detail::failure(XErrc::no_root, "transact(): no verified root object of type T");
+            log = detail::tx_thread_log();
+            if (!log || log->owner) {
+                log = new (std::nothrow) detail::TxLog;
+                if (!log) return detail::failure(XErrc::host_allocation_failed, "transact(): no memory for the undo log");
+                log->heap = true;
+            }
+            if (this->tx_begin(*log) != XErrc::ok) {
+                tx_free(log);
+                return detail::failure(XErrc::host_allocation_failed, "transact(): no memory for the undo log");
+            }
+            return {};
+        }
+        // transact's end after f returned: commit, or roll back.
+        XBUFFER_DETAIL_NOINLINE XStatus tx_leave(detail::TxLog& log, bool keep) {
+            XBUFFER_DETAIL_SCOPE_END(*this, "a transact()");
+            if (this->tx_log() != &log) {
+                tx_free(&log);
+                return detail::failure(XErrc::invalid_state,
+                                       "transact(): the content was replaced or moved inside f; its writes stay");
+            }
+            if (const XErrc failed = this->error(); failed != XErrc::ok) [[unlikely]] {
+                XError result = detail::failure(failed, "transact(): an operation inside f failed; rolled back: ",
+                                                this->error_message());
+                this->tx_rollback();
+                tx_free(&log);
+                return result;
+            }
+            if (!keep) {
+                this->tx_rollback();
+                tx_free(&log);
+                return detail::failure(XErrc::aborted, "transact(): f returned false; rolled back");
+            }
+            this->tx_commit();
+            tx_free(&log);
+            return {};
+        }
+        // f threw: roll back (when the transaction is still this buffer's).
+        XBUFFER_DETAIL_COLD void tx_unwind(detail::TxLog& log) noexcept {
+            XBUFFER_DETAIL_SCOPE_END(*this, "a transact()");
+            if (this->tx_log() == &log) this->tx_rollback();
+            tx_free(&log);
+        }
+        static void tx_free(detail::TxLog* log) noexcept {
+            if (log && log->heap) delete log;
+        }
+
+    public:
+
         // Pin scope: f(T& root) with plain references at plain speed. The
-        // payload does not move while it runs (an operation that would need to
-        // fails with `borrowed`; an Explicit buffer, which does not grow inside
-        // it, with `out_of_storage`), and retired blocks are reused only after
-        // it. On entry the buffer makes room for `expected_growth` bytes on
-        // every kind of storage, and a buffer that may move (a movable slot,
-        // Relocating) moves first when more than half of its reservation is
-        // used. False when an operation inside failed (the first failure is
+        // payload grows while it runs and no byte of it moves; the scope's end
+        // may move it (a movable slot that was too small). A relocating
+        // reservation cannot go past its end inside a scope (`borrowed`), so it
+        // moves at the entry when more than half of it is used. The end of a
+        // scope refused with `borrowed` moves the buffer to storage with the
+        // room it asked for: the same scope works when it is run again. An
+        // Explicit buffer does not grow inside a scope (`out_of_storage`). On
+        // entry the buffer makes room for `expected_growth` bytes, on every kind of
+        // storage. That, and the end of a scope that grew, lays the content out
+        // again when half of the used bytes are free (XBufferCore::layout_pays:
+        // plain references from before dangle). False when an operation inside failed (the first failure is
         // error()); that operation has no effect, and with exceptions the rest
         // of f is skipped. f may not return a pointer, reference, string_view or
         // span.
@@ -17683,7 +23021,8 @@ namespace xbuffer {
             }
 #if XBUFFER_NO_EXCEPTIONS
             PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
-            record_error(detail::run_fail_soft([&] { f(*entry.root); }));
+            detail::run_fail_soft([&] { f(*entry.root); },
+                                  [&](XErrc code, const char* text) { record_error(code, text); });
             XBUFFER_DETAIL_SCOPE_END(*this, "an edit() scope");
             return scope.close();
 #else
@@ -17705,7 +23044,7 @@ namespace xbuffer {
             try {
                 throw;
             } catch (const XException& e) {
-                record_error(e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code());
+                record_error(e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code(), e.what());
             } catch (const std::bad_alloc&) {
                 record_error(XErrc::host_allocation_failed);
             } catch (...) {
@@ -17730,6 +23069,7 @@ namespace xbuffer {
         template<typename T>
         XBUFFER_DETAIL_NOINLINE ScopeEntry<T> edit_enter(size_type expected_growth) {
             if (!ok()) return {nullptr, nullptr};
+            if (this->tx_log()) [[unlikely]] return refuse_in_transaction<T>();
             T* root_ptr = pin_root<T>(expected_growth);
             if (!root_ptr) return {nullptr, nullptr};
             detail::XCtl* const ctl = pin_enter();
@@ -17768,7 +23108,8 @@ namespace xbuffer {
                 if (!entry.root) return build_again<T>(f);
             }
             PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
-            record_error(detail::run_fail_soft([&] { f(*entry.root); }));
+            detail::run_fail_soft([&] { f(*entry.root); },
+                                  [&](XErrc code, const char* text) { record_error(code, text); });
             XBUFFER_DETAIL_SCOPE_END(*this, "a build() scope");
             if (scope.close()) [[likely]] return true;
             return build_again<T>(f);
@@ -17785,6 +23126,7 @@ namespace xbuffer {
         // nothing entered.
         template<typename T>
         XBUFFER_DETAIL_NOINLINE ScopeEntry<T> build_enter(size_type expected_growth) {
+            if (this->tx_log()) [[unlikely]] return refuse_in_transaction<T>();
             T* fresh = &reset_cold<T>();
             if (expected_growth == 0 && this->pin_bare_free()) {
                 this->pin_open_bare();
@@ -17792,32 +23134,44 @@ namespace xbuffer {
             }
             return edit_enter<T>(expected_growth);
         }
+        // edit or build inside a transaction (plain references write
+        // without saving): refused, and the transaction rolls back.
+        template<typename T>
+        XBUFFER_DETAIL_COLD ScopeEntry<T> refuse_in_transaction() noexcept {
+            this->record_error(XErrc::invalid_state);
+            return {nullptr, nullptr};
+        }
         // A failure a larger reservation can cure: the scope could not move
-        // the payload, and the buffer can still grow.
-        bool build_outgrew() const noexcept {
+        // the payload, and its close did (`moved`) or the buffer can still
+        // grow.
+        bool build_outgrew(bool moved) const noexcept {
             const XErrc e = error();
-            if (e != XErrc::out_of_storage && e != XErrc::borrowed) return false;
-            return !this->pinned() && !this->address_stable() && reservation_limit() < maximum_capacity();
+            if ((e != XErrc::out_of_storage && e != XErrc::borrowed) || this->pinned()) return false;
+            return moved || (!this->address_stable() && reservation_limit() < maximum_capacity());
         }
         // build's later attempts (at most 16) while a larger reservation can
-        // cure the failure: a reservation of at least twice the size
-        // reached, then build's entry and f again (its one other copy).
+        // cure the failure: the one the scope's close moved to, else one of
+        // at least twice the size reached, then build's entry and f again
+        // (its one other copy).
         template<typename T, typename F>
         XBUFFER_DETAIL_NOINLINE bool build_again(F& f) {
-            for (int attempt = 0; attempt < 16 && build_outgrew(); ++attempt) {
+            for (int attempt = 0; attempt < 16; ++attempt) {
+                const bool moved = this->take_refused_room();
+                if (!build_outgrew(moved)) return false;
                 const size_type limit = reservation_limit();
                 const size_type reached = arena() ? static_cast<size_type>(arena()->used_end) : 0;
                 (void)reset_cold<T>();
                 const size_type target = std::min<size_type>(std::max(limit, reached) * 2u, maximum_capacity());
                 const size_type used = arena() ? static_cast<size_type>(arena()->used_end) : 0;
-                if (target <= used || make_room(target - used) != XErrc::ok || reservation_limit() <= limit) {
+                if (!moved && (target <= used || make_room(target - used) != XErrc::ok || reservation_limit() <= limit)) {
                     record_error(XErrc::out_of_storage);
                     return false;
                 }
                 const ScopeEntry<T> entry = build_enter<T>(0);
                 if (!entry.root) continue;
                 PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
-                record_error(detail::run_fail_soft([&] { f(*entry.root); }));
+                detail::run_fail_soft([&] { f(*entry.root); },
+                                      [&](XErrc code, const char* text) { record_error(code, text); });
                 XBUFFER_DETAIL_SCOPE_END(*this, "a build() scope");
                 if (scope.close()) return true;
             }
@@ -17829,12 +23183,22 @@ namespace xbuffer {
         // Read-only pin scope: returns f(const T& root). The result may not
         // be (or hold) a pointer, reference, string_view or span.
         template<typename T, typename F>
-        decltype(auto) read(F&& f) {
+        decltype(auto) read(F&& f) { return read_as<T, false>(std::forward<F>(f)); }
+
+        // read(f) through a const buffer: it writes nothing in the buffer, so
+        // several threads may read one at the same time while none changes it.
+        // Not a pin scope, so f must not change the buffer another way either.
+        template<typename T, typename F>
+        auto read(F&& f) const { return read_as<T, false>(std::forward<F>(f)); }
+
+    private:
+        template<typename T, bool Typed, typename F>
+        decltype(auto) read_as(F&& f) {
             using R = std::invoke_result_t<F&, const T&>;
             static_assert(!proxy_detail::escapes<std::remove_cv_t<R>>::value && !std::is_reference_v<R>,
                 "read(f): f may not return a pointer, reference, string_view or span "
                 "(it would point into the payload after the scope)");
-            const T& root_ref = root<T>();
+            const T& root_ref = root_as<T, Typed>();
             const bool bare = this->pin_bare_free();
             detail::XCtl* entered = nullptr;
             if (bare) [[likely]] this->pin_open_bare();
@@ -17847,7 +23211,16 @@ namespace xbuffer {
             }
         }
 
-    private:
+        template<typename T, bool Typed, typename F>
+        auto read_as(F&& f) const {
+            using R = std::invoke_result_t<F&, const T&>;
+            static_assert(!proxy_detail::escapes<std::remove_cv_t<R>>::value && !std::is_reference_v<R>,
+                "read(f): f may not return a pointer, reference, string_view or span "
+                "(it would point into the payload after the read)");
+            XBUFFER_DETAIL_READ_HOLD(*this);
+            return static_cast<R>(f(const_cast<XUntypedBuffer*>(this)->template root_as<T, Typed>()));  // also for void
+        }
+
         // read's scope on a lineage with a block, or nested in another
         // scope: counted on the block (null: not entered).
         XBUFFER_DETAIL_NOINLINE detail::XCtl* read_enter() noexcept {
@@ -17857,9 +23230,9 @@ namespace xbuffer {
     public:
 
         template<typename T>
-        bool has_root() {
+        bool has_root() const {
             if (this->root_named() && !matches_schema<T>()) return false;
-            return detail::find_root<T>(*this) != nullptr;
+            return detail::find_root<T>(const_cast<XUntypedBuffer&>(*this)) != nullptr;  // it writes nothing
         }
 
         template<typename T>
@@ -17882,17 +23255,23 @@ namespace xbuffer {
         }
 
         std::span<const std::byte> bytes() const noexcept {
-            auto* base = reinterpret_cast<const std::byte*>(this->get_address());
-            return std::span<const std::byte>(base, this->get_size());
+            const auto image = this->image_bytes();
+            return std::span<const std::byte>(reinterpret_cast<const std::byte*>(image.data()), image.size());
         }
 
         // Serialize with normalized transport semantics: preserve the live object graph,
         // but compact away spare tail capacity before emitting bytes.
+        // Inside a transaction the length stays (a rollback writes the old
+        // image into it): the image is the used bytes all the same.
         std::string save() {
             this->refuse_pinned_emit("save()");
-            this->shrink_to_fit();
+            const XBufferCore::WholeImage whole(*this);
+            XBUFFER_VREQUIRE(whole.status());
+            const bool in_tx = this->tx_log() != nullptr;
+            if (!in_tx) [[likely]] this->shrink_to_fit();
             const char* base = static_cast<const char*>(this->get_address());
-            std::size_t exact_size = this->get_size();
+            std::size_t exact_size = this->raw_size();
+            if (in_tx) [[unlikely]] exact_size = (std::min)(exact_size, std::size_t(this->arena()->used_end));
             return exact_size == 0 ? std::string{} : std::string(base, exact_size);
         }
 
@@ -17928,7 +23307,8 @@ namespace xbuffer {
         // would write now; nullopt when that wire is not the image as it
         // stands (it would be compacted or skip a free run, the free state is
         // incomplete), without a root of T, with a recorded failure, on a
-        // big-endian host, and inside a pin scope of a quarantine build. Never
+        // big-endian host, inside a pin scope of a quarantine build, and inside
+        // one that grew past the buffer's slot (its image lies in parts). Never
         // allocates, moves, writes or reports. The common case reads the owner's
         // first cache line, its control block pointer and the image header, all
         // in line; the rest is image_is_wire.
@@ -17975,7 +23355,7 @@ namespace xbuffer {
         template <typename T>
         [[nodiscard]] XResult<XBorrowedWire> try_borrow_wire(std::string& scratch, XSaveOptions options = {}) {
             if (auto wire = borrow_wire<T>(options)) [[likely]] return XResult<XBorrowedWire>(std::move(*wire));
-            if (XStatus saved = try_save_verified_into<T>(scratch, options); !saved) [[unlikely]] return saved.error();
+            if (XStatus saved = try_save_verified_into<T>(scratch, options); !saved) [[unlikely]] return std::move(saved).error();
             return XResult<XBorrowedWire>(XBorrowedWire(*this, scratch.data(), scratch.size()));
         }
 
@@ -18117,12 +23497,12 @@ namespace xbuffer {
         }
 
         template <typename T>
-        detail::vstatus ensure_hole_table_v(const T& root) {
-            if (this->free_table_complete()) return detail::vok();
+        detail::vstatus ensure_hole_table_v(const T& root, bool* listed = nullptr) {
+            if (this->free_table_complete() || this->split()) return detail::vok();
             std::vector<WireHole> holes;
             XBUFFER_VTRY(detail::verify_structural_wire_graph(root, *this, default_memory_resource(),
                                                               nullptr, 0, false, &holes));
-            return this->replace_free_blocks_v(holes);
+            return this->replace_free_blocks_v(holes, listed);
         }
 
         // The wire header of this image as T's: the image's own header with
@@ -18133,7 +23513,7 @@ namespace xbuffer {
             // logical length.
             const auto* sm = this->arena();
             const auto used = std::min<std::uint64_t>(
-                std::max<std::uint64_t>(sm->used_end, sizeof(arena_header)), this->get_size());
+                std::max<std::uint64_t>(sm->used_end, sizeof(arena_header)), this->raw_size());
             return detail::make_wire_header<T>(used, sm->free_dir, sm->free_bytes);
         }
 
@@ -18157,7 +23537,8 @@ namespace xbuffer {
                         direct = arena->free_bytes < detail::wire_auto_compact_min_free;
                         if (direct && used >= detail::wire_spare_scan_min) {
                             if constexpr (detail::compact_direct_supported<T>()) {
-                                if (detail::VerifiedPathsAccess::auto_compact<T>(*this)) [[unlikely]] direct = false;
+                                if (detail::VerifiedPathsAccess::auto_compact(*this, detail::root_type_ops<T>, true)) [[unlikely]]
+                                    direct = false;
                             }
                         }
                     } else if (options.emission == XWireEmission::free_runs) {
@@ -18166,7 +23547,7 @@ namespace xbuffer {
                 }
                 if (direct) [[likely]] {
                     if constexpr (detail::save_self_check) {
-                        if (arena->magic != image_magic || used < root_at || used > this->get_size())
+                        if (arena->magic != image_magic || used < root_at || used > this->raw_size())
                             XBUFFER_THROW(XException(XErrc::invalid_payload_header,
                                                      "save_verified<T>(): payload header mismatch"));
                     }
@@ -18244,11 +23625,23 @@ namespace xbuffer {
             }
             require_typed_root_access("save_verified<T>(): unverified payload cannot be relabeled as verified");
             require_schema_match<T>("save_verified<T>(): schema mismatch for requested root type");
+            XBufferCore::WholeImage whole(*this);
+            XBUFFER_VREQUIRE(whole.status());
+            bool listed = true;
+            if (this->incomplete_in_scope()) [[unlikely]]
+                XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::complete_in_scope_v(*this, whole, detail::root_type_ops<T>, &listed));
             auto* root_ptr = detail::find_root<T>(*this);
             if (!root_ptr) {
                 XBUFFER_THROW(XException(XErrc::no_root, "save_verified<T>(): no root object of requested type"));
             }
-            ensure_hole_table(*root_ptr);
+            if constexpr (detail::compact_direct_supported<T>()) {
+                // Free blocks that cannot be listed (no room for the directory
+                // at the maximum): the compact wire has none.
+                XBUFFER_VREQUIRE(ensure_hole_table_v(*root_ptr, &listed));
+                if (!listed) [[unlikely]] return save_compact<T>(XCompactOptions{.slack_div = 0});
+            } else {
+                ensure_hole_table(*root_ptr);
+            }
             const char* base = static_cast<const char*>(this->get_address());
             const auto header = image_wire_header<T>();
             if (options.emission == XWireEmission::automatic) {
@@ -18257,7 +23650,8 @@ namespace xbuffer {
                 if constexpr (detail::compact_direct_supported<T>())
                     if (detail::wire_prefers_compact(header.used_bytes, header.free_bytes) ||
                         ((spare_watched() || header.used_bytes >= detail::wire_spare_scan_min) &&
-                         detail::VerifiedPathsAccess::auto_compact<T>(*this)))
+                         detail::VerifiedPathsAccess::auto_compact(*this, detail::root_type_ops<T>,
+                                                                   this->template root_is<T>())))
                         return save_compact<T>();
                 options.emission = XWireEmission::free_runs;
             }
@@ -18403,6 +23797,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE detail::vstatus reload_into_general(std::span<const std::byte> data,
                                                                     XMemoryResource* upstream) {
             constexpr const char* who = "reload_verified<T>()";
+            bool refused = false;
             XBUFFER_ROLLBACK_BEGIN
                 detail::WireValidationScratch* retained = nullptr;
                 if (!upstream) {
@@ -18413,9 +23808,11 @@ namespace xbuffer {
                 XWireHeader header{};
                 detail::WireLayout layout;
                 XBUFFER_VTRY(admit_wire_header<T>(data, header, who, layout));
+                refused = this->scope_refuses(header.used_bytes);
+                if (refused) XBUFFER_VFAIL(XException, XErrc::borrowed, scope_refused_message);
                 XBUFFER_VTRY(reinit_from_wire({layout.stored, layout.extents, layout.extent_count}, header.used_bytes));
                 XBUFFER_VTRY(finish_verified_load<T>(header.used_bytes, upstream, who, retained));
-            XBUFFER_ROLLBACK_END(reset_arena(0))
+            XBUFFER_ROLLBACK_END(if (!refused) reset_arena(0))
             return detail::vok();
         }
 
@@ -18425,19 +23822,17 @@ namespace xbuffer {
         template <typename T>
         XBUFFER_DETAIL_INLINE detail::vstatus load_verified_v(std::span<const std::byte> data,
                                                               std::optional<MaximumCapacity> cap,
-                                                              XMemoryResource* upstream) {
-            constexpr const char* who = "load_verified<T>()";
+                                                              XMemoryResource* upstream,
+                                                              const char* who = "load_verified<T>()") {
             if (!upstream) [[unlikely]]
                 XBUFFER_VFAIL_STD(std::invalid_argument, XErrc::invalid_argument, "validation scratch: null upstream");
             const std::size_t size = data.size_bytes();
             const auto capacity = cap ? *cap : MaximumCapacity{DEFAULT_MAXIMUM_CAPACITY};
             if (admit_image<T>(data) && size <= capacity.value && capacity.value <= MAX_PAYLOAD &&
-                capacity.growth == XGrowPolicy::Explicit && !capacity.pool.enabled() &&
+                capacity.growth == XGrowPolicy::InPlace && !capacity.pool.enabled() &&
                 capacity.storage != XStorage::Pinned && detail::SlotGeometry::enabled &&
                 size <= SLOT_MAX) [[likely]] {
-                const bool movable = capacity.value > detail::SlotGeometry::max_payload;
-                const std::size_t cls = detail::SlotGeometry::class_for(movable ? size : capacity.value);
-                if (!this->init_slot_image_direct(cls, capacity.value, movable,
+                if (!this->init_slot_image_direct(detail::SlotGeometry::class_for(size), capacity.value,
                                                   reinterpret_cast<const char*>(data.data()), size)) [[unlikely]] {
                     XBUFFER_VFAIL(XBadAlloc, XErrc::out_of_storage, detail::arena_failure_message);
                 }
@@ -18446,26 +23841,33 @@ namespace xbuffer {
                 publish_loaded_root<T>(root_ptr);
                 return detail::vok();
             }
-            return load_verified_general<T>(data, cap, upstream);
+            return load_verified_general<T>(data, cap, upstream, who);
         }
 
         template <typename T>
         XBUFFER_DETAIL_NOINLINE detail::vstatus load_verified_general(std::span<const std::byte> data,
                                                                       std::optional<MaximumCapacity> cap,
-                                                                      XMemoryResource* upstream) {
-            constexpr const char* who = "load_verified<T>()";
+                                                                      XMemoryResource* upstream, const char* who) {
+            std::size_t used = 0;
+            XBUFFER_VTRY(load_image_general(data, cap, detail::wire_root_type_id<T>(), detail::wire_schema_hash<T>(), used,
+                                            who));
+            return finish_verified_load<T>(used, upstream, who);
+        }
+        XBUFFER_DETAIL_NOINLINE detail::vstatus load_image_general(std::span<const std::byte> data,
+                                                                   const std::optional<MaximumCapacity>& cap,
+                                                                   std::uint64_t root_type_id, std::uint64_t schema_hash,
+                                                                   std::size_t& used_out, const char* who) {
             XWireHeader header{};
             detail::WireLayout layout;
-            XBUFFER_VTRY(admit_wire_header<T>(data, header, who, layout));
+            XBUFFER_VTRY(admit_wire_header_of(data, header, who, layout, root_type_id, schema_hash));
             const auto used = static_cast<std::size_t>(header.used_bytes);
             // M1: without an explicit limit a wire may claim at most the
             // default maximum; a sparse wire of a few hundred bytes could
             // otherwise make the receiver reserve up to MAX_PAYLOAD.
             const auto capacity = cap ? *cap : MaximumCapacity{DEFAULT_MAXIMUM_CAPACITY};
-            XBUFFER_VTRY(detail::require_wire_within_capacity(used, capacity.value, cap.has_value(),
-                                                              "load_verified<T>()"));
-            XBUFFER_VTRY(init_wire_v(WirePayload{layout.stored, layout.extents, layout.extent_count}, used, capacity));
-            return finish_verified_load<T>(used, upstream, who);
+            XBUFFER_VTRY(detail::require_wire_within_capacity(used, capacity.value, cap.has_value(), who));
+            used_out = used;
+            return init_wire_v(WirePayload{layout.stored, layout.extents, layout.extent_count}, used, capacity);
         }
 
         detail::WireValidationScratch& retained_reload_scratch() {
@@ -18600,7 +24002,9 @@ namespace xbuffer {
         template<typename T>
         XBUFFER_DETAIL_NOINLINE T& reset_general() {
             using S = detail::root_storage_t<std::remove_cv_t<T>>;
-            reset_arena(this->get_size());
+            if (this->scope_refuses(root_at + arena_header::block_size(static_cast<std::uint32_t>(sizeof(S)))))
+                XBUFFER_THROW(XException(XErrc::borrowed, XBufferCore::scope_refused_message));
+            reset_arena(this->home_size());
             if (!this->arena()) XBUFFER_THROW(XException(XErrc::invalid_state, "reset<T>(): buffer has no arena"));
             // After a failed reload only the header is left: room for the
             // root first, as a proxy's write makes it (an Explicit buffer
@@ -18621,6 +24025,8 @@ namespace xbuffer {
         /// created; this buffer is not modified.
         XUntypedBuffer clone() const {
             this->refuse_pinned_emit("clone()");
+            const XBufferCore::WholeImage whole(*this);
+            XBUFFER_VREQUIRE(whole.status());
             const auto* sm = this->arena();
             if (!sm) XBUFFER_THROW(XException(XErrc::invalid_state, "clone(): buffer has no arena"));
             XUntypedBuffer out(reinterpret_cast<const char*>(sm), static_cast<std::size_t>(sm->used_end),
@@ -18638,6 +24044,8 @@ namespace xbuffer {
         /// root.
         void clone_into(XUntypedBuffer& dst) const {
             this->refuse_pinned_emit("clone_into()");
+            const XBufferCore::WholeImage whole(*this);
+            XBUFFER_VREQUIRE(whole.status());
             dst.clone_state_from(*this);
         }
 
@@ -18646,11 +24054,13 @@ namespace xbuffer {
             XUntypedBuffer out;
             return detail::try_v_into(out, [&]() -> detail::vstatus {
                 XBUFFER_VTRY(this->refuse_pinned_emit_v("clone()"));
+                const XBufferCore::WholeImage whole(*this);
+                XBUFFER_VTRY(whole.status());
                 const auto* sm = this->arena();
                 if (!sm) XBUFFER_VFAIL(XException, XErrc::invalid_state, "clone(): buffer has no arena");
                 XBUFFER_VTRY(out.init_bytes_v(reinterpret_cast<const char*>(sm),
                                               static_cast<std::size_t>(sm->used_end), this->clone_capacity()));
-                out.copy_clone_state(*this);
+                XBUFFER_VTRY(out.copy_clone_state_v(*this));
                 return detail::vok();
             });
         }
@@ -18658,6 +24068,8 @@ namespace xbuffer {
         XStatus try_clone_into(XUntypedBuffer& dst) const {
             return detail::try_v([&]() -> detail::vstatus {
                 XBUFFER_VTRY(this->refuse_pinned_emit_v("clone_into()"));
+                const XBufferCore::WholeImage whole(*this);
+                XBUFFER_VTRY(whole.status());
                 return dst.clone_state_from_v(*this);
             });
         }
@@ -18669,7 +24081,9 @@ namespace xbuffer {
         /// per-used-byte path pays for: delta compares, key deltas, touches,
         /// clone and replica memory. Call it between ticks, after the sends;
         /// relayout_advised() says when. Never for a replica that applies
-        /// deltas (its layout must stay its sender's).
+        /// deltas (its layout must stay its sender's). The library does the
+        /// same by itself, later, when the storage would get longer and half of
+        /// the used bytes are free (USER_GUIDE 3.4).
         ///
         /// Afterwards used_end is the image's size with no free block. root()
         /// and proxies stay valid; plain references, pointers, spans and
@@ -18685,22 +24099,37 @@ namespace xbuffer {
         /// exceptions std::string terminates). The thread's scratch is kept up
         /// to 256 KiB.
         template <typename T>
-        [[nodiscard]] XBUFFER_DETAIL_NOINLINE XStatus relayout() {
+        [[nodiscard]] XStatus relayout() {
             using U = std::remove_cv_t<T>;
+            static_assert(detail::compact_direct_supported<U>(),
+                "relayout<T>(): every stored type must be at most 8-byte aligned");
+            return relayout_image(this->template root_is<U>(), detail::compact_image_ops<U>);
+        }
+
+    private:
+        // relayout<T>(), compiled once: `keyed` is root_is<T>(), `image` T's
+        // compact_image_ops.
+        XBUFFER_DETAIL_NOINLINE XStatus relayout_image(bool keyed, const detail::CompactImageOps& image) {
+            if (this->tx_log()) [[unlikely]] {
+                this->record_error(XErrc::invalid_state);
+                return XError{XErrc::invalid_state, "relayout<T>(): a transaction is open (it rolls back)"};
+            }
             XBUFFER_DETAIL_CHANGE(*this, "relayout()");
             if (!this->ok()) [[unlikely]]
                 return XError{this->error(), "relayout<T>(): the buffer has a recorded failure (see clear_error())"};
             if (this->pinned())
                 return XError{XErrc::borrowed, "relayout<T>(): a pin scope (edit, read, build) is open"};
-            if (!this->template root_is<U>())
+            if (!keyed)
                 return XError{XErrc::no_root, "relayout<T>(): no verified root object of type T"};
             std::string own;
             std::string* scratch = detail::relayout_thread_scratch();
             if (!scratch) scratch = &own;
-            XStatus status = relayout_through<U>(*scratch);
+            XStatus status = relayout_through(*scratch, image);
             if (scratch->capacity() > detail::relayout_scratch_keep_max) std::string().swap(*scratch);
             return status;
         }
+
+    public:
 
         /// True when relayout<T>() pays: used_end is at least twice the used
         /// size of the last relayout of this content, or of the image a
@@ -18722,15 +24151,22 @@ namespace xbuffer {
         }
 
     private:
+        // The relayout that makes a write's room: the content dense, the
+        // block and bytes `request` asks for, and part of what is left shared
+        // among the containers (xbuffer_verified_paths.hpp). Compiled once:
+        // `keyed` is root_is<T>(), `ops` T's growth_ops.
+        template <typename T>
+        friend XErrc detail::relayout_root(XBufferCore& core, const detail::GrowthRequest& request) noexcept;
+        XErrc relayout_growing(const detail::GrowthRequest& request, bool keyed, const detail::GrowthOps& ops) noexcept;
+
         // Past admission: the image with slack into `scratch`, the plain
         // one when that is not smaller than used_end, nothing when neither
         // is; then the image replaces the content in place.
-        template <typename T>
-        XStatus relayout_through(std::string& scratch) {
+        XStatus relayout_through(std::string& scratch, const detail::CompactImageOps& image) {
             const std::uint32_t used = this->arena_unchecked()->used_end;
             XBUFFER_TRY {
-                if (!write_relayout_image<T>(scratch, detail::relayout_slack_div) || scratch.size() >= used) {
-                    if (!write_relayout_image<T>(scratch, 0))
+                if (!write_relayout_image(scratch, detail::relayout_slack_div, image) || scratch.size() >= used) {
+                    if (!write_relayout_image(scratch, 0, image))
                         return XError{XErrc::capacity_exceeded, "relayout<T>(): the content exceeds its payload"};
                     if (scratch.size() >= used) {
                         this->set_relayout_mark(used);
@@ -18749,20 +24185,18 @@ namespace xbuffer {
         // save_compact's image into `out`, which keeps its storage for the
         // next relayout. False: past the format limit, or (slack_div != 0)
         // the image with slack would not shrink used_end.
-        template <typename T>
-        bool write_relayout_image(std::string& out, std::uint32_t slack_div) {
-            if (detail::VerifiedPathsAccess::try_save_compact_into<T>(*this, out, slack_div)) [[likely]] return true;
+        bool write_relayout_image(std::string& out, std::uint32_t slack_div, const detail::CompactImageOps& image) {
+            if (detail::VerifiedPathsAccess::try_compact(*this, out, slack_div, image)) [[likely]] return true;
             // The writer wants room for used_end bytes without slack (the plain
             // image is never larger) and for the measured image with it.
             const std::size_t used = this->arena_unchecked()->used_end;
             std::size_t bound = used;
             if (slack_div != 0) {
-                bound = detail::measure_compact(*detail::image_root<T>(*this),
-                                                (std::numeric_limits<std::uint32_t>::max)(), slack_div);
+                bound = image.measure(*this, slack_div);
                 if (bound == 0 || bound >= used) return false;
             }
             out.reserve(bound + bound / 8);
-            return detail::VerifiedPathsAccess::try_save_compact_into<T>(*this, out, slack_div);
+            return detail::VerifiedPathsAccess::try_compact(*this, out, slack_div, image);
         }
         // relayout_advised() on the first call for this content: the size of
         // the image a relayout would write becomes the mark.
@@ -18818,11 +24252,17 @@ namespace xbuffer {
                                                  const char* who, detail::WireLayout& layout) {
             static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
                 "load_verified<T>() requires an admitted fixed-schema wire type.");
+            return admit_wire_header_of(data, header, who, layout, detail::wire_root_type_id<T>(),
+                                        detail::wire_schema_hash<T>());
+        }
+        XBUFFER_DETAIL_NOINLINE static detail::vstatus admit_wire_header_of(
+                std::span<const std::byte> data, XWireHeader& header, const char* who, detail::WireLayout& layout,
+                std::uint64_t root_type_id, std::uint64_t schema_hash) {
             XBUFFER_VTRY(detail::read_wire_header(data.data(), data.size_bytes(), who, header));
-            if (header.root_type_id != detail::wire_root_type_id<T>()) {
+            if (header.root_type_id != root_type_id) {
                 XBUFFER_VFAIL(XException, XErrc::root_type_mismatch, std::string(who) + ": root type id mismatch");
             }
-            if (header.schema_hash != detail::wire_schema_hash<T>()) {
+            if (header.schema_hash != schema_hash) {
                 XBUFFER_VFAIL(XException, XErrc::schema_mismatch, std::string(who) + ": schema hash mismatch");
             }
             return detail::parse_wire_layout(header, reinterpret_cast<const char*>(data.data()), data.size_bytes(),
@@ -18840,7 +24280,7 @@ namespace xbuffer {
         // Typed access to the root of T that a load admitted (at root_at).
         template <typename T>
         XBUFFER_DETAIL_INLINE void publish_loaded_root(T*) noexcept {
-            typed_root_access_allowed_ = true;
+            flags_.typed_root_access_allowed = true;
             this->template bind_root<T>();
         }
 
@@ -18921,13 +24361,16 @@ namespace xbuffer {
         template <typename T>
         XBUFFER_DETAIL_NOINLINE detail::vstatus reload_admit_general(std::span<const std::byte> data) {
             constexpr const char* who = "XReceiver::reload<T, admit>()";
+            bool refused = false;
             XBUFFER_ROLLBACK_BEGIN
                 XWireHeader header{};
                 detail::WireLayout layout;
                 XBUFFER_VTRY(admit_wire_header<T>(data, header, who, layout));
+                refused = this->scope_refuses(header.used_bytes);
+                if (refused) XBUFFER_VFAIL(XException, XErrc::borrowed, scope_refused_message);
                 XBUFFER_VTRY(reinit_from_wire({layout.stored, layout.extents, layout.extent_count}, header.used_bytes));
                 XBUFFER_VTRY(finish_admitted_load<T>(header.used_bytes, who));
-            XBUFFER_ROLLBACK_END(reset_arena(0))
+            XBUFFER_ROLLBACK_END(if (!refused) reset_arena(0))
             return detail::vok();
         }
 
@@ -18938,15 +24381,18 @@ namespace xbuffer {
         // failed reload does; inside a pin scope it is unchanged (borrowed).
         // The storage already holding them is the steady state: one straight
         // run of code that touches this object only, everything else is cold.
+        // `Raise`: on a trusted link (XReceiver::raises) a maximum below
+        // `bytes` is raised, and put back when that fails.
+        template <bool Raise>
         XBUFFER_DETAIL_INLINE detail::vstatus prepare_v(std::size_t bytes, const MaximumCapacity& fresh,
                                                         std::span<std::byte>& out) {
             XBUFFER_DETAIL_CHANGE(*this, "prepare()");
-            if (!this->can_open_overwrite_in_place(bytes)) [[unlikely]] return prepare_general(bytes, fresh, out);
+            if (!this->can_open_overwrite_in_place(bytes)) [[unlikely]] return prepare_general(bytes, fresh, Raise, out);
             if (!this->open_overwrite_in_place(bytes)) [[unlikely]] return reload_storage_failed();
             out = {reinterpret_cast<std::byte*>(this->data()), bytes};
             return detail::vok();
         }
-        XBUFFER_DETAIL_COLD detail::vstatus prepare_general(std::size_t bytes, const MaximumCapacity& fresh,
+        XBUFFER_DETAIL_COLD detail::vstatus prepare_general(std::size_t bytes, const MaximumCapacity& fresh, bool raise,
                                                             std::span<std::byte>& out) {
             if (this->pinned())
                 XBUFFER_VFAIL(XException, XErrc::borrowed,
@@ -18954,15 +24400,22 @@ namespace xbuffer {
             if (this->data() == nullptr) {
                 // As reload_into_empty: storage with the receiver's
                 // MaximumCapacity, none again on failure.
+                MaximumCapacity cap = fresh;
+                if (raise) (void)raise_cap(bytes, cap);
                 const XGrowPolicy own = this->growth_policy();
                 XBUFFER_ROLLBACK_BEGIN
-                    XBUFFER_VTRY(this->create_receiver_storage(bytes, fresh));
+                    XBUFFER_VTRY(this->create_receiver_storage(bytes, cap));
                     XBUFFER_VTRY(this->open_overwrite(bytes));
                 XBUFFER_ROLLBACK_END(this->drop_receiver_storage(own))
             } else {
+                const size_type own = this->maximum_capacity();
+                if (raise && bytes > own) {
+                    reset_arena(0);   // ends an open receive
+                    (void)this->raise_maximum_for(bytes);
+                }
                 XBUFFER_ROLLBACK_BEGIN
                     XBUFFER_VTRY(this->open_overwrite(bytes));
-                XBUFFER_ROLLBACK_END(reset_arena(0))
+                XBUFFER_ROLLBACK_END(reset_arena(0); if (this->maximum_capacity() > own) (void)this->maximum_to(own))
             }
             out = {reinterpret_cast<std::byte*>(this->data()), bytes};
             return detail::vok();
@@ -18971,11 +24424,12 @@ namespace xbuffer {
         // commit: the first `bytes` of what prepare gave, checked where they
         // are, become the content: reload's checks, codes and result. A dense
         // image is admitted (and, up to small_reload_max bytes, verified)
-        // inline; a larger one is verified in commit_checked.
-        template <typename T, bool Admit>
+        // inline; a larger one is verified in commit_checked. `Raise`: as
+        // reload on a trusted link (XReceiver::raises).
+        template <typename T, bool Admit, bool Raise>
         XBUFFER_DETAIL_INLINE detail::vstatus commit_v(std::size_t bytes, const MaximumCapacity& fresh) {
             if (!this->overwrite_open(bytes) || !admit_image<T>(received(bytes))) [[unlikely]]
-                return commit_general<T, Admit>(bytes, fresh);
+                return commit_general<T, Admit, Raise>(bytes, fresh);
             if constexpr (!Admit) {
                 if (bytes > small_reload_max || !detail::small_reload_fast_path) return commit_checked<T>(bytes);
             }
@@ -19005,8 +24459,9 @@ namespace xbuffer {
         // buffer unchanged. Otherwise a wire that is no dense image of T (one
         // with an extent table, a malformed one) is copied out and reloaded:
         // its bytes cannot be spread, or the first error reported, where they
-        // lie.
-        template <typename T, bool Admit>
+        // lie. Spread, it may pass the maximum that held the wire: raised
+        // for the reload, and put back when that fails.
+        template <typename T, bool Admit, bool Raise>
         XBUFFER_DETAIL_COLD detail::vstatus commit_general(std::size_t bytes, const MaximumCapacity& fresh) {
             if (!this->overwrite_open(bytes))
                 XBUFFER_VFAIL(XException, XErrc::invalid_state,
@@ -19018,8 +24473,18 @@ namespace xbuffer {
             }
             if (bytes != 0) std::memcpy(copy.get(), this->data(), bytes);
             const std::span<const std::byte> wire(copy.get(), bytes);
-            if constexpr (Admit) return reload_admit_v<T>(wire, fresh);
-            else return reload_into<T>(wire, nullptr, fresh);
+            [[maybe_unused]] const size_type own = this->maximum_capacity();
+            if constexpr (Raise) {
+                if (const size_type used = detail::wire_used(wire); used > own) {
+                    reset_arena(0);   // ends the receive
+                    (void)this->raise_maximum_for(used);
+                }
+            }
+            XBUFFER_ROLLBACK_BEGIN
+                if constexpr (Admit) XBUFFER_VTRY(reload_admit_v<T>(wire, fresh));
+                else XBUFFER_VTRY(reload_into<T>(wire, nullptr, fresh));
+            XBUFFER_ROLLBACK_END(if (this->maximum_capacity() > own) (void)this->maximum_to(own))
+            return detail::vok();
         }
         std::span<const std::byte> received(std::size_t bytes) const noexcept {
             return {reinterpret_cast<const std::byte*>(this->data()), bytes};
@@ -19032,12 +24497,10 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE detail::vstatus load_admit_v(std::span<const std::byte> data, MaximumCapacity cap) {
             const std::size_t size = data.size_bytes();
             if (admit_image<T>(data) && size <= cap.value && cap.value <= MAX_PAYLOAD &&
-                cap.growth == XGrowPolicy::Explicit && !cap.pool.enabled() &&
+                cap.growth == XGrowPolicy::InPlace && !cap.pool.enabled() &&
                 cap.storage != XStorage::Pinned && detail::SlotGeometry::enabled &&
                 size <= SLOT_MAX) [[likely]] {
-                const bool movable = cap.value > detail::SlotGeometry::max_payload;
-                const std::size_t cls = detail::SlotGeometry::class_for(movable ? size : cap.value);
-                if (!this->init_slot_image_direct(cls, cap.value, movable,
+                if (!this->init_slot_image_direct(detail::SlotGeometry::class_for(size), cap.value,
                                                   reinterpret_cast<const char*>(data.data()), size)) [[unlikely]] {
                     XBUFFER_VFAIL(XBadAlloc, XErrc::out_of_storage, detail::arena_failure_message);
                 }
@@ -19059,14 +24522,23 @@ namespace xbuffer {
             return finish_admitted_load<T>(used, who);
         }
 
+        // XBufferCore::raise_maximum_for, for a buffer yet to be made: false
+        // when `needed` is no matter of the maximum `cap` (nothing changed).
+        static bool raise_cap(std::size_t needed, MaximumCapacity& cap) noexcept {
+            if (needed == 0 || needed > MAX_PAYLOAD || needed <= cap.value) return false;
+            const std::size_t doubled = cap.value > MAX_PAYLOAD / 2 ? std::size_t(MAX_PAYLOAD) : cap.value * 2;
+            cap.value = needed > doubled ? needed : doubled;
+            return true;
+        }
+
         void require_typed_root_access(const char* message) const {
-            if (!typed_root_access_allowed_) {
+            if (!flags_.typed_root_access_allowed) {
                 XBUFFER_THROW(XException(XErrc::no_root, message));
             }
         }
 
         detail::vstatus require_typed_root_access_v(const char* message) const {
-            if (!typed_root_access_allowed_) {
+            if (!flags_.typed_root_access_allowed) {
                 XBUFFER_VFAIL(XException, XErrc::no_root, message);
             }
             return detail::vok();
@@ -19121,9 +24593,124 @@ namespace xbuffer {
     static_assert(sizeof(XUntypedBuffer) == sizeof(XBufferCore) || sizeof(XUntypedBuffer) == sizeof(XBufferCore) + 64,
                   "XUntypedBuffer grew: put the new field into XBufferCore's padding");
 
+    namespace detail {
+        // A root key's relayout (XBufferCore::relayout_for_growth). Every
+        // XBufferCore that binds a root is an XUntypedBuffer. None for a type
+        // relayout<T>() does not take (no schema name, or one save_compact does
+        // not admit).
+        // The two conditions are nested so that compact_direct_supported<T>
+        // is not instantiated for a type without a schema name: a fresh root
+        // first binds the key of its construction wrapper (ReflectRoot<T>),
+        // which the field-list backend has no field list for.
+        template <class T>
+        XErrc relayout_root(XBufferCore& core, const GrowthRequest& request) noexcept {
+            return static_cast<XUntypedBuffer&>(core).relayout_growing(request, core.template root_is<T>(), growth_ops<T>);
+        }
+        template <class T>
+        constexpr RelayoutRoot relayout_of() noexcept {
+            if constexpr (has_schema_name_v<T>) {
+                if constexpr (compact_direct_supported<T>()) return &relayout_root<T>;
+                else return nullptr;
+            } else return nullptr;
+        }
+
+        // Whether every record reached from T has its description, so that its
+        // heads can be found. `Heads`: the containers on the way to T; one of
+        // them again is a recursive type (a node that holds nodes), which no
+        // trait of a wire type can be asked about: no.
+        template <class T, class... Heads>
+        consteval bool heads_described() {
+            using CleanT = std::remove_cv_t<T>;
+            if constexpr (std::is_array_v<CleanT>) {
+                return heads_described<std::remove_extent_t<CleanT>, Heads...>();
+            } else if constexpr (is_fixed_string_v<CleanT> || is_xvariant_v<CleanT>) {
+                return true;
+            } else if constexpr (fixed_detail::is_owning_head<CleanT>::value) {
+                if constexpr ((std::is_same_v<CleanT, Heads> || ...)) return false;
+                else return heads_described<typename CleanT::value_type, CleanT, Heads...>();
+            } else if constexpr (std::is_union_v<CleanT>) {
+                return false;
+            } else if constexpr (std::is_class_v<CleanT>) {
+                if constexpr (schema::is_undescribable_v<CleanT> || !schema::is_described_v<CleanT>) return false;
+                else
+                    return []<std::size_t... Bs, std::size_t... Ms>(std::index_sequence<Bs...>, std::index_sequence<Ms...>) {
+                        return (heads_described<schema::base_t<CleanT, Bs>, Heads...>() && ...) &&
+                               (heads_described<typename schema::member_t<CleanT, Ms>::type, Heads...>() && ...);
+                    }(std::make_index_sequence<schema::base_count_v<CleanT>>{},
+                      std::make_index_sequence<schema::member_count_v<CleanT>>{});
+            } else {
+                return true;
+            }
+        }
+        // Whether a T holds a container's head (whose elements may hold more).
+        template <class T>
+        consteval bool holds_heads() {
+            using CleanT = std::remove_cv_t<T>;
+            if constexpr (!wire_value_needs_validation_v<CleanT> || is_xvariant_v<CleanT>) {
+                return false;
+            } else if constexpr (fixed_detail::is_owning_head<CleanT>::value) {
+                return true;
+            } else if constexpr (std::is_array_v<CleanT>) {
+                return holds_heads<std::remove_extent_t<CleanT>>();
+            } else if constexpr (std::is_class_v<CleanT>) {
+                return []<std::size_t... Bs, std::size_t... Ms>(std::index_sequence<Bs...>, std::index_sequence<Ms...>) {
+                    return (holds_heads<schema::base_t<CleanT, Bs>>() || ...) ||
+                           (holds_heads<typename schema::member_t<CleanT, Ms>::type>() || ...);
+                }(std::make_index_sequence<schema::base_count_v<CleanT>>{},
+                  std::make_index_sequence<schema::member_count_v<CleanT>>{});
+            } else {
+                return false;
+            }
+        }
+        // Every head reached from `value`, in a split buffer's parts, gets in
+        // `copy` the distance it has there. The parts are only read; when the
+        // copy lies over the last one a head is read before it is written, and
+        // each is read once.
+        template <class T>
+        void merge_heads(const T& value, const SplitCopy& copy) noexcept {
+            using CleanT = std::remove_cv_t<T>;
+            if constexpr (is_fixed_string_v<CleanT>) {
+                const auto& str = static_cast<const XString&>(value);
+                if (!str.is_inline())
+                    if (const char* const data = str.data()) copy.set_head(&value, data);
+            } else if constexpr (fixed_detail::is_owning_head<CleanT>::value) {
+                using Elem = typename CleanT::value_type;
+                const auto& vec = static_cast<const XVectorCore<Elem>&>(value);
+                const Elem* const data = vec.data();
+                if (!data) return;
+                if constexpr (holds_heads<Elem>())
+                    for (std::size_t i = 0, n = vec.size(); i < n; ++i) merge_heads(data[i], copy);
+                copy.set_head(&value, data);
+            } else if constexpr (std::is_array_v<CleanT>) {
+                for (const auto& elem : value) merge_heads(elem, copy);
+            } else {
+                for_each_reflected_subobject<CleanT>(
+                    [&](auto index) {
+                        using Base = schema::base_t<CleanT, decltype(index)::value>;
+                        if constexpr (holds_heads<Base>()) merge_heads(static_cast<const Base&>(value), copy);
+                    },
+                    [&](auto index) {
+                        using member = schema::member_t<CleanT, decltype(index)::value>;
+                        if constexpr (holds_heads<typename member::type>()) merge_heads(member::get(value), copy);
+                    });
+            }
+        }
+        // A root key's merge.
+        template <class T>
+        void merge_root([[maybe_unused]] const SplitCopy& copy) noexcept {
+            if constexpr (holds_heads<T>())
+                merge_heads(*std::launder(reinterpret_cast<const T*>(copy.base + XBufferCore::root_at)), copy);
+        }
+        template <class T>
+        constexpr MergeHeads merge_of() noexcept {
+            if constexpr (heads_described<T>()) return &merge_root<T>;
+            else return nullptr;
+        }
+    } // namespace detail
+
     // The capacity of a buffer (tier 1 code never names the low-level classes):
-    // xbuffer::maximum_capacity(bytes) and xbuffer::relocating(maximum), each with
-    // .with_growth / .with_pool / .with_storage / .with_reserve.
+    // xbuffer::maximum_capacity(bytes) and xbuffer::relocating(maximum), each
+    // with .with_growth / .with_pool / .with_storage / .with_reserve.
     using MaximumCapacity = XBufferCore::MaximumCapacity;
     inline MaximumCapacity maximum_capacity(std::size_t bytes) noexcept { return XBufferCore::maximum_capacity(bytes); }
     inline MaximumCapacity relocating(std::size_t maximum = XBufferCore::MAX_PAYLOAD) noexcept {
@@ -19177,13 +24764,13 @@ namespace xbuffer {
         /// Non-throwing buffer creation (safe in -fno-exceptions builds).
         static XResult<XBuffer> try_create(std::size_t reserve_bytes = 4096) {
             auto created = XUntypedBuffer::try_create<T>(reserve_bytes);
-            if (!created) return created.error();
+            if (!created) return std::move(created).error();
             return XResult<XBuffer>(XBuffer(std::move(*created)));
         }
 
         static XResult<XBuffer> try_create(std::size_t initial_bytes, MaximumCapacity cap) {
             auto created = XUntypedBuffer::try_create<T>(initial_bytes, cap);
-            if (!created) return created.error();
+            if (!created) return std::move(created).error();
             return XResult<XBuffer>(XBuffer(std::move(*created)));
         }
 
@@ -19192,6 +24779,7 @@ namespace xbuffer {
         size_type maximum_capacity() const noexcept { return XUntypedBuffer::maximum_capacity(); }
         using XUntypedBuffer::growth_policy;
         using XUntypedBuffer::set_growth_policy;
+        using XUntypedBuffer::set_maximum_capacity;  // experimental
         using XUntypedBuffer::grow;
         using XUntypedBuffer::shrink_to_fit;
         using XUntypedBuffer::get_size;
@@ -19211,17 +24799,32 @@ namespace xbuffer {
         // buffer, fail-soft (xbuffer_proxy.hpp). With a field list its fields
         // have named accessors: buf.root().units().emplace_back().hp() = 5.
         XRef<T> root() noexcept { return XUntypedBuffer::ref<T>(); }
+
         /// A plain reference to the root with no protection: it dangles when
         /// the payload moves: on a movable slot or a Relocating buffer, a proxy
-        /// operation or edit() entry that needs room, grow() past the
-        /// reservation, or a reload that does not fit. Prefer root(), or a pin
+        /// operation that needs room, the end of a scope that grew past the
+        /// storage, edit() with an expected_growth, grow() past the
+        /// reservation, or a reload that does not fit. On every storage but
+        /// XStorage::Pinned the first three may also lay the content out again
+        /// (USER_GUIDE 3.4). Prefer root(), or a pin
         /// scope (edit / read), inside which it cannot move.
-        T& plain_root() { return XUntypedBuffer::root<T>(); }
+        T& plain_root() { return this->template root_as<T, true>(); }
+        const T& plain_root() const { return const_cast<XBuffer*>(this)->plain_root(); }  // it writes nothing
         /// Pin scopes: f gets a plain reference to the root that cannot dangle.
         template <typename F>
         bool edit(F&& f, size_type expected_growth = 0) { return XUntypedBuffer::edit<T>(std::forward<F>(f), expected_growth); }
         template <typename F>
-        decltype(auto) read(F&& f) { return XUntypedBuffer::read<T>(std::forward<F>(f)); }
+        decltype(auto) read(F&& f) { return this->template read_as<T, true>(std::forward<F>(f)); }
+        /// read(f) and plain_root() through a const buffer write nothing in
+        /// it: several threads may read one buffer this way at the same time
+        /// while none changes it (std::as_const(buf).read(f)). Nothing pins the
+        /// content, so f must not change the buffer either.
+        template <typename F>
+        auto read(F&& f) const { return this->template read_as<T, true>(std::forward<F>(f)); }
+        /// Proxy transaction: f(XRef<T> root) -> void or bool; its proxy
+        /// writes all stay or are all rolled back (see XUntypedBuffer).
+        template <typename F>
+        [[nodiscard]] XStatus transact(F&& f) { return XUntypedBuffer::transact<T>(std::forward<F>(f)); }
         /// Empties the buffer and makes a new root; a proxy of it (proxies
         /// of the old content become stale).
         XRef<T> reset() {
@@ -19229,11 +24832,12 @@ namespace xbuffer {
             return XUntypedBuffer::ref<T>();
         }
         /// Returns true if a root object exists.
-        bool has_root() { return XUntypedBuffer::has_root<T>(); }
+        bool has_root() const { return XUntypedBuffer::has_root<T>(); }
 
         // ---- Errors -------------------------------------------------------
         using XUntypedBuffer::ok;
         using XUntypedBuffer::error;
+        using XUntypedBuffer::error_message;
         using XUntypedBuffer::clear_error;
 
         // ---- Send ---------------------------------------------------------
@@ -19309,13 +24913,13 @@ namespace xbuffer {
         /// rejected wire. Receivers that reuse one buffer use XReceiver.
         static XBuffer load(XByteView data, std::optional<MaximumCapacity> cap = std::nullopt) {
             XBuffer xbuf;
-            XBUFFER_VREQUIRE(xbuf.load_verified_v<T>(data, cap, default_memory_resource()));
+            XBUFFER_VREQUIRE(xbuf.load_verified_v<T>(data, cap, default_memory_resource(), "XBuffer<T>::load()"));
             return xbuf;
         }
         /// load without exceptions: the buffer, or the code and message load would have thrown.
         static XResult<XBuffer> try_load(XByteView data, std::optional<MaximumCapacity> cap = std::nullopt) {
             return detail::try_v_emplace<XBuffer>([&](XBuffer& xbuf) {
-                return xbuf.load_verified_v<T>(data, cap, default_memory_resource());
+                return xbuf.load_verified_v<T>(data, cap, default_memory_resource(), "XBuffer<T>::try_load()");
             });
         }
 
@@ -19351,7 +24955,7 @@ namespace xbuffer {
         void clone_into(XBuffer& dst) const { XUntypedBuffer::clone_into(dst); }
         XResult<XBuffer> try_clone() const {
             auto cloned = XUntypedBuffer::try_clone();
-            if (!cloned) return cloned.error();
+            if (!cloned) return std::move(cloned).error();
             return XResult<XBuffer>(XBuffer(std::move(*cloned)));
         }
         XStatus try_clone_into(XBuffer& dst) const { return XUntypedBuffer::try_clone_into(dst); }
@@ -19982,26 +25586,34 @@ namespace detail {
     template <class U> consteval bool compact_direct_supported();
     // The automatic emission reads T's own container heads (below).
     template <class T> consteval bool root_spare_scanned();
-    template <class T>
-    XBUFFER_DETAIL_INLINE bool root_spare_compact(XBufferCore& source, std::uint64_t used,
-                                                  std::uint64_t free_bytes) noexcept;
+    template <class T> std::int64_t root_spare_of(XBufferCore& source) noexcept;
 
-    // Out of line: its hole vector and graph walk stay out of header's frame.
-    template<class T>
-    XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::rebuild_free_table_v(T& root, XBufferCore& source) {
+    // Out of line: its hole vector stays out of header's frame.
+    inline XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::rebuild_free_table_v(XBufferCore& source,
+                                                                                     const RootTypeOps& type,
+                                                                                     bool* listed) {
         std::vector<XBufferCore::WireHole> holes;
-        XBUFFER_VTRY(verify_structural_wire_graph(root, source, default_memory_resource(),
-                                                  nullptr, 0, false, &holes));
-        return source.replace_free_blocks_v(holes);
+        XBUFFER_VTRY(type.free_blocks(source, holes));
+        return source.replace_free_blocks_v(holes, listed);
     }
 
-    template<class T>
-    XBUFFER_DETAIL_NOINLINE void VerifiedPathsAccess::rebuild_free_table(T& root, XBufferCore& source) {
-        XBUFFER_VREQUIRE(rebuild_free_table_v<T>(root, source));
+    // A save or delta inside a pin scope, before it reads the image through
+    // `whole`: an incomplete free directory is recomputed, in a copy of the
+    // image when the scope's storage has no room for it. `listed`: see
+    // XBufferCore::replace_free_blocks_v.
+    inline XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::complete_in_scope_v(XBufferCore& source,
+                                                                                    XBufferCore::WholeImage& whole,
+                                                                                    const RootTypeOps& type,
+                                                                                    bool* listed) {
+        XWireHeader unused{};
+        XBUFFER_VTRY(header_of(source, type, false, unused));
+        std::vector<XBufferCore::WireHole> holes;
+        XBUFFER_VTRY(type.free_blocks(source, holes));
+        return whole.replace_free_blocks_v(source, holes, listed);
     }
 
     template<class T, bool ImageDirectory>
-    vstatus VerifiedPathsAccess::header_v(XBufferCore& source, XWireHeader& out_header) {
+    vstatus VerifiedPathsAccess::header_v(XBufferCore& source, XWireHeader& out_header, bool* listed) {
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
             "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
             "of this build say why (a member type, a base class, the layout, or a missing field list).");
@@ -20009,37 +25621,46 @@ namespace detail {
         static_assert(!has_implicit_padding_v<T>,
             "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
 #endif
+        return header_of(source, root_type_ops<T>, ImageDirectory, out_header, listed);
+    }
+
+    XBUFFER_DETAIL_INLINE vstatus VerifiedPathsAccess::header_in(XBufferCore& source, const RootTypeOps& type,
+                                                                 bool image_directory, XWireHeader& out_header,
+                                                                 bool* listed) {
         // A root key of T is what root<T>() reads: make<T>() or a verified
         // load of T admitted it, so typed access and schema binding hold
         // and the root is at root_at. Any other key runs the checks and the
         // lookup.
-        T* root = source.template root_is<T>() ? image_root<T>(source) : nullptr;
-        if (!root) {
-            if (!source.typed_root_access_allowed_)
+        const bool keyed = type.keyed(source);
+        if (!keyed) {
+            if (!source.flags_.typed_root_access_allowed)
                 XBUFFER_VFAIL(XException, XErrc::no_root, "verified paths: typed source required");
             const auto* image = source.arena();
             if (source.root_named() && image &&
-                (image->root_type_id != wire_root_type_id<T>() || image->schema_hash != wire_schema_hash<T>()))
+                (image->root_type_id != type.root_type_id || image->schema_hash != type.schema_hash))
                 XBUFFER_VFAIL(XException, XErrc::schema_mismatch, "verified paths: schema mismatch");
         }
         const auto* arena = source.arena();
         if (!arena || arena->magic != XBufferCore::image_magic)
             XBUFFER_VFAIL(XException, XErrc::invalid_payload_header, "verified paths: payload header mismatch");
         if (arena->used_end < XBufferCore::min_payload_size() ||
-            arena->used_end > source.get_size() || arena->used_end > XBufferCore::MAX_PAYLOAD)
+            arena->used_end > source.raw_size() || arena->used_end > XBufferCore::MAX_PAYLOAD)
             XBUFFER_VFAIL(XException, XErrc::invalid_payload_header, "verified paths: payload used_end out of range");
-        if (!root) {
-            root = find_root<T>(source);
-            if (!root) XBUFFER_VFAIL(XException, XErrc::root_mismatch, "verified paths: root not found");
-        }
+        if (!keyed && !type.has_root(source))
+            XBUFFER_VFAIL(XException, XErrc::root_mismatch, "verified paths: root not found");
         // The free state travels in the image: recompute it exactly if a
         // host allocation failure (or an unverified load) left it incomplete.
         // Not for a wire without the image's free state (compact_header_v).
-        if constexpr (ImageDirectory)
-            if (!source.free_table_complete()) [[unlikely]] XBUFFER_VTRY(rebuild_free_table_v<T>(*root, source));
+        if (image_directory && !source.free_table_complete()) [[unlikely]] XBUFFER_VTRY(rebuild_free_table_v(source, type, listed));
         const auto* sm = source.arena();
-        out_header = make_wire_header<T>(sm->used_end, sm->free_dir, sm->free_bytes);
+        out_header = make_wire_header_of(sm->used_end, sm->free_dir, sm->free_bytes, type.schema_hash, type.root_type_id);
         return vok();
+    }
+
+    inline XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::header_of(XBufferCore& source, const RootTypeOps& type,
+                                                                          bool image_directory, XWireHeader& out_header,
+                                                                          bool* listed) {
+        return header_in(source, type, image_directory, out_header, listed);
     }
 
     template<class T>
@@ -20054,8 +25675,8 @@ namespace detail {
         if (out.capacity() == (std::numeric_limits<std::size_t>::max)())
             XBUFFER_VFAIL_STD(std::length_error, XErrc::length_error,
                               "save_verified_into: output capacity overflows alias range");
-        if (verified_paths_intersect(&out, sizeof(out), candidate.get_address(), candidate.get_size()) ||
-            verified_paths_intersect(out.data(), out.capacity() + 1, candidate.get_address(), candidate.get_size()))
+        if (verified_paths_intersect(&out, sizeof(out), candidate.get_address(), candidate.raw_size()) ||
+            verified_paths_intersect(out.data(), out.capacity() + 1, candidate.get_address(), candidate.raw_size()))
             XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_verified_into: output aliases source storage");
         return vok();
     }
@@ -20064,57 +25685,34 @@ namespace detail {
         XBUFFER_VREQUIRE(save_check_alias_v(out, candidate));
     }
 
-    // A dense wire into a reused output (each message of a stream) is
-    // written by save_small_into, inline in this small frame; every
-    // other save takes save_into_general, whose locals (gap list,
-    // reserve path) this path does not touch.
+    // A dense wire into a reused output (each message of a stream) is written
+    // by save_small_into, inline in this small frame. Every other save takes
+    // save_general_v: compiled once, its locals (gap list, reserve path) are
+    // not touched here.
     template<class T>
     void VerifiedPathsAccess::save_into(XBufferCore& source, std::string& out, XSaveOptions options) {
-        if (save_small_into<T, false>(source, out, options.emission)) [[likely]] return;
-        save_into_general<T>(source, out, options);
+        if (save_small_into<T>(source, out, options.emission)) [[likely]] return;
+        XBUFFER_VREQUIRE(save_general_v(source, out, options.emission, root_type_ops<T>));
     }
 
     template<class T>
     vstatus VerifiedPathsAccess::save_into_v(XBufferCore& source, std::string& out, XSaveOptions options) {
-        if (!source.send_flags_clear()) [[unlikely]] {
-            if (source.spare_watched() && options.emission == XWireEmission::automatic) {
-                bool handled = false;
-                XBUFFER_VTRY(save_watched_into_v<T>(source, out, handled));
-                if (handled) return vok();
-                return save_into_general_v<T>(source, out, options);
-            }
-            if (!source.free_table_complete())
-                return save_into_general_v<T>(source, out, options);
-        }
-        if (source.template root_is<T>()) {
-            const auto* arena = source.arena();
-            if constexpr (root_spare_scanned<T>()) {
-                if (options.emission == XWireEmission::automatic && arena && arena->used_end >= wire_spare_scan_min) {
-                    bool handled = false;
-                    XBUFFER_VTRY(save_root_spare_into_v<T>(source, out, handled));
-                    if (handled) return vok();
-                }
-            }
-        }
-        if (save_small_into<T, false>(source, out, options.emission)) [[likely]] return vok();
-        return save_into_general_v<T>(source, out, options);
+        if (save_small_into<T>(source, out, options.emission)) [[likely]] return vok();
+        return save_general_v(source, out, options.emission, root_type_ops<T>);
     }
 
     // Images below this size are copied by save_small_into (the copier
     // prefaults larger outputs).
     inline constexpr std::size_t save_small_max = std::size_t(1) << 20;
 
-    // save_into_general's fast path for an image that goes as it is: no emission
-    // skips or compacts it, it is below save_small_max (for a root whose own
-    // spare counts: wire_spare_scan_min) and the reused output holds it. The wire
-    // is the image, fingerprint included: one inline copy. False (nothing done)
-    // otherwise. From the header: dense always; automatic and free_runs below 512
-    // free bytes (one compare), and with `Band` (the general path's first step)
-    // also above, while automatic is below the compact share and free_runs below
-    // one run.
-    template<class T, bool Band>
+    // The fast path for an image below save_small_max that the reused output
+    // holds and no emission cuts long free runs from. The wire is the image,
+    // fingerprint included: one inline copy. Below 512 free bytes one compare
+    // decides that; an automatic emission that goes compact is one call.
+    // False when the output holds no whole wire: save_general_v goes on.
+    template<class T>
     XBUFFER_DETAIL_INLINE bool VerifiedPathsAccess::save_small_into(XBufferCore& source, std::string& out,
-                                                                        XWireEmission emission) {
+                                                                    XWireEmission emission) {
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
             "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
             "of this build say why (a member type, a base class, the layout, or a missing field list).");
@@ -20123,44 +25721,38 @@ namespace detail {
             "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
 #endif
         // The header's checks for the state this path admits: a root key of
-        // T, a complete free state, a used end below save_small_max;
-        // anything else takes save_into_general. Without Band (each
-        // message's first test) one load tests the free state and the spare
-        // watch together; a buffer with watched heads goes through
-        // save_watched_into.
+        // T, a complete free state, a used end below save_small_max. One load
+        // tests the free state, the spare watch and a split together.
         if (!source.template root_is<T>()) return false;
-        if constexpr (Band) {
-            if (!source.free_table_complete()) return false;
-        } else if (!source.send_flags_clear()) [[unlikely]] {
-            if (source.spare_watched() && emission == XWireEmission::automatic)
-                return save_watched_into<T>(source, out);
-            if (!source.free_table_complete()) return false;
-        }
+        if (!source.send_flags_clear()) [[unlikely]]
+            if (source.split() || !source.free_table_complete() ||
+                (source.spare_watched() && emission == XWireEmission::automatic))
+                return false;
         const auto* image = static_cast<const char*>(source.get_address());
         const auto* arena = std::launder(reinterpret_cast<const XBufferCore::arena_header*>(image));
         const std::size_t used = arena->used_end;
-        // From wire_spare_scan_min used bytes automatic emission also
-        // counts the root's own spare: such a message goes out of line
-        // (save_root_spare_into) from the compare below.
-        std::size_t small_max = save_small_max;
-        if constexpr (!Band && root_spare_scanned<T>())
-            if (emission == XWireEmission::automatic) small_max = wire_spare_scan_min;
-        if (used >= small_max) {
-            if constexpr (!Band && root_spare_scanned<T>())
-                if (emission == XWireEmission::automatic) return save_root_spare_into<T>(source, out);
-            return false;
-        }
+        if (used >= save_small_max) return false;
+        // auto_compact's choice without watched heads: the header's free
+        // bytes, from wire_spare_scan_min used bytes the root's own spare too.
         static_assert(wire_auto_compact_min_free <= wire_free_run_min_gap);
-        if (emission == XWireEmission::automatic || emission == XWireEmission::free_runs) {
-            if constexpr (Band) {
-                const std::size_t free_bytes = arena->free_bytes;
-                if (free_bytes >= wire_free_run_min_gap ||
-                    (emission == XWireEmission::automatic && wire_prefers_compact(used, free_bytes)))
-                    return false;
-            } else if (arena->free_bytes >= wire_auto_compact_min_free) {
-                return false;
-            }
+        if (arena->free_bytes >= wire_auto_compact_min_free && emission != XWireEmission::dense) {
+            if (emission == XWireEmission::automatic && wire_prefers_compact(used, arena->free_bytes))
+                return compact_direct_supported<T>() &&
+                       try_compact(source, out, XCompactOptions{}.slack_div, compact_image_ops<T>);
+            if (arena->free_bytes >= wire_free_run_min_gap) return false;
         }
+        if constexpr (root_spare_scanned<T>())
+            if (used >= wire_spare_scan_min && emission == XWireEmission::automatic) {
+                const std::int64_t dead = std::int64_t(arena->free_bytes) + root_spare_of<T>(source);
+                if (dead > 0 && wire_prefers_compact(used, std::uint64_t(dead)))
+                    return try_compact(source, out, XCompactOptions{}.slack_div, compact_image_ops<T>);
+            }
+        return copy_image_into(source, out, image, used);
+    }
+
+    // The image over the output's bytes; false when its storage cannot hold it.
+    XBUFFER_DETAIL_INLINE bool VerifiedPathsAccess::copy_image_into(XBufferCore& source, std::string& out,
+                                                                    const char* image, std::size_t used) {
         // A message no longer than the previous one (a stream of similar
         // messages) is copied over the output's bytes; the output then
         // ends at `used`. Otherwise its storage must already hold it.
@@ -20168,17 +25760,18 @@ namespace detail {
         if (!overwrite && used > out.capacity()) return false;
         // The sender's own state, checked per message: the arena header is
         // intact and `out` is not this buffer's storage. Off by default
-        // (save_into_general keeps both checks).
+        // (save_general_v keeps both checks).
         if constexpr (detail::save_self_check) {
+            const auto* arena = std::launder(reinterpret_cast<const XBufferCore::arena_header*>(image));
 #if XBUFFER_NO_EXCEPTIONS
-            if (arena->magic != XBufferCore::image_magic || used < XBufferCore::root_at || used > source.get_size())
+            if (arena->magic != XBufferCore::image_magic || used < XBufferCore::root_at || used > source.raw_size())
                 return false;
             if (out.capacity() == (std::numeric_limits<std::size_t>::max)() ||
-                verified_paths_intersect(&out, sizeof(out), source.get_address(), source.get_size()) ||
-                verified_paths_intersect(out.data(), out.capacity() + 1, source.get_address(), source.get_size()))
+                verified_paths_intersect(&out, sizeof(out), source.get_address(), source.raw_size()) ||
+                verified_paths_intersect(out.data(), out.capacity() + 1, source.get_address(), source.raw_size()))
                 return false;
 #else
-            if (arena->magic != XBufferCore::image_magic || used < XBufferCore::root_at || used > source.get_size())
+            if (arena->magic != XBufferCore::image_magic || used < XBufferCore::root_at || used > source.raw_size())
                 XBUFFER_THROW(XException(XErrc::invalid_payload_header, "verified paths: payload header mismatch"));
             save_check_alias(out, source);
 #endif
@@ -20198,6 +25791,9 @@ namespace detail {
             const char* image;
             std::size_t size;
         } const wire{image, used};
+#if defined(__clang__)
+        [[clang::always_inline]] // libc++'s is a call of its own otherwise, in every send to a new string
+#endif
         out.resize_and_overwrite(used, [w = &wire](char* destination, std::size_t) noexcept {
             std::memcpy(destination, w->image, w->size);
             return w->size;
@@ -20208,91 +25804,69 @@ namespace detail {
         return true;
     }
 
-    // Automatic emission of a buffer whose spare watch holds heads
-    // (save_into's small path): the watched spare counts with the free bytes
-    // (read only when the free bytes alone keep the image), from
-    // wire_spare_scan_min the root's own spare too, and a churned image goes
-    // compact. An image that stays the image takes the band copy; false:
-    // save_into_general sends it.
-    template<class T>
-    XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::save_watched_into_v(XBufferCore& source, std::string& out,
-                                                                             bool& handled) {
-        if constexpr (compact_direct_supported<T>()) {
-            if (!source.free_table_complete()) [[unlikely]] {
-                XWireHeader unused{};
-                XBUFFER_VTRY(header_v<T>(source, unused));
-            }
-            const auto* arena = source.arena();
-            if (arena && (wire_prefers_compact(arena->used_end, arena->free_bytes) ||
-                          wire_prefers_compact(arena->used_end, arena->free_bytes + source.watched_spare_bytes()) ||
-                          root_spare_compact<T>(source, arena->used_end, arena->free_bytes))) {
-                constexpr auto slack_div = XCompactOptions{}.slack_div;
-                if (!try_save_compact_into<T>(source, out, slack_div))
-                    XBUFFER_VTRY(save_compact_into_v<T>(source, out, XCompactOptions{}));
-                handled = true;
-                return vok();
-            }
-        }
-        handled = save_small_into<T, true>(source, out, XWireEmission::automatic);
-        return vok();
-    }
-
-    template<class T>
-    XBUFFER_DETAIL_NOINLINE bool VerifiedPathsAccess::save_watched_into(XBufferCore& source, std::string& out) {
-        bool handled = false;
-        XBUFFER_VREQUIRE(save_watched_into_v<T>(source, out, handled));
-        return handled;
-    }
-
-    template<class T>
-    XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::save_into_general_v(XBufferCore& source, std::string& out,
-                                                                             XSaveOptions options) {
+    // Every save the fast path left: a split buffer (its image in one piece
+    // first), an incomplete free state (recomputed), watched heads, long free
+    // runs, an output to grow, and the failures.
+    inline XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::save_general_v(XBufferCore& source, std::string& out,
+                                                                               XWireEmission emission,
+                                                                               const RootTypeOps& type) {
         // An empty buffer (moved from, or never given content) has no image
         // and no owner to resolve: refused as save_verified refuses it.
         if (!source.arena()) [[unlikely]]
             XBUFFER_VFAIL(XException, XErrc::no_root, "save_verified_into<T>(): no root object of requested type");
-        // 512 or more free bytes that still go as the image (below the
-        // compact share, below one run): the small path's copy.
-        if ((options.emission == XWireEmission::automatic || options.emission == XWireEmission::free_runs) &&
-            save_small_into<T, true>(source, out, options.emission))
-            return vok();
-        // automatic: a churned image goes compact, decided from the header's
-        // free bytes (an incomplete free state is recomputed first; from
-        // wire_spare_scan_min a T root goes by save_root_spare_into); else
-        // as free_runs.
-        if (options.emission == XWireEmission::automatic) {
-            if constexpr (compact_direct_supported<T>()) {
-                if (!source.free_table_complete()) [[unlikely]] {
-                    XWireHeader unused{};
-                    XBUFFER_VTRY(header_v<T>(source, unused));
-                    if constexpr (root_spare_scanned<T>()) {
-                        const auto* arena = source.arena();
-                        if (arena && arena->used_end >= wire_spare_scan_min && source.template root_is<T>()) {
-                            bool handled = false;
-                            XBUFFER_VTRY(save_root_spare_into_v<T>(source, out, handled));
-                            return vok();
-                        }
-                    }
-                }
-                const auto* arena = source.arena();
-                if (arena && wire_prefers_compact(arena->used_end, arena->free_bytes)) {
-                    constexpr auto slack_div = XCompactOptions{}.slack_div;
-                    if (try_save_compact_into<T>(source, out, slack_div)) return vok();
-                    return save_compact_into_v<T>(source, out, XCompactOptions{});
+        XBufferCore::WholeImage whole(source);
+        XBUFFER_VTRY(whole.status());
+        // An incomplete free state is recomputed first. The image goes only
+        // with its free blocks listed: without room for the directory (the
+        // buffer at its maximum) any emission writes the compact wire, without
+        // slack: no larger than the image.
+        const bool compact = type.compact.write != nullptr;
+        if (!source.free_table_complete()) [[unlikely]] {
+            bool listed = true;
+            XWireHeader unused{};
+            if (source.incomplete_in_scope()) XBUFFER_VTRY(complete_in_scope_v(source, whole, type, &listed));
+            else if (compact) XBUFFER_VTRY(header_of(source, type, true, unused, &listed));
+            if (compact && !listed) return save_compact_v(source, out, XCompactOptions{.slack_div = 0}, type);
+        }
+        if (emission == XWireEmission::automatic) {
+            if (compact) {
+                const std::size_t used = source.arena()->used_end;
+                const bool keyed = type.root_spare && used >= wire_spare_scan_min && type.keyed(source);
+                if (auto_compact_in(source, type, keyed)) {
+                    // (save_small_into tried the output's storage for the other
+                    // images below save_small_max.)
+                    if ((source.spare_watched() || used >= save_small_max) && type.keyed(source) &&
+                        try_compact(source, out, XCompactOptions{}.slack_div, type.compact))
+                        return vok();
+                    return save_compact_v(source, out, XCompactOptions{}, type);
                 }
             }
-            options.emission = XWireEmission::free_runs;
+            emission = XWireEmission::free_runs;
         }
+        // Free bytes that still go as the image (below one run): the fast path's copy.
+        const auto* arena = source.arena();
+        if (emission == XWireEmission::free_runs && arena->used_end < save_small_max &&
+            arena->free_bytes < wire_free_run_min_gap && arena->used_end <= out.capacity() &&
+            source.free_table_complete() && type.keyed(source) &&
+            copy_image_into(source, out, static_cast<const char*>(source.get_address()), arena->used_end))
+            return vok();
+        return save_image_v(source, out, emission, type);
+    }
+
+    // The image (or, as free_runs, without its long free runs) into `out`, whatever its
+    // storage holds: save_general_v's last step.
+    inline XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::save_image_v(XBufferCore& source, std::string& out,
+                                                                             XWireEmission emission,
+                                                                             const RootTypeOps& type) {
         auto check_alias = [&](XBufferCore& candidate) XBUFFER_DETAIL_LAMBDA_INLINE -> vstatus {
             return save_check_alias_v(out, candidate);
         };
-        const auto emission = options.emission;
         // An incomplete free state is recomputed before the identity is
         // taken: its directory may need room, for which a slot buffer moves,
         // and a move ends the identity.
         if (!source.free_table_complete()) [[unlikely]] {
             XWireHeader unused{};
-            XBUFFER_VTRY(header_v<T>(source, unused));
+            XBUFFER_VTRY(header_of(source, type, true, unused));
         }
         // A shared record is an identity, not a mapping pin. Resolve it after
         // reserve/new_handler; a moved owner may even be a plain XBufferCore.
@@ -20325,7 +25899,7 @@ namespace detail {
             gaps = gaps_of(*current, before);
             XBUFFER_VTRY(owner_v(token, current));
             XBUFFER_VTRY(check_alias(*current));
-            XBUFFER_VTRY(header_v<T>(*current, final_header));
+            XBUFFER_VTRY(header_in(*current, type, true, final_header));
             if (final_header.used_bytes != before || final_header.free_dir != before_dir ||
                 final_header.free_bytes != before_bytes)
                 XBUFFER_VFAIL(XException, XErrc::invalid_state,
@@ -20334,7 +25908,7 @@ namespace detail {
         }
         if (final_size == 0 || final_size > out.capacity()) {
             XWireHeader initial{};
-            XBUFFER_VTRY(header_v<T>(*current, initial));
+            XBUFFER_VTRY(header_in(*current, type, true, initial));
             gaps = gaps_of(*current, initial.used_bytes);
             const auto prepared_size = size_of(initial, gaps);
             if (prepared_size > out.max_size())
@@ -20343,7 +25917,7 @@ namespace detail {
             out.reserve(prepared_size);
             XBUFFER_VTRY(owner_v(token, current));
             XBUFFER_VTRY(check_alias(*current));
-            XBUFFER_VTRY(header_v<T>(*current, final_header));
+            XBUFFER_VTRY(header_in(*current, type, true, final_header));
             final_size = size_of(final_header, gaps);
             if (final_size > out.capacity() || final_size != prepared_size || !same_holes(initial, final_header))
                 XBUFFER_VFAIL(XException, XErrc::invalid_state,
@@ -20360,12 +25934,6 @@ namespace detail {
         write_wire_string_cxx20(out, final_size, final_header, base, emission, gaps);
 #endif
         return vok();
-    }
-
-    template<class T>
-    XBUFFER_DETAIL_NOINLINE void VerifiedPathsAccess::save_into_general(XBufferCore& source, std::string& out,
-                                                                        XSaveOptions options) {
-        XBUFFER_VREQUIRE(save_into_general_v<T>(source, out, options));
     }
 }
 
@@ -20472,36 +26040,90 @@ namespace detail {
     static_assert(offsetof(XVectorCore<int>, data_delta) == 0 && offsetof(XVectorCore<int>, size_) == 4 &&
                   offsetof(XVectorCore<int>, capacity_) == 8 && sizeof(XVectorCore<int>) == 12);
 
-    // Measures the subtree of the source value `src`.
-    template <class U>
-    void compact_value(const U& src, CompactMeasure& w) noexcept;
+    // ---- the shares of a relayout at the maximum (relayout_growing) -----
+    // Spare bytes go to the blocks too large to move into the free end of the
+    // image when they grow: each gets the same share, however much larger one
+    // is, so a large cold block does not take the room of a small busy one.
+    // Smaller blocks get none: half of the spare bytes stay at the end for
+    // them. The block that grows now has at least a quarter of what is shared,
+    // or doubles when it is small.
+    struct GrowthShares {
+        std::uint32_t minor_width = 32;  // blocks of at most this bit width get none
+        std::uint32_t own = 0;           // the growing block's share
+        std::uint32_t each = 0;          // any other block's
+        std::size_t total = 0;
+    };
+    // The canonical size with `target`'s block at least `need` bytes, and how
+    // many blocks there are of each bit width.
+    struct GrowthMeasure : CompactMeasure {
+        const void* target;
+        std::size_t need;
+        bool found = false;
+        std::size_t target_bytes = 0;
+        std::uint32_t blocks[33] = {};
+        bool block_of(const void* head, std::size_t bytes) noexcept {
+            bytes = (bytes + 7u) & ~std::size_t(7u);
+            if (head == target) {
+                found = true;
+                bytes = (std::max)(bytes, need);
+                target_bytes = bytes;
+            }
+            ++blocks[std::bit_width(static_cast<std::uint32_t>(bytes))];
+            return this->block(bytes);
+        }
+        GrowthShares share(std::size_t spare) const noexcept {
+            GrowthShares s;
+            s.minor_width = static_cast<std::uint32_t>(std::bit_width(static_cast<std::uint32_t>(spare / 4u)));
+            std::size_t minor = found ? 0u : 1u, major = 0;
+            for (std::uint32_t w = 0; w <= 32; ++w) (w <= s.minor_width ? minor : major) += blocks[w];
+            const std::size_t shared = minor != 0 ? spare / 2u : spare;
+            const bool own = found && std::uint32_t(std::bit_width(target_bytes)) > s.minor_width;
+            if (own) s.own = static_cast<std::uint32_t>((std::max)(shared / 4u, shared / major)) & ~7u;
+            else if (found) s.own = static_cast<std::uint32_t>((std::min)(shared / 4u, target_bytes)) & ~7u;
+            const std::size_t others = major - (own ? 1u : 0u);
+            if (others != 0) s.each = static_cast<std::uint32_t>((shared - s.own) / others) & ~7u;
+            s.total = s.own + others * std::size_t(s.each);
+            return s;
+        }
+    };
+    template <class U, class W>
+    void compact_value(const U& src, W& w) noexcept;
 
-    inline void compact_string(const XString& src, CompactMeasure& w) noexcept {
+    template <class W>
+    inline void compact_string(const XString& src, W& w) noexcept {
         const auto n = src.size();
-        if (n > XString::inline_max) w.block(std::size_t(n) + 1u);
+        if (n > XString::inline_max) {
+            if constexpr (std::is_same_v<W, GrowthMeasure>) w.block_of(&src, std::size_t(n) + 1u);
+            else w.block(std::size_t(n) + 1u);
+        }
     }
 
-    template <class E>
-    void compact_vector(const XVectorCore<E>& src, CompactMeasure& w) noexcept {
+    template <class E, class W>
+    void compact_vector(const XVectorCore<E>& src, W& w) noexcept {
         const auto n = src.size_;
         if (n == 0) return;
-        if (!w.block(std::size_t(compact_capacity<E>(n, w.slack_div)) * sizeof(E))) return;
+        const std::size_t bytes = std::size_t(compact_capacity<E>(n, w.slack_div)) * sizeof(E);
+        if constexpr (std::is_same_v<W, GrowthMeasure>) {
+            if (!w.block_of(&src, bytes)) return;
+        } else {
+            if (!w.block(bytes)) return;
+        }
         if constexpr (compact_has_heads<E>()) {
             const E* elements = src.data();
             for (std::uint32_t i = 0; i < n; ++i) compact_value(elements[i], w);
         }
     }
 
-    template <class U, std::size_t N>
-    void compact_member_at(const U& src, CompactMeasure& w) noexcept {
+    template <class U, std::size_t N, class W>
+    void compact_member_at(const U& src, W& w) noexcept {
         using member = schema::member_t<U, N>;
         using M = typename member::type;
         if constexpr (compact_has_heads<M>())
             compact_value(member::get(src), w);
     }
 
-    template <class U>
-    void compact_value(const U& src, CompactMeasure& w) noexcept {
+    template <class U, class W>
+    void compact_value(const U& src, W& w) noexcept {
         using C = std::remove_cv_t<U>;
         if constexpr (!compact_has_heads<C>()) {
             return;
@@ -20587,50 +26209,30 @@ namespace detail {
         }
     }
 
-    // root_spare_compact's test, for a source whose root is T's: the dead
-    // bytes are the free bytes, the root's own spare and `watched_outside`
-    // (the watched heads outside the root object).
-    template <class T>
-    XBUFFER_DETAIL_INLINE bool root_spare_prefers_compact(XBufferCore& source, std::uint64_t used,
-                                                          std::uint64_t free_bytes,
-                                                          std::uint64_t watched_outside) noexcept {
-        const std::int64_t dead =
-            std::int64_t(free_bytes + watched_outside) + root_spare_value(*image_root<T>(source));
-        return dead > 0 && wire_prefers_compact(used, std::uint64_t(dead));
-    }
-
-    // The last step of automatic emission's choice (free bytes and watched
-    // heads alone keep the image): from wire_spare_scan_min, for a T root
-    // whose heads are read, dead bytes are the free bytes, the root's spare
-    // and the watched heads' spare outside the root (as last read).
-    template <class T>
-    XBUFFER_DETAIL_INLINE bool root_spare_compact(XBufferCore& source, std::uint64_t used,
-                                                  std::uint64_t free_bytes) noexcept {
-        if constexpr (root_spare_scanned<T>()) {
-            if (used >= wire_spare_scan_min && source.template root_is<T>()) {
-                const std::uint64_t watched =
-                    source.spare_watched() ? source.watched_spare_outside(XBufferCore::root_at + sizeof(T)) : 0;
-                return root_spare_prefers_compact<T>(source, used, free_bytes, watched);
-            }
-        }
-        return false;
+    template <class T> std::int64_t root_spare_of(XBufferCore& source) noexcept {
+        return root_spare_value(*image_root<T>(source));
     }
 
     // Automatic emission's choice for a complete free state: compact when dead bytes reach the compact share
     // (wire_prefers_compact), tried in order: 1. the header's free bytes; 2. with watched heads, free bytes
-    // plus their spare; 3. root_spare_compact. Otherwise the image.
-    template<class T>
-    XBUFFER_DETAIL_INLINE bool auto_compact_choice(XBufferCore& source) noexcept {
+    // plus their spare; 3. from wire_spare_scan_min, for a T root whose heads are read, free bytes, the
+    // root's own spare and the watched heads' spare outside the root (as last read). Otherwise the image.
+    XBUFFER_DETAIL_INLINE bool VerifiedPathsAccess::auto_compact_in(XBufferCore& source, const RootTypeOps& type,
+                                                                    bool keyed) noexcept {
         const auto* arena = source.arena();
         if (!arena) return false;
         const std::uint64_t used = arena->used_end, free_bytes = arena->free_bytes;
-        return wire_prefers_compact(used, free_bytes) ||
-               (source.spare_watched() && wire_prefers_compact(used, free_bytes + source.watched_spare_bytes())) ||
-               root_spare_compact<T>(source, used, free_bytes);
+        if (wire_prefers_compact(used, free_bytes)) return true;
+        const bool watched = source.spare_watched();
+        if (watched && wire_prefers_compact(used, free_bytes + source.watched_spare_bytes())) return true;
+        if (used < wire_spare_scan_min || !type.root_spare || !keyed) return false;
+        const std::int64_t dead = std::int64_t(free_bytes + (watched ? source.watched_spare_outside(type.root_end) : 0)) +
+                                  type.root_spare(source);
+        return dead > 0 && wire_prefers_compact(used, std::uint64_t(dead));
     }
-    template<class T>
-    XBUFFER_DETAIL_NOINLINE bool VerifiedPathsAccess::auto_compact(XBufferCore& source) {
-        return auto_compact_choice<T>(source);
+    inline XBUFFER_DETAIL_NOINLINE bool VerifiedPathsAccess::auto_compact(XBufferCore& source, const RootTypeOps& type,
+                                                                          bool keyed) noexcept {
+        return auto_compact_in(source, type, keyed);
     }
 
     // borrow_wire's test past its fast path: true when the wire that
@@ -20638,42 +26240,18 @@ namespace detail {
     // caller checked the root and that no failure is recorded. An incomplete
     // free state is recomputed by a save, never here; from
     // wire_free_run_min_gap free bytes a save may skip a run, so the answer is
-    // no without looking for one.
+    // no without looking for one. A split buffer's image lies in parts.
+    // Compiled per type: a borrow is a few dozen instructions, so a table read
+    // would show, and only a type that is borrowed has it.
     template<class T>
     XBUFFER_DETAIL_NOINLINE bool VerifiedPathsAccess::image_is_wire(XBufferCore& source, XWireEmission emission) noexcept {
-        if (!source.free_table_complete()) return false;
+        if (source.split_or_table_lost()) return false;
         if (emission == XWireEmission::dense) return true;
         if (source.arena()->free_bytes >= wire_free_run_min_gap) return false;
-        if constexpr (compact_direct_supported<T>()) {
-            if (emission == XWireEmission::automatic) return !auto_compact_choice<T>(source);
-        }
-        return true;
-    }
-
-    // Automatic emission from wire_spare_scan_min of a T root with a
-    // complete free state (save_into's small path without watched heads,
-    // or save_into_general after recomputing): compact when
-    // auto_compact_choice says so, else the image as free_runs sends it.
-    // Always sends; true for save_small_into's return.
-    template<class T>
-    XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::save_root_spare_into_v(XBufferCore& source, std::string& out,
-                                                                                bool& handled) {
-        if (auto_compact_choice<T>(source)) {
-            constexpr auto slack_div = XCompactOptions{}.slack_div;
-            if (!try_save_compact_into<T>(source, out, slack_div))
-                XBUFFER_VTRY(save_compact_into_v<T>(source, out, XCompactOptions{}));
-        } else if (!save_small_into<T, true>(source, out, XWireEmission::free_runs)) {
-            XBUFFER_VTRY(save_into_general_v<T>(source, out, XSaveOptions{XWireEmission::free_runs}));
-        }
-        handled = true;
-        return vok();
-    }
-
-    template<class T>
-    XBUFFER_DETAIL_NOINLINE bool VerifiedPathsAccess::save_root_spare_into(XBufferCore& source, std::string& out) {
-        bool handled = false;
-        XBUFFER_VREQUIRE(save_root_spare_into_v<T>(source, out, handled));
-        return handled;
+        if constexpr (compact_direct_supported<T>())
+            return emission != XWireEmission::automatic || !auto_compact_in(source, root_type_ops<T>, true);
+        else
+            return true;
     }
 }
 
@@ -20685,6 +26263,7 @@ namespace detail {
     // the header; heads hold offset differences, so they come out as in the payload.
     template <bool Plain>
     struct DirectWriter {
+        static constexpr bool plain = Plain;
         char* base;
         std::size_t cursor;
         std::size_t limit;
@@ -20759,11 +26338,11 @@ namespace detail {
         }
     }
 
-    template <class U, bool P>
-    void direct_value(const U& src, std::size_t at, DirectWriter<P>& w) noexcept;
+    template <class U, class W>
+    void direct_value(const U& src, std::size_t at, W& w) noexcept;
 
-    template <class U, std::size_t N, bool P>
-    void direct_member_at(const U& src, std::size_t at, DirectWriter<P>& w) noexcept {
+    template <class U, std::size_t N, class W>
+    void direct_member_at(const U& src, std::size_t at, W& w) noexcept {
         using member = schema::member_t<U, N>;
         using M = typename member::type;
         if constexpr (compact_has_heads<M>())
@@ -20794,12 +26373,40 @@ namespace detail {
         write_string_head(w.base, at, static_cast<std::int32_t>(data - at), n, n);
     }
 
-    template <class E, bool P>
-    XBUFFER_DETAIL_INLINE void direct_vector(const XVectorCore<E>& src, std::size_t at, DirectWriter<P>& w) noexcept {
+    // The writer of a relayout at the maximum: GrowthMeasure's layout, each
+    // block with its share.
+    struct GrowthWriter : DirectWriter<false> {
+        const void* target;
+        std::size_t need;
+        GrowthShares shares;
+        // The block (a multiple of 8) of `head`, whose content takes `bytes`.
+        std::size_t block_for(const void* head, std::size_t bytes) const noexcept {
+            const bool own = head == target;
+            bytes = (bytes + 7u) & ~std::size_t(7u);
+            if (own) return (std::max)(bytes, need) + shares.own;
+            return std::uint32_t(std::bit_width(bytes)) > shares.minor_width ? bytes + shares.each : bytes;
+        }
+    };
+    inline void direct_string(const XString& src, std::size_t at, GrowthWriter& w) noexcept {
+        const auto text = src.view();
+        const auto n = static_cast<std::uint32_t>(text.size());
+        if (n <= XString::inline_max) return direct_string(src, at, static_cast<DirectWriter<false>&>(w));
+        const std::size_t bytes = w.block_for(&src, std::size_t(n) + 1u);
+        std::size_t data;
+        if (!w.take(bytes, data)) return;
+        std::memcpy(w.base + data, text.data(), n);
+        std::memset(w.base + data + n, 0, bytes - n);
+        write_string_head(w.base, at, static_cast<std::int32_t>(data - at), n, static_cast<std::uint32_t>(bytes - 1u));
+    }
+
+    template <class E, class W>
+    XBUFFER_DETAIL_INLINE void direct_vector(const XVectorCore<E>& src, std::size_t at, W& w) noexcept {
         const auto n = src.size_;
         if (n == 0) { write_container_head(w.base, at, 0, 0, 0); return; }
-        const auto cap = w.template capacity_for<E>(n);
         const std::size_t live = std::size_t(n) * sizeof(E);
+        std::uint32_t cap;
+        if constexpr (std::is_same_v<W, GrowthWriter>) cap = static_cast<std::uint32_t>(w.block_for(&src, live) / sizeof(E));
+        else cap = w.template capacity_for<E>(n);
         const std::size_t padded = (std::size_t(cap) * sizeof(E) + 7u) & ~std::size_t(7u);
         std::size_t data;
         if (!w.take(padded, data)) return;
@@ -20819,15 +26426,15 @@ namespace detail {
                 std::memcpy(dst + words - 8u, &last, 8);
             }
         }
-        if constexpr (!P) direct_zero_words(dst + words, padded - words);
+        if constexpr (!W::plain) direct_zero_words(dst + words, padded - words);
         write_container_head(w.base, at, static_cast<std::int32_t>(data - at), n, cap);
         if constexpr (compact_has_heads<E>()) {
             for (std::uint32_t i = 0; i < n; ++i) direct_value(elements[i], data + std::size_t(i) * sizeof(E), w);
         }
     }
 
-    template <class U, bool P>
-    void direct_value(const U& src, std::size_t at, DirectWriter<P>& w) noexcept {
+    template <class U, class W>
+    void direct_value(const U& src, std::size_t at, W& w) noexcept {
         using C = std::remove_cv_t<U>;
         if constexpr (!compact_has_heads<C>()) {
             return;
@@ -20860,6 +26467,59 @@ namespace detail {
         const auto bytes = static_cast<std::uint32_t>(used);
         std::memcpy(out + offsetof(XWireHeader, used_bytes), &bytes, sizeof(bytes));
     }
+
+    template <class T> void measure_growth(XBufferCore& source, GrowthMeasure& w) noexcept {
+        compact_value(*image_root<T>(source), w);
+    }
+    template <class T> void write_growth(XBufferCore& source, GrowthWriter& w) noexcept {
+        direct_value(*image_root<T>(source), 0, w);
+    }
+    template <class T> consteval GrowthOps make_growth_ops() {
+        return {&measure_growth<T>, &write_growth<T>, std::uint32_t(sizeof(T)), std::uint32_t(compact_root_end<T>())};
+    }
+}
+
+inline XBUFFER_DETAIL_NOINLINE XErrc XUntypedBuffer::relayout_growing(const detail::GrowthRequest& request, bool keyed,
+                                                                      const detail::GrowthOps& ops) noexcept {
+    if (!this->ok() || !keyed) return XErrc::capacity_exceeded;
+    const size_type limit = this->maximum_capacity();
+    const std::size_t start = ops.root_end;
+    if (request.extra >= limit) return XErrc::capacity_exceeded;
+    const void* const head = request.head != 0 ? this->data() + request.head : nullptr;
+    detail::GrowthMeasure measure{{start, limit - request.extra, 0}, head, request.block};
+    ops.measure(*this, measure);
+    if (measure.overflow) return XErrc::capacity_exceeded;
+    // An empty or inline target gets its first block at the end.
+    const std::size_t extra = request.extra + (measure.found ? 0u : request.block);
+    if (extra > limit - measure.cursor) return XErrc::capacity_exceeded;
+    const std::size_t dense = measure.cursor;
+    // Never into larger storage for spare capacity alone. (A split buffer's
+    // is its slot: its parts are laid out there or not at all.)
+    const std::size_t reach = (std::min)(this->reservation_limit(), limit);
+    if (this->split() && dense + extra > reach) return XErrc::capacity_exceeded;
+    const std::size_t within = (std::max)(dense + extra, reach) - extra;
+    const detail::GrowthShares shares = measure.share((std::min)(within - dense, dense / 4));
+    const std::size_t bound = dense + shares.total;
+    std::unique_ptr<char[]> image(new (std::nothrow) char[bound]);
+    if (!image) return XErrc::host_allocation_failed;
+    constexpr auto offset = sizeof(arena_header);
+    detail::GrowthWriter w{{image.get() + offset, start - offset, bound - offset, 0}, head, request.block, shares};
+    std::memcpy(w.base, this->data() + root_at, ops.root_bytes);
+    std::memset(w.base + ops.root_bytes, 0, start - offset - ops.root_bytes);
+    ops.write(*this, w);
+    if (w.overflow) return XErrc::capacity_exceeded;
+    const auto size = static_cast<size_type>(offset + w.cursor);
+    auto header = *this->arena();
+    header.used_end = static_cast<std::uint32_t>(size);
+    header.free_dir = header.free_bytes = header.extent_count = 0;
+    std::memcpy(image.get(), &header, offset);
+    if (this->tx_log() && !this->tx_image()) return XErrc::host_allocation_failed;
+    if (size > this->raw_size()) {
+        const XErrc room = this->make_room(size - this->arena()->used_end);
+        if (room != XErrc::ok) return room;
+    }
+    if (!this->relayout_in_place(image.get(), size)) return XErrc::out_of_storage;
+    return this->make_proxy_room(static_cast<size_type>(extra));
 }
 
 namespace detail {
@@ -21035,6 +26695,40 @@ namespace detail {
         if (w.overflow) return 0;
         write_compact_wire_header<T>(out, XWIRE_PAYLOAD_BEGIN + w.cursor);
         return sizeof(XWireHeader) + w.cursor;
+    }
+
+    // The wire of save_compact, as write_compact_wire: with the slack asked for,
+    // or without it when only the slack takes the payload past `maximum`, the
+    // source buffer's: a receiver with the same maximum would refuse it. (A
+    // composed payload past that maximum without slack too keeps its slack.)
+    template <class T, class... M>
+    XBUFFER_DETAIL_INLINE std::size_t compact_emit(char* out, std::size_t limit, const T& root, std::uint32_t slack_div,
+                                                   const ComposeSet<M...>& set, std::size_t maximum) noexcept {
+        static_assert(sizeof(XWireHeader) == XWIRE_PAYLOAD_BEGIN);   // a wire's size is its used_bytes
+        if (slack_div != 0) {
+            const auto size = write_compact_wire<false>(out, limit, root, slack_div, set);
+            if (size <= maximum) [[likely]] return size;
+            if constexpr (sizeof...(M) != 0)
+                if (measure_composed(root, maximum, 0, set) == 0) return size;
+        }
+        return write_compact_wire<true>(out, limit, root, 0, set);
+    }
+
+    // Payload bytes of that wire, or 0 past the format's limit. slack_div
+    // becomes 0 when the slack is left out.
+    template <class T, class... M>
+    std::size_t compact_measure(const T& root, std::uint32_t& slack_div, const ComposeSet<M...>& set,
+                                std::size_t maximum) noexcept {
+        const auto measure = [&](std::size_t limit, std::uint32_t div) {
+            if constexpr (sizeof...(M) == 0) return measure_compact(root, limit, div);
+            else return measure_composed(root, limit, div, set);
+        };
+        const auto size = measure(XBufferCore::MAX_PAYLOAD, slack_div);
+        if (slack_div == 0 || (size != 0 && size <= maximum)) return size;
+        const auto plain = measure(maximum, 0);
+        if (plain == 0) return size;
+        slack_div = 0;
+        return plain;
     }
 
 
@@ -21232,8 +26926,8 @@ namespace detail {
         if (out.capacity() == (std::numeric_limits<std::size_t>::max)())
             XBUFFER_VFAIL_STD(std::length_error, XErrc::length_error,
                               "save_compact_into: output capacity overflows alias range");
-        if (verified_paths_intersect(&out, sizeof(out), candidate.get_address(), candidate.get_size()) ||
-            verified_paths_intersect(out.data(), out.capacity() + 1, candidate.get_address(), candidate.get_size()))
+        if (verified_paths_intersect(&out, sizeof(out), candidate.get_address(), candidate.raw_size()) ||
+            verified_paths_intersect(out.data(), out.capacity() + 1, candidate.get_address(), candidate.raw_size()))
             XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_compact_into: output aliases source storage");
         return vok();
     }
@@ -21249,6 +26943,27 @@ namespace detail {
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
         static_assert(sizeof(XWireHeader) == XWIRE_PAYLOAD_BEGIN);
         if (!source.template root_is<T>()) return false;
+        const T& root = *image_root<T>(source);
+        const ComposeSet<> none{};
+        return compact_into(source, out, slack_div,
+                            [&](char* destination, std::size_t limit) XBUFFER_DETAIL_LAMBDA_INLINE {
+            return compact_emit(destination, limit, root, slack_div, none, source.maximum_capacity());
+        });
+    }
+
+    // try_save_compact_into for a source with the root key of the type of `ops`.
+    inline XBUFFER_DETAIL_NOINLINE bool VerifiedPathsAccess::try_compact(XBufferCore& source, std::string& out,
+                                                                         std::uint32_t slack_div,
+                                                                         const CompactImageOps& ops) {
+        return compact_into(source, out, slack_div, [&](char* destination, std::size_t limit) noexcept {
+            return ops.write(source, destination, limit, slack_div);
+        });
+    }
+
+    // `write` (bytes written, 0 when the wire does not fit) over the output's storage.
+    template<class Write>
+    XBUFFER_DETAIL_INLINE bool VerifiedPathsAccess::compact_into(XBufferCore& source, std::string& out,
+                                                                 std::uint32_t slack_div, Write write) {
         const auto* image = static_cast<const char*>(source.get_address());
         const auto* arena = std::launder(reinterpret_cast<const XBufferCore::arena_header*>(image));
         const std::size_t room = out.capacity();
@@ -21256,66 +26971,65 @@ namespace detail {
         if constexpr (detail::save_self_check) {
 #if XBUFFER_NO_EXCEPTIONS
             if (arena->magic != XBufferCore::image_magic || arena->used_end < XBufferCore::root_at ||
-                arena->used_end > source.get_size())
+                arena->used_end > source.raw_size())
                 return false;
             if (out.capacity() == (std::numeric_limits<std::size_t>::max)() ||
-                verified_paths_intersect(&out, sizeof(out), source.get_address(), source.get_size()) ||
-                verified_paths_intersect(out.data(), out.capacity() + 1, source.get_address(), source.get_size()))
+                verified_paths_intersect(&out, sizeof(out), source.get_address(), source.raw_size()) ||
+                verified_paths_intersect(out.data(), out.capacity() + 1, source.get_address(), source.raw_size()))
                 return false;
 #else
             if (arena->magic != XBufferCore::image_magic || arena->used_end < XBufferCore::root_at ||
-                arena->used_end > source.get_size())
+                arena->used_end > source.raw_size())
                 XBUFFER_THROW(XException(XErrc::invalid_payload_header, "verified paths: payload header mismatch"));
             compact_check_alias(out, source);
 #endif
         }
         const auto limit = compact_wire_limit(room);
         if (limit == 0) return false;
-        const T& root = *image_root<T>(source);
-        const ComposeSet<> none{};
         std::size_t written = 0;
-        auto emit = [&](char* destination) noexcept {
-            return slack_div == 0 ? write_compact_wire<true>(destination, limit, root, 0, none)
-                                  : write_compact_wire<false>(destination, limit, root, slack_div, none);
-        };
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
         out.resize_and_overwrite(room, [&](char* destination, std::size_t) noexcept {
-            written = emit(destination);
+            written = write(destination, limit);
             return written;
         });
 #else
         out.resize(room);
-        written = emit(out.data());
+        written = write(out.data(), limit);
         out.resize(written);
 #endif
         return written != 0;
     }
 
     template<class T>
-    XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::save_compact_into_v(XBufferCore& source, std::string& out,
-                                                                             XCompactOptions options) {
+    vstatus VerifiedPathsAccess::save_compact_into_v(XBufferCore& source, std::string& out, XCompactOptions options) {
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
+        return save_compact_v(source, out, options, root_type_ops<T>);
+    }
+
+    inline XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::save_compact_v(XBufferCore& source, std::string& out,
+                                                                               XCompactOptions options,
+                                                                               const RootTypeOps& type) {
+        // (A split buffer's used end is no bound of its wire.)
+        const XBufferCore::WholeImage whole(source);
+        XBUFFER_VTRY(whole.status());
         auto check_alias = [&](XBufferCore& candidate) -> vstatus { return compact_check_alias_v(out, candidate); };
         XBUFFER_VTRY(check_alias(source));
         // The header first: recomputing an incomplete free state may move a
         // slot buffer (its directory needs room), which ends an identity.
+        // (The compact wire has no free blocks: without room for the image's
+        // directory it goes all the same.)
         XWireHeader h{};
-        XBUFFER_VTRY(header_v<T, compact_rebuilds_directory>(source, h));
+        bool listed = true;
+        XBUFFER_VTRY(header_in(source, type, compact_rebuilds_directory, h, &listed));
         const auto token = identity(source);
         XBufferCore* current = nullptr;
         XBUFFER_VTRY(owner_v(token, current));
-        const ComposeSet<> none{};
         auto write = [&](XBufferCore& core, std::size_t capacity) -> std::size_t {
             const auto limit = compact_wire_limit(capacity);
             if (limit == 0) return 0;
-            const T& root = *find_root<T>(core);
             std::size_t written = 0;
-            auto emit = [&](char* destination) noexcept {
-                return options.slack_div == 0
-                    ? write_compact_wire<true>(destination, limit, root, 0, none)
-                    : write_compact_wire<false>(destination, limit, root, options.slack_div, none);
-            };
+            auto emit = [&](char* destination) noexcept { return type.compact.write(core, destination, limit, options.slack_div); };
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
             out.resize_and_overwrite(capacity, [&](char* destination, std::size_t) noexcept {
                 written = emit(destination);
@@ -21337,8 +27051,7 @@ namespace detail {
             if (write(*current, out.capacity()) != 0) return vok();
         }
         if (options.slack_div != 0) {
-            bound = measure_compact(*find_root<T>(*current), (std::numeric_limits<std::uint32_t>::max)(),
-                                    options.slack_div);
+            bound = type.compact.measure(*current, options.slack_div);
             if (bound == 0)
                 XBUFFER_VFAIL(XException, XErrc::capacity_exceeded,
                               "save_compact_into: compact payload exceeds the wire limit");
@@ -21354,7 +27067,7 @@ namespace detail {
             XBUFFER_VTRY(owner_v(token, current));
             XBUFFER_VTRY(check_alias(*current));
             const auto used = std::size_t(h.used_bytes);
-            XBUFFER_VTRY(header_v<T, compact_rebuilds_directory>(*current, h));
+            XBUFFER_VTRY(header_in(*current, type, compact_rebuilds_directory, h, &listed));
             if (std::size_t(h.used_bytes) != used)
                 XBUFFER_VFAIL(XException, XErrc::invalid_state,
                               "save_compact_into: source changed beyond prepared output capacity");
@@ -21369,6 +27082,33 @@ namespace detail {
     XBUFFER_DETAIL_NOINLINE void VerifiedPathsAccess::save_compact_into(XBufferCore& source, std::string& out,
                                                                         XCompactOptions options) {
         XBUFFER_VREQUIRE(save_compact_into_v<T>(source, out, options));
+    }
+
+    template <class T> bool image_holds_root(XBufferCore& source) { return find_root<T>(source) != nullptr; }
+    template <class T> vstatus image_free_blocks(XBufferCore& source, std::vector<XBufferCore::WireHole>& holes) {
+        return verify_structural_wire_graph(*find_root<T>(source), source, default_memory_resource(),
+                                            nullptr, 0, false, &holes);
+    }
+    template <class T>
+    std::size_t write_compact_image(XBufferCore& source, char* out, std::size_t limit, std::uint32_t slack_div) noexcept {
+        const T& root = *find_root<T>(source);
+        const ComposeSet<> none{};
+        return compact_emit(out, limit, root, slack_div, none, source.maximum_capacity());
+    }
+    template <class T> std::size_t measure_compact_image(XBufferCore& source, std::uint32_t& slack_div) noexcept {
+        const ComposeSet<> none{};
+        return compact_measure(*find_root<T>(source), slack_div, none, source.maximum_capacity());
+    }
+    template <class T> consteval CompactImageOps make_compact_image_ops() {
+        if constexpr (compact_direct_supported<T>()) return {&write_compact_image<T>, &measure_compact_image<T>};
+        else return {};
+    }
+    template <class T> consteval RootTypeOps make_root_type_ops() {
+        RootTypeOps ops{wire_schema_hash<T>(), wire_root_type_id<T>(), &VerifiedPathsAccess::keyed<T>,
+                        &image_holds_root<T>, &image_free_blocks<T>, make_compact_image_ops<T>(), nullptr,
+                        std::uint32_t(XBufferCore::root_at + sizeof(T))};
+        if constexpr (root_spare_scanned<T>()) ops.root_spare = &root_spare_of<T>;
+        return ops;
     }
 
     template<class T, class... M>
@@ -21391,8 +27131,8 @@ namespace detail {
             if (out.capacity() == (std::numeric_limits<std::size_t>::max)())
                 XBUFFER_VFAIL_STD(std::length_error, XErrc::length_error,
                                   "save_compact_into: output capacity overflows alias range");
-            if (verified_paths_intersect(&out, sizeof(out), candidate.get_address(), candidate.get_size()) ||
-                verified_paths_intersect(out.data(), out.capacity() + 1, candidate.get_address(), candidate.get_size())) {
+            if (verified_paths_intersect(&out, sizeof(out), candidate.get_address(), candidate.raw_size()) ||
+                verified_paths_intersect(out.data(), out.capacity() + 1, candidate.get_address(), candidate.raw_size())) {
                 out_aliases = true;
                 XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_compact_into: output aliases source storage");
             }
@@ -21405,7 +27145,7 @@ namespace detail {
             if (!arena || arena->magic != XBufferCore::image_magic)
                 XBUFFER_VFAIL(XException, XErrc::invalid_payload_header, "verified paths: payload header mismatch");
             if (arena->used_end < XBufferCore::min_payload_size() ||
-                arena->used_end > source.get_size() || arena->used_end > XBufferCore::MAX_PAYLOAD)
+                arena->used_end > source.raw_size() || arena->used_end > XBufferCore::MAX_PAYLOAD)
                 XBUFFER_VFAIL(XException, XErrc::invalid_payload_header, "verified paths: payload used_end out of range");
             const T* root = find_root<T>(source);
             {
@@ -21429,15 +27169,13 @@ namespace detail {
                               "save_compact_into: assignment target is not a member subobject of the root "
                               "(an element of a container cannot be a target)");
 
-            constexpr std::size_t kMaxLimit = XBufferCore::MAX_PAYLOAD;
+            const std::size_t maximum = source.maximum_capacity();
             auto write = [&](const T& from, std::size_t capacity) -> std::size_t {
                 const auto limit = compact_wire_limit(capacity);
                 if (limit == 0) return 0;
                 std::size_t written = 0;
                 auto emit = [&](char* destination) noexcept {
-                    return options.slack_div == 0
-                        ? write_compact_wire<true>(destination, limit, from, 0, set)
-                        : write_compact_wire<false>(destination, limit, from, options.slack_div, set);
+                    return compact_emit(destination, limit, from, options.slack_div, set, maximum);
                 };
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
                 out.resize_and_overwrite(capacity, [&](char* destination, std::size_t) noexcept {
@@ -21458,7 +27196,7 @@ namespace detail {
                 // write again against the re-resolved owner. Targets are
                 // addresses in the draft: if the draft moved, they are stale.
                 const auto token = identity(source);
-                const auto bound = measure_composed(*root, kMaxLimit, options.slack_div, set);
+                const auto bound = compact_measure(*root, options.slack_div, set, maximum);
                 if (bound == 0)
                     XBUFFER_VFAIL(XException, XErrc::capacity_exceeded,
                                   "save_compact_into: composed payload exceeds the wire limit");
@@ -21590,17 +27328,10 @@ namespace detail {
         const auto* arena = source.arena();
         if (!arena || arena->magic != XBufferCore::image_magic)
             XBUFFER_VFAIL(XException, XErrc::invalid_payload_header, "verified paths: payload header mismatch");
-        if (arena->used_end < compact_root_end<T>() || arena->used_end > source.get_size() ||
+        if (arena->used_end < compact_root_end<T>() || arena->used_end > source.raw_size() ||
             arena->used_end > XBufferCore::MAX_PAYLOAD)
             XBUFFER_VFAIL(XException, XErrc::invalid_payload_header, "verified paths: payload used_end out of range");
         return vok();
-    }
-
-    template <class T, class... M>
-    XBUFFER_DETAIL_INLINE std::size_t compact_emit(char* out, std::size_t limit, const T& root, std::uint32_t slack_div,
-                                                   const ComposeSet<M...>& set) noexcept {
-        return slack_div == 0 ? write_compact_wire<true>(out, limit, root, 0, set)
-                              : write_compact_wire<false>(out, limit, root, slack_div, set);
     }
 
     // The string form's output (its object and every character it may
@@ -21619,7 +27350,7 @@ namespace detail {
         const auto meets = [&](const void* p, std::size_t n) {
             return verified_paths_intersect(&out, sizeof(out), p, n) || verified_paths_intersect(chars, room, p, n);
         };
-        if (meets(&source, object_bytes) || meets(source.get_address(), source.get_size()))
+        if (meets(&source, object_bytes) || meets(source.get_address(), source.raw_size()))
             XBUFFER_VFAIL(XException, XErrc::invalid_state,
                           At ? "save_compact_at: output aliases source storage"
                              : "save_compact_into: output aliases source storage");
@@ -21647,7 +27378,7 @@ namespace detail {
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
         static_assert(sizeof(XWireHeader) == XWIRE_PAYLOAD_BEGIN);
-        if (verified_paths_intersect(out.data(), out.size(), source.get_address(), source.get_size()) ||
+        if (verified_paths_intersect(out.data(), out.size(), source.get_address(), source.raw_size()) ||
             verified_paths_intersect(out.data(), out.size(), &source, object_bytes))
             XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_compact_into: output aliases source storage");
         XBUFFER_VTRY(compact_image_v<T>(source));
@@ -21658,7 +27389,8 @@ namespace detail {
             if (compact_assignments_meet(out.data(), out.size(), assigns...))
                 XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_compact_into: output aliases an assignment");
         }
-        const auto slack = options.slack_div;
+        auto slack = options.slack_div;
+        const std::size_t maximum = source.maximum_capacity();
         const auto limit = compact_wire_limit(out.size());
         // Nothing is written before the wire is known to fit. Without
         // assigned containers a tight block is at most its source block, a
@@ -21667,16 +27399,16 @@ namespace detail {
         bool fits = false;
         if constexpr (!(compact_has_heads<M>() || ...)) {
             const std::uint64_t factor = slack == 0 ? 1u : (slack == 1 ? 3u : 2u);
-            fits = std::uint64_t(source.arena()->used_end) * factor <= limit;
+            fits = std::uint64_t(source.arena()->used_end) * factor <= (slack == 0 ? limit : (std::min)(limit, maximum));
         }
         if (!fits) {
-            size = measure_composed(root, XBufferCore::MAX_PAYLOAD, slack, set);
+            size = compact_measure(root, slack, set, maximum);
             if (size == 0)
                 XBUFFER_VFAIL(XException, XErrc::capacity_exceeded,
                               "save_compact_into: compact payload exceeds the wire limit");
             if (size > out.size()) return vok();
         }
-        size = compact_emit(out.data(), limit, root, slack, set);
+        size = compact_emit(out.data(), limit, root, slack, set, maximum);
         if (size == 0)
             XBUFFER_VFAIL(XException, XErrc::capacity_exceeded, "save_compact_into: source graph exceeds its payload");
         return vok();
@@ -21704,14 +27436,15 @@ namespace detail {
         const T& root = *find_root<T>(source);
         const ComposeSet<M...> set{std::tuple<const XAssign<M>&...>(assigns...)};
         XBUFFER_VTRY(compact_assignments_v(root, set, assigns...));
-        const auto slack = options.slack_div;
+        auto slack = options.slack_div;
+        const std::size_t maximum = source.maximum_capacity();
         std::size_t measured = 0;
         std::size_t tried = 0;   // the room of a first write the wire missed: the wire is longer
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
         if (const auto limit = compact_wire_limit(out.capacity() - offset); limit >= compact_root_end<T>()) {
             std::size_t written = 0;
             out.resize_and_overwrite(out.capacity(), [&](char* destination, std::size_t) noexcept {
-                written = compact_emit(destination + offset, limit, root, slack, set);
+                written = compact_emit(destination + offset, limit, root, slack, set, maximum);
                 return offset + written;
             });
             if (written != 0) return vok();
@@ -21721,16 +27454,16 @@ namespace detail {
         // resize() writes every character it adds: first the characters out
         // has past offset, then, measured, as many as the wire needs.
         if (const auto limit = compact_wire_limit(out.size() - offset); limit >= compact_root_end<T>()) {
-            const auto written = compact_emit(out.data() + offset, limit, root, slack, set);
+            const auto written = compact_emit(out.data() + offset, limit, root, slack, set, maximum);
             if (written != 0) {
                 out.resize(offset + written);
                 return vok();
             }
         }
-        measured = measure_composed(root, XBufferCore::MAX_PAYLOAD, slack, set);
+        measured = compact_measure(root, slack, set, maximum);
         if (measured != 0 && measured <= out.capacity() - offset) {
             out.resize(offset + measured);
-            if (compact_emit(out.data() + offset, measured, root, slack, set) == measured) return vok();
+            if (compact_emit(out.data() + offset, measured, root, slack, set, maximum) == measured) return vok();
             XBUFFER_VFAIL(XException, XErrc::invalid_state,
                           At ? "save_compact_at: source changed while it was written"
                              : "save_compact_into: source changed while it was written");
@@ -21739,10 +27472,10 @@ namespace detail {
         char stack_wire[2048];
         const char* wire = stack_wire;
         const bool may_fit = measured != 0 ? measured <= sizeof(stack_wire) : tried < sizeof(stack_wire);
-        std::size_t size = may_fit ? compact_emit(stack_wire, sizeof(stack_wire), root, slack, set) : 0;
+        std::size_t size = may_fit ? compact_emit(stack_wire, sizeof(stack_wire), root, slack, set, maximum) : 0;
         std::unique_ptr<char, decltype(&std::free)> heap(nullptr, &std::free);
         if (size == 0) {
-            if (measured == 0) measured = measure_composed(root, XBufferCore::MAX_PAYLOAD, slack, set);
+            if (measured == 0) measured = compact_measure(root, slack, set, maximum);
             if (measured == 0)
                 XBUFFER_VFAIL(XException, XErrc::capacity_exceeded,
                               At ? "save_compact_at: compact payload exceeds the wire limit"
@@ -21753,7 +27486,7 @@ namespace detail {
                                      : "save_compact_into: output size exceeds string limit");
             heap.reset(static_cast<char*>(std::malloc(measured)));
             if (!heap) XBUFFER_VFAIL_BAD_ALLOC();
-            size = compact_emit(heap.get(), measured, root, slack, set);
+            size = compact_emit(heap.get(), measured, root, slack, set, maximum);
             if (size != measured)
                 XBUFFER_VFAIL(XException, XErrc::invalid_state,
                               At ? "save_compact_at: source changed while it was written"
@@ -21802,6 +27535,9 @@ template<class K, class V> struct wire_record_layout<XKeyValue<K, V>> {
     static constexpr bool ordinary_members = true;
 };
 template<std::size_t N> struct wire_record_layout<XSpare<N>> {
+    static constexpr bool ordinary_members = true;
+};
+template<class E, std::size_t N> struct wire_record_layout<std::array<E, N>> {
     static constexpr bool ordinary_members = true;
 };
 template<class T> struct wire_record_layout<XOptional<T>> {
@@ -21866,23 +27602,18 @@ template<class Key> consteval bool builtin_key_order() {
     } else return std::is_same_v<Key, XString>;
 }
 
-template<class T, std::size_t I, std::size_t J = I + 1>
-consteval bool member_ranges_disjoint() {
-    constexpr auto count = schema::member_count_v<T>;
-    if constexpr (J >= count) return true;
+// Every pair of members in one evaluation, not one instantiation per pair.
+template<class T, std::size_t... Is>
+consteval bool member_ranges_disjoint(std::index_sequence<Is...>) {
+    if constexpr ((schema::member_t<T, Is>::is_bit_field || ...)) return false;
     else {
-        using a = schema::member_t<T, I>;
-        using b = schema::member_t<T, J>;
-        if constexpr (a::is_bit_field || b::is_bit_field)
-            return false;
-        else {
-            using A = typename a::type;
-            using B = typename b::type;
-            constexpr auto x = a::offset;
-            constexpr auto y = b::offset;
-            return (x + sizeof(A) <= y || y + sizeof(B) <= x) &&
-                member_ranges_disjoint<T, I, J + 1>();
-        }
+        constexpr std::size_t count = sizeof...(Is);
+        const std::size_t begin[count + 1] = {schema::member_t<T, Is>::offset..., 0};
+        const std::size_t size[count + 1] = {sizeof(typename schema::member_t<T, Is>::type)..., 0};
+        for (std::size_t i = 0; i < count; ++i)
+            for (std::size_t j = i + 1; j < count; ++j)
+                if (begin[i] + size[i] > begin[j] && begin[j] + size[j] > begin[i]) return false;
+        return true;
     }
 }
 
@@ -21895,7 +27626,7 @@ template<class T, std::size_t I> consteval bool inplace_lifetime_member() {
         using M = typename member::type;
         constexpr auto offset = member::offset;
         return offset <= sizeof(T) && sizeof(M) <= sizeof(T) - offset &&
-            inplace_lifetime_supported<M>() && member_ranges_disjoint<T, I>();
+            inplace_lifetime_supported<M>();
     }
 }
 
@@ -21937,7 +27668,8 @@ template<class T> consteval bool inplace_lifetime_supported() {
                       !wire_record_layout<T>::ordinary_members)
             return false;
         else return []<std::size_t... I>(std::index_sequence<I...>) {
-            return (inplace_lifetime_member<T, I>() && ...);
+            return (inplace_lifetime_member<T, I>() && ...) &&
+                member_ranges_disjoint<T>(std::index_sequence<I...>{});
         }(std::make_index_sequence<schema::member_count_v<T>>{});
     } else return false;
 }
@@ -22631,7 +28363,7 @@ bool subtree_copy_assign(XVectorCore<T>& dst, const XVectorCore<T>& src) {
 #include <cstddef>
 #include <atomic>
 #include <bit>
-#include <chrono>
+#include <ctime>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -23510,10 +29242,25 @@ namespace xbuffer {
             return delta_get_masked_plain(blk, src, mask);
         }
 
-        inline std::uint64_t new_delta_stream() noexcept {
+        // A clock reading. Not <chrono>: in C++20 it brings <format>, about a second of
+        // compile time in every file that includes the library.
+        inline std::uint64_t clock_noise() noexcept {
+#if defined(_WIN32)
+            LARGE_INTEGER ticks{};
+            (void)::QueryPerformanceCounter(&ticks);
+            return static_cast<std::uint64_t>(ticks.QuadPart);
+#else
+            ::timespec now{};
+            (void)::clock_gettime(CLOCK_MONOTONIC, &now);
+            return static_cast<std::uint64_t>(now.tv_sec) * 1000000000u + static_cast<std::uint64_t>(now.tv_nsec);
+#endif
+        }
+
+        // Once per stream: out of line, so its frame stays out of the per-message paths.
+        XBUFFER_DETAIL_COLD inline std::uint64_t new_delta_stream() noexcept {
             static std::atomic<std::uint64_t> counter{0};
             std::uint64_t x = counter.fetch_add(1, std::memory_order_relaxed) * 0x9E3779B97F4A7C15ull;
-            x ^= static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+            x ^= clock_noise();
             x ^= static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&counter)) << 16;
             // splitmix64 finalizer
             x += 0x9E3779B97F4A7C15ull;
@@ -24090,6 +29837,12 @@ namespace xbuffer {
             std::vector<char> input;  // a small delta, copied with room past its end
             std::vector<DeltaBlockRef> blocks;
             std::vector<DeltaRunRef> runs;
+            // The delta the last general apply refused for the maximum and
+            // its used size (0: none; XReceiver on trusted links raises the
+            // maximum and applies the same delta again: the caller's bytes,
+            // valid during its call).
+            std::span<const std::byte> refused_delta;
+            std::uint32_t refused_used = 0;
             void release() noexcept {
                 std::vector<char>().swap(undo);
                 std::vector<char>().swap(input);
@@ -24337,6 +30090,16 @@ namespace xbuffer {
             static DeltaReceiveScratch& receive_scratch(XDeltaCursor& c) noexcept {
                 if (DeltaThreadScratch* s = delta_thread_scratch()) return s->receive;
                 return c.own_scratch_;
+            }
+            // The delta the call just made refused for the maximum and its
+            // used size (0: none), taken once.
+            struct RefusedDelta {
+                std::span<const std::byte> delta;
+                std::size_t used = 0;
+            };
+            static RefusedDelta take_refused(XDeltaCursor& c) noexcept {
+                DeltaReceiveScratch& s = receive_scratch(c);
+                return {s.refused_delta, std::exchange(s.refused_used, 0u)};
             }
             // Deltas up to delta_padded_max bytes are read from a copy with
             // delta_padding bytes of room (a whole block plus a word).
@@ -24873,10 +30636,13 @@ namespace xbuffer {
                     out_stats = take_pending(b, out);
                     return vok();
                 }
+                if (core.tx_log()) [[unlikely]]
+                    XBUFFER_VFAIL(XException, XErrc::invalid_state,
+                                  "save_delta<T>(): a transaction is open; send after transact() returns");
                 const char* cur = static_cast<const char*>(core.get_address());
                 const auto* sm = core.arena();
                 const std::size_t used = sm ? static_cast<std::size_t>(sm->used_end) : 0u;
-                if (!sm || used < payload_begin || used > XBufferCore::MAX_PAYLOAD || used > core.get_size())
+                if (!sm || used < payload_begin || used > XBufferCore::MAX_PAYLOAD || used > core.raw_size())
                     XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_delta<T>(): payload extent out of range");
 #if XBUFFER_DETAIL_BIG_ENDIAN
                 // The delta is of the little-endian image: a copy, converted.
@@ -25079,7 +30845,7 @@ namespace xbuffer {
             // Whether the log's list holds every touch since period `since`
             // (only the current period came since, and it did not overflow).
             static bool listed_since(const DeltaTouchLog& log, std::uint32_t since) noexcept {
-                return since + 1u == log.now && !log.overflow;
+                return since + 1u == log.now && log.mode != DeltaTouchLog::mode_overflow;
             }
             // Whether the stamps hold every touch since period `since`.
             static bool stamped_since(const DeltaTouchLog& log, std::uint32_t since) noexcept {
@@ -25097,8 +30863,12 @@ namespace xbuffer {
                     if (!log) return nullptr;
                     log->id = new_delta_stream();
                     log->epoch = core.epoch();
+                    core.sync_hooks();  // proxies touch what they write from now on
                 } else if (log->epoch != core.epoch() || log->lost) {
                     log->restart(core.epoch(), new_delta_stream());
+                    // (A move may have left the allocator's hooks byte
+                    // without the touch bit while the log was stale.)
+                    core.sync_hooks();
                 }
                 return log.get();
             }
@@ -25120,7 +30890,7 @@ namespace xbuffer {
             }
             XBUFFER_DETAIL_NOINLINE static void touch_range_cut(XBufferCore& core, DeltaTouchLog& log, std::uint64_t at,
                                                                 std::size_t bytes) noexcept {
-                const std::uint64_t used = core.arena()->used_end, size = core.get_size();
+                const std::uint64_t used = core.arena()->used_end, size = core.raw_size();
                 if (bytes == 0) return;
                 if (at < payload_begin || at > size || bytes > size - at) return log.lose();
                 if (at < used) log.add(static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(used - at));
@@ -25135,6 +30905,7 @@ namespace xbuffer {
             XBUFFER_DETAIL_COLD static void stop_tracking(XUntypedBuffer& xbuf) noexcept {
                 XBufferCore& core = xbuf;
                 core.touch_log_.reset();
+                core.sync_hooks();
             }
             // The buffer holding p when it keeps a touch log (else null):
             // records that touch what they write look it up once per
@@ -25144,6 +30915,60 @@ namespace xbuffer {
                 if (payload == nullptr) [[unlikely]] return nullptr;
                 XBufferCore* const core = XBufferCore::owner_from_arena_noexcept(payload);
                 return core != nullptr && core->touch_log_ ? core : nullptr;
+            }
+            // A write through a proxy (xbuffer_proxy.hpp) into a buffer that
+            // keeps a touch log: its bytes, and the blocks a written value's
+            // strings and containers own, as touch(p, bytes) and touch(value).
+            static void proxy_touch(XBufferCore& core, const void* p, std::size_t bytes) noexcept {
+                if (DeltaTouchLog* log = core.touch_log_.get()) touch_range(core, *log, p, bytes);
+            }
+            template <typename T>
+            static void proxy_touch_reached(XBufferCore& core, const T& value) noexcept {
+                if (DeltaTouchLog* log = core.touch_log_.get()) touch_reached(core, *log, value);
+            }
+            static void proxy_touch_lost(XBufferCore& core) noexcept {
+                if (DeltaTouchLog* log = core.touch_log_.get()) log->lose();
+            }
+            // Inside a transaction, before a write that may rewrite them:
+            // every block value's strings and containers own, saved (as
+            // touch_reached walks them).
+            template <typename T>
+            static void save_reached(const char* base, TxLog& tx, const T& value) noexcept {
+                using CleanT = std::remove_cv_t<T>;
+                const auto save = [&](const void* p, std::size_t bytes) noexcept {
+                    tx.save(base, reinterpret_cast<std::uintptr_t>(p) - reinterpret_cast<std::uintptr_t>(base), bytes);
+                };
+                if constexpr (!wire_value_needs_validation_v<CleanT>) {
+                    (void)save;
+                    (void)value;
+                } else if constexpr (std::is_array_v<CleanT>) {
+                    for (const auto& elem : value) save_reached(base, tx, elem);
+                } else if constexpr (is_fixed_string_v<CleanT>) {
+                    const auto& str = static_cast<const XString&>(value);
+                    if (!str.is_inline() && str.capacity_ != 0)
+                        save(delta_heap_data<char>(str.data_delta), XBufferCore::arena_header::block_size(str.capacity_ + 1u));
+                } else if constexpr (is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
+                                     is_fixed_vector_v<CleanT>) {
+                    using Elem = typename CleanT::value_type;
+                    const auto& v = static_cast<const XVectorCore<Elem>&>(value);
+                    if (v.capacity_ == 0) return;
+                    const Elem* data = delta_heap_data<Elem>(v.data_delta);
+                    save(data, XBufferCore::arena_header::block_size(
+                                   static_cast<std::uint32_t>(std::size_t(v.capacity_) * sizeof(Elem))));
+                    if constexpr (wire_value_needs_validation_v<Elem>)
+                        for (std::uint32_t i = 0; i < v.size_; ++i) save_reached(base, tx, data[i]);
+                } else if constexpr (std::is_class_v<CleanT>) {
+                    (void)for_each_reflected_subobject_v<CleanT>(
+                        [&](auto index) {
+                            save_reached(base, tx, static_cast<const schema::base_t<CleanT, decltype(index)::value>&>(value));
+                            return vok();
+                        },
+                        [&](auto index) {
+                            using member = schema::member_t<CleanT, decltype(index)::value>;
+                            save_reached(base, tx, member::get(value));
+                            return vok();
+                        });
+                }
             }
             static void touch_owned(XBufferCore& core, const void* p, std::size_t bytes) noexcept {
                 touch_range(core, *core.touch_log_, p, bytes);
@@ -25164,7 +30989,7 @@ namespace xbuffer {
                 const unsigned lo = static_cast<unsigned>(std::countr_zero(x)) >> 3;
                 const unsigned bytes = ((71u - static_cast<unsigned>(std::countl_zero(x))) >> 3) - lo;
                 const char* const first = static_cast<const char*>(p) + lo;
-                if (core.get_size() >= sizeof(XBufferCore::arena_header)) [[likely]] {
+                if (core.raw_size() >= sizeof(XBufferCore::arena_header)) [[likely]] {
                     const char* const image = core.data();
                     const std::uint64_t at = std::uint64_t(first - image);
                     const std::uint64_t used = used_of(image);
@@ -25271,7 +31096,7 @@ namespace xbuffer {
             // (`totals`: their encoded size).
             static std::size_t header_size(const DeltaHeader& h) noexcept {
                 std::size_t size = XDELTA_HEADER_FIXED + delta_varint_size(h.version) + delta_varint_size(h.block_count);
-                if (h.flags & XDELTA_FLAG_EXTENT) size += delta_varint_size((h.used_bytes - payload_begin) / 8u);
+                if (h.flags & XDELTA_FLAG_EXTENT) size += delta_varint_size(static_cast<std::uint32_t>((h.used_bytes - payload_begin) / 8u));
                 return size;
             }
             static char* put_header(char* p, const DeltaHeader& h) noexcept {
@@ -25283,7 +31108,7 @@ namespace xbuffer {
                 else std::memcpy(p + 4, &h.stream, 8);
                 p += XDELTA_HEADER_FIXED;
                 p = delta_put_varint(p, h.version);
-                if (h.flags & XDELTA_FLAG_EXTENT) p = delta_put_varint(p, (h.used_bytes - payload_begin) / 8u);
+                if (h.flags & XDELTA_FLAG_EXTENT) p = delta_put_varint(p, static_cast<std::uint32_t>((h.used_bytes - payload_begin) / 8u));
                 return delta_put_varint(p, h.block_count);
             }
 
@@ -25794,7 +31619,7 @@ namespace xbuffer {
                 } XBUFFER_CATCH(const std::bad_alloc&) {
                     XBUFFER_VFAIL_BAD_ALLOC();
                 }
-                if (used > core.get_size() && !core.grow(used - core.get_size()))
+                if (used > core.raw_size() && !core.grow(used - core.raw_size()))
                     XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
                 char* const base = core.data();
                 std::memcpy(saved.data(), base, old_used);
@@ -25818,6 +31643,7 @@ namespace xbuffer {
                 // apply_incremental_admit commits.
                 if constexpr (!Admit) core.take_loaded_free_state();
                 core.advance_epoch();
+                core.note_delta_applied();
                 if (relay) {
                     touch_written(*relay, parsed);
                     relay->epoch = core.epoch();
@@ -26186,7 +32012,7 @@ namespace xbuffer {
             // first false.
             template <typename VectorFn, typename HeadFn, typename BoolFn>
             static bool for_each_checked_write(const Parsed& parsed, const DeltaCheckBits* bits, VectorFn&& on_vector,
-                                               HeadFn&& on_head, BoolFn&& on_bool) noexcept {
+                                               HeadFn&& on_head, BoolFn&& on_bool) {
                 std::size_t last_head = 0;
                 for (std::size_t k = 0; k < parsed.block_count; ++k) {
                     const DeltaBlockRef& r = parsed.blocks[k];
@@ -26487,7 +32313,9 @@ namespace xbuffer {
                         [&](std::size_t offset) { return static_cast<unsigned char>(base[offset]) <= 1u; });
                     if (!held) return false;
                     if (c.moves_.empty() && !structural) return true;
-                    // Room for the map after the commit, which cannot fail.
+                    if (!cover(c, base, used, old_used)) return false;
+                    // Room for the map after the commit, which cannot fail
+                    // (after cover, which adds the nodes of new elements).
                     std::size_t nodes = c.nodes_.size();
                     for (const DeltaMove& mv : c.moves_) nodes += mv.node == DeltaMove::new_node;
                     reserve_room(c.nodes_, nodes);
@@ -26498,7 +32326,7 @@ namespace xbuffer {
                 } XBUFFER_CATCH(const std::bad_alloc&) {
                     return false;
                 }
-                return cover(c, base, used, old_used);
+                return true;
             }
             // The node ranges, from the nodes (after nodes came, went or moved);
             // nodes that are no longer containers are dropped.
@@ -26613,6 +32441,8 @@ namespace xbuffer {
             static vstatus apply_key(XUntypedBuffer& xbuf, const Parsed& parsed, XDeltaCursor& cursor, const char* who) {
                 XBufferCore& core = xbuf;
                 const std::size_t used = parsed.header.used_bytes;
+                if (core.scope_refuses(used))
+                    XBUFFER_VFAIL(XException, XErrc::borrowed, XBufferCore::scope_refused_message);
                 cursor.clear();
                 if constexpr (!Admit) XBUFFER_VTRY(size_checks(cursor, used));
                 XBUFFER_ROLLBACK_BEGIN
@@ -26653,6 +32483,7 @@ namespace xbuffer {
                                                                            &xbuf.retained_reload_scratch()));
                     }
                 XBUFFER_ROLLBACK_END(core.reset_arena(0))
+                core.note_delta_applied();
                 cursor.stream_ = parsed.header.stream;
                 cursor.version_ = parsed.header.version;
                 cursor.schema_hash_ = wire_schema_hash<T>();
@@ -26767,7 +32598,7 @@ namespace xbuffer {
                 }
                 // Room for the map the whole verification leaves to be built.
                 if (check == XDeltaCheck::full) XBUFFER_VTRY(size_checks(cursor, used));
-                if (used > core.get_size() && !core.grow(used - core.get_size()))
+                if (used > core.raw_size() && !core.grow(used - core.raw_size()))
                     XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
 
                 // Save, then patch. Bytes at or past old_used are zero (zero tail).
@@ -26808,6 +32639,7 @@ namespace xbuffer {
                 // A new epoch: element pointers into the previous content are
                 // invalid; proxies re-resolve.
                 core.advance_epoch();
+                core.note_delta_applied();
                 if (relay) {
                     touch_written(*relay, parsed);
                     relay->epoch = core.epoch();
@@ -26854,7 +32686,7 @@ namespace xbuffer {
                         XBUFFER_VFAIL_BAD_ALLOC();
                     }
                 }
-                if (used > core.get_size() && !core.grow(used - core.get_size()))
+                if (used > core.raw_size() && !core.grow(used - core.raw_size()))
                     XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
 
                 // Bytes at or past old_used are zero (zero tail).
@@ -26875,6 +32707,7 @@ namespace xbuffer {
 
                 // Committed: a new epoch, as for a verified delta.
                 core.advance_epoch();
+                core.note_delta_applied();
                 if (relay) {
                     touch_written(*relay, parsed);
                     relay->epoch = core.epoch();
@@ -26900,7 +32733,7 @@ namespace xbuffer {
                 const auto* const sm = core.arena();
                 if (sm == nullptr) return false;
                 const std::size_t used = static_cast<std::size_t>(sm->used_end);
-                return used <= core.get_size() && used >= XBufferCore::root_at + sizeof(Storage);
+                return used <= core.raw_size() && used >= XBufferCore::root_at + sizeof(Storage);
             }
             // A short path's end after the bytes are written: new epoch (root
             // and key stay), bytes as touches of a relay, cursor at
@@ -26909,6 +32742,7 @@ namespace xbuffer {
             static XBUFFER_DETAIL_INLINE void finish_small(XBufferCore& core, XDeltaCursor& cursor, std::uint32_t version,
                                                            DeltaTouchLog* relay, Touches&& touches) noexcept {
                 core.advance_epoch();
+                core.note_delta_applied();
                 if (relay) [[unlikely]] {
                     touches(*relay);
                     relay->epoch = core.epoch();
@@ -27000,12 +32834,12 @@ namespace xbuffer {
                     for (unsigned s = sels[k]; s != 0; s &= s - 1) {
                         const unsigned w = static_cast<unsigned>(std::countr_zero(s));
                         const unsigned bits = static_cast<unsigned>(mask >> (8 * w)) & 0xFFu;
-                        char* const word = blk + 8 * w;
+                        char* const to = blk + 8 * w;
                         if (bits == 0xFFu) {
-                            std::memcpy(word, src, 8);
+                            std::memcpy(to, src, 8);
                             src += 8;
                         } else {
-                            for (unsigned bit = bits; bit != 0; bit &= bit - 1) word[std::countr_zero(bit)] = *src++;
+                            for (unsigned bit = bits; bit != 0; bit &= bit - 1) to[std::countr_zero(bit)] = *src++;
                         }
                     }
                 }
@@ -27140,6 +32974,7 @@ namespace xbuffer {
                                                                 const XUntypedBuffer::MaximumCapacity& fresh) {
                 XBufferCore& core = xbuf;
                 const XGrowPolicy own = core.growth_policy();
+                receive_scratch(cursor).refused_used = 0;  // (as apply_general starts)
                 XBUFFER_ROLLBACK_BEGIN
                     XBUFFER_VTRY(core.create_receiver_storage(XWIRE_PAYLOAD_BEGIN, fresh));
                     XBUFFER_VTRY(apply_general<T, Admit>(xbuf, data, cursor));
@@ -27163,6 +32998,10 @@ namespace xbuffer {
                 // A small delta is read from a copy with room past its end, so
                 // that every block's bytes are scattered a word at a time.
                 DeltaReceiveScratch& scratch = receive_scratch(cursor);
+                // A refusal for the maximum names this call's delta (the
+                // caller's bytes); none is left from an earlier call.
+                const std::byte* const given = data.data();
+                scratch.refused_used = 0;
                 std::size_t room = 0;
                 if (data.size() <= delta_padded_max) {
                     XBUFFER_TRY {
@@ -27190,7 +33029,11 @@ namespace xbuffer {
                 // checked-byte map (about a third of the payload) and the undo
                 // copy are allocated.
                 if (const std::size_t cap = core.maximum_capacity(); cap != 0 && parsed.header.used_bytes > cap)
-                    [[unlikely]] XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
+                    [[unlikely]] {
+                    scratch.refused_delta = std::span<const std::byte>(given, data.size());
+                    scratch.refused_used = parsed.header.used_bytes;
+                    XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
+                }
                 if (parsed.key) return apply_key<T, Admit>(xbuf, parsed, cursor, who);
                 if (!has_state)
                     XBUFFER_VFAIL(XException, XErrc::delta_base_mismatch,
@@ -27207,6 +33050,42 @@ namespace xbuffer {
             }
         };
     } // namespace detail
+
+    namespace detail {
+        // Declared in xbuffer_proxy.hpp. Big-endian hosts widen a touch to
+        // the 8-byte words it meets, as XUntypedBuffer::touch(p, bytes).
+        inline void proxy_touch(XBufferCore& core, const void* p, std::size_t bytes) noexcept {
+            if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
+                if (bytes == 0) return;
+                const auto at = reinterpret_cast<std::uintptr_t>(p);
+                const std::uintptr_t first = at & ~std::uintptr_t(7);
+                const std::uintptr_t last = (at + bytes + 7u) & ~std::uintptr_t(7);
+                DeltaAccess::proxy_touch(core, reinterpret_cast<const void*>(first), static_cast<std::size_t>(last - first));
+            } else {
+                DeltaAccess::proxy_touch(core, p, bytes);
+            }
+        }
+        template <typename T>
+        void proxy_touch_reached(XBufferCore& core, const T& value) noexcept {
+            DeltaAccess::proxy_touch_reached(core, value);
+        }
+        inline void proxy_touch_lost(XBufferCore& core) noexcept { DeltaAccess::proxy_touch_lost(core); }
+        template <typename T>
+        void tx_save_reached(XBufferCore& core, const T& value) noexcept {
+            if (TxLog* tx = core.tx_log())
+                DeltaAccess::save_reached(reinterpret_cast<const char*>(core.arena()), *tx, value);
+        }
+    } // namespace detail
+
+    namespace proxy_detail {
+        // Declared in xbuffer_proxy.hpp.
+        inline void touch(const Anchor& a, const void* p, std::size_t bytes) noexcept {
+            if (XBufferCore* core = touching(a)) detail::proxy_touch(*core, p, bytes);
+        }
+        inline void touches_lost(const Anchor& a) noexcept {
+            if (XBufferCore* core = touching(a)) detail::proxy_touch_lost(*core);
+        }
+    } // namespace proxy_detail
 
     template <typename T>
     void XUntypedBuffer::touch(const T& value) noexcept {
@@ -27304,6 +33183,10 @@ namespace xbuffer {
             out_stats = detail::DeltaAccess::take_pending(baseline, out);
             return detail::vok();
         }
+        XBufferCore::WholeImage whole(*this);
+        XBUFFER_VTRY(whole.status());
+        if (this->incomplete_in_scope()) [[unlikely]]
+            XBUFFER_VTRY(detail::VerifiedPathsAccess::complete_in_scope_v(*this, whole, detail::root_type_ops<T>));
         T* root_ptr;
         if (this->template root_is<T>()) [[likely]] {
             // The root key is T's: the checks below hold (root<T>()).
@@ -27324,6 +33207,10 @@ namespace xbuffer {
                                                                          XDeltaOptions options) {
         if (refuse_failed_emit(out)) return XDeltaStats{};
         if (detail::DeltaAccess::has_pending(baseline)) [[unlikely]] return detail::DeltaAccess::take_pending(baseline, out);
+        XBufferCore::WholeImage whole(*this);
+        XBUFFER_VREQUIRE(whole.status());
+        if (this->incomplete_in_scope()) [[unlikely]]
+            XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::complete_in_scope_v(*this, whole, detail::root_type_ops<T>));
         T* root_ptr;
         if (this->template root_is<T>()) [[likely]] {
             // The root key is T's: the checks below hold (root<T>()).
@@ -28065,7 +33952,7 @@ static_assert(xbuffer::schema_name_digest_v<xbuffer::XSchemaHelloAck> == 0xf6ebf
 #define XBUFFER_RECEIVER_HPP
 
 // XReceiver: receives wires and deltas with the check its link type calls
-// for (docs/USER_GUIDE.md section 8, docs/V2_THREAT_MODEL.md). server_peer
+// for (docs/USER_GUIDE.md section 4, docs/V2_THREAT_MODEL.md). server_peer
 // and from_server default to XCheck::admit; from_client checks what a client
 // sends (bounds for a view, full for a mutable result) and admit does not
 // compile there unless XBUFFER_CHECK_UPLINK=0. A client connection built as
@@ -30328,23 +36215,44 @@ namespace detail {
                                     const XUntypedBuffer::MaximumCapacity& cap) {
             return dst.template reload_admit_v<T>(wire, cap);
         }
+        template <bool Raise>
         static vstatus prepare(XUntypedBuffer& dst, std::size_t bytes, const XUntypedBuffer::MaximumCapacity& cap,
                                std::span<std::byte>& out) {
-            return dst.prepare_v(bytes, cap, out);
+            return dst.template prepare_v<Raise>(bytes, cap, out);
         }
-        template <typename T, bool Admit>
+        template <typename T, bool Admit, bool Raise>
         static vstatus commit(XUntypedBuffer& dst, std::size_t bytes, const XUntypedBuffer::MaximumCapacity& cap) {
-            return dst.template commit_v<T, Admit>(bytes, cap);
+            return dst.template commit_v<T, Admit, Raise>(bytes, cap);
+        }
+        template <typename T>
+        static vstatus load_full(XUntypedBuffer& dst, std::span<const std::byte> wire, XUntypedBuffer::MaximumCapacity cap,
+                                 const char* who) {
+            return dst.template load_verified_v<T>(wire, cap, default_memory_resource(), who);
         }
         template <typename T>
         static vstatus load_admit(XUntypedBuffer& dst, std::span<const std::byte> wire, XUntypedBuffer::MaximumCapacity cap) {
             return dst.template load_admit_v<T>(wire, cap);
         }
+        // A trusted receiver's answer to capacity_exceeded: what the sender
+        // sent (`needed` used bytes) gets room. dst with storage takes a
+        // larger maximum (XBufferCore::raise_maximum_for), a dst without
+        // storage, or a new buffer, a larger `cap`. False: nothing to raise
+        // (the refusal stands).
+        static bool raise_for(XUntypedBuffer& dst, std::size_t needed, XUntypedBuffer::MaximumCapacity& cap) noexcept {
+            if (needed == 0 || needed > XBufferCore::MAX_PAYLOAD) return false;
+            if (static_cast<XBufferCore&>(dst).data() != nullptr) return dst.raise_maximum_for(needed) == XErrc::ok;
+            return XUntypedBuffer::raise_cap(needed, cap);
+        }
+        // A raise whose second call failed: the maximum `own` again, where
+        // the content still fits it (a buffer without storage has none).
+        static void restore_maximum(XUntypedBuffer& dst, std::size_t own) noexcept {
+            if (own != 0 && static_cast<XBufferCore&>(dst).data() != nullptr && dst.maximum_capacity() > own)
+                (void)dst.maximum_to(own);
+        }
+        static bool raise_cap(std::size_t needed, XUntypedBuffer::MaximumCapacity& cap) noexcept {
+            return XUntypedBuffer::raise_cap(needed, cap);
+        }
     };
-
-    inline std::span<const std::byte> as_wire(std::string_view data) noexcept {
-        return {reinterpret_cast<const std::byte*>(data.data()), data.size()};
-    }
 
     // ---- XCheck::bounds (views of client uplinks) -------------------------
     // One walk from the root over the heads it reaches, in the wire's bytes; addresses are image offsets
@@ -30489,9 +36397,19 @@ public:
 
     /// `cap` describes every buffer this receiver gives storage to: load(),
     /// and reload() or a key delta into a destination without storage,
-    /// which get its limit, growth policy, pool and storage kind; a wire or
-    /// key delta above it is refused (capacity_exceeded). A destination
-    /// with storage keeps its own maximum.
+    /// which get its limit, growth policy, pool and storage kind. A
+    /// destination with storage has its own maximum. A wire or delta above
+    /// the maximum is refused (capacity_exceeded) from a client
+    /// (XLink::from_client), and with XCheck::full on any link (also an admit
+    /// that XBUFFER_FORCE_FULL_CHECK turns into one): there the maximum is a
+    /// guard. On the trusted links (server_peer, from_server)
+    /// with XCheck::admit, their default, the sender's content is taken
+    /// whatever its size, up to the format limit: the maximum it outgrew
+    /// (the destination's, or this receiver's for new storage) is raised to
+    /// the larger of what it needs and twice its value, and the call runs
+    /// once more. Only the value changes; storage is chosen by content, as
+    /// for a buffer created with that maximum. When the second call fails
+    /// too, the destination's maximum is put back.
     explicit XReceiver(MaximumCapacity cap) noexcept : cap_(cap) {}
 
     MaximumCapacity maximum_capacity() const noexcept { return cap_; }
@@ -30503,29 +36421,21 @@ public:
     /// dst's free table has its size. A dst without storage is loaded as
     /// load() would; one with storage keeps its own maximum.
     template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XStatus reload(XUntypedBuffer& dst, std::span<const std::byte> wire) {
+    [[nodiscard]] XStatus reload(XUntypedBuffer& dst, XByteView wire) {
         check_mutable<C>();
-        if constexpr (C == XCheck::full || detail::force_full_check) {
-            return detail::try_v([&] { return detail::ReceiverAccess::reload_full<T>(dst, wire, cap_); });
+        if constexpr (raises<C>) {
+            XStatus status = reload_with<T, C>(dst, wire, cap_);
+            if (!status) [[unlikely]] reload_raised<T, C>(dst, wire, status);
+            return status;
         } else {
-            return detail::try_v([&] { return detail::ReceiverAccess::reload_admit<T>(dst, wire, cap_); });
+            return reload_with<T, C>(dst, wire, cap_);
         }
-    }
-
-    template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XStatus reload(XUntypedBuffer& dst, const std::string& wire) {
-        return reload<T, C>(dst, detail::as_wire(wire));
     }
 
     /// The same for a typed buffer: rx.reload(buffer, wire), rx.reload<XCheck::full>(buffer, wire).
     template <XCheck C = default_mutable_check<L>, typename T>
-    [[nodiscard]] XStatus reload(XBuffer<T>& dst, std::span<const std::byte> wire) {
+    [[nodiscard]] XStatus reload(XBuffer<T>& dst, XByteView wire) {
         return reload<T, C>(dst.raw(), wire);
-    }
-
-    template <XCheck C = default_mutable_check<L>, typename T>
-    [[nodiscard]] XStatus reload(XBuffer<T>& dst, const std::string& wire) {
-        return reload<T, C>(dst.raw(), detail::as_wire(wire));
     }
 
     /// Receive in place, a reload() without its copy: prepare() gives `bytes`
@@ -30543,12 +36453,15 @@ public:
     /// a receive that will not finish, do nothing: prepare() or reload() into
     /// dst again, or reset() it. Errors: capacity_exceeded or out_of_storage
     /// (dst is empty, as after a failed reload), borrowed inside an edit(),
-    /// read() or build() of dst (dst is unchanged).
-    template <typename T>
+    /// read() or build() of dst (dst is unchanged). `C`: the check commit()
+    /// will run. Where reload<C>() raises a maximum the sender outgrew, so do
+    /// both calls; what prepare() raised stays raised.
+    template <XCheck C = default_mutable_check<L>, typename T>
     [[nodiscard]] XResult<std::span<std::byte>> prepare(XBuffer<T>& dst, std::size_t bytes) {
+        check_mutable<C>();
         std::span<std::byte> room;
         return detail::try_v_into(room, [&] {
-            return detail::ReceiverAccess::prepare(dst.raw(), bytes, cap_, room);
+            return detail::ReceiverAccess::prepare<raises<C>>(dst.raw(), bytes, cap_, room);
         });
     }
 
@@ -30562,39 +36475,22 @@ public:
     [[nodiscard]] XStatus commit(XBuffer<T>& dst, std::size_t bytes) {
         check_mutable<C>();
         constexpr bool admit = C == XCheck::admit && !detail::force_full_check;
-        return detail::try_v([&] { return detail::ReceiverAccess::commit<T, admit>(dst.raw(), bytes, cap_); });
+        return detail::try_v([&] {
+            return detail::ReceiverAccess::commit<T, admit, raises<C>>(dst.raw(), bytes, cap_);
+        }, "XReceiver::commit<T>()");
     }
 
     /// A new buffer holding `wire` (at most maximum_capacity()), with the
     /// check C. Maps fresh memory every call: use reload() on a hot path.
     template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XResult<XBuffer<T>> load(std::span<const std::byte> wire) {
-        auto loaded = load_untyped<T, C>(wire);
-        if (!loaded) return loaded.error();
-        return XResult<XBuffer<T>>(XBuffer<T>(std::move(*loaded)));
-    }
-
-    template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XResult<XBuffer<T>> load(const std::string& wire) {
-        return load<T, C>(detail::as_wire(wire));
+    [[nodiscard]] XResult<XBuffer<T>> load(XByteView wire) {
+        return load_as<XBuffer<T>, T, C>(wire);
     }
 
     /// load() as a low-level XUntypedBuffer (like load_verified<T>).
     template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XResult<XUntypedBuffer> load_untyped(std::span<const std::byte> wire) {
-        check_mutable<C>();
-        if constexpr (C == XCheck::full || detail::force_full_check) {
-            return XUntypedBuffer::try_load_verified<T>(wire, cap_);
-        } else {
-            return detail::try_v_emplace<XUntypedBuffer>([&](XUntypedBuffer& out) {
-                return detail::ReceiverAccess::load_admit<T>(out, wire, cap_);
-            });
-        }
-    }
-
-    template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XResult<XUntypedBuffer> load_untyped(const std::string& wire) {
-        return load_untyped<T, C>(detail::as_wire(wire));
+    [[nodiscard]] XResult<XUntypedBuffer> load_untyped(XByteView wire) {
+        return load_as<XUntypedBuffer, T, C>(wire);
     }
 
     /// Applies `delta` to `dst`, the replica `cursor` follows, like
@@ -30609,33 +36505,23 @@ public:
     /// with this receiver's capacity (above it: capacity_exceeded, nothing
     /// changed); a dst with storage keeps its own maximum.
     template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XStatus apply_delta(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor) {
+    [[nodiscard]] XStatus apply_delta(XUntypedBuffer& dst, XByteView delta, XDeltaCursor& cursor) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         check_mutable<C>();
-        if constexpr (C == XCheck::full || detail::force_full_check) {
-            return detail::try_v([&] { return detail::DeltaAccess::apply<T, false>(dst, delta, cursor, cap_); });
+        if constexpr (raises<C>) {
+            XStatus status = apply_with<T, C>(dst, delta, cursor, cap_);
+            if (!status) [[unlikely]] apply_raised<T, C>(dst, cursor, status);
+            return status;
         } else {
-            return detail::try_v([&] { return detail::DeltaAccess::apply<T, true>(dst, delta, cursor, cap_); });
+            return apply_with<T, C>(dst, delta, cursor, cap_);
         }
-    }
-
-    template <typename T, XCheck C = default_mutable_check<L>>
-    [[nodiscard]] XStatus apply_delta(XUntypedBuffer& dst, const std::string& delta, XDeltaCursor& cursor) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
-        return apply_delta<T, C>(dst, detail::as_wire(delta), cursor);
     }
 
     /// The same for a typed buffer: rx.apply_delta(buffer, delta, cursor).
     template <XCheck C = default_mutable_check<L>, typename T>
-    [[nodiscard]] XStatus apply_delta(XBuffer<T>& dst, std::span<const std::byte> delta, XDeltaCursor& cursor) {
+    [[nodiscard]] XStatus apply_delta(XBuffer<T>& dst, XByteView delta, XDeltaCursor& cursor) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         return apply_delta<T, C>(dst.raw(), delta, cursor);
-    }
-
-    template <XCheck C = default_mutable_check<L>, typename T>
-    [[nodiscard]] XStatus apply_delta(XBuffer<T>& dst, const std::string& delta, XDeltaCursor& cursor) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
-        return apply_delta<T, C>(dst.raw(), detail::as_wire(delta), cursor);
     }
 
     /// Applies the shared delta `msg` (XS 2.0) to the records `target` keeps
@@ -30648,16 +36534,10 @@ public:
     /// message changes nothing and the records' buffer stays one
     /// load_verified<T> accepts.
     template <XCheck C = default_mutable_check<L>, class Target>
-    [[nodiscard]] XStatus apply_sync(std::span<const std::byte> msg, xsync::XSyncCursor& cursor, Target& target) {
+    [[nodiscard]] XStatus apply_sync(XByteView msg, xsync::XSyncCursor& cursor, Target& target) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Target);
         using Access = xsync::sd_detail::SyncAccess;
         return sync_apply<C>(msg, Access::state(cursor), target, Access::scratch(cursor));
-    }
-
-    template <XCheck C = default_mutable_check<L>, class Target>
-    [[nodiscard]] XStatus apply_sync(std::string_view msg, xsync::XSyncCursor& cursor, Target& target) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Target);
-        return apply_sync<C>(detail::as_wire(msg), cursor, target);
     }
 
     /// A read-only view of `wire`'s root in its own bytes (XView<T>). XCheck::bounds (default on
@@ -30719,18 +36599,100 @@ public:
                 return view_error(XErrc::invalid_payload, who, walk.why);
         }
         if constexpr (detail::force_full_check) {
-            auto full = XUntypedBuffer::try_load_verified<T>(wire, cap_);
+            XUntypedBuffer copy;
+            XStatus full = detail::try_v([&] { return detail::ReceiverAccess::load_full<T>(copy, wire, cap_, who); });
             if (!full) return std::move(full).error();
         }
         return XView<T>(object, wire, C);
     }
 
-    template <typename T, XCheck C = default_view_check<L>>
-    [[nodiscard]] XResult<XView<T>> view(const std::string& wire) const {
-        return view<T, C>(detail::as_wire(wire));
+    template <typename T, XCheck C = default_view_check<L>, typename W>
+        requires (!std::is_convertible_v<const W&, std::span<const std::byte>> && std::is_convertible_v<const W&, XByteView>)
+    [[nodiscard]] XResult<XView<T>> view(const W& wire) const {
+        return view<T, C>(std::span<const std::byte>(XByteView(wire)));
     }
 
 private:
+    // Trusted links with the admit check: a maximum the sender outgrew is
+    // raised, not a guard.
+    template <XCheck C>
+    static constexpr bool raises = L != XLink::from_client && C == XCheck::admit && !detail::force_full_check;
+
+    template <typename T, XCheck C>
+    XStatus reload_with(XUntypedBuffer& dst, std::span<const std::byte> wire, const MaximumCapacity& cap) {
+        if constexpr (C == XCheck::full || detail::force_full_check) {
+            return detail::try_v([&] { return detail::ReceiverAccess::reload_full<T>(dst, wire, cap); },
+                                 "XReceiver::reload<T, full>()");
+        } else {
+            return detail::try_v([&] { return detail::ReceiverAccess::reload_admit<T>(dst, wire, cap); });
+        }
+    }
+    // load() and load_untyped(): the buffer is made in the returned object, no
+    // move on the way out. (`loaded` is one object at the function's scope for
+    // that: GCC before 14 moves a local of an inner block.)
+    template <typename Buffer, typename T, XCheck C>
+    XResult<Buffer> load_as(std::span<const std::byte> wire) {
+        check_mutable<C>();
+        XResult<Buffer> loaded = load_with<Buffer, T, C>(wire, cap_);
+        if constexpr (raises<C>)
+            if (!loaded) [[unlikely]] load_raised<T, C>(wire, loaded);
+        return loaded;
+    }
+    static XUntypedBuffer& raw_of(XUntypedBuffer& buffer) noexcept { return buffer; }
+    template <typename T>
+    static XUntypedBuffer& raw_of(XBuffer<T>& buffer) noexcept { return buffer.raw(); }
+    template <typename Buffer, typename T, XCheck C>
+    XResult<Buffer> load_with(std::span<const std::byte> wire, const MaximumCapacity& cap) {
+        return detail::try_v_emplace<Buffer>([&](Buffer& out) {
+            if constexpr (C == XCheck::full || detail::force_full_check)
+                return detail::ReceiverAccess::load_full<T>(raw_of(out), wire, cap, "XReceiver::load<T, full>()");
+            else
+                return detail::ReceiverAccess::load_admit<T>(raw_of(out), wire, cap);
+        });
+    }
+    template <typename T, XCheck C>
+    XStatus apply_with(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor,
+                       const MaximumCapacity& cap) {
+        if constexpr (C == XCheck::full || detail::force_full_check) {
+            return detail::try_v([&] { return detail::DeltaAccess::apply<T, false>(dst, delta, cursor, cap); },
+                                 "XReceiver::apply_delta<T, full>()");
+        } else {
+            return detail::try_v([&] { return detail::DeltaAccess::apply<T, true>(dst, delta, cursor, cap); });
+        }
+    }
+    // Trusted links, after a failed call (`result`): when it was refused for
+    // the maximum and that maximum can be raised, the call once more, whose
+    // result replaces `result`; otherwise `result` stays. Out of line, so the
+    // calls above keep the shape (and inlining) of a call without raising.
+    template <typename T, XCheck C>
+    XBUFFER_DETAIL_COLD void reload_raised(XUntypedBuffer& dst, std::span<const std::byte> wire, XStatus& result) {
+        if (result.error().code != XErrc::capacity_exceeded) return;
+        MaximumCapacity cap = cap_;
+        const std::size_t own = dst.maximum_capacity();
+        if (!detail::ReceiverAccess::raise_for(dst, detail::wire_used(wire), cap)) return;
+        result = reload_with<T, C>(dst, wire, cap);
+        if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
+    }
+    template <typename T, XCheck C, typename Buffer>
+    XBUFFER_DETAIL_COLD void load_raised(std::span<const std::byte> wire, XResult<Buffer>& result) {
+        if (result.error().code != XErrc::capacity_exceeded) return;
+        MaximumCapacity cap = cap_;
+        if (!detail::ReceiverAccess::raise_cap(detail::wire_used(wire), cap)) return;
+        result = load_with<Buffer, T, C>(wire, cap);
+    }
+    // (The delta comes back from the cursor, which a refusal for the
+    // maximum gives it: the caller keeps no copy of it across the call.)
+    template <typename T, XCheck C>
+    XBUFFER_DETAIL_COLD void apply_raised(XUntypedBuffer& dst, XDeltaCursor& cursor, XStatus& result) {
+        const auto refused = detail::DeltaAccess::take_refused(cursor);
+        if (result.error().code != XErrc::capacity_exceeded || refused.used == 0) return;
+        MaximumCapacity cap = cap_;
+        const std::size_t own = dst.maximum_capacity();
+        if (!detail::ReceiverAccess::raise_for(dst, refused.used, cap)) return;
+        result = apply_with<T, C>(dst, refused.delta, cursor, cap);
+        if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
+    }
+
     // The largest wire view() prefetches whole (16 lines).
     static constexpr std::size_t view_prefetch_bytes = 1024;
 
@@ -32456,5 +38418,583 @@ namespace xbuffer {
 
 #endif // XBUFFER_FIXED_MESSAGE_HPP
 // ---- end xbuffer_fixed_message.hpp ----
+// ---- begin xbuffer_hash_map.hpp ----
+#ifndef XBUFFER_HASH_MAP_HPP
+#define XBUFFER_HASH_MAP_HPP
+
+// XHashMap<K, V> (experimental; not included by xbuffer.hpp): a map whose
+// inserts and erases cost the same at any size, where XMap moves the entries
+// after the key. Not in key order. It is a record of two vectors, so checks,
+// compact saves, deltas, clones and the schema hash take the paths of any
+// record. Rules: docs/USER_GUIDE.md section 3.8.
+
+
+#include <algorithm>
+#include <bit>
+#include <cstring>
+#include <string_view>
+
+namespace xbuffer {
+    template <class K, class V>
+    struct XHashMap {
+        static constexpr bool text = std::is_same_v<K, XString>;
+        static_assert(text || ((std::is_integral_v<K> || std::is_enum_v<K>) && sizeof(K) <= 8),
+                      "XHashMap: the key must be an integer, an enum or an XString");
+        using key_type = K;
+        using mapped_type = V;
+        using value_type = XKeyValue<K, V>;
+        using size_type = std::uint32_t;
+        using iterator = typename XVector<value_type>::iterator;
+        using const_iterator = typename XVector<value_type>::const_iterator;
+        using key_arg = std::conditional_t<text, std::string_view, K>;  // how a key is passed
+
+        // Goes before the wire signature: another hash function is another type.
+        static constexpr char xbuffer_signature_tag[] = "xhashmap[h:fib64]";
+        // Up to this many entries there is no index: a scan is as fast.
+        static constexpr std::uint32_t scan_limit = 8;
+
+        XVector<value_type> entries_;   // in insertion order, but an erase moves the last one into the hole
+        // Open addressing, linear probing, no tombstones; a slot holds a
+        // position + 1, 0 is empty. A power of two long, at most 3/4 full. Any
+        // bytes are safe: a position is compared with the entry count, a probe
+        // ends after one turn, another length uses its power of two below.
+        XVector<std::uint32_t> index_;
+
+        XHashMap() = default;
+        XHashMap(const XHashMap&) = delete;  // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
+        XHashMap(XHashMap&&) = delete;       // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
+        XHashMap& operator=(const XHashMap& other) { return assign(other); }
+        XHashMap& operator=(XHashMap&& other) { return assign(std::move(other)); }
+
+        size_type size() const noexcept { return entries_.size(); }
+        bool empty() const noexcept { return entries_.empty(); }
+        iterator begin() noexcept { return entries_.data(); }
+        iterator end() noexcept { return entries_.data() + size(); }
+        const_iterator begin() const noexcept { return entries_.data(); }
+        const_iterator end() const noexcept { return entries_.data() + size(); }
+
+        iterator find(key_arg key) noexcept {
+            return begin() + static_cast<std::ptrdiff_t>((std::min)(locate(key).position, size()));   // none: end()
+        }
+        const_iterator find(key_arg key) const noexcept { return const_cast<XHashMap*>(this)->find(key); }
+        bool contains(key_arg key) const noexcept { return locate(key).position != none; }
+        size_type count(key_arg key) const noexcept { return contains(key) ? 1u : 0u; }
+        // The value of a key that is there, or XException (out_of_range).
+        V& at(key_arg key) {
+            const std::uint32_t at = locate(key).position;
+            if (at != none) [[likely]] return entries_.data()[at].second;
+            constexpr const char* message = "XHashMap::at: no such key; ask contains() or find() first";
+#if XBUFFER_NO_EXCEPTIONS
+            if (detail::soft_fail(XErrc::out_of_range, message)) return fixed_detail::soft_sink<V>();
+#endif
+            XBUFFER_THROW(XException(XErrc::out_of_range, message));
+        }
+        const V& at(key_arg key) const { return const_cast<XHashMap*>(this)->at(key); }
+
+        // Insertions: one that fails leaves the map as it was, and the
+        // arguments may lie in this map.
+        template <class... Args>
+        std::pair<iterator, bool> try_emplace(key_arg key, Args&&... args) {
+            const Spot s = locate(key);
+            if (s.position != none) return {begin() + static_cast<std::ptrdiff_t>(s.position), false};
+            return append(s, key, std::forward<Args>(args)...);
+        }
+        template <class Value>
+        std::pair<iterator, bool> insert_or_assign(key_arg key, Value&& value) {
+            const Spot s = locate(key);
+            if (s.position == none) return append(s, key, std::forward<Value>(value));
+            const iterator at = begin() + static_cast<std::ptrdiff_t>(s.position);
+            if constexpr (std::is_nothrow_assignable_v<V&, Value&&>) {
+                at->second = std::forward<Value>(value);
+            } else {
+                auto build = [&](value_type* dst) { construct(dst, at->first, std::forward<Value>(value)); };
+                tracked([&] { Entries::replace(entries_, s.position, build); });
+            }
+            touched([&](XBufferCore& core) { Touch::touch_owned_value(core, *at); });
+            return {at, false};
+        }
+        V& operator[](key_arg key) {
+            const iterator at = try_emplace(key).first;
+#if XBUFFER_NO_EXCEPTIONS
+            if (at == end()) [[unlikely]] return fixed_detail::soft_sink<V>();
+#endif
+            return at->second;
+        }
+
+        size_type erase(key_arg key) {
+            const Spot s = locate(key);
+            if (s.position == none) return 0;
+            remove(s);
+            return 1;
+        }
+        // Returns the same position: the last entry moved there, so a loop
+        // `it = map.erase(it)` visits every entry.
+        iterator erase(const_iterator pos) {
+            const auto at = static_cast<std::uint32_t>(pos - const_iterator(begin()));
+            if (at < size()) remove({at, slot_of(at)});
+            return begin() + static_cast<std::ptrdiff_t>(at);
+        }
+        void clear() noexcept {
+            touched([&](XBufferCore& core) { touch_block(core, entries_); touch_block(core, index_); });
+            entries_.clear();
+            index_.clear();
+        }
+        // Until the map holds n entries no insert moves one.
+        void reserve(size_type n) {
+            if (n > limit() && !rehash(n)) return;
+            if (n <= entries_.capacity()) return;
+            entries_.reserve(n);
+            touched([&](XBufferCore& core) { touch_block(core, entries_); });
+        }
+        // Makes the index again from the entries, no longer than they need:
+        // for content from an untrusted sender, whose index no check reads (a
+        // wrong one hides keys). False: a key is there twice (find gives the
+        // first). No room is a failure as in an insertion, and false.
+        bool rebuild() {
+            index_.clear();
+            touched([](XBufferCore&) {});
+            if (size() > scan_limit && !rehash(size())) return false;
+            for (std::uint32_t i = 0; i < size(); ++i)
+                if (locate(entries_.data()[i].first).position != i) return false;
+            return true;
+        }
+
+        // The hash, part of the wire content: an integer without its sign
+        // extension, a string's length and zero-padded little-endian words.
+        static std::uint64_t hash(key_arg key) noexcept {
+            constexpr std::uint64_t multiplier = 0x9e3779b97f4a7c15ull;
+            if constexpr (text) {
+                std::uint64_t h = key.size() * multiplier;
+                const auto mix = [&](const char* p, std::size_t bytes) {
+                    std::uint64_t word = 0;
+                    std::memcpy(&word, p, bytes);
+                    h = (h ^ (detail::host_big_endian ? detail::byteswap64(word) : word)) * multiplier;
+                    h ^= h >> 32;
+                };
+                const char* p = key.data();
+                std::size_t left = key.size();
+                for (; left >= 8; left -= 8, p += 8) mix(p, 8);
+                if (left != 0) mix(p, left);
+                return h;
+            } else {
+                constexpr unsigned unused = 64u - 8u * sizeof(K);
+                return (static_cast<std::uint64_t>(key) << unused >> unused) * multiplier;
+            }
+        }
+
+    private:
+        template <class, class, proxy_detail::Kind> friend class XRef;
+        using Touch = detail::DeltaAccess;
+        static constexpr std::uint32_t none = 0xFFFFFFFFu;
+        static constexpr std::size_t no_slot = ~std::size_t(0);
+
+        // Where a key is or goes. No slot: no index, or one (any bytes)
+        // without an empty slot.
+        struct Spot {
+            std::uint32_t position;
+            std::size_t slot;
+        };
+        // XVector's append and replacement that build the element in place: a
+        // failure leaves the vector as it was, arguments may lie in it.
+        struct Entries : XVectorCore<value_type> {
+            using Core = XVectorCore<value_type>;
+            template <class Build>
+            static XBUFFER_DETAIL_INLINE void append(Core& v, Build& build) {
+                (void)(v.*static_cast<iterator (Core::*)(Build&)>(&Entries::template append_after_last_construct<Build&>))(build);
+            }
+            template <class Build>
+            static void replace(Core& v, std::uint32_t at, Build& build) {
+                (v.*static_cast<void (Core::*)(std::uint32_t, Build&)>(&Entries::template replace_construct<Build&>))(at, build);
+            }
+        };
+
+        // The most entries before the index has to grow.
+        std::uint32_t limit() const noexcept {
+            const std::uint32_t slots = std::bit_floor(std::uint32_t(index_.size()));
+            return slots < 2 ? scan_limit : slots - slots / 4;
+        }
+        // For 2^b to 2^(b+1) - 1 slots 64 - b: a hash's own slot is its top b
+        // bits, hash >> shift, and the mask is ~0 >> shift.
+        unsigned shift() const noexcept { return unsigned(std::countl_zero(std::uint64_t(index_.size()))) + 1u; }
+        std::size_t mask() const noexcept { return std::size_t(~std::uint64_t(0) >> shift()); }
+        // The first slot from the hash's own that stops the probe, or no_slot
+        // after one turn. (Two slots or more.)
+        template <class Stop>
+        XBUFFER_DETAIL_INLINE std::size_t probe(std::uint64_t h, Stop stop) const noexcept {
+            const std::uint32_t* const t = index_.data();
+            const std::size_t m = mask();
+            std::size_t i = std::size_t(h >> shift());
+            for (std::size_t left = m + 1; left != 0; --left, i = (i + 1) & m)
+                if (stop(t[i])) return i;
+            return no_slot;
+        }
+        XBUFFER_DETAIL_INLINE Spot locate(key_arg key) const noexcept {
+            const value_type* const e = entries_.data();
+            const std::uint32_t n = size();
+            if (index_.size() < 2) {
+                for (std::uint32_t i = 0; i < n; ++i)
+                    if (key_arg(e[i].first) == key) return {i, no_slot};
+                return {none, no_slot};
+            }
+            const std::size_t slot = probe(hash(key), [&](std::uint32_t p) {
+                return p == 0 || (p <= n && key_arg(e[p - 1u].first) == key);
+            });
+            return {slot == no_slot ? none : index_.data()[slot] - 1u, slot};
+        }
+        std::size_t slot_of(std::uint32_t position) const noexcept {
+            if (index_.size() < 2) return no_slot;
+            const std::size_t slot = probe(hash(entries_.data()[position].first),
+                                           [&](std::uint32_t p) { return p == 0 || p == position + 1u; });
+            return slot == no_slot || index_.data()[slot] == 0 ? no_slot : slot;
+        }
+        // The slots of a new index for n entries: enough for those that are
+        // there (the index of a received map may be too short for them), and
+        // never fewer than now. More than 2^31 is as impossible as 2^31.
+        std::size_t slots_for(std::uint32_t n) const noexcept {
+            const std::uint64_t entries = (std::max)(n, std::uint32_t(size()));
+            const std::uint64_t least = (std::max)(std::bit_floor(std::uint32_t(index_.size())), 16u);
+            return std::size_t(std::clamp(std::bit_ceil((entries * 4u + 2u) / 3u), least, std::uint64_t(1) << 31));
+        }
+        // An index for n entries, made from the entries. False: no room,
+        // nothing changed.
+        XBUFFER_DETAIL_NOINLINE bool rehash(std::uint32_t n) {
+            const std::size_t slots = slots_for(n);
+            index_.resize(slots);
+#if XBUFFER_NO_EXCEPTIONS
+            if (index_.size() != slots) return false;
+#endif
+            std::uint32_t* const t = index_.data();
+            std::memset(t, 0, slots * sizeof *t);
+            for (std::uint32_t i = 0; i < size(); ++i)
+                t[probe(hash(entries_.data()[i].first), [](std::uint32_t p) { return p == 0; })] = i + 1u;
+            touched([&](XBufferCore& core) { touch_block(core, index_); });
+            return true;
+        }
+        // Empties a slot. Each later one of its run moves back, unless that
+        // is before its hash's own. Returns the slot left empty.
+        std::size_t unlink(std::size_t hole) noexcept {
+            std::uint32_t* const t = index_.data();
+            const value_type* const e = entries_.data();
+            const std::uint32_t n = size();
+            const unsigned sh = shift();
+            const std::size_t first = hole, m = mask();
+            for (std::size_t j = (first + 1) & m; j != first && t[j] != 0 && t[j] <= n; j = (j + 1) & m) {
+                const auto own = std::size_t(hash(e[t[j] - 1u].first) >> sh);
+                if (((j - own) & m) < ((j - hole) & m)) continue;
+                t[hole] = t[j];
+                hole = j;
+            }
+            t[hole] = 0;
+            return hole;
+        }
+
+        // A whole map. The index goes first and comes back last: a failure in
+        // between hides no entry.
+        template <class From>
+        XHashMap& assign(From&& other) {
+            if (this == &other) return *this;
+            const value_type* const block = other.entries_.data();
+            tracked([&] {
+                index_.clear();
+                entries_ = std::forward<From>(other).entries_;
+                if (block != nullptr && entries_.data() == block) {   // moved: both maps lie in one payload
+                    index_ = std::move(other.index_);
+                    other.touched([](XBufferCore&) {});
+                } else if (size() > scan_limit) {
+                    (void)rehash(size());
+                }
+            });
+            touched([&](XBufferCore& core) { Touch::touch_owned_value(core, *this); });
+            return *this;
+        }
+        template <class Key, class... Args>
+        void construct(value_type* dst, const Key& key, Args&&... args) {
+            const auto alloc = entries_.element_binding();
+            fixed_detail::construct_bound(&dst->first, alloc, key);
+            XBUFFER_TRY {
+                fixed_detail::construct_bound(&dst->second, alloc, std::forward<Args>(args)...);
+            } XBUFFER_CATCH(...) {
+                std::destroy_at(&dst->first);
+                XBUFFER_RETHROW;
+            }
+            detail::scrub_implicit_padding(dst);
+        }
+        template <class... Args>
+        std::pair<iterator, bool> append(Spot s, key_arg key, Args&&... args) {
+            const std::uint32_t n = size();
+            // The index first: grown without the new entry it is still right.
+            if (n >= limit() || (s.slot == no_slot && index_.size() >= 2)) [[unlikely]] {
+                if (!rehash(n + 1u)) return {end(), false};
+                s = locate(key);
+            }
+            XBUFFER_SOFT_GROWTH_IF(n >= entries_.capacity(), &entries_,
+                fixed_detail::grow_bytes<value_type>(entries_.capacity()) + fixed_detail::insert_extra<value_type>(key, args...),
+                n + 1u, fixed_detail::insert_extra<value_type>(key, args...), {end(), false});
+            const value_type* const before = entries_.data();
+            auto build = [&](value_type* dst) { construct(dst, key, std::forward<Args>(args)...); };
+            tracked([&] { Entries::append(entries_, build); });
+#if XBUFFER_NO_EXCEPTIONS
+            if (size() == n) return {end(), false};
+#endif
+            if (s.slot != no_slot) index_.data()[s.slot] = n + 1u;
+            touched([&](XBufferCore& core) {
+                if (entries_.data() != before) touch_block(core, entries_);
+                Touch::touch_owned_value(core, entries_.data()[n]);
+                if (s.slot != no_slot) Touch::touch_owned(core, index_.data() + s.slot, sizeof(std::uint32_t));
+            });
+            return {begin() + static_cast<std::ptrdiff_t>(n), true};
+        }
+        void remove(Spot s) {
+            value_type* const e = entries_.data();
+            const std::uint32_t last = size() - 1u;
+            const std::size_t emptied = s.slot == no_slot ? no_slot : unlink(s.slot);
+            const std::size_t moved = s.position == last ? no_slot : slot_of(last);
+            if (moved != no_slot) index_.data()[moved] = s.position + 1u;
+            if (s.position != last) {
+                std::destroy_at(e + s.position);
+                fixed_detail::relocate_construct(e + s.position, e[last]);
+            }
+            entries_.erase(begin() + static_cast<std::ptrdiff_t>(last));
+            touched([&](XBufferCore& core) {
+                const std::uint32_t* const t = index_.data();
+                Touch::touch_owned(core, e + s.position, sizeof *e);
+                Touch::touch_owned(core, e + last, sizeof *e);
+                if (moved != no_slot) Touch::touch_owned(core, t + moved, sizeof *t);
+                if (emptied == no_slot) return;
+                if (emptied < s.slot) touch_block(core, index_);   // the run goes round the end
+                else Touch::touch_owned(core, t + s.slot, (emptied + 1u - s.slot) * sizeof *t);
+            });
+        }
+
+        // Marks for deltas with touched_only (docs/DELTA_SYNC.md section 1):
+        // the heads and what `write` marks, when the buffer keeps a touch log.
+        template <class Write>
+        XBUFFER_DETAIL_INLINE void touched(Write write) const noexcept {
+            if (XBufferCore* const core = Touch::touch_owner(this)) [[unlikely]] {
+                Touch::touch_owned(*core, this, sizeof *this);
+                write(*core);
+            }
+        }
+        template <class E>
+        static void touch_block(XBufferCore& core, const XVector<E>& v) noexcept {
+            if (v.capacity() != 0) Touch::touch_owned(core, v.data(), std::size_t(v.capacity()) * sizeof(E));
+        }
+        // When op fails it may have written bytes that nobody marks: the next
+        // delta then compares everything.
+        template <class Op>
+        void tracked(Op op) {
+            const auto lost = [this] { if (auto* const core = Touch::touch_owner(this)) Touch::proxy_touch_lost(*core); };
+            XBUFFER_TRY { op(); } XBUFFER_CATCH(...) { lost(); XBUFFER_RETHROW; }
+#if XBUFFER_NO_EXCEPTIONS
+            if (detail::soft_fail_failed()) [[unlikely]] lost();
+#endif
+        }
+    };
+
+    namespace proxy_detail {
+        // The value of `key` in the XHashMap at `parent` (+ `sub` bytes into
+        // the entry). The position is a hint, as in KeyPath.
+        template <class Parent, class Map>
+        struct HashPath {
+            Parent parent;
+            lookup_key_t<typename Map::key_type> key{};
+            mutable std::uint32_t hint = 0;
+            std::uint32_t sub = 0;
+
+            template <bool Read = false>
+            XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
+                auto* const map = reinterpret_cast<Map*>(parent.template resolve<Read>(base));
+                if (!map) [[unlikely]] return nullptr;
+                if (hint >= map->size() || !(map->entries_.data()[hint].first == key)) [[unlikely]] {
+                    const auto it = map->find(key);
+                    if (it == map->end()) return nullptr;
+                    hint = std::uint32_t(it - map->begin());
+                }
+                return reinterpret_cast<char*>(map->entries_.data() + hint) + sub;
+            }
+            HashPath plus(std::uint32_t bytes) const noexcept { return {parent, key, hint, sub + bytes}; }
+            HashPath copy() const noexcept { return {parent.copy(), key, hint, sub}; }
+        };
+    } // namespace proxy_detail
+
+    // The proxy, with the names of XMap's (docs/USER_GUIDE.md section 3.5), but
+    // no get(key, fallback).
+    template <class K, class V, class Path>
+    class XRef<XHashMap<K, V>, Path, proxy_detail::Kind::record> : public proxy_detail::RefBase<XHashMap<K, V>, Path> {
+        using T = XHashMap<K, V>;
+        using Base = proxy_detail::RefBase<T, Path>;
+        using Entry = typename T::value_type;
+        using ValuePath = proxy_detail::HashPath<Path, T>;
+        using LookupKey = proxy_detail::lookup_key_t<K>;
+        using key_arg = typename T::key_arg;
+
+    public:
+        using value_type = T;
+        using mapped_ref = XRef<V, ValuePath>;
+        using Base::Base;
+        // `a = b` makes `a` name b's map; on a temporary it would do nothing.
+        XRef(const XRef&) = default;
+        XRef(XRef&&) = default;
+        XRef& operator=(const XRef&) & = default;
+        XRef& operator=(const XRef&) && = delete;
+
+        std::uint32_t size() const noexcept {
+            const T* const m = Base::get_ptr();
+            return m ? m->size() : 0u;
+        }
+        bool empty() const noexcept { return size() == 0; }
+        bool contains(key_arg key) const noexcept { return position_of(key) != T::none; }
+        // The value of `key`, or an empty proxy.
+        mapped_ref find(key_arg key) const noexcept { return value_ref(LookupKey(key), position_of(key)); }
+        // Both true when inserted.
+        template <class... Args>
+        bool try_emplace(key_arg key, Args&&... args) noexcept {
+            return write<false>(key, std::forward<Args>(args)...).second;
+        }
+        template <class Value>
+        bool insert_or_assign(key_arg key, Value&& value) noexcept {
+            return write<true>(key, std::forward<Value>(value)).second;
+        }
+        // The value of `key`, inserted value-initialized when absent.
+        mapped_ref operator[](key_arg key) noexcept {
+            LookupKey k(key);   // it may lie in this map, whose entries move
+            const std::uint32_t at = write<false>(k).first;
+            return value_ref(std::move(k), at);
+        }
+        bool erase(key_arg key) noexcept {
+            T* const m = Base::get_ptr();
+            if (!m) {
+                Base::a.miss();
+                return false;
+            }
+            if (proxy_detail::tx_of(Base::a)) [[unlikely]] save_erase(*m, m->locate(key));
+            return m->erase(key) != 0;
+        }
+        void clear() noexcept {
+            T* const m = Base::get_ptr();
+            if (!m) return Base::a.miss();
+            proxy_detail::save_removed(Base::a, &m->entries_, 0, m->size());
+            proxy_detail::save_elements(Base::a, &m->index_, 0, m->index_.size(), false);
+            m->clear();
+        }
+        // Room for n entries (one regrow).
+        bool reserve(std::uint32_t n) noexcept {
+            const T* const m = Base::get_ptr();
+            const Growth growth = m ? save_growth(*m, {T::none, T::no_slot}, n) : Growth();
+            return Base::a.run_allocating(growth.entries + growth.other, [&](char* base) {
+                if (T* const w = reinterpret_cast<T*>(Base::path.resolve(base))) w->reserve(n);
+            }, [&] { return room_at_maximum(growth); });
+        }
+        // Entry i below size(), in the order of the entries.
+        struct EntryRef {
+            XRef<Entry, proxy_detail::IndexPath<Path, XVector<Entry>>> entry;
+            auto key() const noexcept { return entry.template member_at<K>(proxy_detail::member_offset(&Entry::first)); }
+            auto value() const noexcept { return entry.template member_at<V>(proxy_detail::member_offset(&Entry::second)); }
+        };
+        EntryRef entry(std::uint32_t i) const noexcept {
+            return {{Base::a, {Base::path.plus(proxy_detail::member_offset(&T::entries_)), i, 0}}};
+        }
+
+    private:
+        using Spot = typename T::Spot;
+
+        std::uint32_t position_of(key_arg key) const noexcept {
+            const T* const m = Base::get_ptr();
+            return m ? m->locate(key).position : T::none;
+        }
+        mapped_ref value_ref(LookupKey key, std::uint32_t at) const noexcept {
+            if (at == T::none) return mapped_ref();
+            return mapped_ref(Base::a, ValuePath{Base::path, std::move(key), at, proxy_detail::member_offset(&Entry::second)});
+        }
+        // An insertion, or with Assign also an assignment: saved for a
+        // rollback, room made, then the operation itself. Returns where the key
+        // is now (none: a failure) and whether it was inserted.
+        template <bool Assign, class... Args>
+        std::pair<std::uint32_t, bool> write(key_arg key, Args&&... args) noexcept {
+            const T* const m = Base::get_ptr();
+            const Spot spot = m ? m->locate(key) : Spot{T::none, 0};
+            if (!m) Base::a.miss();
+            const bool present = spot.position != T::none;
+            if (!m || (present && !Assign)) return {spot.position, false};
+            Growth growth{m->size()};
+            if (!present) growth = save_growth(*m, spot, m->size() + 1u);
+            else proxy_detail::save_value(Base::a, m->entries_.data()[spot.position]);
+            if (!present || !(std::is_nothrow_assignable_v<V&, Args&&> && ...))
+                growth.other += fixed_detail::insert_extra<Entry>(key, args...);
+            const LookupKey k(key);   // see operator[]
+            proxy_detail::Origin origin(Base::a);
+            bool inserted = false;
+            (void)Base::a.run_allocating(growth.entries + growth.other, [&](char* base) {
+                [[maybe_unused]] const auto at = origin.at(base);
+                T* const w = reinterpret_cast<T*>(Base::path.resolve(base));
+                if (!w) return;
+                if constexpr (Assign) inserted = w->insert_or_assign(k, at(std::forward<Args>(args))...).second;
+                else inserted = w->try_emplace(k, at(std::forward<Args>(args))...).second;
+            }, [&] { return origin.at_maximum(Base::a, [&] { return room_at_maximum(growth); }, args...); });
+            return {inserted ? std::uint32_t(growth.n) - 1u : spot.position, inserted};
+        }
+
+        // An operation that makes n entries, and the bytes it allocates: for
+        // the entries, and besides them.
+        struct Growth {
+            std::size_t n = 0, entries = 0, other = 0;
+        };
+        // When the maximum refuses them: the room it needs at least, as for
+        // XMap (Anchor::room_at_maximum). The entries grow there, before the
+        // map's own operation, so what that writes is marked here.
+        XErrc room_at_maximum(const Growth& growth) noexcept {
+            const T* m = Base::get_ptr();
+            const Entry* const before = m ? m->entries_.data() : nullptr;
+            const XErrc room = Base::a.template room_at_maximum<XVector<Entry>>(
+                Base::path.plus(proxy_detail::member_offset(&T::entries_)), growth.n, growth.other);
+            m = Base::get_ptr();
+            if (m) m->touched([&](XBufferCore& core) { if (m->entries_.data() != before) T::touch_block(core, m->entries_); });
+            return room;
+        }
+        // Before a map grows to n entries: saved for a rollback (the allocator
+        // saves the blocks it takes and frees).
+        Growth save_growth(const T& m, Spot spot, std::uint32_t n) const noexcept {
+            const std::size_t now = m.entries_.capacity();
+            const bool moves = n > now, rehashes = n > m.limit() || (spot.slot == T::no_slot && m.index_.size() >= 2);
+            proxy_detail::save_elements(Base::a, &m.entries_, m.size(), n, moves);
+            const std::size_t slots = m.slots_for(n);
+            proxy_detail::save_elements(Base::a, &m.index_, spot.slot, rehashes ? slots : spot.slot + 1u, rehashes);
+            return {n, moves ? fixed_detail::array_bytes<Entry>((std::max)(std::size_t(n), fixed_detail::next_capacity<Entry>(now))) : 0u,
+                    rehashes && slots > m.index_.capacity() ? fixed_detail::array_bytes<std::uint32_t>(slots) : 0u};
+        }
+        void save_erase(const T& m, Spot spot) const noexcept {
+            if (spot.position == T::none) return;
+            const std::uint32_t last = m.size() - 1u;
+            const std::uint32_t* const t = m.index_.data();
+            const auto save_slot = [&](std::size_t i) { proxy_detail::save(Base::a, t + i, sizeof *t); };
+            proxy_detail::save(Base::a, &m, sizeof m);
+            proxy_detail::save_value(Base::a, m.entries_.data()[spot.position]);
+            proxy_detail::save(Base::a, m.entries_.data() + last, sizeof(Entry));
+            if (const std::size_t slot = m.slot_of(last); slot != T::no_slot) save_slot(slot);
+            if (spot.slot == T::no_slot) return;
+            // What moves back ends before the next empty slot.
+            save_slot(spot.slot);
+            for (std::size_t i = (spot.slot + 1) & m.mask(); i != spot.slot && t[i] != 0; i = (i + 1) & m.mask()) save_slot(i);
+        }
+    };
+} // namespace xbuffer
+
+namespace xbuffer::schema {
+    namespace describe_detail {
+        template <class K, class V>
+        struct hash_map_fields {
+            using C = XHashMap<K, V>;
+            XBUFFER_SCHEMA_DETAIL_NAMED_FIELD(C, entries_)
+            XBUFFER_SCHEMA_DETAIL_NAMED_FIELD(C, index_)
+        };
+    } // namespace describe_detail
+    template <class K, class V> struct description<XHashMap<K, V>>
+        : describe_detail::record<XHashMap<K, V>, false, describe_detail::bases<>,
+              typename describe_detail::hash_map_fields<K, V>::field_entries_,
+              typename describe_detail::hash_map_fields<K, V>::field_index_> {};
+} // namespace xbuffer::schema
+
+#endif // XBUFFER_HASH_MAP_HPP
+// ---- end xbuffer_hash_map.hpp ----
 
 #endif // XBUFFER_SINGLE_HEADER_HPP

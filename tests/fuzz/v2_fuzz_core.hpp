@@ -456,8 +456,13 @@ Oracle oracle(const std::string& wire, bool collect_heads = false) {
 // The verified load of every acceptor: the low-level try_load_verified<Root>,
 // which every library has. With exceptions on, the throwing load_verified<Root>
 // must agree exactly; from 2.0.0 the public entries XBuffer<Root>::try_load and
-// load (full validation) must agree with it too: outcome, code, message and,
-// when accepted, the payload byte for byte.
+// load (full validation) must agree with it too: outcome, code, message after
+// the name of the function (its own from 2.3.0) and, when accepted, the
+// payload byte for byte.
+inline std::string_view after_name(std::string_view message) {
+    const auto at = message.find("(): ");
+    return at == std::string_view::npos ? message : message.substr(at);
+}
 template <class Root = fz::Root>
 std::optional<xo::XBuffer<Root>> load_entry(const std::string& wire, xo::XUntypedBuffer::MaximumCapacity cap,
                                                  std::string* error) {
@@ -484,7 +489,7 @@ std::optional<xo::XBuffer<Root>> load_entry(const std::string& wire, xo::XUntype
             if (accepted != bool(loaded))
                 fail(std::string(who) + (accepted ? " accepted" : " rejected (" + message + ")") +
                      " where try_load_verified " + (loaded ? "accepted" : "rejected (" + loaded.error().message + ")"));
-            if (!accepted && (code != loaded.code() || message != loaded.error().message))
+            if (!accepted && (code != loaded.code() || after_name(message) != after_name(loaded.error().message)))
                 fail(std::string(who) + " reported " + xo::to_string(code) + " (" + message +
                      "), try_load_verified " + xo::to_string(loaded.code()) + " (" + loaded.error().message + ")");
             if (accepted) {
@@ -580,9 +585,15 @@ void check_admit(const std::string& w, const Oracle& o, Buffer* typed, const std
         compare_reload(*typed, target, "XReceiver admit");
         return;
     }
-    if (st && !o.ok && o.stage == Oracle::Stage::Header)
+    // A wire above the limit: a trusted link raises it (the oracle refuses
+    // it at the header, as load_verified with the limit does).
+    const bool above_limit = !o.ok && o.why == "declared size above limit";
+    if (st && !o.ok && o.stage == Oracle::Stage::Header && !above_limit)
         fail(id + ": admit accepted a wire the oracle rejects at the header (" + o.why + ")");
     if (!st) require_no_root(target, "XReceiver admit");
+    // The next case starts from the limit again, on storage with nothing to clear.
+    if (target.maximum_capacity() > kLimit)
+        target = Buffer::create(4096, xo::XUntypedBuffer::maximum_capacity(kLimit).with_growth(xo::XGrowPolicy::Automatic));
 }
 
 std::string dump(const fz::Root& r);

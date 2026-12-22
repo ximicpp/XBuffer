@@ -92,7 +92,9 @@ buf.save_delta_into(d, base, o);         // compares the touched blocks only
 
 `touch(value)` marks the object's bytes and everything it reaches (the blocks
 of its strings and containers, nested); `touch(p, bytes)` marks raw payload
-bytes. A delta with `touched_only` compares the 64-byte blocks touched since
+bytes. So to add or remove an element of a container whose elements own strings
+or containers, write through a proxy (`buf.root().names().push_back(s)`), which
+marks only what it writes: a touch of the container marks every string in it. A delta with `touched_only` compares the 64-byte blocks touched since
 the baseline's previous delta from this buffer and the bytes past the
 baseline's used size. The allocator's own writes are touches too (a block
 taken from or given back to a free list, the free directory, the header's
@@ -313,8 +315,8 @@ total length. Then, after patching: the digest, then the check of section 3.
 block or run out of bounds, a zero mask byte or an empty run,
 `invalid_payload`, `root_mismatch`, `capacity_exceeded`), plus two codes:
 `delta_base_mismatch` (the delta is for another state than the replica
-holds, or the replica holds no key delta) and `digest_mismatch`. The messages start with `apply_delta_verified<T>()`
-(the name of the full check's low-level form) or `XReceiver::apply_delta<T, admit>()` for admit.
+holds, or the replica holds no key delta) and `digest_mismatch`. The messages start with the function
+called and its check, `XReceiver::apply_delta<T, full>()` or `XReceiver::apply_delta<T, admit>()`.
 
 ## 3. What the receiver checks
 
@@ -451,10 +453,12 @@ without `NDEBUG` and under ASan or TSan) makes admit the full check.
   deltas to the changed elements and on the cheap checks. Strings of at most
   10 bytes are stored inline in their head.
 - **Relayout of a long-lived sender.** A sender edited in place for a long
-  time keeps its holes and spare capacity, and every delta compares (and
-  every replica holds) its whole `used_end`. `relayout()` between ticks
-  rewrites it in place as its compact image ([USER_GUIDE.md](USER_GUIDE.md)
-  section 4.4; `relayout_advised()` says when). It advances the epoch, so
+  time keeps holes and spare capacity, and every delta compares (and
+  every replica holds) its whole `used_end`. The library rewrites the
+  content without them when the storage would get longer and half of the
+  used bytes are free ([USER_GUIDE.md](USER_GUIDE.md) section 3.4);
+  `relayout()` between ticks does it when you choose (section 4.4;
+  `relayout_advised()` says when). A relayout advances the epoch, so
   no delta code is involved: the next delta of a copy baseline (also with
   `touched_only`, whose touch log belongs to the old epoch) compares the
   whole payload, nearly every block differs and it is about the size of a
@@ -504,6 +508,11 @@ slots, each tick 30% move a few cells, 5% lose hp, 2 leave and 2 enter):
 about 260 bytes per tick in 39 blocks, against 5946 bytes for `save_compact`
 and 7090 bytes for `save_verified` of the same view; the key delta is 3210
 bytes.
+
+`relayout()` on the sender (Character fixture, GCC 16): 0.5 us for 8 KB of used
+bytes, 9.7 us for 129 KB. Under steady churn with relayouts as advised, the
+instructions per tick of a delta compare fall by 13-26%, those of a `touches`
+delta by up to 35%, and the used bytes of the sender and its replicas by 28-42%.
 
 ## 7. Not in format 2.0
 

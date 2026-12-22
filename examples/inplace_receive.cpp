@@ -1,5 +1,5 @@
 // Receive in place: a message goes from the socket straight into the buffer
-// that will hold it (docs/USER_GUIDE.md section 4.5, docs/GETTING_STARTED.md).
+// that will hold it (docs/USER_GUIDE.md section 4.7, docs/GETTING_STARTED.md).
 //
 // The usual receive collects a whole message in a packet buffer and then
 // reload() copies it into the held buffer. XReceiver::prepare() gives the held
@@ -27,9 +27,7 @@ namespace {
 
 constexpr std::size_t kPlayerLimit = 256 << 10;
 
-MaximumCapacity player_cap() {
-    return maximum_capacity(kPlayerLimit).with_growth(XGrowPolicy::Automatic);
-}
+MaximumCapacity player_cap() { return maximum_capacity(kPlayerLimit); }
 
 // A stream socket: the bytes arrive in pieces, whatever the message sizes.
 class Stream {

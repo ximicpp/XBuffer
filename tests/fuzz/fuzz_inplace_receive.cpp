@@ -9,7 +9,9 @@
 //     code; commit<admit> agrees with reload<admit> in the same way (what
 //     only admit accepts is not read);
 //   - an accepted receive holds reload's bytes, length and free blocks, reads
-//     zero past them, and stays equal under the same edits;
+//     zero past them, and stays equal under the same edits (its values: a
+//     buffer of which half is free is laid out again when its storage has to
+//     grow, and the two storages may differ in room);
 //   - after a refused one the buffer has no root, and once reset and edited it
 //     is a new buffer's equal: none of the refused bytes come back;
 //   - either way the next receive into the same storage is exact.
@@ -54,10 +56,19 @@ std::string dense_save(Buffer& b) {
     return std::move(*out);
 }
 
+// The same image, spare room included, or, when only one of the two was laid
+// out again (another length or number of free blocks), the same values.
+bool same_content(Buffer& a, Buffer& b) {
+    if (a.raw().arena()->used_end == b.raw().arena()->used_end &&
+        a.raw().free_region_count() == b.raw().free_region_count())
+        return dense_save(a) == dense_save(b);
+    return a.save_compact() == b.save_compact();
+}
+
 // prepare(room), the bytes, garbage up to `room`, commit().
 template <xo::XCheck C>
 xo::XStatus receive(Peer& rx, Buffer& dst, const std::string& wire, std::size_t room) {
-    auto space = rx.prepare(dst, room);
+    auto space = rx.prepare<C>(dst, room);
     if (!space) return space.error();
     if (space->size() != room || reinterpret_cast<std::uintptr_t>(space->data()) % 8 != 0) fail("prepare(): size or alignment");
     std::memset(space->data(), 0xab, room);
@@ -145,7 +156,7 @@ void check(const std::uint8_t* data, std::size_t size) {
             fail("commit() holds other bytes than reload()");
         need_zero_tail(in_place);
         if (mutate(in_place, rng) && mutate(reloaded, rng)) {
-            if (dense_save(in_place) != dense_save(reloaded)) fail("the receives differ after the same edits");
+            if (!same_content(in_place, reloaded)) fail("the receives differ after the same edits");
             need_zero_tail(in_place);
             auto again = Buffer::try_load(dense_save(in_place));
             if (!again) fail("an edited receive sends a refused wire");
@@ -165,7 +176,9 @@ void check(const std::uint8_t* data, std::size_t size) {
     // Admit: verdict and code only, on the storage as it is now.
     const auto c = receive<xo::XCheck::admit>(rx, in_place, wire, wire.size());
     const auto d = rx.reload<xo::XCheck::admit>(reloaded, wire);
-    if (wire.size() > cap.value) {  // refused by its length, whatever the bytes (reload() may name one of them)
+    if (xo::detail::force_full_check && wire.size() > cap.value) {
+        // Refused by its length, whatever the bytes (reload() may name one of
+        // them). Otherwise both raise the maximum the sender outgrew.
         if (c || d || c.error().code != XErrc::capacity_exceeded) fail("prepare<admit>() past the maximum");
     } else if (bool(c) != bool(d) || (!c && c.error().code != d.error().code))
         fail(std::string("commit<admit>(): ") + (c ? "ok" : xo::to_string(c.error().code)) + ", reload<admit>(): " +

@@ -77,6 +77,8 @@ Model model_for(Op op, std::uint32_t n, const Args& donor) {
         if (starts("words")) m.words.insert(key_text(10 * i));
         if (starts("ids")) m.ids.insert(10 * i);
         if (starts("rows")) m.rows.push_back(n % 2 ? row : ItemModel{});
+        if (starts("table")) m.table.emplace(10 * i, n % 2 ? row : ItemModel{});
+        if (starts("labels")) m.labels.emplace(key_text(10 * i), n % 2 ? row.name : "");
         if (starts("lines")) m.lines.push_back(n % 2 ? row.name : "");
         if (starts("numbers")) m.numbers.push_back(i);
     }
@@ -124,6 +126,11 @@ bool needs_no_room(const Case& c) {
         case Op::names_try_emplace:
         case Op::names_try_emplace_value:
         case Op::names_subscript:
+        case Op::table_try_emplace:
+        case Op::table_try_emplace_value:
+        case Op::table_subscript:
+        case Op::labels_try_emplace:
+        case Op::labels_subscript:
         case Op::plain_try_emplace:
         case Op::plain_subscript:
         case Op::plain_insert_or_assign:

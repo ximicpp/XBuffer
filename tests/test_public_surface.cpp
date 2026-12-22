@@ -2,9 +2,9 @@
 // Compile time only (C++20 requires-expressions):
 //   - every member of the public list exists on XBuffer<T>, with the documented
 //     result types;
-//   - the storage-tuning group, the viewport publisher additions and the
-//     compact wires into caller storage (all experimental) exist as their
-//     own groups;
+//   - the storage-tuning group, the viewport publisher additions, the
+//     compact wires into caller storage and set_maximum_capacity (all
+//     experimental) exist as their own groups;
 //   - low-level names of XUntypedBuffer / XBufferCore are not reachable on
 //     XBuffer<T> (each is checked on XUntypedBuffer too, so a misspelt name
 //     cannot pass as "absent");
@@ -96,11 +96,23 @@ static_assert(requires(B& b) {
     { b.reset() } -> std::same_as<XRef<SurfaceRoot>>;
     { b.has_root() } -> std::same_as<bool>;
 });
+// Through a const buffer: the reads that write nothing in it, and no other.
+static_assert(requires(const B& b) {
+    { b.read([](const SurfaceRoot& r) { return r.id; }) } -> std::same_as<std::int32_t>;
+    { b.read([](const SurfaceRoot&) {}) } -> std::same_as<void>;
+    { b.plain_root() } -> std::same_as<const SurfaceRoot&>;
+    { b.has_root() } -> std::same_as<bool>;
+});
+template <class Buffer> concept SurfaceHasRootProxy = requires(Buffer& b) { b.root(); };
+template <class Buffer> concept SurfaceHasEdit = requires(Buffer& b) { b.edit([](SurfaceRoot&) {}); };
+static_assert(SurfaceHasRootProxy<B> && !SurfaceHasRootProxy<const B>);
+static_assert(SurfaceHasEdit<B> && !SurfaceHasEdit<const B>);
 
 // ---- Errors -----------------------------------------------------------------------
 static_assert(requires(B& b) {
     { b.ok() } -> std::same_as<bool>;
     { b.error() } -> std::same_as<XErrc>;
+    { b.error_message() } -> std::same_as<const char*>;
     b.clear_error();
 });
 
@@ -237,6 +249,12 @@ static_assert(requires(B& b, U& u, std::string& out, std::span<char> span, Surfa
     { u.try_save_compact_into<SurfaceRoot>(span) } -> std::same_as<XResult<std::size_t>>;
     { u.save_compact_at<SurfaceRoot>(out, std::size_t{}) } -> std::same_as<std::size_t>;
     { u.try_save_compact_at<SurfaceRoot>(out, std::size_t{}) } -> std::same_as<XResult<std::size_t>>;
+});
+
+// ---- The maximum (experimental, its own group) --------------------------------------------------
+// set_maximum_capacity raises or lowers the limit.
+static_assert(requires(B& b, std::size_t n) {
+    { b.set_maximum_capacity(n) } -> std::same_as<XStatus>;
 });
 
 // ---- No conversion to the low-level classes ------------------------------------------------------

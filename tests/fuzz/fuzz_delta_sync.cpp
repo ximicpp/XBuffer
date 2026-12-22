@@ -21,15 +21,18 @@
 //     copies of the cursor, accepts and rejects what the usual full check
 //     and admit do, with the same error code, payload, free blocks and
 //     cursor, and a rejection leaves its clone and cursor as they were (or,
-//     a key delta, empty);
+//     a key delta, empty). Admit only up to kWireAdmitLimit: a trusted link
+//     follows a few bytes that declare a payload of 2 GB, and this path
+//     writes every byte of it;
 //   - XReceiver<from_server>::apply_delta with XCheck::admit (trust tier P2),
 //     on another clone with a copy of the cursor: it accepts every delta the
 //     full check accepts, with the same payload, free blocks and cursor; it rejects
 //     with the same error every delta the parse rejects (any code but the
 //     ones the checks of section 3 give); a rejected admit leaves its clone
 //     and cursor as they were, or (key delta) empty; a delta it accepts
-//     beyond the full check is not read. Its own parse and patch must stay
-//     in bounds on any input (ASan).
+//     beyond the full check is not read (one above the harness's limit
+//     among them: a trusted link raises the maximum). Its own parse and
+//     patch must stay in bounds on any input (ASan).
 //
 // The first input byte picks the schema (bit 0: the fuzz model fz::Root of
 // v2_fuzz_core.hpp, or a viewport-like vector of unit records) and the mode
@@ -133,6 +136,24 @@ std::string dump(const dfz::View& v) {
 template <class Root>
 bool has_state(xo::XBuffer<Root>& b) { return b.raw().arena() && b.has_root(); }
 
+#if defined(XBUFFER_TEST_DELTA_WIRE_PATH)
+constexpr std::uint64_t kWireAdmitLimit = 16 * kLimit;
+// The payload size a delta's header declares, 0 when it declares none.
+std::uint64_t declared_bytes(const std::string& d) {
+    if (d.size() < xo::XDELTA_HEADER_FIXED || (std::uint8_t(d[3]) & xo::XDELTA_FLAG_EXTENT) == 0) return 0;
+    const auto* q = reinterpret_cast<const unsigned char*>(d.data()) + xo::XDELTA_HEADER_FIXED;
+    const auto* const end = reinterpret_cast<const unsigned char*>(d.data()) + d.size();
+    std::uint32_t version = 0, words = 0;
+    if ((std::uint8_t(d[3]) & xo::XDELTA_FLAG_RUNS) != 0) {
+        if (end - q < 4) return 0;
+        q += 4;
+    } else if (!xo::detail::delta_get_varint(q, end, version)) {
+        return 0;
+    }
+    return xo::detail::delta_get_varint(q, end, words) ? std::uint64_t(words) * 8 : 0;
+}
+#endif
+
 template <class Root>
 std::string dump_of(xo::XBuffer<Root>& b) { return has_state(b) ? dump(b.plain_root()) : std::string("<none>"); }
 
@@ -194,7 +215,8 @@ xo::XStatus apply_checked(xo::XBuffer<Root>& rep, const std::string& d, xo::XDel
     auto wire_admit_cursor = cur;
     xo::detail::DeltaAccess::test_wire_path() = true;
     const xo::XStatus wf = wire_full->raw().template try_apply_delta_verified<Root>(d, wire_full_cursor);
-    const xo::XStatus wa = rx.apply_delta(*wire_admit, d, wire_admit_cursor);
+    const bool wire_admits = declared_bytes(d) <= kWireAdmitLimit;
+    const xo::XStatus wa = wire_admits ? rx.apply_delta(*wire_admit, d, wire_admit_cursor) : xo::XStatus();
     xo::detail::DeltaAccess::test_wire_path() = false;
 #endif
 
@@ -267,7 +289,12 @@ xo::XStatus apply_checked(xo::XBuffer<Root>& rep, const std::string& d, xo::XDel
         need(bool(wire) == bool(usual), w + (wire ? std::string("accepted") : "rejected (" + wire.error().message + ")") +
              " where the usual path " + (usual ? std::string("accepted") : "rejected (" + usual.error().message + ")"));
         if (usual && wire) {
-            need(payload_of(wire_buf) == payload_of(usual_buf), w + "a different payload");
+            // Admit on a trusted link raises a maximum the delta outgrew: a
+            // payload past the harness's limit is compared by size.
+            if (usual_buf.raw().arena()->used_end > kLimit)
+                need(wire_buf.raw().arena()->used_end == usual_buf.raw().arena()->used_end, w + "a different size");
+            else
+                need(payload_of(wire_buf) == payload_of(usual_buf), w + "a different payload");
             if (verified) need(holes_of(wire_buf) == holes_of(usual_buf), w + "a different hole set");
             need(wire_cur.version() == usual_cur.version() && wire_cur.stream() == usual_cur.stream() &&
                  wire_cur.empty() == usual_cur.empty(), w + "moved the cursor differently");
@@ -282,7 +309,7 @@ xo::XStatus apply_checked(xo::XBuffer<Root>& rep, const std::string& d, xo::XDel
         }
     };
     same_end("full", true, r, rep, cur, wf, *wire_full, wire_full_cursor);
-    same_end("admit", bool(r), a, *admitted, admit_cursor, wa, *wire_admit, wire_admit_cursor);
+    if (wire_admits) same_end("admit", bool(r), a, *admitted, admit_cursor, wa, *wire_admit, wire_admit_cursor);
 #endif
 
     if (!r) {

@@ -110,7 +110,8 @@ void slot_payloads() {
     if constexpr (!xo::detail::SlotGeometry::enabled) return;
     auto movable = xo::XUntypedBuffer::create<OwnerRoot>(4096,
         xo::XUntypedBuffer::maximum_capacity(8u << 20).with_growth(xo::XGrowPolicy::Explicit));
-    auto pinned = xo::XUntypedBuffer::create<OwnerRoot>(4096, xo::XUntypedBuffer::maximum_capacity(1u << 15));
+    auto pinned = xo::XUntypedBuffer::create<OwnerRoot>(4096,
+        xo::XUntypedBuffer::maximum_capacity(1u << 15).with_growth(xo::XGrowPolicy::Automatic));
     need(movable.storage_kind() == xo::XStorageKind::MovableSlot &&
          pinned.storage_kind() == xo::XStorageKind::PinnedSlot, "slot fixtures have the wrong kind");
     for (auto* b : {&movable, &pinned}) {
@@ -179,12 +180,14 @@ void heads_outside() {
     // Copying an inline or empty value out of a payload needs no block.
     auto b = xo::XUntypedBuffer::create<OwnerRoot>(4096, xo::XUntypedBuffer::maximum_capacity(1u << 20));
     b.root<OwnerRoot>().name = "tiny";
-    xo::XString copy(b.root<OwnerRoot>().name);
-    xo::XVector<std::uint32_t> empty_copy(b.root<OwnerRoot>().values);
+    xo::XString copy;
+    copy = b.root<OwnerRoot>().name;
+    xo::XVector<std::uint32_t> empty_copy;
+    empty_copy = b.root<OwnerRoot>().values;
     need(copy.view() == "tiny" && empty_copy.empty(), "inline/empty copies outside a payload");
     b.root<OwnerRoot>().values.push_back(5);
     threw = false;
-    try { xo::XVector<std::uint32_t> block_copy(b.root<OwnerRoot>().values); } catch (const xo::XException&) { threw = true; }
+    try { empty_copy = b.root<OwnerRoot>().values; } catch (const xo::XException&) { threw = true; }
     need(threw, "a block copy outside every payload did not throw");
     ++cases;
 }
