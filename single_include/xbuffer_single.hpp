@@ -4271,9 +4271,14 @@ namespace xbuffer {
     template <typename K, typename V> class XMap;
     template <typename K, typename V> struct XKeyValue;
 
-    // Explicit: the payload grows only at grow(). Automatic: container operations
-    // grow it in place up to the maximum (a reservation of the whole maximum: the
-    // address never changes). Relocating: it starts in a reservation of twice its
+    // InPlace (the default): container operations, inside pin scopes too, grow
+    // the payload up to the edge of its storage (a slot's end, or the maximum
+    // in a reservation) and never move it; a proxy operation, grow() or a load
+    // that needs more moves a movable slot to a larger one. Explicit: as
+    // InPlace, but an operation on plain references never grows the payload
+    // (for programs that must catch every growth). Automatic: InPlace in a
+    // reservation of the whole maximum (above SLOT_MAX), so the address never
+    // changes. Relocating: it starts in a reservation of twice its
     // first content (a power of two, 64 KiB to 1 MiB: relocating_first_reserve),
     // grows in place inside it, and make_room() / grow() move it to a larger one
     // when full (servers: once, to the whole maximum; phones: 16 MiB on iOS,
@@ -4286,7 +4291,9 @@ namespace xbuffer {
     // one when a relayout leaves it under a quarter full.
     // Stable: one VM reservation, bounded page batches and no implicit
     // relayout. Container growth can still invalidate that container's data.
-    enum class XGrowPolicy : std::uint8_t { Explicit, Automatic, Fitted, Relocating, Stable };
+    // (InPlace is 0, so a new buffer's state word is all zeros; edit_quiet
+    // relies on the other values.)
+    enum class XGrowPolicy : std::uint8_t { InPlace, Automatic, Fitted, Relocating, Stable, Explicit };
     using XBufferPool = detail::VmStoragePool;
     // Storage request of a MaximumCapacity. Auto: the rule of
     // XBufferCore::plan_storage; Pinned: a VM reservation (address stable
@@ -5185,7 +5192,7 @@ namespace xbuffer {
 
         struct MaximumCapacity {
             size_type value;
-            XGrowPolicy growth = XGrowPolicy::Explicit;
+            XGrowPolicy growth = XGrowPolicy::InPlace;
             XBufferPool pool{};
             XStorage storage = XStorage::Auto;
             // Relocating only: the first reservation, the 64-byte host
@@ -5377,7 +5384,7 @@ namespace xbuffer {
 
         // make_room(bytes): afterwards allocations of `bytes` in total (8-byte multiples, alignment at most 8;
         // add alignment - 8 per block above that) succeed without growth or a move. Grows in place where the
-        // reservation allows (Automatic, Relocating; Explicit up to its storage), else moves a relocating buffer or movable slot (epoch). Never throws: ok,
+        // reservation allows, else moves a relocating buffer or movable slot (epoch). Never throws: ok,
         // capacity_exceeded past the maximum, out_of_storage when the OS refuses, invalid_state without a payload;
         // on failure nothing changed.
         // has_room: `bytes` more fit in the committed payload (proxies then run the operation inline).
@@ -5405,11 +5412,12 @@ namespace xbuffer {
             if (need <= buffer_.size()) return XErrc::ok;
             if (need > buffer_.maximum_capacity()) return XErrc::capacity_exceeded;
             if (packed_.growth_policy == XGrowPolicy::Explicit) return XErrc::out_of_storage;
-            if (need > buffer_.reservation_limit()) return packed_.pinned ? XErrc::borrowed : XErrc::out_of_storage;
+            // (The default answers out_of_storage, as with exceptions on.)
+            if (need > buffer_.reservation_limit())
+                return packed_.pinned && packed_.growth_policy != XGrowPolicy::InPlace ? XErrc::borrowed
+                                                                                       : XErrc::out_of_storage;
             // ensure_allocation_extent's growth, without its throw.
-            const size_type maximum = packed_.growth_policy == XGrowPolicy::Automatic
-                ? buffer_.maximum_capacity() : buffer_.reservation_limit();
-            return grow_for_room(extent_target(need, maximum), need);
+            return grow_for_room(extent_target(need, buffer_.reservation_limit()), need);
         }
 
         XErrc make_room(size_type bytes) noexcept {
@@ -5759,11 +5767,13 @@ namespace xbuffer {
         // half used). One compare on Packed's low word and one on used_end.
         // Only for an owner with an arena.
         XBUFFER_DETAIL_INLINE bool edit_quiet() const noexcept {
-            static_assert(static_cast<int>(XGrowPolicy::Explicit) < 3 &&
+            // Bit 2 is ignored, so Relocating is the one policy at 3.
+            static_assert(static_cast<int>(XGrowPolicy::InPlace) == 0 &&
                           static_cast<int>(XGrowPolicy::Automatic) < 3 &&
                           static_cast<int>(XGrowPolicy::Fitted) < 3 &&
                           static_cast<int>(XGrowPolicy::Relocating) == 3 &&
-                          static_cast<int>(XGrowPolicy::Stable) == 4);
+                          static_cast<int>(XGrowPolicy::Stable) == 4 &&
+                          static_cast<int>(XGrowPolicy::Explicit) == 5);
             return (packed_low_word() & ~4u) < 3u && arena_unchecked()->used_end <= buffer_.stay_end();
         }
         void pin_open_bare() noexcept { packed_.pinned = true; }
@@ -5982,7 +5992,8 @@ namespace xbuffer {
             const size_type limit = buffer_.reservation_limit();
             if (need <= limit) {
                 size_type target = need;
-                if (packed_.growth_policy != XGrowPolicy::Explicit) {
+                const bool in_place = packed_.growth_policy == XGrowPolicy::InPlace;
+                if (in_place ? packed_.pinned : packed_.growth_policy != XGrowPolicy::Explicit) {
                     target = extent_target(need, limit);
                 } else if (proxy && !packed_.pinned) {
                     // Reuse accessible bytes only. Keep the exact request
@@ -7415,7 +7426,7 @@ namespace xbuffer {
                 if (request == XStorage::Movable)
                     XBUFFER_VFAIL_STD(std::invalid_argument, XErrc::invalid_argument,
                         "XStorage::Movable needs slot storage: no pool, initial size <= SLOT_MAX, "
-                        "and Explicit growth or maximum <= SLOT_MAX");
+                        "and maximum <= SLOT_MAX with Automatic growth");
                 return detail::vok();
             };
             if (!Geometry::enabled || pooled) return refuse();
@@ -7642,7 +7653,7 @@ namespace xbuffer {
                     adopt_ctl();
                     other.adopt_ctl();
                     // adopt_ctl set each pin flag: the rest moves by member.
-                    packed_.growth_policy = std::exchange(other.packed_.growth_policy, XGrowPolicy::Explicit);
+                    packed_.growth_policy = std::exchange(other.packed_.growth_policy, XGrowPolicy::InPlace);
                     packed_.reset_dirty_end = std::exchange(other.packed_.reset_dirty_end, 0u);
                 } else {
                     // Neither side is pinned or has a block or handoff:
@@ -7884,9 +7895,8 @@ namespace xbuffer {
         bool ensure_allocation_extent(size_type required, bool allow_growth = true) {
             if (required <= buffer_.size()) return true;
             if (!allow_growth || packed_.growth_policy == XGrowPolicy::Explicit || buffer_.empty()) return false;
-            // Relocating: in place up to the current reservation only.
-            const auto maximum = packed_.growth_policy == XGrowPolicy::Automatic
-                ? buffer_.maximum_capacity() : buffer_.reservation_limit();
+            // In place, up to the edge of the storage only.
+            const auto maximum = buffer_.reservation_limit();
             if (required > maximum) return false;
             // Throw on an OS/preparation failure. In particular, a container's
             // failed tail expansion must not silently retry via a new allocation.
@@ -8698,7 +8708,7 @@ namespace xbuffer {
         // which reset and reload read anyway. No padding (copied as one
         // integer).
         struct Packed {
-            XGrowPolicy growth_policy = XGrowPolicy::Explicit;
+            XGrowPolicy growth_policy = XGrowPolicy::InPlace;
             // An open pin scope (mirrors ctl_->borrow, or a bare scope).
             bool pinned = false;
             // ctl_ or handoff_ is set: edit's fast entry and a bare scope's
@@ -20132,7 +20142,7 @@ namespace xbuffer {
             const std::size_t size = data.size_bytes();
             const auto capacity = cap ? *cap : MaximumCapacity{DEFAULT_MAXIMUM_CAPACITY};
             if (admit_image<T>(data) && size <= capacity.value && capacity.value <= MAX_PAYLOAD &&
-                capacity.growth == XGrowPolicy::Explicit && !capacity.pool.enabled() &&
+                capacity.growth == XGrowPolicy::InPlace && !capacity.pool.enabled() &&
                 capacity.storage != XStorage::Pinned && detail::SlotGeometry::enabled &&
                 size <= SLOT_MAX) [[likely]] {
                 const bool movable = capacity.value > detail::SlotGeometry::max_payload;
@@ -20643,7 +20653,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE detail::vstatus load_admit_v(std::span<const std::byte> data, MaximumCapacity cap) {
             const std::size_t size = data.size_bytes();
             if (admit_image<T>(data) && size <= cap.value && cap.value <= MAX_PAYLOAD &&
-                cap.growth == XGrowPolicy::Explicit && !cap.pool.enabled() &&
+                cap.growth == XGrowPolicy::InPlace && !cap.pool.enabled() &&
                 cap.storage != XStorage::Pinned && detail::SlotGeometry::enabled &&
                 size <= SLOT_MAX) [[likely]] {
                 const bool movable = cap.value > detail::SlotGeometry::max_payload;

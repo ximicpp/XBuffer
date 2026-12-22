@@ -289,7 +289,7 @@ another client, which validates it again. There are four rules.
 
 `maximum_capacity` also determines the virtual address space a VM-backed buffer reserves. The default
 is 64 MiB (or the initial length, whichever is larger); the hard payload limit is `0x7ffffff8` (about
-2 GiB), which is not a recommended per-request budget. Small buffers created with Explicit growth
+2 GiB), which is not a recommended per-request budget. Small buffers created with the default growth
 and initial size at most `SLOT_MAX` (256 KiB - 64 B) use slab slots rather than individual VM
 reservations.
 
@@ -323,7 +323,7 @@ lists it as uncovered). Keep three details in mind when enabling it:
 
 On Linux, one process can keep about 32,700 VM-backed buffers alive at once (each takes 2 of the
 default `vm.max_map_count` of 65,530 mappings); past that, creating a buffer fails with
-`out_of_storage`. Buffers on slots (small Explicit and small `relocating(max)` buffers) do
+`out_of_storage`. Buffers on slots (small default and small `relocating(max)` buffers) do
 not count. All size limits are in USER_GUIDE section 5.1.
 
 **Hot state on one thread: one buffer per shard.** A thread that updates many small structures at

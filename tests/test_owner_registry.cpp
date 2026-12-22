@@ -238,7 +238,7 @@ void std_swap_matches_member_swap() {
     XUntypedBuffer taken(std::move(a));
     assert(taken.root<RegistryRoot>().value == 32);
     assert(a.get_address() == nullptr && a.get_size() == 0);
-    assert(a.growth_policy() == XGrowPolicy::Explicit);
+    assert(a.growth_policy() == XGrowPolicy::InPlace);
     a = make_buffer(41);
     assert(a.root<RegistryRoot>().value == 41);
     check_registry_identity(a, 41);
@@ -253,12 +253,12 @@ void std_swap_matches_member_swap() {
     assert(target.root<RegistryRoot>().value == 51 && target.growth_policy() == XGrowPolicy::Explicit);
     source.set_growth_policy(XGrowPolicy::Explicit);
     source = std::move(target);
-    assert(target.growth_policy() == XGrowPolicy::Explicit && target.get_address() == nullptr);
+    assert(target.growth_policy() == XGrowPolicy::InPlace && target.get_address() == nullptr);
     XUntypedBuffer automatic;
     automatic.set_growth_policy(XGrowPolicy::Automatic);
     XUntypedBuffer plain(std::move(automatic));
     assert(plain.growth_policy() == XGrowPolicy::Automatic);
-    assert(automatic.growth_policy() == XGrowPolicy::Explicit);
+    assert(automatic.growth_policy() == XGrowPolicy::InPlace);
 }
 
 void many_owners_and_reused_addresses() {

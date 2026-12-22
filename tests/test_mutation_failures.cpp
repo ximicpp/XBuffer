@@ -47,7 +47,9 @@ int main() {
     int failed = 0, succeeded = 0;
     for (int operation = 0; operation < 11; ++operation) {
         for (std::size_t slack = 0; slack <= 4096; slack += 64) {
-            auto buf = XUntypedBuffer::create<RetryRoot>(16384);
+            // Explicit: an operation fails once the 16 KiB are used up.
+            auto buf = XUntypedBuffer::create<RetryRoot>(16384, XUntypedBuffer::maximum_capacity(1u << 20)
+                                                                    .with_growth(XGrowPolicy::Explicit));
             auto& r = buf.root<RetryRoot>();
             r.source.first = std::string(180, 'm');
             r.source.second = std::string(220, 'n');

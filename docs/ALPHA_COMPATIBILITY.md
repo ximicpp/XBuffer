@@ -132,8 +132,8 @@ is replaced, the proxy is stale (reads give value-initialized results, writes fa
 used as shared ownership across owners. A buffer, with its proxies, baselines and scopes, is used by one
 thread at a time, reads included ([user guide section 3.6](USER_GUIDE.md#36-threads-one-thread-per-buffer)).
 
-The default Explicit growth can throw `XBadAlloc` when the current logical region is too small; Automatic
-is still bounded by the hard limit and OS failures. Library container changes keep the logical content
+The default growth on plain references can throw `XBadAlloc` when the buffer's storage (its slot) is used
+up; Automatic is still bounded by the hard limit and OS failures. Library container changes keep the logical content
 when allocation fails, but capacity and allocator bookkeeping need not roll back; multi-step business
 operations, ordinary record assignment and external construction side effects do not become
 transactions because of this.
