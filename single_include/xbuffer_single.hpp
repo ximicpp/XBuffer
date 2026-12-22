@@ -12160,15 +12160,12 @@ namespace xbuffer {
             release_live();
         }
 
-        // Move construction copies too; only move assignment (below) can
-        // take the source's block, when both heads lie in one payload.
-        XString(const XString& other)
-            : XString() {
-            *this = other;
-        }
-
-        XString(XString&& other)
-            : XString(static_cast<const XString&>(other)) {}
+        // A new object has no buffer to put the content in, so there is no copy
+        // or move construction; assignment does both. GCC and Clang quote the
+        // deleted line in their error, so it says what to write instead; the
+        // same two lines stand in XSet, XMap, XVector and XHashMap.
+        XString(const XString&) = delete;  // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
+        XString(XString&&) = delete;       // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
 
         template <fixed_detail::string_view_like ViewLike, typename Alloc>
         XString(const ViewLike& value, const Alloc& alloc)
@@ -14399,13 +14396,8 @@ namespace xbuffer {
         explicit XSet(const Alloc& alloc) noexcept(noexcept(fixed_detail::allocator_ref_of(alloc)))
             : Base(fixed_detail::allocator_ref_of(alloc)) {}
 
-        XSet(const XSet& other)
-            : Base() {
-            Base::operator=(other);
-        }
-
-        XSet(XSet&& other)
-            : XSet(static_cast<const XSet&>(other)) {}
+        XSet(const XSet&) = delete;  // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
+        XSet(XSet&&) = delete;       // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
 
         template <typename Alloc>
         XSet(const XSet& other, const Alloc& alloc)
@@ -14645,13 +14637,8 @@ namespace xbuffer {
         explicit XMap(const Alloc& alloc) noexcept(noexcept(fixed_detail::allocator_ref_of(alloc)))
             : value_base(fixed_detail::allocator_ref_of(alloc)) {}
 
-        XMap(const XMap& other)
-            : value_base() {
-            value_base::operator=(other);
-        }
-
-        XMap(XMap&& other)
-            : XMap(static_cast<const XMap&>(other)) {}
+        XMap(const XMap&) = delete;  // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
+        XMap(XMap&&) = delete;       // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
 
         template <typename Alloc>
         XMap(const XMap& other, const Alloc& alloc)
@@ -15103,13 +15090,8 @@ namespace xbuffer {
         explicit XVector(const Alloc& alloc) noexcept(noexcept(fixed_detail::allocator_ref_of(alloc)))
             : Base(fixed_detail::allocator_ref_of(alloc)) {}
 
-        XVector(const XVector& other)
-            : Base() {
-            Base::operator=(other);
-        }
-
-        XVector(XVector&& other)
-            : XVector(static_cast<const XVector&>(other)) {}
+        XVector(const XVector&) = delete;  // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
+        XVector(XVector&&) = delete;       // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
 
         template <typename Alloc>
         XVector(const XVector& other, const Alloc& alloc)
@@ -20647,6 +20629,10 @@ public:
     }
     XBUFFER_DETAIL_INLINE XRef& operator=(const std::string& value) noexcept {
         assign(std::string_view(value));
+        return *this;
+    }
+    XBUFFER_DETAIL_INLINE XRef& operator=(const T& value) noexcept {
+        assign(value.view());
         return *this;
     }
     template <class P2>
@@ -38191,8 +38177,8 @@ namespace xbuffer {
         XVector<std::uint32_t> index_;
 
         XHashMap() = default;
-        XHashMap(const XHashMap&) = default;
-        XHashMap(XHashMap&&) = default;
+        XHashMap(const XHashMap&) = delete;  // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
+        XHashMap(XHashMap&&) = delete;       // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
         XHashMap& operator=(const XHashMap& other) { return assign(other); }
         XHashMap& operator=(XHashMap&& other) { return assign(std::move(other)); }
 

@@ -41,8 +41,8 @@ namespace xbuffer {
         XVector<std::uint32_t> index_;
 
         XHashMap() = default;
-        XHashMap(const XHashMap&) = default;
-        XHashMap(XHashMap&&) = default;
+        XHashMap(const XHashMap&) = delete;  // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
+        XHashMap(XHashMap&&) = delete;       // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
         XHashMap& operator=(const XHashMap& other) { return assign(other); }
         XHashMap& operator=(XHashMap&& other) { return assign(std::move(other)); }
 
