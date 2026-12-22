@@ -921,7 +921,7 @@ namespace xbuffer {
         template <typename T>
         void save_verified_into(std::string& out, XSaveOptions options = {}) {
             this->refuse_pinned_emit("save_verified<T>()", &out);
-            if (this->block_failed()) [[unlikely]] return void(this->refuse_failed_emit_slow(out));
+            if (refuse_block_failure(out)) return;
             detail::VerifiedPathsAccess::save_into<T>(*this, out, options);
         }
 

@@ -2264,6 +2264,10 @@ namespace xbuffer {
         // emit_failed() for the fast paths that also test the flags
         // (send_flags_clear), where a refused control block shows.
         XBUFFER_DETAIL_INLINE bool block_failed() const noexcept { return ctl_ && ctl_->sticky != XErrc::ok; }
+        XBUFFER_DETAIL_INLINE bool refuse_block_failure(std::string& out) {
+            if (!block_failed()) [[likely]] return false;
+            return refuse_failed_emit_slow(out);
+        }
         XBUFFER_DETAIL_NOINLINE bool refuse_failed_emit_slow(std::string& out) {
             out.clear();
             const std::string message = failed_emit_message();

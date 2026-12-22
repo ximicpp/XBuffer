@@ -6797,6 +6797,10 @@ namespace xbuffer {
         // emit_failed() for the fast paths that also test the flags
         // (send_flags_clear), where a refused control block shows.
         XBUFFER_DETAIL_INLINE bool block_failed() const noexcept { return ctl_ && ctl_->sticky != XErrc::ok; }
+        XBUFFER_DETAIL_INLINE bool refuse_block_failure(std::string& out) {
+            if (!block_failed()) [[likely]] return false;
+            return refuse_failed_emit_slow(out);
+        }
         XBUFFER_DETAIL_NOINLINE bool refuse_failed_emit_slow(std::string& out) {
             out.clear();
             const std::string message = failed_emit_message();
@@ -23356,7 +23360,7 @@ namespace xbuffer {
         template <typename T>
         void save_verified_into(std::string& out, XSaveOptions options = {}) {
             this->refuse_pinned_emit("save_verified<T>()", &out);
-            if (this->block_failed()) [[unlikely]] return void(this->refuse_failed_emit_slow(out));
+            if (refuse_block_failure(out)) return;
             detail::VerifiedPathsAccess::save_into<T>(*this, out, options);
         }
 
