@@ -5,279 +5,198 @@ of this file and in the pull requests.
 
 ## Unreleased
 
-- Branch `feature/txn-update` (not on `main`): proxy transactions and one growth rule. The cost on
-  existing paths, what each change fixes, and the decision of 2026-12-18 to accept that cost without a
-  compile switch are recorded in [PERFORMANCE.md](docs/PERFORMANCE.md) section 7.
-  - Proxy transactions (experimental): `buf.transact(f)` runs `f` on the root proxy; when `f`
-    returns false, throws, or a proxy operation fails, the buffer is as before. A 64-byte block undo
-    log saves each block once before its first write; the commit touches the write set, so a
-    `touches` or `touched_only` delta compares only those blocks. USER_GUIDE section 3.7,
-    `examples/transact.cpp`. No transaction open: at most +0.8% Ir on `edit()` and proxies.
-  - `XHashMap<K, V>` (experimental, `xbuffer_hash_map.hpp`; target 2.3.0): a map for thousands of
-    entries that come and go. An insert or erase costs the same at any size (10,000 records with a
-    string: about 1,000 instructions against 141,000 for `XMap`), a delta carries only the changed entries, and
-    a full message is 7% larger for such records and 41% for 8-byte values. Entries are not in key
-    order. It is a record of two vectors: no new wire kind, no other header changed. USER_GUIDE section
-    3.8; `test_hash_map`, `test_received_mutation`, and `h.*` in the cross-version corpus.
-  - Fix: a transaction that removed or replaced a record whose containers hold strings or containers of
-    their own (`XVector<Node>`, `Node` with an `XVector<Kid>`, `Kid` with an `XString`) and rolled back
-    left the inner strings empty. `insert_or_assign()` on a present string key also lost the key's own
-    bytes, after a commit in the next `touches` or `touched_only` delta too.
-  - Fix: a `touched_only` sender that wrote through proxies sent nothing. Proxies now touch what
-    they write when the buffer keeps a touch log, and a growth move keeps the log. Without a touch
-    log or a transaction a proxy write compares one version, as on `main` (control blocks carry a
-    plain version; every other case goes out of line).
-  - Single writes through proxies. `push_back` and `pop_back`, `erase(i)` and `clear()` of a vector had
-    become longer on this branch and are shorter than in 2.2.0 now (GCC 13: `root.items()` taken anew,
-    push and pop 112 to 40 instructions, 2.2.0 56; ten of each through one held proxy 539 to 361, 2.2.0
-    400). `emplace_back(text)` writes the string in place when there is room (30 characters: 522 to
-    293, 2.2.0 477), and `insert_or_assign` finds a present key once and assigns a text in place
-    (string key and value: 1,930 to 794, 2.2.0 1,886). `append` to a string that has the room: 67 to
-    37 instructions for 8 characters (2.2.0 38), 177 to 28 for one character added to a string of at
-    most 9 (2.2.0 143). The `proxy.*` rows of the instruction gate cover them. `test_proxy_first_write`.
-  - `set_maximum_capacity(bytes)` (experimental) changes a buffer's limit. USER_GUIDE section 3.4.
-  - **Changed: a default buffer with a limit of at most 256 KiB no longer has a fixed address.** It
-    sits in the slot its content needs, as buffers with a larger limit do, and moves when a proxy
-    operation, `grow()`, a reload or the end of an `edit()` needs more; `address_stable()` is false. It
-    used to take a slot of the whole limit: 20,000 objects of about 1 KB under a 64 KiB limit went from
-    4,354 to 2,306 bytes of memory each, and their page tables from 5.9 % to 0.2 % of it. Code that keeps
-    plain references outside `edit()` and `read()` creates the buffer with
-    `with_storage(XStorage::Pinned)`. Automatic and Explicit buffers are as before. USER_GUIDE
-    section 3.4.
-  - A `relayout()` that leaves the content under a quarter of its movable slot moves it to a smaller
-    one.
-  - The default growth policy is the new `XGrowPolicy::InPlace`: operations on plain references
-    (inside `edit()`, or from `plain_root()`) grow the payload up to the end of its storage, where
-    they used to fail as soon as the current size was used up. `XGrowPolicy::Explicit` keeps the old
-    rule for programs that ask for it (the enumerators have new values; nothing on the wire does).
-    Proxies are as before. USER_GUIDE section 3.
-  - An `edit()` or `build()` scope on a movable slot (the default `create(n)`) grows past the slot, up to
-    the maximum, without moving a byte while it runs: later blocks go into addresses after the slot,
-    and the end of the scope copies the content once into storage that holds it. Such an operation used
-    to fail with `out_of_storage`. `edit()` no longer moves a slot that is more than half full to a
-    larger one before the scope, so repeated small edits keep the smaller slot. Saves, deltas and
-    clones made inside such a scope copy the content into one piece first. A reload, key delta,
-    `clone_into` or `reset()` inside a scope whose content does not fit the scope's storage is refused
-    with `borrowed` and changes nothing; it used to fail after the old content was gone. A scope that
-    finds no addresses to grow into is refused with `borrowed`, and its end makes the room, so the same
-    scope works when it is run again. USER_GUIDE section 3.4. When upgrading, drop `expected_growth` from
-    small edits: they are faster without it (a 100-byte message received, edited and sent: 465
-    instructions against 714). It pays only when one scope outgrows the storage.
-  - Fix: a send inside a `read()` or `edit()` scope failed with `capacity_exceeded` ("no room for the
-    free directory") when a small free before the scope could not be recorded. It now takes the image
-    from a copy that has the room; at the maximum it goes as outside a scope (the compact wire, below).
-    `test_free_directory_room`.
-  - Fix: a delta from an `XDeltaRecord::touches` baseline went out with an incomplete free state when a
-    small free since the last delta could not be recorded, and a full-check receiver refused it
-    (`invalid_payload`; the stream had to start over; 2.1.1 too). It now recomputes the free state
-    first, as a delta from a copying baseline does. `test_free_directory_room`.
-  - Freed blocks are taken back before the storage grows. They are never joined, so an object of steady
-    size that was edited for a long time grew to 4 to 25 times its content, and under a modest maximum
-    its writes failed (27 KB of content under 128 KiB: after 28,752 writes). When a proxy operation,
-    `edit(f, expected_growth)` or a proxy `batch` needs longer storage, a scope grew, or a transaction
-    that grew commits, and free blocks are at least half of the used bytes, the content is laid out
-    again instead, as `relayout()` does. 200,000 edits of 64 records with lists of up to 200 ids: used
-    bytes 14.9 to 2.6 times the content on average, up to 1,000 ids 23.4 to 2.6. Never inside a scope
-    or transaction, nor for `XStorage::Pinned`, a replica that applies deltas, or a root without a
-    schema name; an object that never gets half free is laid out as before, byte for byte.
-    `relayout_advised()` stays useful to choose the moment. **What to know:** plain references kept
-    across a proxy operation can now dangle on VM storage below the maximum too, and a buffer above
-    256 KiB that is not at its maximum gets a pause for one copy of its whole content, once per as
-    many freed bytes. USER_GUIDE sections 3.4 and 4.4, `test_layout_before_growth`.
-  - `XVector` gains `sort(comp, projection)` (stable), `swap(i, j)`, `reverse()` and `rotate(n)`, and
-    `xbuffer::swap(a, b)` trades two strings, containers or records of one buffer. They move the
-    elements' bytes and allocate nothing in the buffer. USER_GUIDE section 3, "Sorting and
-    swapping elements".
-  - **Changed, some code no longer compiles:** `XString`, `XVector`, `XSet`, `XMap` and `XHashMap`, and so
-    every record with one, have no copy or move constructor: `Unit u = w.units[0]`, `for (auto u :
-    w.units)`, a parameter or return by value, `std::vector<Unit>`, `std::sort` and `std::swap` on such
-    records. Outside its buffer the content has no storage, so this worked for strings of up to 10 bytes and
-    empty containers and failed at run time for anything longer. What to do: read through a reference inside
-    `edit()` or `read()` (`const auto& u = w.units[0]`, `for (auto& u : w.units)`), copy into `std::string`
-    or a struct of your own, or `push_back` the record into another buffer; `XVector::sort`, `swap`,
-    `reverse` and `rotate` for the algorithms; `emplace_back()` for a new record. The error quotes this on
-    GCC and Clang; USER_GUIDE section 3, "Strings and containers stay in their buffer", has a table.
-    Assignment, references and records of plain members are as before.
-  - The containers take whole ranges and have more of the standard names: `= range`, `= {…}`,
-    `XVector::insert(pos, first, last)`, `append_range`, `erase(first, last)`, `at`; on `XSet` and `XMap`
-    also `insert({…})`, `count`, `lower_bound`, `erase(pos)`; `XMap::at`; `erase_if(container, pred)`.
-    `XOptional` gains `value()`, `= std::nullopt`, `==` with a value or `std::nullopt`, and `value_or` for
-    strings; `XString` converts to `std::string`, takes `+= char` and has every order (`std::greater<>`).
-    USER_GUIDE section 3, "Whole ranges, and the calls known from the standard containers". A call of a
-    function with overloads for both `std::string_view` and `const std::string&` becomes ambiguous for an
-    `XString`: pass `s.view()`.
-  - `=` between proxies writes data: `u.items()[0] = u.items()[1]` copies the record, with its strings and
-    containers, also between buffers (in 2.2.0 it does not compile, before that it had no effect).
-    `set(proxy)` is the same with a result, and `rebind(proxy)` makes a named proxy name another object.
-    `=` on a named record or container proxy still does the latter and is deprecated: write `rebind`, or
-    `set` to copy. USER_GUIDE section 3.5.
-  - Container proxies take ranges and braced lists (`=`, `assign`), give copies (`copy()`), erase by
-    predicate, and iterate over `XSet` and `XMap` (`for (auto [key, value] : p.stats())`; keys are
-    read-only). `XVector` proxies have `sort`, `swap`, `reverse`, `rotate`, `erase(first, last)`,
-    `append_range` and take strings in `push_back` and `insert`. Optional proxies have `->`, `*` and
-    `= std::nullopt`; string proxies convert to `std::string` and print; scalar proxies have `x++`.
-  - Fix: some proxy writes with nowhere to go were dropped without a trace. They now record an error:
-    `out_of_range` for `find(missing_key) = v` and for an alternative that an `XVariant` does not hold,
-    `no_root` for a default-constructed or moved-from buffer. A proxy of an alternative checks on each
-    access that it is still held; it used to write into the new alternative's bytes.
-  - **Changed: a write or a removal through a proxy to the value of an absent `XOptional` records
-    `out_of_range`** and changes nothing: `u.hp().value() = 5`, `*u.hp() = 5`, `u.stat()->hp() = 5`. It
-    used to change bytes that nobody reads: the optional stayed absent, `ok()` stayed true and the value
-    was lost. A program with such a write now sees `ok()` false, and the buffer does not send until
-    `clear_error()`; in `transact()` the transaction rolls back. To store the value write `u.hp() = 5`, or
-    `u.stat().emplace().hp() = 5` for a record; where the write is meant for a present value only, test
-    `u.hp().has_value()` first. Reads through these proxies give the same values as before, and plain
-    references inside `edit()` are not checked. USER_GUIDE sections 2.4 and 3.5.
-  - Fix: an `XMap` insertion with a key of a wider or differently signed number (`map[-1]` on
-    `XMap<std::uint32_t, V>`, `map[0.1]` on `XMap<float, V>`) could store the converted key out of order
-    or twice, and later lookups missed it. `find(0.1)` and the other lookups in containers with `float`
-    keys now find what `map[0.1]` and `set.insert(0.1)` stored.
-  - No-exception builds: after the first failure of an `edit()` scope, assigning a string or container
-    from another one or from a range has no effect. It used to replace live contents with a source that the failure
-    had left empty, for example in a hand-written swap. USER_GUIDE section 6.2.
-  - Slot chunks come from ranges of addresses reserved in one piece (2 GiB on 64-bit hosts, 128 MiB on
-    iOS, 64 MiB on 32-bit hosts) instead of one mapping each: the same memory, fewer mappings, a larger
-    virtual size. `XSlotStorageStats` gains `ranges` and `range_bytes`. DEPLOYMENT.md section 5.
-  - Fix: destroyed small buffers kept far more memory than the budget `XBUFFER_SLOT_RETAIN_BYTES`
-    (64 MiB; 2.1.1 too). It counted the bytes a buffer had written, not the pages it held: 100,000
-    default buffers left 410 MB, now 77 MB. A program that builds and destroys more buffers than the
-    budget holds, again and again, now gets those pages from the system each time (100,000 at once: about
-    6 times as long per buffer); a larger budget avoids that. `test_slot_storage`.
-  - Threads that build and destroy buffers with proxies no longer wait for each other. The first
-    `root()` of a buffer and its destruction took one lock of the whole process for the buffer's
-    control block; each thread now keeps up to 64 free ones (4 KiB). Create, write two fields and
-    destroy: four threads about 1,500 to 100 ns per buffer, one thread 783 to 649 instructions. The
-    pool no longer allocates under that lock, so an allocation handler may use buffers itself (it could
-    hang). `test_control_blocks`.
-  - Fix: a delta applied with the full check ended the program when one of two small allocations
-    failed (2.2.0 too); the whole payload is checked instead. `transact()` ends and rolls back also
-    when there is no memory for the text of its failure: the status then has the code alone.
-  - Trusted receivers (`from_server`, `server_peer` with `admit`) raise a destination's maximum that
-    the sender outgrew, up to the format limit, instead of refusing; full check and `from_client`
-    still refuse. `XReceiver::prepare()` and `commit()` do the same; `prepare` takes the check as a
-    template argument (`prepare<XCheck::full>`), like `commit`.
-  - Borrowed send and the scopes of this branch: `transact()` counts as a change of the buffer for
-    `XBUFFER_USE_CHECK`, and inside a scope that grew past the buffer's slot `borrow_wire()` gives
-    nothing (`borrow_wire(scratch)` saves).
-  - Proxies in exception builds check the room before growing instead of throwing and catching
-    inside the library (16 appends: 348,021 to 9,915 Ir; one append: 1,184 to 1,323). At the
-    maximum a proxy operation relayouts once and retries before it records `capacity_exceeded`. A
-    buffer created with `XStorage::Pinned` is not relayouted by a write, so plain references into it
-    stay valid, as on `main`: the write records `capacity_exceeded` and the caller decides when to
-    call `relayout()`.
-  - Fix: a proxy append near the maximum was refused although it fit (2,500 bytes into an empty
-    string under a 4 KiB maximum asked for 5,024). The room check asks for what the string grows
-    to, and an operation at the maximum is tried as it is, as on `main` with exceptions on.
-  - Default paths back to `main`'s cost after a three-machine test of the branch: integer writes
-    through a proxy, appends with enough room in exception builds, and the paths the branch had
-    touched (`move_from`, the allocator's hooks, the receiver, the touch list). A touch list that
-    fills joins nearby runs and stays usable instead of comparing the whole object. Writes in a
-    buffer with a touch log or an open transaction cost 2 to 3% more instructions than before.
-    PERFORMANCE.md section 7.
-  - GCC 16: indexed element writes and `push_back` through proxies at or below `main`'s instruction
-    counts (`-O3` `v[i] = x` 16 to 13 against 14; `-O2` `push_back` 19.6 to 17.1 against 17.6). A
-    push whose growth fits in the committed payload grows the vector there instead of going out of
-    line. PERFORMANCE.md section 7.
-  - Fix (Windows): the headers did not compile with `<windows.h>`: a touch-list helper named
-    `near` met the SDK's `near` macro. Renamed; `test_engine_macros` now defines the object-like
-    macros of `<windows.h>` (`near`, `far`, `small`, `hyper`, `interface`, `IN`, `OUT`, `ERROR`, ...),
-    so every build catches such a name. The `pr` tier's report names the C++20 client columns it
-    could not run.
-  - A long string assigned through a proxy to a head without a block (a new element, an inline
-    value) takes a block bumped at the end of the payload in the proxy, with no room test before
-    it and no owner lookup. Sixteen records appended with room: MSVC 6,053 to 4,569 instructions
-    with exceptions on (`main` 6,367); cloud Ir 0.69 to 0.83 of `main` with exceptions on, 0.59 to
-    0.72 off; Apple M4 0.84 to 0.85 of `main` with exceptions on (was 1.05 to 1.08), 0.73 off.
-    PERFORMANCE.md section 7.
-  - Variable-length growth: a proxy asks for the bytes a growth takes (the added bytes for a block at
-    the end of the payload, the exact block otherwise) instead of an estimate with slack, reuses space
-    already accessible in the slot or VM pages, and installs a string's or a vector's first block
-    itself. Reports: `bench/varlen/README.md`, `VM_GROWTH.md` and `G12.md` to `G14.md`.
-  - Writes fill the buffer up to `maximum_capacity`. Containers still double; when the doubled block
-    does not fit, they take a smaller one instead of failing, and a proxy's relayout at the maximum
-    leaves room for the container that grows. One growing string or vector used to stop at half of
-    the maximum, several at two thirds. Growth below the maximum is unchanged. The arguments of
-    such a write may lie in the buffer itself, as elsewhere: when they do and the content has to be
-    laid out again, the payload is copied first and they are read from the copy.
-    `bench/varlen/LIMIT.md`.
-  - Fix: a buffer at its maximum whose only free blocks are smaller than 24 bytes could not be sent
-    (`capacity_exceeded`, "no room for the free directory"; 2.1.1 too). `save_verified` and
-    `save_compact` now write the compact wire, which has no free blocks. A delta still needs
-    `relayout()` first; the message says so.
-  - Fix: `save_compact` of a buffer more than about 8/9 full (2.1.1 too): the default slack took the wire
-    past `maximum_capacity`, and a receiver with the same maximum refused it. Such a wire is now
-    written without slack. Every other wire keeps its bytes.
-  - A write through a stale proxy records `stale` in the surviving buffer instead of only returning
-    false. So do `pop_back()`, `erase()` and `clear()`, which did nothing without a trace; through a
-    proxy that names nothing they record `out_of_range` or `no_root`, as other writes do. Erasing a key
-    that is not there still only returns false.
-  - A record may hold a `std::array` or C array of strings, containers or records of them
-    (`std::array<XString, 4>`, `std::array<Unit, 8>`): it did not compile. The proxy of a `std::array`
-    field has `[i]`, `size()` and iterators, as that of a C array has: `u.slots()[1].id() = 5` instead
-    of a copy of the whole array. Elements with such arrays can be sorted and swapped too. USER_GUIDE
-    sections 2 and 3.5, `test_array_fields`.
-  - The headers give no warnings under `-Wshadow -Wconversion -Wsign-conversion -Wold-style-cast` either;
-    `test_public_headers_warnings` builds with them.
-  - `error_message()` on `XBuffer<T>`: one sentence for the recorded failure, what cannot be done and
-    what to do instead, with and without exceptions. `edit()` and proxies used to leave only the code.
-    A refused save and a rolled-back `transact()` repeat it. Nothing is added to the buffer, the wire or
-    the success path. The texts thrown at the maximum, when a scope runs out of storage, and by a
-    string or container outside a buffer now name the way out. USER_GUIDE section 6.
-  - A wire or delta may lie in any contiguous range of single bytes: `XBuffer<T>::load` and `try_load`
-    and `XReceiver`'s `load`, `reload`, `apply_delta`, `apply_sync` and `view` take the same arguments,
-    `std::vector<char>`, `std::vector<std::uint8_t>`, `std::string_view`, `{pointer, size}` and
-    `{first, last}` included. An argument that converts only to `std::string` (a
-    `std::reference_wrapper<std::string>`, a `std::filesystem::path`) no longer compiles: pass the
-    string. Nor does `view({char*, size})`, which gave a view of a temporary string that was already
-    gone: pass a `std::string_view`. `test_receive_arguments`.
-  - The message of a failed receive starts with the function that was called:
-    `XReceiver::reload<T, full>()`, `XReceiver::commit<T>()`, `XBuffer<T>::load()`; with the full check
-    it used to name `reload_verified<T>()` and the other low-level functions. `read(f)` and
-    `plain_root()` of an `XBuffer<T>` without content say that nothing was created or received in it yet,
-    and what does that. Codes, and the texts of the low-level interface, are unchanged. USER_GUIDE
-    section 6.1.
-  - Fix: without exceptions `try_clone()` and `try_clone_into()` ended the program when the system
-    refused the storage for the source's size (2.1.1 too); they return `out_of_storage`. With
-    exceptions a `try_*` entry no longer throws `std::bad_alloc` when its error text cannot be
-    allocated: it returns the code without a text.
-  - A container of a standard type (`XVector<std::string>`, `XMap<int, std::vector<int>>`) fails to
-    compile with the type to use instead (`XString`, `XVector`, `XMap`, `XSet`) in C++20 and C++23
-    builds. The error used to ask for an `XBUFFER_RECORD` line.
-  - Several threads can read one buffer: `read(f)`, `plain_root()` and `has_root()` of a
-    `const XBuffer<T>` write nothing in it, so any number of threads may call them at the same time
-    while none changes the buffer. `read(f)` and `edit(f)` on a buffer that is not const do not
-    change. With `XBUFFER_USE_CHECK=1` a change of the buffer during such a read, on any thread, stops
-    the program. USER_GUIDE 3.6.
-  - Windows: aligned reservations use `VirtualAlloc2` where the system has it, so threads that create
-    buffers at the same time no longer race for the hole a probe found.
-  - Debuggers show XBuffer values: `contrib/debugger` has scripts for gdb and lldb and a natvis file
-    for Visual Studio and WinDbg, installed as `share/XBuffer/debugger`. No header changes. The
-    `debugger_gdb`, `debugger_lldb` and `debugger_cdb` tests compare what each one prints. USER_GUIDE
-    section 6.3.
-  - `single_include/xbuffer_single.hpp` carries the branch's changes (it was still `main`'s).
-  - Compile time: the schema hash and its signature text are computed once per type, and the member
-    overlap check is one evaluation per record. A file with 8 message types and all their operations
-    takes about a third less compiler time with Clang 18. The hashes are unchanged; a new test pins
-    one per kind of field to the number release 2.1.1 computes.
-  - The library headers no longer include `<chrono>`, which in C++20 brings `<format>` (about a second
-    per file). Code that used `std::chrono` through the library's headers adds `#include <chrono>`.
-  - Code size: the send, receive, relayout and transaction paths outside the per-message fast ones are
-    compiled once instead of once per message type. One more small message type (create, edit, send,
-    receive) costs about 30 KB with GCC 13 `-O2`, from 57 KB on this branch before. Inside an `edit()`
-    that grew past its slot, `save_verified_into` now picks the compact form in the same cases as
-    `save_verified`.
-  - `XReceiver::load()` makes the buffer in the object it returns instead of moving it there: a 100-byte
-    message takes 722 instructions, 1,191 in 2.2.0 (GCC 13 `-O2`). Growth of the storage and a receive into
-    a kept buffer take 20 to 50 fewer than on this branch before.
-- Documentation, corrected: BUFFER_REUSE said that no byte of earlier content reaches the next message of
-  a reused buffer. After `reset()` it can, in the default build (this behaviour is not new; 2.0.0 to
-  2.2.0 have the wrong sentence): a program that sends one `reset()` buffer to different clients turns on
-  `XBUFFER_SCRUB_RESET=1` or sends with `save_compact`. DEPLOYMENT 4.1 now gives one recommendation for
-  what a program that sends to clients switches on. ALPHA_COMPATIBILITY keeps its version and toolchain part.
-- Documentation, shorter: USER_GUIDE is about 15% shorter and has a new table, "Choose by what you want
-  to do" (section 1.1). Its section numbers and rules are as before. How to receive with `XReceiver` moved
-  from section 8 to section 4; when buffers move, the free slots a process keeps and the limits on a trusted
-  link moved from section 3.4 to DEPLOYMENT section 5.1.
+## 2.3.0: one rule for references, transactions, whole ranges
+
+Minor release after 2.2.0. One rule for references is left: plain references inside `edit()` and
+`read()`, proxies outside, and a buffer grows by itself up to its limit in both places. `transact()`
+(experimental) applies several changes or none of them. Containers and their proxies take whole ranges
+and have the names known from the standard containers. It also fixes proxy writes that were dropped
+without an error, and objects that grew to many times their content when they were edited for a long
+time. Wire 3.0, Delta 2.0, shared delta 2.0 and every schema fingerprint are unchanged, and every 2.x
+release reads what the others write. Some code no longer compiles; "When upgrading" lists it.
+
+When upgrading, code that no longer compiles:
+
+- **Strings, containers and records that hold one stay in their buffer.** `XString`, `XVector`, `XSet`
+  and `XMap`, and so every record with one, have no copy or move constructor: `Unit u = w.units[0]`,
+  `for (auto u : w.units)`, a parameter or return by value, `std::vector<Unit>`, `std::sort` and
+  `std::swap` on such records. Outside its buffer the content has no storage, so this worked for strings of
+  up to 10 bytes and empty containers and failed at run time for anything longer. Read through a
+  reference inside `edit()` or `read()` (`const auto& u = w.units[0]`, `for (auto& u : w.units)`), copy into
+  `std::string` or a struct of your own, or `push_back` the record into another buffer; use
+  `XVector::sort`, `swap`, `reverse` and `rotate` for the algorithms and `emplace_back()` for a new record.
+  GCC and Clang quote this in the error. Assignment, references and records of plain members are as before.
+  USER_GUIDE section 3, "Strings and containers stay in their buffer", has a table.
+- An argument that converts only to `std::string` (a `std::reference_wrapper<std::string>`, a
+  `std::filesystem::path`) for `load`, `reload`, `apply_delta`, `apply_sync` or `view`: pass the string.
+  `view({char*, size})`, which gave a view of a temporary string that was already gone: pass a
+  `std::string_view`.
+- An `XString` passed to a function with overloads for both `std::string_view` and `const std::string&`
+  is ambiguous, because it now converts to `std::string` too: pass `s.view()`.
+- The library headers no longer include `<chrono>`. A file that used it through them adds the include.
+
+When upgrading, code that compiles and may need a look:
+
+- **A default buffer with a limit of at most 256 KiB no longer has a fixed address.** It sits in the slot
+  its content needs, as buffers with a larger limit do, and moves when a proxy operation, `grow()`, a
+  reload or the end of an `edit()` needs more; `address_stable()` is false. It used to take a slot of the
+  whole limit: 20,000 objects of about 1 KB under a 64 KiB limit went from 4,354 to 2,306 bytes of memory
+  each. Code that keeps plain references outside `edit()` and `read()` creates the buffer with
+  `with_storage(XStorage::Pinned)`. Automatic and Explicit buffers are as before. USER_GUIDE section 3.4.
+- Plain references kept across a proxy operation can dangle on every kind of storage except `Pinned`,
+  below the limit too: the library now lays the content out again before the storage grows (see Fixes).
+- The default growth policy is the new `XGrowPolicy::InPlace`: operations on plain references grow the
+  payload where they used to fail as soon as the current size was used up. `XGrowPolicy::Explicit` keeps
+  the old rule for programs that ask for it. The enumerators have new values; nothing on the wire does.
+- **A write through a proxy to the value of an absent `XOptional` records `out_of_range`**
+  (`u.hp().value() = 5`, `*u.hp() = 5`, `u.stat()->hp() = 5`): `ok()` is false afterwards and the buffer does
+  not send until `clear_error()`. It used to change bytes that nobody reads, so the value was lost. Write
+  `u.hp() = 5`, or `u.stat().emplace().hp() = 5` for a record; test `u.hp().has_value()` first where only a
+  present value is meant. Reads, and plain references inside `edit()`, are as before. USER_GUIDE section 2.4.
+- `=` on a named proxy of a record or a container still makes it name another object, and is deprecated
+  (the compiler warns): write `rebind(proxy)`, or `set(proxy)` to copy the data.
+- Trusted receivers (`from_server`, and `server_peer` with `admit`) raise the limit of a destination that
+  the sender's content outgrew, up to the format limit, instead of refusing it; so do
+  `XReceiver::prepare()` and `commit()`. A damaged size in the header of a trusted message can therefore
+  take up to 2 GiB of memory where it used to be refused with `capacity_exceeded`. The full check and
+  `from_client` still refuse: use `reload<XCheck::full>` or `prepare<XCheck::full>` where the limit has to
+  hold on a trusted link too.
+- Drop `expected_growth` from small edits: a 100-byte message received, edited and sent takes 465
+  instructions without it, 714 with it. It pays only when one scope outgrows the storage.
+
+New:
+
+- Growth inside a scope. An `edit()` or `build()` on a default buffer grows past its slot, up to the limit,
+  without moving a byte while it runs; the end of the scope copies the content once into storage that
+  holds it. It used to fail with `out_of_storage`. Saves, deltas and clones inside such a scope copy the
+  content into one piece first, and `borrow_wire()` gives nothing there (`borrow_wire(scratch)` saves). A
+  reload, key delta, `clone_into` or `reset()` in a scope whose storage does not hold the new content is
+  refused with `borrowed` and changes nothing; it used to fail after the old content was gone.
+  USER_GUIDE section 3.4.
+- Proxy transactions (experimental): `buf.transact(f)` runs `f` on the root proxy. When `f` returns false,
+  throws, or a proxy operation fails, the buffer is as before. An undo log saves each 64-byte block once
+  before its first write, and the commit touches the written blocks, so a `touches` or `touched_only`
+  delta compares only those. With no transaction open the check costs at most 0.8% of the instructions
+  of `edit()` and proxies. USER_GUIDE section 3.7, `examples/transact.cpp`.
+- `XHashMap<K, V>` (experimental, `xbuffer_hash_map.hpp`): a map for thousands of entries that come and go.
+  An insert or erase costs the same at any size (10,000 records with a string: about 1,000 instructions,
+  141,000 for `XMap`), and a delta carries only the changed entries. A full message is 7% larger for such
+  records and 41% for 8-byte values, and entries are not in key order. It is a record of two vectors, so
+  there is no new wire kind. USER_GUIDE section 3.8.
+- Whole ranges and the standard names on containers: `= range`, `= {…}`, `XVector::insert(pos, first, last)`,
+  `append_range`, `erase(first, last)`, `at`; on `XSet` and `XMap` also `insert({…})`, `count`,
+  `lower_bound`, `erase(pos)`; `XMap::at`; `erase_if(container, pred)`. `XOptional` gains `value()`,
+  `= std::nullopt`, `==` with a value or `std::nullopt`, and `value_or` for strings. `XString` converts to
+  `std::string`, takes `+= char` and has every order (`std::greater<>`).
+- `XVector` gains `sort(comp, projection)` (stable), `swap(i, j)`, `reverse()` and `rotate(n)`, and
+  `xbuffer::swap(a, b)` trades two strings, containers or records of one buffer. They move the elements'
+  bytes and allocate nothing in the buffer.
+- Proxies. `u.items()[0] = u.items()[1]` copies the record with its strings and containers, also between
+  buffers (2.2.0 did not compile it, earlier releases did nothing). Container proxies take ranges and
+  braced lists, give copies (`copy()`), erase by predicate, iterate over `XSet` and `XMap`
+  (`for (auto [key, value] : p.stats())`, keys read-only), and have `sort`, `swap`, `reverse`, `rotate`,
+  `erase(first, last)` and `append_range`. Optional proxies have `->`, `*` and `= std::nullopt`; string
+  proxies convert to `std::string` and print; scalar proxies have `x++`. USER_GUIDE section 3.5.
+- A record may hold a `std::array` or C array of strings, containers or records with them
+  (`std::array<XString, 4>`); it did not compile. `test_array_fields`.
+- Several threads can read one buffer: `read(f)`, `plain_root()` and `has_root()` of a `const XBuffer<T>`
+  write nothing in it. `XBUFFER_USE_CHECK=1` stops the program when the buffer changes during such a read.
+  USER_GUIDE section 3.6.
+- `error_message()` on `XBuffer<T>`: one sentence for the recorded failure, what cannot be done and what to
+  do instead, with and without exceptions. A refused save repeats it. Nothing is added to the buffer, the
+  wire or the success path. The message of a failed receive starts with the function that was called, and
+  the texts thrown at the limit and by a string outside a buffer name the way out. USER_GUIDE section 6.
+- A wire or delta may lie in any contiguous range of single bytes: `load`, `reload`, `apply_delta`,
+  `apply_sync` and `view` take `std::vector<char>`, `std::vector<std::uint8_t>`, `std::string_view`,
+  `{pointer, size}` and `{first, last}`. `test_receive_arguments`.
+- `set_maximum_capacity(bytes)` (experimental) changes the limit of a buffer. USER_GUIDE section 3.4.
+- Debuggers show XBuffer values: `contrib/debugger` has scripts for gdb and lldb and a natvis file for
+  Visual Studio and WinDbg, installed as `share/XBuffer/debugger`. USER_GUIDE section 6.3.
+- A container of a standard type (`XVector<std::string>`) names the type to use instead in its compile
+  error (`XString`), in C++20 and C++23 builds.
+
+Fixes (2.0.0 to 2.2.0 have these defects unless an entry says otherwise):
+
+- Proxy writes that had nowhere to go were dropped without a trace. They now record an error:
+  `out_of_range` for `find(missing_key) = v`, an index past the end, an alternative that an `XVariant` does
+  not hold and the value of an absent `XOptional`; `no_root` for a default-constructed or moved-from buffer;
+  `stale` for a proxy from before the content was replaced. `pop_back()`, `erase()` and `clear()` do the
+  same. A proxy of an alternative checks on each access that it is still held; it used to write into the new
+  alternative's bytes.
+- Proxies touch what they write when the buffer keeps a touch log. A `touched_only` sender that wrote
+  through proxies without `touch()` sent nothing. A touch log that fills joins nearby runs instead of
+  comparing the whole object.
+- An object of steady size that was edited for a long time grew to 4 to 25 times its content, because
+  freed blocks are never joined, and under a modest limit its writes failed (27 KB of content under
+  128 KiB: after 28,752 writes). When a proxy operation, a scope or a transaction needs longer storage and
+  free blocks are at least half of the used bytes, the content is laid out again instead, as `relayout()`
+  does. 200,000 edits of 64 records with lists of up to 200 ids: used bytes from 14.9 to 2.6 times the
+  content on average. Never inside a scope or a transaction, nor for `XStorage::Pinned`, a replica that
+  applies deltas, or a root without a schema name. For a buffer above 256 KiB that is a pause for one
+  copy of its content, once per as many freed bytes; `relayout_advised()` stays useful to choose the
+  moment. USER_GUIDE sections 3.4 and 4.4, `test_layout_before_growth`.
+- Writes fill a buffer up to `maximum_capacity`. One growing string or vector stopped at half of the
+  limit, several at two thirds. Containers still double, take a smaller block when the doubled one does
+  not fit, and a proxy operation at the limit lays the content out once and tries again before it records
+  `capacity_exceeded`. `bench/varlen/LIMIT.md`.
+- Sends that failed with room to spare. `test_free_directory_room`.
+  - Inside a `read()` or `edit()` scope a save failed with `capacity_exceeded` ("no room for the free
+    directory") when a small free before the scope could not be recorded: the known limit of 2.2.0. It now
+    takes the image from a copy that has the room.
+  - A buffer at its limit whose only free blocks are smaller than 24 bytes could not be sent at all.
+    `save_verified` and `save_compact` now write the compact wire. A delta still needs `relayout()` first,
+    and the message says so.
+  - A delta from a `touches` baseline could go out with an incomplete free state, and a full-check receiver
+    refused it (`invalid_payload`), so the stream had to start over.
+  - `save_compact` of a buffer more than about 8/9 full wrote a wire longer than `maximum_capacity`, and a
+    receiver with the same limit refused it. Such a wire is now written without slack; every other wire
+    keeps its bytes.
+- `XMap` insertion with a key of a wider or differently signed number (`map[-1]` on
+  `XMap<std::uint32_t, V>`, `map[0.1]` on `XMap<float, V>`) could store the converted key out of order or
+  twice, and later lookups missed it. Lookups in containers with `float` keys find what `map[0.1]` stored.
+- Destroyed small buffers kept far more memory than `XBUFFER_SLOT_RETAIN_BYTES` (64 MiB): it counted the
+  bytes a buffer had written, not the pages it held. 100,000 default buffers left 410 MB, now 77 MB. A
+  program that builds and destroys more buffers than the budget holds, again and again, now gets those
+  pages from the system each time; a larger budget avoids that. `test_slot_storage`.
+- Builds without exceptions: `try_clone()` and `try_clone_into()` ended the program when the system refused
+  the storage; they return `out_of_storage`. After the first failure of an `edit()` scope, assigning a
+  string or container from another one has no effect; it used to replace live contents with a source that
+  the failure had left empty.
+- With exceptions a `try_*` entry no longer throws `std::bad_alloc` when its error text cannot be allocated.
+  A delta applied with the full check ended the program when one of two small allocations failed; the whole
+  payload is checked instead.
+
+Memory, code size and instructions:
+
+- Storage for small buffers comes from ranges of addresses reserved in one piece (2 GiB on 64-bit hosts,
+  128 MiB on iOS, 64 MiB on 32-bit hosts) instead of one mapping each: the same memory, fewer mappings, a
+  larger virtual size. `XSlotStorageStats` gains `ranges` and `range_bytes`. A `relayout()` that leaves the
+  content under a quarter of its slot moves it to a smaller one. DEPLOYMENT.md section 5.
+- Threads that build and destroy buffers with proxies no longer share one lock: each thread keeps up to 64
+  free control blocks (4 KiB). An allocation handler may use buffers itself; it could hang.
+  `test_control_blocks`. On Windows, threads that create buffers at the same time no longer race for one
+  address (`VirtualAlloc2`, where the system has it).
+- Proxy writes, instructions with GCC 13 against 2.2.0: `push_back` and `pop_back` through `root.items()`
+  taken anew 56 to 40, `emplace_back(text)` with room 477 to 293, `insert_or_assign` of a string key and
+  value 1,886 to 794, one character appended to a short string 143 to 28. Growth through proxies no longer
+  throws and catches inside the library. `XReceiver::load()` of a 100-byte message 1,191 to 722.
+- The send, receive and relayout paths outside the per-message fast ones are compiled once instead of once
+  per message type, and the schema hash and its text are computed once per type. Each further small
+  message type (created, edited through proxies, sent and received) adds about 25 KB of code instead of
+  34 KB (GCC 13 `-O2`). The part compiled once is larger: a program with one such type went from 111 to
+  197 KB, and from about eleven types on the total is smaller than with 2.2.0.
+- What transactions and the new growth rule cost on existing paths is recorded in
+  [PERFORMANCE.md](docs/PERFORMANCE.md) section 7.
+
+Documentation:
+
+- USER_GUIDE is about 15% shorter and has a table "Choose by what you want to do" (section 1.1). Section
+  numbers are as before. Receiving with `XReceiver` moved from section 8 to section 4; when buffers move,
+  the free slots a process keeps and the limits on a trusted link moved to DEPLOYMENT section 5.1.
+- Corrected: BUFFER_REUSE said that no byte of earlier content reaches the next message of a reused buffer.
+  After `reset()` it can, in the default build of every 2.x release. A program that sends one `reset()`
+  buffer to different clients turns on `XBUFFER_SCRUB_RESET=1` or sends with `save_compact`. DEPLOYMENT
+  section 4.1 has one recommendation for programs that send to clients.
 
 ## 2.2.0: send and receive without the extra copy, fixed-size messages
 
