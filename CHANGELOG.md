@@ -60,7 +60,7 @@ of this file and in the pull requests.
     call `relayout()`.
   - Fix: a proxy append near the maximum was refused although it fit (2,500 bytes into an empty
     string under a 4 KiB maximum asked for 5,024). The room check asks for what the string grows
-    to, and with exceptions on an operation at the maximum is tried as it is, as on `main`.
+    to, and an operation at the maximum is tried as it is, as on `main` with exceptions on.
   - Default paths back to `main`'s cost after a three-machine test of the branch: integer writes
     through a proxy, appends with enough room in exception builds, and the paths the branch had
     touched (`move_from`, the allocator's hooks, the receiver, the touch list). A touch list that
@@ -89,7 +89,9 @@ of this file and in the pull requests.
   - Writes fill the buffer up to `maximum_capacity`. Containers still double; when the doubled block
     does not fit, they take a smaller one instead of failing, and a proxy's relayout at the maximum
     leaves room for the container that grows. One growing string or vector used to stop at half of
-    the maximum, several at two thirds. Growth below the maximum is unchanged.
+    the maximum, several at two thirds. Growth below the maximum is unchanged. The arguments of
+    such a write may lie in the buffer itself, as elsewhere: when they do and the content has to be
+    laid out again, the payload is copied first and they are read from the copy.
     `bench/varlen/LIMIT.md`.
   - Fix: a buffer at its maximum whose only free blocks are smaller than 24 bytes could not be sent
     (`capacity_exceeded`, "no room for the free directory"; 2.1.1 too). `save_verified` and
