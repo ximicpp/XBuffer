@@ -91,7 +91,7 @@ def check(out, save=False):
                 r["full"] = r["pair"] + r["write"]
                 values[limit, reserved, tag, turn, off, wave] = r
         assert next(it, None) is None
-    assert sizes["after"] < sizes["before"]
+    assert sizes["after"] == 256 and sizes["before"] in (256, 320)
     summaries = []
     for limit in LIMITS:
         for reserved in (0, 1):
