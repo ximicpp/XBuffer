@@ -54,8 +54,8 @@
 #             tests/compat/compat_corpus.cpp built against HEAD and against each release
 #             whose corpus is frozen in tests/compat/corpus (2.0.0 on); each release's
 #             fresh corpus equals its frozen one, and every build reads every corpus (whole
-#             wires in every send form, image deltas, shared deltas, the add-only family and
-#             the handshake) with the writer's digests: old releases read HEAD's corpus,
+#             wires in every send form, image deltas, shared deltas, the add-only family, the
+#             handshake and fixed-size messages) with the writer's digests: old releases read HEAD's corpus,
 #             HEAD reads theirs (docs/RELEASING.md section 3). Under a minute on 4 cores
 #   demo      the map state demo (demo/mapstate), GCC 16 Release: servers A and B and the
 #             clients, then demo/mapstate/tools/run_all_tiers.sh: the self-test, the schema

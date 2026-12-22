@@ -155,10 +155,6 @@ std::string dense_wire(XUntypedBuffer& b) {
 
 // The storage the general path plans for a fresh load of `size` bytes
 // under `cap` (XBufferCore::plan_storage), for caps the fast path takes.
-XStorageKind planned_kind(std::size_t cap) {
-    return cap <= XUntypedBuffer::SLOT_MAX ? XStorageKind::PinnedSlot : XStorageKind::MovableSlot;
-}
-
 enum class Entry { receiver, xbuffer_load_verified, xbuffer_try_load_verified, typed_load_verified, typed_try_load_verified };
 constexpr Entry kEntries[] = {Entry::receiver, Entry::xbuffer_load_verified, Entry::xbuffer_try_load_verified,
                               Entry::typed_load_verified, Entry::typed_try_load_verified};
@@ -265,7 +261,7 @@ void load_equivalence() {
                     need(false, "fast load succeeds");
                     continue;
                 }
-                need(fast.storage_kind() == planned_kind(cap), "fast load: storage kind as planned");
+                need(fast.storage_kind() == XStorageKind::MovableSlot, "fast load: a slot by content");
                 need(fast.maximum_capacity() == cap, "fast load: maximum capacity");
                 need(fast.growth_policy() == XGrowPolicy::InPlace, "fast load: growth policy");
                 need(image_is(fast, wire), "fast load: image is the wire");

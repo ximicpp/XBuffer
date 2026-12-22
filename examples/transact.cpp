@@ -1,9 +1,9 @@
 // Several changes as one, and content over the maximum (docs/USER_GUIDE.md
 // section 3.7; experimental, feature/txn-update branch).
 //
-// A game server keeps one buffer per player and one per mailbox, on fitted
-// storage: each sits in the slot its content needs, and a scalar edit()
-// never moves it. Best practices shown here:
+// A game server keeps one buffer per player and one per mailbox: each sits in
+// the slot its content needs, and a scalar edit() never moves it. Best
+// practices shown here:
 //   scalars   - edit(): no allocation, nothing can fail halfway;
 //   several   - transact(f): the proxy writes in f stay together or none
 //   changes     does, and f may return false to roll back;
@@ -72,8 +72,8 @@ std::size_t bag_size(XBuffer<Player>& b) { return b.root().bag().size(); }
 }  // namespace
 
 int main() {
-    auto player = XBuffer<Player>::create(256, fitted(kPlayerMax));
-    auto mailbox = XBuffer<Mailbox>::create(256, fitted());
+    auto player = XBuffer<Player>::create(256, maximum_capacity(kPlayerMax));
+    auto mailbox = XBuffer<Mailbox>::create(256);
     {
         const XStatus st = player.transact([](XRef<Player> p) {
             p.name().assign(std::string("Ada"));
@@ -87,9 +87,9 @@ int main() {
     // The client accepts more than the server's guard, so a player whose
     // maximum the server raises still reaches it.
     XDeltaBaseline baseline(XDeltaRecord::touches);
-    auto client = XBuffer<Player>::create(256, fitted(kClientMax));
+    auto client = XBuffer<Player>::create(256, maximum_capacity(kClientMax));
     XDeltaCursor cursor;
-    XReceiver<XLink::from_server> rx(fitted(kClientMax));
+    XReceiver<XLink::from_server> rx(maximum_capacity(kClientMax));
     std::string delta;
     auto send = [&] {
         const auto sent = player.try_save_delta_into(delta, baseline);

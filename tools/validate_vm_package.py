@@ -82,7 +82,7 @@ def manifest(root: Path) -> dict[str, str]:
             for p in sorted(root.rglob("*")) if p.is_file()}
 
 
-FULL_OWN_HEADERS = ('xbuffer.hpp', 'xbuffer_arena.hpp', 'xbuffer_containers.hpp', 'xbuffer_wire.hpp', 'xbuffer_schema_hash.hpp', 'xbuffer_buffer.hpp', 'xbuffer_registration.hpp', 'xbuffer_schema_family.hpp', 'xbuffer_admission.hpp', 'xbuffer_core_lifetime.hpp', 'xbuffer_fixed_string.hpp', 'xbuffer_schema.hpp', 'xbuffer_schema_describe.hpp', 'xbuffer_schema_reflect.hpp', 'xbuffer_verified_paths.hpp', 'xbuffer_schema_names.hpp', 'xbuffer_handshake.hpp', 'xbuffer_delta.hpp', 'xbuffer_receiver.hpp', 'xbuffer_shared_delta.hpp', 'xbuffer_shared_publisher.hpp', 'xbuffer_proxy.hpp')
+FULL_OWN_HEADERS = ('xbuffer.hpp', 'xbuffer_arena.hpp', 'xbuffer_containers.hpp', 'xbuffer_wire.hpp', 'xbuffer_schema_hash.hpp', 'xbuffer_buffer.hpp', 'xbuffer_registration.hpp', 'xbuffer_schema_family.hpp', 'xbuffer_admission.hpp', 'xbuffer_core_lifetime.hpp', 'xbuffer_fixed_string.hpp', 'xbuffer_schema.hpp', 'xbuffer_schema_describe.hpp', 'xbuffer_schema_reflect.hpp', 'xbuffer_verified_paths.hpp', 'xbuffer_schema_names.hpp', 'xbuffer_handshake.hpp', 'xbuffer_delta.hpp', 'xbuffer_receiver.hpp', 'xbuffer_shared_delta.hpp', 'xbuffer_shared_publisher.hpp', 'xbuffer_proxy.hpp', 'xbuffer_fixed_message.hpp')
 
 
 def audit_install(prefix: Path, source: Path, suite: str, forbidden: list[Path]) -> dict:
@@ -106,6 +106,8 @@ def audit_install(prefix: Path, source: Path, suite: str, forbidden: list[Path])
     if suite == "full":
         for own_header in FULL_OWN_HEADERS:
             expected["include/" + own_header] = digest(source / own_header)
+        for path, checksum in manifest(source / "contrib/debugger").items():
+            expected["share/XBuffer/debugger/" + path] = checksum
         for tree in DEPENDENCY_ROOTS:
             for path, checksum in manifest(source / tree).items():
                 key = "include/xbuffer-deps/" + path

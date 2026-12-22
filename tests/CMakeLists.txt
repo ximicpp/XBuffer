@@ -248,11 +248,14 @@ set(REFLECTION_TESTS
     test_pin_quarantine
     test_retire_discard
     test_free_directory_room
+    test_received_mutation
+    test_received_fuzz
+    test_write_arguments
     test_proxy_fuzz
     test_proxy_touch
     test_transact
     test_proxy_limit
-    test_fitted_storage
+    test_storage_by_content
     test_ordinary_records
     test_schema_describe
     test_vm_lifecycle
@@ -281,6 +284,7 @@ set(REFLECTION_TESTS
     test_root_spare
     test_wire_populate
     test_reload_reset
+    test_reset_after_failed_reload
     test_reset_used_range
     test_clone
     test_relayout
@@ -339,9 +343,9 @@ if(XBUFFER_TESTS_BIG_ENDIAN)
     endforeach()
 endif()
 
-# Fixed messages (contrib/trading/xbuffer_fixed_message.hpp) on a big-endian
-# host: each entry that writes or reads one must stop at its compile-time
-# refusal (big_endian_refuses_fixed_<entry>_fail, big-endian hosts only;
+# Fixed messages (xbuffer_fixed_message.hpp) on a big-endian host: each entry
+# that writes or reads one must stop at its compile-time refusal
+# (big_endian_refuses_fixed_<entry>_fail, big-endian hosts only;
 # big_endian_fixed_header_build is the positive control: the header, its
 # traits and sizes compile).
 if(XBUFFER_TESTS_BIG_ENDIAN)
@@ -377,7 +381,7 @@ find_package(Threads REQUIRED)
 target_link_libraries(test_owner_identity PRIVATE Threads::Threads)
 
 # One thread per buffer (USER_GUIDE 3.6): the control block's compare-and-swap,
-# hand-overs and nesting in every build; with XBUFFER_THREAD_CHECK=1 also the
+# hand-overs and nesting in every build; with XBUFFER_USE_CHECK=1 also the
 # cross-thread overlaps the check must stop. test_thread_check takes the
 # configured setting (on in Debug test builds), test_thread_check_on always has
 # the check. Both run in the tsan step.
@@ -387,10 +391,25 @@ if(TARGET test_thread_check)
     add_executable(test_thread_check_on test_thread_check.cpp)
     configure_xbuffer_target(test_thread_check_on)
     xbuffer_enable_test_assertions(test_thread_check_on)
-    target_compile_definitions(test_thread_check_on PRIVATE XBUFFER_THREAD_CHECK=1)
+    target_compile_definitions(test_thread_check_on PRIVATE XBUFFER_USE_CHECK=1)
     target_link_libraries(test_thread_check_on PRIVATE Threads::Threads)
     add_test(NAME test_thread_check_on COMMAND test_thread_check_on)
     set_tests_properties(test_thread_check_on PROPERTIES LABELS "reflection")
+endif()
+
+# Borrowed send (USER_GUIDE 4.6): the borrowed bytes against save_verified, the
+# operations allowed meanwhile, the refusals; with XBUFFER_USE_CHECK=1 also every
+# operation the check must stop. test_borrowed_send_on always has the check.
+add_xbuffer_test(test_borrowed_send reflection)
+if(TARGET test_borrowed_send)
+    target_link_libraries(test_borrowed_send PRIVATE Threads::Threads)
+    add_executable(test_borrowed_send_on test_borrowed_send.cpp)
+    configure_xbuffer_target(test_borrowed_send_on)
+    xbuffer_enable_test_assertions(test_borrowed_send_on)
+    target_compile_definitions(test_borrowed_send_on PRIVATE XBUFFER_USE_CHECK=1)
+    target_link_libraries(test_borrowed_send_on PRIVATE Threads::Threads)
+    add_test(NAME test_borrowed_send_on COMMAND test_borrowed_send_on)
+    set_tests_properties(test_borrowed_send_on PROPERTIES LABELS "reflection")
 endif()
 
 # Relocating storage under the phone rule: a 4 MiB first move, then doubling.
@@ -492,6 +511,20 @@ foreach(entry
         PASS_REGULAR_EXPRESSION "${expected}")
 endforeach()
 
+# Proxies (xbuffer_proxy.hpp): `=` on a temporary proxy of anything but a value
+# or a string would change nothing, so it is a deleted function.
+foreach(variant RECORD VECTOR SET MAP OPTIONAL VARIANT ARRAY NAMED)
+    string(TOLOWER "${variant}" lower)
+    add_executable(proxy_assign_${lower}_fail EXCLUDE_FROM_ALL proxy_assign/assign_fail.cpp)
+    configure_xbuffer_target(proxy_assign_${lower}_fail)
+    target_compile_definitions(proxy_assign_${lower}_fail PRIVATE PROXY_ASSIGN_FAIL_${variant}=1)
+    add_test(NAME proxy_assign_${lower}_fail
+        COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target proxy_assign_${lower}_fail --config $<CONFIG>)
+    set_tests_properties(proxy_assign_${lower}_fail PROPERTIES
+        LABELS schema
+        PASS_REGULAR_EXPRESSION "deleted")
+endforeach()
+
 # XVariant (xbuffer_containers.hpp, xbuffer_wire.hpp): an alternative outside
 # the scope rule (every byte pattern valid, no block), a duplicate alternative
 # and a value put straight into the bytes do not compile; an XVariant whose
@@ -530,12 +563,21 @@ endforeach()
 # Trust tiers by link type (xbuffer_receiver.hpp): XReceiver admit against
 # the full check, the forced full check, and the client uplink refusing admit
 # at compile time. A build with XBUFFER_CHECK_UPLINK=0 gives a client link
-# the trusted links' default and lets it admit: test_receiver and
-# test_receiver_view are built a second time that way as
+# the trusted links' default and lets it admit: test_receiver,
+# test_receiver_view and test_inplace_receive are built a second time that way as
 # <name>_uplink_unchecked (the *_admit_fail programs pin the switch to 1, so
 # they hold in a build that turns it off globally).
 add_xbuffer_test(test_receiver reflection)
 add_xbuffer_test(test_receiver_forced reflection)
+# XReceiver::prepare / commit (a receive written into the buffer's storage)
+# against reload; a second time with every check forced full.
+add_xbuffer_test(test_inplace_receive reflection)
+add_executable(test_inplace_receive_forced test_inplace_receive.cpp)
+configure_xbuffer_target(test_inplace_receive_forced)
+xbuffer_enable_test_assertions(test_inplace_receive_forced)
+target_compile_definitions(test_inplace_receive_forced PRIVATE XBUFFER_FORCE_FULL_CHECK=1)
+add_test(NAME test_inplace_receive_forced COMMAND test_inplace_receive_forced)
+set_tests_properties(test_inplace_receive_forced PROPERTIES LABELS "reflection")
 # A received free directory has at least two entries: every check of one
 # refuses a smaller one (docs/WIRE_FORMAT.md sections 4 and 5).
 add_xbuffer_test(test_free_directory_size reflection)
@@ -547,6 +589,14 @@ target_compile_definitions(receiver_from_client_admit_fail PRIVATE XBUFFER_CHECK
 add_test(NAME receiver_from_client_admit_fail
     COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target receiver_from_client_admit_fail --config $<CONFIG>)
 set_tests_properties(receiver_from_client_admit_fail PROPERTIES
+    LABELS reflection
+    PASS_REGULAR_EXPRESSION "data from a client is never admitted unchecked")
+add_executable(receiver_from_client_commit_admit_fail EXCLUDE_FROM_ALL receiver/from_client_commit_admit_fail.cpp)
+configure_xbuffer_target(receiver_from_client_commit_admit_fail)
+target_compile_definitions(receiver_from_client_commit_admit_fail PRIVATE XBUFFER_CHECK_UPLINK=1)
+add_test(NAME receiver_from_client_commit_admit_fail
+    COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target receiver_from_client_commit_admit_fail --config $<CONFIG>)
+set_tests_properties(receiver_from_client_commit_admit_fail PROPERTIES
     LABELS reflection
     PASS_REGULAR_EXPRESSION "data from a client is never admitted unchecked")
 # Shared deltas (XReceiver::apply_sync) do not compile on a client uplink.
@@ -565,7 +615,7 @@ endif()
 # that must not compile: an admit view on a client uplink, and a write
 # through a view.
 add_xbuffer_test(test_receiver_view reflection)
-foreach(test_name test_receiver test_receiver_view)
+foreach(test_name test_receiver test_receiver_view test_inplace_receive)
     if(NOT XBUFFER_TESTS_REFLECTION AND test_name IN_LIST XBUFFER_CXX26_ONLY_TESTS)
         xbuffer_cxx26_only(${test_name}_uplink_unchecked)
         continue()
@@ -593,8 +643,8 @@ set_tests_properties(receiver_view_write_fail PROPERTIES
     LABELS reflection
     PASS_REGULAR_EXPRESSION "VIEW_WRITE_MARKER|C2662|C3490|C3892")
 
-# Fixed messages (contrib/trading/xbuffer_fixed_message.hpp): records with no arena
-# container, sent as their own bytes and read in place.
+# Fixed messages (xbuffer_fixed_message.hpp): records with no arena container,
+# sent as their own bytes and read in place.
 add_xbuffer_test(test_fixed_message reflection)
 
 # SC-8: the library without exceptions. test_no_exceptions checks the
@@ -649,6 +699,7 @@ set(NO_EXCEPTIONS_TESTS
     test_fixed_message
     test_receiver
     test_receiver_forced
+    test_inplace_receive
     test_free_directory_size
     test_fresh_fast_paths
     test_receiver_view
@@ -665,14 +716,19 @@ set(NO_EXCEPTIONS_TESTS
     test_pin_quarantine
     test_retire_discard
     test_free_directory_room
+    test_reset_after_failed_reload
+    test_received_mutation
+    test_received_fuzz
+    test_write_arguments
     test_proxy_fuzz
     test_proxy_touch
     test_transact
     test_proxy_limit
-    test_fitted_storage
+    test_storage_by_content
     test_engine_macros
     test_xoptional
     test_xvariant
+    test_borrowed_send
 )
 foreach(test_name ${NO_EXCEPTIONS_TESTS})
     if(NOT XBUFFER_TESTS_REFLECTION AND test_name IN_LIST XBUFFER_CXX26_ONLY_TESTS)
@@ -728,7 +784,7 @@ set(HARDENED_TESTS
     test_proxy_touch
     test_transact
     test_proxy_limit
-    test_fitted_storage
+    test_storage_by_content
     test_pin_scope_emit
     test_pin_quarantine
     test_runtime_regressions
@@ -745,12 +801,15 @@ set(HARDENED_TESTS
     test_ordinary_records
     test_reset_used_range
     test_reload_reset
+    test_reset_after_failed_reload
     test_regrow_used_range
     test_slot_storage
     test_slot_ranges
     test_relayout
     test_free_directory_size
     test_free_directory_room
+    test_borrowed_send
+    test_inplace_receive
 )
 if(NOT XBUFFER_HARDENED)
     foreach(test_name ${HARDENED_TESTS})
@@ -770,6 +829,12 @@ if(NOT XBUFFER_HARDENED)
         set_tests_properties(${test_name}_hardened PROPERTIES LABELS "reflection;hardened")
     endforeach()
 endif()
+# test_borrowed_send hands a buffer to another thread.
+foreach(variant _noexc _hardened)
+    if(TARGET test_borrowed_send${variant})
+        target_link_libraries(test_borrowed_send${variant} PRIVATE Threads::Threads)
+    endif()
+endforeach()
 # The try_* entries' refusal inside a pin scope, and the pin quarantine's
 # returned failures, with the pin quarantine and without exceptions (a build
 # configured with XBUFFER_HARDENED=ON has them as <name>_noexc already).
@@ -846,7 +911,7 @@ set_tests_properties(test_no_exceptions_noexc_fatal_default PROPERTIES
 #                                 by fuzz_<target>_replay_seeds
 # Names start with the target name so tools/validate_vm.py --targets selects all three.
 set(XBUFFER_REPLAY_TARGETS v2_wire wire_schemas delta_sync shared_delta schema_family schema_handshake id_index
-    portable_reverse)
+    portable_reverse inplace_receive)
 foreach(fuzz_target ${XBUFFER_REPLAY_TARGETS})
     set(replay fuzz_${fuzz_target}_replay)
     xbuffer_little_endian_only(fuzz_${fuzz_target} ${replay} skip)
@@ -886,7 +951,7 @@ endif()
 # The same replays without exceptions (SC-8): fuzz_<target>_replay_noexc. The
 # nightly (tools/fuzz_outcome_diff.sh) also compares their outcome lines with
 # the build with exceptions.
-foreach(fuzz_target v2_wire wire_schemas)
+foreach(fuzz_target v2_wire wire_schemas inplace_receive)
     set(replay fuzz_${fuzz_target}_replay_noexc)
     xbuffer_little_endian_only(fuzz_${fuzz_target} ${replay} skip)
     if(skip)
@@ -1119,8 +1184,8 @@ foreach(variant IN LISTS xbuffer_config_check_variants)
         set(save_definitions XBUFFER_SLOT_MAX_BYTES=65536u)
         set(load_definitions XBUFFER_SLOT_MAX_BYTES=262144u)
     elseif(variant STREQUAL "thread")
-        set(save_definitions XBUFFER_THREAD_CHECK=1)
-        set(load_definitions XBUFFER_THREAD_CHECK=0)
+        set(save_definitions XBUFFER_USE_CHECK=1)
+        set(load_definitions XBUFFER_USE_CHECK=0)
     endif()
     if(variant STREQUAL "version")
         # Two XBuffer versions in one program: the save unit sees another
@@ -1178,6 +1243,48 @@ add_test(NAME config_check_old_cmake_option_fail
 set_tests_properties(config_check_old_cmake_option_fail PROPERTIES
     LABELS "config_check"
     PASS_REGULAR_EXPRESSION "XOFFSET_HARDENED is the old name of XBUFFER_HARDENED")
+
+# What a debugger shows (contrib/debugger): the program runs under each debugger
+# found here, which prints its values and compares the text. Native builds
+# without sanitizers only; not on macOS, where the system asks before a program
+# may be debugged.
+set(debugger_kits "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/Debuggers/x64")
+find_program(XBUFFER_GDB gdb)
+find_program(XBUFFER_LLDB NAMES lldb-20 lldb-19 lldb-18 lldb)
+find_program(XBUFFER_CDB cdb PATHS "${debugger_kits}")
+if(NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_CXX_FLAGS MATCHES "fsanitize" AND
+   (WIN32 AND XBUFFER_CDB OR CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (XBUFFER_GDB OR XBUFFER_LLDB)))
+    add_executable(debugger_program debugger/program.cpp)
+    configure_xbuffer_target(debugger_program)
+    if(MSVC)
+        target_compile_options(debugger_program PRIVATE /Zi /Od)
+        target_link_options(debugger_program PRIVATE /DEBUG)
+    else()
+        target_compile_options(debugger_program PRIVATE -g -O0)
+    endif()
+    set(scripts "${PROJECT_SOURCE_DIR}/contrib/debugger")
+    set(check "${CMAKE_CURRENT_SOURCE_DIR}/debugger/check.py")
+    if(XBUFFER_GDB AND NOT WIN32)
+        add_test(NAME debugger_gdb COMMAND ${XBUFFER_GDB} -nx -batch -x ${scripts}/xbuffer_gdb.py -x ${check}
+            $<TARGET_FILE:debugger_program>)
+    endif()
+    if(XBUFFER_LLDB AND NOT WIN32)
+        add_test(NAME debugger_lldb COMMAND ${XBUFFER_LLDB} -x -b -o "command script import ${scripts}/xbuffer_lldb.py"
+            -o "command script import ${check}" $<TARGET_FILE:debugger_program>)
+    endif()
+    if(XBUFFER_CDB AND WIN32)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        add_test(NAME debugger_cdb COMMAND ${Python3_EXECUTABLE} ${check} ${XBUFFER_CDB} ${scripts}/xbuffer.natvis
+            $<TARGET_FILE:debugger_program>)
+    endif()
+    foreach(name debugger_gdb debugger_lldb debugger_cdb)
+        if(TEST ${name})
+            set_tests_properties(${name} PROPERTIES LABELS "debugger" TIMEOUT 120
+                PASS_REGULAR_EXPRESSION "debugger display: passed"
+                SKIP_REGULAR_EXPRESSION "debugger display: cannot run the program")
+        endif()
+    endforeach()
+endif()
 
 # Test host builds (XBUFFER_TEST_HOST): every program above, the Apple configuration
 # checks included, also becomes a test host module.

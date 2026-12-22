@@ -3,7 +3,7 @@
 // scope's end makes the buffer one piece again (XBufferCore::open_window).
 // Checks: random scopes against a std model (every container and inline type,
 // nested scopes, references held across growth); every reader of the image
-// inside a split scope (bytes, save, save_verified, save_compact, clone,
+// inside a split scope (bytes, save, save_verified, borrow_wire, save_compact, clone,
 // deltas of both baselines) and after it; the maximum, exceptions, proxies;
 // the content moved, swapped, replaced or destroyed while split; and where the
 // content ends up.
@@ -344,6 +344,16 @@ void load_and_compare(const std::string& wire, const Model& m, const char* what)
 // image and one of its copy agree, and the buffer goes on as it was.
 void read_image(xo::XBuffer<Doc>& b, const Model& m, Rng& r) {
 #if !(defined(XBUFFER_PIN_QUARANTINE) && XBUFFER_PIN_QUARANTINE)
+    if (b.raw().split()) {
+        // The image lies in parts: no wire to borrow, whatever the emission.
+        check(!b.borrow_wire() && !b.borrow_wire({xo::XWireEmission::dense}), "borrow_wire in a split scope");
+        std::string scratch;
+        {
+            const xo::XBorrowedWire wire = b.borrow_wire(scratch, {xo::XWireEmission::dense});
+            check(wire.data() == scratch.data(), "borrow_wire(scratch) in a split scope");
+        }
+        load_and_compare(scratch, m, "borrow_wire(scratch) in a split scope");
+    }
     switch (r() % 7) {
     case 0: {
         const auto wire = b.try_save_verified();
@@ -503,6 +513,16 @@ void unnamed_root() {
     check(same, "content of an unnamed root type");
 }
 
+// Whether the open scope refused an operation: without exceptions it goes on,
+// and the model is no longer its content.
+bool refused() {
+#if XBUFFER_NO_EXCEPTIONS
+    return xo::detail::soft_fail_failed();
+#else
+    return false;
+#endif
+}
+
 // Past the maximum a scope records capacity_exceeded, whatever lies between
 // the parts, and what it left is a valid image.
 void maximum() {
@@ -515,7 +535,12 @@ void maximum() {
             Model m;
             check(b.edit([&](Doc& d) { d = Doc{}; }), "clear");
             const bool ok = b.edit([&](Doc& d) {
-                for (int k = 0; k < 400 && b.ok(); ++k) change(d, m, r, r() % 4 == 0);
+                for (int k = 0; k < 400 && !refused(); ++k) change(d, m, r, r() % 4 == 0);
+                // (The changes alone rarely pass it: a write fills up to the maximum.)
+                for (std::size_t n = 0; s % 4 == 3 && n != d.log.size();) {
+                    n = d.log.size();
+                    d.log.push_back(1);
+                }
             });
             if (!ok) {
                 ++failed;
@@ -550,7 +575,7 @@ void last_block() {
         default: d.log.reserve(d.log.capacity() + 500 + k); break;
         }
     };
-    for (const std::size_t limit : {std::size_t(300000), std::size_t(5) << 20}) {
+    for (const std::size_t limit : {std::size_t(8) << 10, std::size_t(64) << 10, std::size_t(300000), std::size_t(5) << 20}) {
         for (int how = 0; how < 8; ++how) {
             for (const std::uint32_t steps : {1000u, 0xFFFFFFFFu}) {  // operations per scope
                 auto b = xo::XBuffer<D>::create(1024, xo::maximum_capacity(limit));
@@ -806,8 +831,7 @@ void replaced_content() {
         }
     }
     // Past the maximum it is capacity_exceeded, as outside a scope.
-    auto b = xo::XBuffer<Doc>::create(1024, xo::maximum_capacity(8192).with_storage(xo::XStorage::Movable)
-                                                .with_growth(xo::XGrowPolicy::Fitted));
+    auto b = xo::XBuffer<Doc>::create(1024, xo::maximum_capacity(8192));
     check(b.edit([&](Doc& d) {
         d.log.resize(400);
         check(b.raw().split(), "split under a small maximum");

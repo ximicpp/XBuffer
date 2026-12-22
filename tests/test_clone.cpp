@@ -373,8 +373,8 @@ void pooled_source_clones_through_its_pool() {
     need(c.root<CloneRoot>().id == 12, "pooled clone content");
 }
 
-// R1 slot storage: clone() keeps the source's kind of storage (a movable slot
-// clones onto a movable slot, an address-stable owner onto a pinned one), and
+// R1 slot storage: clone() keeps the source's maximum, growth policy and
+// XStorage::Pinned, which choose its storage as at creation, and
 // clone_into() relocates a movable destination slot that is too small.
 void clone_keeps_storage_kind() {
     auto movable = make_source(13, 200, XGrowPolicy::Explicit);
@@ -389,7 +389,8 @@ void clone_keeps_storage_kind() {
     auto vc = vm.clone();
     need(vc.storage_kind() == XStorageKind::Vm && vc.address_stable(), "pinned VM clone kind");
 
-    auto pinned = XUntypedBuffer::create<CloneRoot>(4096, XUntypedBuffer::maximum_capacity(1u << 15));
+    auto pinned = XUntypedBuffer::create<CloneRoot>(
+        4096, XUntypedBuffer::maximum_capacity(1u << 15).with_growth(XGrowPolicy::Automatic));
     pinned.root<CloneRoot>().id = 15;
     need(pinned.storage_kind() == XStorageKind::PinnedSlot, "fixture is not a pinned slot");
     auto pc = pinned.clone();
@@ -410,6 +411,42 @@ void clone_keeps_storage_kind() {
     edit(dst, 3);
     need(used_bytes_equal(dst, src), "relocated clone_into diverged under the same edit");
 }
+
+// A reset remembers how far the old content reached, also past the length a
+// later reload gives the buffer. reclaim_tail_pages may take those pages, so
+// clone_into clears the old content only up to the logical length.
+void clone_into_after_reclaimed_tail() {
+    const auto pinned = cap(XGrowPolicy::Explicit).with_storage(XStorage::Pinned);
+    const std::size_t page = [] {
+        auto probe = XUntypedBuffer::create<CloneRoot>(4096, cap(XGrowPolicy::Explicit).with_storage(XStorage::Pinned));
+        return probe.accessible_bytes() > 4096 ? probe.accessible_bytes() : std::size_t(4096);
+    }();
+    // The end of the image moves over a page, the old content reaches 3500
+    // bytes past it: some rounds reclaim the page that holds the difference.
+    for (std::size_t n = 200; n < page + 4096; n += 500) {
+        for (const bool try_form : {false, true}) {
+            auto src = XUntypedBuffer::create<CloneRoot>(n + 4096, pinned);
+            src.root<CloneRoot>().id = 17;
+            src.root<CloneRoot>().name = std::string(n, 's').c_str();
+            const auto wire = src.save_verified<CloneRoot>();
+            auto dst = XUntypedBuffer::create<CloneRoot>(wire.size() + 4000, pinned);
+            dst.root<CloneRoot>().name = std::string(wire.size() + 3200, 'd').c_str();
+            dst.reset<CloneRoot>();
+            dst.reload_verified<CloneRoot>(wire);
+            auto same = XUntypedBuffer::load_verified<CloneRoot>(wire, pinned);
+            dst.shrink_to_fit();
+            (void)dst.reclaim_tail_pages();
+            need(dst.get_size() == same.get_size(), "fixture: the lengths differ");
+            if (try_form) need(bool(same.try_clone_into(dst)), "try_clone_into after reclaim_tail_pages");
+            else same.clone_into(dst);
+            need(used_bytes_equal(dst, same), "clone_into after reclaim_tail_pages");
+            const auto size = dst.get_size();
+            need(dst.grow(4096), "grow after clone_into");
+            for (std::size_t i = size; i < dst.get_size(); ++i)
+                need(dst.data()[i] == 0, "stale byte in growth after clone_into");
+        }
+    }
+}
 } // namespace
 
 int main() {
@@ -425,6 +462,7 @@ int main() {
         failure_leaves_empty_arena();
         pooled_source_clones_through_its_pool();
         clone_keeps_storage_kind();
+        clone_into_after_reclaimed_tail();
         std::cout << "test_clone passed\n";
         return 0;
     } catch (const std::exception& e) {

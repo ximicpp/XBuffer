@@ -14,12 +14,12 @@
 //   - a buffer made with create(bytes) and filled by proxies, then one small
 //     element erased, is sent, its free state is complete again, and the
 //     next small free is recorded;
-//   - the same for a clone of trimmed content (its slot fits the content),
-//     on default and on fitted storage: the image, a delta from a baseline,
-//     and both received alike;
-//   - at the maximum no room can be made: the send fails as before
-//     (capacity_exceeded) and changes nothing; a free of 24 bytes or more
-//     then holds the directory and the send works.
+//   - the same for a clone of trimmed content (its slot fits the content):
+//     the image, a delta from a baseline, and both received alike;
+//   - at the maximum no room can be made: every image send writes the compact
+//     wire, which has no free blocks, and changes nothing. A delta patches the
+//     image, so it fails (capacity_exceeded) until relayout() makes room or a
+//     free of 24 bytes or more holds the directory.
 // The same paths with and without exceptions (this file builds as both).
 // Built with XBUFFER_FORCE_FULL_CHECK=0 so that admit is the real admit path.
 #define XBUFFER_FORCE_FULL_CHECK 0
@@ -112,9 +112,9 @@ void filled_by_proxies() {
 
 // A clone of trimmed content (a clone keeps the source's length, so the
 // slot fits the content) with under 72 bytes past the used bytes.
-bool tight_clone(Buffer& out, bool fitted_storage) {
+bool tight_clone(Buffer& out) {
     for (std::size_t pad = 0; pad < 4096; pad += 8) {
-        auto s = fitted_storage ? Buffer::create(64 * 1024, xo::fitted()) : Buffer::create(64 * 1024);
+        auto s = Buffer::create(64 * 1024);
         if (!fill(s, 40)) return false;
         if (pad && !s.root().pad().assign(std::string(pad, 'p'))) return false;
         s.shrink_to_fit();
@@ -128,10 +128,9 @@ bool tight_clone(Buffer& out, bool fitted_storage) {
     return false;
 }
 
-void trimmed_clone(bool fitted_storage) {
+void trimmed_clone() {
     Buffer b;
-    need(tight_clone(b, fitted_storage), "no clone with a full slot found");
-    need((b.growth_policy() == xo::XGrowPolicy::Fitted) == fitted_storage, "clone policy");
+    need(tight_clone(b), "no clone with a full slot found");
     const std::string pad(b.root().pad().size(), 'p');
     // A receiver follows by deltas from here.
     xo::XReceiver<xo::XLink::from_server> rx(xo::maximum_capacity(std::size_t(1) << 20));
@@ -151,7 +150,7 @@ void trimmed_clone(bool fitted_storage) {
     auto wire = b.try_save_verified();
     need(bool(wire), "image after the delta");
     received_alike(*wire, 1, 39, "trimmed clone");
-    std::printf("  trimmed clone ok (%s)\n", fitted_storage ? "fitted" : "default");
+    std::printf("  trimmed clone ok\n");
 }
 
 void at_the_maximum() {
@@ -184,9 +183,46 @@ void at_the_maximum() {
     }
     need(used_of(b) + 72 > b.maximum_capacity(), "not at the maximum");
     const std::string before = image_of(b);
-    auto wire = b.try_save_verified();
-    need(!wire && wire.error().code == xo::XErrc::capacity_exceeded, "send at the maximum without room");
-    need(image_of(b) == before && !complete(b) && rest_alike(b), "a refused send changed the buffer");
+    const auto sent = [&](const std::string& wire, const std::string& what) {
+        need(!wire.empty() && wire.size() < used_of(b), what + ": not the compact wire");
+        need(image_of(b) == before && !complete(b) && b.ok(), what + ": the send changed the buffer");
+        for (const auto cap : {maximum, std::size_t(1) << 20}) {
+            xo::XReceiver<xo::XLink::from_client> rx(xo::maximum_capacity(cap));
+            auto loaded = rx.load<Root, xo::XCheck::full>(wire);
+            need(bool(loaded) && rest_alike(*loaded), what + ": received rows differ");
+        }
+    };
+    std::string reused(maximum * 2, 'x');
+    for (const auto emission : {xo::XWireEmission::automatic, xo::XWireEmission::dense, xo::XWireEmission::free_runs}) {
+        const xo::XSaveOptions options{.emission = emission};
+        const std::string what = "at the maximum, emission " + std::to_string(int(emission));
+        auto wire = b.try_save_verified(options);
+        need(bool(wire), what + ": try_save_verified refused: " + (wire ? "" : wire.error().message));
+        sent(*wire, what);
+        sent(b.save_verified(options), what + ", save_verified");
+        need(bool(b.try_save_verified_into(reused, options)), what + ": into refused");
+        sent(reused, what + ", into");
+    }
+    auto compact = b.try_save_compact({.slack_div = 0});
+    need(bool(compact), "at the maximum: try_save_compact refused");
+    sent(*compact, "at the maximum, compact");
+    need(bool(b.try_save_compact()) && image_of(b) == before, "at the maximum: compact with slack");
+    {
+        // A copy keeps the lost block; its deltas start after a relayout.
+        auto c = b.try_clone();
+        need(bool(c) && rest_alike(*c), "clone at the maximum");
+        xo::XDeltaBaseline base;
+        std::string d;
+        if (!complete(*c)) {
+            const auto refused = c->try_save_delta_into(d, base);
+            need(!refused && refused.error().code == xo::XErrc::capacity_exceeded, "a delta without room");
+        }
+        need(bool(c->relayout()) && complete(*c) && bool(c->try_save_delta_into(d, base)), "a delta after relayout()");
+        xo::XReceiver<xo::XLink::from_server> rx(xo::maximum_capacity(maximum));
+        Buffer held = Buffer::create(256, xo::maximum_capacity(maximum));
+        xo::XDeltaCursor cursor;
+        need(bool(rx.apply_delta(held, d, cursor)) && rest_alike(held), "the delta after relayout() applied");
+    }
     // Row 0's block (48 bytes) holds the directory once freed.
     need(r.rows().erase(0), "free a larger block");
     auto ok = b.try_save_verified();
@@ -201,8 +237,7 @@ void at_the_maximum() {
 
 int main() {
     filled_by_proxies();
-    trimmed_clone(false);
-    trimmed_clone(true);
+    trimmed_clone();
     at_the_maximum();
     std::printf("test_free_directory_room: OK\n");
     return 0;

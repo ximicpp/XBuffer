@@ -17,7 +17,7 @@
 // built as test_xoptional_noexc.
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer_receiver.hpp"
-#include "../contrib/trading/xbuffer_fixed_message.hpp"
+#include "../xbuffer_fixed_message.hpp"
 #include "../xbuffer_schema_names.hpp"
 #include "../xbuffer_shared_delta.hpp"
 #include "support/le_bytes.hpp"

@@ -3,8 +3,8 @@
 //   - every member of the public list exists on XBuffer<T>, with the documented
 //     result types;
 //   - the storage-tuning group, the viewport publisher additions, the
-//     compact wires into caller storage and fitted storage with
-//     set_maximum_capacity (all experimental) exist as their own groups;
+//     compact wires into caller storage and set_maximum_capacity (all
+//     experimental) exist as their own groups;
 //   - low-level names of XUntypedBuffer / XBufferCore are not reachable on
 //     XBuffer<T> (each is checked on XUntypedBuffer too, so a misspelt name
 //     cannot pass as "absent");
@@ -114,6 +114,12 @@ static_assert(requires(B& b, std::string& out, SurfaceRoot& r, const SurfaceRoot
     { b.try_save_verified_into(out) } -> std::same_as<XStatus>;
     { b.save_compact() } -> std::same_as<std::string>;
     { b.save_compact(XCompactOptions{}) } -> std::same_as<std::string>;
+    { b.borrow_wire(out) } -> std::same_as<XBorrowedWire>;
+    { b.borrow_wire(out, XSaveOptions{XWireEmission::dense}) } -> std::same_as<XBorrowedWire>;
+    { b.try_borrow_wire(out) } -> std::same_as<XResult<XBorrowedWire>>;
+    { b.try_borrow_wire(out, XSaveOptions{}) } -> std::same_as<XResult<XBorrowedWire>>;
+    { b.borrow_wire() } noexcept -> std::same_as<std::optional<XBorrowedWire>>;
+    { b.borrow_wire(XSaveOptions{XWireEmission::free_runs}) } noexcept -> std::same_as<std::optional<XBorrowedWire>>;
     b.save_compact_into(out);
     b.save_compact_into(out, XCompactOptions{});
     { b.try_save_compact() } -> std::same_as<XResult<std::string>>;
@@ -122,6 +128,16 @@ static_assert(requires(B& b, std::string& out, SurfaceRoot& r, const SurfaceRoot
     b.save_compact_into(out, XCompactOptions{}, xassign(r.id, s.id));
     { b.try_save_compact_into(out, XCompactOptions{}, xassign(r.id, s.id)) } -> std::same_as<XStatus>;
 });
+
+// A borrowed wire is a view: a pointer and a length, usable as both view types.
+static_assert(requires(const XBorrowedWire& wire) {
+    { wire.data() } noexcept -> std::same_as<const char*>;
+    { wire.size() } noexcept -> std::same_as<std::size_t>;
+});
+static_assert(std::is_default_constructible_v<XBorrowedWire> && std::is_copy_constructible_v<XBorrowedWire>);
+static_assert(std::is_convertible_v<XBorrowedWire, std::string_view>);
+static_assert(std::is_convertible_v<XBorrowedWire, std::span<const std::byte>>);
+static_assert(std::is_convertible_v<XBorrowedWire, XByteView>);
 
 // ---- Receive into a new buffer (full validation) --------------------------------------------
 static_assert(requires(const std::string& wire) {
@@ -179,6 +195,9 @@ using Rx = XReceiver<XLink::from_server>;
 static_assert(requires(Rx& rx, B& b, const std::string& wire, XDeltaCursor& cursor) {
     { rx.template load<SurfaceRoot>(wire) } -> std::same_as<XResult<B>>;
     { rx.reload(b, wire) } -> std::same_as<XStatus>;
+    { rx.prepare(b, std::size_t{}) } -> std::same_as<XResult<std::span<std::byte>>>;
+    { rx.commit(b, std::size_t{}) } -> std::same_as<XStatus>;
+    { rx.template commit<XCheck::full>(b, std::size_t{}) } -> std::same_as<XStatus>;
     { rx.apply_delta(b, wire, cursor) } -> std::same_as<XStatus>;
     { rx.template load_untyped<SurfaceRoot>(wire) } -> std::same_as<XResult<U>>;
 });
@@ -220,14 +239,9 @@ static_assert(requires(B& b, U& u, std::string& out, std::span<char> span, Surfa
     { u.try_save_compact_at<SurfaceRoot>(out, std::size_t{}) } -> std::same_as<XResult<std::size_t>>;
 });
 
-// ---- Fitted storage and the maximum (experimental, its own group) ------------------------------
-// A slot sized by content that proxies, grow() and loads move; edit()
-// never does. set_maximum_capacity raises or lowers the limit.
+// ---- The maximum (experimental, its own group) --------------------------------------------------
+// set_maximum_capacity raises or lowers the limit.
 static_assert(requires(B& b, std::size_t n) {
-    { fitted() } -> std::same_as<MaximumCapacity>;
-    { fitted(n) } -> std::same_as<MaximumCapacity>;
-    { B::create(std::size_t{256}, fitted()) } -> std::same_as<B>;
-    b.set_growth_policy(XGrowPolicy::Fitted);
     { b.set_maximum_capacity(n) } -> std::same_as<XStatus>;
 });
 

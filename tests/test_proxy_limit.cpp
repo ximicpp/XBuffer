@@ -1,6 +1,10 @@
 // Proxies at the maximum: an operation that would pass the buffer's maximum
-// relayouts the content once and asks for the room again before it records
-// capacity_exceeded (XBufferCore::relayout_for_room).
+// takes less spare capacity, and when even that does not fit lays the content
+// out again with the room it needs, before it records capacity_exceeded
+// (fixed_detail::refit_capacity, XBufferCore::relayout_for_growth).
+//   - strings, vectors, sets and maps, alone and several in turn, fill the
+//     maximum (>= 99 % of 64 KiB and 1 MiB) with few relayouts; plain
+//     references in a pin scope and Pinned buffers move nothing;
 //   - map churn at a 64 KiB maximum through proxies on default, Automatic and
 //     relocating storage: no failure, and the content equals a std::map mirror;
 //   - proxies taken before such a relayout (the root's, a map value's, a
@@ -11,8 +15,9 @@
 //     makes the room (also after a load, a move, a clone, a new maximum);
 //   - a batch scope's expected growth is made the same way;
 //   - not in a pin scope, not for a buffer that applied a delta in this epoch
-//     (a replica: its layout is its sender's), not for a string assigned from
-//     a view into the same payload: capacity_exceeded, nothing relayouted;
+//     (a replica: its layout is its sender's): capacity_exceeded, nothing
+//     relayouted; a string assigned from a view into the same payload is
+//     copied out first;
 //   - a first long append that fits under the maximum succeeds: the room asked
 //     for is what the string's growth allocates (the length, or twice the
 //     capacity), not twice the length;
@@ -32,6 +37,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <random>
 #include <string>
@@ -66,6 +72,12 @@ struct Ints {
     std::int64_t tag{};
     xo::XVector<std::int32_t> v;
 };
+struct Full {
+    xo::XString a, b, c, d;
+    xo::XVector<std::uint64_t> v, w;
+    xo::XSet<std::uint32_t> s;
+    xo::XMap<std::uint32_t, std::uint32_t> m;
+};
 } // namespace pl
 XBUFFER_RECORD(pl::Item, id, count, note)
 XBUFFER_RECORD(pl::Player, gold, name, items, bag)
@@ -78,6 +90,8 @@ XBUFFER_RECORD(pl::Cached, v, m)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Cached, "test.proxy_limit.Cached")
 XBUFFER_RECORD(pl::Ints, tag, v)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Ints, "test.proxy_limit.Ints")
+XBUFFER_RECORD(pl::Full, a, b, c, d, v, w, s, m)
+XBUFFER_REGISTER_SCHEMA_NAME(pl::Full, "test.proxy_limit.Full")
 
 // Force the copy fallback even though this destructor never throws.
 struct CopyOnly { xo::XString text; ~CopyOnly() noexcept(false) {} };
@@ -386,7 +400,7 @@ void long_append() {
             auto name = b.root().name();
             need(name.append(std::string(n, 'a')), where + ": refused");
             need(b.ok() && name.size() == n, where + ": wrong size");
-            need(!name.append(std::string(600, 'c')) && b.error() == xo::XErrc::capacity_exceeded,
+            need(!name.append(std::string(4096 - n, 'c')) && b.error() == xo::XErrc::capacity_exceeded,
                  where + ": an append over the maximum was not refused");
             need(name.size() == n && name.copy() == std::string(n, 'a'), where + ": a refused append changed the string");
             b.clear_error();
@@ -394,52 +408,52 @@ void long_append() {
     }
 }
 
-// Opting into a fit trades spare capacity for space. The ordinary append
-// contract in long_append() above stays independent.
-void fitting_strings() {
+// Strings written until nothing is left: the last payload byte, sources in
+// the same buffer, a failed installation, a rollback, a pin scope, a replica
+// and touched deltas across a relayout.
+void full_strings() {
     const auto limit = xo::maximum_capacity(4096);
     for (auto cap : {limit, limit.with_storage(xo::XStorage::Pinned),
-                     limit.with_growth(xo::XGrowPolicy::Automatic), xo::relocating(4096), xo::fitted(4096)}) {
+                     limit.with_growth(xo::XGrowPolicy::Automatic), xo::relocating(4096)}) {
         auto b = Buffer::create(256, cap);
         auto s = b.root().name();
         const auto last = 4096 - used_of(b) - 1;
         const std::string first(2500, 'a');
-        need(s.assign(first), "fit: first");
+        need(s.assign(first), "full: first");
         const auto part = b.plain_root().name.view().substr(100, 600);
-        need(b.append_fit(s, part) && s.copy() == first + first.substr(100, 600), "fit: tail alias");
-        need(b.append_fit(s, std::string(last - s.size(), 'b')) && used_of(b) == 4096,
-             "fit: last payload byte");
+        need(s.append(part) && s.copy() == first + first.substr(100, 600), "full: tail alias");
+        need(s.append(std::string(last - s.size(), 'b')) && used_of(b) == 4096,
+             "full: last payload byte");
         const auto saved = image_of(b);
-        need(!b.append_fit(s, "!") && b.error() == xo::XErrc::capacity_exceeded && image_of(b) == saved,
-             "fit: true exhaustion");
-        need(!b.assign_fit(s, "other") && image_of(b) == saved, "fit: sticky failure");
+        need(!s.append("!") && b.error() == xo::XErrc::capacity_exceeded && image_of(b) == saved,
+             "full: true exhaustion");
     }
 
     auto b = Buffer::create(4096, limit);
     auto name = b.root().name();
-    need(name.assign(std::string(1800, 'x')), "fit: initial text");
+    need(name.assign(std::string(1800, 'x')), "full: initial text");
     auto item = b.root().items().emplace_back();
     item.id() = 42;
     auto note = item.note();
-    need(note.assign(std::string(1200, 'y')), "fit: nested text");
+    need(note.assign(std::string(1200, 'y')), "full: nested text");
     const auto before = image_of(b);
     const auto epoch = b.raw().epoch();
     const auto other = b.plain_root().items[0].note.view().substr(100, 600);
     xo::detail::fail_next_vm_operation(xo::detail::VmOperation::Prepare);
-    need(!b.append_fit(name, other) && b.error() == xo::XErrc::out_of_storage &&
-             b.raw().epoch() == epoch && image_of(b) == before, "fit: failed install");
+    need(!name.append(other) && b.error() == xo::XErrc::out_of_storage &&
+             b.raw().epoch() == epoch && image_of(b) == before, "full: failed install");
     xo::detail::clear_vm_failures();
     b.clear_error();
     const auto status = b.transact([&](xo::XRef<Player> root) {
         root.gold() = 55;
-        need(b.append_fit(name, other), "fit: transaction");
-        need(b.raw().epoch() != epoch && item.id().get() == 42, "fit: retained element");
+        need(name.append(other), "full: transaction");
+        need(b.raw().epoch() != epoch && item.id().get() == 42, "full: retained element");
         return false;
     });
     need(!status && status.code() == xo::XErrc::aborted && image_of(b) == before && b.ok(),
-         "fit: rollback");
-    need(!b.edit([&](Player&) { (void)b.append_fit(name, std::string(600, 'z')); }) &&
-             b.error() == xo::XErrc::capacity_exceeded && image_of(b) == before, "fit: pin");
+         "full: rollback");
+    need(!b.edit([&](Player&) { (void)name.append(std::string(600, 'z')); }) &&
+             b.error() == xo::XErrc::capacity_exceeded && image_of(b) == before, "full: pin");
     b.clear_error();
 
     xo::XDeltaBaseline touched(17), full(17);
@@ -452,30 +466,26 @@ void fitting_strings() {
         (void)b.save_delta_into(d, touched, options);
         (void)b.save_delta_into(ref, full);
         need(!d.empty() && d == ref && replica.raw().try_apply_delta_verified<Player>(d, cursor).has_value() &&
-                 image_of(replica) == image_of(b), "fit: touched delta");
+                 image_of(replica) == image_of(b), "full: touched delta");
     };
     sync();
-    need(!replica.append_fit(replica.root().name(), std::string(600, 'z')) &&
-             replica.error() == xo::XErrc::capacity_exceeded && image_of(replica) == before, "fit: replica");
+    need(!replica.root().name().append(std::string(600, 'z')) &&
+             replica.error() == xo::XErrc::capacity_exceeded && image_of(replica) == before, "full: replica");
     replica.clear_error();
     const auto alias = b.plain_root().items[0].note.view().substr(100, 600);
-    need(b.append_fit(name, alias) && name.copy() == std::string(1800, 'x') + std::string(600, 'y') &&
-             note.copy() == std::string(1200, 'y'), "fit: source in another block");
+    need(name.append(alias) && name.copy() == std::string(1800, 'x') + std::string(600, 'y') &&
+             note.copy() == std::string(1200, 'y'), "full: source in another block");
     sync();
     const auto from_name = b.plain_root().name.view().substr(400, 1480);
-    need(b.assign_fit(note, from_name) && note.copy() == std::string(1400, 'x') + std::string(80, 'y') &&
-             item.id().get() == 42, "fit: nested assign");
+    need(note.assign(from_name) && note.copy() == std::string(1400, 'x') + std::string(80, 'y') &&
+             item.id().get() == 42, "full: nested assign");
     sync();
     auto wire = b.try_save_verified();
-    need(wire && Buffer::try_load(wire.value()).has_value(), "fit: verified round trip");
-    auto wrong = Buffer::create();
-    need(!wrong.append_fit(name, "!") && wrong.error() == xo::XErrc::invalid_argument && b.ok(),
-         "fit: wrong owner");
+    need(wire && Buffer::try_load(wire.value()).has_value(), "full: verified round trip");
     auto stale = b.root().name();
     (void)b.reset();
-    need(!b.append_fit(stale, "!") && b.error() == xo::XErrc::stale, "fit: stale proxy");
+    need(!stale.append("!") && b.error() == xo::XErrc::stale, "full: stale proxy");
 }
-
 
 // The logical tail is full, but a retired block can serve new nested
 // strings. A failed write must not consume it. Exercise both allocation
@@ -537,11 +547,11 @@ void ordinary_first_block_preflight() {
     need(run(false) == run(true), "preflight: same layout with and without hooks");
 }
 
-// Distinguish in-capacity, tail-delta and fresh-block requests. A
-// replacement must not take credit for storage it still needs to read.
+// Distinguish in-capacity, tail-delta and fresh-block requests. At the
+// maximum a replacement grows the block at the end in place too.
 void exact_batches() {
     using B = xo::XBuffer<pl::Ints>;
-    for (unsigned which = 0; which != 8; ++which) {
+    for (unsigned which = 0; which != 9; ++which) {
         auto b = B::create(4096, pinned(4096));
         auto v = b.root().v();
         const auto* base = b.raw().data();
@@ -561,9 +571,6 @@ void exact_batches() {
             const auto* const prev = b.plain_root().v.data();
             const auto image = [&] { return std::string(b.raw().data(), b.raw().arena()->used_end); };
             const auto before = image();
-            need(!v.assign(data) && b.error() == xo::XErrc::capacity_exceeded &&
-                     image() == before, "exact: replacement needs fresh storage");
-            b.clear_error();
             auto append_alias = [&] { return v.append(std::span<const std::int32_t>(prev, half)); };
             if (which == 3) need(v.resize(n), "exact: resize");
             if (which == 4) need(v.append(half, 42), "exact: fill");
@@ -576,6 +583,7 @@ void exact_batches() {
                 });
                 need(!st && image() == before && b.ok() && append_alias(), "exact: alias after undo");
             }
+            if (which == 8) need(v.assign(data), "exact: replacement");
             need(b.plain_root().v.data() == prev && v.get(half - 1) == 42, "exact: tail changed");
         }
         need(v.size() == n && v.get(n - 1) == (which == 0 || which == 3 || which == 6 ? 0 : 42) &&
@@ -782,30 +790,266 @@ void nested_copy_growth() {
 void interleaved_growth() {
     Buffer b = Buffer::create(kMax, xo::maximum_capacity(kMax));
     auto items = b.root().items();
-    need(items.resize(4), "fit: items");
+    need(items.resize(4), "skew: items");
     auto first = items[0].note();
     auto second = items[1].note();
     const std::string cold(27648, 'c');
-    need(items[2].note().assign(cold) && items[3].note().assign(cold), "fit: cold notes");
+    need(items[2].note().assign(cold) && items[3].note().assign(cold), "skew: cold notes");
     const auto limit = (kMax - used_of(b) - 16) / 64;
     unsigned layouts = 0;
     for (unsigned i = 0; i < limit; ++i) {
         const auto epoch = b.raw().epoch();
-        need(b.append_fit(i % 2 ? second : first, std::string(64, i % 2 ? 'b' : 'a')), "fit: interleaved");
+        need((i % 2 ? second : first).append(std::string(64, i % 2 ? 'b' : 'a')), "skew: append");
         layouts += epoch != b.raw().epoch();
-        need(used_of(b) <= b.get_size() && b.get_size() <= kMax, "fit: bounds");
+        need(used_of(b) <= b.get_size() && b.get_size() <= kMax, "skew: bounds");
     }
     need(layouts < 16 && first.copy() == std::string(64 * ((limit + 1) / 2), 'a') &&
              second.copy() == std::string(64 * (limit / 2), 'b') &&
-             items[2].note().copy() == cold && items[3].note().copy() == cold, "fit: skew or contents");
+             items[2].note().copy() == cold && items[3].note().copy() == cold, "skew: relayouts or contents");
+}
+
+// Containers written until the first refusal. Proxies may lay the content out
+// again: at least 99 % of a 64 KiB or 1 MiB maximum is used, 95 % of 4 KiB,
+// with few relayouts. Plain references in a pin scope and a Pinned buffer
+// keep every address and take half of what is left instead of doubling.
+void filled_to_the_maximum() {
+    using B = xo::XBuffer<pl::Full>;
+    struct Load {
+        const char* name;
+        unsigned relayouts;  // at most, per maximum
+        bool (*write)(B&, unsigned);
+        unsigned in_place;   // percent used without a relayout (pinned, edit())
+    };
+    static const auto write_text = [](B& b, unsigned i, unsigned n) {
+        const std::string part(16, static_cast<char>('a' + i % n));
+        auto r = b.root();
+        switch (i % n) {
+        case 0: return r.a().append(part);
+        case 1: return r.b().append(part);
+        case 2: return r.c().append(part);
+        default: return r.d().append(part);
+        }
+    };
+    const Load loads[] = {
+        {"one string", 0, [](B& b, unsigned i) { return write_text(b, i, 1); }, 99},
+        {"four strings", 8, [](B& b, unsigned i) { return write_text(b, i, 4); }, 25},
+        {"one vector", 0, [](B& b, unsigned i) { return b.root().v().push_back(i); }, 99},
+        {"two vectors", 8, [](B& b, unsigned i) { return i % 2 ? b.root().v().push_back(i) : b.root().w().push_back(i); }, 40},
+        {"set", 0, [](B& b, unsigned i) { return b.root().s().insert(i); }, 99},
+        {"set and map", 14, [](B& b, unsigned i) { return i % 2 ? b.root().s().insert(i) : b.root().m().try_emplace(i, i); }, 40},
+        {"edit: string", 0, [](B& b, unsigned) { return bool(b.edit([](pl::Full& f) { f.a.append("0123456789abcdef"); })); }, 99},
+        {"edit: vector", 0, [](B& b, unsigned i) { return bool(b.edit([&](pl::Full& f) { f.v.push_back(i); })); }, 99},
+        {"edit: range", 0, [](B& b, unsigned i) {
+             const std::uint64_t some[3]{i, i, i};
+             return bool(b.edit([&](pl::Full& f) { f.v.append_range(some); }));
+         }, 73}, // (append_range always takes a new block)
+    };
+    for (const std::size_t maximum : {std::size_t(4096), kMax, std::size_t(1) << 20}) {
+        for (const bool pin : {false, true}) {
+            for (const Load& load : loads) {
+                const std::string where = std::string("filled: ") + load.name + (pin ? ", pinned " : " ") + std::to_string(maximum);
+                B b = B::create(256, pin ? pinned(maximum) : xo::maximum_capacity(maximum));
+                unsigned n = 0, relayouts = 0;
+                const char* const data = b.raw().data();
+                for (auto epoch = b.raw().epoch(); load.write(b, n); ++n) {
+                    // (A payload move advances the epoch too.)
+                    if (b.raw().epoch() != epoch && b.get_size() == maximum) ++relayouts;
+                    epoch = b.raw().epoch();
+                }
+                need(b.error() == xo::XErrc::capacity_exceeded, where + ": not capacity_exceeded");
+                b.clear_error();
+                const auto wire = b.save_compact(kPlain);
+                const bool proxy = std::strncmp(load.name, "edit", 4) != 0;
+                const unsigned percent = proxy && !pin ? 99u : load.in_place;
+                need(wire.size() >= maximum / 100 * (percent == 99 && maximum == 4096 ? 95u : percent),
+                     where + ": only " + std::to_string(wire.size()) + " bytes used");
+                need(!pin || (relayouts == 0 && b.raw().data() == data), where + ": the content moved");
+                need(relayouts <= load.relayouts, where + ": " + std::to_string(relayouts) + " relayouts");
+                need(B::try_load(wire).has_value(), where + ": not loadable");
+                const auto& f = b.plain_root();
+                std::uint64_t sum = 0;
+                for (const auto x : f.v) sum += x;
+                for (const auto x : f.w) sum += x;
+                for (const auto x : f.s) sum += x;
+                for (const auto& [k, x] : f.m) sum += x;
+                const std::size_t chars = f.a.size() + f.b.size() + f.c.size() + f.d.size();
+                const std::size_t elements = f.v.size() + f.w.size() + f.s.size() + f.m.size();
+                const bool strings = chars != 0, range = std::strcmp(load.name, "edit: range") == 0;
+                need(strings ? chars == std::size_t(n) * 16
+                             : elements == n * (range ? 3u : 1u) && sum == std::uint64_t(n) * (n - 1u) / 2u * (range ? 3u : 1u),
+                     where + ": lost or changed values");
+            }
+        }
+    }
+}
+
+// The same writes until the first refusal inside one edit() scope, on storage
+// that starts far below the maximum: the scope goes on in windows, where a
+// write takes the smaller block too. No address changes before the scope ends.
+void filled_in_one_scope() {
+    using B = xo::XBuffer<pl::Full>;
+    struct Load {
+        const char* name;
+        unsigned percent;
+        void (*write)(B&, pl::Full&, unsigned);
+    };
+    const Load loads[] = {
+        {"string", 99, [](B&, pl::Full& f, unsigned) { f.a.append("0123456789abcdef"); }},
+        {"vector", 99, [](B&, pl::Full& f, unsigned i) { f.v.push_back(i); }},
+        {"set", 99, [](B&, pl::Full& f, unsigned i) { f.s.insert(i); }},
+        {"two vectors", 40, [](B&, pl::Full& f, unsigned i) { (i % 2 ? f.v : f.w).push_back(i); }},
+        // (A proxy write makes its room first: its block may stay behind.)
+        {"string, proxy", 55, [](B& b, pl::Full&, unsigned) { (void)b.root().a().append("0123456789abcdef"); }},
+        {"vector, proxy", 55, [](B& b, pl::Full&, unsigned i) { (void)b.root().v().push_back(i); }},
+        {"two vectors, proxy", 40, [](B& b, pl::Full&, unsigned i) {
+             (void)(i % 2 ? b.root().v().push_back(i) : b.root().w().push_back(i));
+         }},
+    };
+    for (const std::size_t maximum : {std::size_t(300000), std::size_t(1) << 20, std::size_t(5) << 20}) {
+        for (const Load& load : loads) {
+            const std::string where = std::string("one scope: ") + load.name + " " + std::to_string(maximum);
+            B b = B::create(256, xo::maximum_capacity(maximum));
+            unsigned n = 0;
+            bool stayed = true, split = false;
+            const bool ok = bool(b.edit([&](pl::Full& f) {
+                const std::string kept = "a string that stays where it is while the scope lasts";
+                f.d.assign(kept);
+                const char* const at = f.d.data();
+                const auto count = [&] { return f.a.size() + f.v.size() + f.w.size() + f.s.size(); };
+                const auto write = [&] {
+                    const auto before = count();
+#if !XBUFFER_NO_EXCEPTIONS
+                    try {
+                        load.write(b, f, n);
+                    } catch (const xo::XBadAlloc&) {
+                    }
+#else
+                    load.write(b, f, n);
+#endif
+                    return count() != before;
+                };
+                while (write()) ++n;
+                stayed = f.d.data() == at && f.d.view() == kept;
+                split = b.raw().split();
+                load.write(b, f, n); // (refused again: the scope's result)
+            }));
+            need(!ok && b.error() == xo::XErrc::capacity_exceeded, where + ": " + xo::to_string(b.error()));
+            b.clear_error();
+            need(stayed && split, where + ": an address in the scope changed, or no window");
+            const auto& f = b.plain_root();
+            std::uint64_t sum = 0;
+            for (const auto x : f.v) sum += x;
+            for (const auto x : f.w) sum += x;
+            for (const auto x : f.s) sum += x;
+            need(f.a.size() != 0 ? f.a.size() == std::size_t(n) * 16
+                                 : f.v.size() + f.w.size() + f.s.size() == n && sum == std::uint64_t(n) * (n - 1u) / 2u,
+                 where + ": lost or changed values");
+            const auto wire = b.save_compact(kPlain);
+            need(wire.size() >= maximum / 100 * load.percent, where + ": only " + std::to_string(wire.size()) + " bytes used");
+            need(b.get_size() <= maximum && B::try_load(wire, xo::maximum_capacity(maximum)).has_value(), where + ": not loadable");
+        }
+    }
+    // The last block holds heads, so it cannot go on in a window.
+    for (const std::size_t maximum : {std::size_t(300000), std::size_t(1) << 20}) {
+        auto b = xo::XBuffer<pl::Strings>::create(256, xo::maximum_capacity(maximum));
+        unsigned n = 0;
+        const bool ok = bool(b.edit([&](pl::Strings& s) {
+            do ++n, s.text.emplace_back("short");
+            while (s.text.size() == n);
+        }));
+        need(!ok && b.error() == xo::XErrc::capacity_exceeded, std::string("one scope: heads: ") + xo::to_string(b.error()));
+        b.clear_error();
+        const auto& text = b.plain_root().text;
+        need(text.size() >= n - 1u && text.size() * sizeof(xo::XString) >= maximum / 100 * 40, "one scope: heads: "
+             + std::to_string(text.size()) + " elements");
+        for (const auto& x : text) need(x.view() == "short", "one scope: heads: a changed value");
+        need(xo::XBuffer<pl::Strings>::try_load(b.save_verified(), xo::maximum_capacity(maximum)).has_value(),
+             "one scope: heads: not loadable");
+    }
+}
+
+// A full buffer with one free block: a container whose doubled block fits
+// nowhere takes it, inside a scope too.
+void free_block_at_the_maximum() {
+    using B = xo::XBuffer<pl::Full>;
+    for (const bool pin : {false, true}) {
+        for (int how = 0; how < 5; ++how) {
+            const std::string where = "free block: " + std::to_string(how) + (pin ? " pinned" : "");
+            B b = B::create(256, pin ? pinned(4096) : xo::maximum_capacity(4096));
+            auto r = b.root();
+            const std::vector<std::uint64_t> fifty(50, 7), three(3, 7);
+            need(r.a().assign(std::string(600, 'a')) && r.c().assign(std::string(399, 'c')) && r.v().assign(fifty), where + ": setup");
+            need(r.a().assign(std::string(700, 'a')) && b.raw().free_region_count() != 0, where + ": a free block");
+            need(r.b().assign(std::string(4096 - b.raw().arena()->used_end - 9, 'b')), where + ": the rest");
+            const std::string more(100, 'd');
+            bool ok = true;
+            if (how == 0) ok = bool(b.edit([&](pl::Full& f) { f.c.append(more); }));
+            if (how == 1) ok = bool(b.edit([&](pl::Full& f) { f.v.push_back(7); }));
+            if (how == 2) ok = bool(b.edit([&](pl::Full& f) { f.v.append_range(three); }));
+            if (how == 3) ok = bool(b.edit([&](pl::Full&) { (void)b.root().c().append(more); }));
+            if (how == 4) ok = bool(b.edit([&](pl::Full&) { (void)b.root().v().push_back(7); }));
+            need(ok && b.ok(), where + ": " + xo::to_string(b.error()));
+            const auto& f = b.plain_root();
+            const std::size_t added = how == 2 ? 3 : how == 1 || how == 4 ? 1 : 0;
+            need(f.c.view() == std::string(399, 'c') + (added ? "" : more), where + ": the string");
+            need(f.v.size() == 50 + added && std::count(f.v.begin(), f.v.end(), 7u) == std::ptrdiff_t(50 + added), where + ": the vector");
+            need(B::try_load(b.save_verified()).has_value(), where + ": not loadable");
+        }
+    }
+}
+
+// A first block that fits only after a relayout, in a buffer whose storage is
+// still smaller than its maximum: the storage grows with it.
+void first_block_at_the_maximum() {
+    using B = xo::XBuffer<pl::Full>;
+    constexpr std::size_t maximum = 50000;
+    const auto limit = xo::maximum_capacity(maximum);
+    for (const auto& cap : {limit, limit.with_growth(xo::XGrowPolicy::Explicit), xo::relocating(maximum)}) {
+        for (const bool text : {true, false}) {
+            B b = B::create(256, cap);
+            auto r = b.root();
+            need(r.a().assign(std::string(2000, 'a')) && r.b().assign(std::string(14000, 'b')) &&
+                     r.a().assign(std::string(3000, 'a')) && r.d().assign(std::string(10000, 'd')), "first block: setup");
+            const bool ok = text ? r.c().assign(std::string(21500, 'c'))
+                                 : r.v().assign(std::vector<std::uint64_t>(2688, 7));
+            need(ok && b.ok(), std::string("first block: ") + xo::to_string(b.error()));
+            const auto& f = b.plain_root();
+            need(text ? f.c.view() == std::string(21500, 'c') : f.v.size() == 2688 && f.v[2687] == 7, "first block: value");
+            need(f.a.view() == std::string(3000, 'a') && f.b.view() == std::string(14000, 'b') &&
+                     f.d.view() == std::string(10000, 'd'), "first block: the other fields");
+        }
+    }
+}
+
+// An insertion before the end into spare capacity needs no byte: not refused
+// in a full buffer, and no reason to lay its content out again.
+void insert_into_spare_capacity() {
+    using B = xo::XBuffer<pl::Full>;
+    constexpr std::size_t maximum = 8192;
+    for (const bool scoped : {false, true}) {
+        B b = B::create(maximum, xo::maximum_capacity(maximum));
+        auto r = b.root();
+        need(r.v().reserve(32) && r.v().append({1, 2, 3}), "spare capacity: setup");
+        const std::size_t left = maximum - b.raw().arena()->used_end;
+        need(r.c().assign(std::string(left - 1, 'c')) && b.raw().arena()->used_end == maximum, "spare capacity: not full");
+        const auto epoch = b.raw().epoch();
+        bool ok = false;
+        if (scoped) (void)b.edit([&](pl::Full&) { ok = b.root().v().insert(1, 9); });
+        else ok = r.v().insert(1, 9);
+        need(ok && b.ok(), std::string("spare capacity: ") + xo::to_string(b.error()));
+        const auto& v = b.plain_root().v;
+        need(b.raw().epoch() == epoch && v.capacity() == 32, "spare capacity: laid out again");
+        need(v.size() == 4 && v[0] == 1 && v[1] == 9 && v[2] == 2 && v[3] == 3, "spare capacity: value");
+    }
 }
 
 // A live tail block needs only its growth, including the final zero and
 // rounding. A fresh block of the same length would not fit.
 void string_boundary() {
     constexpr std::size_t limit = 4096;
+    // (Automatic: only a relayout advances the epoch, no move.)
     for (const std::size_t initial : {std::size_t(256), limit}) {
-        Buffer b = Buffer::create(initial, xo::maximum_capacity(limit));
+        Buffer b = Buffer::create(initial, xo::maximum_capacity(limit).with_growth(xo::XGrowPolicy::Automatic));
         auto name = b.root().name();
         const auto last = limit - used_of(b) - 1;
         need(name.assign(std::string(1800, 'a')), "tail: initial");
@@ -833,16 +1077,25 @@ void string_boundary() {
         need(fresh.root().name().assign(std::string(last, 'f')) && used_of(fresh) == limit,
              "fresh: exact fit");
     }
-    Buffer b = Buffer::create(limit, xo::maximum_capacity(limit));
-    auto name = b.root().name();
-    need(name.assign(std::string(1800, 'a')), "non-tail: initial");
-    b.root().items().emplace_back().note() = std::string(512, 'n');
-    need(b.ok(), "non-tail: setup");
-    const auto before = b.save_compact(kPlain);
-    need(!name.assign(std::string(2500, 'b')) && b.error() == xo::XErrc::capacity_exceeded,
-         "non-tail: incorrectly credited a live block");
-    b.clear_error();
-    need(b.save_compact(kPlain) == before, "non-tail: value changed");
+    // Not at the end: a replacement needs a whole new block, which only a
+    // relayout makes room for.
+    for (const bool pin : {false, true}) {
+        Buffer b = Buffer::create(limit, pin ? pinned(limit) : xo::maximum_capacity(limit));
+        auto name = b.root().name();
+        need(name.assign(std::string(1800, 'a')), "non-tail: initial");
+        b.root().items().emplace_back().note() = std::string(512, 'n');
+        need(b.ok(), "non-tail: setup");
+        const auto before = b.save_compact(kPlain);
+        const std::string longer(2500, 'b');
+        need(name.assign(longer) == !pin, "non-tail: a live block credited, or no relayout");
+        if (pin) {
+            need(b.error() == xo::XErrc::capacity_exceeded, "non-tail: not capacity_exceeded");
+            b.clear_error();
+            need(b.save_compact(kPlain) == before, "non-tail: value changed");
+        } else {
+            need(name == longer && b.root().items()[0].note() == std::string(512, 'n'), "non-tail: values");
+        }
+    }
 }
 
 void vector_boundary() {
@@ -1007,19 +1260,15 @@ void refusals() {
         need(image_of(b) == image && b.raw().epoch() == epoch, "pin scope: the buffer changed");
         b.clear_error();
     }
-    // A string assigned from a view into the same payload (rebased by its
-    // offset, which a relayout does not keep); from a copy it is relayouted.
+    // A string assigned from a view into the same payload: copied out before
+    // the relayout moves it.
     {
         Buffer b = near_limit(0);
         auto root = b.root();
-        const std::string_view inside = std::string_view(b.plain_root().bag.find(0u)->second.note);
-        const auto image = image_of(b);
-        root.name() = inside;
-        need(b.error() == xo::XErrc::capacity_exceeded, "inside view: not capacity_exceeded");
-        need(image_of(b) == image, "inside view: the buffer changed");
-        b.clear_error();
-        root.name() = std::string(inside);
-        need(b.ok() && root.name().copy() == std::string(4000, 's'), "inside view: the copy was not assigned");
+        const auto epoch = b.raw().epoch();
+        root.name() = std::string_view(b.plain_root().bag.find(0u)->second.note);
+        need(b.ok() && b.raw().epoch() != epoch && root.name().copy() == std::string(4000, 's'),
+             "inside view: not assigned across a relayout");
     }
     // A replica: after each delta its bytes are the sender's.
     {
@@ -1182,7 +1431,7 @@ int main() {
     refusals();
     pinned_content();
     long_append();
-    fitting_strings();
+    full_strings();
     first_blocks_and_overwrite();
     ordinary_first_block_preflight();
     nested_copy_growth();
@@ -1193,6 +1442,11 @@ int main() {
     reserved_writes();
     cached_writes();
     interleaved_growth();
+    first_block_at_the_maximum();
+    insert_into_spare_capacity();
+    filled_to_the_maximum();
+    filled_in_one_scope();
+    free_block_at_the_maximum();
     string_boundary();
     vector_boundary();
     amortized_growth();

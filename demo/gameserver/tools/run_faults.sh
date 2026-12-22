@@ -132,16 +132,19 @@
 #                  over the same commands, p50, p99 and the nodes' RSS;
 #                  writes them to perf.tsv. Old and new
 #                  binaries take turns (tools/perf_ab.sh)
-#   soak           30 minutes (GS_SOAK_SECONDS) of 1,000 bots x 5 cmd/s with
-#                  session resumes all along; from minute 6 to 27 a fault
+#   soak           30 minutes (GS_SOAK_SECONDS) of 1,000 bots
+#                  (GS_SOAK_BOTS) x 5 cmd/s with session resumes all
+#                  along; from minute 6 to 27 a fault
 #                  every 90 to 150 s, the four kinds in a random order
 #                  (GS_SOAK_SEED), then again: a logic node killed, a logic
 #                  node stopped (SIGTERM), each started again, Redis killed
 #                  and started again, or 100 players migrated and
-#                  rebalanced back. Every command answered, the saves equal the
-#                  replicas, and each server's RSS grows less than 5% from
-#                  minute 5 to minute 30 (medians of three samples 10 s
-#                  apart; Redis is reported)
+#                  rebalanced back (GS_SOAK_FAULTS picks from "kill restart
+#                  redis migrate"; with "redis migrate" the node processes
+#                  live through the whole run). Every command answered, the
+#                  saves equal the replicas, and each server's RSS grows less
+#                  than 5% from minute 5 to minute 30 (medians of three
+#                  samples 10 s apart; Redis is reported)
 #
 # The default topology: 1 Redis (AOF, fsync every second, so a Redis
 # restart tests the nodes and not Redis's own losses), 2 logic nodes with 2
@@ -1300,9 +1303,16 @@ sc_perf() {
 # Soak (report-only, run by name): faults at random among steady load, and
 # the servers' RSS from minute 5 to the end.
 sc_soak() {
-    local total=${GS_SOAK_SECONDS:-1800}
+    local total=${GS_SOAK_SECONDS:-1800} bots=${GS_SOAK_BOTS:-1000}
+    local -A kind_of=([kill]=0 [restart]=1 [redis]=2 [migrate]=3)
+    local -a kinds=()
+    local f
+    for f in ${GS_SOAK_FAULTS:-kill restart redis migrate}; do
+        [[ -n ${kind_of[$f]:-} ]] || { log "$SC: unknown fault $f in GS_SOAK_FAULTS"; return 1; }
+        kinds+=("${kind_of[$f]}")
+    done
     start_cluster || return 1
-    start_bots bots 1 --bots 1000 --seconds "$total" --rate 5 --reconnects $((total / 2)) --hostile 0 \
+    start_bots bots 1 --bots "$bots" --seconds "$total" --rate 5 --reconnects $((total / 2)) --hostile 0 \
         --verify 200 --min-completion 0.9 --login-timeout-s 60
     wait_measuring bots || return 1
     local t0
@@ -1342,10 +1352,10 @@ sc_soak() {
     local -a counts=(0 0 0 0) deck=()
     while (( next < last )); do
         while (( $(elapsed) < next )); do sleep 1; done
-        # The four kinds in a random order, then again: every kind comes up.
+        # The kinds in a random order, then again: every kind comes up.
         if (( ${#deck[@]} == 0 )); then
-            deck=(0 1 2 3)
-            for ((i = 3; i > 0; i--)); do
+            deck=("${kinds[@]}")
+            for ((i = ${#deck[@]} - 1; i > 0; i--)); do
                 j=$((RANDOM % (i + 1)))
                 t=${deck[i]}; deck[i]=${deck[j]}; deck[j]=$t
             done

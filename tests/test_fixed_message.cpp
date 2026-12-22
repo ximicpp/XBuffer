@@ -2,9 +2,14 @@
 // and batch round trips (copied and built in place), every rejection a view
 // makes (size, alignment, tag, bool bytes), the batch functions' single
 // branch against the checks made one by one, tag dispatch over one
-// connection, binding the types through the schema handshake, and the same
-// records as elements of an ordinary XBuffer root.
-#include "../contrib/trading/xbuffer_fixed_message.hpp"
+// connection, binding the types through the schema handshake, the same
+// records as elements of an ordinary XBuffer root, and the bytes themselves
+// (the batch header, a pinned tag, one tag for an add-only family).
+#include "../contrib/trading/xbuffer_fixed_message.hpp"   // the path before 2.2.0
+#ifndef XBUFFER_FIXED_MESSAGE_HPP
+#  error "contrib/trading/xbuffer_fixed_message.hpp does not include the library's header"
+#endif
+#include "../xbuffer_fixed_message.hpp"
 #include "../xbuffer_handshake.hpp"
 
 #include <array>
@@ -85,6 +90,22 @@ struct Snapshot {
     std::uint64_t seq;
     XVector<Quote> quotes;
 };
+// An add-only family: version 2 takes a field from version 1's spare bytes.
+namespace v1 {
+struct Order {
+    std::uint64_t id;
+    std::int64_t price;
+    XSpare<8> spare;
+};
+} // namespace v1
+namespace v2 {
+struct Order {
+    std::uint64_t id;
+    std::int64_t price;
+    std::uint32_t qty;
+    XSpare<4> spare;
+};
+} // namespace v2
 } // namespace mkt
 
 XBUFFER_RECORD(mkt::Quote, ts, price, qty, instrument, side, flags, reserved)
@@ -97,12 +118,17 @@ XBUFFER_RECORD_DERIVED(mkt::Named, (), id, name)
 XBUFFER_RECORD_DERIVED(mkt::Sizes, (), id, qty)
 XBUFFER_RECORD(mkt::Padded, a, b)
 XBUFFER_RECORD_DERIVED(mkt::Snapshot, (), seq, quotes)
+XBUFFER_RECORD(mkt::v1::Order, id, price, spare)
+XBUFFER_RECORD(mkt::v2::Order, id, price, qty, spare)
 XBUFFER_REGISTER_SCHEMA_NAME(mkt::Quote, "test.fixed.Quote")
 XBUFFER_REGISTER_SCHEMA_NAME(mkt::QuoteMirror, "test.fixed.QuoteMirror")
 XBUFFER_REGISTER_SCHEMA_NAME(mkt::Ack, "test.fixed.Ack")
 XBUFFER_REGISTER_SCHEMA_NAME(mkt::Book, "test.fixed.Book")
 XBUFFER_REGISTER_SCHEMA_NAME(mkt::Fill, "test.fixed.Fill")
 XBUFFER_REGISTER_SCHEMA_NAME(mkt::Snapshot, "test.fixed.Snapshot")
+XBUFFER_REGISTER_SCHEMA_NAME(mkt::v1::Order, "test.fixed.Order")
+XBUFFER_REGISTER_SCHEMA_NAME(mkt::v2::Order, "test.fixed.Order")
+XBUFFER_SCHEMA_FAMILY(mkt::v2::Order, mkt::v1::Order)
 
 // Which types qualify.
 static_assert(is_fixed_message_v<mkt::Quote> && fixed_message<mkt::Quote>);
@@ -121,6 +147,11 @@ static_assert(fixed_message_tag_v<mkt::Quote> != fixed_message_tag_v<mkt::QuoteM
 static_assert(fixed_message_tag_v<mkt::Quote> != 0 && fixed_message_tag_v<mkt::Ack> != 0);
 static_assert(fixed_message_tag_v<const mkt::Quote> == fixed_message_tag_v<mkt::Quote>);
 static_assert(fixed_batch_bytes<mkt::Quote>(3) == 8 + 3 * sizeof(mkt::Quote));
+// The tag is on the wire: every release and every compiler computes this one.
+static_assert(fixed_message_tag_v<mkt::Quote> == 0x2d7bc7c1u);
+// The versions of an add-only family read each other's batches.
+static_assert(is_fixed_message_v<mkt::v1::Order> && is_fixed_message_v<mkt::v2::Order>);
+static_assert(fixed_message_tag_v<mkt::v1::Order> == fixed_message_tag_v<mkt::v2::Order>);
 
 namespace {
 
@@ -246,10 +277,15 @@ void in_place() {
 // view_fixed_batch and place_fixed_batch decide with one branch and work
 // out a failure's status off the fast path: every status, records span and
 // slot must be what the checks made one by one give, over every start
-// offset in 16 bytes, sizes around each batch's, both tags and counts
-// from 0 to 3 and 2^32 - 1, and (Ack) an invalid bool in the last record.
+// offset in 16 bytes, sizes around each batch's, both tags, counts from 0
+// to 3, 2^32 - 1 and one whose bytes are a one-record batch's modulo 2^32
+// (a 32-bit size_t must not wrap), and (Ack) an invalid bool in the last
+// record.
 // Records start right after the header, an empty batch's empty span too;
 // a failure's span is null.
+template <class T>
+std::uint64_t bytes_of(std::uint32_t count) { return 8 + std::uint64_t(count) * sizeof(T); }
+
 template <class T>
 XFixedMessageStatus one_by_one(std::span<const std::byte> in) {
     if (in.size() < sizeof(XFixedBatchHeader)) return XFixedMessageStatus::wrong_size;
@@ -257,7 +293,7 @@ XFixedMessageStatus one_by_one(std::span<const std::byte> in) {
     XFixedBatchHeader h;
     std::memcpy(&h, in.data(), sizeof h);
     if (h.tag != fixed_message_tag_v<T>) return XFixedMessageStatus::wrong_tag;
-    if (in.size() != fixed_batch_bytes<T>(h.count)) return XFixedMessageStatus::wrong_size;
+    if (in.size() != bytes_of<T>(h.count)) return XFixedMessageStatus::wrong_size;
     for (std::uint32_t i = 0; i < h.count; ++i)
         if (!view_fixed_message<T>(in.subspan(sizeof h + std::size_t(i) * sizeof(T), sizeof(T))))
             return XFixedMessageStatus::invalid_value;
@@ -267,18 +303,22 @@ XFixedMessageStatus one_by_one(std::span<const std::byte> in) {
 template <class T, class Other>
 int one_branch_case() {
     int cases = 0;
-    const std::uint32_t counts[] = {0, 1, 2, 3, 0xFFFFFFFFu};
+    static_assert((std::uint64_t(1) << 32) % sizeof(T) == 0);
+    constexpr auto wraps = std::uint32_t((std::uint64_t(1) << 32) / sizeof(T) + 1);
+    static_assert(std::uint32_t(8 + wraps * std::uint32_t(sizeof(T))) == 8 + sizeof(T));
+    const std::uint32_t counts[] = {0, 1, 2, 3, wraps, 0xFFFFFFFFu};
     for (std::size_t offset = 0; offset < 16; ++offset) {
         for (const std::uint32_t tag : {fixed_message_tag_v<T>, fixed_message_tag_v<Other>}) {
             for (const std::uint32_t count : counts) {
                 for (const bool bad_bool : {false, true}) {
-                    const std::size_t real = fixed_batch_bytes<T>(count == 0xFFFFFFFFu ? 3 : count);
+                    const bool small = count <= 3;
+                    const auto real = std::size_t(bytes_of<T>(small ? count : 3));
                     for (std::size_t size = 0; size <= real + 9 && offset + size <= sizeof g_buf; ++size) {
                         std::memset(g_buf, 0, sizeof g_buf);
                         const XFixedBatchHeader h{count, tag};
                         std::memcpy(g_buf + offset, &h, sizeof h);
                         if constexpr (std::is_same_v<T, mkt::Ack>) {
-                            if (bad_bool && count != 0 && count != 0xFFFFFFFFu)
+                            if (bad_bool && count != 0 && small)
                                 g_buf[offset + 8 + (count - 1) * sizeof(T) + offsetof(mkt::Ack, last)] = std::byte{2};
                         }
                         const auto view = view_fixed_batch<T>(in(offset, size));
@@ -291,12 +331,12 @@ int one_branch_case() {
                         } else {
                             CHECK(view.records.empty() && view.records.data() == nullptr);
                         }
-                        if (count != 0xFFFFFFFFu && !bad_bool && tag == fixed_message_tag_v<T>) {
+                        if (!bad_bool && tag == fixed_message_tag_v<T>) {
                             const auto slot = place_fixed_batch<T>(out(offset, offset + size), count);
-                            const bool fits = size >= fixed_batch_bytes<T>(count) &&
+                            const bool fits = size >= bytes_of<T>(count) &&
                                               reinterpret_cast<std::uintptr_t>(g_buf + offset) % alignof(T) == 0;
                             CHECK(bool(slot) == fits);
-                            CHECK(slot.bytes == (fits ? fixed_batch_bytes<T>(count) : 0));
+                            CHECK(slot.bytes == (fits ? std::size_t(bytes_of<T>(count)) : 0));
                             CHECK(slot.records.size() == (fits ? count : 0));
                             CHECK(static_cast<void*>(slot.records.data()) ==
                                   (fits ? static_cast<void*>(g_buf + offset + 8) : nullptr));
@@ -377,6 +417,25 @@ void inside_root() {
     CHECK(v && std::memcmp(v.records.data(), &l.plain_root().quotes[0], 4 * sizeof(mkt::Quote)) == 0);
 }
 
+// The bytes on the wire: count, tag, then the records as they are; one tag
+// for the versions of a family, which read each other's records in place.
+void wire_bytes() {
+    const std::array<mkt::v2::Order, 2> orders{{{11, -5, 7, {}}, {12, 6, 8, {}}}};
+    const std::size_t n = write_fixed_batch<mkt::v2::Order>(out(), orders);
+    CHECK(n == 8 + 2 * 24);
+    std::uint32_t head[2];
+    std::memcpy(head, g_buf, sizeof head);
+    CHECK(head[0] == 2 && head[1] == fixed_message_tag_v<mkt::v2::Order>);
+    CHECK(std::memcmp(g_buf + 8, orders.data(), sizeof orders) == 0);
+    const auto old = view_fixed_batch<mkt::v1::Order>(in(0, n));
+    CHECK(old && old.records.size() == 2 && old.records[1].id == 12 && old.records[0].price == -5);
+
+    const mkt::v1::Order first{13, 9, {}};
+    CHECK(write_fixed_message<mkt::v1::Order>(out(), first) == 24);
+    const auto current = view_fixed_message<mkt::v2::Order>(in(0, 24));
+    CHECK(current && current->id == 13 && current->qty == 0);   // a field the writer does not have reads 0
+}
+
 } // namespace
 
 int main() {
@@ -388,6 +447,7 @@ int main() {
     tag_dispatch();
     handshake();
     inside_root();
+    wire_bytes();
     if (failures) {
         std::fprintf(stderr, "test_fixed_message: %d failure(s)\n", failures);
         return 1;

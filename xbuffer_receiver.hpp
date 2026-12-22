@@ -87,6 +87,14 @@ namespace detail {
                                     const XUntypedBuffer::MaximumCapacity& cap) {
             return dst.template reload_admit_v<T>(wire, cap);
         }
+        static vstatus prepare(XUntypedBuffer& dst, std::size_t bytes, const XUntypedBuffer::MaximumCapacity& cap,
+                               std::span<std::byte>& out) {
+            return dst.prepare_v(bytes, cap, out);
+        }
+        template <typename T, bool Admit, bool Raise>
+        static vstatus commit(XUntypedBuffer& dst, std::size_t bytes, const XUntypedBuffer::MaximumCapacity& cap) {
+            return dst.template commit_v<T, Admit, Raise>(bytes, cap);
+        }
         template <typename T>
         static vstatus load_admit(XUntypedBuffer& dst, std::span<const std::byte> wire, XUntypedBuffer::MaximumCapacity cap) {
             return dst.template load_admit_v<T>(wire, cap);
@@ -105,7 +113,7 @@ namespace detail {
         // the content still fits it (a buffer without storage has none).
         static void restore_maximum(XUntypedBuffer& dst, std::size_t own) noexcept {
             if (own != 0 && static_cast<XBufferCore&>(dst).data() != nullptr && dst.maximum_capacity() > own)
-                (void)dst.maximum_to(own, true);
+                (void)dst.maximum_to(own);
         }
         static bool raise_cap(std::size_t needed, XUntypedBuffer::MaximumCapacity& cap) noexcept {
             if (needed == 0 || needed > XBufferCore::MAX_PAYLOAD || needed <= cap.value) return false;
@@ -113,13 +121,6 @@ namespace detail {
                 cap.value > XBufferCore::MAX_PAYLOAD / 2 ? std::size_t(XBufferCore::MAX_PAYLOAD) : cap.value * 2;
             cap.value = needed > doubled ? needed : doubled;
             return true;
-        }
-        // The used size a wire's header claims (0: no readable header).
-        static std::size_t wire_used(std::span<const std::byte> wire) {
-            XWireHeader header{};
-            const XStatus status =
-                try_v([&] { return read_wire_header(wire.data(), wire.size_bytes(), "XReceiver", header); });
-            return status ? static_cast<std::size_t>(header.used_bytes) : 0u;
         }
     };
 
@@ -319,6 +320,49 @@ public:
     template <XCheck C = default_mutable_check<L>, typename T>
     [[nodiscard]] XStatus reload(XBuffer<T>& dst, const std::string& wire) {
         return reload<T, C>(dst.raw(), detail::as_wire(wire));
+    }
+
+    /// Receive in place, a reload() without its copy: prepare() gives `bytes`
+    /// bytes of dst's own storage (aligned to 8) to write the wire into, in as
+    /// many parts as it arrives; commit() checks what is there and makes it
+    /// dst's content.
+    ///
+    ///     auto room = rx.prepare(dst, size);     // size from your framing
+    ///     // write the wire to room->data(): recv(), a ring, an async read
+    ///     if (!rx.commit(dst, size)) ...         // the reload() result
+    ///
+    /// prepare() drops the old content and clears nothing: until commit()
+    /// dst has no root, and references and proxies into it are invalid. A dst
+    /// without storage gets this receiver's capacity, as in reload(). To drop
+    /// a receive that will not finish, do nothing: prepare() or reload() into
+    /// dst again, or reset() it. Errors: capacity_exceeded or out_of_storage
+    /// (dst is empty, as after a failed reload), borrowed inside an edit(),
+    /// read() or build() of dst (dst is unchanged). `C`: the check commit()
+    /// will run. Where reload<C>() raises a maximum the sender outgrew, so do
+    /// both calls; what prepare() raised stays raised.
+    template <XCheck C = default_mutable_check<L>, typename T>
+    [[nodiscard]] XResult<std::span<std::byte>> prepare(XBuffer<T>& dst, std::size_t bytes) {
+        check_mutable<C>();
+        XResult<std::span<std::byte>> room = prepare_with(dst.raw(), bytes, cap_);
+        if constexpr (raises<C>) {
+            if (!room) [[unlikely]] prepare_raised(dst.raw(), bytes, room);
+        }
+        return room;
+    }
+
+    /// The first `bytes` bytes written since prepare(dst, n), n >= bytes, are
+    /// the wire: the checks, codes and result of reload<C>(dst, wire). They
+    /// are checked where they lie, so every write to them (an async read, a
+    /// DMA) must have ended before this call. A dense wire is not copied; one
+    /// with an extent table, or malformed, is copied once and reloaded.
+    /// invalid_state without such a prepare(), dst unchanged.
+    template <XCheck C = default_mutable_check<L>, typename T>
+    [[nodiscard]] XStatus commit(XBuffer<T>& dst, std::size_t bytes) {
+        check_mutable<C>();
+        constexpr bool admit = C == XCheck::admit && !detail::force_full_check;
+        return detail::try_v([&] {
+            return detail::ReceiverAccess::commit<T, admit, raises<C>>(dst.raw(), bytes, cap_);
+        });
     }
 
     /// A new buffer holding `wire` (at most maximum_capacity()), with the
@@ -530,15 +574,27 @@ private:
         if (result.error().code != XErrc::capacity_exceeded) return;
         MaximumCapacity cap = cap_;
         const std::size_t own = dst.maximum_capacity();
-        if (!detail::ReceiverAccess::raise_for(dst, detail::ReceiverAccess::wire_used(wire), cap)) return;
+        if (!detail::ReceiverAccess::raise_for(dst, detail::wire_used(wire), cap)) return;
         result = reload_with<T, C>(dst, wire, cap);
+        if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
+    }
+    XResult<std::span<std::byte>> prepare_with(XUntypedBuffer& dst, std::size_t bytes, const MaximumCapacity& cap) {
+        std::span<std::byte> room;
+        return detail::try_v_into(room, [&] { return detail::ReceiverAccess::prepare(dst, bytes, cap, room); });
+    }
+    XBUFFER_DETAIL_COLD void prepare_raised(XUntypedBuffer& dst, std::size_t bytes, XResult<std::span<std::byte>>& result) {
+        if (result.error().code != XErrc::capacity_exceeded) return;
+        MaximumCapacity cap = cap_;
+        const std::size_t own = dst.maximum_capacity();
+        if (!detail::ReceiverAccess::raise_for(dst, bytes, cap)) return;
+        result = prepare_with(dst, bytes, cap);
         if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
     }
     template <typename T, XCheck C>
     XBUFFER_DETAIL_COLD void load_raised(std::span<const std::byte> wire, XResult<XUntypedBuffer>& result) {
         if (result.error().code != XErrc::capacity_exceeded) return;
         MaximumCapacity cap = cap_;
-        if (!detail::ReceiverAccess::raise_cap(detail::ReceiverAccess::wire_used(wire), cap)) return;
+        if (!detail::ReceiverAccess::raise_cap(detail::wire_used(wire), cap)) return;
         result = load_with<T, C>(wire, cap);
     }
     // (The delta comes back from the cursor, which a refusal for the

@@ -9,8 +9,8 @@ See [growth across the slot boundary](VM_GROWTH.md) for larger buffers, mixed
 note lengths and writes after in-place reload. That study uses a separate
 translation unit to keep these original timings comparable.
 
-[Writing near a hard limit](FIT.md) covers optional string writes, interleaved
-growth, capacity utilization and the cost of rebuilding the live image.
+[Writing up to the maximum](LIMIT.md) covers growth when the doubled block no
+longer fits: the rule, the space used and the number of relayouts.
 
 [G12 code placement](G12.md) compares the default slot and fixed-base
 write loops across layouts and investigates a concurrent Windows reservation failure.

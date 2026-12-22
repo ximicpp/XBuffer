@@ -404,8 +404,8 @@ public:
     // Fresh dense load directly into a slot of class `cls` on an empty owner:
     // combines take_slot + assign_bytes + owner publication without a temporary
     // VirtualMemoryStorage or move. Checks both Reserve and Prepare injection.
-    XBUFFER_DETAIL_INLINE bool take_slot_copy(std::size_t cls, std::size_t maximum_capacity, bool movable,
-                                              const char* bytes, std::size_t length, void* host_owner) noexcept {
+    XBUFFER_DETAIL_INLINE bool take_slot_copy(std::size_t cls, std::size_t maximum_capacity, const char* bytes,
+                                              std::size_t length, void* host_owner) noexcept {
         if (consume_vm_failure(VmOperation::Reserve)) XBUFFER_DETAIL_UNLIKELY return false;
         SlotHeader* slot = SlotSlab::acquire(cls);
         if (!slot) XBUFFER_DETAIL_UNLIKELY return false;
@@ -423,7 +423,7 @@ public:
         zero_from_ = slot->dirty_end < length ? length : slot->dirty_end;
         page_size_ = reservation_granularity_ = SlotSlab::page_size();
         slot_class_ = static_cast<std::uint8_t>(cls);
-        placement_ = movable ? Placement::Movable : Placement::Fixed;
+        placement_ = Placement::Movable;
         slot->owner = host_owner;
         std::memcpy(payload, bytes, length);
         return true;
@@ -581,6 +581,21 @@ public:
         return vok();
     }
 
+    // A receive its caller writes in place (XBufferCore::open_overwrite):
+    // while the bytes arrive the logical length is 0, so nothing reads them,
+    // and zero_from_ covers them, so growth clears them. open_in_place: for a
+    // length the accessible prefix already holds (holds_in_place); the
+    // storage itself is not touched. False: an injected Prepare failure,
+    // nothing changed. set_length: the logical length alone, at most what was
+    // opened (0 takes the bytes back).
+    bool open_in_place(std::size_t length) noexcept {
+        if (consume_vm_failure(VmOperation::Prepare)) return false;
+        logical_bytes_ = 0;
+        if (zero_from_ < length) zero_from_ = length;
+        return true;
+    }
+    void set_length(std::size_t length) noexcept { logical_bytes_ = length; }
+
     XBUFFER_DETAIL_INLINE ~VirtualMemoryStorage() {
         if (is_slot()) XBUFFER_DETAIL_LIKELY {
             auto* slot = SlotHeader::from_payload(base_);
@@ -646,7 +661,7 @@ public:
     bool movable() const noexcept { return placement_ == Placement::Movable; }
     // A VM reservation asked for by name (XStorage::Pinned): plain
     // references are kept into it, so its content is not relayouted
-    // implicitly either (XBufferCore::relayout_for_room).
+    // implicitly either (XBufferCore::relayout_for_growth).
     bool pinned() const noexcept { return placement_ == Placement::Pinned; }
     void pin() noexcept { placement_ = Placement::Pinned; }
     void unpin() noexcept {

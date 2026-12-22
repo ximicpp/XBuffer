@@ -131,8 +131,7 @@ extension: they build with `XBUFFER_PORTABLE=1` and `contrib/portable/xbuffer_po
   does a translation unit that uses delta sync, shared deltas or the publisher without the contrib
   header included first. An image sent in host order by mistake (without the conversion) is refused
   by the receiver's magic check (`bad_magic`), never read as data.
-- **No fixed-size messages there.** `contrib/trading` fixed messages ([FIXED_MESSAGE.md](FIXED_MESSAGE.md))
-  are a record's host-order bytes with nothing to convert them by, so they fail to compile on a
+- **No fixed-size messages there.** Fixed-size messages ([FIXED_MESSAGE.md](FIXED_MESSAGE.md)) are a record's host-order bytes with nothing to convert them by, so they fail to compile on a
   big-endian host; it sends those records in an XBuffer image.
 
 The `s390x-c++20` column of `tools/local_validate.sh` (qemu-s390x, daily and release tiers) checks
@@ -306,7 +305,7 @@ shows in a process's virtual size and does not count toward resident memory or t
 | --- | --- | --- |
 | Server receiving client data | Default `maximum_capacity` of **1 MiB**; check the length before reading a wire and drop it if larger | Client uplink messages are mostly KB-sized; adjust upward to 2x the largest valid business message |
 | Server to server | Set the limit to the largest valid size of that kind of state (one state block can reach hundreds of MB) | Data between servers counts as authenticated, but abnormal data must still not bring down the process |
-| Client receiving or building | Set `maximum_capacity` to what the client needs instead of the 64 MiB default; keep small and many buffers on slots (`<= SLOT_MAX`), and use `relocating(max)` or `XBufferPool` for large long-lived ones. On iOS, Apple's Extended Virtual Addressing capability adds address space; it has not been run on a device by this project yet | Without the entitlement, an iPhone limits one process to ~3.4 GiB of virtual address space, shared with the rest of the app (~50 64 MiB VM buffers if nothing else used any) |
+| Client receiving or building | Set `maximum_capacity` to what the client needs instead of the 64 MiB default; small buffers sit in slots of their content whatever the limit, and use `relocating(max)` or `XBufferPool` for large long-lived ones. On iOS, Apple's Extended Virtual Addressing capability adds address space; it has not been run on a device by this project yet | Without the entitlement, an iPhone limits one process to ~3.4 GiB of virtual address space, shared with the rest of the app (~50 64 MiB VM buffers if nothing else used any) |
 
 On an iPhone 15 Pro Max (iOS 26.6.2) **without** Extended Virtual Addressing, one process can
 reserve about 3.4 GiB of address space (~50 buffers of the default 64 MiB VM reservation), and the

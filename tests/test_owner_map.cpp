@@ -110,7 +110,8 @@ void slot_payloads() {
     if constexpr (!xo::detail::SlotGeometry::enabled) return;
     auto movable = xo::XUntypedBuffer::create<OwnerRoot>(4096,
         xo::XUntypedBuffer::maximum_capacity(8u << 20).with_growth(xo::XGrowPolicy::Explicit));
-    auto pinned = xo::XUntypedBuffer::create<OwnerRoot>(4096, xo::XUntypedBuffer::maximum_capacity(1u << 15));
+    auto pinned = xo::XUntypedBuffer::create<OwnerRoot>(4096,
+        xo::XUntypedBuffer::maximum_capacity(1u << 15).with_growth(xo::XGrowPolicy::Automatic));
     need(movable.storage_kind() == xo::XStorageKind::MovableSlot &&
          pinned.storage_kind() == xo::XStorageKind::PinnedSlot, "slot fixtures have the wrong kind");
     for (auto* b : {&movable, &pinned}) {
