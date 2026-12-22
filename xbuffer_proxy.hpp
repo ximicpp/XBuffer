@@ -335,8 +335,12 @@ namespace proxy_detail {
         KeyPath copy() const noexcept { return {parent.copy(), key, hint, sub}; }
     };
 
-    template <class S> inline constexpr bool is_span_v = false;
-    template <class E, std::size_t N> inline constexpr bool is_span_v<std::span<E, N>> = true;
+    // Arguments that name characters or elements stored elsewhere.
+    template <class V> inline constexpr bool is_view_v = false;
+    template <> inline constexpr bool is_view_v<std::string_view> = true;
+    template <> inline constexpr bool is_view_v<const char*> = true;
+    template <> inline constexpr bool is_view_v<char*> = true;
+    template <class E, std::size_t N> inline constexpr bool is_view_v<std::span<E, N>> = true;
 
     // The most elements a container of E can hold (XVectorCore::max_size).
     template <class E>
@@ -377,18 +381,24 @@ namespace proxy_detail {
             std::uintptr_t from;
             std::size_t size;
             char* to;
-            template <class X>
-            X* place(X* p) const noexcept {
+            char* place(const void* p) const noexcept {
                 const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(p) - from;
-                return at < size ? reinterpret_cast<X*>(to + at) : p;
+                return at < size ? to + at : const_cast<char*>(static_cast<const char*>(p));
             }
-            template <class U>
-            decltype(auto) operator()(U&& u) const noexcept {
+            // A view: one of the same characters or elements.
+            template <class U> requires is_view_v<std::remove_cvref_t<U>>
+            std::remove_cvref_t<U> operator()(U&& u) const noexcept {
                 using V = std::remove_cvref_t<U>;
-                if constexpr (std::is_same_v<V, std::string_view>) return std::string_view(place(u.data()), u.size());
-                else if constexpr (is_span_v<V>) return V(place(u.data()), u.size());
-                else if constexpr (std::is_same_v<V, const char*> || std::is_same_v<V, char*>) return place(+u);
-                else return static_cast<U&&>(*place(std::addressof(u)));
+                if constexpr (std::is_pointer_v<V>) return static_cast<V>(place(u));
+                else if constexpr (std::is_same_v<V, std::string_view>) return V(place(u.data()), u.size());
+                else return V(reinterpret_cast<typename V::pointer>(place(u.data())), u.size());
+            }
+            // Anything else: the object itself. (The return type is written
+            // out: MSVC deduces an array for a string literal.)
+            template <class U> requires (!is_view_v<std::remove_cvref_t<U>>)
+            U&& operator()(U&& u) const noexcept {
+                return static_cast<U&&>(
+                    *reinterpret_cast<std::remove_reference_t<U>*>(place(std::addressof(u))));
             }
         };
         At at(char* now) const noexcept { return {base, size, now}; }
