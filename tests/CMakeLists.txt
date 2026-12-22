@@ -258,6 +258,7 @@ set(REFLECTION_TESTS
     test_proxy_limit
     test_error_message
     test_compact_limit
+    test_proxy_first_write
     test_storage_by_content
     test_ordinary_records
     test_schema_describe
@@ -738,6 +739,7 @@ set(NO_EXCEPTIONS_TESTS
     test_proxy_limit
     test_error_message
     test_compact_limit
+    test_proxy_first_write
     test_storage_by_content
     test_engine_macros
     test_xoptional
