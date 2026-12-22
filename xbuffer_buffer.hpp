@@ -566,26 +566,26 @@ namespace xbuffer {
         template<typename T>
         XBUFFER_DETAIL_NOINLINE XStatus tx_enter(detail::TxLog*& log, XRef<T>& root) {
             if (!this->ok()) [[unlikely]]
-                return XError{this->error(), "transact(): the buffer has a recorded failure (see clear_error())"};
+                return detail::failure(this->error(), "transact(): the buffer has a recorded failure (see clear_error())");
             if (this->tx_log()) {
                 this->record_error(XErrc::invalid_state);
-                return XError{XErrc::invalid_state, "transact(): a transaction is open on this buffer (it rolls back)"};
+                return detail::failure(XErrc::invalid_state, "transact(): a transaction is open on this buffer (it rolls back)");
             }
             if (this->pinned())
-                return XError{XErrc::borrowed, "transact(): a pin scope (edit, read, build) is open"};
+                return detail::failure(XErrc::borrowed, "transact(): a pin scope (edit, read, build) is open");
             if (this->follows_delta())
-                return XError{XErrc::invalid_state, "transact(): a replica follows deltas; write on the sender"};
+                return detail::failure(XErrc::invalid_state, "transact(): a replica follows deltas; write on the sender");
             root.rebind(ref<T>());
-            if (!root) return XError{XErrc::no_root, "transact(): no verified root object of type T"};
+            if (!root) return detail::failure(XErrc::no_root, "transact(): no verified root object of type T");
             log = detail::tx_thread_log();
             if (!log || log->owner) {
                 log = new (std::nothrow) detail::TxLog;
-                if (!log) return XError{XErrc::host_allocation_failed, "transact(): no memory for the undo log"};
+                if (!log) return detail::failure(XErrc::host_allocation_failed, "transact(): no memory for the undo log");
                 log->heap = true;
             }
             if (this->tx_begin(*log) != XErrc::ok) {
                 tx_free(log);
-                return XError{XErrc::host_allocation_failed, "transact(): no memory for the undo log"};
+                return detail::failure(XErrc::host_allocation_failed, "transact(): no memory for the undo log");
             }
             return {};
         }
@@ -594,20 +594,20 @@ namespace xbuffer {
             XBUFFER_DETAIL_SCOPE_END(*this, "a transact()");
             if (this->tx_log() != &log) {
                 tx_free(&log);
-                return XError{XErrc::invalid_state,
-                              "transact(): the content was replaced or moved inside f; its writes stay"};
+                return detail::failure(XErrc::invalid_state,
+                                       "transact(): the content was replaced or moved inside f; its writes stay");
             }
             if (const XErrc failed = this->error(); failed != XErrc::ok) [[unlikely]] {
-                std::string message = std::string("transact(): an operation inside f failed; rolled back: ") +
-                    this->error_message();
+                XError result = detail::failure(failed, "transact(): an operation inside f failed; rolled back: ",
+                                                this->error_message());
                 this->tx_rollback();
                 tx_free(&log);
-                return XError{failed, std::move(message)};
+                return result;
             }
             if (!keep) {
                 this->tx_rollback();
                 tx_free(&log);
-                return XError{XErrc::aborted, "transact(): f returned false; rolled back"};
+                return detail::failure(XErrc::aborted, "transact(): f returned false; rolled back");
             }
             this->tx_commit();
             tx_free(&log);
@@ -994,7 +994,7 @@ namespace xbuffer {
         template <typename T>
         [[nodiscard]] XResult<XBorrowedWire> try_borrow_wire(std::string& scratch, XSaveOptions options = {}) {
             if (auto wire = borrow_wire<T>(options)) [[likely]] return XResult<XBorrowedWire>(std::move(*wire));
-            if (XStatus saved = try_save_verified_into<T>(scratch, options); !saved) [[unlikely]] return saved.error();
+            if (XStatus saved = try_save_verified_into<T>(scratch, options); !saved) [[unlikely]] return std::move(saved).error();
             return XResult<XBorrowedWire>(XBorrowedWire(*this, scratch.data(), scratch.size()));
         }
 
@@ -2403,13 +2403,13 @@ namespace xbuffer {
         /// Non-throwing buffer creation (safe in -fno-exceptions builds).
         static XResult<XBuffer> try_create(std::size_t reserve_bytes = 4096) {
             auto created = XUntypedBuffer::try_create<T>(reserve_bytes);
-            if (!created) return created.error();
+            if (!created) return std::move(created).error();
             return XResult<XBuffer>(XBuffer(std::move(*created)));
         }
 
         static XResult<XBuffer> try_create(std::size_t initial_bytes, MaximumCapacity cap) {
             auto created = XUntypedBuffer::try_create<T>(initial_bytes, cap);
-            if (!created) return created.error();
+            if (!created) return std::move(created).error();
             return XResult<XBuffer>(XBuffer(std::move(*created)));
         }
 
@@ -2594,7 +2594,7 @@ namespace xbuffer {
         void clone_into(XBuffer& dst) const { XUntypedBuffer::clone_into(dst); }
         XResult<XBuffer> try_clone() const {
             auto cloned = XUntypedBuffer::try_clone();
-            if (!cloned) return cloned.error();
+            if (!cloned) return std::move(cloned).error();
             return XResult<XBuffer>(XBuffer(std::move(*cloned)));
         }
         XStatus try_clone_into(XBuffer& dst) const { return XUntypedBuffer::try_clone_into(dst); }

@@ -8,8 +8,10 @@
 // larger than 1 MiB. The trust tier admit of a trusted link raises the
 // maximum and applies such a delta (XReceiver): nothing on the heap is sized
 // for it either, and when it fails (no address space for the payload) the
-// replica, the cursor and the maximum are as they were. Not in
-// NO_EXCEPTIONS_TESTS: the hook on operator new throws.
+// replica, the cursor and the maximum are as they were.
+// An apply whose n-th allocation fails, for every n: it goes through with a
+// longer check or is refused with the replica as it was, and never ends the
+// program. Not in NO_EXCEPTIONS_TESTS: the hook on operator new throws.
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -26,8 +28,10 @@ namespace xo = xbuffer;
 namespace host {
 bool track = false;
 std::size_t largest = 0;
+int fail_at = 0;  // the allocation to refuse, counted down (0: none)
 }
 void* operator new(std::size_t n) {
+    if (host::fail_at > 0 && --host::fail_at == 0) throw std::bad_alloc();
     if (host::track && n > host::largest) host::largest = n;
     if (void* p = std::malloc(n ? n : 1)) return p;
     throw std::bad_alloc();
@@ -212,6 +216,59 @@ void run(const char* name, xo::XStatus (*apply)(Buffer&, const std::string&, xo:
         (void)src.save_delta_into(key, base);
     }
 }
+
+// The full check of the changed parts keeps a map of the containers. The
+// delta gives `longer` items a name that no longer fits inline (a new block)
+// and adds `added` items that own blocks, so the map grows before the delta is
+// accepted and after.
+struct Outcomes {
+    int refused = 0, whole = 0, in_place = 0;
+};
+void failed_allocations(int items, int longer, int added, Outcomes& seen) {
+    const std::string which = std::to_string(items) + " items, " + std::to_string(longer) + " longer, " +
+                              std::to_string(added) + " added, allocation ";
+    auto src = Buffer::create(4096, xo::XUntypedBuffer::maximum_capacity(kReplicaCap));
+    auto& all = src.plain_root().items;
+    all.reserve(std::uint32_t(items + added));
+    for (int i = 0; i < items; ++i) all.emplace_back().name = "short";
+    xo::XDeltaBaseline base(xo::XDeltaRecord::copy);
+    std::string key, d;
+    (void)src.save_delta_into(key, base);
+    for (int i = 0; i < longer; ++i) all[std::uint32_t(i)].name = "a name that no longer fits inline";
+    fill(src.plain_root(), added);
+    (void)src.save_delta_into(d, base);
+    const std::string want = src.save_compact();
+    const auto bytes_of = [](Buffer& b) {
+        return std::string(reinterpret_cast<const char*>(b.raw().get_buffer().data()), b.raw().get_buffer().size());
+    };
+    for (int n = 1;; ++n) {
+        const std::string where = which + std::to_string(n) + " refused";
+        Buffer rep{xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kReplicaCap))};
+        xo::XDeltaCursor cur;
+        cur.release_scratch();  // (the thread's too: each round allocates the same)
+        need(bool(full(rep, key, cur)), where + ": key delta");
+        const std::string before = bytes_of(rep);
+        host::fail_at = n;
+        const xo::XStatus r = full(rep, d, cur);
+        const bool all_served = host::fail_at > 0;
+        host::fail_at = 0;
+        const auto check = cur.last_check();
+        if (r) {
+            need(rep.save_compact() == want, where + ": accepted, and the replica differs");
+        } else {
+            need(r.code() == xo::XErrc::host_allocation_failed, where + ": " + r.error().message);
+            need(bytes_of(rep) == before, where + ": the replica changed");
+            if (cur.empty()) need(bool(full(rep, key, cur)), where + ": the key delta again");
+            need(bool(full(rep, d, cur)) && rep.save_compact() == want, where + ": the delta again");
+        }
+        if (all_served) {
+            need(bool(r), which + "none refused: the delta");
+            seen.in_place += check == xo::XDeltaCheck::in_place;
+            return;
+        }
+        ++(r ? seen.whole : seen.refused);
+    }
+}
 } // namespace
 
 int main() {
@@ -219,6 +276,14 @@ int main() {
     run("admit", &admit, false);
     run("full runs", &full, true);
     run("admit runs", &admit, true);
+    Outcomes seen;
+    int rounds = 0;
+    for (int items = 1; items <= 24; ++items)
+        for (const int added : {0, 1, 5}) {
+            failed_allocations(items, (items + 1) / 2, added, seen);
+            ++rounds;
+        }
+    need(seen.in_place == rounds && seen.whole > 0 && seen.refused > 0, "refused allocations: a kind of outcome is missing");
     if (failures) return 1;
     std::cout << "test_delta_capacity: all checks passed\n";
     return 0;
