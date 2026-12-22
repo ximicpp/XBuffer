@@ -250,6 +250,7 @@ set(REFLECTION_TESTS
     test_received_mutation
     test_received_fuzz
     test_write_arguments
+    test_hash_map
     test_proxy_fuzz
     test_proxy_touch
     test_transact
@@ -722,6 +723,7 @@ set(NO_EXCEPTIONS_TESTS
     test_received_mutation
     test_received_fuzz
     test_write_arguments
+    test_hash_map
     test_proxy_fuzz
     test_proxy_touch
     test_transact

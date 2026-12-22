@@ -59,7 +59,8 @@ Args random_args(Rng& rng, Donor& donor) {
 Op random_op(Rng& rng, std::size_t bytes) {
     if (bytes > 24000 && rng.below(3) != 0) {
         static constexpr Op smaller[] = {Op::rows_shrink, Op::rows_erase,   Op::items_erase,    Op::names_erase,
-                                         Op::lines_erase, Op::title_assign, Op::numbers_shrink, Op::rows_field_assign};
+                                         Op::lines_erase, Op::title_assign, Op::numbers_shrink, Op::rows_field_assign,
+                                         Op::table_erase, Op::labels_erase};
         return smaller[rng.below(static_cast<std::uint32_t>(std::size(smaller)))];
     }
     return static_cast<Op>(rng.below(op_count));
