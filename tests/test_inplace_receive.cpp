@@ -307,18 +307,12 @@ void broken() {
                      what + ": the buffer is not as a failed reload leaves it");
             }
         }
+        // A trusted link reserves the size the header names, broken here to as
+        // much as 2 GiB, at a multiple of the next power of two. A 32-bit
+        // host's addresses do not hold two of the largest: left out there.
+        if (sizeof(void*) == 4 && xo::detail::wire_used(std::as_bytes(std::span(h))) > (std::size_t(256) << 20)) continue;
         const auto c = receive<xo::default_mutable_check<XLink::server_peer>>(rx, admit.in_place, h, h.size() + extra);
         const auto d = rx.reload(admit.reloaded, h);
-        // A trusted link reserves the size the header names, broken here to as
-        // much as 2 GiB: a 32-bit host may have addresses for one buffer only.
-        const auto no_addresses = [](const auto& status) {
-            return sizeof(void*) == 4 && !status && status.error().code == XErrc::out_of_storage;
-        };
-        if (no_addresses(c) != no_addresses(d)) {
-            need(admit.in_place.has_root() == bool(c) && admit.reloaded.has_root() == bool(d),
-                 what + ": admit, a buffer without addresses is not empty");
-            continue;
-        }
         need(bool(c) == bool(d), what + ": admit, another verdict than reload's");
         if (c) continue;
         need(c.error().code == d.error().code, what + ": admit, another code than reload's");
