@@ -9273,7 +9273,9 @@ namespace xbuffer {
         XBUFFER_DETAIL_COLD detail::vstatus create_receiver_storage(size_type size, const MaximumCapacity& cap) {
             if (size > cap.value) XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, detail::arena_failure_message);
             packed_.growth_policy = cap.growth;
-            return init_fresh_body(std::max(size, min_payload_size()), cap.value, cap.pool, cap.storage, cap.reserve);
+            XBUFFER_VTRY(init_fresh_body(std::max(size, min_payload_size()), cap.value, cap.pool, cap.storage, cap.reserve));
+            move_ctl();  // a proxy made while there was no storage made the block
+            return detail::vok();
         }
         // The same buffer after the reload or delta failed: without storage
         // again, with the growth policy it had before (`own`).
@@ -9289,7 +9291,9 @@ namespace xbuffer {
             if (size > DEFAULT_MAXIMUM_CAPACITY)
                 XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, detail::arena_failure_message);
             const auto initial = std::max(size, min_payload_size());
-            return init_fresh(initial, DEFAULT_MAXIMUM_CAPACITY);
+            XBUFFER_VTRY(init_fresh(initial, DEFAULT_MAXIMUM_CAPACITY));
+            move_ctl();  // as create_receiver_storage
+            return detail::vok();
         }
 
         size_type used_end_clamped() const noexcept {
@@ -19031,8 +19035,10 @@ namespace proxy_detail {
             XBUFFER_DETAIL_ASSUME(base != nullptr);
             return base;
         }
+        // (Signed: a rootless version is below every birth.)
         static bool live_at(const detail::XCtl* ctl, std::uint64_t version) noexcept {
-            return !(ctl->version & 1u) && version - ctl->birth < rootless && ctl->base;
+            return !(ctl->version & 1u) && ctl->base &&
+                   static_cast<std::int64_t>(version) >= static_cast<std::int64_t>(ctl->birth);
         }
         bool live() const noexcept { return live_at(ctl, version); }
         // Records a failure in the buffer (the first one stays), with its
@@ -19041,10 +19047,11 @@ namespace proxy_detail {
         // dropped write is not silent), nothing when the buffer is gone.
         static XBUFFER_DETAIL_NOINLINE void fail_at(detail::XCtl* ctl, std::uint64_t version, XErrc code,
                                                     const char* text = nullptr) noexcept {
-            if ((ctl->version & 1u) || (version & ~rootless) < ctl->acquired) return;
-            if (version & rootless) code = XErrc::no_root, text = nullptr;
-            else if (!ctl->base) return;
-            else if (version < ctl->birth) code = XErrc::stale, text = nullptr;
+            const std::uint64_t seen = version & ~rootless;
+            if ((ctl->version & 1u) || seen < ctl->acquired) return;
+            if (seen == version && !ctl->base) return;
+            if (seen < ctl->birth) code = XErrc::stale, text = nullptr;
+            else if (seen != version) code = XErrc::no_root, text = nullptr;
             XBufferCore::record_in(*ctl, code, text);
         }
         // A write through a proxy that names nothing.

@@ -6,10 +6,12 @@
 // root. test_proxy_touch and test_transact run the same operations at random on
 // every storage, against deltas and rollbacks.
 #include "xbuffer.hpp"
+#include "xbuffer_receiver.hpp"
 
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -519,6 +521,56 @@ void no_root() {
     recorded(empty, xo::XErrc::no_root, "another root type");
     whole(empty, "no root");
 }
+
+// A buffer without storage gets its content from each entry that gives it
+// some, after a proxy of it was read and a write through it recorded no_root.
+void content_after_a_proxy() {
+    Buffer src = Buffer::create();
+    src.root().counter() = 7;
+    fill(src.root().hero(), 3);
+    xo::XReceiver<xo::XLink::server_peer> peer(xo::maximum_capacity(1u << 20));
+    xo::XReceiver<xo::XLink::from_client> uplink(xo::maximum_capacity(1u << 20));
+    const std::string wire = *src.try_save_verified();
+    const auto in_place = [&](auto& rx, Buffer& b) -> xo::XStatus {
+        const auto room = rx.prepare(b, wire.size());
+        if (!room) return room.error();
+        std::memcpy(room->data(), wire.data(), wire.size());
+        return rx.commit(b, wire.size());
+    };
+    const std::pair<const char*, std::function<bool(Buffer&)>> entries[] = {
+        {"reload, server peer", [&](Buffer& b) { return bool(peer.reload(b, wire)); }},
+        {"reload, client", [&](Buffer& b) { return bool(uplink.reload(b, wire)); }},
+        {"commit, server peer", [&](Buffer& b) { return bool(in_place(peer, b)); }},
+        {"commit, client", [&](Buffer& b) { return bool(in_place(uplink, b)); }},
+        {"a key delta", [&](Buffer& b) {
+             xo::XDeltaCursor cursor;
+             xo::XDeltaBaseline base;
+             std::string key;
+             return src.try_save_delta_into(key, base) && peer.apply_delta(b, key, cursor);
+         }},
+        {"clone_into", [&](Buffer& b) { return bool(src.try_clone_into(b)); }},
+    };
+    for (const auto& [name, give] : entries) {
+        const std::string what = std::string(name) + " after a proxy";
+        for (const bool wrote : {false, true}) {
+            Buffer b;
+            auto early = b.root();
+            check(early.counter() == 0, what + ": a read of nothing");
+            if (wrote) early.counter() = 1;
+            check(give(b), what + ": refused");
+            ok(b, what);
+            check(b.root().counter() == 7 && b.root().hero().items().size() == src.root().hero().items().size(),
+                  what + ": the content");
+            check(!early.valid(), what + ": the early proxy names something");
+            early.counter() = 2;
+            recorded(b, xo::XErrc::stale, what + ": a write through the early proxy");
+            b.root().counter() += 1;
+            b.root().hero().items().emplace_back().name() = std::string(200, 'n');
+            check(b.root().counter() == 8, what + ": a write");
+            whole(b, what);
+        }
+    }
+}
 } // namespace
 
 int main() {
@@ -533,6 +585,7 @@ int main() {
     missing_keys();
     alternatives();
     no_root();
+    content_after_a_proxy();
     std::cout << "test_proxy_copy passed\n";
     return 0;
 }

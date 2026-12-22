@@ -124,8 +124,10 @@ namespace proxy_detail {
             XBUFFER_DETAIL_ASSUME(base != nullptr);
             return base;
         }
+        // (Signed: a rootless version is below every birth.)
         static bool live_at(const detail::XCtl* ctl, std::uint64_t version) noexcept {
-            return !(ctl->version & 1u) && version - ctl->birth < rootless && ctl->base;
+            return !(ctl->version & 1u) && ctl->base &&
+                   static_cast<std::int64_t>(version) >= static_cast<std::int64_t>(ctl->birth);
         }
         bool live() const noexcept { return live_at(ctl, version); }
         // Records a failure in the buffer (the first one stays), with its
@@ -134,10 +136,11 @@ namespace proxy_detail {
         // dropped write is not silent), nothing when the buffer is gone.
         static XBUFFER_DETAIL_NOINLINE void fail_at(detail::XCtl* ctl, std::uint64_t version, XErrc code,
                                                     const char* text = nullptr) noexcept {
-            if ((ctl->version & 1u) || (version & ~rootless) < ctl->acquired) return;
-            if (version & rootless) code = XErrc::no_root, text = nullptr;
-            else if (!ctl->base) return;
-            else if (version < ctl->birth) code = XErrc::stale, text = nullptr;
+            const std::uint64_t seen = version & ~rootless;
+            if ((ctl->version & 1u) || seen < ctl->acquired) return;
+            if (seen == version && !ctl->base) return;
+            if (seen < ctl->birth) code = XErrc::stale, text = nullptr;
+            else if (seen != version) code = XErrc::no_root, text = nullptr;
             XBufferCore::record_in(*ctl, code, text);
         }
         // A write through a proxy that names nothing.
