@@ -494,17 +494,24 @@ namespace xbuffer {
             return last;
         }
 
+        // Free control blocks: a list of each thread, up to 4 KiB, in front of
+        // a global one, with the rules of SlotSlab's thread caches. Blocks
+        // are never returned to the system: stale proxies still read them.
         class XCtlPool {
         public:
             // A control block for a new lineage: even version, birth = version.
             static XCtl* acquire() {
-                auto& state = global();
-                XCtl* ctl = nullptr;
-                {
-                    std::lock_guard<std::mutex> lock(state.mutex);
-                    if (!state.free) refill(state);
-                    ctl = state.free;
-                    if (ctl) state.free = ctl->link;
+                XCtl* ctl;
+                if (cache_available()) [[likely]] {
+                    auto& cache = thread_cache();
+                    if (!cache.head) [[unlikely]] cache.refill();
+                    ctl = cache.head;
+                    if (ctl) {
+                        cache.head = ctl->link;
+                        --cache.count;
+                    }
+                } else {
+                    ctl = take(1).first;
                 }
                 if (!ctl) return nullptr;
                 ctl->link = nullptr;
@@ -524,33 +531,113 @@ namespace xbuffer {
                 ctl->core = nullptr;
                 ctl->hooks = 0;
                 ctl->settle();
-                auto& state = global();
-                std::lock_guard<std::mutex> lock(state.mutex);
-                ctl->link = state.free;
-                state.free = ctl;
+                if (!cache_available()) [[unlikely]] {
+                    ctl->link = nullptr;
+                    give(ctl);
+                    return;
+                }
+                auto& cache = thread_cache();
+                ctl->link = cache.head;
+                cache.head = ctl;
+                if (++cache.count > batch) [[unlikely]] cache.keep(batch / 2u);
+            }
+            // This thread's free blocks go to the global list.
+            static void trim() noexcept {
+                if (cache_available()) thread_cache().keep(0);
             }
 
         private:
+            static constexpr unsigned batch = 4096 / sizeof(XCtl);
+            // Linked blocks, the last one's link null.
+            struct Chain {
+                XCtl* first = nullptr;
+                XCtl* last = nullptr;
+                unsigned count = 0;
+            };
             struct State {
                 std::mutex mutex;
                 XCtl* free = nullptr;
             };
+            struct ThreadCache {
+                XCtl* head = nullptr;
+                unsigned count = 0;
+                // (An allocation in take() may have run a handler that uses
+                // buffers itself: the list need not be empty any more.)
+                XBUFFER_DETAIL_NOINLINE void refill() {
+                    const Chain more = take(batch / 2u);
+                    if (!more.first) return;
+                    more.last->link = head;
+                    head = more.first;
+                    count += more.count;
+                }
+                // Gives back all but the n blocks freed last.
+                XBUFFER_DETAIL_NOINLINE void keep(unsigned n) noexcept {
+                    if (count <= n) return;
+                    count = n;
+                    XCtl** end = &head;
+                    for (; n != 0; --n) end = &(*end)->link;
+                    give(std::exchange(*end, nullptr));
+                }
+                ~ThreadCache() {
+                    cache_available() = false;
+                    keep(0);
+                }
+            };
+            // As SlotSlab's: the flag outlives the cache, so late thread and
+            // static destructors use the global list.
+            static bool& cache_available() noexcept {
+#if XBUFFER_THREAD_CACHES
+                static thread_local bool available = true;
+#else
+                static bool available = false; // never set: see XBUFFER_THREAD_CACHES
+#endif
+                return available;
+            }
+            static ThreadCache& thread_cache() noexcept {
+                static thread_local ThreadCache cache;
+                return cache;
+            }
             static State& global() noexcept {
                 alignas(State) static unsigned char storage[sizeof(State)];
                 static State* state = ::new (static_cast<void*>(storage)) State;
                 return *state;
             }
-            // 4 KiB of blocks at a time, never returned.
-            static void refill(State& state) noexcept {
-                constexpr std::size_t count = 4096 / sizeof(XCtl);
-                auto* blocks = static_cast<XCtl*>(
-                    ::operator new(count * sizeof(XCtl), std::align_val_t{alignof(XCtl)}, std::nothrow));
-                if (!blocks) return;
-                for (std::size_t i = 0; i < count; ++i) {
-                    ::new (static_cast<void*>(blocks + i)) XCtl;
-                    blocks[i].link = state.free;
-                    state.free = blocks + i;
+            static void give(XCtl* first) noexcept {
+                XCtl* last = first;
+                while (last->link) last = last->link;
+                auto& state = global();
+                std::lock_guard<std::mutex> lock(state.mutex);
+                last->link = state.free;
+                state.free = first;
+            }
+            // 1 to n blocks of the global list, which grows by 4 KiB when it
+            // is empty; none when there is no memory for that.
+            static Chain take(unsigned n) {
+                auto& state = global();
+                for (;;) {
+                    {
+                        std::lock_guard<std::mutex> lock(state.mutex);
+                        if (state.free) {
+                            Chain chain{state.free, state.free, 1};
+                            for (; chain.count < n && chain.last->link; ++chain.count) chain.last = chain.last->link;
+                            state.free = std::exchange(chain.last->link, nullptr);
+                            return chain;
+                        }
+                    }
+                    if (!grow()) return {};
                 }
+            }
+            // Not under the lock: an allocation handler may use buffers.
+            static bool grow() noexcept {
+                auto* const blocks = static_cast<XCtl*>(
+                    ::operator new(batch * sizeof(XCtl), std::align_val_t{alignof(XCtl)}, std::nothrow));
+                if (!blocks) return false;
+                for (unsigned i = 0; i < batch; ++i) {
+                    ::new (static_cast<void*>(blocks + i)) XCtl;
+                    blocks[i].link = i + 1u < batch ? blocks + i + 1u : nullptr;
+                }
+                give(blocks);
+                return true;
             }
         };
 
@@ -1664,10 +1751,12 @@ namespace xbuffer {
             return packed_.growth_policy == XGrowPolicy::Relocating && !buffer_.is_slot() &&
                    buffer_.reservation_limit() < buffer_.maximum_capacity();
         }
-        // Discards the pages of free slots (see xbuffer_slot_storage.hpp).
+        // Discards the pages of free slots (see xbuffer_slot_storage.hpp);
+        // this thread's free control blocks go to the other threads.
         static void trim_slot_storage() noexcept {
             detail::SplitWindows::clear();
             detail::SlotSlab::trim();
+            detail::XCtlPool::trim();
         }
         static XSlotStorageStats slot_storage_stats() noexcept { return detail::SlotSlab::stats(); }
         // Inside a transaction: Failed, nothing reclaimed, invalid_state
