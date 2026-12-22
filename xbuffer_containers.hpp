@@ -2396,11 +2396,19 @@ namespace xbuffer {
         }
 
     private:
-        void reserve_first_or_grow(std::size_t requested) { first_or_grow(requested); }
+        // reserve(): the first storage without the growth, which stays a call,
+        // so that compilers can take this into the caller.
+        void reserve_first_or_grow(std::size_t requested) {
+            if (capacity_ != 0 || requested > max_size()) return reserve_more(requested);
+            first_storage(static_cast<size_type>(requested));
+        }
+        void reserve_more(std::size_t requested) { reserve_grow(requested); }
         // The growth itself, in the body that grows (grow_one).
         XBUFFER_DETAIL_INLINE void first_or_grow(std::size_t requested) {
             if (capacity_ != 0 || requested > max_size()) return reserve_grow(requested);
-            const auto new_cap = static_cast<size_type>(requested);
+            first_storage(static_cast<size_type>(requested));
+        }
+        XBUFFER_DETAIL_INLINE void first_storage(size_type new_cap) {
             // First storage: nothing to expand, move or retire.
             if constexpr (alignof(T) <= 8) {
                 (void)detail::begin_dynamic_array<T>(fixed_detail::publish_first_block(
