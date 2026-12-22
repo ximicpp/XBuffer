@@ -310,7 +310,10 @@ struct Follower {
         xo::XDeltaOptions options;
         options.touched_only = true;
         options.digest = true;
-        b.save_delta_into(delta, base, options);
+        // (At the maximum the free directory may have no room; a relayout
+        // leaves nothing to list.)
+        if (!b.try_save_delta_into(delta, base, options) &&
+            !(b.relayout() && b.try_save_delta_into(delta, base, options))) return false;
         return delta.empty() || rx.apply_delta(replica, delta, cursor);
     }
 };
@@ -422,9 +425,16 @@ void full(int steps) {
                     ++refused;
                     CHECK(b.error() == xo::XErrc::capacity_exceeded || b.error() == xo::XErrc::out_of_storage);
                     b.clear_error();
-                    CHECK(follower.follow(b));   // what the failed write left is marked too
                 }
-                if (i % 8 == 0) CHECK(same(b, m) && follower.follow(b));
+                // After every write, also a failed one: that one makes the
+                // next delta compare everything, which hides missing marks.
+                CHECK(follower.follow(b));
+                if (by_proxy && i % 16 == 0) {
+                    (void)b.root().names().reserve(b.root().names().size() + random(12));
+                    b.clear_error();
+                    CHECK(follower.follow(b));
+                }
+                if (i % 8 == 0) CHECK(same(b, m));
             }
             CHECK(same(b, m) && follower.follow(b) && same(follower.replica, m));
         }

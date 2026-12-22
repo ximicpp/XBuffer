@@ -54,8 +54,7 @@ namespace xbuffer {
         const_iterator end() const noexcept { return entries_.data() + size(); }
 
         iterator find(key_arg key) noexcept {
-            const std::uint32_t at = locate(key).position;
-            return at == none ? end() : begin() + at;
+            return begin() + (std::min)(locate(key).position, size());   // none: end()
         }
         const_iterator find(key_arg key) const noexcept { return const_cast<XHashMap*>(this)->find(key); }
         bool contains(key_arg key) const noexcept { return locate(key).position != none; }
@@ -460,7 +459,7 @@ namespace xbuffer {
             const Growth growth = m ? save_growth(*m, {T::none, T::no_slot}, n) : Growth();
             return Base::a.run_allocating(growth.entries + growth.other, [&](char* base) {
                 if (T* const w = reinterpret_cast<T*>(Base::path.resolve(base))) w->reserve(n);
-            }, [&] { return room_at_maximum(n, growth.other); });
+            }, [&] { return room_at_maximum(growth); });
         }
         // Entry i below size(), in the order of the entries.
         struct EntryRef {
@@ -492,12 +491,11 @@ namespace xbuffer {
             if (!m) Base::a.miss();
             const bool present = spot.position != T::none;
             if (!m || (present && !Assign)) return false;
-            Growth growth;
+            Growth growth{m->size()};
             if (!present) growth = save_growth(*m, spot, m->size() + 1u);
             else proxy_detail::save_value(Base::a, m->entries_.data()[spot.position]);
             if (!present || !(std::is_nothrow_assignable_v<V&, Args&&> && ...))
                 growth.other += fixed_detail::insert_extra<Entry>(key, args...);
-            const std::uint32_t n = m->size() + (present ? 0u : 1u);
             const LookupKey k(key);   // see operator[]
             proxy_detail::Origin origin(Base::a);
             bool inserted = false;
@@ -507,18 +505,26 @@ namespace xbuffer {
                 if (!w) return;
                 if constexpr (Assign) inserted = w->insert_or_assign(k, at(std::forward<Args>(args))...).second;
                 else inserted = w->try_emplace(k, at(std::forward<Args>(args))...).second;
-            }, [&] { return origin.at_maximum(Base::a, [&] { return room_at_maximum(n, growth.other); }, args...); });
+            }, [&] { return origin.at_maximum(Base::a, [&] { return room_at_maximum(growth); }, args...); });
             return inserted;
         }
 
-        // The bytes an operation allocates: for the entries, and besides them.
+        // An operation that makes n entries, and the bytes it allocates: for
+        // the entries, and besides them.
         struct Growth {
-            std::size_t entries = 0, other = 0;
+            std::size_t n = 0, entries = 0, other = 0;
         };
-        // What the operation does when the maximum refuses them: the room it
-        // needs at least, as for XMap (Anchor::room_at_maximum).
-        XErrc room_at_maximum(std::uint32_t n, std::size_t other) noexcept {
-            return Base::a.template room_at_maximum<XVector<Entry>>(Base::path.plus(proxy_detail::member_offset(&T::entries_)), n, other);
+        // When the maximum refuses them: the room it needs at least, as for
+        // XMap (Anchor::room_at_maximum). The entries grow there, before the
+        // map's own operation, so what that writes is marked here.
+        XErrc room_at_maximum(const Growth& growth) noexcept {
+            const T* m = Base::get_ptr();
+            const Entry* const before = m ? m->entries_.data() : nullptr;
+            const XErrc room = Base::a.template room_at_maximum<XVector<Entry>>(
+                Base::path.plus(proxy_detail::member_offset(&T::entries_)), growth.n, growth.other);
+            m = Base::get_ptr();
+            if (m) m->touched([&](XBufferCore& core) { if (m->entries_.data() != before) T::touch_block(core, m->entries_); });
+            return room;
         }
         // Before a map grows to n entries: saved for a rollback (the allocator
         // saves the blocks it takes and frees).
@@ -528,7 +534,7 @@ namespace xbuffer {
             proxy_detail::save_elements(Base::a, &m.entries_, m.size(), n, moves);
             const std::size_t slots = m.slots_for(n);
             proxy_detail::save_elements(Base::a, &m.index_, spot.slot, rehashes ? slots : spot.slot + 1u, rehashes);
-            return {moves ? fixed_detail::array_bytes<Entry>((std::max)(std::size_t(n), fixed_detail::next_capacity<Entry>(now))) : 0u,
+            return {n, moves ? fixed_detail::array_bytes<Entry>((std::max)(std::size_t(n), fixed_detail::next_capacity<Entry>(now))) : 0u,
                     rehashes && slots > m.index_.capacity() ? fixed_detail::array_bytes<std::uint32_t>(slots) : 0u};
         }
         void save_erase(const T& m, Spot spot) const noexcept {
