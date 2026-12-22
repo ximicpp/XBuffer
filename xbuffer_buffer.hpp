@@ -365,9 +365,12 @@ namespace xbuffer {
         // root of type T.
         template<typename T>
         XRef<T> ref() noexcept {
-            T* root_ptr = find_verified_root_ptr<T>();
-            auto* ctl = root_ptr ? control() : nullptr;
-            if (!ctl) return XRef<T>();
+            // Don't allocate on a type mismatch. Resolve after the first
+            // acquisition, whose handler may have replaced the root.
+            if (!this->has_control() && !find_verified_root_ptr<T>()) return XRef<T>();
+            auto* ctl = control();
+            T* root_ptr = ctl ? find_verified_root_ptr<T>() : nullptr;
+            if (!root_ptr) return XRef<T>();
             return XRef<T>(proxy_detail::Anchor(ctl),
                            proxy_detail::RootPath{static_cast<std::uint32_t>(
                                reinterpret_cast<char*>(root_ptr) - data())});
@@ -561,7 +564,8 @@ namespace xbuffer {
         // counts on the lineage's block.
         template<typename T>
         XBUFFER_DETAIL_NOINLINE ScopeEntry<T> edit_enter(size_type expected_growth) {
-            if (!ok()) return {nullptr, nullptr};
+            // Finish the potentially reentrant acquisition before pin_root.
+            if (!control() || !ok()) return {nullptr, nullptr};
             if (this->tx_log()) [[unlikely]] return refuse_in_transaction<T>();
             T* root_ptr = pin_root<T>(expected_growth);
             if (!root_ptr || !pin_enter()) return {nullptr, nullptr};
@@ -670,12 +674,13 @@ namespace xbuffer {
             static_assert(!proxy_detail::escapes<std::remove_cv_t<R>>::value && !std::is_reference_v<R>,
                 "read(f): f may not return a pointer, reference, string_view or span "
                 "(it would point into the payload after the scope)");
-            const T& root_ref = root<T>();
             const bool bare = this->pin_bare_free();
             detail::XCtl* entered = nullptr;
             if (bare) [[likely]] this->pin_open_bare();
             else entered = read_enter();
             PinScope scope(*this, entered, bare);
+            // A nested read can require the first control allocation too.
+            const T& root_ref = root<T>();
             if constexpr (std::is_void_v<R>) {
                 f(root_ref);
             } else {

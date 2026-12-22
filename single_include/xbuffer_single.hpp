@@ -4270,29 +4270,14 @@ struct StableCache {
         allocated.fetch_sub(cost, std::memory_order_relaxed);
         return false;
     }
-    XBUFFER_DETAIL_INLINE_MSVC void store(VirtualMemoryStorage& block, std::size_t bytes) noexcept {
-        top->bytes += bytes;
-        top->blocks[top->used++] = {block.base_, static_cast<std::uint32_t>(block.accessible_bytes_),
-                                    static_cast<std::uint32_t>(block.zero_from_)};
-        block.base_ = nullptr;
-    }
-    // For repeated returns with the same geometry, push the hot mapping
-    // and replace it with the incoming one. Only these three fields vary,
-    // exactly as in Batch::take. Both logical lengths are already zero.
-    XBUFFER_DETAIL_INLINE_MSVC bool rotate_spare(VirtualMemoryStorage& owner) noexcept {
-        auto& block = idle;
-        auto* p = top;
-        if (!p || !p->used || p->used == per_batch || p->maximum != block.maximum_capacity() ||
-            p->mapped != block.mapped_bytes()) return false;
-        const auto bytes = block.accessible_bytes() + VirtualMemoryStorage::host_header;
-        if (bytes > 65536 || p->bytes + bytes > byte_budget) return false;
-        if (owner.maximum_capacity() != block.maximum_capacity() ||
-            owner.mapped_bytes() != block.mapped_bytes()) return false;
-        store(block, bytes);
-        block.base_ = owner.base_;
-        block.accessible_bytes_ = owner.accessible_bytes_;
-        block.zero_from_ = owner.zero_from_;
-        owner.base_ = nullptr;
+    // A successful save emptied the hot mapping. For matching geometry
+    // only the base, open bytes and dirty watermark have to change.
+    XBUFFER_DETAIL_INLINE_MSVC bool take_matching(VirtualMemoryStorage& owner) noexcept {
+        if (idle.base_ || idle.maximum_capacity_ != owner.maximum_capacity_ ||
+            idle.mapped_bytes_ != owner.mapped_bytes_) return false;
+        idle.base_ = std::exchange(owner.base_, nullptr);
+        idle.accessible_bytes_ = owner.accessible_bytes_;
+        idle.zero_from_ = owner.zero_from_;
         return true;
     }
     XBUFFER_DETAIL_NOINLINE void save_spare(std::size_t incoming) noexcept {
@@ -4318,7 +4303,10 @@ struct StableCache {
             top->page = block.page_size_;
             top->granularity = block.reservation_granularity_;
         }
-        store(block, bytes);
+        top->bytes += bytes;
+        top->blocks[top->used++] = {block.base_, static_cast<std::uint32_t>(block.accessible_bytes_),
+                                    static_cast<std::uint32_t>(block.zero_from_)};
+        block.base_ = nullptr;
     }
     // Keep the lookahead and the take in the caller on MSVC. A separate
     // call made repeated acquisition sensitive to relative code placement.
@@ -4433,12 +4421,11 @@ struct StableCache {
         const auto keep = (std::max)(owner.page_size(), budget) - VirtualMemoryStorage::host_header;
         if (owner.accessible_bytes() > keep && !owner.reclaim_after(keep).complete()) return;
         if (cache.idle.data()) {
-            if (cache.rotate_spare(owner)) return;
             cache.save_spare(owner.maximum_capacity());
+            if (cache.take_matching(owner)) return;
         } else if (cache.hits - cache.hits_at_review >= 1024) {
             cache.retire_one();
         }
-        // The pool guard above also excludes a shared handle on return.
         owner.swap_storage(cache.idle);
     }
     static VmStoragePool::Stats stats() noexcept {
@@ -9258,6 +9245,8 @@ namespace xbuffer {
         // root<T>(), reset<T>() and a fresh message's allocations. Growth
         // state and the owner record follow; keep this declaration order.
     protected:
+        bool has_control() const noexcept { return ctl_ != nullptr; }
+
         // The owner's flags, one 4-byte word that fills the bytes before
         // dirty_step_ (the first eight bytes have no padding, so Clang sets
         // them with one store: without that, P2996 swap<XUntypedBuffer> runs
@@ -19898,9 +19887,12 @@ namespace xbuffer {
         // root of type T.
         template<typename T>
         XRef<T> ref() noexcept {
-            T* root_ptr = find_verified_root_ptr<T>();
-            auto* ctl = root_ptr ? control() : nullptr;
-            if (!ctl) return XRef<T>();
+            // Don't allocate on a type mismatch. Resolve after the first
+            // acquisition, whose handler may have replaced the root.
+            if (!this->has_control() && !find_verified_root_ptr<T>()) return XRef<T>();
+            auto* ctl = control();
+            T* root_ptr = ctl ? find_verified_root_ptr<T>() : nullptr;
+            if (!root_ptr) return XRef<T>();
             return XRef<T>(proxy_detail::Anchor(ctl),
                            proxy_detail::RootPath{static_cast<std::uint32_t>(
                                reinterpret_cast<char*>(root_ptr) - data())});
@@ -20094,7 +20086,8 @@ namespace xbuffer {
         // counts on the lineage's block.
         template<typename T>
         XBUFFER_DETAIL_NOINLINE ScopeEntry<T> edit_enter(size_type expected_growth) {
-            if (!ok()) return {nullptr, nullptr};
+            // Finish the potentially reentrant acquisition before pin_root.
+            if (!control() || !ok()) return {nullptr, nullptr};
             if (this->tx_log()) [[unlikely]] return refuse_in_transaction<T>();
             T* root_ptr = pin_root<T>(expected_growth);
             if (!root_ptr || !pin_enter()) return {nullptr, nullptr};
@@ -20203,12 +20196,13 @@ namespace xbuffer {
             static_assert(!proxy_detail::escapes<std::remove_cv_t<R>>::value && !std::is_reference_v<R>,
                 "read(f): f may not return a pointer, reference, string_view or span "
                 "(it would point into the payload after the scope)");
-            const T& root_ref = root<T>();
             const bool bare = this->pin_bare_free();
             detail::XCtl* entered = nullptr;
             if (bare) [[likely]] this->pin_open_bare();
             else entered = read_enter();
             PinScope scope(*this, entered, bare);
+            // A nested read can require the first control allocation too.
+            const T& root_ref = root<T>();
             if constexpr (std::is_void_v<R>) {
                 f(root_ref);
             } else {

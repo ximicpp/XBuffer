@@ -237,6 +237,61 @@ void control_allocation_reentry() {
     need(first.ref<OwnerRoot>().valid(), "control retry after failure");
 }
 
+// A handler can replace the root at the same address. No caller may
+// retain a typed root across the first control allocation.
+void control_replaced_root() {
+    for (int path = 0; path < 3; ++path) {
+        auto b = xo::XUntypedBuffer::create<OwnerRoot>(4032, xo::stable(4194240));
+        auto* base = b.data();
+        // Hold spare blocks until the next request needs a new slab.
+        struct Held {
+            std::vector<dt::XCtl*> blocks;
+            ~Held() { for (auto* c : blocks) dt::XCtlPool::release(c); }
+        } held;
+        {
+            HandlerScope scope(Action::reenter);
+            host::callback = [] { throw std::bad_alloc(); };
+            for (unsigned i = 0; i < 512; ++i) {
+                host::fail_after = 0;
+                auto* c = dt::XCtlPool::acquire();
+                host::fail_after = -1;
+                if (!c) break;
+                held.blocks.push_back(c);
+            }
+            need(host::calls == 1, "did not exhaust controls");
+        }
+        bool accepted = false;
+        {
+            HandlerScope scope(Action::reenter);
+            source = &b;
+            host::callback = [] { source->reset<OtherOwnerRoot>(); };
+            host::fail_after = 0;
+            need(!b.ref<OtherOwnerRoot>().valid() && !host::calls && host::fail_after == 0,
+                 "wrong root type attempted control allocation");
+            if (path == 0) {
+                accepted = b.ref<OwnerRoot>().valid();
+            } else if (path == 1) {
+                const bool edited = b.edit<OwnerRoot>([&](OwnerRoot&) { accepted = true; }, 16);
+                need(!edited, "edit accepted a replaced root");
+            } else {
+                b.read<OwnerRoot>([&](const OwnerRoot&) {
+                    try {
+                        b.read<OwnerRoot>([&](const OwnerRoot&) { accepted = true; });
+                    } catch (const xo::XException&) {
+                        // A different schema now occupies this address.
+                    }
+                });
+            }
+            need(host::calls == 1, "replacement handler missed");
+        }
+        source = nullptr;
+        need(!accepted && !b.pinned() && b.data() == base && b.has_root<OtherOwnerRoot>() &&
+             !b.has_root<OwnerRoot>(), "stale type after control allocation");
+        b.clear_error();
+        need(b.ref<OtherOwnerRoot>().other().assign("new"), "fresh root after control allocation");
+    }
+}
+
 void hot_lookup_is_nonallocating_and_does_not_change_payload() {
     auto buffer = make_buffer(); auto a = binding(buffer);
     need(owner_of(a) == &buffer, "host page does not name the owner");
@@ -438,6 +493,7 @@ int main() {
     struct Group { const char* name; void (*run)(); };
     const Group groups[] = {
         {"control allocation reentry", control_allocation_reentry},
+        {"control replacement", control_replaced_root},
         {"hot lookup", hot_lookup_is_nonallocating_and_does_not_change_payload},
         {"other owners/registration failures", lookup_ignores_other_owners_and_registration_failures},
         {"transfers/reused base", transfers_and_deterministic_reused_payload_base},
@@ -457,7 +513,7 @@ int main() {
     try {
         late_owner=make_buffer(); late_owner.root<OwnerRoot>().numbers.resize(3, 617u);
         late_armed=true;
-        std::cout << "8 owner identity groups passed; late global destructor armed; Core bytes "
+        std::cout << "9 owner identity groups passed; late global destructor armed; Core bytes "
                   << sizeof(xo::XBufferCore) << "; no timing\n";
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

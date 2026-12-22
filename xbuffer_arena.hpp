@@ -4737,6 +4737,8 @@ namespace xbuffer {
         // root<T>(), reset<T>() and a fresh message's allocations. Growth
         // state and the owner record follow; keep this declaration order.
     protected:
+        bool has_control() const noexcept { return ctl_ != nullptr; }
+
         // The owner's flags, one 4-byte word that fills the bytes before
         // dirty_step_ (the first eight bytes have no padding, so Clang sets
         // them with one store: without that, P2996 swap<XUntypedBuffer> runs
