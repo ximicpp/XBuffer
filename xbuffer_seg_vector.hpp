@@ -15,9 +15,11 @@
 //   capacity_   direct: the block's capacity (at most E). indexed: the end of
 //               the tail extent, the one being filled; the push fast path
 //               compares size_ with it and needs nothing else.
-//   tail_delta  head + tail_delta + i * sizeof(T) is element i for every i
-//               in the tail extent (32-bit wraparound). Equals dir_delta in
-//               direct mode.
+//   tail_delta  in units of 4 bytes: head + 4 * tail_delta + i * sizeof(T)
+//               is element i for every i in the tail extent. Equals
+//               dir_delta / 4 in direct mode. (Heads and blocks are aligned
+//               to 4, and the 4-byte unit keeps the value in range in every
+//               payload: its two terms are below 2 GiB each.)
 // The directory: word 0 is n, the number of extents (at least 2); word
 // k + 1 is extent k, a nonzero 32-bit offset relative to the directory's
 // first byte; the rest are zero. Its block has W = max(8, bit_ceil(n + 1)) words. The tail
@@ -60,6 +62,8 @@ namespace xbuffer {
         static_assert(X >= 64 && (X & (X - 1u)) == 0, "XSegVector: X must be a power of two, at least 64");
         static_assert(sizeof(T) <= X / 2u, "XSegVector: an element must fit at least twice into X bytes");
         static_assert(alignof(T) <= 8, "XSegVector: elements aligned above 8 bytes are not supported");
+        static_assert((std::bit_floor(X / sizeof(T)) * sizeof(T)) % 4u == 0,
+                      "XSegVector: an extent's elements must fill a multiple of 4 bytes");
 
     public:
         using value_type = T;
@@ -206,8 +210,14 @@ namespace xbuffer {
             const size_type n = size_;
             if (n == capacity_) [[unlikely]] {
                 if constexpr (std::is_trivially_copyable_v<T> && sizeof(T) <= 16 && !std::is_array_v<T>) {
+                    XBUFFER_SOFT_PREFLIGHT(static_cast<const void*>(this), growth_bytes(), );
                     // By value: it cannot lie in storage the growth retires.
-                    push_back_full(T(value));
+                    const Grown grown = push_back_full(T(value));
+                    // The head restated: known on both paths, so a caller's
+                    // append loop computes the next size once (XVector).
+                    tail_delta = grown.tail_delta;
+                    capacity_ = grown.capacity;
+                    size_ = n + 1u;
                 } else {
                     push_back_staged(value);
                 }
@@ -437,16 +447,16 @@ namespace xbuffer {
 
         // Moves this head's storage to dst (an empty head in the same
         // payload); this head ends empty. Directory words are relative to
-        // themselves and stay.
+        // the directory and stay.
         void relocate_payload_to(XSegVector& dst) noexcept {
-            const auto shift = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(this) -
-                                                          reinterpret_cast<std::uintptr_t>(&dst));
+            const auto shift = static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(this) -
+                                                         reinterpret_cast<std::uintptr_t>(&dst));
             if (dir_delta == 0) {
                 dst.zero_head();
                 return;
             }
-            dst.dir_delta = static_cast<std::int32_t>(static_cast<std::uint32_t>(dir_delta) + shift);
-            dst.tail_delta = static_cast<std::int32_t>(static_cast<std::uint32_t>(tail_delta) + shift);
+            dst.dir_delta = dir_delta + shift;
+            dst.tail_delta = tail_delta + (shift >> 2);
             dst.size_ = size_;
             dst.capacity_ = capacity_;
             zero_head();
@@ -455,8 +465,8 @@ namespace xbuffer {
         // its storage in place: both offsets change by it, bit 0 stays.
         void rebase_head(std::int32_t shift) noexcept {
             if (dir_delta == 0) return;
-            dir_delta = static_cast<std::int32_t>(static_cast<std::uint32_t>(dir_delta) + static_cast<std::uint32_t>(shift));
-            tail_delta = static_cast<std::int32_t>(static_cast<std::uint32_t>(tail_delta) + static_cast<std::uint32_t>(shift));
+            dir_delta += shift;
+            tail_delta += shift >> 2;
         }
 
         void release_in(allocator_type alloc) noexcept {
@@ -515,12 +525,16 @@ namespace xbuffer {
             }
             return std::launder(reinterpret_cast<T*>(p)) + i;
         }
-        // Element i of the tail extent: head + tail_delta + i * sizeof(T),
-        // 32-bit wraparound.
+        // Element i of the tail extent: head + 4 * tail_delta + i * sizeof(T).
         XBUFFER_DETAIL_INLINE T* tail_slot(size_type i) noexcept {
-            const auto offset = static_cast<std::int32_t>(
-                static_cast<std::uint32_t>(tail_delta) + i * static_cast<std::uint32_t>(sizeof(T)));
-            return std::launder(reinterpret_cast<T*>(reinterpret_cast<char*>(this) + offset));
+            const std::size_t offset = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(tail_delta)) * 4u +
+                                       static_cast<std::size_t>(i) * sizeof(T);
+            return std::launder(reinterpret_cast<T*>(reinterpret_cast<char*>(this) + static_cast<std::ptrdiff_t>(offset)));
+        }
+        // tail_delta for `at`, the offset of the tail extent's first element
+        // (index `first`) from the head.
+        static std::int32_t tail_delta_of(std::int64_t at, size_type first) noexcept {
+            return static_cast<std::int32_t>((at - static_cast<std::int64_t>(std::uint64_t(first) * sizeof(T))) >> 2);
         }
 
         // Indexed, the tail full: the next extent becomes the tail, a
@@ -547,9 +561,7 @@ namespace xbuffer {
                 set_entry(dir, n, ext);
                 dir[0] = static_cast<std::int32_t>(n + 1u);
             }
-            const auto from_head = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(ext) -
-                                                              reinterpret_cast<std::uintptr_t>(this));
-            tail_delta = static_cast<std::int32_t>(from_head - cap * static_cast<std::uint32_t>(sizeof(T)));
+            tail_delta = tail_delta_of(ext - reinterpret_cast<const char*>(this), cap);
             capacity_ = cap + extent_elements;
             return true;
         }
@@ -624,15 +636,12 @@ namespace xbuffer {
         // Points the tail at extent k of dir with fill limit cap.
         void set_tail(const std::int32_t* dir, size_type k, size_type cap) noexcept {
             const char* const ext = reinterpret_cast<const char*>(extent_of(dir, k));
-            const auto from_head = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(ext) -
-                                                              reinterpret_cast<std::uintptr_t>(this));
-            tail_delta = static_cast<std::int32_t>(
-                from_head - static_cast<std::uint32_t>((k << extent_shift) * sizeof(T)));
+            tail_delta = tail_delta_of(ext - reinterpret_cast<const char*>(this), k << extent_shift);
             capacity_ = cap;
         }
         void set_block(const void* blk, size_type cap) noexcept {
             fixed_detail::set_rel32_in_payload(dir_delta, this, blk);
-            tail_delta = dir_delta;
+            tail_delta = dir_delta >> 2;
             capacity_ = cap;
         }
         void publish_directory(const std::int32_t* dir) noexcept {
@@ -682,7 +691,8 @@ namespace xbuffer {
 
         // One more element in a full head: grows, counts it, returns its
         // slot for the caller to construct (nothing throws in between).
-        XBUFFER_DETAIL_NOINLINE T* grow_back_slot() {
+        XBUFFER_DETAIL_NOINLINE T* grow_back_slot() { return grow_back_slot_in(); }
+        XBUFFER_DETAIL_INLINE T* grow_back_slot_in() {
             const size_type n = size_;
             if (n == max_size()) detail::throw_capacity_exceeded();
             grow_one();
@@ -690,11 +700,16 @@ namespace xbuffer {
             size_ = n + 1u;
             return slot;
         }
-        XBUFFER_DETAIL_NOINLINE void push_back_full(T value) {
-            XBUFFER_SOFT_PREFLIGHT(static_cast<const void*>(this), growth_bytes(), );
-            T* const slot = grow_back_slot();
+        struct Grown {
+            std::int32_t tail_delta;
+            char32_t capacity;
+        };
+        // The changed head words come back in registers for push_back.
+        XBUFFER_DETAIL_NOINLINE Grown push_back_full(T value) {
+            T* const slot = grow_back_slot_in();
             std::memcpy(static_cast<void*>(slot), &value, sizeof(T));
             detail::scrub_implicit_padding(slot);
+            return {tail_delta, capacity_};
         }
         // Staged first: value may lie in storage the growth retires (the
         // direct block, a short tail). An element with heads is staged in
@@ -744,7 +759,7 @@ namespace xbuffer {
 
         // size_ == capacity_: room for one more element at the tail. Every
         // case allocates first and writes the head last.
-        void grow_one() {
+        XBUFFER_DETAIL_INLINE void grow_one() {
             if (!is_indexed()) {
                 if (capacity_ < extent_elements) grow_block(next_block_capacity());
                 else promote(2u);
@@ -797,7 +812,7 @@ namespace xbuffer {
             if (capacity_ == 0) {
                 void* const raw = fixed_detail::publish_first_block(dir_delta, bytes_for(new_cap));
                 (void)detail::begin_dynamic_array<T>(raw, new_cap);
-                tail_delta = dir_delta;
+                tail_delta = dir_delta >> 2;
                 capacity_ = new_cap;
                 return;
             }

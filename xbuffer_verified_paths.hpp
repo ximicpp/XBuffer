@@ -958,7 +958,7 @@ namespace detail {
             const E* elements = &src[0];
             direct_seg_run(w.base + data, elements, n, padded, w);
             const auto delta = static_cast<std::int32_t>(data - at);
-            write_seg_head(w.base, at, delta, n, cap, delta);
+            write_seg_head(w.base, at, delta, n, cap, delta >> 2);
             if constexpr (compact_has_heads<E>()) {
                 for (std::uint32_t i = 0; i < n; ++i) direct_value(elements[i], data + std::size_t(i) * sizeof(E), w);
             }
@@ -993,9 +993,8 @@ namespace detail {
         });
         const std::uint32_t capacity = ((extents - 1u) << K) + last;
         const std::size_t tail_at = first + full * (extents - 1u);
-        const auto tail_delta = static_cast<std::int32_t>(
-            static_cast<std::uint32_t>(tail_at - at) -
-            static_cast<std::uint32_t>((std::size_t(extents - 1u) << K) * sizeof(E)));
+        const std::int32_t tail_delta =
+            V::tail_delta_of(static_cast<std::int64_t>(tail_at) - static_cast<std::int64_t>(at), (extents - 1u) << K);
         write_seg_head(w.base, at, static_cast<std::int32_t>(dir_at - at) | 1, n, capacity, tail_delta);
         if constexpr (compact_has_heads<E>()) {
             std::uint32_t i = 0;

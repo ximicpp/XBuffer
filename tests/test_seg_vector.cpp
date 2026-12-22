@@ -7,7 +7,8 @@
 // mode, a compact image with a short tail (append, and pop below it), element
 // addresses kept in indexed mode (promotion takes a direct block of capacity
 // E over as extent 0; after reserve(E or more) no append moves an element),
-// verified and compact round trips with
+// tail_delta's range at the largest payload, verified and compact round
+// trips with
 // stable bytes, clone and relayout, and the head invariants I1 to I8 checked
 // directly and by the wire validator (corrupted heads and directories are
 // refused). Element types: uint32, a 24-byte record, records with an XString
@@ -111,7 +112,7 @@ bool invariants(const V& v, std::string& why) {
     }
     if (size > capacity) { why = "size > capacity"; return false; }
     if (!v.is_indexed()) {
-        if (capacity == 0 || capacity > E || v.tail_delta != v.dir_delta) { why = "I2"; return false; }
+        if (capacity == 0 || capacity > E || v.tail_delta * 4 != v.dir_delta) { why = "I2"; return false; }
         return true;
     }
     if (v.dir_delta & 2) { why = "I3 bit 1"; return false; }
@@ -127,10 +128,8 @@ bool invariants(const V& v, std::string& why) {
     if (tail >= n) { why = "I5"; return false; }
     if ((capacity & (E - 1u)) != 0 && tail + 1u != n) { why = "I6"; return false; }
     const char* ext = reinterpret_cast<const char*>(V::extent_of(dir, tail));
-    const auto expect = static_cast<std::int32_t>(
-        static_cast<std::uint32_t>(ext - reinterpret_cast<const char*>(&v)) -
-        static_cast<std::uint32_t>((std::size_t(tail) << V::extent_shift) * sizeof(typename V::value_type)));
-    if (v.tail_delta != expect) { why = "I7"; return false; }
+    const std::int64_t first = static_cast<std::int64_t>((std::size_t(tail) << V::extent_shift) * sizeof(typename V::value_type));
+    if (std::int64_t(v.tail_delta) * 4 + first != ext - reinterpret_cast<const char*>(&v)) { why = "I7"; return false; }
     if (size < (tail << V::extent_shift)) { why = "I8"; return false; }
     return true;
 }
@@ -451,6 +450,19 @@ void address_rules(const std::string& name) {
     }
 }
 
+// tail_delta's 4-byte unit holds the farthest tail a payload allows: the
+// head at one end of a payload of the largest size, the tail extent at the
+// other, and a first index as large as that payload can hold.
+void tail_delta_range() {
+    using V = xo::XSegVector<std::uint32_t>;
+    constexpr std::int64_t far = std::int64_t(xo::XBufferCore::MAX_PAYLOAD);
+    constexpr auto first = static_cast<std::uint32_t>(far / 4) & ~(V::extent_elements - 1u);
+    for (const std::int64_t at : {-far, far, std::int64_t(-8), std::int64_t(8)})
+        for (const std::uint32_t index : {0u, V::extent_elements, first})
+            need(std::int64_t(V::tail_delta_of(at, index)) * 4 + std::int64_t(index) * 4 == at,
+                 "tail_delta range at " + std::to_string(at) + " index " + std::to_string(index));
+}
+
 // A compact image whose last extent is short: append past it (completed),
 // and pop below it (released, the directory shrinks with it).
 void short_tail() {
@@ -535,7 +547,7 @@ void validation_negatives() {
     const std::size_t dir = head + std::size_t(dir_delta & ~3);
     struct Case { const char* name; std::string wire; };
     std::vector<Case> cases = {
-        {"tail_delta", patched(head + 12, read32(good, head + 12) + 8)},
+        {"tail_delta", patched(head + 12, read32(good, head + 12) + 2)},
         {"size above capacity", patched(head + 4, read32(good, head + 8) + 1)},
         {"bit 1", patched(head, dir_delta | 2)},
         {"directory out of bounds", patched(head, 0x40000001)},
@@ -548,7 +560,7 @@ void validation_negatives() {
         {"tail past extents", patched(head + 8, std::int32_t(6 * E))},
         {"size below tail", patched(head + 4, std::int32_t(E))},
         {"direct capacity above E", patched(big + 8, std::int32_t(xo::XSegVector<std::uint32_t>::extent_elements + 1))},
-        {"direct tail_delta", patched(big + 12, read32(good, big) + 4)},
+        {"direct tail_delta", patched(big + 12, read32(good, big + 12) + 1)},
     };
     for (const auto& c : cases) {
         auto loaded = xo::XUntypedBuffer::try_load_verified<Root>(c.wire, cap());
@@ -715,6 +727,7 @@ void run_all() {
     stability_and_reserve();
     address_rules<decltype(segt::RootU32::v)>("X=256");
     address_rules<decltype(segt::RootU32::big)>("X=4096");
+    tail_delta_range();
     short_tail();
     validation_negatives();
     proxy_delta_bytes();

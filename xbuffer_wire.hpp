@@ -1119,8 +1119,8 @@ namespace xbuffer {
                 return vok();
             }
             if (!(value.dir_delta & 1)) {
-                // Direct: one block of cap <= E elements, tail_delta == dir_delta.
-                if (cap == 0 || cap > E || value.tail_delta != value.dir_delta) [[unlikely]]
+                // Direct: one block of cap <= E elements, tail_delta == dir_delta / 4.
+                if (cap == 0 || cap > E || value.tail_delta != value.dir_delta / 4) [[unlikely]]
                     return wire_reject("wire validation failed: direct XSegVector head is invalid");
                 const char* raw = nullptr;
                 XBUFFER_VTRY(validate_seg_block(&value, value.dir_delta, std::size_t(cap) * sizeof(T), ctx, raw));
@@ -1174,11 +1174,8 @@ namespace xbuffer {
                     if (k < 64u) extents[k] = ext;
                 }
             }
-            const auto expected = static_cast<std::int32_t>(
-                static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(tail_extent) -
-                                           reinterpret_cast<std::uintptr_t>(&value)) -
-                static_cast<std::uint32_t>((std::size_t(tail) << V::extent_shift) * sizeof(T)));
-            if (value.tail_delta != expected) [[unlikely]]
+            if (value.tail_delta != V::tail_delta_of(tail_extent - reinterpret_cast<const char*>(&value),
+                                                     tail << V::extent_shift)) [[unlikely]]
                 return wire_reject("wire validation failed: XSegVector tail_delta is invalid");
             if constexpr (wire_value_needs_validation_v<T>) {
                 std::uint32_t rest = size;
