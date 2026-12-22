@@ -1,0 +1,59 @@
+image,offset,instruction
+before_off_0.exe,0,"mov rax,qword ptr [rcx+18h]"
+before_off_0.exe,4,"test rax,rax"
+before_off_0.exe,7,je 0000000140015CEE
+before_off_0.exe,9,"shr rax,24h"
+before_off_0.exe,13,"lea rcx,[0000000140043EC8h]"
+before_off_0.exe,20,"and eax,0FFFh"
+before_off_0.exe,25,"mov rax,qword ptr [rcx+rax*8]"
+before_off_0.exe,29,nop
+before_off_0.exe,30,ret
+before_on_0.exe,0,"mov rax,qword ptr [rcx+18h]"
+before_on_0.exe,4,"test rax,rax"
+before_on_0.exe,7,je 000000014001558E
+before_on_0.exe,9,"shr rax,24h"
+before_on_0.exe,13,"lea rcx,[0000000140043E60h]"
+before_on_0.exe,20,"and eax,0FFFh"
+before_on_0.exe,25,"mov rax,qword ptr [rcx+rax*8]"
+before_on_0.exe,29,nop
+before_on_0.exe,30,ret
+after_off_0.exe,0,"mov r8,qword ptr [rcx+18h]"
+after_off_0.exe,4,"test r8,r8"
+after_off_0.exe,7,je 0000000140015D16
+after_off_0.exe,9,"mov rdx,r8"
+after_off_0.exe,12,"lea rcx,[0000000140044EC8h]"
+after_off_0.exe,19,"shr rdx,16h"
+after_off_0.exe,23,"and edx,3FFFFFFh"
+after_off_0.exe,29,"mov eax,edx"
+after_off_0.exe,31,"and edx,3FFFh"
+after_off_0.exe,37,"shr rax,0Eh"
+after_off_0.exe,41,"mov rcx,qword ptr [rcx+rax*8]"
+after_off_0.exe,45,"xor eax,eax"
+after_off_0.exe,47,"add rdx,rcx"
+after_off_0.exe,50,nop
+after_off_0.exe,51,"test rcx,rcx"
+after_off_0.exe,54,"cmovne rax,rdx"
+after_off_0.exe,58,prefetcht0 [rax]
+after_off_0.exe,61,prefetcht0 [r8-8]
+after_off_0.exe,66,prefetchw [r8]
+after_off_0.exe,70,ret
+after_on_0.exe,0,"mov r8,qword ptr [rcx+18h]"
+after_on_0.exe,4,"test r8,r8"
+after_on_0.exe,7,je 00000001400155B6
+after_on_0.exe,9,"mov rdx,r8"
+after_on_0.exe,12,"lea rcx,[0000000140043E60h]"
+after_on_0.exe,19,"shr rdx,16h"
+after_on_0.exe,23,"and edx,3FFFFFFh"
+after_on_0.exe,29,"mov eax,edx"
+after_on_0.exe,31,"and edx,3FFFh"
+after_on_0.exe,37,"shr rax,0Eh"
+after_on_0.exe,41,"mov rcx,qword ptr [rcx+rax*8]"
+after_on_0.exe,45,"xor eax,eax"
+after_on_0.exe,47,"add rdx,rcx"
+after_on_0.exe,50,nop
+after_on_0.exe,51,"test rcx,rcx"
+after_on_0.exe,54,"cmovne rax,rdx"
+after_on_0.exe,58,prefetcht0 [rax]
+after_on_0.exe,61,prefetcht0 [r8-8]
+after_on_0.exe,66,prefetchw [r8]
+after_on_0.exe,70,ret

@@ -1160,12 +1160,14 @@ buffer that has gone cold reads its header and directory from memory.
 - Remedies: keep buffers long-lived and reuse them message by message (`XReceiver::reload` /
   `reset()`, see [BUFFER_REUSE.md](BUFFER_REUSE.md)), so the mapping stays in place; concentrate
   mergeable edits on a few buffers.
-- When you know which buffers are about to be edited while the data for the edit is still on its way
-  (for example a battle result is being received and decoded), call `prefetch_for_update()` on those
-  buffers first. It only issues non-blocking cache prefetches (owner map entry, owner word, arena
-  header) and changes no content or
-  allocation decision; the cold-metadata misses then overlap with receiving instead of being waited
-  for one by one during the edit.
+- When you know the next buffers to edit, `prefetch_for_update()` hints that the
+  processor will need the owner map entry, owner word and arena header. For
+  example, call it while decoding an incoming battle result. GCC, Clang and
+  x64 MSVC can issue these hints. The processor may ignore them. The call
+  changes no content, capacity, allocation decision or lifetime. It never
+  pins a buffer. Keep every buffer you access alive and use normal synchronization.
+  The [G16 measurements](../bench/varlen/G16_FINAL.md) separate the optional
+  hint from normal creation and destruction.
 - **Many hot structures on one thread: one buffer per shard, not one per structure.** When one
   thread updates many small structures at a high rate (an order book per instrument, updated on
   every market data event), keep them in one buffer that the thread owns, with containers or an

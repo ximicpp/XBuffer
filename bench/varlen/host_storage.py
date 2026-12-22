@@ -127,7 +127,7 @@ def check(out, save=False):
             w.writerows(summaries)
     with path.open(newline="") as f:
         assert list(csv.reader(f)) == [SUMMARY, *[list(map(str, r)) for r in summaries]]
-    print("432 owner processes, 1296 waves and 48 paired summaries checked")
+    print(len(values) // 3, "owner processes,", len(values), "waves and", len(summaries), "paired summaries checked")
 
 
 if __name__ == "__main__":
