@@ -53,9 +53,13 @@ versions follow Semantic Versioning, with the wire format part of the contract:
   whole wires, image deltas, shared deltas, an add-only family and fixed-size messages written by
   every release, read both ways (section 3).
   Making code that had no effect fail to compile (2.2.0: assignment to a temporary proxy of a record or
-  a container) is not an incompatible change.
-  Nor is a changed default whose only effect is that an operation that used to fail now succeeds (2.3.0:
-  the default growth policy). The CHANGELOG names the default and how to ask for the old behaviour.
+  a container) is not an incompatible change. A minor release may also stop compiling code that works
+  only while its content is small and fails at run time beyond that, when CHANGELOG says what to write
+  instead (2.3.0: copy and move construction of a string, a container or a record with one, which
+  failed for a string of more than 10 bytes or a container that is not empty).
+  Nor is a changed default an incompatible change when its only effect is that an operation that used to
+  fail now succeeds (2.3.0: the default growth policy). The CHANGELOG names the default and how to ask
+  for the old behaviour.
 - **Patch** (`2.Y.Z`): fixes only. A fix may reject an input that a check should always have rejected
   (a malformed wire, a security fix); it does not reject a wire a correct writer produces.
 - Not covered: ABI (the library is header-only; one executable or process uses one version), names in

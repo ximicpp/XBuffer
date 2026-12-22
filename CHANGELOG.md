@@ -82,9 +82,18 @@ of this file and in the pull requests.
     many freed bytes. USER_GUIDE sections 3.4 and 4.4, `test_layout_before_growth`.
   - `XVector` gains `sort(comp, projection)` (stable), `swap(i, j)`, `reverse()` and `rotate(n)`, and
     `xbuffer::swap(a, b)` trades two strings, containers or records of one buffer. They move the
-    elements' bytes and allocate nothing in the buffer. `std::sort` and `std::swap` hold an element
-    outside the buffer and fail at run time when it owns a string or container. USER_GUIDE section 3,
-    "Sorting and swapping elements".
+    elements' bytes and allocate nothing in the buffer. USER_GUIDE section 3, "Sorting and
+    swapping elements".
+  - **Changed, some code no longer compiles:** `XString`, `XVector`, `XSet`, `XMap` and `XHashMap`, and so
+    every record with one, have no copy or move constructor: `Unit u = w.units[0]`, `for (auto u :
+    w.units)`, a parameter or return by value, `std::vector<Unit>`, `std::sort` and `std::swap` on such
+    records. Outside its buffer the content has no storage, so this worked for strings of up to 10 bytes and
+    empty containers and failed at run time for anything longer. What to do: read through a reference inside
+    `edit()` or `read()` (`const auto& u = w.units[0]`, `for (auto& u : w.units)`), copy into `std::string`
+    or a struct of your own, or `push_back` the record into another buffer; `XVector::sort`, `swap`,
+    `reverse` and `rotate` for the algorithms; `emplace_back()` for a new record. The error quotes this on
+    GCC and Clang; USER_GUIDE section 3, "Strings and containers stay in their buffer", has a table.
+    Assignment, references and records of plain members are as before.
   - The containers take whole ranges and have more of the standard names: `= range`, `= {…}`,
     `XVector::insert(pos, first, last)`, `append_range`, `erase(first, last)`, `at`; on `XSet` and `XMap`
     also `insert({…})`, `count`, `lower_bound`, `erase(pos)`; `XMap::at`; `erase_if(container, pred)`.
@@ -118,6 +127,11 @@ of this file and in the pull requests.
   - Slot chunks come from ranges of addresses reserved in one piece (2 GiB on 64-bit hosts, 128 MiB on
     iOS, 64 MiB on 32-bit hosts) instead of one mapping each: the same memory, fewer mappings, a larger
     virtual size. `XSlotStorageStats` gains `ranges` and `range_bytes`. DEPLOYMENT.md section 5.
+  - Fix: destroyed small buffers kept far more memory than the budget `XBUFFER_SLOT_RETAIN_BYTES`
+    (64 MiB; 2.1.1 too). It counted the bytes a buffer had written, not the pages it held: 100,000
+    default buffers left 410 MB, now 77 MB. A program that builds and destroys more buffers than the
+    budget holds, again and again, now gets those pages from the system each time (100,000 at once: about
+    6 times as long per buffer); a larger budget avoids that. `test_slot_storage`.
   - Trusted receivers (`from_server`, `server_peer` with `admit`) raise a destination's maximum that
     the sender outgrew, up to the format limit, instead of refusing; full check and `from_client`
     still refuse. `XReceiver::prepare()` and `commit()` do the same; `prepare` takes the check as a
@@ -205,6 +219,11 @@ of this file and in the pull requests.
     one per kind of field to the number release 2.1.1 computes.
   - The library headers no longer include `<chrono>`, which in C++20 brings `<format>` (about a second
     per file). Code that used `std::chrono` through the library's headers adds `#include <chrono>`.
+  - Code size: the send, receive, relayout and transaction paths outside the per-message fast ones are
+    compiled once instead of once per message type. One more small message type (create, edit, send,
+    receive) costs about 30 KB with GCC 13 `-O2`, from 57 KB on this branch before. Inside an `edit()`
+    that grew past its slot, `save_verified_into` now picks the compact form in the same cases as
+    `save_verified`.
 - Documentation, corrected: BUFFER_REUSE said that no byte of earlier content reaches the next message of
   a reused buffer. After `reset()` it can, in the default build (this behaviour is not new; 2.0.0 to
   2.2.0 have the wrong sentence): a program that sends one `reset()` buffer to different clients turns on

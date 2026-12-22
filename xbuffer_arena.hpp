@@ -353,7 +353,7 @@ namespace xbuffer {
         struct GrowthRequest {
             std::size_t head, block, extra;
         };
-        // XUntypedBuffer::relayout_growing<T>() through a root key
+        // XUntypedBuffer::relayout_growing() through a root key
         // (xbuffer_buffer.hpp): null for a type relayout<T>() does not take.
         template <class T>
         XErrc relayout_root(XBufferCore& core, const GrowthRequest& request) noexcept;
@@ -4723,7 +4723,7 @@ namespace xbuffer {
     public:
         // This owner's record (OwnerRecord), made on first use: what the
         // paths that run a host callback (host allocation, predicate)
-        // re-resolve after it: stable_erase_if, save_into_general,
+        // re-resolve after it: stable_erase_if, save_general_v,
         // save_compact_into. Its one allocation (new_handler reentry
         // included) precedes its publication. Throws XBadAlloc.
         OwnerRecordPtr owner_identity() {

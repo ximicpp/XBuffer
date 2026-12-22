@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <random>
 #include <string>
@@ -111,9 +112,18 @@ void swap(T&, T&) noexcept;
 template <class T>
 concept swaps = requires(T& a, T& b) { swap(a, b); };
 static_assert(swaps<xo::XString> && swaps<xo::XVector<eo::Node>> && swaps<xo::XSet<std::int32_t>>);
-static_assert(swaps<xo::XMap<xo::XString, std::int32_t>> && swaps<xo::XOptional<xo::XString>>);
-static_assert(swaps<eo::Node> && swaps<eo::Named<xo::XString>>);
+static_assert(swaps<xo::XMap<xo::XString, std::int32_t>>);
+static_assert(!swaps<eo::Node> && !swaps<eo::Named<xo::XString>> && !swaps<xo::XOptional<xo::XString>>);
 } // namespace msvc
+
+// Nothing that owns blocks is held outside its buffer: what std::sort, reverse,
+// rotate and a local copy would do does not compile.
+template <class T>
+constexpr bool held_outside = std::is_copy_constructible_v<T> || std::is_move_constructible_v<T> ||
+                              std::permutable<T*> || std::sortable<T*>;
+static_assert(!held_outside<xo::XString> && !held_outside<xo::XVector<std::int32_t>> && !held_outside<xo::XSet<std::int32_t>>);
+static_assert(!held_outside<xo::XMap<xo::XString, std::int32_t>> && !held_outside<eo::Kid> && !held_outside<eo::Node>);
+static_assert(std::is_copy_assignable_v<eo::Node> && std::permutable<eo::Plain*> && std::sortable<std::int32_t*>);
 
 bool same(const eo::Node& a, const eo::NodeModel& b) {
     if (a.id != b.id || a.at != b.at || a.name.view() != b.name || a.note.has_value() != !b.note.empty()) return false;
