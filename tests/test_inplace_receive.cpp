@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -135,6 +136,8 @@ bool mutate(Buffer& b, std::mt19937& r, int count) {
     return b.ok();
 }
 
+// A big-endian host sends every image dense.
+constexpr bool kSendsExtents = std::endian::native == std::endian::little;
 bool has_extents(const std::string& wire) {
     std::uint32_t count = 0;
     std::memcpy(&count, wire.data() + 28, sizeof(count));
@@ -241,7 +244,8 @@ void equal() {
             }
         }
     }
-    need(received > 2000 && sparse > 50, "too few receives, or no wire with an extent table");
+    need(received > 2000 && (sparse > 50 || !kSendsExtents), "too few receives (" + std::to_string(received) + ") or wires with an extent table (" +
+                                             std::to_string(sparse) + ")");
 }
 
 struct Pair {
@@ -264,7 +268,7 @@ void broken() {
     wires.push_back(dense(src));
     need(src.edit([](Unit& u) { u.items.resize(3); }), "fixture");
     wires.push_back(*src.try_save_verified({.emission = XWireEmission::free_runs}));
-    need(has_extents(wires.back()), "fixture: no extent table");
+    need(has_extents(wires.back()) == kSendsExtents, "fixture: no extent table");
     auto other = xo::XBuffer<ipr::Other>::create(256);
     wires.push_back(*other.try_save_verified());
 
@@ -355,8 +359,10 @@ void limits() {
     need(!rx.commit(dst, 0), "commit() after a failed prepare()");
     dst.reset().x() = 6;
     need(dst.ok() && dst.root().x() == 6, "reset() after a failed prepare()");
-    need(!rx.prepare(dst, std::size_t(1) << 40 >> (sizeof(std::size_t) == 4 ? 12 : 0)), "an absurd size");
-    need(!rx.prepare(dst, static_cast<std::size_t>(-1)), "the largest size");
+    for (const std::uint64_t absurd : {(std::uint64_t(1) << 32) + 64, std::uint64_t(1) << 40, std::uint64_t(1) << 31,
+                                       std::uint64_t(static_cast<std::size_t>(-1))})
+        if (absurd <= static_cast<std::size_t>(-1))
+            need(!rx.prepare(dst, static_cast<std::size_t>(absurd)), "prepared " + std::to_string(absurd) + " bytes");
 
     // Without storage: the receiver's maximum; refused, none is kept.
     Peer tight(xo::maximum_capacity(small));
