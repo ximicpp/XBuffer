@@ -2383,28 +2383,31 @@ private:
 
     static XBUFFER_DETAIL_NOINLINE char32_t reload_size(const T* v) noexcept { return v->size_; }
 
-    // emplace_back(text), once for every type of text. Within the capacity a
-    // string that fits inline, or in a first block at the end of the payload,
-    // is made in place, as emplace_back() = text does. Else append_slow.
+    // emplace_back(text), once for every type of text.
     bool append_text(std::string_view text) noexcept requires std::is_same_v<E, XString> {
         T* v;
-        if (head_.write_find(Base::a, Base::path, v) && v->size_ < v->capacity_) [[likely]] {
-            const bool fits_inline = text.size() <= XString::inline_max;
-            void* raw = nullptr;
-            if (!fits_inline && text.size() < XBufferCore::small_block_max)
-                raw = proxy_detail::first_block(Base::a, fixed_detail::block_bytes_of(static_cast<std::uint32_t>(text.size()) + 1u));
-            if (fits_inline || raw) [[likely]] {
-                XString& s = v->emplace_back();
-                const auto n = static_cast<std::uint32_t>(text.size());
-                if (raw) fixed_detail::publish_first_chars(s, raw, text.data(), n, n);
-                else (void)s.try_assign_in_place(text);
-                csize_ = v->size_;
-                return true;
-            }
+        if (head_.write_find(Base::a, Base::path, v) && place_text(Base::a, *v, text)) [[likely]] {
+            csize_ = v->size_;
+            return true;
         }
-        return take(append_slow(head_.anchor(Base::a), Base::path.copy(), proxy_detail::deep_bytes(text),
-                                [&](T& w, const auto& at) { (void)w.emplace_back(at(text)); },
-                                proxy_detail::Rewritten::appended(), 1, text));
+        return take(append_text_other(head_.anchor(Base::a), Base::path.copy(), text));
+    }
+    // Within the capacity, a string that fits inline or in a first block:
+    // made in place, as emplace_back() = text does. Else false, and nothing
+    // changed. Hooked writes ask here too, so that a transaction leaves the
+    // image that the same write leaves without one.
+    static XBUFFER_DETAIL_INLINE bool place_text(const proxy_detail::Anchor& a, T& v, std::string_view text) noexcept {
+        if (v.size_ >= v.capacity_) return false;
+        const auto n = static_cast<std::uint32_t>(text.size());
+        void* raw = nullptr;
+        if (text.size() > XString::inline_max) {
+            if (text.size() < XBufferCore::small_block_max) raw = proxy_detail::first_block(a, fixed_detail::block_bytes_of(n + 1u));
+            if (!raw) return false;
+        }
+        XString& s = v.emplace_back();
+        if (raw) fixed_detail::publish_first_chars(s, raw, text.data(), n, n);
+        else (void)s.try_assign_in_place(text);
+        return true;
     }
     XBUFFER_DETAIL_INLINE bool missing() const noexcept {
         Base::a.miss();
@@ -2496,6 +2499,20 @@ private:
         return {true, false, proxy_detail::shape_of(v, a.ctl->base)};
     }
     XBUFFER_DETAIL_INLINE Hook hook_of(const T* v) const noexcept { return hook_at(Base::a, v); }
+    // append_text() off its plain path: hooked, or growing.
+    static XBUFFER_DETAIL_NOINLINE Grow append_text_other(proxy_detail::Anchor a, Path path, std::string_view text) noexcept {
+        if (T* const v = a.template at<T>(path)) {
+            const Hook hook = hook_at(a, v);
+            hook.save(a, v, v->size_, std::size_t(v->size_) + 1u, false);
+            if (place_text(a, *v, text)) {
+                hook.done(a, path, true, proxy_detail::Rewritten::appended());
+                return {a.version, v->size_, true};
+            }
+        }
+        return append_slow(a, path, proxy_detail::deep_bytes(text),
+                           [&](T& w, const auto& at) { (void)w.emplace_back(at(text)); },
+                           proxy_detail::Rewritten::appended(), 1, text);
+    }
     // pop_back(), erase(i) and clear() off their plain path: the vector is
     // found again (it may have moved, or be gone), and hooks may be on.
     enum class Remove : std::uint8_t { last, one, all };

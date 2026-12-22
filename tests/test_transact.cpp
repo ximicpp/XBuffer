@@ -539,6 +539,37 @@ void case_relayout_at_maximum() {
     }
 }
 
+// Holes, and room for one more text at the end but for nothing else: the text
+// goes there in a transaction too. (Asking for more, such as a longer vector,
+// would lay the content out, and leave another image than without one.)
+void case_text_at_maximum() {
+    g_op = "text_at_maximum";
+    constexpr std::size_t limit = 24 * 1024, block = 104;
+    const std::string note(199, 'n'), text(block - 1, 't');
+    for (int mode = 0; mode < 4; ++mode) {
+        Stream s(automatic(limit), 31 + mode);
+        const auto room = [&] { return limit - s.src.raw().arena()->used_end; };
+        auto notes = s.src.root().notes();
+        REQUIRE(notes.reserve(200));
+        while (room() > 600) REQUIRE(notes.emplace_back(std::string_view(note)).valid());
+        REQUIRE(notes.emplace_back(std::string(room() - block - 1, 'f')).valid() && room() == block);
+        REQUIRE(notes.emplace_back().valid());
+        for (std::uint32_t i = 40; i-- > 0;) REQUIRE(notes[i].assign("gone") && notes.erase(i));
+        s.sync();
+        const Snapshot before = snap(s.src);
+        Buffer twin = s.src.clone();
+        REQUIRE(same_image(twin, s.src));
+        const auto write = [&](XRef<Root> root) {
+            auto to = root.notes();
+            return mode / 2 ? to[to.size() - 1u].append(text) : to.emplace_back(std::string_view(text)).valid();
+        };
+        const XStatus st = s.src.transact([&](XRef<Root> root) -> bool { return write(root) && mode % 2; });
+        if (mode % 2) REQUIRE(st && write(twin.root()) && same_image(twin, s.src));
+        else REQUIRE(!st && st.code() == XErrc::aborted && rolled_back(s.src, before));
+        s.sync();
+    }
+}
+
 // A buffer at its maximum with most of its content erased: a string
 // that needs room relayouts inside f, leaving the content under a quarter of
 // the slot. No smaller slot while the transaction is open (the rollback
@@ -875,6 +906,7 @@ int main(int argc, char** argv) {
     case_replaced_inside();
     case_other_buffer();
     case_relayout_at_maximum();
+    case_text_at_maximum();
     case_relayout_refit();
     case_storage_calls_inside();
     case_storage_move();
