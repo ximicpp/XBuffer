@@ -119,8 +119,8 @@ bool test_many_small_buffers() {
         buffers.push_back(std::move(buf));
     }
 
-    assert(total_reserved >= count * limit);
-    assert(total_reserved < 2ULL * 1024 * 1024 * 1024);
+    // A limit reserves nothing: each sits in the 8 KiB slot of its size.
+    assert(total_reserved == count * 8192ULL);
     assert(total_accessible < total_reserved);
 
     for (int i = 0; i < 100; ++i) {
@@ -192,11 +192,12 @@ bool test_hard_capacity_failure() {
     auto* data = buf.make<SmallData>();
     data->id = 99;
     data->name = "at_limit";
-    const void* base = buf.get_address();
-    const auto epoch = buf.epoch();
 
     assert(buf.grow(limit - buf.get_size()));
     assert(buf.get_size() == limit);
+    data = &buf.root<SmallData>();  // it moved to the slot of its new size
+    const void* base = buf.get_address();
+    const auto epoch = buf.epoch();
     const auto accessible = buf.accessible_bytes();
     assert(!buf.grow(1));
     assert(!buf.grow(limit));
@@ -219,11 +220,11 @@ bool test_typed_buffer_capacity() {
     constexpr auto limit = 64ULL * 1024;
     XBuffer<SmallData> limited{XUntypedBuffer(4096, XUntypedBuffer::maximum_capacity(limit))};
     assert(limited.maximum_capacity() == limit);
-    auto* data = limited.raw().make<SmallData>();
-    data->id = 123;
+    limited.raw().make<SmallData>()->id = 123;
+    assert(limited.grow(limit - limited.get_size()));
+    const auto* data = &limited.plain_root();
     const void* base = limited.raw().get_address();
     const auto epoch = limited.raw().epoch();
-    assert(limited.grow(limit - limited.get_size()));
     assert(!limited.grow(1));
     assert(limited.raw().get_address() == base);
     assert(limited.raw().epoch() == epoch);

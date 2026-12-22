@@ -373,8 +373,8 @@ void pooled_source_clones_through_its_pool() {
     need(c.root<CloneRoot>().id == 12, "pooled clone content");
 }
 
-// R1 slot storage: clone() keeps the source's kind of storage (a movable slot
-// clones onto a movable slot, an address-stable owner onto a pinned one), and
+// R1 slot storage: clone() keeps the source's maximum, growth policy and
+// XStorage::Pinned, which choose its storage as at creation, and
 // clone_into() relocates a movable destination slot that is too small.
 void clone_keeps_storage_kind() {
     auto movable = make_source(13, 200, XGrowPolicy::Explicit);
@@ -389,7 +389,8 @@ void clone_keeps_storage_kind() {
     auto vc = vm.clone();
     need(vc.storage_kind() == XStorageKind::Vm && vc.address_stable(), "pinned VM clone kind");
 
-    auto pinned = XUntypedBuffer::create<CloneRoot>(4096, XUntypedBuffer::maximum_capacity(1u << 15));
+    auto pinned = XUntypedBuffer::create<CloneRoot>(
+        4096, XUntypedBuffer::maximum_capacity(1u << 15).with_growth(XGrowPolicy::Automatic));
     pinned.root<CloneRoot>().id = 15;
     need(pinned.storage_kind() == XStorageKind::PinnedSlot, "fixture is not a pinned slot");
     auto pc = pinned.clone();
