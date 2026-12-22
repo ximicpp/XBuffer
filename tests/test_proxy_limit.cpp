@@ -686,6 +686,73 @@ void ordinary_first_block_preflight() {
     need(run(false) == run(true), "preflight: same layout with and without hooks");
 }
 
+void nested_emplace() {
+    // The two writers disagree on the cached length after every append.
+    // Compare unhooked growth with the transaction's checked path, including
+    // the vector's first block and two replacements blocked by the notes.
+    const std::string body(64, 'm');
+    for (auto initial : {256u, 4032u, 32768u}) {
+        auto run = [&](bool transaction) {
+            auto b = Buffer::create(initial);
+            const auto* base = b.raw().data();
+            auto first = b.root().items();
+            auto other = first;
+            auto fill = [&](auto) {
+                for (int i = 0; i < 16; ++i) {
+                    auto row = (i & 1 ? first : other).emplace_back();
+                    need(row.valid() && !row.id().get() && row.note().empty(), "nested: fresh row");
+                    row.id() = i + 1;
+                    need(row.note().assign(body), "nested: note");
+                }
+                return true;
+            };
+            need(transaction ? bool(b.transact(fill)) : fill(b.root()), "nested: write");
+            need(b.ok() && first.size() == 16 && b.raw().data() == base, "nested: stable");
+            for (int i = 0; i < 16; ++i)
+                need(first[i].id().get() == i + 1 && other[i].note().copy() == body, "nested: alias");
+            need(bool(b.try_save_verified()), "nested: verified");
+            return image_of(b);
+        };
+        need(run(false) == run(true), "nested: checked and ordinary layout");
+    }
+    auto b = Buffer::create(4032, xo::stable(4032));
+    auto rows = b.root().items();
+    for (int i = 0; i < 4; ++i) need(rows.emplace_back().note().assign(body), "nested: seed");
+    const auto before = image_of(b);
+    auto fifth = rows[4];
+    need(!b.root().name().assign(std::string(8192, 'x')) && !rows.emplace_back().valid() &&
+             b.error() == xo::XErrc::capacity_exceeded && image_of(b) == before, "nested: sticky full");
+    b.clear_error();
+    const auto status = b.transact([&](auto) {
+        need(rows.emplace_back().note().assign(body) && fifth.valid(), "nested: tx growth");
+        return false;
+    });
+    need(!status && !fifth.valid() && image_of(b) == before && rows.size() == 4, "nested: rollback");
+    need(rows.emplace_back().valid() && fifth.valid() && fifth.note().empty(), "nested: retry");
+    b.reset();
+    need(!rows.emplace_back().valid() && b.error() == xo::XErrc::stale && b.plain_root().items.empty(),
+         "nested: stale append");
+
+    // Leave no room for a replacement. A failed page enable must not
+    // fall through to another allocation or change the vector.
+    xo::trim_stable_cache();
+    const auto page = xo::detail::SlotSlab::page_size();
+    auto tight = Buffer::create(page - 64, xo::stable(4 * page));
+    auto v = tight.root().items();
+    for (int i = 0; i < 4; ++i) need(v.emplace_back().valid(), "nested: tight seed");
+    const auto tail = tight.get_size() - used_of(tight);
+    need(tight.root().name().assign(std::string(tail - 1, 'n')) && used_of(tight) == tight.get_size(),
+         "nested: fill page");
+    const auto saved = image_of(tight);
+    const auto* base = tight.raw().data();
+    xo::detail::fail_next_vm_operation(xo::detail::VmOperation::Enable);
+    need(!v.emplace_back().valid() && tight.error() == xo::XErrc::out_of_storage &&
+             base == tight.raw().data() && image_of(tight) == saved && v.size() == 4, "nested: refused page");
+    xo::detail::clear_vm_failures();
+    tight.clear_error();
+    need(v.emplace_back().valid() && v.size() == 5 && base == tight.raw().data(), "nested: page retry");
+}
+
 void stable_first_chars() {
     constexpr unsigned limit = 16384;
     auto b = xo::XBuffer<pl::Strings>::create(limit, xo::stable(limit));
@@ -2307,6 +2374,7 @@ int main() {
     fitting_strings();
     stable_lifetimes(false);
     stable_lifetimes(true);
+    nested_emplace();
     typed_maximum();
     default_owners();
     stable_after_peak();

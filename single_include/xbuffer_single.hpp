@@ -18982,20 +18982,8 @@ public:
     // Appends a value-initialized element and returns its proxy. Inside
     // the capacity this allocates nothing (an empty record owns no blocks).
     XBUFFER_DETAIL_INLINE element_ref emplace_back() noexcept {
-        T* v;
-        if (head_.write_find(Base::a, Base::path, v)) [[likely]] {
-            if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
-            if (csize_ < v->capacity_) [[likely]] {
-                v->size_ = csize_;
-                (void)v->emplace_back();
-                ++csize_;
-                return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
-            }
-        }
-        return emplace_other();
-    }
-    // emplace_back() off its plain path (see push_other).
-    XBUFFER_DETAIL_INLINE element_ref emplace_other() noexcept {
+        // Resolve once. Another proxy can change the size without changing
+        // the version, so let the vector supply the live append index.
         T* const v = head_.find(Base::a, Base::path);
         if (!v) [[unlikely]] {
             missing();
@@ -19003,18 +18991,15 @@ public:
         }
         if (head_.hooked(Base::a)) [[unlikely]] {
             if (!take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()))) return element_ref();
-        } else {
-            if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
-            if (csize_ < v->capacity_) [[likely]] {
-                v->size_ = csize_;
-                (void)v->emplace_back();
-                ++csize_;
-            } else if (!try_first(*v) && !grow_emplace()) {
-                return element_ref();
-            }
+        } else if (v->size_ < v->capacity_) [[likely]] {
+            (void)v->emplace_back();
+            csize_ = v->size_;
+        } else if (!emplace_full(*v)) {
+            return element_ref();
         }
         return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
     }
+    element_ref emplace_other() noexcept { return emplace_back(); }
     template <class... Args>
     element_ref emplace_back(Args&&... args) noexcept requires (sizeof...(Args) > 0) {
         const std::size_t extra = (std::size_t(0) + ... + proxy_detail::deep_bytes(args));
@@ -19219,26 +19204,43 @@ private:
         char32_t csize;
         bool ok;
     };
-    // Unhooked and full. Only install first storage when construction
-    // cannot fail or need a binding. No growth or callback during allocation,
-    // so v stays live. Use the same count and array lifetime as reserve.
-    XBUFFER_DETAIL_NOINLINE bool try_first(T& v) noexcept {
+    // A live, unhooked vector. Only bypass the general append when the
+    // default constructor is nonthrowing and needs no allocator binding.
+    XBUFFER_DETAIL_NOINLINE bool emplace_full(T& v) noexcept {
         if constexpr (alignof(E) <= 8 && sizeof(E) <= XBufferCore::small_block_max / 4 &&
                       !fixed_detail::default_construct_reads_binding<E>() &&
                       detail::reflect_default_init_nothrow<E, fixed_detail::allocator_ref>()) {
-            if (v.capacity_) return false;
-            constexpr auto count = fixed_detail::first_capacity<E>();
-            const auto bytes = fixed_detail::block_bytes_of(count * sizeof(E));
-            void* raw = proxy_detail::first_block(Base::a, bytes);
-            if (!raw) return false;
-            auto* fresh = detail::begin_dynamic_array<E>(raw, count);
-            fixed_detail::set_rel32_in_payload(v.data_delta, &v.data_delta, fresh);
-            v.capacity_ = count;
+            if (!v.capacity_) {
+                constexpr auto count = fixed_detail::first_capacity<E>();
+                const auto bytes = fixed_detail::block_bytes_of(count * sizeof(E));
+                void* raw = proxy_detail::first_block(Base::a, bytes);
+                if (!raw) return grow_emplace();
+                auto* fresh = detail::begin_dynamic_array<E>(raw, count);
+                fixed_detail::set_rel32_in_payload(v.data_delta, &v.data_delta, fresh);
+                v.capacity_ = count;
+            } else if constexpr (fixed_detail::can_relocate_without_allocation<E>()) {
+                // A whole replacement fits, or Stable can prepare the exact
+                // request without moving the head. Preserve the general
+                // limit handling and never retry a refused page enable.
+                if (!Base::a.room(proxy_detail::grow_bytes<E>(v.capacity_))) {
+                    auto& owner = *Base::a.ctl->core;
+                    if (owner.growth_policy() != XGrowPolicy::Stable) return grow_emplace();
+                    const auto bytes = fixed_detail::growth_bytes(owner, v, fixed_detail::next_capacity<E>(v.capacity_));
+                    const auto err = owner.reserve_in_place(bytes);
+                    if (err == XErrc::capacity_exceeded) return grow_emplace();
+                    if (err != XErrc::ok) {
+                        Base::a.fail(err);
+                        return false;
+                    }
+                }
+            } else {
+                return grow_emplace();
+            }
             (void)v.emplace_back();
-            csize_ = 1;
+            csize_ = v.size_;
             return true;
         }
-        return false;
+        return grow_emplace();
     }
     // All remaining cases preflight growth, including possible relocation.
     XBUFFER_DETAIL_INLINE bool grow_emplace() noexcept {
