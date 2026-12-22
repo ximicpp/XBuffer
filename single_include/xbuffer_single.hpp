@@ -14104,10 +14104,10 @@ namespace xbuffer {
                 auto* items = data();
                 const auto moved = size_ - index - count;
                 for (size_type i = 0; i < count; ++i) std::destroy_at(items + index + i);
-#if defined(__linux__)
+#if defined(__linux__) && UINTPTR_MAX > 0xFFFFFFFFu
                 fixed_detail::overlap_move_down(static_cast<void*>(items + index), static_cast<const void*>(items + index + count), std::size_t(moved) * sizeof(T));
 #else
-                // GCC warns here (-Warray-bounds) when it cannot rule out data() == nullptr.
+                // GCC warns here (-Warray-bounds, -Wstringop-overread) when it cannot rule out data() == nullptr.
                 T* const live = live_data();
                 std::memmove(static_cast<void*>(live + index), static_cast<const void*>(live + index + count), std::size_t(moved) * sizeof(T));
 #endif
