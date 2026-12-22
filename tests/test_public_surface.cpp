@@ -96,6 +96,17 @@ static_assert(requires(B& b) {
     { b.reset() } -> std::same_as<XRef<SurfaceRoot>>;
     { b.has_root() } -> std::same_as<bool>;
 });
+// Through a const buffer: the reads that write nothing in it, and no other.
+static_assert(requires(const B& b) {
+    { b.read([](const SurfaceRoot& r) { return r.id; }) } -> std::same_as<std::int32_t>;
+    { b.read([](const SurfaceRoot&) {}) } -> std::same_as<void>;
+    { b.plain_root() } -> std::same_as<const SurfaceRoot&>;
+    { b.has_root() } -> std::same_as<bool>;
+});
+template <class Buffer> concept SurfaceHasRootProxy = requires(Buffer& b) { b.root(); };
+template <class Buffer> concept SurfaceHasEdit = requires(Buffer& b) { b.edit([](SurfaceRoot&) {}); };
+static_assert(SurfaceHasRootProxy<B> && !SurfaceHasRootProxy<const B>);
+static_assert(SurfaceHasEdit<B> && !SurfaceHasEdit<const B>);
 
 // ---- Errors -----------------------------------------------------------------------
 static_assert(requires(B& b) {

@@ -208,8 +208,8 @@ The schema header is a small library of its own that the servers and every clien
 - Different buffers on different threads run in parallel; the library's process-wide structures lock
   internally.
 - Shared read-only data (the configuration table) is shared as bytes; each shard loads its own buffer
-  from them, because two threads reading one buffer at the same time is not supported in this
-  version.
+  from them and replaces it when it is ready to. Threads that can agree on that moment may also read
+  one buffer through a `const XBuffer` ([user guide 3.6](USER_GUIDE.md#36-threads-one-thread-per-buffer)).
 - One `XReceiver` per shard (or one shared by several threads, each loading into its own buffer).
 - With real sockets the hand-over can leave the command path entirely: in
   [`demo/gameserver`](../demo/gameserver/README.md) each shard thread runs its own event loop with one

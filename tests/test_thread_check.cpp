@@ -14,12 +14,18 @@
 //     proxies inside an edit() scope, and moves, destroys or replaces the
 //     buffer inside its own batch; afterwards another thread may take the
 //     buffer.
+//   - const reads: several threads read one buffer through a const reference
+//     at the same moment (read(), plain_root(), has_root()), alone and with
+//     the buffer handed to a writer between rounds; const reads nest in each
+//     other and in an edit(), and may save. ThreadSanitizer must report
+//     nothing.
 // With XBUFFER_USE_CHECK=1, on POSIX hosts outside ThreadSanitizer (the
 // overlapping uses are data races it reports by itself): one thread waits
 // inside an operation while a second thread starts another on the same
 // buffer; the second must stop the program (fatal handler, abort) with the
 // check's message. Each case runs in a child process; a start barrier makes
-// the two uses overlap in time.
+// the two uses overlap in time. A const read also stops every change of its
+// buffer on its own thread.
 //
 // Built as test_thread_check (the configured setting: on in Debug test
 // builds) and test_thread_check_on (XBUFFER_USE_CHECK=1).
@@ -38,6 +44,7 @@
 #include <vector>
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
+#include "xbuffer_receiver.hpp"
 
 #if defined(__SANITIZE_THREAD__)
 #  define XB_TEST_TSAN 1
@@ -239,6 +246,63 @@ bool nesting(const std::string& wire) {
     return true;
 }
 
+bool const_reads(const std::string& wire) {
+    auto w = Buf::load(wire, maximum_capacity(kLimit).with_growth(XGrowPolicy::Automatic));
+    const Buf& shared = w;
+    static_assert(std::is_same_v<decltype(shared.plain_root()), const Player&>);
+    const auto sum = [](const Buf& b) {
+        return b.read([](const Player& p) {
+            long s = static_cast<long>(p.name.size());
+            for (auto v : p.items) s += v;
+            return s;
+        });
+    };
+    long want = sum(shared);
+    CHECK(want == w.read([](const Player& p) { return static_cast<long>(p.name.size()) + 63 * 64 / 2; }));
+    std::atomic<int> wrong{0};
+    for (int round = 0; round < 8; ++round) {
+        std::atomic<int> ready{0};
+        std::vector<std::thread> readers;
+        for (int t = 0; t < 4; ++t)
+            readers.emplace_back([&] {
+                ready.fetch_add(1);
+                while (ready.load() < 4) {}
+                for (int k = 0; k < 200; ++k) {
+                    if (sum(shared) != want || !shared.has_root()) wrong.fetch_add(1);
+                    if (shared.plain_root().items.size() != 64u + static_cast<unsigned>(round)) wrong.fetch_add(1);
+                }
+            });
+        for (auto& t : readers) t.join();
+        CHECK(wrong.load() == 0);
+        on_other_thread([&] { (void)w.root().items().push_back(1); });
+        want += 1;
+    }
+    // Nested, with a save inside; void and a move-only result.
+    std::string inside;
+    shared.read([&](const Player&) { if (sum(shared) == want) inside = w.save_verified(); });
+    CHECK(inside == w.save_verified());
+    CHECK(*shared.read([](const Player& p) { return std::make_unique<std::int32_t>(p.id); }) == 1);
+    long seen = 0;
+    CHECK(w.edit([&](Player& p) {
+        p.items.push_back(5);
+        seen = sum(shared);
+        p.items.push_back(5);
+    }));
+    CHECK(seen == want + 5 && sum(shared) == want + 10);
+    // An exception leaves no hold, and an empty buffer has no root to read.
+#if !XBUFFER_NO_EXCEPTIONS
+    bool thrown = false, no_root = false;
+    try { shared.read([](const Player&) { throw 1; }); } catch (int) { thrown = true; }
+    const Buf empty;
+    try { (void)sum(empty); } catch (const XException& e) { no_root = e.code() == XErrc::no_root; }
+    CHECK(thrown && no_root && !empty.has_root());
+#endif
+    on_other_thread([&] { (void)w.edit([](Player& p) { p.id = 6; }); });
+    CHECK(shared.plain_root().id == 6);
+    std::printf("  const reads: 4 threads at once, 8 rounds, nested, inside edit\n");
+    return true;
+}
+
 #if XB_TEST_DEATH
 // One thread enters an operation on `w` (enter calls `inside` once it is in)
 // and waits; then `second` runs on another thread. The child process must
@@ -248,6 +312,7 @@ struct Overlap {
     const char* name;
     std::function<void(Buf&, const std::function<void()>&)> first;
     std::function<void(Buf&, XRef<Player>&)> second;
+    const char* message = "another thread is using";
 };
 
 void spin_forever() {
@@ -258,6 +323,12 @@ void spin_forever() {
     auto w = Buf::load(wire, maximum_capacity(kLimit).with_growth(XGrowPolicy::Automatic));
     XRef<Player> root = w.root();
     std::atomic<bool> in{false};
+    if (!o.second) {
+        // One thread: `first` makes both uses.
+        o.first(w, [] {});
+        std::fprintf(stderr, "no report\n");
+        std::_Exit(3);
+    }
     std::thread holder([&] { o.first(w, [&] { in.store(true); spin_forever(); }); });
     while (!in.load()) std::this_thread::yield();
     o.second(w, root);
@@ -286,7 +357,7 @@ bool expect_report(const Overlap& o, const std::string& wire) {
     waitpid(pid, &status, 0);
     const bool aborted = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
     const bool message = err.find("XBUFFER_USE_CHECK: ") != std::string::npos &&
-                         err.find("another thread is using") != std::string::npos;
+                         err.find(o.message) != std::string::npos;
     if (!aborted || !message) {
         std::fprintf(stderr, "FAIL overlap '%s': aborted=%d stderr=[%s]\n", o.name, int(aborted), err.c_str());
         return false;
@@ -311,12 +382,19 @@ bool overlaps(const std::string& wire) {
     const auto in_transact = [](Buf& w, const Inside& inside) {
         (void)w.transact([&](XRef<Player>&) { inside(); });
     };
+    const auto in_const_read = [](Buf& w, const Inside& inside) { std::as_const(w).read([&](const Player&) { inside(); }); };
+    const auto in_own = [](auto change) {
+        return [change](Buf& w, const Inside&) { std::as_const(w).read([&](const Player&) { change(w); }); };
+    };
     const auto read = [](Buf& w, XRef<Player>&) { (void)w.read([](const Player& p) { return p.id; }); };
+    const auto edit = [](Buf& w, XRef<Player>&) { (void)w.edit([](Player& p) { p.level = 1; }); };
+    const auto const_read = [](Buf& w, XRef<Player>&) { (void)std::as_const(w).read([](const Player& p) { return p.id; }); };
+    constexpr const char* kConst = "while a read() through a const XBuffer runs on it";
     const std::vector<Overlap> cases = {
         // The probes' cases: two read() scopes (counted on a block, and bare).
         {"read during read", in_read, read},
         {"read during a bare read", in_bare_read, read},
-        {"edit during read", in_read, [](Buf& w, XRef<Player>&) { (void)w.edit([](Player& p) { p.level = 1; }); }},
+        {"edit during read", in_read, edit},
         {"root() during edit", in_edit, [](Buf& w, XRef<Player>&) { (void)w.root(); }},
         {"read during a proxy batch", in_batch, read},
         {"read during transact", in_transact, read},
@@ -335,6 +413,39 @@ bool overlaps(const std::string& wire) {
              for (int i = 0; i < 100000; ++i) (void)items.push_back(i);
          }},
         {"move during read", in_read, [](Buf& w, XRef<Player>&) { Buf other = std::move(w); }},
+        // A const read runs beside other const reads only.
+        {"const read during edit", in_edit, const_read},
+        {"const read during read", in_read, const_read},
+        {"const read during a proxy batch", in_batch, const_read},
+        {"read during a const read", in_const_read, read},
+        {"save_verified during a const read", in_const_read, [](Buf& w, XRef<Player>&) { (void)w.save_verified(); }},
+        {"root() during a const read", in_const_read, [](Buf& w, XRef<Player>&) { (void)w.root(); }},
+        {"edit during a const read", in_const_read, edit, kConst},
+        {"transact during a const read", in_const_read,
+         [](Buf& w, XRef<Player>&) { (void)w.transact([](XRef<Player>&) {}); }},
+        {"proxy growth during a const read", in_const_read,
+         [](Buf&, XRef<Player>& root) { for (int i = 0; i < 100000; ++i) (void)root.items().push_back(i); }},
+        // On the reading thread too.
+        {"edit in a const read", in_own([](Buf& w) { (void)w.edit([](Player&) {}); }), {}, kConst},
+        {"transact in a const read", in_own([](Buf& w) { (void)w.transact([](XRef<Player>&) {}); }), {}, kConst},
+        {"plain growth in a const read", in_own([](Buf& w) { w.plain_root().items.push_back(1); }), {}, kConst},
+        {"proxy growth in a const read", in_own([](Buf& w) { (void)w.root().items().push_back(1); }), {}, kConst},
+        {"reload in a const read",
+         in_own([](Buf& w) {
+             const std::string in = w.save_verified();
+             (void)XReceiver<XLink::from_server>(maximum_capacity(kLimit)).reload(w, in);
+         }), {}, kConst},
+        {"reload_verified in a const read",
+         in_own([](Buf& w) { const std::string in = w.save_verified(); w.raw().reload_verified<Player>(in); }), {}, kConst},
+        {"reset in a const read", in_own([](Buf& w) { (void)w.reset(); }), {}, kConst},
+        {"touch in a const read", in_own([](Buf& w) { w.touch(w.plain_root().level); }), {}, kConst},
+        {"move in a const read", in_own([](Buf& w) { Buf other = std::move(w); }), {}, kConst},
+        {"destruction in a const read",
+         [](Buf& w, const Inside&) {
+             auto gone = std::make_unique<Buf>(std::move(w));
+             const Buf& c = *gone;
+             c.read([&](const Player&) { gone.reset(); });
+         }, {}, kConst},
     };
     for (const auto& o : cases)
         if (!expect_report(o, wire)) return false;
@@ -358,6 +469,7 @@ int main() {
     ok = first_proxies(wire) && ok;
     ok = hand_over(wire) && ok;
     ok = nesting(wire) && ok;
+    ok = const_reads(wire) && ok;
     std::printf("test_thread_check: %s\n", ok ? "passed" : "FAILED");
     return ok ? 0 : 1;
 }
