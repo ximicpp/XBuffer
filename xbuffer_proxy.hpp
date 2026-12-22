@@ -68,6 +68,10 @@ namespace proxy_detail {
             a.version = v;
             return a;
         }
+        // Of a buffer without a root object: it names nothing, and a write
+        // records no_root. No block's version has the top bit.
+        static constexpr std::uint64_t rootless = std::uint64_t{1} << 63;
+        static Anchor no_root(detail::XCtl* c) noexcept { return make(c, c->version | rootless); }
         // A copy built from the fields (see copy() of the paths).
         XBUFFER_DETAIL_INLINE Anchor copy() const noexcept { return make(ctl, version); }
 
@@ -101,9 +105,8 @@ namespace proxy_detail {
         // The current version, or 1 (odd: stale) when the proxy's lineage
         // is gone or replaced.
         static XBUFFER_DETAIL_NOINLINE std::uint64_t resync_of(const detail::XCtl* ctl, std::uint64_t version) noexcept {
-            const auto now = ctl->version;
-            if ((now & 1u) || version < ctl->birth || !ctl->base) return 1;
-            return now;
+            const std::uint64_t now = ctl->version;
+            return live_at(ctl, version) ? now : 1u;
         }
         // The object at `path` now, or null (stale, out of range, missing).
         template <class T, class P>
@@ -122,28 +125,22 @@ namespace proxy_detail {
             return base;
         }
         static bool live_at(const detail::XCtl* ctl, std::uint64_t version) noexcept {
-            return !(ctl->version & 1u) && version >= ctl->birth && ctl->base;
+            return !(ctl->version & 1u) && version - ctl->birth < rootless && ctl->base;
         }
         bool live() const noexcept { return live_at(ctl, version); }
         // Records a failure in the buffer (the first one stays), with its
-        // sentence (null: the code's).
+        // sentence (null: the code's): no_root for a proxy of a buffer without
+        // a root, stale for one of content the buffer has since replaced (so a
+        // dropped write is not silent), nothing when the buffer is gone.
         static XBUFFER_DETAIL_NOINLINE void fail_at(detail::XCtl* ctl, std::uint64_t version, XErrc code,
                                                     const char* text = nullptr) noexcept {
-            if (!live_at(ctl, version)) {
-                if (!stale_of_live(ctl, version)) return;
-                code = XErrc::stale;
-                text = nullptr;
-            }
+            if ((ctl->version & 1u) || (version & ~rootless) < ctl->acquired) return;
+            if (version & rootless) code = XErrc::no_root, text = nullptr;
+            else if (!ctl->base) return;
+            else if (version < ctl->birth) code = XErrc::stale, text = nullptr;
             XBufferCore::record_in(*ctl, code, text);
         }
-        // The proxy is of content its buffer has since replaced (reload,
-        // reset, clone_into), and that buffer is still alive.
-        static bool stale_of_live(const detail::XCtl* ctl, std::uint64_t version) noexcept {
-            return !(ctl->version & 1u) && ctl->base && version >= ctl->acquired && version < ctl->birth;
-        }
-        // A write through a proxy that names nothing: out_of_range; stale
-        // for replaced content (so the dropped write is not silent);
-        // nothing recorded when the buffer is gone.
+        // A write through a proxy that names nothing.
         static XBUFFER_DETAIL_NOINLINE void miss_at(detail::XCtl* ctl, std::uint64_t version) noexcept {
             fail_at(ctl, version, XErrc::out_of_range);
         }
@@ -324,6 +321,11 @@ namespace proxy_detail {
             detail::proxy_touch(*core, &value, sizeof(V));
             detail::proxy_touch_reached(*core, value);
         }
+    }
+    // A hooked operation failed after it may have written: the next delta
+    // compares everything.
+    inline void touches_lost(const Anchor& a) noexcept {
+        if (XBufferCore* core = touching(a)) detail::proxy_touch_lost(*core);
     }
     // A transaction on the anchor's buffer (XUntypedBuffer::transact):
     // its undo log, which saves image bytes before a write (null: none).
@@ -531,11 +533,13 @@ namespace proxy_detail {
     using lookup_key_t = std::conditional_t<std::is_base_of_v<XString, K>, std::string, K>;
 
     // The value of `key` in the map at `parent` (+ `sub` bytes into the
-    // entry). The index is a hint, checked against the key on every access.
+    // entry). The index is a hint, checked against the key on every access;
+    // `absent`: no entry (find() of a missing key), and it stays so.
     template <class Parent, class Map>
     struct KeyPath {
         using K = typename Map::key_type;
         using Entry = typename Map::value_type;
+        static constexpr std::uint32_t absent = ~std::uint32_t(0);
         Parent parent;
         lookup_key_t<K> key{};
         mutable std::uint32_t hint = 0;
@@ -549,6 +553,7 @@ namespace proxy_detail {
             if (n == 0) return nullptr;
             Entry* items = fixed_detail::resolve_rel32_live<Entry>(&map->data_delta, map->data_delta);
             if (hint >= n || !(items[hint].first == key)) [[unlikely]] {
+                if (hint == absent) return nullptr;
                 auto it = map->find(key);
                 if (it == map->end()) return nullptr;
                 hint = static_cast<std::uint32_t>(std::to_address(it) - items);
@@ -718,6 +723,21 @@ namespace proxy_detail {
         ArrayPath copy() const noexcept { return {parent.copy(), index, sub}; }
     };
 
+    // The alternative A of the variant at `parent` (+ `sub` bytes into it),
+    // while A is held.
+    template <class Parent, class Variant, class A>
+    struct HeldPath {
+        Parent parent;
+        std::size_t sub = 0;
+        XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
+            char* const at = parent.resolve(base);
+            if (!at || !reinterpret_cast<const Variant*>(at)->template holds<A>()) [[unlikely]] return nullptr;
+            return at + sub;
+        }
+        HeldPath plus(std::uint32_t bytes) const noexcept { return {parent, sub + bytes}; }
+        XBUFFER_DETAIL_INLINE HeldPath copy() const noexcept { return {parent.copy(), sub}; }
+    };
+
     enum class Kind { value, record, string, vector, set, map, array, optional, variant };
 
     template <class E> std::true_type is_vec_test(const XVectorCore<E>*);
@@ -762,6 +782,39 @@ struct XRecordAccess : Next {
 };
 
 namespace proxy_detail {
+    // An element outside the buffer: std::string for a string, std::pair for a
+    // map entry, a plain value as it is; none for what owns blocks.
+    template <class T> struct outside {};
+    template <class T> requires std::is_trivially_copyable_v<T> struct outside<T> { using type = T; };
+    template <> struct outside<XString> { using type = std::string; };
+    template <class K, class V> requires requires { typename outside<K>::type; typename outside<V>::type; }
+    struct outside<XKeyValue<K, V>> { using type = std::pair<typename outside<K>::type, typename outside<V>::type>; };
+    template <class E, class V>
+    typename outside<E>::type copy_outside(const V& v) {
+        if constexpr (requires { v.first; v.second; }) return typename outside<E>::type(v.first, v.second);
+        else return static_cast<typename outside<E>::type>(v);
+    }
+    // An upper bound of the bytes that `value` takes as a T beyond the T
+    // itself; a container's block may double while it grows.
+    template <class T, class V>
+    std::size_t range_bytes(V& value) {
+        if constexpr (std::is_trivially_copyable_v<T>) return 0;
+        else if constexpr (std::is_same_v<T, std::remove_cv_t<V>> || std::is_convertible_v<const V&, std::string_view>)
+            return fixed_detail::deep_bytes(value);
+        else if constexpr (requires { value.first; value.second; })
+            return range_bytes<std::remove_cv_t<decltype(T::first)>>(value.first) +
+                   range_bytes<std::remove_cv_t<decltype(T::second)>>(value.second);
+        else if constexpr (std::ranges::range<V&>) {
+            using E = typename T::value_type;
+            std::size_t count = 0, bytes = 64;
+            for (auto&& v : value) {
+                ++count;
+                bytes += range_bytes<E>(v);
+            }
+            return bytes + count * 4u * sizeof(E);
+        } else return 0;
+    }
+
     // Common state of every proxy: the lineage and the path.
     template <class T, class Path>
     struct RefBase {
@@ -770,6 +823,7 @@ namespace proxy_detail {
 
         RefBase() noexcept = default;
         RefBase(const Anchor& anchor, const Path& p) noexcept : a(anchor), path(p) {}
+        RefBase(const Anchor& anchor, Path&& p) noexcept : a(anchor), path(std::move(p)) {}
 
         // The object, or null (stale, out of range, missing key).
         XBUFFER_DETAIL_INLINE T* get_ptr() noexcept {
@@ -791,9 +845,10 @@ namespace proxy_detail {
         // The buffer's first recorded failure.
         XErrc error() const noexcept { return a.live() ? a.ctl->sticky : XErrc::stale; }
 
+        // A member of a read-only object (a set's element) is read-only.
         template <class M>
-        XRef<M, Path> member_at(std::uint32_t offset) const noexcept {
-            return XRef<M, Path>(a, path.plus(offset));
+        auto member_at(std::uint32_t offset) const noexcept {
+            return XRef<std::conditional_t<std::is_const_v<T>, const M, M>, Path>(a, path.plus(offset));
         }
 
         // Batch scope: f(T&) with a plain reference, the path resolved once.
@@ -822,6 +877,77 @@ namespace proxy_detail {
             return a.ctl->sticky == XErrc::ok;
         }
 
+        // batch for a write of a range: f(T&, values), which changes nothing
+        // when it fails (or can be repeated: a set's or map's insert). A scope
+        // inside a transaction has only the storage that is there, so room for
+        // the values is made before it opens. At the maximum the content is
+        // laid out again and f runs once more. Both move the buffer: strings
+        // and plain values are copied out first; for records that lie in the
+        // buffer neither is done (the write fails with borrowed or
+        // capacity_exceeded if it needs the room).
+        template <class R, class F>
+        bool batch_range(R& values, F&& f) {
+            using E = typename T::value_type;
+            const auto run = [&](auto& from) { return batch([&](T& c) { f(c, from); }); };
+            const auto run_after = [&](auto&& make_room) {
+                if constexpr (requires { typename outside<E>::type; }) {
+                    std::vector<typename outside<E>::type> kept;
+                    for (auto&& v : values) kept.push_back(copy_outside<E>(v));
+                    make_room();
+                    return run(kept);
+                } else {
+                    bool within = false;
+                    for (auto&& v : values) within |= Origin(a).holds(v);
+                    if (!within) make_room();
+                    return run(values);
+                }
+            };
+            // (The elements that are there may move to a larger block.)
+            const auto bytes = [&] {
+                const T* const now = get_ptr();
+                return range_bytes<T>(values) + (now ? now->size_ * std::size_t(2) * sizeof(E) : 0u);
+            };
+            if (!a.live() || a.ctl->sticky != XErrc::ok) return run(values);
+            XBufferCore& core = *a.ctl->core;
+            if (tx_of(a) && !core.pinned() && !a.room(bytes()) ? run_after([&] { make_some_room(bytes()); }) : run(values))
+                return true;
+            if (!a.live() || a.ctl->sticky != XErrc::capacity_exceeded || !core.content_may_move()) return false;
+            return run_after([&] {
+                a.ctl->sticky = XErrc::ok;
+                if (core.relayout_for_growth({0, 0, bytes()}) != XErrc::ok) (void)core.relayout_for_growth({0, 0, 0});
+            });
+        }
+
+        // The whole object becomes a copy of what `other` names, in this
+        // buffer or another. False (the object as it was, the error recorded)
+        // when it cannot, or when `other` names nothing.
+        template <class P2>
+        bool copy_in(const RefBase<T, P2>& other) noexcept {
+            const T* const from = other.get_ptr();
+            T* const mine = get_ptr();
+            if (!from || !mine) [[unlikely]] {
+                a.miss();
+                return false;
+            }
+            if (hooked(a)) [[unlikely]] save_value(a, *mine);
+            bool ok = true;
+            if constexpr (std::is_trivially_copyable_v<T>) {
+                fixed_detail::replace_with_copy(*mine, *from);
+            } else {
+                // Both are found again: making room may move this buffer.
+                const std::size_t bytes = deep_bytes(*from) + fixed_detail::array_bytes<T>(1);
+                ok = a.run_allocating(bytes, [&](char* base) {
+                    T* const to = reinterpret_cast<T*>(path.resolve(base));
+                    if (const T* now = other.get_ptr(); to && now) fixed_detail::replace_with_copy(*to, *now);
+                }, [&] { return a.ctl->core->relayout_for_growth({0, 0, bytes}); });
+            }
+            if (hooked(a)) [[unlikely]] {
+                if (const T* now = get_ptr(); ok && now) touch_value(a, *now);
+                else touches_lost(a);
+            }
+            return ok;
+        }
+
     private:
         struct BatchExit {
             detail::XCtl* ctl;
@@ -831,6 +957,12 @@ namespace proxy_detail {
 #endif
             ~BatchExit() { XBufferCore::pin_exit(ctl); }
         };
+        // Up to `bytes` of room, less at the maximum.
+        void make_some_room(std::size_t bytes) noexcept {
+            XBufferCore& core = *a.ctl->core;
+            const std::size_t left = core.maximum_capacity() - core.arena()->used_end;
+            (void)core.make_room(static_cast<XBufferCore::size_type>(std::min(bytes, left)));
+        }
         // Resolves, makes room, pins: the object, or null (nothing pinned).
         XBUFFER_DETAIL_NOINLINE T* batch_enter(std::size_t expected_growth) noexcept {
             char* const base = a.sync_write();
@@ -956,11 +1088,6 @@ namespace proxy_detail {
             for (std::uint32_t i = fresh; i < fresh_end && i < n; ++i) touch_reached(a, items[i]);
         }
     }
-    // A hooked operation failed after it may have written: the next delta
-    // compares everything.
-    inline void touches_lost(const Anchor& a) noexcept {
-        if (XBufferCore* core = touching(a)) detail::proxy_touch_lost(*core);
-    }
     // Before a hooked container write inside a transaction: the head and
     // elements [first, end) of the current block (end at most the
     // capacity). An operation that may regrow saves from element 0: the
@@ -1008,17 +1135,82 @@ namespace proxy_detail {
     }
 } // namespace proxy_detail
 
-// A copy of a proxy names the same object, and `a = b` makes the proxy `a` name
-// the object of `b`: records, containers, optionals, variants and arrays are
-// not copied. On a temporary (`u.items()[0] = u.items()[1]`) that would change
-// nothing, so it does not compile. (Scalars and strings copy the value.)
-#define XBUFFER_PROXY_NAMES                      \
-    XRef(const XRef&) = default;                 \
-    XRef(XRef&&) = default;                      \
-    XRef& operator=(const XRef&) & = default;    \
-    XRef& operator=(XRef&&) & = default;         \
-    XRef& operator=(const XRef&) && = delete;    \
-    XRef& operator=(XRef&&) && = delete
+namespace proxy_detail {
+    // X is a proxy of a T, whatever its path.
+    template <class T, class X> inline constexpr bool names_a = false;
+    template <class T, class P, Kind K> inline constexpr bool names_a<T, XRef<T, P, K>> = true;
+
+    // A range that vector C copies as one block of bytes.
+    template <class C, class R>
+    concept one_block = kind_of<C>() == Kind::vector && std::is_trivially_copyable_v<typename C::value_type> &&
+                        std::is_convertible_v<R, std::span<const typename C::value_type>>;
+
+    template <class C>
+    auto copy_out(const C* c) {
+        std::vector<typename outside<typename C::value_type>::type> out;
+        if (!c) return out;
+        out.reserve(c->size());
+        for (const auto& e : *c) {
+            if constexpr (requires { typename C::mapped_type; }) out.emplace_back(e.first, e.second);
+            else out.emplace_back(e);
+        }
+        return out;
+    }
+} // namespace proxy_detail
+
+// A copy of a proxy names the same object. `=` writes the data, never the
+// proxy: `u.items()[0] = u.items()[1]` copies the element. rebind(other) makes a
+// named proxy name another object.
+#define XBUFFER_PROXY_REBIND                                                                               \
+    XRef(const XRef&) = default;                                                                           \
+    XRef(XRef&&) = default;                                                                                \
+    XRef& rebind(XRef other) noexcept {                                                                    \
+        std::destroy_at(this);                                                                             \
+        return *std::construct_at(this, std::move(other));                                                 \
+    }
+// Everything but scalars and strings: set(other) is `=` with a result. On a
+// named proxy `=` used to name the other object; it still does, with a warning,
+// until 3.0.
+#define XBUFFER_PROXY_ASSIGN                                                                               \
+    XBUFFER_PROXY_REBIND                                                                                   \
+    [[deprecated("makes the proxy name another object: write a.rebind(b), or a.set(b) to copy the data")]] \
+    XRef& operator=(const XRef& other) & noexcept { return rebind(other); }                                \
+    XRef&& operator=(const XRef& other) && { (void)set(other); return std::move(*this); }                  \
+    template <class P2>                                                                                    \
+    XRef&& operator=(const XRef<T, P2>& other) && { (void)set(other); return std::move(*this); }           \
+    template <class P2>                                                                                    \
+    bool set(const XRef<T, P2>& other) { return Base::copy_in(other); }
+// The containers also take a whole range or a braced list, give a copy as a
+// std::vector (strings as std::string, map entries as std::pair), and erase by
+// predicate (erase_if(proxy, f) works too).
+#define XBUFFER_PROXY_RANGES                                                                               \
+    template <class R>                                                                                     \
+        requires (std::ranges::forward_range<R> && requires(T& c, R&& r) { c = std::forward<R>(r); })      \
+    bool assign(R&& values) {                                                                              \
+        if constexpr (proxy_detail::one_block<T, R>)                                                       \
+            return assign(std::span<const typename T::value_type>(values));                                \
+        else return Base::batch_range(values, [](T& c, auto& v) { c = v; });                               \
+    }                                                                                                      \
+    template <class R>                                                                                     \
+        requires (std::ranges::forward_range<R> && requires(T& c, R&& r) { c = std::forward<R>(r); })      \
+    XRef& operator=(R&& values) {                                                                          \
+        (void)assign(std::forward<R>(values));                                                             \
+        return *this;                                                                                      \
+    }                                                                                                      \
+    XRef& operator=(std::initializer_list<fixed_detail::listed_t<typename T::value_type>> values) {        \
+        (void)assign(values);                                                                              \
+        return *this;                                                                                      \
+    }                                                                                                      \
+    auto copy() const requires requires { typename proxy_detail::outside<typename T::value_type>::type; } { \
+        return proxy_detail::copy_out(Base::get_ptr());                                                    \
+    }                                                                                                      \
+    template <class Predicate>                                                                             \
+        requires requires(T& c, Predicate& p) { c.stable_erase_if(p); }                                    \
+    std::uint32_t stable_erase_if(Predicate predicate) {                                                   \
+        std::uint32_t erased = 0;                                                                          \
+        (void)Base::batch([&](T& c) { erased = c.stable_erase_if(predicate); });                           \
+        return erased;                                                                                     \
+    }
 
 // ---- scalars, enums and other trivially copyable values ---------------------
 template <class T, class Path>
@@ -1033,7 +1225,7 @@ class XRef<T, Path, proxy_detail::Kind::value> : public proxy_detail::RefBase<T,
 public:
     using value_type = T;
     using Base::Base;
-    XRef(const XRef&) noexcept = default;
+    XBUFFER_PROXY_REBIND
 
     // Read: the value, or T{} when the proxy names nothing.
     XBUFFER_DETAIL_INLINE T get() const noexcept {
@@ -1084,6 +1276,8 @@ public:
 #undef XBUFFER_PROXY_COMPOUND
     XBUFFER_DETAIL_INLINE XRef& operator++() noexcept { update([](T& v) { ++v; }); return *this; }
     XBUFFER_DETAIL_INLINE XRef& operator--() noexcept { update([](T& v) { --v; }); return *this; }
+    XBUFFER_DETAIL_INLINE T operator++(int) noexcept { const T was = get(); ++*this; return was; }
+    XBUFFER_DETAIL_INLINE T operator--(int) noexcept { const T was = get(); --*this; return was; }
 
 private:
     XBUFFER_DETAIL_INLINE void miss() const noexcept { Base::a.miss(); }
@@ -1130,7 +1324,7 @@ public:
     using value_type = T;
     using Chain::Chain;
     XRef() noexcept = default;
-    XBUFFER_PROXY_NAMES;
+    XBUFFER_PROXY_ASSIGN
     using Base::valid;
     using Base::error;
 
@@ -1150,6 +1344,11 @@ public:
         return Base::template member_at<typename F::type>(static_cast<std::uint32_t>(F::offset));
     }
 
+    // A whole record of plain values: u.pos() = Pos{1, 2}.
+    XRef& operator=(const T& value) noexcept requires std::is_trivially_copyable_v<T> {
+        (void)set(value);
+        return *this;
+    }
     // A copy of a record of plain values.
     T get() const noexcept requires std::is_trivially_copyable_v<T> {
         if (const T* p = Base::get_ptr()) return *p;
@@ -1200,7 +1399,7 @@ public:
     using value_type = T;
     using value_ref = XRef<V, Path>;
     using Base::Base;
-    XBUFFER_PROXY_NAMES;
+    XBUFFER_PROXY_ASSIGN
 
     bool has_value() const noexcept {
         const T* p = Base::get_ptr();
@@ -1225,7 +1424,7 @@ public:
         return value();
     }
     template <class U>
-        requires(!std::is_base_of_v<proxy_detail::RefBase<T, Path>, std::remove_cvref_t<U>>)
+        requires(!proxy_detail::names_a<T, std::remove_cvref_t<U>>)
     value_ref emplace(U&& u) noexcept {
         (void)set(std::forward<U>(u));
         return value();
@@ -1233,7 +1432,7 @@ public:
     // emplace(u): false (no effect, error recorded) when the proxy names
     // nothing or the value cannot be written.
     template <class U>
-        requires(!std::is_base_of_v<proxy_detail::RefBase<T, Path>, std::remove_cvref_t<U>>)
+        requires(!proxy_detail::names_a<T, std::remove_cvref_t<U>>)
     bool set(U&& u) noexcept {
         if (!Base::get_ptr()) [[unlikely]] {
             Base::a.miss();
@@ -1251,11 +1450,22 @@ public:
         return true;
     }
     template <class U>
-        requires(!std::is_base_of_v<proxy_detail::RefBase<T, Path>, std::remove_cvref_t<U>>)
+        requires(!proxy_detail::names_a<T, std::remove_cvref_t<U>>)
     XRef& operator=(U&& u) noexcept {
         (void)set(std::forward<U>(u));
         return *this;
     }
+    XRef& operator=(std::nullopt_t) noexcept {
+        reset();
+        return *this;
+    }
+    // o()->name() is o().value().name().
+    struct Arrow {
+        value_ref ref;
+        value_ref* operator->() noexcept { return &ref; }
+    };
+    Arrow operator->() const noexcept { return {value()}; }
+    value_ref operator*() const noexcept { return value(); }
     // Absent, the value a fresh T{} (a container frees its block).
     void reset() noexcept {
         if (T* p = Base::get_ptr()) [[likely]] {
@@ -1270,8 +1480,8 @@ public:
 };
 
 // ---- XVariant -----------------------------------------------------------------
-// index(), empty() and holds<A>() read the index; get<A>() is the proxy of A when
-// held, else one naming nothing. emplace<A>() holds A{args...} and returns its
+// index(), empty() and holds<A>() read the index; get<A>() is the proxy of A: it
+// names nothing while A is not held. emplace<A>() holds A{args...} and returns its
 // proxy; reset() empties. An XVariant owns no block, so none of these allocates
 // or moves the buffer.
 template <class T, class Path>
@@ -1281,9 +1491,9 @@ class XRef<T, Path, proxy_detail::Kind::variant> : public proxy_detail::RefBase<
 public:
     using value_type = T;
     template <class A>
-    using alternative_ref = XRef<A, Path>;
+    using alternative_ref = XRef<A, proxy_detail::HeldPath<Path, T, A>>;
     using Base::Base;
-    XBUFFER_PROXY_NAMES;
+    XBUFFER_PROXY_ASSIGN
 
     // 0 when empty or when the proxy names nothing.
     std::uint8_t index() const noexcept {
@@ -1296,15 +1506,14 @@ public:
         const T* p = Base::get_ptr();
         return p && p->template holds<A>();
     }
-    // The alternative A, or a proxy that names nothing when A is not held.
+    // The alternative A. While A is not held (checked on each access) it
+    // names nothing: reads give A{}'s values, a write records out_of_range.
     template <class A>
     alternative_ref<A> get() const noexcept {
-        const T* p = Base::get_ptr();
-        if (!p || !p->template holds<A>()) return alternative_ref<A>();
-        return Base::template member_at<A>(0);
+        return alternative_ref<A>(Base::a, {Base::path, 0});
     }
-    // Holds A{args...}: its proxy (one that names nothing, with the miss
-    // recorded, when this proxy names nothing).
+    // Holds A{args...}: its proxy (the miss is recorded when this proxy names
+    // nothing).
     template <class A, class... Args>
     alternative_ref<A> emplace(Args&&... args) noexcept {
         if (T* p = Base::get_ptr()) [[likely]] {
@@ -1312,10 +1521,10 @@ public:
             if (hooked) [[unlikely]] proxy_detail::save(Base::a, p, sizeof(T));
             p->template emplace<A>(std::forward<Args>(args)...);
             if (hooked) [[unlikely]] proxy_detail::touch(Base::a, p, sizeof(T));
-            return Base::template member_at<A>(0);
+        } else {
+            Base::a.miss();
         }
-        Base::a.miss();
-        return alternative_ref<A>();
+        return get<A>();
     }
     // Empty: every byte 0.
     void reset() noexcept {
@@ -1364,7 +1573,7 @@ class XRef<T, Path, proxy_detail::Kind::string> : public proxy_detail::RefBase<T
 public:
     using value_type = T;
     using Base::Base;
-    XRef(const XRef&) noexcept = default;
+    XBUFFER_PROXY_REBIND
 
     std::uint32_t size() const noexcept {
         const T* p = Base::get_ptr();
@@ -1377,6 +1586,10 @@ public:
         return p ? std::string(p->view()) : std::string();
     }
     std::string str() const { return copy(); }
+    operator std::string() const { return copy(); }
+    friend std::ostream& operator<<(std::ostream& out, const XRef& s) {
+        return s.with_view([&](std::string_view chars) -> std::ostream& { return out << chars; });
+    }
     // Calls f(std::string_view) with the characters; the view is valid only
     // during the call.
     template <class F>
@@ -1658,7 +1871,25 @@ private:
 
 namespace proxy_detail {
     struct IterEnd {};
-    // Iterator over a proxied vector or set: element `i` of the container,
+    // Entry i of a proxied map in key order: key(), read-only, and value(), or
+    // `auto [key, value]`.
+    template <class T, class Path>
+    struct EntryRef {
+        using Entry = typename T::value_type;
+        XRef<Entry, IndexPath<Path, T>> entry;
+        auto key() const noexcept {
+            return entry.template member_at<const typename T::key_type>(member_offset(&Entry::first));
+        }
+        auto value() const noexcept {
+            return entry.template member_at<typename T::mapped_type>(member_offset(&Entry::second));
+        }
+        template <std::size_t I>
+        auto get() const noexcept {
+            if constexpr (I == 0) return key();
+            else return value();
+        }
+    };
+    // Iterator over a proxied vector, set or map: element `i` of the container,
     // valid across moves; it ends when `i` reaches the current size.
     template <class C, class Path, class Elem>
     class Iter {
@@ -1667,7 +1898,16 @@ namespace proxy_detail {
         using difference_type = std::ptrdiff_t;
         Iter() noexcept = default;
         Iter(const XRef<C, Path>& c, std::uint32_t i) noexcept : c_(c), i_(i) {}
-        Elem operator*() const noexcept { return c_[i_]; }
+        Iter(const Iter&) noexcept = default;
+        Iter& operator=(const Iter& other) noexcept {
+            c_.rebind(other.c_);
+            i_ = other.i_;
+            return *this;
+        }
+        Elem operator*() const noexcept {
+            if constexpr (requires { c_.entry(i_); }) return c_.entry(i_);  // a set, a map
+            else return c_[i_];
+        }
         Iter& operator++() noexcept { ++i_; return *this; }
         Iter operator++(int) noexcept { auto t = *this; ++i_; return t; }
         friend bool operator==(const Iter& it, IterEnd) noexcept { return it.i_ >= it.c_.size(); }
@@ -1694,7 +1934,7 @@ public:
     using iterator = proxy_detail::Iter<T, Path, element_ref>;
     using Base::Base;
     XRef() noexcept = default;
-    XBUFFER_PROXY_NAMES;
+    XBUFFER_PROXY_ASSIGN
 
     static constexpr std::uint32_t size() noexcept { return N; }
     // Element i (an empty proxy past the end: reads give E{}, writes fail
@@ -1721,10 +1961,28 @@ public:
     using iterator = proxy_detail::Iter<T, Path, element_ref>;
 
     XRef() noexcept = default;
-    XBUFFER_PROXY_NAMES;
+    XBUFFER_PROXY_ASSIGN
+    XBUFFER_PROXY_RANGES
     // Makes no access: the cached size starts at 0 and, as always, is
     // compared with memory before it is used.
     XRef(const proxy_detail::Anchor& anchor, const Path& p) noexcept : Base(anchor, p) {}
+
+    // ---- XVector's own operations, run on it in a pin scope (batch): the
+    // same names, results and rules. False when nothing was done (error()).
+    template <class Compare = fixed_detail::element_less, class Projection = std::identity>
+    bool sort(Compare comp = {}, Projection proj = {}) { return Base::batch([&](T& v) { v.sort(comp, proj); }); }
+    bool reverse() { return Base::batch([](T& v) { v.reverse(); }); }
+    bool rotate(std::uint32_t n) { return within(0, n, [&](T& v) { v.rotate(n); }); }
+    bool swap(std::uint32_t i, std::uint32_t j) {
+        return within(0, std::size_t(std::max(i, j)) + 1u, [&](T& v) { v.swap(i, j); });
+    }
+    // Elements [first, last).
+    bool erase(std::uint32_t first, std::uint32_t last) {
+        return within(first, last, [&](T& v) { v.erase(v.begin() + first, v.begin() + last); });
+    }
+    template <class R>
+        requires requires(T& v, R&& r) { v.append_range(std::forward<R>(r)); }
+    bool append_range(R&& values) { return Base::batch_range(values, [](T& v, auto& r) { v.append_range(r); }); }
 
     std::uint32_t size() const noexcept {
         const T* v = Base::get_ptr();
@@ -1836,6 +2094,9 @@ public:
                                 [&](T& v, const auto& at) { v.push_back(at(value)); },
                                 proxy_detail::Rewritten::appended(), 1, value));
     }
+    bool push_back(std::string_view value) noexcept requires std::is_same_v<E, XString> {
+        return emplace_back(value).valid();
+    }
     // Appends a copy of another proxy's element (it may live in this buffer).
     template <class P2>
     bool push_back(const XRef<E, P2>& value) noexcept {
@@ -1843,7 +2104,7 @@ public:
             return push_back(value.get());
         } else {
             const E* src = proxy_detail::ptr_of(value);
-            if (!src) return false;
+            if (!src) return missing();
             auto source = value;
             return take(append_slow(head_.anchor(Base::a), Base::path.copy(), proxy_detail::deep_bytes(*src),
                                     [&](T& v, const auto&) {
@@ -1965,19 +2226,9 @@ public:
         return true;
     }
     // Inserts before element i (i <= size).
-    bool insert(std::uint32_t i, const E& value) noexcept {
-        T* v = Base::get_ptr();
-        if (!v) return missing();
-        if (i > v->size_) {
-            Base::a.fail(XErrc::out_of_range);
-            return false;
-        }
-        const E& copy = value_copy(value);   // read once: a plain value may lie in this vector
-        std::size_t extra = proxy_detail::deep_bytes(value);
-        if (i < v->size_ && v->size_ == v->capacity_) extra += fixed_detail::stage_bytes<E>(v->capacity_);
-        return take(append_slow(head_.anchor(Base::a), Base::path.copy(), extra, [&](T& w, const auto& at) {
-            w.insert(w.begin() + i, at(copy));
-        }, proxy_detail::Rewritten::inserted(i), 1, copy));
+    bool insert(std::uint32_t i, const E& value) noexcept { return insert_value(i, value); }
+    bool insert(std::uint32_t i, std::string_view value) noexcept requires std::is_same_v<E, XString> {
+        return insert_value(i, value);
     }
 
     // ---- batch operations: one resolve, at most one
@@ -2079,8 +2330,34 @@ private:
     char32_t csize_ = 0;
     proxy_detail::Head<T, Path> head_;
 
+    template <class Arg>
+    bool insert_value(std::uint32_t i, const Arg& value) noexcept {
+        T* v = Base::get_ptr();
+        if (!v) return missing();
+        if (i > v->size_) {
+            Base::a.fail(XErrc::out_of_range);
+            return false;
+        }
+        const Arg& copy = value_copy(value);   // read once: a plain value may lie in this vector
+        std::size_t extra = proxy_detail::deep_bytes(value);
+        if (i < v->size_ && v->size_ == v->capacity_) extra += fixed_detail::stage_bytes<E>(v->capacity_);
+        return take(append_slow(head_.anchor(Base::a), Base::path.copy(), extra, [&](T& w, const auto& at) {
+            w.insert(w.begin() + i, at(copy));
+        }, proxy_detail::Rewritten::inserted(i), 1, copy));
+    }
+    // f(vector) in a batch when [first, last) is a range of its positions,
+    // else out_of_range.
+    template <class F>
+    bool within(std::size_t first, std::size_t last, F&& f) {
+        return Base::batch([&](T& v) {
+            if (first > last || last > v.size()) return Base::a.fail(XErrc::out_of_range);
+            f(v);
+        });
+    }
+
     static E value_copy(const E& value) noexcept requires plain { return value; }
-    static const E& value_copy(const E& value) noexcept requires (!plain) { return value; }
+    template <class Arg>
+    static const Arg& value_copy(const Arg& value) noexcept requires (!plain) { return value; }
 
     static XBUFFER_DETAIL_NOINLINE char32_t reload_size(const T* v) noexcept { return v->size_; }
 
@@ -2349,9 +2626,17 @@ class XRef<T, Path, proxy_detail::Kind::set> : public proxy_detail::RefBase<T, P
 
 public:
     using value_type = T;
+    using element_ref = XRef<const E, ElemPath>;
+    using iterator = proxy_detail::Iter<T, Path, element_ref>;
     using Base::Base;
     XRef() noexcept = default;
-    XBUFFER_PROXY_NAMES;
+    XBUFFER_PROXY_ASSIGN
+    XBUFFER_PROXY_RANGES
+
+    // Element i in order, read-only: its value decides its place.
+    element_ref entry(std::uint32_t i) const noexcept { return element_ref(Base::a, ElemPath{Base::path, i, 0}); }
+    iterator begin() const noexcept { return iterator(*this, 0); }
+    proxy_detail::IterEnd end() const noexcept { return {}; }
 
     std::uint32_t size() const noexcept {
         const T* s = Base::get_ptr();
@@ -2431,6 +2716,21 @@ public:
     }
     std::uint32_t insert(std::initializer_list<E> values) noexcept requires plain {
         return insert(std::span<const E>(values.begin(), values.size()));
+    }
+    std::uint32_t insert(std::initializer_list<fixed_detail::listed_t<E>> values) requires (!plain) {
+        return insert(std::span(values.begin(), values.size()));
+    }
+    // Any other range, value by value. The number inserted.
+    template <std::ranges::forward_range R>
+        requires (!std::is_convertible_v<const R&, E> && !std::is_convertible_v<const R&, std::string_view>)
+    std::uint32_t insert(const R& values) {
+        if constexpr (plain && std::is_convertible_v<const R&, std::span<const E>>) {
+            return insert(std::span<const E>(values));
+        } else {
+            const std::uint32_t before = size();
+            (void)Base::batch_range(values, [](T& s, auto& r) { s.insert(std::ranges::begin(r), std::ranges::end(r)); });
+            return size() - before;
+        }
     }
     template <class Key>
     bool erase(const Key& key) noexcept {
@@ -2550,9 +2850,14 @@ class XRef<T, Path, proxy_detail::Kind::map> : public proxy_detail::RefBase<T, P
 public:
     using value_type = T;
     using mapped_ref = XRef<V, ValuePath>;
+    using EntryRef = proxy_detail::EntryRef<T, Path>;
+    using iterator = proxy_detail::Iter<T, Path, EntryRef>;
 
     XRef() noexcept = default;
-    XBUFFER_PROXY_NAMES;
+    XBUFFER_PROXY_ASSIGN
+    XBUFFER_PROXY_RANGES
+    iterator begin() const noexcept { return iterator(*this, 0); }
+    proxy_detail::IterEnd end() const noexcept { return {}; }
     // Makes no access (the cached size is compared before use).
     XRef(const proxy_detail::Anchor& anchor, const Path& p) noexcept : Base(anchor, p) {}
 
@@ -2566,13 +2871,15 @@ public:
         const T* m = Base::get_ptr();
         return m && m->contains(key);
     }
-    // The value of `key`, or an empty proxy.
+    // The value of `key`, or a proxy that names nothing, also when the key
+    // is inserted later: like end(), but a write through it is recorded as
+    // out_of_range.
     template <class Key>
     mapped_ref find(const Key& key) const noexcept {
         const T* m = Base::get_ptr();
-        if (!m) return mapped_ref();
+        if (!m) return value_ref({}, ValuePath::absent);
         auto it = m->find(key);
-        if (it == m->end()) return mapped_ref();
+        if (it == m->end()) return value_ref({}, ValuePath::absent);
         return value_ref(LookupKey(key), static_cast<std::uint32_t>(std::to_address(it) - std::to_address(m->begin())));
     }
     // A copy of the value of `key` in a plain map (`fallback` when absent).
@@ -2728,6 +3035,18 @@ public:
         requires plain && requires(const Pair& e) { K(e.first); V(e.second); } {
         return insert(std::span<const Pair>(entries));
     }
+    // insert({key, value}): as by try_emplace.
+    bool insert(const fixed_detail::listed_t<Entry>& entry) { return try_emplace(entry.first, entry.second); }
+    std::uint32_t insert(std::initializer_list<fixed_detail::listed_t<Entry>> entries) {
+        return insert(std::span(entries.begin(), entries.size()));
+    }
+    // Any other range (a std::map), entry by entry. The number inserted.
+    template <std::ranges::forward_range R>
+    std::uint32_t insert(const R& entries) {
+        const std::uint32_t before = size();
+        (void)Base::batch_range(entries, [](T& m, auto& r) { m.insert(std::ranges::begin(r), std::ranges::end(r)); });
+        return size() - before;
+    }
     // Capacity for n entries (one regrow).
     bool reserve(std::uint32_t n) noexcept {
         const T* now = Base::get_ptr();
@@ -2748,13 +3067,11 @@ public:
     mapped_ref operator[](const Key& key) noexcept {
         // Copied first: the key may be part of this map, whose entries move.
         LookupKey k(key);
-        (void)try_emplace(k);
-        const T* m = Base::get_ptr();
-        if (!m) return mapped_ref();
-        auto it = m->find(k);
-        if (it == m->end()) return mapped_ref();
-        const auto index = static_cast<std::uint32_t>(std::to_address(it) - std::to_address(m->begin()));
-        return value_ref(std::move(k), index);
+        // The entry is, or goes, where the key is found to belong.
+        const T* const m = Base::get_ptr();
+        const std::uint32_t at = m ? index_of(m, k) : 0u;
+        if (!m || at == m->size_ || !(m->data()[at].first == k)) (void)try_emplace(k);
+        return value_ref(std::move(k), at);
     }
     template <class Key>
     bool erase(const Key& key) noexcept {
@@ -2782,13 +3099,6 @@ public:
     }
 
     // Entry i in key order: key() and value() proxies.
-    struct EntryRef {
-        XRef<Entry, proxy_detail::IndexPath<Path, T>> entry;
-        auto key() const noexcept { return entry.template member_at<K>(offsetof_first()); }
-        auto value() const noexcept { return entry.template member_at<V>(offsetof_second()); }
-        static std::uint32_t offsetof_first() noexcept { return proxy_detail::member_offset(&Entry::first); }
-        static std::uint32_t offsetof_second() noexcept { return proxy_detail::member_offset(&Entry::second); }
-    };
     EntryRef entry(std::uint32_t i) const noexcept {
         return EntryRef{XRef<Entry, proxy_detail::IndexPath<Path, T>>(Base::a, {Base::path, i, 0})};
     }
@@ -2911,8 +3221,17 @@ private:
     }
 };
 
-#undef XBUFFER_PROXY_NAMES
+#undef XBUFFER_PROXY_RANGES
+#undef XBUFFER_PROXY_ASSIGN
+#undef XBUFFER_PROXY_REBIND
 
 } // namespace xbuffer
+
+template <class T, class Path>
+struct std::tuple_size<xbuffer::proxy_detail::EntryRef<T, Path>> : std::integral_constant<std::size_t, 2> {};
+template <std::size_t I, class T, class Path>
+struct std::tuple_element<I, xbuffer::proxy_detail::EntryRef<T, Path>> {
+    using type = decltype(std::declval<const xbuffer::proxy_detail::EntryRef<T, Path>&>().template get<I>());
+};
 
 #endif

@@ -1111,6 +1111,29 @@ namespace xbuffer {
             detail::scrub_implicit_padding(dst);
         }
 
+        // commit(T&) with a T that construct(T*) built in a block of its own,
+        // in the payload that `head` lies in; the block goes back afterwards. A
+        // construct that fails leaves everything as it was.
+        template <typename T, typename Alloc, typename Construct, typename Commit>
+        void with_staged([[maybe_unused]] const void* head, const Alloc& alloc, Construct&& construct, Commit&& commit) {
+            XBUFFER_SOFT_PREFLIGHT_BLOCK(head, sizeof(T), alignof(T), );
+            auto* staged = detail::begin_dynamic_array<T>(
+                fixed_detail::allocate_dynamic_bytes(alloc, sizeof(T), alignof(T)), 1u);
+            bool built = false;
+            XBUFFER_TRY {
+                XBUFFER_SOFT_BUILD(T, (construct(staged)), std::destroy_at(staged);
+                                   fixed_detail::retire_dynamic_bytes(alloc, staged, sizeof(T)); return;);
+                built = true;
+                commit(*staged);
+            } XBUFFER_CATCH(...) {
+                if (built) std::destroy_at(staged);
+                fixed_detail::retire_dynamic_bytes(alloc, staged, sizeof(T));
+                XBUFFER_RETHROW;
+            }
+            std::destroy_at(staged);
+            fixed_detail::retire_dynamic_bytes(alloc, staged, sizeof(T));
+        }
+
         // Refuses a call: throws, or in a fail-soft region without exceptions
         // records the code and returns, and the caller returns without effect.
         XBUFFER_DETAIL_COLD inline void refuse(XErrc code, const char* why) {
@@ -1143,9 +1166,15 @@ namespace xbuffer {
         concept elements_for = std::ranges::forward_range<R> && made_from<T, std::ranges::range_reference_t<R>> &&
                                !std::is_convertible_v<R, const char*>;
         // What a braced list of T holds: views for strings, which cannot live
-        // outside a buffer.
+        // outside a buffer, and pairs for map entries.
         template <typename T>
-        using listed_t = std::conditional_t<std::is_same_v<T, XString>, std::string_view, T>;
+        struct listed { using type = T; };
+        template <>
+        struct listed<XString> { using type = std::string_view; };
+        template <typename T>
+        using listed_t = typename listed<T>::type;
+        template <typename K, typename V>
+        struct listed<XKeyValue<K, V>> { using type = std::pair<listed_t<K>, listed_t<V>>; };
 
         template <typename T>
         concept string_view_like = std::is_convertible_v<T, std::string_view>;
@@ -2148,6 +2177,12 @@ namespace xbuffer {
         bool operator==(std::string_view rhs) const noexcept { return view() == rhs; }
         bool operator==(const char* rhs) const noexcept {
             return view() == (rhs ? std::string_view(rhs) : std::string_view{});
+        }
+        // The other orders, and std::greater<> for sort().
+        std::strong_ordering operator<=>(const XString& rhs) const noexcept { return view() <=> rhs.view(); }
+        std::strong_ordering operator<=>(std::string_view rhs) const noexcept { return view() <=> rhs; }
+        std::strong_ordering operator<=>(const char* rhs) const noexcept {
+            return view() <=> (rhs ? std::string_view(rhs) : std::string_view());
         }
         bool operator<(const XString& rhs) const noexcept { return view() < rhs.view(); }
         bool operator<(std::string_view rhs) const noexcept { return view() < rhs; }
@@ -3694,23 +3729,7 @@ namespace xbuffer {
 
         template <typename Construct, typename Commit>
         void with_staged(Construct&& construct, Commit&& commit) {
-            XBUFFER_SOFT_PREFLIGHT_BLOCK(this, sizeof(T), alignof(T), );
-            const auto alloc = bound_binding();
-            auto* staged = detail::begin_dynamic_array<T>(
-                fixed_detail::allocate_dynamic_bytes(alloc, sizeof(T), alignof(T)), 1u);
-            bool built = false;
-            XBUFFER_TRY {
-                XBUFFER_SOFT_BUILD(T, (construct(staged)), std::destroy_at(staged);
-                                   fixed_detail::retire_dynamic_bytes(alloc, staged, sizeof(T)); return;);
-                built = true;
-                commit(*staged);
-            } XBUFFER_CATCH(...) {
-                if (built) std::destroy_at(staged);
-                fixed_detail::retire_dynamic_bytes(alloc, staged, sizeof(T));
-                XBUFFER_RETHROW;
-            }
-            std::destroy_at(staged);
-            fixed_detail::retire_dynamic_bytes(alloc, staged, sizeof(T));
+            fixed_detail::with_staged<T>(this, bound_binding(), construct, commit);
         }
 
         XBUFFER_DETAIL_INLINE bool try_resize_trivial_in_place(std::size_t count) noexcept {
@@ -4253,7 +4272,7 @@ namespace xbuffer {
     template <typename K, typename V>
     class XMap : public XVectorCore<XKeyValue<K, V>> {
         using value_base = XVectorCore<XKeyValue<K, V>>;
-        using listed = std::pair<fixed_detail::listed_t<K>, fixed_detail::listed_t<V>>;
+        using listed = fixed_detail::listed_t<XKeyValue<K, V>>;
 
     public:
         using key_type = K;
@@ -4626,6 +4645,25 @@ namespace xbuffer {
                 "XBUFFER_RECORD or XBUFFER_ORDINARY_RECORDS; none may hold a std::array of strings or "
                 "containers (USER_GUIDE section 3.1)");
             return byte_movable<T>;
+        }
+        // `mine` becomes a deep copy of `value`, which may lie in the same
+        // payload: copied beside it first, so a failure leaves `mine` as it was.
+        template <typename T>
+        void replace_with_copy(T& mine, const T& value) {
+            if (std::addressof(mine) == std::addressof(value)) return;
+            if constexpr (std::is_trivially_copyable_v<T>) {
+                std::memmove(static_cast<void*>(std::addressof(mine)), std::addressof(value), sizeof(T));
+            } else {
+                const allocator_ref alloc{reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(&mine))};
+                with_staged<T>(&mine, alloc, [&](T* staged) { transfer_construct(staged, value, alloc); }, [&](T& staged) {
+                    if constexpr (can_relocate_without_allocation<T>()) {
+                        std::destroy_at(&mine);
+                        relocate_construct(&mine, staged);
+                    } else {
+                        mine = std::move(staged);
+                    }
+                });
+            }
         }
     } // namespace fixed_detail
 

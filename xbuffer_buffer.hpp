@@ -416,18 +416,26 @@ namespace xbuffer {
         // ---- proxies and pin scopes (xbuffer_proxy.hpp)
 
         // A proxy of the root: valid across moves of the payload (and of this
-        // XUntypedBuffer object); fail-soft. An empty proxy when the buffer has no
-        // root of type T.
+        // XUntypedBuffer object); fail-soft. When the buffer has no root of type
+        // T the proxy names nothing, and a write through it records no_root.
         template<typename T>
         XRef<T> ref() noexcept {
-            T* root_ptr = find_verified_root_ptr<T>();
-            auto* ctl = root_ptr ? control() : nullptr;
-            if (!ctl) return XRef<T>();
-            return XRef<T>(proxy_detail::Anchor(ctl),
-                           proxy_detail::RootPath{static_cast<std::uint32_t>(
-                               reinterpret_cast<char*>(root_ptr) - data())});
+            const proxy_detail::RootPath path{root_at};
+            if (this->template root_is<T>()) [[likely]]
+                if (auto* const ctl = control()) [[likely]] return XRef<T>(proxy_detail::Anchor(ctl), path);
+            return XRef<T>(anchor_checked<T>(), path);
         }
 
+    private:
+        // ref<T>()'s checked path, out of line as root_checked().
+        template<typename T>
+        XBUFFER_DETAIL_NOINLINE proxy_detail::Anchor anchor_checked() noexcept {
+            auto* const ctl = control();
+            if (!ctl) return proxy_detail::Anchor();
+            return find_verified_root_ptr<T>() ? proxy_detail::Anchor(ctl) : proxy_detail::Anchor::no_root(ctl);
+        }
+
+    public:
         // Proxy transaction: f(XRef<T> root) runs once, and either all of
         // its writes through proxies of this buffer stay or none do. Each
         // 64-byte block a write reaches is saved before its first write
@@ -501,7 +509,7 @@ namespace xbuffer {
                 return XError{XErrc::borrowed, "transact(): a pin scope (edit, read, build) is open"};
             if (this->follows_delta())
                 return XError{XErrc::invalid_state, "transact(): a replica follows deltas; write on the sender"};
-            root = ref<T>();
+            root.rebind(ref<T>());
             if (!root) return XError{XErrc::no_root, "transact(): no verified root object of type T"};
             log = detail::tx_thread_log();
             if (!log || log->owner) {
