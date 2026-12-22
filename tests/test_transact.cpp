@@ -44,6 +44,7 @@
 #include <cstdlib>
 #include <new>
 #include <stdexcept>
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "proxy_ops.hpp"
 
 #if !XBUFFER_NO_EXCEPTIONS

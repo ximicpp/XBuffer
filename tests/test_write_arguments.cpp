@@ -23,6 +23,7 @@
 // A write to an XOptional that fails leaves the value and the state as they
 // were. Built with and without exceptions (tests/CMakeLists.txt).
 #undef NDEBUG
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
 
