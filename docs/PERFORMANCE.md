@@ -367,9 +367,8 @@ Instruction counts were the same in both rounds (one value where they agree to t
 
 ## 7. Proxy transactions: cost on existing paths (development record, `feature/txn-update`)
 
-This branch adds proxy transactions (`buf.transact(f)`), fitted storage and `set_maximum_capacity`,
-and fixes proxies that did not touch what they wrote. The new features are opt-in, but a few checks
-sit on paths that every program takes. This section records what those checks cost and what the
+This branch adds proxy transactions (`buf.transact(f)`) and `set_maximum_capacity`, and fixes proxies
+that did not touch what they wrote. The new features are opt-in, but a few checks sit on paths that every program takes. This section records what those checks cost and what the
 changes fix, as measured when each pull request was merged into the branch. Instruction counts (Ir)
 come from callgrind on a cloud x86-64 VM: the `ir` (GCC 16) and `p2996-ir` (P2996 Clang) steps of
 `tools/local_validate.sh` ([PERF_GATE.md](PERF_GATE.md)), and GCC 13.3 for the transaction rows.
@@ -383,7 +382,6 @@ removes the checks: transactions and proxy touches work in every build.
 | Feature | Chosen by | Without it |
 | --- | --- | --- |
 | `buf.transact(f)` (experimental, [USER_GUIDE](USER_GUIDE.md) section 3.7) | Calling it | Proxy writes and allocator paths check one pointer (the transaction row below) |
-| Fitted storage (experimental, USER_GUIDE section 3.4) | `fitted(maximum)` at creation | `create(bytes)` keeps `XGrowPolicy::InPlace`, the other policies keep their rules |
 | `set_maximum_capacity(bytes)` (experimental) | Calling it | The maximum stays as created |
 
 **On every program: what it costs and what it buys.**

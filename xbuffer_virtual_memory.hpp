@@ -404,8 +404,8 @@ public:
     // Fresh dense load directly into a slot of class `cls` on an empty owner:
     // combines take_slot + assign_bytes + owner publication without a temporary
     // VirtualMemoryStorage or move. Checks both Reserve and Prepare injection.
-    XBUFFER_DETAIL_INLINE bool take_slot_copy(std::size_t cls, std::size_t maximum_capacity, bool movable,
-                                              const char* bytes, std::size_t length, void* host_owner) noexcept {
+    XBUFFER_DETAIL_INLINE bool take_slot_copy(std::size_t cls, std::size_t maximum_capacity, const char* bytes,
+                                              std::size_t length, void* host_owner) noexcept {
         if (consume_vm_failure(VmOperation::Reserve)) XBUFFER_DETAIL_UNLIKELY return false;
         SlotHeader* slot = SlotSlab::acquire(cls);
         if (!slot) XBUFFER_DETAIL_UNLIKELY return false;
@@ -423,7 +423,7 @@ public:
         zero_from_ = slot->dirty_end < length ? length : slot->dirty_end;
         page_size_ = reservation_granularity_ = SlotSlab::page_size();
         slot_class_ = static_cast<std::uint8_t>(cls);
-        placement_ = movable ? Placement::Movable : Placement::Fixed;
+        placement_ = Placement::Movable;
         slot->owner = host_owner;
         std::memcpy(payload, bytes, length);
         return true;

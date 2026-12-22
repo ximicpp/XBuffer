@@ -99,6 +99,11 @@ void storage_rule() {
         need(at_max.storage_kind() == XStorageKind::PinnedSlot, "SLOT_MAX -> pinned slot");
     }
 
+    // The default growth: a slot by content, whatever the maximum.
+    XUntypedBuffer small_limit(4096, XUntypedBuffer::maximum_capacity(64 * 1024));
+    need(small_limit.storage_kind() == XStorageKind::MovableSlot && small_limit.reserved_bytes() == 8192,
+         "small maximum, default growth -> movable slot");
+
     XUntypedBuffer automatic(4096, XUntypedBuffer::maximum_capacity(256 * 1024 * 1024).with_growth(XGrowPolicy::Automatic));
     need(automatic.storage_kind() == XStorageKind::Vm, "Automatic, large maximum -> VM");
     XUntypedBuffer large_initial(kSlotMax + 1);
@@ -248,7 +253,8 @@ void reload_onto_slots() {
     need(b.save_verified<SlotRoot>() == big, "big re-emits");
 
     // A pinned slot never moves: its slot holds the whole maximum.
-    auto p = XUntypedBuffer::load_verified<SlotRoot>(small, XUntypedBuffer::maximum_capacity(kSlotMax));
+    auto p = XUntypedBuffer::load_verified<SlotRoot>(
+        small, XUntypedBuffer::maximum_capacity(kSlotMax).with_growth(XGrowPolicy::Automatic));
     need(p.storage_kind() == XStorageKind::PinnedSlot, "pinned slot");
     const auto* p_address = p.get_address();
     p.reload_verified<SlotRoot>(mid);

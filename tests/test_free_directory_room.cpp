@@ -14,9 +14,8 @@
 //   - a buffer made with create(bytes) and filled by proxies, then one small
 //     element erased, is sent, its free state is complete again, and the
 //     next small free is recorded;
-//   - the same for a clone of trimmed content (its slot fits the content),
-//     on default and on fitted storage: the image, a delta from a baseline,
-//     and both received alike;
+//   - the same for a clone of trimmed content (its slot fits the content):
+//     the image, a delta from a baseline, and both received alike;
 //   - at the maximum no room can be made: every image send writes the compact
 //     wire, which has no free blocks, and changes nothing. A delta patches the
 //     image, so it fails (capacity_exceeded) until relayout() makes room or a
@@ -113,9 +112,9 @@ void filled_by_proxies() {
 
 // A clone of trimmed content (a clone keeps the source's length, so the
 // slot fits the content) with under 72 bytes past the used bytes.
-bool tight_clone(Buffer& out, bool fitted_storage) {
+bool tight_clone(Buffer& out) {
     for (std::size_t pad = 0; pad < 4096; pad += 8) {
-        auto s = fitted_storage ? Buffer::create(64 * 1024, xo::fitted()) : Buffer::create(64 * 1024);
+        auto s = Buffer::create(64 * 1024);
         if (!fill(s, 40)) return false;
         if (pad && !s.root().pad().assign(std::string(pad, 'p'))) return false;
         s.shrink_to_fit();
@@ -129,10 +128,9 @@ bool tight_clone(Buffer& out, bool fitted_storage) {
     return false;
 }
 
-void trimmed_clone(bool fitted_storage) {
+void trimmed_clone() {
     Buffer b;
-    need(tight_clone(b, fitted_storage), "no clone with a full slot found");
-    need((b.growth_policy() == xo::XGrowPolicy::Fitted) == fitted_storage, "clone policy");
+    need(tight_clone(b), "no clone with a full slot found");
     const std::string pad(b.root().pad().size(), 'p');
     // A receiver follows by deltas from here.
     xo::XReceiver<xo::XLink::from_server> rx(xo::maximum_capacity(std::size_t(1) << 20));
@@ -152,7 +150,7 @@ void trimmed_clone(bool fitted_storage) {
     auto wire = b.try_save_verified();
     need(bool(wire), "image after the delta");
     received_alike(*wire, 1, 39, "trimmed clone");
-    std::printf("  trimmed clone ok (%s)\n", fitted_storage ? "fitted" : "default");
+    std::printf("  trimmed clone ok\n");
 }
 
 void at_the_maximum() {
@@ -239,8 +237,7 @@ void at_the_maximum() {
 
 int main() {
     filled_by_proxies();
-    trimmed_clone(false);
-    trimmed_clone(true);
+    trimmed_clone();
     at_the_maximum();
     std::printf("test_free_directory_room: OK\n");
     return 0;

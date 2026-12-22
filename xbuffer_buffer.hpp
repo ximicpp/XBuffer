@@ -234,10 +234,8 @@ namespace xbuffer {
             if constexpr (sizeof(StorageT) > MAX_PAYLOAD)
                 XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, detail::payload_limit_message);
             const size_type root_block = arena_header::block_size(static_cast<std::uint32_t>(sizeof(StorageT)));
-            const XErrc room = (this->growth_policy() == XGrowPolicy::Relocating ||
-                                this->growth_policy() == XGrowPolicy::Fitted)
-                ? this->make_room(root_block)
-                : this->reserve_in_place(root_block);
+            const XErrc room = this->growth_policy() == XGrowPolicy::Explicit ? this->reserve_in_place(root_block)
+                                                                              : this->make_room(root_block);
             if (room != XErrc::ok) XBUFFER_VFAIL(XBadAlloc, room, detail::arena_failure_message);
 #if XBUFFER_NO_EXCEPTIONS
             const XErrc err = detail::run_fail_soft([&] { (void)detail::construct_root<T>(*this); });
@@ -265,6 +263,11 @@ namespace xbuffer {
                 XBUFFER_THROW(XException(XErrc::invalid_state, "make<T>(): root object already exists. "
                     "Call root<T>() to access the existing object."));
             }
+            // A root the smallest slot may not hold: the slot of a small
+            // initial size moves to one that does.
+            constexpr size_type root_block = arena_header::block_size(sizeof(detail::root_storage_t<T>));
+            if constexpr (root_at + root_block > detail::SlotGeometry::payload_bytes(0))
+                if (this->growth_policy() != XGrowPolicy::Explicit) (void)this->make_room(root_block);
             auto* result = detail::construct_root<T>(*this);
             flags_.typed_root_access_allowed = true;
             this->template bind_root<T>();
@@ -1240,9 +1243,7 @@ namespace xbuffer {
                 capacity.growth == XGrowPolicy::InPlace && !capacity.pool.enabled() &&
                 capacity.storage != XStorage::Pinned && detail::SlotGeometry::enabled &&
                 size <= SLOT_MAX) [[likely]] {
-                const bool movable = capacity.value > detail::SlotGeometry::max_payload;
-                const std::size_t cls = detail::SlotGeometry::class_for(movable ? size : capacity.value);
-                if (!this->init_slot_image_direct(cls, capacity.value, movable,
+                if (!this->init_slot_image_direct(detail::SlotGeometry::class_for(size), capacity.value,
                                                   reinterpret_cast<const char*>(data.data()), size)) [[unlikely]] {
                     XBUFFER_VFAIL(XBadAlloc, XErrc::out_of_storage, detail::arena_failure_message);
                 }
@@ -1426,7 +1427,7 @@ namespace xbuffer {
             if (!sm) XBUFFER_THROW(XException(XErrc::invalid_state, "clone(): buffer has no arena"));
             XUntypedBuffer out(reinterpret_cast<const char*>(sm), static_cast<std::size_t>(sm->used_end),
                         this->clone_capacity());
-            out.finish_clone(*this);
+            out.copy_clone_state(*this);
             return out;
         }
 
@@ -1455,7 +1456,7 @@ namespace xbuffer {
                 if (!sm) XBUFFER_VFAIL(XException, XErrc::invalid_state, "clone(): buffer has no arena");
                 XBUFFER_VTRY(out.init_bytes_v(reinterpret_cast<const char*>(sm),
                                               static_cast<std::size_t>(sm->used_end), this->clone_capacity()));
-                out.finish_clone(*this);
+                out.copy_clone_state(*this);
                 return detail::vok();
             });
         }
@@ -1763,9 +1764,7 @@ namespace xbuffer {
                 cap.growth == XGrowPolicy::InPlace && !cap.pool.enabled() &&
                 cap.storage != XStorage::Pinned && detail::SlotGeometry::enabled &&
                 size <= SLOT_MAX) [[likely]] {
-                const bool movable = cap.value > detail::SlotGeometry::max_payload;
-                const std::size_t cls = detail::SlotGeometry::class_for(movable ? size : cap.value);
-                if (!this->init_slot_image_direct(cls, cap.value, movable,
+                if (!this->init_slot_image_direct(detail::SlotGeometry::class_for(size), cap.value,
                                                   reinterpret_cast<const char*>(data.data()), size)) [[unlikely]] {
                     XBUFFER_VFAIL(XBadAlloc, XErrc::out_of_storage, detail::arena_failure_message);
                 }
@@ -1965,16 +1964,12 @@ namespace xbuffer {
     } // namespace detail
 
     // The capacity of a buffer (tier 1 code never names the low-level classes):
-    // xbuffer::maximum_capacity(bytes), xbuffer::relocating(maximum) and
-    // xbuffer::fitted(maximum) (experimental), each with .with_growth /
-    // .with_pool / .with_storage / .with_reserve.
+    // xbuffer::maximum_capacity(bytes) and xbuffer::relocating(maximum), each
+    // with .with_growth / .with_pool / .with_storage / .with_reserve.
     using MaximumCapacity = XBufferCore::MaximumCapacity;
     inline MaximumCapacity maximum_capacity(std::size_t bytes) noexcept { return XBufferCore::maximum_capacity(bytes); }
     inline MaximumCapacity relocating(std::size_t maximum = XBufferCore::MAX_PAYLOAD) noexcept {
         return XBufferCore::relocating(maximum);
-    }
-    inline MaximumCapacity fitted(std::size_t maximum = XBufferCore::DEFAULT_MAXIMUM_CAPACITY) noexcept {
-        return XBufferCore::fitted(maximum);
     }
     // Storage tuning (experimental): the process-wide slot storage
     // (xbuffer_slot_storage.hpp).

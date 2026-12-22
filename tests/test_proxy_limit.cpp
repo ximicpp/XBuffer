@@ -414,7 +414,7 @@ void long_append() {
 void full_strings() {
     const auto limit = xo::maximum_capacity(4096);
     for (auto cap : {limit, limit.with_storage(xo::XStorage::Pinned),
-                     limit.with_growth(xo::XGrowPolicy::Automatic), xo::relocating(4096), xo::fitted(4096)}) {
+                     limit.with_growth(xo::XGrowPolicy::Automatic), xo::relocating(4096)}) {
         auto b = Buffer::create(256, cap);
         auto s = b.root().name();
         const auto last = 4096 - used_of(b) - 1;
@@ -1004,7 +1004,7 @@ void first_block_at_the_maximum() {
     using B = xo::XBuffer<pl::Full>;
     constexpr std::size_t maximum = 50000;
     const auto limit = xo::maximum_capacity(maximum);
-    for (const auto& cap : {limit, limit.with_growth(xo::XGrowPolicy::Explicit), xo::fitted(maximum), xo::relocating(maximum)}) {
+    for (const auto& cap : {limit, limit.with_growth(xo::XGrowPolicy::Explicit), xo::relocating(maximum)}) {
         for (const bool text : {true, false}) {
             B b = B::create(256, cap);
             auto r = b.root();
@@ -1025,8 +1025,9 @@ void first_block_at_the_maximum() {
 // rounding. A fresh block of the same length would not fit.
 void string_boundary() {
     constexpr std::size_t limit = 4096;
+    // (Automatic: only a relayout advances the epoch, no move.)
     for (const std::size_t initial : {std::size_t(256), limit}) {
-        Buffer b = Buffer::create(initial, xo::maximum_capacity(limit));
+        Buffer b = Buffer::create(initial, xo::maximum_capacity(limit).with_growth(xo::XGrowPolicy::Automatic));
         auto name = b.root().name();
         const auto last = limit - used_of(b) - 1;
         need(name.assign(std::string(1800, 'a')), "tail: initial");
