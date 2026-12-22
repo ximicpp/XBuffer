@@ -320,6 +320,35 @@ void swap_across_buffers() {
           "a refused swap changed something");
 }
 
+// Outside every buffer a string holds what fits inline and owns no block:
+// std::reverse and std::rotate find xbuffer::swap there too.
+void outside_every_buffer() {
+    std::vector<xo::XString> v(5);
+    for (int i = 0; i < 5; ++i) v[static_cast<std::size_t>(i)] = "name " + std::to_string(i);
+    std::reverse(v.begin(), v.end());
+    for (int i = 0; i < 5; ++i)
+        check(v[static_cast<std::size_t>(i)] == std::string_view("name " + std::to_string(4 - i)), "std::reverse outside a buffer");
+    eo::Kid a, b;
+    a.name = "a";
+    a.id = 1;
+    b.name = "b";
+    xo::swap(a, b);
+    check(a.name == "b" && a.id == 0 && b.name == "a" && b.id == 1, "swap outside a buffer");
+
+    // One inside and one outside: refused.
+    Buffer x = Buffer::create();
+    x.edit([](eo::Root& r) { r.lines.emplace_back("a line of the buffer"); });
+    bool refused = false;
+    XBUFFER_TRY {
+        refused = !x.edit([&](eo::Root& r) { xo::swap(r.lines[0], v[0]); });
+    } XBUFFER_CATCH(...) {
+        refused = true;
+    }
+    x.clear_error();
+    check(refused && v[0] == "name 4" && x.read([](const eo::Root& r) { return r.lines[0] == "a line of the buffer"; }),
+          "a swap with an object outside the buffer changed something");
+}
+
 // Ways to reorder by hand that hold an element outside the buffer: refused with
 // invalid_state, and what was there stays. (Not for a record taken out and then
 // erased or cleared: those go on, see XBUFFER_SOFT_STOP.)
@@ -421,6 +450,7 @@ int main() {
     throwing_comparison();
 #endif
     swap_across_buffers();
+    outside_every_buffer();
     nothing_lost();
 #if XBUFFER_NO_EXCEPTIONS
     loops_end();

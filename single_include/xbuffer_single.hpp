@@ -13639,12 +13639,15 @@ namespace xbuffer {
     } // namespace fixed_detail
 
     // Trades two records, strings or containers of one buffer in place (std::swap
-    // would hold one of them outside it).
+    // would hold one of them outside it). Two objects outside every buffer own
+    // no block and trade places too: std algorithms find this swap by argument
+    // lookup.
     template <typename T>
         requires (schema::is_described_v<T> && detail::shift_relocate_supported<T>())
     void swap(T& a, T& b) {
         if (&a == &b) return;
-        if (!detail::OwnerMap::same_payload(&a, &b)) [[unlikely]] {
+        if (!detail::OwnerMap::same_payload(&a, &b) &&
+            (detail::OwnerMap::payload_of(&a) || detail::OwnerMap::payload_of(&b))) [[unlikely]] {
 #if XBUFFER_NO_EXCEPTIONS
             if (detail::soft_fail(XErrc::invalid_argument)) return;
 #endif

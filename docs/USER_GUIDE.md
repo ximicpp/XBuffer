@@ -440,8 +440,8 @@ buf.edit([](World& w) {
 ```
 
 - The elements' bytes change places and what they own stays where it is, so nothing is allocated in
-  the buffer. `sort` is stable, and a comparison that throws leaves the order unchanged. It needs 4
-  bytes of ordinary memory per element: on the stack up to 64 elements, one `new` above.
+  the buffer. `sort` is stable, and a comparison that throws leaves the order unchanged. While it
+  runs it uses up to 6 bytes of ordinary memory per element.
 - An element type that owns strings or containers must be listed with `XBUFFER_RECORD` (or
   `XBUFFER_ORDINARY_RECORDS`), as for `stable_erase_if`.
 - Do not use `std::sort`, `std::swap`, `std::reverse` or `std::rotate` on such elements: they hold
