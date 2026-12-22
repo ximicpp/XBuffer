@@ -182,6 +182,7 @@ namespace xbuffer::xsync {
         using xbuffer::detail::is_fixed_flat_set_v;
         using xbuffer::detail::is_fixed_string_v;
         using xbuffer::detail::is_fixed_vector_v;
+        using xbuffer::detail::is_seg_vector_v;
 
         enum : std::uint8_t { kNone = 0, kPlain = 1, kBool = 2 };
 
@@ -193,7 +194,8 @@ namespace xbuffer::xsync {
         }
 
         template <class U> constexpr bool is_container() {
-            return is_fixed_string_v<U> || is_fixed_vector_v<U> || is_fixed_flat_set_v<U> || is_fixed_flat_map_v<U>;
+            return is_fixed_string_v<U> || is_fixed_vector_v<U> || is_fixed_flat_set_v<U> || is_fixed_flat_map_v<U> ||
+                   is_seg_vector_v<U>;
         }
 
         // Byte classes of T at base: kPlain, kBool, or kNone (container heads, padding).
@@ -248,7 +250,8 @@ namespace xbuffer::xsync {
         struct ContainersOf {
             using U = std::remove_cv_t<T>;
             static constexpr auto pick() {
-                if constexpr (is_fixed_string_v<U> || is_fixed_vector_v<U>) return List<Slot<U, Base>>{};
+                if constexpr (is_fixed_string_v<U> || is_fixed_vector_v<U> || is_seg_vector_v<U>)
+                    return List<Slot<U, Base>>{};
                 else if constexpr (std::is_array_v<U>)
                     return typename ArrayContainers<U, Base, std::make_index_sequence<std::extent_v<U>>>::type{};
                 else if constexpr (std::is_class_v<U> && !is_container<U>())
@@ -259,7 +262,8 @@ namespace xbuffer::xsync {
         };
 
         template <class C> constexpr bool supported_container() {
-            if constexpr (is_fixed_flat_set_v<C> || is_fixed_flat_map_v<C>) return false;
+            // Segmented vectors are not synced yet (phase 1): refused here.
+            if constexpr (is_fixed_flat_set_v<C> || is_fixed_flat_map_v<C> || is_seg_vector_v<C>) return false;
             else if constexpr (is_fixed_string_v<C>) return true;
             else {
                 using E = typename C::value_type;

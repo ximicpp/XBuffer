@@ -99,7 +99,7 @@ namespace xbuffer {
                 return key_orders_by_plain_char<std::remove_extent_t<U>>();
             } else if constexpr (is_fixed_string_v<U> || is_fixed_flat_map_v<U> ||
                                  is_fixed_flat_set_v<U> || is_fixed_vector_v<U> ||
-                                 is_xkeyvalue_v<U>) {
+                                 is_seg_vector_v<U> || is_xkeyvalue_v<U>) {
                 return false;
             } else if constexpr (std::is_class_v<U>) {
                 return record_orders_by_plain_char<U>(
@@ -336,6 +336,18 @@ namespace xbuffer {
                            wire_abi_signature<typename U::value_type>() +
                            ft::FixedString{">"};
                 }
+            } else if constexpr (is_seg_vector_v<U>) {
+                // The 16-byte head and the extent size: another X is
+                // another type (its directory indexes other extents).
+                return ft::FixedString{"xsegvector[s:"} +
+                       ft::to_fixed_string<sizeof(U)>() +
+                       ft::FixedString{",a:"} +
+                       ft::to_fixed_string<alignof(U)>() +
+                       ft::FixedString{",x:"} +
+                       ft::to_fixed_string<std::size_t(U::extent_target)>() +
+                       ft::FixedString{"]{dir:rel32,size:u32,capacity:u32,tail:rel32}<"} +
+                       wire_abi_signature<typename U::value_type>() +
+                       ft::FixedString{">"};
             } else if constexpr (is_xkeyvalue_v<U>) {
                 require_natural_layout<U>();
                 return ft::FixedString{"xkv[s:"} +
@@ -691,8 +703,8 @@ namespace xbuffer {
                 return false;
             } else if constexpr (std::is_array_v<U>) {
                 return has_implicit_padding<std::remove_extent_t<U>>();
-            } else if constexpr (is_fixed_vector_v<U>) {
-                // The 12-byte head is three u32 fields; elements live in the arena.
+            } else if constexpr (is_fixed_vector_v<U> || is_seg_vector_v<U>) {
+                // The head is u32 fields (12 or 16 bytes); elements live in the arena.
                 return has_implicit_padding<typename U::value_type>();
             } else if constexpr (is_xkeyvalue_v<U>) {
                 return record_has_implicit_padding<U>(std::make_index_sequence<2>{});
@@ -760,7 +772,8 @@ namespace xbuffer {
                 }
             } else if constexpr (is_xkeyvalue_v<U>) {
                 collect_record_padding<U>(out, base, std::make_index_sequence<2>{});
-            } else if constexpr (std::is_class_v<U> && !is_fixed_string_v<U> && !is_fixed_vector_v<U>) {
+            } else if constexpr (std::is_class_v<U> && !is_fixed_string_v<U> && !is_fixed_vector_v<U> &&
+                                 !is_seg_vector_v<U>) {
                 // Records with bases are left alone (layout of base subobjects
                 // is not walked here).
                 if constexpr (schema::base_count_v<U> == 0)

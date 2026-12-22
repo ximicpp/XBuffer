@@ -12894,6 +12894,1045 @@ namespace xbuffer::schema {
 #endif
 } // namespace xbuffer::schema
 
+// ---- begin xbuffer_seg_vector.hpp ----
+#ifndef XBUFFER_SEG_VECTOR_HPP
+#define XBUFFER_SEG_VECTOR_HPP
+
+// XSegVector<T, X>: a vector that stops moving its elements once it holds
+// one extent. Below one extent it is one block, laid out as an XVector head
+// (same first twelve bytes, same doubling, last step lands on E); from then
+// on it grows by extents of E elements (E = X / sizeof(T) rounded down to a
+// power of two) listed in a directory, so a growth step copies nothing and
+// a full image keeps no free half. Part of xbuffer.hpp; include that.
+//
+// Head, 16 bytes, offsets relative to the head (its first byte):
+//   dir_delta   direct mode (bit 0 clear): the element block.
+//               indexed mode (bit 0 set, bit 1 clear): the directory.
+//   size_       elements.
+//   capacity_   direct: the block's capacity (at most E). indexed: the end of
+//               the tail extent, the one being filled; the push fast path
+//               compares size_ with it and needs nothing else.
+//   tail_delta  head + tail_delta + i * sizeof(T) is element i for every i
+//               in the tail extent (32-bit wraparound). Equals dir_delta in
+//               direct mode.
+// The directory: word 0 is n, the number of extents (at least 2); word
+// k + 1 is extent k, a nonzero 32-bit offset relative to that word; the
+// rest are zero. Its block has W = max(8, bit_ceil(n + 1)) words. The tail
+// is extent (capacity_ - 1) >> K and holds index size_ (or size_ is its
+// end); extents after it are retained, empty and full sized. Only a tail
+// that is the last extent may be short (a compact image); a short tail is
+// completed when it fills and released when the tail moves back past it.
+
+
+#include <bit>
+#include <span>
+
+namespace xbuffer {
+
+    template <typename T, std::uint32_t X = 4096>
+    class XSegVector;
+
+    namespace detail {
+        template <typename T>
+        struct is_seg_vector : std::false_type {};
+        template <typename T, std::uint32_t X>
+        struct is_seg_vector<XSegVector<T, X>> : std::true_type {};
+        template <typename T>
+        inline constexpr bool is_seg_vector_v = is_seg_vector<std::remove_cv_t<T>>::value;
+    } // namespace detail
+
+    namespace fixed_detail {
+        // Directory words for n extents (word 0 holds n).
+        constexpr std::uint32_t seg_dir_words(std::uint32_t extents) noexcept {
+            return std::max<std::uint32_t>(8u, std::bit_ceil(extents + 1u));
+        }
+
+        template <typename V, bool Const>
+        class seg_iterator;
+    } // namespace fixed_detail
+
+    template <typename T, std::uint32_t X>
+    class XSegVector {
+        static_assert(X >= 64 && (X & (X - 1u)) == 0, "XSegVector: X must be a power of two, at least 64");
+        static_assert(sizeof(T) <= X / 2u, "XSegVector: an element must fit at least twice into X bytes");
+        static_assert(alignof(T) <= 8, "XSegVector: elements aligned above 8 bytes are not supported");
+
+    public:
+        using value_type = T;
+        using size_type = std::uint32_t;
+        using allocator_type = fixed_detail::allocator_ref;
+        using iterator = fixed_detail::seg_iterator<XSegVector, false>;
+        using const_iterator = fixed_detail::seg_iterator<XSegVector, true>;
+
+        // Elements per extent (a power of two), its log, the extent's bytes.
+        static constexpr size_type extent_elements = std::bit_floor(static_cast<size_type>(X / sizeof(T)));
+        static constexpr unsigned extent_shift = static_cast<unsigned>(std::countr_zero(extent_elements));
+        static constexpr std::uint32_t extent_bytes = static_cast<std::uint32_t>(extent_elements * sizeof(T));
+        static constexpr std::uint32_t extent_target = X;
+
+        std::int32_t dir_delta = 0;
+        char32_t size_ = 0;
+        char32_t capacity_ = 0;
+        std::int32_t tail_delta = 0;
+
+        XSegVector() = default;
+        // As XVector: the head's address names its payload.
+        explicit XSegVector(allocator_type) noexcept {}
+        template <typename Alloc>
+            requires (!std::is_same_v<Alloc, allocator_type> && !std::is_same_v<Alloc, XSegVector>)
+        explicit XSegVector(const Alloc& alloc) noexcept(noexcept(fixed_detail::allocator_ref_of(alloc))) {
+            (void)fixed_detail::allocator_ref_of(alloc);
+        }
+        XSegVector(const XSegVector& other) { assign_from(other); }
+        XSegVector(XSegVector&& other) : XSegVector(static_cast<const XSegVector&>(other)) {}
+        XSegVector(const XSegVector& other, allocator_type) { assign_from(other); }
+        XBUFFER_DETAIL_INLINE ~XSegVector() {
+            if (dir_delta != 0) [[unlikely]] release_live();
+        }
+
+        XSegVector& operator=(const XSegVector& other) {
+            if (this != &other) assign_from(other);
+            return *this;
+        }
+
+        // Within one payload the storage moves over (no element is copied);
+        // otherwise it copies.
+        XSegVector& operator=(XSegVector&& other) {
+            if (this == &other) return *this;
+            if constexpr (fixed_detail::can_relocate_without_allocation<T>()) {
+                if (detail::OwnerMap::same_payload(this, &other) && !owns_address(&other) &&
+                    !other.owns_address(this)) {
+                    release();
+                    other.relocate_payload_to(*this);
+                    return *this;
+                }
+            }
+            return *this = static_cast<const XSegVector&>(other);
+        }
+
+        // ---- binding ------------------------------------------------------
+        XBUFFER_DETAIL_INLINE XArena* arena() const noexcept {
+            return reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(this));
+        }
+        bool is_bound() const noexcept { return arena() != nullptr; }
+        allocator_type binding() const noexcept { return {arena()}; }
+        XBUFFER_DETAIL_INLINE allocator_type bound_binding() const {
+            auto* const a = arena();
+            if (!a) [[unlikely]] throw_unbound();
+            return {a};
+        }
+        allocator_type element_binding() const noexcept {
+            if constexpr (std::is_trivially_copyable_v<T>) return {};
+            else return binding();
+        }
+        allocator_type default_binding() const noexcept {
+            if constexpr (std::is_trivially_copyable_v<T> ||
+                          !fixed_detail::default_construct_reads_binding<T>()) return {};
+            else return binding();
+        }
+
+        // ---- shape --------------------------------------------------------
+        size_type size() const noexcept { return size_; }
+        bool empty() const noexcept { return size_ == 0; }
+        // Elements the allocated storage holds, retained extents included.
+        size_type capacity() const noexcept {
+            if (!is_indexed() || tail_short()) return capacity_;
+            return count_of(directory()) << extent_shift;
+        }
+        // The fill limit of the tail extent (the push fast path's bound).
+        size_type tail_capacity() const noexcept { return capacity_; }
+        bool is_indexed() const noexcept { return (dir_delta & 1) != 0; }
+        // Allocated extents: 0 empty, 1 direct, n indexed.
+        size_type extent_count() const noexcept {
+            if (dir_delta == 0) return 0;
+            if (!is_indexed()) return 1;
+            return count_of(directory());
+        }
+        static constexpr size_type max_size() noexcept {
+            return static_cast<size_type>(((XBufferCore::MAX_PAYLOAD - 8u) / sizeof(T)) >> extent_shift)
+                   << extent_shift;
+        }
+
+        // ---- element access -----------------------------------------------
+        XBUFFER_DETAIL_INLINE T& operator[](size_type i) noexcept { return *slot_of(i); }
+        XBUFFER_DETAIL_INLINE const T& operator[](size_type i) const noexcept {
+            return *const_cast<XSegVector*>(this)->slot_of(i);
+        }
+        T& front() noexcept { return *slot_of(0); }
+        const T& front() const noexcept { return *const_cast<XSegVector*>(this)->slot_of(0); }
+        // size_ - 1 is in the tail extent unless size_ is its first index.
+        T& back() noexcept { return *slot_of(size_ - 1u); }
+        const T& back() const noexcept { return *const_cast<XSegVector*>(this)->slot_of(size_ - 1u); }
+
+        iterator begin() noexcept { return iterator(this, 0); }
+        iterator end() noexcept { return iterator(); }
+        const_iterator begin() const noexcept { return const_iterator(this, 0); }
+        const_iterator end() const noexcept { return const_iterator(); }
+        const_iterator cbegin() const noexcept { return begin(); }
+        const_iterator cend() const noexcept { return end(); }
+
+        // f(std::span<T>) once per extent holding elements, in order. The
+        // loop over one span is the XVector loop.
+        template <typename F>
+        void for_each_chunk(F&& f) {
+            const size_type n = size_;
+            if (n == 0) return;
+            if (!is_indexed()) {
+                f(std::span<T>(block(), n));
+                return;
+            }
+            const std::int32_t* entry = directory() + 1;
+            for (size_type left = n;; ++entry) {
+                const size_type run = left < extent_elements ? left : extent_elements;
+                f(std::span<T>(entry_target<T>(entry), run));
+                left -= run;
+                if (left == 0) return;
+            }
+        }
+        template <typename F>
+        void for_each_chunk(F&& f) const {
+            const_cast<XSegVector*>(this)->for_each_chunk([&](std::span<T> run) {
+                f(std::span<const T>(run.data(), run.size()));
+            });
+        }
+
+        // ---- appends --------------------------------------------------------
+        XBUFFER_DETAIL_INLINE void push_back(const T& value) {
+            const size_type n = size_;
+            if (n == capacity_) [[unlikely]] {
+                if constexpr (std::is_trivially_copyable_v<T> && sizeof(T) <= 16 && !std::is_array_v<T>) {
+                    // By value: it cannot lie in storage the growth retires.
+                    push_back_full(T(value));
+                } else {
+                    push_back_staged(value);
+                }
+                return;
+            }
+            fixed_detail::transfer_construct(tail_slot(n), value, element_binding());
+            size_ = n + 1u;
+        }
+        void push_back(T&& value) { push_back(static_cast<const T&>(value)); }
+
+        XBUFFER_DETAIL_INLINE T& emplace_back() {
+            const size_type n = size_;
+            T* slot;
+            if (n == capacity_) [[unlikely]] {
+                XBUFFER_SOFT_PREFLIGHT(static_cast<const void*>(this), growth_bytes(), fixed_detail::soft_sink<T>());
+                slot = grow_back_slot();
+            } else {
+                slot = tail_slot(n);
+                size_ = n + 1u;
+            }
+            fixed_detail::default_construct(slot, default_binding());
+            return *slot;
+        }
+
+        template <typename... Args>
+            requires (sizeof...(Args) > 0)
+        T& emplace_back(Args&&... args) {
+            const size_type n = size_;
+            if (n < capacity_) [[likely]] {
+                // No growth: args stay valid even when they name elements.
+                T* const slot = tail_slot(n);
+                fixed_detail::construct_bound(slot, element_binding(), std::forward<Args>(args)...);
+                size_ = n + 1u;
+                return *slot;
+            }
+            XBUFFER_SOFT_PREFLIGHT(static_cast<const void*>(this),
+                                   growth_bytes() + stage_bytes() + (std::size_t(0) + ... + fixed_detail::deep_bytes(args)),
+                                   fixed_detail::soft_sink<T>());
+            // Built before the growth: args may name storage it retires.
+            if constexpr (std::is_trivially_copyable_v<T>) {
+                XBUFFER_INDETERMINATE Staged staged;
+                fixed_detail::construct_bound(staged.get(), element_binding(), std::forward<Args>(args)...);
+                T* const slot = grow_back_slot();
+                std::memcpy(static_cast<void*>(slot), staged.bytes, sizeof(T));
+                return *slot;
+            } else {
+                return *grow_with_staged([&](T* dst) {
+                    fixed_detail::construct_bound(dst, element_binding(), std::forward<Args>(args)...);
+                });
+            }
+        }
+
+        // ---- removal --------------------------------------------------------
+        XBUFFER_DETAIL_INLINE void pop_back() {
+            if (size_ == 0) return;
+            const size_type last = size_ - 1u;
+            size_ = last;
+            // Below the tail's first index (never in direct mode): the tail
+            // moves back to the extent holding the element first.
+            if (last < ((capacity_ - 1u) & ~(extent_elements - 1u))) [[unlikely]] retreat_tail();
+            T* const slot = tail_slot(last);
+            fixed_detail::destroy_n(slot, 1);
+            vacate(slot);
+        }
+
+        void clear() noexcept { truncate(0); }
+
+        // Destroys the elements from count on; storage stays.
+        void truncate(size_type count) noexcept {
+            const size_type old_size = size_;
+            if (count >= old_size) return;
+            destroy_range(count, old_size);
+            size_ = count;
+            if (count < ((capacity_ - 1u) & ~(extent_elements - 1u))) retreat_tail();
+        }
+
+        void resize(size_type count) {
+            if (count <= size_) {
+                truncate(count);
+                return;
+            }
+            reserve(count);
+            while (size_ < count) emplace_back();
+        }
+
+        // Removes element index; the later ones move down one slot, across
+        // extents (heads in them are relocated, as in XVector's erase).
+        void erase(size_type index) {
+            static_assert(fixed_detail::can_relocate_without_allocation<T>(),
+                          "XSegVector::erase needs relocatable elements");
+            const size_type n = size_;
+            if (index >= n) return;
+            T* gap = slot_of(index);
+            std::destroy_at(gap);
+            size_type i = index;
+            while (i + 1u < n) {
+                // [i + 1, run_end) shares the extent of i: one shift down.
+                const size_type run_end = std::min<size_type>(n, (i | (extent_elements - 1u)) + 1u);
+                const size_type run = run_end - (i + 1u);
+                move_down(gap, gap + 1, run);
+                gap += run;
+                i = run_end - 1u;
+                if (i + 1u < n) {
+                    // The next extent's first element closes the gap.
+                    T* const next = slot_of(i + 1u);
+                    move_down(gap, next, 1u);
+                    gap = next;
+                    ++i;
+                }
+            }
+            size_ = n - 1u;
+            vacate(gap);
+            if (n - 1u < ((capacity_ - 1u) & ~(extent_elements - 1u))) retreat_tail();
+        }
+        iterator erase(const_iterator pos) {
+            const size_type index = pos.index();
+            erase(index);
+            return iterator(this, index);
+        }
+
+        // ---- storage ----------------------------------------------------------
+        // Room for `requested` elements. Up to one extent the block grows;
+        // above it every extent and the directory are allocated now (the
+        // tail stays where it is: retained extents are taken one by one).
+        void reserve(std::size_t requested) {
+            if (requested <= capacity_) return;
+            reserve_slow(requested);
+        }
+
+        // Releases the extents after the tail; one extent left goes back
+        // to direct mode; no elements: all storage.
+        void shrink_to_fit() noexcept {
+            if (dir_delta == 0) return;
+            if (size_ == 0) {
+                release();
+                return;
+            }
+            if (!is_indexed()) return;
+            const auto alloc = binding();
+            std::int32_t* const dir = directory();
+            const size_type n = count_of(dir);
+            const size_type keep = tail_index() + 1u;
+            if (keep == n) return;
+            for (size_type k = keep; k < n; ++k) {
+                fixed_detail::retire_dynamic_bytes(alloc, extent_of(dir, k), extent_bytes);
+                dir[1 + k] = 0;
+            }
+            if (keep == 1u) {
+                demote(alloc, dir, n);
+                return;
+            }
+            set_extent_count(alloc, dir, n, keep);
+        }
+
+        // ---- engine support ---------------------------------------------------
+        // Upper bounds of the bytes a growth allocates (every block rounded
+        // up to 8): the next step of a full head, and reserve(want) (want at
+        // most max_size()). A proxy makes this much room before it grows.
+        std::size_t next_growth_bytes() const noexcept { return growth_bytes() + 16u; }
+        std::size_t reserve_bytes(std::size_t want) const noexcept {
+            if (want <= capacity()) return 0;
+            constexpr std::size_t extent_room = (std::size_t(extent_bytes) + 7u) & ~std::size_t(7);
+            if (!is_indexed() && want <= extent_elements)
+                return (std::size_t(bytes_for(static_cast<size_type>(want))) + 7u) & ~std::size_t(7);
+            const std::size_t extents = (want + extent_elements - 1u) >> extent_shift;
+            return (extents + 1u) * extent_room + dir_bytes_for(static_cast<size_type>(extents));
+        }
+        // The directory (indexed mode).
+        std::int32_t* directory() noexcept {
+            return reinterpret_cast<std::int32_t*>(reinterpret_cast<char*>(this) + (dir_delta & ~std::int32_t(3)));
+        }
+        const std::int32_t* directory() const noexcept { return const_cast<XSegVector*>(this)->directory(); }
+        // The element block (direct mode with a block).
+        T* block() noexcept {
+            return std::launder(reinterpret_cast<T*>(reinterpret_cast<char*>(this) + dir_delta));
+        }
+        const T* block() const noexcept { return const_cast<XSegVector*>(this)->block(); }
+        static size_type count_of(const std::int32_t* dir) noexcept { return static_cast<size_type>(dir[0]); }
+        static T* extent_of(const std::int32_t* dir, size_type k) noexcept { return entry_target<T>(dir + 1 + k); }
+        // Index of the tail extent (indexed mode).
+        size_type tail_index() const noexcept { return (static_cast<size_type>(capacity_) - 1u) >> extent_shift; }
+        // The tail is a short last extent (indexed mode).
+        bool tail_short() const noexcept { return (capacity_ & (extent_elements - 1u)) != 0; }
+        static constexpr std::uint32_t bytes_for(size_type elements) noexcept {
+            return static_cast<std::uint32_t>(elements * sizeof(T));
+        }
+        static constexpr std::uint32_t dir_bytes_for(size_type extents) noexcept {
+            return fixed_detail::seg_dir_words(extents) * 4u;
+        }
+        // Bytes of extent k of n (indexed mode).
+        std::uint32_t extent_bytes_at(size_type k, size_type n) const noexcept {
+            if (k + 1u == n && tail_short()) return bytes_for(static_cast<size_type>(capacity_) - (k << extent_shift));
+            return extent_bytes;
+        }
+
+        // f(const void* block, std::uint32_t bytes) for every block this head
+        // owns: the element block, or the directory then each extent
+        // (retained ones included). Bytes as allocated (before rounding).
+        template <typename F>
+        void for_each_block(F&& f) const {
+            if (dir_delta == 0) return;
+            if (!is_indexed()) {
+                f(static_cast<const void*>(block()), bytes_for(capacity_));
+                return;
+            }
+            const std::int32_t* const dir = directory();
+            const size_type n = count_of(dir);
+            f(static_cast<const void*>(dir), dir_bytes_for(n));
+            for (size_type k = 0; k < n; ++k)
+                f(static_cast<const void*>(extent_of(dir, k)), extent_bytes_at(k, n));
+        }
+
+        // Whether address lies in storage this head owns, or (elements with
+        // heads) in storage a live element owns.
+        bool owns_address(const void* address) const noexcept {
+            bool found = false;
+            for_each_block([&](const void* blk, std::uint32_t bytes) {
+                found = found || fixed_detail::move_assignment_contains(blk, bytes, address);
+            });
+            if (found) return true;
+            if constexpr (!std::is_trivially_copyable_v<T>) {
+                for (const T& item : *this)
+                    if (fixed_detail::move_assignment_owns_address(item, address)) return true;
+            }
+            return false;
+        }
+
+        // Moves this head's storage to dst (an empty head in the same
+        // payload); this head ends empty. Directory words are relative to
+        // themselves and stay.
+        void relocate_payload_to(XSegVector& dst) noexcept {
+            const auto shift = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(this) -
+                                                          reinterpret_cast<std::uintptr_t>(&dst));
+            if (dir_delta == 0) {
+                dst.zero_head();
+                return;
+            }
+            dst.dir_delta = static_cast<std::int32_t>(static_cast<std::uint32_t>(dir_delta) + shift);
+            dst.tail_delta = static_cast<std::int32_t>(static_cast<std::uint32_t>(tail_delta) + shift);
+            dst.size_ = size_;
+            dst.capacity_ = capacity_;
+            zero_head();
+        }
+        // The head moved by `shift` bytes (old address - new address) with
+        // its storage in place: both offsets change by it, bit 0 stays.
+        void rebase_head(std::int32_t shift) noexcept {
+            if (dir_delta == 0) return;
+            dir_delta = static_cast<std::int32_t>(static_cast<std::uint32_t>(dir_delta) + static_cast<std::uint32_t>(shift));
+            tail_delta = static_cast<std::int32_t>(static_cast<std::uint32_t>(tail_delta) + static_cast<std::uint32_t>(shift));
+        }
+
+        void release_in(allocator_type alloc) noexcept {
+            if (dir_delta == 0) return;
+            if (!alloc.segment) {
+                zero_head();
+                return;
+            }
+            const size_type n = size_;
+            if (!is_indexed()) {
+                T* const items = block();
+                const std::uint32_t bytes = bytes_for(capacity_);
+                zero_head();
+                fixed_detail::destroy_n_in(alloc, items, n);
+                fixed_detail::retire_dynamic_bytes(alloc, items, bytes);
+                return;
+            }
+            std::int32_t* const dir = directory();
+            const size_type extents = count_of(dir);
+            const std::uint32_t last_bytes = extent_bytes_at(extents - 1u, extents);
+            zero_head();
+            size_type left = n;
+            for (size_type k = 0; k < extents; ++k) {
+                T* const ext = extent_of(dir, k);
+                const size_type live = left < extent_elements ? left : extent_elements;
+                fixed_detail::destroy_n_in(alloc, ext, live);
+                left -= live;
+                fixed_detail::retire_dynamic_bytes(alloc, ext, k + 1u == extents ? last_bytes : extent_bytes);
+            }
+            fixed_detail::retire_dynamic_bytes(alloc, dir, dir_bytes_for(extents));
+        }
+        XBUFFER_DETAIL_INLINE void release() noexcept {
+            if (dir_delta != 0) [[unlikely]] release_live();
+        }
+
+        template <typename Target>
+        static Target* entry_target(const std::int32_t* entry) noexcept {
+            return std::launder(reinterpret_cast<Target*>(
+                const_cast<char*>(reinterpret_cast<const char*>(entry)) + *entry));
+        }
+
+        // Element i, either mode (i below capacity()).
+        XBUFFER_DETAIL_INLINE T* slot_of(size_type i) noexcept {
+            char* p = reinterpret_cast<char*>(this) + (dir_delta & ~std::int32_t(3));
+            if (dir_delta & 1) {
+                const auto* const entry = reinterpret_cast<const std::int32_t*>(p) + 1 + (i >> extent_shift);
+                p = const_cast<char*>(reinterpret_cast<const char*>(entry)) + *entry;
+                i &= extent_elements - 1u;
+            }
+            return std::launder(reinterpret_cast<T*>(p)) + i;
+        }
+        // Element i of the tail extent: head + tail_delta + i * sizeof(T),
+        // 32-bit wraparound.
+        XBUFFER_DETAIL_INLINE T* tail_slot(size_type i) noexcept {
+            const auto offset = static_cast<std::int32_t>(
+                static_cast<std::uint32_t>(tail_delta) + i * static_cast<std::uint32_t>(sizeof(T)));
+            return std::launder(reinterpret_cast<T*>(reinterpret_cast<char*>(this) + offset));
+        }
+
+    private:
+        // A trivially copyable element built before a growth.
+        struct Staged {
+            alignas(T) std::byte bytes[sizeof(T)];
+            T* get() noexcept { return reinterpret_cast<T*>(bytes); }
+        };
+
+        void zero_head() noexcept {
+            dir_delta = 0;
+            size_ = 0;
+            capacity_ = 0;
+            tail_delta = 0;
+        }
+
+        [[noreturn]] XBUFFER_DETAIL_COLD static void throw_unbound() {
+            XBUFFER_THROW(XException(XErrc::invalid_state, "XSegVector needs a block but lies outside every XBuffer payload"));
+        }
+
+        XBUFFER_DETAIL_NOINLINE void release_live() noexcept { release_in(binding()); }
+
+        void vacate([[maybe_unused]] T* slot) noexcept {
+            if constexpr (detail::scrub_popped) std::memset(static_cast<void*>(slot), 0, sizeof(T));
+            else if constexpr (detail::settles_vacated_heads<T>()) detail::empty_vacated_slot(slot);
+        }
+        void destroy_range(size_type from, size_type to) noexcept {
+            if constexpr (!std::is_trivially_destructible_v<T> || detail::scrub_erased ||
+                          detail::settles_vacated_heads<T>()) {
+                const auto alloc = binding();
+                for (size_type i = from; i < to; ++i) {
+                    T* const slot = slot_of(i);
+                    fixed_detail::destroy_n_in(alloc, slot, 1u);
+                    if constexpr (detail::scrub_erased) std::memset(static_cast<void*>(slot), 0, sizeof(T));
+                    else if constexpr (detail::settles_vacated_heads<T>()) detail::empty_vacated_slot(slot);
+                }
+            } else {
+                (void)from;
+                (void)to;
+            }
+        }
+        // count live elements from src down to dst (dst below src, or in
+        // an earlier extent); the source slots end dead.
+        static void move_down(T* dst, T* src, size_type count) noexcept {
+            if (count == 0) return;
+            if constexpr (std::is_trivially_copyable_v<T>) {
+                std::memmove(static_cast<void*>(dst), static_cast<const void*>(src), std::size_t(count) * sizeof(T));
+            } else {
+                for (size_type i = 0; i < count; ++i) {
+                    fixed_detail::relocate_construct(dst + i, src[i]);
+                    std::destroy_at(src + i);
+                }
+            }
+        }
+        // count live elements from old to fresh (disjoint blocks).
+        static void relocate_run(T* fresh, T* old, size_type count) noexcept {
+            if (count == 0) return;
+            if constexpr (std::is_trivially_copyable_v<T>) {
+                std::memcpy(static_cast<void*>(fresh), static_cast<const void*>(old), std::size_t(count) * sizeof(T));
+            } else {
+                static_assert(fixed_detail::can_relocate_without_allocation<T>(),
+                              "XSegVector needs relocatable elements");
+                for (size_type i = 0; i < count; ++i) {
+                    fixed_detail::relocate_construct(fresh + i, old[i]);
+                    std::destroy_at(old + i);
+                }
+            }
+        }
+
+        // Points the tail at extent k of dir with fill limit cap.
+        void set_tail(const std::int32_t* dir, size_type k, size_type cap) noexcept {
+            const char* const ext = reinterpret_cast<const char*>(extent_of(dir, k));
+            const auto from_head = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(ext) -
+                                                              reinterpret_cast<std::uintptr_t>(this));
+            tail_delta = static_cast<std::int32_t>(
+                from_head - static_cast<std::uint32_t>((k << extent_shift) * sizeof(T)));
+            capacity_ = cap;
+        }
+        void set_block(const void* blk, size_type cap) noexcept {
+            fixed_detail::set_rel32_in_payload(dir_delta, this, blk);
+            tail_delta = dir_delta;
+            capacity_ = cap;
+        }
+        void publish_directory(const std::int32_t* dir) noexcept {
+            std::int32_t delta;
+            fixed_detail::set_rel32_in_payload(delta, this, dir);
+            dir_delta = delta | 1;
+        }
+        static void set_entry(std::int32_t* dir, size_type k, const void* ext) noexcept {
+            fixed_detail::set_rel32_in_payload(dir[1 + k], dir + 1 + k, ext);
+        }
+        // dir now lists `to` extents (fewer than `from`); a directory that
+        // needs fewer words returns its upper words to the free table.
+        static void set_extent_count(allocator_type alloc, std::int32_t* dir, size_type from, size_type to) noexcept {
+            dir[0] = static_cast<std::int32_t>(to);
+            const std::uint32_t old_bytes = dir_bytes_for(from), new_bytes = dir_bytes_for(to);
+            if (new_bytes < old_bytes)
+                fixed_detail::retire_dynamic_bytes(alloc, reinterpret_cast<char*>(dir) + new_bytes, old_bytes - new_bytes);
+        }
+        static void* new_extent(allocator_type alloc) {
+            void* const raw = fixed_detail::allocate_dynamic_bytes(alloc, extent_bytes, 8u);
+            (void)detail::begin_dynamic_array<T>(raw, extent_elements);
+            return raw;
+        }
+        static std::int32_t* new_directory(allocator_type alloc, size_type extents) {
+            const std::uint32_t bytes = dir_bytes_for(extents);
+            auto* const dir = static_cast<std::int32_t*>(fixed_detail::allocate_dynamic_bytes(alloc, bytes, 8u));
+            std::memset(dir, 0, bytes);
+            return dir;
+        }
+
+        // Bytes the next growth step allocates (the fail-soft preflight).
+        std::size_t growth_bytes() const noexcept {
+            if (!is_indexed()) {
+                if (capacity_ < extent_elements) return bytes_for(next_block_capacity());
+                return std::size_t(extent_bytes) + dir_bytes_for(2u);
+            }
+            if (tail_short()) return extent_bytes;
+            const size_type n = count_of(directory());
+            if (tail_index() + 1u < n) return 0;
+            return std::size_t(extent_bytes) + (fixed_detail::seg_dir_words(n + 1u) != fixed_detail::seg_dir_words(n)
+                                                    ? dir_bytes_for(n + 1u) : 0u);
+        }
+        size_type next_block_capacity() const noexcept {
+            const size_type grown = capacity_ ? static_cast<size_type>(capacity_) * 2u : fixed_detail::first_capacity<T>();
+            return grown < extent_elements ? grown : extent_elements;
+        }
+
+        // One more element in a full head: grows, counts it, returns its
+        // slot for the caller to construct (nothing throws in between).
+        XBUFFER_DETAIL_NOINLINE T* grow_back_slot() {
+            const size_type n = size_;
+            if (n == max_size()) detail::throw_capacity_exceeded();
+            grow_one();
+            T* const slot = tail_slot(n);
+            size_ = n + 1u;
+            return slot;
+        }
+        XBUFFER_DETAIL_NOINLINE void push_back_full(T value) {
+            XBUFFER_SOFT_PREFLIGHT(static_cast<const void*>(this), growth_bytes(), );
+            T* const slot = grow_back_slot();
+            std::memcpy(static_cast<void*>(slot), &value, sizeof(T));
+            detail::scrub_implicit_padding(slot);
+        }
+        // Staged first: value may lie in storage the growth retires (the
+        // direct block, a short tail). An element with heads is staged in
+        // a block of the payload (its strings and containers need one), as
+        // XVector's insert does.
+        XBUFFER_DETAIL_NOINLINE void push_back_staged(const T& value) {
+            if constexpr (std::is_trivially_copyable_v<T>) {
+                XBUFFER_INDETERMINATE Staged staged;
+                std::memcpy(staged.bytes, static_cast<const void*>(std::addressof(value)), sizeof(T));
+                XBUFFER_SOFT_PREFLIGHT(static_cast<const void*>(this), growth_bytes(), );
+                T* const slot = grow_back_slot();
+                std::memcpy(static_cast<void*>(slot), staged.bytes, sizeof(T));
+                detail::scrub_implicit_padding(slot);
+            } else {
+                XBUFFER_SOFT_PREFLIGHT(static_cast<const void*>(this),
+                                       growth_bytes() + stage_bytes() + fixed_detail::deep_bytes(value), );
+                (void)grow_with_staged([&](T* dst) { fixed_detail::transfer_construct(dst, value, element_binding()); });
+            }
+        }
+        static constexpr std::size_t stage_bytes() noexcept {
+            return std::is_trivially_copyable_v<T> ? 0u : (sizeof(T) + 7u) & ~std::size_t(7);
+        }
+        // An element with heads, built by construct in a staged block of
+        // the payload, then the growth, then moved into the new slot (heads
+        // rebased); the staged block is released.
+        template <typename Construct>
+        XBUFFER_DETAIL_NOINLINE T* grow_with_staged(Construct&& construct) {
+            const auto alloc = bound_binding();
+            T* const staged = detail::begin_dynamic_array<T>(
+                fixed_detail::allocate_dynamic_bytes(alloc, sizeof(T), alignof(T)), 1u);
+            bool built = false;
+            T* slot = nullptr;
+            XBUFFER_TRY {
+                construct(staged);
+                built = true;
+                slot = grow_back_slot();
+            } XBUFFER_CATCH(...) {
+                if (built) std::destroy_at(staged);
+                fixed_detail::retire_dynamic_bytes(alloc, staged, sizeof(T));
+                XBUFFER_RETHROW;
+            }
+            fixed_detail::relocate_construct(slot, *staged);
+            std::destroy_at(staged);
+            fixed_detail::retire_dynamic_bytes(alloc, staged, sizeof(T));
+            return slot;
+        }
+
+        // size_ == capacity_: room for one more element at the tail. Every
+        // case allocates first and writes the head last.
+        void grow_one() {
+            if (!is_indexed()) {
+                if (capacity_ < extent_elements) grow_block(next_block_capacity());
+                else promote(2u);
+                return;
+            }
+            std::int32_t* const dir = directory();
+            const size_type tail = tail_index();
+            if (tail_short()) {
+                complete_tail(dir, tail);
+                return;
+            }
+            const size_type n = count_of(dir);
+            if (tail + 1u < n) {
+                // A retained extent follows: only the tail moves.
+                set_tail(dir, tail + 1u, (tail + 2u) << extent_shift);
+                return;
+            }
+            std::int32_t* const fresh = add_extents(dir, n, n + 1u);
+            set_tail(fresh, n, (n + 1u) << extent_shift);
+        }
+
+        XBUFFER_DETAIL_NOINLINE void reserve_slow(std::size_t requested) {
+            if (requested > max_size()) detail::throw_capacity_exceeded();
+            const auto want = static_cast<size_type>(requested);
+            if (!is_indexed()) {
+                if (want <= extent_elements) {
+                    XBUFFER_SOFT_PREFLIGHT(static_cast<const void*>(this), std::size_t(bytes_for(want)), );
+                    grow_block(want);
+                    return;
+                }
+                const size_type extents = (want + extent_elements - 1u) >> extent_shift;
+                XBUFFER_SOFT_PREFLIGHT(static_cast<const void*>(this),
+                                       std::size_t(extents) * extent_bytes + dir_bytes_for(extents), );
+                if (capacity_ == 0) {
+                    build_indexed(extents);
+                    return;
+                }
+                if (capacity_ < extent_elements) grow_block(extent_elements);
+                promote(extents);
+                return;
+            }
+            if (want <= capacity()) return;
+            const size_type extents = (want + extent_elements - 1u) >> extent_shift;
+            std::int32_t* const dir = directory();
+            const size_type n = count_of(dir);
+            XBUFFER_SOFT_PREFLIGHT(static_cast<const void*>(this),
+                                   std::size_t(extents - n + 1u) * extent_bytes + dir_bytes_for(extents), );
+            if (tail_short()) complete_tail(dir, tail_index());
+            (void)add_extents(dir, n, extents);
+        }
+
+        // Direct mode: the block grows to new_cap (at most E), in place or
+        // into a fresh block.
+        void grow_block(size_type new_cap) {
+            if (capacity_ == 0) {
+                void* const raw = fixed_detail::publish_first_block(dir_delta, bytes_for(new_cap));
+                (void)detail::begin_dynamic_array<T>(raw, new_cap);
+                tail_delta = dir_delta;
+                capacity_ = new_cap;
+                return;
+            }
+            const auto alloc = bound_binding();
+            T* const old = block();
+            const std::uint32_t old_bytes = bytes_for(capacity_);
+            if (fixed_detail::try_expand_dynamic_bytes(alloc, old, old_bytes, bytes_for(new_cap), 8u)) {
+                (void)detail::rebuild_dynamic_array<T>(old, new_cap, size_);
+                capacity_ = new_cap;
+                return;
+            }
+            void* const raw = fixed_detail::allocate_dynamic_bytes(alloc, bytes_for(new_cap), 8u);
+            T* const fresh = detail::begin_dynamic_array<T>(raw, new_cap);
+            relocate_run(fresh, old, size_);
+            set_block(fresh, new_cap);
+            fixed_detail::retire_dynamic_bytes(alloc, old, old_bytes);
+        }
+
+        // Allocates extents [from, to) of a directory listing `from` and
+        // returns the directory that lists them all: dir, or a larger copy
+        // (dir retired, head repointed). On a failure nothing changes.
+        std::int32_t* add_extents(std::int32_t* dir, size_type from, size_type to) {
+            const auto alloc = bound_binding();
+            const bool larger = fixed_detail::seg_dir_words(to) != fixed_detail::seg_dir_words(from);
+            std::int32_t* const target = larger ? new_directory(alloc, to) : dir;
+            size_type made = from;
+            XBUFFER_TRY {
+                for (; made < to; ++made) set_entry(target, made, new_extent(alloc));
+            } XBUFFER_CATCH(...) {
+                for (size_type k = from; k < made; ++k) {
+                    fixed_detail::retire_dynamic_bytes(alloc, extent_of(target, k), extent_bytes);
+                    target[1 + k] = 0;
+                }
+                if (larger) fixed_detail::retire_dynamic_bytes(alloc, target, dir_bytes_for(to));
+                XBUFFER_RETHROW;
+            }
+            target[0] = static_cast<std::int32_t>(to);
+            if (!larger) return dir;
+            // Entries are relative to themselves: recompute the old ones.
+            for (size_type k = 0; k < from; ++k) set_entry(target, k, extent_of(dir, k));
+            // The tail's offset is relative to the head, not the directory.
+            publish_directory(target);
+            fixed_detail::retire_dynamic_bytes(alloc, dir, dir_bytes_for(from));
+            return target;
+        }
+
+        // Direct mode, block of E elements: the block becomes extent 0 of a
+        // directory with `extents` extents. The tail is the extent holding
+        // size_ (extent 1 when the block is full).
+        void promote(size_type extents) {
+            const auto alloc = bound_binding();
+            std::int32_t* const dir = new_directory(alloc, extents);
+            size_type made = 1;
+            XBUFFER_TRY {
+                for (; made < extents; ++made) set_entry(dir, made, new_extent(alloc));
+            } XBUFFER_CATCH(...) {
+                for (size_type k = 1; k < made; ++k)
+                    fixed_detail::retire_dynamic_bytes(alloc, extent_of(dir, k), extent_bytes);
+                fixed_detail::retire_dynamic_bytes(alloc, dir, dir_bytes_for(extents));
+                XBUFFER_RETHROW;
+            }
+            set_entry(dir, 0, block());
+            dir[0] = static_cast<std::int32_t>(extents);
+            publish_directory(dir);
+            const size_type held = size_ >> extent_shift;
+            const size_type k = held < extents ? held : extents - 1u;
+            set_tail(dir, k, (k + 1u) << extent_shift);
+        }
+
+        // Empty head: indexed directly, `extents` extents, tail extent 0.
+        void build_indexed(size_type extents) {
+            const auto alloc = bound_binding();
+            std::int32_t* const dir = new_directory(alloc, extents);
+            size_type made = 0;
+            XBUFFER_TRY {
+                for (; made < extents; ++made) set_entry(dir, made, new_extent(alloc));
+            } XBUFFER_CATCH(...) {
+                for (size_type k = 0; k < made; ++k)
+                    fixed_detail::retire_dynamic_bytes(alloc, extent_of(dir, k), extent_bytes);
+                fixed_detail::retire_dynamic_bytes(alloc, dir, dir_bytes_for(extents));
+                XBUFFER_RETHROW;
+            }
+            dir[0] = static_cast<std::int32_t>(extents);
+            publish_directory(dir);
+            set_tail(dir, 0, extent_elements);
+        }
+
+        // The short last extent (the tail) becomes a full one.
+        void complete_tail(std::int32_t* dir, size_type tail) {
+            const auto alloc = bound_binding();
+            T* const old = extent_of(dir, tail);
+            const size_type first = tail << extent_shift;
+            const std::uint32_t old_bytes = bytes_for(static_cast<size_type>(capacity_) - first);
+            const size_type live = size_ - first;
+            if (fixed_detail::try_expand_dynamic_bytes(alloc, old, old_bytes, extent_bytes, 8u)) {
+                (void)detail::rebuild_dynamic_array<T>(old, extent_elements, live);
+            } else {
+                void* const raw = fixed_detail::allocate_dynamic_bytes(alloc, extent_bytes, 8u);
+                T* const fresh = detail::begin_dynamic_array<T>(raw, extent_elements);
+                relocate_run(fresh, old, live);
+                set_entry(dir, tail, fresh);
+                fixed_detail::retire_dynamic_bytes(alloc, old, old_bytes);
+            }
+            set_tail(dir, tail, first + extent_elements);
+        }
+
+        // Indexed mode, size_ below the tail's first index: the tail moves
+        // back to the extent holding index size_. A short tail is released
+        // first (only the tail records its size); one extent left goes back
+        // to direct mode.
+        XBUFFER_DETAIL_NOINLINE void retreat_tail() noexcept {
+            std::int32_t* const dir = directory();
+            const size_type n = count_of(dir);
+            if (tail_short()) {
+                const auto alloc = binding();
+                const size_type last = n - 1u;
+                fixed_detail::retire_dynamic_bytes(alloc, extent_of(dir, last), extent_bytes_at(last, n));
+                dir[1 + last] = 0;
+                if (last == 1u) {
+                    demote(alloc, dir, n);
+                    return;
+                }
+                set_extent_count(alloc, dir, n, last);
+            }
+            set_tail(dir, size_ >> extent_shift, ((size_ >> extent_shift) + 1u) << extent_shift);
+        }
+
+        // Back to direct mode with extent 0 as the block (the others are
+        // released already; extents = the count dir was sized for).
+        void demote(allocator_type alloc, std::int32_t* dir, size_type extents) noexcept {
+            set_block(extent_of(dir, 0), extent_elements);
+            fixed_detail::retire_dynamic_bytes(alloc, dir, dir_bytes_for(extents));
+        }
+
+        // This head's elements become copies of other's; storage is kept
+        // and grows to other's size (direct up to E).
+        void assign_from(const XSegVector& other) {
+            truncate(0);
+            const size_type count = other.size_;
+            if (count == 0) return;
+            reserve(count);
+            const auto alloc = element_binding();
+            other.for_each_chunk([&](std::span<const T> run) {
+                for (const T& item : run) {
+                    const size_type n = size_;
+                    if (n == capacity_) grow_one();  // a retained extent: no allocation
+                    fixed_detail::transfer_construct(tail_slot(n), item, alloc);
+                    size_ = n + 1u;
+                }
+            });
+        }
+
+        template <typename, bool> friend class fixed_detail::seg_iterator;
+    };
+
+    namespace fixed_detail {
+        // A position: the element, the end of its run (its extent's last
+        // live element + 1), the next directory entry and the elements
+        // after the run. ++ compares once with the run end; the hop to the
+        // next extent inlines (out of line it would spill the iterator).
+        // The end is the null position.
+        template <typename V, bool Const>
+        class seg_iterator {
+            template <typename, std::uint32_t> friend class ::xbuffer::XSegVector;
+            template <typename, bool> friend class seg_iterator;
+            using T = typename V::value_type;
+            using size_type = std::uint32_t;
+
+        public:
+            using iterator_category = std::forward_iterator_tag;
+            using value_type = std::remove_cv_t<T>;
+            using difference_type = std::ptrdiff_t;
+            using element = std::conditional_t<Const, const T, T>;
+            using pointer = element*;
+            using reference = element&;
+
+            seg_iterator() = default;
+            template <bool C = Const>
+                requires C
+            seg_iterator(const seg_iterator<V, false>& other) noexcept
+                : p_(other.p_), run_end_(other.run_end_), next_(other.next_), left_(other.left_),
+                  run_first_(other.run_first_), run_index_(other.run_index_) {}
+
+            reference operator*() const noexcept { return *p_; }
+            pointer operator->() const noexcept { return p_; }
+
+            XBUFFER_DETAIL_INLINE seg_iterator& operator++() noexcept {
+                ++p_;
+                if (p_ == run_end_) [[unlikely]] hop();
+                return *this;
+            }
+            seg_iterator operator++(int) noexcept {
+                auto copy = *this;
+                ++*this;
+                return copy;
+            }
+            friend bool operator==(const seg_iterator& a, const seg_iterator& b) noexcept { return a.p_ == b.p_; }
+
+            // Index of the element (the end has none).
+            size_type index() const noexcept {
+                return run_index_ + static_cast<size_type>(p_ - run_first_);
+            }
+
+        private:
+            // Position i of v (i >= size: the end).
+            seg_iterator(const V* v, size_type i) noexcept {
+                const size_type n = v->size_;
+                if (i >= n) return;
+                auto* const head = const_cast<V*>(v);
+                if (!v->is_indexed()) {
+                    run_first_ = head->block();
+                    p_ = run_first_ + i;
+                    run_end_ = run_first_ + n;
+                    return;
+                }
+                const size_type k = i >> V::extent_shift;
+                const std::int32_t* const entry = v->directory() + 1 + k;
+                run_index_ = k << V::extent_shift;
+                run_first_ = V::template entry_target<T>(entry);
+                const size_type rest = n - run_index_;
+                const size_type run = rest < V::extent_elements ? rest : V::extent_elements;
+                p_ = run_first_ + (i - run_index_);
+                run_end_ = run_first_ + run;
+                next_ = entry + 1;
+                left_ = rest - run;
+            }
+
+            XBUFFER_DETAIL_INLINE void hop() noexcept {
+                if (left_ == 0) {
+                    p_ = nullptr;
+                    return;
+                }
+                run_index_ += static_cast<size_type>(run_end_ - run_first_);
+                run_first_ = V::template entry_target<T>(next_);
+                ++next_;
+                const size_type run = left_ < V::extent_elements ? left_ : V::extent_elements;
+                left_ -= run;
+                p_ = run_first_;
+                run_end_ = run_first_ + run;
+            }
+
+            T* p_ = nullptr;
+            T* run_end_ = nullptr;
+            const std::int32_t* next_ = nullptr;
+            size_type left_ = 0;
+            T* run_first_ = nullptr;
+            size_type run_index_ = 0;
+        };
+    } // namespace fixed_detail
+} // namespace xbuffer
+
+// The head's field list for the field-list backend (as XVectorCore's).
+namespace xbuffer::schema {
+    namespace describe_detail {
+        template <class H>
+        struct seg_head_fields {
+            XBUFFER_SCHEMA_DETAIL_NAMED_FIELD(H, dir_delta)
+            XBUFFER_SCHEMA_DETAIL_NAMED_FIELD(H, size_)
+            XBUFFER_SCHEMA_DETAIL_NAMED_FIELD(H, capacity_)
+            XBUFFER_SCHEMA_DETAIL_NAMED_FIELD(H, tail_delta)
+        };
+    } // namespace describe_detail
+    template <class T, std::uint32_t X> struct description<XSegVector<T, X>>
+        : describe_detail::record<XSegVector<T, X>, false, describe_detail::bases<>,
+                                  typename describe_detail::seg_head_fields<XSegVector<T, X>>::field_dir_delta,
+                                  typename describe_detail::seg_head_fields<XSegVector<T, X>>::field_size_,
+                                  typename describe_detail::seg_head_fields<XSegVector<T, X>>::field_capacity_,
+                                  typename describe_detail::seg_head_fields<XSegVector<T, X>>::field_tail_delta> {};
+} // namespace xbuffer::schema
+
+#endif // XBUFFER_SEG_VECTOR_HPP
+// ---- end xbuffer_seg_vector.hpp ----
+
 #endif // XBUFFER_CONTAINERS_HPP
 // ---- end xbuffer_containers.hpp ----
 // ---- begin xbuffer_wire.hpp ----
@@ -13102,6 +14141,10 @@ namespace xbuffer {
             } else if constexpr (is_fixed_vector_v<CleanT>) {
                 return std::is_same_v<CleanT, XVector<typename CleanT::value_type>> &&
                     is_wire_admitted_impl<typename CleanT::value_type>::value;
+            } else if constexpr (is_seg_vector_v<CleanT>) {
+                // The class asserts the extent rules (X a power of two,
+                // sizeof(T) at most X / 2, alignment at most 8).
+                return is_wire_admitted_impl<typename CleanT::value_type>::value;
             } else if constexpr (is_empty_std_array_v<CleanT>) {
                 return false;
             } else if constexpr (is_xvariant_v<CleanT>) {
@@ -13796,7 +14839,8 @@ namespace xbuffer {
             } else if constexpr (fixed_size_scalar<CleanT> || std::is_enum_v<CleanT>) {
                 return false; // enum values were not range-checked by V1
             } else if constexpr (is_fixed_string_v<CleanT> || is_fixed_vector_v<CleanT> ||
-                                 is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT>) {
+                                 is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
+                                 is_seg_vector_v<CleanT>) {
                 return true; // also covers sorted-key checks and empty bindings
             } else if constexpr (std::is_class_v<CleanT>) {
                 // Admitted classes have no bases. Non-admitted classes took
@@ -13904,7 +14948,8 @@ namespace xbuffer {
             using CleanT = std::remove_cv_t<T>;
             if constexpr (std::is_class_v<CleanT> && !std::is_array_v<CleanT> && !is_fixed_string_v<CleanT> &&
                           !is_fixed_flat_set_v<CleanT> && !is_fixed_flat_map_v<CleanT> &&
-                          !is_fixed_vector_v<CleanT> && wire_value_needs_validation_v<CleanT>)
+                          !is_fixed_vector_v<CleanT> && !is_seg_vector_v<CleanT> &&
+                          wire_value_needs_validation_v<CleanT>)
                 return validate_record(value, ctx, std::make_index_sequence<schema::base_count_v<CleanT>>{},
                                        std::make_index_sequence<schema::member_count_v<CleanT>>{});
             else
@@ -13977,6 +15022,117 @@ namespace xbuffer {
             return validate_vector_with_data(value, ctx, data);
         }
 
+        // One block of a segmented vector at origin + delta: in the payload,
+        // 8-aligned, registered as live (no overlap with any other block).
+        XBUFFER_DETAIL_INLINE vstatus validate_seg_block(const void* origin, std::int32_t delta, std::size_t bytes,
+                                                         WireValidationContext& ctx, const char*& data) {
+            const auto address = static_cast<std::uintptr_t>(
+                static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(origin)) + delta);
+            const auto block = (bytes + 7u) & ~std::size_t(7u);
+            const auto base = reinterpret_cast<std::uintptr_t>(ctx.base);
+            const auto extent = reinterpret_cast<std::uintptr_t>(ctx.end) - base;
+            const auto off = address - base;
+            if (delta == 0 || off > extent || block > extent - off || ((off | base) & 7u) != 0) [[unlikely]]
+                return wire_reject("wire validation failed: XSegVector block out of bounds or misaligned");
+            XBUFFER_VTRY(register_owned_granules(static_cast<std::size_t>(off), block, ctx));
+            data = reinterpret_cast<const char*>(address);
+            return vok();
+        }
+
+        // Invariants I1 to I8 of an XSegVector head (xbuffer_seg_vector.hpp),
+        // then its live elements extent by extent. Blocks register in
+        // compact order: the directory, extents 0..n-1, then the elements'
+        // own blocks.
+        template <typename T, std::uint32_t X>
+        inline vstatus validate_wire_value(const XSegVector<T, X>& value, WireValidationContext& ctx) {
+            using V = XSegVector<T, X>;
+            constexpr std::uint32_t E = V::extent_elements;
+            const std::uint32_t size = value.size_, cap = value.capacity_;
+            if (size > cap || cap > V::max_size()) [[unlikely]]
+                return wire_reject("wire validation failed: XSegVector size exceeds capacity");
+            if (value.dir_delta == 0) {
+                if (cap != 0 || value.tail_delta != 0) [[unlikely]]
+                    return wire_reject("wire validation failed: empty XSegVector has invalid head");
+                return vok();
+            }
+            if (!(value.dir_delta & 1)) {
+                // Direct: one block of cap <= E elements, tail_delta == dir_delta.
+                if (cap == 0 || cap > E || value.tail_delta != value.dir_delta) [[unlikely]]
+                    return wire_reject("wire validation failed: direct XSegVector head is invalid");
+                const char* raw = nullptr;
+                XBUFFER_VTRY(validate_seg_block(&value, value.dir_delta, std::size_t(cap) * sizeof(T), ctx, raw));
+                if constexpr (wire_value_needs_validation_v<T>) {
+                    const T* items = reinterpret_cast<const T*>(raw);
+                    for (std::uint32_t i = 0; i < size; ++i) XBUFFER_VTRY(validate_wire_element(items[i], ctx));
+                }
+                return vok();
+            }
+            if ((value.dir_delta & 2) != 0 || cap == 0) [[unlikely]]
+                return wire_reject("wire validation failed: indexed XSegVector head is invalid");
+            // The directory's first 8 words, then its count, then the rest.
+            const char* raw = nullptr;
+            const std::int32_t dir_delta = value.dir_delta & ~std::int32_t(3);
+            {
+                const auto address = static_cast<std::uintptr_t>(
+                    static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(&value)) + dir_delta);
+                const auto base = reinterpret_cast<std::uintptr_t>(ctx.base);
+                const auto extent = reinterpret_cast<std::uintptr_t>(ctx.end) - base;
+                const auto off = address - base;
+                if (off > extent || 32u > extent - off || ((off | base) & 7u) != 0) [[unlikely]]
+                    return wire_reject("wire validation failed: XSegVector directory out of bounds");
+                raw = reinterpret_cast<const char*>(address);
+            }
+            std::int32_t count_word;
+            std::memcpy(&count_word, raw, 4);
+            const auto n = static_cast<std::uint32_t>(count_word);
+            if (n < 2u || n > (V::max_size() >> V::extent_shift)) [[unlikely]]
+                return wire_reject("wire validation failed: XSegVector extent count out of range");
+            const std::uint32_t words = fixed_detail::seg_dir_words(n);
+            XBUFFER_VTRY(validate_seg_block(&value, dir_delta, std::size_t(words) * 4u, ctx, raw));
+            const auto* const dir = reinterpret_cast<const std::int32_t*>(raw);
+            for (std::uint32_t w = n + 1u; w < words; ++w)
+                if (dir[w] != 0) [[unlikely]]
+                    return wire_reject("wire validation failed: XSegVector directory tail is not zero");
+            const std::uint32_t tail = (cap - 1u) >> V::extent_shift;
+            const bool tail_short = (cap & (E - 1u)) != 0;
+            if (tail >= n || (tail_short && tail + 1u != n) || size < (tail << V::extent_shift)) [[unlikely]]
+                return wire_reject("wire validation failed: XSegVector tail is invalid");
+            const char* tail_extent = nullptr;
+            const char* extents[64];
+            for (std::uint32_t k = 0; k < n; ++k) {
+                const std::uint32_t held = (k + 1u == n && tail_short) ? cap - (k << V::extent_shift) : E;
+                const char* ext = nullptr;
+                XBUFFER_VTRY(validate_seg_block(dir + 1 + k, dir[1 + k], std::size_t(held) * sizeof(T), ctx, ext));
+                if (k == tail) tail_extent = ext;
+                if constexpr (wire_value_needs_validation_v<T>) {
+                    // Elements after every block of this head is registered:
+                    // the first 64 extents keep their address, the rest are
+                    // found again below.
+                    if (k < 64u) extents[k] = ext;
+                }
+            }
+            const auto expected = static_cast<std::int32_t>(
+                static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(tail_extent) -
+                                           reinterpret_cast<std::uintptr_t>(&value)) -
+                static_cast<std::uint32_t>((std::size_t(tail) << V::extent_shift) * sizeof(T)));
+            if (value.tail_delta != expected) [[unlikely]]
+                return wire_reject("wire validation failed: XSegVector tail_delta is invalid");
+            if constexpr (wire_value_needs_validation_v<T>) {
+                std::uint32_t rest = size;
+                for (std::uint32_t k = 0; rest != 0; ++k) {
+                    const char* ext = k < 64u ? extents[k]
+                        : reinterpret_cast<const char*>(dir + 1 + k) + dir[1 + k];
+                    const T* items = reinterpret_cast<const T*>(ext);
+                    const std::uint32_t run = rest < E ? rest : E;
+                    for (std::uint32_t i = 0; i < run; ++i) XBUFFER_VTRY(validate_wire_element(items[i], ctx));
+                    rest -= run;
+                }
+            } else {
+                (void)extents;
+            }
+            return vok();
+        }
+
         template <typename T, std::size_t N>
         XBUFFER_DETAIL_INLINE vstatus validate_base_at(const T& value, WireValidationContext& ctx) {
             using BaseType = schema::base_t<T, N>;
@@ -14043,6 +15199,8 @@ namespace xbuffer {
             } else if constexpr (is_fixed_vector_v<CleanT>) {
                 return validate_wire_value(
                     static_cast<const XVectorCore<typename CleanT::value_type>&>(value), ctx);
+            } else if constexpr (is_seg_vector_v<CleanT>) {
+                return validate_wire_value<typename CleanT::value_type, CleanT::extent_target>(value, ctx);
             } else if constexpr (std::is_class_v<CleanT> && wire_value_needs_validation_v<CleanT>) {
                 return validate_record(value, ctx,
                                        std::make_index_sequence<schema::base_count_v<CleanT>>{},
@@ -14204,6 +15362,7 @@ namespace xbuffer {
         template <typename T> struct is_owning_head<XVector<T>> : std::true_type {};
         template <typename T> struct is_owning_head<XSet<T>> : std::true_type {};
         template <typename K, typename V> struct is_owning_head<XMap<K, V>> : std::true_type {};
+        template <typename T, std::uint32_t X> struct is_owning_head<XSegVector<T, X>> : std::true_type {};
 
         // Whether default_construct<T> passes its allocator to anything that
         // reads it: a custom lifetime policy, or a non-head constructor
@@ -14244,6 +15403,8 @@ namespace xbuffer {
                 return move_assignment_owns_address(value, address);
             } else if constexpr (detail::is_fixed_string_v<CleanT>) {
                 return move_assignment_contains(value.data(), value.owned_extent(), address);
+            } else if constexpr (detail::is_seg_vector_v<CleanT>) {
+                return value.owns_address(address);
             } else if constexpr (std::is_trivially_copyable_v<typename CleanT::value_type>) {
                 return move_assignment_contains(value.data(),
                     std::size_t(value.capacity_) * sizeof(typename CleanT::value_type), address);
@@ -14299,6 +15460,8 @@ namespace xbuffer {
             } else if constexpr (is_owning_head<CleanT>::value) {
                 if constexpr (detail::is_fixed_string_v<CleanT>) {
                     return move_assignment_contains(value.data(), value.owned_extent(), address);
+                } else if constexpr (detail::is_seg_vector_v<CleanT>) {
+                    return value.owns_address(address);
                 } else {
                     const auto* elements = value.data();
                     if (move_assignment_contains(elements,
@@ -14342,7 +15505,7 @@ namespace xbuffer {
                 for (std::size_t i = 0; i < std::extent_v<T>; ++i) relocate_construct(&(*dst)[i], src[i]);
             } else if constexpr (std::is_trivially_copyable_v<T>) {
                 std::memcpy(dst, &src, sizeof(T));
-            } else if constexpr (detail::is_fixed_string_v<T>) {
+            } else if constexpr (detail::is_fixed_string_v<T> || detail::is_seg_vector_v<T>) {
                 std::construct_at(dst);
                 src.relocate_payload_to(*dst);
             } else if constexpr (is_owning_head<T>::value) {
@@ -14511,7 +15674,7 @@ namespace xbuffer {
             static_assert(stable_erase_supported<T>());
             if constexpr (StableEraseRelocator<T>::enabled) {
                 StableEraseRelocator<T>::relocate_construct(destination, source);
-            } else if constexpr (detail::is_fixed_string_v<T>) {
+            } else if constexpr (detail::is_fixed_string_v<T> || detail::is_seg_vector_v<T>) {
                 std::construct_at(destination);
                 source.relocate_payload_to(*destination);
             } else if constexpr (is_owning_head<T>::value) {
@@ -15230,6 +16393,9 @@ namespace xbuffer {
         template <typename E, typename... Seen>
         struct explain_member_types<XVector<E>, explain_seen<Seen...>>
             : explain_member_types<std::remove_cv_t<E>, explain_seen<Seen...>> {};
+        template <typename E, std::uint32_t X, typename... Seen>
+        struct explain_member_types<XSegVector<E, X>, explain_seen<Seen...>>
+            : explain_member_types<std::remove_cv_t<E>, explain_seen<Seen...>> {};
         template <typename E, typename... Seen>
         struct explain_member_types<XSet<E>, explain_seen<Seen...>>
             : explain_member_types<std::remove_cv_t<E>, explain_seen<Seen...>> {};
@@ -15332,6 +16498,8 @@ namespace xbuffer {
             } else if constexpr (is_fixed_vector_v<U>) {
                 static_assert(std::is_same_v<U, XVector<typename U::value_type>>,
                     "XBuffer wire type: use XVector<T> with its default parameters.");
+                return explain_wire_admission<typename U::value_type>();
+            } else if constexpr (is_seg_vector_v<U>) {
                 return explain_wire_admission<typename U::value_type>();
             } else if constexpr (is_empty_std_array_v<U>) {
                 static_assert(wire_explain_false<U>,
@@ -15507,7 +16675,7 @@ namespace xbuffer {
                 return key_orders_by_plain_char<std::remove_extent_t<U>>();
             } else if constexpr (is_fixed_string_v<U> || is_fixed_flat_map_v<U> ||
                                  is_fixed_flat_set_v<U> || is_fixed_vector_v<U> ||
-                                 is_xkeyvalue_v<U>) {
+                                 is_seg_vector_v<U> || is_xkeyvalue_v<U>) {
                 return false;
             } else if constexpr (std::is_class_v<U>) {
                 return record_orders_by_plain_char<U>(
@@ -15744,6 +16912,18 @@ namespace xbuffer {
                            wire_abi_signature<typename U::value_type>() +
                            ft::FixedString{">"};
                 }
+            } else if constexpr (is_seg_vector_v<U>) {
+                // The 16-byte head and the extent size: another X is
+                // another type (its directory indexes other extents).
+                return ft::FixedString{"xsegvector[s:"} +
+                       ft::to_fixed_string<sizeof(U)>() +
+                       ft::FixedString{",a:"} +
+                       ft::to_fixed_string<alignof(U)>() +
+                       ft::FixedString{",x:"} +
+                       ft::to_fixed_string<std::size_t(U::extent_target)>() +
+                       ft::FixedString{"]{dir:rel32,size:u32,capacity:u32,tail:rel32}<"} +
+                       wire_abi_signature<typename U::value_type>() +
+                       ft::FixedString{">"};
             } else if constexpr (is_xkeyvalue_v<U>) {
                 require_natural_layout<U>();
                 return ft::FixedString{"xkv[s:"} +
@@ -16099,8 +17279,8 @@ namespace xbuffer {
                 return false;
             } else if constexpr (std::is_array_v<U>) {
                 return has_implicit_padding<std::remove_extent_t<U>>();
-            } else if constexpr (is_fixed_vector_v<U>) {
-                // The 12-byte head is three u32 fields; elements live in the arena.
+            } else if constexpr (is_fixed_vector_v<U> || is_seg_vector_v<U>) {
+                // The head is u32 fields (12 or 16 bytes); elements live in the arena.
                 return has_implicit_padding<typename U::value_type>();
             } else if constexpr (is_xkeyvalue_v<U>) {
                 return record_has_implicit_padding<U>(std::make_index_sequence<2>{});
@@ -16168,7 +17348,8 @@ namespace xbuffer {
                 }
             } else if constexpr (is_xkeyvalue_v<U>) {
                 collect_record_padding<U>(out, base, std::make_index_sequence<2>{});
-            } else if constexpr (std::is_class_v<U> && !is_fixed_string_v<U> && !is_fixed_vector_v<U>) {
+            } else if constexpr (std::is_class_v<U> && !is_fixed_string_v<U> && !is_fixed_vector_v<U> &&
+                                 !is_seg_vector_v<U>) {
                 // Records with bases are left alone (layout of base subobjects
                 // is not walked here).
                 if constexpr (schema::base_count_v<U> == 0)
@@ -16794,6 +17975,27 @@ namespace proxy_detail {
         XBUFFER_DETAIL_INLINE IndexPath copy() const noexcept { return {parent.copy(), index, sub}; }
     };
 
+    // Element `index` of the segmented vector at `parent` (+ `sub` bytes
+    // into it): the head, the index checked, then the element (XSegVector
+    // slot_of: through the directory in indexed mode).
+    template <class Parent, class Seg>
+    struct SegIndexPath {
+        Parent parent;
+        std::size_t index = 0;
+        std::size_t sub = 0;
+        XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
+            char* at = parent.resolve(base);
+            if (!at) [[unlikely]] return nullptr;
+            auto* seg = reinterpret_cast<Seg*>(at);
+            if (index >= seg->size_) [[unlikely]] return nullptr;
+            char* const r = reinterpret_cast<char*>(seg->slot_of(static_cast<std::uint32_t>(index))) + sub;
+            XBUFFER_DETAIL_ASSUME(r != nullptr);
+            return r;
+        }
+        SegIndexPath plus(std::uint32_t bytes) const noexcept { return {parent, index, sub + bytes}; }
+        XBUFFER_DETAIL_INLINE SegIndexPath copy() const noexcept { return {parent.copy(), index, sub}; }
+    };
+
     // Where a container proxy's container is now. One at a fixed payload
     // offset (a root member) caches its address with the version, so a
     // loop compares one word and keeps the address in a register; other
@@ -16974,7 +18176,7 @@ namespace proxy_detail {
         ArrayPath copy() const noexcept { return {parent.copy(), index, sub}; }
     };
 
-    enum class Kind { value, record, string, vector, set, map, array, optional, variant };
+    enum class Kind { value, record, string, vector, set, map, array, optional, variant, seg_vector };
 
     template <class E> std::true_type is_vec_test(const XVectorCore<E>*);
     std::false_type is_vec_test(...);
@@ -16986,6 +18188,7 @@ namespace proxy_detail {
     template <class T>
     consteval Kind kind_of() {
         if constexpr (std::is_base_of_v<XString, T>) return Kind::string;
+        else if constexpr (detail::is_seg_vector_v<T>) return Kind::seg_vector;
         else if constexpr (decltype(is_map_test(static_cast<T*>(nullptr)))::value) return Kind::map;
         else if constexpr (decltype(is_set_test(static_cast<T*>(nullptr)))::value) return Kind::set;
         else if constexpr (decltype(is_vec_test(static_cast<T*>(nullptr)))::value) return Kind::vector;
@@ -18509,6 +19712,632 @@ private:
             if (T* w = reinterpret_cast<T*>(path.resolve(base))) op(*w);
         });
         hook.done(a, path, ok, rewritten);
+        const T* w = a.template at<const T>(path);
+        return {a.version, w ? w->size_ : char32_t(0), ok};
+    }
+};
+
+// ---- XSegVector ----------------------------------------------------------------
+namespace proxy_detail {
+    // A segmented vector before a hooked operation: payload offsets of its
+    // first block (the direct block or extent 0), its tail extent and its
+    // directory, the tail's index, the extent count and the size (offsets
+    // 0: none).
+    struct SegShape {
+        std::size_t first = 0;
+        std::size_t tail = 0;
+        std::size_t dir = 0;
+        std::uint32_t tail_index = 0;
+        std::uint32_t extents = 0;
+        std::uint32_t size = 0;
+    };
+    template <class C>
+    SegShape seg_shape_of(const C* c, const char* base) noexcept {
+        if (!c) return {};
+        SegShape s;
+        s.size = static_cast<std::uint32_t>(c->size_);
+        if (c->dir_delta == 0) return s;
+        auto* const v = const_cast<C*>(c);
+        const auto offset = [&](const void* p) noexcept {
+            return static_cast<std::size_t>(static_cast<const char*>(p) - base);
+        };
+        if (!c->is_indexed()) {
+            s.first = offset(v->block());
+            return s;
+        }
+        const std::int32_t* const dir = v->directory();
+        s.dir = offset(dir);
+        s.extents = C::count_of(dir);
+        s.first = offset(C::extent_of(dir, 0));
+        s.tail_index = c->tail_index();
+        s.tail = offset(C::extent_of(dir, s.tail_index));
+        return s;
+    }
+    // f(p, bytes) for each contiguous run of elements [first, end) (end at
+    // most the allocated capacity), extent by extent.
+    template <class C, class F>
+    void seg_runs(const C* c, std::size_t first, std::size_t end, F&& f) noexcept {
+        using E = typename C::value_type;
+        if (c->dir_delta == 0) return;
+        end = (std::min)(end, std::size_t(c->capacity()));
+        if (first >= end) return;
+        auto* const v = const_cast<C*>(c);
+        if (!c->is_indexed()) {
+            f(static_cast<const void*>(v->block() + first), (end - first) * sizeof(E));
+            return;
+        }
+        const std::int32_t* const dir = v->directory();
+        while (first < end) {
+            const std::size_t k = first >> C::extent_shift;
+            const std::size_t run_end = (std::min)(end, (k + 1u) << C::extent_shift);
+            const E* const p = C::extent_of(dir, static_cast<std::uint32_t>(k)) + (first & (C::extent_elements - 1u));
+            f(static_cast<const void*>(p), (run_end - first) * sizeof(E));
+            first = run_end;
+        }
+    }
+    // Before a hooked write inside a transaction: the head, elements
+    // [first, end) and, for an operation that may change the layout
+    // (`structural`), the directory and the block or tail extent it may
+    // regrow, move or release. The allocator saves its own writes.
+    template <class C>
+    XBUFFER_DETAIL_NOINLINE void save_seg_tx(Anchor a, const C* c, std::size_t first, std::size_t end,
+                                             bool structural) noexcept {
+        if (!c) return;
+        save_in_tx(a.ctl, c, sizeof(C));
+        if (c->dir_delta == 0) return;
+        seg_runs(c, first, end, [&](const void* p, std::size_t bytes) noexcept { save_in_tx(a.ctl, p, bytes); });
+        if (!structural) return;
+        auto* const v = const_cast<C*>(c);
+        if (!c->is_indexed()) {
+            save_in_tx(a.ctl, v->block(), C::bytes_for(static_cast<std::uint32_t>(c->capacity_)));
+            return;
+        }
+        const std::int32_t* const dir = v->directory();
+        const std::uint32_t n = C::count_of(dir);
+        save_in_tx(a.ctl, dir, C::dir_bytes_for(n));
+        const std::uint32_t tail = c->tail_index();
+        save_in_tx(a.ctl, C::extent_of(dir, tail), c->extent_bytes_at(tail, n));
+    }
+    // After a hooked operation: the head, the rewritten elements, the
+    // blocks of the new ones and, after a layout change, the directory (a
+    // new one whole; else its count and the entries between the old and
+    // the new last one, which a growth step, a completed or released tail
+    // and shrink_to_fit rewrite) and the live elements of any block that
+    // moved. An append that adds an extent touches a few words, not the
+    // directory.
+    template <class C, class P>
+    XBUFFER_DETAIL_NOINLINE void touch_seg(Anchor a, P path, SegShape was, Rewritten r, bool structural) noexcept {
+        using E = typename C::value_type;
+        if (!touching(a)) return;
+        char* const base = a.sync();
+        const C* c = base ? reinterpret_cast<const C*>(path.resolve(base)) : nullptr;
+        if (!c) return;
+        touch(a, c, sizeof(C));
+        if (c->dir_delta == 0) return;
+        auto* const v = const_cast<C*>(c);
+        const std::uint32_t n = static_cast<std::uint32_t>(c->size_);
+        const auto at = [&](std::uint32_t i, std::uint32_t larger) noexcept {
+            return i == Rewritten::old_size ? was.size : i == Rewritten::new_size ? larger : i;
+        };
+        const auto touch_run = [&](const void* p, std::size_t bytes) noexcept { touch(a, p, bytes); };
+        const auto offset = [&](const void* p) noexcept {
+            return static_cast<std::size_t>(static_cast<const char*>(p) - base);
+        };
+        std::uint32_t first = at(r.first, n);
+        std::uint32_t end = at(r.end, (std::max)(was.size, n));
+        if (structural) {
+            if (!c->is_indexed()) {
+                // The block moved: every element.
+                if (offset(v->block()) != was.first) {
+                    first = 0;
+                    end = (std::max)(end, n);
+                }
+            } else {
+                const std::int32_t* const dir = v->directory();
+                const std::uint32_t count = C::count_of(dir);
+                if (offset(dir) != was.dir || was.extents == 0) {
+                    touch(a, dir, C::dir_bytes_for(count));
+                } else {
+                    const std::uint32_t lo = (std::min)(count, was.extents) - 1u;
+                    const std::uint32_t hi = (std::max)(count, was.extents);
+                    touch(a, dir, 4u);
+                    touch(a, dir + 1 + lo, std::size_t(hi - lo) * 4u);
+                }
+                const auto moved_extent = [&](std::uint32_t k) noexcept {
+                    const std::uint32_t lo = k << C::extent_shift;
+                    if (lo < n) seg_runs(c, lo, (std::min)(n, lo + C::extent_elements), touch_run);
+                };
+                // The direct block moved before it became extent 0, or a
+                // short tail was completed into a fresh extent.
+                if (was.first != 0 && offset(C::extent_of(dir, 0)) != was.first) moved_extent(0);
+                if (was.tail != 0 && was.tail_index != 0 && was.tail_index < count &&
+                    offset(C::extent_of(dir, was.tail_index)) != was.tail)
+                    moved_extent(was.tail_index);
+            }
+        }
+        seg_runs(c, first, end, touch_run);
+        if constexpr (!std::is_trivially_copyable_v<E>) {
+            const std::uint32_t fresh = at(r.fresh, n), fresh_end = at(r.fresh_end, n);
+            for (std::uint32_t i = fresh; i < fresh_end && i < n; ++i) touch_reached(a, *v->slot_of(i));
+        }
+    }
+} // namespace proxy_detail
+
+// A segmented vector (XSegVector): the interface of the XVector proxy.
+// Element i resolves through the head (and the directory in indexed mode)
+// on every access; push_back's plain path writes at the tail like XVector's.
+template <class T, class Path>
+class XRef<T, Path, proxy_detail::Kind::seg_vector> : public proxy_detail::RefBase<T, Path> {
+    using Base = proxy_detail::RefBase<T, Path>;
+    using E = typename T::value_type;
+    using ElemPath = proxy_detail::SegIndexPath<Path, T>;
+    static constexpr bool plain = std::is_trivially_copyable_v<E>;
+
+public:
+    using value_type = T;
+    using element_ref = XRef<E, ElemPath>;
+    using iterator = proxy_detail::Iter<T, Path, element_ref>;
+
+    XRef() noexcept = default;
+    XRef(const proxy_detail::Anchor& anchor, const Path& p) noexcept : Base(anchor, p) {}
+
+    std::uint32_t size() const noexcept {
+        const T* v = Base::get_ptr();
+        return v ? static_cast<std::uint32_t>(v->size_) : 0u;
+    }
+    std::uint32_t capacity() const noexcept {
+        const T* v = Base::get_ptr();
+        return v ? v->capacity() : 0u;
+    }
+    bool empty() const noexcept { return size() == 0; }
+
+    // Element i (an empty proxy past the end).
+    XBUFFER_DETAIL_INLINE element_ref operator[](std::uint32_t i) const noexcept {
+        return element_ref(Base::a, ElemPath{Base::path, i, 0});
+    }
+    element_ref at(std::uint32_t i) const noexcept { return (*this)[i]; }
+    element_ref front() const noexcept { return (*this)[0]; }
+    element_ref back() const noexcept {
+        const auto n = size();
+        return (*this)[n ? n - 1u : ~0u];
+    }
+    // A copy of element i of a plain vector (E{} past the end).
+    XBUFFER_DETAIL_INLINE E get(std::uint32_t i) const noexcept requires plain {
+        const T* v = Base::get_ptr();
+        if (v && i < v->size_) [[likely]] return (*v)[i];
+        return E{};
+    }
+    XBUFFER_DETAIL_INLINE bool set(std::uint32_t i, const E& value) noexcept requires plain {
+        T* v = Base::write_ptr();
+        if (v && i < v->size_) [[likely]] {
+            *v->slot_of(i) = value;
+            return true;
+        }
+        return Base::a.take(set_other(Base::a.copy(), Base::path.copy(), i, value));
+    }
+
+    iterator begin() const noexcept { return iterator(*this, 0); }
+    proxy_detail::IterEnd end() const noexcept { return {}; }
+
+    // As XVector's push_back: one compare of the cached head, the size
+    // checked against the tail's fill limit, the write at the tail.
+    XBUFFER_DETAIL_INLINE bool push_back(E value) noexcept requires plain {
+        T* v;
+        if (!head_.write_find(Base::a, Base::path, v)) [[unlikely]]
+            return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
+        if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
+        const auto i = csize_;
+        if (i >= v->capacity_) [[unlikely]]
+            return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
+        *v->tail_slot(i) = value;
+        v->size_ = csize_ = i + 1;
+        return true;
+    }
+    struct Pushed {
+        std::uint64_t version;
+        T* at;
+        char32_t csize;
+        bool ok;
+    };
+    static XBUFFER_DETAIL_NOINLINE Pushed push_other_of(proxy_detail::Anchor a, Path path, proxy_detail::Head<T, Path> head,
+                                                        E value) noexcept requires plain {
+        XRef self(a, path);
+        self.head_ = head;
+        const bool ok = self.push_other(value);
+        if constexpr (std::is_same_v<Path, proxy_detail::RootPath>) {
+            if (auto* v = self.head_.find(self.Base::a, self.Base::path))
+                return {self.head_.version, v, self.csize_, ok};
+        }
+        return {self.Base::a.version, nullptr, self.csize_, ok};
+    }
+    XBUFFER_DETAIL_INLINE bool push_other(E value) noexcept requires plain {
+        T* const v = head_.find(Base::a, Base::path);
+        if (!v) [[unlikely]] return missing();
+        if (head_.hooked(Base::a)) [[unlikely]] return take(push_hooked(head_.anchor(Base::a), Base::path.copy(), value));
+        csize_ = v->size_;
+        if (csize_ < v->capacity_) [[likely]] {
+            *v->tail_slot(csize_) = value;
+            v->size_ = ++csize_;
+            return true;
+        }
+        // Full, with the room in the committed payload: grown here.
+        if (Base::a.room(v->next_growth_bytes())) [[likely]] {
+            v->push_back(value);
+            csize_ = v->size_;
+            return true;
+        }
+        return take(push_slow(head_.anchor(Base::a), Base::path.copy(), value));
+    }
+    // Appends a copy of a record (strings and containers copied deeply).
+    // `value` must not live in this buffer: pass a proxy for that.
+    bool push_back(const E& value) noexcept requires (!plain) {
+        return take(append_slow(head_.anchor(Base::a), Base::path.copy(), proxy_detail::deep_bytes(value),
+                                [&](T& v) { v.push_back(value); }));
+    }
+    // Appends a copy of another proxy's element (it may live in this buffer).
+    template <class P2>
+    bool push_back(const XRef<E, P2>& value) noexcept {
+        if constexpr (plain) {
+            return push_back(value.get());
+        } else {
+            const E* src = proxy_detail::ptr_of(value);
+            if (!src) return false;
+            auto source = value;
+            return take(append_slow(head_.anchor(Base::a), Base::path.copy(), proxy_detail::deep_bytes(*src), [&](T& v) {
+                if (const E* s = proxy_detail::ptr_of(source)) v.push_back(*s);
+            }));
+        }
+    }
+    // Appends a value-initialized element and returns its proxy.
+    XBUFFER_DETAIL_INLINE element_ref emplace_back() noexcept {
+        T* v;
+        if (head_.write_find(Base::a, Base::path, v)) [[likely]] {
+            if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
+            if (csize_ < v->capacity_) [[likely]] {
+                (void)v->emplace_back();
+                ++csize_;
+                return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
+            }
+        }
+        return emplace_other();
+    }
+    XBUFFER_DETAIL_INLINE element_ref emplace_other() noexcept {
+        T* const v = head_.find(Base::a, Base::path);
+        if (!v) [[unlikely]] {
+            missing();
+            return element_ref();
+        }
+        if (head_.hooked(Base::a)) [[unlikely]] {
+            if (!take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()))) return element_ref();
+        } else if (v->size_ < v->capacity_) {
+            (void)v->emplace_back();
+            csize_ = v->size_;
+        } else if (!take(append_slow<true>(head_.anchor(Base::a), Base::path.copy(), 0,
+                                           [](T& w) { (void)w.emplace_back(); }))) {
+            return element_ref();
+        }
+        return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
+    }
+    template <class... Args>
+    element_ref emplace_back(Args&&... args) noexcept requires (sizeof...(Args) > 0) {
+        const std::size_t extra = (std::size_t(0) + ... + proxy_detail::deep_bytes(args));
+        if (!take(append_slow(head_.anchor(Base::a), Base::path.copy(), extra,
+                              [&](T& v) { (void)v.emplace_back(std::forward<Args>(args)...); })))
+            return element_ref();
+        return (*this)[csize_ - 1u];
+    }
+    void pop_back() noexcept {
+        if (T* v = Base::get_ptr(); v && v->size_ != 0) {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] return pop_back_hooked(v);
+            v->pop_back();
+            csize_ = v->size_;
+        }
+    }
+    void clear() noexcept { (void)resize(0); }
+    // Room for n elements (above one extent: every extent allocated now).
+    bool reserve(std::uint32_t n) noexcept {
+        T* v = Base::get_ptr();
+        if (!v) return missing();
+        if (n <= v->capacity()) return true;
+        if (n > T::max_size()) {
+            Base::a.fail(XErrc::capacity_exceeded);
+            return false;
+        }
+        return take(grow_to(Base::a.copy(), Base::path.copy(), n));
+    }
+    bool resize(std::uint32_t n) noexcept {
+        T* v = Base::get_ptr();
+        if (!v) return missing();
+        if (n <= v->size_) {
+            const Hook hook = hook_of(v);
+            hook.save(Base::a, v, n, v->size_, true);
+            v->truncate(n);
+            csize_ = v->size_;
+            hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(n), true);
+            return true;
+        }
+        if (n > T::max_size()) {
+            Base::a.fail(XErrc::capacity_exceeded);
+            return false;
+        }
+        return take(resize_slow(Base::a.copy(), Base::path.copy(), n));
+    }
+    // Releases the extents after the tail (see XSegVector::shrink_to_fit).
+    void shrink_to_fit() noexcept {
+        if (T* v = Base::get_ptr()) {
+            const Hook hook = hook_of(v);
+            hook.save(Base::a, v, 0, 0, true);
+            v->shrink_to_fit();
+            csize_ = v->size_;
+            hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::none(), true);
+        }
+    }
+    // Removes element i (false past the end).
+    bool erase(std::uint32_t i) noexcept {
+        T* v = Base::get_ptr();
+        if (!v || i >= v->size_) return false;
+        const Hook hook = hook_of(v);
+        hook.save(Base::a, v, i, v->size_, true);
+        v->erase(i);
+        csize_ = v->size_;
+        hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(i), true);
+        return true;
+    }
+
+    // ---- batch operations: one resolve, at most one make_room.
+
+    // Appends `values` (they may live in this buffer, even in this vector).
+    bool append(std::span<const E> values) noexcept requires plain {
+        return take(fill_slow(Base::a.copy(), Base::path.copy(), values.data(), values.size(), E{}, false));
+    }
+    template <std::size_t N>
+    bool append(const E (&values)[N]) noexcept requires plain {
+        return append(std::span<const E>(values, N));
+    }
+    bool append(std::initializer_list<E> values) noexcept requires plain {
+        return append(std::span<const E>(values.begin(), values.size()));
+    }
+    // Appends `count` copies of `value`.
+    bool append(std::uint32_t count, const E& value) noexcept requires plain {
+        return take(fill_slow(Base::a.copy(), Base::path.copy(), nullptr, count, value, false));
+    }
+    // Replaces the elements with `values` (they may live in this buffer).
+    bool assign(std::span<const E> values) noexcept requires plain {
+        return take(fill_slow(Base::a.copy(), Base::path.copy(), values.data(), values.size(), E{}, true));
+    }
+    bool assign(std::initializer_list<E> values) noexcept requires plain {
+        return assign(std::span<const E>(values.begin(), values.size()));
+    }
+    // Appends `count` value-initialized elements: the index of the first,
+    // or npos on failure.
+    static constexpr std::uint32_t npos = ~std::uint32_t(0);
+    std::uint32_t emplace_n(std::uint32_t count) noexcept {
+        const T* v = Base::get_ptr();
+        if (!v) {
+            missing();
+            return npos;
+        }
+        const std::uint32_t first = v->size_;
+        if (std::size_t(first) + count > T::max_size()) {
+            Base::a.fail(XErrc::capacity_exceeded);
+            return npos;
+        }
+        return resize(first + count) ? first : npos;
+    }
+
+private:
+    char32_t csize_ = 0;
+    proxy_detail::Head<T, Path> head_;
+
+    static XBUFFER_DETAIL_NOINLINE char32_t reload_size(const T* v) noexcept { return v->size_; }
+
+    XBUFFER_DETAIL_INLINE bool missing() const noexcept {
+        Base::a.miss();
+        return false;
+    }
+    struct Grow {
+        std::uint64_t version;
+        char32_t csize;
+        bool ok;
+    };
+    XBUFFER_DETAIL_INLINE bool take(const Pushed& r) noexcept {
+        Base::a.version = r.version;
+        if constexpr (plain && std::is_same_v<Path, proxy_detail::RootPath>)
+            head_ = {r.at, r.at ? r.version : 0};
+        else
+            head_.forget();
+        csize_ = r.csize;
+        return r.ok;
+    }
+    XBUFFER_DETAIL_INLINE bool take(const Grow& g) noexcept {
+        Base::a.version = g.version;
+        head_.forget();
+        csize_ = g.csize;
+        return g.ok;
+    }
+
+    // A hooked operation: the shape before, the saves before (in a
+    // transaction) and the touches after (or a touch log that no longer
+    // knows, when it failed).
+    struct Hook {
+        bool on = false;
+        bool tx = false;
+        proxy_detail::SegShape was;
+        XBUFFER_DETAIL_INLINE void save(const proxy_detail::Anchor& a, const T* v, std::size_t first, std::size_t end,
+                                        bool structural) const noexcept {
+            if (tx) [[unlikely]] proxy_detail::save_seg_tx(a.copy(), v, first, end, structural);
+        }
+        XBUFFER_DETAIL_INLINE void done(proxy_detail::Anchor a, Path path, bool ok, proxy_detail::Rewritten r,
+                                        bool structural) const noexcept {
+            if (!on) [[likely]] return;
+            if (ok) proxy_detail::touch_seg<T>(a, path, was, r, structural);
+            else proxy_detail::touches_lost(a);
+        }
+    };
+    static XBUFFER_DETAIL_INLINE Hook hook_at(const proxy_detail::Anchor& a, const T* v) noexcept {
+        if (!proxy_detail::hooked(a)) [[likely]] return {};
+        const std::uint16_t hooks = a.ctl->hooks;
+        if (!hooks) return {};
+        if (hooks & detail::XCtl::hook_tx) [[unlikely]] return {false, true, {}};
+        return {true, false, proxy_detail::seg_shape_of(v, a.ctl->base)};
+    }
+    XBUFFER_DETAIL_INLINE Hook hook_of(const T* v) const noexcept { return hook_at(Base::a, v); }
+
+    XBUFFER_DETAIL_NOINLINE void pop_back_hooked(T* v) noexcept {
+        const Hook hook = hook_of(v);
+        hook.save(Base::a, v, v->size_ - 1u, v->size_, true);
+        v->pop_back();
+        csize_ = v->size_;
+        hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(csize_), true);
+    }
+    // push_back / emplace_back() when hooked: in place or grown, touched.
+    static XBUFFER_DETAIL_NOINLINE Grow push_hooked(proxy_detail::Anchor a, Path path, E value) noexcept {
+        char* const base = a.sync();
+        T* const v = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+        if (!v) return {a.version, 0, false};
+        const Hook hook = hook_at(a, v);
+        const bool full = v->size_ >= v->capacity_;
+        hook.save(a, v, v->size_, std::size_t(v->size_) + 1u, full);
+        bool ok = true;
+        if (!full) {
+            *v->tail_slot(v->size_) = value;
+            v->size_ = v->size_ + 1u;
+        } else {
+            const Grow g = push_slow(a, path, value);
+            a.version = g.version;
+            ok = g.ok;
+        }
+        hook.done(a, path, ok, proxy_detail::Rewritten::appended(), full);
+        const T* w = a.template at<const T>(path);
+        return {a.version, w ? w->size_ : char32_t(0), ok};
+    }
+    static XBUFFER_DETAIL_NOINLINE Grow emplace_hooked(proxy_detail::Anchor a, Path path) noexcept {
+        char* const base = a.sync();
+        T* const v = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+        if (!v) return {a.version, 0, false};
+        if (v->size_ >= v->capacity_) return append_slow<true>(a, path, 0, [](T& w) { (void)w.emplace_back(); });
+        const Hook hook = hook_at(a, v);
+        hook.save(a, v, v->size_, std::size_t(v->size_) + 1u, false);
+        (void)v->emplace_back();
+        hook.done(a, path, true, proxy_detail::Rewritten::appended(), false);
+        return {a.version, v->size_, true};
+    }
+    static XBUFFER_DETAIL_NOINLINE proxy_detail::Anchor::Wrote set_other(proxy_detail::Anchor a, Path path, std::uint32_t i,
+                                                                         proxy_detail::arg_t<E> value) noexcept {
+        T* const v = a.template at<T>(path);
+        if (!v || i >= v->size_) [[unlikely]] {
+            a.miss();
+            return {a.version, false};
+        }
+        E* const slot = v->slot_of(i);
+        if (proxy_detail::hooked(a)) return {a.version, proxy_detail::hooked_store_in<E>(a, slot, value)};
+        *slot = value;
+        return {a.version, true};
+    }
+    static XBUFFER_DETAIL_NOINLINE Grow push_slow(proxy_detail::Anchor a, Path path, E value) noexcept {
+        T* v = a.template at<T>(path);
+        if (!v) return {a.version, 0, false};
+        const bool ok = a.run_allocating(v->next_growth_bytes(), [&](char* base) {
+            if (T* w = reinterpret_cast<T*>(path.resolve(base))) w->push_back(value);
+        });
+        const T* w = a.template at<const T>(path);
+        return {a.version, w ? w->size_ : char32_t(0), ok};
+    }
+    // reserve(n) past the capacity.
+    static XBUFFER_DETAIL_NOINLINE Pushed grow_to(proxy_detail::Anchor a, Path path, std::uint32_t n) noexcept {
+        T* const v = a.template at<T>(path);
+        if (!v) return {a.version, nullptr, 0, false};
+        const Hook hook = hook_at(a, v);
+        hook.save(a, v, 0, 0, true);
+        const bool ok = a.run_allocating(v->reserve_bytes(n), [&](char* base) {
+            if (T* w = reinterpret_cast<T*>(path.resolve(base))) w->reserve(n);
+        });
+        hook.done(a.copy(), path.copy(), ok, proxy_detail::Rewritten::none(), true);
+        T* const w = a.template at<T>(path);
+        return {a.version, ok ? w : nullptr, w ? w->size_ : char32_t(0), ok};
+    }
+    // resize(n) above the size: value-initialized elements appended.
+    static XBUFFER_DETAIL_NOINLINE Grow resize_slow(proxy_detail::Anchor a, Path path, std::uint32_t n) noexcept {
+        T* const v = a.template at<T>(path);
+        if (!v) return {a.version, 0, false};
+        const Hook hook = hook_at(a, v);
+        hook.save(a, v, v->size_, n, true);
+        const bool ok = a.run_allocating(v->reserve_bytes(n), [&](char* base) {
+            if (T* w = reinterpret_cast<T*>(path.resolve(base))) w->resize(n);
+        });
+        hook.done(a, path, ok, proxy_detail::Rewritten::appended(), true);
+        const T* w = a.template at<const T>(path);
+        return {a.version, w ? w->size_ : char32_t(0), ok};
+    }
+    // append / assign: `count` values from `src` (or copies of `value`
+    // when src is null), appended or (replace) replacing. A source inside
+    // the payload is copied out first: the payload may move.
+    static XBUFFER_DETAIL_NOINLINE Grow fill_slow(proxy_detail::Anchor a, Path path, const E* src, std::size_t count,
+                                                  E value, bool replace) noexcept requires plain {
+        char* const base0 = a.sync_write();
+        if (!base0) return {a.version, 0, false};
+        T* v = reinterpret_cast<T*>(path.resolve(base0));
+        if (!v) {
+            a.miss();
+            return {a.version, 0, false};
+        }
+        const std::size_t n = replace ? 0 : std::size_t(v->size_);
+        if (count > T::max_size() - n) {
+            a.fail(XErrc::capacity_exceeded);
+            return {a.version, v->size_, false};
+        }
+        std::vector<E> copy;
+        if (src) {
+            src = proxy_detail::outside_payload(a, src, count, copy);
+            if (!src) return {a.version, v->size_, false};
+        }
+        const std::size_t target = n + count;
+        const Hook hook = hook_at(a, v);
+        hook.save(a, v, n, replace ? (std::max)(std::size_t(v->size_), target) : target, true);
+        const bool ok = a.run_allocating(v->reserve_bytes(target), [&](char* base) {
+            T* w = reinterpret_cast<T*>(path.resolve(base));
+            if (!w) return;
+            if (replace) w->truncate(0);
+            w->reserve(target);
+            // Run by run: each extent's part is one copy.
+            std::size_t done = 0;
+            while (done < count) {
+                std::uint32_t at = w->size_;
+                if (at == w->capacity_) {
+                    w->push_back(src ? src[done] : value);  // moves the tail (no allocation: reserved)
+                    ++done;
+                    continue;
+                }
+                const std::size_t run = (std::min)(count - done, std::size_t(w->capacity_ - at));
+                E* const slot = w->tail_slot(at);
+                if (src) std::memcpy(static_cast<void*>(slot), src + done, run * sizeof(E));
+                else std::fill_n(slot, run, value);
+                w->size_ = static_cast<char32_t>(at + run);
+                done += run;
+            }
+        });
+        hook.done(a, path, ok, replace ? proxy_detail::Rewritten::all() : proxy_detail::Rewritten::appended(), true);
+        const T* w = a.template at<const T>(path);
+        return {a.version, w ? w->size_ : char32_t(0), ok};
+    }
+    template <bool DefaultEmplace = false, class Op>
+    static XBUFFER_DETAIL_NOINLINE Grow append_slow(proxy_detail::Anchor a, Path path, std::size_t extra, Op&& op) noexcept {
+        char* const base0 = a.sync_write();
+        if (!base0) return {a.version, 0, false};
+        T* v = reinterpret_cast<T*>(path.resolve(base0));
+        if (!v) {
+            a.miss();
+            return {a.version, 0, false};
+        }
+        const std::size_t grow = v->size_ < v->capacity_ ? 0 : v->next_growth_bytes();
+        const std::size_t bytes = DefaultEmplace ? grow : grow + extra;
+        const Hook hook = hook_at(a, v);
+        const bool full = v->size_ >= v->capacity_;
+        hook.save(a, v, v->size_, std::size_t(v->size_) + 1u, full);
+        const bool ok = a.run_allocating(bytes, [&](char* base) {
+            if (T* w = reinterpret_cast<T*>(path.resolve(base))) op(*w);
+        });
+        hook.done(a, path, ok, proxy_detail::Rewritten::appended(), full);
         const T* w = a.template at<const T>(path);
         return {a.version, w ? w->size_ : char32_t(0), ok};
     }
@@ -21109,6 +22938,10 @@ template <typename K, typename V>
 struct is_byte_copy_safe<xbuffer::XMap<K, V>>
     : std::bool_constant<is_byte_copy_safe_v<K> && is_byte_copy_safe_v<V>> {};
 
+template <typename T, std::uint32_t X>
+struct is_byte_copy_safe<xbuffer::XSegVector<T, X>>
+    : std::bool_constant<is_byte_copy_safe_v<T>> {};
+
 } // namespace xbuffer
 
 // ============================================================================
@@ -21249,7 +23082,8 @@ namespace xbuffer {
             "stay the same; reserve room with XVariantSpare<N>",
         };
 
-        enum class Kind : std::uint8_t { scalar, enumeration, array, string, vector, set, map, spare, record, other, variant };
+        enum class Kind : std::uint8_t { scalar, enumeration, array, string, vector, set, map, spare, record, other, variant,
+                                         seg_vector };
 
         template <typename T>
         consteval Kind kind_of() {
@@ -21263,6 +23097,7 @@ namespace xbuffer {
             else if constexpr (is_fixed_flat_map_v<U>) return Kind::map;
             else if constexpr (is_fixed_flat_set_v<U>) return Kind::set;
             else if constexpr (is_fixed_vector_v<U>) return Kind::vector;
+            else if constexpr (is_seg_vector_v<U>) return Kind::seg_vector;
             else if constexpr (std::is_class_v<U> && schema::is_described_v<U> && !schema::is_undescribable_v<U>)
                 return Kind::record;
             else return Kind::other;
@@ -21534,6 +23369,9 @@ namespace xbuffer {
                 return true;
             } else if constexpr (kp == Kind::vector) {
                 return element_related<typename X::value_type, typename Y::value_type>(w, at + "[]");
+            } else if constexpr (kp == Kind::seg_vector) {
+                if constexpr (X::extent_target != Y::extent_target) return w.fail(Error::type_changed, at);
+                else return element_related<typename X::value_type, typename Y::value_type>(w, at + "[]");
             } else if constexpr (kp == Kind::set) {
                 return key_related<typename X::value_type, typename Y::value_type>(w, at + "[]");
             } else if constexpr (kp == Kind::map) {
@@ -22107,7 +23945,7 @@ namespace detail {
     }
     template <class U> consteval bool compact_has_heads() {
         using C = std::remove_cv_t<U>;
-        if constexpr (is_fixed_string_v<C> || is_fixed_vector_v<C>) return true;
+        if constexpr (is_fixed_string_v<C> || is_fixed_vector_v<C> || is_seg_vector_v<C>) return true;
         else if constexpr (std::is_array_v<C>) return compact_has_heads<std::remove_all_extents_t<C>>();
         else if constexpr (std::is_class_v<C>) return compact_members_have_heads<C>(); // admitted: no bases
         else return false;
@@ -22118,7 +23956,8 @@ namespace detail {
         using C = std::remove_cv_t<U>;
         if constexpr (alignof(C) > 8) return false;
         else if constexpr (is_fixed_string_v<C>) return true;
-        else if constexpr (is_fixed_vector_v<C>) return compact_direct_supported<typename C::value_type>();
+        else if constexpr (is_fixed_vector_v<C> || is_seg_vector_v<C>)
+            return compact_direct_supported<typename C::value_type>();
         else if constexpr (std::is_array_v<C>) return compact_direct_supported<std::remove_all_extents_t<C>>();
         else if constexpr (std::is_class_v<C>) return compact_members_supported<C>();
         else return true;
@@ -22206,6 +24045,32 @@ namespace detail {
         }
     }
 
+    // A segmented vector of n elements: up to one extent one block of
+    // min(compact capacity, E); above, the directory, n_ext - 1 full extents
+    // and a last extent of min(compact capacity of the rest, E), adjacent in
+    // that order; then the elements' own blocks.
+    template <class E, std::uint32_t X, class W>
+    void compact_seg_vector(const XSegVector<E, X>& src, W& w) noexcept {
+        using V = XSegVector<E, X>;
+        const std::uint32_t n = src.size_;
+        if (n == 0) return;
+        if (n <= V::extent_elements) {
+            const auto cap = (std::min)(compact_capacity<E>(n, w.slack_div), V::extent_elements);
+            if (!w.block(std::size_t(cap) * sizeof(E))) return;
+        } else {
+            const std::uint32_t extents = (n + V::extent_elements - 1u) >> V::extent_shift;
+            const std::uint32_t rest = n - ((extents - 1u) << V::extent_shift);
+            const auto last = (std::min)(compact_capacity<E>(rest, w.slack_div), V::extent_elements);
+            if (!w.block(std::size_t(fixed_detail::seg_dir_words(extents)) * 4u)) return;
+            for (std::uint32_t k = 0; k + 1u < extents; ++k)
+                if (!w.block(std::size_t(V::extent_bytes))) return;
+            if (!w.block(std::size_t(last) * sizeof(E))) return;
+        }
+        if constexpr (compact_has_heads<E>()) {
+            for (const E& element : src) compact_value(element, w);
+        }
+    }
+
     template <class U, std::size_t N, class W>
     void compact_member_at(const U& src, W& w) noexcept {
         using member = schema::member_t<U, N>;
@@ -22223,6 +24088,8 @@ namespace detail {
             compact_string(static_cast<const XString&>(src), w);
         } else if constexpr (is_fixed_vector_v<C>) {
             compact_vector(static_cast<const XVectorCore<typename C::value_type>&>(src), w);
+        } else if constexpr (is_seg_vector_v<C>) {
+            compact_seg_vector(src, w);
         } else if constexpr (std::is_array_v<C>) {
             for (std::size_t i = 0; i < std::extent_v<C>; ++i) compact_value(src[i], w);
         } else {
@@ -22262,7 +24129,7 @@ namespace detail {
     }
     template <class U> consteval std::size_t root_head_count() {
         using C = std::remove_cv_t<U>;
-        if constexpr (!compact_has_heads<C>() || is_fixed_string_v<C>) return 0;
+        if constexpr (!compact_has_heads<C>() || is_fixed_string_v<C> || is_seg_vector_v<C>) return 0;
         else if constexpr (is_fixed_vector_v<C>) return 1;
         else if constexpr (std::is_array_v<C>) return std::extent_v<C> * root_head_count<std::remove_extent_t<C>>();
         else return root_member_head_count<C>(); // admitted: no bases
@@ -22281,7 +24148,7 @@ namespace detail {
     template <class U>
     XBUFFER_DETAIL_INLINE std::int64_t root_spare_value(const U& src) noexcept {
         using C = std::remove_cv_t<U>;
-        if constexpr (!compact_has_heads<C>() || is_fixed_string_v<C>) {
+        if constexpr (!compact_has_heads<C>() || is_fixed_string_v<C> || is_seg_vector_v<C>) {
             return 0;
         } else if constexpr (is_fixed_vector_v<C>) {
             using E = typename C::value_type;
@@ -22558,6 +24425,96 @@ namespace detail {
         }
     }
 
+    // A segmented vector's 16-byte head at `at`.
+    XBUFFER_DETAIL_INLINE void write_seg_head(char* base, std::size_t at, std::int32_t dir_delta, std::uint32_t size,
+                                              std::uint32_t capacity, std::int32_t tail_delta) noexcept {
+        const std::uint64_t low = word_of(static_cast<std::uint32_t>(dir_delta), size);
+        const std::uint64_t high = word_of(capacity, static_cast<std::uint32_t>(tail_delta));
+        std::memcpy(base + at, &low, 8);
+        std::memcpy(base + at + 8, &high, 8);
+    }
+    // count elements' bytes from `from` into dst, then zero to `padded`
+    // (bytes of the last word past the elements cleared; spare zeroed
+    // unless the writer is plain).
+    template <class E, class W>
+    XBUFFER_DETAIL_INLINE void direct_seg_run(char* dst, const E* from, std::uint32_t count, std::size_t padded,
+                                              W&) noexcept {
+        const std::size_t live = std::size_t(count) * sizeof(E);
+        const std::size_t words = (live + 7u) & ~std::size_t(7u);
+        const auto* src = reinterpret_cast<const char*>(from);
+        if (words != 0) {
+            if (words > 8u) direct_copy_words(dst, src, words - 8u);
+            std::uint64_t last;
+            std::memcpy(&last, src + words - 8u, 8);
+            if (const auto keep = live & 7u) last &= first_bytes_mask(keep);
+            std::memcpy(dst + words - 8u, &last, 8);
+        }
+        if constexpr (!W::plain) direct_zero_words(dst + words, padded - words);
+    }
+
+    // The layout compact_seg_vector measures. The source may be in either
+    // mode with retained extents; only its first size_ elements are read.
+    template <class E, std::uint32_t X, class W>
+    void direct_seg_vector(const XSegVector<E, X>& src, std::size_t at, W& w) noexcept {
+        using V = XSegVector<E, X>;
+        const std::uint32_t n = src.size_;
+        if (n == 0) { write_seg_head(w.base, at, 0, 0, 0, 0); return; }
+        if (n <= V::extent_elements) {
+            const auto cap = (std::min)(w.template capacity_for<E>(n), V::extent_elements);
+            const std::size_t padded = (std::size_t(cap) * sizeof(E) + 7u) & ~std::size_t(7u);
+            std::size_t data;
+            if (!w.take(padded, data)) return;
+            const E* elements = &src[0];
+            direct_seg_run(w.base + data, elements, n, padded, w);
+            const auto delta = static_cast<std::int32_t>(data - at);
+            write_seg_head(w.base, at, delta, n, cap, delta);
+            if constexpr (compact_has_heads<E>()) {
+                for (std::uint32_t i = 0; i < n; ++i) direct_value(elements[i], data + std::size_t(i) * sizeof(E), w);
+            }
+            return;
+        }
+        constexpr std::uint32_t K = V::extent_shift;
+        const std::uint32_t extents = (n + V::extent_elements - 1u) >> K;
+        const std::uint32_t rest = n - ((extents - 1u) << K);
+        const auto last = (std::min)(w.template capacity_for<E>(rest), V::extent_elements);
+        const std::size_t dir_bytes = std::size_t(fixed_detail::seg_dir_words(extents)) * 4u;
+        const std::size_t full = (std::size_t(V::extent_bytes) + 7u) & ~std::size_t(7u);
+        const std::size_t last_padded = (std::size_t(last) * sizeof(E) + 7u) & ~std::size_t(7u);
+        std::size_t dir_at;
+        if (!w.take(dir_bytes + full * (extents - 1u) + last_padded, dir_at)) return;
+        const std::size_t first = dir_at + dir_bytes;
+        // Directory: count, self-relative entries, zeros.
+        char* const dir = w.base + dir_at;
+        std::memset(dir, 0, dir_bytes);
+        const auto count_word = static_cast<std::int32_t>(extents);
+        std::memcpy(dir, &count_word, 4);
+        for (std::uint32_t k = 0; k < extents; ++k) {
+            const auto entry = static_cast<std::int32_t>(first + full * k - (dir_at + 4u * (1u + k)));
+            std::memcpy(dir + 4u * (1u + k), &entry, 4);
+        }
+        // Extents: the source's runs in order (both start a run every E).
+        std::uint32_t k = 0;
+        src.for_each_chunk([&](std::span<const E> run) {
+            const bool is_last = k + 1u == extents;
+            direct_seg_run(w.base + first + full * k, run.data(), static_cast<std::uint32_t>(run.size()),
+                           is_last ? last_padded : full, w);
+            ++k;
+        });
+        const std::uint32_t capacity = ((extents - 1u) << K) + last;
+        const std::size_t tail_at = first + full * (extents - 1u);
+        const auto tail_delta = static_cast<std::int32_t>(
+            static_cast<std::uint32_t>(tail_at - at) -
+            static_cast<std::uint32_t>((std::size_t(extents - 1u) << K) * sizeof(E)));
+        write_seg_head(w.base, at, static_cast<std::int32_t>(dir_at - at) | 1, n, capacity, tail_delta);
+        if constexpr (compact_has_heads<E>()) {
+            std::uint32_t i = 0;
+            for (const E& element : src) {
+                direct_value(element, first + full * (i >> K) + std::size_t(i & (V::extent_elements - 1u)) * sizeof(E), w);
+                ++i;
+            }
+        }
+    }
+
     template <class U, class W>
     void direct_value(const U& src, std::size_t at, W& w) noexcept {
         using C = std::remove_cv_t<U>;
@@ -22567,6 +24524,8 @@ namespace detail {
             direct_string(static_cast<const XString&>(src), at, w);
         } else if constexpr (is_fixed_vector_v<C>) {
             direct_vector(static_cast<const XVectorCore<typename C::value_type>&>(src), at, w);
+        } else if constexpr (is_seg_vector_v<C>) {
+            direct_seg_vector(src, at, w);
         } else if constexpr (std::is_array_v<C>) {
             using Elem = std::remove_extent_t<C>;
             for (std::size_t i = 0; i < std::extent_v<C>; ++i) direct_value(src[i], at + i * sizeof(Elem), w);
@@ -22668,7 +24627,8 @@ namespace detail {
     // inline bytes.
     template <class C, class... M>
     consteval bool compose_descend() {
-        if constexpr (is_fixed_string_v<C> || is_fixed_vector_v<C> || std::is_scalar_v<C>) return false;
+        if constexpr (is_fixed_string_v<C> || is_fixed_vector_v<C> || is_seg_vector_v<C> || std::is_scalar_v<C>)
+            return false;
         else if constexpr (std::is_array_v<C>) {
             using E = std::remove_cv_t<std::remove_extent_t<C>>;
             return compose_targets<E, M...>() || compose_descend<E, M...>();
@@ -23306,6 +25266,22 @@ namespace detail {
             if constexpr (compact_has_heads<E>()) {
                 for (std::uint32_t i = 0; i < k; ++i)
                     if (compact_reads_meet(elements[i], p, n)) return true;
+            }
+            return false;
+        } else if constexpr (is_seg_vector_v<C>) {
+            using E = typename C::value_type;
+            if (src.size_ == 0) return false;
+            if (src.is_indexed() &&
+                verified_paths_intersect(src.directory(), C::dir_bytes_for(src.extent_count()), p, n))
+                return true;
+            bool met = false;
+            src.for_each_chunk([&](std::span<const E> run) {
+                met = met || verified_paths_intersect(run.data(), (run.size() * sizeof(E) + 7u) & ~std::size_t(7u), p, n);
+            });
+            if (met) return true;
+            if constexpr (compact_has_heads<E>()) {
+                for (const E& element : src)
+                    if (compact_reads_meet(element, p, n)) return true;
             }
             return false;
         } else if constexpr (std::is_array_v<C>) {
@@ -24009,7 +25985,12 @@ void shift_rebase_moved(T* first, std::size_t count, std::int32_t shift) noexcep
 // per-element path.
 template<class T>
 void empty_vacated_slot(T* slot) noexcept {
-    if constexpr (fixed_detail::is_owning_head<T>::value) {
+    if constexpr (is_seg_vector_v<T>) {
+        slot->dir_delta = 0;
+        slot->size_ = 0;
+        slot->capacity_ = 0;
+        slot->tail_delta = 0;
+    } else if constexpr (fixed_detail::is_owning_head<T>::value) {
         slot->data_delta = 0;
         slot->size_ = 0;
         slot->capacity_ = 0;
@@ -25573,6 +27554,17 @@ namespace xbuffer {
                 for (const auto& elem : value) delta_mark_value(elem, m);
             } else if constexpr (is_fixed_string_v<CleanT>) {
                 delta_mark_string(static_cast<const XString&>(value), m);
+            } else if constexpr (is_seg_vector_v<CleanT>) {
+                // No node: the head and the directory are checked as a
+                // whole (a change verifies the payload again); every owned
+                // block is live; elements as verification reads them.
+                using Elem = typename CleanT::value_type;
+                m.mark(&value, sizeof(CleanT), false);
+                value.for_each_block([&](const void* block, std::uint32_t bytes) { m.live(block, bytes); });
+                if (value.is_indexed())
+                    m.mark(value.directory(), CleanT::dir_bytes_for(value.extent_count()), false);
+                if constexpr (wire_value_needs_validation_v<Elem>)
+                    for (const Elem& element : value) delta_mark_value(element, m);
             } else if constexpr (is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
                                  is_fixed_vector_v<CleanT>) {
                 using Elem = typename CleanT::value_type;
@@ -25678,6 +27670,12 @@ namespace xbuffer {
                     m.pin(delta_heap_data<char>(s.data_delta), std::size_t(s.size_) + 1u);
                     m.live(delta_heap_data<char>(s.data_delta), std::size_t(s.capacity_) + 1u);
                 }
+            } else if constexpr (is_seg_vector_v<CleanT>) {
+                value.for_each_block([&](const void* block, std::uint32_t bytes) {
+                    m.pin(block, bytes);
+                    m.live(block, bytes);
+                });
+                for (const auto& element : value) delta_mark_pinned(element, m);
             } else if constexpr (is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
                                  is_fixed_vector_v<CleanT>) {
                 using Elem = typename CleanT::value_type;
@@ -25773,6 +27771,9 @@ namespace xbuffer {
                 }
                 std::size_t begin, bytes;
                 return v.block(&s, true, 1, begin, bytes);
+            } else if constexpr (is_seg_vector_v<CleanT>) {
+                (void)value;
+                return false;  // the whole verification decides
             } else if constexpr (is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
                                  is_fixed_vector_v<CleanT>) {
                 using Elem = typename CleanT::value_type;
@@ -26972,6 +28973,12 @@ namespace xbuffer {
                     const auto& str = static_cast<const XString&>(value);
                     if (!str.is_inline() && str.capacity_ != 0)
                         save(delta_heap_data<char>(str.data_delta), XBufferCore::arena_header::block_size(str.capacity_ + 1u));
+                } else if constexpr (is_seg_vector_v<CleanT>) {
+                    value.for_each_block([&](const void* block, std::uint32_t bytes) {
+                        save(block, XBufferCore::arena_header::block_size(bytes));
+                    });
+                    if constexpr (wire_value_needs_validation_v<typename CleanT::value_type>)
+                        for (const auto& element : value) save_reached(base, tx, element);
                 } else if constexpr (is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
                                      is_fixed_vector_v<CleanT>) {
                     using Elem = typename CleanT::value_type;
@@ -27052,6 +29059,12 @@ namespace xbuffer {
                     if (!str.is_inline() && str.capacity_ != 0)
                         touch_range(core, log, delta_heap_data<char>(str.data_delta),
                                     XBufferCore::arena_header::block_size(str.capacity_ + 1u));
+                } else if constexpr (is_seg_vector_v<CleanT>) {
+                    value.for_each_block([&](const void* block, std::uint32_t bytes) {
+                        touch_range(core, log, block, XBufferCore::arena_header::block_size(bytes));
+                    });
+                    if constexpr (wire_value_needs_validation_v<typename CleanT::value_type>)
+                        for (const auto& element : value) touch_reached(core, log, element);
                 } else if constexpr (is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
                                      is_fixed_vector_v<CleanT>) {
                     using Elem = typename CleanT::value_type;
@@ -29395,7 +31408,7 @@ namespace xbuffer {
                 out += ',';
                 append_signature<typename U::mapped_type>(out);
                 out += '>';
-            } else if constexpr (is_fixed_vector_v<U> || is_fixed_flat_set_v<U>) {
+            } else if constexpr (is_fixed_vector_v<U> || is_fixed_flat_set_v<U> || is_seg_vector_v<U>) {
                 out += '<';
                 append_signature<typename U::value_type>(out);
                 out += '>';
@@ -30135,6 +32148,7 @@ namespace xbuffer::xsync {
         using xbuffer::detail::is_fixed_flat_set_v;
         using xbuffer::detail::is_fixed_string_v;
         using xbuffer::detail::is_fixed_vector_v;
+        using xbuffer::detail::is_seg_vector_v;
 
         enum : std::uint8_t { kNone = 0, kPlain = 1, kBool = 2 };
 
@@ -30146,7 +32160,8 @@ namespace xbuffer::xsync {
         }
 
         template <class U> constexpr bool is_container() {
-            return is_fixed_string_v<U> || is_fixed_vector_v<U> || is_fixed_flat_set_v<U> || is_fixed_flat_map_v<U>;
+            return is_fixed_string_v<U> || is_fixed_vector_v<U> || is_fixed_flat_set_v<U> || is_fixed_flat_map_v<U> ||
+                   is_seg_vector_v<U>;
         }
 
         // Byte classes of T at base: kPlain, kBool, or kNone (container heads, padding).
@@ -30201,7 +32216,8 @@ namespace xbuffer::xsync {
         struct ContainersOf {
             using U = std::remove_cv_t<T>;
             static constexpr auto pick() {
-                if constexpr (is_fixed_string_v<U> || is_fixed_vector_v<U>) return List<Slot<U, Base>>{};
+                if constexpr (is_fixed_string_v<U> || is_fixed_vector_v<U> || is_seg_vector_v<U>)
+                    return List<Slot<U, Base>>{};
                 else if constexpr (std::is_array_v<U>)
                     return typename ArrayContainers<U, Base, std::make_index_sequence<std::extent_v<U>>>::type{};
                 else if constexpr (std::is_class_v<U> && !is_container<U>())
@@ -30212,7 +32228,8 @@ namespace xbuffer::xsync {
         };
 
         template <class C> constexpr bool supported_container() {
-            if constexpr (is_fixed_flat_set_v<C> || is_fixed_flat_map_v<C>) return false;
+            // Segmented vectors are not synced yet (phase 1): refused here.
+            if constexpr (is_fixed_flat_set_v<C> || is_fixed_flat_map_v<C> || is_seg_vector_v<C>) return false;
             else if constexpr (is_fixed_string_v<C>) return true;
             else {
                 using E = typename C::value_type;
@@ -32265,7 +34282,13 @@ namespace detail {
         // The block of `bytes` at head-relative `delta` (head at &delta).
         template <std::size_t Align>
         XBUFFER_DETAIL_INLINE bool block(const std::int32_t& delta, std::uint64_t bytes, const char*& out) noexcept {
-            const std::uint64_t head = reinterpret_cast<std::uintptr_t>(&delta) - base;
+            return block_at<Align>(&delta, delta, bytes, out);
+        }
+        // The block of `bytes` at origin + delta.
+        template <std::size_t Align>
+        XBUFFER_DETAIL_INLINE bool block_at(const void* origin, std::int32_t delta, std::uint64_t bytes,
+                                            const char*& out) noexcept {
+            const std::uint64_t head = reinterpret_cast<std::uintptr_t>(origin) - base;
             const std::int64_t off = std::int64_t(head) + delta;
             if (off < std::int64_t(XWIRE_PAYLOAD_BEGIN) || std::uint64_t(off) > used ||
                 bytes > used - std::uint64_t(off) || (std::uint64_t(off) & 7u) != 0) [[unlikely]]
@@ -32316,6 +34339,57 @@ namespace detail {
         return true;
     }
 
+    // A segmented vector as a view reads it: its directory (count and the
+    // entries of extents holding live elements) and those extents. The
+    // tail offset is used only by appends, which a view does not make.
+    template <typename E, std::uint32_t X>
+    inline bool bounds_seg_vector(const XSegVector<E, X>& value, BoundsWalk& walk) noexcept {
+        using V = XSegVector<E, X>;
+        const std::uint32_t size = value.size_;
+        if (size > value.capacity_) [[unlikely]] return walk.fail("vector size exceeds capacity");
+        if (value.dir_delta == 0) return size == 0 || walk.fail("empty vector with a size");
+        auto elements = [&](const char* raw, std::uint32_t count) {
+            if constexpr (wire_value_needs_validation_v<E>) {
+                const std::uint64_t bytes = std::uint64_t(count) * sizeof(E);
+                if (bytes > walk.budget) [[unlikely]] return walk.fail("walk exceeds the payload (overlapping blocks)");
+                walk.budget -= bytes;
+                const auto* data = reinterpret_cast<const E*>(raw);
+                for (std::uint32_t i = 0; i < count; ++i)
+                    if (!bounds_value(data[i], walk)) [[unlikely]] return false;
+            } else {
+                (void)raw;
+                (void)count;
+            }
+            return true;
+        };
+        const char* raw;
+        if (!(value.dir_delta & 1)) {
+            if (value.capacity_ > V::extent_elements) [[unlikely]] return walk.fail("direct vector above one extent");
+            if (!walk.block<8>(value.dir_delta, std::uint64_t(value.capacity_) * sizeof(E), raw)) [[unlikely]]
+                return false;
+            return elements(raw, size);
+        }
+        const std::int32_t dir_delta = value.dir_delta & ~std::int32_t(3);
+        if (!walk.block_at<8>(&value, dir_delta, 32u, raw)) [[unlikely]] return false;
+        std::int32_t count;
+        std::memcpy(&count, raw, 4);
+        const auto n = static_cast<std::uint32_t>(count);
+        if (n < 2u || n > (V::max_size() >> V::extent_shift) ||
+            ((std::uint64_t(size) + V::extent_elements - 1u) >> V::extent_shift) > n) [[unlikely]]
+            return walk.fail("vector directory count out of range");
+        if (!walk.block_at<8>(&value, dir_delta, std::uint64_t(fixed_detail::seg_dir_words(n)) * 4u, raw)) [[unlikely]]
+            return false;
+        const auto* const dir = reinterpret_cast<const std::int32_t*>(raw);
+        for (std::uint32_t k = 0, left = size; left != 0; ++k) {
+            const std::uint32_t run = left < V::extent_elements ? left : V::extent_elements;
+            const char* ext;
+            if (!walk.block<8>(dir[1 + k], std::uint64_t(run) * sizeof(E), ext)) [[unlikely]] return false;
+            if (!elements(ext, run)) [[unlikely]] return false;
+            left -= run;
+        }
+        return true;
+    }
+
     template <typename T, std::size_t... Bs, std::size_t... Ms>
     XBUFFER_DETAIL_INLINE bool bounds_record(const T& value, BoundsWalk& walk, std::index_sequence<Bs...>,
                                              std::index_sequence<Ms...>) noexcept {
@@ -32347,6 +34421,8 @@ namespace detail {
             // Sets and maps: their key order is not checked; a lookup in a
             // misordered one stays inside [0, size) and may miss.
             return bounds_vector(static_cast<const XVectorCore<typename CleanT::value_type>&>(value), walk);
+        } else if constexpr (is_seg_vector_v<CleanT>) {
+            return bounds_seg_vector(value, walk);
         } else if constexpr (std::is_class_v<CleanT> && wire_value_needs_validation_v<CleanT>) {
             return bounds_record(value, walk, std::make_index_sequence<schema::base_count_v<CleanT>>{},
                                  std::make_index_sequence<schema::member_count_v<CleanT>>{});

@@ -58,7 +58,8 @@ namespace xbuffer {
             "stay the same; reserve room with XVariantSpare<N>",
         };
 
-        enum class Kind : std::uint8_t { scalar, enumeration, array, string, vector, set, map, spare, record, other, variant };
+        enum class Kind : std::uint8_t { scalar, enumeration, array, string, vector, set, map, spare, record, other, variant,
+                                         seg_vector };
 
         template <typename T>
         consteval Kind kind_of() {
@@ -72,6 +73,7 @@ namespace xbuffer {
             else if constexpr (is_fixed_flat_map_v<U>) return Kind::map;
             else if constexpr (is_fixed_flat_set_v<U>) return Kind::set;
             else if constexpr (is_fixed_vector_v<U>) return Kind::vector;
+            else if constexpr (is_seg_vector_v<U>) return Kind::seg_vector;
             else if constexpr (std::is_class_v<U> && schema::is_described_v<U> && !schema::is_undescribable_v<U>)
                 return Kind::record;
             else return Kind::other;
@@ -343,6 +345,9 @@ namespace xbuffer {
                 return true;
             } else if constexpr (kp == Kind::vector) {
                 return element_related<typename X::value_type, typename Y::value_type>(w, at + "[]");
+            } else if constexpr (kp == Kind::seg_vector) {
+                if constexpr (X::extent_target != Y::extent_target) return w.fail(Error::type_changed, at);
+                else return element_related<typename X::value_type, typename Y::value_type>(w, at + "[]");
             } else if constexpr (kp == Kind::set) {
                 return key_related<typename X::value_type, typename Y::value_type>(w, at + "[]");
             } else if constexpr (kp == Kind::map) {

@@ -171,6 +171,13 @@ namespace xbuffer::portable {
                 return sizeof(C) > 1;
             } else if constexpr (std::is_array_v<C>) {
                 return needs_reverse<std::remove_extent_t<C>>();
+            } else if constexpr (xbuffer::detail::is_seg_vector_v<C>) {
+                // Its 16-byte head, directory and extents have no conversion
+                // yet: refused at compile time rather than reversed as a
+                // four-field record.
+                static_assert(!xbuffer::detail::is_seg_vector_v<C>,
+                              "xbuffer portable: XSegVector is not supported yet (no byte-order conversion)");
+                return true;
             } else if constexpr (is_fixed_string_v<C> || is_fixed_vector_v<C> || is_fixed_flat_set_v<C> ||
                                  is_fixed_flat_map_v<C>) {
                 return true;

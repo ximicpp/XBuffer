@@ -4162,4 +4162,6 @@ namespace xbuffer::schema {
 #endif
 } // namespace xbuffer::schema
 
+#include "xbuffer_seg_vector.hpp"
+
 #endif // XBUFFER_CONTAINERS_HPP

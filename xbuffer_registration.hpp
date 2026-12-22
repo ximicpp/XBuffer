@@ -26,6 +26,10 @@ template <typename K, typename V>
 struct is_byte_copy_safe<xbuffer::XMap<K, V>>
     : std::bool_constant<is_byte_copy_safe_v<K> && is_byte_copy_safe_v<V>> {};
 
+template <typename T, std::uint32_t X>
+struct is_byte_copy_safe<xbuffer::XSegVector<T, X>>
+    : std::bool_constant<is_byte_copy_safe_v<T>> {};
+
 } // namespace xbuffer
 
 // ============================================================================

@@ -2,6 +2,7 @@ set(XBUFFER_FULL_OWN_HEADERS
     xbuffer.hpp
     xbuffer_arena.hpp
     xbuffer_containers.hpp
+    xbuffer_seg_vector.hpp
     xbuffer_wire.hpp
     xbuffer_schema_hash.hpp
     xbuffer_buffer.hpp

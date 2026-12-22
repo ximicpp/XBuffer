@@ -453,7 +453,12 @@ void shift_rebase_moved(T* first, std::size_t count, std::int32_t shift) noexcep
 // per-element path.
 template<class T>
 void empty_vacated_slot(T* slot) noexcept {
-    if constexpr (fixed_detail::is_owning_head<T>::value) {
+    if constexpr (is_seg_vector_v<T>) {
+        slot->dir_delta = 0;
+        slot->size_ = 0;
+        slot->capacity_ = 0;
+        slot->tail_delta = 0;
+    } else if constexpr (fixed_detail::is_owning_head<T>::value) {
         slot->data_delta = 0;
         slot->size_ = 0;
         slot->capacity_ = 0;

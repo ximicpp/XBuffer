@@ -230,6 +230,7 @@ set(REFLECTION_TESTS
     test_same_arena_move
     test_shift_relocate
     test_append_grow
+    test_seg_vector
     test_staged_insert
     test_assign_sorted
     test_first_block
@@ -585,6 +586,7 @@ add_xbuffer_test(test_fixed_message reflection)
 add_xbuffer_test(test_no_exceptions reflection)
 set(NO_EXCEPTIONS_TESTS
     test_no_exceptions
+    test_seg_vector
     test_big_endian_refusals
     test_automatic_emission
     test_spare_watch

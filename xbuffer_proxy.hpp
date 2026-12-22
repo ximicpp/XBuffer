@@ -387,6 +387,27 @@ namespace proxy_detail {
         XBUFFER_DETAIL_INLINE IndexPath copy() const noexcept { return {parent.copy(), index, sub}; }
     };
 
+    // Element `index` of the segmented vector at `parent` (+ `sub` bytes
+    // into it): the head, the index checked, then the element (XSegVector
+    // slot_of: through the directory in indexed mode).
+    template <class Parent, class Seg>
+    struct SegIndexPath {
+        Parent parent;
+        std::size_t index = 0;
+        std::size_t sub = 0;
+        XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
+            char* at = parent.resolve(base);
+            if (!at) [[unlikely]] return nullptr;
+            auto* seg = reinterpret_cast<Seg*>(at);
+            if (index >= seg->size_) [[unlikely]] return nullptr;
+            char* const r = reinterpret_cast<char*>(seg->slot_of(static_cast<std::uint32_t>(index))) + sub;
+            XBUFFER_DETAIL_ASSUME(r != nullptr);
+            return r;
+        }
+        SegIndexPath plus(std::uint32_t bytes) const noexcept { return {parent, index, sub + bytes}; }
+        XBUFFER_DETAIL_INLINE SegIndexPath copy() const noexcept { return {parent.copy(), index, sub}; }
+    };
+
     // Where a container proxy's container is now. One at a fixed payload
     // offset (a root member) caches its address with the version, so a
     // loop compares one word and keeps the address in a register; other
@@ -567,7 +588,7 @@ namespace proxy_detail {
         ArrayPath copy() const noexcept { return {parent.copy(), index, sub}; }
     };
 
-    enum class Kind { value, record, string, vector, set, map, array, optional, variant };
+    enum class Kind { value, record, string, vector, set, map, array, optional, variant, seg_vector };
 
     template <class E> std::true_type is_vec_test(const XVectorCore<E>*);
     std::false_type is_vec_test(...);
@@ -579,6 +600,7 @@ namespace proxy_detail {
     template <class T>
     consteval Kind kind_of() {
         if constexpr (std::is_base_of_v<XString, T>) return Kind::string;
+        else if constexpr (detail::is_seg_vector_v<T>) return Kind::seg_vector;
         else if constexpr (decltype(is_map_test(static_cast<T*>(nullptr)))::value) return Kind::map;
         else if constexpr (decltype(is_set_test(static_cast<T*>(nullptr)))::value) return Kind::set;
         else if constexpr (decltype(is_vec_test(static_cast<T*>(nullptr)))::value) return Kind::vector;
@@ -2102,6 +2124,632 @@ private:
             if (T* w = reinterpret_cast<T*>(path.resolve(base))) op(*w);
         });
         hook.done(a, path, ok, rewritten);
+        const T* w = a.template at<const T>(path);
+        return {a.version, w ? w->size_ : char32_t(0), ok};
+    }
+};
+
+// ---- XSegVector ----------------------------------------------------------------
+namespace proxy_detail {
+    // A segmented vector before a hooked operation: payload offsets of its
+    // first block (the direct block or extent 0), its tail extent and its
+    // directory, the tail's index, the extent count and the size (offsets
+    // 0: none).
+    struct SegShape {
+        std::size_t first = 0;
+        std::size_t tail = 0;
+        std::size_t dir = 0;
+        std::uint32_t tail_index = 0;
+        std::uint32_t extents = 0;
+        std::uint32_t size = 0;
+    };
+    template <class C>
+    SegShape seg_shape_of(const C* c, const char* base) noexcept {
+        if (!c) return {};
+        SegShape s;
+        s.size = static_cast<std::uint32_t>(c->size_);
+        if (c->dir_delta == 0) return s;
+        auto* const v = const_cast<C*>(c);
+        const auto offset = [&](const void* p) noexcept {
+            return static_cast<std::size_t>(static_cast<const char*>(p) - base);
+        };
+        if (!c->is_indexed()) {
+            s.first = offset(v->block());
+            return s;
+        }
+        const std::int32_t* const dir = v->directory();
+        s.dir = offset(dir);
+        s.extents = C::count_of(dir);
+        s.first = offset(C::extent_of(dir, 0));
+        s.tail_index = c->tail_index();
+        s.tail = offset(C::extent_of(dir, s.tail_index));
+        return s;
+    }
+    // f(p, bytes) for each contiguous run of elements [first, end) (end at
+    // most the allocated capacity), extent by extent.
+    template <class C, class F>
+    void seg_runs(const C* c, std::size_t first, std::size_t end, F&& f) noexcept {
+        using E = typename C::value_type;
+        if (c->dir_delta == 0) return;
+        end = (std::min)(end, std::size_t(c->capacity()));
+        if (first >= end) return;
+        auto* const v = const_cast<C*>(c);
+        if (!c->is_indexed()) {
+            f(static_cast<const void*>(v->block() + first), (end - first) * sizeof(E));
+            return;
+        }
+        const std::int32_t* const dir = v->directory();
+        while (first < end) {
+            const std::size_t k = first >> C::extent_shift;
+            const std::size_t run_end = (std::min)(end, (k + 1u) << C::extent_shift);
+            const E* const p = C::extent_of(dir, static_cast<std::uint32_t>(k)) + (first & (C::extent_elements - 1u));
+            f(static_cast<const void*>(p), (run_end - first) * sizeof(E));
+            first = run_end;
+        }
+    }
+    // Before a hooked write inside a transaction: the head, elements
+    // [first, end) and, for an operation that may change the layout
+    // (`structural`), the directory and the block or tail extent it may
+    // regrow, move or release. The allocator saves its own writes.
+    template <class C>
+    XBUFFER_DETAIL_NOINLINE void save_seg_tx(Anchor a, const C* c, std::size_t first, std::size_t end,
+                                             bool structural) noexcept {
+        if (!c) return;
+        save_in_tx(a.ctl, c, sizeof(C));
+        if (c->dir_delta == 0) return;
+        seg_runs(c, first, end, [&](const void* p, std::size_t bytes) noexcept { save_in_tx(a.ctl, p, bytes); });
+        if (!structural) return;
+        auto* const v = const_cast<C*>(c);
+        if (!c->is_indexed()) {
+            save_in_tx(a.ctl, v->block(), C::bytes_for(static_cast<std::uint32_t>(c->capacity_)));
+            return;
+        }
+        const std::int32_t* const dir = v->directory();
+        const std::uint32_t n = C::count_of(dir);
+        save_in_tx(a.ctl, dir, C::dir_bytes_for(n));
+        const std::uint32_t tail = c->tail_index();
+        save_in_tx(a.ctl, C::extent_of(dir, tail), c->extent_bytes_at(tail, n));
+    }
+    // After a hooked operation: the head, the rewritten elements, the
+    // blocks of the new ones and, after a layout change, the directory (a
+    // new one whole; else its count and the entries between the old and
+    // the new last one, which a growth step, a completed or released tail
+    // and shrink_to_fit rewrite) and the live elements of any block that
+    // moved. An append that adds an extent touches a few words, not the
+    // directory.
+    template <class C, class P>
+    XBUFFER_DETAIL_NOINLINE void touch_seg(Anchor a, P path, SegShape was, Rewritten r, bool structural) noexcept {
+        using E = typename C::value_type;
+        if (!touching(a)) return;
+        char* const base = a.sync();
+        const C* c = base ? reinterpret_cast<const C*>(path.resolve(base)) : nullptr;
+        if (!c) return;
+        touch(a, c, sizeof(C));
+        if (c->dir_delta == 0) return;
+        auto* const v = const_cast<C*>(c);
+        const std::uint32_t n = static_cast<std::uint32_t>(c->size_);
+        const auto at = [&](std::uint32_t i, std::uint32_t larger) noexcept {
+            return i == Rewritten::old_size ? was.size : i == Rewritten::new_size ? larger : i;
+        };
+        const auto touch_run = [&](const void* p, std::size_t bytes) noexcept { touch(a, p, bytes); };
+        const auto offset = [&](const void* p) noexcept {
+            return static_cast<std::size_t>(static_cast<const char*>(p) - base);
+        };
+        std::uint32_t first = at(r.first, n);
+        std::uint32_t end = at(r.end, (std::max)(was.size, n));
+        if (structural) {
+            if (!c->is_indexed()) {
+                // The block moved: every element.
+                if (offset(v->block()) != was.first) {
+                    first = 0;
+                    end = (std::max)(end, n);
+                }
+            } else {
+                const std::int32_t* const dir = v->directory();
+                const std::uint32_t count = C::count_of(dir);
+                if (offset(dir) != was.dir || was.extents == 0) {
+                    touch(a, dir, C::dir_bytes_for(count));
+                } else {
+                    const std::uint32_t lo = (std::min)(count, was.extents) - 1u;
+                    const std::uint32_t hi = (std::max)(count, was.extents);
+                    touch(a, dir, 4u);
+                    touch(a, dir + 1 + lo, std::size_t(hi - lo) * 4u);
+                }
+                const auto moved_extent = [&](std::uint32_t k) noexcept {
+                    const std::uint32_t lo = k << C::extent_shift;
+                    if (lo < n) seg_runs(c, lo, (std::min)(n, lo + C::extent_elements), touch_run);
+                };
+                // The direct block moved before it became extent 0, or a
+                // short tail was completed into a fresh extent.
+                if (was.first != 0 && offset(C::extent_of(dir, 0)) != was.first) moved_extent(0);
+                if (was.tail != 0 && was.tail_index != 0 && was.tail_index < count &&
+                    offset(C::extent_of(dir, was.tail_index)) != was.tail)
+                    moved_extent(was.tail_index);
+            }
+        }
+        seg_runs(c, first, end, touch_run);
+        if constexpr (!std::is_trivially_copyable_v<E>) {
+            const std::uint32_t fresh = at(r.fresh, n), fresh_end = at(r.fresh_end, n);
+            for (std::uint32_t i = fresh; i < fresh_end && i < n; ++i) touch_reached(a, *v->slot_of(i));
+        }
+    }
+} // namespace proxy_detail
+
+// A segmented vector (XSegVector): the interface of the XVector proxy.
+// Element i resolves through the head (and the directory in indexed mode)
+// on every access; push_back's plain path writes at the tail like XVector's.
+template <class T, class Path>
+class XRef<T, Path, proxy_detail::Kind::seg_vector> : public proxy_detail::RefBase<T, Path> {
+    using Base = proxy_detail::RefBase<T, Path>;
+    using E = typename T::value_type;
+    using ElemPath = proxy_detail::SegIndexPath<Path, T>;
+    static constexpr bool plain = std::is_trivially_copyable_v<E>;
+
+public:
+    using value_type = T;
+    using element_ref = XRef<E, ElemPath>;
+    using iterator = proxy_detail::Iter<T, Path, element_ref>;
+
+    XRef() noexcept = default;
+    XRef(const proxy_detail::Anchor& anchor, const Path& p) noexcept : Base(anchor, p) {}
+
+    std::uint32_t size() const noexcept {
+        const T* v = Base::get_ptr();
+        return v ? static_cast<std::uint32_t>(v->size_) : 0u;
+    }
+    std::uint32_t capacity() const noexcept {
+        const T* v = Base::get_ptr();
+        return v ? v->capacity() : 0u;
+    }
+    bool empty() const noexcept { return size() == 0; }
+
+    // Element i (an empty proxy past the end).
+    XBUFFER_DETAIL_INLINE element_ref operator[](std::uint32_t i) const noexcept {
+        return element_ref(Base::a, ElemPath{Base::path, i, 0});
+    }
+    element_ref at(std::uint32_t i) const noexcept { return (*this)[i]; }
+    element_ref front() const noexcept { return (*this)[0]; }
+    element_ref back() const noexcept {
+        const auto n = size();
+        return (*this)[n ? n - 1u : ~0u];
+    }
+    // A copy of element i of a plain vector (E{} past the end).
+    XBUFFER_DETAIL_INLINE E get(std::uint32_t i) const noexcept requires plain {
+        const T* v = Base::get_ptr();
+        if (v && i < v->size_) [[likely]] return (*v)[i];
+        return E{};
+    }
+    XBUFFER_DETAIL_INLINE bool set(std::uint32_t i, const E& value) noexcept requires plain {
+        T* v = Base::write_ptr();
+        if (v && i < v->size_) [[likely]] {
+            *v->slot_of(i) = value;
+            return true;
+        }
+        return Base::a.take(set_other(Base::a.copy(), Base::path.copy(), i, value));
+    }
+
+    iterator begin() const noexcept { return iterator(*this, 0); }
+    proxy_detail::IterEnd end() const noexcept { return {}; }
+
+    // As XVector's push_back: one compare of the cached head, the size
+    // checked against the tail's fill limit, the write at the tail.
+    XBUFFER_DETAIL_INLINE bool push_back(E value) noexcept requires plain {
+        T* v;
+        if (!head_.write_find(Base::a, Base::path, v)) [[unlikely]]
+            return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
+        if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
+        const auto i = csize_;
+        if (i >= v->capacity_) [[unlikely]]
+            return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
+        *v->tail_slot(i) = value;
+        v->size_ = csize_ = i + 1;
+        return true;
+    }
+    struct Pushed {
+        std::uint64_t version;
+        T* at;
+        char32_t csize;
+        bool ok;
+    };
+    static XBUFFER_DETAIL_NOINLINE Pushed push_other_of(proxy_detail::Anchor a, Path path, proxy_detail::Head<T, Path> head,
+                                                        E value) noexcept requires plain {
+        XRef self(a, path);
+        self.head_ = head;
+        const bool ok = self.push_other(value);
+        if constexpr (std::is_same_v<Path, proxy_detail::RootPath>) {
+            if (auto* v = self.head_.find(self.Base::a, self.Base::path))
+                return {self.head_.version, v, self.csize_, ok};
+        }
+        return {self.Base::a.version, nullptr, self.csize_, ok};
+    }
+    XBUFFER_DETAIL_INLINE bool push_other(E value) noexcept requires plain {
+        T* const v = head_.find(Base::a, Base::path);
+        if (!v) [[unlikely]] return missing();
+        if (head_.hooked(Base::a)) [[unlikely]] return take(push_hooked(head_.anchor(Base::a), Base::path.copy(), value));
+        csize_ = v->size_;
+        if (csize_ < v->capacity_) [[likely]] {
+            *v->tail_slot(csize_) = value;
+            v->size_ = ++csize_;
+            return true;
+        }
+        // Full, with the room in the committed payload: grown here.
+        if (Base::a.room(v->next_growth_bytes())) [[likely]] {
+            v->push_back(value);
+            csize_ = v->size_;
+            return true;
+        }
+        return take(push_slow(head_.anchor(Base::a), Base::path.copy(), value));
+    }
+    // Appends a copy of a record (strings and containers copied deeply).
+    // `value` must not live in this buffer: pass a proxy for that.
+    bool push_back(const E& value) noexcept requires (!plain) {
+        return take(append_slow(head_.anchor(Base::a), Base::path.copy(), proxy_detail::deep_bytes(value),
+                                [&](T& v) { v.push_back(value); }));
+    }
+    // Appends a copy of another proxy's element (it may live in this buffer).
+    template <class P2>
+    bool push_back(const XRef<E, P2>& value) noexcept {
+        if constexpr (plain) {
+            return push_back(value.get());
+        } else {
+            const E* src = proxy_detail::ptr_of(value);
+            if (!src) return false;
+            auto source = value;
+            return take(append_slow(head_.anchor(Base::a), Base::path.copy(), proxy_detail::deep_bytes(*src), [&](T& v) {
+                if (const E* s = proxy_detail::ptr_of(source)) v.push_back(*s);
+            }));
+        }
+    }
+    // Appends a value-initialized element and returns its proxy.
+    XBUFFER_DETAIL_INLINE element_ref emplace_back() noexcept {
+        T* v;
+        if (head_.write_find(Base::a, Base::path, v)) [[likely]] {
+            if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
+            if (csize_ < v->capacity_) [[likely]] {
+                (void)v->emplace_back();
+                ++csize_;
+                return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
+            }
+        }
+        return emplace_other();
+    }
+    XBUFFER_DETAIL_INLINE element_ref emplace_other() noexcept {
+        T* const v = head_.find(Base::a, Base::path);
+        if (!v) [[unlikely]] {
+            missing();
+            return element_ref();
+        }
+        if (head_.hooked(Base::a)) [[unlikely]] {
+            if (!take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()))) return element_ref();
+        } else if (v->size_ < v->capacity_) {
+            (void)v->emplace_back();
+            csize_ = v->size_;
+        } else if (!take(append_slow<true>(head_.anchor(Base::a), Base::path.copy(), 0,
+                                           [](T& w) { (void)w.emplace_back(); }))) {
+            return element_ref();
+        }
+        return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
+    }
+    template <class... Args>
+    element_ref emplace_back(Args&&... args) noexcept requires (sizeof...(Args) > 0) {
+        const std::size_t extra = (std::size_t(0) + ... + proxy_detail::deep_bytes(args));
+        if (!take(append_slow(head_.anchor(Base::a), Base::path.copy(), extra,
+                              [&](T& v) { (void)v.emplace_back(std::forward<Args>(args)...); })))
+            return element_ref();
+        return (*this)[csize_ - 1u];
+    }
+    void pop_back() noexcept {
+        if (T* v = Base::get_ptr(); v && v->size_ != 0) {
+            if (proxy_detail::hooked(Base::a)) [[unlikely]] return pop_back_hooked(v);
+            v->pop_back();
+            csize_ = v->size_;
+        }
+    }
+    void clear() noexcept { (void)resize(0); }
+    // Room for n elements (above one extent: every extent allocated now).
+    bool reserve(std::uint32_t n) noexcept {
+        T* v = Base::get_ptr();
+        if (!v) return missing();
+        if (n <= v->capacity()) return true;
+        if (n > T::max_size()) {
+            Base::a.fail(XErrc::capacity_exceeded);
+            return false;
+        }
+        return take(grow_to(Base::a.copy(), Base::path.copy(), n));
+    }
+    bool resize(std::uint32_t n) noexcept {
+        T* v = Base::get_ptr();
+        if (!v) return missing();
+        if (n <= v->size_) {
+            const Hook hook = hook_of(v);
+            hook.save(Base::a, v, n, v->size_, true);
+            v->truncate(n);
+            csize_ = v->size_;
+            hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(n), true);
+            return true;
+        }
+        if (n > T::max_size()) {
+            Base::a.fail(XErrc::capacity_exceeded);
+            return false;
+        }
+        return take(resize_slow(Base::a.copy(), Base::path.copy(), n));
+    }
+    // Releases the extents after the tail (see XSegVector::shrink_to_fit).
+    void shrink_to_fit() noexcept {
+        if (T* v = Base::get_ptr()) {
+            const Hook hook = hook_of(v);
+            hook.save(Base::a, v, 0, 0, true);
+            v->shrink_to_fit();
+            csize_ = v->size_;
+            hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::none(), true);
+        }
+    }
+    // Removes element i (false past the end).
+    bool erase(std::uint32_t i) noexcept {
+        T* v = Base::get_ptr();
+        if (!v || i >= v->size_) return false;
+        const Hook hook = hook_of(v);
+        hook.save(Base::a, v, i, v->size_, true);
+        v->erase(i);
+        csize_ = v->size_;
+        hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(i), true);
+        return true;
+    }
+
+    // ---- batch operations: one resolve, at most one make_room.
+
+    // Appends `values` (they may live in this buffer, even in this vector).
+    bool append(std::span<const E> values) noexcept requires plain {
+        return take(fill_slow(Base::a.copy(), Base::path.copy(), values.data(), values.size(), E{}, false));
+    }
+    template <std::size_t N>
+    bool append(const E (&values)[N]) noexcept requires plain {
+        return append(std::span<const E>(values, N));
+    }
+    bool append(std::initializer_list<E> values) noexcept requires plain {
+        return append(std::span<const E>(values.begin(), values.size()));
+    }
+    // Appends `count` copies of `value`.
+    bool append(std::uint32_t count, const E& value) noexcept requires plain {
+        return take(fill_slow(Base::a.copy(), Base::path.copy(), nullptr, count, value, false));
+    }
+    // Replaces the elements with `values` (they may live in this buffer).
+    bool assign(std::span<const E> values) noexcept requires plain {
+        return take(fill_slow(Base::a.copy(), Base::path.copy(), values.data(), values.size(), E{}, true));
+    }
+    bool assign(std::initializer_list<E> values) noexcept requires plain {
+        return assign(std::span<const E>(values.begin(), values.size()));
+    }
+    // Appends `count` value-initialized elements: the index of the first,
+    // or npos on failure.
+    static constexpr std::uint32_t npos = ~std::uint32_t(0);
+    std::uint32_t emplace_n(std::uint32_t count) noexcept {
+        const T* v = Base::get_ptr();
+        if (!v) {
+            missing();
+            return npos;
+        }
+        const std::uint32_t first = v->size_;
+        if (std::size_t(first) + count > T::max_size()) {
+            Base::a.fail(XErrc::capacity_exceeded);
+            return npos;
+        }
+        return resize(first + count) ? first : npos;
+    }
+
+private:
+    char32_t csize_ = 0;
+    proxy_detail::Head<T, Path> head_;
+
+    static XBUFFER_DETAIL_NOINLINE char32_t reload_size(const T* v) noexcept { return v->size_; }
+
+    XBUFFER_DETAIL_INLINE bool missing() const noexcept {
+        Base::a.miss();
+        return false;
+    }
+    struct Grow {
+        std::uint64_t version;
+        char32_t csize;
+        bool ok;
+    };
+    XBUFFER_DETAIL_INLINE bool take(const Pushed& r) noexcept {
+        Base::a.version = r.version;
+        if constexpr (plain && std::is_same_v<Path, proxy_detail::RootPath>)
+            head_ = {r.at, r.at ? r.version : 0};
+        else
+            head_.forget();
+        csize_ = r.csize;
+        return r.ok;
+    }
+    XBUFFER_DETAIL_INLINE bool take(const Grow& g) noexcept {
+        Base::a.version = g.version;
+        head_.forget();
+        csize_ = g.csize;
+        return g.ok;
+    }
+
+    // A hooked operation: the shape before, the saves before (in a
+    // transaction) and the touches after (or a touch log that no longer
+    // knows, when it failed).
+    struct Hook {
+        bool on = false;
+        bool tx = false;
+        proxy_detail::SegShape was;
+        XBUFFER_DETAIL_INLINE void save(const proxy_detail::Anchor& a, const T* v, std::size_t first, std::size_t end,
+                                        bool structural) const noexcept {
+            if (tx) [[unlikely]] proxy_detail::save_seg_tx(a.copy(), v, first, end, structural);
+        }
+        XBUFFER_DETAIL_INLINE void done(proxy_detail::Anchor a, Path path, bool ok, proxy_detail::Rewritten r,
+                                        bool structural) const noexcept {
+            if (!on) [[likely]] return;
+            if (ok) proxy_detail::touch_seg<T>(a, path, was, r, structural);
+            else proxy_detail::touches_lost(a);
+        }
+    };
+    static XBUFFER_DETAIL_INLINE Hook hook_at(const proxy_detail::Anchor& a, const T* v) noexcept {
+        if (!proxy_detail::hooked(a)) [[likely]] return {};
+        const std::uint16_t hooks = a.ctl->hooks;
+        if (!hooks) return {};
+        if (hooks & detail::XCtl::hook_tx) [[unlikely]] return {false, true, {}};
+        return {true, false, proxy_detail::seg_shape_of(v, a.ctl->base)};
+    }
+    XBUFFER_DETAIL_INLINE Hook hook_of(const T* v) const noexcept { return hook_at(Base::a, v); }
+
+    XBUFFER_DETAIL_NOINLINE void pop_back_hooked(T* v) noexcept {
+        const Hook hook = hook_of(v);
+        hook.save(Base::a, v, v->size_ - 1u, v->size_, true);
+        v->pop_back();
+        csize_ = v->size_;
+        hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(csize_), true);
+    }
+    // push_back / emplace_back() when hooked: in place or grown, touched.
+    static XBUFFER_DETAIL_NOINLINE Grow push_hooked(proxy_detail::Anchor a, Path path, E value) noexcept {
+        char* const base = a.sync();
+        T* const v = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+        if (!v) return {a.version, 0, false};
+        const Hook hook = hook_at(a, v);
+        const bool full = v->size_ >= v->capacity_;
+        hook.save(a, v, v->size_, std::size_t(v->size_) + 1u, full);
+        bool ok = true;
+        if (!full) {
+            *v->tail_slot(v->size_) = value;
+            v->size_ = v->size_ + 1u;
+        } else {
+            const Grow g = push_slow(a, path, value);
+            a.version = g.version;
+            ok = g.ok;
+        }
+        hook.done(a, path, ok, proxy_detail::Rewritten::appended(), full);
+        const T* w = a.template at<const T>(path);
+        return {a.version, w ? w->size_ : char32_t(0), ok};
+    }
+    static XBUFFER_DETAIL_NOINLINE Grow emplace_hooked(proxy_detail::Anchor a, Path path) noexcept {
+        char* const base = a.sync();
+        T* const v = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+        if (!v) return {a.version, 0, false};
+        if (v->size_ >= v->capacity_) return append_slow<true>(a, path, 0, [](T& w) { (void)w.emplace_back(); });
+        const Hook hook = hook_at(a, v);
+        hook.save(a, v, v->size_, std::size_t(v->size_) + 1u, false);
+        (void)v->emplace_back();
+        hook.done(a, path, true, proxy_detail::Rewritten::appended(), false);
+        return {a.version, v->size_, true};
+    }
+    static XBUFFER_DETAIL_NOINLINE proxy_detail::Anchor::Wrote set_other(proxy_detail::Anchor a, Path path, std::uint32_t i,
+                                                                         proxy_detail::arg_t<E> value) noexcept {
+        T* const v = a.template at<T>(path);
+        if (!v || i >= v->size_) [[unlikely]] {
+            a.miss();
+            return {a.version, false};
+        }
+        E* const slot = v->slot_of(i);
+        if (proxy_detail::hooked(a)) return {a.version, proxy_detail::hooked_store_in<E>(a, slot, value)};
+        *slot = value;
+        return {a.version, true};
+    }
+    static XBUFFER_DETAIL_NOINLINE Grow push_slow(proxy_detail::Anchor a, Path path, E value) noexcept {
+        T* v = a.template at<T>(path);
+        if (!v) return {a.version, 0, false};
+        const bool ok = a.run_allocating(v->next_growth_bytes(), [&](char* base) {
+            if (T* w = reinterpret_cast<T*>(path.resolve(base))) w->push_back(value);
+        });
+        const T* w = a.template at<const T>(path);
+        return {a.version, w ? w->size_ : char32_t(0), ok};
+    }
+    // reserve(n) past the capacity.
+    static XBUFFER_DETAIL_NOINLINE Pushed grow_to(proxy_detail::Anchor a, Path path, std::uint32_t n) noexcept {
+        T* const v = a.template at<T>(path);
+        if (!v) return {a.version, nullptr, 0, false};
+        const Hook hook = hook_at(a, v);
+        hook.save(a, v, 0, 0, true);
+        const bool ok = a.run_allocating(v->reserve_bytes(n), [&](char* base) {
+            if (T* w = reinterpret_cast<T*>(path.resolve(base))) w->reserve(n);
+        });
+        hook.done(a.copy(), path.copy(), ok, proxy_detail::Rewritten::none(), true);
+        T* const w = a.template at<T>(path);
+        return {a.version, ok ? w : nullptr, w ? w->size_ : char32_t(0), ok};
+    }
+    // resize(n) above the size: value-initialized elements appended.
+    static XBUFFER_DETAIL_NOINLINE Grow resize_slow(proxy_detail::Anchor a, Path path, std::uint32_t n) noexcept {
+        T* const v = a.template at<T>(path);
+        if (!v) return {a.version, 0, false};
+        const Hook hook = hook_at(a, v);
+        hook.save(a, v, v->size_, n, true);
+        const bool ok = a.run_allocating(v->reserve_bytes(n), [&](char* base) {
+            if (T* w = reinterpret_cast<T*>(path.resolve(base))) w->resize(n);
+        });
+        hook.done(a, path, ok, proxy_detail::Rewritten::appended(), true);
+        const T* w = a.template at<const T>(path);
+        return {a.version, w ? w->size_ : char32_t(0), ok};
+    }
+    // append / assign: `count` values from `src` (or copies of `value`
+    // when src is null), appended or (replace) replacing. A source inside
+    // the payload is copied out first: the payload may move.
+    static XBUFFER_DETAIL_NOINLINE Grow fill_slow(proxy_detail::Anchor a, Path path, const E* src, std::size_t count,
+                                                  E value, bool replace) noexcept requires plain {
+        char* const base0 = a.sync_write();
+        if (!base0) return {a.version, 0, false};
+        T* v = reinterpret_cast<T*>(path.resolve(base0));
+        if (!v) {
+            a.miss();
+            return {a.version, 0, false};
+        }
+        const std::size_t n = replace ? 0 : std::size_t(v->size_);
+        if (count > T::max_size() - n) {
+            a.fail(XErrc::capacity_exceeded);
+            return {a.version, v->size_, false};
+        }
+        std::vector<E> copy;
+        if (src) {
+            src = proxy_detail::outside_payload(a, src, count, copy);
+            if (!src) return {a.version, v->size_, false};
+        }
+        const std::size_t target = n + count;
+        const Hook hook = hook_at(a, v);
+        hook.save(a, v, n, replace ? (std::max)(std::size_t(v->size_), target) : target, true);
+        const bool ok = a.run_allocating(v->reserve_bytes(target), [&](char* base) {
+            T* w = reinterpret_cast<T*>(path.resolve(base));
+            if (!w) return;
+            if (replace) w->truncate(0);
+            w->reserve(target);
+            // Run by run: each extent's part is one copy.
+            std::size_t done = 0;
+            while (done < count) {
+                std::uint32_t at = w->size_;
+                if (at == w->capacity_) {
+                    w->push_back(src ? src[done] : value);  // moves the tail (no allocation: reserved)
+                    ++done;
+                    continue;
+                }
+                const std::size_t run = (std::min)(count - done, std::size_t(w->capacity_ - at));
+                E* const slot = w->tail_slot(at);
+                if (src) std::memcpy(static_cast<void*>(slot), src + done, run * sizeof(E));
+                else std::fill_n(slot, run, value);
+                w->size_ = static_cast<char32_t>(at + run);
+                done += run;
+            }
+        });
+        hook.done(a, path, ok, replace ? proxy_detail::Rewritten::all() : proxy_detail::Rewritten::appended(), true);
+        const T* w = a.template at<const T>(path);
+        return {a.version, w ? w->size_ : char32_t(0), ok};
+    }
+    template <bool DefaultEmplace = false, class Op>
+    static XBUFFER_DETAIL_NOINLINE Grow append_slow(proxy_detail::Anchor a, Path path, std::size_t extra, Op&& op) noexcept {
+        char* const base0 = a.sync_write();
+        if (!base0) return {a.version, 0, false};
+        T* v = reinterpret_cast<T*>(path.resolve(base0));
+        if (!v) {
+            a.miss();
+            return {a.version, 0, false};
+        }
+        const std::size_t grow = v->size_ < v->capacity_ ? 0 : v->next_growth_bytes();
+        const std::size_t bytes = DefaultEmplace ? grow : grow + extra;
+        const Hook hook = hook_at(a, v);
+        const bool full = v->size_ >= v->capacity_;
+        hook.save(a, v, v->size_, std::size_t(v->size_) + 1u, full);
+        const bool ok = a.run_allocating(bytes, [&](char* base) {
+            if (T* w = reinterpret_cast<T*>(path.resolve(base))) op(*w);
+        });
+        hook.done(a, path, ok, proxy_detail::Rewritten::appended(), full);
         const T* w = a.template at<const T>(path);
         return {a.version, w ? w->size_ : char32_t(0), ok};
     }

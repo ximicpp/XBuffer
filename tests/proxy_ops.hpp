@@ -1,6 +1,6 @@
 // Shared by test_proxy_touch and test_transact: a schema with every kind of
-// field, a source with three delta streams that check each delta, and random
-// proxy operations of every kind.
+// field (segmented vectors included), a source with three delta streams that
+// check each delta, and random proxy operations of every kind.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -50,13 +50,20 @@ struct Root {
     std::int64_t counter{0};
     XOptional<std::int64_t> best;
     XVariant<Hit, Heal> ev;
+    // Small extents (64 ints, 32 items, 4 players) so that a few
+    // operations cross extents, promote, add extents and double the
+    // directory.
+    XSegVector<std::int32_t, 256> segs;
+    XSegVector<Item, 256> seg_bag;
+    XSegVector<Player, 512> seg_players;
 };
 } // namespace ptouch
 XBUFFER_RECORD(ptouch::Item, id, qty)
 XBUFFER_RECORD(ptouch::Hit, dmg, src)
 XBUFFER_RECORD(ptouch::Heal, hp)
 XBUFFER_RECORD(ptouch::Player, id, level, name, items, rank, tag, last)
-XBUFFER_RECORD(ptouch::Root, ints, bag, players, notes, scores, names, by_name, ids, words, title, counter, best, ev)
+XBUFFER_RECORD(ptouch::Root, ints, bag, players, notes, scores, names, by_name, ids, words, title, counter, best, ev, segs,
+               seg_bag, seg_players)
 XBUFFER_REGISTER_SCHEMA_NAME(ptouch::Root, "test.proxy_touch.Root")
 
 namespace {
@@ -228,7 +235,7 @@ private:
     }
 
     void op_on() {
-        const std::uint32_t k = pick(100);
+        const std::uint32_t k = pick(115);
         if (k < 8) return op_ints_grow();
         if (k < 14) return op_ints_change();
         if (k < 19) return op_bag();
@@ -243,7 +250,117 @@ private:
         if (k < 87) return op_scalars();
         if (k < 92) return op_batch();
         if (k < 94) return whole_ok_ ? op_whole_buffer() : op_scalars();
-        return op_ints_grow();
+        if (k < 100) return op_ints_grow();
+        if (k < 107) return op_segs();
+        if (k < 111) return op_seg_bag();
+        return op_seg_players();
+    }
+
+    void op_segs() {
+        g_op = "segs";
+        auto segs = (*b_).root().segs();
+        const std::uint32_t n = segs.size();
+        switch (pick(13)) {
+            case 0:
+                for (std::uint32_t k = 1 + pick(150); k > 0; --k) (void)segs.push_back(value());
+                break;
+            case 1:
+                fill_scratch(pick(chance(10) ? 3000 : 200));
+                (void)segs.append(std::span<const std::int32_t>(scratch_));
+                break;
+            case 2: (void)segs.append(pick(300), value()); break;
+            case 3:
+                fill_scratch(pick(chance(10) ? 3000 : 200));
+                (void)segs.assign(std::span<const std::int32_t>(scratch_));
+                break;
+            case 4: if (n) (void)segs.set(pick(n), value()); break;
+            case 5: if (n) (void)segs.erase(pick(n)); break;
+            case 6:
+                for (std::uint32_t k = pick(100); k > 0; --k) segs.pop_back();
+                break;
+            case 7: (void)segs.resize(pick(n + 200)); break;
+            case 8: (void)segs.reserve(n + pick(500)); break;
+            case 9:
+                if (chance(30)) segs.clear();
+                else segs.shrink_to_fit();
+                break;
+            case 10: if (n) segs[pick(n)] += 3; break;
+            case 11: {
+                const std::int32_t v = value();
+                (void)segs.batch([&](XSegVector<std::int32_t, 256>& s) {
+                    s.for_each_chunk([&](std::span<std::int32_t> run) {
+                        for (auto& x : run) x ^= v;
+                    });
+                });
+                break;
+            }
+            default: {
+                auto e = segs.emplace_back();
+                if (e.valid()) (void)e.set(value());
+                break;
+            }
+        }
+    }
+
+    void op_seg_bag() {
+        g_op = "seg_bag";
+        auto bag = (*b_).root().seg_bag();
+        const std::uint32_t n = bag.size();
+        switch (pick(6)) {
+            case 0: {
+                auto it = bag.emplace_back();
+                (void)it.id().set(value());
+                it.qty() += 2;
+                break;
+            }
+            case 1: if (n) (void)bag.set(pick(n), Item{value(), value()}); break;
+            case 2: if (n) (void)bag.erase(pick(n)); break;
+            case 3:
+                for (std::uint32_t k = 1 + pick(40); k > 0; --k) (void)bag.push_back(Item{value(), 1});
+                break;
+            case 4: (void)bag.emplace_n(pick(30)); break;
+            default:
+                for (std::uint32_t k = pick(20); k > 0; --k) bag.pop_back();
+                break;
+        }
+    }
+
+    void op_seg_players() {
+        g_op = "seg_players";
+        auto ps = (*b_).root().seg_players();
+        const std::uint32_t n = ps.size();
+        switch (pick(8)) {
+            case 0:
+            case 1: {
+                auto p = ps.emplace_back();
+                if (!p.valid()) return;
+                (void)p.id().set(value());
+                (void)p.name().assign(text(rng_));
+                auto items = p.items();
+                for (std::uint32_t k = pick(10); k > 0; --k) (void)items.push_back(value());
+                if (chance(40)) (void)p.tag().emplace().assign(text(rng_));
+                break;
+            }
+            case 2: {
+                // A copy of an element of the players vector (in this buffer).
+                auto players = (*b_).root().players();
+                if (players.size()) (void)ps.push_back(players[pick(players.size())]);
+                break;
+            }
+            case 3: {
+                Player p;
+                p.id = value();
+                (void)ps.push_back(p);
+                break;
+            }
+            case 4: if (n) (void)ps[pick(n)].name().assign(text(rng_)); break;
+            case 5: if (n) (void)ps.erase(pick(n)); break;
+            case 6: ps.pop_back(); break;
+            default:
+                if (chance(20)) ps.clear();
+                else (void)ps.resize(pick(n + 6));
+                break;
+        }
     }
 
     void op_ints_grow() {
