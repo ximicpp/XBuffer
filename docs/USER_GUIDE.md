@@ -1557,8 +1557,9 @@ if (XStatus s = rx.reload(held, wire); !s) drop(s.error());   // XReceiver (sect
 
 `XBuffer<T>::load`, `try_load` and every receive function of `XReceiver` take a wire or delta as a
 `std::string`, a `std::string_view`, any contiguous range of single bytes such as
-`std::vector<std::uint8_t>`, `{pointer, size}` or `{first, last}` (`XByteView`). The message of a failed
-receive starts with the function you called and the check it ran, such as
+`std::vector<std::uint8_t>`, `{pointer, size}` or `{first, last}` (`XByteView`; `view` takes the last two
+with `std::byte` pointers only). The message of a failed receive starts with the function you called and
+the check it ran, such as
 `XReceiver::reload<T, full>(): not an XBuffer wire (bad magic)`.
 
 Every `XReceiver` entry returns `XStatus` or `XResult`. There are also non-throwing lifecycle entries `try_create`, `try_clone` and `try_clone_into`, and non-throwing emit

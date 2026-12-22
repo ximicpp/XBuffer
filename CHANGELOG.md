@@ -196,7 +196,8 @@ of this file and in the pull requests.
     `std::vector<char>`, `std::vector<std::uint8_t>`, `std::string_view`, `{pointer, size}` and
     `{first, last}` included. An argument that converts only to `std::string` (a
     `std::reference_wrapper<std::string>`, a `std::filesystem::path`) no longer compiles: pass the
-    string. `test_receive_arguments`.
+    string. Nor does `view({char*, size})`, which gave a view of a temporary string that was already
+    gone: pass a `std::string_view`. `test_receive_arguments`.
   - The message of a failed receive starts with the function that was called:
     `XReceiver::reload<T, full>()`, `XReceiver::commit<T>()`, `XBuffer<T>::load()`; with the full check
     it used to name `reload_verified<T>()` and the other low-level functions. `read(f)` and
