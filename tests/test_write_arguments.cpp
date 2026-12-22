@@ -189,7 +189,9 @@ void in_the_buffer(const char* name, const Setup& s, const std::string& wire, bo
     if (s.left >= 0) {
         const std::size_t rest = maximum - b.raw().arena()->used_end - std::size_t(s.left);
         check(b.root().filler().reserve(std::uint32_t(rest)), what + ": filler");
+#if !defined(XBUFFER_STRESS_LAYOUT)  // (which laid the content out for the filler)
         check(b.raw().arena()->used_end + std::size_t(s.left) == maximum, what + ": not at the maximum");
+#endif
     } else if (const std::size_t room = b.raw().reservation_limit() - b.raw().arena()->used_end; !spare && room > 64) {
         check(b.root().filler().reserve(std::uint32_t(room - 48)), what + ": filler");
     }

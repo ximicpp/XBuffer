@@ -185,7 +185,8 @@ namespace proxy_detail {
 
         // The allocating slow path: room for `bytes` more (the buffer may
         // move), then `op(base)` with the new base. When the maximum refuses
-        // `bytes`, `at_maximum()` makes the room the write needs at least
+        // `bytes`, or laying the content out comes before longer storage,
+        // `at_maximum()` makes the room the write needs at least
         // (room_at_maximum). False (and a recorded error) when the room cannot
         // be made or the operation fails.
         template <class Op, class AtMaximum>
@@ -198,9 +199,12 @@ namespace proxy_detail {
             XBUFFER_DETAIL_CHANGE(*core, "a proxy write that allocates");
             XErrc room = bytes > XBufferCore::MAX_PAYLOAD
                 ? XErrc::capacity_exceeded
-                : core->make_proxy_room(static_cast<XBufferCore::size_type>(bytes));
+                : core->make_write_room(static_cast<XBufferCore::size_type>(bytes));
             if (room != XErrc::ok) [[unlikely]] {
-                if (room == XErrc::capacity_exceeded) room = at_maximum();
+                if (room == XErrc::capacity_exceeded) {
+                    room = at_maximum();
+                    if (room != XErrc::ok) room = core->make_room_instead(bytes, room);
+                }
                 // `bytes` bounds the need from above (a block may grow in
                 // place, or a free block fit): at the maximum the operation
                 // is tried as it is, and what it reports, if it has no room,
@@ -234,17 +238,22 @@ namespace proxy_detail {
             return false;
         }
 
-        // Room at the maximum for `need` elements (characters) in the
-        // container C at `path`, and `extra` bytes besides its block: the
-        // smaller block C's own growth takes there (refit_capacity) when it is
-        // left, taken here, so the operation finds the capacity. Otherwise the
-        // content is laid out again with that room
-        // (XBufferCore::relayout_for_growth).
+        // Room for `need` elements (characters) in the container C at `path`,
+        // and `extra` bytes besides its block, without longer storage. The
+        // content is laid out again with that room when that pays
+        // (XBufferCore::layout_pays, relayout_for_growth). Otherwise this is
+        // the maximum: the smaller block C's own growth takes there
+        // (refit_capacity) when it is left, taken here, so the operation finds
+        // the capacity, else a layout as well.
         template <class C, class Path>
         XBUFFER_DETAIL_NOINLINE XErrc room_at_maximum(const Path& path, std::size_t need, std::size_t extra) noexcept {
             auto* const core = ctl->core;
             C* c = reinterpret_cast<C*>(path.resolve(ctl->base));
             if (!c || need > XBufferCore::MAX_PAYLOAD || extra > XBufferCore::MAX_PAYLOAD) return XErrc::capacity_exceeded;
+            const auto head = static_cast<std::size_t>(reinterpret_cast<const char*>(c) - ctl->base);
+            const detail::GrowthRequest request{head, fixed_detail::capacity_block<C>(need), extra};
+            if (request.block != 0 && core->layout_pays() && core->relayout_for_growth(request) == XErrc::ok)
+                return XErrc::ok;
             if (need > c->capacity()) {
                 const auto fit = fixed_detail::refit_capacity(*core, *c, need, extra);
                 if (fit.capacity != 0) {
@@ -256,9 +265,7 @@ namespace proxy_detail {
             } else if (extra == 0 || core->make_proxy_room(static_cast<XBufferCore::size_type>(extra)) == XErrc::ok) {
                 return XErrc::ok;
             }
-            const auto block = fixed_detail::capacity_block<C>(need);
-            const auto head = static_cast<std::size_t>(reinterpret_cast<const char*>(c) - ctl->base);
-            return block == 0 ? XErrc::capacity_exceeded : core->relayout_for_growth({head, block, extra});
+            return request.block == 0 ? XErrc::capacity_exceeded : core->relayout_for_growth(request);
         }
 
         // Runs op(base): ok, or the code of its failure.
@@ -825,7 +832,7 @@ namespace proxy_detail {
             if (expected_growth != 0 && !core->pinned() && !a.room(expected_growth)) {
                 XErrc room = expected_growth > XBufferCore::MAX_PAYLOAD
                     ? XErrc::capacity_exceeded
-                    : core->make_room(static_cast<XBufferCore::size_type>(expected_growth));
+                    : core->make_scope_room(static_cast<XBufferCore::size_type>(expected_growth));
                 if (room == XErrc::capacity_exceeded && expected_growth <= XBufferCore::MAX_PAYLOAD)
                     room = core->relayout_for_growth({0, 0, expected_growth});
                 if (room != XErrc::ok) {

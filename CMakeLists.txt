@@ -37,6 +37,10 @@ option(XBUFFER_STRESS_RELOCATE "Test builds only: force moves at pin scope exit,
 # takes a block past the used end grows into a window, whatever room the slot
 # has left (XBufferCore::open_window).
 option(XBUFFER_STRESS_SPLIT "Test builds only: split a buffer at each pin scope's first growth" OFF)
+# Layout stress mode (test builds only): every write that needs longer storage
+# lays the content out first when there is any free block, not only when they
+# are half of the used bytes (XBufferCore::layout_pays).
+option(XBUFFER_STRESS_LAYOUT "Test builds only: lay the content out at every growth that finds a free block" OFF)
 # Hardening (docs/V2_THREAT_MODEL.md section 4): zero vacated, freed and padding
 # bytes, keep blocks retired inside edit()/read() unused until the scope ends,
 # re-check the sender's own state per save. Off by default (speed first); ON
@@ -141,6 +145,9 @@ if(NOT XBUFFER_STORAGE_ONLY)
     endif()
     if(XBUFFER_STRESS_SPLIT)
         target_compile_definitions(xbuffer_common INTERFACE XBUFFER_STRESS_SPLIT=1)
+    endif()
+    if(XBUFFER_STRESS_LAYOUT)
+        target_compile_definitions(xbuffer_common INTERFACE XBUFFER_STRESS_LAYOUT=1)
     endif()
     if(XBUFFER_HARDENED)
         target_compile_definitions(xbuffer_common INTERFACE XBUFFER_HARDENED=1)
