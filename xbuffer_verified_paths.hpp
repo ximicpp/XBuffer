@@ -926,9 +926,8 @@ namespace detail {
 template <class T>
 XErrc XBuffer<T>::rewrite_string(const XString& field, size_type prefix, std::string_view value) noexcept {
     static_assert(detail::compact_direct_supported<T>());
-    if (this->pinned() || this->growth_policy() == XGrowPolicy::Stable || this->follows_delta())
-        return XErrc::capacity_exceeded;
     if (!this->template root_is<T>()) return XErrc::no_root;
+    if (!this->content_may_move()) return XErrc::capacity_exceeded;
     const auto& root = *detail::image_root<T>(*this);
     const auto limit = this->maximum_capacity();
     constexpr auto start = detail::compact_root_end<T>();

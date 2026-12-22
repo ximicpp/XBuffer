@@ -18,11 +18,7 @@ using Clock = std::chrono::steady_clock;
 static volatile Q sink;
 static void check(bool ok) { if (!ok) std::abort(); }
 static XBUFFER_DETAIL_INLINE B make_owner() {
-#ifdef TEST_STABLE
-    return B::create(4096, stable(4 * 1024 * 1024 - 64));
-#else
     return B::create();
-#endif
 }
 
 template<class F> static void measure(const char* name, int batch, int ms, F fn) {

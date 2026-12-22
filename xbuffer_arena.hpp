@@ -321,15 +321,14 @@ namespace xbuffer {
     // slot that fits only when an update() commits, a proxy operation,
     // grow() or a load needs more, never at edit()'s entry, and to a smaller
     // one when a relayout leaves it under a quarter full.
-    // Stable: one VM reservation, bounded page batches and no implicit
-    // relayout. Container growth can still invalidate that container's data.
-    // (InPlace is 0, so a new buffer's state word is all zeros; edit_quiet
-    // relies on the other values.)
-    enum class XGrowPolicy : std::uint8_t { InPlace, Automatic, Fitted, Stable, Explicit, Relocating };
+    // (InPlace is 0, so a new buffer's state word is all zeros; Relocating is
+    // the largest, which edit_quiet relies on.)
+    enum class XGrowPolicy : std::uint8_t { InPlace, Automatic, Fitted, Explicit, Relocating };
     using XBufferPool = detail::VmStoragePool;
     // Storage request of a MaximumCapacity. Auto: the rule of
     // XBufferCore::plan_storage; Pinned: a VM reservation (address stable
-    // for life); Movable: a slot, or a throw where the rule gives none.
+    // for life, and no relayout but relayout()'s own); Movable: a slot, or a
+    // throw where the rule gives none.
     enum class XStorage { Auto, Pinned, Movable };
     // Storage an owner is on. A MovableSlot moves to a larger slot when an
     // operation needs more room (a proxy operation, edit()'s entry, grow(), a
@@ -1257,8 +1256,8 @@ namespace xbuffer {
                 return owner().allocate_block(block_size(bytes), alignment);
             }
 
-            // ptr is a live block of old_bytes. Stable storage may also
-            // extend into a free neighbour. Failure changes nothing.
+            // ptr is a live block of old_bytes. Only the tail block grows,
+            // within capacity; failure changes nothing.
             bool try_expand(void* ptr, std::uint32_t old_bytes, std::uint32_t new_bytes) {
                 return owner().try_expand_block(ptr, block_size(old_bytes), block_size(new_bytes));
             }
@@ -1289,7 +1288,6 @@ namespace xbuffer {
             // clears only that much.
             if (const ZeroTail tail = settled_zero_tail(); tail.base)
                 buffer_.note_clean_tail_for_release(tail.used_end);
-            if (packed_.growth_policy == XGrowPolicy::Stable) detail::StableCache::put(buffer_);
         }
 
         XBufferCore(const XBufferCore&) = delete;
@@ -1355,9 +1353,6 @@ namespace xbuffer {
         // Largest payload a slot holds (0: slots disabled at build time).
         static constexpr size_type SLOT_MAX = detail::SlotGeometry::max_payload;
         static MaximumCapacity maximum_capacity(size_type bytes) noexcept { return {bytes}; }
-        static MaximumCapacity stable(size_type maximum = DEFAULT_MAXIMUM_CAPACITY) noexcept {
-            return MaximumCapacity{maximum, XGrowPolicy::Stable, {}, XStorage::Pinned, 0};
-        }
         size_type maximum_capacity() const noexcept { return buffer_.maximum_capacity(); }
         // The largest default first reservation of a relocating buffer: a
         // 1 MiB slot's payload.
@@ -1398,10 +1393,6 @@ namespace xbuffer {
         // and invalid_state is recorded (it rolls back).
         void set_growth_policy(XGrowPolicy policy) {
             if (tx_) [[unlikely]] return record_error(XErrc::invalid_state);
-            if (policy == XGrowPolicy::Stable || packed_.growth_policy == XGrowPolicy::Stable) {
-                if (policy != packed_.growth_policy) record_error(XErrc::invalid_argument);
-                return;
-            }
             if ((policy == XGrowPolicy::Relocating || policy == XGrowPolicy::Fitted) && buffer_.pool().enabled())
                 XBUFFER_THROW(XException(XErrc::invalid_argument,
                     "XGrowPolicy::Relocating and Fitted need storage without a pool"));
@@ -1414,6 +1405,8 @@ namespace xbuffer {
                     XBUFFER_THROW(XBadAlloc());
                 }
             }
+            // (Neither takes an XStorage::Pinned: plan_storage.)
+            if (policy == XGrowPolicy::Relocating || policy == XGrowPolicy::Fitted) buffer_.unpin();
             packed_.growth_policy = policy;
             buffer_.set_stay_bound(policy != XGrowPolicy::Fitted);
         }
@@ -1569,18 +1562,25 @@ namespace xbuffer {
         }
 
     public:
+        // Whether a proxy write may rearrange the content by itself. Not in a
+        // pin scope, nor in a buffer created with XStorage::Pinned (plain
+        // references into it are kept outside scopes; address_stable() does
+        // not tell, a default buffer in a VM reservation has it too), nor in
+        // one that applied a delta in this epoch (a replica: its layout is
+        // its sender's).
+        bool content_may_move() const noexcept {
+            return !packed_.pinned && !buffer_.pinned() && !follows_delta();
+        }
         // make_room's last try when it answered capacity_exceeded (proxies,
         // before they record the failure): the content may fit under the
         // maximum once its freed blocks and spare capacity are shed, so it is
         // relayouted once (relayout<T>() of the bound root type: proxies stay
-        // valid, plain references do not) and the room asked again. Not in a
-        // pin scope, nor for a buffer that applied a delta in this epoch (a
-        // replica: its layout is its sender's), nor without a verified root;
-        // capacity_exceeded then, as when the relayout fails or does not help
-        // (the content may be relayouted all the same).
+        // valid, plain references do not) and the room asked again.
+        // capacity_exceeded when the content may not move, without a verified
+        // root, and when the relayout fails or does not help (the content may
+        // be relayouted all the same).
         XBUFFER_DETAIL_NOINLINE XErrc relayout_for_room(size_type bytes) noexcept {
-            if (packed_.pinned || packed_.growth_policy == XGrowPolicy::Stable || !root_key_ || follows_delta())
-                return XErrc::capacity_exceeded;
+            if (!content_may_move() || !root_key_) return XErrc::capacity_exceeded;
             if (tx_ && !tx_image()) [[unlikely]] return XErrc::host_allocation_failed;
             if (root_key_->relayout(*this) != XErrc::ok) return XErrc::capacity_exceeded;
             return make_room(bytes);
@@ -1925,8 +1925,8 @@ namespace xbuffer {
         // half used). One compare on Packed's low word and one on used_end.
         // Only for an owner with an arena.
         XBUFFER_DETAIL_INLINE bool edit_quiet() const noexcept {
-            static_assert(static_cast<int>(XGrowPolicy::Relocating) == 5);
-            return packed_low_word() < 5u && arena_unchecked()->used_end <= buffer_.stay_end();
+            static_assert(static_cast<int>(XGrowPolicy::Relocating) == 4);
+            return packed_low_word() < 4u && arena_unchecked()->used_end <= buffer_.stay_end();
         }
         void pin_open_bare() noexcept {
             XBUFFER_DETAIL_THREAD_ENTER(*this, "an edit(), read() or build() scope");
@@ -2017,8 +2017,7 @@ namespace xbuffer {
         // (flags_.hooks): both bits.
         void sync_hooks() noexcept {
             const unsigned touch = touch_log_ ? detail::XCtl::hook_touch : 0u;
-            flags_.hooks = static_cast<std::uint8_t>(touch | (tx_ ? detail::XCtl::hook_tx : 0u) |
-                                                     (flags_.hooks & alloc_hook_stable));
+            flags_.hooks = static_cast<std::uint8_t>(touch | (tx_ ? detail::XCtl::hook_tx : 0u));
             if (ctl_) {
                 ctl_->hooks = proxy_hooks();
                 ctl_->settle();
@@ -2030,16 +2029,6 @@ namespace xbuffer {
         // The allocator's one test: a touch log or a transaction may need
         // its writes (the checked path tests each).
         XBUFFER_DETAIL_INLINE bool alloc_hooked() const noexcept { return flags_.hooks != 0; }
-        // The hooks byte's third bit: a Stable buffer, whose retirements
-        // coalesce (stable_retire), so that the test is on the checked path
-        // only. Set when its storage is made (mark_stable_hook); the policy
-        // never changes to or from Stable after that, and a stale bit only
-        // takes the checked path, which tests the policy itself.
-        static constexpr std::uint8_t alloc_hook_stable = 4;
-        static_assert(((detail::XCtl::hook_touch | detail::XCtl::hook_tx) & alloc_hook_stable) == 0);
-        void mark_stable_hook() noexcept {
-            if (packed_.growth_policy == XGrowPolicy::Stable) flags_.hooks |= alloc_hook_stable;
-        }
         // packed_ as one integer (see Packed). 0 is the default word.
         std::uint64_t packed_bits() const noexcept {
             std::uint64_t bits;
@@ -2157,11 +2146,7 @@ namespace xbuffer {
 #endif
 
         XErrc grow_for_room(size_type target, size_type need) noexcept {
-            if (buffer_.grow_to(target)) return XErrc::ok;
-            // Report the first VM failure in stable mode. Never try another
-            // allocation or publish a partial length after a failed prepare.
-            if (packed_.growth_policy != XGrowPolicy::Stable && buffer_.grow_to(need)) return XErrc::ok;
-            return XErrc::out_of_storage;
+            return buffer_.grow_to(target) || buffer_.grow_to(need) ? XErrc::ok : XErrc::out_of_storage;
         }
         XBUFFER_DETAIL_NOINLINE XErrc make_room_slow(size_type need, bool proxy) noexcept {
             XBUFFER_DETAIL_THREAD_USE(*this, "growing the buffer");
@@ -2225,7 +2210,7 @@ namespace xbuffer {
             case XErrc::invalid_argument:
                 return XStatus(XError{XErrc::invalid_argument,
                                       "set_maximum_capacity: below the storage's size, past the format limit, "
-                                      "or storage from a pool or with a fixed maximum"});
+                                      "or storage from a pool"});
             default:
                 return XStatus(XError{XErrc::out_of_storage, "set_maximum_capacity: the move failed; nothing changed"});
             }
@@ -2235,20 +2220,20 @@ namespace xbuffer {
         // set_maximum_capacity's work: ok, or why not (nothing changed).
         // Storage that cannot reach the new maximum by itself moves now: by
         // content (`by_content`: a slot that fits the size when one does, as
-        // a buffer created with this maximum gets; not under Automatic, whose
-        // storage is a reservation of the maximum) or to a reservation of the
-        // whole maximum.
+        // a buffer created with this maximum gets; not under Automatic or
+        // XStorage::Pinned, whose storage is a reservation of the maximum) or
+        // to a reservation of the whole maximum.
         XErrc maximum_to(std::size_t bytes, bool by_content) noexcept {
             if (buffer_.empty()) return XErrc::invalid_state;
             if (packed_.pinned) return XErrc::borrowed;
-            if (bytes > MAX_PAYLOAD || bytes < buffer_.size() || buffer_.pool().enabled() ||
-                packed_.growth_policy == XGrowPolicy::Stable)
+            if (bytes > MAX_PAYLOAD || bytes < buffer_.size() || buffer_.pool().enabled())
                 return XErrc::invalid_argument;
             const size_type old = buffer_.maximum_capacity();
             buffer_.set_maximum(bytes);
             if (bytes > old && !buffer_.movable() && packed_.growth_policy != XGrowPolicy::Relocating &&
                 buffer_.reservation_limit() < bytes &&
-                !replace_storage(buffer_.size(), true, !by_content || packed_.growth_policy == XGrowPolicy::Automatic)) {
+                !replace_storage(buffer_.size(), true, !by_content || buffer_.pinned() ||
+                                                           packed_.growth_policy == XGrowPolicy::Automatic)) {
                 buffer_.set_maximum(old);
                 return XErrc::out_of_storage;
             }
@@ -2291,9 +2276,6 @@ namespace xbuffer {
         size_type get_size() const { return buffer_.size(); }
         size_type reserved_capacity() const { return buffer_.capacity(); }
         size_type reserved_bytes() const noexcept { return buffer_.reserved_bytes(); }
-        // Actual VM span including host and alignment padding. Slots share
-        // slabs, so no individual mapping is charged to a slot here.
-        size_type mapped_bytes() const noexcept { return buffer_.mapped_bytes(); }
         size_type accessible_bytes() const noexcept { return buffer_.accessible_bytes(); }
 
         void swap(XBufferCore& other) noexcept {
@@ -2545,68 +2527,6 @@ namespace xbuffer {
             return data + start;
         }
 
-    private:
-        // Stable has no implicit compact-and-retry. Look at the largest
-        // 32 size-class heads only: bounded work even for a deep stack of
-        // equal-sized holes. A missed neighbour just keeps its own entry.
-        template <class Word, class F>
-        static void stable_heads(Word* dir, F visit) noexcept {
-            const auto n = dir[0];
-            for (auto i = n; i && n - i < 32u; --i) {
-                auto* e = dir + 2u * i;
-                if (e[1] && !visit(e)) break;
-            }
-        }
-
-    public:
-        // Read-only credit for one allocation aligned to at most eight.
-        // Either the allocator splits a complete hole, or try_expand_block
-        // consumes the prefix immediately following this live block.
-        struct StableSpace {
-            std::uint32_t largest = 0;
-            std::uint32_t adjacent = 0;
-        };
-        XBUFFER_DETAIL_NOINLINE StableSpace stable_space(std::size_t end) const noexcept {
-            const auto* sm = arena();
-            if (!sm || !sm->free_bytes) return {};
-            const auto* dir = reinterpret_cast<const std::uint32_t*>(buffer_.data() + sm->free_dir);
-            StableSpace space;
-            stable_heads(dir, [&](const auto* e) {
-                if (!space.largest) space.largest = e[0];
-                if (e[1] == end) space.adjacent = e[0];
-                return end && !space.adjacent;
-            });
-            // The neighbour search is bounded. A whole-block replacement
-            // must still see the largest nonempty class, even after a long
-            // run of empty ones. As in inband_take, skip vacant entries
-            // without walking any free-block chains.
-            if (!space.largest) {
-                for (auto i = dir[0]; i; --i) {
-                    if (dir[2u * i + 1u]) {
-                        space.largest = dir[2u * i];
-                        break;
-                    }
-                }
-            }
-            return space;
-        }
-
-    private:
-        XBUFFER_DETAIL_NOINLINE bool stable_expand(std::uint32_t end, std::uint32_t extra) noexcept {
-            if (!extra) return true;
-            auto* dir = reinterpret_cast<std::uint32_t*>(buffer_.data() + arena()->free_dir);
-            bool found = false;
-            stable_heads(dir, [&](auto* e) {
-                if (e[0] < extra) return false;
-                if (e[1] != end) return true;
-                inband_split(e, extra);
-                found = true;
-                return false;
-            });
-            return found;
-        }
-
-    public:
         bool try_expand_block(void* ptr, std::uint32_t old_bytes, std::uint32_t new_bytes) {
             XBUFFER_DETAIL_THREAD_USE(*this, "an allocation (a container or string that grows)");
             if (!ptr || buffer_.empty() || old_bytes == 0 || new_bytes == 0 ||
@@ -2615,11 +2535,7 @@ namespace xbuffer {
             const auto address = reinterpret_cast<std::uintptr_t>(ptr);
             if (address < base || address - base >= buffer_.size()) return false;
             const auto offset = static_cast<size_type>(address - base);
-            const auto end = std::uint64_t(offset) + old_bytes;
-            if (end != arena()->used_end)
-                return packed_.growth_policy == XGrowPolicy::Stable && end < arena()->used_end &&
-                       new_bytes >= old_bytes && arena()->free_bytes >= new_bytes - old_bytes &&
-                       stable_expand(static_cast<std::uint32_t>(end), new_bytes - old_bytes);
+            if (std::uint64_t(offset) + old_bytes != arena()->used_end) return false;
             if (new_bytes <= old_bytes) return true;
 #if defined(XBUFFER_STRESS_RELOCATE)
             // Stress mode: a Relocating buffer's container always regrows
@@ -2833,26 +2749,12 @@ namespace xbuffer {
         // records inline, as the take above.
         XBUFFER_DETAIL_INLINE void inband_retire_small(void* ptr, std::uint32_t bytes, std::uint32_t offset) noexcept {
             if (alloc_hooked()) [[unlikely]] {
-                if (flags_.hooks & alloc_hook_stable) return inband_retire_small_stable(ptr, bytes, offset);
                 if (tx_) [[unlikely]] return inband_retire_small_tx(ptr, bytes, offset);
                 zero_retired(ptr, bytes);
                 return inband_push_zeroed<true>(offset, bytes, bytes);
             }
             zero_retired(ptr, bytes);
             inband_push_zeroed<false>(offset, bytes, bytes);
-        }
-        // A Stable buffer (alloc_hook_stable): with free blocks, the block
-        // joins its free neighbours; else the checked path above.
-        XBUFFER_DETAIL_NOINLINE void inband_retire_small_stable(void* ptr, std::uint32_t bytes,
-                                                                std::uint32_t offset) noexcept {
-            if (packed_.growth_policy != XGrowPolicy::Stable || !arena()->free_bytes) {
-                if (tx_) return inband_retire_small_tx(ptr, bytes, offset);
-                zero_retired(ptr, bytes);
-                return inband_push_zeroed<true>(offset, bytes, bytes);
-            }
-            if (tx_) tx_save_free(offset, bytes);
-            zero_retired(ptr, bytes);
-            stable_retire(offset, bytes);
         }
         // In a transaction, which saves first (a tail call, as above).
         XBUFFER_DETAIL_NOINLINE void inband_retire_small_tx(void* ptr, std::uint32_t bytes,
@@ -3418,26 +3320,6 @@ namespace xbuffer {
             return bump_block(bytes, alignment, allow_growth);
         }
 
-        // Coalesce on retirement only, never on a directory rebuild or
-        // split. Detaching a head only changes its link and the directory.
-        // The existing split/take hooks preserve rollback and touch marks.
-        void stable_retire(std::uint32_t offset, std::uint32_t bytes) noexcept {
-            char* const base = buffer_.data();
-            auto* dir = reinterpret_cast<std::uint32_t*>(base + arena()->free_dir);
-            if (touch_log_) inband_log(offset, bytes);
-            stable_heads(dir, [&](auto* e) {
-                const auto at = e[1], len = e[0];
-                if (at + len != offset && offset + bytes != at) return true;
-                if (tx_) tx_save_free(at, 4u);
-                inband_take_head(base, e, at, len);
-                if (touch_log_) inband_log(at, 4u);
-                offset = (std::min)(at, offset);
-                bytes += len;
-                return true;
-            });
-            inband_push_zeroed(offset, bytes, 4u);
-        }
-
         XBUFFER_DETAIL_NOINLINE void retire_block_general(void* ptr, std::uint32_t bytes) noexcept {
             if (!ptr || bytes == 0 || buffer_.empty()) return;
             const auto base = reinterpret_cast<std::uintptr_t>(buffer_.data());
@@ -3459,8 +3341,6 @@ namespace xbuffer {
                 if (touch_log_) [[unlikely]] inband_log(offset, static_cast<std::uint32_t>(cleared));
                 return;
             }
-            if (hooked && packed_.growth_policy == XGrowPolicy::Stable && arena()->free_bytes) [[unlikely]]
-                return stable_retire(offset, bytes);
             if (hooked) [[unlikely]] return inband_push_zeroed<true>(offset, bytes, bytes);
             inband_push_zeroed<false>(offset, bytes, bytes);
         }
@@ -3580,12 +3460,6 @@ namespace xbuffer {
             using Geometry = detail::SlotGeometry;
             constexpr StoragePlan vm{Geometry::classes, false};
             plan = vm;
-            if (growth == XGrowPolicy::Stable) {
-                if (request == XStorage::Movable)
-                    XBUFFER_VFAIL_STD(std::invalid_argument, XErrc::invalid_argument,
-                        "XGrowPolicy::Stable requires a fixed VM reservation");
-                return detail::vok();
-            }
             if (growth == XGrowPolicy::Relocating) {
                 // Its storage is chosen by relocating_owner.
                 if (pooled || request == XStorage::Pinned)
@@ -3678,7 +3552,6 @@ namespace xbuffer {
             if (size > max_reserved) XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, detail::arena_failure_message);
             StoragePlan plan;
             XBUFFER_VTRY(plan_storage(size, max_reserved, packed_.growth_policy, pool.enabled(), request, plan));
-            mark_stable_hook();
             XBUFFER_VTRY(as_arena_failure([&]() -> detail::vstatus {
                 flags_.free_table_lost = false;
                 detail::VirtualMemoryStorage temporary;
@@ -3697,12 +3570,11 @@ namespace xbuffer {
                         owner = {};
                         XBUFFER_VFAIL_BAD_ALLOC();
                     }
-                } else if (packed_.growth_policy == XGrowPolicy::Stable && !pool.enabled()) {
-                    XBUFFER_VTRY(detail::StableCache::create_v(owner, size, max_reserved));
                 } else {
                     XBUFFER_VTRY(detail::VirtualMemoryStorage::create_v(owner, size, max_reserved, pool));
                 }
                 if (&owner != &buffer_) buffer_ = std::move(owner);
+                if (request == XStorage::Pinned) buffer_.pin();
                 settle_stay_bound();
                 forget_reset_dirt();
                 return detail::vok();
@@ -3717,8 +3589,7 @@ namespace xbuffer {
                                         size_type reserve = 0) {
             StoragePlan plan;
             XBUFFER_VTRY(plan_storage(size, max_reserved, packed_.growth_policy, pool.enabled(), request, plan));
-            mark_stable_hook();
-            return init_from_storage(data, size, max_reserved, [&](detail::VirtualMemoryStorage& owner) -> detail::vstatus {
+            return init_from_storage(data, size, max_reserved, request, [&](detail::VirtualMemoryStorage& owner) -> detail::vstatus {
                 if (packed_.growth_policy == XGrowPolicy::Relocating) {
                     if (!relocating_owner(owner, size, max_reserved, std::max(size, reserve_or_default(reserve, size))))
                         XBUFFER_VFAIL_BAD_ALLOC();
@@ -3738,8 +3609,7 @@ namespace xbuffer {
                                        size_type reserve = 0) {
             StoragePlan plan;
             XBUFFER_VTRY(plan_storage(size, max_reserved, packed_.growth_policy, pool.enabled(), request, plan));
-            mark_stable_hook();
-            return init_from_storage(wire.stored, size, max_reserved,
+            return init_from_storage(wire.stored, size, max_reserved, request,
                                      [&](detail::VirtualMemoryStorage& owner) -> detail::vstatus {
                 const char* extents = static_cast<const char*>(wire.extents) + wire.extent_count * 8u;
                 if (packed_.growth_policy == XGrowPolicy::Relocating && size <= max_reserved) {
@@ -3775,7 +3645,8 @@ namespace xbuffer {
 
         // `make` fills an empty owner (returning detail::vstatus).
         template <typename Make>
-        detail::vstatus init_from_storage(const char* data, size_type size, size_type max_reserved, Make&& make) {
+        detail::vstatus init_from_storage(const char* data, size_type size, size_type max_reserved,
+                                          XStorage request, Make&& make) {
             if (size > MAX_PAYLOAD || max_reserved > MAX_PAYLOAD)
                 XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, detail::payload_limit_message);
             if (!data || size < sizeof(arena_header)) {
@@ -3789,6 +3660,7 @@ namespace xbuffer {
                 detail::VirtualMemoryStorage owner;
                 XBUFFER_VTRY(make(owner));
                 buffer_ = std::move(owner);
+                if (request == XStorage::Pinned) buffer_.pin();
                 settle_stay_bound();
                 forget_reset_dirt();
                 return detail::vok();
@@ -3932,7 +3804,6 @@ namespace xbuffer {
         }
 
         XBUFFER_DETAIL_NOINLINE bool replace_storage(size_type logical, bool copy, bool pin = false) noexcept {
-            if (packed_.growth_policy == XGrowPolicy::Stable) return false;
             const auto maximum = buffer_.maximum_capacity();
             if (logical > maximum) return false;
             // A pin scope holds plain references into the payload.
@@ -3959,6 +3830,7 @@ namespace xbuffer {
             // The record names the old storage: it reads as released, and a
             // new one is made on its next use (owner_identity).
             unregister_registry();
+            if (buffer_.pinned()) next.pin();  // `pin` then (maximum_to)
             buffer_.swap(next);
             settle_stay_bound();
             forget_reset_dirt();  // the new storage holds the used bytes and zeros
@@ -4089,38 +3961,19 @@ namespace xbuffer {
 
         // A reload can leave a large dirty tail. Start clearing it in
         // small steps, resetting the budget lazily on an epoch change.
-        size_type next_dirty_step(size_type ceiling = regrow_step) noexcept {
+        size_type next_dirty_step() noexcept {
             if (dirty_epoch_ != m_epoch) [[unlikely]] {
                 dirty_epoch_ = m_epoch;
                 dirty_step_ = first_dirty_step;
             }
             const auto step = dirty_step_;
-            if (dirty_step_ < ceiling) dirty_step_ *= 2;
+            if (dirty_step_ < regrow_step) dirty_step_ *= 2;
             return step;
-        }
-
-        // Publish a clean page in one step. Continued crossings double the
-        // open prefix up to a 256 KiB batch. A jump larger than the batch
-        // only opens the pages it needs. On a pool hit or reload, limit the
-        // amount of old data zeroed ahead of the first few small writes.
-        size_type stable_target(size_type required, size_type maximum) noexcept {
-            if (required < buffer_.zero_from()) {
-                // Speculation must not enable a new page for a dirty hit.
-                const auto cap = (std::min)(maximum, buffer_.accessible_bytes());
-                return (std::min)(cap, (std::max)(required, buffer_.size() + next_dirty_step(64 * 1024)));
-            }
-            const auto open = buffer_.accessible_bytes();
-            if (required <= open) return (std::min)(maximum, open);
-            const auto step = (std::min)(open + detail::VirtualMemoryStorage::host_header, size_type(256 * 1024));
-            std::size_t rounded = required;
-            (void)detail::checked_vm_payload_round_up(required, buffer_.page_size(), rounded);
-            return (std::min)(maximum, (std::max)(rounded, open + step));
         }
 
         // The logical length ensure_allocation_extent grows to for
         // `required` bytes, at most `maximum`.
         size_type extent_target(size_type required, size_type maximum) noexcept {
-            if (packed_.growth_policy == XGrowPolicy::Stable) return stable_target(required, maximum);
             const auto current = buffer_.size();
             const auto geometric = current > maximum / 2 ? maximum : current * 2;
             auto target = std::max<std::size_t>(required, geometric);
@@ -4606,7 +4459,8 @@ namespace xbuffer {
     protected:
         // clone(): a new owner with src's maximum, policy, pool and kind of
         // storage (movable slot, VM or pinned slot; Auto picks one, since
-        // the maximum fits a slot).
+        // the maximum fits a slot). finish_clone then drops the pin a VM
+        // reservation was asked with when src has none.
         MaximumCapacity clone_capacity() const noexcept {
             // Relocating and Fitted place their storage themselves (a VM
             // range past a slot's size is theirs, not a pinned request).
@@ -4616,6 +4470,10 @@ namespace xbuffer {
                                  : buffer_.is_slot() ? XStorage::Auto
                                                      : XStorage::Pinned;
             return MaximumCapacity{buffer_.maximum_capacity(), packed_.growth_policy, buffer_.pool(), storage};
+        }
+        void finish_clone(const XBufferCore& src) {
+            copy_clone_state(src);
+            if (!src.buffer_.pinned()) buffer_.unpin();
         }
 
         // Empty arena: header only, no root, no free block. Zero tail invariant: every

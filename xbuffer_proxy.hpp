@@ -1140,12 +1140,12 @@ public:
 // ---- XString -----------------------------------------------------------------
 namespace proxy_detail {
     // A live, unhooked head needs a first block (8-aligned, at most
-    // small_block_max). Match block_growth_bytes: only Stable gives
-    // credit for holes. Otherwise a tight tail must go through the same
-    // growth/relayout preflight as a transactional or tracked writer.
+    // small_block_max). Without room for it at the tail nothing is taken from
+    // a free block either: the write goes through the same growth/relayout
+    // preflight as a transactional or tracked one (block_growth_bytes), so
+    // both leave the same image.
     XBUFFER_DETAIL_NOINLINE inline void* first_block_slow(XBufferCore& owner, std::uint32_t bytes) noexcept {
-        if (owner.growth_policy() != XGrowPolicy::Stable && !owner.has_room(bytes)) return nullptr;
-        return owner.try_allocate_small(bytes);
+        return owner.has_room(bytes) ? owner.try_allocate_small(bytes) : nullptr;
     }
     XBUFFER_DETAIL_INLINE void* first_block(const Anchor& a, std::uint32_t bytes) noexcept {
         if (a.ctl->sticky != XErrc::ok) return nullptr;
@@ -1280,8 +1280,7 @@ private:
         return n <= (s.is_inline() || s.data_delta == 0 ? std::size_t(XString::inline_max)
                                                          : std::size_t(s.capacity()));
     }
-    // Ordinary growth to n characters. Stable may spend more only if
-    // already committed, or less when a single extent is tight.
+    // The capacity append() grows to for n characters.
     static XBUFFER_DETAIL_INLINE std::size_t append_capacity(const T& s, std::size_t n) noexcept {
         return (std::max)(n, 2u * std::size_t(s.capacity()));
     }
@@ -1439,8 +1438,7 @@ private:
         }
         const std::size_t total = std::size_t(now->size()) + value.size();
         auto& owner = *a.ctl->core;
-        const auto target = fixed_detail::append_target(owner, *now, total, append_capacity(*now, total));
-        const auto bytes = fixed_detail::growth_bytes(owner, *now, target);
+        const auto bytes = fixed_detail::growth_bytes(owner, *now, append_capacity(*now, total));
         if (a.room(bytes)) {
             now->append(value);
             return {a.version, true};
