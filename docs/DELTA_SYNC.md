@@ -507,6 +507,11 @@ about 260 bytes per tick in 39 blocks, against 5946 bytes for `save_compact`
 and 7090 bytes for `save_verified` of the same view; the key delta is 3210
 bytes.
 
+`relayout()` on the sender (Character fixture, GCC 16): 0.5 us for 8 KB of used
+bytes, 9.7 us for 129 KB. Under steady churn with relayouts as advised, the
+instructions per tick of a delta compare fall by 13-26%, those of a `touches`
+delta by up to 35%, and the used bytes of the sender and its replicas by 28-42%.
+
 ## 7. Not in format 2.0
 
 - Moved data is not detected (an erase from the middle sends the shifted

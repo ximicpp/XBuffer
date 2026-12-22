@@ -29,7 +29,7 @@ When the messages go to receivers that must not see each other's data, build the
 `XBUFFER_SCRUB_RESET=1` or send with `save_compact_into`: `reset()` does not zero the previous message
 (Semantics, below).
 
-The receiver's link decides the check (`XReceiver`, USER_GUIDE section 8); `rx.reload<XCheck::full>(in,
+The receiver's link decides the check (`XReceiver`, USER_GUIDE section 4); `rx.reload<XCheck::full>(in,
 wire)` asks for the full check on any link.
 
 ## Writing a compact wire into a packet (experimental)
@@ -84,7 +84,7 @@ an assignment descriptor or a source, leaves the whole string as it was (`invali
 `invalid_state`). Any other failure cuts the string to `offset`, so no partial wire follows the kept
 bytes. A queue with room for the wire takes it without an allocation; when it must grow, it keeps
 an eighth of the wire as headroom, so the next wire of about this size fits. A transport header may
-have any length. On receive, `view` needs the wire on an 8-byte boundary (USER_GUIDE section 8); a
+have any length. On receive, `view` needs the wire on an 8-byte boundary (USER_GUIDE section 4); a
 verified load takes an unaligned byte range.
 
 The composing `save_compact_into(std::string&, options, xassign(...)...)` has the same

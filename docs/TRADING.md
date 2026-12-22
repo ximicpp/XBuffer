@@ -158,9 +158,11 @@ make the pages resident:
 4. During the session, insert with `try_insert`, which never grows and returns false when the
    index is full (handle it as an exhausted reservation, as `examples/trading` does). `insert`
    doubles the table past 7/8 load, which is a stall of milliseconds on a large table.
+5. For a takeover, create a standby buffer with the same size and limit and prefault it too
+   (section 10).
 
 What prefaulting saves depends on what a fault costs: about 2 microseconds on a cloud VM, much less
-on an Apple M4 (USER_GUIDE section 9, "Prefault before a latency-critical period"). The longest
+on an Apple M4 ([bench/hft](../bench/hft/README.md), `--l6`). The longest
 stall left is a pool that outgrows its reservation; only a larger reservation removes it.
 
 ## 5. The hot path: fixed-size messages
@@ -261,7 +263,7 @@ if (!rx.reload(joiner, snapshot)) ask_again();         // into a buffer allocate
 - **Snapshots of trading state use `save_compact_into`.** It writes the live objects only. The
   default emission of `save_verified_into` decides by the buffer's free blocks and does not count
   the spare capacity of nested containers, so it can send the whole image (20.9 MB against
-  13.5 MB for the nested order books of the bench; USER_GUIDE section 4).
+  13.5 MB for the nested order books of the bench).
 - **A joiner that changes the state** (a new replica) reserves the day's sizes again after the
   reload and prefaults the buffer, as the example's `Replica::join` does: the snapshot holds the
   live objects only, so its pools and level arrays would otherwise grow during the session.

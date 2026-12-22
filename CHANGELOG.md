@@ -208,6 +208,10 @@ of this file and in the pull requests.
   2.2.0 have the wrong sentence): a program that sends one `reset()` buffer to different clients turns on
   `XBUFFER_SCRUB_RESET=1` or sends with `save_compact`. DEPLOYMENT 4.1 now gives one recommendation for
   what a program that sends to clients switches on. ALPHA_COMPATIBILITY keeps its version and toolchain part.
+- Documentation, shorter: USER_GUIDE has about 3,600 fewer words and a new table, "Choose by what you want
+  to do" (section 1.1). Its section numbers and rules are as before. How to receive with `XReceiver` moved
+  from section 8 to section 4; when buffers move, the free slots a process keeps and the limits on a trusted
+  link moved from section 3.4 to DEPLOYMENT section 5.1.
 
 ## 2.2.0: send and receive without the extra copy, fixed-size messages
 
