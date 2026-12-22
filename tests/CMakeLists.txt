@@ -231,6 +231,7 @@ set(REFLECTION_TESTS
     test_shift_relocate
     test_append_grow
     test_staged_insert
+    test_element_order
     test_assign_sorted
     test_first_block
     test_subtree_copy
@@ -315,6 +316,8 @@ set(REFLECTION_TESTS
 foreach(test_name ${REFLECTION_TESTS})
     add_xbuffer_test(${test_name} reflection)
 endforeach()
+# A file that includes only xbuffer_buffer.hpp compiles.
+target_sources(test_element_order PRIVATE header_buffer_alone.cpp)
 
 # Delta sync and the publisher on a big-endian host (XBUFFER_PORTABLE=1): the
 # entries that are not templates refuse there (every host builds this one),
@@ -677,6 +680,7 @@ set(NO_EXCEPTIONS_TESTS
     test_save_compact
     test_schema_pin
     test_shift_relocate
+    test_element_order
     test_stability_contract
     test_string_append
     test_type_safety
