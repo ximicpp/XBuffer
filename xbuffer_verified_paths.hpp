@@ -974,13 +974,13 @@ namespace detail {
         std::size_t dir_at;
         if (!w.take(dir_bytes + full * (extents - 1u) + last_padded, dir_at)) return;
         const std::size_t first = dir_at + dir_bytes;
-        // Directory: count, self-relative entries, zeros.
+        // Directory: count, entries relative to it, zeros.
         char* const dir = w.base + dir_at;
         std::memset(dir, 0, dir_bytes);
         const auto count_word = static_cast<std::int32_t>(extents);
         std::memcpy(dir, &count_word, 4);
         for (std::uint32_t k = 0; k < extents; ++k) {
-            const auto entry = static_cast<std::int32_t>(first + full * k - (dir_at + 4u * (1u + k)));
+            const auto entry = static_cast<std::int32_t>(first + full * k - dir_at);
             std::memcpy(dir + 4u * (1u + k), &entry, 4);
         }
         // Extents: the source's runs in order (both start a run every E).

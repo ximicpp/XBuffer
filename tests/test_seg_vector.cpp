@@ -5,7 +5,9 @@
 // into an earlier extent and append again, clear and append, reserve then
 // append across extents, erase across extents, shrink_to_fit back to direct
 // mode, a compact image with a short tail (append, and pop below it), element
-// addresses kept in indexed mode, verified and compact round trips with
+// addresses kept in indexed mode (promotion takes a direct block of capacity
+// E over as extent 0; after reserve(E or more) no append moves an element),
+// verified and compact round trips with
 // stable bytes, clone and relayout, and the head invariants I1 to I8 checked
 // directly and by the wire validator (corrupted heads and directories are
 // refused). Element types: uint32, a 24-byte record, records with an XString
@@ -27,6 +29,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace xo = xbuffer;
@@ -397,6 +400,57 @@ void stability_and_reserve() {
         if (d[i] != i) { need(false, "reserve promote content " + std::to_string(i)); break; }
 }
 
+// Two address rules of the phase 1 design, by the element's offset in the
+// buffer (the buffer itself may move while it grows). (i) A direct block
+// whose capacity is exactly E becomes extent 0 as it is: no element is
+// copied. (ii) After reserve(n), n >= E, on an empty container, appends to
+// any size never move an element.
+template <class V>
+void address_rules(const std::string& name) {
+    using Root = segt::RootU32;
+    constexpr std::uint32_t E = V::extent_elements;
+    auto pick = [](Root& root) -> V& {
+        if constexpr (std::is_same_v<V, decltype(Root::v)>) return root.v;
+        else return root.big;
+    };
+    auto offset = [](const xo::XUntypedBuffer& b, const V& v, std::uint32_t i) {
+        return reinterpret_cast<const char*>(&v[i]) - static_cast<const char*>(b.get_address());
+    };
+    for (const bool reserved : {false, true}) {
+        const std::string where = name + (reserved ? ": reserve(E) then promote" : ": grown to E then promote");
+        xo::XUntypedBuffer buf = xo::XUntypedBuffer::create<Root>(1024, cap());
+        // References are taken again after each step that may move the buffer.
+        if (reserved) pick(buf.root<Root>()).reserve(E);
+        for (std::uint32_t i = 0; i < E; ++i) pick(buf.root<Root>()).push_back(i);
+        need(!pick(buf.root<Root>()).is_indexed() && pick(buf.root<Root>()).capacity() == E, where + ": not a full direct block");
+        const auto first = offset(buf, pick(buf.root<Root>()), 0);
+        const auto last = offset(buf, pick(buf.root<Root>()), E - 1);
+        pick(buf.root<Root>()).push_back(E);
+        const V& v = pick(buf.root<Root>());
+        need(v.is_indexed() && v.extent_count() == 2, where + ": not promoted");
+        need(offset(buf, v, 0) == first && offset(buf, v, E - 1) == last, where + ": extent 0 is not the direct block");
+        for (std::uint32_t i = 0; i <= E; ++i)
+            if (v[i] != i) { need(false, where + ": content " + std::to_string(i)); break; }
+    }
+    for (const std::uint32_t n : {E, E + 1, 3 * E, 3 * E + 5}) {
+        const std::string where = name + ": reserve(" + std::to_string(n) + ")";
+        xo::XUntypedBuffer buf = xo::XUntypedBuffer::create<Root>(1024, cap());
+        pick(buf.root<Root>()).reserve(n);
+        std::vector<std::ptrdiff_t> at;
+        for (std::uint32_t i = 0; i < 20 * E; ++i) {
+            pick(buf.root<Root>()).push_back(i);
+            const V& v = pick(buf.root<Root>());
+            at.push_back(offset(buf, v, i));
+            if (offset(buf, v, 0) != at[0]) { need(false, where + ": element 0 moved at size " + std::to_string(i + 1)); break; }
+        }
+        const V& v = pick(buf.root<Root>());
+        for (std::uint32_t i = 0; i < v.size(); ++i)
+            if (offset(buf, v, i) != at[i] || v[i] != i) { need(false, where + ": element moved: " + std::to_string(i)); break; }
+        std::string why;
+        need(invariants(v, why), where + ": invariants " + why);
+    }
+}
+
 // A compact image whose last extent is short: append past it (completed),
 // and pop below it (released, the directory shrinks with it).
 void short_tail() {
@@ -659,6 +713,8 @@ void run_all() {
     sizes_and_shrinks<Vec>();
     sizes_and_shrinks<Seg>();
     stability_and_reserve();
+    address_rules<decltype(segt::RootU32::v)>("X=256");
+    address_rules<decltype(segt::RootU32::big)>("X=4096");
     short_tail();
     validation_negatives();
     proxy_delta_bytes();

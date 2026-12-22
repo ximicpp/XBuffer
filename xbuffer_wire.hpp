@@ -1165,7 +1165,7 @@ namespace xbuffer {
             for (std::uint32_t k = 0; k < n; ++k) {
                 const std::uint32_t held = (k + 1u == n && tail_short) ? cap - (k << V::extent_shift) : E;
                 const char* ext = nullptr;
-                XBUFFER_VTRY(validate_seg_block(dir + 1 + k, dir[1 + k], std::size_t(held) * sizeof(T), ctx, ext));
+                XBUFFER_VTRY(validate_seg_block(dir, dir[1 + k], std::size_t(held) * sizeof(T), ctx, ext));
                 if (k == tail) tail_extent = ext;
                 if constexpr (wire_value_needs_validation_v<T>) {
                     // Elements after every block of this head is registered:
@@ -1184,7 +1184,7 @@ namespace xbuffer {
                 std::uint32_t rest = size;
                 for (std::uint32_t k = 0; rest != 0; ++k) {
                     const char* ext = k < 64u ? extents[k]
-                        : reinterpret_cast<const char*>(dir + 1 + k) + dir[1 + k];
+                        : reinterpret_cast<const char*>(dir) + dir[1 + k];
                     const T* items = reinterpret_cast<const T*>(ext);
                     const std::uint32_t run = rest < E ? rest : E;
                     for (std::uint32_t i = 0; i < run; ++i) XBUFFER_VTRY(validate_wire_element(items[i], ctx));

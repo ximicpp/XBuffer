@@ -12916,8 +12916,8 @@ namespace xbuffer::schema {
 //               in the tail extent (32-bit wraparound). Equals dir_delta in
 //               direct mode.
 // The directory: word 0 is n, the number of extents (at least 2); word
-// k + 1 is extent k, a nonzero 32-bit offset relative to that word; the
-// rest are zero. Its block has W = max(8, bit_ceil(n + 1)) words. The tail
+// k + 1 is extent k, a nonzero 32-bit offset relative to the directory's
+// first byte; the rest are zero. Its block has W = max(8, bit_ceil(n + 1)) words. The tail
 // is extent (capacity_ - 1) >> K and holds index size_ (or size_ is its
 // end); extents after it are retained, empty and full sized. Only a tail
 // that is the last extent may be short (a compact image); a short tail is
@@ -13081,10 +13081,11 @@ namespace xbuffer {
                 f(std::span<T>(block(), n));
                 return;
             }
-            const std::int32_t* entry = directory() + 1;
+            const std::int32_t* const dir = directory();
+            const std::int32_t* entry = dir + 1;
             for (size_type left = n;; ++entry) {
                 const size_type run = left < extent_elements ? left : extent_elements;
-                f(std::span<T>(entry_target<T>(entry), run));
+                f(std::span<T>(entry_target<T>(dir, entry), run));
                 left -= run;
                 if (left == 0) return;
             }
@@ -13281,7 +13282,7 @@ namespace xbuffer {
         }
         const T* block() const noexcept { return const_cast<XSegVector*>(this)->block(); }
         static size_type count_of(const std::int32_t* dir) noexcept { return static_cast<size_type>(dir[0]); }
-        static T* extent_of(const std::int32_t* dir, size_type k) noexcept { return entry_target<T>(dir + 1 + k); }
+        static T* extent_of(const std::int32_t* dir, size_type k) noexcept { return entry_target<T>(dir, dir + 1 + k); }
         // Index of the tail extent (indexed mode).
         size_type tail_index() const noexcept { return (static_cast<size_type>(capacity_) - 1u) >> extent_shift; }
         // The tail is a short last extent (indexed mode).
@@ -13387,10 +13388,12 @@ namespace xbuffer {
             if (dir_delta != 0) [[unlikely]] release_live();
         }
 
+        // A directory entry is relative to the directory (its word 0), so an
+        // entry moves within the directory as it is.
         template <typename Target>
-        static Target* entry_target(const std::int32_t* entry) noexcept {
+        static Target* entry_target(const std::int32_t* dir, const std::int32_t* entry) noexcept {
             return std::launder(reinterpret_cast<Target*>(
-                const_cast<char*>(reinterpret_cast<const char*>(entry)) + *entry));
+                const_cast<char*>(reinterpret_cast<const char*>(dir)) + *entry));
         }
 
         // Element i, either mode (i below capacity()).
@@ -13403,7 +13406,7 @@ namespace xbuffer {
             // address, which the access needs anyway).
             if (reinterpret_cast<std::uintptr_t>(p) & 1u) {
                 const auto* const entry = reinterpret_cast<const std::int32_t*>(p + 3) + (i >> extent_shift);
-                p = const_cast<char*>(reinterpret_cast<const char*>(entry)) + *entry;
+                p += *entry - 1;
                 i &= extent_elements - 1u;
             }
             return std::launder(reinterpret_cast<T*>(p)) + i;
@@ -13414,6 +13417,37 @@ namespace xbuffer {
             const auto offset = static_cast<std::int32_t>(
                 static_cast<std::uint32_t>(tail_delta) + i * static_cast<std::uint32_t>(sizeof(T)));
             return std::launder(reinterpret_cast<T*>(reinterpret_cast<char*>(this) + offset));
+        }
+
+        // Indexed, the tail full: the next extent becomes the tail, a
+        // retained one or a new one listed in a spare directory word (the
+        // allocator's inline path: allocate_block's placement). No element
+        // or block moves. False: not that case, or no room in the committed
+        // payload; nothing changed and grow_one decides.
+        XBUFFER_DETAIL_INLINE bool try_next_extent(XBufferCore& owner) noexcept {
+            if (!is_indexed() || tail_short()) return false;
+            char* const dir_at = reinterpret_cast<char*>(this) + dir_delta - 1;
+            auto* const dir = reinterpret_cast<std::int32_t*>(dir_at);
+            const size_type cap = capacity_, k = cap >> extent_shift, n = count_of(dir);
+            const char* ext;
+            if (k < n) {
+                ext = dir_at + dir[1 + k];
+            } else {
+                constexpr std::uint32_t bytes = (extent_bytes + 7u) & ~7u;
+                // Full directory: seg_dir_words(n + 1) is the next size.
+                if (bytes > XBufferCore::small_block_max || (n >= 7u && (n & (n + 1u)) == 0)) return false;
+                void* const raw = owner.try_allocate_small(bytes);
+                if (!raw) return false;
+                (void)detail::begin_dynamic_array<T>(raw, extent_elements);
+                ext = static_cast<const char*>(raw);
+                set_entry(dir, n, ext);
+                dir[0] = static_cast<std::int32_t>(n + 1u);
+            }
+            const auto from_head = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(ext) -
+                                                              reinterpret_cast<std::uintptr_t>(this));
+            tail_delta = static_cast<std::int32_t>(from_head - cap * static_cast<std::uint32_t>(sizeof(T)));
+            capacity_ = cap + extent_elements;
+            return true;
         }
 
     private:
@@ -13503,7 +13537,7 @@ namespace xbuffer {
             dir_delta = delta | 1;
         }
         static void set_entry(std::int32_t* dir, size_type k, const void* ext) noexcept {
-            fixed_detail::set_rel32_in_payload(dir[1 + k], dir + 1 + k, ext);
+            fixed_detail::set_rel32_in_payload(dir[1 + k], dir, ext);
         }
         // dir now lists `to` extents (fewer than `from`); a directory that
         // needs fewer words returns its upper words to the free table.
@@ -13612,18 +13646,13 @@ namespace xbuffer {
                 else promote(2u);
                 return;
             }
+            if (try_next_extent(XBufferCore::owner_from_arena(bound_binding().segment))) return;
             std::int32_t* const dir = directory();
-            const size_type tail = tail_index();
             if (tail_short()) {
-                complete_tail(dir, tail);
+                complete_tail(dir, tail_index());
                 return;
             }
             const size_type n = count_of(dir);
-            if (tail + 1u < n) {
-                // A retained extent follows: only the tail moves.
-                set_tail(dir, tail + 1u, (tail + 2u) << extent_shift);
-                return;
-            }
             std::int32_t* const fresh = add_extents(dir, n, n + 1u);
             set_tail(fresh, n, (n + 1u) << extent_shift);
         }
@@ -13703,7 +13732,7 @@ namespace xbuffer {
             }
             target[0] = static_cast<std::int32_t>(to);
             if (!larger) return dir;
-            // Entries are relative to themselves: recompute the old ones.
+            // Entries are relative to their directory: recompute the old ones.
             for (size_type k = 0; k < from; ++k) set_entry(target, k, extent_of(dir, k));
             // The tail's offset is relative to the head, not the directory.
             publish_directory(target);
@@ -13845,7 +13874,7 @@ namespace xbuffer {
             template <bool C = Const>
                 requires C
             seg_iterator(const seg_iterator<V, false>& other) noexcept
-                : p_(other.p_), run_end_(other.run_end_), next_(other.next_), left_(other.left_),
+                : p_(other.p_), run_end_(other.run_end_), next_(other.next_), dir_(other.dir_), left_(other.left_),
                   run_first_(other.run_first_), run_index_(other.run_index_) {}
 
             reference operator*() const noexcept { return *p_; }
@@ -13881,9 +13910,10 @@ namespace xbuffer {
                     return;
                 }
                 const size_type k = i >> V::extent_shift;
-                const std::int32_t* const entry = v->directory() + 1 + k;
+                dir_ = v->directory();
+                const std::int32_t* const entry = dir_ + 1 + k;
                 run_index_ = k << V::extent_shift;
-                run_first_ = V::template entry_target<T>(entry);
+                run_first_ = V::template entry_target<T>(dir_, entry);
                 const size_type rest = n - run_index_;
                 const size_type run = rest < V::extent_elements ? rest : V::extent_elements;
                 p_ = run_first_ + (i - run_index_);
@@ -13898,7 +13928,7 @@ namespace xbuffer {
                     return;
                 }
                 run_index_ += static_cast<size_type>(run_end_ - run_first_);
-                run_first_ = V::template entry_target<T>(next_);
+                run_first_ = V::template entry_target<T>(dir_, next_);
                 ++next_;
                 const size_type run = left_ < V::extent_elements ? left_ : V::extent_elements;
                 left_ -= run;
@@ -13909,6 +13939,7 @@ namespace xbuffer {
             T* p_ = nullptr;
             T* run_end_ = nullptr;
             const std::int32_t* next_ = nullptr;
+            const std::int32_t* dir_ = nullptr;
             size_type left_ = 0;
             T* run_first_ = nullptr;
             size_type run_index_ = 0;
@@ -15107,7 +15138,7 @@ namespace xbuffer {
             for (std::uint32_t k = 0; k < n; ++k) {
                 const std::uint32_t held = (k + 1u == n && tail_short) ? cap - (k << V::extent_shift) : E;
                 const char* ext = nullptr;
-                XBUFFER_VTRY(validate_seg_block(dir + 1 + k, dir[1 + k], std::size_t(held) * sizeof(T), ctx, ext));
+                XBUFFER_VTRY(validate_seg_block(dir, dir[1 + k], std::size_t(held) * sizeof(T), ctx, ext));
                 if (k == tail) tail_extent = ext;
                 if constexpr (wire_value_needs_validation_v<T>) {
                     // Elements after every block of this head is registered:
@@ -15126,7 +15157,7 @@ namespace xbuffer {
                 std::uint32_t rest = size;
                 for (std::uint32_t k = 0; rest != 0; ++k) {
                     const char* ext = k < 64u ? extents[k]
-                        : reinterpret_cast<const char*>(dir + 1 + k) + dir[1 + k];
+                        : reinterpret_cast<const char*>(dir) + dir[1 + k];
                     const T* items = reinterpret_cast<const T*>(ext);
                     const std::uint32_t run = rest < E ? rest : E;
                     for (std::uint32_t i = 0; i < run; ++i) XBUFFER_VTRY(validate_wire_element(items[i], ctx));
@@ -19932,10 +19963,23 @@ public:
             return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
         if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
         const auto i = csize_;
-        if (i >= v->capacity_) [[unlikely]]
-            return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
+        if (i >= v->capacity_) [[unlikely]] {
+            if (!v->is_indexed() || !push_next_extent(v, Base::a.ctl, value))
+                return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
+            csize_ = i + 1;
+            return true;
+        }
         *v->tail_slot(i) = value;
         v->size_ = csize_ = i + 1;
+        return true;
+    }
+    // A full tail whose next extent is at hand (once per extent): nothing
+    // moves, so the cached head stays. False: push_other decides.
+    static XBUFFER_DETAIL_NOINLINE bool push_next_extent(T* v, detail::XCtl* ctl, E value) noexcept requires plain {
+        if (ctl->sticky != XErrc::ok || !v->try_next_extent(*ctl->core)) return false;
+        const auto i = v->size_;
+        *v->tail_slot(i) = value;
+        v->size_ = i + 1;
         return true;
     }
     struct Pushed {
@@ -20204,7 +20248,9 @@ private:
         const bool full = v->size_ >= v->capacity_;
         hook.save(a, v, v->size_, std::size_t(v->size_) + 1u, full);
         bool ok = true;
-        if (!full) {
+        // Full: the next extent first, as push_back without hooks takes it
+        // (the same image either way).
+        if (!full || (a.ctl->sticky == XErrc::ok && v->try_next_extent(*a.ctl->core))) {
             *v->tail_slot(v->size_) = value;
             v->size_ = v->size_ + 1u;
         } else {
@@ -24488,13 +24534,13 @@ namespace detail {
         std::size_t dir_at;
         if (!w.take(dir_bytes + full * (extents - 1u) + last_padded, dir_at)) return;
         const std::size_t first = dir_at + dir_bytes;
-        // Directory: count, self-relative entries, zeros.
+        // Directory: count, entries relative to it, zeros.
         char* const dir = w.base + dir_at;
         std::memset(dir, 0, dir_bytes);
         const auto count_word = static_cast<std::int32_t>(extents);
         std::memcpy(dir, &count_word, 4);
         for (std::uint32_t k = 0; k < extents; ++k) {
-            const auto entry = static_cast<std::int32_t>(first + full * k - (dir_at + 4u * (1u + k)));
+            const auto entry = static_cast<std::int32_t>(first + full * k - dir_at);
             std::memcpy(dir + 4u * (1u + k), &entry, 4);
         }
         // Extents: the source's runs in order (both start a run every E).
@@ -34388,7 +34434,7 @@ namespace detail {
         for (std::uint32_t k = 0, left = size; left != 0; ++k) {
             const std::uint32_t run = left < V::extent_elements ? left : V::extent_elements;
             const char* ext;
-            if (!walk.block<8>(dir[1 + k], std::uint64_t(run) * sizeof(E), ext)) [[unlikely]] return false;
+            if (!walk.block_at<8>(dir, dir[1 + k], std::uint64_t(run) * sizeof(E), ext)) [[unlikely]] return false;
             if (!elements(ext, run)) [[unlikely]] return false;
             left -= run;
         }

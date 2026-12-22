@@ -2339,10 +2339,23 @@ public:
             return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
         if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
         const auto i = csize_;
-        if (i >= v->capacity_) [[unlikely]]
-            return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
+        if (i >= v->capacity_) [[unlikely]] {
+            if (!v->is_indexed() || !push_next_extent(v, Base::a.ctl, value))
+                return take(push_other_of(Base::a.copy(), Base::path.copy(), head_, value));
+            csize_ = i + 1;
+            return true;
+        }
         *v->tail_slot(i) = value;
         v->size_ = csize_ = i + 1;
+        return true;
+    }
+    // A full tail whose next extent is at hand (once per extent): nothing
+    // moves, so the cached head stays. False: push_other decides.
+    static XBUFFER_DETAIL_NOINLINE bool push_next_extent(T* v, detail::XCtl* ctl, E value) noexcept requires plain {
+        if (ctl->sticky != XErrc::ok || !v->try_next_extent(*ctl->core)) return false;
+        const auto i = v->size_;
+        *v->tail_slot(i) = value;
+        v->size_ = i + 1;
         return true;
     }
     struct Pushed {
@@ -2611,7 +2624,9 @@ private:
         const bool full = v->size_ >= v->capacity_;
         hook.save(a, v, v->size_, std::size_t(v->size_) + 1u, full);
         bool ok = true;
-        if (!full) {
+        // Full: the next extent first, as push_back without hooks takes it
+        // (the same image either way).
+        if (!full || (a.ctl->sticky == XErrc::ok && v->try_next_extent(*a.ctl->core))) {
             *v->tail_slot(v->size_) = value;
             v->size_ = v->size_ + 1u;
         } else {

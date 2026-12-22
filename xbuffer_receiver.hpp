@@ -248,7 +248,7 @@ namespace detail {
         for (std::uint32_t k = 0, left = size; left != 0; ++k) {
             const std::uint32_t run = left < V::extent_elements ? left : V::extent_elements;
             const char* ext;
-            if (!walk.block<8>(dir[1 + k], std::uint64_t(run) * sizeof(E), ext)) [[unlikely]] return false;
+            if (!walk.block_at<8>(dir, dir[1 + k], std::uint64_t(run) * sizeof(E), ext)) [[unlikely]] return false;
             if (!elements(ext, run)) [[unlikely]] return false;
             left -= run;
         }
