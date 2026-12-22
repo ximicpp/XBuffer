@@ -27505,7 +27505,8 @@ namespace xbuffer {
 #endif
         }
 
-        inline std::uint64_t new_delta_stream() noexcept {
+        // Once per stream: out of line, so its frame stays out of the per-message paths.
+        XBUFFER_DETAIL_COLD inline std::uint64_t new_delta_stream() noexcept {
             static std::atomic<std::uint64_t> counter{0};
             std::uint64_t x = counter.fetch_add(1, std::memory_order_relaxed) * 0x9E3779B97F4A7C15ull;
             x ^= clock_noise();
