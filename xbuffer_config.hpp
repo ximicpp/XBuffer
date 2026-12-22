@@ -371,9 +371,9 @@
 #endif
 
 // ---- Per-thread caches -----------------------------------------------------
-// The slab's free lists and the owner cache each keep a trivial thread_local
-// flag their cache clears on thread exit, so late destructors take the global
-// path. GCC on MinGW and Cygwin emulates TLS: blocks can be freed before
+// Free slots, free control blocks and idle windows each have a trivial
+// thread_local flag that their cache clears on thread exit, so late destructors
+// take the global path. GCC on MinGW and Cygwin emulates TLS: blocks can be freed before
 // thread_local destructors run and a late access gets a fresh block, so
 // neither is reliable and those targets use only the global structures. Clang
 // on MinGW has native TLS and keeps them.
