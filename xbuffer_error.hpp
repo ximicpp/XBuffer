@@ -616,16 +616,23 @@ inline bool record_failure(XErrc code, std::string message) {
     fatal(pending_error().code, pending_error().message.c_str());
 }
 
+// A failure that is returned: `code` and the text, without the text when
+// there is no memory for it.
+XBUFFER_DETAIL_COLD inline XError failure(XErrc code, const char* text, const char* more = "") {
+    XError out{code, {}};
+#if XBUFFER_NO_EXCEPTIONS
+    out.message.append(text).append(more);
+#else
+    try { out.message.append(text).append(more); } catch (const std::bad_alloc&) {}
+#endif
+    return out;
+}
+
 #if !XBUFFER_NO_EXCEPTIONS
 // Inside a catch block: the error a try_* entry reports for the exception
 // in flight. Exceptions that are not std::exception propagate.
 XBUFFER_DETAIL_COLD inline XError current_exception_error() {
-    // No memory for the text: the code alone.
-    const auto error = [](XErrc code, const char* text) {
-        XError out{code, {}};
-        try { out.message = text; } catch (const std::bad_alloc&) {}
-        return out;
-    };
+    const auto error = [](XErrc code, const char* text) { return failure(code, text); };
     try {
         throw;
     } catch (const XException& e) {

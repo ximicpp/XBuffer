@@ -141,6 +141,9 @@ of this file and in the pull requests.
     destroy: four threads about 1,500 to 100 ns per buffer, one thread 783 to 649 instructions. The
     pool no longer allocates under that lock, so an allocation handler may use buffers itself (it could
     hang). `test_control_blocks`.
+  - Fix: a delta applied with the full check ended the program when one of two small allocations
+    failed (2.2.0 too); the whole payload is checked instead. `transact()` ends and rolls back also
+    when there is no memory for the text of its failure: the status then has the code alone.
   - Trusted receivers (`from_server`, `server_peer` with `admit`) raise a destination's maximum that
     the sender outgrew, up to the format limit, instead of refusing; full check and `from_client`
     still refuse. `XReceiver::prepare()` and `commit()` do the same; `prepare` takes the check as a
