@@ -718,7 +718,7 @@ void proxies() {
         m.recs[0].name = "written through a proxy while the buffer is split";
         log.push_back(3);
         m.log.push_back(3);
-        inside = b.root().log();
+        inside.rebind(b.root().log());
         inside.push_back(4);
         m.log.push_back(4);
         check(model_of(d) == m, "proxy writes in a split scope");

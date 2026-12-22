@@ -243,6 +243,7 @@ private:
         if (k < 87) return op_scalars();
         if (k < 92) return op_batch();
         if (k < 94) return whole_ok_ ? op_whole_buffer() : op_scalars();
+        if (k < 99) return op_objects();
         return op_ints_grow();
     }
 
@@ -388,6 +389,41 @@ private:
                 if (n) (void)players.push_back(players[pick(n)]);
                 break;
             }
+        }
+    }
+
+    // Whole objects copied between proxies or from std containers, and
+    // XVector's own operations.
+    void op_objects() {
+        g_op = "objects";
+        auto root = (*b_).root();
+        auto players = root.players();
+        const std::uint32_t n = players.size(), i = pick(n), j = pick(n);
+        if (!n) return op_player_add();
+        std::vector<std::string> texts(pick(6));
+        for (auto& t : texts) t = text(rng_);
+        switch (pick(16)) {
+            case 0:
+            case 1: players[i] = players[j]; break;
+            case 2: players[i].items() = root.ints(); break;
+            case 3: root.ints() = players[i].items(); break;
+            case 4: players[i].tag() = players[j].tag(); break;
+            case 5: players[i].last() = root.ev(); break;
+            case 6: (void)players.sort({}, &Player::id); break;
+            case 7: (void)players.swap(i, j); break;
+            case 8: (void)(chance(50) ? players.reverse() : players.rotate(i)); break;
+            case 9: (void)players.erase(std::min(i, j), std::max(i, j)); break;
+            case 10: root.notes() = texts; break;
+            case 11: (void)root.notes().append_range(texts); break;
+            case 12: (void)root.notes().insert(pick(root.notes().size() + 1), std::string_view(text(rng_))); break;
+            case 13: root.words() = texts; break;
+            case 14: {
+                std::vector<std::pair<std::int32_t, std::string>> names;
+                for (auto& t : texts) names.emplace_back(std::int32_t(pick(100)), t);
+                root.names() = names;
+                break;
+            }
+            default: (void)root.names().stable_erase_if([](const auto& e) { return e.first % 3 == 0; }); break;
         }
     }
 

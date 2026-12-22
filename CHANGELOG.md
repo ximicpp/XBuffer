@@ -87,11 +87,25 @@ of this file and in the pull requests.
     `XVector::insert(pos, first, last)`, `append_range`, `erase(first, last)`, `at`; on `XSet` and `XMap`
     also `insert({…})`, `count`, `lower_bound`, `erase(pos)`; `XMap::at`; `erase_if(container, pred)`.
     `XOptional` gains `value()`, `= std::nullopt`, `==` with a value or `std::nullopt`, and `value_or` for
-    strings; `XString` converts to `std::string` and takes `+= char`. A buffer loads from any contiguous
-    range of single bytes, `std::vector<char>` and `std::vector<std::uint8_t>` included. USER_GUIDE
-    section 3, "Whole ranges, and the calls known from the standard containers". A call of a function
-    with overloads for both `std::string_view` and `const std::string&` becomes ambiguous for an
-    `XString`: pass `s.view()`.
+    strings; `XString` converts to `std::string`, takes `+= char` and has every order (`std::greater<>`).
+    A buffer loads from any contiguous range of single bytes, `std::vector<char>` and
+    `std::vector<std::uint8_t>` included. USER_GUIDE section 3, "Whole ranges, and the calls known from
+    the standard containers". A call of a function with overloads for both `std::string_view` and
+    `const std::string&` becomes ambiguous for an `XString`: pass `s.view()`.
+  - `=` between proxies writes data: `u.items()[0] = u.items()[1]` copies the record, with its strings and
+    containers, also between buffers (in 2.2.0 it does not compile, before that it had no effect).
+    `set(proxy)` is the same with a result, and `rebind(proxy)` makes a named proxy name another object.
+    `=` on a named record or container proxy still does the latter and is deprecated: write `rebind`, or
+    `set` to copy. USER_GUIDE section 3.5.
+  - Container proxies take ranges and braced lists (`=`, `assign`), give copies (`copy()`), erase by
+    predicate, and iterate over `XSet` and `XMap` (`for (auto [key, value] : p.stats())`; keys are
+    read-only). `XVector` proxies have `sort`, `swap`, `reverse`, `rotate`, `erase(first, last)`,
+    `append_range` and take strings in `push_back` and `insert`. Optional proxies have `->`, `*` and
+    `= std::nullopt`; string proxies convert to `std::string` and print; scalar proxies have `x++`.
+  - Fix: some proxy writes with nowhere to go were dropped without a trace. They now record an error:
+    `out_of_range` for `find(missing_key) = v` and for an alternative that an `XVariant` does not hold,
+    `no_root` for a default-constructed or moved-from buffer. A proxy of an alternative checks on each
+    access that it is still held; it used to write into the new alternative's bytes.
   - Fix: an `XMap` insertion with a key of a wider or differently signed number (`map[-1]` on
     `XMap<std::uint32_t, V>`, `map[0.1]` on `XMap<float, V>`) could store the converted key out of order
     or twice, and later lookups missed it. `find(0.1)` and the other lookups in containers with `float`
@@ -189,6 +203,11 @@ of this file and in the pull requests.
     one per kind of field to the number release 2.1.1 computes.
   - The library headers no longer include `<chrono>`, which in C++20 brings `<format>` (about a second
     per file). Code that used `std::chrono` through the library's headers adds `#include <chrono>`.
+- Documentation, corrected: BUFFER_REUSE said that no byte of earlier content reaches the next message of
+  a reused buffer. After `reset()` it can, in the default build (this behaviour is not new; 2.0.0 to
+  2.2.0 have the wrong sentence): a program that sends one `reset()` buffer to different clients turns on
+  `XBUFFER_SCRUB_RESET=1` or sends with `save_compact`. DEPLOYMENT 4.1 now gives one recommendation for
+  what a program that sends to clients switches on. ALPHA_COMPATIBILITY keeps its version and toolchain part.
 
 ## 2.2.0: send and receive without the extra copy, fixed-size messages
 

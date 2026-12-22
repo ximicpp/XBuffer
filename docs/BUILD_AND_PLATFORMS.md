@@ -306,7 +306,8 @@ targets of the C++20 build, Clang against the release's sysroot) but has not run
   the process for reuse; `trim_slot_storage()` discards their pages.
 - Container mutation can move or destroy elements. Borrowed spans and proxies do
   not own the buffer; a proxy of a destroyed buffer is stale. Use a
-  buffer from one thread at a time, reads included
+  buffer from one thread at a time, reads included; only reads through a const
+  buffer may run on several threads, while none changes it
   ([user guide section 3.6](USER_GUIDE.md#36-threads-one-thread-per-buffer)).
 - Library container mutations preserve logical contents on allocation failure;
   capacities and allocator bookkeeping need not roll back. User operation
@@ -316,11 +317,11 @@ targets of the C++20 build, Clang against the release's sysroot) but has not run
   coverage check rejects unreachable regions.
 - Bound wire size, per-buffer capacity and aggregate in-flight work before
   accepting untrusted input. Verified validation is not cryptographic
-  authentication; see the [compatibility contract](ALPHA_COMPATIBILITY.md).
+  authentication; see [DEPLOYMENT.md section 4](DEPLOYMENT.md#4-untrusted-input).
 
 All library headers installed by CMake (`xbuffer*.hpp`) are required for full
 consumers. Keep header versions, compile-time options and toolchain settings
 consistent across translation units.
-A release does not promise stable source API, ABI or arbitrary cross-toolchain
-wire compatibility; the core guarantees K0–K11 and the three receive check tiers
+Incompatible wire or source API changes come only in a new major version; ABI is
+never promised. The core guarantees K0–K11 and the three receive check tiers
 are in [user guide section 8](USER_GUIDE.md#8-core-guarantees-and-api-stability).

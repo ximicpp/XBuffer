@@ -1,8 +1,7 @@
 # XBuffer Deployment Guide (2.2.0)
 
 This guide is for engineers integrating XBuffer into servers and clients. It covers the
-prerequisites for releases, security and networking. API usage is in [USER_GUIDE.md](USER_GUIDE.md),
-and the input boundary in [ALPHA_COMPATIBILITY.md](ALPHA_COMPATIBILITY.md).
+prerequisites for releases, security and networking. API usage is in [USER_GUIDE.md](USER_GUIDE.md).
 
 ## 1. Scope
 
@@ -180,20 +179,30 @@ should not be sent. The threat model (`docs/V2_THREAT_MODEL.md`) measured the so
 **Since 2026-11-16 the default build does not zero the second and third kinds of bytes, and since
 2026-11-17 a reset does not zero either** (performance first, V2_THREAT_MODEL section 4.1). Data sent
 by `save_verified` and delta sync may contain elements already erased from
-containers, and content the buffer held before it was reset. When sending to receivers that should not see that
-content (typically clients), choose one:
+containers, and content the buffer held before it was reset.
 
-- Build the server with `-DXBUFFER_HARDENED=1` (CMake: `-DXBUFFER_HARDENED=ON`) to restore zeroing;
-- Or send on that path with `save_compact`: it writes no holes, and rewrites slack and string tails
-  as 0. It copies the implicit padding of records as it is, so this holds only for types without
-  implicit padding (P3 below).
+**A program that sends to receivers that should not see that content (typically clients) turns zeroing
+on**, in every unit of the program:
 
-| Source | Default build | `XBUFFER_HARDENED=1` build | What you need to do |
+- `XBUFFER_SCRUB_PADDING=1`, `XBUFFER_SCRUB_POPPED=1` and `XBUFFER_SCRUB_ERASED=1` always;
+- `XBUFFER_SCRUB_RESET=1` too, when one send buffer is `reset()` and used for different receivers in turn.
+
+In a pilot-scale measurement of one game world, the first three changed the bytes by less than 0.1% and
+the time of migration, full view and client increments by no more than the run-to-run noise. That noise
+was about 10%, so the measurement cannot show a smaller cost; V2_THREAT_MODEL section 4.1 has the
+instruction counts of each switch. `XBUFFER_HARDENED=1` (CMake: `-DXBUFFER_HARDENED=ON`) turns on all
+four, and also checks and restrictions that have nothing to do with stale data.
+
+Where the build cannot change, send on that path with `save_compact`: it writes no holes, and rewrites
+slack and string tails as 0. It copies the implicit padding of records as it is, so this holds only for
+types without implicit padding (P3 below).
+
+| Source | Default build | With the switch | What you need to do |
 | --- | --- | --- | --- |
 | P1 freed blocks (holes): old blocks left after replacing a string with a longer value, erasing elements, or vector migration | Blocks are zeroed when freed, so holes in the arena are themselves 0 (not a switch) | Same | When forwarding received data, the bytes in the sender's wire holes are sent on unchanged (they are the sender's bytes, not this end's memory). Rebuild with `save_compact` before forwarding, see section 4.2 |
-| P2 spare container capacity: old elements in `[size, capacity)` after `clear()`, shrinking `resize()`, `erase`, `pop_back`; old string tails after shortening | Old elements and characters stay in the slack and are sent with the wire until a later append overwrites them | Vacated bytes are zeroed on shrink (`XBUFFER_SCRUB_ERASED`, `XBUFFER_SCRUB_POPPED`; `clear()` is therefore O(n)) | In the default build, send buffers from which content the receiver must not see was erased with `save_compact` |
+| P2 spare container capacity: old elements in `[size, capacity)` after `clear()`, shrinking `resize()`, `erase`, `pop_back`; old string tails after shortening | Old elements and characters stay in the slack and are sent with the wire until a later append overwrites them | Vacated bytes are zeroed on shrink (`XBUFFER_SCRUB_ERASED`, `XBUFFER_SCRUB_POPPED`; `clear()` is therefore O(n)) | Turn both switches on, or send with `save_compact` |
 | P3 implicit padding bytes in structs | Padding carries bytes from the value the element was built from (usually on the stack) or, after a reset, bytes of the previous content; wires with the same content may differ. Every path copies padding as it is, `save_compact` included. `XMap` entries are records too (`XMap<std::int32_t, std::int64_t>` has 4 padding bytes per entry) | Container elements built or moved by the library (including `XMap` key-value pairs) have their padding zeroed (`XBUFFER_SCRUB_PADDING`) | Add `XBUFFER_REQUIRE_NO_PADDING(T)` to schemas sent to clients, or define `XBUFFER_REJECT_IMPLICIT_PADDING` globally, so implicit padding fails to compile; add explicit fields per the error. Types without implicit padding are not affected |
-| P4 content from before a reset: after `reset()`, bytes of the previous content stay in the slack, string tails and padding of the new content's blocks | Not zeroed. **One send buffer that builds messages for different receivers in turn carries content of the previous receiver's message inside the next wire** | `reset` zeroes all used bytes (`XBUFFER_SCRUB_RESET`) | In the default build, for a send buffer used for different receivers in turn: build with `-DXBUFFER_SCRUB_RESET=1`, or send with `save_compact` (only for types without implicit padding, P3), or give each receiver its own buffer |
+| P4 content from before a reset: after `reset()`, bytes of the previous content stay in the slack, string tails and padding of the new content's blocks | Not zeroed. **One send buffer that builds messages for different receivers in turn carries content of the previous receiver's message inside the next wire** | `reset` zeroes all used bytes (`XBUFFER_SCRUB_RESET`) | For a send buffer used for different receivers in turn: turn the switch on, or send with `save_compact` (only for types without implicit padding, P3), or give each receiver its own buffer |
 
 Still keep in mind:
 
@@ -393,7 +402,7 @@ Dictionaries use `contrib/zstd_dict` (separate C++17 component, zstd 1.5.x; see 
 - [ ] Network input only goes through checked loads (`XBuffer<T>::load` / `try_load`, `XReceiver`), with `maximum_capacity` set
 - [ ] A server that faces outside clients is not built with `XBUFFER_CHECK_UPLINK=0`, and the receiver of a client connection is `XReceiver<XLink::from_client>` (section 4)
 - [ ] Schemas sent to clients have no implicit padding (`XBUFFER_REQUIRE_NO_PADDING` or `XBUFFER_REJECT_IMPLICIT_PADDING`), and buffers sent down contain only data visible to the client
-- [ ] When a buffer sent to clients had elements erased that clients must not see, or one send buffer is used for different clients in turn: the server is built with `XBUFFER_HARDENED=1`, or that path sends with `save_compact` (section 4.1; the default build does not zero bytes vacated by containers, and a reset does not zero either)
+- [ ] A server that sends to clients is built with `XBUFFER_SCRUB_PADDING`, `XBUFFER_SCRUB_POPPED` and `XBUFFER_SCRUB_ERASED` at 1, and with `XBUFFER_SCRUB_RESET=1` when one send buffer is used for different clients in turn; or that path sends with `save_compact` (section 4.1; the default build zeroes neither the bytes containers vacate nor those a reset discards)
 - [ ] The server has a wire length limit for client data (suggested starting point 1 MiB)
 - [ ] Client uplink data is rebuilt with `save_compact` before forwarding, and forwarded types have no implicit padding (section 4.2)
 - [ ] When received data is modified and sent again: the receiver fully validates and runs business checks (adding an application-level digest when needed), direct client links are same-version only, and no-exception clients leave limit headroom on buffers they modify (section 4.3)
@@ -402,6 +411,6 @@ Dictionaries use `contrib/zstd_dict` (separate C++17 component, zstd 1.5.x; see 
 - [ ] The number of concurrent buffers and the total memory budget are limited
 - [ ] Hot state that one thread updates at a high rate (order books) is kept in one buffer per shard, not one buffer per book (section 5)
 - [ ] Snapshots and checkpoints of state with nested containers are written with `save_compact_into`, not the default emission of `save_verified_into` (section 6)
-- [ ] Each buffer, with its proxies and delta baselines, is used by one thread at a time, reads included; one state goes to many connections as one saved copy, and builds with `XBUFFER_HARDENED=1` save, send and clone outside pin scopes (`edit`, `read`, `build`): inside one those calls are refused with `borrowed`, and `save_compact` is allowed ([user guide section 3.6](USER_GUIDE.md#36-threads-one-thread-per-buffer))
+- [ ] Each buffer, with its proxies and delta baselines, is used by one thread at a time, reads included, except that several threads may read it through a const buffer while none changes it; one state goes to many connections as one saved copy, and builds with `XBUFFER_HARDENED=1` save, send and clone outside pin scopes (`edit`, `read`): inside one those calls are refused with `borrowed`, and `save_compact` is allowed ([user guide section 3.6](USER_GUIDE.md#36-threads-one-thread-per-buffer))
 - [ ] Client links chose compression per section 6.1 (zstd-3 for large snapshots, dictionary or batching for small messages, lz4 when CPU is tight), with a limit on the decompressed length
 - [ ] When using dictionaries: both ends compare the dictionary id, the dictionary is bound to the schema, and it is retrained with a new id when the schema changes

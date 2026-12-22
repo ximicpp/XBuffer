@@ -110,8 +110,8 @@ entities. A service that must keep or forward client data uses `reload` (full ti
 ([GETTING_STARTED.md](GETTING_STARTED.md) section 5).
 
 **Changes in place.** Scattered scalar changes go through the root proxy
-(`e.player.root().gold() -= cost`); loops and allocating changes go into an `edit()` scope with an
-expected growth (`e.city.edit([&](game::City& c) { c.buildings[b] = level + 1; }, 64)`). Reads that
+(`e.player.root().gold() -= cost`); loops and allocating changes go into an `edit()` scope
+(`e.city.edit([&](game::City& c) { c.buildings[b] = level + 1; })`), which grows as it needs. Reads that
 compute a value use `read()`.
 
 **Requests across entities.** Joining an alliance touches two entities on two shards:

@@ -260,7 +260,11 @@ private:
     void hold(Slot& s) {
         auto r = s.buf->ref<Root>();
         if (ints_.size() < 8) ints_.push_back({s.lin, r.field<&Root::ints>()});
-        else ints_[pick(8)] = {s.lin, r.field<&Root::ints>()};
+        else {
+            HeldInts& h = ints_[pick(8)];
+            h.lin = s.lin;
+            h.ref.rebind(r.field<&Root::ints>());
+        }
         if (titles_.size() < 4) titles_.push_back({s.lin, r.field<&Root::title>()});
     }
 
@@ -273,7 +277,7 @@ private:
         std::uint64_t lin = s->lin;
         if (!ints_.empty() && chance(50)) {
             auto& h = ints_[pick(std::uint32_t(ints_.size()))];
-            ints = h.ref;
+            ints.rebind(h.ref);
             lin = h.lin;
             m = model_of(lin);
         }
@@ -407,7 +411,12 @@ private:
             if (t.assign(tag)) pm.tag = tag;
         }
         if (players_.size() < 12) players_.push_back({s->lin, players.size() - 1u, p});
-        else players_[pick(12)] = {s->lin, players.size() - 1u, p};
+        else {
+            HeldPlayer& h = players_[pick(12)];
+            h.lin = s->lin;
+            h.index = players.size() - 1u;
+            h.ref.rebind(p);
+        }
     }
 
     // A held element proxy names container + index: it reads whatever is at

@@ -453,23 +453,22 @@ void failed_writes(bool present) {
           "a write after a failed one, " + state);
 }
 
-// A named proxy names another object after `=`; the objects stay as they were
-// (on a temporary it does not compile: tests/proxy_assign). Scalars and strings
-// copy the value.
+// A named proxy names another object after rebind(); the objects stay as they
+// were. Scalars and strings copy the value (the rest of `=`: test_proxy_copy).
 void rebinding() {
     Buffer b = Buffer::create(4096);
     auto r = b.root();
     r.rows().emplace_back().id() = 1;
     r.rows().emplace_back().id() = 2;
     auto row = r.rows()[0];
-    row = r.rows()[1];
+    row.rebind(r.rows()[1]);
     row.id() = 3;
     auto names = r.names();
     const auto same = names;
-    names = same;
+    names.rebind(same);
     (void)names.emplace_back("one");
     auto tag = r.tag();
-    tag = r.tag();
+    tag.rebind(r.tag());
     tag = "two";
     r.rows()[0].name() = "three";
     r.rows()[1].name() = r.rows()[0].name();
