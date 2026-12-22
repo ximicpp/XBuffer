@@ -683,8 +683,7 @@ bool violations() {
          }},
         {"proxy batch", batch.c_str(),
          [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.root().items().batch([](XVector<Item>&) {}); }},
-        // Without exceptions the proxy makes the room first.
-        {"proxy push_back", XBUFFER_NO_EXCEPTIONS ? proxy.c_str() : allocation.c_str(),
+        {"proxy push_back", allocation.c_str(),   // in place: there is room
          [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.root().items()[0].values().push_back(1); }},
         {"proxy push_back that grows the buffer", proxy.c_str(),
          [](Buf& b, Str& s) {
