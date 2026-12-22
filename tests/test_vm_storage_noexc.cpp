@@ -36,6 +36,24 @@ bool record_in_second_unit(); // test_vm_storage_noexc_tu2.cpp
 int main() {
     const std::string bytes(4096, 'x');
     {
+        constexpr std::size_t cap = 1u << 20;
+        VmStoragePool pool({1, 2 * cap, 2 * cap});
+        VirtualMemoryStorage owner;
+        need(bool(VirtualMemoryStorage::create_v(owner, 64, cap, pool)), "seed pooled owner");
+        owner = {};
+        for (auto operation : {VmOperation::Enable, VmOperation::Prepare}) {
+            fail_next_vm_operation(operation);
+            need(!VirtualMemoryStorage::create_v(owner, cap, cap, pool) &&
+                     take_pending_error().code == XErrc::host_allocation_failed, "pooled failure");
+            need(!owner.data() && !owner.maximum_capacity() && !owner.accessible_bytes() &&
+                     !owner.mapped_bytes() && !owner.reserved_bytes() && !owner.pool().enabled() &&
+                     pool.stats().cached_blocks == 1, "refused mapping belongs only to pool");
+            need(bool(VirtualMemoryStorage::create_v(owner, 64, cap, pool)) && owner.grow_to(65),
+                 "pooled retry");
+            owner = {};
+        }
+    }
+    {
         VirtualMemoryStorage owner;
         need(bool(VirtualMemoryStorage::create_v(owner, 64, 1u << 20)), "create_v");
         need(owner.size() == 64 && owner.maximum_capacity() == (1u << 20), "create_v geometry");

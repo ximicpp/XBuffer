@@ -156,6 +156,7 @@ private:
 // allocation.
 class VirtualMemoryStorage {
     friend struct StableCache;
+    friend struct VmStoragePool::State;
 public:
     // Bytes before every payload: the host header. A VM owner's accessible
     // and reserved bytes count from the payload, so they are whole pages
@@ -265,9 +266,11 @@ private:
             reserved_bytes_ = reserved;
         }
         set_host_owner(nullptr);
-        // A throwing constructor does not run this object's destructor.
+        // Return the mapping before reporting failure. A throwing
+        // constructor skips this destructor and create_v callers may
+        // retry with the same (now empty) destination.
         if (!grow_to(logical_bytes)) {
-            release();
+            *this = VirtualMemoryStorage{};
             XBUFFER_VFAIL_BAD_ALLOC();
         }
         return vok();
@@ -1432,14 +1435,106 @@ struct StableCache {
     }
 };
 
+// An idle mapping has no logical data, owner or pool handle. Page geometry
+// is already available on the next acquisition. Use one-based links so a
+// cleared bucket and the end of every list have the same representation.
+struct IdleVmMapping {
+    char* base;
+    std::size_t maximum, reserved, mapped, open, dirty;
+    std::size_t same, other;
+};
+
 struct VmStoragePool::State {
     explicit State(Limits value) : limits(value) {
-        // Returning owners never grow this vector or allocate a control block.
-        cached.reserve(limits.max_cached_blocks);
+        // Allocate both arrays up front. Initialize entries on first use
+        // so building a large pool need not touch every metadata page.
+        if (!limits.max_cached_blocks) return;
+        cached.reset(new IdleVmMapping[limits.max_cached_blocks]);
+        // An odd divisor also spreads limits that are multiples of a page.
+        heads.resize(1 + 2 * (limits.max_cached_blocks / 8));
+    }
+    ~State() { clear(); }
+
+    // Visit only distinct limits in this bucket, even if two long runs
+    // collide. Only the first item of a run links to the next limit.
+    std::size_t& find(std::size_t maximum) noexcept {
+        auto* link = &heads[maximum % heads.size()];
+        while (*link && cached[*link - 1].maximum != maximum)
+            link = &cached[*link - 1].other;
+        return *link;
+    }
+    void put(VirtualMemoryStorage& owner) noexcept {
+        auto& link = find(owner.maximum_capacity_);
+        // Only [0, used) is initialized. Its holes form the free list.
+        const auto index = free_head ? free_head : ++used;
+        if (free_head) free_head = cached[index - 1].same;
+        cached[index - 1] = {owner.base_, owner.maximum_capacity_, owner.reserved_bytes_,
+                             owner.mapped_bytes_, owner.accessible_bytes_, owner.zero_from_,
+                             link, link ? cached[link - 1].other : 0};
+        link = index;
+        owner.base_ = nullptr;
+    }
+    static void restore(VirtualMemoryStorage& owner, IdleVmMapping& item) noexcept {
+        owner.base_ = item.base;
+        owner.maximum_capacity_ = item.maximum;
+        owner.reserved_bytes_ = item.reserved;
+        owner.mapped_bytes_ = item.mapped;
+        owner.accessible_bytes_ = item.open;
+        owner.zero_from_ = item.dirty;
+        item.base = nullptr;
+    }
+    bool take(VirtualMemoryStorage& owner) noexcept {
+        if (heads.empty()) return false;
+        auto& link = find(owner.maximum_capacity_);
+        if (!link) return false;
+        auto& item = cached[link - 1];
+        const auto index = link;
+        // A burst usually drains in reverse slot order. As in take_spare,
+        // start translation early. Lower slots are initialized, and only
+        // idle entries still have a base under this lock.
+        if (index > 16) {
+            const auto& next = cached[index - 17];
+            if (next.base && next.maximum == item.maximum)
+                (void)*reinterpret_cast<void* const volatile*>(next.base - sizeof(void*));
+        }
+        if (index > 8) {
+            const auto& next = cached[index - 9];
+            if (next.base && next.maximum == item.maximum) {
+                (void)*reinterpret_cast<void* const volatile*>(next.base - sizeof(void*));
+                XBUFFER_DETAIL_PREFETCH_WITH_MSVC(next.base, 1);
+            }
+        }
+        if (item.same) {
+            link = item.same;
+            cached[link - 1].other = item.other;
+        } else link = item.other;
+        restore(owner, item);
+        item.same = free_head;
+        free_head = index;
+        return true;
+    }
+    void clear() noexcept {
+        if (!statistics.cached_blocks) return;
+        for (std::size_t i = 0; i < used; ++i) {
+            auto& item = cached[i];
+            if (!item.base) continue;
+            VirtualMemoryStorage retired;
+            restore(retired, item);
+        }
+        used = 0;
+        std::fill(heads.begin(), heads.end(), 0);
+        free_head = 0;
+        statistics.cached_blocks = 0;
+        statistics.cached_reserved_bytes = 0;
+        statistics.cached_accessible_bytes = 0;
+        statistics.cached_mapped_bytes = 0;
     }
     Limits limits;
     std::mutex mutex;
-    std::vector<VirtualMemoryStorage> cached;
+    std::unique_ptr<IdleVmMapping[]> cached;
+    std::size_t used = 0;
+    std::vector<std::size_t> heads;
+    std::size_t free_head = 0;
     Stats statistics;
 };
 
@@ -1455,27 +1550,17 @@ inline VmStoragePool::Stats VmStoragePool::stats() const noexcept {
 inline void VmStoragePool::clear() const noexcept {
     if (!state_) return;
     std::lock_guard<std::mutex> lock(state_->mutex);
-    // Cached owners have no pool handle, so destruction releases their mappings
-    // without recursive locking. vector::clear retains the preallocated slots.
-    state_->cached.clear();
-    state_->statistics.cached_blocks = 0;
-    state_->statistics.cached_reserved_bytes = 0;
-    state_->statistics.cached_accessible_bytes = 0;
-    state_->statistics.cached_mapped_bytes = 0;
+    state_->clear();
 }
 
 inline bool VirtualMemoryStorage::acquire_from_pool() noexcept {
     if (!pool_.state_) return false;
     auto& state = *pool_.state_;
     std::lock_guard<std::mutex> lock(state.mutex);
-    for (std::size_t i = 0; i < state.cached.size(); ++i) {
-        if (state.cached[i].maximum_capacity_ != maximum_capacity_) continue;
-        state.statistics.cached_reserved_bytes -= state.cached[i].reserved_bytes_;
-        state.statistics.cached_accessible_bytes -= state.cached[i].accessible_bytes_;
-        state.statistics.cached_mapped_bytes -= state.cached[i].mapped_bytes_;
-        swap_storage(state.cached[i]);
-        if (i + 1 != state.cached.size()) state.cached[i].swap_storage(state.cached.back());
-        state.cached.pop_back();
+    if (state.take(*this)) {
+        state.statistics.cached_reserved_bytes -= reserved_bytes_;
+        state.statistics.cached_accessible_bytes -= accessible_bytes_;
+        state.statistics.cached_mapped_bytes -= mapped_bytes_;
         --state.statistics.cached_blocks;
         ++state.statistics.hits;
         return true;
@@ -1505,7 +1590,7 @@ inline void VirtualMemoryStorage::release() noexcept {
         }
         std::lock_guard<std::mutex> lock(state->mutex);
         auto& statistics = state->statistics;
-        if (state->cached.size() < limits.max_cached_blocks &&
+        if (statistics.cached_blocks < limits.max_cached_blocks &&
             mapped_bytes_ <= limits.max_mapped_bytes - statistics.cached_mapped_bytes &&
             reserved_bytes_ <= limits.max_reserved_bytes - statistics.cached_reserved_bytes &&
             accessible_bytes_ <= limits.max_accessible_bytes - statistics.cached_accessible_bytes) {
@@ -1514,8 +1599,7 @@ inline void VirtualMemoryStorage::release() noexcept {
             statistics.cached_mapped_bytes += mapped_bytes_;
             logical_bytes_ = 0;
             set_host_owner(nullptr);
-            state->cached.emplace_back();
-            swap_storage(state->cached.back());
+            state->put(*this);
             ++statistics.cached_blocks;
             return;
         }

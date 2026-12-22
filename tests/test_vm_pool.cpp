@@ -100,10 +100,10 @@ void test_default_and_host_allocations(std::size_t page) {
     }
     check(host_allocations.load() == before, "default construction and ownership have no host allocation");
 
-    for (int fail_after : {0, 1}) {
+    for (int fail_after : {0, 1, 2}) {
         fail_host_allocation_after = fail_after;
         expect_bad_alloc([&] { VmStoragePool rejected({2, page * 8, page * 4}); },
-                         "pool construction reports control-block or slot allocation failure");
+                         "pool construction reports control-block, mapping or index allocation failure");
         fail_host_allocation_after = -1;
     }
     VmStoragePool pool({2, page * 8, page * 4});
@@ -211,6 +211,55 @@ void test_limits_and_exact_matching(std::size_t page) {
     check(zero_slots.stats().cached_blocks == 0, "zero slot budget disables caching");
 }
 
+void test_colliding_limits(std::size_t page) {
+    // 32 slots have nine buckets. All four limits collide and round to
+    // the same page count. Refill nonadjacent holes before clearing.
+    constexpr std::size_t n = 32, keys = 4, h = VirtualMemoryStorage::host_header;
+    VmStoragePool pool({n, n * (4 * page - h), n * (2 * page - h), 2});
+    VirtualMemoryStorage live[n];
+    char* bases[n]{};
+    auto limit = [=](std::size_t i) { return 3 * page + 1 + 9 * (i % keys); };
+    for (std::size_t i = 0; i < n; ++i) {
+        live[i] = VirtualMemoryStorage(page + 1, limit(i), pool);
+        bases[i] = live[i].data();
+        std::memset(bases[i], 'x', page + 1);
+    }
+    for (auto& item : live) item = {};
+    const auto full = pool.stats();
+    check(full.cached_blocks == n && full.misses == n && full.hits == 0, "fill colliding runs");
+    fail_host_allocation_after = 0;
+    for (std::size_t round = 0; round < 5; ++round) {
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto j = (i * 13 + round) % n;
+            live[j] = VirtualMemoryStorage(page + 1, limit(j), pool);
+            bool found = false;
+            for (auto k = j % keys; k < n; k += keys) found |= bases[k] == live[j].data();
+            check(found && live[j].maximum_capacity() == limit(j), "acquire exact limit in colliding bucket");
+            check_bytes(live[j].data(), page + 1, 0, "colliding run retains dirty watermark");
+            std::memset(live[j].data(), 'y', page + 1);
+        }
+        check(!pool.stats().cached_blocks && !pool.stats().cached_mapped_bytes, "drain all runs");
+        for (std::size_t i = 0; i < n; i += 2) live[i] = {};
+        for (std::size_t i = 0; i < n; i += 4) live[i] = VirtualMemoryStorage(7, limit(i), pool);
+        for (auto& item : live) item = {};
+        const auto s = pool.stats();
+        check(s.cached_blocks == n && s.cached_reserved_bytes == full.cached_reserved_bytes &&
+              s.cached_accessible_bytes == full.cached_accessible_bytes &&
+              s.cached_mapped_bytes == full.cached_mapped_bytes && s.misses == n &&
+              s.hits == (round + 1) * (n + n / 4), "reuse holes without losing accounting");
+    }
+    check(fail_host_allocation_after == 0, "no allocation while draining or refilling index");
+    fail_host_allocation_after = -1;
+    for (std::size_t i = 0; i < n; i += 2) live[i] = VirtualMemoryStorage(17, limit(i), pool);
+    pool.clear();
+    for (std::size_t i = 0; i < n; ++i)
+        check(is_mapped(bases[i]) == (i % 2 == 0), "clear releases precisely the idle mappings");
+    for (auto& item : live) item = {};
+    check(pool.stats().cached_blocks == n / 2, "live mappings return after clear");
+    pool.clear();
+    for (auto* base : bases) check(!is_mapped(base), "repeated clear releases all runs");
+}
+
 void test_failures(std::size_t page) {
     VmStoragePool pool({2, page * 12, page * 12});
     char* base = nullptr;
@@ -225,6 +274,17 @@ void test_failures(std::size_t page) {
         expect_bad_alloc([&] { VirtualMemoryStorage rejected(page * 3, page * 6, pool); },
                          "pooled constructor reports enable or prepare failure");
         check(pool.stats().cached_blocks == 1, "failed constructor safely returns its owner");
+    }
+    {
+        VirtualMemoryStorage rejected;
+        fail_next_vm_operation(VmOperation::Prepare);
+        expect_bad_alloc([&] { (void)VirtualMemoryStorage::create_v(rejected, page, page * 6, pool); },
+                         "pooled acquisition reports preparation failure");
+        check(pool.stats().cached_blocks == 1 && !rejected.data() && !rejected.maximum_capacity() &&
+              !rejected.accessible_bytes() && !rejected.mapped_bytes() && !rejected.reserved_bytes() &&
+              !rejected.pool().enabled(), "failed acquisition leaves no alias or stale geometry");
+        (void)VirtualMemoryStorage::create_v(rejected, 1, page * 6, pool);
+        check(rejected.data() == base && rejected.grow_to(page), "retry into previously refused owner");
     }
     const std::string input(page * 4, 'u');
     for (const auto operation : {VmOperation::Reserve, VmOperation::Enable, VmOperation::Prepare}) {
@@ -288,7 +348,9 @@ void test_shared_threads(std::size_t page) {
         threads.emplace_back([pool, page, &start, worker] {
             while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
             for (int iteration = 0; iteration < 150; ++iteration) {
-                VirtualMemoryStorage storage(page + 11, page * 8, pool);
+                const auto maximum = page * 8 - 3 * ((worker + iteration) % 4);
+                VirtualMemoryStorage storage(page + 11, maximum, pool);
+                check(storage.maximum_capacity() == maximum, "concurrent exact matching");
                 check_bytes(storage.data(), storage.size(), 0, "concurrent acquire sees zeroed logical data");
                 std::memset(storage.data(), 'a' + worker, storage.size());
                 check(storage.grow_to(page * 3), "concurrent independent owner can grow");
@@ -319,6 +381,7 @@ int main() {
     test_default_and_host_allocations(page);
     test_reuse_and_load_zeroing(page);
     test_limits_and_exact_matching(page);
+    test_colliding_limits(page);
     test_failures(page);
     test_lifetime_clear_and_transfer(page);
     test_shared_threads(page);

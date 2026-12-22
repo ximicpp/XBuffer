@@ -473,22 +473,21 @@ void registry_new_handler_reentry_is_unlocked() {
 
 void delete_callbacks_observe_complete_move() {
     // A sole pool State is another callback boundary in VM move assignment.
-    // Capture its preallocated owner-slot vector, then drop every external pool
+    // Capture its preallocated mapping array, then drop every external pool
     // handle. Destruction must wait until the incoming Core is fully published.
     {
         auto from = make_buffer(); from.root<OwnerRoot>().numbers.resize(3, 419u);
         xo::XUntypedBuffer to;
-        begin_capture(sizeof(dt::VirtualMemoryStorage));
+        begin_capture(sizeof(dt::IdleVmMapping));
         {
-            // Budgets above 4 MiB: a 4 MiB maximum reserves 4 MiB plus the rest of the
-    // host header's page.
-    xo::XBufferPool pool({1, 8u << 20, 8u << 20});
+            // The host header takes the 4 MiB maximum into the next page.
+            xo::XBufferPool pool({1, 8u << 20, 8u << 20});
             to = xo::XUntypedBuffer::create<OtherOwnerRoot>(4096, policy().with_pool(pool));
         }
-        need(!host::capture_next, "pool's reserved owner-vector not captured");
-        auto* pool_vector = host::captured;
+        need(!host::capture_next, "pool's mapping array not captured");
+        auto* pool_array = host::captured;
         delete_binding = binding(from); delete_expected_owner = &to; delete_expected_word = 419;
-        arm_delete(pool_vector, check_delete_owner); to = std::move(from);
+        arm_delete(pool_array, check_delete_owner); to = std::move(from);
         need(host::delete_calls == 1 && delete_ok, "pool delete callback saw partial Core transfer");
         disarm_delete();
     }
