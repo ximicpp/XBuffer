@@ -627,7 +627,7 @@ since 2.2.0 they no longer leave a proxy on a released control block: the block 
 a compare-and-swap, so both threads get the same one. Overlapping scopes on one buffer are still
 not safe in any build.
 
-**Checking the rule in debug and test builds.** Define `XBUFFER_THREAD_CHECK=1` in every unit of a
+**Checking the rule in debug and test builds.** Define `XBUFFER_USE_CHECK=1` in every unit of a
 debug or test build. While one thread runs an `edit()`, `read()` or `build()` scope, a proxy batch,
 a proxy write that allocates, `save_delta_into`, `apply_delta_verified` or `touch()` on a buffer,
 another thread that starts one of these on it, makes a proxy (`root()`, `ref()`), saves it
@@ -643,7 +643,7 @@ member to every buffer and an atomic operation to each checked call, so release 
 off.
 
 It is off by default in every build, `NDEBUG` or not. The member changes the buffer's layout, so
-`XBUFFER_THREAD_CHECK` is part of the configuration check (section 5) and units built with and
+`XBUFFER_USE_CHECK` is part of the configuration check (section 5) and units built with and
 without it do not link together. Tying it to `NDEBUG` would make every program that links a debug
 unit with a release unit fail to link; and without that refusal, a hold taken by code from one
 unit could be released by code from the other that never saw it, so the check would stop a
@@ -898,12 +898,12 @@ if (world.relayout_advised()) (void)world.relayout();   // XBuffer<World>
 | Constraint | Consequence if broken |
 | --- | --- |
 | Memory allocated by hand through the low-level interface (section 11) that is not reachable from the root must be freed before `save_verified` | The saved wire fails validation on load (the tiling check fails) |
-| One buffer, with its proxies, baselines and scopes, is used by one thread at a time, reads included (section 3.6) | Data race, undefined behavior: a buffer can stay pinned for good (later growth fails with `borrowed`). With `XBUFFER_THREAD_CHECK=1` most overlaps stop the program instead |
+| One buffer, with its proxies, baselines and scopes, is used by one thread at a time, reads included (section 3.6) | Data race, undefined behavior: a buffer can stay pinned for good (later growth fails with `borrowed`). With `XBUFFER_USE_CHECK=1` most overlaps stop the program instead |
 | With `XBUFFER_HARDENED=1` or `XBUFFER_PIN_QUARANTINE=1`, nothing is saved, sent or cloned inside a pin scope (`edit`, `read`; section 3.6); `save_compact` is allowed | The call is refused with `borrowed` (the buffer is unchanged, nothing is recorded on it) |
 | Never move-assign a container into a container in its own subtree (or the other way round, section 3.3) | Undefined behavior in Release builds |
 | The buffer outlives the plain references and borrowed spans taken from it | Dangling access |
 | All translation units in one executable use the same header version, compile options and toolchain | Inconsistent layout or schema identity; two XBuffer versions in one linked image are refused by the configuration check (next row) |
-| All translation units of one executable or shared library set the `XBUFFER_` hardening switches, `XBUFFER_CHECK_UPLINK`, `XBUFFER_USE_PMR`, `XBUFFER_NO_EXCEPTIONS`, `XBUFFER_THREAD_CACHES`, `XBUFFER_THREAD_CHECK` and the storage sizes (`XBUFFER_SLOT_MAX_BYTES` and the others in `xbuffer_config.hpp`) the same way (the CMake option `XBUFFER_HARDENED` does this for every target that links XBuffer), and include the same XBuffer version (`xbuffer_version.hpp`: major, minor, patch and prerelease) | The program does not link: a duplicate symbol `XBUFFER_CONFIG_MISMATCH__...` (GCC, Clang on Linux and Android; with LTO the assembler reports it already defined) or `LNK2038` (MSVC, clang-cl, which compare the macro text; a version mismatch names `XBUFFER_VERSION`). On Apple it aborts before `main` with "XBuffer configuration mismatch" (the message also names different XBuffer versions). The `NDEBUG`-dependent checks are exempt, so debug and release units may link together; `-DXBUFFER_NO_CONFIG_CHECK=1` turns the check off |
+| All translation units of one executable or shared library set the `XBUFFER_` hardening switches, `XBUFFER_CHECK_UPLINK`, `XBUFFER_USE_PMR`, `XBUFFER_NO_EXCEPTIONS`, `XBUFFER_THREAD_CACHES`, `XBUFFER_USE_CHECK` and the storage sizes (`XBUFFER_SLOT_MAX_BYTES` and the others in `xbuffer_config.hpp`) the same way (the CMake option `XBUFFER_HARDENED` does this for every target that links XBuffer), and include the same XBuffer version (`xbuffer_version.hpp`: major, minor, patch and prerelease) | The program does not link: a duplicate symbol `XBUFFER_CONFIG_MISMATCH__...` (GCC, Clang on Linux and Android; with LTO the assembler reports it already defined) or `LNK2038` (MSVC, clang-cl, which compare the macro text; a version mismatch names `XBUFFER_VERSION`). On Apple it aborts before `main` with "XBuffer configuration mismatch" (the message also names different XBuffer versions). The `NDEBUG`-dependent checks are exempt, so debug and release units may link together; `-DXBUFFER_NO_CONFIG_CHECK=1` turns the check off |
 | Before receiving untrusted input, limit the wire length, `maximum_capacity` and the number of concurrent buffers | Even a single valid wire can use a lot of memory |
 | Little-endian platforms, 64-bit or 32-bit (i386 System V with `-malign-double`), with 8-bit bytes and IEEE 754 `float` and `double`; big-endian hosts only through the opt-in `XBUFFER_PORTABLE=1` extension ([contrib/portable](../contrib/portable/README.md)) | `static_assert` at compile time on other platforms (section 2.3) |
 | On Apple deployment targets below macOS 14 / iOS 17 (tvOS 17, watchOS 10), `XBUFFER_USE_PMR` automatically defaults to `0` (header-only `XMemoryResource` without `<memory_resource>`); forcing `-DXBUFFER_USE_PMR=1` on those older targets requires `std::pmr` symbols absent from the older system libc++ | `#error` at compile time if `-DXBUFFER_USE_PMR=1` is forced on older Apple deployment targets |
