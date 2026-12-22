@@ -258,6 +258,7 @@ set(REFLECTION_TESTS
     test_transact
     test_proxy_limit
     test_compact_limit
+    test_error_message
     test_storage_by_content
     test_ordinary_records
     test_schema_describe
@@ -385,6 +386,9 @@ endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(test_owner_identity PRIVATE Threads::Threads)
+if(TARGET test_error_message)
+    target_link_libraries(test_error_message PRIVATE Threads::Threads)
+endif()
 
 # One thread per buffer (USER_GUIDE 3.6): the control block's compare-and-swap,
 # hand-overs and nesting in every build; with XBUFFER_USE_CHECK=1 also the
@@ -735,6 +739,7 @@ set(NO_EXCEPTIONS_TESTS
     test_transact
     test_proxy_limit
     test_compact_limit
+    test_error_message
     test_storage_by_content
     test_engine_macros
     test_xoptional
@@ -757,6 +762,9 @@ foreach(test_name ${NO_EXCEPTIONS_TESTS})
     add_test(NAME ${test_name}_noexc COMMAND ${test_name}_noexc)
     set_tests_properties(${test_name}_noexc PROPERTIES LABELS "reflection;no-exceptions")
 endforeach()
+if(TARGET test_error_message_noexc)
+    target_link_libraries(test_error_message_noexc PRIVATE Threads::Threads)
+endif()
 # Shared memory publication (contrib/trading/xbuffer_shm_publish.hpp): Linux and macOS only
 # (POSIX shared memory, fork). A writer and readers in processes and in
 # threads; the thread case is the one the tsan step checks.
@@ -1101,6 +1109,8 @@ set(XBUFFER_SCHEMA_DESCRIBE_FAIL_TESTS
     "undescribed|this record has no field list"
     "namespace|XBUFFER_RECORD must be used at global namespace scope"
     "std_string|is a std::string or std::string_view: use XString"
+    "std_element|container's element is a std::string or std::string_view: use XString"
+    "std_set|std::set and std::unordered_set cannot be in a buffer: use XSet"
     "pointer|holds a pointer or smart pointer"
     "proxy_undescribed|but no field list: add XBUFFER_RECORD")
 if(NOT XBUFFER_SCHEMA_BACKEND STREQUAL "describe" AND

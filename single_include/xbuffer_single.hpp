@@ -883,22 +883,22 @@ namespace xbuffer::schema {
         template <class Field, member_hint H>
         struct member_type_check {
             static_assert(H != member_hint::pointer,
-                "XBuffer: the member named in fields<Record>::field_<member> above holds a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element holds a "
                 "pointer or smart pointer; an arena holds no addresses: store an index or id");
             static_assert(H != member_hint::string,
-                "XBuffer: the member named in fields<Record>::field_<member> above is a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
                 "std::string or std::string_view: use XString");
             static_assert(H != member_hint::sequence,
-                "XBuffer: the member named in fields<Record>::field_<member> above is a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
                 "std::vector or std::span; use XVector");
             static_assert(H != member_hint::map,
-                "XBuffer: the member named in fields<Record>::field_<member> above is a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
                 "std::map or std::unordered_map; use XMap (or XSet)");
             static_assert(H != member_hint::optional,
-                "XBuffer: the member named in fields<Record>::field_<member> above is a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
                 "std::optional; use xbuffer::XOptional<T>");
             static_assert(H != member_hint::variant,
-                "XBuffer: the member named in fields<Record>::field_<member> above is a "
+                "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
                 "std::variant; use xbuffer::XVariant<...>");
             static constexpr bool value = H == member_hint::none;
         };
@@ -1092,9 +1092,19 @@ namespace xbuffer::schema {
         !is_described_v<T>;
 
     namespace describe_detail {
-        template <class T>
+        template <class T, bool = description<T>::described>
         struct of {
-            static_assert(description<T>::described,
+            using type = description<T>;
+        };
+        // Not a record: a std type or a pointer, also as a container's element
+        // (XVector<std::string>), is told what to use instead. <set> is not
+        // included for it; a set is a class with a key_type and no mapped_type.
+        template <class T>
+        struct of<T, false> : member_type_check<T, member_hint_v<T>> {
+            static constexpr bool is_set = !std::is_aggregate_v<T> && requires { typename T::key_type; } &&
+                                           !requires { typename T::mapped_type; };
+            static_assert(!is_set, "XBuffer: std::set and std::unordered_set cannot be in a buffer: use XSet");
+            static_assert(is_set || member_hint_v<T> != member_hint::none,
                 "XBuffer: this record has no field list. Add XBUFFER_RECORD(T, members...) "
                 "(or XBUFFER_RECORD_DERIVED) at global scope after its definition; "
                 "tools/describe_dump prints the line. See the instantiation context for T.");
@@ -1696,11 +1706,52 @@ inline constexpr const char* arena_failure_message = "XBuffer arena allocation f
 // An allocation past the buffer's maximum_capacity, or a container, string
 // or block past the payload limit (XErrc::capacity_exceeded).
 inline constexpr const char* capacity_failure_message =
-    "XBuffer allocation exceeds maximum_capacity or the payload limit of 2 GiB - 8 bytes";
+    "XBuffer allocation exceeds maximum_capacity or the payload limit of 2 GiB - 8 bytes; "
+    "raise the maximum (set_maximum_capacity) or shed freed space (relayout)";
+// A string or container with content that is no part of a buffer (a local
+// record, XErrc::invalid_state).
+inline constexpr const char* unbound_failure_message =
+    "a container, or a string of more than 10 bytes, cannot hold content outside a buffer; "
+    "add the element first (auto& x = v.emplace_back()) and fill it there";
 // A maximum capacity (or a payload) above XBufferCore::MAX_PAYLOAD.
 inline constexpr const char* payload_limit_message =
     "XBuffer maximum capacity exceeds the payload limit of 2 GiB - 8 bytes "
     "(XBufferCore::MAX_PAYLOAD; offsets inside a payload are 32-bit)";
+
+// What a buffer's recorded failure means and what to do instead, for a
+// failure that came without a sentence of its own (error_message()).
+XBUFFER_DETAIL_COLD inline const char* failure_advice(XErrc code) noexcept {
+    switch (code) {
+        case XErrc::ok: return "";
+        case XErrc::capacity_exceeded: return capacity_failure_message;
+        case XErrc::out_of_storage:
+            return "the buffer's storage is full and may not grow here (XGrowPolicy::Explicit), or the system "
+                   "refused the memory; make room first: edit(f, expected_growth) or grow()";
+        case XErrc::borrowed:
+            return "the open pin scope (edit, read, build) has used up its storage, and the content may not move "
+                   "inside it; clear_error() and run the scope again (its end makes room), or use "
+                   "edit(f, expected_growth)";
+        case XErrc::stale:
+            return "a write through a proxy of content the buffer has replaced since (load, reset, clone_into, key "
+                   "delta); take a new proxy from root()";
+        case XErrc::out_of_range:
+            return "a write through a proxy that names no element; check the index against size() or the key with "
+                   "contains(), or add the element first";
+        case XErrc::invalid_argument:
+            return "the operation refuses its argument (a NaN key; assign_sorted() input that is not strictly "
+                   "ascending); correct the input";
+        case XErrc::invalid_state:
+            return "not possible in the buffer's present state; inside transact() write through its proxies, "
+                   "without edit(), build() or a change of storage";
+        case XErrc::no_root:
+            return "the buffer has no root of this type; create() or load() one, or start over with reset()";
+        case XErrc::host_allocation_failed:
+            return "the host allocator is out of memory; free some, clear_error() and run the operation again";
+        case XErrc::unspecified:
+            return "an exception that is not XBuffer's left the operation (a comparison or conversion of yours)";
+        default: return to_string(code);
+    }
+}
 } // namespace detail
 
 class XBadAlloc : public XException {
@@ -1764,6 +1815,9 @@ namespace detail {
 struct SoftFailState {
     int depth = 0;
     XErrc code = XErrc::ok;
+    // The last failure's sentence (null: its code's), and the region's depth.
+    const char* text = nullptr;
+    int text_depth = 0;
 #if XBUFFER_NO_EXCEPTIONS
     // The last growth's preflight: its container, and the capacity to take
     // instead of the doubled one, which passes the maximum (0: the doubled).
@@ -1777,11 +1831,16 @@ inline SoftFailState& soft_fail_state() noexcept {
     static thread_local SoftFailState state;
     return state;
 }
-// True (and `code` recorded) inside a fail-soft region.
-inline bool soft_fail(XErrc code) noexcept {
+// True (and `code` recorded, with `text`, a literal) inside a fail-soft
+// region.
+XBUFFER_DETAIL_COLD inline bool soft_fail(XErrc code, const char* text = nullptr) noexcept {
     auto& state = soft_fail_state();
     if (state.depth == 0) return false;
-    if (state.code == XErrc::ok) state.code = code;
+    if (state.code == XErrc::ok) {
+        state.code = code;
+        state.text = text;
+        state.text_depth = state.depth;
+    }
     return true;
 }
 inline bool soft_fail_active() noexcept { return soft_fail_state().depth != 0; }
@@ -1811,6 +1870,12 @@ public:
 private:
     XErrc saved_;
 };
+// The sentence of the failed region that closed just now (null: its code's;
+// also when a region inside it failed later).
+XBUFFER_DETAIL_COLD inline const char* closed_soft_fail_text() noexcept {
+    const auto& state = soft_fail_state();
+    return state.text_depth == state.depth + 1 ? state.text : nullptr;
+}
 } // namespace detail
 
 // expected-style result of a try_* entry: a value or an XError. Union storage
@@ -2156,18 +2221,24 @@ inline bool record_failure(XErrc code, std::string message) {
 // Inside a catch block: the error a try_* entry reports for the exception
 // in flight. Exceptions that are not std::exception propagate.
 XBUFFER_DETAIL_COLD inline XError current_exception_error() {
+    // No memory for the text: the code alone.
+    const auto error = [](XErrc code, const char* text) {
+        XError out{code, {}};
+        try { out.message = text; } catch (const std::bad_alloc&) {}
+        return out;
+    };
     try {
         throw;
     } catch (const XException& e) {
-        return {e.code(), e.what()};
+        return error(e.code(), e.what());
     } catch (const std::bad_alloc& e) {
-        return {XErrc::host_allocation_failed, e.what()};
+        return error(XErrc::host_allocation_failed, e.what());
     } catch (const std::invalid_argument& e) {
-        return {XErrc::invalid_argument, e.what()};
+        return error(XErrc::invalid_argument, e.what());
     } catch (const std::length_error& e) {
-        return {XErrc::length_error, e.what()};
+        return error(XErrc::length_error, e.what());
     } catch (const std::exception& e) {
-        return {XErrc::unspecified, e.what()};
+        return error(XErrc::unspecified, e.what());
     }
 }
 #endif
@@ -2222,22 +2293,34 @@ XBUFFER_DETAIL_INLINE XResult<T> try_v_emplace(Step&& step) {
     return out;
 }
 
+struct IgnoreFailure {
+    void operator()(XErrc, const char*) const noexcept {}
+};
 // Runs f in a fail-soft region (a pin scope): the code of a failed arena
 // allocation, or ok. With exceptions, an XException or std::bad_alloc that f
-// lets out is caught and turned into its code; others propagate.
-template <class F>
-XBUFFER_DETAIL_INLINE XErrc run_fail_soft(F&& f) {
+// lets out is caught and turned into its code; others propagate. A failure
+// goes to fail(code, text) after the region (text null: the code's sentence).
+template <class F, class Fail = IgnoreFailure>
+XBUFFER_DETAIL_INLINE XErrc run_fail_soft(F&& f, Fail&& fail = {}) {
 #if XBUFFER_NO_EXCEPTIONS
-    SoftFailScope soft;
-    f();
-    return soft.code();
+    XErrc code;
+    {
+        SoftFailScope soft;
+        f();
+        code = soft.code();
+    }
+    if (code != XErrc::ok) XBUFFER_DETAIL_UNLIKELY fail(code, closed_soft_fail_text());
+    return code;
 #else
     try {
         f();
         return XErrc::ok;
     } catch (const XException& e) {
-        return e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code();
+        const XErrc code = e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code();
+        fail(code, e.what());
+        return code;
     } catch (const std::bad_alloc&) {
+        fail(XErrc::host_allocation_failed, nullptr);
         return XErrc::host_allocation_failed;
     }
 #endif
@@ -4899,6 +4982,20 @@ namespace xbuffer {
         };
         static_assert(sizeof(XCtl) == 64, "XCtl: one cache line");
 
+        // The sentence of this thread's last recorded failure that had one of
+        // its own, and whose it is: the block, its lineage, the code. Written
+        // only by a failure (XBufferCore::record_in).
+        struct FailureText {
+            const XCtl* ctl = nullptr;
+            std::uint64_t birth = 0;
+            XErrc code = XErrc::ok;
+            char text[200] = {};
+        };
+        inline FailureText& failure_text() noexcept {
+            static thread_local FailureText last;
+            return last;
+        }
+
         class XCtlPool {
         public:
             // A control block for a new lineage: even version, birth = version.
@@ -6323,7 +6420,7 @@ namespace xbuffer {
                 }
                 advance_epoch();
             }
-            if (ctl_) ctl_->sticky = XErrc::ok;
+            drop_error();
             tx_end(log);
         }
         // Before a relayout inside the transaction: the whole image, once;
@@ -6465,23 +6562,48 @@ namespace xbuffer {
         // failed buffer refuses the emission entries until clear_error().
         XErrc error() const noexcept { return ctl_ ? ctl_->sticky : XErrc::ok; }
         bool ok() const noexcept { return error() == XErrc::ok; }
+        // What failed and what to do instead, in one sentence ("" without a
+        // failure): the failing operation's own on the thread it failed on,
+        // until another failure there; otherwise the code's. Copy it to keep it.
+        const char* error_message() const noexcept {
+            const XErrc code = error();
+            const detail::FailureText& last = detail::failure_text();
+            const bool own = code != XErrc::ok && last.ctl == ctl_ && last.birth == ctl_->birth && last.code == code;
+            return own ? last.text : detail::failure_advice(code);
+        }
         void clear_error() noexcept {
             XBUFFER_DETAIL_CHANGE(*this, "clear_error()");
-            if (ctl_) ctl_->sticky = XErrc::ok;
+            drop_error();
         }
-        // Records `code` unless an earlier failure is recorded.
-        void record_error(XErrc code) noexcept {
-            if (code == XErrc::ok) return;
-            if (auto* ctl = control(); ctl && ctl->sticky == XErrc::ok) {
-                ctl->sticky = code;
-                failure_recorded();
+        // This thread's sentence too: the next failure, perhaps on another
+        // thread, may have the same code.
+        void drop_error() noexcept {
+            if (!ctl_) return;
+            ctl_->sticky = XErrc::ok;
+            detail::FailureText& last = detail::failure_text();
+            if (last.ctl == ctl_) last.ctl = nullptr;
+        }
+        // Records a failure (never ok) and its sentence (null: the code's)
+        // unless an earlier one is recorded.
+        XBUFFER_DETAIL_COLD void record_error(XErrc code, const char* text = nullptr) noexcept {
+            if (auto* ctl = control()) record_in(*ctl, code, text);
+        }
+        static XBUFFER_DETAIL_COLD void record_in(detail::XCtl& ctl, XErrc code, const char* text) noexcept {
+            if (ctl.sticky != XErrc::ok) return;
+            ctl.sticky = code;
+            detail::FailureText& last = detail::failure_text();
+            if (text) {
+                last.ctl = &ctl;
+                last.birth = ctl.birth;
+                last.code = code;
+                std::snprintf(last.text, sizeof(last.text), "%s", text);
+            } else if (last.ctl == &ctl) {
+                last.ctl = nullptr;
             }
-        }
-        // A failure was recorded: drop the touch log's token (the delta
-        // short path checks only it), so the general path refuses the
-        // delta; it pairs again after clear_error().
-        void failure_recorded() noexcept {
-            if (touch_log_) [[unlikely]] touch_log_->token = 0;
+            // Drop the touch log's token (the delta short path checks only
+            // it), so the general path refuses the delta; it pairs again
+            // after clear_error().
+            if (ctl.core && ctl.core->touch_log_) ctl.core->touch_log_->token = 0;
         }
         // An open pin scope: the payload does not move, retired blocks wait.
         bool pinned() const noexcept { return packed_.pinned; }
@@ -6505,8 +6627,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE bool emit_failed() const noexcept { return ctl_ && ctl_->sticky != XErrc::ok; }
         XBUFFER_DETAIL_NOINLINE bool refuse_failed_emit_slow(std::string& out) {
             out.clear();
-            const std::string message = std::string("the buffer has a recorded failure (") +
-                to_string(ctl_->sticky) + "); it emits no wire until clear_error()";
+            const std::string message = failed_emit_message();
 #if XBUFFER_NO_EXCEPTIONS
             detail::fatal(ctl_->sticky, message.c_str());
 #else
@@ -6519,9 +6640,11 @@ namespace xbuffer {
         }
         XBUFFER_DETAIL_NOINLINE detail::vstatus refuse_failed_emit_v_slow(std::string& out) {
             out.clear();
-            XBUFFER_VFAIL(XException, ctl_->sticky,
-                std::string("the buffer has a recorded failure (") + to_string(ctl_->sticky) +
-                "); it emits no wire until clear_error()");
+            XBUFFER_VFAIL(XException, ctl_->sticky, failed_emit_message());
+        }
+        std::string failed_emit_message() const {
+            return std::string("the buffer has a recorded failure (") + to_string(ctl_->sticky) +
+                "); it emits no wire until clear_error(): " + error_message();
         }
 
         // Pin quarantine builds (XBUFFER_PIN_QUARANTINE, part of
@@ -8636,7 +8759,7 @@ namespace xbuffer {
 
         [[noreturn]] XBUFFER_DETAIL_COLD static void throw_no_room(XErrc code) {
             if (code == XErrc::capacity_exceeded) detail::throw_capacity_exceeded();
-            XBUFFER_THROW(XBadAlloc(code, detail::arena_failure_message));
+            XBUFFER_THROW(XBadAlloc(code, detail::failure_advice(code)));
         }
 
         void* bump_block(std::uint32_t bytes, std::size_t alignment, bool allow_growth) {
@@ -8662,7 +8785,7 @@ namespace xbuffer {
                 // Past the maximum: capacity_exceeded, as reserve_in_place answers;
                 // otherwise the policy or the OS refused the storage.
                 if (!buffer_.empty() && start + bytes > buffer_.maximum_capacity()) detail::throw_capacity_exceeded();
-                XBUFFER_THROW(XBadAlloc());
+                throw_no_room(XErrc::out_of_storage);
             }
             // Publish the allocation before any host callback can observe it.
             sm->used_end = static_cast<std::uint32_t>(start + bytes);
@@ -9374,7 +9497,8 @@ namespace xbuffer {
             return packed_.pinned && size > buffer_.reservation_limit() && size <= maximum_capacity();
         }
         static constexpr const char* scope_refused_message =
-            "the new content does not fit the storage of the open pin scope (edit, read, build)";
+            "the new content does not fit the storage of the open pin scope (edit, read, build); "
+            "replace the content after the scope";
 
         // In-place reload/reset: mapping, address and registration stay; typed
         // pointers into the old content are invalidated (epoch) and typed root
@@ -9692,11 +9816,14 @@ namespace xbuffer {
         // root access and root/schema binding are copied, since the bytes
         // are src's. Throws XBadAlloc, leaving the state the copy left.
         void copy_clone_state(const XBufferCore& src) {
+            XBUFFER_VREQUIRE(copy_clone_state_v(src));
+        }
+        detail::vstatus copy_clone_state_v(const XBufferCore& src) {
             const auto logical = std::min(src.buffer_.size(), packed_.pinned ? buffer_.reservation_limit()
                                                                              : buffer_.maximum_capacity());
             if (logical > buffer_.size() && !buffer_.grow_to(logical) &&
                 !((buffer_.movable() || packed_.growth_policy == XGrowPolicy::Relocating) && replace_storage(logical, true)))
-                XBUFFER_THROW(XBadAlloc());
+                XBUFFER_VFAIL(XBadAlloc, XErrc::out_of_storage, detail::arena_failure_message);
             // The payload copy holds src's free blocks; its header words
             // (cleared by the load) are src's again.
             if (!src.flags_.free_table_lost) {
@@ -9708,6 +9835,7 @@ namespace xbuffer {
             flags_.typed_root_access_allowed = src.flags_.typed_root_access_allowed;
             root_key_ = src.root_key_;
             if (src.spare_watched()) [[unlikely]] copy_spare_watch(src);
+            return detail::vok();
         }
 
         // clone_into(): src's used payload replaces this content in place,
@@ -9751,7 +9879,7 @@ namespace xbuffer {
                 if (!sm) XBUFFER_VFAIL(XException, XErrc::invalid_state, "clone_into(): source buffer has no arena");
                 XBUFFER_VTRY(reinit_from_bytes(reinterpret_cast<const char*>(sm),
                                                static_cast<size_type>(sm->used_end)));
-                copy_clone_state(src);
+                XBUFFER_VTRY(copy_clone_state_v(src));
             XBUFFER_ROLLBACK_END(reset_arena(0))
             return detail::vok();
         }
@@ -10483,7 +10611,7 @@ namespace xbuffer {
         // element types; the common outcomes call nothing and keep no
         // frame, the rest take publish_first_block_general.
         [[noreturn]] XBUFFER_DETAIL_COLD inline void throw_vector_unbound() {
-            XBUFFER_THROW(XException(XErrc::invalid_state, "XVector needs a block but lies outside every XBuffer payload"));
+            XBUFFER_THROW(XException(XErrc::invalid_state, detail::unbound_failure_message));
         }
         XBUFFER_DETAIL_NOINLINE inline void* publish_first_block_general(std::int32_t& data_delta, std::uint32_t bytes) {
             auto* const segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(&data_delta));
@@ -10952,7 +11080,7 @@ namespace xbuffer {
             auto* segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(head));
             auto* owner = segment ? XBufferCore::owner_from_arena_noexcept(segment) : nullptr;
             if (!owner) {
-                (void)detail::soft_fail(XErrc::invalid_state);
+                (void)detail::soft_fail(XErrc::invalid_state, detail::unbound_failure_message);
                 return false;
             }
             if constexpr (!std::is_void_v<Head>) {
@@ -11003,7 +11131,7 @@ namespace xbuffer {
             auto* segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(head));
             auto* owner = segment ? XBufferCore::owner_from_arena_noexcept(segment) : nullptr;
             if (!owner) {
-                (void)detail::soft_fail(XErrc::invalid_state);
+                (void)detail::soft_fail(XErrc::invalid_state, detail::unbound_failure_message);
                 return false;
             }
             std::size_t bytes;
@@ -11273,7 +11401,7 @@ namespace xbuffer {
         // records the code and returns, and the caller returns without effect.
         XBUFFER_DETAIL_COLD inline void refuse(XErrc code, const char* why) {
 #if XBUFFER_NO_EXCEPTIONS
-            if (detail::soft_fail(code)) return;
+            if (detail::soft_fail(code, why)) return;
 #endif
             XBUFFER_THROW(XException(code, why));
         }
@@ -12023,7 +12151,7 @@ namespace xbuffer {
             return {a};
         }
         [[noreturn]] XBUFFER_DETAIL_COLD static void throw_unbound() {
-            XBUFFER_THROW(XException(XErrc::invalid_state, "XString needs a block but lies outside every XBuffer payload"));
+            XBUFFER_THROW(XException(XErrc::invalid_state, detail::unbound_failure_message));
         }
 
         XBUFFER_DETAIL_INLINE XArena* arena() const noexcept {
@@ -12683,7 +12811,7 @@ namespace xbuffer {
             return {a};
         }
         [[noreturn]] XBUFFER_DETAIL_COLD static void throw_unbound() {
-            XBUFFER_THROW(XException(XErrc::invalid_state, "XVector needs a block but lies outside every XBuffer payload"));
+            XBUFFER_THROW(XException(XErrc::invalid_state, detail::unbound_failure_message));
         }
 
         // Elements without heads never use the binding, so building one does
@@ -18841,16 +18969,16 @@ namespace proxy_detail {
             return !(ctl->version & 1u) && version >= ctl->birth && ctl->base;
         }
         bool live() const noexcept { return live_at(ctl, version); }
-        // Records a failure in the buffer (the first one stays).
-        static XBUFFER_DETAIL_NOINLINE void fail_at(detail::XCtl* ctl, std::uint64_t version, XErrc code) noexcept {
+        // Records a failure in the buffer (the first one stays), with its
+        // sentence (null: the code's).
+        static XBUFFER_DETAIL_NOINLINE void fail_at(detail::XCtl* ctl, std::uint64_t version, XErrc code,
+                                                    const char* text = nullptr) noexcept {
             if (!live_at(ctl, version)) {
                 if (!stale_of_live(ctl, version)) return;
                 code = XErrc::stale;
+                text = nullptr;
             }
-            if (ctl->sticky == XErrc::ok) {
-                ctl->sticky = code;
-                if (ctl->core) ctl->core->failure_recorded();
-            }
+            XBufferCore::record_in(*ctl, code, text);
         }
         // The proxy is of content its buffer has since replaced (reload,
         // reset, clone_into), and that buffer is still alive.
@@ -18861,16 +18989,11 @@ namespace proxy_detail {
         // for replaced content (so the dropped write is not silent);
         // nothing recorded when the buffer is gone.
         static XBUFFER_DETAIL_NOINLINE void miss_at(detail::XCtl* ctl, std::uint64_t version) noexcept {
-            XErrc code;
-            if (live_at(ctl, version)) code = XErrc::out_of_range;
-            else if (stale_of_live(ctl, version)) code = XErrc::stale;
-            else return;
-            if (ctl->sticky == XErrc::ok) {
-                ctl->sticky = code;
-                if (ctl->core) ctl->core->failure_recorded();
-            }
+            fail_at(ctl, version, XErrc::out_of_range);
         }
-        XBUFFER_DETAIL_INLINE void fail(XErrc code) const noexcept { fail_at(ctl, version, code); }
+        XBUFFER_DETAIL_INLINE void fail(XErrc code, const char* text = nullptr) const noexcept {
+            fail_at(ctl, version, code, text);
+        }
         // An out-of-line write's result: the anchor's version after it (a
         // resync may have moved it on) and whether it wrote.
         struct Wrote {
@@ -18931,26 +19054,29 @@ namespace proxy_detail {
                 }
             }
             version = ctl->version;
-            const XErrc code = run_guarded(op);
+            const XErrc code = run_guarded(op, false);
             if (code == XErrc::ok) [[likely]] return true;
-            return run_again(core, bytes, op, code);
+            return code == XErrc::out_of_storage && run_again(core, bytes, op);
         }
         // The operation failed (and changed nothing) with the room it asked
         // for. The free directory can have taken some of it: splitting a free
         // block may add an entry the directory has to grow for. It has grown
         // now, so the operation runs again, then with more room.
         template <class Op>
-        XBUFFER_DETAIL_COLD bool run_again(XBufferCore* core, std::size_t bytes, Op& op, XErrc code) noexcept {
-            for (int attempt = 0; attempt < 3 && code == XErrc::out_of_storage; ++attempt) {
-                if (attempt != 0) bytes *= 2u;
-                code = bytes > XBufferCore::MAX_PAYLOAD
+        XBUFFER_DETAIL_COLD bool run_again(XBufferCore* core, std::size_t bytes, Op& op) noexcept {
+            constexpr int attempts = 3;
+            for (int attempt = 1; attempt <= attempts; ++attempt) {
+                if (attempt != 1) bytes *= 2u;
+                const XErrc room = bytes > XBufferCore::MAX_PAYLOAD
                     ? XErrc::capacity_exceeded : core->make_proxy_room(static_cast<XBufferCore::size_type>(bytes));
-                if (code != XErrc::ok) break;
+                if (room != XErrc::ok) {
+                    fail(room);
+                    return false;
+                }
                 version = ctl->version;
-                code = run_guarded(op);
-                if (code == XErrc::ok) return true;
+                const XErrc code = run_guarded(op, attempt == attempts);
+                if (code != XErrc::out_of_storage) return code == XErrc::ok;
             }
-            fail(code);
             return false;
         }
 
@@ -18984,23 +19110,29 @@ namespace proxy_detail {
             return request.block == 0 ? XErrc::capacity_exceeded : core->relayout_for_growth(request);
         }
 
-        // Runs op(base): ok, or the code of its failure.
+        // Runs op(base): ok, or the code of its failure, recorded unless the
+        // caller runs op again (out_of_storage, not `last`).
         template <class Op>
-        XErrc run_guarded(Op& op) noexcept {
+        XErrc run_guarded(Op& op, bool last) noexcept {
+            const auto failed = [&](XErrc code, const char* text) {
+                if (last || code != XErrc::out_of_storage) fail(code, text);
+                return code;
+            };
 #if XBUFFER_NO_EXCEPTIONS
-            detail::SoftFailScope soft;
-            op(ctl->base);
-            return soft.code();
+            return detail::run_fail_soft([&] { op(ctl->base); }, failed);
 #else
+            // (run_fail_soft's two and a third in one block: GCC spends two
+            // instructions per call on a second one around it.)
             try {
                 op(ctl->base);
                 return XErrc::ok;
             } catch (const XException& e) {
-                return e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code();
+                const XErrc code = e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code();
+                return failed(code, e.what());
             } catch (const std::bad_alloc&) {
-                return XErrc::host_allocation_failed;
+                return failed(XErrc::host_allocation_failed, nullptr);
             } catch (...) {
-                return XErrc::unspecified;
+                return failed(XErrc::unspecified, nullptr);
             }
 #endif
         }
@@ -19521,7 +19653,7 @@ namespace proxy_detail {
 #else
             BatchExit exit{a.ctl};
 #endif
-            if (const XErrc e = detail::run_fail_soft([&] { f(*p); }); e != XErrc::ok) [[unlikely]] a.fail(e);
+            detail::run_fail_soft([&] { f(*p); }, [&](XErrc code, const char* text) { a.fail(code, text); });
             // f wrote through a plain reference: a touch log gets the whole
             // object and every block it reaches.
             if (hooked(a)) [[unlikely]] touch_value(a, *p);
@@ -22036,9 +22168,11 @@ namespace xbuffer {
                               "transact(): the content was replaced or moved inside f; its writes stay"};
             }
             if (const XErrc failed = this->error(); failed != XErrc::ok) [[unlikely]] {
+                std::string message = std::string("transact(): an operation inside f failed; rolled back: ") +
+                    this->error_message();
                 this->tx_rollback();
                 tx_free(&log);
-                return XError{failed, "transact(): an operation inside f failed; rolled back"};
+                return XError{failed, std::move(message)};
             }
             if (!keep) {
                 this->tx_rollback();
@@ -22096,7 +22230,8 @@ namespace xbuffer {
             }
 #if XBUFFER_NO_EXCEPTIONS
             PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
-            record_error(detail::run_fail_soft([&] { f(*entry.root); }));
+            detail::run_fail_soft([&] { f(*entry.root); },
+                                  [&](XErrc code, const char* text) { record_error(code, text); });
             XBUFFER_DETAIL_SCOPE_END(*this, "an edit() scope");
             return scope.close();
 #else
@@ -22118,7 +22253,7 @@ namespace xbuffer {
             try {
                 throw;
             } catch (const XException& e) {
-                record_error(e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code());
+                record_error(e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code(), e.what());
             } catch (const std::bad_alloc&) {
                 record_error(XErrc::host_allocation_failed);
             } catch (...) {
@@ -22182,7 +22317,8 @@ namespace xbuffer {
                 if (!entry.root) return build_again<T>(f);
             }
             PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
-            record_error(detail::run_fail_soft([&] { f(*entry.root); }));
+            detail::run_fail_soft([&] { f(*entry.root); },
+                                  [&](XErrc code, const char* text) { record_error(code, text); });
             XBUFFER_DETAIL_SCOPE_END(*this, "a build() scope");
             if (scope.close()) [[likely]] return true;
             return build_again<T>(f);
@@ -22243,7 +22379,8 @@ namespace xbuffer {
                 const ScopeEntry<T> entry = build_enter<T>(0);
                 if (!entry.root) continue;
                 PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
-                record_error(detail::run_fail_soft([&] { f(*entry.root); }));
+                detail::run_fail_soft([&] { f(*entry.root); },
+                                      [&](XErrc code, const char* text) { record_error(code, text); });
                 XBUFFER_DETAIL_SCOPE_END(*this, "a build() scope");
                 if (scope.close()) return true;
             }
@@ -23104,7 +23241,7 @@ namespace xbuffer {
                 if (!sm) XBUFFER_VFAIL(XException, XErrc::invalid_state, "clone(): buffer has no arena");
                 XBUFFER_VTRY(out.init_bytes_v(reinterpret_cast<const char*>(sm),
                                               static_cast<std::size_t>(sm->used_end), this->clone_capacity()));
-                out.copy_clone_state(*this);
+                XBUFFER_VTRY(out.copy_clone_state_v(*this));
                 return detail::vok();
             });
         }
@@ -23843,6 +23980,7 @@ namespace xbuffer {
         // ---- Errors -------------------------------------------------------
         using XUntypedBuffer::ok;
         using XUntypedBuffer::error;
+        using XUntypedBuffer::error_message;
         using XUntypedBuffer::clear_error;
 
         // ---- Send ---------------------------------------------------------

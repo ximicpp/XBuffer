@@ -155,6 +155,18 @@ of this file and in the pull requests.
     written without slack. Every other wire keeps its bytes.
   - A write through a stale proxy records `stale` in the surviving buffer instead of only returning
     false.
+  - `error_message()` on `XBuffer<T>`: one sentence for the recorded failure, what cannot be done and
+    what to do instead, with and without exceptions. `edit()` and proxies used to leave only the code.
+    A refused save and a rolled-back `transact()` repeat it. Nothing is added to the buffer, the wire or
+    the success path. The texts thrown at the maximum, when a scope runs out of storage, and by a
+    string or container outside a buffer now name the way out. USER_GUIDE section 6.
+  - Fix: without exceptions `try_clone()` and `try_clone_into()` ended the program when the system
+    refused the storage for the source's size (2.1.1 too); they return `out_of_storage`. With
+    exceptions a `try_*` entry no longer throws `std::bad_alloc` when its error text cannot be
+    allocated: it returns the code without a text.
+  - A container of a standard type (`XVector<std::string>`, `XMap<int, std::vector<int>>`) fails to
+    compile with the type to use instead (`XString`, `XVector`, `XMap`, `XSet`) in C++20 and C++23
+    builds. The error used to ask for an `XBUFFER_RECORD` line.
   - Windows: aligned reservations use `VirtualAlloc2` where the system has it, so threads that create
     buffers at the same time no longer race for the hole a probe found.
   - Debuggers show XBuffer values: `contrib/debugger` has scripts for gdb and lldb and a natvis file
