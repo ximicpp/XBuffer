@@ -1,4 +1,4 @@
-# 2.1.1 compatibility and input boundaries
+# 2.2.0 version and toolchain compatibility
 
 (The file name dates from the alpha period and is kept for link stability.) 2.0.0 is the first
 public stable release of XBuffer V2: versions follow Semantic Versioning, with the wire format part of
@@ -6,15 +6,13 @@ the contract, so incompatible wire, delta or public API changes come only in a n
 (`docs/RELEASING.md` section 1.1; the 2.0.0 previews and the pre-public `internal-3.x` and
 `internal-4.x` iterations before it promised no compatibility). Teams pin their compiler,
 schemas and wire format 3.0 (`docs/WIRE_FORMAT.md`) and run release acceptance tests for their
-target platforms. The core guarantees K0–K9 are defined in `docs/STABILITY_TESTS.md`; wire format
-3.0 is the current fixed wire contract (older 1.x / 2.0 / 2.1 wires are not read). Cross-version
-ABI compatibility across arbitrary compilers, standard libraries, or unvalidated layouts is not
-claimed.
+target platforms. The core guarantees K0–K11 are in `docs/USER_GUIDE.md` section 8. ABI
+compatibility between versions is never promised.
 
 ## Version and toolchain
 
 `XBUFFER_VERSION` at the source root (`share/XBuffer/VERSION` after install) is the single
-text source of the full version `2.1.1`; the CMake project's numeric version is `2.1.1`.
+text source of the full version `2.2.0`; the CMake project's numeric version is `2.2.0`.
 Installed consumers request any compatible version of the same major version:
 
 ```cmake
@@ -60,97 +58,12 @@ units. The validated multi-translation-unit install and source consumption does 
 guarantees for shared libraries, dynamic plugins, crossing CRTs, mixed standard libraries or mixed
 header versions.
 
-## Admission and compatibility of wires
+## Wires and input
 
-The current fixed format is wire format 3.0 (magic bytes `'X' 'O' 3 0`, 40-byte header). V1 wires are
-always rejected with `wire format 1 is not supported`, 2.0 wires (internal-3.0.0 and earlier) with `wire format
-2.0 is not supported; this build reads 3.0`, and 2.1 wires (internal-4.1.0 and earlier) with `wire format 2.1 is
-not supported; this build reads 3.0 (sender and receiver must upgrade together)`; the library has no read
-or migration path for older formats, and both ends must upgrade together. No schema
-evolution in this path, general schema migration or arbitrary ABI conversion is offered: loading requires
-matching root/schema/type/layout identities and a valid object graph (the live blocks, the free
-directory and the free blocks tile the used region exactly); registering the same schema name does not make different layouts compatible.
-When persisted data must be read across versions, keep a toolchain, schema and conversion program that
-can read the original format, and validate the migration result separately.
+This version reads and writes wire format 3.0 and rejects older formats by name (`docs/WIRE_FORMAT.md`
+section 3). Which types a wire can hold is in the user guide (`docs/USER_GUIDE.md` section 2), how a
+type changes between versions in `docs/SCHEMA_EVOLUTION.md`.
 
-- Stored types must satisfy `xbuffer::is_byte_copy_safe_v<T>`.
-- The fixed-schema verified path also requires `is_wire_admitted_v<T>`; this is an extra wire admission
-  constraint and does not mean "every trivially copyable C++ type can be used".
-- Use the library's arena containers such as XString/XVector. Ordinary process addresses, native
-  pointers/references, member pointers and unions cannot enter this admitted wire domain; ordinary
-  `std::string/std::vector` are not substitutes for the offset containers.
-- Record types must pass the actual admission checks, including standard-layout, non-polymorphic, no base
-  classes, alignment no more than 8, and all members recursively admitted. Arrays, scalars, enums and
-  container elements are checked recursively too.
-- Register each root with `XBUFFER_REGISTER_SCHEMA_NAME(T, "a unique and stable name")`. Do not take a
-  name, a single signature or one roundtrip as proof of compatibility with an arbitrary target platform.
-
-The four-target signatures in the repository's `tools/sigs/` are baselines generated from the explicit
-wire catalog and target ABI metadata; they are not native export/run evidence for those targets, and do
-not establish compatibility of arbitrary user schemas.
-
-`save()`/`save_verified()` use canonicalizing transport semantics: they save the admitted object graph and
-support further changes after loading, without promising to keep the original spare capacity or
-allocator fragmentation. save produces an owning byte copy; load copies the input into a new
-reservation. This is not an external read-only mapping or a general zero-copy load API.
-
-## Verified is not an authentication protocol
-
-`XBuffer<T>::load()` validates the wire, schema, allocator and object graph before publishing the
-typed root. `save_verified()` checks the typed
-root/schema/allocator and canonicalizes the output, but should not be described as a full object graph
-scan or authentication of malicious input. The low-level unverified load (user guide section 11) is
-only for raw payloads the caller already trusts.
-
-The signature, FNV and file SHA-256 lists in the format are for identity/integrity checks; they provide no
-sender authentication, confidentiality, MAC or digital signature. The format 3.0 wire header has no
-checksum field (the `crc32c` field fixed at 0 in the 2.0 header was removed), and no CRC check is done.
-When the application needs source authenticity or protection against modification, authenticate in an
-outer protocol and protect the corresponding version/schema/length information there; the library's
-verified mark does not replace that protocol.
-
-When accepting untrusted input, the caller must bound the total wire length before allocating/loading,
-and set a reasonable `maximum_capacity(bytes)`. Separately bound the number of concurrent
-buffers, the aggregate memory/virtual address budget, queue lengths, execution time and cleanup after
-failure; the validity of a single buffer cannot bound total resource use. The payload limit is
-`0x7ffffff8`, but that is not a budget to reserve for each request.
-
-## Lifetime, growth and concurrency
-
-After a successful create/load, the arena base stays stable across grow, logical shrink and save; on
-reaching the hard limit or on OS failure it does not switch to a relocating allocation. Container growth,
-insert/erase, assignment and replacement can still move or destroy elements; do not keep element pointers
-long term because the arena base is stable. Compaction creates a separate buffer.
-
-Container objects themselves should live in their owning arena; pass native strings/views to insertion
-interfaces rather than constructing arena-bound XString temporaries on the stack. There is no per-object
-delete; the buffer owns all objects. The low-level `get_buffer()` (user guide section 11) is a borrowed
-view; `copy_bytes()` is the explicit owning copy.
-
-A proxy (`XRef<T>`) cannot extend its buffer's lifetime: after the buffer is destroyed, or its content
-is replaced, the proxy is stale (reads give value-initialized results, writes fail). A proxy cannot be
-used as shared ownership across owners. A buffer, with its proxies, baselines and scopes, is used by one
-thread at a time, reads included ([user guide section 3.6](USER_GUIDE.md#36-threads-one-thread-per-buffer)).
-
-The default growth on plain references can throw `XBadAlloc` when the buffer's storage (its slot) is used
-up; Automatic is still bounded by the hard limit and OS failures. Library container changes keep the logical content
-when allocation fails, but capacity and allocator bookkeeping need not roll back; multi-step business
-operations, ordinary record assignment and external construction side effects do not become
-transactions because of this.
-
-The default maximum is 64 MiB, or the initial length if larger. `maximum_capacity()` is the hard limit;
-the old `max_capacity(bytes)` argument is only a reservation hint. `reserved_bytes()` is the page-rounded
-virtual address range; `accessible_bytes()` is the readable/writable pages, not RSS. Logical shrink keeps
-pages already enabled; explicit reclaim can complete partially, so check the returned result. Pool limits
-only bound idle reservations, not live owners or whole-process memory; policies and pools are not
-serialized.
-
-## Promises not included in this version
-
-Production asynchronous transport, real business network integration, the three N7 I/O extensions and
-performance attribution are not promised by this version. The existing network acceptance is a
-synchronous TCP loopback reference plus a separately injected lifetime model. The current WSL F/F
-calibration did not reach the planned 2% noise qualification, so no speedup, equivalence, regression or
-candidate adoption can be inferred from it. Later Linux measurements may use WSL or Docker; inputs must
-still be fixed in advance, the environment recorded, and the noise qualification passed. This version's
-documents do not rewrite the scope, failure evidence or start conditions of earlier experiments.
+A checked load proves that a message is well formed, not who sent it or that its values make sense: use
+TLS or signatures, set a `maximum_capacity`, and check the values (`docs/DEPLOYMENT.md` sections 4 and
+5).

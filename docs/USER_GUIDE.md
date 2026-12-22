@@ -1,11 +1,11 @@
-# XBuffer User Guide (2.1.1, wire format 3.0)
+# XBuffer User Guide (2.2.0, wire format 3.0)
 
 This guide is for users of the library. It explains how to define types, build,
 modify, save and load them, and the constraints you must follow.
 If this is your first time, start with [GETTING_STARTED.md](GETTING_STARTED.md): it has one runnable
 example of the recommended pattern per use case (server to client, client uplink, server to server).
-Deployment requirements are in [DEPLOYMENT.md](DEPLOYMENT.md), format details in [WIRE_FORMAT.md](WIRE_FORMAT.md),
-and the input and compatibility boundary in [ALPHA_COMPATIBILITY.md](ALPHA_COMPATIBILITY.md).
+Deployment requirements and untrusted input are in [DEPLOYMENT.md](DEPLOYMENT.md), format details in
+[WIRE_FORMAT.md](WIRE_FORMAT.md), versions and toolchains in [ALPHA_COMPATIBILITY.md](ALPHA_COMPATIBILITY.md).
 
 ## 1. Basic model
 
@@ -354,7 +354,7 @@ What growth costs in instructions and bytes is measured in `bench/varlen` of the
 - Growth, insertion and erasure move elements under the same rules as `std::vector`; `XSet` and
   `XMap` are sorted flat arrays with the same rules as `std::flat_set` and `std::flat_map`,
   **not like `std::set` and `std::map`**. Per-operation rules are in section 3.2.
-- Declare record types used as `XVector` elements ordinary (section 3.1); otherwise middle
+- List record types used as `XVector` elements with `XBUFFER_RECORD` (section 3.1); otherwise middle
   insert/erase and growth move elements one by one.
 - What you can and cannot change (schema, writers, ownership) is in section 3.3.
 - `XBuffer<T>` is the one buffer class: `create`, `root()`, `edit` / `read`, `plain_root()`,
@@ -364,42 +364,28 @@ What growth costs in instructions and bytes is measured in `bench/varlen` of the
 ### 3.1 Erase and insert performance
 
 Erasing or inserting in the middle of an `XVector` shifts all following elements, so erasing one by
-one in a loop is O(n·k).
-
-- For bulk erasure use `stable_erase_if`: one pass, original order kept, each kept element moved at
-  most once.
-- When elements are record types with `XString`/`XVector`/`XMap` members, declare those record
-  types (and the record types they use as members) with `XBUFFER_ORDINARY_RECORDS`. This enables a
-  faster path: middle `erase`/`insert`, append growth and `reserve` move the whole element range
-  with one memmove/memcpy and only rebuild the inline container headers; `stable_erase_if` becomes
-  available too. The declaration is a promise about the **source**: the record has only ordinary
-  non-static members, no bases, `union`, bit-fields or `[[no_unique_address]]`, and members do not
-  overlap.
+one in a loop is O(n·k). For bulk erasure use `stable_erase_if`: one pass, original order kept, each
+kept element moved at most once.
 
 ```cpp
 struct Troop { std::int32_t type{}; std::int32_t count{}; };
-struct March {
-    std::int64_t id{};
-    std::int32_t eta{};
-    XVector<Troop> troops;
-};
+struct March { std::int64_t id{}; std::int32_t eta{}; XVector<Troop> troops; };
+XBUFFER_RECORD(Troop, type, count)
+XBUFFER_RECORD(March, id, eta, troops)
 
-// Global scope, after the type definitions and before first use in a container.
-XBUFFER_ORDINARY_RECORDS(Troop, March)
-
-marches.stable_erase_if([](const March& m) { return m.eta <= 0; });
+marches.stable_erase_if([](const March& m) { return m.eta <= 0; });   // marches: XVector<March>&, inside edit()
 ```
 
-- The macro checks each type at compile time: it must be a class (not a `union`), with no bases or
-  bit-fields, and the members' `[offset, offset + sizeof)` ranges must be pairwise disjoint.
-  `[[no_unique_address]]` members that share storage are detected; members that "could overlap but
-  do not this time" cannot be, so the declaration remains a promise about the source, and a wrong
-  declaration is undefined behavior. The library never assumes it without a declaration.
-- The macro expands to two specializations, `wire_record_layout<T>::ordinary_members = true` and
-  `StableEraseOrdinaryMembers<T>`; writing them by hand has the same effect but no checks.
-- Without the declaration, behavior and results are identical; only the slower element-by-element
-  path is taken, and `stable_erase_if` is unavailable (compile error). Both paths produce the same
-  wire bytes.
+- `stable_erase_if` needs an element record that is declared ordinary, and so do `sort` and `swap` when
+  the record owns strings or containers. The declaration also makes middle `erase` and `insert`, growth
+  and `reserve` move the whole range with one `memmove` instead of one move per element.
+- `XBUFFER_RECORD` declares it (section 2.1). A C++26 record without a field list is declared with
+  `XBUFFER_ORDINARY_RECORDS(Troop, March)`, at global scope after the definitions. Using both macros on
+  one record does not compile.
+- The declaration is a promise about the source: only ordinary non-static members, no bases, `union`,
+  bit-fields or `[[no_unique_address]]`. The macros check what the compiler can see; a wrong declaration
+  is undefined behavior.
+- The results and the wire bytes are the same with and without it.
 
 ### Whole ranges, and the calls known from the standard containers
 
@@ -684,7 +670,7 @@ the owner lookup each have a per-thread cache. When GCC targets MinGW/Cygwin, TL
 are off and everything uses the global structures (`XBUFFER_THREAD_CACHES` defaults to 0 there and to
 1 elsewhere; Clang targeting MinGW uses native TLS and keeps the caches).
 
-**Limits on a trusted link (experimental, feature/txn-update branch).** On `from_server` and
+**Limits on a trusted link (experimental, since 2.3.0).** On `from_server` and
 `server_peer` with the `admit` check, a reload, load or delta whose content the sender grew past the
 destination's limit (or the receiver's, for a buffer without storage) raises that limit and runs once
 more: to what the content needs or twice the old limit, whichever is larger, up to the payload limit.
@@ -693,8 +679,8 @@ fails the old limit is put back. The full check (`XCheck::full`, and `admit` in 
 `XBUFFER_FORCE_FULL_CHECK` turns it into full) and `from_client` keep refusing with
 `capacity_exceeded`.
 
-**Changing the limit (experimental).** `set_maximum_capacity(bytes)` makes `bytes` the buffer's
-limit. Storage that cannot reach the new limit by itself (a pinned slot, a VM reservation without
+**Changing the limit (experimental, since 2.3.0).** `set_maximum_capacity(bytes)` makes `bytes` the
+buffer's limit. Storage that cannot reach the new limit by itself (a pinned slot, a VM reservation without
 `Relocating`) moves now, to the storage a buffer created with the new limit and this content gets. It
 is refused (nothing changes) inside a pin scope, below the storage's current size, past the payload
 limit and for a pooled buffer. The library never raises a sender's limit by itself: when a proxy
@@ -789,9 +775,13 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
   So take plain references inside the scope, not before it, and do not keep them past
   it. Containers keep their own invalidation rules (section 3.2, same as
   `std::vector`): after growth or erasure, earlier references must not be used, and reclaimed blocks
-  may be reused by another container right away. f must not return a pointer, reference,
-  `string_view` or `span` (checked at compile time). Use it on hot paths and to hand data to existing
-  code that takes `T&`. `edit(f, expected_growth)` is an optional hint for speed (section 3.4).
+  may be reused by another container right away. The f of `edit(f)` returns nothing; the f of `read(f)`
+  returns a value, but not a pointer, reference, `string_view` or `span` (both checked at compile time).
+  `edit()` returns false when an operation inside failed, and also when the buffer already had a
+  recorded failure (f does not run then). An `XException` or `std::bad_alloc` that leaves f is recorded
+  like a failed operation; any other exception passes through `edit()`, and what f wrote before it stays.
+  Use a scope on hot paths and to hand data to existing code that takes `T&`.
+  `edit(f, expected_growth)` is an optional hint for speed (section 3.4).
 - **Hardened builds**: when compiled with `XBUFFER_PIN_QUARANTINE=1`
   (the default with `XBUFFER_HARDENED=1`), reclaimed blocks are reused only after the scope ends, so
   invalidated references still read the old content; in those builds the save, delta and clone calls
@@ -831,11 +821,9 @@ touch log.
   `edit()` or `read()` scope, whether or not a block was freed: the call throws `XException` with
   `XErrc::borrowed` (without exceptions the fatal handler runs; the `try_*` forms return the
   error), the buffer is not changed, no failure is recorded on it and an output string is left
-  empty. An exception that leaves `f` is recorded by `edit()` like any failure inside the scope
-  (section 3.5), so catch it
-  there or, better, save after the scope returns; a delta stream simply continues with the next
-  call. `save_compact` writes a new layout and works inside a scope. Default builds are not
-  affected.
+  empty. The exception is recorded by `edit()` when it leaves `f` (section 3.5), so save after the
+  scope returns; a delta stream simply continues with the next call. `save_compact` writes a new
+  layout and works inside a scope. Default builds are not affected.
 
 **Several threads that read the same state.** Two ways, both while no thread changes the buffer:
 
@@ -856,7 +844,8 @@ touch log.
   another way either (a `push_back` through a proxy could move what `f` is reading); no build but one
   with `XBUFFER_USE_CHECK=1` reports it.
 - Save it once with `XSaveOptions{XWireEmission::dense}` and give every thread a view of the bytes,
-  which start on an 8-byte boundary: `XReceiver::view<T>(wire)` (section 8).
+  which start on an 8-byte boundary: `XReceiver::view<T>(wire)` (section 8). The bytes stay in place,
+  unchanged, while any thread uses the view; a memory-mapped file works too.
 
 Two threads that make the first proxy of one buffer at the same time break this rule too, but
 since 2.2.0 they no longer leave a proxy on a released control block: the block is published with
@@ -865,7 +854,7 @@ not safe in any build.
 
 **Checking the rule in debug and test builds.** Define `XBUFFER_USE_CHECK=1` in every unit of a
 debug or test build. It checks this rule and the one for borrowed wires (section 4.6). While one
-thread runs an `edit()`, `read()` or `build()` scope, `transact()`, a proxy batch, a proxy write that
+thread runs an `edit()` or `read()` scope, `transact()`, a proxy batch, a proxy write that
 allocates, `save_delta_into`, `apply_delta_verified` or `touch()` on a buffer, another thread that
 starts one of these on it, makes a proxy (`root()`, `ref()`), saves it (`save_verified`,
 `save_compact`, `borrow_wire`, `clone` and their `try_*` and `_into` forms), grows it, moves it or
@@ -890,7 +879,7 @@ correct program later. The repository's own tests turn it on in Debug.
 
 ### 3.7 Several changes as one: `transact()` (experimental)
 
-On the feature/txn-update branch only; it may change before it reaches a release.
+Since 2.3.0. It may change or go in any 2.x release (section 8).
 
 Proxies (`root()`) and `edit()` apply a change one operation at a time. If one operation fails
 halfway (the storage or the maximum runs out), the operations before it stay. `transact(f)` keeps
@@ -937,7 +926,7 @@ and the transaction rolls back. The library's own writes of whole ranges (`= ran
 **Inside `f`.** Write through proxies only: a plain reference taken from a proxy writes without
 saving, and a rollback would not undo it. On this buffer, these calls are refused with
 `invalid_state`, and the transaction rolls back:
-- `edit()`, `build()`, `relayout()`, a delta (`save_delta*`) and a nested `transact()`;
+- `edit()`, `relayout()`, a delta (`save_delta*`) and a nested `transact()`;
 - `shrink_to_fit()`, `reclaim_tail_pages()`, `set_maximum_capacity()` and `set_growth_policy()`.
   They change nothing; the storage must not shrink under the rollback.
 
@@ -972,7 +961,7 @@ picks an answer:
 
 ### 3.8 Large maps that change often: `XHashMap` (experimental)
 
-On the feature/txn-update branch only; it may change before it reaches a release.
+Since 2.3.0. It may change or go in any 2.x release (section 8).
 
 `XMap` keeps its entries sorted in one array, so an insert or erase moves the entries after it, and a
 delta sends them. `XHashMap<K, V>` (`xbuffer_hash_map.hpp`, which `xbuffer.hpp` does not include) adds
@@ -1098,15 +1087,11 @@ in.read([](const Profile& r) { print(r.name.view()); });   // read plain members
   [DEPLOYMENT.md](DEPLOYMENT.md) section 4.2.
 - **A program that sends to clients should turn on three zeroing switches:**
   `XBUFFER_SCRUB_PADDING=1`, `XBUFFER_SCRUB_POPPED=1` and `XBUFFER_SCRUB_ERASED=1`, in every unit of
-  the program (section 5). In the default build, elements removed by `pop_back` or `erase` and the
-  padding of records can go out in the image as they are, and a client can read that old data. In a
-  pilot-scale measurement of one game world, turning on the three switches changed the bytes by less
-  than 0.1% and the time of migration, full view and client increments by no more than the
-  run-to-run noise. That noise was about 10%, so the measurement cannot show a smaller cost;
-  [V2_THREAT_MODEL.md](V2_THREAT_MODEL.md) section 4.1 has instruction counts per switch. The
-  library's defaults stay off. [DEPLOYMENT.md](DEPLOYMENT.md) section 4.1 lists what each switch
-  covers and what it does not, such as a send buffer reused for another receiver
-  (`XBUFFER_SCRUB_RESET`).
+  the program (section 5), and `XBUFFER_SCRUB_RESET=1` as well when it calls `reset()` on one send buffer
+  for different clients in turn. In the default build, elements removed by `pop_back` or `erase`, the
+  padding of records and what the buffer held before `reset()` can go out in the image, and a client can
+  read that old data. Cost, coverage and what to do without the switches:
+  [DEPLOYMENT.md section 4.1](DEPLOYMENT.md#41-no-stale-data-in-the-wires-you-send).
 - To assemble one message from several pieces of existing state without assigning them into a
   draft first, `save_compact_into` has a composing overload (experimental, section 9).
 - Validation on load covers: header and version, schema identity, the free directory and its free
@@ -1380,7 +1365,7 @@ When a buffer cannot be borrowed, and what each form does then:
 | The free state is incomplete (section 3.4) | `nullopt`; it is not rebuilt | Rebuilds it, then saves |
 | No root, or a recorded failure | `nullopt` | The error `save_verified` gives |
 | Big-endian host | `nullopt` | Converts and saves |
-| Inside an `edit()` or `build()` that grew past the buffer's slot (section 3.4): the image lies in parts until the scope ends | `nullopt` | Saves it in one piece |
+| Inside an `edit()` that grew past the buffer's slot (section 3.4): the image lies in parts until the scope ends | `nullopt` | Saves it in one piece |
 | Inside a scope in `XBUFFER_HARDENED` and `XBUFFER_PIN_QUARANTINE` builds | `nullopt` | `borrowed`, as `save_verified` |
 
 `XWireEmission::dense` removes the first two rows: the image is borrowed with its free blocks, which are
@@ -1443,10 +1428,13 @@ if (XStatus s = rx.commit(player, size); !s) log(s.error()); // the result of re
   receive, and so may `set_growth_policy()` and `reclaim_tail_pages()`, which can take the bytes away; a
   `commit()` after that returns `invalid_state` and changes nothing. Moving the `XBuffer` object does not
   end it: the bytes stay where they are, and the object moved to commits.
-- `prepare()` inside an `edit()`, `read()` or `build()` of dst is refused with `borrowed` and changes nothing.
+- `prepare()` inside an `edit()` or `read()` of dst is refused with `borrowed` and changes nothing.
 - A wire with an extent table (what a sender with long free runs emits, section 4) cannot lie in the
   buffer as it was sent: `commit()` copies it once and reloads it. A malformed wire takes that way too. Both
   give the result of `reload()`.
+- `commit()` updates the `XBuffer` object itself, not only its storage. A program that receives into
+  many buffers in turn often finds that object out of the cache: prefetch it (its `sizeof(XBuffer<T>)`
+  bytes) while the message arrives.
 - Use it where the transport can write to an address you give it. When the message already lies in a
   packet buffer or in a library's string, `reload()` from there is the cheaper call. A client's uplink
   that is only read uses `view` (section 8), which copies nothing at all.
@@ -1460,6 +1448,7 @@ if (XStatus s = rx.commit(player, size); !s) log(s.error()); // the result of re
 | With `XBUFFER_HARDENED=1` or `XBUFFER_PIN_QUARANTINE=1`, nothing is saved, sent or cloned inside a pin scope (`edit`, `read`; section 3.6); `save_compact` is allowed | The call is refused with `borrowed` (the buffer is unchanged, nothing is recorded on it) |
 | While an `XBorrowedWire` exists, neither its buffer nor the string given to `borrow_wire` changes (section 4.6) | Undefined behavior: the bytes being sent change or go away. With `XBUFFER_USE_CHECK=1` a change of the buffer stops the program instead |
 | Never move-assign a container into a container in its own subtree (or the other way round, section 3.3) | Undefined behavior in Release builds |
+| Do not use `std::sort`, `std::swap`, `std::reverse` or `std::rotate`, or a local copy, on records that hold an `XString`, `XVector`, `XSet` or `XMap`: they move elements through an object on the stack, which cannot own arena blocks. Use `XVector::sort`, `swap(i, j)`, `reverse` and `rotate`, and `xbuffer::swap` (section 3) | The write fails with `invalid_state`; without exceptions the strings of the elements already moved are lost |
 | The buffer outlives the plain references and borrowed spans taken from it | Dangling access |
 | All translation units in one executable use the same header version, compile options and toolchain | Inconsistent layout or schema identity; two XBuffer versions in one linked image are refused by the configuration check (next row) |
 | All translation units of one executable or shared library set the `XBUFFER_` hardening switches, `XBUFFER_CHECK_UPLINK`, `XBUFFER_USE_PMR`, `XBUFFER_NO_EXCEPTIONS`, `XBUFFER_THREAD_CACHES`, `XBUFFER_USE_CHECK` and the storage sizes (`XBUFFER_SLOT_MAX_BYTES` and the others in `xbuffer_config.hpp`) the same way (the CMake option `XBUFFER_HARDENED` does this for every target that links XBuffer), and include the same XBuffer version (`xbuffer_version.hpp`: major, minor, patch and prerelease) | The program does not link: a duplicate symbol `XBUFFER_CONFIG_MISMATCH__...` (GCC, Clang on Linux and Android; with LTO the assembler reports it already defined) or `LNK2038` (MSVC, clang-cl, which compare the macro text; a version mismatch names `XBUFFER_VERSION`). On Apple it aborts before `main` with "XBuffer configuration mismatch" (the message also names different XBuffer versions). The `NDEBUG`-dependent checks are exempt, so debug and release units may link together; `-DXBUFFER_NO_CONFIG_CHECK=1` turns the check off |
@@ -1654,12 +1643,12 @@ buffer that has storage is bounded by its own limit.
 | K1 | Schemas are plain C++ aggregates, no IDL; C++26 reflection or a C++20 field list, with identical wire bytes | `XBUFFER_RECORD`, `XBUFFER_RECORD_DERIVED`, `XBUFFER_REGISTER_SCHEMA_NAME`, the containers |
 | K2 | Objects are built and modified in place in the arena, including variable-length changes, with free-block reuse | `XBuffer<T>::create`, `root()`, `edit` / `read`, the containers, `maximum_capacity`, `XGrowPolicy` |
 | K3 | By default what is sent is a copy owned by the caller, and the sender keeps modifying. `borrow_wire` sends the buffer's own memory instead: the same bytes, and the buffer must not change while they are borrowed (section 4.6) | `save_verified`, `save_compact`; `borrow_wire` |
-| K4 | Receive checks in three tiers (below), the same for `reload` and `commit`; the full tier rejects truncation, out-of-bounds, overlap, incomplete tiling, invalid values and schema mismatch, deltas included; one ASan fuzz round with no findings before every release | `XReceiver`, `XBuffer<T>::load`, `apply_delta` |
+| K4 | Receive checks in three tiers (below), the same for `reload` and `commit`; the full tier rejects truncation, out-of-bounds, overlap, incomplete tiling, invalid values and schema mismatch, deltas included; receive code that changed is fuzzed with ASan before the release, with no findings | `XReceiver`, `XBuffer<T>::load`, `apply_delta` |
 | K5 | A received buffer is modified and sent again; free space travels in the image (the free directory and the free blocks) | Same as K3, K4 |
 | K6 | Schema fingerprints must match exactly; versions of one add-only family share one fingerprint (K10) | Wire header `schema_hash` |
 | K7 | The same object representation on every verified compiler and platform | `XBUFFER_PIN_SCHEMA`; library signature baselines in `tools/sigs/`; the cross-compiler wire corpus |
 | K8 | Clients (Windows, iOS, Android) build as C++20 with their native compilers and use the same library and wire as servers ([CLIENT_TARGETS.md](CLIENT_TARGETS.md)) | Field-list backend; `tools/native_targets.sh` |
-| K9 | Native delta sync: whole-state deltas (format 2.0) and shared viewport deltas (XS 2.0), checked at the link's tier and fuzzed before release | `save_delta_into`, `apply_delta`, `apply_sync` ([DELTA_SYNC.md](DELTA_SYNC.md), [SHARED_DELTA.md](SHARED_DELTA.md)) |
+| K9 | Native delta sync: whole-state deltas (format 2.0) and shared viewport deltas (XS 2.0), checked at the link's tier and fuzzed when their code changes | `save_delta_into`, `apply_delta`, `apply_sync` ([DELTA_SYNC.md](DELTA_SYNC.md), [SHARED_DELTA.md](SHARED_DELTA.md)) |
 | K10 | Versions of one add-only family interoperate without conversion, in both directions; a peer of another generation is refused at connect time | `XSpare`, `XBUFFER_SCHEMA_FAMILY`, `make_schema_hello`, `accept_schema_hello`, `read_schema_ack` ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md)) |
 | K11 | Records with no container are sent as their own bytes and read in place, one or a batch; the view refuses bytes of the wrong size, alignment, batch type or `bool` value. Little-endian hosts only: a big-endian build refuses at compile time. Since 2.2.0 | `xbuffer_fixed_message.hpp` ([FIXED_MESSAGE.md](FIXED_MESSAGE.md)) |
 
@@ -1766,9 +1755,9 @@ above. They are experimental: they may change or go in any 2.x release (section 
 | Compact wires into caller storage | `save_compact_into(std::span<char>, options, xassign(...)...)`, `save_compact_at(out, offset, options, xassign(...)...)` and their `try_` forms | below, [BUFFER_REUSE.md](BUFFER_REUSE.md) |
 | Viewport publisher additions | `xsync::XSyncTrackedDirtyTable` (`published_changes`), `xsync::XSyncConn<>`, the slot-aware `release(pub, cold, i, slot)`, a publication's retry and `abandon_publication(pub)`, `XSyncPublisher::interrupted()` | [SHARED_DELTA.md](SHARED_DELTA.md) |
 | Ending delta tracking of a buffer | `stop_delta_tracking()` on `XBuffer<T>` | section 4.3 |
-| Changing the limit (feature/txn-update branch) | `set_maximum_capacity(bytes)` | section 3.4 |
-| Proxy transactions (feature/txn-update branch) | `transact(f)` on `XBuffer<T>` (and `transact<T>(f)` on `XUntypedBuffer`), `XErrc::aborted` | section 3.7 |
-| Hash map for large maps that change often (feature/txn-update branch) | `XHashMap<K, V>` in `xbuffer_hash_map.hpp` | section 3.8 |
+| Changing the limit (since 2.3.0) | `set_maximum_capacity(bytes)` | section 3.4 |
+| Proxy transactions (since 2.3.0) | `transact(f)` on `XBuffer<T>` (and `transact<T>(f)` on `XUntypedBuffer`), `XErrc::aborted` | section 3.7 |
+| Hash map for large maps that change often (since 2.3.0) | `XHashMap<K, V>` in `xbuffer_hash_map.hpp` | section 3.8 |
 
 The trading add-ons (the id index `XIdIndex` and shared memory publication) are not part of the
 library: they are in [contrib/trading](../contrib/trading/README.md).
