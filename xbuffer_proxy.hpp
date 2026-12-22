@@ -158,31 +158,47 @@ namespace proxy_detail {
                 return false;
             }
             version = ctl->version;
-            return run_guarded(op);
+            const XErrc code = run_guarded(op);
+            if (code == XErrc::ok) [[likely]] return true;
+            return run_again(core, bytes, op, code);
+        }
+        // The operation failed (and changed nothing) with the room it asked
+        // for. The free directory can have taken some of it: splitting a free
+        // block may add an entry the directory has to grow for. It has grown
+        // now, so the operation runs again, then with more room.
+        template <class Op>
+        XBUFFER_DETAIL_COLD bool run_again(XBufferCore* core, std::size_t bytes, Op& op, XErrc code) noexcept {
+            for (int attempt = 0; attempt < 3 && code == XErrc::out_of_storage; ++attempt) {
+                if (attempt != 0) bytes *= 2u;
+                code = bytes > XBufferCore::MAX_PAYLOAD
+                    ? XErrc::capacity_exceeded : core->make_room(static_cast<XBufferCore::size_type>(bytes));
+                if (code != XErrc::ok) break;
+                version = ctl->version;
+                code = run_guarded(op);
+                if (code == XErrc::ok) return true;
+            }
+            fail(code);
+            return false;
         }
 
+        // Runs op(base): ok, or the code of its failure.
         template <class Op>
-        bool run_guarded(Op& op) noexcept {
+        XErrc run_guarded(Op& op) noexcept {
 #if XBUFFER_NO_EXCEPTIONS
             detail::SoftFailScope soft;
             op(ctl->base);
-            if (soft.failed()) [[unlikely]] {
-                fail(soft.code());
-                return false;
-            }
-            return true;
+            return soft.code();
 #else
             try {
                 op(ctl->base);
-                return true;
+                return XErrc::ok;
             } catch (const XException& e) {
-                fail(e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code());
+                return e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code();
             } catch (const std::bad_alloc&) {
-                fail(XErrc::host_allocation_failed);
+                return XErrc::host_allocation_failed;
             } catch (...) {
-                fail(XErrc::unspecified);
+                return XErrc::unspecified;
             }
-            return false;
 #endif
         }
     };
@@ -340,6 +356,24 @@ namespace proxy_detail {
             return nullptr;
         }
         return keep.data();
+    }
+
+    // Where a key goes in a sorted container: it is there, or a new element
+    // goes before the last one or after it.
+    enum class Spot { present, inside, end };
+    template <class C, class Key, class KeyOf>
+    Spot spot_of(const C& c, const Key& key, KeyOf key_of) noexcept {
+        if (c.size_ == 0 || fixed_detail::ordered_less(key_of(c.back()), key)) return Spot::end;
+        return c.contains(key) ? Spot::present : Spot::inside;
+    }
+    // Room for the container's own blocks when it takes one more element at
+    // `spot` (deep_bytes: for the element's); present: when it replaces one.
+    template <class C>
+    std::size_t insert_bytes(const C& c, Spot spot) noexcept {
+        using E = typename C::value_type;
+        if (spot == Spot::present) return fixed_detail::array_bytes<E>(1);
+        const bool staged = spot == Spot::inside && c.size_ == c.capacity_;
+        return grow_bytes<E>(c.capacity_) + (staged ? fixed_detail::stage_bytes<E>(c.capacity_) : 0u);
     }
 
     // Capacity for `need` elements in the container at `path` (one regrow,
@@ -1198,8 +1232,10 @@ public:
             Base::a.fail(XErrc::out_of_range);
             return false;
         }
-        const E copy = value_copy(value);
-        return take(append_slow(head_.anchor(Base::a), Base::path.copy(), proxy_detail::deep_bytes(value), [&](T& w) {
+        const E& copy = value_copy(value);   // a plain value may live in this buffer
+        std::size_t extra = proxy_detail::deep_bytes(value);
+        if (i < v->size_ && v->size_ == v->capacity_) extra += fixed_detail::stage_bytes<E>(v->capacity_);
+        return take(append_slow(head_.anchor(Base::a), Base::path.copy(), extra, [&](T& w) {
             w.insert(w.begin() + i, copy);
         }));
     }
@@ -1252,10 +1288,8 @@ public:
     bool append(std::span<const E> values) noexcept requires (!plain) {
         std::size_t extra = std::size_t(values.size()) * sizeof(E);
         for (const E& value : values) extra += proxy_detail::deep_bytes(value);
-        return take(append_slow(head_.anchor(Base::a), Base::path.copy(), extra, [&](T& w) {
-            w.reserve(std::size_t(w.size_) + values.size());
-            for (const E& value : values) w.push_back(value);
-        }));
+        return take(append_slow(head_.anchor(Base::a), Base::path.copy(), extra,
+                                [&](T& w) { w.append_copies(values); }));
     }
     // Replaces the elements with `values` (they may live in this buffer).
     bool assign(std::span<const E> values) noexcept requires plain {
@@ -1439,9 +1473,11 @@ public:
         if constexpr (plain) {
             if (s->size_ < s->capacity_) [[likely]] return s->insert(E(value)).second;
         }
+        const auto spot = proxy_detail::spot_of(*s, value, [](const E& item) -> const E& { return item; });
+        if (spot == proxy_detail::Spot::present) return false;
         bool inserted = false;
         const auto copy = value_copy(value);
-        const std::size_t bytes = proxy_detail::grow_bytes<E>(s->capacity_) + proxy_detail::deep_bytes(value);
+        const std::size_t bytes = proxy_detail::insert_bytes(*s, spot) + proxy_detail::deep_bytes(value);
         (void)Base::a.run_allocating(bytes, [&](char* base) {
             if (T* w = reinterpret_cast<T*>(Base::path.resolve(base))) inserted = w->insert(copy).second;
         });
@@ -1607,7 +1643,14 @@ public:
         } else {
             T* m = Base::get_ptr();
             if (!m) return missing();
-            const std::size_t bytes = proxy_detail::grow_bytes<Entry>(m->capacity_) +
+            const auto spot = proxy_detail::spot_of(*m, key, [](const Entry& entry) -> const K& { return entry.first; });
+            if constexpr (std::is_nothrow_assignable_v<V&, const Value&>) {
+                if (spot == proxy_detail::Spot::present) {
+                    m->find(key)->second = value;
+                    return false;
+                }
+            }
+            const std::size_t bytes = proxy_detail::insert_bytes(*m, spot) +
                                       proxy_detail::deep_bytes(key) + proxy_detail::deep_bytes(value);
             const LookupKey k(key);
             (void)Base::a.run_allocating(bytes, [&](char* base) {
@@ -1739,8 +1782,9 @@ private:
             a.miss();
             return {a.version, 0, false};
         }
-        if (m->contains(key)) return {a.version, m->size_, false};
-        const std::size_t bytes = proxy_detail::grow_bytes<Entry>(m->capacity_) + proxy_detail::deep_bytes(key) +
+        const auto spot = proxy_detail::spot_of(*m, key, [](const Entry& entry) -> const K& { return entry.first; });
+        if (spot == proxy_detail::Spot::present) return {a.version, m->size_, false};
+        const std::size_t bytes = proxy_detail::insert_bytes(*m, spot) + proxy_detail::deep_bytes(key) +
                                   (std::size_t(0) + ... + proxy_detail::deep_bytes(args));
         bool inserted = false;
         (void)a.run_allocating(bytes, [&](char* base) {

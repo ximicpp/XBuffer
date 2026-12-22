@@ -1137,7 +1137,8 @@ namespace xbuffer {
         // add alignment - 8 per block above that) succeed without growth or a move. Grows in place where the
         // reservation allows (Automatic, Relocating; Explicit up to its storage), else moves a relocating buffer or movable slot (epoch). Never throws: ok,
         // capacity_exceeded past the maximum, out_of_storage when the OS refuses, invalid_state without a payload;
-        // on failure nothing changed.
+        // on failure nothing changed. An allocation that splits a free block may also grow the free directory into
+        // that room (a proxy then makes room again).
         // has_room: `bytes` more fit in the committed payload (proxies then run the operation inline).
         XBUFFER_DETAIL_INLINE bool has_room(size_type bytes) const noexcept {
             const size_type used = used_end_clamped();
@@ -1163,6 +1164,16 @@ namespace xbuffer {
                 ? buffer_.maximum_capacity() : buffer_.reservation_limit();
             if (buffer_.grow_to(extent_target(need, maximum)) || buffer_.grow_to(need)) return XErrc::ok;
             return XErrc::out_of_storage;
+        }
+
+        // reserve_in_place for one block, which a free block can hold too.
+        XErrc reserve_block_in_place(std::size_t bytes, std::size_t alignment) noexcept {
+            if (ctl_ && ctl_->sticky != XErrc::ok) return ctl_->sticky;
+            if (buffer_.empty()) return XErrc::invalid_state;
+            if (bytes > MAX_PAYLOAD - 8u) return XErrc::capacity_exceeded;
+            const size_type block = (static_cast<size_type>(bytes) + 7u) & ~size_type(7u);
+            if (alignment > 8) return reserve_in_place(block + (alignment - 8u));
+            return inband_holds(static_cast<std::uint32_t>(block)) ? XErrc::ok : reserve_in_place(block);
         }
 
         XErrc make_room(size_type bytes) noexcept {
@@ -1983,6 +1994,16 @@ namespace xbuffer {
             std::uint32_t* e = inband_find(reinterpret_cast<std::uint32_t*>(base + dir), bytes);
             while (e[1] == 0 && e[0] != inband_end) e += 2;
             return e[1] == 0 ? nullptr : inband_split(e, bytes);
+        }
+
+        // Whether inband_take(bytes) finds a block.
+        bool inband_holds(std::uint32_t bytes) noexcept {
+            char* const base = buffer_.data();
+            const std::uint32_t dir = inband_word(base + inband_dir_at);
+            if (dir == 0) return false;
+            const std::uint32_t* e = inband_find(reinterpret_cast<std::uint32_t*>(base + dir), bytes);
+            while (e[1] == 0 && e[0] != inband_end) e += 2;
+            return e[1] != 0;
         }
 
         // In-band retire_block of a small block in range: cleared (M3),

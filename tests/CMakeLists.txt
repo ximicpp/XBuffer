@@ -244,6 +244,8 @@ set(REFLECTION_TESTS
     test_pin_quarantine
     test_retire_discard
     test_free_directory_room
+    test_received_mutation
+    test_received_fuzz
     test_proxy_fuzz
     test_ordinary_records
     test_schema_describe
@@ -675,6 +677,8 @@ set(NO_EXCEPTIONS_TESTS
     test_retire_discard
     test_free_directory_room
     test_reset_after_failed_reload
+    test_received_mutation
+    test_received_fuzz
     test_proxy_fuzz
     test_engine_macros
     test_xoptional
