@@ -254,6 +254,7 @@ set(REFLECTION_TESTS
     test_proxy_touch
     test_transact
     test_proxy_limit
+    test_compact_limit
     test_storage_by_content
     test_ordinary_records
     test_schema_describe
@@ -725,6 +726,7 @@ set(NO_EXCEPTIONS_TESTS
     test_proxy_touch
     test_transact
     test_proxy_limit
+    test_compact_limit
     test_storage_by_content
     test_engine_macros
     test_xoptional
@@ -785,6 +787,7 @@ set(HARDENED_TESTS
     test_proxy_touch
     test_transact
     test_proxy_limit
+    test_compact_limit
     test_storage_by_content
     test_pin_scope_emit
     test_pin_quarantine
