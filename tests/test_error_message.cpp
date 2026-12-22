@@ -115,6 +115,12 @@ void common_failures() {
         need(moving.edit([&](ErrRoot& r) { r.ints.reserve(past / sizeof(std::int32_t)); }),
              "the refused scope again", moving.error_message());
     }
+    {   // Two buffers.
+        auto a = Buffer::create();
+        auto b = Buffer::create();
+        need(!a.edit([&](ErrRoot& r) { xbuffer::swap(r.ints, b.plain_root().ints); }), "swap across buffers");
+        need_failure(a, XErrc::invalid_argument, "copy them instead", "swap across buffers");
+    }
     {   // Proxies.
         auto b = Buffer::create();
         b.root().ints()[3] = 1;
@@ -139,10 +145,6 @@ void common_failures() {
         b.root().ints()[3] = 1;
         need_failure(b, XErrc::invalid_argument, "NaN", "a second failure replaced the first");
         // Refusals of the containers' own calls.
-        b.clear_error();
-        auto other = Buffer::create();
-        need(!b.edit([&](ErrRoot& r) { xbuffer::swap(r.ints, other.plain_root().ints); }), "swapped two buffers' vectors");
-        need_failure(b, XErrc::invalid_argument, "not in one XBuffer", "a swap across buffers");
         b.clear_error();
         need(!b.edit([](ErrRoot& r) { r.ints.at(1000) = 1; }), "at() past the end");
         need_failure(b, XErrc::out_of_range, "XVector::at()", "at() past the end");

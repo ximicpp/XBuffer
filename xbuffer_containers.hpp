@@ -4635,7 +4635,7 @@ namespace xbuffer {
             if (&a == &b) return;
             if (!detail::OwnerMap::same_payload(&a, &b) &&
                 (detail::OwnerMap::payload_of(&a) || detail::OwnerMap::payload_of(&b))) [[unlikely]]
-                return refuse(XErrc::invalid_argument, "xbuffer::swap: the two objects are not in one XBuffer");
+                return refuse(XErrc::invalid_argument, "xbuffer::swap: the two objects are not in one XBuffer; copy them instead");
             swap_elements(&a, &b);
         }
         // xbuffer::swap(a, b) trades two records, strings or containers of one
