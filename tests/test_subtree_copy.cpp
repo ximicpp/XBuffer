@@ -505,7 +505,7 @@ void mutate(sc::Root& r, sc::Root& other, Rng& rng) {
 }
 
 struct Coverage {
-    std::size_t cases = 0, large_hits = 0, explicit_throws = 0, explicit_only_b = 0, packed_checks = 0;
+    std::size_t cases = 0, large_hits = 0, explicit_throws = 0, explicit_only_b = 0, in_place_throws = 0, packed_checks = 0;
 };
 
 xd::SubtreeCopyStats& stats() { return xd::subtree_copy_stats; }
@@ -586,15 +586,18 @@ void run_case(std::size_t index, Rng& rng, Coverage& cov) {
     ++cov.cases;
 }
 
-// g. Explicit arena with no room: the fast path falls back before any
-// change, so A ends exactly as the element-wise B (success or failure).
-void run_explicit_case(std::size_t index, Rng& rng, Coverage& cov) {
-    const auto where = "explicit case " + std::to_string(index);
+// g. An arena with little room. Under Explicit it does not grow, so the fast
+// path falls back before any change and A ends exactly as the element-wise B
+// (success or failure). A buffer that grows in place may still copy one of the
+// inner vectors as a range before it throws: there only the content counts.
+void run_full_case(std::size_t index, Rng& rng, Coverage& cov, xo::XGrowPolicy policy) {
+    const bool exact = policy == xo::XGrowPolicy::Explicit;
+    const auto where = (exact ? "explicit case " : "in-place case ") + std::to_string(index);
     const auto wire = build_wire(rng);
     xo::XWireHeader header{};
     std::memcpy(&header, wire.data(), sizeof(header));
     const auto room = std::size_t(header.used_bytes) + 8u * (rng() % 64);
-    auto cap = xo::XUntypedBuffer::maximum_capacity(room);
+    auto cap = xo::XUntypedBuffer::maximum_capacity(room).with_growth(policy);
     auto a = Buffer::load(wire, cap);
     auto b = Buffer::load(wire, cap);
     const auto before = digest_of(a.plain_root());
@@ -608,7 +611,13 @@ void run_explicit_case(std::size_t index, Rng& rng, Coverage& cov) {
     xd::subtree_copy_hook_enabled = true;
     // One range may fit where many blocks do not (A succeeds, B throws);
     // when A throws, its fast path fell back first, so it is exactly B.
-    if (threw_a) {
+    if (!exact) {
+        if ((threw_a || threw_b) && digest_of((threw_a ? a : b).plain_root()) != before)
+            fail(where + ": strong guarantee broken (kind " + std::to_string(op.kind) + ")");
+        if (threw_a) ++cov.in_place_throws;
+        if (!threw_a && !threw_b && digest_of(a.plain_root()) != digest_of(b.plain_root()))
+            fail(where + ": root digest A != B");
+    } else if (threw_a) {
         ++cov.explicit_throws;
         if (!threw_b) fail(where + ": A threw XBadAlloc, B did not");
         if (state_bytes(a) != state_bytes(b)) fail(where + ": A differs from B after XBadAlloc");
@@ -685,7 +694,8 @@ int main(int argc, char** argv) {
     Coverage cov;
     stats() = {};
     for (std::size_t c = 0; c < cases; ++c) run_case(c, rng, cov);
-    for (std::size_t c = 0; c < cases / 4 + 50; ++c) run_explicit_case(c, rng, cov);
+    for (std::size_t c = 0; c < cases / 4 + 50; ++c) run_full_case(c, rng, cov, xo::XGrowPolicy::Explicit);
+    for (std::size_t c = 0; c < cases / 4 + 50; ++c) run_full_case(c, rng, cov, xo::XGrowPolicy::InPlace);
     const auto st = stats();
     std::cout << "  whole_hits=" << st.whole_hits << " compact_hits=" << st.compact_hits
               << " pod_hits=" << st.pod_hits << " bytes=" << st.bytes << " large_hits=" << cov.large_hits << "\n"
@@ -693,11 +703,12 @@ int main(int argc, char** argv) {
               << "  element-wise: type=" << st.fallback_type << " alloc=" << st.fallback_alloc << "\n"
               << "  retire whole=" << st.whole_retires << " piecewise=" << st.piecewise_retires
               << " explicit_throws=" << cov.explicit_throws
-              << " explicit_only_b=" << cov.explicit_only_b << " packed_checks=" << cov.packed_checks << "\n";
+              << " explicit_only_b=" << cov.explicit_only_b << " in_place_throws=" << cov.in_place_throws
+              << " packed_checks=" << cov.packed_checks << "\n";
     // i. coverage
     if (!st.whole_hits || !st.compact_hits || !st.pod_hits || !st.whole_skipped_layout ||
         !st.whole_skipped_slack || !st.fallback_alloc || !st.whole_retires || !st.piecewise_retires || !cov.large_hits ||
-        !cov.explicit_throws || !cov.packed_checks)
+        !cov.explicit_throws || !cov.in_place_throws || !cov.packed_checks)
         fail("coverage: a hit, fallback or retirement kind never occurred");
     steady_state(rng);
     std::cout << "test_subtree_copy: " << cov.cases << " differential cases passed\n";

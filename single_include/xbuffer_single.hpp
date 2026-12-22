@@ -2266,6 +2266,8 @@ namespace detail {
 // slot of at least a page then leaves the list for a bare list kept outside
 // the slots, so that none of its pages, header included, stays resident; a
 // smaller slot shares its page and stays listed.
+// Chunks come in order from the low half of ranges of reserved addresses, whose
+// high half serves windows (SlotRanges).
 // Chunks and the owner table avoid transparent huge pages (Linux). No atfork
 // handlers.
 
@@ -2282,7 +2284,11 @@ namespace detail {
 // <windows.h> comes from xbuffer_config.hpp.
 #elif defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
 #  include <sys/mman.h>
+#  include <sys/resource.h>
 #  include <unistd.h>
+#  if defined(__APPLE__)
+#    include <TargetConditionals.h>
+#  endif
 #  if defined(XBUFFER_OWNER_MAP_SHARED)
 #    include <dlfcn.h>
 #  endif
@@ -2617,6 +2623,215 @@ struct SlotHeader {
 static_assert(sizeof(SlotHeader) == SlotGeometry::header_bytes);
 static_assert(offsetof(SlotHeader, owner) == SlotGeometry::header_bytes - sizeof(void*));
 
+// Addresses for slot chunks and windows. A range is reserved address space (no
+// memory). Chunks are taken in order from its low half and kept for the life of
+// the process; windows are taken from its high half and given back. A window
+// therefore lies after every slot of its range and ends less than 2 GiB after it,
+// so a 32-bit offset from the slot reaches all of it: that is where a buffer whose
+// slot is full inside a pin scope can continue. Where no range can be reserved
+// (an address-space limit) a chunk is mapped alone, without windows.
+class SlotRanges {
+public:
+    static constexpr std::size_t unit = SlotGeometry::chunk_bytes;
+    static constexpr std::size_t range_bytes =
+#if UINTPTR_MAX <= 0xFFFFFFFFu
+        std::size_t(64) << 20;   // 4 GiB of addresses in all
+#elif (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(XBUFFER_OWNER_MAP_SHARED)
+        std::size_t(128) << 20;  // a process has about 3.4 GiB to reserve, or many libraries share one
+#else
+        std::size_t(2) << 30;
+#endif
+    // The smallest range worth reserving: two chunks and two units of windows.
+    static constexpr std::size_t min_range_bytes = 4 * unit;
+
+    struct Stats {
+        std::size_t ranges{0};
+        std::size_t reserved_bytes{0};
+    };
+
+    // One chunk: `unit` bytes at a multiple of `unit`, zero and writable.
+    static char* take_chunk() noexcept {
+        auto& state = global();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        if (!state.newest || state.newest->chunks == state.newest->units / 2) add_range(state);
+        Range* const range = state.newest;
+        if (range && range->chunks < range->units / 2) {
+            char* const chunk = range->begin + std::size_t(range->chunks) * unit;
+            if (!enable(chunk, unit)) return nullptr;
+            ++range->chunks;
+            return chunk;
+        }
+        char* const chunk = reserve(unit, unit);
+        if (chunk && !enable(chunk, unit)) {
+            release(chunk, unit);
+            return nullptr;
+        }
+        return chunk;
+    }
+
+    // A window: `bytes` (a power of two, at least `unit`) at a multiple of
+    // `bytes`, the first free one after `after`: a slot or a window of the
+    // same range. Every window lies after every slot. Addresses only:
+    // enable() makes a part usable. Null when there is none.
+    static char* take_window(const void* after, std::size_t bytes) noexcept {
+        if (bytes < unit || (bytes & (bytes - 1)) != 0) return nullptr;
+        auto& state = global();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        Range* const range = find(state, after);
+        if (!range) return nullptr;
+        const std::size_t half = range->units / 2, n = bytes / unit;
+        const std::size_t past = static_cast<std::size_t>(static_cast<const char*>(after) - range->begin) / unit + 1;
+        std::size_t from = past > half ? past - half : 0;
+        for (from = (from + n - 1) / n * n; from + n <= half; from += n) {
+            if (any_taken(*range, from, n)) continue;
+            mark(*range, from, n, true);
+            return range->begin + (half + from) * unit;
+        }
+        return nullptr;
+    }
+
+    // Gives a window back: its content and its memory are gone. (If the
+    // system refuses, the addresses are not used again.)
+    static void give_window(char* window, std::size_t bytes) noexcept {
+        if (!disable(window, bytes)) return;
+        auto& state = global();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        if (Range* const range = find(state, window))
+            mark(*range, static_cast<std::size_t>(window - range->begin) / unit - range->units / 2, bytes / unit, false);
+    }
+
+    // Makes reserved pages readable and writable; fresh ones read as zero.
+    static bool enable(void* begin, std::size_t bytes) noexcept {
+#if defined(_WIN32)
+        return ::VirtualAlloc(begin, bytes, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+#else
+        return ::mprotect(begin, bytes, PROT_READ | PROT_WRITE) == 0;
+#endif
+    }
+
+    static Stats stats() noexcept {
+        auto& state = global();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        Stats result;
+        for (const Range* range = state.newest; range; range = range->older) {
+            ++result.ranges;
+            result.reserved_bytes += range->units * unit;
+        }
+        return result;
+    }
+
+private:
+    static constexpr std::size_t max_window_units = range_bytes / unit / 2;
+    struct Range {
+        Range* older;
+        char* begin;            // at a multiple of half the range
+        std::size_t units;      // a power of two
+        std::size_t chunks;     // taken, from the low end
+        std::uint8_t taken[(max_window_units + 7) / 8];  // window units, from the middle
+    };
+    struct State {
+        std::mutex mutex;
+        Range* newest = nullptr;
+    };
+    static State& global() noexcept {
+        // Process lifetime, as SlotSlab's.
+        alignas(State) static unsigned char storage[sizeof(State)];
+        static State* state = ::new (static_cast<void*>(storage)) State;
+        return *state;
+    }
+
+    static Range* find(State& state, const void* p) noexcept {
+        const auto at = reinterpret_cast<std::uintptr_t>(p);
+        for (Range* range = state.newest; range; range = range->older) {
+            const auto begin = reinterpret_cast<std::uintptr_t>(range->begin);
+            if (at >= begin && at - begin < range->units * unit) return range;
+        }
+        return nullptr;
+    }
+    static bool any_taken(const Range& range, std::size_t from, std::size_t n) noexcept {
+        for (std::size_t i = from; i < from + n; ++i)
+            if (range.taken[i / 8] & (1u << (i % 8))) return true;
+        return false;
+    }
+    static void mark(Range& range, std::size_t from, std::size_t n, bool taken) noexcept {
+        for (std::size_t i = from; i < from + n; ++i) {
+            const auto bit = static_cast<std::uint8_t>(1u << (i % 8));
+            range.taken[i / 8] = static_cast<std::uint8_t>(taken ? range.taken[i / 8] | bit : range.taken[i / 8] & ~bit);
+        }
+    }
+
+    // The largest range the address space gives, from range_bytes down.
+    static void add_range(State& state) noexcept {
+        std::size_t bytes = range_bytes;
+#if !defined(_WIN32)
+        // Under a limit on addresses, a sixteenth of it at most.
+        struct rlimit limit{};
+        if (::getrlimit(RLIMIT_AS, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY)
+            while (bytes >= min_range_bytes && bytes > limit.rlim_cur / 16) bytes /= 2;
+#endif
+        for (; bytes >= min_range_bytes; bytes /= 2) {
+            char* const begin = reserve(bytes, bytes / 2);
+            if (!begin) continue;
+            auto* const range = static_cast<Range*>(std::malloc(sizeof(Range)));
+            if (!range) {
+                release(begin, bytes);
+                return;
+            }
+            *range = Range{state.newest, begin, bytes / unit, 0, {}};
+            state.newest = range;
+            return;
+        }
+    }
+
+    // Addresses only, at a multiple of `alignment`.
+    static char* reserve(std::size_t bytes, std::size_t alignment) noexcept {
+#if defined(_WIN32)
+        return static_cast<char*>(reserve_aligned_windows(bytes, alignment, MEM_RESERVE, PAGE_NOACCESS));
+#else
+        const std::size_t total = bytes + alignment;
+        void* const raw = ::mmap(nullptr, total, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (raw == MAP_FAILED) return nullptr;
+        const auto start = reinterpret_cast<std::uintptr_t>(raw);
+        const auto aligned = (start + alignment - 1) & ~std::uintptr_t(alignment - 1);
+        if (aligned != start) ::munmap(raw, aligned - start);
+        if (const auto tail = start + total - (aligned + bytes))
+            ::munmap(reinterpret_cast<void*>(aligned + bytes), tail);
+        no_huge_pages(reinterpret_cast<void*>(aligned), bytes);
+        return reinterpret_cast<char*>(aligned);
+#endif
+    }
+    static void release(char* begin, [[maybe_unused]] std::size_t bytes) noexcept {
+#if defined(_WIN32)
+        ::VirtualFree(begin, 0, MEM_RELEASE);
+#else
+        ::munmap(begin, bytes);
+#endif
+    }
+    // Back to addresses only.
+    static bool disable(char* begin, std::size_t bytes) noexcept {
+#if defined(_WIN32)
+        return ::VirtualFree(begin, bytes, MEM_DECOMMIT) != 0;
+#else
+        // A new mapping in place: also ends the commit charge.
+        if (::mmap(begin, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) return false;
+        no_huge_pages(begin, bytes);
+        return true;
+#endif
+    }
+#if !defined(_WIN32)
+    // A buffer touches the pages of its slot it writes (relocating-only
+    // classes: a page or two). With transparent huge pages "always", a
+    // huge page would make up to 2 MiB of a chunk resident for them
+    // (measured under 4 KiB pages: 65.5 KiB per relocating small buffer
+    // instead of 4.0 KiB, 7.4 KiB per default small buffer instead of 4.2).
+    static void no_huge_pages([[maybe_unused]] void* begin, [[maybe_unused]] std::size_t bytes) noexcept {
+#if defined(__linux__) && defined(MADV_NOHUGEPAGE)
+        (void)::madvise(begin, bytes, MADV_NOHUGEPAGE);
+#endif
+    }
+#endif
+};
+
 struct SlotStorageStats {
     std::size_t chunks{0};              // mapped 4 MiB chunks (address space)
     std::size_t carved_bytes{0};        // bytes of chunks handed out as slots so far
@@ -2624,6 +2839,8 @@ struct SlotStorageStats {
     std::size_t global_free_bytes{0};   // nominal (slot sizes)
     std::size_t global_free_dirty_bytes{0}; // dirtied bytes of those slots (the retention budget)
     std::uint64_t discarded_slots{0};   // slots whose tail pages were discarded
+    std::size_t ranges{0};              // address ranges the chunks come from
+    std::size_t range_bytes{0};         // their size (address space, half of it for chunks)
 };
 
 class SlotSlab {
@@ -2698,6 +2915,9 @@ public:
         std::lock_guard<std::mutex> lock(state.mutex);
         SlotStorageStats result = state.stats;
         result.global_free_dirty_bytes = state.free_dirty;
+        const auto ranges = SlotRanges::stats();
+        result.ranges = ranges.ranges;
+        result.range_bytes = ranges.reserved_bytes;
         for (std::size_t cls = 0; cls < classes; ++cls) {
             const auto free = state.count[cls] + state.bare[cls].count;
             result.global_free_slots += free;
@@ -2835,7 +3055,7 @@ private:
         const auto bytes = SlotGeometry::slot_bytes(cls);
         if (state.carve[cls] == state.carve_end[cls]) {
             if (!OwnerMap::ready()) return nullptr;
-            char* chunk = map_chunk();
+            char* chunk = SlotRanges::take_chunk();
             if (!chunk) return nullptr;
             if (!OwnerMap::reachable(chunk, SlotGeometry::chunk_bytes)) return nullptr;
             OwnerMap::set(chunk, SlotGeometry::chunk_bytes, static_cast<std::uint8_t>(
@@ -2944,33 +3164,6 @@ private:
             slot->accounted = static_cast<std::uint32_t>(page);
         }
         ++state.stats.discarded_slots;
-    }
-
-    static char* map_chunk() noexcept {
-        constexpr auto bytes = SlotGeometry::chunk_bytes;
-#if defined(_WIN32)
-        if (void* chunk = reserve_aligned_windows(bytes, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))
-            return static_cast<char*>(chunk);
-        return nullptr;
-#else
-        void* raw = ::mmap(nullptr, 2 * bytes, PROT_READ | PROT_WRITE,
-                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (raw == MAP_FAILED) return nullptr;
-        const auto start = reinterpret_cast<std::uintptr_t>(raw);
-        const auto aligned = (start + bytes - 1) & ~(bytes - 1);
-        if (aligned != start) ::munmap(raw, aligned - start);
-        const auto tail = start + 2 * bytes - (aligned + bytes);
-        if (tail) ::munmap(reinterpret_cast<void*>(aligned + bytes), tail);
-#if defined(__linux__) && defined(MADV_NOHUGEPAGE)
-        // A buffer touches the pages of its slot it writes (relocating-only
-        // classes: a page or two). With transparent huge pages "always", a
-        // huge page would make up to 2 MiB of a chunk resident for them
-        // (measured under 4 KiB pages: 65.5 KiB per relocating small buffer
-        // instead of 4.0 KiB, 7.4 KiB per default small buffer instead of 4.2).
-        (void)::madvise(reinterpret_cast<void*>(aligned), bytes, MADV_NOHUGEPAGE);
-#endif
-        return reinterpret_cast<char*>(aligned);
-#endif
     }
 
     static void poison([[maybe_unused]] SlotHeader* slot) noexcept {
@@ -4293,7 +4486,7 @@ namespace xbuffer {
     // relayout. Container growth can still invalidate that container's data.
     // (InPlace is 0, so a new buffer's state word is all zeros; edit_quiet
     // relies on the other values.)
-    enum class XGrowPolicy : std::uint8_t { InPlace, Automatic, Fitted, Relocating, Stable, Explicit };
+    enum class XGrowPolicy : std::uint8_t { InPlace, Automatic, Fitted, Stable, Explicit, Relocating };
     using XBufferPool = detail::VmStoragePool;
     // Storage request of a MaximumCapacity. Auto: the rule of
     // XBufferCore::plan_storage; Pinned: a VM reservation (address stable
@@ -5767,14 +5960,8 @@ namespace xbuffer {
         // half used). One compare on Packed's low word and one on used_end.
         // Only for an owner with an arena.
         XBUFFER_DETAIL_INLINE bool edit_quiet() const noexcept {
-            // Bit 2 is ignored, so Relocating is the one policy at 3.
-            static_assert(static_cast<int>(XGrowPolicy::InPlace) == 0 &&
-                          static_cast<int>(XGrowPolicy::Automatic) < 3 &&
-                          static_cast<int>(XGrowPolicy::Fitted) < 3 &&
-                          static_cast<int>(XGrowPolicy::Relocating) == 3 &&
-                          static_cast<int>(XGrowPolicy::Stable) == 4 &&
-                          static_cast<int>(XGrowPolicy::Explicit) == 5);
-            return (packed_low_word() & ~4u) < 3u && arena_unchecked()->used_end <= buffer_.stay_end();
+            static_assert(static_cast<int>(XGrowPolicy::Relocating) == 5);
+            return packed_low_word() < 5u && arena_unchecked()->used_end <= buffer_.stay_end();
         }
         void pin_open_bare() noexcept { packed_.pinned = true; }
         // Closes a bare scope. False: a failure was recorded inside it.

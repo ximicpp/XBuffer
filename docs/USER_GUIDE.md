@@ -582,7 +582,8 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
 - `SLOT_MAX` defaults to 256 KiB − 64 B and can be changed at compile time with
   `XBUFFER_SLOT_MAX_BYTES` (a power of two; 0 disables slots). Slots come from a slab inside the
   library, in power-of-two classes, so small messages no longer reserve a range of virtual address
-  space per buffer; creating and destroying a slot takes no system call.
+  space per buffer; creating and destroying a slot takes no system call. The slab reserves its
+  addresses in large ranges (DEPLOYMENT.md section 5).
 - A movable slot moves at these points, each time to a larger slot (about twice the size; past
   `SLOT_MAX` it moves to VM and is address-stable from then on):
   - a container operation through a proxy (`root()`, field accessors) that needs more room than the

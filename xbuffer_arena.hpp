@@ -325,7 +325,7 @@ namespace xbuffer {
     // relayout. Container growth can still invalidate that container's data.
     // (InPlace is 0, so a new buffer's state word is all zeros; edit_quiet
     // relies on the other values.)
-    enum class XGrowPolicy : std::uint8_t { InPlace, Automatic, Fitted, Relocating, Stable, Explicit };
+    enum class XGrowPolicy : std::uint8_t { InPlace, Automatic, Fitted, Stable, Explicit, Relocating };
     using XBufferPool = detail::VmStoragePool;
     // Storage request of a MaximumCapacity. Auto: the rule of
     // XBufferCore::plan_storage; Pinned: a VM reservation (address stable
@@ -1799,14 +1799,8 @@ namespace xbuffer {
         // half used). One compare on Packed's low word and one on used_end.
         // Only for an owner with an arena.
         XBUFFER_DETAIL_INLINE bool edit_quiet() const noexcept {
-            // Bit 2 is ignored, so Relocating is the one policy at 3.
-            static_assert(static_cast<int>(XGrowPolicy::InPlace) == 0 &&
-                          static_cast<int>(XGrowPolicy::Automatic) < 3 &&
-                          static_cast<int>(XGrowPolicy::Fitted) < 3 &&
-                          static_cast<int>(XGrowPolicy::Relocating) == 3 &&
-                          static_cast<int>(XGrowPolicy::Stable) == 4 &&
-                          static_cast<int>(XGrowPolicy::Explicit) == 5);
-            return (packed_low_word() & ~4u) < 3u && arena_unchecked()->used_end <= buffer_.stay_end();
+            static_assert(static_cast<int>(XGrowPolicy::Relocating) == 5);
+            return packed_low_word() < 5u && arena_unchecked()->used_end <= buffer_.stay_end();
         }
         void pin_open_bare() noexcept { packed_.pinned = true; }
         // Closes a bare scope. False: a failure was recorded inside it.

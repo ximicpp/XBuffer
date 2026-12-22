@@ -238,6 +238,7 @@ set(REFLECTION_TESTS
     test_lower_bound_index
     test_stable_storage
     test_slot_storage
+    test_slot_ranges
     test_relocating_storage
     test_proxy_scopes
     test_pin_scope_emit
@@ -723,6 +724,7 @@ set(HARDENED_TESTS
     test_reload_reset
     test_regrow_used_range
     test_slot_storage
+    test_slot_ranges
     test_relayout
     test_free_directory_size
     test_free_directory_room

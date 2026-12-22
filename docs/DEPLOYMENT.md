@@ -291,7 +291,11 @@ another client, which validates it again. There are four rules.
 is 64 MiB (or the initial length, whichever is larger); the hard payload limit is `0x7ffffff8` (about
 2 GiB), which is not a recommended per-request budget. Small buffers created with the default growth
 and initial size at most `SLOT_MAX` (256 KiB - 64 B) use slab slots rather than individual VM
-reservations.
+reservations. The slab's 4 MiB chunks come from ranges of addresses reserved in one piece: 2 GiB each on
+64-bit desktop, server and Android targets, 128 MiB on iOS, 64 MiB on 32-bit targets, and at most a
+sixteenth of an address-space limit (`RLIMIT_AS`). Half of a range is for chunks; a program that keeps
+more than 1 GiB in slots reserves a second one. A range is address space, not memory: it shows in a
+process's virtual size and does not count toward resident memory or the commit limit.
 
 | Scenario | Recommendation | Basis |
 | --- | --- | --- |
