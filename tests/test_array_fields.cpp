@@ -415,8 +415,8 @@ void corrupted() {
         int refused = 0;
         for (std::size_t word = 0; word < 16; word += 4) {
             std::string bad = wire;
-            const std::int32_t far = 0x7ffffff0;
-            std::memcpy(bad.data() + at + word, &far, sizeof far);
+            const std::int32_t beyond = 0x7ffffff0;
+            std::memcpy(bad.data() + at + word, &beyond, sizeof beyond);
             refused += !Buffer::try_load(bad);
         }
         REQUIRE(refused != 0);
