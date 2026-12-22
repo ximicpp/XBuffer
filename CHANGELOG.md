@@ -11,6 +11,11 @@ of this file and in the pull requests.
   not make room for the root in the storage it kept. It now does, as a proxy's write would, for every
   growth policy. Reloading such a buffer always worked. 2.0.0 to 2.1.1 have the defect too.
   `test_reset_after_failed_reload`.
+- Fix: `clone_into` could write zeros past its destination's accessible pages and crash. It clears what
+  the destination's old content left behind the copied image, and the recorded end of that content could
+  lie past the destination's logical length: address-stable storage, `reset()` after a larger content, a
+  reload of an image up to 4 KiB smaller, then `shrink_to_fit()` and `reclaim_tail_pages()`. It now stops
+  at the logical length; growth clears the rest. 2.0.0 to 2.1.1 have the defect too. `test_clone`.
 - Fix: two threads making the first proxy (`root()`, `ref<T>()`) of one buffer at the same time
   could each create a control block; one proxy then stayed valid after the buffer was destroyed and
   read and wrote released memory (238 of 300 rounds in a probe). The block is now published with a

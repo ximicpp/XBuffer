@@ -3527,7 +3527,7 @@ namespace xbuffer {
                     XBUFFER_VFAIL(XBadAlloc, XErrc::out_of_storage, detail::arena_failure_message);
                 }
                 if (dirty > used) [[unlikely]] {
-                    std::memset(buffer_.data() + used, 0, dirty - used);
+                    std::memset(buffer_.data() + used, 0, std::min(dirty, logical) - used);
                     forget_reset_dirt();
                 }
                 send_flags_.free_table_lost = false;
@@ -3566,9 +3566,10 @@ namespace xbuffer {
                 XBUFFER_THROW(XBadAlloc());
             }
             // A clone is src byte for byte past used_end too: clear what
-            // the old content left there.
+            // the old content left there. Up to the logical length: past it
+            // growth clears, and reclaim_tail_pages may have taken the pages.
             if (dirty > used) [[unlikely]] {
-                std::memset(buffer_.data() + used, 0, dirty - used);
+                std::memset(buffer_.data() + used, 0, std::min(dirty, logical) - used);
                 forget_reset_dirt();
             }
             // A touch log describes the epoch it was made in: the new epoch
