@@ -883,7 +883,9 @@ in.read([](const Profile& r) { print(r.name.view()); });   // read plain members
   least 8 elements get size/8+1 elements of slack, so the receiver does not have to move them as
   soon as it modifies them. Read-only or archiving receivers pass `XCompactOptions{.slack_div = 0}`:
   capacity equals length and the wire is smallest, but the receiver must move any container the
-  first time it grows it.
+  first time it grows it. When only the slack would take the wire past the buffer's
+  `maximum_capacity()` (a buffer more than about 8/9 full), it is written without slack, so a
+  receiver with the same maximum accepts it.
 - **Snapshots of state with nested containers: use `save_compact_into`.** The automatic emission
   counts the spare capacity of the containers held directly in the root object and of the vectors
   it remembers shrinking, not of containers inside container elements. In a state such as order

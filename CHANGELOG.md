@@ -97,6 +97,9 @@ of this file and in the pull requests.
     (`capacity_exceeded`, "no room for the free directory"; 2.1.1 too). `save_verified` and
     `save_compact` now write the compact wire, which has no free blocks. A delta still needs
     `relayout()` first; the message says so.
+  - Fix: `save_compact` of a buffer more than about 8/9 full (2.1.1 too): the default slack took the wire
+    past `maximum_capacity`, and a receiver with the same maximum refused it. Such a wire is now
+    written without slack. Every other wire keeps its bytes.
   - A write through a stale proxy records `stale` in the surviving buffer instead of only returning
     false.
   - Windows: aligned reservations use `VirtualAlloc2` where the system has it, so threads that create

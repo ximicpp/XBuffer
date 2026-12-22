@@ -199,8 +199,9 @@ inline, empty containers without storage, no free blocks and no extents. With
 and the bytes equal a compaction into a new buffer followed by `save_verified` (the tests
 compare them with the compaction oracle `XCompactor` in `tests/support/`). The
 default (`slack_div = 8`) gives vectors of at least 8 elements (not strings)
-size / 8 + 1 zeroed spare elements. Either is an ordinary dense wire and loads
-with no special handling.
+size / 8 + 1 zeroed spare elements, unless only these take the wire past the
+sending buffer's maximum: then it is written as with `slack_div = 0`. Either is
+an ordinary dense wire and loads with no special handling.
 
 **Output.** On Darwin, outputs of at least 1 MiB are copied in 256 KiB chunks.
 Each chunk is preceded by `madvise(MADV_WILLNEED)` on its destination pages.

@@ -1220,6 +1220,40 @@ namespace detail {
         return sizeof(XWireHeader) + w.cursor;
     }
 
+    // The wire of save_compact, as write_compact_wire: with the slack asked for,
+    // or without it when only the slack takes the payload past `maximum`, the
+    // source buffer's: a receiver with the same maximum would refuse it. (A
+    // composed payload past that maximum without slack too keeps its slack.)
+    template <class T, class... M>
+    XBUFFER_DETAIL_INLINE std::size_t compact_emit(char* out, std::size_t limit, const T& root, std::uint32_t slack_div,
+                                                   const ComposeSet<M...>& set, std::size_t maximum) noexcept {
+        static_assert(sizeof(XWireHeader) == XWIRE_PAYLOAD_BEGIN);   // a wire's size is its used_bytes
+        if (slack_div != 0) {
+            const auto size = write_compact_wire<false>(out, limit, root, slack_div, set);
+            if (size <= maximum) [[likely]] return size;
+            if constexpr (sizeof...(M) != 0)
+                if (measure_composed(root, maximum, 0, set) == 0) return size;
+        }
+        return write_compact_wire<true>(out, limit, root, 0, set);
+    }
+
+    // Payload bytes of that wire, or 0 past the format's limit. slack_div
+    // becomes 0 when the slack is left out.
+    template <class T, class... M>
+    std::size_t compact_measure(const T& root, std::uint32_t& slack_div, const ComposeSet<M...>& set,
+                                std::size_t maximum) noexcept {
+        const auto measure = [&](std::size_t limit, std::uint32_t div) {
+            if constexpr (sizeof...(M) == 0) return measure_compact(root, limit, div);
+            else return measure_composed(root, limit, div, set);
+        };
+        const auto size = measure(XBufferCore::MAX_PAYLOAD, slack_div);
+        if (slack_div == 0 || (size != 0 && size <= maximum)) return size;
+        const auto plain = measure(maximum, 0);
+        if (plain == 0) return size;
+        slack_div = 0;
+        return plain;
+    }
+
 
     template <class Root, std::size_t Member, std::size_t... I>
     consteval bool flat_projection_members(std::index_sequence<I...>) {
@@ -1458,8 +1492,7 @@ namespace detail {
         const ComposeSet<> none{};
         std::size_t written = 0;
         auto emit = [&](char* destination) noexcept {
-            return slack_div == 0 ? write_compact_wire<true>(destination, limit, root, 0, none)
-                                  : write_compact_wire<false>(destination, limit, root, slack_div, none);
+            return compact_emit(destination, limit, root, slack_div, none, source.maximum_capacity());
         };
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
         out.resize_and_overwrite(room, [&](char* destination, std::size_t) noexcept {
@@ -1501,9 +1534,7 @@ namespace detail {
             const T& root = *find_root<T>(core);
             std::size_t written = 0;
             auto emit = [&](char* destination) noexcept {
-                return options.slack_div == 0
-                    ? write_compact_wire<true>(destination, limit, root, 0, none)
-                    : write_compact_wire<false>(destination, limit, root, options.slack_div, none);
+                return compact_emit(destination, limit, root, options.slack_div, none, core.maximum_capacity());
             };
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
             out.resize_and_overwrite(capacity, [&](char* destination, std::size_t) noexcept {
@@ -1526,8 +1557,7 @@ namespace detail {
             if (write(*current, out.capacity()) != 0) return vok();
         }
         if (options.slack_div != 0) {
-            bound = measure_compact(*find_root<T>(*current), (std::numeric_limits<std::uint32_t>::max)(),
-                                    options.slack_div);
+            bound = compact_measure(*find_root<T>(*current), options.slack_div, none, current->maximum_capacity());
             if (bound == 0)
                 XBUFFER_VFAIL(XException, XErrc::capacity_exceeded,
                               "save_compact_into: compact payload exceeds the wire limit");
@@ -1618,15 +1648,13 @@ namespace detail {
                               "save_compact_into: assignment target is not a member subobject of the root "
                               "(an element of a container cannot be a target)");
 
-            constexpr std::size_t kMaxLimit = XBufferCore::MAX_PAYLOAD;
+            const std::size_t maximum = source.maximum_capacity();
             auto write = [&](const T& from, std::size_t capacity) -> std::size_t {
                 const auto limit = compact_wire_limit(capacity);
                 if (limit == 0) return 0;
                 std::size_t written = 0;
                 auto emit = [&](char* destination) noexcept {
-                    return options.slack_div == 0
-                        ? write_compact_wire<true>(destination, limit, from, 0, set)
-                        : write_compact_wire<false>(destination, limit, from, options.slack_div, set);
+                    return compact_emit(destination, limit, from, options.slack_div, set, maximum);
                 };
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
                 out.resize_and_overwrite(capacity, [&](char* destination, std::size_t) noexcept {
@@ -1647,7 +1675,7 @@ namespace detail {
                 // write again against the re-resolved owner. Targets are
                 // addresses in the draft: if the draft moved, they are stale.
                 const auto token = identity(source);
-                const auto bound = measure_composed(*root, kMaxLimit, options.slack_div, set);
+                const auto bound = compact_measure(*root, options.slack_div, set, maximum);
                 if (bound == 0)
                     XBUFFER_VFAIL(XException, XErrc::capacity_exceeded,
                                   "save_compact_into: composed payload exceeds the wire limit");
@@ -1785,13 +1813,6 @@ namespace detail {
         return vok();
     }
 
-    template <class T, class... M>
-    XBUFFER_DETAIL_INLINE std::size_t compact_emit(char* out, std::size_t limit, const T& root, std::uint32_t slack_div,
-                                                   const ComposeSet<M...>& set) noexcept {
-        return slack_div == 0 ? write_compact_wire<true>(out, limit, root, 0, set)
-                              : write_compact_wire<false>(out, limit, root, slack_div, set);
-    }
-
     // The string form's output (its object and every character it may
     // hold) against the draft (its object of `object_bytes` and its
     // storage) and the assignments. Before anything is written: a refusal
@@ -1847,7 +1868,8 @@ namespace detail {
             if (compact_assignments_meet(out.data(), out.size(), assigns...))
                 XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_compact_into: output aliases an assignment");
         }
-        const auto slack = options.slack_div;
+        auto slack = options.slack_div;
+        const std::size_t maximum = source.maximum_capacity();
         const auto limit = compact_wire_limit(out.size());
         // Nothing is written before the wire is known to fit. Without
         // assigned containers a tight block is at most its source block, a
@@ -1856,16 +1878,16 @@ namespace detail {
         bool fits = false;
         if constexpr (!(compact_has_heads<M>() || ...)) {
             const std::uint64_t factor = slack == 0 ? 1u : (slack == 1 ? 3u : 2u);
-            fits = std::uint64_t(source.arena()->used_end) * factor <= limit;
+            fits = std::uint64_t(source.arena()->used_end) * factor <= (slack == 0 ? limit : (std::min)(limit, maximum));
         }
         if (!fits) {
-            size = measure_composed(root, XBufferCore::MAX_PAYLOAD, slack, set);
+            size = compact_measure(root, slack, set, maximum);
             if (size == 0)
                 XBUFFER_VFAIL(XException, XErrc::capacity_exceeded,
                               "save_compact_into: compact payload exceeds the wire limit");
             if (size > out.size()) return vok();
         }
-        size = compact_emit(out.data(), limit, root, slack, set);
+        size = compact_emit(out.data(), limit, root, slack, set, maximum);
         if (size == 0)
             XBUFFER_VFAIL(XException, XErrc::capacity_exceeded, "save_compact_into: source graph exceeds its payload");
         return vok();
@@ -1893,14 +1915,15 @@ namespace detail {
         const T& root = *find_root<T>(source);
         const ComposeSet<M...> set{std::tuple<const XAssign<M>&...>(assigns...)};
         XBUFFER_VTRY(compact_assignments_v(root, set, assigns...));
-        const auto slack = options.slack_div;
+        auto slack = options.slack_div;
+        const std::size_t maximum = source.maximum_capacity();
         std::size_t measured = 0;
         std::size_t tried = 0;   // the room of a first write the wire missed: the wire is longer
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
         if (const auto limit = compact_wire_limit(out.capacity() - offset); limit >= compact_root_end<T>()) {
             std::size_t written = 0;
             out.resize_and_overwrite(out.capacity(), [&](char* destination, std::size_t) noexcept {
-                written = compact_emit(destination + offset, limit, root, slack, set);
+                written = compact_emit(destination + offset, limit, root, slack, set, maximum);
                 return offset + written;
             });
             if (written != 0) return vok();
@@ -1910,16 +1933,16 @@ namespace detail {
         // resize() writes every character it adds: first the characters out
         // has past offset, then, measured, as many as the wire needs.
         if (const auto limit = compact_wire_limit(out.size() - offset); limit >= compact_root_end<T>()) {
-            const auto written = compact_emit(out.data() + offset, limit, root, slack, set);
+            const auto written = compact_emit(out.data() + offset, limit, root, slack, set, maximum);
             if (written != 0) {
                 out.resize(offset + written);
                 return vok();
             }
         }
-        measured = measure_composed(root, XBufferCore::MAX_PAYLOAD, slack, set);
+        measured = compact_measure(root, slack, set, maximum);
         if (measured != 0 && measured <= out.capacity() - offset) {
             out.resize(offset + measured);
-            if (compact_emit(out.data() + offset, measured, root, slack, set) == measured) return vok();
+            if (compact_emit(out.data() + offset, measured, root, slack, set, maximum) == measured) return vok();
             XBUFFER_VFAIL(XException, XErrc::invalid_state,
                           At ? "save_compact_at: source changed while it was written"
                              : "save_compact_into: source changed while it was written");
@@ -1928,10 +1951,10 @@ namespace detail {
         char stack_wire[2048];
         const char* wire = stack_wire;
         const bool may_fit = measured != 0 ? measured <= sizeof(stack_wire) : tried < sizeof(stack_wire);
-        std::size_t size = may_fit ? compact_emit(stack_wire, sizeof(stack_wire), root, slack, set) : 0;
+        std::size_t size = may_fit ? compact_emit(stack_wire, sizeof(stack_wire), root, slack, set, maximum) : 0;
         std::unique_ptr<char, decltype(&std::free)> heap(nullptr, &std::free);
         if (size == 0) {
-            if (measured == 0) measured = measure_composed(root, XBufferCore::MAX_PAYLOAD, slack, set);
+            if (measured == 0) measured = compact_measure(root, slack, set, maximum);
             if (measured == 0)
                 XBUFFER_VFAIL(XException, XErrc::capacity_exceeded,
                               At ? "save_compact_at: compact payload exceeds the wire limit"
@@ -1942,7 +1965,7 @@ namespace detail {
                                      : "save_compact_into: output size exceeds string limit");
             heap.reset(static_cast<char*>(std::malloc(measured)));
             if (!heap) XBUFFER_VFAIL_BAD_ALLOC();
-            size = compact_emit(heap.get(), measured, root, slack, set);
+            size = compact_emit(heap.get(), measured, root, slack, set, maximum);
             if (size != measured)
                 XBUFFER_VFAIL(XException, XErrc::invalid_state,
                               At ? "save_compact_at: source changed while it was written"
