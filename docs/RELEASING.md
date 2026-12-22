@@ -52,6 +52,8 @@ versions follow Semantic Versioning, with the wire format part of the contract:
   as K6 requires. The evidence is the cross-version corpus ([tests/compat](../tests/compat/README.md)):
   whole wires, image deltas, shared deltas, an add-only family and fixed-size messages written by
   every release, read both ways (section 3).
+  Making code that had no effect fail to compile (2.2.0: assignment to a temporary proxy of a record or
+  a container) is not an incompatible change.
 - **Patch** (`2.Y.Z`): fixes only. A fix may reject an input that a check should always have rejected
   (a malformed wire, a security fix); it does not reject a wire a correct writer produces.
 - Not covered: ABI (the library is header-only; one executable or process uses one version), names in

@@ -1061,11 +1061,24 @@ namespace xbuffer {
             head_[0] = XOptionalState::present;
             return value_;
         }
-        // value_ = u; present.
+        // value_ = u, then present. `u` may be part of the old value. When the
+        // assignment fails (it throws, or records the failure in a build
+        // without exceptions) the state stays as it was: an absent value is
+        // T{} again, a present one is what the assignment left (a string or a
+        // vector unchanged, a record as far as its members were assigned).
         template <class U>
             requires std::is_assignable_v<T&, U&&>
         T& emplace(U&& u) {
-            value_ = std::forward<U>(u);
+            if constexpr (std::is_trivially_copyable_v<T> || std::is_nothrow_assignable_v<T&, U&&>) {
+                value_ = std::forward<U>(u);
+            } else {
+                XBUFFER_TRY {
+                    XBUFFER_SOFT_BUILD(T, (value_ = std::forward<U>(u)), if (!has_value()) clear_value(); return value_;);
+                } XBUFFER_CATCH(...) {
+                    if (!has_value()) clear_value();
+                    XBUFFER_RETHROW;
+                }
+            }
             head_[0] = XOptionalState::present;
             return value_;
         }
