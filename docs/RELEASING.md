@@ -50,8 +50,8 @@ versions follow Semantic Versioning, with the wire format part of the contract:
   release of that major version writes, older or newer, with the same meaning, so servers and clients
   on different minor or patch releases interoperate. The schemas (the user's types) must still match,
   as K6 requires. The evidence is the cross-version corpus ([tests/compat](../tests/compat/README.md)):
-  whole wires, image deltas, shared deltas and an add-only family written by every release, read
-  both ways (section 3).
+  whole wires, image deltas, shared deltas, an add-only family and fixed-size messages written by
+  every release, read both ways (section 3).
 - **Patch** (`2.Y.Z`): fixes only. A fix may reject an input that a check should always have rejected
   (a malformed wire, a security fix); it does not reject a wire a correct writer produces.
 - Not covered: ABI (the library is header-only; one executable or process uses one version), names in

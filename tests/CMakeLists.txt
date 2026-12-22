@@ -332,9 +332,9 @@ if(XBUFFER_TESTS_BIG_ENDIAN)
     endforeach()
 endif()
 
-# Fixed messages (contrib/trading/xbuffer_fixed_message.hpp) on a big-endian
-# host: each entry that writes or reads one must stop at its compile-time
-# refusal (big_endian_refuses_fixed_<entry>_fail, big-endian hosts only;
+# Fixed messages (xbuffer_fixed_message.hpp) on a big-endian host: each entry
+# that writes or reads one must stop at its compile-time refusal
+# (big_endian_refuses_fixed_<entry>_fail, big-endian hosts only;
 # big_endian_fixed_header_build is the positive control: the header, its
 # traits and sizes compile).
 if(XBUFFER_TESTS_BIG_ENDIAN)
@@ -603,8 +603,8 @@ set_tests_properties(receiver_view_write_fail PROPERTIES
     LABELS reflection
     PASS_REGULAR_EXPRESSION "VIEW_WRITE_MARKER|C2662|C3490|C3892")
 
-# Fixed messages (contrib/trading/xbuffer_fixed_message.hpp): records with no arena
-# container, sent as their own bytes and read in place.
+# Fixed messages (xbuffer_fixed_message.hpp): records with no arena container,
+# sent as their own bytes and read in place.
 add_xbuffer_test(test_fixed_message reflection)
 
 # SC-8: the library without exceptions. test_no_exceptions checks the

@@ -126,15 +126,27 @@ the build with a named diagnostic), `fuzz_schema_family_replay` (with `_corpus`)
 versions that accept an input keep the same bytes). Full conditions in [USER_GUIDE.md](USER_GUIDE.md)
 section 8.
 
+## K11 (core promise, since 2.2.0): fixed-size messages
+
+Records with no arena container are sent as their own bytes and read in place
+([FIXED_MESSAGE.md](FIXED_MESSAGE.md)). `test_fixed_message` (both builds): which types are fixed-size
+messages, at compile time; the bytes of a message and of a batch, and a pinned tag; one record and
+batches written, placed in place and read back; every combination of a wrong size, count, tag,
+alignment and `bool` against an independent oracle, with counts whose byte size wraps in 32 bits;
+family versions reading each other's batches; the include path of 2.1.
+`big_endian_refuses_fixed_*_fail` (big-endian hosts): every function that writes or reads a message
+stops the build. `test_public_headers_warnings`: the header compiles without warnings.
+
 ## Across releases (since 2.0.0): every release of a major version reads the others
 
-The compatibility policy ([RELEASING.md](RELEASING.md) section 1.1) holds K3–K5, K9 and K10 between
+The compatibility policy ([RELEASING.md](RELEASING.md) section 1.1) holds K3–K5 and K9–K11 between
 releases: each release reads, with the same meaning, what any other release of its major version
 writes. `test_compat_corpus` (C++20 and reflection builds, little-endian hosts) reads the corpora that
 2.0.0, 2.1.0 and 2.1.1 wrote ([tests/compat](../tests/compat/README.md)): whole wires in every send form,
 image delta streams of every baseline kind and a late joiner's key delta, shared deltas (XS 2.0), and an
 add-only family's wires, delta stream, shared deltas and handshake messages, each through every receive
-tier, with the writer's content digest and image required. The `compat` step of
+tier, with the writer's content digest and image required. Fixed-size messages are in the corpora
+written since 2.2.0, and every earlier release's headers write and read the same ones. The `compat` step of
 `tools/local_validate.sh` (pr, daily and release tiers) adds the other direction: it builds the same
 source against each release's tag, and each release reads the corpus the working tree writes and the
 other releases' corpora, and still writes its frozen corpus byte for byte.

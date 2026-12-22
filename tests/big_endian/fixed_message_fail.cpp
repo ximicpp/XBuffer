@@ -1,11 +1,11 @@
 // Big-endian hosts (XBUFFER_PORTABLE=1): every entry of fixed messages
-// (contrib/trading/xbuffer_fixed_message.hpp) that writes or reads one must
-// fail at its compile-time refusal: a fixed message is a record's host-order
-// bytes with nothing to convert them by. Built by the
-// big_endian_refuses_fixed_* tests (tests/CMakeLists.txt) once per
-// FIXED_FAMILY; 0 is the positive control: the header, the traits and the
-// sizes still compile there. Every family compiles on a little-endian host.
-#include "../../contrib/trading/xbuffer_fixed_message.hpp"
+// (xbuffer_fixed_message.hpp) that writes or reads one must fail at its
+// compile-time refusal: a fixed message is a record's host-order bytes with
+// nothing to convert them by. Built by the big_endian_refuses_fixed_* tests
+// (tests/CMakeLists.txt) once per FIXED_FAMILY; 0 is the positive control: the
+// header, the traits and the sizes still compile there. Every family compiles
+// on a little-endian host.
+#include "../../xbuffer_fixed_message.hpp"
 
 #include <cstddef>
 #include <cstdint>

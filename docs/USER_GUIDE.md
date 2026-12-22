@@ -896,6 +896,27 @@ if (world.relayout_advised()) (void)world.relayout();   // XBuffer<World>
   and of a `touches` delta up to 35% (more for larger content), and the sender's and the replicas'
   `used_end` by 28-42%.
 
+### 4.5 Fixed-size messages: records sent as their own bytes
+
+A type with only scalars, enums, arrays and records made of them, no arena container and no implicit
+padding needs no arena, root or wire header. `xbuffer_fixed_message.hpp` (include it by itself:
+`xbuffer.hpp` does not) sends and receives it as its own bytes, one record or a batch with an 8-byte
+header, with no copy on the receiving side: small, frequent patches and events, quotes, orders.
+
+```cpp
+#include "xbuffer_fixed_message.hpp"
+
+struct Move { std::uint32_t unit; std::int32_t x, y; };
+XBUFFER_RECORD(Move, unit, x, y)
+XBUFFER_REGISTER_SCHEMA_NAME(Move, "game.Move")
+
+std::size_t n = write_fixed_batch<Move>(send_buf, moves);   // 0: send_buf is too small or misaligned
+if (auto v = view_fixed_batch<Move>(received))              // the size, the alignment, the type, every bool
+    for (const Move& m : v.records) apply(m);
+```
+
+Rules and the byte layout: [FIXED_MESSAGE.md](FIXED_MESSAGE.md).
+
 ### 4.7 Receive in place: `XReceiver::prepare()` / `commit()`
 
 A receive usually collects a whole message in a packet buffer, and `reload()` copies it into the held
@@ -1061,7 +1082,7 @@ release of it ([RELEASING.md section 1.1](RELEASING.md#11-compatibility-policy))
 iterations (`internal-3.x` and `internal-4.x`) and the 2.0.0 previews before it promised no cross-version
 source API or wire compatibility. ABI stability (mixing versions in
 one executable) is never promised: a program whose translation units include two XBuffer versions is
-refused by the configuration check (section 5). K0–K10 are the core guarantees; later versions must not regress
+refused by the configuration check (section 5). K0–K11 are the core guarantees; later versions must not regress
 them, and CHANGELOG names any renamed interface with its replacement. The
 tests behind each are in [STABILITY_TESTS.md](STABILITY_TESTS.md).
 
@@ -1071,7 +1092,8 @@ their field accessors, the record, schema-name and pin macros, `XReceiver<XLink>
 `XStatus`, `XResult`, `XErrc` and the exceptions, `maximum_capacity`, `relocating`, `XGrowPolicy`,
 `XSaveOptions` (automatic, dense, free_runs), `XCompactOptions`, the deltas (`XDeltaBaseline`,
 `XDeltaCursor`), `apply_sync` and the shared-delta wire, `XSpare`, `XBUFFER_SCHEMA_FAMILY`, the
-handshake functions and the version macros. Add-ons (section 9) are experimental; the low-level
+handshake functions, the fixed-size messages (every name `xbuffer_fixed_message.hpp` declares in
+`xbuffer`, section 4.5) and the version macros. Add-ons (section 9) are experimental; the low-level
 interface (section 11) carries no promise.
 
 `XBuffer<T>` members:
@@ -1107,6 +1129,7 @@ buffer that has storage is bounded by its own limit.
 | K8 | Clients (Windows, iOS, Android) build as C++20 with their native compilers and use the same library and wire as servers ([CLIENT_TARGETS.md](CLIENT_TARGETS.md)) | Field-list backend; `tools/native_targets.sh` |
 | K9 | Native delta sync: whole-state deltas (format 2.0) and shared viewport deltas (XS 2.0), checked at the link's tier and fuzzed before release | `save_delta_into`, `apply_delta`, `apply_sync` ([DELTA_SYNC.md](DELTA_SYNC.md), [SHARED_DELTA.md](SHARED_DELTA.md)) |
 | K10 | Versions of one add-only family interoperate without conversion, in both directions; a peer of another generation is refused at connect time | `XSpare`, `XBUFFER_SCHEMA_FAMILY`, `make_schema_hello`, `accept_schema_hello`, `read_schema_ack` ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md)) |
+| K11 | Records with no container are sent as their own bytes and read in place, one or a batch; the view refuses bytes of the wrong size, alignment, batch type or `bool` value. Little-endian hosts only: a big-endian build refuses at compile time. Since 2.2.0 | `xbuffer_fixed_message.hpp` ([FIXED_MESSAGE.md](FIXED_MESSAGE.md)) |
 
 **Version macros** (`xbuffer_version.hpp`, included by every library header; no CMake needed): the
 version of the headers a translation unit sees, for code that has to work with more than one release.
@@ -1212,8 +1235,8 @@ above. They are experimental: they may change or go in any 2.x release (section 
 | Viewport publisher additions | `xsync::XSyncTrackedDirtyTable` (`published_changes`), `xsync::XSyncConn<>`, the slot-aware `release(pub, cold, i, slot)`, a publication's retry and `abandon_publication(pub)`, `XSyncPublisher::interrupted()` | [SHARED_DELTA.md](SHARED_DELTA.md) |
 | Ending delta tracking of a buffer | `stop_delta_tracking()` on `XBuffer<T>` | section 4.3 |
 
-The trading add-ons (fixed messages, the id index `XIdIndex` and shared memory publication) are
-not part of the library: they are in [contrib/trading](../contrib/trading/README.md).
+The trading add-ons (the id index `XIdIndex` and shared memory publication) are not part of the
+library: they are in [contrib/trading](../contrib/trading/README.md).
 
 **Viewport publisher.** The server encodes each changed entity once per tick and every connection
 that sees it gets the same bytes; receiving them (`XReceiver::apply_sync`, section 4.3) is stable.
@@ -1227,11 +1250,6 @@ out with the table's next publish, and an entity whose source keeps failing hold
 `XSyncPublisher::interrupted()` says whether a publish that threw left such a publication; when it
 did not (the copy of the range threw), the range is passed again. Keep a range until `publish`
 returns: a retry that threw may not have taken it.
-
-**Fixed-size messages.** A type with only scalars, enums, arrays and records made of them, no arena
-container and no implicit padding needs no arena, root or wire header: it is sent and received as
-its own bytes, one record or a batch, with no copy on the receiving side:
-[FIXED_MESSAGE.md](FIXED_MESSAGE.md).
 
 **Storage tuning.** Small messages with Explicit growth (the default) land on slots (section 3.4)
 and need no system call per buffer. A VM-backed buffer (Automatic growth with a large limit)
