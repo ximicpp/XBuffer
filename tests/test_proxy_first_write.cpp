@@ -1,7 +1,8 @@
 // The first write of a new proxy (xbuffer_proxy.hpp). A proxy resolves its
 // container inline on its first push when its buffer needs nothing else; map
-// proxies return m[key] from the place their insertion found. Every write here
-// is a proxy's first, in each state in which that short way is wrong:
+// proxies return m[key] from the place their insertion found; pop_back(),
+// erase(i), clear() and emplace_back(text) have such a short way too. Every
+// write here is a proxy's first, in each state in which that way is wrong:
 //   - plain: the short way itself, on a new object and on a filled one;
 //   - hooked: the buffer keeps a touch log, so the write is touched (a
 //     touched_only delta brings a replica to the source);
@@ -9,8 +10,9 @@
 //   - moved: the payload moved after the proxy was made, so the write lands in
 //     the new one;
 //   - stale: the buffer loaded other content since, or is gone: the write is
-//     refused, records XErrc::stale (nothing for a buffer that is gone) and
-//     changes nothing.
+//     refused, records XErrc::stale (nothing for a buffer that is gone, nor
+//     for a removal) and changes nothing.
+// Then random texts, of every type and from the buffer itself, against std.
 // No try/catch: also built as test_proxy_first_write_noexc.
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
@@ -20,8 +22,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <optional>
+#include <random>
 #include <string>
+#include <vector>
 
 namespace xo = xbuffer;
 
@@ -32,10 +37,11 @@ struct State {
     xo::XMap<std::int32_t, std::int32_t> ints;
     xo::XMap<xo::XString, std::int32_t> names;
     xo::XHashMap<std::int32_t, std::int32_t> hashed;
+    xo::XMap<std::int32_t, xo::XString> texts;
     std::int32_t last{};
 };
 } // namespace first_write
-XBUFFER_RECORD(first_write::State, n, lines, ints, names, hashed, last)
+XBUFFER_RECORD(first_write::State, n, lines, ints, names, hashed, texts, last)
 XBUFFER_REGISTER_SCHEMA_NAME(first_write::State, "test.first_write.State")
 
 namespace {
@@ -65,6 +71,7 @@ Buffer make(int entries) {
             s.ints[i * 2] = i;
             s.names[word(i * 2)] = i;
             s.hashed[i * 2] = i;
+            s.texts[i * 2] = word(i);
         }
     }));
     return b;
@@ -86,6 +93,61 @@ struct Emplace {
         return s.lines.size() == before + 1 && s.lines.back() == word(i);
     }
     static std::uint32_t size(const State& s) { return s.lines.size(); }
+};
+// emplace_back(text): inline, or with a block of its own.
+struct Text {
+    static std::string of(int i) { return i % 2 ? word(i) : std::to_string(i); }
+    static auto proxy(auto root) { return root.lines(); }
+    static bool write(auto& p, int i) { return p.emplace_back(of(i)).valid(); }
+    static bool done(const State& s, int i, std::uint32_t before) { return s.lines.size() == before + 1 && s.lines.back() == of(i); }
+    static std::uint32_t size(const State& s) { return s.lines.size(); }
+};
+// texts.insert_or_assign(i, text): i is there when even and below twice the entries.
+struct AssignText {
+    static auto proxy(auto root) { return root.texts(); }
+    static bool write(auto& p, int i) {
+        (void)p.insert_or_assign(i, std::string_view(Text::of(i + 1)));
+        return p.find(i) == Text::of(i + 1);
+    }
+    static bool done(const State& s, int i, std::uint32_t before) {
+        const auto at = s.texts.find(i);
+        const bool present = i % 2 == 0 && std::uint32_t(i / 2) < before;
+        return at != s.texts.end() && (*at).second == Text::of(i + 1) && s.texts.size() == before + (present ? 0u : 1u);
+    }
+    static std::uint32_t size(const State& s) { return s.texts.size(); }
+};
+// pop_back(), erase(i), clear() of the numbers or the lines.
+enum class Op { pop, erase, clear };
+template <Op op, class V>
+struct Remove {
+    static constexpr bool records = false;   // through a stale proxy
+    static auto proxy(auto root) { return V::at(root); }
+    static bool write(auto& p, int i) {
+        const std::uint32_t n = p.size();
+        if (op == Op::erase) return p.erase(std::uint32_t(i)) == (std::uint32_t(i) < n) && p.valid();
+        if (op == Op::pop) p.pop_back();
+        else p.clear();
+        return p.valid();
+    }
+    static bool done(const State& s, int i, std::uint32_t before) {
+        const auto& v = V::of(s);
+        const std::uint32_t gone = op == Op::pop ? before - 1 : std::uint32_t(i);   // (its index)
+        if (v.size() != (op == Op::clear ? 0u : before - (gone < before ? 1u : 0u))) return false;
+        for (std::uint32_t k = 0; k < v.size(); ++k)
+            if (!(v[k] == V::value(int(k < gone ? k : k + 1)))) return false;
+        return true;
+    }
+    static std::uint32_t size(const State& s) { return V::of(s).size(); }
+};
+struct Numbers {
+    static auto& of(auto& s) { return s.n; }
+    static auto at(auto r) { return r.n(); }
+    static std::int64_t value(int i) { return i; }
+};
+struct Lines {
+    static auto& of(auto& s) { return s.lines; }
+    static auto at(auto r) { return r.lines(); }
+    static std::string value(int i) { return word(i); }
 };
 // m[key] = i: a present key (even i below the entries) or a new one.
 template <class Map, class Key>
@@ -181,7 +243,8 @@ void states(int entries, int i) {
         auto p = W::proxy(b.root());
         REQUIRE(bool(b.raw().template try_reload_verified<State>(xo::XByteView(other))));
         const std::string was = bytes(b);
-        REQUIRE(!W::write(p, i) && b.error() == xo::XErrc::stale && bytes(b) == was);
+        constexpr bool silent = requires { W::records; };
+        REQUIRE(!W::write(p, i) && b.error() == (silent ? xo::XErrc::ok : xo::XErrc::stale) && bytes(b) == was);
     }
     {   // the buffer is gone, or gave its content away
         std::optional<Buffer> b(make(entries));
@@ -203,6 +266,52 @@ void run(const char* name) {
     for (const int entries : {0, 1, 40})
         for (const int i : {0, 1, 24, 78, 200}) states<W>(entries, i);
 }
+
+// Random texts added, replaced and removed: the content equals std's. A write
+// that fails (at the maximum) changes nothing.
+void random_texts(unsigned seed) {
+    std::mt19937 rng(seed);
+    const auto pick = [&](std::size_t n) { return std::uint32_t(rng() % (n ? n : 1)); };
+    auto b = Buffer::create(1024, xo::maximum_capacity(seed % 2 ? std::size_t(8) << 10 : std::size_t(1) << 20));
+    std::vector<std::string> lines;
+    std::map<std::int32_t, std::string> texts;
+    auto held = b.root().lines();
+    for (int step = 0; step < 2000; ++step) {
+        std::string t(pick(pick(8) ? 40 : 600), char('a' + pick(26)));
+        auto fresh = b.root().lines();
+        auto& p = pick(2) ? held : fresh;
+        const std::uint32_t at = pick(lines.size());
+        switch (const std::uint32_t op = pick(12)) {
+            case 0: case 1: if (p.emplace_back(t).valid()) lines.push_back(t); break;
+            case 2: if (p.push_back(std::string_view(t))) lines.push_back(t); break;
+            case 3: if (p.emplace_back(t.c_str()).valid()) lines.push_back(t); break;
+            case 4: if (p.emplace_back("a literal, not inline").valid()) lines.push_back("a literal, not inline"); break;
+            case 5: case 6: {   // a view of the buffer's own characters
+                const std::string_view own = lines.empty() ? std::string_view() : b.plain_root().lines[at].view();
+                t = std::string(own);
+                if (op == 5 ? p.emplace_back(own).valid() : (b.root().texts().insert_or_assign(7, own), b.ok()))
+                    op == 5 ? lines.push_back(t) : void(texts[7] = t);
+                break;
+            }
+            case 7: case 8: {
+                const std::int32_t key = std::int32_t(pick(20));
+                (void)b.root().texts().insert_or_assign(key, t);
+                if (b.ok()) texts[key] = t;
+                break;
+            }
+            case 9: if (p.erase(at)) lines.erase(lines.begin() + at); break;
+            case 10: p.pop_back(); if (!lines.empty()) lines.pop_back(); break;
+            default: if (pick(20) == 0) p.clear(), lines.clear(); break;
+        }
+        b.clear_error();
+        REQUIRE(b.read([&](const State& s) {
+            bool same = s.lines.size() == lines.size() && s.texts.size() == texts.size();
+            for (std::uint32_t i = 0; same && i < lines.size(); ++i) same = s.lines[i] == lines[i];
+            for (const auto& [key, value] : texts) same = same && s.texts.find(key)->second == value;
+            return same;
+        }));
+    }
+}
 } // namespace
 
 int main() {
@@ -211,6 +320,16 @@ int main() {
     run<Index<Ints, Int>>("map[int]");
     run<Index<Names, Word>>("map[string]");
     run<Index<Hashed, Int>>("hash map[int]");
+    run<Text>("vector.emplace_back(text)");
+    run<AssignText>("map.insert_or_assign(text)");
+    run<Remove<Op::pop, Numbers>>("numbers.pop_back");
+    run<Remove<Op::erase, Numbers>>("numbers.erase");
+    run<Remove<Op::clear, Numbers>>("numbers.clear");
+    run<Remove<Op::pop, Lines>>("lines.pop_back");
+    run<Remove<Op::erase, Lines>>("lines.erase");
+    run<Remove<Op::clear, Lines>>("lines.clear");
+    g_where = "random texts";
+    for (unsigned seed = 0; seed < 8; ++seed) random_texts(seed);
     std::printf("ok\n");
     return 0;
 }

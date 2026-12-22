@@ -19643,13 +19643,16 @@ namespace proxy_detail {
         }
     };
 
-    // Where a key goes in a sorted container: it is there, or a new element
-    // goes before the last one or after it.
+    // Where a key goes in a sorted container: it is there (`at`: its index),
+    // or a new element goes before the last one or after it.
     enum class Spot { present, inside, end };
     template <class C, class Key, class KeyOf>
-    Spot spot_of(const C& c, const Key& key, KeyOf key_of) noexcept {
+    Spot spot_of(const C& c, const Key& key, KeyOf key_of, std::uint32_t* at = nullptr) noexcept {
         if (c.size_ == 0 || fixed_detail::ordered_less(key_of(c.back()), key)) return Spot::end;
-        return c.contains(key) ? Spot::present : Spot::inside;
+        const auto it = c.find(key);
+        if (it == c.end()) return Spot::inside;
+        if (at) *at = static_cast<std::uint32_t>(it - c.begin());
+        return Spot::present;
     }
     // Room for the container's own blocks when it takes one more element at
     // `spot` (deep_bytes: for the element's); present: when it replaces one.
@@ -21096,9 +21099,7 @@ public:
                                 [&](T& v, const auto& at) { v.push_back(at(value)); },
                                 proxy_detail::Rewritten::appended(), 1, value));
     }
-    bool push_back(std::string_view value) noexcept requires std::is_same_v<E, XString> {
-        return emplace_back(value).valid();
-    }
+    bool push_back(std::string_view value) noexcept requires std::is_same_v<E, XString> { return append_text(value); }
     // Appends a copy of another proxy's element (it may live in this buffer).
     template <class P2>
     bool push_back(const XRef<E, P2>& value) noexcept {
@@ -21152,28 +21153,30 @@ public:
     }
     template <class... Args>
     element_ref emplace_back(Args&&... args) noexcept requires (sizeof...(Args) > 0) {
-        const std::size_t extra = (std::size_t(0) + ... + proxy_detail::deep_bytes(args));
-        if (!take(append_slow(head_.anchor(Base::a), Base::path.copy(), extra,
-                              [&](T& v, const auto& at) { (void)v.emplace_back(at(std::forward<Args>(args))...); },
-                              proxy_detail::Rewritten::appended(), 1, args...)))
-            return element_ref();
-        return (*this)[csize_ - 1u];
-    }
-    void pop_back() noexcept {
-        if (T* v = Base::get_ptr(); v && v->size_ != 0) {
-            if (proxy_detail::hooked(Base::a)) [[unlikely]] return pop_back_hooked(v);
-            v->pop_back();
-            csize_ = v->size_;
+        if constexpr (std::is_same_v<E, XString> && sizeof...(Args) == 1 && (fixed_detail::string_view_like<Args> && ...)) {
+            if (!append_text(std::string_view(args...))) return element_ref();
+        } else {
+            const std::size_t extra = (std::size_t(0) + ... + proxy_detail::deep_bytes(args));
+            if (!take(append_slow(head_.anchor(Base::a), Base::path.copy(), extra,
+                                  [&](T& v, const auto& at) { (void)v.emplace_back(at(std::forward<Args>(args))...); },
+                                  proxy_detail::Rewritten::appended(), 1, args...)))
+                return element_ref();
         }
+        return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
+    }
+    // pop_back(), clear() and erase(i) test once, as push_back does: the
+    // vector is current and no hook is on. Else remove_other.
+    void pop_back() noexcept {
+        T* const v = Base::write_ptr();
+        if (!v) [[unlikely]] return (void)remove_other<Remove::last>();
+        v->pop_back();
+        csize_ = v->size_;
     }
     void clear() noexcept {
-        if (T* v = Base::get_ptr()) {
-            const Hook hook = hook_of(v);
-            hook.save_removed(Base::a, v, 0, v->size_);
-            v->clear();
-            csize_ = 0;
-            hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(0));
-        }
+        T* const v = Base::write_ptr();
+        if (!v) [[unlikely]] return (void)remove_other<Remove::all>();
+        v->clear();
+        csize_ = 0;
     }
     // Keep the resolved root head for the first push. Cache the vector
     // header only. Other writers can still change its size or storage.
@@ -21218,13 +21221,11 @@ public:
     }
     // Removes element i (false past the end).
     bool erase(std::uint32_t i) noexcept {
-        T* v = Base::get_ptr();
-        if (!v || i >= v->size_) return false;
-        const Hook hook = hook_of(v);
-        hook.save_removed(Base::a, v, i, std::size_t(i) + 1u);
+        T* const v = Base::write_ptr();
+        if (!v) [[unlikely]] return remove_other<Remove::one>(i);
+        if (i >= v->size_) return false;
         v->erase(v->begin() + i);
         csize_ = v->size_;
-        hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(i));
         return true;
     }
     // Inserts before element i (i <= size).
@@ -21363,6 +21364,29 @@ private:
 
     static XBUFFER_DETAIL_NOINLINE char32_t reload_size(const T* v) noexcept { return v->size_; }
 
+    // emplace_back(text), once for every type of text. Within the capacity a
+    // string that fits inline, or in a first block at the end of the payload,
+    // is made in place, as emplace_back() = text does. Else append_slow.
+    bool append_text(std::string_view text) noexcept requires std::is_same_v<E, XString> {
+        T* v;
+        if (head_.write_find(Base::a, Base::path, v) && v->size_ < v->capacity_) [[likely]] {
+            const bool fits_inline = text.size() <= XString::inline_max;
+            void* raw = nullptr;
+            if (!fits_inline && text.size() < XBufferCore::small_block_max)
+                raw = proxy_detail::first_block(Base::a, fixed_detail::block_bytes_of(static_cast<std::uint32_t>(text.size()) + 1u));
+            if (fits_inline || raw) [[likely]] {
+                XString& s = v->emplace_back();
+                const auto n = static_cast<std::uint32_t>(text.size());
+                if (raw) fixed_detail::publish_first_chars(s, raw, text.data(), n, n);
+                else (void)s.try_assign_in_place(text);
+                csize_ = v->size_;
+                return true;
+            }
+        }
+        return take(append_slow(head_.anchor(Base::a), Base::path.copy(), proxy_detail::deep_bytes(text),
+                                [&](T& w, const auto& at) { (void)w.emplace_back(at(text)); },
+                                proxy_detail::Rewritten::appended(), 1, text));
+    }
     XBUFFER_DETAIL_INLINE bool missing() const noexcept {
         Base::a.miss();
         return false;
@@ -21445,14 +21469,6 @@ private:
             else proxy_detail::touches_lost(a);
         }
     };
-    // pop_back() with hooks (one test on the path without them).
-    XBUFFER_DETAIL_NOINLINE void pop_back_hooked(T* v) noexcept {
-        const Hook hook = hook_of(v);
-        hook.save_removed(Base::a, v, v->size_ - 1u, v->size_);
-        v->pop_back();
-        csize_ = v->size_;
-        hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(csize_));
-    }
     static XBUFFER_DETAIL_INLINE Hook hook_at(const proxy_detail::Anchor& a, const T* v) noexcept {
         if (!proxy_detail::hooked(a)) [[likely]] return {};
         const std::uint16_t hooks = a.ctl->hooks;
@@ -21461,6 +21477,32 @@ private:
         return {true, false, proxy_detail::shape_of(v, a.ctl->base)};
     }
     XBUFFER_DETAIL_INLINE Hook hook_of(const T* v) const noexcept { return hook_at(Base::a, v); }
+    // pop_back(), erase(i) and clear() off their plain path: the vector is
+    // found again (it may have moved, or be gone), and hooks may be on.
+    enum class Remove : std::uint8_t { last, one, all };
+    template <Remove what>
+    XBUFFER_DETAIL_INLINE bool remove_other(std::uint32_t i = 0) noexcept {
+        const Grow r = remove_other_of<what>(head_.anchor(Base::a), Base::path.copy(), i);
+        Base::a.version = r.version;
+        csize_ = r.csize;
+        return r.ok;   // (nothing moved: head_ is as good as before)
+    }
+    template <Remove what>
+    static XBUFFER_DETAIL_NOINLINE Grow remove_other_of(proxy_detail::Anchor a, Path path, std::uint32_t i) noexcept {
+        T* const v = a.template at<T>(path);
+        if (!v) return {a.version, 0, false};
+        const std::uint32_t n = v->size_;
+        if constexpr (what == Remove::last) i = n - 1u;
+        if constexpr (what != Remove::all)
+            if (i >= n) return {a.version, n, false};
+        const Hook hook = hook_at(a, v);
+        hook.save_removed(a, v, i, what == Remove::all ? n : std::size_t(i) + 1u);
+        if constexpr (what == Remove::last) v->pop_back();
+        else if constexpr (what == Remove::one) v->erase(v->begin() + i);
+        else v->clear();
+        hook.done(a.copy(), path.copy(), true, proxy_detail::Rewritten::removed(i));
+        return {a.version, v->size_, true};
+    }
     // Elements [from, to) written in place, and the head.
     static XBUFFER_DETAIL_NOINLINE void touch_appended(proxy_detail::Anchor a, const T* v, std::uint32_t from,
                                                        std::uint32_t to) noexcept {
@@ -21964,10 +22006,16 @@ public:
         } else {
             T* m = Base::get_ptr();
             if (!m) return missing();
-            const auto spot = proxy_detail::spot_of(*m, key, [](const Entry& entry) -> const K& { return entry.first; });
-            if constexpr (std::is_nothrow_assignable_v<V&, const Value&>) {
+            std::uint32_t at = 0;
+            const auto spot = proxy_detail::spot_of(*m, key, [](const Entry& entry) -> const K& { return entry.first; }, &at);
+            if constexpr (std::is_same_v<V, XString> && fixed_detail::string_view_like<const Value&>) {
                 if (spot == proxy_detail::Spot::present) {
-                    V& held = m->find(key)->second;
+                    (void)entry(at).value().assign(std::string_view(value));
+                    return false;
+                }
+            } else if constexpr (std::is_nothrow_assignable_v<V&, const Value&>) {
+                if (spot == proxy_detail::Spot::present) {
+                    V& held = (m->begin() + at)->second;
                     const bool hooked = proxy_detail::hooked(Base::a);
                     if (hooked) [[unlikely]] proxy_detail::save_value(Base::a, held);
                     held = value;

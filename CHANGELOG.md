@@ -27,10 +27,13 @@ of this file and in the pull requests.
     they write when the buffer keeps a touch log, and a growth move keeps the log. Without a touch
     log or a transaction a proxy write compares one version, as on `main` (control blocks carry a
     plain version; every other case goes out of line).
-  - Single writes through a proxy taken anew from the root: `root.items().push_back(v)` had become
-    twice as long on this branch and is as short as in 2.2.0 again (push and pop: 49 instructions
-    against 112, 2.2.0 56; GCC 13). The `proxy.*` rows of the instruction gate now cover it.
-    `test_proxy_first_write`.
+  - Single writes through proxies. `push_back` and `pop_back`, `erase(i)` and `clear()` of a vector had
+    become longer on this branch and are shorter than in 2.2.0 now (GCC 13: `root.items()` taken anew,
+    push and pop 112 to 40 instructions, 2.2.0 56; ten of each through one held proxy 539 to 361, 2.2.0
+    400). `emplace_back(text)` writes the string in place when there is room (30 characters: 522 to
+    293, 2.2.0 477), and `insert_or_assign` finds a present key once and assigns a text in place
+    (string key and value: 1,930 to 794, 2.2.0 1,886). The `proxy.*` rows of the instruction gate
+    cover them. `test_proxy_first_write`.
   - `set_maximum_capacity(bytes)` (experimental) changes a buffer's limit. USER_GUIDE section 3.4.
   - **Changed: a default buffer with a limit of at most 256 KiB no longer has a fixed address.** It
     sits in the slot its content needs, as buffers with a larger limit do, and moves when a proxy
