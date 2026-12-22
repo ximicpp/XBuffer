@@ -1036,8 +1036,11 @@ XErrc XUntypedBuffer::relayout_growing(const detail::GrowthRequest& request) noe
     const std::size_t extra = request.extra + (measure.found ? 0u : request.block);
     if (extra > limit - measure.cursor) return XErrc::capacity_exceeded;
     const std::size_t dense = measure.cursor;
-    // Never into larger storage for spare capacity alone.
-    const std::size_t within = (std::max)(dense + extra, std::size_t(this->reservation_limit())) - extra;
+    // Never into larger storage for spare capacity alone. (A split buffer's
+    // is its slot: its parts are laid out there or not at all.)
+    const std::size_t reach = (std::min)(this->reservation_limit(), limit);
+    if (this->split() && dense + extra > reach) return XErrc::capacity_exceeded;
+    const std::size_t within = (std::max)(dense + extra, reach) - extra;
     const detail::GrowthShares shares = measure.share((std::min)(within - dense, dense / 4));
     const std::size_t bound = dense + shares.total;
     std::unique_ptr<char[]> image(new (std::nothrow) char[bound]);

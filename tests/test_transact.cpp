@@ -164,9 +164,12 @@ void fuzz(const Kind& k, std::uint64_t seed, int steps) {
                     // clean slot (its epoch advanced once more); the source
                     // keeps its slot (and what the relayout left past the
                     // used size) until the commit: bytes no block clears
-                    // may differ from here on.
-                    if (twin.raw().storage_kind() == XStorageKind::MovableSlot &&
-                        twin.raw().epoch() - twin_epoch > s.src.raw().epoch() - src_epoch) {
+                    // may differ from here on. So may all of them when the
+                    // twin was laid out instead of growing: the source grew.
+                    const auto twin_moves = twin.raw().epoch() - twin_epoch;
+                    if ((twin.raw().storage_kind() == XStorageKind::MovableSlot &&
+                         twin_moves > s.src.raw().epoch() - src_epoch) ||
+                        (twin_moves != 0 && twin.raw().arena()->used_end < s.src.raw().arena()->used_end)) {
                         ++tx.refits;
                         twin_live = false;
                         continue;
