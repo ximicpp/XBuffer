@@ -418,6 +418,42 @@ namespace xbuffer {
     }
 #endif
     namespace detail {
+        // Retained validation words of a long-lived reload buffer: bitmaps of
+        // payloads above inline_extent reuse them instead of a fresh host
+        // block. They grow to the largest payload validated and go with the
+        // buffer (or release_reload_scratch()). The validator clears every
+        // word it reads, as on fresh memory; they never reach the payload or
+        // wire.
+        class WireValidationScratch {
+        public:
+            WireValidationScratch() = default;
+            WireValidationScratch(const WireValidationScratch&) = delete;
+            WireValidationScratch& operator=(const WireValidationScratch&) = delete;
+            ~WireValidationScratch() { release(); }
+            void swap(WireValidationScratch& other) noexcept {
+                std::swap(words_, other.words_);
+                std::swap(capacity_, other.capacity_);
+            }
+            std::size_t capacity() const noexcept { return capacity_; }
+            std::uint64_t* words(std::size_t count) {
+                if (count > capacity_) {
+                    auto* fresh = new std::uint64_t[count];
+                    delete[] words_;
+                    words_ = fresh;
+                    capacity_ = count;
+                }
+                return words_;
+            }
+            void release() noexcept {
+                delete[] words_;
+                words_ = nullptr;
+                capacity_ = 0;
+            }
+        private:
+            std::uint64_t* words_ = nullptr;
+            std::size_t capacity_ = 0;
+        };
+
         // A payload lineage's control block. Proxies (XRef) keep a pointer to
         // it and copies of `base` and `version`; one compare of the version
         // tells them the payload is where they saw it. The version is even
@@ -2251,6 +2287,7 @@ namespace xbuffer {
             adopt_ctl();
             other.adopt_ctl();
             owner_record_.swap(other.owner_record_);
+            reload_scratch_.swap(other.reload_scratch_);
             publish_host_owner();
             other.publish_host_owner();
             std::swap(root_key_, other.root_key_);
@@ -3714,6 +3751,7 @@ namespace xbuffer {
                 // has a block, as its root's proxy made one.)
                 buffer_.swap(other.buffer_);
                 owner_record_.swap(other.owner_record_);
+                reload_scratch_.swap(other.reload_scratch_);
                 // other gets the default flags and the hooks of the touch
                 // log it gets: one word each way.
                 const auto mine = std::bit_cast<std::uint32_t>(flags_);
@@ -4738,6 +4776,7 @@ namespace xbuffer {
         // state and the owner record follow; keep this declaration order.
     protected:
         bool has_control() const noexcept { return ctl_ != nullptr; }
+        detail::WireValidationScratch& retained_reload_scratch() noexcept { return reload_scratch_; }
 
         // The owner's flags, one 4-byte word that fills the bytes before
         // dirty_step_ (the first eight bytes have no padding, so Clang sets
@@ -4780,29 +4819,8 @@ namespace xbuffer {
         // is.
         const RootKey* root_key_ = nullptr;
         detail::VirtualMemoryStorage buffer_;
-        OwnerRecordPtr owner_record_;
-
-    private:
-        uint64_t dirty_epoch_ = 0;  // m_epoch when dirty_step_ was last reset
-        // Touch marks (detail::DeltaTouchLog), made by the first pairing
-        // delta; the allocator records its writes there. Follows the
-        // content; fills the padding before packed_.
-        std::unique_ptr<detail::DeltaTouchLog> touch_log_;
-        // relayout_advised's mark and one past its epoch (low 32 bits; 0:
-        // none): one zero word for a new owner. Never moved with the
-        // content (a move or swap advances the epoch).
-        std::uint32_t relayout_mark_ = 0;
-        std::uint32_t relayout_epoch_ = 0;
-        // The epoch of the last delta applied (note_delta_applied; 0: none).
-        // Never moved with the content.
-        std::uint64_t follow_epoch_ = 0;
-        // The undo log of a transaction on this owner (transact; null:
-        // none). Fills padding; stays with this object, not the content.
-        detail::TxLog* tx_ = nullptr;
-        // Three small members in one 8-byte word: a move or swap carries
-        // them with one load and one store per side. It starts ctl_'s line,
-        // which reset and reload read anyway. No padding (copied as one
-        // integer).
+        // A move or swap carries this word with one load and one store per
+        // side. Keep it next to ctl_ without adding a cache-line boundary.
         struct Packed {
             XGrowPolicy growth_policy = XGrowPolicy::Explicit;
             // An open pin scope (mirrors ctl_->borrow, or a bare scope).
@@ -4817,10 +4835,29 @@ namespace xbuffer {
             std::uint32_t reset_dirty_end = 0;
         };
         static_assert(sizeof(Packed) == sizeof(std::uint64_t) && std::has_unique_object_representations_v<Packed>);
-        alignas(64) Packed packed_;
-        // The lineage's control block, and blocks retired inside a pin scope
-        // (payload offset << 32 | bytes).
+        Packed packed_;
+        // The lineage's control block.
         detail::XCtl* ctl_ = nullptr;
+        OwnerRecordPtr owner_record_;
+        uint64_t dirty_epoch_ = 0;  // m_epoch when dirty_step_ was last reset
+        // Touch marks (detail::DeltaTouchLog), made by the first pairing
+        // delta. This log follows the content.
+        std::unique_ptr<detail::DeltaTouchLog> touch_log_;
+        // relayout_advised's mark and one past its epoch (low 32 bits; 0:
+        // none): one zero word for a new owner. Never moved with the
+        // content (a move or swap advances the epoch).
+        std::uint32_t relayout_mark_ = 0;
+        std::uint32_t relayout_epoch_ = 0;
+        // The epoch of the last delta applied (note_delta_applied; 0: none).
+        // Never moved with the content.
+        std::uint64_t follow_epoch_ = 0;
+        // The undo log of a transaction on this owner (transact; null:
+        // none). Stays with this object.
+        detail::TxLog* tx_ = nullptr;
+        // Only the pointer and capacity live here. A trailing member of
+        // XUntypedBuffer would add an entire line to every aligned owner.
+        detail::WireValidationScratch reload_scratch_;
+        // Blocks retired inside a pin scope (payload offset << 32 | bytes).
         std::vector<std::uint64_t> quarantine_;
         // Largest quarantine list (entries) kept between pin scopes: 8 KiB.
         static constexpr std::size_t quarantine_keep_max = 1024;

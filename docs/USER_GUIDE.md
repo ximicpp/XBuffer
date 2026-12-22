@@ -395,6 +395,13 @@ For many simultaneously live small records with a known hard maximum, pass
 it once, for example `XBuffer<Small>::create(256, stable(960))`. Allow for
 the arena, the root, all containers, alignment and growth slack in that
 maximum. A small initial length alone leaves the default limit unchanged.
+
+If you know how many buffers a `std::vector<XBuffer<Small>>` will hold,
+call `owners.reserve(count)` on that vector before filling it. This reserves
+space for the C++ objects only. Growing the vector moves existing owners
+and invalidates references to those owners. The live Stable arenas retain
+their addresses, and proxies follow the transferred content.
+
 On 64-bit Windows with 4 KiB pages and thread caching, the Stable allocator
 can share a 4 MiB reservation among independent owners. Their addresses
 remain fixed and each header and payload belongs to one owner.

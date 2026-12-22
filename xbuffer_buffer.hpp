@@ -170,9 +170,7 @@ namespace xbuffer {
             : XBufferCore(size, cap) {}
 
         void swap(XUntypedBuffer& other) noexcept {
-            if (this == &other) return;
             XBufferCore::swap(other);
-            reload_scratch_.swap(other.reload_scratch_);
         }
 
         friend void swap(XUntypedBuffer& a, XUntypedBuffer& b) noexcept { a.swap(b); }
@@ -1025,7 +1023,7 @@ namespace xbuffer {
 
         /// Returns the retained reload scratch words to the host allocator.
         void release_reload_scratch() noexcept {
-            if (reload_scratch_) reload_scratch_->release();
+            retained_reload_scratch().release();
         }
 
     private:
@@ -1198,8 +1196,7 @@ namespace xbuffer {
             XBUFFER_ROLLBACK_BEGIN
                 detail::WireValidationScratch* retained = nullptr;
                 if (!upstream) {
-                    if (!reload_scratch_) reload_scratch_ = std::make_unique<detail::WireValidationScratch>();
-                    retained = reload_scratch_.get();
+                    retained = &retained_reload_scratch();
                     upstream = detail::default_wire_upstream();
                 }
                 XWireHeader header{};
@@ -1262,12 +1259,6 @@ namespace xbuffer {
             return finish_verified_load<T>(used, upstream, who);
         }
 
-        detail::WireValidationScratch& retained_reload_scratch() {
-            if (!reload_scratch_) reload_scratch_ = std::make_unique<detail::WireValidationScratch>();
-            return *reload_scratch_;
-        }
-
-        std::unique_ptr<detail::WireValidationScratch> reload_scratch_;
         template <typename> friend class XBuffer;
         friend class XCompactor;
         friend struct detail::DeltaAccess;

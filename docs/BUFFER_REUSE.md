@@ -168,13 +168,15 @@ Reuse does not automatically return committed pages: after receiving a large mes
 ones, the pages the large message used stay committed. To return them, call `reclaim_tail_pages()`
 (storage tuning, USER_GUIDE section 9: releases whole pages after the logical end), or destroy the buffer.
 
-Validation uses two bitmaps (one bit per 8 bytes, one for live blocks, one for holes). For payloads up to
-32 KiB the bitmaps are on the stack and no host memory is requested. For larger payloads, a full-check
-reload uses a block of bitmap memory kept by the buffer itself, which grows to the largest payload
-received and is then reused as is, so looping reloads no longer request validation memory from the host
-allocator per message. This memory is only temporary host-side memory, not in the payload and not on the
-wire; it is freed with the buffer. Wires in canonical layout (no holes, blocks laid end to end in
-visiting order, such as the output of `save_compact` with `slack_div = 0`) take the cursor path, which
-records only one offset, does not touch the bitmaps, and requests no validation memory at any size. Other
-wires take it up to their first gap: the free blocks are checked after the live blocks, each against both
-bitmaps.
+Canonical wires have no holes and store blocks end to end in visiting order. A full check can
+validate them with one offset, without allocating validation memory even on the first reload.
+For example, `save_compact` with `slack_div = 0` produces this layout.
+
+At the first gap the validator switches to two bitmaps, one for live blocks and one for holes.
+Each uses one bit per 8 bytes. The validator checks free blocks after live blocks, against both
+bitmaps. For payloads up to 32 KiB the bitmaps fit on the stack. Above that size a reload using
+the default allocator keeps one host allocation for the words and grows it only when needed.
+The owner stores the pointer and capacity inline. This storage follows the payload through owner
+moves and swaps. Destruction releases it. To release it earlier on an `XBuffer<T>`, call
+`buf.raw().release_reload_scratch()` between reloads. It contributes no bytes to the payload or
+the wire.

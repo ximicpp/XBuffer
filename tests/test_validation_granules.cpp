@@ -17,6 +17,7 @@
 #endif
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace xo = xbuffer;
@@ -553,17 +554,29 @@ void typed_new_failures() {
         if (kind == Big::preorder) {
             // The cursor path needs no bitmap words, even with none retained.
             auto reloader = xo::XUntypedBuffer::create<BigRoot>(4096, xo::XUntypedBuffer::maximum_capacity(1u << 22));
-            reloader.reload_verified<BigRoot>(wire);
+            { fail_new::Arm arm(-1); reloader.reload_verified<BigRoot>(wire); }
+            need(fail_new::attempts == 0, "first cursor reload allocated a scratch descriptor");
             reloader.release_reload_scratch();
             { fail_new::Arm arm(-1); reloader.reload_verified<BigRoot>(wire); }
             need(fail_new::attempts == 0, "cursor path reload of a large preorder wire allocated host memory");
             need(reloader.save_verified<BigRoot>() == copy, "cursor path reload differs");
         }
         if (kind == Big::reversed) {
-            auto reloader = xo::XUntypedBuffer::create<BigRoot>(4096, xo::XUntypedBuffer::maximum_capacity(1u << 22));
-            reloader.reload_verified<BigRoot>(wire);
+            const auto make = [] {
+                return xo::XUntypedBuffer::create<BigRoot>(4096, xo::XUntypedBuffer::maximum_capacity(1u << 22));
+            };
+            auto source = make();
+            { fail_new::Arm arm(-1); source.reload_verified<BigRoot>(wire); }
+            need(fail_new::attempts == 1, "first bitmap reload should allocate only its words");
+            auto moved = std::move(source);
+            auto assigned = make();
+            assigned = std::move(moved);
+            auto swapped = make();
+            swapped.swap(assigned);
+            auto reloader = make();
+            static_cast<xo::XBufferCore&>(reloader).swap(swapped);
             { fail_new::Arm arm(-1); reloader.reload_verified<BigRoot>(wire); reloader.reload_verified<BigRoot>(wire); }
-            need(fail_new::attempts == 0, "reload of a large hole-free wire allocated host memory");
+            need(fail_new::attempts == 0, "retained words did not follow the payload through moves and swaps");
             reloader.release_reload_scratch();
             { fail_new::Arm arm(0); bool caught = false;
               try { reloader.reload_verified<BigRoot>(wire); } catch (const std::bad_alloc&) { caught = true; }
@@ -571,6 +584,7 @@ void typed_new_failures() {
             reloader.reload_verified<BigRoot>(wire);
             need(reloader.save_verified<BigRoot>() == copy, "reload after scratch failure differs");
         }
+        need(fail_new::live() == outside, "retained validation words leaked after reload");
     }
 }
 

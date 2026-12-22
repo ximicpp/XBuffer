@@ -236,38 +236,6 @@ namespace xbuffer {
             XBUFFER_VFAIL(XException, XErrc::invalid_payload, what);
         }
 
-        // Retained validation words of a long-lived reload buffer: bitmaps of
-        // payloads above inline_extent reuse them instead of a fresh host
-        // block. They grow to the largest payload validated and go with the
-        // buffer (or release_reload_scratch()). The validator clears every
-        // word it reads, as on fresh memory; they never reach the payload or
-        // wire.
-        class WireValidationScratch {
-        public:
-            WireValidationScratch() = default;
-            WireValidationScratch(const WireValidationScratch&) = delete;
-            WireValidationScratch& operator=(const WireValidationScratch&) = delete;
-            ~WireValidationScratch() { release(); }
-            std::size_t capacity() const noexcept { return capacity_; }
-            std::uint64_t* words(std::size_t count) {
-                if (count > capacity_) {
-                    auto* fresh = new std::uint64_t[count];
-                    delete[] words_;
-                    words_ = fresh;
-                    capacity_ = count;
-                }
-                return words_;
-            }
-            void release() noexcept {
-                delete[] words_;
-                words_ = nullptr;
-                capacity_ = 0;
-            }
-        private:
-            std::uint64_t* words_ = nullptr;
-            std::size_t capacity_ = 0;
-        };
-
         // Validation index: one bit per 8-byte granule, one bitmap for live
         // blocks and one for holes. Every registered range is granule aligned
         // (blocks 8-aligned with 8-rounded length, header and holes multiples
