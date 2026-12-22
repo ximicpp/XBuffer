@@ -105,7 +105,7 @@ include(FetchContent)
 FetchContent_Declare(
     xbuffer
     # The release's source archive (about 3 MB): no Git history, no submodules.
-    URL https://github.com/ximicpp/XBuffer/archive/refs/tags/v2.1.1.tar.gz
+    URL https://github.com/ximicpp/XBuffer/archive/refs/tags/v2.2.0.tar.gz
 )
 set(XBUFFER_CXX_STANDARD 20 CACHE STRING "" FORCE)
 FetchContent_MakeAvailable(xbuffer)
@@ -316,5 +316,5 @@ All library headers installed by CMake (`xbuffer*.hpp`) are required for full
 consumers. Keep header versions, compile-time options and toolchain settings
 consistent across translation units.
 A release does not promise stable source API, ABI or arbitrary cross-toolchain
-wire compatibility; the core guarantees K0–K9 and the three receive check tiers
+wire compatibility; the core guarantees K0–K11 and the three receive check tiers
 are in [user guide section 8](USER_GUIDE.md#8-core-guarantees-and-api-stability).

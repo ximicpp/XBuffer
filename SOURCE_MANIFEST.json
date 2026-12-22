@@ -1,5 +1,5 @@
 {
-  "archive_root": "xbuffer-2.1.1",
+  "archive_root": "xbuffer-2.2.0",
   "dependency_lock": {
     "include_trees": {
       "external/boost/libs/config/include": "1840c63a8e130b742d6f8148acaf9706a566ccf1791d2afd6eb9462465c2aaf8",
@@ -32,9 +32,9 @@
       "sha256": "f1f7f98c21afb92057a18d0917892d568ff5b4ede2586bbcac0bdfc97d523ba6"
     },
     "CHANGELOG.md": {
-      "bytes": 110954,
+      "bytes": 121995,
       "mode": 420,
-      "sha256": "2b352d41633a7f70e757988b1ed3d2e29efd82ffb0ee23b3398f4a214fc0a76f"
+      "sha256": "37668bd71b06fd4eb60c694556f2a45a02e7e3ac2425c1427cc2f8f8b6589966"
     },
     "CMakeLists.txt": {
       "bytes": 10150,
@@ -62,9 +62,9 @@
       "sha256": "0c16fbcd9aa84484e0767074f9473fdaf3fb90ea89c20d6441f4220c3ed55114"
     },
     "README.md": {
-      "bytes": 9999,
+      "bytes": 10253,
       "mode": 420,
-      "sha256": "c49acb0b302d7d5a9e2eed9037e342eff2ff7f10f990902aaaa0ae4da53aef76"
+      "sha256": "02c4ae54aa62625083ec3c125307dd9478fc986bb2b1c1c777025d980c201aac"
     },
     "SECURITY.md": {
       "bytes": 3171,
@@ -74,12 +74,12 @@
     "XBUFFER_VERSION": {
       "bytes": 6,
       "mode": 420,
-      "sha256": "7b3ff271f1373cfb97e9e53349794e1450f3794e4c0788c54a2060c7596da821"
+      "sha256": "c4a2383a03bdb6739d16a0e24058e4b9c7da4e63d203e0be2f448868cc03c530"
     },
     "bench/cppcon2024/README.md": {
-      "bytes": 15744,
+      "bytes": 16410,
       "mode": 420,
-      "sha256": "ece2cdca7082a2a253c2be6f4188cae63adcb4081da5a6291be748a429886a11"
+      "sha256": "48071c0b2f352ded65bae62a39f41b1b60581fe52e7dbd3daaf58a5cbea2d5c5"
     },
     "bench/cppcon2024/results/2026-11-17-first-block/before.md": {
       "bytes": 4467,
@@ -172,9 +172,9 @@
       "sha256": "f4c7fcf5054497cfcc0da11ac2f9196ffd0dcd742257e45e24ccac278c6e784e"
     },
     "bench/slg/bench/runner.hpp": {
-      "bytes": 9718,
+      "bytes": 10965,
       "mode": 420,
-      "sha256": "7ed4915e2e9fee5981f1ae40917b92ef3a896875b3b8783c2477f8ff6a23b18e"
+      "sha256": "0556d156d2947e6198b497360ed3c320039dc1d2c2cdec9d7c695a0d2223a60a"
     },
     "bench/slg/bench/slg_bench.cpp": {
       "bytes": 18012,
@@ -262,9 +262,9 @@
       "sha256": "d8a0c94c75f03c740b7c7f18253834ca2e6a249607606d41adf54886989700d1"
     },
     "cmake/XBufferBuildChecks.cmake": {
-      "bytes": 12000,
+      "bytes": 12293,
       "mode": 420,
-      "sha256": "8d28776852ac350d8ec408482299b079771b204a6442f34048efd488a305cf04"
+      "sha256": "4ecc7f492542288865a8923ac7b56de30ff746ce6f019cc49e35be2f946f8ad0"
     },
     "cmake/XBufferConfig.cmake.in": {
       "bytes": 1942,
@@ -292,9 +292,9 @@
       "sha256": "a03582ccad622d0b17087f8ec43fb155b564c19529b0598e6787c47811d53b9c"
     },
     "cmake/XBufferFourPathHeaders.cmake": {
-      "bytes": 615,
+      "bytes": 645,
       "mode": 420,
-      "sha256": "1672dba60989d98bb265887fda79e92bb66d8ab805ae3669c84173292b83b446"
+      "sha256": "aac98f45316a869a4587a8355332362a5940a626b49bfe73d5afe0e3811da4b6"
     },
     "cmake/XBufferFourPathTests.cmake": {
       "bytes": 781,
@@ -356,6 +356,11 @@
       "mode": 420,
       "sha256": "6bbd3fa9f0764adb7ab81984c5ac0a116e09df51497e4faf1356d95fab9316a6"
     },
+    "cmake/toolchains/freebsd-x86_64.cmake": {
+      "bytes": 1940,
+      "mode": 420,
+      "sha256": "287216f3e0074b5111625a2f0777133359c75aa904325d8baa1e720374c7226a"
+    },
     "cmake/toolchains/ios-device.cmake": {
       "bytes": 1520,
       "mode": 420,
@@ -402,9 +407,9 @@
       "sha256": "ef6216329106a37a6461a785fdb07b655250bbb5642eafe866098f52954065d5"
     },
     "contrib/portable/README.md": {
-      "bytes": 9610,
+      "bytes": 9893,
       "mode": 420,
-      "sha256": "649155fa45e2beb205d29d6e8f31de7c0dff23ec35ebe84b9387d44bf5426a00"
+      "sha256": "03a533cec150f945c2b6224a469afbaf839e5a2fb7649f855513df79fc95fe1b"
     },
     "contrib/portable/xbuffer_portable.hpp": {
       "bytes": 43636,
@@ -414,12 +419,12 @@
     "contrib/trading/README.md": {
       "bytes": 13123,
       "mode": 420,
-      "sha256": "06cf8c70bac05920453cff0f07b97c35fff1a32110668ddc14cfae9e14a70bb1"
+      "sha256": "9485c06e7fcf897025806f1eb77bfe416739e0d0b680cac2798012b5dd9f5efa"
     },
     "contrib/trading/xbuffer_fixed_message.hpp": {
-      "bytes": 13871,
+      "bytes": 408,
       "mode": 420,
-      "sha256": "73d137a251c44b6a0d78638ce1bf3d4ede9837658fda59277799b1123daed24b"
+      "sha256": "cff04c8b2097a107391058fd0ba2ef9b6f54bd0965acd9e73a5bf30d1545c9aa"
     },
     "contrib/trading/xbuffer_id_index.hpp": {
       "bytes": 20677,
@@ -467,9 +472,9 @@
       "sha256": "33c78d3acedbfb4d062f0fc9140622650ead8a4cdddb03431c03659efe46f5b0"
     },
     "demo/gameserver/README.md": {
-      "bytes": 64285,
+      "bytes": 64429,
       "mode": 420,
-      "sha256": "11c63ee1b759c9072a210d99c4c7932c84efd69e74878fcd81fc50044a56d159"
+      "sha256": "10e26829d7fe9f7ed41f6261d03997b0ed7380cce982d386e21820ab9a46ade7"
     },
     "demo/mapstate/INTERFACES.md": {
       "bytes": 34160,
@@ -477,9 +482,9 @@
       "sha256": "137edadc8e210ba3d729af4a116f6a09c6f9ddc1a3f68024ef280f0e383bba74"
     },
     "demo/mapstate/README.md": {
-      "bytes": 22958,
+      "bytes": 22941,
       "mode": 420,
-      "sha256": "5a4dd0fda83d121877a5c48a325096a1f389472b695f7a1a5e905e16746ca719"
+      "sha256": "6182a615324d380aa284e1299ed01797d41babea3040262e23c71003d8287e18"
     },
     "demo/mapstate/RESULT.md": {
       "bytes": 47585,
@@ -497,9 +502,9 @@
       "sha256": "5f757fdd7c048ad44668296ed42ee6af8ee82bfef6d896f0099263e6c9341ed5"
     },
     "docs/ALPHA_COMPATIBILITY.md": {
-      "bytes": 10866,
+      "bytes": 10867,
       "mode": 420,
-      "sha256": "ab6e90a4af2777adc647fc523b8e8f9f68edebbbb757b904affc542f0005d25b"
+      "sha256": "6273779b78a17e4745d3b10a4e2a7d7509e0ace73623d1f9032c715e20fc3bda"
     },
     "docs/ARCHIVED_EVIDENCE.md": {
       "bytes": 5443,
@@ -507,14 +512,14 @@
       "sha256": "27acf947252c22a71421ca1ea6978ab1e11e1d1bb939f855ea2115ac52aee0ae"
     },
     "docs/BUFFER_REUSE.md": {
-      "bytes": 10500,
+      "bytes": 10798,
       "mode": 420,
-      "sha256": "66f5966f26ac1dffe76be2d6f15628e957c2d1887ec7f2fa59401a68aa540a34"
+      "sha256": "58706101214cf0f0b62fc4afbbe91f942ec9f104c75694afc0f8d86f3030af48"
     },
     "docs/BUILD_AND_PLATFORMS.md": {
-      "bytes": 17542,
+      "bytes": 20208,
       "mode": 420,
-      "sha256": "43a0c92b19ac9cd408a3b0a543f94a0f4c7c7cd48a461cd0c0bb534d3708d859"
+      "sha256": "4e3c2e6317d35fc995b0b420c386dcbea184205465af2773feca110eef7b4a00"
     },
     "docs/CHOOSING.md": {
       "bytes": 4857,
@@ -522,9 +527,9 @@
       "sha256": "d811fe85180d2b9ebd832c124c5f502ce3e21f2def63e08f73f85a7403ff7e39"
     },
     "docs/CLIENT_TARGETS.md": {
-      "bytes": 15994,
+      "bytes": 16237,
       "mode": 420,
-      "sha256": "633fa1b2407898e3e49dfd418f813fc0806619033d26232a520757b475031f0a"
+      "sha256": "22afba9979d04a3aecdf1d522fbcf9a4dcc1ded9e1cf57842f4b006d06e1bf39"
     },
     "docs/DELTA_SYNC.md": {
       "bytes": 30326,
@@ -532,19 +537,19 @@
       "sha256": "06d474580c5b169b4e7a0cc6f3716d50137a74404b00a9b199ce1704688f7845"
     },
     "docs/DEPLOYMENT.md": {
-      "bytes": 33528,
+      "bytes": 33197,
       "mode": 420,
-      "sha256": "da2b7a91c51ab3170930ba8e92edfa9b8791138572e2d1813619d7e1a96a6954"
+      "sha256": "ba91bd23a135e50a3518e12c17dacc1906f9f9646d115b1d2fe17bc04ec4285e"
     },
     "docs/DEVICE_TESTING.md": {
       "bytes": 13039,
       "mode": 420,
-      "sha256": "8983eb17e402eb6ee3e070c6fb1b0b31636c8111ed5f3480d194768f85678b37"
+      "sha256": "546ca8381c5bcbff161a9ccfad2140e635073afd26df5ad8238baba7b912df63"
     },
     "docs/FIXED_MESSAGE.md": {
-      "bytes": 3743,
+      "bytes": 5145,
       "mode": 420,
-      "sha256": "47138d5902825d9eced2a89a1d7f37c3d873ef30c1ab464ef9be3e5e2cb7a3f1"
+      "sha256": "992dedefc431476e6d7c33c7c0a2eadf3a2e979d005f52207863d8976fe7140b"
     },
     "docs/GAME_SERVER_ARCHITECTURE.md": {
       "bytes": 16685,
@@ -552,9 +557,9 @@
       "sha256": "45543f2645f9259acf067ced8191a7045d903b2991d99efb43683832467d8f4f"
     },
     "docs/GETTING_STARTED.md": {
-      "bytes": 18129,
+      "bytes": 19085,
       "mode": 420,
-      "sha256": "f311479a5ff7d5cf141925111ff4e6e3c06ff7dae08c4cf4e4152af1d8ab504d"
+      "sha256": "6730fe46cce96d8b348f74f7deb68d29e23112c593a303ac323eeb5218748e00"
     },
     "docs/HOW_IT_WORKS.md": {
       "bytes": 7169,
@@ -564,7 +569,7 @@
     "docs/PACKAGING.md": {
       "bytes": 23860,
       "mode": 420,
-      "sha256": "b45d1dab338c973b4c405deab3dae34b47f7eec6236f70600a011d3c39d306ab"
+      "sha256": "a67a77f4a2aafc1d557fa619d9ed56c7afeeae3f93f39f3c1fadb0ac42535c64"
     },
     "docs/PERFORMANCE.md": {
       "bytes": 29957,
@@ -572,14 +577,14 @@
       "sha256": "6caa6bd358b5cabcb9390b52ec6a3d4ed048ed5d382529ba8b9a0a71485dd561"
     },
     "docs/PERF_GATE.md": {
-      "bytes": 27411,
+      "bytes": 29697,
       "mode": 420,
-      "sha256": "8feab0a0f8d2abcbf46792699c9411d01bfe9f515486600a171309699b7617b0"
+      "sha256": "e74491ec01bdc7980c196d3abe94234cae6414f99fc1718162db7f8a9f8eca55"
     },
     "docs/RELEASING.md": {
-      "bytes": 13434,
+      "bytes": 15322,
       "mode": 420,
-      "sha256": "2e6571c17e8b6ed84b647bc0ee260ded3e4256e3712e9d240bc16156fd72048e"
+      "sha256": "e9802aec9bd80191e293e168b3d0e24823759c2c815581823f0a2af72731fb22"
     },
     "docs/ROADMAP.md": {
       "bytes": 745,
@@ -602,24 +607,24 @@
       "sha256": "1b75a90df268bdf3fb4ef715ec0669707f45e8fdf608ffadd4a215470f9b698e"
     },
     "docs/STABILITY_TESTS.md": {
-      "bytes": 20307,
+      "bytes": 23192,
       "mode": 420,
-      "sha256": "ea9f101f6f403941c19d178b95f1fd5b7b195c528b446029c8cdf229617e391c"
+      "sha256": "3b91e2672508736f407021709e3da550e4c597b03f268fc4aa9cefe28b7497ed"
     },
     "docs/TRADING.md": {
-      "bytes": 29978,
+      "bytes": 30000,
       "mode": 420,
-      "sha256": "29f649abea3e97ec58a622b9674df7f458afdd7232c758c53c5395257eae0fa1"
+      "sha256": "ee5e970f993103235923cf0a66adeabcde230079772f9fe40b1cca5d0c02ccf4"
     },
     "docs/USER_GUIDE.md": {
-      "bytes": 97787,
+      "bytes": 113622,
       "mode": 420,
-      "sha256": "3ec5cf4e3cba7fcbc780cd3396d5cb5ff1543fb32bd2deb42fc8182f20ade254"
+      "sha256": "b14e5d0b8a53991fe80f31f9e5af1bbc472351b0c9c87ec4b2557a50ba5a4157"
     },
     "docs/V2_THREAT_MODEL.md": {
-      "bytes": 36456,
+      "bytes": 38681,
       "mode": 420,
-      "sha256": "2154e182857c7166df617a90e906ff53ee3239b4464860030105fcc91036b1d7"
+      "sha256": "263417bdfaaff36318464cd43db4fcaedd5380bef9b363df122cf4ee75d40e19"
     },
     "docs/VALIDATION_RUNNER.md": {
       "bytes": 11084,
@@ -637,9 +642,14 @@
       "sha256": "20a1e821bc86ac5dfb1633f12b0917bf2d15a52ec1d48343c498636d8459cf73"
     },
     "examples/CMakeLists.txt": {
-      "bytes": 4562,
+      "bytes": 4705,
       "mode": 420,
-      "sha256": "10bf84a58230f69b04656632ceeab88e36391d0fd11366c44d038a5feef7dc56"
+      "sha256": "09bd763757063ad96211115e878139022469f03b3f780ba5e9066d232aa30989"
+    },
+    "examples/borrowed_send.cpp": {
+      "bytes": 3918,
+      "mode": 420,
+      "sha256": "ba810a91497f86121fa0d79ea9cfc8fd8302da3647b253777d3b0e5274f473e8"
     },
     "examples/client_uplink.cpp": {
       "bytes": 6926,
@@ -681,6 +691,11 @@
       "mode": 420,
       "sha256": "453e5d77de156fb584d11c25e470583300fa67cdc42b96080f76be4a5737e55c"
     },
+    "examples/inplace_receive.cpp": {
+      "bytes": 5034,
+      "mode": 420,
+      "sha256": "43a1e03633a2405b79f453d7d1089f24d02366fc39ac0427e42723af4d59f3db"
+    },
     "examples/player.hpp": {
       "bytes": 324,
       "mode": 420,
@@ -717,9 +732,9 @@
       "sha256": "ae1406626ab4bb49549374e5d079492687f7749bd920fb82aea1f6957dad18e4"
     },
     "examples/trading/trading_state.cpp": {
-      "bytes": 46186,
+      "bytes": 46170,
       "mode": 420,
-      "sha256": "40cd010ff7117b9b48dec6608dd95a854d64cb2474d83e7d95f190a25807b8b2"
+      "sha256": "d71a57d77b975f5ace5ab340e5cb4f14c8bbe8b56a85af3b8fb3768b0fc1a587"
     },
     "examples/try_online.cpp": {
       "bytes": 2905,
@@ -4997,14 +5012,14 @@
       "sha256": "870137827d20ad4f9790eacb14bc96502c38e0b5581de74fca0713853feb3ed4"
     },
     "single_include/xbuffer_single.hpp": {
-      "bytes": 1611978,
+      "bytes": 1688998,
       "mode": 420,
-      "sha256": "472a59d54715f51eb4dbdd946fb7889f1c1c2817a52520bfd9eb6bfd18a19546"
+      "sha256": "92d98c1201318b2dd2fd0e9f97829ea48f873707718edd226153d1046348b213"
     },
     "tests/CMakeLists.txt": {
-      "bytes": 52301,
+      "bytes": 59862,
       "mode": 420,
-      "sha256": "a9f35971b6bb306a55269bd7a06b023f7e076430f658b0ba9fac74fa28eb0aae"
+      "sha256": "69f92b98598616de0a474e88921a221837c62fc2466b25015ce97b42345c1e0e"
     },
     "tests/allocator_model_support.hpp": {
       "bytes": 11224,
@@ -5012,14 +5027,44 @@
       "sha256": "82e77afb713184883d439e29cb4ba0113e4c605467c7abc65fe9a29beec38681"
     },
     "tests/big_endian/fixed_message_fail.cpp": {
-      "bytes": 1926,
+      "bytes": 1894,
       "mode": 420,
-      "sha256": "86bee37b733d1444b190efa7906b794070ca33f7123726b55afc15734f7253b8"
+      "sha256": "8a29eb29c4b9f431f02ff63953af91a77b5b7b78bbed259c74ef5d51d22885c0"
     },
     "tests/big_endian/refusal_fail.cpp": {
       "bytes": 2797,
       "mode": 420,
       "sha256": "0a23b018d6c5a25ae5715e9f169b505f07244ce91ba04fe1336bdddcb9af7227"
+    },
+    "tests/compat/README.md": {
+      "bytes": 3809,
+      "mode": 420,
+      "sha256": "99c355714b3516e264bcdc756d2e1adf979b7e48db4cc6d9799eda3c19bb6027"
+    },
+    "tests/compat/compat_corpus.cpp": {
+      "bytes": 66129,
+      "mode": 420,
+      "sha256": "e6e8a8b96a8094324ceba0069b78e9b3ae82b256ba8a2cd95725f25c8759a0c8"
+    },
+    "tests/compat/corpus/v2.0.0.xcorpus": {
+      "bytes": 133104,
+      "mode": 420,
+      "sha256": "b4411bc1a0ab4e5c653c6449be44deef462662daad35424be2dc38eb52c25711"
+    },
+    "tests/compat/corpus/v2.1.0.xcorpus": {
+      "bytes": 126800,
+      "mode": 420,
+      "sha256": "a51c03abebb92eb218d39892b9dc6687cf8e45358b39d7fe5e1bb8e1d937bf61"
+    },
+    "tests/compat/corpus/v2.1.1.xcorpus": {
+      "bytes": 126800,
+      "mode": 420,
+      "sha256": "6475ef552259b93cc8b245e95dc58c9ca1cf764ece47fd423d3edc6d4a90a67b"
+    },
+    "tests/compat/corpus/v2.2.0.xcorpus": {
+      "bytes": 127355,
+      "mode": 420,
+      "sha256": "bfc7339d1b24c2c92f7ec57b5b3035853fffe8963b0d44d0a606df77251eded1"
     },
     "tests/compatibility_mutation.cpp": {
       "bytes": 4795,
@@ -5052,19 +5097,24 @@
       "sha256": "2f5fd0a9565e300400f769bbb22d4c11d06e23f31cfdaad41df524a3b712cca0"
     },
     "tests/fuzz/CMakeLists.txt": {
-      "bytes": 12506,
+      "bytes": 13943,
       "mode": 420,
-      "sha256": "0deb57d52d708c8b9567461c7bf2d444f0a32e7c4a38b252d7c6097530d99f1c"
+      "sha256": "9adbb07ea0a8a9742df4a533453b6c1718337a28172ffac433f4b70a9ad8f7f3"
     },
     "tests/fuzz/fuzz_delta_sync.cpp": {
-      "bytes": 33600,
+      "bytes": 34116,
       "mode": 420,
-      "sha256": "dead30c6ce2e29d42a45568268cf8bde9ea4f8816a972d641012ed7010c855c7"
+      "sha256": "ba56d9e49ed0ef3125ae9c7c07d40db45ba8b2eb20ff1aaddeb60d9bbe6481f9"
     },
     "tests/fuzz/fuzz_id_index.cpp": {
       "bytes": 10446,
       "mode": 420,
       "sha256": "69f04a78a8e10976bc63400b7117bb991a6bc20e719bf5d88adb650a3ab673e9"
+    },
+    "tests/fuzz/fuzz_inplace_receive.cpp": {
+      "bytes": 10379,
+      "mode": 420,
+      "sha256": "1918cc707a31386d266160e8d666762473c22c0fc0375e23b4b81ca5ad7e2355"
     },
     "tests/fuzz/fuzz_portable_reverse.cpp": {
       "bytes": 11669,
@@ -5097,9 +5147,9 @@
       "sha256": "863bbadf7c35df9ed6cd9c938e71e854eb998c3f976176c48c37cdc58ad7f66a"
     },
     "tests/fuzz/regressions/README.md": {
-      "bytes": 2287,
+      "bytes": 2487,
       "mode": 420,
-      "sha256": "b677e388340ab70856846d4f435f0c2cd194c3f1ec9edc7adf909627b0dc05dd"
+      "sha256": "04ab9e0d0ac1368ac7a61b733b14bcb43103e3e7c4dc93d3f483439429162455"
     },
     "tests/fuzz/regressions/delta_sync/.gitkeep": {
       "bytes": 0,
@@ -5111,12 +5161,22 @@
       "mode": 420,
       "sha256": "b61435730d84da4f135ed1de76f1ae3716ae0293f07905c97ab755b4ef19e08f"
     },
+    "tests/fuzz/regressions/delta_sync/ca74793a15": {
+      "bytes": 18,
+      "mode": 420,
+      "sha256": "4dd41997b9aef9de910faa89450d695d621d8792767eb0cc3c83844b3834f26c"
+    },
     "tests/fuzz/regressions/delta_sync/e02375e4de": {
       "bytes": 7,
       "mode": 420,
       "sha256": "8e65e589c48bb4ee7628cda76da4f0a93b73711100d21efd67cae0a176bb1a73"
     },
     "tests/fuzz/regressions/id_index/.gitkeep": {
+      "bytes": 0,
+      "mode": 420,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "tests/fuzz/regressions/inplace_receive/.gitkeep": {
       "bytes": 0,
       "mode": 420,
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -5202,9 +5262,9 @@
       "sha256": "895e8479cb0c29f84bbe87c5ff4af05474f6e74fdfa7e0b845974060f28ab97e"
     },
     "tests/package_consumer/consumer.hpp": {
-      "bytes": 882,
+      "bytes": 1155,
       "mode": 420,
-      "sha256": "6daece34f03d602cd6bc1cf02162189b717812cd5a8767de9ae4a84cce1e0f7b"
+      "sha256": "cdd75c3b1f5af9436a6e3c47bad01e8d74df23801a5a84764ea3697c75f473c3"
     },
     "tests/package_consumer/create.cpp": {
       "bytes": 522,
@@ -5212,9 +5272,9 @@
       "sha256": "2737333dfbd4f6d145cacbb8928ab52b20376541c3da69cc8a2ec97331634520"
     },
     "tests/package_consumer/main.cpp": {
-      "bytes": 916,
+      "bytes": 1382,
       "mode": 420,
-      "sha256": "bc156af6ddc7707ac0858cb978f58f276394e95a4d336d964779f37e3f9c67be"
+      "sha256": "e1126b88a748389f780379b5c6e3e43a6a6adb07eaf0deb1f2d94e85ad2ce9ed"
     },
     "tests/package_consumer/mutate.cpp": {
       "bytes": 905,
@@ -5231,10 +5291,20 @@
       "mode": 420,
       "sha256": "28baa220ae29f763a73ee74fdcdea0a89b3407d9cb79c23b722c797d3e3e536a"
     },
+    "tests/proxy_assign/assign_fail.cpp": {
+      "bytes": 1802,
+      "mode": 420,
+      "sha256": "e9e01f07c2d83583125ca66a0375c3e39230de6af68110c08084aeebfe7784c0"
+    },
     "tests/receiver/from_client_admit_fail.cpp": {
       "bytes": 504,
       "mode": 420,
       "sha256": "c4ddf8fff69be782c4b3c3125a021b2c93bf04c7c4ba8723ec1d2e96a0e09289"
+    },
+    "tests/receiver/from_client_commit_admit_fail.cpp": {
+      "bytes": 508,
+      "mode": 420,
+      "sha256": "914bb37a2623c8b48708a1c62c27d85a70df08437ee47c3aad1c0e9bac535b4e"
     },
     "tests/receiver/from_client_sync_fail.cpp": {
       "bytes": 860,
@@ -5351,6 +5421,11 @@
       "mode": 420,
       "sha256": "86790b1c1570ac0943262852597d8feea688c864cb8a0d081aa7cf61e8fb8e9f"
     },
+    "tests/support/freebsd_vm_map.hpp": {
+      "bytes": 1526,
+      "mode": 420,
+      "sha256": "44a2f81c2467fd6bea0fde1ea749d409f091c612a0f1e8ddba3d230e902fc3e5"
+    },
     "tests/support/le_bytes.hpp": {
       "bytes": 709,
       "mode": 420,
@@ -5365,6 +5440,11 @@
       "bytes": 1715,
       "mode": 420,
       "sha256": "6e370ae6a1a94b35fef35f44fd68b7b188c161de401c632c90833c1a5c388a5e"
+    },
+    "tests/support/received_ops.hpp": {
+      "bytes": 35332,
+      "mode": 420,
+      "sha256": "1aebbfc85084394b158d2dab0e44cafd45f4c63c2ba2a80b86410bed49b27d98"
     },
     "tests/support/xbuffer_compactor.hpp": {
       "bytes": 13273,
@@ -5431,10 +5511,15 @@
       "mode": 420,
       "sha256": "614d73f555b85bc0fe37f9264fdfd3800a99facdee616082c9e1e36ba33dfc43"
     },
-    "tests/test_clone.cpp": {
-      "bytes": 22090,
+    "tests/test_borrowed_send.cpp": {
+      "bytes": 39704,
       "mode": 420,
-      "sha256": "36a2cfcbadf28f2ef59287bb6f6c7fe6a4a01b263b2207a4e723b4bcdaf19965"
+      "sha256": "e0faecd2873f249f34c35284155cc866d1b151ceb6ddbf6412800ed5669a4f1c"
+    },
+    "tests/test_clone.cpp": {
+      "bytes": 24258,
+      "mode": 420,
+      "sha256": "51e09317b00024c5837de2f54bfcaea47e6b61b1a262f6eb80cce63043b3eac7"
     },
     "tests/test_compaction.cpp": {
       "bytes": 4091,
@@ -5482,9 +5567,9 @@
       "sha256": "af7c9785acb0cc65b67e9598f37c6590c2aeda0d343f22da1e75d4b6efbc477b"
     },
     "tests/test_engine_macros.cpp": {
-      "bytes": 5426,
+      "bytes": 5410,
       "mode": 420,
-      "sha256": "92a4a53213c18714937435e8077b88355a877ad8d0f87909a75f96fa699a8918"
+      "sha256": "e34a0ea4e92972f4d4cfad04e2c6ec460fa9eae78a66be6d058006a9400d1726"
     },
     "tests/test_enum_support.cpp": {
       "bytes": 15183,
@@ -5512,9 +5597,14 @@
       "sha256": "924cc5281af769f3fad896acf893dd22c835ca0c051729a430f93e348407872a"
     },
     "tests/test_fixed_message.cpp": {
-      "bytes": 17495,
+      "bytes": 20269,
       "mode": 420,
-      "sha256": "d0365ecfb157f9408eea37e18588f03f6943390c42cc598e15778d6be5f3a87c"
+      "sha256": "363ba55527938062177099e5f53fa921bd649c71ef7358484287a770d53fa6e4"
+    },
+    "tests/test_free_directory_room.cpp": {
+      "bytes": 9663,
+      "mode": 420,
+      "sha256": "fef9e72ac570b134dcdc46bbd5bee3cdfdc6f8ad3027739cd39f1c7dc2d0b7a9"
     },
     "tests/test_free_directory_size.cpp": {
       "bytes": 28974,
@@ -5555,6 +5645,11 @@
       "bytes": 13635,
       "mode": 420,
       "sha256": "9feaa8967ea0a726de976ba6ae924db5ec4a84044e3d894a94adc5845d77a96f"
+    },
+    "tests/test_inplace_receive.cpp": {
+      "bytes": 35039,
+      "mode": 420,
+      "sha256": "601f93199963944a3a9ed6c1363ebb91a2437008c477af9765ba5844eb6fe575"
     },
     "tests/test_locator_soundness.cpp": {
       "bytes": 4147,
@@ -5662,14 +5757,24 @@
       "sha256": "19167c6827e9ad9cc0aec1649ee02f9e85ccb0cae5a054b06c67e32a6be49edb"
     },
     "tests/test_public_headers_warnings.cpp": {
-      "bytes": 15224,
+      "bytes": 15208,
       "mode": 420,
-      "sha256": "3bfc7eef9efea23ba0dcf10376db0f0a0da5f4e9d839d42cd533ec42a885fab2"
+      "sha256": "52a2203fbedadf23950f760171cd1aecac45079345cda577ea5bf6c1bb1143cb"
     },
     "tests/test_public_surface.cpp": {
-      "bytes": 15103,
+      "bytes": 16429,
       "mode": 420,
-      "sha256": "4df24ba066eeeeb6f551bd219ed9ce09a39a798d70d9cbb1a719004e889dc63b"
+      "sha256": "cb7daa7498ad7acd337049dffd716222603c074282889607812182d740548652"
+    },
+    "tests/test_received_fuzz.cpp": {
+      "bytes": 6987,
+      "mode": 420,
+      "sha256": "e688e6741280d7ae24b2efe8c00b29125a89a1e1223fa2a0729b21e2a529423a"
+    },
+    "tests/test_received_mutation.cpp": {
+      "bytes": 10597,
+      "mode": 420,
+      "sha256": "4050494a9b468adda76ebf9f67bf4a54278360cad48c735ae467796e928d8e3e"
     },
     "tests/test_receiver.cpp": {
       "bytes": 44078,
@@ -5715,6 +5820,11 @@
       "bytes": 19291,
       "mode": 420,
       "sha256": "99212295f2d19b95e122a7ba408640191c0a72d02b3fe66f3fb5523054c6ae47"
+    },
+    "tests/test_reset_after_failed_reload.cpp": {
+      "bytes": 7516,
+      "mode": 420,
+      "sha256": "21065879c2a42c9bc7f0abe1ea2c4da3156c60a018915c0024d745ae9ad63134"
     },
     "tests/test_reset_used_range.cpp": {
       "bytes": 8482,
@@ -5916,6 +6026,11 @@
       "mode": 420,
       "sha256": "0d3a4584577f133206125adaa0b1bb2e8864e204508083b16df942b5e6032698"
     },
+    "tests/test_thread_check.cpp": {
+      "bytes": 14404,
+      "mode": 420,
+      "sha256": "3913cd9333e35c04006b5ab94f64865438d5d8d4d20978ec3c51efb37e97961b"
+    },
     "tests/test_type_safety.cpp": {
       "bytes": 8515,
       "mode": 420,
@@ -5957,9 +6072,9 @@
       "sha256": "b4a8327ae39bbb10e04b65855bb5545b9d6367367d2877725a14b80321cb7659"
     },
     "tests/test_virtual_memory_storage.cpp": {
-      "bytes": 40599,
+      "bytes": 41178,
       "mode": 420,
-      "sha256": "010ba6b8ccb5c579b52fb807f2cf23d5d923f626a02be7fc1ad8f8e5887e42ab"
+      "sha256": "ee99e98d0b3eedb57d050f84e97d5b748706b68bb5dd108df81d6a93e204171f"
     },
     "tests/test_vm_lifecycle.cpp": {
       "bytes": 7174,
@@ -5967,9 +6082,9 @@
       "sha256": "c7d4d67a975cd75c72dbd0692b8dcc3a91d794aec7e0fcdc4715b91cf7c8f05a"
     },
     "tests/test_vm_pool.cpp": {
-      "bytes": 15501,
+      "bytes": 15683,
       "mode": 420,
-      "sha256": "ad30a7b503adc2a45cd55f2e22b0f9afa5430e9343b919be7efd972fe642e3d8"
+      "sha256": "c3f56f41a455c165d59ce753df61d67e83c36d416da30593aab3cd0ef1e202f5"
     },
     "tests/test_vm_storage_noexc.cpp": {
       "bytes": 3312,
@@ -6006,15 +6121,20 @@
       "mode": 420,
       "sha256": "b84a045694e2319dd0f00c69796a42b67673810def537e3a19ae5a9937d13913"
     },
+    "tests/test_write_arguments.cpp": {
+      "bytes": 19052,
+      "mode": 420,
+      "sha256": "59416daabcc36608df4f643ac576231e4c0b4b65b7076cf9a654915ba709a8e6"
+    },
     "tests/test_xbuffer_api.cpp": {
       "bytes": 7931,
       "mode": 420,
       "sha256": "bff5b257fd6b357d546ef33f5aba2dd060cff2da5c5fd565b59ed5f4e053b7d7"
     },
     "tests/test_xoptional.cpp": {
-      "bytes": 22777,
+      "bytes": 22761,
       "mode": 420,
-      "sha256": "4bee1c8e220f222cf7d80b2c80a0427e907feb20ffab57e77c6864b42b9c0bbc"
+      "sha256": "3e9e3a4c6c142f4ec8141b8e1c5642602e19907cff64d2da5a55a8d76801cf55"
     },
     "tests/test_xspare.cpp": {
       "bytes": 9199,
@@ -6027,9 +6147,9 @@
       "sha256": "19ba6a259039ee619a4b8a642c3997f14ed16083d6c4a85769e208748c237591"
     },
     "tests/test_xvariant.cpp": {
-      "bytes": 27316,
+      "bytes": 27300,
       "mode": 420,
-      "sha256": "c4ca1741866a635306f2ab70def8050669d0f49976474e6aead2f840c6286648"
+      "sha256": "43a5901df2e7b313502049593e45db49442bf8e5cca1b46a584d0035c4dad0b7"
     },
     "tests/test_zero_boilerplate.cpp": {
       "bytes": 9519,
@@ -6182,14 +6302,14 @@
       "sha256": "dff5daf789a4415fac77c381fac87ffd8e6eace113da88162584cefb78deaeef"
     },
     "tools/native_targets.sh": {
-      "bytes": 10719,
+      "bytes": 11308,
       "mode": 493,
-      "sha256": "809925a2baba5609ec6652fc07e5291d0662d171e531f25052a5fa5b5f865ce8"
+      "sha256": "08ca8452a36d820b8c7dfca316fe2c70fc0c1521825f3d5f192fba2becf05e51"
     },
     "tools/prepare_release.py": {
-      "bytes": 46485,
+      "bytes": 46544,
       "mode": 493,
-      "sha256": "a6dd282782bd45e4b2d49a3c24062c433875b9887acbbafd75f0f65f83c1f766"
+      "sha256": "3563ab0db202d34262ac72a84f1aa94ac189f1c2cf8f2f73b472d67599a6c1e6"
     },
     "tools/prepare_vm_cmake.py": {
       "bytes": 2823,
@@ -6342,9 +6462,9 @@
       "sha256": "cf4149b8b45eeba930396539a56f83d549fe3daf13c2fdc8f80f2712299ffc6b"
     },
     "tools/validate_vm_package.py": {
-      "bytes": 20748,
+      "bytes": 20777,
       "mode": 493,
-      "sha256": "1cb5447c41bb5fd73b6dcbaa5591e32fb7e0223bfaaaa1f1afab4c826a54798f"
+      "sha256": "c4dfe11f1a2940c78f364ddc7224438f77db58025857bd1c13ca3684c8e91f7b"
     },
     "xbuffer.hpp": {
       "bytes": 651,
@@ -6357,39 +6477,44 @@
       "sha256": "949b7fc237b491fc53f03b81a5b0042ce8df010b0e597b7c2d6868e647a239cc"
     },
     "xbuffer_arena.hpp": {
-      "bytes": 195126,
+      "bytes": 217870,
       "mode": 420,
-      "sha256": "5ddcb0b5357d5620f9f702cfdc1a162fa5d70c8bb4ca75e5d6f93ed69d772678"
+      "sha256": "872d85e15ec9bb4d6c4272fbc88d4ee726efe354c5e0b23429bb6081ffb1070c"
     },
     "xbuffer_buffer.hpp": {
-      "bytes": 102452,
+      "bytes": 116148,
       "mode": 420,
-      "sha256": "fef6cae3e1f013698680d0cce9ab6003b4d4dc1fd0b86a09b635b925ca91a4ce"
+      "sha256": "18584d082b9cec8e88190964dec6d12c94b232bc19ac62f1564abfffa6110d0f"
     },
     "xbuffer_config.hpp": {
-      "bytes": 27977,
+      "bytes": 30753,
       "mode": 420,
-      "sha256": "7d911ffc9ef3d59c426baf62b4f7996ca74708fa4abb81d82bc88410b97cf585"
+      "sha256": "a79475dd145b32b27c2f4a91cdfdd2da3eb1e90dc197573bfce6708674a11282"
     },
     "xbuffer_containers.hpp": {
-      "bytes": 194804,
+      "bytes": 203382,
       "mode": 420,
-      "sha256": "057840787eb6c2f20f51e57e6d7d52b729ac2f28f68338c0f2bc8ced6ceff227"
+      "sha256": "f02072242f3c3dca76db00998e44dbb0f5e1b1d133ed12de0e0c552bd5f7228f"
     },
     "xbuffer_core_lifetime.hpp": {
-      "bytes": 39653,
+      "bytes": 39919,
       "mode": 420,
-      "sha256": "e53f738a3332c1b1ebc623b218da6d058570ee920cbc22b214b19015300e7c2e"
+      "sha256": "5c491ac6e12052024ad9ad409bdf05295f79d87198228897992c0c3c609d1d4d"
     },
     "xbuffer_delta.hpp": {
-      "bytes": 274527,
+      "bytes": 275290,
       "mode": 420,
-      "sha256": "26f783c82bc7a555ddfe6835e1d6e37843aa7dad7a3229c14694711ee4ace644"
+      "sha256": "7646d37f101f1b128ff0737754b36e46c7589a648de9d8ef92f6cf4cbe1c5a6c"
     },
     "xbuffer_error.hpp": {
       "bytes": 29894,
       "mode": 420,
       "sha256": "81f44901f488d70baf254abfea70e51b5329fac87426e8da2bea53931134473d"
+    },
+    "xbuffer_fixed_message.hpp": {
+      "bytes": 14608,
+      "mode": 420,
+      "sha256": "294c1b2542546e346845ffeae05bd94319c8820821b3deaaf62919fcec3e8c7b"
     },
     "xbuffer_fixed_string.hpp": {
       "bytes": 4017,
@@ -6402,14 +6527,14 @@
       "sha256": "348bbbfe9b0a81389d09e71212b66ac53a017813a84d748974813cd4ed49cdb6"
     },
     "xbuffer_proxy.hpp": {
-      "bytes": 74969,
+      "bytes": 83345,
       "mode": 420,
-      "sha256": "51098c5f4c236969ee6e046d2d870f2a68f0e32b7683004ea11cbf253dd81cc1"
+      "sha256": "3e2d20170d1c3edd3ce3f9aba36fdea6cebe2e768e5c10cc60bb3cc365702cac"
     },
     "xbuffer_receiver.hpp": {
-      "bytes": 26874,
+      "bytes": 29476,
       "mode": 420,
-      "sha256": "90eb5a293ae07fdbf010f19a3f37b6aa219ace354705845403a680c3047409ea"
+      "sha256": "3aceb88ce6996f8190cbb3eb58d92263580c7b64875987e0fd491b6825322499"
     },
     "xbuffer_registration.hpp": {
       "bytes": 5904,
@@ -6457,24 +6582,24 @@
       "sha256": "92bfc54d694fcbbf502b3a10ae9c2fcf8783b93917cb33e5df9b4955afd4d377"
     },
     "xbuffer_slot_storage.hpp": {
-      "bytes": 29366,
+      "bytes": 29480,
       "mode": 420,
-      "sha256": "8ee58e610af78141e39ca23906537b48e3af77e9d9f71db48af00d4de91d9af8"
+      "sha256": "5d827b57a58be46bfca8dffeba574596b3a648cc95a335b8ab5458afc22ce939"
     },
     "xbuffer_verified_paths.hpp": {
-      "bytes": 97271,
+      "bytes": 98557,
       "mode": 420,
-      "sha256": "2dd7d177158ec478d49392a87d3db97f49855bac95e43ab47b85c9de2b37f527"
+      "sha256": "71f948f69028787211c69a6b70816dd34b8fd7d78cf3bf16a13631f3eb3740b7"
     },
     "xbuffer_version.hpp": {
       "bytes": 1898,
       "mode": 420,
-      "sha256": "ed418079f90db0388b68d36c46762a698e7c44774979d0eedf800231914a53fd"
+      "sha256": "e628e5b6e3e8e20ffc06d21f7c45ec19961d82814bf0c2945d1ad37bdcdeae4a"
     },
     "xbuffer_virtual_memory.hpp": {
-      "bytes": 43577,
+      "bytes": 44723,
       "mode": 420,
-      "sha256": "ff03e2c89c3f8643364e8de8daca2bf4f70746f87281f343d753af8417875537"
+      "sha256": "bc9d16b8ac830706a88a30eb6e4885b4853407aecc046d1a3864cd6e438f80d3"
     },
     "xbuffer_wire.hpp": {
       "bytes": 139015,
@@ -6494,5 +6619,5 @@
     "offline_build": "full/storage CMake and package validation use bundled dependency bytes; caller provides compatible compiler, SDK, CMake and standard library",
     "validation_limits": "native_targets.sh and validate_vm.py native full/storage are supported; SDKs, devices, reference corpora and checkout-only workflows are supplied separately"
   },
-  "version": "2.1.1"
+  "version": "2.2.0"
 }

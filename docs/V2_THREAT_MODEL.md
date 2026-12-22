@@ -1,4 +1,4 @@
-# V2 threat model (2.1.1; "0.3.0-beta.1" in this text means the state since that version)
+# V2 threat model (2.2.0; "0.3.0-beta.1" in this text means the state since that version)
 
 This document describes what XBuffer V2 protects against when receiving an **untrusted wire**, what it
 does not, and what callers must add outside the library. Format details are in
@@ -77,7 +77,7 @@ in section 5.
 
 | ID | Threat | Status | Basis / gap |
 | --- | --- | --- | --- |
-| T1 | A crafted wire makes the receiver read or write out of bounds | **Protected** (a server built with `XBUFFER_CHECK_UPLINK=0` is not protected against client uplink, see 4.1) | Full validation (WIRE_FORMAT section 5); every library PR runs the `pr` tier of `tools/local_validate.sh` (a GCC 16 ASan+UBSan build with the full CTest, and a short `test_v2_fuzz` differential run); every release runs the full pre-release fuzz round (`tools/fuzz_prerelease.sh`: libFuzzer on multiple schemas, GCC 16 ASan+UBSan differential fuzzing; section 5) and ships only with no findings. Gap: no continuous fuzzing between releases (section 5) |
+| T1 | A crafted wire makes the receiver read or write out of bounds | **Protected** (a server built with `XBUFFER_CHECK_UPLINK=0` is not protected against client uplink, see 4.1) | Full validation (WIRE_FORMAT section 5); every library PR runs the `pr` tier of `tools/local_validate.sh` (a GCC 16 ASan+UBSan build with the full CTest, and a short `test_v2_fuzz` differential run); receive code that changed is fuzzed with libFuzzer under ASan+UBSan before the release, which ships only with no findings (section 5). Gap: no continuous fuzzing (section 5) |
 | T2 | Tampering with field values (A3) | **Not protected** | A wire that only changes scalar values passes validation; the wire header has no checksum (format 2.1 removed the always-zero `crc32c`) and no MAC. TLS or message signatures must be used outside the library |
 | T3 | Forging schema identity | No privilege gained | The schema fingerprint (64-bit FNV-1a) is a consistency check, not authentication: an attacker copying the fingerprint can only make the receiver fully validate against **the receiver's own type** |
 | T4 | Resource exhaustion | **Bounded by default** (M1: 64 MiB default when no limit is passed) | See 3.1; servers receiving client data should still set a smaller limit (DEPLOYMENT section 5) |
@@ -271,9 +271,11 @@ padding (`XBUFFER_REQUIRE_NO_PADDING(T)` or `XBUFFER_REJECT_IMPLICIT_PADDING`).
 
 ## 5. Continuous fuzzing
 
-Status (since 2026-11-04): the nightly long runs stopped on 2026-10-28 and are replaced by a full
-**pre-release** round of `tools/fuzz_prerelease.sh` ([RELEASING.md](RELEASING.md) section 3), covering
-every entry point of section 2, and a release ships only with no findings. Entry points and harnesses:
+Status (since 2026-12-22, 2.2.0): fuzzing follows changes. A receive entry point whose code changed since
+the previous release has its target fuzzed for ten minutes before the release, and a release ships only
+with no findings ([RELEASING.md](RELEASING.md) section 3.1). From 2026-11-04 to 2.1.1 every release ran a
+round of `tools/fuzz_prerelease.sh` over every entry point; the script stays for a change that reaches all
+of them. "In the pre-release round" below names the targets that script runs. Entry points and harnesses:
 
 | Entry point | Harness (ASan+UBSan) |
 | --- | --- |
@@ -292,8 +294,8 @@ every entry point of section 2, and a release ships only with no findings. Entry
 | Bounds tier (3.5): `XReceiver<from_client>::view` (bounds) | Column 9 of `v2_fuzz_core.hpp` (`fuzz_v2_wire`, `test_v2_fuzz`): the wire is copied into a heap block of exactly its size; dense wires the full tier accepts must be accepted and every field read must be the same; sparse wires and wires the oracle rejects at the header stage must be rejected; inputs additionally accepted are read completely through the view and must stay in bounds (ASan). `test_receiver_view`: crafted out-of-bounds blocks, overlong inline strings, missing NUL, bool 2, overlap amplification and random mutation |
 | Client field-list build, no-exception build | The C++20 field-list builds of `fuzz_v2_wire` and `fuzz_wire_schemas` (libFuzzer), and `tools/fuzz_outcome_diff.sh` (compares results and error text one by one across three builds) |
 
-Stages and budgets are described at the top of the script; one release fuzz round takes about 7.5 hours
-(GCC 45 minutes, 20 minutes per libFuzzer target per build). Earlier records follow.
+Stages and budgets of `tools/fuzz_prerelease.sh` are described at its top; one full round takes about 7.5
+hours (GCC 45 minutes, 20 minutes per libFuzzer target per build). Earlier records follow.
 
 Status (since 2026-12-22): `.github/workflows/nightly-fuzz.yml` fuzzes the ten libFuzzer targets on
 GitHub's hosted runners when started by hand, after a change to receive code: one job per target, ten
@@ -301,7 +303,7 @@ minutes each by default, the C++20 field-list build with Clang 18 and ASan+UBSan
 the corpus kept in the Actions cache between runs until GitHub evicts it. From 2026-12-16 to 2026-12-22 it
 ran every night, one hour per target: seven runs, no findings. A job with a finding fails and uploads the
 inputs. A pull request that changes `tests/fuzz`, the script or the workflow gets a two-minute run per
-target. The reflection build and the GCC 16 differential are fuzzed only in the pre-release round.
+target. The reflection build and the GCC 16 differential are fuzzed only by `tools/fuzz_prerelease.sh`.
 
 Status (0.3.0-beta.1): F1–F3 were implemented and F4's short PR runs ran in CI; the daily long-run
 workflow was written, but GitHub scheduled jobs only trigger on the default branch, so it did not run,
@@ -347,8 +349,8 @@ are kept but do not run. The daily long runs moved to a cloud Docker host runnin
   checks.
 - **F4 how it runs**: a short run (for example 5 minutes) on every PR and a long daily scheduled run;
   crashing inputs are added to the regression corpus automatically. (What runs now is the status at the
-  top of this section: the short differential run in every PR's local validation, and the pre-release
-  round instead of the daily run.)
+  top of this section: the short differential run in every PR's local validation, and ten minutes for a
+  target whose receive code changed instead of the daily run.)
 
 ## 6. How to reproduce
 
