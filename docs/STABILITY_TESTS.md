@@ -167,9 +167,10 @@ other releases' corpora, and still writes its frozen corpus byte for byte.
   0.3.0-beta.2 gap bytes need not fall in holes). Within one version, "a sparse wire gives the same result
   as its dense equivalent" is checked by `test_v2_fuzz`.
 - Pre-release fuzz for K4 (since 2026-11-04; the cloud nightly long run stopped on 2026-10-28, and since
-  2026-12-15 `.github/workflows/nightly-fuzz.yml` fuzzes the C++20 field-list build every night on
-  GitHub's runners): before every release, one round of ASan+UBSan fuzz runs in the cloud on every receive entry
-  point (trusted, bounds and full tiers, including delta apply), and a release ships only with no findings
+  2026-12-15 `.github/workflows/nightly-fuzz.yml` fuzzes the C++20 field-list build on GitHub's runners,
+  every night until 2026-12-22 and by hand after a change to receive code from then on): before every
+  release, one round of ASan+UBSan fuzz runs in the cloud on every receive entry point (trusted, bounds and
+  full tiers, including delta apply), and a release ships only with no findings
   ([RELEASING.md](RELEASING.md)). The entry point is `tools/fuzz_prerelease.sh` (staged, produces
   `VERDICT.md`), which calls the scripts below.
 - Long-run tools for K4 (threat model F4): `tools/fuzz_nightly.sh` runs GCC 16 ASan+UBSan differential
