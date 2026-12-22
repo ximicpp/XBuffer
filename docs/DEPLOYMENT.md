@@ -394,7 +394,10 @@ freed before destructors run at thread exit).
 **Limits on a trusted link (experimental, since 2.3.0).** On `from_server` and `server_peer` with the
 `admit` check, a reload, load or delta whose content the sender grew past the destination's limit raises
 that limit and runs once more: to what the content needs or twice the old limit, whichever is larger, up
-to the payload limit. If the second attempt fails the old limit is put back. The full check (also
+to the payload limit. If the second attempt fails the old limit is put back. A sparse wire whose gaps are
+larger than the free blocks its header counts is damaged and keeps being refused with `capacity_exceeded`:
+its declared size cannot make the receiver reserve memory. The size a delta declares, and the size you
+pass to `prepare()`, are taken as they are. The full check (also
 `admit` where `XBUFFER_FORCE_FULL_CHECK` turns it into full) and `from_client` keep refusing with
 `capacity_exceeded`. So a limit bounds what a client can make a server allocate, not what your own
 servers send each other.

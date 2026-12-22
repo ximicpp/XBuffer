@@ -904,6 +904,132 @@ void receiver_limit_for_empty_destinations() {
 }
 } // namespace
 
+// The gaps of a sparse wire take no bytes, so a damaged used_bytes passes the
+// size check. A trusted receiver raises its maximum to a wire's used_bytes only
+// when the gaps are no more than the free blocks the header counts (every
+// sender since 2.0.0) or the wire has the zero-run form of a 2.0.0 sender,
+// whose gaps are spare capacity too. Anything else is refused as with a fixed
+// maximum: nothing is reserved for it.
+template <XLink L>
+void damaged_sparse_length() {
+    // `use(what, receive)`: each way in. receive(wire) gives the status and
+    // leaves the maximum it ended with in `maximum` (0: no storage).
+    std::size_t maximum = 0, reserved = 0;
+    const auto each_entry = [&](MaximumCapacity limit, auto&& use) {
+        XReceiver<L> rx(limit);
+        const auto held = [&](XBuffer<RxRoot>& dst, XStatus status) {
+            maximum = dst.raw().arena() ? dst.maximum_capacity() : 0;
+            reserved = dst.raw().reserved_bytes();
+            need(status.has_value() == dst.has_root(), "a refused wire leaves the buffer empty, as every failed receive");
+            return status;
+        };
+        const auto received = [&](XBuffer<RxRoot>& dst, const std::string& wire) {
+            auto room = rx.prepare(dst, wire.size());
+            if (!room) return held(dst, room.error());
+            std::memcpy(room->data(), wire.data(), wire.size());
+            return held(dst, rx.commit(dst, wire.size()));
+        };
+        const auto loaded = [&](auto result) {
+            maximum = reserved = 0;
+            if (!result) return XStatus(result.error());
+            maximum = result->maximum_capacity();
+            return XStatus();
+        };
+        use("load", [&](const std::string& wire) { return loaded(rx.template load<RxRoot>(wire)); });
+        use("load_untyped", [&](const std::string& wire) { return loaded(rx.template load_untyped<RxRoot>(wire)); });
+        const auto with_storage = [&] {
+            auto dst = XBuffer<RxRoot>::create(4096, limit);
+            dst.plain_root().seq = 5;
+            return dst;
+        };
+        use("reload", [&](const std::string& wire) {
+            auto dst = with_storage();
+            return held(dst, rx.reload(dst, wire));
+        });
+        use("reload without storage", [&](const std::string& wire) {
+            XBuffer<RxRoot> dst;
+            return held(dst, rx.reload(dst, wire));
+        });
+        use("prepare and commit", [&](const std::string& wire) {
+            auto dst = with_storage();
+            return received(dst, wire);
+        });
+        use("prepare and commit without storage", [&](const std::string& wire) {
+            XBuffer<RxRoot> dst;
+            return received(dst, wire);
+        });
+    };
+    const auto header_of = [](const std::string& wire) {
+        XWireHeader header;
+        std::memcpy(&header, wire.data(), sizeof(header));
+        return header;
+    };
+    const auto takes_all = [&](const std::string& form, const std::string& wire) {
+        const auto used = header_of(wire).used_bytes;
+        // Room for the bytes that arrive, not for the image.
+        const auto limit = maximum_capacity((wire.size() + 4095u) & ~std::size_t(4095));
+        need(header_of(wire).extent_count != 0 && limit.value < used, (form + ": a sparse wire above the maximum").c_str());
+        each_entry(limit, [&](const char* entry, auto&& receive) {
+            need(receive(wire).has_value() && maximum == std::max<std::size_t>(used, 2 * limit.value),
+                 (form + ", " + entry + ": taken, the maximum raised").c_str());
+        });
+        return limit;
+    };
+
+    // Free runs: 40 free blocks, small ones and one of 80 KB, live ones between.
+    auto src = XBuffer<RxRoot>::create(4096, cap());
+    auto& root = src.plain_root();
+    root.items.reserve(40);
+    for (std::uint32_t i = 0; i < 40; ++i) {
+        auto& item = root.items.emplace_back();
+        item.marks.resize(i == 20 ? 40000 : i % 2 ? 600 : 20);
+        item.name = "a name that does not fit inline";
+    }
+    for (std::uint32_t i = 40; i-- != 0;)
+        if (i % 4 != 1) root.items.erase(root.items.begin() + i);
+    const std::string sparse = src.save_verified({.emission = XWireEmission::free_runs});
+    if (header_of(sparse).extent_count == 0) return;  // (a big-endian host sends dense wires only)
+    const auto limit = takes_all("free runs", sparse);
+
+    // The zero-run form of an image without a free block: a reserve() left
+    // spare capacity at its end, or before its last block.
+    for (const bool at_the_end : {true, false}) {
+        auto spare = XBuffer<RxRoot>::create(4096, cap());
+        auto& r = spare.plain_root();
+        r.values.reserve(20000);
+        for (std::uint32_t i = 0; i < 100; ++i) r.values.push_back(i + 1);
+        if (!at_the_end) r.title = "the last block of the image is this text";
+        const std::string wire = xbuffer_test::zero_run_wire(spare.save_verified({.emission = XWireEmission::dense}));
+        need(header_of(wire).free_bytes == 0, "no free block");
+        (void)takes_all(at_the_end ? "zero runs, spare capacity at the end" : "zero runs", wire);
+    }
+
+    // Damaged: more than the free blocks can hold, by 4 KiB, by a lot, up to
+    // the payload limit.
+    const auto header = header_of(sparse);
+    const auto gaps = header.used_bytes + header.extent_count * 8u - sparse.size();
+    need(gaps <= header.free_bytes, "the gaps are free blocks");
+    const std::uint32_t slack = static_cast<std::uint32_t>(header.free_bytes - gaps);
+    for (const std::uint32_t used : {(header.used_bytes + slack + 4096u) & ~7u, header.used_bytes * 64u, 1u << 30,
+                                     std::uint32_t(XBufferCore::MAX_PAYLOAD) & ~7u}) {
+        std::string bad = sparse;
+        std::memcpy(bad.data() + offsetof(XWireHeader, used_bytes), &used, sizeof(used));
+        each_entry(limit, [&](const char* entry, auto&& receive) {
+            const std::string what = "used_bytes " + std::to_string(used) + ", " + entry + ": ";
+            const XStatus status = receive(bad);
+            need(!status && status.code() == XErrc::capacity_exceeded, (what + "refused with capacity_exceeded").c_str());
+            need(maximum == 0 || maximum == limit.value, (what + "the maximum as it was").c_str());
+            need(reserved <= (std::size_t(1) << 21), (what + "nothing reserved for it").c_str());
+        });
+        // Damaged elsewhere too: the first error reload() finds.
+        bad.resize(bad.size() - 8);
+        each_entry(limit, [&](const char* entry, auto&& receive) {
+            const XStatus status = receive(bad);
+            need(!status && status.code() == XErrc::size_mismatch, (std::string(entry) + ": a cut wire").c_str());
+        });
+    }
+}
+
 int main() {
     admit_matches_full();
     admit_rejects_framing();
@@ -915,6 +1041,8 @@ int main() {
     delta_admit_rejects();
     delta_admit_skips_graph();
     receiver_limit_for_empty_destinations();
+    damaged_sparse_length<XLink::server_peer>();
+    damaged_sparse_length<XLink::from_server>();
     if (failures) {
         std::fprintf(stderr, "test_receiver: %d failure(s)\n", failures);
         return 1;

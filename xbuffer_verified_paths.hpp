@@ -161,11 +161,11 @@ namespace detail {
 #endif
         // The header's checks for the state this path admits: a root key of
         // T, a complete free state, a used end below save_small_max. One load
-        // tests the free state, the spare watch and a split together.
+        // tests the free state, the spare watch, a split and a refused
+        // control block together.
         if (!source.template root_is<T>()) return false;
         if (!source.send_flags_clear()) [[unlikely]]
-            if (source.split() || !source.free_table_complete() ||
-                (source.spare_watched() && emission == XWireEmission::automatic))
+            if (source.image_unsendable() || (source.spare_watched() && emission == XWireEmission::automatic))
                 return false;
         const auto* image = static_cast<const char*>(source.get_address());
         const auto* arena = std::launder(reinterpret_cast<const XBufferCore::arena_header*>(image));
@@ -245,10 +245,12 @@ namespace detail {
 
     // Every save the fast path left: a split buffer (its image in one piece
     // first), an incomplete free state (recomputed), watched heads, long free
-    // runs, an output to grow, and the failures.
+    // runs, an output to grow, and the failures (a refused control block too,
+    // which the entries leave to the fast path's flags).
     inline XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::save_general_v(XBufferCore& source, std::string& out,
                                                                                XWireEmission emission,
                                                                                const RootTypeOps& type) {
+        if (source.ctl_refused()) [[unlikely]] return source.refuse_failed_emit_v_slow(out);
         // An empty buffer (moved from, or never given content) has no image
         // and no owner to resolve: refused as save_verified refuses it.
         if (!source.arena()) [[unlikely]]
@@ -676,7 +678,7 @@ namespace detail {
 
     // borrow_wire's test past its fast path: true when the wire that
     // save_verified writes with `emission` is the image as it stands. The
-    // caller checked the root and that no failure is recorded. An incomplete
+    // caller checked the root and the control block's failure. An incomplete
     // free state is recomputed by a save, never here; from
     // wire_free_run_min_gap free bytes a save may skip a run, so the answer is
     // no without looking for one. A split buffer's image lies in parts.
@@ -684,7 +686,7 @@ namespace detail {
     // would show, and only a type that is borrowed has it.
     template<class T>
     XBUFFER_DETAIL_NOINLINE bool VerifiedPathsAccess::image_is_wire(XBufferCore& source, XWireEmission emission) noexcept {
-        if (source.split_or_table_lost()) return false;
+        if (source.image_unsendable()) return false;
         if (emission == XWireEmission::dense) return true;
         if (source.arena()->free_bytes >= wire_free_run_min_gap) return false;
         if constexpr (compact_direct_supported<T>())

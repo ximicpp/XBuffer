@@ -99,7 +99,9 @@ inside holes. A 184-byte wire can declare a `used_bytes` close to 2 GiB:
 
 Without a limit, a checked load reserves the size the wire declares. (On the trusted links,
 `from_server` and `server_peer`, the `admit` check raises the destination's limit to what the sender
-declares, up to the payload limit, because those links trust the sender: experimental, since 2.3.0.
+declares, up to the payload limit, because those links trust the sender: experimental, since 2.3.0. A
+sparse wire's declared size counts only when its gaps are no larger than the free blocks in its header, or
+begin as those of a 2.0.0 sender's zero-run form do; that catches a damaged size, not a crafted one.
 `from_client` and every full check keep the limit and reject as below.)
 Consequences:
 
