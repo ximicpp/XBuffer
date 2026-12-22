@@ -92,23 +92,18 @@ template<class Key> consteval bool builtin_key_order() {
     } else return std::is_same_v<Key, XString>;
 }
 
-template<class T, std::size_t I, std::size_t J = I + 1>
-consteval bool member_ranges_disjoint() {
-    constexpr auto count = schema::member_count_v<T>;
-    if constexpr (J >= count) return true;
+// Every pair of members in one evaluation, not one instantiation per pair.
+template<class T, std::size_t... Is>
+consteval bool member_ranges_disjoint(std::index_sequence<Is...>) {
+    if constexpr ((schema::member_t<T, Is>::is_bit_field || ...)) return false;
     else {
-        using a = schema::member_t<T, I>;
-        using b = schema::member_t<T, J>;
-        if constexpr (a::is_bit_field || b::is_bit_field)
-            return false;
-        else {
-            using A = typename a::type;
-            using B = typename b::type;
-            constexpr auto x = a::offset;
-            constexpr auto y = b::offset;
-            return (x + sizeof(A) <= y || y + sizeof(B) <= x) &&
-                member_ranges_disjoint<T, I, J + 1>();
-        }
+        constexpr std::size_t count = sizeof...(Is);
+        const std::size_t begin[count + 1] = {schema::member_t<T, Is>::offset..., 0};
+        const std::size_t size[count + 1] = {sizeof(typename schema::member_t<T, Is>::type)..., 0};
+        for (std::size_t i = 0; i < count; ++i)
+            for (std::size_t j = i + 1; j < count; ++j)
+                if (begin[i] + size[i] > begin[j] && begin[j] + size[j] > begin[i]) return false;
+        return true;
     }
 }
 
@@ -121,7 +116,7 @@ template<class T, std::size_t I> consteval bool inplace_lifetime_member() {
         using M = typename member::type;
         constexpr auto offset = member::offset;
         return offset <= sizeof(T) && sizeof(M) <= sizeof(T) - offset &&
-            inplace_lifetime_supported<M>() && member_ranges_disjoint<T, I>();
+            inplace_lifetime_supported<M>();
     }
 }
 
@@ -163,7 +158,8 @@ template<class T> consteval bool inplace_lifetime_supported() {
                       !wire_record_layout<T>::ordinary_members)
             return false;
         else return []<std::size_t... I>(std::index_sequence<I...>) {
-            return (inplace_lifetime_member<T, I>() && ...);
+            return (inplace_lifetime_member<T, I>() && ...) &&
+                member_ranges_disjoint<T>(std::index_sequence<I...>{});
         }(std::make_index_sequence<schema::member_count_v<T>>{});
     } else return false;
 }

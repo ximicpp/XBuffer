@@ -483,7 +483,8 @@ child data of other containers never move.
   at the new position and still points at the original block. This is also an implementation detail,
   like small-string optimization in `std::vector<std::string>`; do not rely on it.
 - `XSet`/`XMap` lookups are O(log n) and inserts and erases O(n); compare them with
-  `std::flat_set`/`std::flat_map`, not the node-based `std::set`/`std::map`.
+  `std::flat_set`/`std::flat_map`, not the node-based `std::set`/`std::map`. For a large map that changes
+  often there is `XHashMap` (section 3.8, experimental).
 - To build an `XSet`/`XMap` from input that is already sorted by key with no duplicates (a
   `std::map`, a sorted `std::vector`, a range or iterator pair), call `assign_sorted(range)`: it
   replaces the content with one exact-size block and no lookups, and a contiguous range of the
@@ -885,6 +886,68 @@ picks an answer:
 3. Raise this object's guard (an explicit choice) with `set_maximum_capacity(bytes)` outside `f`,
    then run the change again.
 
+### 3.8 Large maps that change often: `XHashMap` (experimental)
+
+On the feature/txn-update branch only; it may change before it reaches a release.
+
+`XMap` keeps its entries sorted in one array, so an insert or erase moves the entries after it, and a
+delta sends them. `XHashMap<K, V>` (`xbuffer_hash_map.hpp`, which `xbuffer.hpp` does not include) adds
+an index: an insert or erase costs the same at any size, and a delta carries the entries that changed.
+
+```cpp
+#include "xbuffer.hpp"
+#include "xbuffer_hash_map.hpp"
+
+struct Unit { std::int32_t hp{}; XString name; };
+XBUFFER_RECORD(Unit, hp, name)
+struct Zone { std::uint64_t tick{}; XHashMap<std::uint32_t, Unit> units; };
+XBUFFER_RECORD(Zone, tick, units)
+
+auto zone = XBuffer<Zone>::create(4096);
+zone.root().units()[7u].hp() = 100;               // through proxies, as XMap
+zone.edit([](Zone& z) {
+    z.units.at(7u).hp -= 5;
+    z.units.try_emplace(8u);
+    for (auto it = z.units.begin(); it != z.units.end();)
+        it = it->second.hp <= 0 ? z.units.erase(it) : it + 1;
+});
+```
+
+| Use | For |
+| --- | --- |
+| `XHashMap` | About a thousand entries or more, entries added and removed all the time, no need for an order |
+| `XMap` | Key order or ranges (`lower_bound`), small maps, maps that are built once and read |
+
+10,000 entries of a record with a string, 50 erases, 50 inserts and 100 updates per batch: changing,
+sending and receiving is 6 times as fast as with `XMap` for full states and 12 times for deltas (cloud
+x86-64, GCC 13; compare the ratios only), and the delta has 6 KB instead of 270 KB.
+
+- **Keys** are integers, enums and `XString` (pass a `std::string_view`). `size`, `find`, `contains`,
+  `count`, `at`, `[]`, `try_emplace`, `insert_or_assign`, `erase` (a key or an iterator), `clear`,
+  `reserve` and iteration work as in `std::unordered_map`, except for what follows. There are no
+  buckets and no `lower_bound`. A proxy has `entry(i)` with `key()` and `value()` instead of iterators,
+  and no `get(key, fallback)`.
+- **Order.** Entries are iterated in the order of insertion, but an erase moves the last entry into the
+  hole. `erase(it)` returns the same position, where the entry not yet visited is now.
+- **References.** An insert that does not grow the map moves nothing (`reserve(n)` before a batch);
+  one that grows it invalidates every reference and iterator. An erase invalidates those to the
+  erased entry and to the last one. Do not change the key of an entry through an iterator.
+- **Failures** leave the map as it was, with and without exceptions. Arguments may lie in the map. Only
+  an assignment of a whole map that fails may leave either content; every entry of it is found.
+- **Deltas with `touched_only`.** The map marks its own inserts, assignments and erases, inside `edit()`
+  too. What you write through a reference (`at(k).hp -= 5`) you mark with `touch()`, as everywhere.
+- **Keys from clients.** The hash function is fixed, since it is part of the wire. Whoever chooses the
+  keys can choose keys that collide, and then each lookup reads many slots, as in `std::unordered_map`
+  with a known hash. Do not let untrusted clients choose the keys of a large map; assign ids yourself.
+- **Content from an untrusted sender.** The full check (section 4) reads the index as plain numbers: it
+  does not find a wrong index or a key that is there twice. Neither reads or writes out of bounds, but a
+  wrong index hides entries. Call `rebuild()` on such a map before you use it: it makes the index again
+  from the entries and returns false when a key is there twice; drop that message.
+- **Size.** The index takes 5 to 11 bytes per entry. A full message of 10,000 entries is 7% larger than
+  with `XMap` for records with a string (17% after zstd) and 41% for 8-byte values (50%). The index does
+  not get shorter by erasing: after a map has shrunk for good, `rebuild()` makes it as short as it can
+  be (its block keeps its size until the next `save_compact()` or `relayout()`).
+
 ## 4. Saving and loading
 
 ```cpp
@@ -926,7 +989,9 @@ in.read([](const Profile& r) { print(r.name.view()); });   // read plain members
   least 8 elements get size/8+1 elements of slack, so the receiver does not have to move them as
   soon as it modifies them. Read-only or archiving receivers pass `XCompactOptions{.slack_div = 0}`:
   capacity equals length and the wire is smallest, but the receiver must move any container the
-  first time it grows it.
+  first time it grows it. When only the slack would take the wire past the buffer's
+  `maximum_capacity()` (a buffer more than about 8/9 full), it is written without slack, so a
+  receiver with the same maximum accepts it.
 - **Snapshots of state with nested containers: use `save_compact_into`.** The automatic emission
   counts the spare capacity of the containers held directly in the root object and of the vectors
   it remembers shrinking, not of containers inside container elements. In a state such as order
@@ -1584,6 +1649,7 @@ above. They are experimental: they may change or go in any 2.x release (section 
 | Ending delta tracking of a buffer | `stop_delta_tracking()` on `XBuffer<T>` | section 4.3 |
 | Changing the limit (feature/txn-update branch) | `set_maximum_capacity(bytes)` | section 3.4 |
 | Proxy transactions (feature/txn-update branch) | `transact(f)` on `XBuffer<T>` (and `transact<T>(f)` on `XUntypedBuffer`), `XErrc::aborted` | section 3.7 |
+| Hash map for large maps that change often (feature/txn-update branch) | `XHashMap<K, V>` in `xbuffer_hash_map.hpp` | section 3.8 |
 
 The trading add-ons (the id index `XIdIndex` and shared memory publication) are not part of the
 library: they are in [contrib/trading](../contrib/trading/README.md).

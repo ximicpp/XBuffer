@@ -18,7 +18,10 @@
 //        the handshake hello and ack of both versions;
 //   m.*  fixed messages: one record, a batch, and a batch of each version of an
 //        add-only family (from 2.2.0's revision of this file on, so the corpora
-//        frozen before it have none).
+//        frozen before it have none);
+//   h.*  a root with hash maps (XHashMap, xbuffer_hash_map.hpp): a compact wire
+//        and a delta stream. Written and read by releases that have the header
+//        (2.3.0 on); earlier ones skip these entries.
 // Each entry carries what the writer's library made of it: the digest of the
 // content (every field the types name, read through the public API) and, for
 // wires and image deltas, the hash of the image the entry loads as (its dense
@@ -56,6 +59,12 @@
 #  include "xbuffer_fixed_message.hpp"
 #else   // 2.1.0 and 2.1.1 keep it here
 #  include "contrib/trading/xbuffer_fixed_message.hpp"
+#endif
+#if __has_include("xbuffer_hash_map.hpp")
+#  include "xbuffer_hash_map.hpp"
+#  define COMPAT_HASH_MAP 1
+#else
+#  define COMPAT_HASH_MAP 0
 #endif
 
 #include <algorithm>
@@ -269,6 +278,19 @@ XBUFFER_REGISTER_SCHEMA_NAME(fam2::Party, "compat.family.party2")
 XBUFFER_REGISTER_SCHEMA_NAME(ccm::Tick, "compat.fixed.tick")
 XBUFFER_REGISTER_SCHEMA_NAME(fam1::Move, "compat.family.move")
 XBUFFER_REGISTER_SCHEMA_NAME(fam2::Move, "compat.family.move")
+
+#if COMPAT_HASH_MAP
+namespace cch {
+struct Tables {
+    std::uint64_t seed{};
+    xo::XHashMap<std::int64_t, cc::Item> by_id;
+    xo::XHashMap<xo::XString, std::uint32_t> counters;
+};
+}  // namespace cch
+XBUFFER_RECORD(cch::Tables, seed, by_id, counters)
+XBUFFER_REGISTER_SCHEMA_NAME(cch::Tables, "compat.hash.tables")
+static_assert(!xo::has_implicit_padding_v<cch::Tables>);
+#endif
 
 XBUFFER_SCHEMA_FAMILY(fam2::Player, fam1::Player)
 XBUFFER_SCHEMA_FAMILY(fam2::Hero, fam1::Hero)
@@ -1514,6 +1536,82 @@ void read_fixed(Report& r, const Corpus& c) {
     }
 }
 
+// ---- hash maps (h.*) --------------------------------------------------------------------
+
+constexpr int kHashSteps = 3;   // the key delta, then steps 1 and 2
+
+#if COMPAT_HASH_MAP
+// The entries in their order, each with the position its key is found at: the
+// index and the hash function are part of the wire.
+std::uint64_t digest(const cch::Tables& t) {
+    Fnv f;
+    f.u(t.seed).u(t.by_id.size());
+    for (const auto& kv : t.by_id) {
+        f.u(std::uint64_t(kv.first)).u(std::uint64_t(t.by_id.find(kv.first) - t.by_id.begin()));
+        add(f, kv.second);
+    }
+    f.u(t.counters.size());
+    for (const auto& kv : t.counters)
+        f.s(kv.first.view()).u(std::uint64_t(t.counters.find(kv.first.view()) - t.counters.begin())).u(kv.second);
+    return f.h;
+}
+
+// Inserts and erases on both sides of the size that has no index.
+void hash_step(cch::Tables& t, int k) {
+    Rng in{0x4a54ab1e00000000ull + std::uint64_t(k)};
+    t.seed = in.next();
+    for (int i = 0; i < 40; ++i) set_item(t.by_id[std::int64_t(in.next())], in, i);
+    for (int i = 0; i < 10; ++i) t.by_id.erase(t.by_id.begin() + std::uint32_t(in.below(t.by_id.size())));
+    for (int i = 0; i < 5; ++i) {
+        const auto key = in.text(0, 20);
+        t.counters.insert_or_assign(key, std::uint32_t(in.next()));
+    }
+    t.counters.erase(t.counters.begin());
+}
+
+void write_hash(Corpus& c) {
+    auto snd = make<cch::Tables>();
+    xo::XDeltaBaseline base(xo::XDeltaRecord::copy, 0x0606060606060606ull);
+    for (int k = 0; k < kHashSteps; ++k) {
+        hash_step(snd.plain_root(), k);
+        std::string d;
+        (void)snd.save_delta_into(d, base);
+        c.add(entry_name("h.d", k), std::move(d)).meta["content"] = digest(snd.plain_root());
+    }
+    Entry& e = c.add("h.wire", snd.save_compact());
+    e.meta["content"] = digest(snd.plain_root());
+    hash_step(snd.plain_root(), kHashSteps);
+    e.meta["edited"] = digest(snd.plain_root());
+}
+
+void read_hash(Report& r, const Corpus& c) {
+    xo::XReceiver<xo::XLink::from_server> rx(cap());
+    if (const Entry* e = c.find("h.wire")) {
+        r.entry = e->name;
+        auto full = xo::XBuffer<cch::Tables>::try_load(e->bytes, cap());
+        r.expect(bool(full), "load (full check)");
+        xo::XBuffer<cch::Tables> admit;
+        r.status(rx.reload(admit, e->bytes), "reload admit");
+        for (auto* b : {full ? &*full : nullptr, &admit}) {
+            if (!b || !b->has_root()) continue;
+            r.same(digest(b->plain_root()), e->at("content"), "content");
+            hash_step(b->plain_root(), kHashSteps);
+            r.same(digest(b->plain_root()), e->at("edited"), "edited: content");
+        }
+    }
+    xo::XBuffer<cch::Tables> replica;
+    xo::XDeltaCursor cursor;
+    for (int k = 0; k < kHashSteps; ++k) {
+        const Entry* e = c.find(entry_name("h.d", k));
+        if (!e) continue;
+        r.entry = e->name;
+        const xo::XStatus st = rx.apply_delta(replica, e->bytes, cursor);
+        r.status(st, "apply_delta");
+        if (st) r.same(digest(replica.plain_root()), e->at("content"), "content");
+    }
+}
+#endif
+
 // ---- writing and reading a corpus --------------------------------------------------------
 
 Corpus write_corpus() {
@@ -1524,6 +1622,9 @@ Corpus write_corpus() {
     write_shared(c);
     write_family(c);
     write_fixed(c);
+#if COMPAT_HASH_MAP
+    write_hash(c);
+#endif
     return c;
 }
 
@@ -1531,7 +1632,7 @@ bool known_entry(const std::string& n) {
     static const char* const fixed[] = {"w.auto", "w.dense", "w.free_runs", "w.auto_churned", "w.compact",
                                         "w.compact0", "w.zero_runs", "d.join", "f.v1.wire", "f.v2.wire",
                                         "f.hello.v1", "f.hello.v2", "f.ack.v1", "f.ack.v2", "m.one", "m.batch",
-                                        "m.v1", "m.v2"};
+                                        "m.v1", "m.v2", "h.wire"};
     for (const char* f : fixed)
         if (n == f) return true;
     for (const Stream& s : kStreams)
@@ -1541,6 +1642,8 @@ bool known_entry(const std::string& n) {
         if (n == "s." + std::to_string(k) || n == "f.s." + std::to_string(k)) return true;
     for (int k = 0; k < 3; ++k)
         if (n == "f.d." + std::to_string(k)) return true;
+    for (int k = 0; k < kHashSteps; ++k)
+        if (n == entry_name("h.d", k)) return true;
     return false;
 }
 
@@ -1569,6 +1672,9 @@ int read_corpus(const Corpus& c, const std::string& label) {
         read_shared(r, c);
         read_family(r, c);
         read_fixed(r, c);
+#if COMPAT_HASH_MAP
+        read_hash(r, c);
+#endif
     } catch (const std::exception& ex) {
         r.fail(std::string("exception: ") + ex.what());
     }

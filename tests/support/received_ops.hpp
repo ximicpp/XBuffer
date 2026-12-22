@@ -11,8 +11,10 @@
 // its used ones, so an operation has only the room it asked for.
 
 #include "xbuffer.hpp"
+#include "xbuffer_hash_map.hpp"
 #include "xbuffer_receiver.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
@@ -47,10 +49,12 @@ struct Root {
     xo::XVector<xo::XString> lines;
     xo::XVector<std::uint64_t> numbers;
     xo::XString title;
+    xo::XHashMap<std::uint32_t, Item> table;
+    xo::XHashMap<xo::XString, xo::XString> labels;
 };
 } // namespace received
 XBUFFER_RECORD(received::Item, id, name, values, note, tags)
-XBUFFER_RECORD(received::Root, items, by_name, names, plain, words, ids, rows, lines, numbers, title)
+XBUFFER_RECORD(received::Root, items, by_name, names, plain, words, ids, rows, lines, numbers, title, table, labels)
 XBUFFER_REGISTER_SCHEMA_NAME(received::Root, "test.received_ops.Root")
 
 namespace received {
@@ -75,6 +79,8 @@ struct Model {
     std::vector<std::string> lines;
     std::vector<std::uint64_t> numbers;
     std::string title;
+    std::map<std::uint32_t, ItemModel> table;
+    std::map<std::string, std::string> labels;
 };
 
 // ---- content = model -----------------------------------------------------------
@@ -140,6 +146,12 @@ inline const char* differs(const Root& r, const Model& m) {
     for (std::uint32_t i = 0; i < r.numbers.size(); ++i)
         if (r.numbers[i] != m.numbers[i]) return "numbers";
     if (r.title.view() != m.title) return "title";
+    if (r.table.size() != m.table.size()) return "table.size";
+    if (r.labels.size() != m.labels.size()) return "labels.size";
+    for (const auto& [k, v] : m.table)
+        if (const auto it = r.table.find(k); it == r.table.end() || !same_item(it->second, v)) return "table";
+    for (const auto& [k, v] : m.labels)
+        if (const auto it = r.labels.find(k); it == r.labels.end() || it->second.view() != v) return "labels";
     return nullptr;
 }
 inline std::string differs(Buffer& b, const Model& m) {
@@ -191,6 +203,9 @@ inline const Storage storages[] = {
     X(items_erase) X(by_name_erase) X(names_erase) X(plain_erase) X(words_erase) X(ids_erase)         \
     X(rows_erase) X(lines_erase) X(numbers_erase) X(rows_shrink) X(numbers_shrink)                    \
     X(names_reserve)                                                                                 \
+    X(table_try_emplace) X(table_try_emplace_value) X(table_subscript) X(table_insert_or_assign)      \
+    X(labels_try_emplace) X(labels_subscript) X(labels_insert_or_assign)                              \
+    X(table_field_assign) X(table_erase) X(labels_erase) X(table_reserve)                            \
     X(rows_copy) X(rows_assign_n) X(rows_resize_value) X(items_copy) X(names_assign_sorted)           \
     X(lines_assign_n) X(lines_assign) X(lines_resize_value) X(words_assign_sorted)
 enum class Op {
@@ -327,6 +342,17 @@ inline void apply(Op op, const Args& a, Model& m) {
             break;
         case Op::rows_shrink: m.rows.resize(at(m.rows.size() + 1)); break;
         case Op::numbers_shrink: m.numbers.resize(at(m.numbers.size() + 1)); break;
+        case Op::table_try_emplace:
+        case Op::table_subscript: m.table.try_emplace(a.key); break;
+        case Op::table_try_emplace_value: m.table.try_emplace(a.key, a.item_model()); break;
+        case Op::table_insert_or_assign: m.table.insert_or_assign(a.key, a.item_model()); break;
+        case Op::labels_try_emplace: m.labels.try_emplace(key_text(a.key), a.text); break;
+        case Op::labels_subscript: m.labels.try_emplace(key_text(a.key)); break;
+        case Op::labels_insert_or_assign: m.labels.insert_or_assign(key_text(a.key), a.text); break;
+        case Op::table_field_assign: if (!m.table.empty()) nth(m.table)->second.name = a.text; break;
+        case Op::table_erase: if (!m.table.empty()) m.table.erase(nth(m.table)); break;
+        case Op::labels_erase: if (!m.labels.empty()) m.labels.erase(nth(m.labels)); break;
+        case Op::table_reserve: break;
         case Op::rows_copy: m.rows = a.donor_model->rows; break;
         case Op::rows_assign_n: m.rows.assign(a.count, a.item_model()); break;
         case Op::names_assign_sorted:
@@ -349,12 +375,24 @@ inline void apply(Op op, const Args& a, Model& m) {
     }
 }
 
+// The key at place i of a hash map's keys in order (as the model has them).
+template <class Entries, class KeyOf>
+auto key_at(const Entries& entries, std::uint32_t i, KeyOf key_of) {
+    std::vector<decltype(key_of(0u))> keys;
+    for (std::uint32_t k = 0; k < entries.size(); ++k) keys.push_back(key_of(k));
+    std::nth_element(keys.begin(), keys.begin() + i, keys.end());
+    return keys[i];
+}
+
 // The same through proxies. Every result is in the buffer: ok(), error() and
 // the content.
 inline void apply(Op op, const Args& a, xo::XRef<Root> r) {
     const auto at = [&](std::uint32_t n) { return n ? a.index % n : 0u; };
     const auto place = [&](std::uint32_t n) { return a.index % (n + 1u); };
     const std::string key = key_text(a.key);
+    const auto table_key = [&] {
+        return key_at(r.table(), at(r.table().size()), [&](std::uint32_t i) { return r.table().entry(i).key().get(); });
+    };
     std::vector<std::uint32_t> ids;
     std::vector<std::pair<std::uint32_t, std::uint64_t>> pairs;
     for (std::uint32_t i = 0; i < a.count; ++i) {
@@ -465,6 +503,21 @@ inline void apply(Op op, const Args& a, xo::XRef<Root> r) {
         case Op::numbers_erase: if (!r.numbers().empty()) (void)r.numbers().erase(at(r.numbers().size())); break;
         case Op::rows_shrink: (void)r.rows().resize(at(r.rows().size() + 1u)); break;
         case Op::numbers_shrink: (void)r.numbers().resize(at(r.numbers().size() + 1u)); break;
+        case Op::table_try_emplace: (void)r.table().try_emplace(a.key); break;
+        case Op::table_subscript: (void)r.table()[a.key]; break;
+        case Op::table_try_emplace_value: (void)r.table().try_emplace(a.key, a.item()); break;
+        case Op::table_insert_or_assign: (void)r.table().insert_or_assign(a.key, a.item()); break;
+        case Op::labels_try_emplace: (void)r.labels().try_emplace(key, a.text); break;
+        case Op::labels_subscript: (void)r.labels()[key]; break;
+        case Op::labels_insert_or_assign: (void)r.labels().insert_or_assign(key, a.text); break;
+        case Op::table_field_assign: if (!r.table().empty()) (void)r.table()[table_key()].name().assign(a.text); break;
+        case Op::table_erase: if (!r.table().empty()) (void)r.table().erase(table_key()); break;
+        case Op::labels_erase:
+            if (!r.labels().empty())
+                (void)r.labels().erase(key_at(r.labels(), at(r.labels().size()),
+                                              [&](std::uint32_t i) { return r.labels().entry(i).key().copy(); }));
+            break;
+        case Op::table_reserve: (void)r.table().reserve(r.table().size() + a.count); break;
         case Op::rows_copy:
         case Op::rows_assign_n:
         case Op::rows_resize_value:
@@ -483,6 +536,9 @@ inline void apply(Op op, const Args& a, Root& r) {
     const auto at = [&](std::uint32_t n) { return n ? a.index % n : 0u; };
     const auto place = [&](std::uint32_t n) { return a.index % (n + 1u); };
     const std::string key = key_text(a.key);
+    const auto table_key = [&] {
+        return key_at(r.table, at(r.table.size()), [&](std::uint32_t i) { return (r.table.begin() + i)->first; });
+    };
     switch (op) {
         case Op::items_try_emplace: (void)r.items.try_emplace(a.key); break;
         case Op::items_subscript: (void)r.items[a.key]; break;
@@ -580,6 +636,22 @@ inline void apply(Op op, const Args& a, Root& r) {
             break;
         case Op::rows_shrink: r.rows.resize(at(r.rows.size() + 1u)); break;
         case Op::numbers_shrink: r.numbers.resize(at(r.numbers.size() + 1u)); break;
+        case Op::table_try_emplace: (void)r.table.try_emplace(a.key); break;
+        case Op::table_subscript: (void)r.table[a.key]; break;
+        case Op::table_try_emplace_value: (void)r.table.try_emplace(a.key, a.item()); break;
+        case Op::table_insert_or_assign: (void)r.table.insert_or_assign(a.key, a.item()); break;
+        case Op::labels_try_emplace: (void)r.labels.try_emplace(key, a.text); break;
+        case Op::labels_subscript: (void)r.labels[key]; break;
+        case Op::labels_insert_or_assign: (void)r.labels.insert_or_assign(key, a.text); break;
+        case Op::table_field_assign: if (!r.table.empty()) r.table.at(table_key()).name = a.text; break;
+        case Op::table_erase: if (!r.table.empty()) (void)r.table.erase(r.table.find(table_key())); break;
+        case Op::labels_erase:
+            if (!r.labels.empty())
+                (void)r.labels.erase(key_at(r.labels, at(r.labels.size()), [&](std::uint32_t i) {
+                    return std::string((r.labels.begin() + i)->first.view());
+                }));
+            break;
+        case Op::table_reserve: r.table.reserve(r.table.size() + a.count); break;
         case Op::rows_copy: r.rows = a.donor->rows; break;
         case Op::rows_assign_n: r.rows.assign(a.count, a.item()); break;
         case Op::names_assign_sorted: r.names.assign_sorted(sorted_names(a)); break;
@@ -662,6 +734,8 @@ inline std::string message_of(const Model& m) {
         for (const auto& line : m.lines) r.lines.emplace_back() = line;
         r.numbers.assign_range(std::span<const std::uint64_t>(m.numbers));
         r.title = m.title;
+        for (const auto& [k, v] : m.table) fill_item(r.table[k], v);
+        for (const auto& [k, v] : m.labels) r.labels[k] = v;
     });
     auto wire = b.try_save_compact();
     return wire ? std::move(*wire) : std::string();

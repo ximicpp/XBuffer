@@ -342,11 +342,13 @@ namespace proxy_detail {
     // assignment that may rewrite its strings' and containers' blocks):
     // its bytes and every block it reaches.
     template <class V>
-    void save_value(const Anchor& a, const V& value) noexcept {
-        if (tx_of(a)) {
-            save(a, &value, sizeof(V));
-            if constexpr (!std::is_trivially_copyable_v<V>) detail::tx_save_reached(*a.ctl->core, value);
-        }
+    XBUFFER_DETAIL_NOINLINE void save_value_tx(const detail::XCtl* ctl, const V& value) noexcept {
+        save_in_tx(ctl, &value, sizeof(V));
+        if constexpr (!std::is_trivially_copyable_v<V>) detail::tx_save_reached(*ctl->core, value);
+    }
+    template <class V>
+    XBUFFER_DETAIL_INLINE void save_value(const Anchor& a, const V& value) noexcept {
+        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] save_value_tx(a.ctl, value);
     }
     // A write of a whole object that cannot move the payload, hooked.
     // (A transaction takes a path of its own, so a buffer that only keeps
@@ -975,6 +977,25 @@ namespace proxy_detail {
                                              bool regrow) noexcept {
         if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] save_elements_tx(a.copy(), c, first, end, regrow);
     }
+    // Before elements [first, last) are removed inside a transaction: the
+    // elements from first on, and every block the removed ones reach. An
+    // element that is destroyed destroys what its containers hold, which
+    // empties the string and container heads in those blocks before the
+    // allocator saves and frees them. (A string's block holds no heads.)
+    template <class C>
+    XBUFFER_DETAIL_NOINLINE void save_removed_tx(Anchor a, const C* c, std::size_t first, std::size_t last) noexcept {
+        using E = typename C::value_type;
+        save_elements_tx(a.copy(), c, first, c->size_, false);
+        if constexpr (!std::is_trivially_copyable_v<E> && !std::is_base_of_v<XString, E>) {
+            if (first >= last) return;
+            const E* const items = fixed_detail::resolve_rel32_live<const E>(&c->data_delta, c->data_delta);
+            for (std::size_t i = first; i < last; ++i) detail::tx_save_reached(*a.ctl->core, items[i]);
+        }
+    }
+    template <class C>
+    XBUFFER_DETAIL_INLINE void save_removed(const Anchor& a, const C* c, std::size_t first, std::size_t last) noexcept {
+        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] save_removed_tx(a.copy(), c, first, last);
+    }
 } // namespace proxy_detail
 
 // A copy of a proxy names the same object, and `a = b` makes the proxy `a` name
@@ -1185,7 +1206,7 @@ public:
     value_ref emplace() noexcept {
         if (T* p = Base::get_ptr()) [[likely]] {
             const bool hooked = proxy_detail::hooked(Base::a);
-            if (hooked) [[unlikely]] proxy_detail::save(Base::a, p, sizeof(T));
+            if (hooked) [[unlikely]] proxy_detail::save_value(Base::a, *p);
             p->emplace();
             if (hooked) [[unlikely]] proxy_detail::touch(Base::a, p, sizeof(T));
         } else {
@@ -1229,7 +1250,7 @@ public:
     void reset() noexcept {
         if (T* p = Base::get_ptr()) [[likely]] {
             const bool hooked = proxy_detail::hooked(Base::a);
-            if (hooked) [[unlikely]] proxy_detail::save(Base::a, p, sizeof(T));
+            if (hooked) [[unlikely]] proxy_detail::save_value(Base::a, *p);
             p->reset();
             if (hooked) [[unlikely]] proxy_detail::touch(Base::a, p, sizeof(T));
         } else {
@@ -1875,7 +1896,7 @@ public:
     void clear() noexcept {
         if (T* v = Base::get_ptr()) {
             const Hook hook = hook_of(v);
-            hook.save(Base::a, v, 0, v->size_, false);
+            hook.save_removed(Base::a, v, 0, v->size_);
             v->clear();
             csize_ = 0;
             hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(0));
@@ -1900,7 +1921,7 @@ public:
         if (!v) return missing();
         const Hook hook = hook_of(v);
         if (n <= v->size_) {
-            hook.save(Base::a, v, n, v->size_, false);
+            hook.save_removed(Base::a, v, n, v->size_);
             v->resize(n);
             csize_ = v->size_;
             hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(n));
@@ -1927,7 +1948,7 @@ public:
         T* v = Base::get_ptr();
         if (!v || i >= v->size_) return false;
         const Hook hook = hook_of(v);
-        hook.save(Base::a, v, i, v->size_, false);
+        hook.save_removed(Base::a, v, i, std::size_t(i) + 1u);
         v->erase(v->begin() + i);
         csize_ = v->size_;
         hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(i));
@@ -2119,6 +2140,11 @@ private:
                                         bool regrow) const noexcept {
             if (tx) [[unlikely]] proxy_detail::save_elements_tx(a.copy(), v, first, end, regrow);
         }
+        // Before elements [first, last) are removed: see save_removed_tx.
+        XBUFFER_DETAIL_INLINE void save_removed(const proxy_detail::Anchor& a, const T* v, std::size_t first,
+                                                std::size_t last) const noexcept {
+            if (tx) [[unlikely]] proxy_detail::save_removed_tx(a.copy(), v, first, last);
+        }
         XBUFFER_DETAIL_INLINE void done(proxy_detail::Anchor a, Path path, bool ok, proxy_detail::Rewritten r) const noexcept {
             if (!on) [[likely]] return;
             if (ok) proxy_detail::touch_elements<T>(a, path, was, r);
@@ -2128,7 +2154,7 @@ private:
     // pop_back() with hooks (one test on the path without them).
     XBUFFER_DETAIL_NOINLINE void pop_back_hooked(T* v) noexcept {
         const Hook hook = hook_of(v);
-        hook.save(Base::a, v, v->size_ - 1u, v->size_, false);
+        hook.save_removed(Base::a, v, v->size_ - 1u, v->size_);
         v->pop_back();
         csize_ = v->size_;
         hook.done(Base::a.copy(), Base::path.copy(), true, proxy_detail::Rewritten::removed(csize_));
@@ -2407,7 +2433,7 @@ public:
         if (T* s = Base::get_ptr()) {
             if (proxy_detail::hooked(Base::a)) [[unlikely]] {
                 const proxy_detail::Shape was = proxy_detail::shape_of(s, Base::a.ctl->base);
-                proxy_detail::save_elements(Base::a, s, 0, s->size_, false);
+                proxy_detail::save_removed(Base::a, s, 0, s->size_);
                 s->clear();
                 proxy_detail::touch_elements<T>(Base::a.copy(), Base::path.copy(), was, proxy_detail::Rewritten::removed(0));
                 return;
@@ -2466,7 +2492,7 @@ private:
         if (!s) return false;
         const proxy_detail::Shape was = proxy_detail::shape_of(s, base);
         const std::uint32_t at = index_of(s, key);
-        if (proxy_detail::tx_of(a) && s->contains(key)) proxy_detail::save_elements(a, s, at, s->size_, false);
+        if (proxy_detail::tx_of(a) && s->contains(key)) proxy_detail::save_removed(a, s, at, std::size_t(at) + 1u);
         const bool erased = s->erase(key) != 0;
         if (erased) proxy_detail::touch_elements<T>(a, path, was, proxy_detail::Rewritten::removed(at));
         return erased;
@@ -2632,12 +2658,7 @@ public:
             const bool hooked = proxy_detail::hooked(Base::a);
             const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(m, Base::a.ctl->base) : proxy_detail::Shape{};
             const std::uint32_t index = hooked ? index_of(m, k) : 0u;
-            if (hooked && proxy_detail::tx_of(Base::a)) [[unlikely]] {
-                // Assigned: the value and its blocks; inserted: the entries
-                // from the key's place.
-                if (spot == proxy_detail::Spot::present) proxy_detail::save_value(Base::a, m->find(k)->second);
-                else proxy_detail::save_elements(Base::a, m, index, std::size_t(m->size_) + 1u, m->size_ >= m->capacity_);
-            }
+            if (hooked) [[unlikely]] save_keyed(Base::a, m, index, spot);
             proxy_detail::Origin origin(Base::a);
             const bool ok = Base::a.run_allocating(bytes, [&](char* base) {
                 if (T* w = reinterpret_cast<T*>(Base::path.resolve(base)))
@@ -2742,7 +2763,7 @@ public:
         if (T* m = Base::get_ptr()) {
             const bool hooked = proxy_detail::hooked(Base::a);
             const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(m, Base::a.ctl->base) : proxy_detail::Shape{};
-            if (hooked) [[unlikely]] proxy_detail::save_elements(Base::a, m, 0, m->size_, false);
+            if (hooked) [[unlikely]] proxy_detail::save_removed(Base::a, m, 0, m->size_);
             m->clear();
             csize_ = 0;
             if (hooked) [[unlikely]]
@@ -2783,6 +2804,15 @@ private:
         return fixed_detail::lower_bound_index(items, static_cast<std::uint32_t>(m->size_), key,
                                                [](const Entry& item) -> const K& { return item.first; });
     }
+    // Before a hooked insertion or assignment of the key at `index`, inside a
+    // transaction. Assigned: the entry and its blocks (it is built again, the
+    // key too); inserted: the entries from the key's place.
+    static XBUFFER_DETAIL_NOINLINE void save_keyed(const proxy_detail::Anchor& a, const T* m, std::uint32_t index,
+                                                   proxy_detail::Spot spot) noexcept {
+        if (spot == proxy_detail::Spot::present)
+            proxy_detail::save_value(a, fixed_detail::resolve_rel32_live<const Entry>(&m->data_delta, m->data_delta)[index]);
+        else proxy_detail::save_elements(a, m, index, std::size_t(m->size_) + 1u, m->size_ >= m->capacity_);
+    }
     // After a hooked insertion or assignment of the key at `index` (taken
     // before it: the key may lie in the payload): the entries it rewrote (or,
     // when it failed, a touch log that no longer knows).
@@ -2799,7 +2829,7 @@ private:
         if (!m) return false;
         const proxy_detail::Shape was = proxy_detail::shape_of(m, a.ctl->base);
         const std::uint32_t at = index_of(m, key);
-        if (proxy_detail::tx_of(a) && m->contains(key)) proxy_detail::save_elements(a, m, at, m->size_, false);
+        if (proxy_detail::tx_of(a) && m->contains(key)) proxy_detail::save_removed(a, m, at, std::size_t(at) + 1u);
         const bool erased = m->erase(key) != 0;
         if (erased) proxy_detail::touch_elements<T>(a, path, was, proxy_detail::Rewritten::removed(at));
         return erased;

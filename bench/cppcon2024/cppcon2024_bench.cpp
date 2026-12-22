@@ -32,6 +32,7 @@
 #include "character.capnp.h"        // capnp compile schema/character.capnp
 #include "character.pb.h"           // protoc schema/character.proto
 
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <memory>

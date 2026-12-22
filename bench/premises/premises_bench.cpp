@@ -33,6 +33,7 @@
 #include <cereal/types/utility.hpp>
 #include <cereal/types/vector.hpp>
 
+#include <chrono>
 #include <concepts>
 #include <functional>
 #include <istream>

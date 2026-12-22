@@ -13,6 +13,16 @@ of this file and in the pull requests.
     log saves each block once before its first write; the commit touches the write set, so a
     `touches` or `touched_only` delta compares only those blocks. USER_GUIDE section 3.7,
     `examples/transact.cpp`. No transaction open: at most +0.8% Ir on `edit()` and proxies.
+  - `XHashMap<K, V>` (experimental, `xbuffer_hash_map.hpp`; target 2.3.0): a map for thousands of
+    entries that come and go. An insert or erase costs the same at any size (10,000 records with a
+    string: about 1,000 instructions against 141,000 for `XMap`), a delta carries only the changed entries, and
+    a full message is 7% larger for such records and 41% for 8-byte values. Entries are not in key
+    order. It is a record of two vectors: no new wire kind, no other header changed. USER_GUIDE section
+    3.8; `test_hash_map`, `test_received_mutation`, and `h.*` in the cross-version corpus.
+  - Fix: a transaction that removed or replaced a record whose containers hold strings or containers of
+    their own (`XVector<Node>`, `Node` with an `XVector<Kid>`, `Kid` with an `XString`) and rolled back
+    left the inner strings empty. `insert_or_assign()` on a present string key also lost the key's own
+    bytes, after a commit in the next `touches` or `touched_only` delta too.
   - Fix: a `touched_only` sender that wrote through proxies sent nothing. Proxies now touch what
     they write when the buffer keeps a touch log, and a growth move keeps the log. Without a touch
     log or a transaction a proxy write compares one version, as on `main` (control blocks carry a
@@ -127,6 +137,9 @@ of this file and in the pull requests.
     (`capacity_exceeded`, "no room for the free directory"; 2.1.1 too). `save_verified` and
     `save_compact` now write the compact wire, which has no free blocks. A delta still needs
     `relayout()` first; the message says so.
+  - Fix: `save_compact` of a buffer more than about 8/9 full (2.1.1 too): the default slack took the wire
+    past `maximum_capacity`, and a receiver with the same maximum refused it. Such a wire is now
+    written without slack. Every other wire keeps its bytes.
   - A write through a stale proxy records `stale` in the surviving buffer instead of only returning
     false.
   - Windows: aligned reservations use `VirtualAlloc2` where the system has it, so threads that create
@@ -136,6 +149,12 @@ of this file and in the pull requests.
     `debugger_gdb`, `debugger_lldb` and `debugger_cdb` tests compare what each one prints. USER_GUIDE
     section 6.3.
   - `single_include/xbuffer_single.hpp` carries the branch's changes (it was still `main`'s).
+  - Compile time: the schema hash and its signature text are computed once per type, and the member
+    overlap check is one evaluation per record. A file with 8 message types and all their operations
+    takes about a third less compiler time with Clang 18. The hashes are unchanged; a new test pins
+    one per kind of field to the number release 2.1.1 computes.
+  - The library headers no longer include `<chrono>`, which in C++20 brings `<format>` (about a second
+    per file). Code that used `std::chrono` through the library's headers adds `#include <chrono>`.
 - New: receive in place. `XReceiver::prepare(dst, bytes)` gives `bytes` bytes of the destination's own
   storage to write a wire into (a socket read, a ring, an async read), and `commit(dst, bytes)` checks
   the bytes where they lie and makes them the content: `reload()` without its copy and without a packet
