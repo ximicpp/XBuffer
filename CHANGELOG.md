@@ -39,6 +39,8 @@ of this file and in the pull requests.
   it builds the package with `XBUFFER_PORTABLE=ON` and installs `contrib/portable/xbuffer_portable.hpp`
   as `xbuffer_portable.hpp`. Checked with an overlay port on x64-linux and on s390x-linux (cross
   GCC, `qemu-s390x`); without the feature a big-endian triplet stops at the endianness check.
+- Docs: USER_GUIDE section 4 recommends `XBUFFER_SCRUB_PADDING`, `XBUFFER_SCRUB_POPPED` and
+  `XBUFFER_SCRUB_ERASED` for programs that send to clients. The defaults do not change.
 - Docs: a vcpkg custom triplet for i386 System V (`-malign-double -msse2 -mfpmath=sse`) in
   BUILD_AND_PLATFORMS.md "32-bit hosts".
 - Checks on GitHub (no library change): `.github/workflows/checks.yml` builds C++20 and runs the full
