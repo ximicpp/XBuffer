@@ -726,8 +726,8 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
 
 ### 3.6 Threads: one thread per buffer
 
-In 2.1.1 a buffer is used by one thread at a time. The library does not lock, and reading is not
-free of side effects inside the buffer: a proxy creates the buffer's control block on first use, a
+A buffer is used by one thread at a time. The library does not lock, and reading is not free of
+side effects inside the buffer: a proxy creates the buffer's control block on first use, a
 `read()` or `edit()` scope counts its borrows, and `save_delta_into` with `touched_only` updates the
 touch log.
 
@@ -757,7 +757,34 @@ touch log.
   call. `save_compact` writes a new layout and works inside a scope. Default builds are not
   affected.
 
-Several threads reading one buffer at the same time is not supported in 2.1.1.
+Several threads reading one buffer at the same time is not supported.
+
+Two threads that make the first proxy of one buffer at the same time break this rule too, but
+since 2.2.0 they no longer leave a proxy on a released control block: the block is published with
+a compare-and-swap, so both threads get the same one. Overlapping scopes on one buffer are still
+not safe in any build.
+
+**Checking the rule in debug and test builds.** Define `XBUFFER_THREAD_CHECK=1` in every unit of a
+debug or test build. While one thread runs an `edit()`, `read()` or `build()` scope, `transact()`, a
+proxy batch, a proxy write that allocates, `save_delta_into`, `apply_delta_verified` or `touch()` on a buffer,
+another thread that starts one of these on it, makes a proxy (`root()`, `ref()`), saves it
+(`save_verified`, `save_compact`, `clone` and their `try_*` and `_into` forms), grows it, moves it
+or destroys it stops the program: the fatal handler runs with `XErrc::borrowed` and a message that
+names what the second thread did, then the process aborts. The same thread may nest these operations, and a buffer
+handed to another thread between them passes.
+
+The check does not see everything. Proxy reads and writes that do not allocate, plain references
+from `root<T>()` or `plain_root()`, and two threads that use a buffer one after the other without
+synchronizing the hand-over are not reported; run ThreadSanitizer for those. The check adds a
+member to every buffer and an atomic operation to each checked call, so release builds leave it
+off.
+
+It is off by default in every build, `NDEBUG` or not. The member changes the buffer's layout, so
+`XBUFFER_THREAD_CHECK` is part of the configuration check (section 5) and units built with and
+without it do not link together. Tying it to `NDEBUG` would make every program that links a debug
+unit with a release unit fail to link; and without that refusal, a hold taken by code from one
+unit could be released by code from the other that never saw it, so the check would stop a
+correct program later. The repository's own tests turn it on in Debug.
 
 ### 3.7 Several changes as one: `transact()` (experimental)
 
@@ -894,6 +921,17 @@ in.read([](const Profile& r) { print(r.name.view()); });   // read plain members
   `save_verified` directly: the latter carries whatever bytes A wrote into holes and container
   slack to B unchanged. The rules and what `save_compact` does not cover are in
   [DEPLOYMENT.md](DEPLOYMENT.md) section 4.2.
+- **A program that sends to clients should turn on three zeroing switches:**
+  `XBUFFER_SCRUB_PADDING=1`, `XBUFFER_SCRUB_POPPED=1` and `XBUFFER_SCRUB_ERASED=1`, in every unit of
+  the program (section 5). In the default build, elements removed by `pop_back` or `erase` and the
+  padding of records can go out in the image as they are, and a client can read that old data. In a
+  pilot-scale measurement of one game world, turning on the three switches changed the bytes by less
+  than 0.1% and the time of migration, full view and client increments by no more than the
+  run-to-run noise. That noise was about 10%, so the measurement cannot show a smaller cost;
+  [V2_THREAT_MODEL.md](V2_THREAT_MODEL.md) section 4.1 has instruction counts per switch. The
+  library's defaults stay off. [DEPLOYMENT.md](DEPLOYMENT.md) section 4.1 lists what each switch
+  covers and what it does not, such as a send buffer reused for another receiver
+  (`XBUFFER_SCRUB_RESET`).
 - To assemble one message from several pieces of existing state without assigning them into a
   draft first, `save_compact_into` has a composing overload (experimental, section 9).
 - Validation on load covers: header and version, schema identity, the free directory and its free
@@ -1075,12 +1113,12 @@ if (world.relayout_advised()) (void)world.relayout();   // XBuffer<World>
 | Constraint | Consequence if broken |
 | --- | --- |
 | Memory allocated by hand through the low-level interface (section 11) that is not reachable from the root must be freed before `save_verified` | The saved wire fails validation on load (the tiling check fails) |
-| One buffer, with its proxies, baselines and scopes, is used by one thread at a time, reads included (section 3.6) | Data race, undefined behavior: a buffer can stay pinned for good (later growth fails with `borrowed`), and a proxy can outlive its buffer |
+| One buffer, with its proxies, baselines and scopes, is used by one thread at a time, reads included (section 3.6) | Data race, undefined behavior: a buffer can stay pinned for good (later growth fails with `borrowed`). With `XBUFFER_THREAD_CHECK=1` most overlaps stop the program instead |
 | With `XBUFFER_HARDENED=1` or `XBUFFER_PIN_QUARANTINE=1`, nothing is saved, sent or cloned inside a pin scope (`edit`, `read`; section 3.6); `save_compact` is allowed | The call is refused with `borrowed` (the buffer is unchanged, nothing is recorded on it) |
 | Never move-assign a container into a container in its own subtree (or the other way round, section 3.3) | Undefined behavior in Release builds |
 | The buffer outlives the plain references and borrowed spans taken from it | Dangling access |
 | All translation units in one executable use the same header version, compile options and toolchain | Inconsistent layout or schema identity; two XBuffer versions in one linked image are refused by the configuration check (next row) |
-| All translation units of one executable or shared library set the `XBUFFER_` hardening switches, `XBUFFER_CHECK_UPLINK`, `XBUFFER_USE_PMR`, `XBUFFER_NO_EXCEPTIONS`, `XBUFFER_THREAD_CACHES` and the storage sizes (`XBUFFER_SLOT_MAX_BYTES` and the others in `xbuffer_config.hpp`) the same way (the CMake option `XBUFFER_HARDENED` does this for every target that links XBuffer), and include the same XBuffer version (`xbuffer_version.hpp`: major, minor, patch and prerelease) | The program does not link: a duplicate symbol `XBUFFER_CONFIG_MISMATCH__...` (GCC, Clang on Linux and Android; with LTO the assembler reports it already defined) or `LNK2038` (MSVC, clang-cl, which compare the macro text; a version mismatch names `XBUFFER_VERSION`). On Apple it aborts before `main` with "XBuffer configuration mismatch" (the message also names different XBuffer versions). The `NDEBUG`-dependent checks are exempt, so debug and release units may link together; `-DXBUFFER_NO_CONFIG_CHECK=1` turns the check off |
+| All translation units of one executable or shared library set the `XBUFFER_` hardening switches, `XBUFFER_CHECK_UPLINK`, `XBUFFER_USE_PMR`, `XBUFFER_NO_EXCEPTIONS`, `XBUFFER_THREAD_CACHES`, `XBUFFER_THREAD_CHECK` and the storage sizes (`XBUFFER_SLOT_MAX_BYTES` and the others in `xbuffer_config.hpp`) the same way (the CMake option `XBUFFER_HARDENED` does this for every target that links XBuffer), and include the same XBuffer version (`xbuffer_version.hpp`: major, minor, patch and prerelease) | The program does not link: a duplicate symbol `XBUFFER_CONFIG_MISMATCH__...` (GCC, Clang on Linux and Android; with LTO the assembler reports it already defined) or `LNK2038` (MSVC, clang-cl, which compare the macro text; a version mismatch names `XBUFFER_VERSION`). On Apple it aborts before `main` with "XBuffer configuration mismatch" (the message also names different XBuffer versions). The `NDEBUG`-dependent checks are exempt, so debug and release units may link together; `-DXBUFFER_NO_CONFIG_CHECK=1` turns the check off |
 | Before receiving untrusted input, limit the wire length, `maximum_capacity` and the number of concurrent buffers | Even a single valid wire can use a lot of memory |
 | Little-endian platforms, 64-bit or 32-bit (i386 System V with `-malign-double`), with 8-bit bytes and IEEE 754 `float` and `double`; big-endian hosts only through the opt-in `XBUFFER_PORTABLE=1` extension ([contrib/portable](../contrib/portable/README.md)) | `static_assert` at compile time on other platforms (section 2.3) |
 | On Apple deployment targets below macOS 14 / iOS 17 (tvOS 17, watchOS 10), `XBUFFER_USE_PMR` automatically defaults to `0` (header-only `XMemoryResource` without `<memory_resource>`); forcing `-DXBUFFER_USE_PMR=1` on those older targets requires `std::pmr` symbols absent from the older system libc++ | `#error` at compile time if `-DXBUFFER_USE_PMR=1` is forced on older Apple deployment targets |

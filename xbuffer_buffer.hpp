@@ -297,6 +297,7 @@ namespace xbuffer {
             }
             XBUFFER_DETAIL_NOINLINE static bool close_counted(XBufferCore* core, detail::XCtl* ctl) noexcept {
                 const bool ok = core->ok();
+                XBUFFER_DETAIL_THREAD_LEAVE(*core);
                 XBufferCore::pin_exit(ctl);
                 return ok;
             }
@@ -407,6 +408,7 @@ namespace xbuffer {
             using R = std::invoke_result_t<F&, XRef<T>&>;
             static_assert(std::is_void_v<R> || std::is_same_v<R, bool>,
                           "transact(f): f must return void or bool (false rolls back)");
+            XBUFFER_DETAIL_THREAD_HOLD(*this, "transact()");
             detail::TxLog* log = nullptr;
             XRef<T> root;
             if (XStatus refused = tx_enter<T>(log, root); !refused) [[unlikely]] return refused;
@@ -564,8 +566,10 @@ namespace xbuffer {
             if (!ok()) return {nullptr, nullptr};
             if (this->tx_log()) [[unlikely]] return refuse_in_transaction<T>();
             T* root_ptr = pin_root<T>(expected_growth);
-            if (!root_ptr || !pin_enter()) return {nullptr, nullptr};
-            return {root_ptr, control()};
+            if (!root_ptr) return {nullptr, nullptr};
+            detail::XCtl* const ctl = pin_enter();
+            if (!ctl) return {nullptr, nullptr};
+            return {root_ptr, ctl};
         }
 
     public:
@@ -687,7 +691,7 @@ namespace xbuffer {
         // read's scope on a lineage with a block, or nested in another
         // scope: counted on the block (null: not entered).
         XBUFFER_DETAIL_NOINLINE detail::XCtl* read_enter() noexcept {
-            return pin_enter() ? control() : nullptr;
+            return pin_enter();
         }
 
     public:
@@ -771,6 +775,7 @@ namespace xbuffer {
         // receiver accepts it.
         template <typename T>
         XBUFFER_DETAIL_INLINE void save_compact_into(std::string& out, XCompactOptions options = {}) {
+            XBUFFER_DETAIL_THREAD_USE(*this, "save_compact()");
             if (refuse_failed_emit(out)) return;
             if (detail::VerifiedPathsAccess::try_save_compact_into<T>(*this, out, options.slack_div)) [[likely]]
                 return;
@@ -780,6 +785,7 @@ namespace xbuffer {
         /// Non-throwing save_compact_into (safe in -fno-exceptions builds).
         template <typename T>
         XStatus try_save_compact_into(std::string& out, XCompactOptions options = {}) {
+            XBUFFER_DETAIL_THREAD_USE(*this, "save_compact()");
             return detail::try_v([&]() -> detail::vstatus {
                 XBUFFER_VTRY(refuse_failed_emit_v(out));
                 if (detail::VerifiedPathsAccess::try_save_compact_into<T>(*this, out, options.slack_div)) [[likely]]
@@ -882,6 +888,7 @@ namespace xbuffer {
         /// Non-throwing save_compact (safe in -fno-exceptions builds).
         template <typename T>
         XResult<std::string> try_save_compact(XCompactOptions options = {}) {
+            XBUFFER_DETAIL_THREAD_USE(*this, "save_compact()");
             std::string out;
             return detail::try_v_into(out, [&]() -> detail::vstatus {
                 XBUFFER_VTRY(refuse_failed_emit_v(out));
@@ -1805,8 +1812,10 @@ namespace xbuffer {
     // XUntypedBuffer adds two pointers to XBufferCore and nothing else (new flags go
     // into XBufferCore's padding), so vectors and optionals of it keep their size.
     // Itanium puts the pointers in the 64-byte aligned core's tail padding; MSVC
-    // takes one more 64-byte unit.
-    static_assert(alignof(XBufferCore) == 64 && (sizeof(void*) != 8 || sizeof(XBufferCore) == 256),
+    // takes one more 64-byte unit. XBUFFER_THREAD_CHECK's member may take one more line.
+    static_assert(alignof(XBufferCore) == 64 &&
+                      (sizeof(void*) != 8 || sizeof(XBufferCore) == 256 ||
+                       (detail::thread_check && sizeof(XBufferCore) == 320)),
                   "XBufferCore: four 64-byte lines");
     static_assert(sizeof(XUntypedBuffer) == sizeof(XBufferCore) || sizeof(XUntypedBuffer) == sizeof(XBufferCore) + 64,
                   "XUntypedBuffer grew: put the new field into XBufferCore's padding");
