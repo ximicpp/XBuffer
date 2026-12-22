@@ -1641,7 +1641,7 @@ public:
                 return true;
             }
         }
-        const Done done = assign_other(Base::a.copy(), Base::path.copy(), value);
+        const Done done = write_other(Base::a.copy(), Base::path.copy(), value, false);
         Base::a.version = done.version;
         return done.ok;
     }
@@ -1673,20 +1673,11 @@ public:
         assign(value);
         return *this;
     }
-    bool append(std::string_view value) noexcept {
-        if (T* p = Base::get_ptr()) [[likely]] {
-            if (proxy_detail::hooked(Base::a)) [[unlikely]] {
-                const Done done = write_hooked(Base::a.copy(), Base::path.copy(), value, true);
-                Base::a.version = done.version;
-                return done.ok;
-            }
-            const std::size_t total = std::size_t(p->size()) + value.size();
-            if (fits(*p, total) || Base::a.room(append_bytes(*p, total))) [[likely]] {
-                p->append(value);
-                return true;
-            }
+    XBUFFER_DETAIL_INLINE bool append(std::string_view value) noexcept {
+        if (T* p = Base::write_ptr()) [[likely]] {
+            if (p->try_append_in_place(value) || value.empty()) [[likely]] return true;
         }
-        const Done done = append_slow(Base::a.copy(), Base::path.copy(), value);
+        const Done done = write_other(Base::a.copy(), Base::path.copy(), value, true);
         Base::a.version = done.version;
         return done.ok;
     }
@@ -1751,19 +1742,29 @@ private:
     };
     // A plain write can miss on version, path or capacity. Recheck hooks
     // after resync. An in-place overwrite remains legal with a sticky error.
-    static XBUFFER_DETAIL_NOINLINE Done assign_other(proxy_detail::Anchor a, Path path,
-                                                     std::string_view value) noexcept {
+    static XBUFFER_DETAIL_NOINLINE Done write_other(proxy_detail::Anchor a, Path path, std::string_view value,
+                                                     bool at_end) noexcept {
         T* const p = a.template at<T>(path);
         if (!p) {
             a.miss();
             return {a.version, false};
         }
-        if (proxy_detail::hooked(a)) return write_hooked(a, path, value, false);
-        if (fits(*p, value.size()) || a.room(value.size() + 8u)) {
-            p->assign(value);
-            return {a.version, true};
-        }
-        return assign_slow(a, path, value);
+        if (proxy_detail::hooked(a)) return write_hooked(a, path, value, at_end);
+        // The first characters, as assign() writes them (from this length on
+        // append() too takes a block of exactly the characters).
+        if (at_end && p->empty() && value.size() >= 2u * T::inline_max && value.size() < XBufferCore::small_block_max &&
+            (p->is_inline() || p->data_delta == 0) && proxy_detail::try_first_chars(a, *p, value)) return {a.version, true};
+        return write_now(a, path, *p, value, at_end);
+    }
+    // assign, or append (`at_end`), to the current string s.
+    static XBUFFER_DETAIL_INLINE Done write_now(const proxy_detail::Anchor& a, const Path& path, T& s,
+                                                std::string_view value, bool at_end) noexcept {
+        const std::size_t n = at_end ? std::size_t(s.size()) + value.size() : value.size();
+        if (!fits(s, n) && !a.room(at_end ? append_bytes(s, n) : n + 8u))
+            return at_end ? append_slow(a.copy(), path.copy(), value) : assign_slow(a.copy(), path.copy(), value);
+        if (at_end) s.append(value);
+        else s.assign(value);
+        return {a.version, true};
     }
     static XBUFFER_DETAIL_NOINLINE Done assign_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
         char* const base0 = a.sync_write();
@@ -1841,20 +1842,15 @@ private:
             return {a.version, false};
         }
         const Chars was = chars_of(*p, base0);
-        const std::size_t n = at_end ? std::size_t(was.size) + value.size() : value.size();
-        if constexpr (Tx) save_chars_tx(a.copy(), *p, at_end ? was.size : 0u, (std::max)(std::size_t(was.size), n) + 1u);
-        bool ok = true;
-        if (fits(*p, n) || a.room(at_end ? append_bytes(*p, n) : n + 8u)) {
-            if (at_end) p->append(value);
-            else p->assign(value);
-        } else {
-            const Done done = at_end ? append_slow(a, path, value) : assign_slow(a, path, value);
-            a.version = done.version;
-            ok = done.ok;
+        if constexpr (Tx) {
+            const std::size_t n = at_end ? std::size_t(was.size) + value.size() : value.size();
+            save_chars_tx(a.copy(), *p, at_end ? was.size : 0u, (std::max)(std::size_t(was.size), n) + 1u);
         }
+        const Done done = write_now(a, path, *p, value, at_end);
+        a.version = done.version;
         if constexpr (!Tx)
-            if (ok) touch_written(a, path, was, at_end ? was.size : 0u);
-        return {a.version, ok};
+            if (done.ok) touch_written(a, path, was, at_end ? was.size : 0u);
+        return done;
     }
     static XBUFFER_DETAIL_NOINLINE Done append_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
         char* const base0 = a.sync_write();

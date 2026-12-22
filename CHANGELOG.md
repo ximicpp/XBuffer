@@ -32,8 +32,9 @@ of this file and in the pull requests.
     push and pop 112 to 40 instructions, 2.2.0 56; ten of each through one held proxy 539 to 361, 2.2.0
     400). `emplace_back(text)` writes the string in place when there is room (30 characters: 522 to
     293, 2.2.0 477), and `insert_or_assign` finds a present key once and assigns a text in place
-    (string key and value: 1,930 to 794, 2.2.0 1,886). The `proxy.*` rows of the instruction gate
-    cover them. `test_proxy_first_write`.
+    (string key and value: 1,930 to 794, 2.2.0 1,886). `append` to a string that has the room: 67 to
+    37 instructions for 8 characters (2.2.0 38), 177 to 28 for one character added to a string of at
+    most 9 (2.2.0 143). The `proxy.*` rows of the instruction gate cover them. `test_proxy_first_write`.
   - `set_maximum_capacity(bytes)` (experimental) changes a buffer's limit. USER_GUIDE section 3.4.
   - **Changed: a default buffer with a limit of at most 256 KiB no longer has a fixed address.** It
     sits in the slot its content needs, as buffers with a larger limit do, and moves when a proxy

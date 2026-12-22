@@ -1,8 +1,9 @@
 // The first write of a new proxy (xbuffer_proxy.hpp). A proxy resolves its
 // container inline on its first push when its buffer needs nothing else; map
 // proxies return m[key] from the place their insertion found; pop_back(),
-// erase(i), clear() and emplace_back(text) have such a short way too. Every
-// write here is a proxy's first, in each state in which that way is wrong:
+// erase(i), clear(), emplace_back(text) and a string's append() have such a
+// short way too. Every write here is a proxy's first, in each state in which
+// that way is wrong:
 //   - plain: the short way itself, on a new object and on a filled one;
 //   - hooked: the buffer keeps a touch log, so the write is touched (a
 //     touched_only delta brings a replica to the source);
@@ -38,10 +39,11 @@ struct State {
     xo::XMap<xo::XString, std::int32_t> names;
     xo::XHashMap<std::int32_t, std::int32_t> hashed;
     xo::XMap<std::int32_t, xo::XString> texts;
+    xo::XString title;
     std::int32_t last{};
 };
 } // namespace first_write
-XBUFFER_RECORD(first_write::State, n, lines, ints, names, hashed, texts, last)
+XBUFFER_RECORD(first_write::State, n, lines, ints, names, hashed, texts, title, last)
 XBUFFER_REGISTER_SCHEMA_NAME(first_write::State, "test.first_write.State")
 
 namespace {
@@ -58,6 +60,7 @@ const char* g_where = "";
     } while (0)
 
 std::string word(int i) { return "a word past the inline length, " + std::to_string(i); }
+std::string title(int entries) { return entries == 0 ? "" : entries < 3 ? "title" : word(entries); }
 
 Buffer make(int entries) {
     // At most 256 KiB: a slot by content, so growing moves the payload.
@@ -73,6 +76,7 @@ Buffer make(int entries) {
             s.hashed[i * 2] = i;
             s.texts[i * 2] = word(i);
         }
+        s.title = title(entries);
     }));
     return b;
 }
@@ -101,6 +105,18 @@ struct Text {
     static bool write(auto& p, int i) { return p.emplace_back(of(i)).valid(); }
     static bool done(const State& s, int i, std::uint32_t before) { return s.lines.size() == before + 1 && s.lines.back() == of(i); }
     static std::uint32_t size(const State& s) { return s.lines.size(); }
+};
+// title().append(text), or assign(text).
+template <bool append>
+struct Title {
+    static auto proxy(auto root) { return root.title(); }
+    static bool write(auto& p, int i) { return append ? p.append(Text::of(i)) : p.assign(Text::of(i)); }
+    static bool done(const State& s, int i, std::uint32_t before) {
+        if (!append) return s.title == Text::of(i);
+        return s.title.size() >= before && s.title.view().substr(before) == Text::of(i) &&
+               s.title.view().substr(0, before) == title(before == 0 ? 0 : before == 5 ? 1 : 40);
+    }
+    static std::uint32_t size(const State& s) { return s.title.size(); }
 };
 // texts.insert_or_assign(i, text): i is there when even and below twice the entries.
 struct AssignText {
@@ -267,7 +283,7 @@ void run(const char* name) {
         for (const int i : {0, 1, 24, 78, 200}) states<W>(entries, i);
 }
 
-// Random texts added, replaced and removed: the content equals std's. A write
+// Random texts added, appended to, replaced and removed: the content equals std's. A write
 // that fails (at the maximum) changes nothing.
 void random_texts(unsigned seed) {
     std::mt19937 rng(seed);
@@ -281,7 +297,7 @@ void random_texts(unsigned seed) {
         auto fresh = b.root().lines();
         auto& p = pick(2) ? held : fresh;
         const std::uint32_t at = pick(lines.size());
-        switch (const std::uint32_t op = pick(12)) {
+        switch (const std::uint32_t op = pick(16)) {
             case 0: case 1: if (p.emplace_back(t).valid()) lines.push_back(t); break;
             case 2: if (p.push_back(std::string_view(t))) lines.push_back(t); break;
             case 3: if (p.emplace_back(t.c_str()).valid()) lines.push_back(t); break;
@@ -299,7 +315,15 @@ void random_texts(unsigned seed) {
                 if (b.ok()) texts[key] = t;
                 break;
             }
-            case 9: if (p.erase(at)) lines.erase(lines.begin() + at); break;
+            case 9: case 11: case 12: case 13: {   // append, a few characters or its own
+                if (lines.empty()) break;
+                if (op != 9) t.resize(pick(7));
+                const std::string_view own = b.plain_root().lines[at].view().substr(0, lines[at].size() / 2);
+                if (op == 11) t = std::string(own);
+                if (p[at].append(op == 11 ? own : std::string_view(t))) lines[at] += t;
+                break;
+            }
+            case 14: if (p.erase(at)) lines.erase(lines.begin() + at); break;
             case 10: p.pop_back(); if (!lines.empty()) lines.pop_back(); break;
             default: if (pick(20) == 0) p.clear(), lines.clear(); break;
         }
@@ -321,6 +345,8 @@ int main() {
     run<Index<Names, Word>>("map[string]");
     run<Index<Hashed, Int>>("hash map[int]");
     run<Text>("vector.emplace_back(text)");
+    run<Title<true>>("string.append");
+    run<Title<false>>("string.assign");
     run<AssignText>("map.insert_or_assign(text)");
     run<Remove<Op::pop, Numbers>>("numbers.pop_back");
     run<Remove<Op::erase, Numbers>>("numbers.erase");

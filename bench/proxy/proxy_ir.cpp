@@ -6,6 +6,8 @@
 //   fresh.push_pop  b.root().n().push_back(i), then pop_back()
 //   held.push_pop   the same on one proxy, held for the 50 rounds
 //   text.push_pop   b.root().lines().emplace_back(30 characters), then pop_back()
+//   text.append     8 characters appended to one string through one proxy,
+//                   which clear() empties before the 50 rounds
 //   map.assign      b.root().names().insert_or_assign(a present key, 5 characters)
 //
 //   proxy_ir --list            the rows
@@ -35,9 +37,10 @@ struct State {
     XVector<std::int64_t> n;
     XVector<XString> lines;
     XMap<std::int32_t, XString> names;
+    XString title;
 };
 } // namespace proxy_model
-XBUFFER_RECORD(proxy_model::State, n, lines, names)
+XBUFFER_RECORD(proxy_model::State, n, lines, names, title)
 XBUFFER_REGISTER_SCHEMA_NAME(proxy_model::State, "bench.proxy.State")
 
 namespace {
@@ -50,6 +53,7 @@ Buffer make_state() {
         s.n.reserve(2 * kEntries);
         for (std::int32_t i = 0; i < kEntries; ++i) s.n.push_back(i);
         s.lines.reserve(8);
+        s.title = std::string(8 * kRounds, 'z');
         for (std::int32_t i = 0; i < kRounds; ++i) s.names.try_emplace(i, "name");
     });
     return b;
@@ -75,6 +79,12 @@ Buffer make_state() {
         b.root().lines().pop_back();
     }
 }
+[[gnu::noinline]] void text_append(Buffer& b) {
+    static const std::string text(8, 'z');
+    auto title = b.root().title();
+    title.clear();
+    for (std::int32_t i = 0; i < kRounds; ++i) title.append(text);
+}
 [[gnu::noinline]] void map_assign(Buffer& b) {
     static const std::string text(5, 'y');
     for (std::int32_t i = 0; i < kRounds; ++i) b.root().names().insert_or_assign(i, text);
@@ -87,6 +97,7 @@ struct Row {
 constexpr Row kRows[] = {{"fresh.push_pop", fresh_push_pop},
                          {"held.push_pop", held_push_pop},
                          {"text.push_pop", text_push_pop},
+                         {"text.append", text_append},
                          {"map.assign", map_assign}};
 
 // Every row leaves the vectors as they were, the last push below its end, and
@@ -104,7 +115,7 @@ int check() {
                 if (s.n[std::uint32_t(i)] != i) return false;
             for (const auto& [key, name] : s.names)
                 if (name.view() != (r.run == map_assign ? "yyyyy" : "name")) return false;
-            return s.lines.empty() && s.names.size() == std::uint32_t(kRounds);
+            return s.lines.empty() && s.title.view() == std::string(8 * kRounds, 'z') && s.names.size() == std::uint32_t(kRounds);
         });
         if (!ok) {
             std::fprintf(stderr, "proxy_ir: %s leaves the wrong content\n", r.name);
