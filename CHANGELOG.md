@@ -5,6 +5,12 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Fix: `reset()` threw `XBadAlloc` ("arena allocation failed"; without exceptions: the fatal handler)
+  on a buffer whose last reload, or key delta, had failed, unless its growth policy was Automatic or
+  Relocating. A failed receive leaves the 40-byte image header as the logical length, and `reset()` did
+  not make room for the root in the storage it kept. It now does, as a proxy's write would, for every
+  growth policy. Reloading such a buffer always worked. 2.0.0 to 2.1.1 have the defect too.
+  `test_reset_after_failed_reload`.
 - Fix: two threads making the first proxy (`root()`, `ref<T>()`) of one buffer at the same time
   could each create a control block; one proxy then stayed valid after the buffer was destroyed and
   read and wrote released memory (238 of 300 rounds in a probe). The block is now published with a

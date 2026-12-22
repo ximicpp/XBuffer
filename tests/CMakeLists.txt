@@ -273,6 +273,7 @@ set(REFLECTION_TESTS
     test_root_spare
     test_wire_populate
     test_reload_reset
+    test_reset_after_failed_reload
     test_reset_used_range
     test_clone
     test_relayout
@@ -655,6 +656,7 @@ set(NO_EXCEPTIONS_TESTS
     test_pin_quarantine
     test_retire_discard
     test_free_directory_room
+    test_reset_after_failed_reload
     test_proxy_fuzz
     test_engine_macros
     test_xoptional
@@ -726,6 +728,7 @@ set(HARDENED_TESTS
     test_ordinary_records
     test_reset_used_range
     test_reload_reset
+    test_reset_after_failed_reload
     test_regrow_used_range
     test_slot_storage
     test_relayout

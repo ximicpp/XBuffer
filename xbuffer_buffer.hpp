@@ -1203,8 +1203,10 @@ namespace xbuffer {
 
         /// Empties this buffer and constructs a fresh root of T, reusing
         /// the mapping and owner registration, like `*this =
-        /// create<T>(get_size(), this buffer's MaximumCapacity)`.
-        /// Invalidates references like reload_verified.
+        /// create<T>(get_size(), this buffer's MaximumCapacity)`. A size
+        /// below T's root (a failed reload leaves the 40-byte header) grows
+        /// to hold it, whatever the growth policy. Invalidates references
+        /// like reload_verified.
         template <typename T>
         XBUFFER_DETAIL_INLINE T& reset() {
             // The same root type again (each message of a stream): the root
@@ -1238,8 +1240,14 @@ namespace xbuffer {
         }
         template<typename T>
         XBUFFER_DETAIL_NOINLINE T& reset_general() {
+            using S = detail::root_storage_t<std::remove_cv_t<T>>;
             reset_arena(this->get_size());
             if (!this->arena()) XBUFFER_THROW(XException(XErrc::invalid_state, "reset<T>(): buffer has no arena"));
+            // After a failed reload only the header is left: room for the
+            // root first, as a proxy's write makes it (an Explicit buffer
+            // grows too). No room: make_inline reports it.
+            if constexpr (sizeof(S) <= MAX_PAYLOAD)
+                (void)this->make_room(arena_header::block_size(static_cast<std::uint32_t>(sizeof(S))));
             return *this->template make_inline<T>();
         }
 
