@@ -1,4 +1,4 @@
-# XBuffer User Guide (2.2.0, wire format 3.0)
+# XBuffer User Guide (2.3.0, wire format 3.0)
 
 This guide is for users of the library. It explains how to define types, build,
 modify, save and load them, and the constraints you must follow.
@@ -1568,7 +1568,7 @@ version of the headers a translation unit sees, for code that has to work with m
 | --- | --- |
 | `XBUFFER_VERSION_MAJOR`, `XBUFFER_VERSION_MINOR`, `XBUFFER_VERSION_PATCH` | Integers, usable in `#if` |
 | `XBUFFER_VERSION_PRERELEASE` | String literal: the prerelease (for example `"rc.1"`), `""` for a stable release |
-| `XBUFFER_VERSION_STRING` | String literal: the content of the `XBUFFER_VERSION` file (for example `"2.2.0-rc.1"`) |
+| `XBUFFER_VERSION_STRING` | String literal: the content of the `XBUFFER_VERSION` file (for example `"2.3.0-rc.1"`) |
 | `XBUFFER_VERSION_AT_LEAST(major, minor, patch)` | `1` when the headers are at least that version; compares major, minor and patch only, so a prerelease of X.Y.Z answers like X.Y.Z |
 
 ```cpp
