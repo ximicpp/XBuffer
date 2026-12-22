@@ -38437,7 +38437,7 @@ namespace xbuffer {
         const_iterator end() const noexcept { return entries_.data() + size(); }
 
         iterator find(key_arg key) noexcept {
-            return begin() + (std::min)(locate(key).position, size());   // none: end()
+            return begin() + static_cast<std::ptrdiff_t>((std::min)(locate(key).position, size()));   // none: end()
         }
         const_iterator find(key_arg key) const noexcept { return const_cast<XHashMap*>(this)->find(key); }
         bool contains(key_arg key) const noexcept { return locate(key).position != none; }
@@ -38459,14 +38459,14 @@ namespace xbuffer {
         template <class... Args>
         std::pair<iterator, bool> try_emplace(key_arg key, Args&&... args) {
             const Spot s = locate(key);
-            if (s.position != none) return {begin() + s.position, false};
+            if (s.position != none) return {begin() + static_cast<std::ptrdiff_t>(s.position), false};
             return append(s, key, std::forward<Args>(args)...);
         }
         template <class Value>
         std::pair<iterator, bool> insert_or_assign(key_arg key, Value&& value) {
             const Spot s = locate(key);
             if (s.position == none) return append(s, key, std::forward<Value>(value));
-            const iterator at = begin() + s.position;
+            const iterator at = begin() + static_cast<std::ptrdiff_t>(s.position);
             if constexpr (std::is_nothrow_assignable_v<V&, Value&&>) {
                 at->second = std::forward<Value>(value);
             } else {
@@ -38495,7 +38495,7 @@ namespace xbuffer {
         iterator erase(const_iterator pos) {
             const auto at = static_cast<std::uint32_t>(pos - const_iterator(begin()));
             if (at < size()) remove({at, slot_of(at)});
-            return begin() + at;
+            return begin() + static_cast<std::ptrdiff_t>(at);
         }
         void clear() noexcept {
             touched([&](XBufferCore& core) { touch_block(core, entries_); touch_block(core, index_); });
@@ -38705,7 +38705,7 @@ namespace xbuffer {
                 Touch::touch_owned_value(core, entries_.data()[n]);
                 if (s.slot != no_slot) Touch::touch_owned(core, index_.data() + s.slot, sizeof(std::uint32_t));
             });
-            return {begin() + n, true};
+            return {begin() + static_cast<std::ptrdiff_t>(n), true};
         }
         void remove(Spot s) {
             value_type* const e = entries_.data();
@@ -38717,7 +38717,7 @@ namespace xbuffer {
                 std::destroy_at(e + s.position);
                 fixed_detail::relocate_construct(e + s.position, e[last]);
             }
-            entries_.erase(begin() + last);
+            entries_.erase(begin() + static_cast<std::ptrdiff_t>(last));
             touched([&](XBufferCore& core) {
                 const std::uint32_t* const t = index_.data();
                 Touch::touch_owned(core, e + s.position, sizeof *e);

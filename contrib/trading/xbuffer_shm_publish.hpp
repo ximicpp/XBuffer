@@ -494,7 +494,7 @@ namespace xbuffer {
                 const std::uint64_t latest = h.latest.load(std::memory_order_acquire);
                 if (latest == 0 || latest > h.slots)
                     return XError{XErrc::no_root, "XShmReader::read: nothing published yet"};
-                Slot& slot = map_.slot(latest - 1u);
+                Slot& slot = map_.slot(std::size_t(latest - 1u));
                 const std::uint64_t g = slot.generation.load(std::memory_order_acquire);
                 if (g == 0 || (g & 1u) != 0) continue;
                 me.lease.store(g, std::memory_order_seq_cst);
@@ -504,7 +504,7 @@ namespace xbuffer {
                 }
                 const std::uint64_t bytes = slot.bytes.load(std::memory_order_relaxed);
                 auto view = rx_.template view<T, XCheck::admit>(
-                    std::span<const std::byte>(map_.wire(latest - 1u), std::size_t(bytes < h.slot_capacity ? bytes : h.slot_capacity)));
+                    std::span<const std::byte>(map_.wire(std::size_t(latest - 1u)), std::size_t(bytes < h.slot_capacity ? bytes : h.slot_capacity)));
                 if (!view) {
                     me.lease.store(0, std::memory_order_release);
                     return std::move(view).error();
@@ -528,7 +528,7 @@ namespace xbuffer {
                 const std::uint64_t latest = h.latest.load(std::memory_order_acquire);
                 if (latest == 0 || latest > h.slots)
                     return XError{XErrc::no_root, "XShmReader::copy_into: nothing published yet"};
-                Slot& slot = map_.slot(latest - 1u);
+                Slot& slot = map_.slot(std::size_t(latest - 1u));
                 const std::uint64_t g = slot.generation.load(std::memory_order_acquire);
                 if (g == 0 || (g & 1u) != 0) continue;
                 const std::uint64_t bytes = slot.bytes.load(std::memory_order_relaxed);
@@ -536,7 +536,7 @@ namespace xbuffer {
                 {
                     [[maybe_unused]] IgnoreReads ignore;
                     status = rx_.template reload<XCheck::admit>(
-                        dst, std::span<const std::byte>(map_.wire(latest - 1u),
+                        dst, std::span<const std::byte>(map_.wire(std::size_t(latest - 1u)),
                                                         std::size_t(bytes < h.slot_capacity ? bytes : h.slot_capacity)));
                 }
                 fence(std::memory_order_acquire);
