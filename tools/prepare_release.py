@@ -577,6 +577,8 @@ def install_required(component, with_deps=True):
     if component == "full":
         base.update("include/" + h for h in FULL_OWN_HEADERS)
         base.add("share/XBuffer/xbuffer-third-party-manifest.txt")
+        base.update("share/XBuffer/debugger/" + name for name in (
+            "README.md", "xbuffer.natvis", "xbuffer_gdb.py", "xbuffer_lldb.py"))
         if with_deps:
             base.update("share/XBuffer/licenses/" + name.removeprefix("external/") for name in DEPENDENCY_LICENSES)
     return base

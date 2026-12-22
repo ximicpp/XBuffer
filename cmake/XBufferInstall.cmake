@@ -39,6 +39,7 @@ if(NOT XBUFFER_STORAGE_ONLY)
     if(TYPELAYOUT_INCLUDE_DIRS)
         install(FILES "${PROJECT_SOURCE_DIR}/external/typelayout/LICENSE" "${PROJECT_SOURCE_DIR}/external/typelayout/LICENSE_1_0.txt" DESTINATION "${XBUFFER_LICENSE_DIR}/typelayout")
     endif()
+    install(DIRECTORY "${PROJECT_SOURCE_DIR}/contrib/debugger" DESTINATION "${XBUFFER_RELEASE_DIR}" PATTERN "__pycache__" EXCLUDE)
     install(FILES "${PROJECT_BINARY_DIR}/xbuffer-third-party-manifest.txt" DESTINATION "${CMAKE_INSTALL_DATADIR}/XBuffer")
 endif()
 configure_package_config_file("${PROJECT_SOURCE_DIR}/cmake/XBufferConfig.cmake.in"

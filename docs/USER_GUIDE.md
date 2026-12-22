@@ -1346,6 +1346,20 @@ required.
   kept, but capacity and allocator accounting are not necessarily rolled back. Multi-step business
   operations are not transactions, except inside `transact()` (section 3.7, experimental).
 
+### 6.3 Values in a debugger
+
+A container is an offset, a size and a capacity, and a debugger shows just that unless it is told more.
+[contrib/debugger](../contrib/debugger/README.md) (installed as `share/XBuffer/debugger`) has the
+scripts that make it show the text of an `XString`, the elements of a container, the value of an
+`XOptional` or `XVariant`, and the root of an `XBuffer<T>` with its error:
+
+- gdb: `source <path>/xbuffer_gdb.py`, or the same line in `~/.gdbinit`;
+- lldb and Xcode: `command script import <path>/xbuffer_lldb.py`, or the same line in `~/.lldbinit`;
+- Visual Studio: add `xbuffer.natvis` to the project; WinDbg and cdb: `.nvload <path>\xbuffer.natvis`.
+
+They read memory and run nothing in the program, so they work on a core dump. A damaged size or
+offset is shown as `corrupt` and not followed.
+
 ## 7. Schema changes
 
 The wire header carries the schema identity, and a reader rejects a wire whose identity differs from

@@ -106,6 +106,8 @@ def audit_install(prefix: Path, source: Path, suite: str, forbidden: list[Path])
     if suite == "full":
         for own_header in FULL_OWN_HEADERS:
             expected["include/" + own_header] = digest(source / own_header)
+        for path, checksum in manifest(source / "contrib/debugger").items():
+            expected["share/XBuffer/debugger/" + path] = checksum
         for tree in DEPENDENCY_ROOTS:
             for path, checksum in manifest(source / tree).items():
                 key = "include/xbuffer-deps/" + path

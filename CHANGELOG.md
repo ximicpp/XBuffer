@@ -101,6 +101,10 @@ of this file and in the pull requests.
     false.
   - Windows: aligned reservations use `VirtualAlloc2` where the system has it, so threads that create
     buffers at the same time no longer race for the hole a probe found.
+  - Debuggers show XBuffer values: `contrib/debugger` has scripts for gdb and lldb and a natvis file
+    for Visual Studio and WinDbg, installed as `share/XBuffer/debugger`. No header changes. The
+    `debugger_gdb`, `debugger_lldb` and `debugger_cdb` tests compare what each one prints. USER_GUIDE
+    section 6.3.
   - `single_include/xbuffer_single.hpp` carries the branch's changes (it was still `main`'s).
 - New: receive in place. `XReceiver::prepare(dst, bytes)` gives `bytes` bytes of the destination's own
   storage to write a wire into (a socket read, a ring, an async read), and `commit(dst, bytes)` checks
