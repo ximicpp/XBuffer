@@ -326,6 +326,32 @@ def main():
     rc, out = run_case(t_head)
     expect("head family_ir check failure fails", rc == 1 and any("family_ir" in x for x in out["failures"]))
 
+    # Borrowed-send rows: at most 6 instructions per call above the hand-written row, and no call.
+    own = ["main", "borrow_rows::wire(xbuffer::XBuffer<unit_model::Unit>&)"]
+
+    def borrow_tree(wire, functions=own, **rows):
+        t = tree()
+        t["borrow"] = dict({"small.hand": 800, "small.wire": wire, "small.scratch": 980, "large.wire": 1900}, **rows)
+        t["borrow_status"] = "ok"
+        t.setdefault("functions", {})["borrow.small.wire"] = {"self": {f: 1 for f in functions}, "edges": []}
+        return t
+
+    rc, out = run_case(borrow_tree(920))
+    expect("borrow rows new in head, 6 per call above the hand-written row: pass",
+           rc == 0 and row(out, "borrow.small.wire")["verdict"] == "new"
+           and any("borrow.small.wire 46.0 Ir per call" in x for x in out.get("notes", [])))
+    rc, out = run_case(borrow_tree(921))
+    expect("borrow_wire() above the margin fails", rc == 1 and any("borrow.small.wire" in x for x in out["failures"]))
+    called = "bool xbuffer::detail::VerifiedPathsAccess::image_is_wire<unit_model::Unit>(xbuffer::XBufferCore&, xbuffer::XWireEmission)"
+    rc, out = run_case(borrow_tree(900, own + [called]))
+    expect("a call in borrow_wire()'s small case fails", rc == 1 and any("image_is_wire" in x for x in out["failures"]))
+    t_head = borrow_tree(900); del t_head["borrow"]["small.hand"]
+    rc, out = run_case(t_head)
+    expect("borrow.small.wire without its hand-written row fails", rc == 1 and any("small.hand" in x for x in out["failures"]))
+    rc, out = run_case(borrow_tree(900, **{"large.wire": 2100}), base_tree=borrow_tree(900))
+    expect("a borrow row +10% fails as a phase", rc == 1 and row(out, "borrow.large.wire")["class"] == "phase"
+           and row(out, "borrow.large.wire")["verdict"] == "fail")
+
     # --cache-sim: misses per phase, head/base; warnings only, never a failure, the Ir verdict and rc unchanged.
     ev = pg.cache_events("version: 1\nevents: Ir Dr Dw I1mr D1mr D1mw ILmr DLmr DLmw\n", "100 40 20 3 7 5 2 1 4")
     expect("cache_events maps the collected counts to the event names",
@@ -400,15 +426,17 @@ def main():
     # build: a head without one of the benchmark sources stops before compiling anything.
     with tempfile.TemporaryDirectory() as d:
         w = Path(d)
-        (w / "bench" / "evolution").mkdir(parents=True)
         (w / "bench" / "reloc").mkdir(parents=True)
         (w / "bench" / "reloc" / "reloc_bench.cpp").write_text("")
         pg.dump_json(w / "plan.json", {"roles": {"anchor": A, "base": B, "head": H}, "trees": {}, "bench_root": str(w)})
-        try:
-            pg.cmd_build(argparse.Namespace(work=str(w), compiler="gcc16", cxx=None))
-            expect("build refuses a head without bench/evolution/family_ir.cpp", False)
-        except SystemExit as e:
-            expect("build refuses a head without bench/evolution/family_ir.cpp", "family_ir.cpp" in str(e))
+        for source, _ in pg.ROW_PROGRAMS.values():
+            try:
+                pg.cmd_build(argparse.Namespace(work=str(w), compiler="gcc16", cxx=None))
+                expect(f"build refuses a head without {source}", False)
+            except SystemExit as e:
+                expect(f"build refuses a head without {source}", source in str(e))
+            (w / source).parent.mkdir(parents=True, exist_ok=True)
+            (w / source).write_text("")
 
     print(f"{len(failures)} failures")
     return 1 if failures else 0

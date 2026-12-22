@@ -68,6 +68,7 @@ namespace xbuffer {
             template<class T> static bool save_root_spare_into(XBufferCore&, std::string&);
             template<class T> static vstatus save_root_spare_into_v(XBufferCore&, std::string&, bool&);
             template<class T> static bool auto_compact(XBufferCore&);
+            template<class T> static bool image_is_wire(XBufferCore&, XWireEmission) noexcept;
             template<class T> static void rebuild_free_table(T&, XBufferCore&);
             template<class T> static vstatus rebuild_free_table_v(T&, XBufferCore&);
             template<class T> static bool try_save_compact_into(XBufferCore&, std::string&, std::uint32_t);
@@ -101,7 +102,8 @@ namespace xbuffer {
         XByteView(const S& text) noexcept : bytes_(bytes_of(text)) {}
 
         template <typename R>
-            requires std::is_convertible_v<const R&, std::span<const std::byte>>
+            requires (std::is_convertible_v<const R&, std::span<const std::byte>> &&
+                      !std::is_convertible_v<const R&, std::string_view>)
         XByteView(const R& bytes) noexcept : bytes_(bytes) {}
 
         operator std::span<const std::byte>() const noexcept { return bytes_; }
@@ -112,6 +114,43 @@ namespace xbuffer {
         }
 
         std::span<const std::byte> bytes_;
+    };
+
+    // A wire given by borrow_wire(): the buffer's own bytes, or the caller's
+    // string when they had to be saved there. A pointer and a length, usable as
+    // a std::string_view or a std::span<const std::byte>; it owns nothing.
+    // While an XBorrowedWire exists, neither the buffer it came from nor that
+    // string may change (USER_GUIDE 4.6 lists what is allowed), and what was
+    // taken from it (a pointer, a view) is valid only as long. A release build
+    // checks nothing; with XBUFFER_USE_CHECK a change stops the program. After
+    // a move only the target holds the wire.
+    class XBorrowedWire {
+    public:
+        XBorrowedWire() noexcept = default;
+
+        const char* data() const noexcept { return data_; }
+        std::size_t size() const noexcept { return size_; }
+        operator std::string_view() const noexcept { return {data_, size_}; }
+        operator std::span<const std::byte>() const noexcept {
+            return {reinterpret_cast<const std::byte*>(data_), size_};
+        }
+
+    private:
+        friend class XUntypedBuffer;
+        XBUFFER_DETAIL_INLINE XBorrowedWire([[maybe_unused]] const XBufferCore& owner, const char* data,
+                                            std::size_t size) noexcept
+            : data_(data), size_(size)
+#if XBUFFER_USE_CHECK
+            , hold_(owner.borrow_hold())
+#endif
+        {}
+
+        const char* data_ = nullptr;
+        std::size_t size_ = 0;
+#if XBUFFER_USE_CHECK
+        // The borrow, counted on the buffer (a copy counts too).
+        detail::BorrowHold hold_;
+#endif
     };
 
     class XUntypedBuffer : public XBufferCore {
@@ -374,6 +413,7 @@ namespace xbuffer {
             static_assert(std::is_void_v<R>,
                 "edit(f): f must return void (a value made inside may point into the payload; "
                 "use read(f) to compute a value)");
+            XBUFFER_DETAIL_CHANGE(*this, "edit()");
             // Fast entry: no growth asked, the root key is T's and nothing
             // has to happen first (edit_quiet: no block, no open scope, a
             // payload that stays put). The scope is bare.
@@ -388,6 +428,7 @@ namespace xbuffer {
 #if XBUFFER_NO_EXCEPTIONS
             PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
             record_error(detail::run_fail_soft([&] { f(*entry.root); }));
+            XBUFFER_DETAIL_SCOPE_END(*this, "an edit() scope");
             return scope.close();
 #else
             try {
@@ -395,6 +436,7 @@ namespace xbuffer {
             } catch (...) {
                 return edit_catch_and_close(entry.ctl);
             }
+            XBUFFER_DETAIL_SCOPE_END(*this, "an edit() scope");
             if (entry.ctl == nullptr) [[likely]] return this->pin_close_bare();
             return PinScope::close_counted(this, entry.ctl);
 #endif
@@ -403,6 +445,7 @@ namespace xbuffer {
     private:
 #if !XBUFFER_NO_EXCEPTIONS
         XBUFFER_DETAIL_COLD bool edit_catch_and_close(detail::XCtl* ctl) {
+            XBUFFER_DETAIL_SCOPE_END(*this, "an edit() scope");
             try {
                 throw;
             } catch (const XException& e) {
@@ -457,6 +500,7 @@ namespace xbuffer {
             static_assert(std::is_void_v<R>,
                 "build(f): f must return void (a value made inside may point into the payload; "
                 "use read(f) to compute a value)");
+            XBUFFER_DETAIL_CHANGE(*this, "build()");
             // Each message of a stream: the root key is T's and a bare scope
             // may open (no block, so no end of lineage either).
             ScopeEntry<T> entry;
@@ -469,6 +513,7 @@ namespace xbuffer {
             }
             PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
             record_error(detail::run_fail_soft([&] { f(*entry.root); }));
+            XBUFFER_DETAIL_SCOPE_END(*this, "a build() scope");
             if (scope.close()) [[likely]] return true;
             return build_again<T>(f);
         }
@@ -517,6 +562,7 @@ namespace xbuffer {
                 if (!entry.root) continue;
                 PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
                 record_error(detail::run_fail_soft([&] { f(*entry.root); }));
+                XBUFFER_DETAIL_SCOPE_END(*this, "a build() scope");
                 if (scope.close()) return true;
             }
             return false;
@@ -620,6 +666,61 @@ namespace xbuffer {
                 XBUFFER_VTRY(refuse_failed_emit_v(out));
                 return detail::VerifiedPathsAccess::save_into_v<T>(*this, out, options);
             });
+        }
+
+        // The buffer's own bytes, when they are the wire save_verified<T>(options)
+        // would write now; nullopt when that wire is not the image as it
+        // stands (it would be compacted or skip a free run, the free state is
+        // incomplete), without a root of T, with a recorded failure, on a
+        // big-endian host, and inside a pin scope of a quarantine build. Never
+        // allocates, moves, writes or reports. The common case reads the owner's
+        // first cache line, its control block pointer and the image header, all
+        // in line; the rest is image_is_wire.
+        template <typename T>
+        [[nodiscard]] XBUFFER_DETAIL_INLINE std::optional<XBorrowedWire> borrow_wire(XSaveOptions options = {}) noexcept {
+            static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
+                "borrow_wire<T>() requires an admitted fixed-schema wire type.");
+#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
+            static_assert(!has_implicit_padding_v<T>,
+                "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
+#endif
+            XBUFFER_DETAIL_THREAD_USE(*this, "borrow_wire()");
+            if constexpr (detail::host_big_endian) {
+                (void)options;
+                return std::nullopt;
+            } else {
+                if constexpr (detail::pin_quarantine)
+                    if (this->pinned()) return std::nullopt;
+                if (this->emit_failed() || !this->template root_is<T>()) [[unlikely]] return std::nullopt;
+                const auto* image = static_cast<const char*>(this->get_address());
+                const auto* arena = std::launder(reinterpret_cast<const arena_header*>(image));
+                const std::size_t used = arena->used_end;
+                if constexpr (detail::save_self_check)
+                    if (arena->magic != image_magic || used < root_at || used > this->get_size()) return std::nullopt;
+                if ((this->send_flags_clear() && arena->free_bytes < detail::wire_auto_compact_min_free &&
+                     used < detail::wire_spare_scan_min) ||
+                    detail::VerifiedPathsAccess::image_is_wire<T>(*this, options.emission)) [[likely]]
+                    return XBorrowedWire(*this, image, used);
+                return std::nullopt;
+            }
+        }
+
+        // The same bytes always, for a caller with a string to spare: borrowed
+        // when possible, else saved into `scratch` by save_verified_into (its
+        // results and errors).
+        template <typename T>
+        [[nodiscard]] XBorrowedWire borrow_wire(std::string& scratch, XSaveOptions options = {}) {
+            if (auto wire = borrow_wire<T>(options)) [[likely]] return std::move(*wire);
+            save_verified_into<T>(scratch, options);
+            return XBorrowedWire(*this, scratch.data(), scratch.size());
+        }
+
+        /// Non-throwing borrow_wire(scratch) (safe in -fno-exceptions builds).
+        template <typename T>
+        [[nodiscard]] XResult<XBorrowedWire> try_borrow_wire(std::string& scratch, XSaveOptions options = {}) {
+            if (auto wire = borrow_wire<T>(options)) [[likely]] return XResult<XBorrowedWire>(std::move(*wire));
+            if (XStatus saved = try_save_verified_into<T>(scratch, options); !saved) [[unlikely]] return saved.error();
+            return XResult<XBorrowedWire>(XBorrowedWire(*this, scratch.data(), scratch.size()));
         }
 
         // Compacted wire by direct traversal: preorder blocks, strings of at
@@ -997,6 +1098,7 @@ namespace xbuffer {
         template <typename T, typename... Fresh>
         XBUFFER_DETAIL_INLINE detail::vstatus reload_into(std::span<const std::byte> data,
                                                           XMemoryResource* upstream, const Fresh&... fresh) {
+            XBUFFER_DETAIL_CHANGE(*this, "a reload");
             constexpr const char* who = "reload_verified<T>()";
             const std::size_t size = data.size_bytes();
             if (admit_image<T>(data) && size <= small_reload_max && detail::small_reload_fast_path &&
@@ -1207,6 +1309,7 @@ namespace xbuffer {
         /// Invalidates references like reload_verified.
         template <typename T>
         XBUFFER_DETAIL_INLINE T& reset() {
+            XBUFFER_DETAIL_CHANGE(*this, "reset()");
             // The same root type again (each message of a stream): the root
             // key and the fingerprint already are what make<T>() would write.
             if (this->template root_is<T>()) [[likely]] return reset_same_root<T, true>();
@@ -1320,6 +1423,7 @@ namespace xbuffer {
         template <typename T>
         [[nodiscard]] XBUFFER_DETAIL_NOINLINE XStatus relayout() {
             using U = std::remove_cv_t<T>;
+            XBUFFER_DETAIL_CHANGE(*this, "relayout()");
             if (!this->ok()) [[unlikely]]
                 return XError{this->error(), "relayout<T>(): the buffer has a recorded failure (see clear_error())"};
             if (this->pinned())
@@ -1511,6 +1615,7 @@ namespace xbuffer {
         // 40, inline in the caller. Everything else takes the general path.
         template <typename T>
         XBUFFER_DETAIL_INLINE detail::vstatus reload_admit_v(std::span<const std::byte> data, const MaximumCapacity& fresh) {
+            XBUFFER_DETAIL_CHANGE(*this, "a reload");
             const std::size_t size = data.size_bytes();
             if (admit_image<T>(data) && this->can_reload_image_in_place(size)) [[likely]] {
                 if (!this->reload_image_in_place(reinterpret_cast<const char*>(data.data()), size)) [[unlikely]]
@@ -1783,6 +1888,21 @@ namespace xbuffer {
         }
         XStatus try_save_verified_into(std::string& out, XSaveOptions options = {}) {
             return XUntypedBuffer::try_save_verified_into<T>(out, options);
+        }
+        /// The wire without the copy: the bytes save_verified(options) would write now, in the buffer's own
+        /// memory (USER_GUIDE 4.6). While the XBorrowedWire exists the buffer must not change: read(), the
+        /// saves, clone() and queries are allowed, edit(), writes, a move or the destruction are not.
+        /// With `scratch` (reused by the caller) always a wire: borrowed when possible, else saved there as
+        /// save_verified_into does, with its errors.
+        [[nodiscard]] XBorrowedWire borrow_wire(std::string& scratch, XSaveOptions options = {}) {
+            return XUntypedBuffer::borrow_wire<T>(scratch, options);
+        }
+        [[nodiscard]] XResult<XBorrowedWire> try_borrow_wire(std::string& scratch, XSaveOptions options = {}) {
+            return XUntypedBuffer::try_borrow_wire<T>(scratch, options);
+        }
+        /// Without one: nullopt when the bytes cannot be borrowed (a normal result: any state may give it).
+        [[nodiscard]] XBUFFER_DETAIL_INLINE std::optional<XBorrowedWire> borrow_wire(XSaveOptions options = {}) noexcept {
+            return XUntypedBuffer::borrow_wire<T>(options);
         }
         std::string save_compact(XCompactOptions options = {}) { return XUntypedBuffer::save_compact<T>(options); }
         void save_compact_into(std::string& out, XCompactOptions options = {}) { XUntypedBuffer::save_compact_into<T>(out, options); }

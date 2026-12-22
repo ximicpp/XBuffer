@@ -5,9 +5,10 @@ Builds three copies of the benchmarks in one job -- anchor (bench/perf/ANCHOR),
 base and head -- all from the head's benchmark sources, counts the instructions
 of every timed phase of the SLG benchmark (S scale), the formal acceptance
 harness (M fixture), every case of the relocation tax benchmark, the two
-demo-set hole table items (SLGD_*) and the add-only type evolution rows
-(bench/evolution/family_ir.cpp, family.*) under callgrind, and judges head/base and head/anchor against the thresholds in
-docs/PERF_GATE.md.
+demo-set hole table items (SLGD_*), the add-only type evolution rows
+(bench/evolution/family_ir.cpp, family.*) and the borrowed-send rows
+(bench/send/borrow_ir.cpp, borrow.*) under callgrind, and judges head/base and
+head/anchor against the thresholds in docs/PERF_GATE.md.
 
 Instruction counts only block regressions. They are never evidence that code
 got faster; timing conclusions come from the Mac formal batch (L2).
@@ -45,7 +46,12 @@ from pathlib import Path
 SLG_DIR = "bench/slg"
 FORMAL_DIR = "bench/formal"
 RELOC_DIR = "bench/reloc"
-FAMILY_SRC = "bench/evolution/family_ir.cpp"
+# Programs that name, check and count their own rows (--list, --check, --row NAME N): kind -> (source, the
+# macro that turns callgrind collection on). The binary is <kind>_ir, the metrics are <kind>.<row>.
+ROW_PROGRAMS = {
+    "family": ("bench/evolution/family_ir.cpp", "FAMILY_IR_COUNT"),
+    "borrow": ("bench/send/borrow_ir.cpp", "BORROW_IR_COUNT"),
+}
 ANCHOR_FILE = "bench/perf/ANCHOR"
 LEDGER_FILE = "bench/perf/ledger.json"
 ROLES = ("anchor", "base", "head")
@@ -68,8 +74,14 @@ FORMAL_PHASES = ("load", "query_before", "mutate", "emit_after", "retire", "relo
 RELOC_ROUNDS, RELOC_WARMUP, RELOC_SKIP_ROUNDS = "5", "1", "2"   # collect rounds 2-4 of each case
 # Add-only type evolution (docs/SCHEMA_EVOLUTION.md section 4): every family.<op>.in_family row must
 # equal its family.<op>.same row in the head (a send, receive or delta between two versions of one
-# family is the same work as between two programs of one version). FAMILY_CALLS measured calls per row.
-FAMILY_CALLS = "20"
+# family is the same work as between two programs of one version). ROW_CALLS measured calls per row of
+# every row program.
+ROW_CALLS = "20"
+# Borrowed send (docs/USER_GUIDE.md section 4.6): in the head, borrow_wire() of a small image
+# (BORROW_WIRE) costs at most BORROW_MARGIN instructions per call more than the same decision written by
+# hand (BORROW_HAND), and calls nothing: every function in its profile is the benchmark's own.
+BORROW_WIRE, BORROW_HAND, BORROW_MARGIN = "borrow.small.wire", "borrow.small.hand", 6
+BORROW_OWN_FN = re.compile(r"^main$|\brun_row<|\bborrow_rows::")
 
 # Thresholds (docs/PERF_GATE.md, design H3 section 5.3).
 TOTAL_WARN, TOTAL_FAIL = 1.003, 1.010          # head/base, scenario totals and formal judged phases
@@ -256,14 +268,16 @@ def reloc_build_cmd(prof, lib: Path, reloc: Path, outdir: Path, extra):
         "-DRELOC_IR_COUNT=1", f"{reloc}/reloc_bench.cpp", "-o", str(outdir / "reloc_bench")] + prof["link"]
 
 
-def family_build_cmd(prof, lib: Path, bench: Path, outdir: Path, extra):
-    """Compile command of family_ir (FAMILY_SRC of `bench`) against library tree `lib`, or None when there is none."""
-    src = bench / FAMILY_SRC
+def row_build_cmd(kind, prof, lib: Path, bench: Path, outdir: Path, extra):
+    """Compile command of the row program <kind>_ir (its source in `bench`) against library tree `lib`, or
+    None when there is none."""
+    rel, count_macro = ROW_PROGRAMS[kind]
+    src = bench / rel
     if not src.is_file():
         return None
     return shlex.split(prof["cxx"]) + prof["std"] + ["-O3", "-DNDEBUG", f"-I{lib}", "-isystem",
                                                      f"{lib}/external/typelayout/include"] + extra + [
-        f"-I{bench}/{SLG_DIR}/include", "-DFAMILY_IR_COUNT=1", str(src), "-o", str(outdir / "family_ir")] + prof["link"]
+        f"-I{bench}/{SLG_DIR}/include", f"-D{count_macro}=1", str(src), "-o", str(outdir / f"{kind}_ir")] + prof["link"]
 
 
 def compile_log(cmd, r):
@@ -275,7 +289,7 @@ def cmd_build(a):
     plan = load_json(work / "plan.json")
     # Base and anchor build with the head's benchmarks when they can, so a benchmark source
     # missing from the head drops its rows on both sides and no row reports it.
-    for rel in (FAMILY_SRC, f"{plan.get('reloc_dir', RELOC_DIR)}/reloc_bench.cpp"):
+    for rel in (*(src for src, _ in ROW_PROGRAMS.values()), f"{plan.get('reloc_dir', RELOC_DIR)}/reloc_bench.cpp"):
         if not (Path(plan["bench_root"]) / rel).is_file():
             raise SystemExit(f"the head has no {rel}: the gate would lose its rows without a failure")
     prof = compiler_profile(a.compiler, a.cxx)
@@ -321,11 +335,12 @@ def cmd_build(a):
         reloc_cmd = reloc_build_cmd(tprof, tree, head_bench / reloc_dir, outdir, extra_flags)
         if reloc_cmd:
             cmds["reloc_bench"] = reloc_cmd
-        family_cmd = family_build_cmd(tprof, tree, head_bench, outdir, extra_flags)
-        if family_cmd:
-            cmds["family_ir"] = family_cmd
+        for kind in ROW_PROGRAMS:
+            row_cmd = row_build_cmd(kind, tprof, tree, head_bench, outdir, extra_flags)
+            if row_cmd:
+                cmds[f"{kind}_ir"] = row_cmd
         setup[sha] = (tprof, extra_flags, tree, outdir, cmds, {})
-    for name in ("slg_bench", "sc_xbuffer", "reloc_bench", "family_ir"):
+    for name in ("slg_bench", "sc_xbuffer", "reloc_bench", *(f"{kind}_ir" for kind in ROW_PROGRAMS)):
         for sha, (_, _, _, _, cmds, futs) in setup.items():
             if name in cmds:
                 futs[name] = submit(cmds[name])
@@ -360,28 +375,33 @@ def cmd_build(a):
                 text += "\n--- reloc_bench ---\n" + compile_log(rcmd, r)
             else:
                 text += "\n--- reloc_bench ---\n"
-        # The family rows are optional the same way: a tree without XSpare and
-        # XBUFFER_SCHEMA_FAMILY (older than the add-only evolution) only loses family.*.
-        family_status = "absent"
-        if status != "incomparable":
-            fcmd = cmds.get("family_ir") if bench == "head" else family_build_cmd(tprof, tree, tree, outdir, extra_flags)
-            if fcmd:
-                r = res.get("family_ir") if bench == "head" else submit(fcmd).result()
-                family_status = "ok" if r.returncode == 0 else "failed"
-                text += "\n--- family_ir ---\n" + compile_log(fcmd, r)
+        # The row programs are optional the same way: a tree older than the interface a program
+        # measures (XSpare and XBUFFER_SCHEMA_FAMILY for family.*, borrow_wire() for borrow.*)
+        # only loses that program's rows.
+        row_status = {}
+        for kind in ROW_PROGRAMS:
+            row_status[kind] = "absent"
+            if status == "incomparable":
+                continue
+            name = f"{kind}_ir"
+            rcmd = cmds.get(name) if bench == "head" else row_build_cmd(kind, tprof, tree, tree, outdir, extra_flags)
+            if rcmd:
+                r = res.get(name) if bench == "head" else submit(rcmd).result()
+                row_status[kind] = "ok" if r.returncode == 0 else "failed"
+                text += f"\n--- {name} ---\n" + compile_log(rcmd, r)
         (work / "logs").mkdir(exist_ok=True)
         (work / "logs" / f"build-{a.compiler}-{short(sha)}.log").write_text(text, encoding="utf-8")
-        log(f"build {a.compiler} {short(sha)}: {status}, reloc {reloc_status}, family {family_status}")
-        return {"status": status, "bench": bench, "dir": str(outdir), "reloc": reloc_status, "family": family_status}
+        log(f"build {a.compiler} {short(sha)}: {status}, reloc {reloc_status}, " +
+            ", ".join(f"{kind} {st}" for kind, st in row_status.items()))
+        return {"status": status, "bench": bench, "dir": str(outdir), "reloc": reloc_status, **row_status}
 
     with pool:
         for sha in plan["trees"]:
             builds["trees"][sha] = finish(sha)
     dump_json(work / f"build-{a.compiler}.json", builds)
     head = plan["roles"]["head"]
-    head_reloc = builds["trees"][head].get("reloc")
-    head_family = builds["trees"][head].get("family")
-    if builds["trees"][head]["status"] != "ok" or head_reloc == "failed" or head_family == "failed":
+    if builds["trees"][head]["status"] != "ok" or any(builds["trees"][head].get(kind) == "failed"
+                                                      for kind in ("reloc", *ROW_PROGRAMS)):
         log("head does not build; see logs/")
         tail = (work / "logs" / f"build-{a.compiler}-{short(head)}.log").read_text(encoding="utf-8")[-4000:]
         print(tail, file=sys.stderr)
@@ -591,12 +611,12 @@ def reloc_check(binary: Path, tmp: Path):
     return {"ok": r.returncode == 0 and bool(cases), "tail": (r.stdout + r.stderr)[-1500:] if r.returncode else ""}, sorted(cases)
 
 
-def family_cmd(binary, row):
-    return [str(binary), "--row", row, FAMILY_CALLS]
+def row_cmd(binary, row):
+    return [str(binary), "--row", row, ROW_CALLS]
 
 
-def family_check(binary: Path):
-    """family_ir --check (both rows of each pair give the same result) and its rows (--list)."""
+def row_check(binary: Path):
+    """A row program's --check (its rows' results are right) and its rows (--list)."""
     r = subprocess.run([str(binary), "--check"], text=True, capture_output=True)
     rows = []
     if r.returncode == 0:
@@ -635,22 +655,24 @@ def cmd_measure(a):
         t2.mkdir()
         keys = discover_slg_keys(Path(b["dir"]) / "slg_bench", t2) if chk["ok"] else []
         tr = {"checks": chk, "slg_keys": keys, "slg": {}, "slgd": {}, "formal": {}, "functions": {},
-              "reloc_status": b.get("reloc", "absent"), "reloc_keys": [], "reloc": {},
-              "family_status": b.get("family", "absent"), "family_keys": [], "family": {}}
+              "reloc_status": b.get("reloc", "absent"), "reloc_keys": [], "reloc": {}}
+        for kind in ROW_PROGRAMS:
+            tr.update({f"{kind}_status": b.get(kind, "absent"), f"{kind}_keys": [], kind: {}})
         if chk["ok"] and tr["reloc_status"] == "ok":
             tr["reloc_check"], tr["reloc_keys"] = reloc_check(Path(b["dir"]) / "reloc_bench", t2)
             if not tr["reloc_check"]["ok"]:
                 tr["reloc_status"] = "verify_failed"
                 tr["reloc_keys"] = []
-        if chk["ok"] and tr["family_status"] == "ok":
-            tr["family_check"], tr["family_keys"] = family_check(Path(b["dir"]) / "family_ir")
-            if not tr["family_check"]["ok"]:
-                tr["family_status"] = "verify_failed"
-                tr["family_keys"] = []
+        for kind in ROW_PROGRAMS:
+            if chk["ok"] and tr[f"{kind}_status"] == "ok":
+                tr[f"{kind}_check"], tr[f"{kind}_keys"] = row_check(Path(b["dir"]) / f"{kind}_ir")
+                if not tr[f"{kind}_check"]["ok"]:
+                    tr[f"{kind}_status"] = "verify_failed"
+                    tr[f"{kind}_keys"] = []
         result["trees"][sha] = tr
         log(f"checks {short(sha)}: {'ok' if chk['ok'] else 'FAILED'}; {len(keys)} SLG keys; "
             f"reloc {tr['reloc_status']}, {len(tr['reloc_keys'])} cases; "
-            f"family {tr['family_status']}, {len(tr['family_keys'])} rows")
+            + ", ".join(f"{kind} {tr[f'{kind}_status']}, {len(tr[f'{kind}_keys'])} rows" for kind in ROW_PROGRAMS))
 
     tasks = []
     for sha, tr in result["trees"].items():
@@ -665,8 +687,9 @@ def cmd_measure(a):
             tasks.append((sha, "formal", ph, 0))
         for k in tr["reloc_keys"]:
             tasks.append((sha, "reloc", k, 0))
-        for k in tr["family_keys"]:
-            tasks.append((sha, "family", k, 0))
+        for kind in ROW_PROGRAMS:
+            for k in tr[f"{kind}_keys"]:
+                tasks.append((sha, kind, k, 0))
     # Determinism: the same binary twice must give bit-identical counts.
     if head in result["trees"] and result["trees"][head]["checks"]["ok"]:
         keys = result["trees"][head]["slg_keys"]
@@ -676,8 +699,9 @@ def cmd_measure(a):
         tasks.append((head, "formal", "mutate", 1))
         if result["trees"][head]["reloc_keys"]:
             tasks.append((head, "reloc", result["trees"][head]["reloc_keys"][0], 1))
-        if result["trees"][head]["family_keys"]:
-            tasks.append((head, "family", result["trees"][head]["family_keys"][0], 1))
+        for kind in ROW_PROGRAMS:
+            if result["trees"][head][f"{kind}_keys"]:
+                tasks.append((head, kind, result["trees"][head][f"{kind}_keys"][0], 1))
 
     def run(task):
         sha, kind, key, rep = task
@@ -695,8 +719,8 @@ def cmd_measure(a):
                 ir, prof = run_cg(a.valgrind, cmd, env, tmp, whole)
             elif kind == "reloc":
                 ir, prof = run_cg(a.valgrind, reloc_cmd(bdir / "reloc_bench", key), reloc_env(key), tmp)
-            elif kind == "family":
-                ir, prof = run_cg(a.valgrind, family_cmd(bdir / "family_ir", key), dict(os.environ), tmp)
+            elif kind in ROW_PROGRAMS:
+                ir, prof = run_cg(a.valgrind, row_cmd(bdir / f"{kind}_ir", key), dict(os.environ), tmp)
             else:
                 env = dict(os.environ, SC_IR_PHASE=key)
                 ir, prof = run_cg(a.valgrind, [str(bdir / "sc_xbuffer"), "run", "--wire", str(bdir / "M.wire"),
@@ -724,8 +748,9 @@ def cmd_measure(a):
             tasks.append((sha, "formal", ph, "cache"))
         for k in tr["reloc_keys"]:
             tasks.append((sha, "reloc", k, "cache"))
-        for k in tr["family_keys"]:
-            tasks.append((sha, "family", k, "cache"))
+        for kind in ROW_PROGRAMS:
+            for k in tr[f"{kind}_keys"]:
+                tasks.append((sha, kind, k, "cache"))
     if cache_roles:
         result["cache_sim"] = {"args": list(CACHE_SIM_ARGS), "roles": list(cache_roles)}
 
@@ -762,7 +787,7 @@ def cmd_measure(a):
 
 def cache_counts(tree, level):
     """One tree's cache-sim misses of one level (D1 or LL, read + write) in the shape metrics_of reads."""
-    t = {"slg": {}, "slgd": {}, "formal": {}, "reloc": {}, "family": {}}
+    t = {"slg": {}, "slgd": {}, "formal": {}, "reloc": {}, **{kind: {} for kind in ROW_PROGRAMS}}
     for k, ev in (tree.get("cache") or {}).items():
         kind, _, key = k.partition(".")
         t[kind][key] = sum(ev[e] for e in CACHE_EVENTS[level])
@@ -790,15 +815,16 @@ def metrics_of(tree):
         m[f"reloc.{k}"] = v
     for k, v in tree.get("slgd", {}).items():
         m[f"slgd.{k}"] = v
-    for k, v in tree.get("family", {}).items():
-        m[f"family.{k}"] = v
+    for kind in ROW_PROGRAMS:
+        for k, v in tree.get(kind, {}).items():
+            m[f"{kind}.{k}"] = v
     return m
 
 
 def classify(metric, base_m, head_m):
     """total | phase | report, plus the phase's share of its scenario."""
     kind, _, rest = metric.partition(".")
-    if kind in ("reloc", "family"):
+    if kind == "reloc" or kind in ROW_PROGRAMS:
         return "phase", 1.0  # every case (row) is its own scenario
     if kind == "slgd":           # the whole run is a total; a steady-state key is its own scenario
         return ("total", 1.0) if rest == SLGD_WHOLE else ("phase", 1.0)
@@ -864,7 +890,7 @@ def validate_ledger(entries):
 def metric_keys(metric, tree):
     """The callgrind runs (keys of a tree's "functions") that a gate metric adds up."""
     kind, _, rest = metric.partition(".")
-    if kind in ("reloc", "slgd", "family"):
+    if kind in ("reloc", "slgd") or kind in ROW_PROGRAMS:
         return [metric]
     if kind == "slg":
         if rest in SLG_TOTALS:
@@ -995,8 +1021,9 @@ def cmd_compare(a):
         fail(f"callgrind run failed: {e.splitlines()[0]}")
     if head_tree and head_tree.get("reloc_status") == "verify_failed":
         fail("head's reloc_bench --mode verify failed (result digests disagree), no reloc.* numbers")
-    if head_tree and head_tree.get("family_status") == "verify_failed":
-        fail("head's family_ir --check failed (the rows of a pair disagree), no family.* numbers")
+    for kind in ROW_PROGRAMS:
+        if head_tree and head_tree.get(f"{kind}_status") == "verify_failed":
+            fail(f"head's {kind}_ir --check failed (its rows give wrong or different results), no {kind}.* numbers")
     for k, d in ir.get("determinism", {}).items():
         if not d["identical"]:
             fail(f"the same binary gave two different Ir counts ({k}: {d['first']} vs {d['second']}), gate results are not trustworthy")
@@ -1019,9 +1046,10 @@ def cmd_compare(a):
             rs = t.get("reloc_status", "absent")
             if rs in ("failed", "verify_failed") and (head_tree or {}).get("reloc_status") == "ok":
                 warn(f"{role} {short(sha)}'s reloc_bench {'does not compile' if rs == 'failed' else 'failed verification'}: reloc.* is not compared with it")
-            fs = t.get("family_status", "absent")
-            if fs == "verify_failed" and (head_tree or {}).get("family_status") == "ok":
-                warn(f"{role} {short(sha)}'s family_ir failed its check: family.* is not compared with it")
+            for kind in ROW_PROGRAMS:
+                rows_status = t.get(f"{kind}_status", "absent")
+                if rows_status == "verify_failed" and (head_tree or {}).get(f"{kind}_status") == "ok":
+                    warn(f"{role} {short(sha)}'s {kind}_ir failed its check: {kind}.* is not compared with it")
 
     metrics = {}
     for role in ROLES:
@@ -1040,6 +1068,24 @@ def cmd_compare(a):
                      "send, receive or delta must cost what it costs between two programs of one version")
             else:
                 notes.append(f"{metric} equals {same} ({hm[metric]} Ir)")
+
+    # Borrowed send: borrow_wire() next to the same decision written by hand, and no call in it.
+    if BORROW_WIRE in hm:
+        if BORROW_HAND not in hm:
+            fail(f"{BORROW_WIRE}: head has no {BORROW_HAND} to compare with")
+        else:
+            calls = int(ROW_CALLS)
+            extra = (hm[BORROW_WIRE] - hm[BORROW_HAND]) / calls
+            text = f"{BORROW_WIRE} {hm[BORROW_WIRE] / calls:.1f} Ir per call, {BORROW_HAND} {hm[BORROW_HAND] / calls:.1f}"
+            if extra > BORROW_MARGIN:
+                fail(f"{text}: borrow_wire() of a small image may cost at most {BORROW_MARGIN} instructions more than "
+                     "the same decision written by hand")
+            else:
+                notes.append(text)
+        profile = head_tree.get("functions", {}).get(BORROW_WIRE) or {}
+        calls_made = sorted(fn for fn in profile.get("self", {}) if not BORROW_OWN_FN.search(fn))
+        if calls_made:
+            fail(f"{BORROW_WIRE} calls {', '.join(fn[:FN_NAME_MAX] for fn in calls_made)}: the small case is inline")
 
     if head_tree and head_tree["checks"]["ok"]:
         hw = head_tree["checks"].get("wire_M_sha256")
