@@ -499,10 +499,34 @@ namespace xbuffer {
             fatal(XErrc::borrowed, message.c_str());
         }
         struct ThreadGate {
+            // A claim whose end may outlive the buffer object: a proxy batch
+            // follows the content when its f moves the buffer elsewhere, and
+            // the object it started on may be destroyed meanwhile. The gate
+            // lists these (the holder's thread only) and its destructor
+            // detaches them. pin_enter made the claim; this ends it.
+            struct Exit {
+                ThreadGate* gate;
+                Exit* next;
+                explicit Exit(ThreadGate& g) noexcept : gate(&g), next(g.exits) { g.exits = this; }
+                ~Exit() {
+                    if (!gate) return;
+                    Exit** link = &gate->exits;
+                    while (*link != this) link = &(*link)->next;
+                    *link = next;
+                    gate->leave();
+                }
+                Exit(const Exit&) = delete;
+                Exit& operator=(const Exit&) = delete;
+            };
+
             std::atomic<std::uintptr_t> holder{0};
             std::uint32_t depth = 0;
+            Exit* exits = nullptr;
 
             ThreadGate() noexcept = default;
+            ~ThreadGate() {
+                for (Exit* e = exits; e; e = e->next) e->gate = nullptr;
+            }
             // A new object starts unclaimed; an assigned one keeps its own claim.
             ThreadGate(const ThreadGate&) noexcept {}
             ThreadGate& operator=(const ThreadGate&) noexcept { return *this; }

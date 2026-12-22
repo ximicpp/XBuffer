@@ -11,7 +11,8 @@
 //     operation running: proxies, scopes, deltas, touches, proxy growth, a
 //     move and the destruction on the other thread. Legal with the check on.
 //   - nesting: one thread nests a read() scope, a proxy batch, touches and
-//     proxies inside an edit() scope; afterwards another thread may take the
+//     proxies inside an edit() scope, and moves, destroys or replaces the
+//     buffer inside its own batch; afterwards another thread may take the
 //     buffer.
 // With XBUFFER_THREAD_CHECK=1, on POSIX hosts outside ThreadSanitizer (the
 // overlapping uses are data races it reports by itself): one thread waits
@@ -27,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <condition_variable>
 #include <string>
@@ -207,7 +209,32 @@ bool nesting(const std::string& wire) {
                 w.read([](const Player& p) { return p.level == 9 && p.id == 4; });
     });
     CHECK(after);
-    std::printf("  nesting: read, batch, touch and proxies inside edit, then another thread\n");
+
+    // A batch goes on when its callback moves the buffer: the hold must not be
+    // ended on the destroyed object (AddressSanitizer), nor stay on either.
+    auto first = std::make_unique<Buf>(std::move(w));
+    std::unique_ptr<Buf> second;
+    auto items = first->root().items();
+    const bool moved = items.batch([&](XVector<std::int32_t>& v) {
+        (void)items.batch([&](XVector<std::int32_t>&) {
+            second = std::make_unique<Buf>(std::move(*first));
+            first.reset();
+        });
+        v[0] = 21;
+    });
+    CHECK(moved);
+    // The object stays and takes new content inside the batch.
+    auto kept = second->root().items();
+    (void)kept.batch([&](XVector<std::int32_t>& v) {
+        const std::int32_t was = v[0];
+        *second = Buf::load(wire, maximum_capacity(kLimit));
+        after = was == 21;
+    });
+    CHECK(after);
+    after = false;
+    on_other_thread([&] { after = second->edit([](Player& p) { p.level = 10; }) && second->root().level() == 10; });
+    CHECK(after);
+    std::printf("  nesting: read, batch, touch and proxies inside edit, a buffer moved or replaced in its batch\n");
     return true;
 }
 

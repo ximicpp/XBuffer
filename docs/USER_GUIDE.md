@@ -633,7 +633,7 @@ a proxy write that allocates, `save_delta_into`, `apply_delta_verified` or `touc
 another thread that starts one of these on it, makes a proxy (`root()`, `ref()`), saves it
 (`save_verified`, `save_compact`, `clone` and their `try_*` and `_into` forms), grows it, moves it
 or destroys it stops the program: the fatal handler runs with `XErrc::borrowed` and a message that
-names both sides, then the process aborts. The same thread may nest these operations, and a buffer
+names what the second thread did, then the process aborts. The same thread may nest these operations, and a buffer
 handed to another thread between them passes.
 
 The check does not see everything. Proxy reads and writes that do not allocate, plain references

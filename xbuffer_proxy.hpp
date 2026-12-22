@@ -469,7 +469,7 @@ namespace proxy_detail {
             T* p = batch_enter(expected_growth);
             if (!p) [[unlikely]] return false;
 #if XBUFFER_THREAD_CHECK
-            BatchExit exit{a.ctl, a.ctl->core};
+            BatchExit exit{a.ctl, detail::ThreadGate::Exit(a.ctl->core->thread_gate())};
 #else
             BatchExit exit{a.ctl};
 #endif
@@ -481,14 +481,10 @@ namespace proxy_detail {
         struct BatchExit {
             detail::XCtl* ctl;
 #if XBUFFER_THREAD_CHECK
-            XBufferCore* core;   // where batch_enter's pin_enter held the buffer
-            ~BatchExit() {
-                core->thread_leave();
-                XBufferCore::pin_exit(ctl);
-            }
-#else
-            ~BatchExit() { XBufferCore::pin_exit(ctl); }
+            // Ends batch_enter's thread hold, after the body below.
+            detail::ThreadGate::Exit hold;
 #endif
+            ~BatchExit() { XBufferCore::pin_exit(ctl); }
         };
         // Resolves, makes room, pins: the object, or null (nothing pinned).
         XBUFFER_DETAIL_NOINLINE T* batch_enter(std::size_t expected_growth) noexcept {
