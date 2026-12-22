@@ -322,8 +322,11 @@ set(REFLECTION_TESTS
 foreach(test_name ${REFLECTION_TESTS})
     add_xbuffer_test(${test_name} reflection)
 endforeach()
-# A file that includes only xbuffer_buffer.hpp compiles.
+# A file that includes only xbuffer_buffer.hpp compiles, and no inline function
+# it uses is left undefined.
 target_sources(test_element_order PRIVATE header_buffer_alone.cpp)
+set_source_files_properties(header_buffer_alone.cpp PROPERTIES COMPILE_OPTIONS
+    $<$<CXX_COMPILER_ID:Clang,AppleClang>:-Werror=undefined-inline>)
 
 # Delta sync and the publisher on a big-endian host (XBUFFER_PORTABLE=1): the
 # entries that are not templates refuse there (every host builds this one),
