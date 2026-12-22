@@ -81,18 +81,18 @@ def pilot(root, probe):
     assert index == len(rows)
 
 
-def layout(root, name, variants, turns):
+def layout(root, name, variants, turns, cases=(0,), cycles=4):
     rows = read(root, name)
     tags = variants.split()
     index = 0
     for turn in range(turns):
-        jobs = list(product(MODES, PADS, (0, 960) if turns == 2 else (0,)))
+        jobs = list(product(MODES, PADS, cases))
         random.Random(2916 + turn).shuffle(jobs)
         for mode, pad, cap in jobs:
             i = (2 * int(mode == "on") + PADS.index(pad)) % len(tags)
             order = tags[i:] + tags[:i]
             for tag in order if not turn else reversed(order):
-                for cycle in range(4):
+                for cycle in range(cycles):
                     r = rows[index]
                     index += 1
                     assert (r["mode"], r["tag"]) == (mode, tag)
@@ -102,23 +102,27 @@ def layout(root, name, variants, turns):
     assert len(rows) == index
 
 
-if __name__ == "__main__":
-    if not __debug__ or len(sys.argv) != 2:
-        sys.exit("usage: python check_controls.py RESULTS_DIRECTORY")
-    root = Path(sys.argv[1])
+def common(root):
     repeats(root, ((0, "g15"), (960, "g14")))
     if (root / "slots").exists():
         repeats(root / "slots", ((0, "g14"), (256, "g14")))
     inventory(root)
-    pilot(root, True)
-    pilot(root, False)
-    layout(root, "batch_layout", "ref 8 32 64", 2)
-    layout(root, "inline_layout", "ref b i n p ip ia ir il ins ns bs", 1)
-    layout(root, "rotate_layout", "ref b f d w x di xi fi dm du xu", 1)
     control_pool.check(root)
     owner_workers.check(root)
     region_reuse.check(root)
     region_offsets.check(root)
     replay_pairs(root, False)
     replay_tails(root)
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(sys.argv) != 2:
+        sys.exit("usage: python check_controls.py RESULTS_DIRECTORY")
+    root = Path(sys.argv[1])
+    common(root)
+    pilot(root, True)
+    pilot(root, False)
+    layout(root, "batch_layout", "ref 8 32 64", 2, (0, 960))
+    layout(root, "inline_layout", "ref b i n p ip ia ir il ins ns bs", 1)
+    layout(root, "rotate_layout", "ref b f d w x di xi fi dm du xu", 1)
     print("Control inventories, pilots, worker phases, saturation and tail summaries verified")
