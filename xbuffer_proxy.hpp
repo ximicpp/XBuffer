@@ -618,7 +618,9 @@ namespace proxy_detail {
         Path path;
 
         RefBase() noexcept = default;
-        RefBase(const Anchor& anchor, const Path& p) noexcept : a(anchor), path(p) {}
+        // Preserve the observed version. Scalar copies also let MSVC keep
+        // temporary member proxies in registers.
+        RefBase(const Anchor& anchor, const Path& p) noexcept : a(anchor.copy()), path(p) {}
 
         // The object, or null (stale, out of range, missing key).
         XBUFFER_DETAIL_INLINE T* get_ptr() noexcept {

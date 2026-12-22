@@ -17621,7 +17621,9 @@ namespace proxy_detail {
         Path path;
 
         RefBase() noexcept = default;
-        RefBase(const Anchor& anchor, const Path& p) noexcept : a(anchor), path(p) {}
+        // Preserve the observed version. Scalar copies also let MSVC keep
+        // temporary member proxies in registers.
+        RefBase(const Anchor& anchor, const Path& p) noexcept : a(anchor.copy()), path(p) {}
 
         // The object, or null (stale, out of range, missing key).
         XBUFFER_DETAIL_INLINE T* get_ptr() noexcept {
@@ -19826,6 +19828,12 @@ namespace xbuffer {
         template<typename T>
         T* find_verified_root_ptr() noexcept {
             if (this->template root_is<T>()) [[likely]] return detail::image_root<std::remove_cv_t<T>>(*this);
+            return find_other_root_ptr<T>();
+        }
+
+        // Keep dynamic schema validation out of ordinary typed proxy construction.
+        template<typename T>
+        XBUFFER_DETAIL_NOINLINE T* find_other_root_ptr() noexcept {
             if (!flags_.typed_root_access_allowed) return nullptr;
             if (this->root_named() && !matches_schema<T>()) return nullptr;
             return detail::find_root<T>(*this);

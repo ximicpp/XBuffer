@@ -400,6 +400,13 @@ void stable_lifetimes(bool use_default) {
     const auto old = b.root();
     auto fresh = b.reset();
     need(!old.valid() && fresh.valid() && fresh.items().size() == 0 && b.raw().data() == base, "stable: reset");
+    // Obtain these members *after* reset. Copying an old anchor must
+    // preserve its observed version even if the control is live again.
+    const auto stale_copy = old;
+    const auto stale_id = stale_copy.gold();
+    need(!stale_id.valid() && stale_id.error() == xo::XErrc::stale &&
+             !stale_copy.items().valid() && !stale_copy.name().valid() && b.ok(),
+         "stable: member construction refreshed a stale root");
     need(b.edit([](Player& x) { x.name.assign(std::string(1200000, 'e')); }) &&
              b.raw().data() == base && fresh.name().size() == 1200000, "stable: pin growth");
 }
