@@ -6646,7 +6646,7 @@ namespace xbuffer {
             return data + start;
         }
 
-        bool try_expand_block(void* ptr, std::uint32_t old_bytes, std::uint32_t new_bytes) {
+        XBUFFER_DETAIL_INLINE bool try_expand_block(void* ptr, std::uint32_t old_bytes, std::uint32_t new_bytes) {
             XBUFFER_DETAIL_THREAD_USE(*this, "an allocation (a container or string that grows)");
             if (!ptr || buffer_.empty() || old_bytes == 0 || new_bytes == 0 ||
                 ((old_bytes | new_bytes) & 7u) != 0 || new_bytes > MAX_PAYLOAD) return false;
@@ -9290,13 +9290,14 @@ namespace xbuffer {
 
         // The rest of try_expand_dynamic_bytes, for a block at used_end.
         XBUFFER_DETAIL_INLINE bool try_expand_dynamic_tail(const XArena* arena, void* ptr, std::uint32_t old_bytes,
-                                            std::uint32_t new_bytes, std::size_t alignment) {
+                                                           std::uint32_t new_bytes, std::size_t alignment) {
             if (!ptr || old_bytes == 0 || new_bytes == 0 || alignment == 0 ||
                 (alignment & (alignment - 1)) != 0 || alignment > XBufferCore::MAX_PAYLOAD ||
                 reinterpret_cast<std::uintptr_t>(ptr) % alignment != 0 ||
                 new_bytes > XBufferCore::MAX_PAYLOAD - 8u) return false;
-            return XBufferCore::owner_from_arena(arena).try_expand_block(
-                ptr, block_bytes_of(old_bytes), block_bytes_of(new_bytes));
+            // (Without an owner the fresh block's allocation reports it.)
+            auto* const owner = XBufferCore::owner_from_arena_noexcept(arena);
+            return owner && owner->try_expand_block(ptr, block_bytes_of(old_bytes), block_bytes_of(new_bytes));
         }
         // Grows a live block in place to new_bytes. Only a block ending at
         // used_end can, so that is tested first, at the caller: most
@@ -11789,7 +11790,7 @@ namespace xbuffer {
         // Out of line, so that the doubled growth is the body's only one.
         XBUFFER_DETAIL_COLD void reserve_refit(size_type cap) { reserve(cap); }
         template <bool OutOfLine>
-        void grow_for_insert() {
+        XBUFFER_DETAIL_INLINE void grow_for_insert() {
             if constexpr (OutOfLine) reserve_for_insert(grown_capacity());
             else grow_one<false>(grown_capacity());
         }

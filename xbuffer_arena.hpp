@@ -2531,7 +2531,7 @@ namespace xbuffer {
             return data + start;
         }
 
-        bool try_expand_block(void* ptr, std::uint32_t old_bytes, std::uint32_t new_bytes) {
+        XBUFFER_DETAIL_INLINE bool try_expand_block(void* ptr, std::uint32_t old_bytes, std::uint32_t new_bytes) {
             XBUFFER_DETAIL_THREAD_USE(*this, "an allocation (a container or string that grows)");
             if (!ptr || buffer_.empty() || old_bytes == 0 || new_bytes == 0 ||
                 ((old_bytes | new_bytes) & 7u) != 0 || new_bytes > MAX_PAYLOAD) return false;
