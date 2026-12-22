@@ -673,8 +673,9 @@ namespace xbuffer {
         // stands (it would be compacted or skip a free run, the free state is
         // incomplete), without a root of T, with a recorded failure, on a
         // big-endian host, and inside a pin scope of a quarantine build. Never
-        // allocates, moves, writes or reports. The common case reads only the
-        // owner's first line and the image header; the rest is out of line.
+        // allocates, moves, writes or reports. The common case reads the owner's
+        // first cache line, its control block pointer and the image header, all
+        // in line; the rest is image_is_wire.
         template <typename T>
         [[nodiscard]] XBUFFER_DETAIL_INLINE std::optional<XBorrowedWire> borrow_wire(XSaveOptions options = {}) noexcept {
             static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
