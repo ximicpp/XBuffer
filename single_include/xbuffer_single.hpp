@@ -13394,10 +13394,15 @@ namespace xbuffer {
         }
 
         // Element i, either mode (i below capacity()).
+        // Indexed, dir_delta has bit 0 set and bit 1 clear (I3): the
+        // directory is at head + dir_delta - 1, so its entries (from word 1)
+        // start 3 bytes past head + dir_delta, and no mask is needed.
         XBUFFER_DETAIL_INLINE T* slot_of(size_type i) noexcept {
-            char* p = reinterpret_cast<char*>(this) + (dir_delta & ~std::int32_t(3));
-            if (dir_delta & 1) {
-                const auto* const entry = reinterpret_cast<const std::int32_t*>(p) + 1 + (i >> extent_shift);
+            char* p = reinterpret_cast<char*>(this) + dir_delta;
+            // The head is 4-aligned: p's bit 0 is the mode (tested on the
+            // address, which the access needs anyway).
+            if (reinterpret_cast<std::uintptr_t>(p) & 1u) {
+                const auto* const entry = reinterpret_cast<const std::int32_t*>(p + 3) + (i >> extent_shift);
                 p = const_cast<char*>(reinterpret_cast<const char*>(entry)) + *entry;
                 i &= extent_elements - 1u;
             }
