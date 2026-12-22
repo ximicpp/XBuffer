@@ -4726,6 +4726,16 @@ namespace xbuffer {
         }
     } // namespace detail
 
+    namespace proxy_detail {
+        // Declared in xbuffer_proxy.hpp.
+        inline void touch(const Anchor& a, const void* p, std::size_t bytes) noexcept {
+            if (XBufferCore* core = touching(a)) detail::proxy_touch(*core, p, bytes);
+        }
+        inline void touches_lost(const Anchor& a) noexcept {
+            if (XBufferCore* core = touching(a)) detail::proxy_touch_lost(*core);
+        }
+    } // namespace proxy_detail
+
     template <typename T>
     void XUntypedBuffer::touch(const T& value) noexcept {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);

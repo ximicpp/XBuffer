@@ -19443,9 +19443,10 @@ namespace proxy_detail {
     XBUFFER_DETAIL_INLINE XBufferCore* touching(const Anchor& a) noexcept {
         return (a.ctl->hooks & detail::XCtl::hook_touch) ? a.ctl->core : nullptr;
     }
-    inline void touch(const Anchor& a, const void* p, std::size_t bytes) noexcept {
-        if (XBufferCore* core = touching(a)) detail::proxy_touch(*core, p, bytes);
-    }
+    // Defined in xbuffer_delta.hpp, like the detail functions it calls: a file
+    // that includes only xbuffer_buffer.hpp uses neither, and compiles without
+    // a warning about them.
+    inline void touch(const Anchor& a, const void* p, std::size_t bytes) noexcept;
     // The blocks value's strings and containers own (not value's own bytes).
     template <class V>
     void touch_reached(const Anchor& a, const V& value) noexcept {
@@ -19460,10 +19461,8 @@ namespace proxy_detail {
         }
     }
     // A hooked operation failed after it may have written: the next delta
-    // compares everything.
-    inline void touches_lost(const Anchor& a) noexcept {
-        if (XBufferCore* core = touching(a)) detail::proxy_touch_lost(*core);
-    }
+    // compares everything. Defined in xbuffer_delta.hpp.
+    inline void touches_lost(const Anchor& a) noexcept;
     // A transaction on the anchor's buffer (XUntypedBuffer::transact):
     // its undo log, which saves image bytes before a write (null: none).
     // While one runs the touch bit is off: its commit touches the write set.
@@ -33077,6 +33076,16 @@ namespace xbuffer {
                 DeltaAccess::save_reached(reinterpret_cast<const char*>(core.arena()), *tx, value);
         }
     } // namespace detail
+
+    namespace proxy_detail {
+        // Declared in xbuffer_proxy.hpp.
+        inline void touch(const Anchor& a, const void* p, std::size_t bytes) noexcept {
+            if (XBufferCore* core = touching(a)) detail::proxy_touch(*core, p, bytes);
+        }
+        inline void touches_lost(const Anchor& a) noexcept {
+            if (XBufferCore* core = touching(a)) detail::proxy_touch_lost(*core);
+        }
+    } // namespace proxy_detail
 
     template <typename T>
     void XUntypedBuffer::touch(const T& value) noexcept {
