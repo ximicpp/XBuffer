@@ -1026,8 +1026,6 @@ x86-64, GCC 13; compare the ratios only), and the delta has 6 KB instead of 270 
   `reserve` and iteration work as in `std::unordered_map`, except for what follows. There are no
   buckets and no `lower_bound`. A proxy has `entry(i)` with `key()` and `value()` instead of iterators,
   and no `get(key, fallback)`.
-- **In an element of a vector.** When `T` holds an `XHashMap`, `stable_erase_if`, `sort`, `swap`,
-  `reverse` and `rotate` of `XVector<T>` do not compile. Erase such elements one at a time.
 - **Order.** Entries are iterated in the order of insertion, but an erase moves the last entry into the
   hole. `erase(it)` returns the same position, where the entry not yet visited is now.
 - **References.** An insert that does not grow the map moves nothing (`reserve(n)` before a batch);
