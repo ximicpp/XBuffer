@@ -237,6 +237,33 @@ void control_allocation_reentry() {
     need(first.ref<OwnerRoot>().valid(), "control retry after failure");
 }
 
+// A last-chance allocation handler may trim this thread's idle mapping.
+// The outer return must not publish an empty entry or leak its charge.
+void stable_batch_reentry() {
+#if XBUFFER_THREAD_CACHES
+    using Cache = dt::StableCache;
+    if (!Cache::max_units) return;
+    xo::trim_stable_cache();
+    const auto charged = Cache::allocated.load();
+    std::size_t mapped = 0;
+    {
+        HandlerScope scope(Action::reenter);
+        auto last = xo::XBuffer<OwnerRoot>::create();
+        mapped = last.raw().mapped_bytes();
+        { auto first = xo::XBuffer<OwnerRoot>::create(); }
+        need(xo::stable_cache_stats().cached_blocks == 1, "batch setup");
+        host::callback = [] { xo::trim_stable_cache(); };
+        host::fail_after = 0;
+    }
+    const auto stats = xo::stable_cache_stats();
+    xo::trim_stable_cache();
+    need(Cache::allocated.load() == charged, "trim during batch allocation leaked cache charge");
+    need(!host::calls, "batch allocation invoked new_handler");
+    need(stats.cached_blocks == 2 && stats.cached_mapped_bytes == 2 * mapped,
+         "trim during batch allocation published an invalid mapping");
+#endif
+}
+
 // A handler can replace the root at the same address. No caller may
 // retain a typed root across the first control allocation.
 void control_replaced_root() {
@@ -494,6 +521,7 @@ int main() {
     const Group groups[] = {
         {"control allocation reentry", control_allocation_reentry},
         {"control replacement", control_replaced_root},
+        {"stable batch reentry", stable_batch_reentry},
         {"hot lookup", hot_lookup_is_nonallocating_and_does_not_change_payload},
         {"other owners/registration failures", lookup_ignores_other_owners_and_registration_failures},
         {"transfers/reused base", transfers_and_deterministic_reused_payload_base},
@@ -513,7 +541,7 @@ int main() {
     try {
         late_owner=make_buffer(); late_owner.root<OwnerRoot>().numbers.resize(3, 617u);
         late_armed=true;
-        std::cout << "9 owner identity groups passed; late global destructor armed; Core bytes "
+        std::cout << "10 owner identity groups passed; late global destructor armed; Core bytes "
                   << sizeof(xo::XBufferCore) << "; no timing\n";
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

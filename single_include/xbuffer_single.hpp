@@ -1527,6 +1527,7 @@ namespace xbuffer::fixed_text {
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -4151,6 +4152,28 @@ struct StableCache {
         std::size_t maximum, reserved, page, granularity, mapped;
         Block blocks[per_batch];
 
+        // The return path holds references into the cache. A replacement
+        // new/delete or new_handler can reenter and trim that very cache.
+        // Metadata is optional. Never call a C++ allocation hook for it.
+        // Windows malloc can also run the handler under _set_new_mode(1).
+        static Batch* create() noexcept {
+#if defined(_WIN32)
+            static_assert(alignof(Batch) <= MEMORY_ALLOCATION_ALIGNMENT);
+            void* p = ::HeapAlloc(::GetProcessHeap(), 0, sizeof(Batch));
+#else
+            void* p = std::malloc(sizeof(Batch));
+#endif
+            return p ? ::new (p) Batch : nullptr;
+        }
+        static void destroy(Batch* p) noexcept {
+            std::destroy_at(p);
+#if defined(_WIN32)
+            ::HeapFree(::GetProcessHeap(), 0, p);
+#else
+            std::free(p);
+#endif
+        }
+
         void take(VirtualMemoryStorage& dst) noexcept {
             const auto b = blocks[--used];
             bytes -= b.open + VirtualMemoryStorage::host_header;
@@ -4251,13 +4274,13 @@ struct StableCache {
             p->take(retired);
         }
         allocated.fetch_sub(units(p->mapped), std::memory_order_relaxed);
-        delete p;
+        Batch::destroy(p);
     }
     XBUFFER_DETAIL_NOINLINE bool add_batch(std::size_t mapped, bool park) noexcept {
         if (!park && top && top->used == per_batch) offer_surplus();
         const auto cost = units(mapped);
         if (allocated.fetch_add(cost, std::memory_order_relaxed) + cost <= max_units) {
-            if (auto* p = new (std::nothrow) Batch) {
+            if (auto* p = Batch::create()) {
                 if (park) {
                     parked[count++] = top;
                     top = nullptr;
