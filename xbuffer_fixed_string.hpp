@@ -88,6 +88,18 @@ namespace xbuffer::fixed_text {
     template <std::size_t N>
     FixedString(const char (&)[N]) -> FixedString<N - 1>;
 
+    // The parts one after another, each copied once (a + b + c copies a twice).
+    template <std::size_t... N>
+    consteval auto join(const FixedString<N>&... parts) noexcept {
+        FixedString<(N + ... + 0)> result;
+        [[maybe_unused]] std::size_t at = 0;
+        [[maybe_unused]] const auto append = [&](const char* text, std::size_t size) {
+            for (std::size_t i = 0; i < size; ++i) result.value[at++] = text[i];
+        };
+        (append(parts.value, N), ...);
+        return result;
+    }
+
     template <std::size_t N>
     std::ostream& operator<<(std::ostream& os, const FixedString<N>& str) {
         return os << str.value;

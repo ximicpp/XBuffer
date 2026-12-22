@@ -1484,6 +1484,18 @@ namespace xbuffer::fixed_text {
     template <std::size_t N>
     FixedString(const char (&)[N]) -> FixedString<N - 1>;
 
+    // The parts one after another, each copied once (a + b + c copies a twice).
+    template <std::size_t... N>
+    consteval auto join(const FixedString<N>&... parts) noexcept {
+        FixedString<(N + ... + 0)> result;
+        [[maybe_unused]] std::size_t at = 0;
+        [[maybe_unused]] const auto append = [&](const char* text, std::size_t size) {
+            for (std::size_t i = 0; i < size; ++i) result.value[at++] = text[i];
+        };
+        (append(parts.value, N), ...);
+        return result;
+    }
+
     template <std::size_t N>
     std::ostream& operator<<(std::ostream& os, const FixedString<N>& str) {
         return os << str.value;
@@ -17269,8 +17281,14 @@ namespace xbuffer {
         template <typename T>
         inline constexpr bool is_xkeyvalue_v = is_xkeyvalue<std::remove_cv_t<T>>::value;
 
+        // Built once per type: a record's text holds the text of every type inside it, and
+        // Clang evaluates a consteval call again at every use.
         template <typename T>
-        consteval auto wire_abi_signature();
+        consteval auto compute_wire_abi_signature();
+        template <typename T>
+        inline constexpr auto wire_signature_value = compute_wire_abi_signature<T>();
+        template <typename T>
+        consteval auto wire_abi_signature() { return wire_signature_value<std::remove_cv_t<T>>; }
 
         // Does a set or map key order by plain char? char is signed on x86-64,
         // Apple arm64 and Windows and unsigned on Linux and Android arm64, so
@@ -17379,10 +17397,8 @@ namespace xbuffer {
             static_assert(!member::is_bit_field,
                 "wire_abi_signature() does not support bit-fields in v1");
             using FieldType = typename member::type;
-            return ft::FixedString{"@"} +
-                   ft::to_fixed_string<member::offset>() +
-                   ft::FixedString{":"} +
-                   wire_abi_signature<FieldType>();
+            return ft::join(ft::FixedString{"@"}, ft::to_fixed_string<member::offset>(), ft::FixedString{":"},
+                            wire_abi_signature<FieldType>());
         }
 
         template <typename T, std::size_t Index>
@@ -17396,11 +17412,7 @@ namespace xbuffer {
 
         template <typename T, std::size_t... Is>
         consteval auto wire_record_fields(std::index_sequence<Is...>) {
-            if constexpr (sizeof...(Is) == 0) {
-                return ft::FixedString{""};
-            } else {
-                return (wire_record_field_signature_with_sep<T, Is>() + ...);
-            }
+            return ft::join(wire_record_field_signature_with_sep<T, Is>()...);
         }
 
         template <typename T>
@@ -17424,13 +17436,9 @@ namespace xbuffer {
                 "(no schema name).");
             if constexpr (schema::base_count_v<U> == 0) require_natural_layout<U>();
             constexpr std::size_t field_count = schema::member_count_v<U>;
-            return ft::FixedString{"record[s:"} +
-                   ft::to_fixed_string<sizeof(U)>() +
-                   ft::FixedString{",a:"} +
-                   ft::to_fixed_string<alignof(U)>() +
-                   ft::FixedString{"]{"} +
-                   wire_record_fields<U>(std::make_index_sequence<field_count>{}) +
-                   ft::FixedString{"}"};
+            return ft::join(ft::FixedString{"record[s:"}, ft::to_fixed_string<sizeof(U)>(),
+                            ft::FixedString{",a:"}, ft::to_fixed_string<alignof(U)>(), ft::FixedString{"]{"},
+                            wire_record_fields<U>(std::make_index_sequence<field_count>{}), ft::FixedString{"}"});
         }
 
         // An XVariant's alternatives joined by '|'; reserves are not listed
@@ -17462,7 +17470,7 @@ namespace xbuffer {
         }
 
         template <typename T>
-        consteval auto wire_abi_signature() {
+        consteval auto compute_wire_abi_signature() {
             using U = std::remove_cv_t<T>;
             if constexpr (detail::fixed_size_scalar<U>) {
                 return wire_scalar_signature<U>();
@@ -17562,8 +17570,16 @@ namespace xbuffer {
             }
         }
 
+        // Evaluated once per type, as the signature.
         template <typename T>
-        consteval std::uint64_t wire_schema_hash() {
+        consteval std::uint64_t compute_wire_schema_hash();
+        template <typename T>
+        inline constexpr std::uint64_t schema_hash_value = compute_wire_schema_hash<T>();
+        template <typename T>
+        consteval std::uint64_t wire_schema_hash() { return schema_hash_value<T>; }
+
+        template <typename T>
+        consteval std::uint64_t compute_wire_schema_hash() {
             if constexpr (in_schema_family_v<T>) {
                 // A later version of a family carries the first version's
                 // fingerprint: the same image bytes under one hash.
@@ -17573,10 +17589,8 @@ namespace xbuffer {
                     "schema name (XBUFFER_REGISTER_SCHEMA_NAME), since the fingerprint covers it");
                 return wire_schema_hash<First>();
             } else {
-                constexpr auto sig = wire_abi_signature<T>();
-                std::uint64_t hash = fnv1a(schema_name<T>::value);
-                hash = fnv1a_append(hash, std::string_view(sig));
-                return hash;
+                return fnv1a_append(fnv1a(schema_name<T>::value),
+                                    std::string_view(wire_signature_value<std::remove_cv_t<T>>));
             }
         }
 
@@ -26119,23 +26133,18 @@ template<class Key> consteval bool builtin_key_order() {
     } else return std::is_same_v<Key, XString>;
 }
 
-template<class T, std::size_t I, std::size_t J = I + 1>
-consteval bool member_ranges_disjoint() {
-    constexpr auto count = schema::member_count_v<T>;
-    if constexpr (J >= count) return true;
+// Every pair of members in one evaluation, not one instantiation per pair.
+template<class T, std::size_t... Is>
+consteval bool member_ranges_disjoint(std::index_sequence<Is...>) {
+    if constexpr ((schema::member_t<T, Is>::is_bit_field || ...)) return false;
     else {
-        using a = schema::member_t<T, I>;
-        using b = schema::member_t<T, J>;
-        if constexpr (a::is_bit_field || b::is_bit_field)
-            return false;
-        else {
-            using A = typename a::type;
-            using B = typename b::type;
-            constexpr auto x = a::offset;
-            constexpr auto y = b::offset;
-            return (x + sizeof(A) <= y || y + sizeof(B) <= x) &&
-                member_ranges_disjoint<T, I, J + 1>();
-        }
+        constexpr std::size_t count = sizeof...(Is);
+        const std::size_t begin[count + 1] = {schema::member_t<T, Is>::offset..., 0};
+        const std::size_t size[count + 1] = {sizeof(typename schema::member_t<T, Is>::type)..., 0};
+        for (std::size_t i = 0; i < count; ++i)
+            for (std::size_t j = i + 1; j < count; ++j)
+                if (begin[i] + size[i] > begin[j] && begin[j] + size[j] > begin[i]) return false;
+        return true;
     }
 }
 
@@ -26148,7 +26157,7 @@ template<class T, std::size_t I> consteval bool inplace_lifetime_member() {
         using M = typename member::type;
         constexpr auto offset = member::offset;
         return offset <= sizeof(T) && sizeof(M) <= sizeof(T) - offset &&
-            inplace_lifetime_supported<M>() && member_ranges_disjoint<T, I>();
+            inplace_lifetime_supported<M>();
     }
 }
 
@@ -26190,7 +26199,8 @@ template<class T> consteval bool inplace_lifetime_supported() {
                       !wire_record_layout<T>::ordinary_members)
             return false;
         else return []<std::size_t... I>(std::index_sequence<I...>) {
-            return (inplace_lifetime_member<T, I>() && ...);
+            return (inplace_lifetime_member<T, I>() && ...) &&
+                member_ranges_disjoint<T>(std::index_sequence<I...>{});
         }(std::make_index_sequence<schema::member_count_v<T>>{});
     } else return false;
 }
@@ -26884,7 +26894,7 @@ bool subtree_copy_assign(XVectorCore<T>& dst, const XVectorCore<T>& src) {
 #include <cstddef>
 #include <atomic>
 #include <bit>
-#include <chrono>
+#include <ctime>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -27763,10 +27773,25 @@ namespace xbuffer {
             return delta_get_masked_plain(blk, src, mask);
         }
 
-        inline std::uint64_t new_delta_stream() noexcept {
+        // A clock reading. Not <chrono>: in C++20 it brings <format>, about a second of
+        // compile time in every file that includes the library.
+        inline std::uint64_t clock_noise() noexcept {
+#if defined(_WIN32)
+            LARGE_INTEGER ticks{};
+            (void)::QueryPerformanceCounter(&ticks);
+            return static_cast<std::uint64_t>(ticks.QuadPart);
+#else
+            ::timespec now{};
+            (void)::clock_gettime(CLOCK_MONOTONIC, &now);
+            return static_cast<std::uint64_t>(now.tv_sec) * 1000000000u + static_cast<std::uint64_t>(now.tv_nsec);
+#endif
+        }
+
+        // Once per stream: out of line, so its frame stays out of the per-message paths.
+        XBUFFER_DETAIL_COLD inline std::uint64_t new_delta_stream() noexcept {
             static std::atomic<std::uint64_t> counter{0};
             std::uint64_t x = counter.fetch_add(1, std::memory_order_relaxed) * 0x9E3779B97F4A7C15ull;
-            x ^= static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+            x ^= clock_noise();
             x ^= static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&counter)) << 16;
             // splitmix64 finalizer
             x += 0x9E3779B97F4A7C15ull;
