@@ -69,6 +69,9 @@ of this file and in the pull requests.
   Every release reads every other's corpus with the same content, deltas and shared deltas included,
   so the 2.1.0 entry no longer asks to upgrade both ends of a delta or shared-delta link together. A
   release PR freezes its own corpus (RELEASING.md section 4).
+- `demo/gameserver`: a `soak` run longer than 4 hours no longer fails when its bots resume sessions:
+  `gs_bot` signed login tickets for 4 hours, and a resume sends the ticket again. They now outlive the
+  run. `GS_SOAK_BOTS` sets the number of bots, `GS_SOAK_FAULTS` the kinds of faults.
 
 ## 2.1.1: packaging fixes, a single header and a page on choosing XBuffer
 
