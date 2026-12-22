@@ -22,9 +22,18 @@ of this file and in the pull requests.
   - The default growth policy is the new `XGrowPolicy::InPlace`: operations on plain references
     (inside `edit()`, or from `plain_root()`) grow the payload up to the end of its storage, where
     they used to fail as soon as the current size was used up. On VM storage and pinned slots that
-    is the maximum; a movable slot still ends at its size. `XGrowPolicy::Explicit` keeps the old rule
-    for programs that ask for it (the enumerators have new values; nothing on the wire does). Proxies,
-    `edit()`'s entry and the memory a buffer takes are as before. USER_GUIDE section 3, "Storage limits and references".
+    is the maximum. `XGrowPolicy::Explicit` keeps the old rule for programs that ask for it (the
+    enumerators have new values; nothing on the wire does). Proxies are as before. USER_GUIDE
+    section 3, "Storage limits and references".
+  - An `edit()` or `build()` scope on a movable slot (the default `create(n)`) grows past the slot, up to
+    the maximum, without moving a byte while it runs: later blocks go into addresses after the slot,
+    and the end of the scope copies the content once into storage that holds it. Such an operation used
+    to fail with `out_of_storage`. `edit()` no longer moves a slot that is more than half full to a
+    larger one before the scope, so repeated small edits keep the smaller slot. Saves, deltas and
+    clones made inside such a scope copy the content into one piece first. A reload, key delta,
+    `clone_into` or `reset()` inside a scope whose content does not fit the scope's storage is refused
+    with `borrowed` and changes nothing; it used to fail after the old content was gone. USER_GUIDE
+    section 3.4.
   - Slot chunks come from ranges of addresses reserved in one piece (2 GiB on 64-bit hosts, 128 MiB on
     iOS, 64 MiB on 32-bit hosts) instead of one mapping each: the same memory, fewer mappings, a larger
     virtual size. `XSlotStorageStats` gains `ranges` and `range_bytes`. DEPLOYMENT.md section 5.

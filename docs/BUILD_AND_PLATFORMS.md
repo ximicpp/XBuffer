@@ -292,7 +292,8 @@ targets of the C++20 build, Clang against the release's sysroot) but has not run
   - **Movable slot**: otherwise, which includes the default (in-place growth,
     64 MiB maximum) for small buffers and loads.
 - Addresses stay fixed through Automatic growth, container mutation, save,
-  `shrink_to_fit` and `reclaim_tail_pages`. On a movable slot, `grow()` may move
+  `shrink_to_fit` and `reclaim_tail_pages`. On a movable slot, a proxy
+  operation, the end of an `edit()` that outgrew the slot and `grow()` may move
   the payload to a larger slot (or to VM above `SLOT_MAX`, pinned from then on),
   and so may a reload (`XReceiver::reload`) and
   `set_growth_policy(XGrowPolicy::Automatic)`. A move invalidates plain root references,

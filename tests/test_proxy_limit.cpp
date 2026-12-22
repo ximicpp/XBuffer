@@ -883,6 +883,121 @@ void filled_to_the_maximum() {
     }
 }
 
+// The same writes until the first refusal inside one edit() scope, on storage
+// that starts far below the maximum: the scope goes on in windows, where a
+// write takes the smaller block too. No address changes before the scope ends.
+void filled_in_one_scope() {
+    using B = xo::XBuffer<pl::Full>;
+    struct Load {
+        const char* name;
+        unsigned percent;
+        void (*write)(B&, pl::Full&, unsigned);
+    };
+    const Load loads[] = {
+        {"string", 99, [](B&, pl::Full& f, unsigned) { f.a.append("0123456789abcdef"); }},
+        {"vector", 99, [](B&, pl::Full& f, unsigned i) { f.v.push_back(i); }},
+        {"set", 99, [](B&, pl::Full& f, unsigned i) { f.s.insert(i); }},
+        {"two vectors", 40, [](B&, pl::Full& f, unsigned i) { (i % 2 ? f.v : f.w).push_back(i); }},
+        // (A proxy write makes its room first: its block may stay behind.)
+        {"string, proxy", 55, [](B& b, pl::Full&, unsigned) { (void)b.root().a().append("0123456789abcdef"); }},
+        {"vector, proxy", 55, [](B& b, pl::Full&, unsigned i) { (void)b.root().v().push_back(i); }},
+        {"two vectors, proxy", 40, [](B& b, pl::Full&, unsigned i) {
+             (void)(i % 2 ? b.root().v().push_back(i) : b.root().w().push_back(i));
+         }},
+    };
+    for (const std::size_t maximum : {std::size_t(300000), std::size_t(1) << 20, std::size_t(5) << 20}) {
+        for (const Load& load : loads) {
+            const std::string where = std::string("one scope: ") + load.name + " " + std::to_string(maximum);
+            B b = B::create(256, xo::maximum_capacity(maximum));
+            unsigned n = 0;
+            bool stayed = true, split = false;
+            const bool ok = bool(b.edit([&](pl::Full& f) {
+                const std::string kept = "a string that stays where it is while the scope lasts";
+                f.d.assign(kept);
+                const char* const at = f.d.data();
+                const auto count = [&] { return f.a.size() + f.v.size() + f.w.size() + f.s.size(); };
+                const auto write = [&] {
+                    const auto before = count();
+#if !XBUFFER_NO_EXCEPTIONS
+                    try {
+                        load.write(b, f, n);
+                    } catch (const xo::XBadAlloc&) {
+                    }
+#else
+                    load.write(b, f, n);
+#endif
+                    return count() != before;
+                };
+                while (write()) ++n;
+                stayed = f.d.data() == at && f.d.view() == kept;
+                split = b.raw().split();
+                load.write(b, f, n); // (refused again: the scope's result)
+            }));
+            need(!ok && b.error() == xo::XErrc::capacity_exceeded, where + ": " + xo::to_string(b.error()));
+            b.clear_error();
+            need(stayed && split, where + ": an address in the scope changed, or no window");
+            const auto& f = b.plain_root();
+            std::uint64_t sum = 0;
+            for (const auto x : f.v) sum += x;
+            for (const auto x : f.w) sum += x;
+            for (const auto x : f.s) sum += x;
+            need(f.a.size() != 0 ? f.a.size() == std::size_t(n) * 16
+                                 : f.v.size() + f.w.size() + f.s.size() == n && sum == std::uint64_t(n) * (n - 1u) / 2u,
+                 where + ": lost or changed values");
+            const auto wire = b.save_compact(kPlain);
+            need(wire.size() >= maximum / 100 * load.percent, where + ": only " + std::to_string(wire.size()) + " bytes used");
+            need(b.get_size() <= maximum && B::try_load(wire, xo::maximum_capacity(maximum)).has_value(), where + ": not loadable");
+        }
+    }
+    // The last block holds heads, so it cannot go on in a window.
+    for (const std::size_t maximum : {std::size_t(300000), std::size_t(1) << 20}) {
+        auto b = xo::XBuffer<pl::Strings>::create(256, xo::maximum_capacity(maximum));
+        unsigned n = 0;
+        const bool ok = bool(b.edit([&](pl::Strings& s) {
+            do ++n, s.text.emplace_back("short");
+            while (s.text.size() == n);
+        }));
+        need(!ok && b.error() == xo::XErrc::capacity_exceeded, std::string("one scope: heads: ") + xo::to_string(b.error()));
+        b.clear_error();
+        const auto& text = b.plain_root().text;
+        need(text.size() >= n - 1u && text.size() * sizeof(xo::XString) >= maximum / 100 * 40, "one scope: heads: "
+             + std::to_string(text.size()) + " elements");
+        for (const auto& x : text) need(x.view() == "short", "one scope: heads: a changed value");
+        need(xo::XBuffer<pl::Strings>::try_load(b.save_verified(), xo::maximum_capacity(maximum)).has_value(),
+             "one scope: heads: not loadable");
+    }
+}
+
+// A full buffer with one free block: a container whose doubled block fits
+// nowhere takes it, inside a scope too.
+void free_block_at_the_maximum() {
+    using B = xo::XBuffer<pl::Full>;
+    for (const bool pin : {false, true}) {
+        for (int how = 0; how < 5; ++how) {
+            const std::string where = "free block: " + std::to_string(how) + (pin ? " pinned" : "");
+            B b = B::create(256, pin ? pinned(4096) : xo::maximum_capacity(4096));
+            auto r = b.root();
+            const std::vector<std::uint64_t> fifty(50, 7), three(3, 7);
+            need(r.a().assign(std::string(600, 'a')) && r.c().assign(std::string(399, 'c')) && r.v().assign(fifty), where + ": setup");
+            need(r.a().assign(std::string(700, 'a')) && b.raw().free_region_count() != 0, where + ": a free block");
+            need(r.b().assign(std::string(4096 - b.raw().arena()->used_end - 9, 'b')), where + ": the rest");
+            const std::string more(100, 'd');
+            bool ok = true;
+            if (how == 0) ok = bool(b.edit([&](pl::Full& f) { f.c.append(more); }));
+            if (how == 1) ok = bool(b.edit([&](pl::Full& f) { f.v.push_back(7); }));
+            if (how == 2) ok = bool(b.edit([&](pl::Full& f) { f.v.append_range(three); }));
+            if (how == 3) ok = bool(b.edit([&](pl::Full&) { (void)b.root().c().append(more); }));
+            if (how == 4) ok = bool(b.edit([&](pl::Full&) { (void)b.root().v().push_back(7); }));
+            need(ok && b.ok(), where + ": " + xo::to_string(b.error()));
+            const auto& f = b.plain_root();
+            const std::size_t added = how == 2 ? 3 : how == 1 || how == 4 ? 1 : 0;
+            need(f.c.view() == std::string(399, 'c') + (added ? "" : more), where + ": the string");
+            need(f.v.size() == 50 + added && std::count(f.v.begin(), f.v.end(), 7u) == std::ptrdiff_t(50 + added), where + ": the vector");
+            need(B::try_load(b.save_verified()).has_value(), where + ": not loadable");
+        }
+    }
+}
+
 // A first block that fits only after a relayout, in a buffer whose storage is
 // still smaller than its maximum: the storage grows with it.
 void first_block_at_the_maximum() {
@@ -1306,6 +1421,8 @@ int main() {
     interleaved_growth();
     first_block_at_the_maximum();
     filled_to_the_maximum();
+    filled_in_one_scope();
+    free_block_at_the_maximum();
     string_boundary();
     vector_boundary();
     amortized_growth();

@@ -313,12 +313,11 @@ namespace xbuffer {
             return detail::find_root<T>(*this);
         }
 
-        // The root for a pin scope, after the entry move and room for
-        // `expected_growth`. A payload that may move moves now, as it cannot
-        // inside the scope; one that does not (or an open scope) grows in
-        // place up to the limit, as an Explicit buffer does not grow inside
-        // the scope. Room that cannot be made is left to the operation
-        // inside.
+        // The root for a pin scope, after room for `expected_growth`. A
+        // relocating reservation more than half full moves now, as it cannot
+        // inside the scope; other storage grows in place up to its limit, as
+        // an Explicit buffer does not grow inside the scope. Room that cannot
+        // be made is left to the operation inside.
         template<typename T>
         T* pin_root(size_type expected_growth) {
             size_type want = expected_growth;
@@ -494,13 +493,13 @@ namespace xbuffer {
     public:
 
         // Pin scope: f(T& root) with plain references at plain speed. The
-        // payload does not move while it runs (an operation that would need to
-        // fails with `borrowed`; an Explicit buffer, which does not grow inside
-        // it, with `out_of_storage`), and retired blocks are reused only after
-        // it. On entry the buffer makes room for `expected_growth` bytes on
-        // every kind of storage, and a buffer that may move (a movable slot,
-        // Relocating) moves first when more than half of its reservation is
-        // used. False when an operation inside failed (the first failure is
+        // payload grows while it runs and no byte of it moves; the scope's end
+        // may move it (a movable slot that was too small). A relocating
+        // reservation cannot go past its end inside a scope (`borrowed`), so it
+        // moves at the entry when more than half of it is used; an Explicit
+        // buffer does not grow inside a scope (`out_of_storage`). On entry the
+        // buffer makes room for `expected_growth` bytes, on every kind of
+        // storage. False when an operation inside failed (the first failure is
         // error()); that operation has no effect, and with exceptions the rest
         // of f is skipped. f may not return a pointer, reference, string_view or
         // span.
@@ -725,8 +724,8 @@ namespace xbuffer {
         }
 
         std::span<const std::byte> bytes() const noexcept {
-            auto* base = reinterpret_cast<const std::byte*>(this->get_address());
-            return std::span<const std::byte>(base, this->get_size());
+            const auto image = this->image_bytes();
+            return std::span<const std::byte>(reinterpret_cast<const std::byte*>(image.data()), image.size());
         }
 
         // Serialize with normalized transport semantics: preserve the live object graph,
@@ -735,10 +734,12 @@ namespace xbuffer {
         // image into it): the image is the used bytes all the same.
         std::string save() {
             this->refuse_pinned_emit("save()");
+            const XBufferCore::WholeImage whole(*this);
+            XBUFFER_VREQUIRE(whole.status());
             const bool in_tx = this->tx_log() != nullptr;
             if (!in_tx) [[likely]] this->shrink_to_fit();
             const char* base = static_cast<const char*>(this->get_address());
-            std::size_t exact_size = this->get_size();
+            std::size_t exact_size = this->raw_size();
             if (in_tx) [[unlikely]] exact_size = (std::min)(exact_size, std::size_t(this->arena()->used_end));
             return exact_size == 0 ? std::string{} : std::string(base, exact_size);
         }
@@ -910,7 +911,7 @@ namespace xbuffer {
 
         template <typename T>
         detail::vstatus ensure_hole_table_v(const T& root, bool* listed = nullptr) {
-            if (this->free_table_complete()) return detail::vok();
+            if (this->free_table_complete() || this->split()) return detail::vok();
             std::vector<WireHole> holes;
             XBUFFER_VTRY(detail::verify_structural_wire_graph(root, *this, default_memory_resource(),
                                                               nullptr, 0, false, &holes));
@@ -925,7 +926,7 @@ namespace xbuffer {
             // logical length.
             const auto* sm = this->arena();
             const auto used = std::min<std::uint64_t>(
-                std::max<std::uint64_t>(sm->used_end, sizeof(arena_header)), this->get_size());
+                std::max<std::uint64_t>(sm->used_end, sizeof(arena_header)), this->raw_size());
             return detail::make_wire_header<T>(used, sm->free_dir, sm->free_bytes);
         }
 
@@ -958,7 +959,7 @@ namespace xbuffer {
                 }
                 if (direct) [[likely]] {
                     if constexpr (detail::save_self_check) {
-                        if (arena->magic != image_magic || used < root_at || used > this->get_size())
+                        if (arena->magic != image_magic || used < root_at || used > this->raw_size())
                             XBUFFER_THROW(XException(XErrc::invalid_payload_header,
                                                      "save_verified<T>(): payload header mismatch"));
                     }
@@ -1036,6 +1037,8 @@ namespace xbuffer {
             }
             require_typed_root_access("save_verified<T>(): unverified payload cannot be relabeled as verified");
             require_schema_match<T>("save_verified<T>(): schema mismatch for requested root type");
+            const XBufferCore::WholeImage whole(*this);
+            XBUFFER_VREQUIRE(whole.status());
             auto* root_ptr = detail::find_root<T>(*this);
             if (!root_ptr) {
                 XBUFFER_THROW(XException(XErrc::no_root, "save_verified<T>(): no root object of requested type"));
@@ -1202,6 +1205,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE detail::vstatus reload_into_general(std::span<const std::byte> data,
                                                                     XMemoryResource* upstream) {
             constexpr const char* who = "reload_verified<T>()";
+            bool refused = false;
             XBUFFER_ROLLBACK_BEGIN
                 detail::WireValidationScratch* retained = nullptr;
                 if (!upstream) {
@@ -1212,9 +1216,11 @@ namespace xbuffer {
                 XWireHeader header{};
                 detail::WireLayout layout;
                 XBUFFER_VTRY(admit_wire_header<T>(data, header, who, layout));
+                refused = this->scope_refuses(header.used_bytes);
+                if (refused) XBUFFER_VFAIL(XException, XErrc::borrowed, scope_refused_message);
                 XBUFFER_VTRY(reinit_from_wire({layout.stored, layout.extents, layout.extent_count}, header.used_bytes));
                 XBUFFER_VTRY(finish_verified_load<T>(header.used_bytes, upstream, who, retained));
-            XBUFFER_ROLLBACK_END(reset_arena(0))
+            XBUFFER_ROLLBACK_END(if (!refused) reset_arena(0))
             return detail::vok();
         }
 
@@ -1395,7 +1401,10 @@ namespace xbuffer {
         }
         template<typename T>
         XBUFFER_DETAIL_NOINLINE T& reset_general() {
-            reset_arena(this->get_size());
+            using S = detail::root_storage_t<std::remove_cv_t<T>>;
+            if (this->scope_refuses(root_at + arena_header::block_size(static_cast<std::uint32_t>(sizeof(S)))))
+                XBUFFER_THROW(XException(XErrc::borrowed, XBufferCore::scope_refused_message));
+            reset_arena(this->home_size());
             if (!this->arena()) XBUFFER_THROW(XException(XErrc::invalid_state, "reset<T>(): buffer has no arena"));
             return *this->template make_inline<T>();
         }
@@ -1411,6 +1420,8 @@ namespace xbuffer {
         /// created; this buffer is not modified.
         XUntypedBuffer clone() const {
             this->refuse_pinned_emit("clone()");
+            const XBufferCore::WholeImage whole(*this);
+            XBUFFER_VREQUIRE(whole.status());
             const auto* sm = this->arena();
             if (!sm) XBUFFER_THROW(XException(XErrc::invalid_state, "clone(): buffer has no arena"));
             XUntypedBuffer out(reinterpret_cast<const char*>(sm), static_cast<std::size_t>(sm->used_end),
@@ -1428,6 +1439,8 @@ namespace xbuffer {
         /// root.
         void clone_into(XUntypedBuffer& dst) const {
             this->refuse_pinned_emit("clone_into()");
+            const XBufferCore::WholeImage whole(*this);
+            XBUFFER_VREQUIRE(whole.status());
             dst.clone_state_from(*this);
         }
 
@@ -1436,6 +1449,8 @@ namespace xbuffer {
             XUntypedBuffer out;
             return detail::try_v_into(out, [&]() -> detail::vstatus {
                 XBUFFER_VTRY(this->refuse_pinned_emit_v("clone()"));
+                const XBufferCore::WholeImage whole(*this);
+                XBUFFER_VTRY(whole.status());
                 const auto* sm = this->arena();
                 if (!sm) XBUFFER_VFAIL(XException, XErrc::invalid_state, "clone(): buffer has no arena");
                 XBUFFER_VTRY(out.init_bytes_v(reinterpret_cast<const char*>(sm),
@@ -1448,6 +1463,8 @@ namespace xbuffer {
         XStatus try_clone_into(XUntypedBuffer& dst) const {
             return detail::try_v([&]() -> detail::vstatus {
                 XBUFFER_VTRY(this->refuse_pinned_emit_v("clone_into()"));
+                const XBufferCore::WholeImage whole(*this);
+                XBUFFER_VTRY(whole.status());
                 return dst.clone_state_from_v(*this);
             });
         }
@@ -1723,13 +1740,16 @@ namespace xbuffer {
         template <typename T>
         XBUFFER_DETAIL_NOINLINE detail::vstatus reload_admit_general(std::span<const std::byte> data) {
             constexpr const char* who = "XReceiver::reload<T, admit>()";
+            bool refused = false;
             XBUFFER_ROLLBACK_BEGIN
                 XWireHeader header{};
                 detail::WireLayout layout;
                 XBUFFER_VTRY(admit_wire_header<T>(data, header, who, layout));
+                refused = this->scope_refuses(header.used_bytes);
+                if (refused) XBUFFER_VFAIL(XException, XErrc::borrowed, scope_refused_message);
                 XBUFFER_VTRY(reinit_from_wire({layout.stored, layout.extents, layout.extent_count}, header.used_bytes));
                 XBUFFER_VTRY(finish_admitted_load<T>(header.used_bytes, who));
-            XBUFFER_ROLLBACK_END(reset_arena(0))
+            XBUFFER_ROLLBACK_END(if (!refused) reset_arena(0))
             return detail::vok();
         }
 
@@ -1849,6 +1869,99 @@ namespace xbuffer {
             (void)request;
             return XErrc::capacity_exceeded;
         }
+
+        // Whether every record reached from T has its description, so that its
+        // heads can be found. `Heads`: the containers on the way to T; one of
+        // them again is a recursive type (a node that holds nodes), which no
+        // trait of a wire type can be asked about: no.
+        template <class T, class... Heads>
+        consteval bool heads_described() {
+            using CleanT = std::remove_cv_t<T>;
+            if constexpr (std::is_array_v<CleanT>) {
+                return heads_described<std::remove_extent_t<CleanT>, Heads...>();
+            } else if constexpr (is_fixed_string_v<CleanT> || is_xvariant_v<CleanT>) {
+                return true;
+            } else if constexpr (fixed_detail::is_owning_head<CleanT>::value) {
+                if constexpr ((std::is_same_v<CleanT, Heads> || ...)) return false;
+                else return heads_described<typename CleanT::value_type, CleanT, Heads...>();
+            } else if constexpr (std::is_union_v<CleanT>) {
+                return false;
+            } else if constexpr (std::is_class_v<CleanT>) {
+                if constexpr (schema::is_undescribable_v<CleanT> || !schema::is_described_v<CleanT>) return false;
+                else
+                    return []<std::size_t... Bs, std::size_t... Ms>(std::index_sequence<Bs...>, std::index_sequence<Ms...>) {
+                        return (heads_described<schema::base_t<CleanT, Bs>, Heads...>() && ...) &&
+                               (heads_described<typename schema::member_t<CleanT, Ms>::type, Heads...>() && ...);
+                    }(std::make_index_sequence<schema::base_count_v<CleanT>>{},
+                      std::make_index_sequence<schema::member_count_v<CleanT>>{});
+            } else {
+                return true;
+            }
+        }
+        // Whether a T holds a container's head (whose elements may hold more).
+        template <class T>
+        consteval bool holds_heads() {
+            using CleanT = std::remove_cv_t<T>;
+            if constexpr (!wire_value_needs_validation_v<CleanT> || is_xvariant_v<CleanT>) {
+                return false;
+            } else if constexpr (fixed_detail::is_owning_head<CleanT>::value) {
+                return true;
+            } else if constexpr (std::is_array_v<CleanT>) {
+                return holds_heads<std::remove_extent_t<CleanT>>();
+            } else if constexpr (std::is_class_v<CleanT>) {
+                return []<std::size_t... Bs, std::size_t... Ms>(std::index_sequence<Bs...>, std::index_sequence<Ms...>) {
+                    return (holds_heads<schema::base_t<CleanT, Bs>>() || ...) ||
+                           (holds_heads<typename schema::member_t<CleanT, Ms>::type>() || ...);
+                }(std::make_index_sequence<schema::base_count_v<CleanT>>{},
+                  std::make_index_sequence<schema::member_count_v<CleanT>>{});
+            } else {
+                return false;
+            }
+        }
+        // Every head reached from `value`, in a split buffer's parts, gets in
+        // `copy` the distance it has there. The parts are only read; when the
+        // copy lies over the last one a head is read before it is written, and
+        // each is read once.
+        template <class T>
+        void merge_heads(const T& value, const SplitCopy& copy) noexcept {
+            using CleanT = std::remove_cv_t<T>;
+            if constexpr (is_fixed_string_v<CleanT>) {
+                const auto& str = static_cast<const XString&>(value);
+                if (!str.is_inline())
+                    if (const char* const data = str.data()) copy.set_head(&value, data);
+            } else if constexpr (fixed_detail::is_owning_head<CleanT>::value) {
+                using Elem = typename CleanT::value_type;
+                const auto& vec = static_cast<const XVectorCore<Elem>&>(value);
+                const Elem* const data = vec.data();
+                if (!data) return;
+                if constexpr (holds_heads<Elem>())
+                    for (std::size_t i = 0, n = vec.size(); i < n; ++i) merge_heads(data[i], copy);
+                copy.set_head(&value, data);
+            } else if constexpr (std::is_array_v<CleanT>) {
+                for (const auto& elem : value) merge_heads(elem, copy);
+            } else {
+                for_each_reflected_subobject<CleanT>(
+                    [&](auto index) {
+                        using Base = schema::base_t<CleanT, decltype(index)::value>;
+                        if constexpr (holds_heads<Base>()) merge_heads(static_cast<const Base&>(value), copy);
+                    },
+                    [&](auto index) {
+                        using member = schema::member_t<CleanT, decltype(index)::value>;
+                        if constexpr (holds_heads<typename member::type>()) merge_heads(member::get(value), copy);
+                    });
+            }
+        }
+        // A root key's merge.
+        template <class T>
+        void merge_root([[maybe_unused]] const SplitCopy& copy) noexcept {
+            if constexpr (holds_heads<T>())
+                merge_heads(*std::launder(reinterpret_cast<const T*>(copy.base + XBufferCore::root_at)), copy);
+        }
+        template <class T>
+        constexpr MergeHeads merge_of() noexcept {
+            if constexpr (heads_described<T>()) return &merge_root<T>;
+            else return nullptr;
+        }
     } // namespace detail
 
     // The capacity of a buffer (tier 1 code never names the low-level classes):
@@ -1949,7 +2062,8 @@ namespace xbuffer {
 
         /// A plain reference to the root with no protection: it dangles when
         /// the payload moves: on a movable slot or a Relocating buffer, a proxy
-        /// operation or edit() entry that needs room, grow() past the
+        /// operation that needs room, the end of a scope that grew past the
+        /// storage, edit() with an expected_growth, grow() past the
         /// reservation, or a reload that does not fit. Prefer root(), or a pin
         /// scope (edit / read), inside which it cannot move.
         T& plain_root() { return XUntypedBuffer::root<T>(); }

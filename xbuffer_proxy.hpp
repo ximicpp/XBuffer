@@ -230,8 +230,9 @@ namespace proxy_detail {
             if (need > c->capacity()) {
                 const auto fit = fixed_detail::refit_capacity(*core, *c, need, extra);
                 if (fit.capacity != 0) {
-                    const XErrc room = core->make_proxy_room(static_cast<XBufferCore::size_type>(fit.bytes + extra));
-                    if (room == XErrc::ok) reinterpret_cast<C*>(path.resolve(ctl->base))->reserve(fit.capacity);
+                    const auto bytes = fixed_detail::refit_bytes(*core, *c, fit) + extra;
+                    const XErrc room = core->make_proxy_room(static_cast<XBufferCore::size_type>(bytes));
+                    if (room == XErrc::ok) reinterpret_cast<C*>(path.resolve(ctl->base))->reserve_refit(fit.capacity);
                     return room;
                 }
             } else if (extra != 0 && core->make_proxy_room(static_cast<XBufferCore::size_type>(extra)) == XErrc::ok) {
@@ -538,7 +539,7 @@ namespace proxy_detail {
         if (!src || count == 0 || !core) return src;
         const auto lo = reinterpret_cast<std::uintptr_t>(a.ctl->base);
         const auto at = reinterpret_cast<std::uintptr_t>(src);
-        if (at < lo || at - lo >= core->get_buffer().size()) return src;
+        if (at < lo || at - lo >= core->raw_size()) return src;
         XBUFFER_TRY {
             keep.assign(src, src + count);
         } XBUFFER_CATCH(...) {
@@ -1324,7 +1325,7 @@ private:
         if (!core || value.empty()) return s;
         const auto base = reinterpret_cast<std::uintptr_t>(a.ctl->base);
         const auto at = reinterpret_cast<std::uintptr_t>(value.data());
-        if (at >= base && at - base < core->get_buffer().size()) {
+        if (at >= base && at - base < core->raw_size()) {
             s.inside = true;
             s.offset = at - base;
         }

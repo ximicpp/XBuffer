@@ -279,8 +279,8 @@ another client, which validates it again. There are four rules.
    buffer lifecycle, receive and send, and mutate only through `buf.edit(...)` or `buf.root()` proxies (not non-const
    `plain_root()`): mutations inside `edit()` and proxies fail softly via `SoftFailScope`, leave the
    failing operation without effect, and record the error in `buf.error()` instead of invoking the
-   fatal handler. Call `buf.grow(bytes)` or pass `expected_growth` to `edit()` before multi-step
-   edits so a later step does not run after an earlier allocation fails, and register
+   fatal handler. A buffer grows inside `edit()` up to its `maximum_capacity`; check `buf.ok()` after a
+   multi-step edit, since a later step still runs after an earlier one failed, and register
    `set_fatal_handler(...)` for diagnostics. Leave headroom in `maximum_capacity` ("largest valid
    message + the most one edit can add") for buffers that will be modified. Read-only views
    (`XReceiver::view`) do not grow and are not affected.
@@ -293,9 +293,14 @@ is 64 MiB (or the initial length, whichever is larger); the hard payload limit i
 and initial size at most `SLOT_MAX` (256 KiB - 64 B) use slab slots rather than individual VM
 reservations. The slab's 4 MiB chunks come from ranges of addresses reserved in one piece: 2 GiB each on
 64-bit desktop, server and Android targets, 128 MiB on iOS, 64 MiB on 32-bit targets, and at most a
-sixteenth of an address-space limit (`RLIMIT_AS`). Half of a range is for chunks; a program that keeps
-more than 1 GiB in slots reserves a second one. A range is address space, not memory: it shows in a
-process's virtual size and does not count toward resident memory or the commit limit.
+sixteenth of an address-space limit (`RLIMIT_AS`; `RLIMIT_DATA` on OpenBSD). The first 256 MiB of a
+range, at most half of it, are for chunks: a program reserves one range per 256 MiB it keeps in slots.
+The rest is for buffers that outgrow their slot inside an `edit()`: such a buffer uses a window of
+4 MiB there until the scope ends, and past that one as large as its maximum (64 MiB first when the
+maximum is larger). A thread keeps up to four 4 MiB windows for its next use, one in a program with
+one range, each with at most 256 KiB of memory in it (`trim_slot_storage()` gives them back, and so
+does a scope of any thread that finds no other window). A range is address space, not memory: it
+shows in a process's virtual size and does not count toward resident memory or the commit limit.
 
 | Scenario | Recommendation | Basis |
 | --- | --- | --- |

@@ -59,12 +59,17 @@ inline void fail_next_vm_operation(VmOperation operation) noexcept {
 
 inline void clear_vm_failures() noexcept { vm_pending_failures = 0; }
 
-inline bool consume_vm_failure(VmOperation operation) noexcept {
-    if (!vm_failure_injection_used.load(std::memory_order_relaxed)) return false;
+XBUFFER_DETAIL_COLD inline bool consume_armed_vm_failure(VmOperation operation) noexcept {
     const unsigned bit = vm_operation_bit(operation);
     const bool fail = (vm_pending_failures & bit) != 0;
     vm_pending_failures &= ~bit;
     return fail;
+}
+
+// On every load and save path: only the load and the branch are inline.
+XBUFFER_DETAIL_INLINE bool consume_vm_failure(VmOperation operation) noexcept {
+    if (!vm_failure_injection_used.load(std::memory_order_relaxed)) XBUFFER_DETAIL_LIKELY return false;
+    return consume_armed_vm_failure(operation);
 }
 
 inline bool checked_vm_round_up(std::size_t bytes, std::size_t alignment,
@@ -392,10 +397,6 @@ public:
         owner.page_size_ = owner.reservation_granularity_ = SlotSlab::page_size();
         owner.slot_class_ = static_cast<std::uint8_t>(cls);
         owner.placement_ = movable ? Placement::Movable : Placement::Fixed;
-        if (movable) {
-            const std::size_t reach = owner.reservation_limit();
-            owner.stay_end_ = static_cast<std::uint32_t>(reach / 2);
-        }
         owner.set_host_owner(nullptr);
         return true;
     }
@@ -423,10 +424,6 @@ public:
         page_size_ = reservation_granularity_ = SlotSlab::page_size();
         slot_class_ = static_cast<std::uint8_t>(cls);
         placement_ = movable ? Placement::Movable : Placement::Fixed;
-        if (movable) {
-            const std::size_t reach = accessible < maximum_capacity ? accessible : maximum_capacity;
-            stay_end_ = static_cast<std::uint32_t>(reach / 2);
-        }
         slot->owner = host_owner;
         std::memcpy(payload, bytes, length);
         return true;
@@ -438,16 +435,6 @@ public:
         const std::size_t limit = is_slot() ? accessible_bytes_ : reserved_bytes_;
         return limit < maximum_capacity_ ? limit : maximum_capacity_;
     }
-    // The used length up to which a pin scope may open without moving
-    // first: half of a movable slot's reach (reservation_limit), and no
-    // bound for storage whose address stays put. Set when a slot is taken.
-    std::uint32_t stay_end() const noexcept { return stay_end_; }
-    // A movable slot's stay bound: half its reach (`bound`), or none (a
-    // fitted buffer, which never moves at a pin scope's entry).
-    void set_stay_bound(bool bound) noexcept {
-        if (!movable()) return;
-        stay_end_ = bound ? static_cast<std::uint32_t>(reservation_limit() / 2) : no_stay_bound;
-    }
     // A relocating buffer's VM owner: its maximum becomes `maximum`, above
     // its reservation. Growth stops at the reservation (reservation_limit);
     // past it the buffer moves. Only for an owner without a pool.
@@ -455,14 +442,37 @@ public:
         if (!is_slot() && !pool_.enabled() && maximum > maximum_capacity_) maximum_capacity_ = maximum;
     }
     // XBufferCore::set_maximum_capacity: the maximum becomes `maximum` (at
-    // least the logical length; an owner without a pool). A movable slot's
-    // stay bound follows its new reach.
-    void set_maximum(std::size_t maximum) noexcept {
-        maximum_capacity_ = maximum;
-        if (movable() && stay_end_ != no_stay_bound) {
-            const std::size_t reach = accessible_bytes_ < maximum ? accessible_bytes_ : maximum;
-            stay_end_ = static_cast<std::uint32_t>(reach / 2);
-        }
+    // least the logical length; an owner without a pool).
+    void set_maximum(std::size_t maximum) noexcept { maximum_capacity_ = maximum; }
+
+    // A slot whose buffer is split (XBufferCore::open_window) counts its
+    // length and maximum from this base into the buffer's last window, past
+    // every accessible byte of the slot: nothing here grows or fits any more.
+    // The three values it had come back with the same call.
+    struct Extent {
+        std::size_t logical_bytes, maximum_capacity, zero_from;
+    };
+    Extent extent() const noexcept { return {logical_bytes_, maximum_capacity_, zero_from_}; }
+    void set_extent(const Extent& extent) noexcept {
+        logical_bytes_ = extent.logical_bytes;
+        maximum_capacity_ = extent.maximum_capacity;
+        zero_from_ = extent.zero_from;
+    }
+
+    // An empty owner takes a split buffer's window with `length` bytes of
+    // content as its storage: a reservation of the window's size. The maximum
+    // may lie above that; the buffer moves on its way there.
+    void adopt_window(SplitWindow& window, std::size_t length, std::size_t maximum_capacity) noexcept {
+        base_ = window.payload();
+        logical_bytes_ = zero_from_ = length;
+        reserved_bytes_ = window.capacity();
+        mapped_bytes_ = window.bytes;
+        maximum_capacity_ = maximum_capacity;
+        accessible_bytes_ = window.accessible();
+        page_size_ = reservation_granularity_ = SlotSlab::page_size();
+        placement_ = Placement::Movable;
+        window_ = true;
+        window = SplitWindow{};
     }
 
     // In-place reload: `length` bytes replace the content, keeping the
@@ -501,9 +511,9 @@ public:
     bool holds_in_place(std::size_t length) const noexcept {
         return length <= accessible_bytes_ && length <= maximum_capacity_;
     }
-    bool assign_in_place(const char* bytes, std::size_t length, std::size_t at) noexcept {
+    bool assign_in_place(const char* bytes, std::size_t length) noexcept {
         if (consume_vm_failure(VmOperation::Prepare)) return false;
-        std::memcpy(base_ + at, bytes, length - at);
+        std::memcpy(base_, bytes, length);
         logical_bytes_ = length;
         if (zero_from_ < length) zero_from_ = length;
         return true;
@@ -748,7 +758,7 @@ private:
         swap(reservation_granularity_, other.reservation_granularity_);
         swap(slot_class_, other.slot_class_);
         swap(placement_, other.placement_);
-        swap(stay_end_, other.stay_end_);
+        swap(window_, other.window_);
     }
 
     bool acquire_from_pool() noexcept;
@@ -811,7 +821,6 @@ private:
         page_size_ = reservation_granularity_ = 0;
         slot_class_ = no_slot;
         placement_ = Placement::Fixed;
-        stay_end_ = no_stay_bound;
     }
 
     void release_mapping() noexcept {
@@ -820,13 +829,18 @@ private:
             // range can be mapped again.
             char* const region = base_ - host_header;
             OwnerMap::set(region, mapped_bytes_, 0);
+            if (window_) {
+                SlotRanges::give_window(region, mapped_bytes_);
+            } else {
 #if defined(_WIN32)
-            ::VirtualFree(region, 0, MEM_RELEASE);
+                ::VirtualFree(region, 0, MEM_RELEASE);
 #else
-            ::munmap(region, mapped_bytes_);
+                ::munmap(region, mapped_bytes_);
 #endif
+            }
         }
         base_ = nullptr;
+        window_ = false;
         reserved_bytes_ = mapped_bytes_ = maximum_capacity_ = accessible_bytes_ = logical_bytes_ = 0;
         zero_from_ = 0;
         page_size_ = reservation_granularity_ = 0;
@@ -855,8 +869,7 @@ private:
     // Movable and Pinned: see movable() and pinned().
     enum class Placement : std::uint8_t { Fixed, Movable, Pinned };
     Placement placement_{Placement::Fixed};
-    static constexpr std::uint32_t no_stay_bound = 0xFFFFFFFFu;
-    std::uint32_t stay_end_{no_stay_bound};  // see stay_end()
+    bool window_{false};  // see adopt_window()
     VmStoragePool pool_;
 };
 

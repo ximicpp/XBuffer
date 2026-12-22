@@ -241,6 +241,8 @@ set(REFLECTION_TESTS
     test_slot_ranges
     test_relocating_storage
     test_proxy_scopes
+    test_scope_split
+    test_scope_windows
     test_pin_scope_emit
     test_pin_quarantine
     test_retire_discard
@@ -656,6 +658,7 @@ set(NO_EXCEPTIONS_TESTS
     test_shared_delta_publisher_abandon
     test_relocating_storage
     test_proxy_scopes
+    test_scope_split
     test_pin_scope_emit
     test_pin_quarantine
     test_retire_discard
@@ -719,6 +722,7 @@ set(HARDENED_TESTS
     test_subtree_copy
     test_assign_range
     test_proxy_scopes
+    test_scope_split
     test_proxy_touch
     test_transact
     test_proxy_limit

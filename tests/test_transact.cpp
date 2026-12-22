@@ -93,10 +93,9 @@ struct Boom {};
 
 // Replaces the free table with the buffer's own free regions: as they are
 // (the directory first: adopted) or reversed (rebuilt). Near the maximum a
-// rebuild may find no room for the directory: the table stays lost.
+// rebuild may find no room for the directory: the table stays lost. One that
+// lost a region already is not the whole free space: left alone.
 void replace_table(Buffer& b, bool reversed) {
-    // A lost table (a full buffer had no room to record a block) lists less
-    // than is free: only a walk of the live graph can replace it.
     if (!b.raw().free_table_complete()) return;
     std::vector<XBufferCore::WireHole> regions;
     b.raw().for_each_free_region([&](XBufferCore::WireHole h) { regions.push_back(h); });
@@ -172,6 +171,15 @@ void fuzz(const Kind& k, std::uint64_t seed, int steps) {
                         twin_live = false;
                         continue;
                     }
+#if defined(XBUFFER_STRESS_SPLIT)
+                    // Stress mode split the twin at the batch's first growth
+                    // (the transaction does not split): its blocks may lie
+                    // elsewhere from here on.
+                    if (std::string_view(g_op) == "batch") {
+                        twin_live = false;
+                        continue;
+                    }
+#endif
                     ++compared;
                     if (!same_image(twin, s.src)) {
                         describe_diff(twin, s.src);
