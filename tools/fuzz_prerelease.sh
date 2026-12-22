@@ -19,20 +19,21 @@
 #             no-exceptions builds; outcomes must be identical)
 #   verdict   reads the phases' needs.json files and writes VERDICT.md:
 #             PASS only when every expected job finished with no finding
-#   all       the four in order (about 6.9 h at the release budget; a cloud
+#   all       the four in order (about 7.5 h at the release budget; a cloud
 #             background task is stopped after 2 h, so there run the phases
 #             one per task: gcc, libfuzzer, client, then verdict)
 #
 # --budget release (default): gcc 2700 s, libFuzzer 1200 s per target per
-# backend (about 6.9 h). --budget hour: gcc 900 s, libFuzzer 300 s per target per
-# backend, about 105 min of fuzzing over all eighteen targets plus builds (susu
+# backend (about 7.5 h). --budget hour: gcc 900 s, libFuzzer 300 s per target per
+# backend, about 115 min of fuzzing over all twenty targets plus builds (susu
 # 2026-11-10: pre-release fuzz about 1 h; schema_family, the add-only
 # evolution pair, added 10 min on 2026-11-24; on 2026-12-08 id_index added
 # 10 min, and schema_evolution gave way to schema_handshake, in both builds,
 # when the stored-data evolution was removed; portable_reverse, the byte-order
 # reversal of contrib/portable, added 10 min; on 2026-12-09 delta_wire_path,
-# the delta receiver against its big-endian path, another 10 min); it counts
-# for a release.
+# the delta receiver against its big-endian path, another 10 min; on
+# 2026-12-22 inplace_receive, prepare() / commit() against reload(), another
+# 10 min); it counts for a release.
 # --budget quick: 300 s / 120 s, a dry run of the pipeline that does not
 # count for a release. The corpus store (default
 # /mnt/project-files/fuzz-nightly/corpus) is reused and updated, so each

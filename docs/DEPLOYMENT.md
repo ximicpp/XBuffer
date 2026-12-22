@@ -131,8 +131,7 @@ extension: they build with `XBUFFER_PORTABLE=1` and `contrib/portable/xbuffer_po
   does a translation unit that uses delta sync, shared deltas or the publisher without the contrib
   header included first. An image sent in host order by mistake (without the conversion) is refused
   by the receiver's magic check (`bad_magic`), never read as data.
-- **No fixed-size messages there.** `contrib/trading` fixed messages ([FIXED_MESSAGE.md](FIXED_MESSAGE.md))
-  are a record's host-order bytes with nothing to convert them by, so they fail to compile on a
+- **No fixed-size messages there.** Fixed-size messages ([FIXED_MESSAGE.md](FIXED_MESSAGE.md)) are a record's host-order bytes with nothing to convert them by, so they fail to compile on a
   big-endian host; it sends those records in an XBuffer image.
 
 The `s390x-c++20` column of `tools/local_validate.sh` (qemu-s390x, daily and release tiers) checks

@@ -13,6 +13,7 @@ the harness built without libFuzzer, with that job's compiler and sanitizers
 | `schema_family/` | `fuzz_schema_family.cpp` (first byte picks the mode: a wire, a shared delta change body or a whole body, read by three versions of one family) | `fuzz_schema_family_replay` |
 | `schema_handshake/` | `fuzz_schema_handshake.cpp` (the input is a hello and an ack) | `fuzz_schema_handshake_replay` |
 | `id_index/` | `fuzz_id_index.cpp` (first byte picks the table length class and whether the buffer keeps a touch log) | `fuzz_id_index_replay` |
+| `inplace_receive/` | `fuzz_inplace_receive.cpp` (two bytes pick the storage, its old content, an abandoned receive before and the spare room; the rest is the wire) | `fuzz_inplace_receive_replay` |
 
 Each file is the raw harness input, exactly as libFuzzer saved it (after
 `-minimize_crash`). Name it by the crash signature from the nightly report, so

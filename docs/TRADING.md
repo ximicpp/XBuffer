@@ -13,10 +13,10 @@ deltas).
 
 Read [GETTING_STARTED.md](GETTING_STARTED.md) first (server-to-server and server-to-client use) and
 [GAME_SERVER_ARCHITECTURE.md](GAME_SERVER_ARCHITECTURE.md) for the same ideas in a game back end.
-The order-id index `XIdIndex`, shared memory publication (`xbuffer_shm_publish.hpp`) and
-fixed-size messages ([FIXED_MESSAGE.md](FIXED_MESSAGE.md)) are not part of the library: they are in
-[contrib/trading](../contrib/trading/README.md), with no stability promise. `XBuffer<T>::prefault()`
-is an experimental add-on of the library that may change in any 2.x release
+Fixed-size messages ([FIXED_MESSAGE.md](FIXED_MESSAGE.md)) are part of the library's stable interface.
+The order-id index `XIdIndex` and shared memory publication (`xbuffer_shm_publish.hpp`) are not part of
+the library: they are in [contrib/trading](../contrib/trading/README.md), with no stability promise.
+`XBuffer<T>::prefault()` is an experimental add-on of the library that may change in any 2.x release
 ([USER_GUIDE.md](USER_GUIDE.md) section 9).
 
 ## 1. Where it fits, and where it does not
@@ -381,8 +381,8 @@ fails to compile.
   never grows the index.
 - **Shared memory publication** is for Linux and Apple systems, one writer per region, a whole
   compact save per publication (10 ms periods or longer); a slot holds the whole state.
-- **Experimental parts** (`XIdIndex`, shared memory publication, `prefault()`, fixed-size messages)
-  may change in any 2.x release.
+- **Experimental parts** (`XIdIndex`, shared memory publication, `prefault()`) may change in any 2.x
+  release.
 
 ## 13. Numbers
 

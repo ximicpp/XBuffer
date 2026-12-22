@@ -158,7 +158,7 @@
 
 #include "../xbuffer.hpp"
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
-#include "../contrib/trading/xbuffer_fixed_message.hpp"
+#include "../xbuffer_fixed_message.hpp"
 #include "../xbuffer_handshake.hpp"
 #include "../xbuffer_receiver.hpp"
 #include "../xbuffer_shared_delta.hpp"

@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <vector>
 
-#include "contrib/trading/xbuffer_fixed_message.hpp"
+#include "xbuffer_fixed_message.hpp"
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
 

@@ -1,6 +1,6 @@
 # Trading add-ons (contrib)
 
-Three headers that the trading example, demo and benchmarks use. They are not part of the library:
+Two headers that the trading example, demo and benchmarks use. They are not part of the library:
 `xbuffer.hpp` does not include them, the CMake package does not install them, and they carry no
 stability promise ([USER_GUIDE.md](../../docs/USER_GUIDE.md) section 8). They use library internals,
 so take them from the same XBuffer version as the library. Include them with the XBuffer source root
@@ -9,17 +9,19 @@ on the include path:
 ```cpp
 #include "contrib/trading/xbuffer_id_index.hpp"      // XIdIndex
 #include "contrib/trading/xbuffer_shm_publish.hpp"   // XShmPublisher, XShmReader (Linux, Apple)
-#include "contrib/trading/xbuffer_fixed_message.hpp" // fixed messages
 ```
 
 | Header | What | Page |
 | --- | --- | --- |
-| `xbuffer_fixed_message.hpp` | Fixed-size messages, sent as their own bytes | [FIXED_MESSAGE.md](../../docs/FIXED_MESSAGE.md) |
 | `xbuffer_id_index.hpp` | `XIdIndex`: 64-bit ids to pool positions, in the buffer | below |
 | `xbuffer_shm_publish.hpp` | `XShmPublisher`, `XShmReader`: one writer process, readers on the same machine | below |
 
-Their tests stay with the library's (`tests/test_fixed_message.cpp`, `tests/test_id_index.cpp`,
-`tests/test_shm_publish.cpp`, `tests/fuzz/fuzz_id_index.cpp`) and run in every validation build.
+Fixed-size messages, a third header here in 2.1, are part of the library since 2.2.0: include
+`xbuffer_fixed_message.hpp` ([FIXED_MESSAGE.md](../../docs/FIXED_MESSAGE.md)).
+`contrib/trading/xbuffer_fixed_message.hpp` forwards to it.
+
+Their tests stay with the library's (`tests/test_id_index.cpp`, `tests/test_shm_publish.cpp`,
+`tests/fuzz/fuzz_id_index.cpp`) and run in every validation build.
 How they fit a trading service: [TRADING.md](../../docs/TRADING.md).
 
 ## Id index

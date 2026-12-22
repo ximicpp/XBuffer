@@ -21,4 +21,5 @@ set(XBUFFER_FULL_OWN_HEADERS
     xbuffer_shared_delta.hpp
     xbuffer_shared_publisher.hpp
     xbuffer_proxy.hpp
+    xbuffer_fixed_message.hpp
 )
