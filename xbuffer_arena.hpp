@@ -526,6 +526,103 @@ namespace xbuffer {
             }
         };
 
+#if XBUFFER_THREAD_CHECK
+        // XBUFFER_THREAD_CHECK: which thread is inside an operation that keeps
+        // the buffer in use (holder: its token, 0 for none) and how deeply
+        // (written by the holder only). The claim stays with the buffer object
+        // it was made on, which is where it is released; a move or swap leaves
+        // both objects' claims in place.
+        inline std::uintptr_t thread_token() noexcept {
+            static thread_local const char tag = 0;
+            return reinterpret_cast<std::uintptr_t>(&tag);
+        }
+        [[noreturn]] XBUFFER_DETAIL_COLD inline void thread_check_failed(const char* what) noexcept {
+            const std::string message = std::string("XBUFFER_THREAD_CHECK: ") + what +
+                " on a buffer that another thread is using (an edit(), read() or build() scope, a proxy batch "
+                "or allocating write, a delta or a touch is running there); a buffer is used by one thread at "
+                "a time (USER_GUIDE 3.6)";
+            fatal(XErrc::borrowed, message.c_str());
+        }
+        struct ThreadGate {
+            // A claim whose end may outlive the buffer object: a proxy batch
+            // follows the content when its f moves the buffer elsewhere, and
+            // the object it started on may be destroyed meanwhile. The gate
+            // lists these (the holder's thread only) and its destructor
+            // detaches them. pin_enter made the claim; this ends it.
+            struct Exit {
+                ThreadGate* gate;
+                Exit* next;
+                explicit Exit(ThreadGate& g) noexcept : gate(&g), next(g.exits) { g.exits = this; }
+                ~Exit() {
+                    if (!gate) return;
+                    Exit** link = &gate->exits;
+                    while (*link != this) link = &(*link)->next;
+                    *link = next;
+                    gate->leave();
+                }
+                Exit(const Exit&) = delete;
+                Exit& operator=(const Exit&) = delete;
+            };
+
+            std::atomic<std::uintptr_t> holder{0};
+            std::uint32_t depth = 0;
+            Exit* exits = nullptr;
+
+            ThreadGate() noexcept = default;
+            ~ThreadGate() {
+                for (Exit* e = exits; e; e = e->next) e->gate = nullptr;
+            }
+            // A new object starts unclaimed; an assigned one keeps its own claim.
+            ThreadGate(const ThreadGate&) noexcept {}
+            ThreadGate& operator=(const ThreadGate&) noexcept { return *this; }
+
+            void enter(const char* what) noexcept {
+                const std::uintptr_t me = thread_token();
+                std::uintptr_t seen = 0;
+                if (!holder.compare_exchange_strong(seen, me, std::memory_order_acquire, std::memory_order_relaxed) &&
+                    seen != me)
+                    thread_check_failed(what);
+                ++depth;
+            }
+            void leave() noexcept {
+                if (depth == 0) return;
+                if (--depth == 0) holder.store(0, std::memory_order_release);
+            }
+            void use(const char* what) const noexcept {
+                const std::uintptr_t seen = holder.load(std::memory_order_relaxed);
+                if (seen != 0 && seen != thread_token()) thread_check_failed(what);
+            }
+        };
+        // Holds the buffer for one operation (XBUFFER_DETAIL_THREAD_HOLD).
+        struct ThreadHold {
+            ThreadGate& gate;
+            ThreadHold(ThreadGate& g, const char* what) noexcept : gate(g) { gate.enter(what); }
+            ~ThreadHold() { gate.leave(); }
+            ThreadHold(const ThreadHold&) = delete;
+            ThreadHold& operator=(const ThreadHold&) = delete;
+        };
+#endif
+// Holds `core` (an XBufferCore) for the rest of the enclosing block, as `what`
+// (XBUFFER_THREAD_CHECK); expands to nothing without the check.
+#if XBUFFER_THREAD_CHECK
+#  define XBUFFER_DETAIL_THREAD_HOLD(core, what) \
+    const ::xbuffer::detail::ThreadHold xbuffer_thread_hold_((core).thread_gate(), what)
+#else
+#  define XBUFFER_DETAIL_THREAD_HOLD(core, what) static_cast<void>(0)
+#endif
+// The single checks on `core` (XBufferCore::thread_enter, thread_leave,
+// thread_use). Without the check they expand to nothing, so release code is
+// compiled from the same statements as before the check existed.
+#if XBUFFER_THREAD_CHECK
+#  define XBUFFER_DETAIL_THREAD_ENTER(core, what) (core).thread_enter(what)
+#  define XBUFFER_DETAIL_THREAD_LEAVE(core) (core).thread_leave()
+#  define XBUFFER_DETAIL_THREAD_USE(core, what) (core).thread_use(what)
+#else
+#  define XBUFFER_DETAIL_THREAD_ENTER(core, what) static_cast<void>(0)
+#  define XBUFFER_DETAIL_THREAD_LEAVE(core) static_cast<void>(0)
+#  define XBUFFER_DETAIL_THREAD_USE(core, what) static_cast<void>(0)
+#endif
+
         // A delta sender's touch marks: touch, touch_set and the allocator's own
         // writes (read by xbuffer_delta.hpp). A buffer keeps one once a delta from
         // it paired with a baseline; each delta ends a period. The ranges touched in
@@ -1184,6 +1281,7 @@ namespace xbuffer {
 
         XBufferCore() = default;
         ~XBufferCore() {
+            XBUFFER_DETAIL_THREAD_USE(*this, "the buffer's destruction");
             retire_ctl();
             unregister_registry();
             // The storage goes back to its slot or pool next. A settled owner
@@ -1668,14 +1766,37 @@ namespace xbuffer {
         }
 
     public:
+        // ---- one thread per buffer (XBUFFER_THREAD_CHECK only; called through
+        // the XBUFFER_DETAIL_THREAD_* macros, which are empty without it).
+        // thread_enter / thread_leave: an operation that keeps the buffer in
+        // use starts and ends on this object (the same thread may nest them).
+        // thread_use: no other thread is inside one. A failed check stops the
+        // program (detail::thread_check_failed).
+#if XBUFFER_THREAD_CHECK
+        void thread_enter(const char* what) noexcept { thread_gate_.enter(what); }
+        void thread_leave() noexcept { thread_gate_.leave(); }
+        void thread_use(const char* what) const noexcept { thread_gate_.use(what); }
+        detail::ThreadGate& thread_gate() noexcept { return thread_gate_; }
+#endif
 
         // ---- control block, sticky error, pin scopes.
 
         // This lineage's control block (made on first use; null when no
         // block can be allocated).
         XBUFFER_DETAIL_INLINE detail::XCtl* control() noexcept {
-            if (!ctl_) [[unlikely]] make_ctl();
-            return ctl_;
+            XBUFFER_DETAIL_THREAD_USE(*this, "a proxy (root(), ref()) or a pin scope");
+            // Acquire: a block another thread published (make_ctl) is seen
+            // whole; the same instruction as a plain load on x86-64. The
+            // slow path loads again, as before the compare-and-swap: a
+            // result merged from both paths would be tested again on the
+            // fast one by Clang.
+            const std::atomic_ref<detail::XCtl*> published(ctl_);
+            detail::XCtl* ctl = published.load(std::memory_order_acquire);
+            if (!ctl) [[unlikely]] {
+                make_ctl();
+                ctl = published.load(std::memory_order_acquire);
+            }
+            return ctl;
         }
         // The first failure a proxy or pin scope recorded (fail-soft). A
         // failed buffer refuses the emission entries until clear_error().
@@ -1744,6 +1865,7 @@ namespace xbuffer {
         // save_compact writes a new layout and is not refused. Other builds:
         // no code.
         XBUFFER_DETAIL_INLINE void refuse_pinned_emit(const char* entry, std::string* out = nullptr) const {
+            XBUFFER_DETAIL_THREAD_USE(*this, entry);
             if constexpr (detail::pin_quarantine) {
                 if (pinned()) [[unlikely]] refuse_pinned_emit_slow(entry, out);
             } else {
@@ -1752,6 +1874,7 @@ namespace xbuffer {
             }
         }
         XBUFFER_DETAIL_INLINE detail::vstatus refuse_pinned_emit_v(const char* entry, std::string* out = nullptr) const {
+            XBUFFER_DETAIL_THREAD_USE(*this, entry);
             if constexpr (detail::pin_quarantine) {
                 if (pinned()) [[unlikely]] return refuse_pinned_emit_v_slow(entry, out);
             } else {
@@ -1778,14 +1901,17 @@ namespace xbuffer {
             XBUFFER_VFAIL(XException, XErrc::borrowed, pinned_emit_message(entry));
         }
 
-        // Pin scope bracket (XUntypedBuffer::read / edit use it; nests). Entering
-        // fails only when no control block can be made.
-        bool pin_enter() noexcept {
+        // Pin scope bracket (XUntypedBuffer::read / edit use it; nests): the
+        // block the scope counts on. Entering fails (null) only when no
+        // control block can be made. (Callers take the block from here: a
+        // second control() would load ctl_ again.)
+        detail::XCtl* pin_enter() noexcept {
             auto* ctl = control();
-            if (!ctl) return false;
+            if (!ctl) return nullptr;
+            XBUFFER_DETAIL_THREAD_ENTER(*this, "an edit(), read() or build() scope or a proxy batch");
             ++ctl->borrow;
             packed_.pinned = true;
-            return true;
+            return ctl;
         }
         // Bare pin scopes (edit, build, read with no block): the pin flag is the
         // whole scope. A block made while one is open counts it and is noted in
@@ -1802,9 +1928,13 @@ namespace xbuffer {
             static_assert(static_cast<int>(XGrowPolicy::Relocating) == 5);
             return packed_low_word() < 5u && arena_unchecked()->used_end <= buffer_.stay_end();
         }
-        void pin_open_bare() noexcept { packed_.pinned = true; }
+        void pin_open_bare() noexcept {
+            XBUFFER_DETAIL_THREAD_ENTER(*this, "an edit(), read() or build() scope");
+            packed_.pinned = true;
+        }
         // Closes a bare scope. False: a failure was recorded inside it.
         XBUFFER_DETAIL_INLINE bool pin_close_bare() noexcept {
+            XBUFFER_DETAIL_THREAD_LEAVE(*this);
             if (scope_marks() != 0) [[unlikely]] return pin_close_bare_slow();
             packed_.pinned = false;
 #if defined(XBUFFER_STRESS_RELOCATE)
@@ -1813,7 +1943,8 @@ namespace xbuffer {
             return true;
         }
         // Closes a scope opened by pin_enter. `ctl` is pin_enter's block: it
-        // follows the content to its current owner.
+        // follows the content to its current owner. (The caller ends the
+        // thread hold on the object it entered on: thread_leave.)
         static void pin_exit(detail::XCtl* ctl) noexcept {
             if (!ctl || ctl->borrow == 0) return;
             if (--ctl->borrow != 0) return;
@@ -1844,24 +1975,40 @@ namespace xbuffer {
 #endif
             return true;
         }
+        // The lineage's first block, published with a compare-and-swap: when
+        // two threads make it at once (which the one-thread rule forbids,
+        // USER_GUIDE 3.6), one block stays and the other goes back to the
+        // pool, so no proxy holds a block the buffer does not retire. ctl_
+        // stays null when no block can be allocated.
         XBUFFER_DETAIL_NOINLINE void make_ctl() noexcept {
+            detail::XCtl* made = nullptr;
             XBUFFER_TRY {
-                ctl_ = detail::XCtlPool::acquire();
+                made = detail::XCtlPool::acquire();
             } XBUFFER_CATCH(...) {
-                ctl_ = nullptr;
+                made = nullptr;
             }
-            if (ctl_) {
-                ctl_->core = this;
-                ctl_->base = buffer_.data();
-                sync_hooks();
-                if (packed_.pinned) [[unlikely]] {
-                    // Pinned without a block: a bare scope is open on this
-                    // owner. The block counts it, and the scope closes on it.
-                    ctl_->borrow = 1;
-                    handoff_ = ctl_;
-                }
-            }
-            sync_blocked();
+            if (!made) return;
+            made->core = this;
+            made->base = buffer_.data();
+            // The hooks byte sync_hooks() would give it, before a proxy sees it.
+            made->hooks = proxy_hooks();
+            made->settle();
+            // Pinned without a block: a bare scope is open on this owner.
+            // The block counts it, and the scope closes on it.
+            const bool bare_open = packed_.pinned;
+            if (bare_open) [[unlikely]] made->borrow = 1;
+            detail::XCtl* seen = nullptr;
+            if (!std::atomic_ref<detail::XCtl*>(ctl_).compare_exchange_strong(
+                    seen, made, std::memory_order_acq_rel, std::memory_order_acquire)) [[unlikely]]
+                return lost_ctl_race(made);
+            if (bare_open) [[unlikely]] handoff_ = made;
+            // sync_blocked() without reading ctl_ again (a losing thread's
+            // compare-and-swap may touch it meanwhile).
+            packed_.blocked = 1;
+        }
+        // make_ctl lost to another thread's block: `made` goes back unused.
+        XBUFFER_DETAIL_COLD static void lost_ctl_race(detail::XCtl* made) noexcept {
+            detail::XCtlPool::release(made);
         }
         void sync_blocked() noexcept { packed_.blocked = ctl_ != nullptr || handoff_ != nullptr; }
         // The hooks bytes from this owner's state. The block's (proxies): a
@@ -1873,9 +2020,12 @@ namespace xbuffer {
             flags_.hooks = static_cast<std::uint8_t>(touch | (tx_ ? detail::XCtl::hook_tx : 0u) |
                                                      (flags_.hooks & alloc_hook_stable));
             if (ctl_) {
-                ctl_->hooks = static_cast<std::uint16_t>(tx_ ? detail::XCtl::hook_tx : touch);
+                ctl_->hooks = proxy_hooks();
                 ctl_->settle();
             }
+        }
+        std::uint16_t proxy_hooks() const noexcept {
+            return tx_ ? detail::XCtl::hook_tx : touch_log_ ? detail::XCtl::hook_touch : std::uint16_t{0};
         }
         // The allocator's one test: a touch log or a transaction may need
         // its writes (the checked path tests each).
@@ -2014,6 +2164,7 @@ namespace xbuffer {
             return XErrc::out_of_storage;
         }
         XBUFFER_DETAIL_NOINLINE XErrc make_room_slow(size_type need, bool proxy) noexcept {
+            XBUFFER_DETAIL_THREAD_USE(*this, "growing the buffer");
             if (need > buffer_.maximum_capacity()) return XErrc::capacity_exceeded;
             const size_type limit = buffer_.reservation_limit();
             if (need <= limit) {
@@ -2147,6 +2298,8 @@ namespace xbuffer {
 
         void swap(XBufferCore& other) noexcept {
             if (this == &other) return;
+            XBUFFER_DETAIL_THREAD_USE(*this, "a swap of the buffer");
+            XBUFFER_DETAIL_THREAD_USE(other, "a swap of the buffer");
             if (tx_ || other.tx_) [[unlikely]] {
                 tx_abandon();
                 other.tx_abandon();
@@ -2341,6 +2494,7 @@ namespace xbuffer {
         // (exact size, smallest larger block split, bump).
         XBUFFER_DETAIL_INLINE void* allocate_block(std::uint32_t bytes, std::size_t alignment,
                                                         bool allow_growth = true) {
+            XBUFFER_DETAIL_THREAD_USE(*this, "an allocation (a container or string that grows)");
             if (bytes != 0 && (bytes & 7u) == 0 && bytes <= small_block_max &&
                 alignment - 1u < 8u && (alignment & (alignment - 1u)) == 0) [[likely]] {
                 if (void* block = try_allocate_small(bytes)) [[likely]] return block;
@@ -2454,6 +2608,7 @@ namespace xbuffer {
 
     public:
         bool try_expand_block(void* ptr, std::uint32_t old_bytes, std::uint32_t new_bytes) {
+            XBUFFER_DETAIL_THREAD_USE(*this, "an allocation (a container or string that grows)");
             if (!ptr || buffer_.empty() || old_bytes == 0 || new_bytes == 0 ||
                 ((old_bytes | new_bytes) & 7u) != 0 || new_bytes > MAX_PAYLOAD) return false;
             const auto base = reinterpret_cast<std::uintptr_t>(buffer_.data());
@@ -3647,6 +3802,8 @@ namespace xbuffer {
         // Out of line: inlining the short path into every move site changes
         // register allocation in unrelated callers (GCC 16 reloc map.find).
         XBUFFER_DETAIL_NOINLINE void move_from(XBufferCore&& other) noexcept {
+            XBUFFER_DETAIL_THREAD_USE(*this, "a move of the buffer");
+            XBUFFER_DETAIL_THREAD_USE(other, "a move of the buffer");
             if (holds_nothing()) [[likely]] {
                 // Nothing to retire (a new or moved-from target, as in all
                 // three moves of std::swap): take other's storage, record,
@@ -4761,6 +4918,10 @@ namespace xbuffer {
         // The spare watch's heads (note_spare); host only, allocated by the
         // first registration.
         std::unique_ptr<SpareList> spare_list_;
+#if XBUFFER_THREAD_CHECK
+        // The thread inside an operation that keeps this object in use.
+        mutable detail::ThreadGate thread_gate_;
+#endif
     };
 } // namespace xbuffer
 

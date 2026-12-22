@@ -4563,6 +4563,7 @@ namespace xbuffer {
                                  const Fresh&... fresh) {
                 static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
                               "apply_delta_verified<T>() requires an admitted fixed-schema wire type.");
+                XBUFFER_DETAIL_THREAD_HOLD(xbuf, "applying a delta");
                 if constexpr (Admit && !XBUFFER_DETAIL_BIG_ENDIAN) {
 #if defined(XBUFFER_TEST_DELTA_WIRE_PATH)
                     if (!test_wire_path())
@@ -4709,9 +4710,11 @@ namespace xbuffer {
     void XUntypedBuffer::touch(const T& value) noexcept {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         static_assert(!std::is_pointer_v<T>, "touch(value) marks the object itself; use touch(p, bytes) for raw bytes");
+        XBUFFER_DETAIL_THREAD_HOLD(*this, "touch()");
         detail::DeltaAccess::touch_value(*this, value);
     }
     inline void XUntypedBuffer::touch(const void* p, std::size_t bytes) noexcept {
+        XBUFFER_DETAIL_THREAD_HOLD(*this, "touch()");
         if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
             // A delta's bytes are little-endian, so a scalar's changed bytes
             // sit elsewhere in it than in memory here: the touch widens to the
@@ -4731,6 +4734,7 @@ namespace xbuffer {
     template <typename T, typename V>
     XBUFFER_DETAIL_INLINE bool XUntypedBuffer::touch_set(T& field, const V& value) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T, V);
+        XBUFFER_DETAIL_THREAD_HOLD(*this, "touch_set()");
         if (field == value) return false;
         if constexpr (std::is_trivially_copyable_v<T> && !std::is_class_v<T> && !std::is_array_v<T> &&
                       sizeof(T) <= 8) {
@@ -4773,6 +4777,7 @@ namespace xbuffer {
         static_assert(!has_implicit_padding_v<T>,
             "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
 #endif
+        XBUFFER_DETAIL_THREAD_HOLD(*this, "save_delta<T>()");
         refuse_pinned_emit("save_delta<T>()", &out);
         // The short path first: its token holds only for this content and a
         // root of T that passed the general checks when the baseline
@@ -4836,6 +4841,7 @@ namespace xbuffer {
         static_assert(!has_implicit_padding_v<T>,
             "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
 #endif
+        XBUFFER_DETAIL_THREAD_HOLD(*this, "save_delta<T>()");
         XDeltaStats stats{};
         return detail::try_v_into(stats, [&]() -> detail::vstatus {
             XBUFFER_VTRY(refuse_pinned_emit_v("save_delta<T>()", &out));
@@ -4853,6 +4859,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         // (A recorded failure drops the touch log's token: the short path
         // does not apply then, and the general one refuses.)
+        XBUFFER_DETAIL_THREAD_HOLD(*this, "save_delta<T>()");
         refuse_pinned_emit("save_delta<T>()");
         std::size_t n = 0;
         if (!options.digest && !options.whole_blocks &&
@@ -4870,6 +4877,7 @@ namespace xbuffer {
         static_assert(!has_implicit_padding_v<T>,
             "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
 #endif
+        XBUFFER_DETAIL_THREAD_HOLD(*this, "save_delta<T>()");
         std::size_t n = 0;
         return detail::try_v_into(n, [&]() -> detail::vstatus {
             XBUFFER_VTRY(refuse_pinned_emit_v("save_delta<T>()"));
