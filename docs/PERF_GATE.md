@@ -55,17 +55,18 @@ both judged:
    cover it. `reloc_bench` is optional: when base or anchor cannot compile it, only the `reloc.*`
    comparisons are missing (warning); when head cannot compile it, the build fails. `family_ir`
    (`bench/evolution/family_ir.cpp`) is optional the same way: a base or anchor tree without `XSpare` and
-   `XBUFFER_SCHEMA_FAMILY` only loses `family.*`. So is `borrow_ir` (`bench/send/borrow_ir.cpp`): a tree
-   without `borrow_wire()` only loses `borrow.*`. The head itself must have all three sources: without
-   one, the build stops (base and anchor build with the head's bench, so its rows would vanish on both
-   sides).
+   `XBUFFER_SCHEMA_FAMILY` only loses `family.*`. So are `borrow_ir` (`bench/send/borrow_ir.cpp`), where a
+   tree without `borrow_wire()` only loses `borrow.*`, and `inplace_ir` (`bench/receive/inplace_ir.cpp`),
+   which has the `.reload` rows only with a tree without `XReceiver::prepare()`. The head itself must have
+   every source: without one, the build stops (base and anchor build with the head's bench, so its rows
+   would vanish on both sides).
 3. Correctness is checked before counting: SLG `--mode verify --scale S` (xbuffer agrees with cereal,
    once with the reuse protocol and once with the per-message protocol); the formal harness generates S
    and M input wires with its own `encode` and `validate`s S and M; `reloc_bench --mode verify` (each
    side's result digest agrees per round, with the item names); `family_ir --check` (both rows of each
    pair give the same wire, the same reloaded state and the same replica); `borrow_ir --check` (every
-   row gives `save_verified()`'s bytes, in the buffer's own memory). If head fails any of them, the gate
-   fails right away with no numbers.
+   row gives `save_verified()`'s bytes, in the buffer's own memory); `inplace_ir --check` (every row
+   leaves the content of the wire). If head fails any of them, the gate fails right away with no numbers.
 4. Count instructions (Ir) per stage under valgrind callgrind with `--collect-atstart=no`, turning
    collection on only inside the measured stage. One process per stage, `nproc` in parallel.
    - Every process carries
@@ -107,6 +108,7 @@ change when the code does not, and the push results already cover every merge.
 | Relocation tax (G9) | `bench/reloc`, one process per item: `--rounds 5 --warmup 1 --cases <item>`, `RELOC_IR_SKIP_ROUNDS=2`, collecting only XBuffer's timed region (rounds 2–4) | Each item `reloc.<item>` (such as `reloc.vec.push_back`, `reloc.map.insert.fresh`), including the report-only `*.reused`, `.plain` and node container comparison items |
 | Add-only type evolution ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md) sections 1 to 4) | `bench/evolution/family_ir.cpp`: the SLG PlayerState with reserved bytes in two versions of one family, one process per row, `--row <row> 20` (20 measured calls after one warm-up, collecting only inside them) | `family.send.same`, `family.recv.same`, `family.delta.same` (a v2 server and a v2 client) and the `.in_family` row of each (the same server and a v1 client) |
 | Borrowed send ([USER_GUIDE.md](USER_GUIDE.md) section 4.6) | `bench/send/borrow_ir.cpp`: a game unit of about 1 KB and one of 23 KB, one process per row, `--row <row> 20` | `borrow.small.wire` (`borrow_wire()`), `borrow.small.hand` (the same decision written by hand against the low-level interface), `borrow.small.scratch` (`borrow_wire(scratch)`), `borrow.large.wire` |
+| Receive in place ([USER_GUIDE.md](USER_GUIDE.md) section 4.7) | `bench/receive/inplace_ir.cpp`: an SLG player of 3 KB (`unit`) and of 21 KB (`player`) from a transport's buffer into a held buffer, on a trusted link and with the full check, one process per row, `--row <row> 20` | `inplace.<tier>.<size>.reload` (a copy into a packet buffer, then `reload()`) and `inplace.<tier>.<size>.prepare` (`prepare()`, the copy into the room it gives, `commit()`) |
 
 SLG builds only XBuffer + cereal (cereal v1.3.2, `ebef1e92`, headers). M-scale SLG exceeds the address
 space under valgrind (512 × 256 MiB reservations), so S is used. The formal harness's M input wire is
@@ -141,6 +143,9 @@ programs of one version. Any difference fails the gate, and the ledger cannot ex
 Each `borrow.*` row is a scenario of its own too. On top of that, in the head `borrow.small.wire` may cost
 at most 6 instructions per call more than `borrow.small.hand`, and may call nothing: a function in its
 profile that is not the benchmark's own fails the gate. The ledger cannot exempt either rule.
+
+Each `inplace.*` row is a scenario of its own too. In the head every `.prepare` row must cost **less** than its
+`.reload` row: a receive in place is a reload without its copy. The ledger cannot exempt that either.
 
 ## 4. Ledger (intentional regressions)
 
@@ -295,6 +300,7 @@ The gate builds with compile commands directly (no CMake), and requires of `benc
 | `bench/reloc/reloc_bench.cpp` | Single-file entry point needing only the library include directory; with `-DRELOC_IR_COUNT=1`, collects only in XBuffer's timed region of the items selected by `RELOC_IR_KEYS` (exact names or `*` prefixes), and with `RELOC_IR_SKIP_ROUNDS=N`, rounds 0…N−1 and the warm-up round are not collected; `--cases <item>` runs only that item; `--mode verify --out f.jsonl` verifies and writes `{"case","round",…}` per line, which the gate uses to discover item names |
 | `bench/evolution/family_ir.cpp` | Single-file entry point; include directories: the library, `external/typelayout/include` and `bench/slg/include`; `--list` prints the rows, `--check` verifies them, `--row <row> N` runs N measured calls after one warm-up, and with `-DFAMILY_IR_COUNT=1` collects only inside them |
 | `bench/send/borrow_ir.cpp` | The same command line and include directories, with `-DBORROW_IR_COUNT=1`; the measured functions are in the namespace `borrow_rows`, which is how the gate tells a call that `borrow_wire()` makes from the benchmark's own code |
+| `bench/receive/inplace_ir.cpp` | The same command line and include directories, with `-DINPLACE_IR_COUNT=1` |
 
 Exact matching is required: with prefix matching, `C.snapshot` would also count `C.snapshot2`.
 

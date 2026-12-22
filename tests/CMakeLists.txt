@@ -275,6 +275,7 @@ set(REFLECTION_TESTS
     test_root_spare
     test_wire_populate
     test_reload_reset
+    test_reset_after_failed_reload
     test_reset_used_range
     test_clone
     test_relayout
@@ -539,12 +540,21 @@ endforeach()
 # Trust tiers by link type (xbuffer_receiver.hpp): XReceiver admit against
 # the full check, the forced full check, and the client uplink refusing admit
 # at compile time. A build with XBUFFER_CHECK_UPLINK=0 gives a client link
-# the trusted links' default and lets it admit: test_receiver and
-# test_receiver_view are built a second time that way as
+# the trusted links' default and lets it admit: test_receiver,
+# test_receiver_view and test_inplace_receive are built a second time that way as
 # <name>_uplink_unchecked (the *_admit_fail programs pin the switch to 1, so
 # they hold in a build that turns it off globally).
 add_xbuffer_test(test_receiver reflection)
 add_xbuffer_test(test_receiver_forced reflection)
+# XReceiver::prepare / commit (a receive written into the buffer's storage)
+# against reload; a second time with every check forced full.
+add_xbuffer_test(test_inplace_receive reflection)
+add_executable(test_inplace_receive_forced test_inplace_receive.cpp)
+configure_xbuffer_target(test_inplace_receive_forced)
+xbuffer_enable_test_assertions(test_inplace_receive_forced)
+target_compile_definitions(test_inplace_receive_forced PRIVATE XBUFFER_FORCE_FULL_CHECK=1)
+add_test(NAME test_inplace_receive_forced COMMAND test_inplace_receive_forced)
+set_tests_properties(test_inplace_receive_forced PROPERTIES LABELS "reflection")
 # A received free directory has at least two entries: every check of one
 # refuses a smaller one (docs/WIRE_FORMAT.md sections 4 and 5).
 add_xbuffer_test(test_free_directory_size reflection)
@@ -556,6 +566,14 @@ target_compile_definitions(receiver_from_client_admit_fail PRIVATE XBUFFER_CHECK
 add_test(NAME receiver_from_client_admit_fail
     COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target receiver_from_client_admit_fail --config $<CONFIG>)
 set_tests_properties(receiver_from_client_admit_fail PROPERTIES
+    LABELS reflection
+    PASS_REGULAR_EXPRESSION "data from a client is never admitted unchecked")
+add_executable(receiver_from_client_commit_admit_fail EXCLUDE_FROM_ALL receiver/from_client_commit_admit_fail.cpp)
+configure_xbuffer_target(receiver_from_client_commit_admit_fail)
+target_compile_definitions(receiver_from_client_commit_admit_fail PRIVATE XBUFFER_CHECK_UPLINK=1)
+add_test(NAME receiver_from_client_commit_admit_fail
+    COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target receiver_from_client_commit_admit_fail --config $<CONFIG>)
+set_tests_properties(receiver_from_client_commit_admit_fail PROPERTIES
     LABELS reflection
     PASS_REGULAR_EXPRESSION "data from a client is never admitted unchecked")
 # Shared deltas (XReceiver::apply_sync) do not compile on a client uplink.
@@ -574,7 +592,7 @@ endif()
 # that must not compile: an admit view on a client uplink, and a write
 # through a view.
 add_xbuffer_test(test_receiver_view reflection)
-foreach(test_name test_receiver test_receiver_view)
+foreach(test_name test_receiver test_receiver_view test_inplace_receive)
     if(NOT XBUFFER_TESTS_REFLECTION AND test_name IN_LIST XBUFFER_CXX26_ONLY_TESTS)
         xbuffer_cxx26_only(${test_name}_uplink_unchecked)
         continue()
@@ -657,6 +675,7 @@ set(NO_EXCEPTIONS_TESTS
     test_fixed_message
     test_receiver
     test_receiver_forced
+    test_inplace_receive
     test_free_directory_size
     test_fresh_fast_paths
     test_receiver_view
@@ -672,6 +691,7 @@ set(NO_EXCEPTIONS_TESTS
     test_pin_quarantine
     test_retire_discard
     test_free_directory_room
+    test_reset_after_failed_reload
     test_received_mutation
     test_received_fuzz
     test_proxy_fuzz
@@ -746,12 +766,14 @@ set(HARDENED_TESTS
     test_ordinary_records
     test_reset_used_range
     test_reload_reset
+    test_reset_after_failed_reload
     test_regrow_used_range
     test_slot_storage
     test_relayout
     test_free_directory_size
     test_free_directory_room
     test_borrowed_send
+    test_inplace_receive
 )
 if(NOT XBUFFER_HARDENED)
     foreach(test_name ${HARDENED_TESTS})
@@ -853,7 +875,7 @@ set_tests_properties(test_no_exceptions_noexc_fatal_default PROPERTIES
 #                                 by fuzz_<target>_replay_seeds
 # Names start with the target name so tools/validate_vm.py --targets selects all three.
 set(XBUFFER_REPLAY_TARGETS v2_wire wire_schemas delta_sync shared_delta schema_family schema_handshake id_index
-    portable_reverse)
+    portable_reverse inplace_receive)
 foreach(fuzz_target ${XBUFFER_REPLAY_TARGETS})
     set(replay fuzz_${fuzz_target}_replay)
     xbuffer_little_endian_only(fuzz_${fuzz_target} ${replay} skip)
@@ -893,7 +915,7 @@ endif()
 # The same replays without exceptions (SC-8): fuzz_<target>_replay_noexc. The
 # nightly (tools/fuzz_outcome_diff.sh) also compares their outcome lines with
 # the build with exceptions.
-foreach(fuzz_target v2_wire wire_schemas)
+foreach(fuzz_target v2_wire wire_schemas inplace_receive)
     set(replay fuzz_${fuzz_target}_replay_noexc)
     xbuffer_little_endian_only(fuzz_${fuzz_target} ${replay} skip)
     if(skip)

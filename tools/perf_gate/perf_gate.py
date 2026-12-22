@@ -6,9 +6,10 @@ base and head -- all from the head's benchmark sources, counts the instructions
 of every timed phase of the SLG benchmark (S scale), the formal acceptance
 harness (M fixture), every case of the relocation tax benchmark, the two
 demo-set hole table items (SLGD_*), the add-only type evolution rows
-(bench/evolution/family_ir.cpp, family.*) and the borrowed-send rows
-(bench/send/borrow_ir.cpp, borrow.*) under callgrind, and judges head/base and
-head/anchor against the thresholds in docs/PERF_GATE.md.
+(bench/evolution/family_ir.cpp, family.*), the borrowed-send rows
+(bench/send/borrow_ir.cpp, borrow.*) and the receive-in-place rows
+(bench/receive/inplace_ir.cpp, inplace.*) under callgrind, and judges head/base
+and head/anchor against the thresholds in docs/PERF_GATE.md.
 
 Instruction counts only block regressions. They are never evidence that code
 got faster; timing conclusions come from the Mac formal batch (L2).
@@ -51,6 +52,7 @@ RELOC_DIR = "bench/reloc"
 ROW_PROGRAMS = {
     "family": ("bench/evolution/family_ir.cpp", "FAMILY_IR_COUNT"),
     "borrow": ("bench/send/borrow_ir.cpp", "BORROW_IR_COUNT"),
+    "inplace": ("bench/receive/inplace_ir.cpp", "INPLACE_IR_COUNT"),
 }
 ANCHOR_FILE = "bench/perf/ANCHOR"
 LEDGER_FILE = "bench/perf/ledger.json"
@@ -376,7 +378,8 @@ def cmd_build(a):
             else:
                 text += "\n--- reloc_bench ---\n"
         # The row programs are optional the same way: a tree older than the interface a program
-        # measures (XSpare and XBUFFER_SCHEMA_FAMILY for family.*, borrow_wire() for borrow.*)
+        # measures (XSpare and XBUFFER_SCHEMA_FAMILY for family.*, borrow_wire() for borrow.*, prepare() for
+        # the inplace.*.prepare rows)
         # only loses that program's rows.
         row_status = {}
         for kind in ROW_PROGRAMS:
@@ -1086,6 +1089,18 @@ def cmd_compare(a):
         calls_made = sorted(fn for fn in profile.get("self", {}) if not BORROW_OWN_FN.search(fn))
         if calls_made:
             fail(f"{BORROW_WIRE} calls {', '.join(fn[:FN_NAME_MAX] for fn in calls_made)}: the small case is inline")
+
+    # Receive in place (docs/USER_GUIDE.md section 4.7): prepare() + commit() is a reload() without its copy.
+    for metric in sorted(hm):
+        if metric.startswith("inplace.") and metric.endswith(".prepare"):
+            reload = metric[: -len(".prepare")] + ".reload"
+            if reload not in hm:
+                fail(f"{metric}: head has no {reload} to compare with")
+            elif hm[metric] >= hm[reload]:
+                fail(f"{metric} {hm[metric]} Ir >= {reload} {hm[reload]} Ir: a receive in place must cost less than "
+                     "a copy into a packet buffer and a reload")
+            else:
+                notes.append(f"{metric} costs {hm[metric] / hm[reload]:.2f} of {reload} ({hm[metric]} Ir)")
 
     if head_tree and head_tree["checks"]["ok"]:
         hw = head_tree["checks"].get("wire_M_sha256")

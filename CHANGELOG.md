@@ -5,6 +5,27 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- New: receive in place. `XReceiver::prepare(dst, bytes)` gives `bytes` bytes of the destination's own
+  storage to write a wire into (a socket read, a ring, an async read), and `commit(dst, bytes)` checks
+  the bytes where they lie and makes them the content: `reload()` without its copy and without a packet
+  buffer, with the same checks per link, error codes and result. Between the two calls the destination
+  has no content; a receive that will not finish needs no clean-up. A wire with an extent table is
+  copied once and reloaded. A 2.9 KB message on a trusted link takes 402 instructions from the
+  transport's buffer against 687 with a packet buffer and `reload()`, a 21 KB one 2,082 against 4,049; with
+  the full check 2,958 against 3,227 and 20,238 against 22,189 (GCC 16, `bench/receive/inplace_ir.cpp`,
+  `inplace.*` in the perf gate). USER_GUIDE 4.7, `examples/inplace_receive.cpp`,
+  `test_inplace_receive`, `fuzz_inplace_receive`.
+- Fix: `reset()` threw `XBadAlloc` ("arena allocation failed"; without exceptions: the fatal handler)
+  on a buffer whose last reload, or key delta, had failed, unless its growth policy was Automatic or
+  Relocating. A failed receive leaves the 40-byte image header as the logical length, and `reset()` did
+  not make room for the root in the storage it kept. It now does, as a proxy's write would, for every
+  growth policy. Reloading such a buffer always worked. 2.0.0 to 2.1.1 have the defect too.
+  `test_reset_after_failed_reload`.
+- Fix: `clone_into` could write zeros past its destination's accessible pages and crash. It clears what
+  the destination's old content left behind the copied image, and the recorded end of that content could
+  lie past the destination's logical length: address-stable storage, `reset()` after a larger content, a
+  reload of an image up to 4 KiB smaller, then `shrink_to_fit()` and `reclaim_tail_pages()`. It now stops
+  at the logical length; growth clears the rest. 2.0.0 to 2.1.1 have the defect too. `test_clone`.
 - Fixed-size messages (`xbuffer_fixed_message.hpp`: records with no container, sent as their own bytes,
   one or a batch) are part of the library and of the stable interface (USER_GUIDE sections 4.5 and 8,
   K11). The header moves from `contrib/trading/` to the library's headers, so CMake, vcpkg and Conan
@@ -88,7 +109,7 @@ of this file and in the pull requests.
   BUILD_AND_PLATFORMS.md "32-bit hosts".
 - Checks on GitHub (no library change): `.github/workflows/checks.yml` builds C++20 and runs the full
   CTest natively with GCC 13, Clang 18, MSVC and Apple clang on every pull request and every push to
-  `main`; `.github/workflows/nightly-fuzz.yml` fuzzes the nine libFuzzer targets of the C++20 build
+  `main`; `.github/workflows/nightly-fuzz.yml` fuzzes the ten libFuzzer targets of the C++20 build
   when started by hand (`tools/fuzz_hosted.sh`, Clang 18, ASan+UBSan). Merges and releases are still
   decided by `tools/local_validate.sh` and the pre-release fuzz round; the older workflow files stay
   disabled.

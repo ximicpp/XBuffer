@@ -163,7 +163,7 @@ tools/fuzz_prerelease.sh --out "$OUT" --phase client --budget hour
 tools/fuzz_prerelease.sh --out "$OUT" --phase verdict --budget hour
 ```
 
-`--budget hour` is about 105 minutes plus builds (`release` about 6.9 hours; `quick` does not count); all phases
+`--budget hour` is about 115 minutes plus builds (`release` about 7.5 hours; `quick` does not count); all phases
 use the same budget. Each phase writes to a fresh attempt directory. A retry selects a new attempt for
 that phase and preserves the previous reports. VERDICT is PASS only when the latest attempt of every
 phase completed on the clean C with no findings. The verdict lists the attempt paths. On a finding,
