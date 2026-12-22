@@ -1671,6 +1671,10 @@ namespace xbuffer {
         static_assert(sizeof(xstring_capacity_t) == 4 && alignof(xstring_capacity_t) == 4);
     } // namespace detail
 
+    namespace fixed_detail {
+        template <typename T> void swap_objects(T& a, T& b);   // xbuffer::swap
+    }
+
     // A container head is {data_delta, size_, capacity_}, 12 bytes,
     // 4-aligned. It belongs to the payload it lies in: the owner is found from
     // the head's address (detail::OwnerMap), never stored in the head.
@@ -1689,6 +1693,7 @@ namespace xbuffer {
         std::uint32_t size_ = 0;
         detail::xstring_capacity_t capacity_ = 0;   // std::uint32_t; little-endian on every host
 
+        friend void swap(XString& a, XString& b) { fixed_detail::swap_objects(a, b); }
         XString() = default;
         // The allocator names the payload this head lies in; the library reads that
         // from the head's address, so the argument is not stored.
@@ -3854,6 +3859,7 @@ namespace xbuffer {
         using iterator = typename Base::iterator;
         using const_iterator = typename Base::const_iterator;
 
+        friend void swap(XSet& a, XSet& b) { fixed_detail::swap_objects(a, b); }
         XSet() = default;
 
         template <typename Alloc>
@@ -4059,6 +4065,7 @@ namespace xbuffer {
         using iterator = typename value_base::iterator;
         using const_iterator = typename value_base::const_iterator;
 
+        friend void swap(XMap& a, XMap& b) { fixed_detail::swap_objects(a, b); }
         XMap() = default;
 
         template <typename Alloc>
@@ -4339,22 +4346,32 @@ namespace xbuffer {
         }
     } // namespace fixed_detail
 
-    // Trades two records, strings or containers of one buffer in place (std::swap
-    // would hold one of them outside it). Two objects outside every buffer own
-    // no block and trade places too: std algorithms find this swap by argument
-    // lookup.
-    template <typename T>
-        requires (schema::is_described_v<T> && detail::shift_relocate_supported<T>())
-    void swap(T& a, T& b) {
-        if (&a == &b) return;
-        if (!detail::OwnerMap::same_payload(&a, &b) &&
-            (detail::OwnerMap::payload_of(&a) || detail::OwnerMap::payload_of(&b))) [[unlikely]] {
+    // xbuffer::swap(a, b) trades two records, strings or containers of one
+    // buffer in place (std::swap would hold one of them outside it). Two objects
+    // outside every buffer own no block and trade places too. An object, so that
+    // argument lookup never finds it beside std::swap: strings and containers
+    // have a friend of that name for the std algorithms.
+    namespace fixed_detail {
+        template <typename T>
+        void swap_objects(T& a, T& b) {
+            if (&a == &b) return;
+            if (!detail::OwnerMap::same_payload(&a, &b) &&
+                (detail::OwnerMap::payload_of(&a) || detail::OwnerMap::payload_of(&b))) [[unlikely]] {
 #if XBUFFER_NO_EXCEPTIONS
-            if (detail::soft_fail(XErrc::invalid_argument)) return;
+                if (detail::soft_fail(XErrc::invalid_argument)) return;
 #endif
-            XBUFFER_THROW(XException(XErrc::invalid_argument, "xbuffer::swap: the two objects are not in one XBuffer"));
+                XBUFFER_THROW(XException(XErrc::invalid_argument, "xbuffer::swap: the two objects are not in one XBuffer"));
+            }
+            swap_elements(&a, &b);
         }
-        fixed_detail::swap_elements(&a, &b);
+        struct Swap {
+            template <typename T>
+                requires (schema::is_described_v<T> && detail::shift_relocate_supported<T>())
+            void operator()(T& a, T& b) const { swap_objects(a, b); }
+        };
+    }
+    inline namespace objects {
+        inline constexpr fixed_detail::Swap swap{};
     }
 
     template <typename T>
@@ -4402,6 +4419,7 @@ namespace xbuffer {
         using Base::pop_back;
         using Base::emplace_back;
 
+        friend void swap(XVector& a, XVector& b) { fixed_detail::swap_objects(a, b); }
         XVector() = default;
 
         template <typename Alloc>

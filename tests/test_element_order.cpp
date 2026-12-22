@@ -34,6 +34,10 @@ struct Node {
     xo::XMap<xo::XString, std::int32_t> tags;
     std::array<std::int32_t, 2> at{};
 };
+template <class T>
+struct Named {
+    T name;
+};
 struct Plain {
     std::int32_t id{};
     float weight{};
@@ -70,6 +74,7 @@ struct Model {
 XBUFFER_RECORD(eo::Kid, id, name)
 XBUFFER_RECORD(eo::Node, id, name, numbers, kids, note, tags, at)
 XBUFFER_RECORD(eo::Plain, id, weight)
+XBUFFER_RECORD(eo::Named<xo::XString>, name)
 XBUFFER_RECORD(eo::Root, nodes, lines, lists, plain, numbers)
 XBUFFER_REGISTER_SCHEMA_NAME(eo::Root, "test.element_order.Root")
 
@@ -96,6 +101,19 @@ static_assert(swappable_in_place<xo::XVector<std::int32_t>> && swappable_in_plac
 static_assert(!swappable_in_place<eo::Plain> && !swappable_in_place<std::int32_t>);
 static_assert(!swappable_in_place<std::string> && !swappable_in_place<std::vector<xo::XString>>);
 static_assert(!swappable_in_place<NoFieldList>);
+
+// `using std::swap; swap(a, b);`, which the std algorithms do, finds one best
+// function. MSVC's std::swap has a second template parameter, as here, so
+// constraints alone would not order a template of ours before it.
+namespace msvc {
+template <class T, std::enable_if_t<std::is_move_constructible_v<T>, int> = 0>
+void swap(T&, T&) noexcept;
+template <class T>
+concept swaps = requires(T& a, T& b) { swap(a, b); };
+static_assert(swaps<xo::XString> && swaps<xo::XVector<eo::Node>> && swaps<xo::XSet<std::int32_t>>);
+static_assert(swaps<xo::XMap<xo::XString, std::int32_t>> && swaps<xo::XOptional<xo::XString>>);
+static_assert(swaps<eo::Node> && swaps<eo::Named<xo::XString>>);
+} // namespace msvc
 
 bool same(const eo::Node& a, const eo::NodeModel& b) {
     if (a.id != b.id || a.at != b.at || a.name.view() != b.name || a.note.has_value() != !b.note.empty()) return false;
@@ -326,7 +344,7 @@ void swap_across_buffers() {
 }
 
 // Outside every buffer a string holds what fits inline and owns no block:
-// std::reverse and std::rotate find xbuffer::swap there too.
+// std::reverse and std::rotate find the string's own swap there too.
 void outside_every_buffer() {
     std::vector<xo::XString> v(5);
     for (int i = 0; i < 5; ++i) v[static_cast<std::size_t>(i)] = "name " + std::to_string(i);
