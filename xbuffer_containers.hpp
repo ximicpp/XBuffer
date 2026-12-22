@@ -372,22 +372,28 @@ namespace xbuffer {
             return owner->allocate_block(block, alignof(char));
         }
 
-        // Grows a live block in place to new_bytes. Only a block ending at
-        // used_end can, so that is tested first: most regrowths after a
-        // reload are of other blocks and skip the owner lookup.
-        inline bool try_expand_dynamic_bytes(const allocator_ref& alloc_ref,
-                                             void* ptr, std::uint32_t old_bytes,
-                                             std::uint32_t new_bytes,
-                                             std::size_t alignment) {
-            const auto* arena = alloc_ref.segment;
-            if (!arena || reinterpret_cast<std::uintptr_t>(ptr) - reinterpret_cast<std::uintptr_t>(arena) +
-                              block_bytes_of(old_bytes) != arena->used_end) return false;
+        // The rest of try_expand_dynamic_bytes, for a block at used_end.
+        inline bool try_expand_dynamic_tail(const XArena* arena, void* ptr, std::uint32_t old_bytes,
+                                            std::uint32_t new_bytes, std::size_t alignment) {
             if (!ptr || old_bytes == 0 || new_bytes == 0 || alignment == 0 ||
                 (alignment & (alignment - 1)) != 0 || alignment > XBufferCore::MAX_PAYLOAD ||
                 reinterpret_cast<std::uintptr_t>(ptr) % alignment != 0 ||
                 new_bytes > XBufferCore::MAX_PAYLOAD - 8u) return false;
-            return XBufferCore::owner_from_arena(alloc_ref.segment).try_expand_block(
+            return XBufferCore::owner_from_arena(arena).try_expand_block(
                 ptr, block_bytes_of(old_bytes), block_bytes_of(new_bytes));
+        }
+        // Grows a live block in place to new_bytes. Only a block ending at
+        // used_end can, so that is tested first, at the caller: most
+        // regrowths after a reload are of other blocks and skip the call and
+        // the owner lookup (P2996 Clang: 1.4 % of the formal mutate cell).
+        XBUFFER_DETAIL_INLINE bool try_expand_dynamic_bytes(const allocator_ref& alloc_ref,
+                                                            void* ptr, std::uint32_t old_bytes,
+                                                            std::uint32_t new_bytes,
+                                                            std::size_t alignment) {
+            const auto* arena = alloc_ref.segment;
+            if (!arena || reinterpret_cast<std::uintptr_t>(ptr) - reinterpret_cast<std::uintptr_t>(arena) +
+                              block_bytes_of(old_bytes) != arena->used_end) return false;
+            return try_expand_dynamic_tail(arena, ptr, old_bytes, new_bytes, alignment);
         }
 
         inline void retire_dynamic_bytes(const allocator_ref& alloc_ref,
