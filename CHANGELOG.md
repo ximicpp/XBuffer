@@ -106,6 +106,12 @@ of this file and in the pull requests.
     `debugger_gdb`, `debugger_lldb` and `debugger_cdb` tests compare what each one prints. USER_GUIDE
     section 6.3.
   - `single_include/xbuffer_single.hpp` carries the branch's changes (it was still `main`'s).
+  - Compile time: the schema hash and its signature text are computed once per type, and the member
+    overlap check is one evaluation per record. A file with 8 message types and all their operations
+    takes about a third less compiler time with Clang 18. The hashes are unchanged; a new test pins
+    one per kind of field to the number release 2.1.1 computes.
+  - The library headers no longer include `<chrono>`, which in C++20 brings `<format>` (about a second
+    per file). Code that used `std::chrono` through the library's headers adds `#include <chrono>`.
 - New: receive in place. `XReceiver::prepare(dst, bytes)` gives `bytes` bytes of the destination's own
   storage to write a wire into (a socket read, a ring, an async read), and `commit(dst, bytes)` checks
   the bytes where they lie and makes them the content: `reload()` without its copy and without a packet

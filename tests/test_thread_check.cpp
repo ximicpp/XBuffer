@@ -24,6 +24,7 @@
 // Built as test_thread_check (the configured setting: on in Debug test
 // builds) and test_thread_check_on (XBUFFER_USE_CHECK=1).
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

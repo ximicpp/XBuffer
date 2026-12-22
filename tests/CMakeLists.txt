@@ -429,6 +429,7 @@ set(EVOLUTION_TESTS
     test_schema_family_xs  # add-only versions: shared deltas in the first version's numbering (every build)
     test_schema_handshake
     test_schema_snapshot   # a frozen snapshot used by a client (every build)
+    test_schema_fingerprints  # the fingerprint of every kind of field, as 2.1.1 wrote it (every build)
 )
 foreach(test_name ${EVOLUTION_TESTS})
     add_xbuffer_test(${test_name} "reflection;evolution")
