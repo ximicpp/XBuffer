@@ -1096,26 +1096,44 @@ namespace proxy_detail {
     // capacity). An operation that may regrow saves from element 0: the
     // move empties the old block, and a block grown in place at the
     // payload's end writes past the old size.
-    template <class C>
-    XBUFFER_DETAIL_NOINLINE void save_elements_tx(Anchor a, const C* c, std::size_t first, std::size_t end,
-                                                  bool regrow) noexcept {
-        using E = typename C::value_type;
-        if (!c) return;
-        save_in_tx(a.ctl, c, sizeof(C));
-        if (c->data_delta == 0) return;
+    // Compiled once: `head` is the container's XVectorCore, whose three words
+    // are the same for every element type.
+    XBUFFER_DETAIL_NOINLINE inline void save_head_tx(const detail::XCtl* ctl, const void* head, std::size_t elem_bytes,
+                                                     std::size_t first, std::size_t end, bool regrow) noexcept {
+        detail::TxLog* const tx = ctl->core->tx_log();
+        if (!tx) return;
+        char* const base = ctl->base;
+        const auto at = [base](const void* p) noexcept {  // payload offset
+            return reinterpret_cast<std::uintptr_t>(p) - reinterpret_cast<std::uintptr_t>(base);
+        };
+        struct Head {
+            std::int32_t data_delta;
+            std::uint32_t size, capacity;
+        } h;
+        std::memcpy(&h, head, sizeof(h));
+        tx->save(base, at(head), sizeof(h));
+        if (h.data_delta == 0) return;
         if (regrow) {
             first = 0;
-            end = (std::max)(end, std::size_t(c->size_));
+            end = (std::max)(end, std::size_t(h.size));
         }
-        end = (std::min)(end, std::size_t(c->capacity_));
+        end = (std::min)(end, std::size_t(h.capacity));
         if (end > first)
-            save_in_tx(a.ctl, fixed_detail::resolve_rel32_live<const E>(&c->data_delta, c->data_delta) + first,
-                       (end - first) * sizeof(E));
+            tx->save(base, at(static_cast<const char*>(head) + h.data_delta) + first * elem_bytes, (end - first) * elem_bytes);
+    }
+    template <class C>
+    XBUFFER_DETAIL_INLINE void save_elements_tx(const Anchor& a, const C* c, std::size_t first, std::size_t end,
+                                                bool regrow) noexcept {
+        using E = typename C::value_type;
+        using Head = XVectorCore<E>;
+        static_assert(sizeof(C) == 12 && sizeof(Head) == 12 && offsetof(Head, data_delta) == 0 &&
+                      offsetof(Head, size_) == 4 && offsetof(Head, capacity_) == 8);
+        if (c) save_head_tx(a.ctl, static_cast<const Head*>(c), sizeof(E), first, end, regrow);
     }
     template <class C>
     XBUFFER_DETAIL_INLINE void save_elements(const Anchor& a, const C* c, std::size_t first, std::size_t end,
                                              bool regrow) noexcept {
-        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] save_elements_tx(a.copy(), c, first, end, regrow);
+        if (a.ctl->hooks & detail::XCtl::hook_tx) [[unlikely]] save_elements_tx(a, c, first, end, regrow);
     }
     // Before elements [first, last) are removed inside a transaction: the
     // elements from first on, and every block the removed ones reach. An
@@ -2394,9 +2412,14 @@ private:
         }
         return false;
     }
+    // append_slow's operation of emplace_back(): one type, so that its two
+    // callers share one append_slow.
+    struct EmplaceBack {
+        void operator()(T& w, const auto&) const { (void)w.emplace_back(); }
+    };
     // All remaining cases preflight growth, including possible relocation.
     XBUFFER_DETAIL_INLINE bool grow_emplace() noexcept {
-        return take(append_slow<true>(head_.anchor(Base::a), Base::path.copy(), 0, [](T& w, const auto&) { (void)w.emplace_back(); },
+        return take(append_slow<true>(head_.anchor(Base::a), Base::path.copy(), 0, EmplaceBack{},
                                       proxy_detail::Rewritten::appended(), 1));
     }
 
@@ -2428,7 +2451,7 @@ private:
         // Before the write, inside a transaction: see save_elements_tx.
         XBUFFER_DETAIL_INLINE void save(const proxy_detail::Anchor& a, const T* v, std::size_t first, std::size_t end,
                                         bool regrow) const noexcept {
-            if (tx) [[unlikely]] proxy_detail::save_elements_tx(a.copy(), v, first, end, regrow);
+            if (tx) [[unlikely]] proxy_detail::save_elements_tx(a, v, first, end, regrow);
         }
         // Before elements [first, last) are removed: see save_removed_tx.
         XBUFFER_DETAIL_INLINE void save_removed(const proxy_detail::Anchor& a, const T* v, std::size_t first,
@@ -2489,8 +2512,7 @@ private:
         T* const v = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
         if (!v) return {a.version, 0, false};
         if (v->size_ >= v->capacity_)
-            return append_slow<true>(a, path, 0, [](T& w, const auto&) { (void)w.emplace_back(); },
-                                     proxy_detail::Rewritten::appended(), 1);
+            return append_slow<true>(a, path, 0, EmplaceBack{}, proxy_detail::Rewritten::appended(), 1);
         const Hook hook = hook_at(a, v);
         hook.save(a, v, v->size_, std::size_t(v->size_) + 1u, false);
         (void)v->emplace_back();

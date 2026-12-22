@@ -370,6 +370,9 @@ difference fails. Standalone: `asm_equal.py run --base REV --head REV --compiler
   a placement change can then be falsely reported as a difference, and differing such constants on the
   two sides can be missed. P2996 builds are position-independent and all addresses go through
   rip-relative addressing, so they do not have this problem.
+- Code size: the same step runs `tools/perf_gate/type_size.py`, which compiles one small file with one
+  and with three message types and fails when the code of a further type is more than 10% above the size
+  recorded in the script. Code that does not depend on the type belongs in functions compiled once.
 - Self-test: `tools/perf_gate/test_asm_equal.py [--cxx ...]` verifies with small programs that a rename
   is judged identical, moving addresses is judged "same instructions, different placement", and adding a
   function or changing a constant is judged different and located to the changed function.
