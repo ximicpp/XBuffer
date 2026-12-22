@@ -14,7 +14,7 @@ capacity error, and instruction counts stay within 0.1% of internal-4.3.0 per ru
 | Where the lead holds: message size, receiver checks, churned buffers, five rivals | Section 2 |
 | Memory, relocation tax, phone | Sections 3 and 4 |
 | Trading scorecard: state updates, replay, late join, checkpoints, shared memory, hot path (two report-only rounds) | Section 5 |
-| Proxy transactions branch (`feature/txn-update`): cost on existing paths, development record | Section 7 |
+| Proxy transactions and growth (2.3.0): cost on existing paths, development record | Section 7 |
 | Instruction-count regression gate (not a speed claim) | [PERF_GATE.md](PERF_GATE.md) |
 
 ## 1. SLG scorecard (internal-4.3.0)
@@ -365,7 +365,7 @@ Instruction counts were the same in both rounds (one value where they agree to t
   L1 effects of section 2 move with the core's cache sizes.
 - A ratio far below 1 says XBuffer leads on this workload, not that the margin holds elsewhere.
 
-## 7. Proxy transactions: cost on existing paths (development record, `feature/txn-update`)
+## 7. Proxy transactions: cost on existing paths (development record of 2.3.0)
 
 This branch adds proxy transactions (`buf.transact(f)`) and `set_maximum_capacity`, and fixes proxies
 that did not touch what they wrote. The new features are opt-in, but a few checks sit on paths that every program takes. This section records what those checks cost and what the
