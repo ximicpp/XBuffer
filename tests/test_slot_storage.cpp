@@ -1,7 +1,8 @@
 // R1 slot storage: the storage rule, movable grow(), reload onto slots,
 // owners without storage, zeroing of reused slots, wire
 // equality with VM storage, failure atomicity and cross-thread release;
-// trimmed slots of a page or more keep no page, header included.
+// trimmed slots of a page or more keep no page, header included; free slots
+// keep no more pages than the retention budget.
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -465,6 +466,45 @@ void trimmed_slots_keep_no_pages() {
     }
 }
 
+// The retention budget counts the page a small object dirtied, not its few
+// bytes: destroying more small buffers than the budget has pages gives the
+// pages of the others back.
+void freed_slots_keep_the_budget() {
+    const std::size_t page = detail::SlotSlab::page_size();
+    constexpr std::size_t budget = detail::SlotGeometry::retain_bytes;
+    if (page - 64 > kSlotMax || budget > (std::size_t(64) << 20)) return;
+    const std::size_t kept = budget / page, more = kept / 4, cached = 64;  // (a thread's own list: 64 at most)
+    XBufferCore::trim_slot_storage();
+    const auto before = XBufferCore::slot_storage_stats();
+    std::vector<const char*> slots;
+    {
+        std::vector<XUntypedBuffer> made;
+        for (std::size_t i = 0; i < kept + more; ++i) {
+            auto b = XUntypedBuffer::create<SlotRoot>(page - 64);  // a slot of one page
+            b.root<SlotRoot>().id = i;
+            need(b.reserved_bytes() == page, "budget test: a slot of one page");
+            const auto at = reinterpret_cast<std::uintptr_t>(b.get_address()) & ~std::uintptr_t(page - 1);
+            slots.push_back(reinterpret_cast<const char*>(at));
+            made.push_back(std::move(b));
+        }
+    }
+    const auto after = XBufferCore::slot_storage_stats();
+    need(after.global_free_dirty_bytes <= budget, "free slots stay within the budget");
+    need(after.discarded_slots >= before.discarded_slots + more - cached, "slots past the budget give their page back");
+#if defined(__linux__)
+    if (dontneed_drops_pages(page)) {
+        std::size_t resident = 0;
+        for (const char* at : slots) {
+            unsigned char in = 0;
+            need(::mincore(const_cast<char*>(at), page, &in) == 0, "mincore");
+            resident += in & 1u;
+        }
+        need(resident <= kept + cached, "free slots keep no more pages than the budget");
+    }
+#endif
+    XBufferCore::trim_slot_storage();
+}
+
 void compaction_onto_slot() {
     auto b = XUntypedBuffer::create<SlotRoot>(1024);
     fill_explicit(b, 14, 300);
@@ -492,6 +532,7 @@ int main() {
         stage = "reset_and_swap"; reset_and_swap();
         stage = "cross_thread_release"; cross_thread_release();
         stage = "trimmed_slots_keep_no_pages"; trimmed_slots_keep_no_pages();
+        stage = "freed_slots_keep_the_budget"; freed_slots_keep_the_budget();
         stage = "compaction_onto_slot"; compaction_onto_slot();
     } catch (const std::exception& e) {
         std::cerr << "test_slot_storage FAILED in " << stage << ": " << e.what() << "\n";

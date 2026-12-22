@@ -674,14 +674,16 @@ again and again can hold more, and your own `relayout()` drops it.
 
 **Slots in the process.** Released slots stay in the process for the next buffer to reuse (zeroed
 before being exposed again) and count toward resident memory like a pool; `trim_slot_storage()` drops
-the pages of free slots and `slot_storage_stats()` reports usage (storage tuning, section 9). The pages
-of free slots are kept up to `XBUFFER_SLOT_RETAIN_BYTES` (64 MiB by default) and discarded above it: a
-free slot of a page or more then keeps no page at all (its list entry lives outside the slot); a
-smaller one shares its page with other slots and keeps it. The slot free list, the host free list and
-the owner lookup each have a per-thread cache. When GCC targets MinGW/Cygwin, TLS is emulated
-(emutls) and caches may be freed before destructors run at thread exit, so on those targets the caches
-are off and everything uses the global structures (`XBUFFER_THREAD_CACHES` defaults to 0 there and to
-1 elsewhere; Clang targeting MinGW uses native TLS and keeps the caches).
+the pages of free slots and `slot_storage_stats()` reports usage (storage tuning, section 9). The
+pages of free slots are kept up to `XBUFFER_SLOT_RETAIN_BYTES` (64 MiB by default) and discarded above
+it: a free slot of a page or more counts with every page it used, and then keeps no page at all (its
+list entry lives outside the slot); a smaller one shares its page with other slots and keeps it. A
+process that builds and destroys more buffers than the budget holds, again and again, gets those pages
+from the system each time; a larger budget avoids that. The slot free list, the host free list and the
+owner lookup each have a per-thread cache. When GCC targets MinGW/Cygwin, TLS is emulated (emutls) and
+caches may be freed before destructors run at thread exit, so on those targets the caches are off and
+everything uses the global structures (`XBUFFER_THREAD_CACHES` defaults to 0 there and to 1 elsewhere;
+Clang targeting MinGW uses native TLS and keeps the caches).
 
 **Limits on a trusted link (experimental, feature/txn-update branch).** On `from_server` and
 `server_peer` with the `admit` check, a reload, load or delta whose content the sender grew past the

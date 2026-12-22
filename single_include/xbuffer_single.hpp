@@ -2998,7 +2998,8 @@ struct SlotStorageStats {
     std::size_t carved_bytes{0};        // bytes of chunks handed out as slots so far
     std::size_t global_free_slots{0};   // free slots in the global lists
     std::size_t global_free_bytes{0};   // nominal (slot sizes)
-    std::size_t global_free_dirty_bytes{0}; // dirtied bytes of those slots (the retention budget)
+    std::size_t global_free_dirty_bytes{0}; // memory they keep, in whole pages (slots under a page: dirtied bytes);
+                                            // what the retention budget counts
     std::uint64_t discarded_slots{0};   // slots whose tail pages were discarded
     std::size_t ranges{0};              // address ranges the chunks come from
     std::size_t range_bytes{0};         // their size (address space; at most half of it for chunks)
@@ -3062,13 +3063,6 @@ public:
         auto& state = global();
         std::lock_guard<std::mutex> lock(state.mutex);
         for (std::size_t cls = 0; cls < classes; ++cls) shed(state, cls, state.count[cls]);
-    }
-
-    // Bytes a free slot has dirtied: its header and payload below dirty_end
-    // (what the retention budget counts).
-    static std::size_t dirty_bytes(const SlotHeader* slot) noexcept {
-        const auto payload = SlotGeometry::payload_bytes(slot->cls);
-        return SlotGeometry::header_bytes + (slot->dirty_end < payload ? slot->dirty_end : payload);
     }
 
     static SlotStorageStats stats() noexcept {
@@ -3240,9 +3234,15 @@ private:
     static void give_back(SlotHeader* first, SlotHeader* last, std::size_t count,
                           std::size_t cls) noexcept {
         auto& state = global();
+        // The budget counts the memory a free slot keeps: the pages from its
+        // header to dirty_end. A slot smaller than a page shares it and counts
+        // the dirtied bytes.
+        const auto payload = SlotGeometry::payload_bytes(cls), page = page_size();
+        const auto rest = SlotGeometry::slot_bytes(cls) < page ? 0 : page - 1;
         std::lock_guard<std::mutex> lock(state.mutex);
         for (auto* slot = first; ; slot = slot->next) {
-            slot->accounted = static_cast<std::uint32_t>(dirty_bytes(slot));
+            const auto dirty = SlotGeometry::header_bytes + (slot->dirty_end < payload ? slot->dirty_end : payload);
+            slot->accounted = static_cast<std::uint32_t>((dirty + rest) & ~rest);
             state.free_dirty += slot->accounted;
             if (slot == last) break;
         }
