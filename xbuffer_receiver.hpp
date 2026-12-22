@@ -113,7 +113,7 @@ namespace detail {
         // the content still fits it (a buffer without storage has none).
         static void restore_maximum(XUntypedBuffer& dst, std::size_t own) noexcept {
             if (own != 0 && static_cast<XBufferCore&>(dst).data() != nullptr && dst.maximum_capacity() > own)
-                (void)dst.maximum_to(own, true);
+                (void)dst.maximum_to(own);
         }
         static bool raise_cap(std::size_t needed, XUntypedBuffer::MaximumCapacity& cap) noexcept {
             if (needed == 0 || needed > XBufferCore::MAX_PAYLOAD || needed <= cap.value) return false;

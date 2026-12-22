@@ -560,7 +560,7 @@ void last_block() {
         default: d.log.reserve(d.log.capacity() + 500 + k); break;
         }
     };
-    for (const std::size_t limit : {std::size_t(300000), std::size_t(5) << 20}) {
+    for (const std::size_t limit : {std::size_t(8) << 10, std::size_t(64) << 10, std::size_t(300000), std::size_t(5) << 20}) {
         for (int how = 0; how < 8; ++how) {
             for (const std::uint32_t steps : {1000u, 0xFFFFFFFFu}) {  // operations per scope
                 auto b = xo::XBuffer<D>::create(1024, xo::maximum_capacity(limit));
@@ -816,8 +816,7 @@ void replaced_content() {
         }
     }
     // Past the maximum it is capacity_exceeded, as outside a scope.
-    auto b = xo::XBuffer<Doc>::create(1024, xo::maximum_capacity(8192).with_storage(xo::XStorage::Movable)
-                                                .with_growth(xo::XGrowPolicy::Fitted));
+    auto b = xo::XBuffer<Doc>::create(1024, xo::maximum_capacity(8192));
     check(b.edit([&](Doc& d) {
         d.log.resize(400);
         check(b.raw().split(), "split under a small maximum");

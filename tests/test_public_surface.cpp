@@ -3,8 +3,8 @@
 //   - every member of the public list exists on XBuffer<T>, with the documented
 //     result types;
 //   - the storage-tuning group, the viewport publisher additions, the
-//     compact wires into caller storage and fitted storage with
-//     set_maximum_capacity (all experimental) exist as their own groups;
+//     compact wires into caller storage and set_maximum_capacity (all
+//     experimental) exist as their own groups;
 //   - low-level names of XUntypedBuffer / XBufferCore are not reachable on
 //     XBuffer<T> (each is checked on XUntypedBuffer too, so a misspelt name
 //     cannot pass as "absent");
@@ -239,14 +239,9 @@ static_assert(requires(B& b, U& u, std::string& out, std::span<char> span, Surfa
     { u.try_save_compact_at<SurfaceRoot>(out, std::size_t{}) } -> std::same_as<XResult<std::size_t>>;
 });
 
-// ---- Fitted storage and the maximum (experimental, its own group) ------------------------------
-// A slot sized by content that proxies, grow() and loads move; edit()
-// never does. set_maximum_capacity raises or lowers the limit.
+// ---- The maximum (experimental, its own group) --------------------------------------------------
+// set_maximum_capacity raises or lowers the limit.
 static_assert(requires(B& b, std::size_t n) {
-    { fitted() } -> std::same_as<MaximumCapacity>;
-    { fitted(n) } -> std::same_as<MaximumCapacity>;
-    { B::create(std::size_t{256}, fitted()) } -> std::same_as<B>;
-    b.set_growth_policy(XGrowPolicy::Fitted);
     { b.set_maximum_capacity(n) } -> std::same_as<XStatus>;
 });
 

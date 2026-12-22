@@ -545,7 +545,7 @@ void test_handoff_and_in_place_frames() {
 void test_limits() {
     // A player or city buffer at its limit still fits the slot class below
     // the next one (the slot header comes off the slot size), so it stays in
-    // a pinned slot and never needs its own memory mapping.
+    // a slot and never needs its own memory mapping.
     CHECK(gs::kPlayerLimit + gs::kSlotHeader == std::size_t(128) << 10);
     CHECK(gs::kCityLimit + gs::kSlotHeader == std::size_t(64) << 10);
     CHECK(gs::kClientOutLimit < gs::kLinkBusyBytes && gs::kLinkBusyBytes < gs::kLinkFailBytes);

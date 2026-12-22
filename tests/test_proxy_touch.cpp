@@ -8,8 +8,8 @@
 // optionals, variants, strings, plain and non-plain vectors, sets and maps,
 // element and keyed proxies, batch scopes) run on buffers of several
 // storage kinds: relocating from 4 KiB, a movable slot, a pinned VM range, a
-// tight maximum (failures, relayout at the maximum), the default and fitted
-// (a slot by content, moved as it grows). After
+// tight maximum in a pinned slot and in a slot by content (failures, relayout
+// at the maximum, moves), and the default. After
 // every step:
 //   - a touches delta (it carries only the touched bytes, no copy is kept)
 //     brings its replica to the source's payload and holes: a write that

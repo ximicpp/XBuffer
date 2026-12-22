@@ -107,7 +107,8 @@ void kinds_case() {
         prefault_keeps(b, xo::XStorageKind::MovableSlot, "slot");
     }
     {
-        auto b = xo::XBuffer<Blob>::create(std::size_t(8) << 10, xo::maximum_capacity(std::size_t(64) << 10));
+        auto b = xo::XBuffer<Blob>::create(std::size_t(8) << 10,
+                                          xo::maximum_capacity(std::size_t(64) << 10).with_growth(xo::XGrowPolicy::Automatic));
         fill(b, 500, 5);
         prefault_keeps(b, xo::XStorageKind::PinnedSlot, "slot pinned");
     }

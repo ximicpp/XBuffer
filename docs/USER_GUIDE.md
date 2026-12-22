@@ -488,9 +488,9 @@ the buffer as the destination, a key delta, a `prepare()`) they are stale: take 
 | `save_verified`, `save_verified_into`, `save_compact` | Unchanged (only shrinks the logical length) | Valid | Unchanged |
 | `XReceiver::reload`, `XReceiver::prepare` (section 4.7), `reset()` | Unchanged (mapping reused); a movable slot that cannot hold the new content switches storage (section 3.4) | All invalidated; proxies are stale (take `root()` again) | +1 |
 | `XReceiver::commit` | Unchanged | The span `prepare()` gave is invalid | +1 |
-| `relayout()` (section 4.4) | Unchanged (rewritten in place) | All invalidated; proxies (`XRef`, nested ones too) stay valid and re-resolve | +1 (unchanged when nothing is shed or the call is refused) |
+| `relayout()` (section 4.4) | Unchanged (rewritten in place); a movable slot it leaves under a quarter full is exchanged for a smaller one | All invalidated; proxies (`XRef`, nested ones too) stay valid and re-resolve | +1 (unchanged when nothing is shed or the call is refused) |
 | `src.clone_into(dst)` | dst unchanged (mapping reused); a movable-slot dst that cannot hold it switches storage (section 3.4) | Everything previously in dst invalidated, dst's proxies are stale (take `root()` again); `src` unaffected | dst +1 (unchanged when a self-copy is rejected) |
-| `clone()` | The result is a new buffer with the same storage kind as the source (movable slot or address-stable) | Source unaffected | New buffer starts at 0 |
+| `clone()` | The result is a new buffer with the source's limit, growth policy, pool and `XStorage::Pinned`; its storage is chosen as at creation (section 3.4) | Source unaffected | New buffer starts at 0 |
 | `XBuffer<T>::load`, `XReceiver::load` | The result is a new buffer | Other buffers unaffected | New buffer starts at 0 |
 | `XBuffer<T>` move construction, move assignment, `swap` | Unchanged; storage moves with the object | Still valid, but now belong to the other object | Both +1 |
 | Destruction | Released | All invalidated | n/a |
@@ -533,15 +533,18 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
 | Storage | Chosen when | Address |
 | --- | --- | --- |
 | VM (`XStorageKind::Vm`) | With an `XBufferPool`; `with_storage(XStorage::Pinned)`; Automatic with a limit above `SLOT_MAX`; initial size above `SLOT_MAX` | Fixed for the whole lifetime |
-| Pinned slot (`PinnedSlot`) | Limit not above `SLOT_MAX` (any growth policy) | Fixed for the whole lifetime |
-| Movable slot (`MovableSlot`) | Everything else: the default growth, a larger limit, an initial size that fits a slot | Changes at the points below |
-| Fitted (`fitted(maximum)`, experimental) | A movable slot that fits the content, whatever the limit; above `SLOT_MAX` a VM reservation of the limit | Changes at the points below |
+| Pinned slot (`PinnedSlot`) | Automatic or Explicit with a limit of at most `SLOT_MAX`: one slot of the whole limit | Fixed for the whole lifetime |
+| Movable slot (`MovableSlot`) | Everything else, the default: the smallest slot that holds the initial size or the loaded content, whatever the limit | Changes at the points below |
 
 - `SLOT_MAX` defaults to 256 KiB − 64 B and can be changed at compile time with
   `XBUFFER_SLOT_MAX_BYTES` (a power of two; 0 disables slots). Slots come from a slab inside the
   library, in power-of-two classes, so small messages no longer reserve a range of virtual address
   space per buffer; creating and destroying a slot takes no system call. The slab reserves its
   addresses in large ranges (DEPLOYMENT.md section 5).
+- So a limit costs no memory: a default buffer with 1 KB of content sits in a 1 or 2 KiB slot whether
+  its limit is 8 KiB, 256 KiB or 64 MiB. A small limit gives no fixed address either:
+  `address_stable()` is false on every movable slot. Code that keeps plain references outside a scope
+  writes `with_storage(XStorage::Pinned)`.
 - A movable slot moves at these points, each time to a larger slot (about twice the size; past
   `SLOT_MAX` it moves to VM and is address-stable from then on):
   - a container operation through a proxy (`root()`, field accessors) that needs more room than the
@@ -556,9 +559,12 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
     be recorded: a small block freed when the free directory had no room. The send recomputes the
     free blocks and first makes room for the directory, as a proxy's growth would.
 
-  A reload (`XReceiver::reload`) also switches storage first when the incoming content does not fit
-  (without copying the old content); `set_growth_policy(XGrowPolicy::Automatic)` first moves to VM,
-  because automatic growth happens inside container operations, where moving is impossible.
+  A `relayout()`, or the one a proxy operation makes at the maximum, that leaves the content under a
+  quarter of its slot moves it to a smaller slot (after the commit, inside a transaction). A reload
+  (`XReceiver::reload`) also switches storage first when the incoming content does not fit (without
+  copying the old content); `set_growth_policy(XGrowPolicy::Automatic)` first moves to storage of the
+  whole limit, because automatic growth happens inside container operations, where moving is
+  impossible.
 - After a move, previously obtained plain references, element pointers and borrowed spans are all
   invalid. Proxies (`root()`) re-resolve; or take `plain_root()` again. A plain reference kept
   across a proxy operation or past the end of an `edit()` on a movable slot can therefore dangle:
@@ -616,21 +622,13 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
   check (`XCheck::full`, and `admit` in builds where `XBUFFER_FORCE_FULL_CHECK` turns it into full)
   and `from_client` keep refusing with `capacity_exceeded` (experimental, feature/txn-update branch).
 
-**Fitted storage (experimental, feature/txn-update branch).** `create(256, fitted(maximum))`
-keeps an object in the slot its content needs, whatever the limit (a default buffer with a limit of
-at most `SLOT_MAX` takes a pinned slot of the whole limit; above `SLOT_MAX` fitted storage is a
-reservation of the limit, one mapping each). Otherwise it grows and moves as the default does, and a
-relayout that leaves it under a quarter full moves it to a smaller slot. A pool or
-`XStorage::Pinned` is refused; `set_growth_policy(XGrowPolicy::Fitted)` switches an existing
-buffer.
-
 **Changing the limit (experimental).** `set_maximum_capacity(bytes)` makes `bytes` the buffer's
 limit. Storage that cannot reach the new limit by itself (a pinned slot, a VM reservation without
-`Relocating`) moves now, as `grow()` would; fitted storage moves by content. It is refused (nothing
-changes) inside a pin scope, below the storage's current size, past the payload limit and for a
-pooled buffer. The library never raises a sender's limit by itself: when a proxy operation or a
-transaction fails with `capacity_exceeded`, the business code refuses the change, moves the
-content elsewhere, or raises the limit with this call and runs the change again.
+`Relocating`) moves now, to the storage a buffer created with the new limit and this content gets. It
+is refused (nothing changes) inside a pin scope, below the storage's current size, past the payload
+limit and for a pooled buffer. The library never raises a sender's limit by itself: when a proxy
+operation or a transaction fails with `capacity_exceeded`, the business code refuses the change, moves
+the content elsewhere, or raises the limit with this call and runs the change again.
 
 ### 3.5 Buffers that move: proxies, field accessors, pinned scopes
 
@@ -705,9 +703,9 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
   `span` (checked at compile time). Use it on hot paths and to hand data to existing code that takes
   `T&`.
 - `plain_root()` is an unprotected plain reference that dangles when the buffer moves. Use it only
-  on storage that never moves (pinned slot, VM, Pinned), or not at all. The default `create(n)`
-  buffer is on a movable slot: a `plain_root()` reference taken before a proxy operation or an
-  `edit()` scope on it can dangle afterwards.
+  on storage that never moves (`with_storage(XStorage::Pinned)`, Automatic growth), or not at all. A
+  default buffer, whatever its limit, is on a movable slot: a `plain_root()` reference taken before a
+  proxy operation or an `edit()` scope on it can dangle afterwards.
 
 ### 3.6 Threads: one thread per buffer
 
@@ -1072,8 +1070,9 @@ if (world.relayout_advised()) (void)world.relayout();   // XBuffer<World>
   `relayout()` directly.
 - After a relayout every plain reference, pointer, `span` and `string_view` into the payload is
   invalid and the epoch advances. `root()` (as a proxy) and proxies of fields and elements stay
-  valid and re-resolve. The address, logical length, committed pages, growth policy and the root's
-  type and fingerprint stay.
+  valid and re-resolve. The growth policy and the root's type and fingerprint stay, and so do the
+  address, logical length and committed pages, unless the content now fills under a quarter of a
+  movable slot: then it moves to a smaller one (section 3.4).
 - Each delta stream from the buffer sends one larger delta next: a copy baseline compares the
   whole payload (about the size of a key delta), a `touches` baseline sends a key delta.
 - **Only for content this process edits.** Never call it on a replica that applies deltas: the
@@ -1525,7 +1524,7 @@ above. They are experimental: they may change or go in any 2.x release (section 
 | Compact wires into caller storage | `save_compact_into(std::span<char>, options, xassign(...)...)`, `save_compact_at(out, offset, options, xassign(...)...)` and their `try_` forms | below, [BUFFER_REUSE.md](BUFFER_REUSE.md) |
 | Viewport publisher additions | `xsync::XSyncTrackedDirtyTable` (`published_changes`), `xsync::XSyncConn<>`, the slot-aware `release(pub, cold, i, slot)`, a publication's retry and `abandon_publication(pub)`, `XSyncPublisher::interrupted()` | [SHARED_DELTA.md](SHARED_DELTA.md) |
 | Ending delta tracking of a buffer | `stop_delta_tracking()` on `XBuffer<T>` | section 4.3 |
-| Fitted storage and changing the limit (feature/txn-update branch) | `fitted(maximum)`, `XGrowPolicy::Fitted`, `set_maximum_capacity(bytes)` | section 3.4 |
+| Changing the limit (feature/txn-update branch) | `set_maximum_capacity(bytes)` | section 3.4 |
 | Proxy transactions (feature/txn-update branch) | `transact(f)` on `XBuffer<T>` (and `transact<T>(f)` on `XUntypedBuffer`), `XErrc::aborted` | section 3.7 |
 
 The trading add-ons (the id index `XIdIndex` and shared memory publication) are not part of the

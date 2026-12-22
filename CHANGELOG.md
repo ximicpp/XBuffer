@@ -5,7 +5,7 @@ of this file and in the pull requests.
 
 ## Unreleased
 
-- Branch `feature/txn-update` (not on `main`): proxy transactions and fitted storage. The cost on
+- Branch `feature/txn-update` (not on `main`): proxy transactions and one growth rule. The cost on
   existing paths, what each change fixes, and the decision of 2026-12-18 to accept that cost without a
   compile switch are recorded in [PERFORMANCE.md](docs/PERFORMANCE.md) section 7.
   - Proxy transactions (experimental): `buf.transact(f)` runs `f` on the root proxy; when `f`
@@ -17,14 +17,22 @@ of this file and in the pull requests.
     they write when the buffer keeps a touch log, and a growth move keeps the log. Without a touch
     log or a transaction a proxy write compares one version, as on `main` (control blocks carry a
     plain version; every other case goes out of line).
-  - Fitted storage (experimental, `fitted(maximum)`, `XGrowPolicy::Fitted`)
-    and `set_maximum_capacity(bytes)` (experimental). USER_GUIDE section 3.4.
+  - `set_maximum_capacity(bytes)` (experimental) changes a buffer's limit. USER_GUIDE section 3.4.
+  - **Changed: a default buffer with a limit of at most 256 KiB no longer has a fixed address.** It
+    sits in the slot its content needs, as buffers with a larger limit do, and moves when a proxy
+    operation, `grow()`, a reload or the end of an `edit()` needs more; `address_stable()` is false. It
+    used to take a slot of the whole limit: 20,000 objects of about 1 KB under a 64 KiB limit went from
+    4,354 to 2,306 bytes of memory each, and their page tables from 5.9 % to 0.2 % of it. Code that keeps
+    plain references outside `edit()` and `read()` creates the buffer with
+    `with_storage(XStorage::Pinned)`. Automatic and Explicit buffers are as before. USER_GUIDE
+    section 3.4.
+  - A `relayout()` that leaves the content under a quarter of its movable slot moves it to a smaller
+    one.
   - The default growth policy is the new `XGrowPolicy::InPlace`: operations on plain references
     (inside `edit()`, or from `plain_root()`) grow the payload up to the end of its storage, where
-    they used to fail as soon as the current size was used up. On VM storage and pinned slots that
-    is the maximum. `XGrowPolicy::Explicit` keeps the old rule for programs that ask for it (the
-    enumerators have new values; nothing on the wire does). Proxies are as before. USER_GUIDE
-    section 3, "Storage limits and references".
+    they used to fail as soon as the current size was used up. `XGrowPolicy::Explicit` keeps the old
+    rule for programs that ask for it (the enumerators have new values; nothing on the wire does).
+    Proxies are as before. USER_GUIDE section 3, "Storage limits and references".
   - An `edit()` or `build()` scope on a movable slot (the default `create(n)`) grows past the slot, up to
     the maximum, without moving a byte while it runs: later blocks go into addresses after the slot,
     and the end of the scope copies the content once into storage that holds it. Such an operation used

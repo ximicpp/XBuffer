@@ -1,9 +1,9 @@
 // Proxy transactions (XUntypedBuffer::transact, xbuffer_buffer.hpp).
 //
 // Random steps on buffers of several storage kinds (relocating from 4 KiB, a
-// movable slot, a pinned VM range, a tight maximum with failures and relayout
-// at the maximum, the default, fitted, fitted with a tight maximum (a relayout
-// there may leave a quarter of the slot)): one to four random proxy operations
+// movable slot, a pinned VM range, the default, a tight maximum (failures,
+// relayout at it) in a pinned slot and in a slot by content (a relayout may
+// leave a quarter of the slot)): one to four random proxy operations
 // of every kind (now and then followed by a free-table replacement, the path
 // that recomputes a lost table) run inside a transaction, which commits,
 // returns false, throws, or fails inside (an operation that runs out of
@@ -14,7 +14,7 @@
 //     failing operation's code);
 //   - a committed transaction left the same image as the same operations on
 //     a clone without a transaction (byte for byte, holes included; until a
-//     relayout moves a fitted clone to a smaller slot, which the source does
+//     relayout moves the clone to a smaller slot, which the source does
 //     only at its commit);
 //   - the delta streams of test_proxy_touch check that the commit's touches
 //     (the blocks written) are complete and that a rollback needs none;
@@ -28,8 +28,8 @@
 // f (edit, build, relayout, a delta, a nested transaction: all roll back),
 // read inside f; a reset or a move of the buffer inside f (the transaction
 // ends, its writes stay); a transaction on another buffer inside f; a
-// relayout at the maximum inside f (on fitted storage: no smaller slot until
-// the commit); storage calls inside f (shrink_to_fit, reclaim_tail_pages,
+// relayout at the maximum inside f (no smaller slot until the commit);
+// storage calls inside f (shrink_to_fit, reclaim_tail_pages,
 // set_maximum_capacity, set_growth_policy roll back; save() keeps the
 // length); a storage move inside f; the commit's
 // touches keep the delta short (touched_only compares the written blocks,
@@ -160,12 +160,12 @@ void fuzz(const Kind& k, std::uint64_t seed, int steps) {
                         twin_live = false;
                         continue;
                     }
-                    // A fitted twin that relayouted moved to a smaller,
+                    // A twin that relayouted moved to a smaller,
                     // clean slot (its epoch advanced once more); the source
                     // keeps its slot (and what the relayout left past the
                     // used size) until the commit: bytes no block clears
                     // may differ from here on.
-                    if (twin.growth_policy() == XGrowPolicy::Fitted &&
+                    if (twin.raw().storage_kind() == XStorageKind::MovableSlot &&
                         twin.raw().epoch() - twin_epoch > s.src.raw().epoch() - src_epoch) {
                         ++tx.refits;
                         twin_live = false;
@@ -496,15 +496,15 @@ void case_relayout_at_maximum() {
     }
 }
 
-// A fitted buffer at its maximum with most of its content erased: a string
+// A buffer at its maximum with most of its content erased: a string
 // that needs room relayouts inside f, leaving the content under a quarter of
 // the slot. No smaller slot while the transaction is open (the rollback
 // writes the image from before the relayout into this storage): abort
 // restores it there; the commit moves to the smaller slot.
-void case_fitted_relayout() {
-    g_op = "fitted_relayout";
+void case_relayout_refit() {
+    g_op = "relayout_refit";
     for (int commit = 0; commit < 2; ++commit) {
-        Stream s(Buffer::create(256, fitted(std::size_t(64) * 1024)), 41 + commit);
+        Stream s(Buffer::create(256, maximum_capacity(64 * 1024)), 41 + commit);
         auto names = s.src.root().names();
         const std::string name(200, 'a');
         for (std::int32_t k = 0; names[k].assign(name); ++k) {}
@@ -718,23 +718,17 @@ int main(int argc, char** argv) {
     case_replaced_inside();
     case_other_buffer();
     case_relayout_at_maximum();
-    case_fitted_relayout();
+    case_relayout_refit();
     case_storage_calls_inside();
     case_storage_move();
     case_touches();
     case_free_table_inside();
-    // Fitted with a tight maximum: a relayout there may leave a quarter of
-    // the slot (the commit moves to a smaller one).
-    const Kind fitted_tight{"fitted-tight", [] { return Buffer::create(4096, fitted(24 * 1024)); }};
-    std::vector<const Kind*> kinds;
-    for (const Kind& k : kKinds) kinds.push_back(&k);
-    kinds.push_back(&fitted_tight);
     std::uint64_t seed = first;
-    for (const Kind* k : kinds) {
+    for (const Kind& k : kKinds) {
         if (g_failures) break;
-        g_kind = k->name;
+        g_kind = k.name;
         g_seed = seed;
-        fuzz(*k, seed, steps);
+        fuzz(k, seed, steps);
         ++seed;
     }
     if (g_failures == 0 && !(tx.commits && tx.aborts && tx.failed && tx.tables && tx.compared > tx.commits)) {

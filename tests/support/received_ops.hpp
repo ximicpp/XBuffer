@@ -168,7 +168,10 @@ inline const Storage storages[] = {
      [](std::size_t m) { return xo::maximum_capacity(m).with_growth(xo::XGrowPolicy::Automatic); }},
     {"relocating", xo::XStorageKind::MovableSlot, [](std::size_t m) { return xo::relocating(m); }},
     {"pinned slot", xo::XStorageKind::PinnedSlot,
-     [](std::size_t m) { return xo::maximum_capacity(m < xo::XUntypedBuffer::SLOT_MAX ? m : xo::XUntypedBuffer::SLOT_MAX); }},
+     [](std::size_t m) {
+         return xo::maximum_capacity(m < xo::XUntypedBuffer::SLOT_MAX ? m : xo::XUntypedBuffer::SLOT_MAX)
+             .with_growth(xo::XGrowPolicy::Automatic);
+     }},
 };
 
 // ---- writes ---------------------------------------------------------------------
