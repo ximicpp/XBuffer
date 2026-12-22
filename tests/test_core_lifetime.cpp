@@ -138,6 +138,37 @@ void string_growth_reacquires_self_view_including_terminator() {
     value.reserve(50); need(value.size()==16 && value.view()==expected, "string reserve lost prefix");
 }
 
+void string_large_in_place_growth() {
+    // Extents include NUL. Straddle the page, doubling and scratch limits.
+    for (unsigned old : {1024u, 8191u, 8192u, 8193u}) {
+        for (unsigned extent : {4095u, 4096u, 2*old, 2*old+1, 4*old}) {
+            if (extent <= old) continue;
+            auto buffer = make();
+            auto& value = buffer.root<LifetimeRoot>().source0;
+            std::string prefix(old-1, 'p');
+            prefix[11] = '\0';
+            prefix.back() = 'z';
+            value.assign(prefix);
+            const auto address = offset_of(buffer, value.data());
+            const auto state = allocator_snapshot(buffer);
+            {
+                index_host::Arm deny(0);
+                value.reserve(extent-1);
+                need(index_host::attempts==0, "large string reserve allocated scratch");
+            }
+            need(value.capacity()==extent-1 && value.view()==prefix && value.data()[prefix.size()]=='\0' &&
+                 offset_of(buffer, value.data())==address && allocator_snapshot(buffer)==state,
+                 "large reserve changed prefix, location or free list");
+            value.append(value.view());
+            need(value.view()==prefix+prefix && value.c_str()[2*prefix.size()]=='\0', "self append after reserve");
+            std::string replacement(extent+100, 'q');
+            value.assign(replacement);
+            need(value.view()==replacement && value.c_str()[replacement.size()]=='\0' &&
+                 offset_of(buffer, value.data())==address, "large in-place overwrite");
+        }
+    }
+}
+
 void free_header_reuse_changes_real_element_array_type() {
     auto buffer=make(); auto alloc=buffer.root<LifetimeRoot>().words.binding();
     // The first retirement makes the free directory (here all of a 40-byte
@@ -198,6 +229,7 @@ void ordinary_outer_relocation_and_old_fill_read_order() {
 int main(){try{
     dirty_bool_spare_is_never_typed_read();scalar_tail_has_no_host_or_retirement_work();
     owning_head_tail_reactivation_keeps_child_allocations();string_growth_reacquires_self_view_including_terminator();
+    string_large_in_place_growth();
     free_header_reuse_changes_real_element_array_type();ordinary_outer_relocation_and_old_fill_read_order();
-    std::cout<<"core lifetime: six semantic groups passed; no timing claim\n";return 0;
+    std::cout<<"core lifetime: seven semantic groups passed; no timing claim\n";return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

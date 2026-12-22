@@ -56,6 +56,49 @@ namespace xbuffer {
 
 namespace detail {
 
+#if defined(_WIN32)
+// Both slot chunks and direct VM owners must start on a granule boundary.
+// Let Windows select and reserve the aligned range in one operation.
+inline void* reserve_aligned_windows(std::size_t bytes, std::size_t alignment, DWORD flags, DWORD protection) noexcept {
+#  if defined(MEM_EXTENDED_PARAMETER_TYPE_BITS)
+    using Allocate = PVOID (WINAPI*)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER*, ULONG);
+    static const Allocate allocate = []() noexcept -> Allocate {
+        const auto module = ::GetModuleHandleW(L"kernelbase.dll");
+        if (!module) return nullptr;
+        const auto proc = ::GetProcAddress(module, "VirtualAlloc2");
+        Allocate fn = nullptr;
+        static_assert(sizeof(fn) == sizeof(proc));
+        std::memcpy(&fn, &proc, sizeof(fn));
+        return fn;
+    }();
+    if (allocate) {
+        MEM_ADDRESS_REQUIREMENTS address{};
+        address.Alignment = alignment;
+        MEM_EXTENDED_PARAMETER parameter{};
+        parameter.Type = MemExtendedParameterAddressRequirements;
+        parameter.Pointer = &address;
+        return allocate(nullptr, nullptr, bytes, flags, protection, &parameter, 1);
+    }
+#  endif
+    // Older SDKs and systems only support probing. Serialize our probes
+    // across both allocators. Unrelated mappings can still win the race.
+    static SRWLOCK lock = SRWLOCK_INIT;
+    ::AcquireSRWLockExclusive(&lock);
+    void* region = nullptr;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        void* probe = ::VirtualAlloc(nullptr, bytes + alignment, MEM_RESERVE, PAGE_NOACCESS);
+        if (!probe) break;
+        const auto aligned = (reinterpret_cast<std::uintptr_t>(probe) + alignment - 1) &
+                             ~std::uintptr_t(alignment - 1);
+        ::VirtualFree(probe, 0, MEM_RELEASE);
+        region = ::VirtualAlloc(reinterpret_cast<void*>(aligned), bytes, flags, protection);
+        if (region || ::GetLastError() != ERROR_INVALID_ADDRESS) break;
+    }
+    ::ReleaseSRWLockExclusive(&lock);
+    return region;
+}
+#endif
+
 constexpr std::size_t slot_log2(std::size_t value) noexcept {
     std::size_t shift = 0;
     while ((std::size_t(1) << shift) < value) ++shift;
@@ -651,15 +694,8 @@ private:
     static char* map_chunk() noexcept {
         constexpr auto bytes = SlotGeometry::chunk_bytes;
 #if defined(_WIN32)
-        for (int attempt = 0; attempt < 8; ++attempt) {
-            void* probe = ::VirtualAlloc(nullptr, 2 * bytes, MEM_RESERVE, PAGE_NOACCESS);
-            if (!probe) return nullptr;
-            const auto aligned = (reinterpret_cast<std::uintptr_t>(probe) + bytes - 1) & ~(bytes - 1);
-            ::VirtualFree(probe, 0, MEM_RELEASE);
-            if (void* chunk = ::VirtualAlloc(reinterpret_cast<void*>(aligned), bytes,
-                                             MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))
-                return static_cast<char*>(chunk);
-        }
+        if (void* chunk = reserve_aligned_windows(bytes, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))
+            return static_cast<char*>(chunk);
         return nullptr;
 #else
         void* raw = ::mmap(nullptr, 2 * bytes, PROT_READ | PROT_WRITE,

@@ -292,6 +292,112 @@ if (!buf.ok()) { /* buf.error(): reason for the first failure; failures do not t
 hand `f` plain references inside a pinned scope, and `plain_root()` is a plain reference for storage
 that never moves.
 
+### Growing strings and nested records
+
+Start with `create()` and write through proxies. For a `World` with an `XVector<Unit> units`
+and an `XString name` on each unit, the caller only needs the values. If the item count is
+known, `units.reserve(count)` can save element moves. No character counts or byte hints
+are needed.
+
+```cpp
+auto world = XBuffer<World>::create();
+auto units = world.root().units();
+for (std::string_view name : names) {
+    auto unit = units.emplace_back();
+    if (!world.ok() || !unit.name().assign(name)) break;
+}
+if (!world.ok()) { /* inspect world.error() before publishing */ }
+```
+
+Earlier writes survive a later failure. Use `world.transact(...)` when the whole batch
+must succeed or roll back. Keep proxies across growth and reacquire plain views after
+a write that can change storage.
+
+For the default policy, a proxy outside a pin scope can reuse space in the current
+slot or in already accessible VM pages. In a slot or fresh VM space, the usual
+step is the smaller of the current logical size and 4 KiB. In a previously used
+VM tail, the step starts at 256 bytes per epoch and doubles up to 4 KiB to limit
+clearing. A larger request gets the space it needs. No extra page or slot is
+requested for headroom. The logical size (`get_size()`) includes that headroom.
+The message excludes it. The hard limit, initial size, slot selection and
+explicit growth hints keep their existing rules. See the
+[VM growth measurements](../bench/varlen/VM_GROWTH.md).
+
+An assignment that needs a larger string block requests the new length plus the final
+zero, rounded up to eight bytes. An append can request twice the old character capacity.
+A smaller final text alone does not guarantee that an append fits. For a single block
+at the arena tail the proxy can charge only the added bytes. A live block followed by
+another allocation may require room for a complete replacement. Deep copies and other
+multi-block operations use conservative estimates. See the [growth benchmark](../bench/varlen/README.md).
+
+When a hard limit matters, use the typed buffer's `append_fit` or `assign_fit`
+with an `XString` proxy from that buffer. Use them for the write itself, before
+an ordinary operation has recorded a failure.
+
+```cpp
+auto name = player.root().name();
+if (!player.append_fit(name, fragment)) {
+    // Inspect player.error(). Earlier successful writes are still present.
+}
+```
+
+The usual allocation runs when it fits. At the limit, an append can use a
+smaller reservation at the tail. If a replacement block would not fit, the
+buffer can rebuild its live fields and the new text together, sharing spare
+space across non-inline strings. This can change capacities, offsets and
+the epoch. Reacquire plain references and views after a write. Relayout needs
+a temporary image and is disabled in a pin scope, on a delta replica or
+with `stable(maximum)`.
+Use a transaction for all-or-nothing changes to several fields. On
+`stable(maximum)`, ordinary and fit writes use the same local growth rules. See the
+[capacity and timing comparisons](../bench/varlen/FIT.md).
+
+### Fixed address with automatic growth (experimental)
+
+```cpp
+auto player = XBuffer<Player>::create(256, stable(4 * 1024 * 1024 - 64));
+auto name = player.root().name();
+if (!name.append(fragment)) {
+    // Check player.error(). Decide whether to retry, compact or reject.
+}
+```
+
+`stable(maximum)` reserves contiguous VM up front. Growing the buffer
+keeps its base and all unrelated objects in place. The maximum and growth
+policy are fixed for this owner. Use `try_create` to handle a failed
+reservation in either exception mode. A failed proxy allocation reports
+`out_of_storage` on VM failure or `capacity_exceeded` at the limit.
+The latter can mean fragmentation. There is no automatic compaction,
+including for fit writes. After clearing the failure, the caller can
+choose `relayout()` and retry with freshly acquired views. A successful
+relayout that installed a new image invalidates every plain reference
+and view. Proxies re-resolve their paths.
+
+Each container still owns its own storage. The stable allocator can join
+neighbouring free blocks and extend a string or vector into a free block
+on its right. A string append can skip a small reallocation when there is
+plenty of committed room, then reduce spare capacity as the arena fills.
+For skewed input with a predictable hot string, reserve that field in
+`edit` before populating its neighbours. See the [measurements and limits
+of local reuse](../bench/varlen/FRAGMENTATION.md). A reallocation
+invalidates references, iterators and views into that container, including elements of nested records. Treat
+string views as expired after mutation of their own string even when the
+character address happens to match. Reacquire plain references after
+rollback and all handles after replacement, reset or destruction. A
+proxy for an index names the element currently at that index.
+
+For repeated fresh creates with the same maximum, the default stable
+cache keeps one idle mapping per thread. Initial retention is at most
+64 KiB including the host page on a 4 KiB host. Two successive large
+returns with the same maximum raise that bound to 1 MiB until a small
+return. `trim_stable_cache()` releases the current thread's idle mapping.
+`stable_cache_stats()` reports its budgets in use and cumulative hits
+and misses. Disable with `XBUFFER_THREAD_CACHES=0` or supply an explicit
+pool to share mappings across threads. See the
+[design, performance and lifetime tests](../bench/varlen/STABLE.md).
+
+### Storage limits and references
+
 - The default growth policy is `XGrowPolicy::Explicit`. An operation through a proxy (`root()`),
   and the entry of `edit(f, expected_growth)`, make the room they need: the payload grows inside
   its reservation, and a buffer on a movable slot (the default for `create(n)`, section 3.4) moves
@@ -467,7 +573,7 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
 
 | Storage | Chosen when | Address |
 | --- | --- | --- |
-| VM (`XStorageKind::Vm`) | With an `XBufferPool`; `with_storage(XStorage::Pinned)`; Automatic with a limit above `SLOT_MAX`; initial size above `SLOT_MAX` | Fixed for the whole lifetime |
+| VM (`XStorageKind::Vm`) | Stable, an `XBufferPool`, `with_storage(XStorage::Pinned)`, Automatic above `SLOT_MAX` or initial size above `SLOT_MAX` | Fixed for the whole lifetime |
 | Pinned slot (`PinnedSlot`) | Limit not above `SLOT_MAX` (any growth policy) | Fixed for the whole lifetime |
 | Movable slot (`MovableSlot`) | Everything else: Explicit growth (the default), a larger limit, an initial size that fits a slot | Changes at the points below |
 | Fitted (`fitted(maximum)`, experimental) | A movable slot that fits the content, whatever the limit; above `SLOT_MAX` a VM reservation of the limit | Changes at the points below, never at `edit()`'s entry |
@@ -540,7 +646,7 @@ changed by scalar `edit()`s and the occasional growing change: they keep the sma
 limit. Storage that cannot reach the new limit by itself (a pinned slot, a VM reservation without
 `Relocating`) moves now, as `grow()` would; fitted storage moves by content. It is refused (nothing
 changes) inside a pin scope, below the storage's current size, past the payload limit and for a
-pooled buffer. The library never raises a sender's limit by itself: when a proxy operation or a
+pooled or Stable buffer. The library never raises a sender's limit by itself: when a proxy operation or a
 transaction fails with `capacity_exceeded`, the business code refuses the change, moves the
 content elsewhere, or raises the limit with this call and runs the change again.
 
@@ -861,7 +967,7 @@ buffer that has gone cold reads its header and directory from memory.
 **Convention two: container slack is part of the payload.** Slack is sent with the wire like any
 other bytes, and bytes newly exposed by growth must be zeroed first (uninitialized bytes must never
 be sent). So the library does not reserve extra on your behalf: the first `assign` or copy
-assignment into an empty container allocates only the length (later growth doubles), and
+assignment into an empty container allocates only the length (later growth is usually geometric), and
 `save_compact` with `slack_div = 0` also makes capacity equal length. The cost is that when a
 received message is edited on the receiver, the first growth of a container must allocate, move the
 elements and zero the newly exposed part; every new message starts over.
@@ -1271,9 +1377,14 @@ auto in = XBuffer<Msg>::load(wire, cap);   // still fully validated
 
 The pool only reuses mappings (zeroed before being exposed again); it skips no validation and does
 not change the wire. It matches on the exact `maximum_capacity`, so use the same limit for the same
-kind of message. Free mappings still hold address space and touched pages: the three `Limits`
-(block count, reserved bytes, accessible bytes) cap how much is kept, and `pool.clear()` releases
-everything. A mapping reserves its maximum capacity rounded up to whole pages (`reserved_bytes()`),
+kind of message. The first three limits bound idle block count, reserved
+payload and accessible payload. Two optional trailing limits bound retained
+pages per block (including the host page) and total mapped address space
+(including whole granules). Both default to unlimited. A failed trim drops
+the mapping. `pool.clear()` releases all idle mappings. Use
+`pool.stats().cached_mapped_bytes` and `buf.mapped_bytes()` for full VM
+spans. Slots share slabs and report zero individual mapped bytes.
+A mapping reserves its maximum capacity rounded up to whole pages (`reserved_bytes()`),
 so a reserved-bytes limit of exactly n x `cap_bytes` keeps only n - 1 mappings.
 `trim_slot_storage()` and `slot_storage_stats()` manage the slots of section 3.4;
 `with_storage(XStorage::Pinned)` asks for an address that never changes; `accessible_bytes()` and

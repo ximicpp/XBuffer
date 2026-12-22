@@ -25,6 +25,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -33,6 +34,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace xo = xbuffer;
 
@@ -50,6 +52,13 @@ struct Player {
 };
 } // namespace pl
 namespace pl {
+struct Strings { xo::XVector<xo::XString> text; };
+struct Four {
+    std::uint32_t id{};
+    xo::XVector<std::uint32_t> values;
+    xo::XString a, b, c, d;
+};
+struct Cached { xo::XVector<int> v; xo::XMap<int, int> m; };
 struct Ints {
     std::int64_t tag{};
     xo::XVector<std::int32_t> v;
@@ -58,8 +67,33 @@ struct Ints {
 XBUFFER_RECORD(pl::Item, id, count, note)
 XBUFFER_RECORD(pl::Player, gold, name, items, bag)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Player, "test.proxy_limit.Player")
+XBUFFER_RECORD(pl::Strings, text)
+XBUFFER_REGISTER_SCHEMA_NAME(pl::Strings, "test.proxy_limit.Strings")
+XBUFFER_RECORD(pl::Four, id, values, a, b, c, d)
+XBUFFER_REGISTER_SCHEMA_NAME(pl::Four, "test.proxy_limit.Four")
+XBUFFER_RECORD(pl::Cached, v, m)
+XBUFFER_REGISTER_SCHEMA_NAME(pl::Cached, "test.proxy_limit.Cached")
 XBUFFER_RECORD(pl::Ints, tag, v)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Ints, "test.proxy_limit.Ints")
+
+// Force the copy fallback even though this destructor never throws.
+struct CopyOnly { xo::XString text; ~CopyOnly() noexcept(false) {} };
+XBUFFER_RECORD_DERIVED(CopyOnly, (), text)
+namespace xbuffer {
+template <> struct is_byte_copy_safe<CopyOnly> : std::true_type {};
+}
+static_assert(!xo::fixed_detail::can_relocate_without_allocation<CopyOnly>());
+struct CopyInts { xo::XVector<int> ints; ~CopyInts() noexcept(false) {} };
+XBUFFER_RECORD_DERIVED(CopyInts, (), ints)
+namespace xbuffer {
+template <> struct is_byte_copy_safe<CopyInts> : std::true_type {};
+}
+struct IntRoot { xo::XVector<CopyInts> v; };
+XBUFFER_RECORD(IntRoot, v)
+XBUFFER_REGISTER_SCHEMA_NAME(IntRoot, "test.proxy_limit.IntRoot")
+struct CopyRoot { xo::XVector<CopyOnly> v; };
+XBUFFER_RECORD(CopyRoot, v)
+XBUFFER_REGISTER_SCHEMA_NAME(CopyRoot, "test.proxy_limit.CopyRoot")
 
 namespace {
 using pl::Player;
@@ -231,6 +265,1021 @@ void long_append() {
             b.clear_error();
         }
     }
+}
+
+// Opting into a fit trades spare capacity for space. The ordinary append
+// contract in long_append() above stays independent.
+void fitting_strings() {
+    const auto limit = xo::maximum_capacity(4096);
+    for (auto cap : {limit, limit.with_storage(xo::XStorage::Pinned),
+                     limit.with_growth(xo::XGrowPolicy::Automatic), xo::relocating(4096), xo::fitted(4096)}) {
+        auto b = Buffer::create(256, cap);
+        auto s = b.root().name();
+        const auto last = 4096 - used_of(b) - 1;
+        const std::string first(2500, 'a');
+        need(s.assign(first), "fit: first");
+        const auto part = b.plain_root().name.view().substr(100, 600);
+        need(b.append_fit(s, part) && s.copy() == first + first.substr(100, 600), "fit: tail alias");
+        need(b.append_fit(s, std::string(last - s.size(), 'b')) && used_of(b) == 4096,
+             "fit: last payload byte");
+        const auto saved = image_of(b);
+        need(!b.append_fit(s, "!") && b.error() == xo::XErrc::capacity_exceeded && image_of(b) == saved,
+             "fit: true exhaustion");
+        need(!b.assign_fit(s, "other") && image_of(b) == saved, "fit: sticky failure");
+    }
+
+    auto b = Buffer::create(4096, limit);
+    auto name = b.root().name();
+    need(name.assign(std::string(1800, 'x')), "fit: initial text");
+    auto item = b.root().items().emplace_back();
+    item.id() = 42;
+    auto note = item.note();
+    need(note.assign(std::string(1200, 'y')), "fit: nested text");
+    const auto before = image_of(b);
+    const auto epoch = b.raw().epoch();
+    const auto other = b.plain_root().items[0].note.view().substr(100, 600);
+    xo::detail::fail_next_vm_operation(xo::detail::VmOperation::Prepare);
+    need(!b.append_fit(name, other) && b.error() == xo::XErrc::out_of_storage &&
+             b.raw().epoch() == epoch && image_of(b) == before, "fit: failed install");
+    xo::detail::clear_vm_failures();
+    b.clear_error();
+    const auto status = b.transact([&](xo::XRef<Player> root) {
+        root.gold() = 55;
+        need(b.append_fit(name, other), "fit: transaction");
+        need(b.raw().epoch() != epoch && item.id().get() == 42, "fit: retained element");
+        return false;
+    });
+    need(!status && status.code() == xo::XErrc::aborted && image_of(b) == before && b.ok(),
+         "fit: rollback");
+    need(!b.edit([&](Player&) { (void)b.append_fit(name, std::string(600, 'z')); }) &&
+             b.error() == xo::XErrc::capacity_exceeded && image_of(b) == before, "fit: pin");
+    b.clear_error();
+
+    xo::XDeltaBaseline touched(17), full(17);
+    xo::XDeltaCursor cursor;
+    xo::XDeltaOptions options;
+    options.touched_only = true;
+    auto replica = Buffer::create(4096, limit);
+    const auto sync = [&] {
+        std::string d, ref;
+        (void)b.save_delta_into(d, touched, options);
+        (void)b.save_delta_into(ref, full);
+        need(!d.empty() && d == ref && replica.raw().try_apply_delta_verified<Player>(d, cursor).has_value() &&
+                 image_of(replica) == image_of(b), "fit: touched delta");
+    };
+    sync();
+    need(!replica.append_fit(replica.root().name(), std::string(600, 'z')) &&
+             replica.error() == xo::XErrc::capacity_exceeded && image_of(replica) == before, "fit: replica");
+    replica.clear_error();
+    const auto alias = b.plain_root().items[0].note.view().substr(100, 600);
+    need(b.append_fit(name, alias) && name.copy() == std::string(1800, 'x') + std::string(600, 'y') &&
+             note.copy() == std::string(1200, 'y'), "fit: source in another block");
+    sync();
+    const auto from_name = b.plain_root().name.view().substr(400, 1480);
+    need(b.assign_fit(note, from_name) && note.copy() == std::string(1400, 'x') + std::string(80, 'y') &&
+             item.id().get() == 42, "fit: nested assign");
+    sync();
+    auto wire = b.try_save_verified();
+    need(wire && Buffer::try_load(wire.value()).has_value(), "fit: verified round trip");
+    auto wrong = Buffer::create();
+    need(!wrong.append_fit(name, "!") && wrong.error() == xo::XErrc::invalid_argument && b.ok(),
+         "fit: wrong owner");
+    auto stale = b.root().name();
+    (void)b.reset();
+    need(!b.append_fit(stale, "!") && b.error() == xo::XErrc::stale, "fit: stale proxy");
+}
+
+// A stable owner never moves to make room. The individual blocks in it
+// have their own lifetimes. Do not dereference an invalidated pointer.
+void stable_lifetimes() {
+    const auto cap = xo::stable(2 * 1024 * 1024);
+    auto b = Buffer::create(256, cap);
+    auto& p = b.plain_root();
+    auto* base = b.raw().data();
+    const auto epoch = b.raw().epoch();
+    auto r = b.root();
+    auto v = r.items();
+    auto elem = v.emplace_back();
+    elem.id() = 31;
+    auto note = elem.note();
+    need(note.assign(std::string(128, 'n')), "stable: nested string");
+    auto saved = p.items[0].note.view();
+    const auto old_element = reinterpret_cast<std::uintptr_t>(&p.items[0]);
+    auto name = r.name();
+    need(name.assign(std::string(256, 'a')), "stable: name");
+    const auto tail = p.name.data();
+    need(name.append(std::string(310000, 'b')) && tail == p.name.data() && b.raw().data() == base &&
+             &b.plain_root() == &p && reinterpret_cast<std::uintptr_t>(&p.items[0]) == old_element &&
+             saved == std::string(128, 'n') && saved.data() == p.items[0].note.data(), "stable: tail in place");
+    const auto unrelated = p.name.view();
+    need(v.reserve(1024) && reinterpret_cast<std::uintptr_t>(&p.items[0]) != old_element &&
+             elem.id().get() == 31 && note.copy() == std::string(128, 'n') &&
+             unrelated.data() == p.name.data() && unrelated[300000] == 'b', "stable: move only vector");
+    auto* item = &p.items[0];
+    need(note.append(unrelated.substr(1000, 5000)) && item == &p.items[0] &&
+             p.items[0].note.size() == 5128 && unrelated[5000] == 'b', "stable: move only note");
+    const auto before = image_of(b);
+    auto transient = v[1];
+    need(!transient.valid(), "stable: missing element");
+    auto st = b.transact([&](auto root) {
+        root.items().emplace_back().id() = 42;
+        need(transient.valid() && transient.id().get() == 42, "stable: new index");
+        need(root.items().reserve(4096) && root.name().append(std::string(345000, 'r')), "stable: tx move");
+        return false;
+    });
+    need(!st && st.code() == xo::XErrc::aborted && image_of(b) == before && elem.id().get() == 31 &&
+             !transient.valid() && b.raw().epoch() == epoch, "stable: rollback paths");
+    auto wire = b.save_verified();
+    auto copy = Buffer::load(wire, cap);
+    need(copy.growth_policy() == xo::XGrowPolicy::Stable && copy.clone().growth_policy() == copy.growth_policy(),
+         "stable: clone and load");
+    need(b.raw().try_reload_verified<Player>(wire).has_value() && b.raw().data() == base && !r.valid() &&
+             !note.valid() && !name.assign("old") && b.error() == xo::XErrc::stale, "stable: reload");
+    b.clear_error();
+    need(!note.append("old") && b.error() == xo::XErrc::stale, "stable: stale append");
+    b.clear_error();
+    need(!v.reserve(1) && b.error() == xo::XErrc::stale, "stable: stale reserve");
+    b.clear_error();
+    const auto old = b.root();
+    auto fresh = b.reset();
+    need(!old.valid() && fresh.valid() && fresh.items().size() == 0 && b.raw().data() == base, "stable: reset");
+    need(b.edit([](Player& x) { x.name.assign(std::string(1200000, 'e')); }) &&
+             b.raw().data() == base && fresh.name().size() == 1200000, "stable: pin growth");
+}
+
+// G7 pressure case. A growth may only disturb the target's character
+// array. Probe the exact refusal point as well as the committed prefix.
+void stable_interleaved() {
+    using Four = xo::XBuffer<pl::Four>;
+    auto b = Four::create(256, xo::stable(kMax));
+    auto replica = Four::create(256, xo::stable(kMax));
+    auto r = b.root();
+    decltype(r.a()) fields[] = {r.a(), r.b(), r.c(), r.d()};
+    const auto& p = b.plain_root();
+    const xo::XString* words[] = {&p.a, &p.b, &p.c, &p.d};
+    const auto* base = b.raw().data();
+    const auto epoch = b.raw().epoch();
+    const auto image = [](auto& x) { return std::string_view(x.raw().data(), x.raw().arena()->used_end); };
+    xo::XDeltaBaseline touched(17), whole(17);
+    xo::XDeltaCursor cursor;
+    xo::XDeltaOptions options;
+    options.touched_only = true;
+    const auto sync = [&] {
+        std::string dt, dw;
+        (void)b.save_delta_into(dt, touched, options);
+        (void)b.save_delta_into(dw, whole);
+        need(!dt.empty() && dt == dw, "stable: allocator touches match full delta");
+        need(replica.raw().try_apply_delta_verified<pl::Four>(dt, cursor).has_value() &&
+                 image(replica) == image(b), "stable: replica matches after merge/split");
+    };
+    std::string expected[4];
+    unsigned writes = 0, moved = 0;
+    for (; writes < kMax / 64; ++writes) {
+        const unsigned i = writes % 4;
+        const std::string part(64, char('a' + i));
+        const auto before = std::string(image(b));
+        const char* previous[] = {p.a.data(), p.b.data(), p.c.data(), p.d.data()};
+        const bool grows = words[i]->size() + part.size() > words[i]->capacity();
+        if (grows && writes >= 4) {
+            const auto status = b.transact([&](auto) {
+                (void)fields[i].append(part);
+                return false;
+            });
+            need(!status && b.ok() && image(b) == before, "stable: undo local growth byte for byte");
+        }
+        const bool ok = fields[i].append(part);
+        need(base == b.raw().data() && &p == &b.plain_root() && epoch == b.raw().epoch(),
+             "stable: growth moved base or relayouted");
+        if (!ok) {
+            need(b.error() == xo::XErrc::capacity_exceeded && image(b) == before, "stable: atomic refusal");
+            b.clear_error();
+            break;
+        }
+        if (!expected[i].empty() && words[i]->data() != previous[i]) ++moved;
+        expected[i] += part;
+        for (unsigned j = 0; j < 4; ++j) {
+            need(j == i || previous[j] == words[j]->data(), "stable: sibling moved");
+            need(words[j]->view() == expected[j], "stable: sibling contents");
+        }
+        if (grows || writes == 611) sync();
+        if (writes == 258) need(moved < 27, "stable: reduce first 259 local moves");
+    }
+    need(writes >= 612 && writes < kMax / 64 && b.ok(), "stable: bounded pressure target");
+    const auto wire = b.try_save_verified();
+    need(wire && Four::try_load(wire.value(), xo::stable(kMax)), "stable: valid fragmented image");
+}
+
+void stable_holes() {
+    using Four = xo::XBuffer<pl::Four>;
+    auto b = Four::create(4608, xo::stable(4608));
+    auto r = b.root();
+    const auto& p = b.plain_root();
+    need(r.a().assign(std::string(65, 'a')) && r.b().assign(std::string(1024, 'b')) &&
+             r.c().assign(std::string(96, 'c')), "stable: adjacent setup");
+    const auto* first = p.a.data();
+    const auto sibling = p.c.view();
+    // Same 72-byte block, no neighbour needed. The following live b
+    // prevents a tail expansion.
+    need(r.a().assign(std::string(71, 'a')) && p.a.data() == first, "stable: alignment slack");
+    need(r.b().append(std::string(128, 'd')), "stable: free right neighbour");
+    const auto end = b.raw().arena()->used_end;
+    const auto free = b.raw().free_block_bytes();
+    const auto source = p.a.view();
+    need(r.a().append(source) && p.a.data() == first && p.a.view() == std::string(142, 'a') &&
+             b.raw().arena()->used_end == end && b.raw().free_block_bytes() == free - 72 &&
+             p.c.data() == sibling.data() && sibling == std::string(96, 'c'), "stable: split right and self-append");
+    // Exhaust the tail. A first allocation can still use the split remainder.
+    const auto tail = b.maximum_capacity() - end;
+    need(tail > b.raw().free_block_bytes() && r.d().assign(std::string(tail - 1, 'e')), "stable: fill tail");
+    need(r.values().reserve(64) && b.raw().arena()->used_end == b.maximum_capacity(),
+         "stable: first vector in a hole");
+    auto v = r.values();
+    for (int i = 0; i != 128; ++i) need(v.push_back(i), "stable: vector into neighbour");
+    need(v.get(127) == 127 && v.get(1) == 1 && b.try_save_verified(), "stable: vector verified");
+}
+
+
+// Vacant size classes still have directory entries. Fill every large
+// hole except one, then grow a string when even one byte at the tail
+// would exceed the limit. Both exception modes must find that hole.
+void stable_vacant_classes() {
+    constexpr unsigned count = 64, limit = 512 * 1024;
+    auto b = xo::XBuffer<pl::Strings>::create(limit, xo::stable(limit));
+    auto v = b.root().text();
+    need(v.reserve(count * 4), "stable: reserve heads");
+    for (unsigned i = 0; i < count; ++i) {
+        need(v.emplace_back().assign(std::string(1023 + i * 8, 'v')), "stable: size class");
+        need(v.emplace_back().assign(std::string(32, 'g')), "stable: guard");
+    }
+    for (unsigned i = 0; i < count; ++i)
+        need(v[2 * i].assign(std::string(2048, 'r')), "stable: nonadjacent retirement");
+    std::vector<unsigned> blocks;
+    b.raw().for_each_free_block([&](auto h) {
+        if (h.bytes >= 1024) blocks.push_back(static_cast<unsigned>(h.bytes));
+    });
+    std::sort(blocks.begin(), blocks.end());
+    need(blocks.size() > 40, "stable: many sizes");
+    while (blocks.size() > 1) {
+        need(v.emplace_back().assign(std::string(blocks.back() - 1, 'u')), "stable: empty class");
+        blocks.pop_back();
+    }
+    const auto room = limit - b.raw().arena()->used_end;
+    need(room > 2048 && v.emplace_back().assign(std::string(room - 1, 'f')) &&
+             b.raw().arena()->used_end == limit, "stable: no tail for remaining class");
+    const std::string input(blocks.front() - 1, 'x');
+    auto last = v.emplace_back();
+    need(last.assign(input) && last.copy() == input && b.try_save_verified(), "stable: find lower occupied class");
+}
+
+// The logical tail is full, but a retired block can serve new nested
+// strings. A failed write must not consume it. Exercise both allocation
+// paths with a source in the same buffer and a previously inline head.
+void first_blocks_and_overwrite() {
+    for (bool fixed : {false, true}) {
+        auto b = fixed ? Buffer::create(4096, xo::stable(4096)) :
+                         Buffer::create(4096, xo::maximum_capacity(4096));
+        auto rows = b.root().items();
+        auto name = b.root().name();
+        const std::string text(64, 'a');
+        need(name.assign("abcdef") && name.assign(b.plain_root().name.view().substr(1, 4)) &&
+                 name.copy() == "bcde", "first: overlapping inline source");
+        const auto image = [&] { return std::string(b.raw().data(), b.raw().get_size()); };
+        const auto before = image();
+        need(!name.assign(std::string(8192, 'x')) && !rows.emplace_back().valid() &&
+                 !name.assign(text) && b.error() == xo::XErrc::capacity_exceeded && image() == before,
+             "first: no allocation after failure");
+        b.clear_error();
+        const auto status = b.transact([&](auto) {
+            need(name.assign(text) && rows.emplace_back().note().assign(b.plain_root().name.view()),
+                 "first: hooked allocation");
+            return false;
+        });
+        need(!status && b.ok() && image() == before && rows.empty(), "first: rollback");
+        const auto* base = b.raw().data();
+        auto second = rows;
+        need(name.assign(text) && rows.emplace_back().note().assign(b.plain_root().name.view()) &&
+                 second.emplace_back().note().assign("small"), "first: retry after rollback");
+        const auto& r = b.plain_root();
+        const char* p = r.name.data();
+        need(name.assign(r.name.view().substr(2, 40)) && r.name.data() == p && p[40] == '\0' &&
+                 name.copy() == text.substr(2, 40) && r.items.size() == 2 && r.items[0].note.view() == text &&
+                 r.items[1].note.view() == "small" && b.raw().data() == base && b.try_save_verified(),
+             "first: overlapping heap source and two writers");
+    }
+}
+
+// At a full ordinary tail, consuming a hole before the room check can
+// leave the untracked writer on a different layout from the transaction.
+void ordinary_first_block_preflight() {
+    constexpr unsigned limit = 16384;
+    using B = xo::XBuffer<pl::Strings>;
+    auto run = [&](bool tx) {
+        auto b = B::create(limit, xo::maximum_capacity(limit));
+        auto v = b.root().text();
+        need(v.reserve(4), "preflight: reserve heads");
+        auto first = v.emplace_back();
+        auto guard = v.emplace_back();
+        auto last = v.emplace_back();
+        auto fill = v.emplace_back();
+        need(first.assign(std::string(1023, 'o')) && guard.assign(std::string(64, 'g')) &&
+                 first.assign(std::string(2048, 'n')), "preflight: hole");
+        const auto tail = limit - b.raw().arena()->used_end;
+        need(fill.assign(std::string(tail - 1, 'f')) && b.raw().arena()->used_end == limit &&
+                 b.raw().free_block_bytes() >= 72, "preflight: full tail");
+        const auto write = [&](auto) { return last.assign(std::string(64, 'v')); };
+        const bool ok = tx ? bool(b.transact(write)) : write(b.root());
+        need(ok && b.ok() && last.copy() == std::string(64, 'v'), "preflight: assign");
+        return std::string(b.raw().data(), b.raw().arena()->used_end);
+    };
+    need(run(false) == run(true), "preflight: same layout with and without hooks");
+}
+
+void stable_first_chars() {
+    constexpr unsigned limit = 16384;
+    auto b = xo::XBuffer<pl::Strings>::create(limit, xo::stable(limit));
+    auto v = b.root().text();
+    need(v.reserve(6), "stable: reserve string heads");
+    auto old = v.emplace_back();
+    auto guard = v.emplace_back();
+    auto note = v.emplace_back();
+    auto last = v.emplace_back();
+    need(old.assign(std::string(1023, 'o')) && guard.assign(std::string(64, 'g')) &&
+             note.assign("inline") && old.assign(std::string(2048, 'n')), "stable: retire first block");
+    const auto space = b.raw().free_block_bytes();
+    const auto tail = limit - b.raw().arena()->used_end;
+    need(space > 72 && tail > space && v.emplace_back().assign(std::string(tail - 1, 'p')) &&
+             b.raw().arena()->used_end == limit, "stable: no space at tail");
+    const auto* base = b.raw().data();
+    const auto epoch = b.raw().epoch();
+    const auto& text = b.plain_root().text;
+    const auto source = text[1].view();
+    const auto image = [&] { return std::string_view(b.raw().data(), limit); };
+    const std::string before(image());
+    need(!last.assign(std::string(4096, 'x')) && b.error() == xo::XErrc::capacity_exceeded &&
+             !note.assign(source) && image() == before, "stable: failure preserves hole");
+    b.clear_error();
+    const auto status = b.transact([&](auto) {
+        need(note.assign(source) && text[2].view() == source, "stable: transaction consumes hole");
+        return false;
+    });
+    need(!status && b.ok() && image() == before, "stable: undo first allocation");
+    need(note.assign(source) && text[2].view() == source && text[2].capacity() == 64 &&
+             text[2].data()[64] == '\0' && b.raw().free_block_bytes() == space - 72,
+         "stable: split without growing");
+    const auto* chars = text[2].data();
+    need(note.assign(source.substr(0, 32)) && note.append(text[2].view()) && text[2].data() == chars &&
+             text[2].view() == source && chars[64] == '\0', "stable: append aliased bytes in place");
+    const std::string exact(space - 72 - 1, 'e');
+    need(last.assign(exact) && last.copy() == exact && !b.raw().free_block_bytes() &&
+             base == b.raw().data() && epoch == b.raw().epoch() && text[1].data() == source.data() &&
+             source == std::string(64, 'g') && b.try_save_verified(), "stable: exact take without relayout");
+}
+
+// Distinguish in-capacity, tail-delta and fresh-block requests. A
+// replacement must not take credit for storage it still needs to read.
+void stable_exact_batches() {
+    using B = xo::XBuffer<pl::Ints>;
+    for (unsigned which = 0; which != 8; ++which) {
+        auto b = B::create(4096, xo::stable(4096));
+        auto v = b.root().v();
+        const auto* base = b.raw().data();
+        const auto epoch = b.raw().epoch();
+        const auto n = unsigned((4096 - b.raw().arena()->used_end) / sizeof(std::int32_t));
+        const auto half = n / 2;
+        const std::vector<std::int32_t> data(n, 42);
+        if (which == 0) {
+            need(v.reserve(n) && v.resize(1) && b.plain_root().v.capacity() == n, "stable: reserved resize");
+            need(v.resize(n), "stable: fill reservation");
+        } else if (which == 1) {
+            need(v.assign(data), "stable: exact assignment");
+        } else if (which == 2) {
+            need(b.edit([&](auto& row) { row.v.assign_range(data); }), "stable: raw exact assignment");
+        } else {
+            need(v.reserve(half) && v.append(half, 42), "stable: half");
+            const auto* const prev = b.plain_root().v.data();
+            const auto image = [&] { return std::string(b.raw().data(), b.raw().arena()->used_end); };
+            const auto before = image();
+            need(!v.assign(data) && b.error() == xo::XErrc::capacity_exceeded &&
+                     image() == before, "stable: replacement needs fresh storage");
+            b.clear_error();
+            auto append_alias = [&] { return v.append(std::span<const std::int32_t>(prev, half)); };
+            if (which == 3) need(v.resize(n), "stable: exact resize");
+            if (which == 4) need(v.append(half, 42), "stable: exact fill");
+            if (which == 5) need(append_alias(), "stable: exact alias");
+            if (which == 6) need(b.edit([&](auto& row) { row.v.resize(n); }), "stable: raw resize");
+            if (which == 7) {
+                auto st = b.transact([&](auto) {
+                    need(append_alias() && v.get(n - 1) == 42, "stable: alias in transaction");
+                    return false;
+                });
+                need(!st && image() == before && b.ok() && append_alias(), "stable: alias after undo");
+            }
+            need(b.plain_root().v.data() == prev && v.get(half - 1) == 42, "stable: tail changed");
+        }
+        need(v.size() == n && v.get(n - 1) == (which == 0 || which == 3 || which == 6 ? 0 : 42) &&
+                 b.raw().data() == base && b.raw().epoch() == epoch && b.try_save_verified(), "stable: exact result");
+    }
+}
+
+// Two copies keep the same head but see each other's changes to size and
+// capacity. Cross the reserved end with a stale cached size in both directions.
+void shared_push_length() {
+    using Four = xo::XBuffer<pl::Four>;
+    for (bool fixed : {false, true}) {
+        auto b = fixed ? Four::create(4096, xo::stable(kMax)) : Four::create(4096);
+        auto a = b.root().values();
+        need(a.reserve(2048), "shared push: reserve");
+        auto other = a;
+        const auto cap = a.capacity();
+        const auto base = b.raw().data();
+        for (std::uint32_t i = 0; i < cap; ++i)
+            need((i % 2 ? a : other).push_back(i), "shared push: alternate");
+        need(other.push_back(cap) && a.size() == cap + 1, "shared push: grow at actual end");
+        for (std::uint32_t i = 0; i <= cap; ++i)
+            need(a.get(i) == i, "shared push: preserve order");
+        other.clear();
+        need(a.push_back(7) && other.push_back(8), "shared push: refill");
+        a.pop_back();
+        other.emplace_back() = 9;
+        need(a.size() == 2 && a.get(0) == 7 && a.get(1) == 9 && b.try_save_verified(),
+             "shared push: emplace sees current length");
+        if (fixed) need(b.raw().data() == base, "shared push: stable address");
+    }
+}
+
+// A failed reserve returns no cached address. The next push still has
+// to find the existing vector. A failed stale write must keep reporting
+// stale, even when the slow path has already discarded the old address.
+void refill_after_miss() {
+    using Four = xo::XBuffer<pl::Four>;
+    for (bool fixed : {false, true}) {
+        auto b = fixed ? Four::create(4096, xo::stable(kMax))
+                       : Four::create(4096, xo::maximum_capacity(kMax));
+        auto v = b.root().values();
+        need(v.reserve(2048), "refill: reserve");
+        auto other = v;
+        for (unsigned n = 0; n != 4; ++n) {
+            other.clear();
+            need(!v.reserve(kMax) && b.error() == xo::XErrc::capacity_exceeded, "refill: refusal");
+            b.clear_error();
+            for (unsigned j = 0; j != 64; ++j)
+                need(v.push_back(n * 64 + j), "refill: retry without reserve");
+            need(other.size() == 64 && other.get(0) == n * 64 && other.get(63) == n * 64 + 63,
+                 "refill: current length and data");
+        }
+        const auto before = b.save_verified();
+        need(b.raw().try_reload_verified<pl::Four>(before).has_value(), "refill: reload");
+        for (int retry = 0; retry != 2; ++retry) {
+            need(!v.push_back(99) && b.error() == xo::XErrc::stale, "refill: repeated stale push");
+            b.clear_error();
+        }
+        need(b.save_verified() == before, "refill: stale attempt changed image");
+    }
+}
+
+// A successful reserve may seed the next push. Keep observing the live
+// header, hooks and owner even if the vector already had enough capacity.
+void first_array_across_small_limit() {
+    using B = xo::XBuffer<pl::Four>;
+    for (bool fixed : {false, true}) for (unsigned n : {1023u, 1024u, 1025u, 2048u}) {
+        auto b = fixed ? B::create(16384, xo::stable(16384)) : B::create(16384);
+        auto v = b.root().values();
+        const auto used = b.raw().arena()->used_end;
+        const auto undo = b.transact([&](auto) {
+            need(v.reserve(n) && v.push_back(42), "first array: transaction");
+            return false;
+        });
+        need(!undo && b.ok() && v.empty() && !v.capacity() && b.raw().arena()->used_end == used,
+             "first array: rollback");
+        need(v.reserve(n) && v.capacity() == n && b.raw().arena()->used_end == used + ((4u * n + 7u) & ~7u),
+             "first array: rounded extent");
+        for (unsigned i = 0; i < n; ++i) need(v.push_back(i), "first array: push");
+        need(v.get(n - 1) == n - 1 && b.try_save_verified(), "first array: read");
+    }
+}
+
+void reserved_writes() {
+    using Four = xo::XBuffer<pl::Four>;
+    auto b = Four::create(256, xo::stable(kMax));
+    const auto base = b.raw().data();
+    const auto epoch = b.raw().epoch();
+    auto v = b.root().values();
+    need(v.reserve(2048), "reserved: initial capacity");
+    for (unsigned i = 0; i < 2048; ++i) need(v.push_back(i), "reserved: fill");
+    for (unsigned i = 0; i < 2048; ++i) need(v.get(i) == i, "reserved: ordered contents");
+    auto other = b.root().values();
+    other.pop_back();
+    need(other.reserve(2048) && v.push_back(23), "reserved: stale size");
+    const auto old = reinterpret_cast<std::uintptr_t>(b.plain_root().values.data());
+    need(b.root().a().assign(std::string(512, 'x')) && other.reserve(4096) &&
+             reinterpret_cast<std::uintptr_t>(b.plain_root().values.data()) != old,
+         "reserved: another writer moved the array");
+    need(v.push_back(24) && other.push_back(25) && v.size() == 2050 && v.get(2047) == 23 &&
+             v.get(2048) == 24 && v.get(2049) == 25, "reserved: read current data and length");
+
+    const auto image = [&] { return std::string(b.raw().data(), b.raw().arena()->used_end); };
+    const auto before = image();
+    need(!v.reserve(kMax) && b.error() == xo::XErrc::capacity_exceeded &&
+             !v.reserve(5000) && image() == before, "reserved: atomic failure");
+    b.clear_error();
+    need(v.reserve(4096), "reserved: retry");
+    const auto tx = b.transact([&](auto) {
+        need(v.push_back(26) && other.reserve(5000) && other.push_back(27), "reserved: transaction");
+        return false;
+    });
+    need(!tx && b.ok() && image() == before, "reserved: rollback");
+
+    xo::XDeltaOptions options;
+    options.touched_only = true;
+    xo::XDeltaBaseline touched(31), whole(31);
+    std::string dt, dw;
+    const auto sync = [&] {
+        (void)b.save_delta_into(dt, touched, options);
+        (void)b.save_delta_into(dw, whole);
+        need(!dt.empty() && dt == dw, "reserved: touch log differs from full delta");
+    };
+    sync();
+    need(v.reserve(4096) && v.push_back(28) && other.reserve(5000) && other.push_back(29),
+         "reserved: tracked writes");
+    sync();
+    need(v.get(2050) == 28 && other.get(2051) == 29 && b.raw().data() == base &&
+             b.raw().epoch() == epoch && b.try_save_verified(), "reserved: stable after retry");
+
+    auto nested = xo::XBuffer<IntRoot>::create(256, xo::stable(kMax));
+    auto rows = nested.root().v();
+    need(rows.resize(1), "reserved: nested setup");
+    auto child = rows[0].ints();
+    need(child.reserve(32), "reserved: nested reserve");
+    rows.clear();
+    need(!child.push_back(7) && nested.error() == xo::XErrc::out_of_range && rows.empty(), "reserved: removed child must resolve again");
+}
+
+// A cached vector or map belongs to the old lineage even at the same address.
+void stable_cached_writes() {
+    auto b = xo::XBuffer<pl::Cached>::create(4096, xo::stable(4096));
+    for (bool reload : {false, true}) {
+        auto v = b.root().v();
+        auto m = b.root().m();
+        need(v.push_back(1) && m.try_emplace(2, 3), "stable: prime cached heads");
+        auto saved = b.root().v();
+        need(saved.reserve(64), "reserved: cache before replacing lineage");
+        const auto* base = b.raw().data();
+        if (reload) {
+            auto wire = b.save_verified();
+            need(b.raw().try_reload_verified<pl::Cached>(wire).has_value(), "stable: reload cached heads");
+        } else (void)b.reset();
+        const auto before = b.save_verified();
+        need(!saved.push_back(8) && b.error() == xo::XErrc::stale, "reserved: stale after replacement");
+        b.clear_error();
+        need(!v.push_back(4) && b.error() == xo::XErrc::stale, "stable: stale cached push");
+        b.clear_error();
+        need(!v.emplace_back() && b.error() == xo::XErrc::stale, "stable: stale cached emplace");
+        b.clear_error();
+        need(!m.try_emplace(7, 8) && b.error() == xo::XErrc::stale, "stable: stale cached map");
+        b.clear_error();
+        need(b.raw().data() == base && b.save_verified() == before, "stable: stale write changed image");
+    }
+}
+
+// One of nine fields receives four in every five writes. The first
+// owner and its reused mapping can have different logical capacities.
+void stable_skew() {
+    xo::trim_stable_cache();
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        auto b = xo::XBuffer<pl::Strings>::create(256, xo::stable(49152));
+        auto v = b.root().text();
+        need(v.reserve(9), "stable: skew reserve");
+        for (unsigned i = 0; i < 9; ++i) need(v.emplace_back().valid(), "stable: skew heads");
+        const auto* base = b.raw().data();
+        const auto epoch = b.raw().epoch();
+        std::string expected[9];
+        for (unsigned j = 0; j < 1280; ++j) {
+            const auto i = j % 5 ? 0 : 1 + (j / 5) % 8;
+            const std::string chunk(31, char('a' + i));
+            // The hot tail skips one doubling. Use an alias here and
+            // roll back once, then reacquire it through the retained proxy.
+            const bool jump = j == 321;
+            auto input = [&]() -> std::string_view {
+                if (jump) return b.plain_root().text[i].view().substr(0, chunk.size());
+                return chunk;
+            };
+            if (jump && !pass) {
+                auto image = [&] { return std::string(b.raw().data(), b.raw().arena()->used_end); };
+                const auto before = image();
+                const auto status = b.transact([&](auto) {
+                    need(v[i].append(input()) && v[i].copy() == expected[i] + chunk, "stable: aliased jump");
+                    return false;
+                });
+                need(!status && b.ok() && image() == before, "stable: undo aliased jump");
+            }
+            need(v[i].append(input()) && b.raw().data() == base && b.raw().epoch() == epoch, "stable: skew append");
+            expected[i] += chunk;
+        }
+        for (unsigned i = 0; i < 9; ++i) need(v[i].copy() == expected[i], "stable: skew contents");
+        need(b.try_save_verified().has_value(), "stable: skew image");
+    }
+}
+
+// A fresh run itself fits, but the old element's nested string does not.
+void stable_copy_failure() {
+    for (bool raw : {false, true}) {
+        auto b = xo::XBuffer<IntRoot>::create(4096, xo::stable(4096));
+        auto v = b.root().v();
+        need(v.resize(1) && v[0].ints().append(25, 42), "nested: initial");
+        auto image = [&] { return std::string(b.raw().data(), b.raw().arena()->used_end); };
+        const auto before = image();
+        // The new prefix owns a copy of the 100-byte vector, rounded to 104.
+        const auto fit = unsigned((4096 - before.size() - 104) / sizeof(CopyInts));
+        auto resize = [&](unsigned n) {
+            return raw ? b.edit([&](IntRoot& r) { r.v.resize(n); }) : v.resize(n);
+        };
+        need(!resize(fit + 1) && b.error() == xo::XErrc::capacity_exceeded &&
+                 image() == before && v.size() == 1, "nested: published");
+        b.clear_error();
+        need(resize(fit) && v[0].ints().size() == 25 && v[0].ints().get(24) == 42 &&
+                 b.try_save_verified(), "nested: exact fit");
+    }
+    for (unsigned excess : {8u, 4u, 1u, 0u}) for (bool raw : {false, true}) {
+        auto b = xo::XBuffer<CopyRoot>::create(4096, xo::stable(4096));
+        auto v = b.root().v();
+        const std::string note(100, 'z');
+        need(v.resize(1) && v[0].text().assign(note), "copy: initial");
+        auto image = [&] { return std::string(b.raw().data(), b.raw().arena()->used_end); };
+        const auto before = image();
+        const auto n = unsigned((4096 - before.size() - 104) / sizeof(CopyOnly)) + excess;
+        const bool ok = raw ? b.edit([&](CopyRoot& r) { r.v.resize(n); }) : v.resize(n);
+        if (!excess) {
+            need(ok && b.ok() && v.size() == n && v[0].text().copy() == note &&
+                     b.try_save_verified(), "copy: exact fit rejected");
+            continue;
+        }
+        need(!ok && b.error() == xo::XErrc::capacity_exceeded && v.size() == 1 &&
+                 v[0].text().copy() == note && image() == before, "copy: failed resize published");
+        b.clear_error();
+        need(v.resize(2) && v[0].text().copy() == note, "copy: retry");
+    }
+}
+
+void stable_limits() {
+    using xo::XErrc;
+    using xo::detail::VmOperation;
+    const auto cap = xo::stable(4096);
+    need(!Buffer::try_create(256, cap.with_storage(xo::XStorage::Movable)), "stable: incompatible request");
+    auto b = Buffer::create(256, cap);
+    const auto base = b.raw().data();
+    need(b.address_stable() && !b.grow(4097 - b.get_size()) && !b.set_maximum_capacity(8192) &&
+             b.maximum_capacity() == 4096, "stable: maximum");
+    b.set_growth_policy(xo::XGrowPolicy::Fitted);
+    need(b.error() == XErrc::invalid_argument && b.growth_policy() == xo::XGrowPolicy::Stable, "stable: fixed");
+    b.clear_error();
+    auto name = b.root().name();
+    need(name.assign(std::string(1800, 'x')), "stable: initial text");
+    auto note = b.root().items().emplace_back().note();
+    need(note.assign(std::string(1200, 'y')), "stable: second text");
+    const auto epoch = b.raw().epoch();
+    const auto image = image_of(b);
+    const std::string part(600, 'z');
+    need(!name.append(part) && b.error() == XErrc::capacity_exceeded && image == image_of(b),
+         "stable: no automatic relayout");
+    b.clear_error();
+    need(!b.append_fit(name, part) && b.error() == XErrc::capacity_exceeded && image == image_of(b) &&
+             b.raw().epoch() == epoch && b.raw().data() == base, "stable: no fit relayout");
+    b.clear_error();
+    need(name.assign("small") && b.relayout() && b.raw().epoch() != epoch && b.raw().data() == base &&
+             name.copy() == "small" && note.copy() == std::string(1200, 'y'), "stable: explicit relayout");
+    auto tail = Buffer::create(256, cap);
+    auto field = tail.root().name();
+    need(field.assign(std::string(2700, 'p')) && tail.append_fit(field, std::string(800, 'q')),
+         "stable: tight tail");
+
+    const auto large = xo::stable(2 * 1024 * 1024);
+    for (auto op : {VmOperation::Enable, VmOperation::Prepare}) {
+        auto x = Buffer::create(256, large);
+        auto s = x.root().name();
+        const auto old = image_of(x);
+        const auto length = x.get_size();
+        const auto start = x.raw().data();
+        const auto open = x.accessible_bytes();
+        const std::string text(2 * open, 't');
+        xo::detail::fail_next_vm_operation(op);
+        need(!s.assign(text) && x.error() == XErrc::out_of_storage && x.raw().data() == start &&
+                 x.get_size() == length && image_of(x) == old &&
+                 (op == VmOperation::Prepare || x.accessible_bytes() == open), "stable: failed growth");
+        x.clear_error();
+        need(s.assign(text) && x.raw().data() == start && s.copy() == text, "stable: retry");
+    }
+    xo::detail::fail_next_vm_operation(VmOperation::Reserve);
+    need(!Buffer::try_create(256, large), "stable: failed reserve");
+    xo::detail::clear_vm_failures();
+}
+
+void stable_pool() {
+    constexpr std::size_t mib = 1024 * 1024;
+    xo::XBufferPool pool({1, 3 * mib, mib, 2, 4 * mib});
+    const auto cap = xo::stable(2 * mib).with_pool(pool);
+    std::uintptr_t address = 0;
+    std::size_t page = 0;
+    const auto previous = [&] {
+        auto b = Buffer::create(256, cap);
+        page = b.accessible_bytes() + 64;
+        address = reinterpret_cast<std::uintptr_t>(b.raw().data());
+        auto name = b.root().name();
+        need(name.assign(std::string(500000, 's')), "stable: dirty");
+        return name;
+    }();
+    const auto idle = pool.stats();
+    need(idle.cached_blocks == 1 && idle.cached_accessible_bytes == 2 * page - 64 &&
+             idle.cached_mapped_bytes == 4 * mib && idle.misses == 1, "stable: idle trim");
+    {
+        auto b = Buffer::create(256, cap);
+        need(reinterpret_cast<std::uintptr_t>(b.raw().data()) == address && pool.stats().hits == 1 &&
+                 !previous.valid() && b.ok() && b.root().name().size() == 0, "stable: reuse");
+        need(b.grow(600000), "stable: re-enable");
+        for (auto i = used_of(b); i < b.get_size(); ++i)
+            if (b.raw().data()[i] != 0) fail("stable: dirty bytes leaked");
+        xo::detail::fail_next_vm_operation(xo::detail::VmOperation::Reclaim);
+    }
+    need(pool.stats().cached_blocks == 0 && pool.stats().cached_mapped_bytes == 0, "stable: trim failure");
+    xo::detail::clear_vm_failures();
+    xo::XBufferPool bounded({2, 8 * mib, mib, 1, 4 * mib});
+    {
+        auto one = Buffer::create(256, cap.with_pool(bounded));
+        auto two = Buffer::create(256, cap.with_pool(bounded));
+        need(one.raw().data() != two.raw().data(), "stable: independent owners");
+    }
+    need(bounded.stats().cached_blocks == 1, "stable: actual address budget");
+    bounded.clear();
+    need(bounded.stats().cached_mapped_bytes == 0, "stable: clear");
+}
+
+void stable_batches() {
+    constexpr std::size_t mib = 1024 * 1024;
+    xo::trim_stable_cache();
+    const auto cap = xo::stable(2 * mib);
+    const auto start = xo::stable_cache_stats();
+    auto previous = [&] {
+        auto b = Buffer::create(256, cap);
+        const auto address = b.raw().data();
+        const auto epoch = b.raw().epoch();
+        auto v = b.root().items();
+        unsigned grows = 0, pages = 0;
+        for (unsigned i = 0; i < 12000; ++i) {
+            const auto logical = b.get_size(), open = b.accessible_bytes();
+            auto item = v.emplace_back();
+            item.id() = static_cast<int>(i);
+            need(item.note().assign("a short out of line note"), "stable: record");
+            grows += logical != b.get_size();
+            pages += open != b.accessible_bytes();
+            need(used_of(b) <= b.get_size() && b.get_size() <= b.accessible_bytes() &&
+                     b.raw().data() == address && b.raw().epoch() == epoch, "stable: prefix");
+        }
+        need(grows <= 16 && pages <= grows && v[11999].id().get() == 11999, "stable: bounded batches");
+        return v;
+    }();
+#if XBUFFER_THREAD_CACHES
+    const auto idle = xo::stable_cache_stats();
+    need(idle.misses == start.misses + 1 && idle.cached_blocks == 1 &&
+             idle.cached_accessible_bytes < 65536, "stable: thread trim");
+    xo::detail::fail_next_vm_operation(xo::detail::VmOperation::Reserve);
+    need(!Buffer::try_create(256, cap) && xo::stable_cache_stats().cached_blocks == 1,
+         "stable: failed hit");
+#else
+    need(start.cached_blocks == 0 && xo::stable_cache_stats().cached_blocks == 0, "stable: no thread cache");
+#endif
+    {
+        auto b = Buffer::create(256, cap);
+        auto v = b.root().items();
+        need(!previous.valid() && !previous.reserve(32) && b.ok() && v.size() == 0, "stable: stale cache");
+#if XBUFFER_THREAD_CACHES
+        need(xo::stable_cache_stats().hits == start.hits + 1, "stable: thread hit");
+        need(b.grow(500000), "stable: repeat large");
+#endif
+    }
+#if XBUFFER_THREAD_CACHES
+    const auto hot = xo::stable_cache_stats();
+    need(hot.cached_accessible_bytes >= 500000 && hot.cached_accessible_bytes < mib, "stable: repeated demand");
+    {
+        auto b = Buffer::create(256, cap);
+        need(b.get_size() == 256 && b.accessible_bytes() == hot.cached_accessible_bytes, "stable: small hit");
+    }
+    need(xo::stable_cache_stats().cached_accessible_bytes < 65536, "stable: small return");
+#endif
+    xo::trim_stable_cache();
+    need(xo::stable_cache_stats().cached_blocks == 0, "stable: purge");
+}
+
+void interleaved_growth() {
+    Buffer b = Buffer::create(kMax, xo::maximum_capacity(kMax));
+    auto items = b.root().items();
+    need(items.resize(4), "fit: items");
+    auto first = items[0].note();
+    auto second = items[1].note();
+    const std::string cold(27648, 'c');
+    need(items[2].note().assign(cold) && items[3].note().assign(cold), "fit: cold notes");
+    const auto limit = (kMax - used_of(b) - 16) / 64;
+    unsigned layouts = 0;
+    for (unsigned i = 0; i < limit; ++i) {
+        const auto epoch = b.raw().epoch();
+        need(b.append_fit(i % 2 ? second : first, std::string(64, i % 2 ? 'b' : 'a')), "fit: interleaved");
+        layouts += epoch != b.raw().epoch();
+        need(used_of(b) <= b.get_size() && b.get_size() <= kMax, "fit: bounds");
+    }
+    need(layouts < 16 && first.copy() == std::string(64 * ((limit + 1) / 2), 'a') &&
+             second.copy() == std::string(64 * (limit / 2), 'b') &&
+             items[2].note().copy() == cold && items[3].note().copy() == cold, "fit: skew or contents");
+}
+
+// A live tail block needs only its growth, including the final zero and
+// rounding. A fresh block of the same length would not fit.
+void string_boundary() {
+    constexpr std::size_t limit = 4096;
+    for (const std::size_t initial : {std::size_t(256), limit}) {
+        Buffer b = Buffer::create(initial, xo::maximum_capacity(limit));
+        auto name = b.root().name();
+        const auto last = limit - used_of(b) - 1;
+        need(name.assign(std::string(1800, 'a')), "tail: initial");
+        const auto epoch = b.raw().epoch();
+        need(name.assign(std::string(2500, 'b')), "tail: overwrite");
+        need(name.assign(std::string(last, 'c')), "tail: exact fit");
+        need(b.ok() && used_of(b) == limit && b.raw().epoch() == epoch &&
+                 name.copy() == std::string(last, 'c') && b.plain_root().name.data()[last] == 0,
+             "tail: value, terminator or unnecessary relayout");
+        const auto image = image_of(b);
+        const auto st = b.transact([&](xo::XRef<Player> root) {
+            root.gold() = 55;
+            (void)root.name().assign(std::string(last + 1, 'x'));
+        });
+        need(!st && st.code() == xo::XErrc::capacity_exceeded && b.ok() && image_of(b) == image,
+             "tail: transaction did not roll back");
+        Buffer a = Buffer::create(initial, xo::maximum_capacity(limit));
+        auto s = a.root().name();
+        const std::string first(1800, 'z');
+        need(s.assign(first), "append: initial");
+        const auto part = a.plain_root().name.view().substr(100, 700);
+        need(s.append(part) && s.copy() == first + first.substr(100, 700) &&
+                 a.plain_root().name.capacity() == 3600, "append: self-view");
+        Buffer fresh = Buffer::create(initial, xo::maximum_capacity(limit));
+        need(fresh.root().name().assign(std::string(last, 'f')) && used_of(fresh) == limit,
+             "fresh: exact fit");
+    }
+    Buffer b = Buffer::create(limit, xo::maximum_capacity(limit));
+    auto name = b.root().name();
+    need(name.assign(std::string(1800, 'a')), "non-tail: initial");
+    b.root().items().emplace_back().note() = std::string(512, 'n');
+    need(b.ok(), "non-tail: setup");
+    const auto before = b.save_compact(kPlain);
+    need(!name.assign(std::string(2500, 'b')) && b.error() == xo::XErrc::capacity_exceeded,
+         "non-tail: incorrectly credited a live block");
+    b.clear_error();
+    need(b.save_compact(kPlain) == before, "non-tail: value changed");
+}
+
+void vector_boundary() {
+    using IntsBuffer = xo::XBuffer<pl::Ints>;
+    auto b = IntsBuffer::create(256, xo::maximum_capacity(4096));
+    auto v = b.root().v();
+    const auto last = static_cast<std::uint32_t>((4096 - b.raw().arena()->used_end) / sizeof(std::int32_t));
+    need(v.reserve(last / 2), "vector: initial reserve");
+    for (std::uint32_t i = 0; i <= last / 2; ++i)
+        need(v.push_back(static_cast<std::int32_t>(i)), "vector: tail push");
+    need(b.ok() && b.raw().arena()->used_end == 4096 && v.get(last / 2) == std::int32_t(last / 2),
+         "vector: exact fit");
+    need(!v.reserve(last + 1) && b.error() == xo::XErrc::capacity_exceeded &&
+             v.size() == last / 2 + 1, "vector: past limit");
+
+    Buffer p = Buffer::create(256, xo::maximum_capacity(4096));
+    auto items = p.root().items();
+    const auto count = static_cast<std::uint32_t>((4096 - used_of(p)) / sizeof(pl::Item));
+    need(items.reserve(count / 2), "items: initial reserve");
+    for (std::uint32_t i = 0; i <= count / 2; ++i)
+        items.emplace_back().id() = static_cast<std::int32_t>(i);
+    need(p.ok() && items[count / 2].id().get() == std::int32_t(count / 2), "items: tail emplace");
+    need(items.reserve(count) && items[1].id().get() == 1, "items: tail reserve");
+}
+
+// Count logical grows independently of storage moves. Timing is measured
+// separately. Small slot classes can fall back to VM.
+void amortized_growth() {
+    Buffer b = Buffer::create(256);
+    auto items = b.root().items();
+    const std::string note(64, 'n');
+    unsigned grows = 0;
+    auto size = b.raw().get_size();
+    bool slots = true;
+    const auto observe = [&] {
+        const auto after = b.raw().get_size();
+        slots &= b.raw().storage_kind() != xo::XStorageKind::Vm;
+        need(used_of(b) <= after && after <= b.raw().reservation_limit() &&
+                 after <= b.raw().maximum_capacity(), "growth: extent bounds");
+        if (after > size) {
+            ++grows;
+            need(after - size <= 4096 || after - used_of(b) <= 4096, "growth: excess room");
+        }
+        size = after;
+    };
+    for (int i = 0; i < 200; ++i) {
+        auto v = items.emplace_back();
+        v.id() = i;
+        observe();
+        need(v.note().assign(note), "growth: note");
+        observe();
+    }
+    need(b.ok() && items.size() == 200 && items[0].note().copy() == note && items[199].id().get() == 199,
+         "growth: retained proxy");
+    if (slots) need(grows <= 32, "growth: too many logical grows");
+}
+
+// An exact make_room() is the page budget for each proxy write. Compare
+// every prefix, including the crossing writes and the last partial page.
+void vm_growth() {
+    constexpr std::size_t limit = 24 * 1024 + 352;
+    const auto cap = xo::maximum_capacity(limit).with_storage(xo::XStorage::Pinned);
+    auto b = Buffer::create(256, cap);
+    auto exact = Buffer::create(256, cap);
+    const auto start = used_of(b);
+    const auto epoch = b.raw().epoch();
+    const std::string text(limit - start - 1, 'v');
+    auto name = b.root().name();
+    auto before = b.get_size();
+    unsigned grows = 0;
+    for (std::size_t length = 63; length < text.size(); length += 64) {
+        need(name.assign(std::string_view(text).substr(0, length)), "vm: assign");
+        need(exact.raw().make_room(used_of(b) - start) == xo::XErrc::ok, "vm: exact growth");
+        need(b.accessible_bytes() == exact.accessible_bytes() && b.reserved_bytes() == exact.reserved_bytes(),
+             "vm: extra pages");
+        need(used_of(b) <= b.get_size() && b.get_size() <= limit && b.get_size() - used_of(b) <= 4096,
+             "vm: extent bounds");
+        grows += b.get_size() > before;
+        before = b.get_size();
+    }
+    need(grows < 100, "vm: short writes not amortized");
+    need(name.assign(text) && used_of(b) == limit && b.get_size() == limit && b.raw().epoch() == epoch,
+         "vm: exact fit");
+    const auto saved = image_of(b);
+    const auto status = b.transact([&](xo::XRef<Player> root) {
+        root.gold() = 42;
+        (void)root.name().assign(text + '!');
+    });
+    need(!status && status.code() == xo::XErrc::capacity_exceeded && b.ok() && image_of(b) == saved,
+         "vm: past-limit rollback");
+
+    // A previously exposed tail needs clearing. Bound the first small
+    // regrowth and verify that all exposed slack is zero.
+    auto dirty = Buffer::create(16384, cap);
+    auto s = dirty.root().name();
+    need(s.assign(std::string(4096, 'd')), "vm: dirty setup");
+    const auto used = used_of(dirty);
+    for (std::size_t i = used; i < dirty.get_size(); ++i) dirty.raw().data()[i] = 'x';
+    dirty.shrink_to_fit();
+    need(s.assign(std::string(4160, 'e')), "vm: dirty regrowth");
+    need(dirty.get_size() > used_of(dirty) && dirty.get_size() <= used + 256, "vm: first dirty step");
+    for (std::size_t i = used_of(dirty); i < dirty.get_size(); ++i)
+        need(dirty.raw().data()[i] == 0, "vm: dirty slack");
+
+    // After shrinking to an empty root the whole first record should
+    // fit in one dirty step, even if the root is smaller than the record.
+    auto tiny = Buffer::create(4096, cap);
+    tiny.shrink_to_fit();
+    const auto initial = tiny.get_size();
+    auto item = tiny.root().items().emplace_back();
+    const auto extent = tiny.get_size();
+    need(item.note().assign(std::string(64, 'n')) && tiny.get_size() == extent && extent <= initial + 256,
+         "vm: tiny regrowth needed two steps");
+}
+
+// Grow a tail from its own view, crossing a slot boundary with a live
+// touch log. The next write grows again inside an aborted transaction.
+void tail_delta() {
+    Buffer b = Buffer::create(256);
+    Buffer replica = Buffer::create();
+    xo::XDeltaBaseline touched(17), whole(17);
+    xo::XDeltaCursor cursor;
+    xo::XDeltaOptions options;
+    options.touched_only = true;
+    const auto sync = [&] {
+        std::string dt, dw;
+        (void)b.save_delta_into(dt, touched, options);
+        (void)b.save_delta_into(dw, whole);
+        need(!dt.empty() && dt == dw, "tail: touch log differs from whole comparison");
+        need(replica.raw().try_apply_delta_verified<Player>(dt, cursor).has_value() &&
+                 image_of(replica) == image_of(b), "tail: replica");
+    };
+    auto name = b.root().name();
+    const std::string first = std::string(340, 'a') + std::string(340, 'b');
+    need(name.assign(first), "tail delta: setup");
+    sync();
+    need(name.append(b.plain_root().name.view().substr(170, 352)) &&
+             name.copy() == first + first.substr(170, 352), "tail delta: rebased append");
+    sync();
+    const auto image = image_of(b);
+    auto st = b.transact([](xo::XRef<Player> root) {
+        need(root.name().append(std::string(3000, 'x')), "tail delta: transaction growth");
+        return false;
+    });
+    need(!st && st.code() == xo::XErrc::aborted && b.ok() && image_of(b) == image,
+         "tail delta: rollback");
+    need(name.assign(std::string(2400, 'z')), "tail delta: retained proxy");
+    sync();
 }
 
 // No relayout inside a pin scope, for a replica, or for a value that lives in
@@ -421,6 +1470,31 @@ int main() {
     }
     refusals();
     long_append();
+    fitting_strings();
+    stable_lifetimes();
+    stable_interleaved();
+    stable_holes();
+    stable_vacant_classes();
+    first_blocks_and_overwrite();
+    ordinary_first_block_preflight();
+    stable_first_chars();
+    stable_copy_failure();
+    stable_exact_batches();
+    shared_push_length();
+    refill_after_miss();
+    first_array_across_small_limit();
+    reserved_writes();
+    stable_cached_writes();
+    stable_skew();
+    stable_limits();
+    stable_pool();
+    stable_batches();
+    interleaved_growth();
+    string_boundary();
+    vector_boundary();
+    amortized_growth();
+    vm_growth();
+    tail_delta();
     push_growth();
     string_first_block();
     std::printf("test_proxy_limit: OK\n");

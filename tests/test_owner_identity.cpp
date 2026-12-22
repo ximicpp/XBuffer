@@ -343,16 +343,23 @@ void alias_roundtrip_and_thread_exit() {
     need(loaded.root<OwnerRoot>().numbers.size() == 23 && loaded.root<OwnerRoot>().numbers[22] == 9 &&
          loaded.root<OwnerRoot>().name == "cross-arena source", "alias/cross-arena reload contents");
     std::array<std::thread, 8> workers;
-    std::atomic<unsigned> misrouted{0};
-    for (unsigned id=0; id!=workers.size(); ++id) workers[id]=std::thread([id, &misrouted] {
-        for (unsigned n=0;n!=64;++n) {
-            auto x=make_buffer(), y=make_buffer(); auto ref=binding(x); x.swap(y);
-            if (owner_of(ref) != &y) ++misrouted;
-            auto* p=fd::allocate_dynamic_bytes(ref,24,8); std::memset(p,int(id),24);fd::retire_dynamic_bytes(ref,p,24);
-            if (y.free_block_count() != 1) ++misrouted;
+    // Simultaneous aligned VM reservations used to race between releasing
+    // a probe and reserving its address. Report a failure on the main thread.
+    std::atomic<unsigned> misrouted{0}, failures{0};
+    for (unsigned id=0; id!=workers.size(); ++id) workers[id]=std::thread([id, &misrouted, &failures] {
+        try {
+            for (unsigned n=0; n!=256; ++n) {
+                auto x=make_buffer(), y=make_buffer(); auto ref=binding(x); x.swap(y);
+                if (owner_of(ref) != &y) ++misrouted;
+                auto* p=fd::allocate_dynamic_bytes(ref,24,8); std::memset(p,int(id),24);fd::retire_dynamic_bytes(ref,p,24);
+                if (y.free_block_count() != 1) ++misrouted;
+            }
+        } catch (const std::exception&) {
+            ++failures;
         }
     });
     for (auto& thread : workers) thread.join();
+    need(failures.load() == 0, "concurrent owner allocation failed");
     need(misrouted.load() == 0, "concurrent swaps misrouted host-page owner lookup");
     // V2 lookups create no host records (V1 bounded them to four inert TLS
     // records); registry nodes are erased as owners leave scope.
