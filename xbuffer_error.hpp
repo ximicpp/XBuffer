@@ -133,8 +133,8 @@ XBUFFER_DETAIL_COLD inline const char* failure_advice(XErrc code) noexcept {
             return "a write through a proxy of content the buffer has replaced since (load, reset, clone_into, key "
                    "delta); take a new proxy from root()";
         case XErrc::out_of_range:
-            return "a write through a proxy that names no element; check the index against size() or the key with "
-                   "contains(), or add the element first";
+            return "a write through a proxy that names no element; check the index against size(), the key with "
+                   "contains() or the XVariant alternative with holds<T>(), or add the element first";
         case XErrc::invalid_argument:
             return "the operation refuses its argument (a NaN key; assign_sorted() input that is not strictly "
                    "ascending); correct the input";

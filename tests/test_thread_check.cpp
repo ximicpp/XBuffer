@@ -123,7 +123,7 @@ bool first_proxies(const std::string& wire) {
         XRef<Player> got[2];
         {
             auto in = Buf::load(wire, maximum_capacity(kLimit));
-            together([&] { got[0] = in.root(); }, [&] { got[1] = in.root(); });
+            together([&] { got[0].rebind(in.root()); }, [&] { got[1].rebind(in.root()); });
             CHECK(got[0].valid() && got[1].valid());
             CHECK(got[0].id() == 1 && got[1].id() == 1);
             // One block: a write through one proxy is seen through the other.

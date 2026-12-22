@@ -207,9 +207,9 @@ u.nick.reset();                    // absent; the string's block is freed. Also:
   `XOptional<XString>` takes and returns a `std::string_view`.
 - **Proxies** (section 3.5): the field's proxy (`u.hp()`, `field<&Unit::hp>()`) has `has_value()`,
   `explicit operator bool` (which means `has_value()`, not "the proxy names an object"), `value()`
-  (the value's proxy; it never changes the state), `emplace()` and `emplace(v)` (they return the value's
-  proxy), `set(v)`, `= v` and `reset()`. A proxy that names nothing reads absent and records its writes
-  as misses, as other proxies do.
+  (the value's proxy; it never changes the state; also `*p` and `p->`), `emplace()` and `emplace(v)`
+  (they return the value's proxy), `set(v)`, `= v`, `reset()` and `= std::nullopt`. A proxy that names
+  nothing reads absent and records its writes as misses, as other proxies do.
 - **Schema evolution.** An `XOptional` of a type without containers can be taken from `XSpare`
   bytes: zero bytes are an absent optional ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md), section 3).
 
@@ -265,8 +265,9 @@ e.what.reset();                          // empty
 - **Initialization.** The bytes are the only member, so `XVariant<int, Mode>{7}` does not compile. Use
   `{}`, assignment or `emplace`.
 - **Proxies** (section 3.5): the field's proxy has `index()`, `empty()`, `holds<T>()`, `get<T>()` (the
-  alternative's proxy, or one that names nothing when T is not held, like a missing map key),
-  `emplace<T>(args...)` (returns the alternative's proxy) and `reset()`.
+  alternative's proxy; it checks on each access that T is held and names nothing while it is not),
+  `emplace<T>(args...)` (returns the alternative's proxy), `reset()` and `= proxy` (copies the whole
+  variant).
 - **Schema evolution.** Alternatives can be appended in a later version of a family, and an `XVariant`
   can be taken from `XSpare` bytes (zero bytes are empty); a pinned snapshot of a released version
   lists its alternatives and reserves ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md), sections 3 and 7).
@@ -723,23 +724,52 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
   writes return false.
   A write through a stale proxy of a buffer that still exists also records `stale` in that buffer,
   which then refuses to send until `clear_error()`. Take `root()` again after the content is replaced.
-  `a = b` between proxies of scalars and strings copies the value. For records, containers, optionals,
-  variants and arrays it makes the proxy `a` name the object of `b` and copies nothing; on a temporary
-  (`u.items()[0] = u.items()[1]`) that would have no effect, so it does not compile. To copy, pass the
-  source to a write: `u.items().push_back(u.items()[1])`.
   The argument of a write may lie in the same buffer (a string, a key, a record).
+- **`=` writes data**, and `rebind()` makes a proxy name another object:
+
+  ```cpp
+  v.units()[0] = v.units()[1];                 // copies the record with its strings and containers
+  v.units()[0].items() = other.root().items(); // a container of another buffer
+  v.units()[0].pos() = Pos{1, 2};              // a whole record of plain values
+  if (!u.set(v.units()[1])) { /* error() */ }  // the same with a result
+  u.rebind(v.units()[1]);                      // now u names units()[1]; nothing is written
+  ```
+
+  A copy is complete or has no effect; a source that names nothing records `out_of_range`. On a named
+  proxy of anything but a scalar or a string, `u = v.units()[1]` keeps its meaning of 2.x, which is
+  `rebind`, and the compiler warns; 3.0 removes it. So does the implicit assignment of a struct that
+  holds such a proxy.
+- **Containers through proxies** take whole ranges and have `XVector`'s own operations (section 3, "Whole
+  ranges" and "Sorting"):
+
+  ```cpp
+  v.scores() = std::vector<int>{3, 1, 2};      // also {3, 1, 2}, and on XSet and XMap
+  v.units().sort({}, &Unit::hp);               // swap(i, j), reverse(), rotate(n), erase(first, last), append_range(r)
+  erase_if(v.units(), [](const Unit& u) { return u.hp <= 0; });
+  std::vector<int> copy = v.scores().copy();   // XString as std::string, map entries as std::pair
+  for (auto id : v.ids()) { /* XSet: read-only */ }
+  for (auto [key, value] : v.stats()) value += 1;   // XMap: key read-only
+  ```
+
+  Each write among these runs in a pin scope of its own (below). A function returns false, or 0 where it
+  counts, when nothing was done; `error()` has the reason.
+- **A proxy that names nothing** reads as an empty value. A write through it does nothing and records
+  why: `out_of_range` for an index past the end, for `find(key)` of a missing key (also when the key is
+  inserted later: like `end()`, take `find` again) and for `get<A>()` while the variant does not hold
+  `A`; `no_root` for the root of a default-constructed or moved-from buffer.
 - **Field accessors**: `XBUFFER_RECORD` / `XBUFFER_RECORD_DERIVED` generate a member function of the
   same name for each listed field that returns the field's proxy; when the bases also have field
   lists, derived records get accessors for the base fields too. When a field name equals one of
-  the proxy's own functions (`get`, `set`, `field`, `member`, `valid`, `error`) the proxy's function
+  the proxy's own functions (`get`, `set`, `rebind`, `field`, `member`, `valid`, `error`) the proxy's function
   wins; use `field<&T::m>()` for that field. Proxies of C array fields have `size()`, subscripts and
   iterators; out of range gives an empty proxy. Accessors are ordinary member functions with no
   reflection or exceptions, and work on MSVC and in no-exception builds.
 - **Failures do not throw or crash**: an allocating operation that cannot be done has no effect,
   returns false (or an empty proxy), and records the first error in the buffer (`error()`:
-  `capacity_exceeded`, `out_of_storage`, `borrowed`, `stale`, `out_of_range`, `invalid_argument`); later allocating
-  operations fail immediately and the buffer refuses to send until `clear_error()`. To make several
-  operations take effect together or not at all, run them in `transact()` (section 3.7, experimental).
+  `capacity_exceeded`, `out_of_storage`, `borrowed`, `stale`, `out_of_range`, `no_root`,
+  `invalid_argument`); later allocating operations fail immediately and the buffer refuses to send until
+  `clear_error()`. To make several operations take effect together or not at all, run them in
+  `transact()` (section 3.7, experimental).
 - **Pinned scope** `edit(f)` / `read(f)`: f gets plain references and runs as fast as a plain
   struct. The buffer grows inside the scope and does not move while it runs; its end may move it.
   So take plain references inside the scope, not before it, and do not keep them past
@@ -876,6 +906,10 @@ the image back byte for byte, holes included. A commit touches the written block
 stream sends them without `touch()` calls; a rollback sends nothing. The storage may grow or move
 inside `f` as with any proxy write, and a relayout at the maximum works too (the rollback restores
 the image from before it). A commit after the storage grew may relayout the content (section 3.4).
+The storage does not grow for a `batch(f)` of your own: inside a transaction it has only what is there
+when it opens, so pass `expected_growth` when it adds much. Without it the write fails with `borrowed`
+and the transaction rolls back. The library's own writes of whole ranges (`= range`, `append_range`,
+`insert(range)`) make that room themselves, unless the range consists of records of the same buffer.
 
 **Results** (`XStatus`, `[[nodiscard]]`):
 

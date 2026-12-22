@@ -233,6 +233,7 @@ set(REFLECTION_TESTS
     test_staged_insert
     test_element_order
     test_container_ranges
+    test_proxy_copy
     test_assign_sorted
     test_first_block
     test_subtree_copy
@@ -523,20 +524,6 @@ foreach(entry
         PASS_REGULAR_EXPRESSION "${expected}")
 endforeach()
 
-# Proxies (xbuffer_proxy.hpp): `=` on a temporary proxy of anything but a value
-# or a string would change nothing, so it is a deleted function.
-foreach(variant RECORD VECTOR SET MAP OPTIONAL VARIANT ARRAY NAMED)
-    string(TOLOWER "${variant}" lower)
-    add_executable(proxy_assign_${lower}_fail EXCLUDE_FROM_ALL proxy_assign/assign_fail.cpp)
-    configure_xbuffer_target(proxy_assign_${lower}_fail)
-    target_compile_definitions(proxy_assign_${lower}_fail PRIVATE PROXY_ASSIGN_FAIL_${variant}=1)
-    add_test(NAME proxy_assign_${lower}_fail
-        COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target proxy_assign_${lower}_fail --config $<CONFIG>)
-    set_tests_properties(proxy_assign_${lower}_fail PROPERTIES
-        LABELS schema
-        PASS_REGULAR_EXPRESSION "deleted")
-endforeach()
-
 # XVariant (xbuffer_containers.hpp, xbuffer_wire.hpp): an alternative outside
 # the scope rule (every byte pattern valid, no block), a duplicate alternative
 # and a value put straight into the bytes do not compile; an XVariant whose
@@ -688,6 +675,7 @@ set(NO_EXCEPTIONS_TESTS
     test_shift_relocate
     test_element_order
     test_container_ranges
+    test_proxy_copy
     test_stability_contract
     test_string_append
     test_type_safety

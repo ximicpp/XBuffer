@@ -4814,7 +4814,9 @@ namespace xbuffer {
         XBUFFER_DETAIL_COLD detail::vstatus create_receiver_storage(size_type size, const MaximumCapacity& cap) {
             if (size > cap.value) XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, detail::arena_failure_message);
             packed_.growth_policy = cap.growth;
-            return init_fresh_body(std::max(size, min_payload_size()), cap.value, cap.pool, cap.storage, cap.reserve);
+            XBUFFER_VTRY(init_fresh_body(std::max(size, min_payload_size()), cap.value, cap.pool, cap.storage, cap.reserve));
+            move_ctl();  // a proxy made while there was no storage made the block
+            return detail::vok();
         }
         // The same buffer after the reload or delta failed: without storage
         // again, with the growth policy it had before (`own`).
@@ -4830,7 +4832,9 @@ namespace xbuffer {
             if (size > DEFAULT_MAXIMUM_CAPACITY)
                 XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, detail::arena_failure_message);
             const auto initial = std::max(size, min_payload_size());
-            return init_fresh(initial, DEFAULT_MAXIMUM_CAPACITY);
+            XBUFFER_VTRY(init_fresh(initial, DEFAULT_MAXIMUM_CAPACITY));
+            move_ctl();  // as create_receiver_storage
+            return detail::vok();
         }
 
         size_type used_end_clamped() const noexcept {

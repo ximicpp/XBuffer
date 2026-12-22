@@ -171,6 +171,7 @@ void fuzz(const Kind& k, std::uint64_t seed, int steps) {
         const std::uint64_t epoch = s.src.raw().epoch();
         const void* address = s.src.raw().get_address();
         XErrc inside = XErrc::ok;
+        std::uint64_t before_commit = 0;
         bool threw = false;
         XStatus st;
         g_op = "transact";
@@ -239,6 +240,7 @@ void fuzz(const Kind& k, std::uint64_t seed, int steps) {
                     }
                 }
                 inside = s.src.error();
+                before_commit = s.src.raw().epoch();
                 if (mode < 20) return false;
 #if !XBUFFER_NO_EXCEPTIONS
                 if (mode < 25) throw Boom{};
@@ -262,6 +264,13 @@ void fuzz(const Kind& k, std::uint64_t seed, int steps) {
             ++tx.commits;
             REQUIRE(inside == XErrc::ok && mode >= (XBUFFER_NO_EXCEPTIONS ? 20 : 25));
             REQUIRE(s.src.ok());
+            // The commit of a transaction that grew the storage lays the source
+            // out when that pays, the twin does so at its next growth.
+            if (twin_live && s.src.raw().epoch() != before_commit &&
+                s.src.raw().arena()->used_end < twin.raw().arena()->used_end) {
+                ++tx.refits;
+                twin_live = false;
+            }
             if (twin_live) REQUIRE(same_image(twin, s.src));
         } else {
             if (inside != XErrc::ok) {
@@ -799,6 +808,16 @@ void case_nested() {
         {"by_id.erase", [](Ref r, const Node&) { (void)r.items()[0].by_id().erase(1); }},
         {"by_id.clear", [](Ref r, const Node&) { r.items()[0].by_id().clear(); }},
         {"items[].best.reset", [](Ref r, const Node&) { r.items()[3].best().reset(); }},
+        // Whole objects and ranges.
+        {"items.erase range", [](Ref r, const Node&) { (void)r.items().erase(1, 3); }},
+        {"items.erase_if", [](Ref r, const Node&) { (void)erase_if(r.items(), [](const Node& n) { return n.id % 2 == 0; }); }},
+        {"items.sort", [](Ref r, const Node&) { (void)r.items().sort([](const Node& x, const Node& y) { return x.id > y.id; }); }},
+        {"items = range", [](Ref r, const Node& n) { r.items() = std::span<const Node>(&n, 1); }},
+        {"items.append_range", [](Ref r, const Node& n) { (void)r.items().append_range(std::span<const Node>(&n, 1)); }},
+        {"items[] = items[]", [](Ref r, const Node&) { r.items()[0] = r.items()[1]; }},
+        {"best.set", [](Ref r, const Node&) { (void)r.items()[0].best().set(r.items()[3].best()); }},
+        {"grid[] = grid[]", [](Ref r, const Node&) { r.grid()[0] = r.grid()[2]; }},
+        {"named[] = named[]", [](Ref r, const Node&) { r.named().find(key_of(0)) = r.named().find(key_of(3)); }},
     };
     for (int pad = 0; pad < 16; pad += 2) {   // every place in a 64-byte block
         g_step = pad;
