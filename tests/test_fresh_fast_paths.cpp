@@ -267,7 +267,7 @@ void load_equivalence() {
                 }
                 need(fast.storage_kind() == planned_kind(cap), "fast load: storage kind as planned");
                 need(fast.maximum_capacity() == cap, "fast load: maximum capacity");
-                need(fast.growth_policy() == XGrowPolicy::Explicit, "fast load: growth policy");
+                need(fast.growth_policy() == XGrowPolicy::InPlace, "fast load: growth policy");
                 need(image_is(fast, wire), "fast load: image is the wire");
                 need(same_free_table(fast, general_auto), "fast load: free table as the general load");
                 need(fast.ok(), "fast load: no recorded failure");
@@ -278,7 +278,7 @@ void load_equivalence() {
                 // source give the same image and free table.
                 auto general = general_auto.clone();
                 auto reference = source.clone();
-                // Explicit growth: room is asked for up front, the same on all.
+                // Room is asked for up front, the same on all.
                 need(fast.grow(8192) && general.grow(8192) && reference.grow(8192), "grow before the edits");
                 mutate(fast, seed);
                 mutate(general, seed);

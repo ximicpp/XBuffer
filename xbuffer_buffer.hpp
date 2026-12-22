@@ -1213,7 +1213,7 @@ namespace xbuffer {
             const std::size_t size = data.size_bytes();
             const auto capacity = cap ? *cap : MaximumCapacity{DEFAULT_MAXIMUM_CAPACITY};
             if (admit_image<T>(data) && size <= capacity.value && capacity.value <= MAX_PAYLOAD &&
-                capacity.growth == XGrowPolicy::Explicit && !capacity.pool.enabled() &&
+                capacity.growth == XGrowPolicy::InPlace && !capacity.pool.enabled() &&
                 capacity.storage != XStorage::Pinned && detail::SlotGeometry::enabled &&
                 size <= SLOT_MAX) [[likely]] {
                 const bool movable = capacity.value > detail::SlotGeometry::max_payload;
@@ -1724,7 +1724,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE detail::vstatus load_admit_v(std::span<const std::byte> data, MaximumCapacity cap) {
             const std::size_t size = data.size_bytes();
             if (admit_image<T>(data) && size <= cap.value && cap.value <= MAX_PAYLOAD &&
-                cap.growth == XGrowPolicy::Explicit && !cap.pool.enabled() &&
+                cap.growth == XGrowPolicy::InPlace && !cap.pool.enabled() &&
                 cap.storage != XStorage::Pinned && detail::SlotGeometry::enabled &&
                 size <= SLOT_MAX) [[likely]] {
                 const bool movable = cap.value > detail::SlotGeometry::max_payload;

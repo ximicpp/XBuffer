@@ -311,7 +311,8 @@ void actual_addresses_honor_large_alignment() {
     // and record whether this run also covered a non-aligned reservation base.
     std::cout << "Large-alignment mappings with non-aligned bases: " << unaligned_bases << '\n';
 
-    XBufferCore exact(512, stable_capacity(alignments.back() * 2));
+    // Explicit: a request one byte past the current size is refused.
+    XBufferCore exact(512, stable_capacity(alignments.back() * 2).with_growth(XGrowPolicy::Explicit));
     const auto base = reinterpret_cast<std::uintptr_t>(exact.get_address());
     const auto first = base + exact.arena()->used_end; // V2: blocks have no header
     const auto address = (first + alignments.back() - 1) & ~(alignments.back() - 1);

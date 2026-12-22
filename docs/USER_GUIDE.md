@@ -398,24 +398,25 @@ design, performance and lifetime tests in `bench/varlen/STABLE.md` of the reposi
 
 ### Storage limits and references
 
-- The default growth policy is `XGrowPolicy::Explicit`. An operation through a proxy (`root()`),
-  and the entry of `edit(f, expected_growth)`, make the room they need: the payload grows inside
-  its reservation, and a buffer on a movable slot (the default for `create(n)`, section 3.4) moves
-  to a larger slot, past `SLOT_MAX` to VM storage. Only `maximum_capacity` stops them
-  (`capacity_exceeded`, recorded in `ok()` / `error()`). Inside a pin scope (`edit()`, `read()`)
-  and through a plain reference from `plain_root()` an Explicit buffer does not grow: inside the
-  scope the operation has no effect and the buffer records the failure (`out_of_storage`); through
-  `plain_root()` it throws `XBadAlloc`. Choose `XGrowPolicy::Automatic` explicitly when operations
-  on plain references must grow the buffer (VM storage, which never moves). `maximum_capacity` is
-  always a hard limit.
+- The default growth policy is `XGrowPolicy::InPlace`. An operation through a proxy (`root()`), and
+  the entry of `edit(f, expected_growth)`, make the room they need: the payload grows inside its
+  storage, and a buffer on a movable slot (the default for `create(n)`, section 3.4) moves to a
+  larger slot, past `SLOT_MAX` to VM storage. Only `maximum_capacity` stops them
+  (`capacity_exceeded`, recorded in `ok()` / `error()`). Operations on plain references (inside
+  `edit()`, or from `plain_root()`) grow the payload too, but never move it: on storage that reaches
+  the maximum (VM storage, a pinned slot) up to the maximum, on a movable slot up to the slot's end.
+  Past that end the operation has no effect: inside a scope the buffer records `out_of_storage`,
+  through `plain_root()` it throws `XBadAlloc`. `maximum_capacity` is always a hard limit.
+  `XGrowPolicy::Explicit` keeps the payload from growing under plain references at all (they fail as
+  above when the current size is used up); it is for programs that must see every growth.
 - One payload is at most 2 GiB - 8 bytes (offsets inside a payload are 32-bit). If
   `maximum_capacity` exceeds it, creating the buffer fails immediately with `XBadAlloc`, error
   code `capacity_exceeded`, and a message stating the limit. Split larger data across several
   buffers.
-- Automatic growth usually doubles the logical length; after a reload (`XReceiver::reload`), within
-  the range used before, it grows by only 4 KiB at a time (re-exposed bytes must be zeroed, and
-  zeroing on demand is cheaper), and goes back to doubling past the previous high-water mark. The
-  logical length only affects `get_size()`, not the wire.
+- Growth under plain references usually doubles the logical length; after a reload
+  (`XReceiver::reload`), within the range used before, it grows by only 4 KiB at a time (re-exposed
+  bytes must be zeroed, and zeroing on demand is cheaper), and goes back to doubling past the
+  previous high-water mark. The logical length only affects `get_size()`, not the wire.
 - Container headers must live inside their arena. Pass native values such as `std::string_view`
   or `std::string` to insert functions; do not build arena-bound `XString` temporaries on the stack.
 - Growth, insertion and erasure move elements under the same rules as `std::vector`; `XSet` and
@@ -575,7 +576,7 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
 | --- | --- | --- |
 | VM (`XStorageKind::Vm`) | Stable, an `XBufferPool`, `with_storage(XStorage::Pinned)`, Automatic above `SLOT_MAX` or initial size above `SLOT_MAX` | Fixed for the whole lifetime |
 | Pinned slot (`PinnedSlot`) | Limit not above `SLOT_MAX` (any growth policy) | Fixed for the whole lifetime |
-| Movable slot (`MovableSlot`) | Everything else: Explicit growth (the default), a larger limit, an initial size that fits a slot | Changes at the points below |
+| Movable slot (`MovableSlot`) | Everything else: the default growth, a larger limit, an initial size that fits a slot | Changes at the points below |
 | Fitted (`fitted(maximum)`, experimental) | A movable slot that fits the content, whatever the limit; above `SLOT_MAX` a VM reservation of the limit | Changes at the points below, never at `edit()`'s entry |
 
 - `SLOT_MAX` defaults to 256 KiB − 64 B and can be changed at compile time with
@@ -703,11 +704,10 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
   operations fail immediately and the buffer refuses to send until `clear_error()`. To make several
   operations take effect together or not at all, run them in `transact()` (section 3.7, experimental).
 - **Pinned scope** `edit(f)` / `read(f)`: f gets plain references and runs as fast as a plain
-  struct. The buffer does not move inside the scope (operations that would need to move fail and
-  record `borrowed`; on an Explicit buffer, which does not grow inside the scope, they record
-  `out_of_storage`). `edit(f, expected_growth)` makes room for that many bytes before the scope
-  opens, on every kind of storage, because a buffer that may move cannot move inside the scope and an
-  Explicit buffer does not grow inside it: pass the most the batch can add. Making that room may
+  struct. The buffer grows inside the scope up to the end of its storage and does not move
+  (operations that would need to move fail and record `borrowed` or `out_of_storage`).
+  `edit(f, expected_growth)` makes room for that many bytes before the scope opens: pass the most the
+  batch can add when the buffer is on a movable slot (section 3.4). Making that room may
   move the buffer, and so may `edit(f)` when more than half of a movable reservation is used:
   take plain references inside the scope, not before it. Containers keep their own invalidation rules (table above, same as
   `std::vector`): after growth or erasure, earlier references must not be used, and reclaimed blocks
@@ -1108,8 +1108,10 @@ if (world.relayout_advised()) (void)world.relayout();   // XBuffer<World>
   `capacity_exceeded`; `to_string(code)` gives the name).
 - Space: `capacity_exceeded` means the request passes `maximum_capacity`, the payload limit or a
   container's `max_size()`, and growing the buffer cannot help (section 5.1). `out_of_storage` means
-  the space is below those limits but was not available: an Explicit buffer is full (create it
-  larger or use Automatic growth), or the operating system refused the memory.
+  the space is below those limits but was not available: an operation on plain references
+  needed more than the buffer's slot has (make the room with `edit(f, expected_growth)`, create it
+  larger or use Automatic growth), an Explicit buffer is full, or the operating system refused the
+  memory.
 
 ### 6.1 Non-throwing receive entry points
 
@@ -1361,7 +1363,7 @@ container and no implicit padding needs no arena, root or wire header: it is sen
 its own bytes, one record or a batch, with no copy on the receiving side:
 [FIXED_MESSAGE.md](FIXED_MESSAGE.md).
 
-**Storage tuning.** Small messages with Explicit growth (the default) land on slots (section 3.4)
+**Storage tuning.** Small messages with the default growth land on slots (section 3.4)
 and need no system call per buffer. A VM-backed buffer (Automatic growth with a large limit)
 reserves and releases its own mapping, which costs microseconds per message; such senders and
 receivers share an `XBufferPool` so a destroyed mapping is reused by the next message:

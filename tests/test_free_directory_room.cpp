@@ -90,7 +90,7 @@ void filled_by_proxies() {
     for (int rows = 2; rows < 120; ++rows) {
         const std::string what = "create(256), " + std::to_string(rows) + " rows";
         auto b = Buffer::create(256);
-        need(b.growth_policy() == xo::XGrowPolicy::Explicit, what + ": policy");
+        need(b.growth_policy() == xo::XGrowPolicy::InPlace, what + ": policy");
         need(fill(b, rows) && b.ok() && complete(b), what + ": fill");
         need(b.root().rows().erase(0), what + ": erase");
         if (complete(b)) continue;  // the slot had room for the directory

@@ -383,7 +383,7 @@ removes the checks: transactions and proxy touches work in every build.
 | Feature | Chosen by | Without it |
 | --- | --- | --- |
 | `buf.transact(f)` (experimental, [USER_GUIDE](USER_GUIDE.md) section 3.7) | Calling it | Proxy writes and allocator paths check one pointer (the transaction row below) |
-| Fitted storage (experimental, USER_GUIDE section 3.4) | `fitted(maximum)` at creation | `create(bytes)` keeps `XGrowPolicy::Explicit`, the other policies keep their rules |
+| Fitted storage (experimental, USER_GUIDE section 3.4) | `fitted(maximum)` at creation | `create(bytes)` keeps `XGrowPolicy::InPlace`, the other policies keep their rules |
 | `set_maximum_capacity(bytes)` (experimental) | Calling it | The maximum stays as created |
 
 **On every program: what it costs and what it buys.**

@@ -142,7 +142,8 @@ template <class Root> std::vector<std::string> aliasing(bool inline_names) {
 template <class Root> void failure_sweep() {
     int failed = 0, succeeded = 0;
     for (std::size_t slack = 0; slack <= 1536; slack += 8) {
-        xo::XUntypedBuffer buf = xo::XUntypedBuffer::create<Root>(16384);
+        xo::XUntypedBuffer buf = xo::XUntypedBuffer::create<Root>(
+            16384, xo::XUntypedBuffer::maximum_capacity(std::size_t(1) << 20).with_growth(xo::XGrowPolicy::Explicit));
         auto& r = buf.root<Root>();
         r.recs.reserve(4);
         for (int i = 0; i < 4; ++i) fill(r.recs.emplace_back(), i, 24, 5);

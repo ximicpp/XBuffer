@@ -275,7 +275,8 @@ void cached_reuse_and_reload() {
 }
 
 void bounds_alignment_and_failure_atomicity() {
-    XBufferCore buffer(4096, XBufferCore::maximum_capacity(8192));
+    // Explicit: an expansion past the current size is refused.
+    XBufferCore buffer(4096, XBufferCore::maximum_capacity(8192).with_growth(XGrowPolicy::Explicit));
     auto* first = buffer.arena()->allocate_aligned(64, 64);
     auto* tail = buffer.arena()->allocate_aligned(64, 64);
     std::memset(tail, 0x42, 64);
@@ -314,7 +315,8 @@ void bounds_alignment_and_failure_atomicity() {
     values.push_back(137);
     assert(values[0] == 131 && values[1] == 137);
 
-    auto string_buffer = XUntypedBuffer::create<TailExpansionRoot>(4096, XUntypedBuffer::maximum_capacity(8192));
+    auto string_buffer = XUntypedBuffer::create<TailExpansionRoot>(
+        4096, XUntypedBuffer::maximum_capacity(8192).with_growth(XGrowPolicy::Explicit));
     auto& text = string_buffer.root<TailExpansionRoot>().label;
     // I1: a short value is inline; a failed move to the heap leaves it inline.
     text = "seed";

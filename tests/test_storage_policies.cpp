@@ -65,8 +65,9 @@ void automatic_growth_and_limits() {
     loaded.plain_root().text = std::string(60'000, 'z');
     assert(loaded.plain_root().marker == root->marker && loaded.plain_root().values[19'999] == 19'999);
     assert(loaded.plain_root().text.size() == 60'000);
+    assert(XBuffer<PolicyRoot>::load(wire).growth_policy() == XGrowPolicy::InPlace);
     auto explicit_load = XBuffer<PolicyRoot>::load(wire);
-    assert(explicit_load.growth_policy() == XGrowPolicy::Explicit);
+    explicit_load.set_growth_policy(XGrowPolicy::Explicit);
     bad_alloc([&] { explicit_load.plain_root().text = std::string(60'000, 'x'); });
     explicit_load.set_growth_policy(XGrowPolicy::Automatic);
     explicit_load.plain_root().text = std::string(60'000, 'x');
@@ -114,15 +115,15 @@ void failures_and_ownership() {
     left.make<PolicyRoot>()->marker = 3;
     right.make<PolicyRoot>()->marker = 7;
     left.swap(right);
-    assert(left.growth_policy() == XGrowPolicy::Explicit);
+    assert(left.growth_policy() == XGrowPolicy::InPlace);
     assert(right.growth_policy() == XGrowPolicy::Automatic);
     XUntypedBuffer moved(std::move(right));
     assert(moved.growth_policy() == XGrowPolicy::Automatic);
-    assert(right.growth_policy() == XGrowPolicy::Explicit);
+    assert(right.growth_policy() == XGrowPolicy::InPlace);
     XBufferCore target;
     target = std::move(static_cast<XBufferCore&>(moved));
     assert(target.growth_policy() == XGrowPolicy::Automatic);
-    assert(moved.growth_policy() == XGrowPolicy::Explicit);
+    assert(moved.growth_policy() == XGrowPolicy::InPlace);
     assert(target.find_root_storage<PolicyRoot>()->marker == 3);
 }
 

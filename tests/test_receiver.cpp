@@ -869,7 +869,7 @@ void failed_receive_keeps_own_growth_policy() {
     std::string small_key, large_key;
     need(small_src.save_delta_into<RxRoot>(small_key, small_base).key, "a first delta is a key delta");
     need(large_src.save_delta_into<RxRoot>(large_key, large_base).key, "a first delta is a key delta (large)");
-    for (const XGrowPolicy own : {XGrowPolicy::Explicit, XGrowPolicy::Automatic}) {
+    for (const XGrowPolicy own : {XGrowPolicy::InPlace, XGrowPolicy::Explicit, XGrowPolicy::Automatic}) {
         XBuffer<RxRoot> dst;
         dst.set_growth_policy(own);
         const auto as_before = [&] { return dst.raw().arena() == nullptr && dst.growth_policy() == own; };
@@ -887,7 +887,7 @@ void failed_receive_keeps_own_growth_policy() {
             need(as_before() && cursor.version() == 0, "a refused key delta keeps the buffer's own growth policy");
         }
         // Accepted: the receiver's policy, as its load gives.
-        need(reload_with<C>(rx, dst, small_wire).has_value() && dst.growth_policy() == XGrowPolicy::Explicit,
+        need(reload_with<C>(rx, dst, small_wire).has_value() && dst.growth_policy() == XGrowPolicy::InPlace,
              "an accepted reload takes the receiver's growth policy");
     }
 }

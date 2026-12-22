@@ -277,9 +277,10 @@ targets of the C++20 build, Clang against the release's sysroot) but has not run
   owner table opt out of transparent huge pages (`MADV_NOHUGEPAGE`); VM storage keeps them, so with
   THP set to `always` a large VM buffer can be resident up to one huge page past its used bytes
   (2 MiB with 4 KiB pages, 32 MiB with 16 KiB pages).
-- Growth defaults to `XGrowPolicy::Explicit`; exhaustion throws `XBadAlloc`.
-  `XGrowPolicy::Automatic` and `XBufferPool` are opt-in. Pool budgets bound idle
-  cached reservations, not live owners or total process memory.
+- Growth defaults to `XGrowPolicy::InPlace` (in place up to the end of the
+  storage); exhaustion throws `XBadAlloc`. `XGrowPolicy::Automatic` and
+  `XBufferPool` are opt-in. Pool budgets bound idle cached reservations, not
+  live owners or total process memory.
 - Storage is chosen when a buffer is created (the low-level `storage_kind()` reports it,
   [user guide section 3.4](USER_GUIDE.md#34-storage-vm-pinned-slot-movable-slot)):
   - **VM** (a reserved virtual-memory range, address fixed for life): with an
@@ -288,7 +289,7 @@ targets of the C++20 build, Clang against the release's sysroot) but has not run
     size is above `SLOT_MAX`.
   - **Pinned slot** (a slot of the library slab, address fixed for life): a
     maximum of at most `SLOT_MAX`.
-  - **Movable slot**: otherwise, which includes the default (Explicit growth,
+  - **Movable slot**: otherwise, which includes the default (in-place growth,
     64 MiB maximum) for small buffers and loads.
 - Addresses stay fixed through Automatic growth, container mutation, save,
   `shrink_to_fit` and `reclaim_tail_pages`. On a movable slot, `grow()` may move
