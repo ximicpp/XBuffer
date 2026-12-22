@@ -1555,9 +1555,13 @@ in->read([](const Profile& r) { print(r.name.view()); });
 if (XStatus s = rx.reload(held, wire); !s) drop(s.error());   // XReceiver (section 8): never throws
 ```
 
-`XBuffer<T>::load` and `try_load` take the wire as a `std::string`, a `std::string_view` or any
-contiguous range of single bytes such as `std::vector<std::uint8_t>` (`XByteView`); every `XReceiver` entry returns `XStatus` or `XResult`. There are also
-non-throwing lifecycle entries `try_create`, `try_clone` and `try_clone_into`, and non-throwing emit
+`XBuffer<T>::load`, `try_load` and every receive function of `XReceiver` take a wire or delta as a
+`std::string`, a `std::string_view`, any contiguous range of single bytes such as
+`std::vector<std::uint8_t>`, `{pointer, size}` or `{first, last}` (`XByteView`). The message of a failed
+receive starts with the function you called and the check it ran, such as
+`XReceiver::reload<T, full>(): not an XBuffer wire (bad magic)`.
+
+Every `XReceiver` entry returns `XStatus` or `XResult`. There are also non-throwing lifecycle entries `try_create`, `try_clone` and `try_clone_into`, and non-throwing emit
 entries `try_save_verified*`, `try_borrow_wire`, `try_save_compact*`, `try_save_delta*` and
 `XDeltaBaseline::try_key_delta*`. `XResult::value()` throws when there is no value (in no-exception builds it calls the
 fatal handler). `*r` / `r->` do not check in release builds; builds without `NDEBUG` (and

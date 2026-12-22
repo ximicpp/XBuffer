@@ -568,6 +568,7 @@ endforeach()
 # they hold in a build that turns it off globally).
 add_xbuffer_test(test_receiver reflection)
 add_xbuffer_test(test_receiver_forced reflection)
+add_xbuffer_test(test_receive_arguments reflection)
 # XReceiver::prepare / commit (a receive written into the buffer's storage)
 # against reload; a second time with every check forced full.
 add_xbuffer_test(test_inplace_receive reflection)
@@ -711,6 +712,7 @@ set(NO_EXCEPTIONS_TESTS
     test_fixed_message
     test_receiver
     test_receiver_forced
+    test_receive_arguments
     test_inplace_receive
     test_free_directory_size
     test_fresh_fast_paths
