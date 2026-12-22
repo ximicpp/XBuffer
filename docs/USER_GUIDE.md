@@ -404,6 +404,10 @@ their addresses, and proxies follow the transferred content.
 For repeated waves, `owners.clear()` destroys every buffer and invalidates
 its handles while keeping the array capacity for the next wave. Release
 the vector itself when that host memory is no longer worth retaining.
+On Win64 the thread cache prefetches groups of idle mappings to reduce
+the cost of filling a fresh owner array. It never writes into the
+caller's vector. See the [host array measurements](../bench/varlen/G16_HOST_PAGES.md)
+for results with fresh and reused storage.
 
 If the population persists between messages, `owner.reset()` constructs
 a fresh root in the same buffer and returns its new proxy. Discard every

@@ -29,7 +29,8 @@ int main(int argc, char **argv) {
       kind = std::atoi(argv[4]);
     SYSTEM_INFO info{};
     GetSystemInfo(&info);
-    check(info.dwPageSize == 4096 && n && n <= 131072 && step <= 4194304 && each && each <= step &&
+    check(info.dwPageSize == 4096 && n && n <= 131072 && step <= 8388608 && each && each <= step &&
+          n <= SIZE_MAX / step && each <= 4194304 &&
           kind <= 2 && (kind != 1 || step == 4194304) && (kind != 2 || step == each));
     check(!!SetProcessAffinityMask(GetCurrentProcess(), 1ull << 6));
     std::vector<char *> p(n, nullptr);

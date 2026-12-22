@@ -24,6 +24,10 @@ CASES = {
     "trim": PEAK + [(0, 1), (131072, 1)],
 }
 PREFIXES = {"two": PEAK[:2], "three": PEAK}
+# One owner stays in the hot entry. Sweep the groups of spares on
+# either side of the lookahead and batch boundaries after priming.
+WIDTHS = {f"width_{n}": [(n, 1), (n, 262144 // n)]
+          for n in (2, 5, 6, 31, 32, 33, 34, 64, 65, 66, 128, 129, 130, 1024, 4096)}
 RAW = ("case turn position tag wave off owners loops create write destroy trim hits misses "
        "cached open mapped live ws idle idle_ws").split()
 SUMMARY = ("case wave tag owners loops samples hits misses cached open_mib live_mib "
@@ -33,7 +37,7 @@ TOTAL = "case tag samples owners work_and_trim_ms ns_per_owner total_change wins
 
 
 def rounds(case):
-    return 4 if case == "sustained" or case in PREFIXES else 2
+    return 4 if case == "sustained" or case in PREFIXES or case in WIDTHS else 2
 
 
 def plan(cases):
@@ -69,7 +73,7 @@ def measure(build, out, cpu, cases):
                 f.flush()
 
 
-def check(out, cases, save=False):
+def check(out, cases, save=False, *, adaptive_before=False):
     data, totals = {}, {}
     with (out / "demand.csv").open(newline="") as f:
         it = csv.reader(f)
@@ -90,16 +94,19 @@ def check(out, cases, save=False):
                         assert r["hits"] + r["misses"] == n * loops
                         assert r["cached"] * 4096 == r["open"]
                         assert r["cached"] << 22 == r["mapped"]
-                        ceiling = 131073 if tag == "after" else 65537
+                        adaptive = tag == "after" or (tag == "before" and adaptive_before)
+                        ceiling = 131073 if adaptive else 65537
                         assert 1 <= r["cached"] <= ceiling
                         if loops == 1:
                             assert r["hits"] == min(prev, n), (case, tag, wave, r, prev)
                         if not prev:
                             assert r["cached"] == min(65537, n)
+                        if case in WIDTHS:
+                            assert r["cached"] == n and r["misses"] == (0 if wave else n)
                         if case in PREFIXES or case in ("sustained", "boundary", "partial", "cap", "once"):
                             expected = min(ceiling if wave else 65537, n)
                             assert r["cached"] == expected, (case, tag, wave, r, expected)
-                        if tag == "after" and case in ("half", "edge", "drop", "tiny") and wave >= 2:
+                        if adaptive and case in ("half", "edge", "drop", "tiny") and wave >= 2:
                             assert r["misses"] == 0 or (case == "drop" and n == 65536)
                             if wave >= 3 and n <= prev:
                                 # A smaller working set should retire surplus gradually.
@@ -165,15 +172,18 @@ if __name__ == "__main__":
     action.add_argument("--measure", type=Path)
     action.add_argument("--check", action="store_true")
     p.add_argument("--cpu", type=int, default=6)
-    p.add_argument("--prefixes", action="store_true", help="time separate two- and three-wave runs through trim")
+    profile = p.add_mutually_exclusive_group()
+    profile.add_argument("--prefixes", action="store_true", help="time separate two- and three-wave runs through trim")
+    profile.add_argument("--widths", action="store_true", help="sweep small repeat widths around spare groups")
+    p.add_argument("--adaptive-before", action="store_true", help="require both G16 builds to use the second budget")
     a = p.parse_args()
-    cases = PREFIXES if a.prefixes else CASES
+    cases = PREFIXES if a.prefixes else WIDTHS if a.widths else CASES
     if not __debug__:
         p.error("enable assertions")
     if a.prepare:
         prepare(a.directory, a.prepare, source="demand_waves.cpp")
     elif a.measure:
         measure(a.directory, a.measure, a.cpu, cases)
-        check(a.measure, cases, True)
+        check(a.measure, cases, True, adaptive_before=a.adaptive_before)
     else:
-        check(a.directory, cases)
+        check(a.directory, cases, adaptive_before=a.adaptive_before)

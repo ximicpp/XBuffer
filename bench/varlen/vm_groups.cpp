@@ -19,9 +19,11 @@ static Q priv() {
     return m.PrivateUsage;
 }
 int main(int argc, char **argv) {
-    need(argc == 4);
+    need(argc == 4 || argc == 5);
     U n = std::atoi(argv[1]), g = std::atoi(argv[2]), mode = std::atoi(argv[3]);
-    need(n && g && !(n % g));
+    const U rw = argc == 5 ? std::atoi(argv[4]) : 0;
+    need(n && g && !(n % g) && mode <= 2 && rw <= 1);
+    const DWORD protection = rw ? PAGE_READWRITE : PAGE_NOACCESS;
     need(!!SetProcessAffinityMask(GetCurrentProcess(), 1ull << 6));
     constexpr Q width = 4194304;
     std::vector<char *> p(n);
@@ -39,10 +41,10 @@ int main(int argc, char **argv) {
         if (i)
             a = (char *)VirtualAlloc(
                 reinterpret_cast<void *>(reinterpret_cast<std::uintptr_t>(p[i - g]) + width * g), width * g,
-                MEM_RESERVE, PAGE_NOACCESS);
+                MEM_RESERVE, protection);
         if (!a)
             a = (char *)xbuffer::detail::reserve_aligned_windows(width * g, width, MEM_RESERVE,
-                                                                 PAGE_NOACCESS);
+                                                                 protection);
         need(a != nullptr);
         for (U j = 0; j < g; ++j)
             p[i + j] = a + j * width;
@@ -57,6 +59,24 @@ int main(int argc, char **argv) {
     }
     const double open = elapsed();
     auto peak = priv() - start;
+    if (argc == 5) {
+        // Check the committed prefix and the two ends of the untouched tail
+        // outside the activation and release timers. Protect is undefined
+        // for a reserved page, so use state and allocation metadata there.
+        for (U i : {0u, n / 2, n - 1}) {
+            MEMORY_BASIC_INFORMATION info{};
+            auto query = [&](Q offset) {
+                need(VirtualQuery(p[i] + offset, &info, sizeof info) == sizeof info);
+                need(info.AllocationBase == p[i - i % g] && info.AllocationProtect == protection);
+            };
+            query(0);
+            need(info.State == MEM_COMMIT && info.Protect == PAGE_READWRITE && info.RegionSize == 4096);
+            query(4096);
+            need(info.State == MEM_RESERVE);
+            query(width - 1);
+            need(info.State == MEM_RESERVE);
+        }
+    }
     elapsed();
     // In mode 2, leave the final member of each group committed for MEM_RELEASE.
     if (mode != 0) {
