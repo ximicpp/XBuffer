@@ -31,16 +31,12 @@ def screen(root):
     assert next(rows, None) is None
 
 
-if __name__ == "__main__":
-    if not __debug__ or len(sys.argv) != 2:
-        sys.exit("usage: python check_metadata.py RESULTS_DIRECTORY")
-    root = Path(sys.argv[1])
+def check_current(root):
     for mode in MODES:
         expected = [(cap, n, "ok") for cap in (256, 960, 4194240) for n in (2, 130, 264)]
         rows = read(root, "refusal_" + mode)
         assert [(int(r["limit"]), int(r["owners"]), r["result"]) for r in rows] == expected
     batch_budget.check(root)
-    screen(root)
     inventory(root)
     operations(root)
     repeats(root, ((0, "g15"), (960, "g14")))
@@ -50,4 +46,12 @@ if __name__ == "__main__":
     host_storage.check(root)
     descriptor_pairs.check(root)
     recheck_tails.check(root)
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(sys.argv) != 2:
+        sys.exit("usage: python check_metadata.py RESULTS_DIRECTORY")
+    root = Path(sys.argv[1])
+    screen(root)
+    check_current(root)
     print("Descriptor reuse, control blocks, ordinary operations, owner phases and tails verified")

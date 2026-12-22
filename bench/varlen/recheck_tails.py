@@ -62,7 +62,13 @@ def placement(before, after, out):
                 entries = re.findall(r"^ 0001:\w+\s+(\S+)\s+([0-9a-fA-F]{16}) f", text, re.M)
                 functions = sorted((int(addr, 16), name) for name, addr in entries)
                 for label, sym in (("append", "?append@?$XRef@VXString"), ("batch", "?batch@@")):
-                    a = next(addr for addr, name in functions if name.startswith(sym))
+                    a = next((addr for addr, name in functions if name.startswith(sym)), None)
+                    if a is None and label == "append":
+                        # An inlined fast path belongs to batch. Identify the
+                        # remaining fallback separately from older append bodies.
+                        label = "append_other"
+                        a = next(addr for addr, name in functions if name.startswith("?append_other@?$XRef@VXString"))
+                    assert a is not None
                     b = next(addr for addr, _ in functions if addr > a)
                     code = subprocess.check_output(["dumpbin", "/nologo", "/disasm:nobytes",
                                                     f"/range:{hex(a)},{hex(b - 1)}", exe],
@@ -120,7 +126,9 @@ def check(out, save=False):
     assert len(items) == 24
     for sym in ("append", "batch"):
         for tag in TAGS:
-            group = [r for r in items if r["tag"] == tag and r["symbol"] == sym]
+            names = ("append", "append_other") if sym == "append" else ("batch",)
+            group = [r for r in items if r["tag"] == tag and r["symbol"] in names]
+            assert len({r["symbol"] for r in group}) == 1
             assert {int(r["pad"]) for r in group} == set(PADS)
             assert len({int(r["start"], 16) % 64 for r in group}) == len(PADS)
             for r in group:

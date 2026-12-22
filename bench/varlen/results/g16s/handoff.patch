@@ -1,0 +1,73 @@
+--- a/xbuffer_arena.hpp
++++ b/xbuffer_arena.hpp
+@@ -475,7 +475,10 @@
+             std::uint64_t birth = 0;
+             // The version when this buffer took the block: proxies from it
+             // to `birth` are this buffer's earlier content (stale_of_live).
+-            std::uint64_t acquired = 0;
++            union {
++                std::uint64_t acquired = 0;
++                XCtl* free_tail;  // Only on the head of a published, full free list.
++            };
+             XBufferCore* core = nullptr;
+             std::uint32_t borrow = 0;      // open pin scopes (read/edit)
+             XErrc sticky = XErrc::ok;      // the first failure (fail-soft)
+@@ -550,6 +553,7 @@
+             struct State {
+                 std::mutex mutex;
+                 XCtl* free = nullptr;
++                XCtl* full = nullptr;
+             };
+             static State& global() noexcept {
+                 alignas(State) static unsigned char storage[sizeof(State)];
+@@ -572,7 +576,7 @@
+                 bool primed = false;
+
+                 void flush() noexcept {
+-                    if (head) give(head, last);
++                    if (head) give(head, last, size == batch);
+                     head = nullptr;
+                     size = 0;
+                 }
+@@ -587,11 +591,17 @@
+                 return &list;
+             }
+
+-            static XBUFFER_DETAIL_NOINLINE void give(XCtl* head, XCtl* last) noexcept {
++            static XBUFFER_DETAIL_NOINLINE void give(XCtl* head, XCtl* last, bool full = false) noexcept {
+                 auto& state = global();
+                 std::lock_guard<std::mutex> lock(state.mutex);
+-                last->next_free = state.free;
+-                state.free = head;
++                if (full) {
++                    head->free_tail = last;
++                    last->next_free = state.full;
++                    state.full = head;
++                } else {
++                    last->next_free = state.free;
++                    state.free = head;
++                }
+             }
+             static XBUFFER_DETAIL_NOINLINE XCtl* take(List* list) {
+                 // An isolated root() needs just one block. Batch on repeated misses.
+@@ -599,6 +609,20 @@
+                 auto& state = global();
+                 {
+                     std::lock_guard<std::mutex> lock(state.mutex);
++                    if (state.full && (bulk || !state.free)) {
++                        auto* ctl = state.full;
++                        auto* last = ctl->free_tail;
++                        state.full = last->next_free;
++                        last->next_free = nullptr;
++                        if (bulk) {
++                            list->head = ctl->next_free;
++                            list->last = last;
++                            list->size = batch - 1;
++                        } else {
++                            state.free = ctl->next_free;
++                        }
++                        return ctl;
++                    }
+                     if (auto* ctl = state.free) {
+                         auto* tail = ctl;
+                         if (bulk) {
