@@ -389,8 +389,12 @@ void read_image(xo::XBuffer<Doc>& b, const Model& m, Rng& r) {
     case 1: {
         std::string wire(r() % 3 == 0 ? 3u << 20 : 0u, 'x');
         xo::XSaveOptions options;
-        options.emission = r() % 2 == 0 ? xo::XWireEmission::dense : xo::XWireEmission::free_runs;
+        constexpr xo::XWireEmission emissions[] = {xo::XWireEmission::dense, xo::XWireEmission::free_runs,
+                                                   xo::XWireEmission::automatic};
+        options.emission = emissions[r() % 3];
         check(static_cast<bool>(b.try_save_verified_into(wire, options)), "save_verified_into in a scope");
+        const auto same = b.try_save_verified(options);
+        check(same && *same == wire, "save_verified_into and save_verified in a scope: other bytes");
         load_and_compare(wire, m, "save_verified_into in a scope");
         break;
     }

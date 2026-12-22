@@ -203,6 +203,11 @@ of this file and in the pull requests.
     one per kind of field to the number release 2.1.1 computes.
   - The library headers no longer include `<chrono>`, which in C++20 brings `<format>` (about a second
     per file). Code that used `std::chrono` through the library's headers adds `#include <chrono>`.
+  - Code size: the send, receive, relayout and transaction paths outside the per-message fast ones are
+    compiled once instead of once per message type. One more small message type (create, edit, send,
+    receive) costs about 30 KB with GCC 13 `-O2`, from 57 KB on this branch before. Inside an `edit()`
+    that grew past its slot, `save_verified_into` now picks the compact form in the same cases as
+    `save_verified`.
 - New: receive in place. `XReceiver::prepare(dst, bytes)` gives `bytes` bytes of the destination's own
   storage to write a wire into (a socket read, a ring, an async read), and `commit(dst, bytes)` checks
   the bytes where they lie and makes them the content: `reload()` without its copy and without a packet

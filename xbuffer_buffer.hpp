@@ -59,8 +59,59 @@ namespace xbuffer {
         constexpr TxLog* tx_thread_log() noexcept { return nullptr; }
 #endif
 
+        // The send and relayout paths outside the per-message fast ones are
+        // compiled once: what they need of a root type T is in these tables.
+
+        // The compact wire of an image's T root (null: save_compact does not
+        // admit T), without the slack that would pass the buffer's maximum.
+        struct CompactImageOps {
+            std::size_t (*write)(XBufferCore&, char* out, std::size_t limit, std::uint32_t slack_div) noexcept;
+            // Its payload bytes; slack_div becomes 0 when the slack is left out.
+            std::size_t (*measure)(XBufferCore&, std::uint32_t& slack_div) noexcept;
+        };
+        // The two walks of a relayout at the maximum (relayout_growing). A
+        // table of its own: every root key has it (relayout_root), and must not
+        // bring in the walks of a send.
+        struct GrowthMeasure;
+        struct GrowthWriter;
+        struct GrowthOps {
+            void (*measure)(XBufferCore&, GrowthMeasure&) noexcept;
+            void (*write)(XBufferCore&, GrowthWriter&) noexcept;  // what the root holds, after its bytes
+            std::uint32_t root_bytes, root_end;                   // the root object's size; where the first block goes
+        };
+        struct RootTypeOps {
+            std::uint64_t schema_hash;
+            std::uint64_t root_type_id;
+            bool (*keyed)(const XBufferCore&) noexcept;         // the root key is T's
+            bool (*has_root)(XBufferCore&);                     // the image holds a T root
+            vstatus (*free_blocks)(XBufferCore&, std::vector<XBufferCore::WireHole>&);  // listed from the live graph
+            CompactImageOps compact;
+            std::int64_t (*root_spare)(XBufferCore&) noexcept;  // the root's own spare bytes (null: not read)
+            std::uint32_t root_end;                             // where the root object ends
+        };
+        template <class T> consteval CompactImageOps make_compact_image_ops();
+        template <class T> consteval GrowthOps make_growth_ops();
+        template <class T> consteval RootTypeOps make_root_type_ops();
+        template <class T> inline constexpr CompactImageOps compact_image_ops = make_compact_image_ops<T>();
+        template <class T> inline constexpr GrowthOps growth_ops = make_growth_ops<T>();
+        template <class T> inline constexpr RootTypeOps root_type_ops = make_root_type_ops<T>();
+
         // Internal friend bridge; no Core/container/wire field is added.
         struct VerifiedPathsAccess {
+            // Compiled once (the _in forms: inline in another of these).
+            // `listed`: see XBufferCore::replace_free_blocks_v (null: no room for
+            // the free directory is a failure).
+            static vstatus header_of(XBufferCore&, const RootTypeOps&, bool image_directory, XWireHeader&,
+                                     bool* listed = nullptr);
+            static vstatus header_in(XBufferCore&, const RootTypeOps&, bool image_directory, XWireHeader&,
+                                     bool* listed = nullptr);
+            static vstatus save_general_v(XBufferCore&, std::string&, XWireEmission, const RootTypeOps&);
+            static vstatus save_image_v(XBufferCore&, std::string&, XWireEmission, const RootTypeOps&);
+            static vstatus save_compact_v(XBufferCore&, std::string&, XCompactOptions, const RootTypeOps&);
+            static bool auto_compact(XBufferCore&, const RootTypeOps&, bool keyed) noexcept;
+            static bool auto_compact_in(XBufferCore&, const RootTypeOps&, bool keyed) noexcept;
+            static bool try_compact(XBufferCore&, std::string&, std::uint32_t slack_div, const CompactImageOps&);
+            template<class T> static bool keyed(const XBufferCore& source) noexcept { return source.template root_is<T>(); }
             using Identity = XBufferCore::OwnerRecordPtr;
             static Identity identity(XBufferCore& source) { return source.owner_identity(); }
             static XBufferCore& owner(const Identity& value) { return XBufferCore::require_record_owner(value); }
@@ -68,8 +119,6 @@ namespace xbuffer {
                 return XBufferCore::require_record_owner_v(value, out);
             }
             template<class T> static XWireHeader header(XBufferCore&);
-            // `listed`: see XBufferCore::replace_free_blocks_v (null: no room for
-            // the free directory is a failure).
             template<class T, bool ImageDirectory = true>
             static vstatus header_v(XBufferCore&, XWireHeader&, bool* listed = nullptr);
             // A compact wire writes its own free state, so with pin
@@ -79,20 +128,14 @@ namespace xbuffer {
             static constexpr bool compact_rebuilds_directory = !pin_quarantine;
             template<class T> static void save_into(XBufferCore&, std::string&, XSaveOptions);
             template<class T> static vstatus save_into_v(XBufferCore&, std::string&, XSaveOptions);
-            template<class T, bool Band> static bool save_small_into(XBufferCore&, std::string&, XWireEmission);
-            template<class T> static void save_into_general(XBufferCore&, std::string&, XSaveOptions);
-            template<class T> static vstatus save_into_general_v(XBufferCore&, std::string&, XSaveOptions);
-            template<class T> static bool save_watched_into(XBufferCore&, std::string&);
-            template<class T> static vstatus save_watched_into_v(XBufferCore&, std::string&, bool&);
-            template<class T> static bool save_root_spare_into(XBufferCore&, std::string&);
-            template<class T> static vstatus save_root_spare_into_v(XBufferCore&, std::string&, bool&);
-            template<class T> static bool auto_compact(XBufferCore&);
+            template<class T> static bool save_small_into(XBufferCore&, std::string&, XWireEmission);
             template<class T> static bool image_is_wire(XBufferCore&, XWireEmission) noexcept;
-            template<class T> static void rebuild_free_table(T&, XBufferCore&);
-            template<class T> static vstatus rebuild_free_table_v(T&, XBufferCore&, bool* listed = nullptr);
-            template<class T>
-            static vstatus complete_in_scope_v(XBufferCore&, XBufferCore::WholeImage&, bool* listed = nullptr);
+            static bool copy_image_into(XBufferCore&, std::string&, const char* image, std::size_t used);
+            static vstatus rebuild_free_table_v(XBufferCore&, const RootTypeOps&, bool* listed = nullptr);
+            static vstatus complete_in_scope_v(XBufferCore&, XBufferCore::WholeImage&, const RootTypeOps&,
+                                               bool* listed = nullptr);
             template<class T> static bool try_save_compact_into(XBufferCore&, std::string&, std::uint32_t);
+            template<class Write> static bool compact_into(XBufferCore&, std::string&, std::uint32_t, Write write);
             template<class T> static void save_compact_into(XBufferCore&, std::string&, XCompactOptions);
             template<class T> static vstatus save_compact_into_v(XBufferCore&, std::string&, XCompactOptions);
             template<class T, class... M> static void save_composed_into(XBufferCore&, std::string&, XCompactOptions,
@@ -1107,7 +1150,8 @@ namespace xbuffer {
                         direct = arena->free_bytes < detail::wire_auto_compact_min_free;
                         if (direct && used >= detail::wire_spare_scan_min) {
                             if constexpr (detail::compact_direct_supported<T>()) {
-                                if (detail::VerifiedPathsAccess::auto_compact<T>(*this)) [[unlikely]] direct = false;
+                                if (detail::VerifiedPathsAccess::auto_compact(*this, detail::root_type_ops<T>, true)) [[unlikely]]
+                                    direct = false;
                             }
                         }
                     } else if (options.emission == XWireEmission::free_runs) {
@@ -1198,7 +1242,7 @@ namespace xbuffer {
             XBUFFER_VREQUIRE(whole.status());
             bool listed = true;
             if (this->incomplete_in_scope()) [[unlikely]]
-                XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::complete_in_scope_v<T>(*this, whole, &listed));
+                XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::complete_in_scope_v(*this, whole, detail::root_type_ops<T>, &listed));
             auto* root_ptr = detail::find_root<T>(*this);
             if (!root_ptr) {
                 XBUFFER_THROW(XException(XErrc::no_root, "save_verified<T>(): no root object of requested type"));
@@ -1219,7 +1263,8 @@ namespace xbuffer {
                 if constexpr (detail::compact_direct_supported<T>())
                     if (detail::wire_prefers_compact(header.used_bytes, header.free_bytes) ||
                         ((spare_watched() || header.used_bytes >= detail::wire_spare_scan_min) &&
-                         detail::VerifiedPathsAccess::auto_compact<T>(*this)))
+                         detail::VerifiedPathsAccess::auto_compact(*this, detail::root_type_ops<T>,
+                                                                   this->template root_is<T>())))
                         return save_compact<T>();
                 options.emission = XWireEmission::free_runs;
             }
@@ -1416,10 +1461,18 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE detail::vstatus load_verified_general(std::span<const std::byte> data,
                                                                       std::optional<MaximumCapacity> cap,
                                                                       XMemoryResource* upstream) {
+            std::size_t used = 0;
+            XBUFFER_VTRY(load_image_general(data, cap, detail::wire_root_type_id<T>(), detail::wire_schema_hash<T>(), used));
+            return finish_verified_load<T>(used, upstream, "load_verified<T>()");
+        }
+        XBUFFER_DETAIL_NOINLINE detail::vstatus load_image_general(std::span<const std::byte> data,
+                                                                   const std::optional<MaximumCapacity>& cap,
+                                                                   std::uint64_t root_type_id, std::uint64_t schema_hash,
+                                                                   std::size_t& used_out) {
             constexpr const char* who = "load_verified<T>()";
             XWireHeader header{};
             detail::WireLayout layout;
-            XBUFFER_VTRY(admit_wire_header<T>(data, header, who, layout));
+            XBUFFER_VTRY(admit_wire_header_of(data, header, who, layout, root_type_id, schema_hash));
             const auto used = static_cast<std::size_t>(header.used_bytes);
             // M1: without an explicit limit a wire may claim at most the
             // default maximum; a sparse wire of a few hundred bytes could
@@ -1427,8 +1480,8 @@ namespace xbuffer {
             const auto capacity = cap ? *cap : MaximumCapacity{DEFAULT_MAXIMUM_CAPACITY};
             XBUFFER_VTRY(detail::require_wire_within_capacity(used, capacity.value, cap.has_value(),
                                                               "load_verified<T>()"));
-            XBUFFER_VTRY(init_wire_v(WirePayload{layout.stored, layout.extents, layout.extent_count}, used, capacity));
-            return finish_verified_load<T>(used, upstream, who);
+            used_out = used;
+            return init_wire_v(WirePayload{layout.stored, layout.extents, layout.extent_count}, used, capacity);
         }
 
         detail::WireValidationScratch& retained_reload_scratch() {
@@ -1660,23 +1713,32 @@ namespace xbuffer {
         /// exceptions std::string terminates). The thread's scratch is kept up
         /// to 256 KiB.
         template <typename T>
-        [[nodiscard]] XBUFFER_DETAIL_NOINLINE XStatus relayout() {
+        [[nodiscard]] XStatus relayout() {
+            using U = std::remove_cv_t<T>;
+            static_assert(detail::compact_direct_supported<U>(),
+                "relayout<T>(): every stored type must be at most 8-byte aligned");
+            return relayout_image(this->template root_is<U>(), detail::compact_image_ops<U>);
+        }
+
+    private:
+        // relayout<T>(), compiled once: `keyed` is root_is<T>(), `image` T's
+        // compact_image_ops.
+        XBUFFER_DETAIL_NOINLINE XStatus relayout_image(bool keyed, const detail::CompactImageOps& image) {
             if (this->tx_log()) [[unlikely]] {
                 this->record_error(XErrc::invalid_state);
                 return XError{XErrc::invalid_state, "relayout<T>(): a transaction is open (it rolls back)"};
             }
-            using U = std::remove_cv_t<T>;
             XBUFFER_DETAIL_CHANGE(*this, "relayout()");
             if (!this->ok()) [[unlikely]]
                 return XError{this->error(), "relayout<T>(): the buffer has a recorded failure (see clear_error())"};
             if (this->pinned())
                 return XError{XErrc::borrowed, "relayout<T>(): a pin scope (edit, read, build) is open"};
-            if (!this->template root_is<U>())
+            if (!keyed)
                 return XError{XErrc::no_root, "relayout<T>(): no verified root object of type T"};
             std::string own;
             std::string* scratch = detail::relayout_thread_scratch();
             if (!scratch) scratch = &own;
-            XStatus status = relayout_through<U>(*scratch);
+            XStatus status = relayout_through(*scratch, image);
             if (scratch->capacity() > detail::relayout_scratch_keep_max) std::string().swap(*scratch);
             return status;
         }
@@ -1705,21 +1767,20 @@ namespace xbuffer {
     private:
         // The relayout that makes a write's room: the content dense, the
         // block and bytes `request` asks for, and part of what is left shared
-        // among the containers (xbuffer_verified_paths.hpp).
+        // among the containers (xbuffer_verified_paths.hpp). Compiled once:
+        // `keyed` is root_is<T>(), `ops` T's growth_ops.
         template <typename T>
         friend XErrc detail::relayout_root(XBufferCore& core, const detail::GrowthRequest& request) noexcept;
-        template <typename T>
-        XErrc relayout_growing(const detail::GrowthRequest& request) noexcept;
+        XErrc relayout_growing(const detail::GrowthRequest& request, bool keyed, const detail::GrowthOps& ops) noexcept;
 
         // Past admission: the image with slack into `scratch`, the plain
         // one when that is not smaller than used_end, nothing when neither
         // is; then the image replaces the content in place.
-        template <typename T>
-        XStatus relayout_through(std::string& scratch) {
+        XStatus relayout_through(std::string& scratch, const detail::CompactImageOps& image) {
             const std::uint32_t used = this->arena_unchecked()->used_end;
             XBUFFER_TRY {
-                if (!write_relayout_image<T>(scratch, detail::relayout_slack_div) || scratch.size() >= used) {
-                    if (!write_relayout_image<T>(scratch, 0))
+                if (!write_relayout_image(scratch, detail::relayout_slack_div, image) || scratch.size() >= used) {
+                    if (!write_relayout_image(scratch, 0, image))
                         return XError{XErrc::capacity_exceeded, "relayout<T>(): the content exceeds its payload"};
                     if (scratch.size() >= used) {
                         this->set_relayout_mark(used);
@@ -1738,20 +1799,18 @@ namespace xbuffer {
         // save_compact's image into `out`, which keeps its storage for the
         // next relayout. False: past the format limit, or (slack_div != 0)
         // the image with slack would not shrink used_end.
-        template <typename T>
-        bool write_relayout_image(std::string& out, std::uint32_t slack_div) {
-            if (detail::VerifiedPathsAccess::try_save_compact_into<T>(*this, out, slack_div)) [[likely]] return true;
+        bool write_relayout_image(std::string& out, std::uint32_t slack_div, const detail::CompactImageOps& image) {
+            if (detail::VerifiedPathsAccess::try_compact(*this, out, slack_div, image)) [[likely]] return true;
             // The writer wants room for used_end bytes without slack (the plain
             // image is never larger) and for the measured image with it.
             const std::size_t used = this->arena_unchecked()->used_end;
             std::size_t bound = used;
             if (slack_div != 0) {
-                bound = detail::measure_compact(*detail::image_root<T>(*this),
-                                                (std::numeric_limits<std::uint32_t>::max)(), slack_div);
+                bound = image.measure(*this, slack_div);
                 if (bound == 0 || bound >= used) return false;
             }
             out.reserve(bound + bound / 8);
-            return detail::VerifiedPathsAccess::try_save_compact_into<T>(*this, out, slack_div);
+            return detail::VerifiedPathsAccess::try_compact(*this, out, slack_div, image);
         }
         // relayout_advised() on the first call for this content: the size of
         // the image a relayout would write becomes the mark.
@@ -1807,11 +1866,17 @@ namespace xbuffer {
                                                  const char* who, detail::WireLayout& layout) {
             static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
                 "load_verified<T>() requires an admitted fixed-schema wire type.");
+            return admit_wire_header_of(data, header, who, layout, detail::wire_root_type_id<T>(),
+                                        detail::wire_schema_hash<T>());
+        }
+        XBUFFER_DETAIL_NOINLINE static detail::vstatus admit_wire_header_of(
+                std::span<const std::byte> data, XWireHeader& header, const char* who, detail::WireLayout& layout,
+                std::uint64_t root_type_id, std::uint64_t schema_hash) {
             XBUFFER_VTRY(detail::read_wire_header(data.data(), data.size_bytes(), who, header));
-            if (header.root_type_id != detail::wire_root_type_id<T>()) {
+            if (header.root_type_id != root_type_id) {
                 XBUFFER_VFAIL(XException, XErrc::root_type_mismatch, std::string(who) + ": root type id mismatch");
             }
-            if (header.schema_hash != detail::wire_schema_hash<T>()) {
+            if (header.schema_hash != schema_hash) {
                 XBUFFER_VFAIL(XException, XErrc::schema_mismatch, std::string(who) + ": schema hash mismatch");
             }
             return detail::parse_wire_layout(header, reinterpret_cast<const char*>(data.data()), data.size_bytes(),
@@ -2134,7 +2199,7 @@ namespace xbuffer {
         // which the field-list backend has no field list for.
         template <class T>
         XErrc relayout_root(XBufferCore& core, const GrowthRequest& request) noexcept {
-            return static_cast<XUntypedBuffer&>(core).template relayout_growing<T>(request);
+            return static_cast<XUntypedBuffer&>(core).relayout_growing(request, core.template root_is<T>(), growth_ops<T>);
         }
         template <class T>
         constexpr RelayoutRoot relayout_of() noexcept {
