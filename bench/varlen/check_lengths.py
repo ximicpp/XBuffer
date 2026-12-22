@@ -96,12 +96,13 @@ def pilots(directory):
     saturation(directory, 'field_scan', FINALISTS, 1, 10)
 
 
-def operations(root):
+def operations(root, builds=('main', 'g15', 'g16'), *, common_only=False):
     """Recompute both baseline rows from the same 24 triples per case."""
-    builds = ('main', 'g15', 'g16')
     orders = list(permutations(builds))
     expected = {'ordinary': WORK, 'common': COMMON,
                 'integers': ('alternate', 'reserve_only', 'reuse2048', 'reuse512', 'reuse64')}
+    if common_only:
+        expected = {'common': COMMON}
     cases = {(mode, suite, 'default', name) for suite, names in expected.items()
              for mode, name in product(MODES, names)}
     data = {key: {} for key in cases}
