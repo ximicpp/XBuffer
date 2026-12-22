@@ -79,8 +79,21 @@ of this file and in the pull requests.
     elements' bytes and allocate nothing in the buffer. `std::sort` and `std::swap` hold an element
     outside the buffer and fail at run time when it owns a string or container. USER_GUIDE section 3,
     "Sorting and swapping elements".
+  - The containers take whole ranges and have more of the standard names: `= range`, `= {…}`,
+    `XVector::insert(pos, first, last)`, `append_range`, `erase(first, last)`, `at`; on `XSet` and `XMap`
+    also `insert({…})`, `count`, `lower_bound`, `erase(pos)`; `XMap::at`; `erase_if(container, pred)`.
+    `XOptional` gains `value()`, `= std::nullopt`, `==` with a value or `std::nullopt`, and `value_or` for
+    strings; `XString` converts to `std::string` and takes `+= char`. A buffer loads from any contiguous
+    range of single bytes, `std::vector<char>` and `std::vector<std::uint8_t>` included. USER_GUIDE
+    section 3, "Whole ranges, and the calls known from the standard containers". A call of a function
+    with overloads for both `std::string_view` and `const std::string&` becomes ambiguous for an
+    `XString`: pass `s.view()`.
+  - Fix: an `XMap` insertion with a key of a wider or differently signed number (`map[-1]` on
+    `XMap<std::uint32_t, V>`, `map[0.1]` on `XMap<float, V>`) could store the converted key out of order
+    or twice, and later lookups missed it. `find(0.1)` and the other lookups in containers with `float`
+    keys now find what `map[0.1]` and `set.insert(0.1)` stored.
   - No-exception builds: after the first failure of an `edit()` scope, assigning a string or container
-    from another one has no effect. It used to replace live contents with a source that the failure
+    from another one or from a range has no effect. It used to replace live contents with a source that the failure
     had left empty, for example in a hand-written swap. USER_GUIDE section 6.2.
   - Slot chunks come from ranges of addresses reserved in one piece (2 GiB on 64-bit hosts, 128 MiB on
     iOS, 64 MiB on 32-bit hosts) instead of one mapping each: the same memory, fewer mappings, a larger

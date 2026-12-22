@@ -20,6 +20,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <span>
 #include <string>
@@ -207,7 +208,11 @@ inline const Storage storages[] = {
     X(labels_try_emplace) X(labels_subscript) X(labels_insert_or_assign)                              \
     X(table_field_assign) X(table_erase) X(labels_erase) X(table_reserve)                            \
     X(rows_copy) X(rows_assign_n) X(rows_resize_value) X(items_copy) X(names_assign_sorted)           \
-    X(lines_assign_n) X(lines_assign) X(lines_resize_value) X(words_assign_sorted)
+    X(lines_assign_n) X(lines_assign) X(lines_resize_value) X(words_assign_sorted)           \
+    X(rows_insert_range) X(lines_insert_range) X(numbers_insert_range) X(rows_insert_own)             \
+    X(rows_erase_range) X(lines_erase_range) X(numbers_erase_range) X(items_erase_range)              \
+    X(rows_erase_if) X(items_erase_if) X(words_insert_range) X(names_insert_range)                    \
+    X(words_assign_any_order) X(names_assign_any_order) X(names_assign_own)
 enum class Op {
 #define X(name) name,
     XBUFFER_TEST_RECEIVED_OPS(X)
@@ -252,6 +257,8 @@ inline std::string key_text(std::uint32_t key) {
     return text;
 }
 
+// Which elements the operations that remove by a condition take.
+inline bool chosen(const Args& a, std::uint32_t id) { return (id + a.index) % 3u == 0; }
 // Ascending texts and keys for the operations that take a range.
 inline std::vector<std::string> texts(const Args& a) {
     std::vector<std::string> out;
@@ -263,6 +270,22 @@ inline std::vector<std::pair<std::uint32_t, std::string>> sorted_names(const Arg
     for (const auto& text : texts(a)) out.emplace_back(a.key + static_cast<std::uint32_t>(out.size()), text);
     return out;
 }
+
+// The same, out of order and with some of the keys twice.
+template <class T>
+std::vector<T> any_order(std::vector<T> sorted, const Args& a) {
+    std::vector<T> out;
+    for (std::size_t i = 0; i < sorted.size(); ++i) out.push_back(sorted[(i * 7u + a.index) % sorted.size()]);
+    if (!sorted.empty()) out.push_back(sorted.front());
+    return out;
+}
+// A run [first, last) of n elements.
+struct Run {
+    std::uint32_t first, last;
+    Run(const Args& a, std::size_t n)
+        : first(a.index % (static_cast<std::uint32_t>(n) + 1u)),
+          last(first + a.count % (static_cast<std::uint32_t>(n) - first + 1u)) {}
+};
 
 inline void apply(Op op, const Args& a, Model& m) {
     const auto at = [&](std::size_t n) { return n ? a.index % static_cast<std::uint32_t>(n) : 0u; };
@@ -371,6 +394,69 @@ inline void apply(Op op, const Args& a, Model& m) {
         }
         case Op::rows_resize_value: m.rows.resize(m.rows.size() + a.count, a.item_model()); break;
         case Op::items_copy: m.items = a.donor_model->items; break;
+        case Op::rows_insert_range:
+            m.rows.insert(m.rows.begin() + place(m.rows.size()), a.donor_model->rows.begin(),
+                          a.donor_model->rows.begin() + a.count % (a.donor_model->rows.size() + 1u));
+            break;
+        case Op::lines_insert_range: {
+            const auto some = texts(a);
+            m.lines.insert(m.lines.begin() + place(m.lines.size()), some.begin(), some.end());
+            break;
+        }
+        case Op::numbers_insert_range: {
+            const std::vector<std::uint64_t> some(a.count, a.key);
+            m.numbers.insert(m.numbers.begin() + place(m.numbers.size()), some.begin(), some.end());
+            break;
+        }
+        case Op::rows_insert_own: {
+            const Run run(a, m.rows.size());
+            const std::vector<ItemModel> some(m.rows.begin() + run.first, m.rows.begin() + run.last);
+            m.rows.insert(m.rows.begin() + run.first, some.begin(), some.end());
+            break;
+        }
+        case Op::rows_erase_range: {
+            const Run run(a, m.rows.size());
+            m.rows.erase(m.rows.begin() + run.first, m.rows.begin() + run.last);
+            break;
+        }
+        case Op::lines_erase_range: {
+            const Run run(a, m.lines.size());
+            m.lines.erase(m.lines.begin() + run.first, m.lines.begin() + run.last);
+            break;
+        }
+        case Op::numbers_erase_range: {
+            const Run run(a, m.numbers.size());
+            m.numbers.erase(m.numbers.begin() + run.first, m.numbers.begin() + run.last);
+            break;
+        }
+        case Op::items_erase_range: {
+            const Run run(a, m.items.size());
+            m.items.erase(std::next(m.items.begin(), run.first), std::next(m.items.begin(), run.last));
+            break;
+        }
+        case Op::rows_erase_if: std::erase_if(m.rows, [&](const ItemModel& x) { return chosen(a, x.id); }); break;
+        case Op::items_erase_if: std::erase_if(m.items, [&](const auto& x) { return chosen(a, x.first); }); break;
+        case Op::words_insert_range: {
+            const auto some = any_order(texts(a), a);
+            m.words.insert(some.begin(), some.end());
+            break;
+        }
+        case Op::names_insert_range: {
+            const auto some = any_order(sorted_names(a), a);
+            m.names.insert(some.begin(), some.end());
+            break;
+        }
+        case Op::words_assign_any_order: {
+            const auto some = texts(a);
+            m.words = {some.begin(), some.end()};
+            break;
+        }
+        case Op::names_assign_any_order: {
+            const auto some = sorted_names(a);
+            m.names = {some.begin(), some.end()};
+            break;
+        }
+        case Op::names_assign_own: std::erase_if(m.names, [&](const auto& x) { return chosen(a, x.first); }); break;
         case Op::count: break;
     }
 }
@@ -527,7 +613,7 @@ inline void apply(Op op, const Args& a, xo::XRef<Root> r) {
         case Op::lines_assign:
         case Op::lines_resize_value:
         case Op::words_assign_sorted:
-        case Op::count: break;   // edit_only
+        default: break;   // edit_only
     }
 }
 
@@ -661,6 +747,62 @@ inline void apply(Op op, const Args& a, Root& r) {
         case Op::words_assign_sorted: r.words.assign_sorted(texts(a)); break;
         case Op::rows_resize_value: r.rows.resize(r.rows.size() + std::size_t(a.count), a.item()); break;
         case Op::items_copy: r.items = a.donor->items; break;
+        case Op::rows_insert_range:
+            (void)r.rows.insert(r.rows.begin() + place(r.rows.size()), a.donor->rows.begin(),
+                                a.donor->rows.begin() + a.count % (a.donor->rows.size() + 1u));
+            break;
+        case Op::lines_insert_range: {
+            const auto some = texts(a);
+            (void)r.lines.insert(r.lines.begin() + place(r.lines.size()), some.begin(), some.end());
+            break;
+        }
+        case Op::numbers_insert_range: {
+            const std::vector<std::uint64_t> some(a.count, a.key);
+            (void)r.numbers.insert(r.numbers.begin() + place(r.numbers.size()), some.begin(), some.end());
+            break;
+        }
+        case Op::rows_insert_own: {
+            const Run run(a, r.rows.size());
+            (void)r.rows.insert(r.rows.begin() + run.first, r.rows.begin() + run.first, r.rows.begin() + run.last);
+            break;
+        }
+        case Op::rows_erase_range: {
+            const Run run(a, r.rows.size());
+            (void)r.rows.erase(r.rows.begin() + run.first, r.rows.begin() + run.last);
+            break;
+        }
+        case Op::lines_erase_range: {
+            const Run run(a, r.lines.size());
+            (void)r.lines.erase(r.lines.begin() + run.first, r.lines.begin() + run.last);
+            break;
+        }
+        case Op::numbers_erase_range: {
+            const Run run(a, r.numbers.size());
+            (void)r.numbers.erase(r.numbers.begin() + run.first, r.numbers.begin() + run.last);
+            break;
+        }
+        case Op::items_erase_range: {
+            const Run run(a, r.items.size());
+            (void)r.items.erase(r.items.begin() + run.first, r.items.begin() + run.last);
+            break;
+        }
+        case Op::rows_erase_if: (void)erase_if(r.rows, [&](const Item& x) { return chosen(a, x.id); }); break;
+        case Op::items_erase_if: (void)erase_if(r.items, [&](const auto& x) { return chosen(a, x.first); }); break;
+        case Op::words_insert_range: {
+            const auto some = any_order(texts(a), a);
+            r.words.insert(some.begin(), some.end());
+            break;
+        }
+        case Op::names_insert_range: {
+            const auto some = any_order(sorted_names(a), a);
+            r.names.insert(some.begin(), some.end());
+            break;
+        }
+        case Op::words_assign_any_order: r.words = any_order(texts(a), a); break;
+        case Op::names_assign_any_order: r.names = any_order(sorted_names(a), a); break;
+        case Op::names_assign_own:
+            r.names = r.names | std::views::filter([&](const auto& x) { return !chosen(a, x.first); });
+            break;
         case Op::count: break;
     }
 }
