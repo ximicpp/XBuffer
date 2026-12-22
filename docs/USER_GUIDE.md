@@ -353,17 +353,16 @@ capacity and timing comparisons in `bench/varlen/FIT.md` of the repository.
 
 ### Storage limits and references
 
-- The default growth policy is `XGrowPolicy::InPlace`. An operation through a proxy (`root()`), and
-  the entry of `edit(f, expected_growth)`, make the room they need: the payload grows inside its
-  storage, and a buffer on a movable slot (the default for `create(n)`, section 3.4) moves to a
-  larger slot, past `SLOT_MAX` to VM storage. Only `maximum_capacity` stops them
-  (`capacity_exceeded`, recorded in `ok()` / `error()`). Operations on plain references (inside
-  `edit()`, or from `plain_root()`) grow the payload too, but never move it: on storage that reaches
-  the maximum (VM storage, a pinned slot) up to the maximum, on a movable slot up to the slot's end.
-  Past that end the operation has no effect: inside a scope the buffer records `out_of_storage`,
-  through `plain_root()` it throws `XBadAlloc`. `maximum_capacity` is always a hard limit.
-  `XGrowPolicy::Explicit` keeps the payload from growing under plain references at all (they fail as
-  above when the current size is used up); it is for programs that must see every growth.
+- The default growth policy is `XGrowPolicy::InPlace`. Operations through a proxy (`root()`) and
+  operations on plain references inside `edit()` make the room they need, and only
+  `maximum_capacity` stops them (`capacity_exceeded`, recorded in `ok()` / `error()`). The payload
+  grows inside its storage; a buffer on a movable slot (the default for `create(n)`, section 3.4)
+  gets larger storage, during a proxy operation or when the `edit()` scope ends, never while the
+  scope runs. Operations on `plain_root()` outside a scope never move the payload: on a movable
+  slot they grow it up to the slot's end and then throw `XBadAlloc`. `maximum_capacity` is always a
+  hard limit. `XGrowPolicy::Explicit` keeps the payload from growing under plain references at all
+  (inside a scope the buffer records `out_of_storage` when the current size is used up); it is for
+  programs that must see every growth.
 - One payload is at most 2 GiB - 8 bytes (offsets inside a payload are 32-bit). If
   `maximum_capacity` exceeds it, creating the buffer fails immediately with `XBadAlloc`, error
   code `capacity_exceeded`, and a message stating the limit. Split larger data across several
@@ -376,10 +375,10 @@ capacity and timing comparisons in `bench/varlen/FIT.md` of the repository.
   or `std::string` to insert functions; do not build arena-bound `XString` temporaries on the stack.
 - Growth, insertion and erasure move elements under the same rules as `std::vector`; `XSet` and
   `XMap` are sorted flat arrays with the same rules as `std::flat_set` and `std::flat_map`,
-  **not like `std::set` and `std::map`**. Per-operation rules are in section 3.2. Automatic growth
-  and container operations on plain references (`plain_root()`, inside `edit()`) do not move the
-  arena. On a movable slot, a container operation through a proxy that needs more room than the
-  slot has, the entry of `edit()` and `grow()` may move it (section 3.4).
+  **not like `std::set` and `std::map`**. Per-operation rules are in section 3.2. Container
+  operations on plain references (`plain_root()`, inside `edit()`) do not move the arena. On a
+  movable slot, a container operation through a proxy that needs more room than the slot has, the
+  end of an `edit()` that grew past the slot, and `grow()` may move it (section 3.4).
 - Declare record types used as `XVector` elements ordinary (section 3.1); otherwise middle
   insert/erase and growth move elements one by one.
 - What you can and cannot change (schema, writers, ownership) is in section 3.3.
@@ -482,7 +481,7 @@ the buffer as the destination, a key delta) they are stale: take `root()` again 
 | Operation | Root and region address | References, spans, iterators into the payload | Epoch |
 | --- | --- | --- | --- |
 | Automatic growth triggered by container operations; explicit `grow()` within current storage | Unchanged (extends within the reservation or slot) | Invalidated only per the table above | Unchanged |
-| On a movable slot (section 3.4): a proxy operation or an `edit()` entry that needs more room than the slot has; explicit `grow()` past the slot | Changes: moves to new storage | All invalidated; proxies re-resolve | +1 |
+| On a movable slot (section 3.4): a proxy operation that needs more room than the slot has; the end of an `edit()` that grew past the slot; `edit(f, expected_growth)` for more than the slot has; explicit `grow()` past the slot | Changes: moves to new storage | All invalidated; proxies re-resolve | +1 |
 | `save_verified`, `save_verified_into`, `save_compact` | Unchanged (only shrinks the logical length) | Valid | Unchanged |
 | `XReceiver::reload`, `reset()` | Unchanged (mapping reused); a movable slot that cannot hold the new content switches storage (section 3.4) | All invalidated; proxies are stale (take `root()` again) | +1 |
 | `relayout()` (section 4.4) | Unchanged (rewritten in place) | All invalidated; proxies (`XRef`, nested ones too) stay valid and re-resolve | +1 (unchanged when nothing is shed or the call is refused) |
@@ -532,7 +531,7 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
 | VM (`XStorageKind::Vm`) | With an `XBufferPool`; `with_storage(XStorage::Pinned)`; Automatic with a limit above `SLOT_MAX`; initial size above `SLOT_MAX` | Fixed for the whole lifetime |
 | Pinned slot (`PinnedSlot`) | Limit not above `SLOT_MAX` (any growth policy) | Fixed for the whole lifetime |
 | Movable slot (`MovableSlot`) | Everything else: the default growth, a larger limit, an initial size that fits a slot | Changes at the points below |
-| Fitted (`fitted(maximum)`, experimental) | A movable slot that fits the content, whatever the limit; above `SLOT_MAX` a VM reservation of the limit | Changes at the points below, never at `edit()`'s entry |
+| Fitted (`fitted(maximum)`, experimental) | A movable slot that fits the content, whatever the limit; above `SLOT_MAX` a VM reservation of the limit | Changes at the points below |
 
 - `SLOT_MAX` defaults to 256 KiB − 64 B and can be changed at compile time with
   `XBUFFER_SLOT_MAX_BYTES` (a power of two; 0 disables slots). Slots come from a slab inside the
@@ -544,9 +543,10 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
   - a container operation through a proxy (`root()`, field accessors) that needs more room than the
     slot has. A default `create(4096)` buffer that receives 20,000 `int64` `push_back` calls through
     a proxy moves 6 times and ends in VM storage;
-  - the entry of `edit(f, expected_growth)` when `expected_growth` bytes do not fit, and the entry of
-    `edit(f)` when more than half of the slot is used (the scope cannot move, so it makes room
-    first);
+  - the end of an `edit()` whose content outgrew the slot. While the scope runs nothing moves: later
+    blocks go into a second range of addresses after the slot, and the end of the scope copies the
+    content once into storage that holds it (the smallest slot that does, or VM above `SLOT_MAX`);
+  - the entry of `edit(f, expected_growth)` when `expected_growth` bytes do not fit;
   - `grow()` past the current slot;
   - a send (`save_verified`, `save_delta`, their `_into` and `try_` forms) after a free that could not
     be recorded: a small block freed when the free directory had no room. The send recomputes the
@@ -557,7 +557,8 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
   because automatic growth happens inside container operations, where moving is impossible.
 - After a move, previously obtained plain references, element pointers and borrowed spans are all
   invalid. Proxies (`root()`) re-resolve; or take `plain_root()` again. A plain reference kept
-  across a proxy operation or an `edit()` call on a movable slot can therefore dangle. When
+  across a proxy operation or past the end of an `edit()` on a movable slot can therefore dangle:
+  take plain references inside `edit()` or `read()` and drop them with the scope. When
   `address_stable()` is true the buffer never moves; write `with_storage(XStorage::Pinned)` when you
   need an address that never changes.
 - The content can move inside a buffer that stays. A proxy operation that would pass the maximum
@@ -566,8 +567,25 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
   `with_storage(XStorage::Pinned)` is never rearranged this way (nor is its `clone()`): plain
   references into it stay valid across proxy operations on other fields, and an operation without
   room records `capacity_exceeded`. Call `relayout()` yourself, take the references again and retry.
-- Automatic growth, container operations on plain references (`plain_root()`, inside `edit()`),
-  `read()`, `save*`, `shrink_to_fit` and `reset()` never move.
+- Container operations on plain references (`plain_root()`, inside `edit()`), `read()`,
+  `shrink_to_fit` and `reset()` never move.
+- One `edit()` scope takes a buffer on a movable slot to about 1 GiB (32 MiB on iOS, 16 MiB on
+  32-bit hosts), however large its limit is: the content and the addresses it grows into have to lie
+  within the 2 GiB that a 32-bit offset reaches. Buffers whose scopes are open at the same moment
+  share those addresses: 26 of them can grow to 64 MiB at once (measured on Linux x86-64), many more
+  while they stay under 4 MiB. Past that the operation has no effect and the buffer records
+  `borrowed`. When many threads fill large buffers at once, or one buffer grows further, tell the
+  scope how much is coming: `edit(f, expected_growth)` moves the buffer into its own reservation
+  first and needs none of the shared addresses. Several scopes or proxies do as well, and a buffer
+  on VM storage reaches its whole limit inside a scope. A root type that contains itself (a tree of
+  nodes, for local use only) stops at the end of its slot, also with `borrowed`.
+- Inside a scope, use `bytes()` for the image, not the address of the root with `get_size()`:
+  a buffer that grew past its slot is in more than one piece until the scope ends, and `bytes()`,
+  the `save*` calls and `clone()` read it as one (they copy it first). What `bytes()` returned
+  there stays valid until the next call that reads the image, or the end of the scope.
+- Replacing the content inside a scope (a reload, a key delta, `clone_into` with this buffer as the
+  destination) works as long as the storage the scope started with holds the new content; otherwise
+  the call is refused with `borrowed` and nothing changes.
 - Do not call `grow()` from a host callback of the same buffer (`new_handler`, the predicate of
   `stable_erase_if`).
 - Released slots stay in the process for the next buffer to reuse (zeroed before being exposed
@@ -597,13 +615,10 @@ parameters (the low-level `storage_kind()`, section 11, reports it):
 **Fitted storage (experimental, feature/txn-update branch).** `create(256, fitted(maximum))`
 keeps an object in the slot its content needs, whatever the limit (a default buffer with a limit of
 at most `SLOT_MAX` takes a pinned slot of the whole limit; above `SLOT_MAX` fitted storage is a
-reservation of the limit, one mapping each). `edit()`'s entry never moves it (a default buffer more
-than half full moves to a slot twice the size on every `edit()`), and inside the scope it grows in
-place up to the slot's edge; past the edge the operation fails, so give growing changes to proxies
-or a transaction. Proxies, `grow()` and loads move it to the slot that fits, and a relayout that
-leaves it under a quarter full moves it to a smaller one. A pool or `XStorage::Pinned` is refused;
-`set_growth_policy(XGrowPolicy::Fitted)` switches an existing buffer. Use it for many small objects
-changed by scalar `edit()`s and the occasional growing change: they keep the smallest footprint.
+reservation of the limit, one mapping each). Otherwise it grows and moves as the default does, and a
+relayout that leaves it under a quarter full moves it to a smaller slot. A pool or
+`XStorage::Pinned` is refused; `set_growth_policy(XGrowPolicy::Fitted)` switches an existing
+buffer.
 
 **Changing the limit (experimental).** `set_maximum_capacity(bytes)` makes `bytes` the buffer's
 limit. Storage that cannot reach the new limit by itself (a pinned slot, a VM reservation without
@@ -619,8 +634,8 @@ A buffer created with `relocating()` starts in a reservation sized from its firs
 the initial size (or the loaded payload) rounded up to a power of two, from 64 KiB to 1 MiB
 (`relocating_first_reserve`; `with_reserve(bytes)` chooses it). It moves to a larger reservation
 when that is used up, so plain references can dangle. A default buffer on a movable slot moves in
-the same way through its proxies and at `edit()` entries (section 3.4). There are two safe ways to
-access either:
+the same way through its proxies and at the end of an `edit()` that outgrew it (section 3.4). There
+are two safe ways to access either:
 
 ```cpp
 struct Unit { std::uint32_t id; std::int32_t hp; XString name; XVector<std::int32_t> items; };
@@ -666,12 +681,12 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
   operations fail immediately and the buffer refuses to send until `clear_error()`. To make several
   operations take effect together or not at all, run them in `transact()` (section 3.7, experimental).
 - **Pinned scope** `edit(f)` / `read(f)`: f gets plain references and runs as fast as a plain
-  struct. The buffer grows inside the scope up to the end of its storage and does not move
-  (operations that would need to move fail and record `borrowed` or `out_of_storage`).
-  `edit(f, expected_growth)` makes room for that many bytes before the scope opens: pass the most the
-  batch can add when the buffer is on a movable slot (section 3.4). Making that room may
-  move the buffer, and so may `edit(f)` when more than half of a movable reservation is used:
-  take plain references inside the scope, not before it. Containers keep their own invalidation rules (table above, same as
+  struct. The buffer grows inside the scope and does not move while it runs; its end may move it
+  (section 3.4). So take plain references inside the scope, not before it, and do not keep them past
+  it. `edit(f, expected_growth)` makes room for that many bytes before the scope opens: a hint that
+  saves the copy at the end when a batch will outgrow a movable slot. A `relocating()` buffer in a
+  reservation does not grow past it inside a scope (`borrowed`); `edit(f)` moves it first when more
+  than half is used. Containers keep their own invalidation rules (table above, same as
   `std::vector`): after growth or erasure, earlier references must not be used, and reclaimed blocks
   may be reused by another container right away. When compiled with `XBUFFER_PIN_QUARANTINE=1`
   (the default with `XBUFFER_HARDENED=1`), reclaimed blocks are reused only after the scope ends, so
@@ -683,7 +698,7 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
 - `plain_root()` is an unprotected plain reference that dangles when the buffer moves. Use it only
   on storage that never moves (pinned slot, VM, Pinned), or not at all. The default `create(n)`
   buffer is on a movable slot: a `plain_root()` reference taken before a proxy operation or an
-  `edit()` call on it can dangle afterwards.
+  `edit()` scope on it can dangle afterwards.
 
 ### 3.6 Threads: one thread per buffer
 
@@ -1151,8 +1166,7 @@ required.
   wires one by one).
 - Mutations inside `buf.edit(...)` and `buf.root()` proxies run under `SoftFailScope`: arena
   allocation failures leave the failing operation without effect and record the code in `buf.error()`
-  (`buf.ok() == false`) instead of aborting. Pass `expected_growth` to `edit()` before multi-step
-  mutations.
+  (`buf.ok() == false`) instead of aborting.
 - Other failures (bare `plain_root()` writes that run out of space, `plain_root()` with no root,
   calling throwing `save_*` entries on invalid state, ...) have no caller to return to; they call
   the fatal handler and then `abort()`. That includes `save_verified_into`, `save_compact_into` and
@@ -1255,8 +1269,8 @@ version of the headers a translation unit sees, for code that has to work with m
 
 The unit that moves is the whole region (container heads cannot be copied on their own). A buffer moves
 at receive, reload, `clone_into` and `relayout()`, and a buffer on a movable slot also moves when it
-needs more room than the slot has: a container operation through a proxy, an `edit()` entry,
-`grow()`, or a send that makes room for the free directory (section 3.4). Proxies follow it; plain references do not.
+needs more room than the slot has: a container operation through a proxy, the end of an `edit()` that
+grew past the slot, `grow()`, or a send that makes room for the free directory (section 3.4). Proxies follow it; plain references do not.
 
 Receive checks have three tiers, chosen by the link a `XReceiver` serves (`xbuffer_receiver.hpp`):
 

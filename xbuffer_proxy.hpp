@@ -516,7 +516,7 @@ namespace proxy_detail {
         if (!src || count == 0 || !core) return src;
         const auto lo = reinterpret_cast<std::uintptr_t>(a.ctl->base);
         const auto at = reinterpret_cast<std::uintptr_t>(src);
-        if (at < lo || at - lo >= core->get_buffer().size()) return src;
+        if (at < lo || at - lo >= core->raw_size()) return src;
         XBUFFER_TRY {
             keep.assign(src, src + count);
         } XBUFFER_CATCH(...) {
@@ -1303,7 +1303,7 @@ private:
         if (!core || value.empty()) return s;
         const auto base = reinterpret_cast<std::uintptr_t>(a.ctl->base);
         const auto at = reinterpret_cast<std::uintptr_t>(value.data());
-        if (at >= base && at - base < core->get_buffer().size()) {
+        if (at >= base && at - base < core->raw_size()) {
             s.inside = true;
             s.offset = at - base;
         }

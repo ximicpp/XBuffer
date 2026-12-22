@@ -1204,7 +1204,7 @@ namespace xbuffer {
             // used_end <= size is an allocator/load invariant: this only turns
             // a corrupted extent into an error instead of an out-of-bounds
             // validation context.
-            if (used > xbuf.get_size())
+            if (used > xbuf.raw_size())
                 return wire_reject("wire validation: payload extent out of bounds");
             const char* validated_end = static_cast<const char*>(xbuf.get_address()) + used;
             // Default-initialized, then assigned: prepare() writes the

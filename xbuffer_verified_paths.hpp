@@ -69,7 +69,7 @@ namespace detail {
         if (!arena || arena->magic != XBufferCore::image_magic)
             XBUFFER_VFAIL(XException, XErrc::invalid_payload_header, "verified paths: payload header mismatch");
         if (arena->used_end < XBufferCore::min_payload_size() ||
-            arena->used_end > source.get_size() || arena->used_end > XBufferCore::MAX_PAYLOAD)
+            arena->used_end > source.raw_size() || arena->used_end > XBufferCore::MAX_PAYLOAD)
             XBUFFER_VFAIL(XException, XErrc::invalid_payload_header, "verified paths: payload used_end out of range");
         if (!root) {
             root = find_root<T>(source);
@@ -97,8 +97,8 @@ namespace detail {
         if (out.capacity() == (std::numeric_limits<std::size_t>::max)())
             XBUFFER_VFAIL_STD(std::length_error, XErrc::length_error,
                               "save_verified_into: output capacity overflows alias range");
-        if (verified_paths_intersect(&out, sizeof(out), candidate.get_address(), candidate.get_size()) ||
-            verified_paths_intersect(out.data(), out.capacity() + 1, candidate.get_address(), candidate.get_size()))
+        if (verified_paths_intersect(&out, sizeof(out), candidate.get_address(), candidate.raw_size()) ||
+            verified_paths_intersect(out.data(), out.capacity() + 1, candidate.get_address(), candidate.raw_size()))
             XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_verified_into: output aliases source storage");
         return vok();
     }
@@ -120,6 +120,7 @@ namespace detail {
     template<class T>
     vstatus VerifiedPathsAccess::save_into_v(XBufferCore& source, std::string& out, XSaveOptions options) {
         if (!source.send_flags_clear()) [[unlikely]] {
+            if (source.split()) return save_into_general_v<T>(source, out, options);
             if (source.spare_watched() && options.emission == XWireEmission::automatic) {
                 bool handled = false;
                 XBUFFER_VTRY(save_watched_into_v<T>(source, out, handled));
@@ -175,6 +176,7 @@ namespace detail {
         if constexpr (Band) {
             if (!source.free_table_complete()) return false;
         } else if (!source.send_flags_clear()) [[unlikely]] {
+            if (source.split()) return false;
             if (source.spare_watched() && emission == XWireEmission::automatic)
                 return save_watched_into<T>(source, out);
             if (!source.free_table_complete()) return false;
@@ -214,14 +216,14 @@ namespace detail {
         // (save_into_general keeps both checks).
         if constexpr (detail::save_self_check) {
 #if XBUFFER_NO_EXCEPTIONS
-            if (arena->magic != XBufferCore::image_magic || used < XBufferCore::root_at || used > source.get_size())
+            if (arena->magic != XBufferCore::image_magic || used < XBufferCore::root_at || used > source.raw_size())
                 return false;
             if (out.capacity() == (std::numeric_limits<std::size_t>::max)() ||
-                verified_paths_intersect(&out, sizeof(out), source.get_address(), source.get_size()) ||
-                verified_paths_intersect(out.data(), out.capacity() + 1, source.get_address(), source.get_size()))
+                verified_paths_intersect(&out, sizeof(out), source.get_address(), source.raw_size()) ||
+                verified_paths_intersect(out.data(), out.capacity() + 1, source.get_address(), source.raw_size()))
                 return false;
 #else
-            if (arena->magic != XBufferCore::image_magic || used < XBufferCore::root_at || used > source.get_size())
+            if (arena->magic != XBufferCore::image_magic || used < XBufferCore::root_at || used > source.raw_size())
                 XBUFFER_THROW(XException(XErrc::invalid_payload_header, "verified paths: payload header mismatch"));
             save_check_alias(out, source);
 #endif
@@ -294,6 +296,8 @@ namespace detail {
         // and no owner to resolve: refused as save_verified refuses it.
         if (!source.arena()) [[unlikely]]
             XBUFFER_VFAIL(XException, XErrc::no_root, "save_verified_into<T>(): no root object of requested type");
+        const XBufferCore::WholeImage whole(source);
+        XBUFFER_VTRY(whole.status());
         // 512 or more free bytes that still go as the image (below the
         // compact share, below one run): the small path's copy.
         if ((options.emission == XWireEmission::automatic || options.emission == XWireEmission::free_runs) &&
@@ -962,7 +966,7 @@ XErrc XBuffer<T>::rewrite_string(const XString& field, size_type prefix, std::st
     header.free_dir = header.free_bytes = header.extent_count = 0;
     std::memcpy(image.get(), &header, offset);
     if (this->tx_log() && !this->tx_image()) return XErrc::host_allocation_failed;
-    if (size > this->get_size()) {
+    if (size > this->raw_size()) {
         const auto room = this->make_room(size - this->arena()->used_end);
         if (room != XErrc::ok) return room;
     }
@@ -1339,8 +1343,8 @@ namespace detail {
         if (out.capacity() == (std::numeric_limits<std::size_t>::max)())
             XBUFFER_VFAIL_STD(std::length_error, XErrc::length_error,
                               "save_compact_into: output capacity overflows alias range");
-        if (verified_paths_intersect(&out, sizeof(out), candidate.get_address(), candidate.get_size()) ||
-            verified_paths_intersect(out.data(), out.capacity() + 1, candidate.get_address(), candidate.get_size()))
+        if (verified_paths_intersect(&out, sizeof(out), candidate.get_address(), candidate.raw_size()) ||
+            verified_paths_intersect(out.data(), out.capacity() + 1, candidate.get_address(), candidate.raw_size()))
             XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_compact_into: output aliases source storage");
         return vok();
     }
@@ -1363,15 +1367,15 @@ namespace detail {
         if constexpr (detail::save_self_check) {
 #if XBUFFER_NO_EXCEPTIONS
             if (arena->magic != XBufferCore::image_magic || arena->used_end < XBufferCore::root_at ||
-                arena->used_end > source.get_size())
+                arena->used_end > source.raw_size())
                 return false;
             if (out.capacity() == (std::numeric_limits<std::size_t>::max)() ||
-                verified_paths_intersect(&out, sizeof(out), source.get_address(), source.get_size()) ||
-                verified_paths_intersect(out.data(), out.capacity() + 1, source.get_address(), source.get_size()))
+                verified_paths_intersect(&out, sizeof(out), source.get_address(), source.raw_size()) ||
+                verified_paths_intersect(out.data(), out.capacity() + 1, source.get_address(), source.raw_size()))
                 return false;
 #else
             if (arena->magic != XBufferCore::image_magic || arena->used_end < XBufferCore::root_at ||
-                arena->used_end > source.get_size())
+                arena->used_end > source.raw_size())
                 XBUFFER_THROW(XException(XErrc::invalid_payload_header, "verified paths: payload header mismatch"));
             compact_check_alias(out, source);
 #endif
@@ -1403,6 +1407,9 @@ namespace detail {
                                                                              XCompactOptions options) {
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
+        // (A split buffer's used end is no bound of its wire.)
+        const XBufferCore::WholeImage whole(source);
+        XBUFFER_VTRY(whole.status());
         const auto token = identity(source);
         XBufferCore* current = nullptr;
         XBUFFER_VTRY(owner_v(token, current));
@@ -1498,8 +1505,8 @@ namespace detail {
             if (out.capacity() == (std::numeric_limits<std::size_t>::max)())
                 XBUFFER_VFAIL_STD(std::length_error, XErrc::length_error,
                                   "save_compact_into: output capacity overflows alias range");
-            if (verified_paths_intersect(&out, sizeof(out), candidate.get_address(), candidate.get_size()) ||
-                verified_paths_intersect(out.data(), out.capacity() + 1, candidate.get_address(), candidate.get_size())) {
+            if (verified_paths_intersect(&out, sizeof(out), candidate.get_address(), candidate.raw_size()) ||
+                verified_paths_intersect(out.data(), out.capacity() + 1, candidate.get_address(), candidate.raw_size())) {
                 out_aliases = true;
                 XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_compact_into: output aliases source storage");
             }
@@ -1512,7 +1519,7 @@ namespace detail {
             if (!arena || arena->magic != XBufferCore::image_magic)
                 XBUFFER_VFAIL(XException, XErrc::invalid_payload_header, "verified paths: payload header mismatch");
             if (arena->used_end < XBufferCore::min_payload_size() ||
-                arena->used_end > source.get_size() || arena->used_end > XBufferCore::MAX_PAYLOAD)
+                arena->used_end > source.raw_size() || arena->used_end > XBufferCore::MAX_PAYLOAD)
                 XBUFFER_VFAIL(XException, XErrc::invalid_payload_header, "verified paths: payload used_end out of range");
             const T* root = find_root<T>(source);
             {
@@ -1697,7 +1704,7 @@ namespace detail {
         const auto* arena = source.arena();
         if (!arena || arena->magic != XBufferCore::image_magic)
             XBUFFER_VFAIL(XException, XErrc::invalid_payload_header, "verified paths: payload header mismatch");
-        if (arena->used_end < compact_root_end<T>() || arena->used_end > source.get_size() ||
+        if (arena->used_end < compact_root_end<T>() || arena->used_end > source.raw_size() ||
             arena->used_end > XBufferCore::MAX_PAYLOAD)
             XBUFFER_VFAIL(XException, XErrc::invalid_payload_header, "verified paths: payload used_end out of range");
         return vok();
@@ -1726,7 +1733,7 @@ namespace detail {
         const auto meets = [&](const void* p, std::size_t n) {
             return verified_paths_intersect(&out, sizeof(out), p, n) || verified_paths_intersect(chars, room, p, n);
         };
-        if (meets(&source, object_bytes) || meets(source.get_address(), source.get_size()))
+        if (meets(&source, object_bytes) || meets(source.get_address(), source.raw_size()))
             XBUFFER_VFAIL(XException, XErrc::invalid_state,
                           At ? "save_compact_at: output aliases source storage"
                              : "save_compact_into: output aliases source storage");
@@ -1754,7 +1761,7 @@ namespace detail {
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
         static_assert(sizeof(XWireHeader) == XWIRE_PAYLOAD_BEGIN);
-        if (verified_paths_intersect(out.data(), out.size(), source.get_address(), source.get_size()) ||
+        if (verified_paths_intersect(out.data(), out.size(), source.get_address(), source.raw_size()) ||
             verified_paths_intersect(out.data(), out.size(), &source, object_bytes))
             XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_compact_into: output aliases source storage");
         XBUFFER_VTRY(compact_image_v<T>(source));

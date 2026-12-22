@@ -203,14 +203,14 @@ player.root().gold() += 250;                           // scattered fields: the 
 player.edit([](PlayerState& p) {                       // a batch of allocating changes: one pinned scope
     for (std::uint32_t item = 20; item < 40; ++item) p.items.push_back(item);
     p.quests[100u] = 4;
-}, 1024);                                              // expected_growth: reserves space so it cannot fail midway
+});                                                    // it grows as needed, up to maximum_capacity
 player.save_verified_into(out);
 ```
 
 - `server_peer` is only for servers you control, never for client data.
 - Buffers that grow in place use `XGrowPolicy::Automatic` and an explicit `maximum_capacity`.
-- When making allocating bulk changes in `edit()`, pass `expected_growth` and check `ok()` afterwards;
-  without it the buffer cannot move while pinned, and running out of space stops the changes midway.
+- After allocating bulk changes in `edit()`, check `ok()`: reaching `maximum_capacity` stops the
+  changes midway. Take plain references inside `edit()`, not before it: its end may move the content.
 - Do the schema handshake first on every server link (`make_schema_hello<...>(label,
   XSchemaRole::server)`): during a rolling update, servers of one add-only family keep exchanging
   state and servers of another generation are refused (`server_to_server.cpp`,
