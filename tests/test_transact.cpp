@@ -95,6 +95,9 @@ struct Boom {};
 // (the directory first: adopted) or reversed (rebuilt). Near the maximum a
 // rebuild may find no room for the directory: the table stays lost.
 void replace_table(Buffer& b, bool reversed) {
+    // A lost table (a full buffer had no room to record a block) lists less
+    // than is free: only a walk of the live graph can replace it.
+    if (!b.raw().free_table_complete()) return;
     std::vector<XBufferCore::WireHole> regions;
     b.raw().for_each_free_region([&](XBufferCore::WireHole h) { regions.push_back(h); });
     if (reversed) std::reverse(regions.begin(), regions.end());
