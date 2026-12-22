@@ -1839,6 +1839,12 @@ namespace xbuffer {
             }
             return vok();
         }
+        // The used size a wire's header claims (0: no readable header).
+        inline std::size_t wire_used(std::span<const std::byte> wire) {
+            XWireHeader header{};
+            const XStatus status = try_v([&] { return read_wire_header(wire.data(), wire.size_bytes(), "XReceiver", header); });
+            return status ? static_cast<std::size_t>(header.used_bytes) : 0u;
+        }
 
         // used_bytes: the image holds its header and a root block, and ends
         // on a word.

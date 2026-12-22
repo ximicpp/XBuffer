@@ -216,3 +216,26 @@ add_test(NAME fuzz_portable_reverse_smoke
             -rss_limit_mb=2048 -timeout=30 "${XBUFFER_FUZZ_PORTABLE_SEEDS}")
 set_tests_properties(fuzz_portable_reverse_smoke PROPERTIES
     LABELS "fuzz" FIXTURES_REQUIRED fuzz_portable_reverse_seeds)
+
+# XReceiver::prepare / commit: any bytes received in place, against reload of the same bytes into an
+# equal buffer; the first two bytes pick the storage, its old content, an abandoned receive before and
+# the spare room. The seeds come from its replay build.
+add_executable(fuzz_inplace_receive fuzz_inplace_receive.cpp)
+configure_xbuffer_target(fuzz_inplace_receive)
+xbuffer_enable_test_assertions(fuzz_inplace_receive)
+target_compile_options(fuzz_inplace_receive PRIVATE -fsanitize=fuzzer)
+target_link_options(fuzz_inplace_receive PRIVATE -fsanitize=fuzzer)
+target_link_libraries(fuzz_inplace_receive PRIVATE ${XBUFFER_FUZZER_LINK_LIBS})
+if(XBUFFER_FUZZ_INJECT_CRASH)
+    target_compile_definitions(fuzz_inplace_receive PRIVATE XBUFFER_FUZZ_INJECT_CRASH)
+endif()
+set(XBUFFER_FUZZ_INPLACE_SEEDS "${CMAKE_CURRENT_BINARY_DIR}/seeds/inplace_receive")
+add_test(NAME fuzz_inplace_receive_seeds
+    COMMAND $<TARGET_FILE:fuzz_inplace_receive_replay> --write-seeds "${XBUFFER_FUZZ_INPLACE_SEEDS}")
+set_tests_properties(fuzz_inplace_receive_seeds PROPERTIES
+    LABELS "fuzz" FIXTURES_SETUP fuzz_inplace_receive_seeds)
+add_test(NAME fuzz_inplace_receive_smoke
+    COMMAND $<TARGET_FILE:fuzz_inplace_receive> -seed=1 -runs=20000 -max_len=65536
+            -rss_limit_mb=2048 -timeout=30 "${XBUFFER_FUZZ_INPLACE_SEEDS}")
+set_tests_properties(fuzz_inplace_receive_smoke PROPERTIES
+    LABELS "fuzz" FIXTURES_REQUIRED fuzz_inplace_receive_seeds)

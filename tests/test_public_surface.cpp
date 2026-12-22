@@ -114,6 +114,12 @@ static_assert(requires(B& b, std::string& out, SurfaceRoot& r, const SurfaceRoot
     { b.try_save_verified_into(out) } -> std::same_as<XStatus>;
     { b.save_compact() } -> std::same_as<std::string>;
     { b.save_compact(XCompactOptions{}) } -> std::same_as<std::string>;
+    { b.borrow_wire(out) } -> std::same_as<XBorrowedWire>;
+    { b.borrow_wire(out, XSaveOptions{XWireEmission::dense}) } -> std::same_as<XBorrowedWire>;
+    { b.try_borrow_wire(out) } -> std::same_as<XResult<XBorrowedWire>>;
+    { b.try_borrow_wire(out, XSaveOptions{}) } -> std::same_as<XResult<XBorrowedWire>>;
+    { b.borrow_wire() } noexcept -> std::same_as<std::optional<XBorrowedWire>>;
+    { b.borrow_wire(XSaveOptions{XWireEmission::free_runs}) } noexcept -> std::same_as<std::optional<XBorrowedWire>>;
     b.save_compact_into(out);
     b.save_compact_into(out, XCompactOptions{});
     { b.try_save_compact() } -> std::same_as<XResult<std::string>>;
@@ -122,6 +128,16 @@ static_assert(requires(B& b, std::string& out, SurfaceRoot& r, const SurfaceRoot
     b.save_compact_into(out, XCompactOptions{}, xassign(r.id, s.id));
     { b.try_save_compact_into(out, XCompactOptions{}, xassign(r.id, s.id)) } -> std::same_as<XStatus>;
 });
+
+// A borrowed wire is a view: a pointer and a length, usable as both view types.
+static_assert(requires(const XBorrowedWire& wire) {
+    { wire.data() } noexcept -> std::same_as<const char*>;
+    { wire.size() } noexcept -> std::same_as<std::size_t>;
+});
+static_assert(std::is_default_constructible_v<XBorrowedWire> && std::is_copy_constructible_v<XBorrowedWire>);
+static_assert(std::is_convertible_v<XBorrowedWire, std::string_view>);
+static_assert(std::is_convertible_v<XBorrowedWire, std::span<const std::byte>>);
+static_assert(std::is_convertible_v<XBorrowedWire, XByteView>);
 
 // ---- Receive into a new buffer (full validation) --------------------------------------------
 static_assert(requires(const std::string& wire) {
@@ -179,6 +195,9 @@ using Rx = XReceiver<XLink::from_server>;
 static_assert(requires(Rx& rx, B& b, const std::string& wire, XDeltaCursor& cursor) {
     { rx.template load<SurfaceRoot>(wire) } -> std::same_as<XResult<B>>;
     { rx.reload(b, wire) } -> std::same_as<XStatus>;
+    { rx.prepare(b, std::size_t{}) } -> std::same_as<XResult<std::span<std::byte>>>;
+    { rx.commit(b, std::size_t{}) } -> std::same_as<XStatus>;
+    { rx.template commit<XCheck::full>(b, std::size_t{}) } -> std::same_as<XStatus>;
     { rx.apply_delta(b, wire, cursor) } -> std::same_as<XStatus>;
     { rx.template load_untyped<SurfaceRoot>(wire) } -> std::same_as<XResult<U>>;
 });

@@ -31,10 +31,13 @@ There are two builds: the server's C++26 reflection build and the client's C++20
 | | | `test_save_compact`, `test_save_composed`, `test_verified_paths`, `test_no_exceptions` | Experimental compact wires into caller storage: the span and offset forms write the bytes `save_compact_into` writes after the same assignments (random roots and assignment sets); a short span stays as it was; the offset form keeps the bytes before the offset after every failure and leaves no partial wire; an output that meets the draft, an assignment or a source is refused and left as it was; every composed form refuses an assignment without a source or a target; the offset form reads its inputs before the string grows and leaves the string cut to the offset when the allocation fails; including no-exception builds |
 | | | `test_wire_populate` | Dense outputs, owning and reused, keep their values while the source keeps changing |
 | | | `test_pin_quarantine` (also `_hardened`, `_noexc`, `_hardened_noexc`) | With pin quarantine: replacing the content inside a scope (clone, reload, reset) drops the old held blocks; a free state with no room for its directory is returned as `capacity_exceeded` by the `try_` saves, including no-exception builds, and a compact save needs no directory; a freed block that could not be listed is neither reused nor touched in the scope and the next image recovers it |
+| | | `test_borrowed_send` (also `_on` with `XBUFFER_USE_CHECK=1`, `_noexc`, `_hardened`) | `borrow_wire`: after random edits on every kind of storage the borrowed bytes equal what `save_verified` writes with each emission, and every operation allowed while they are borrowed leaves them unchanged; in the checked build every other operation stops the program with a message that names it |
 | K4 | Receive checks come in three tiers; the full tier's structural validation rejects truncation, out-of-range offsets, overlap, incomplete tiling, invalid values and schema mismatches (the trusted and bounds tier interfaces were added in 3.4, with their tests) | `test_wire_validation`, `test_validation_granules` | Malicious offsets, container headers, free directories and payload metadata are rejected before dereferencing |
 | | | `test_v2_fuzz` | An independent spec oracle agrees with every full-check receive path (`XBuffer<T>::load`, and the low-level `load_verified` and `reload_verified`, also on movable slots) on accepting/rejecting mutated wires |
 | | | `fuzz_v2_wire_replay`, `fuzz_wire_schemas_replay` (with `_corpus`; no-exception versions `_replay_noexc`) | The two libFuzzer harnesses compiled without libFuzzer, replaying the crash inputs in `tests/fuzz/regressions/` and their own seed corpora; every ci.yml job (P2996 Clang, GCC 16, two sanitizers, arm64, Windows) includes them; while Actions is off, the full CTest and the daily long run (GCC 16 ASan+UBSan) run them |
 | | | `test_reload_reset` | A reload into a reused buffer equals a fresh load, payload and free table included, and leaves every byte past `used_end` zero |
+| | | `test_inplace_receive` (also `_forced`, `_noexc`, `_hardened`, `_uplink_unchecked`), `receiver_from_client_commit_admit_fail`, `fuzz_inplace_receive` | `XReceiver::prepare()` / `commit()` against `reload()` into an equal buffer, on every kind of storage and check: the same verdict, code, bytes and free blocks for valid, corrupted, short and sparse wires, also after the same later edits; nothing reads the received bytes before `commit()`; `commit()` without an open receive changes nothing; a client's data is never committed with `XCheck::admit` |
+| | | `test_reset_after_failed_reload` | After a failed reload or key delta, `reset()` gives an empty root under every growth policy, and the buffer takes changes and reloads again |
 | K5 | After receiving, modify and send again; free space is carried along in the image (free directory and free blocks) and does not degrade | `test_stability_contract` (K5 part) | After reloading, free-then-allocate reuses holes and the tail does not grow; the receiver's allocation decisions are byte-identical to the sender's; the same holds on the second hop |
 | | | `test_free_table_policy` (`lifecycle_move_swap_reload`) | Free blocks survive move, swap and reload byte for byte, and allocation decisions after reloading equal the original buffer's |
 | K6 | Schema fingerprints must match exactly, otherwise rejected | `test_schema_envelope`, `test_wire_admission` | Mismatched schema hash, root type id, magic or endianness mark is rejected; V1 wires are explicitly rejected |
@@ -124,15 +127,27 @@ the build with a named diagnostic), `fuzz_schema_family_replay` (with `_corpus`)
 versions that accept an input keep the same bytes). Full conditions in [USER_GUIDE.md](USER_GUIDE.md)
 section 8.
 
+## K11 (core promise, since 2.2.0): fixed-size messages
+
+Records with no arena container are sent as their own bytes and read in place
+([FIXED_MESSAGE.md](FIXED_MESSAGE.md)). `test_fixed_message` (both builds): which types are fixed-size
+messages, at compile time; the bytes of a message and of a batch, and a pinned tag; one record and
+batches written, placed in place and read back; every combination of a wrong size, count, tag,
+alignment and `bool` against an independent oracle, with counts whose byte size wraps in 32 bits;
+family versions reading each other's batches; the include path of 2.1.
+`big_endian_refuses_fixed_*_fail` (big-endian hosts): every function that writes or reads a message
+stops the build. `test_public_headers_warnings`: the header compiles without warnings.
+
 ## Across releases (since 2.0.0): every release of a major version reads the others
 
-The compatibility policy ([RELEASING.md](RELEASING.md) section 1.1) holds K3–K5, K9 and K10 between
+The compatibility policy ([RELEASING.md](RELEASING.md) section 1.1) holds K3–K5 and K9–K11 between
 releases: each release reads, with the same meaning, what any other release of its major version
 writes. `test_compat_corpus` (C++20 and reflection builds, little-endian hosts) reads the corpora that
 2.0.0, 2.1.0 and 2.1.1 wrote ([tests/compat](../tests/compat/README.md)): whole wires in every send form,
 image delta streams of every baseline kind and a late joiner's key delta, shared deltas (XS 2.0), and an
 add-only family's wires, delta stream, shared deltas and handshake messages, each through every receive
-tier, with the writer's content digest and image required. The `compat` step of
+tier, with the writer's content digest and image required. Fixed-size messages are in the corpora
+written since 2.2.0, and every earlier release's headers write and read the same ones. The `compat` step of
 `tools/local_validate.sh` (pr, daily and release tiers) adds the other direction: it builds the same
 source against each release's tag, and each release reads the corpus the working tree writes and the
 other releases' corpora, and still writes its frozen corpus byte for byte.
@@ -155,9 +170,10 @@ other releases' corpora, and still writes its frozen corpus byte for byte.
   0.3.0-beta.2 gap bytes need not fall in holes). Within one version, "a sparse wire gives the same result
   as its dense equivalent" is checked by `test_v2_fuzz`.
 - Pre-release fuzz for K4 (since 2026-11-04; the cloud nightly long run stopped on 2026-10-28, and since
-  2026-12-15 `.github/workflows/nightly-fuzz.yml` fuzzes the C++20 field-list build every night on
-  GitHub's runners): before every release, one round of ASan+UBSan fuzz runs in the cloud on every receive entry
-  point (trusted, bounds and full tiers, including delta apply), and a release ships only with no findings
+  2026-12-15 `.github/workflows/nightly-fuzz.yml` fuzzes the C++20 field-list build on GitHub's runners,
+  every night until 2026-12-22 and by hand after a change to receive code from then on): before every
+  release, one round of ASan+UBSan fuzz runs in the cloud on every receive entry point (trusted, bounds and
+  full tiers, including delta apply), and a release ships only with no findings
   ([RELEASING.md](RELEASING.md)). The entry point is `tools/fuzz_prerelease.sh` (staged, produces
   `VERDICT.md`), which calls the scripts below.
 - Long-run tools for K4 (threat model F4): `tools/fuzz_nightly.sh` runs GCC 16 ASan+UBSan differential

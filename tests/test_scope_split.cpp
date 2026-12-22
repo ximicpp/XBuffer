@@ -3,7 +3,7 @@
 // scope's end makes the buffer one piece again (XBufferCore::open_window).
 // Checks: random scopes against a std model (every container and inline type,
 // nested scopes, references held across growth); every reader of the image
-// inside a split scope (bytes, save, save_verified, save_compact, clone,
+// inside a split scope (bytes, save, save_verified, borrow_wire, save_compact, clone,
 // deltas of both baselines) and after it; the maximum, exceptions, proxies;
 // the content moved, swapped, replaced or destroyed while split; and where the
 // content ends up.
@@ -344,6 +344,16 @@ void load_and_compare(const std::string& wire, const Model& m, const char* what)
 // image and one of its copy agree, and the buffer goes on as it was.
 void read_image(xo::XBuffer<Doc>& b, const Model& m, Rng& r) {
 #if !(defined(XBUFFER_PIN_QUARANTINE) && XBUFFER_PIN_QUARANTINE)
+    if (b.raw().split()) {
+        // The image lies in parts: no wire to borrow, whatever the emission.
+        check(!b.borrow_wire() && !b.borrow_wire({xo::XWireEmission::dense}), "borrow_wire in a split scope");
+        std::string scratch;
+        {
+            const xo::XBorrowedWire wire = b.borrow_wire(scratch, {xo::XWireEmission::dense});
+            check(wire.data() == scratch.data(), "borrow_wire(scratch) in a split scope");
+        }
+        load_and_compare(scratch, m, "borrow_wire(scratch) in a split scope");
+    }
     switch (r() % 7) {
     case 0: {
         const auto wire = b.try_save_verified();

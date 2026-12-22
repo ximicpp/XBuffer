@@ -1,5 +1,5 @@
 // One thread per buffer (USER_GUIDE 3.6): the control block's compare-and-swap
-// publication and the XBUFFER_THREAD_CHECK debug check.
+// publication and the XBUFFER_USE_CHECK debug check.
 //
 // Every build:
 //   - first proxies: two threads take root() of a freshly loaded buffer at
@@ -14,7 +14,7 @@
 //     proxies inside an edit() scope, and moves, destroys or replaces the
 //     buffer inside its own batch; afterwards another thread may take the
 //     buffer.
-// With XBUFFER_THREAD_CHECK=1, on POSIX hosts outside ThreadSanitizer (the
+// With XBUFFER_USE_CHECK=1, on POSIX hosts outside ThreadSanitizer (the
 // overlapping uses are data races it reports by itself): one thread waits
 // inside an operation while a second thread starts another on the same
 // buffer; the second must stop the program (fatal handler, abort) with the
@@ -22,7 +22,7 @@
 // the two uses overlap in time.
 //
 // Built as test_thread_check (the configured setting: on in Debug test
-// builds) and test_thread_check_on (XBUFFER_THREAD_CHECK=1).
+// builds) and test_thread_check_on (XBUFFER_USE_CHECK=1).
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -48,7 +48,7 @@
 #ifndef XB_TEST_TSAN
 #  define XB_TEST_TSAN 0
 #endif
-#if XBUFFER_THREAD_CHECK && !XB_TEST_TSAN && (defined(__unix__) || defined(__APPLE__))
+#if XBUFFER_USE_CHECK && !XB_TEST_TSAN && (defined(__unix__) || defined(__APPLE__))
 #  define XB_TEST_DEATH 1
 #  include <csignal>
 #  include <sys/wait.h>
@@ -284,7 +284,7 @@ bool expect_report(const Overlap& o, const std::string& wire) {
     int status = 0;
     waitpid(pid, &status, 0);
     const bool aborted = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
-    const bool message = err.find("XBUFFER_THREAD_CHECK: ") != std::string::npos &&
+    const bool message = err.find("XBUFFER_USE_CHECK: ") != std::string::npos &&
                          err.find("another thread is using") != std::string::npos;
     if (!aborted || !message) {
         std::fprintf(stderr, "FAIL overlap '%s': aborted=%d stderr=[%s]\n", o.name, int(aborted), err.c_str());
@@ -346,12 +346,12 @@ bool overlaps(const std::string& wire) {
 int main() {
     const std::string wire = make_wire();
     bool ok = true;
-    std::printf("test_thread_check (XBUFFER_THREAD_CHECK=%d%s)\n", XBUFFER_THREAD_CHECK,
+    std::printf("test_thread_check (XBUFFER_USE_CHECK=%d%s)\n", XBUFFER_USE_CHECK,
                 XB_TEST_TSAN ? ", ThreadSanitizer" : "");
 #if XB_TEST_DEATH
     // First, while this process has no other thread (fork).
     ok = overlaps(wire) && ok;
-#elif XBUFFER_THREAD_CHECK
+#elif XBUFFER_USE_CHECK
     std::printf("  overlaps: not run (%s)\n", XB_TEST_TSAN ? "ThreadSanitizer" : "no fork on this host");
 #endif
     ok = first_proxies(wire) && ok;

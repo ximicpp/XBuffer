@@ -1162,12 +1162,15 @@ int Runner::run() {
         }
     });
     start_us_ = now_us();
+    // A session resume sends the login ticket again: it is valid to the end of the run.
+    const std::uint64_t expiry =
+        unix_seconds() + std::uint64_t(opt_.seconds) + std::uint64_t(opt_.login_timeout_s) + 3600;
     for (std::uint32_t i = 0; i < opt_.bots; ++i) {
         const std::uint64_t player = opt_.first_player + i;
         // --v1-share: spread over the ids, so every node and shard has some.
         const bool v1 = std::floor(double(i + 1) * opt_.v1_share) != std::floor(double(i) * opt_.v1_share);
         v1_bots_ += v1;
-        auto b = std::make_unique<Bot>(player, sign_login_ticket(secret_, player, unix_seconds() + 4 * 3600), v1, stats_);
+        auto b = std::make_unique<Bot>(player, sign_login_ticket(secret_, player, expiry), v1, stats_);
         if (!b->s->ok()) {
             std::fprintf(stderr, "bot: cannot create the replicas: %s\n", b->s->status().error().message.c_str());
             return 1;

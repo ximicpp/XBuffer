@@ -533,8 +533,8 @@ namespace xbuffer {
             }
         };
 
-#if XBUFFER_THREAD_CHECK
-        // XBUFFER_THREAD_CHECK: which thread is inside an operation that keeps
+#if XBUFFER_USE_CHECK
+        // XBUFFER_USE_CHECK: which thread is inside an operation that keeps
         // the buffer in use (holder: its token, 0 for none) and how deeply
         // (written by the holder only). The claim stays with the buffer object
         // it was made on, which is where it is released; a move or swap leaves
@@ -544,10 +544,17 @@ namespace xbuffer {
             return reinterpret_cast<std::uintptr_t>(&tag);
         }
         [[noreturn]] XBUFFER_DETAIL_COLD inline void thread_check_failed(const char* what) noexcept {
-            const std::string message = std::string("XBUFFER_THREAD_CHECK: ") + what +
+            const std::string message = std::string("XBUFFER_USE_CHECK: ") + what +
                 " on a buffer that another thread is using (an edit(), read() or build() scope, a proxy batch "
                 "or allocating write, a delta or a touch is running there); a buffer is used by one thread at "
                 "a time (USER_GUIDE 3.6)";
+            fatal(XErrc::borrowed, message.c_str());
+        }
+        // The borrow checks (XBorrowedWire): `what` changes the buffer, or a
+        // scope or a borrow ends, against borrow_wire()'s rule.
+        [[noreturn]] XBUFFER_DETAIL_COLD inline void borrow_check_failed(const char* what, const char* problem) noexcept {
+            const std::string message = std::string("XBUFFER_USE_CHECK: ") + what + problem +
+                " (borrow_wire(), USER_GUIDE 4.6)";
             fatal(XErrc::borrowed, message.c_str());
         }
         struct ThreadGate {
@@ -565,6 +572,7 @@ namespace xbuffer {
                     Exit** link = &gate->exits;
                     while (*link != this) link = &(*link)->next;
                     *link = next;
+                    gate->scope_end("a proxy batch");
                     gate->leave();
                 }
                 Exit(const Exit&) = delete;
@@ -573,6 +581,10 @@ namespace xbuffer {
 
             std::atomic<std::uintptr_t> holder{0};
             std::uint32_t depth = 0;
+            // The XBorrowedWire objects of this buffer (BorrowHold). They stay
+            // with the object: moving the content away is refused while it
+            // is not zero.
+            std::uint32_t borrows = 0;
             Exit* exits = nullptr;
 
             ThreadGate() noexcept = default;
@@ -599,6 +611,69 @@ namespace xbuffer {
                 const std::uintptr_t seen = holder.load(std::memory_order_relaxed);
                 if (seen != 0 && seen != thread_token()) thread_check_failed(what);
             }
+            // `what` is about to change the buffer.
+            void change(const char* what) const noexcept {
+                if (borrows != 0) [[unlikely]]
+                    borrow_check_failed(what, " while an XBorrowedWire of the buffer exists; the buffer must not "
+                                              "change before every XBorrowedWire of it is destroyed");
+            }
+            // An edit(), build() or transact() or a batch (`what`) ends. None opens
+            // while a borrow exists, so one that exists now was made in it.
+            void scope_end(const char* what) const noexcept {
+                if (borrows != 0) [[unlikely]]
+                    borrow_check_failed(what, " ended while an XBorrowedWire made inside it still exists; destroy it "
+                                              "before the scope ends");
+            }
+        };
+        // What one XBorrowedWire holds in a checked build: its place in the
+        // gate's count and the content as it was borrowed. The digest is over
+        // the buffer's image also when the wire is a saved copy: the caller's
+        // string may be gone before the XBorrowedWire, the buffer may not.
+        struct SplitMap;
+        class BorrowHold {
+        public:
+            BorrowHold() noexcept = default;
+            // `bytes`: the used part of the image, a multiple of 8. `split`:
+            // where the parts of a split buffer lie (as long as its scope is
+            // open, and it does not close or grow before this ends).
+            BorrowHold(ThreadGate& gate, const char* image, std::size_t bytes, const SplitMap* split) noexcept
+                : gate_(&gate), image_(image), bytes_(bytes), split_(split), digest_(digest()) {
+                ++gate.borrows;
+            }
+            BorrowHold(const BorrowHold& other) noexcept
+                : gate_(other.gate_), image_(other.image_), bytes_(other.bytes_), split_(other.split_),
+                  digest_(other.digest_) {
+                if (gate_) ++gate_->borrows;
+            }
+            BorrowHold(BorrowHold&& other) noexcept
+                : gate_(std::exchange(other.gate_, nullptr)), image_(other.image_), bytes_(other.bytes_),
+                  split_(other.split_), digest_(other.digest_) {}
+            BorrowHold& operator=(BorrowHold other) noexcept {
+                std::swap(gate_, other.gate_);
+                std::swap(image_, other.image_);
+                std::swap(bytes_, other.bytes_);
+                std::swap(split_, other.split_);
+                std::swap(digest_, other.digest_);
+                return *this;
+            }
+            ~BorrowHold() {
+                if (!gate_) return;
+                gate_->use("the end of an XBorrowedWire");
+                if (digest() != digest_)
+                    borrow_check_failed("the borrowed content changed", " while its XBorrowedWire existed (a write "
+                                        "through a plain reference, or a proxy write that allocates nothing); the "
+                                        "wire that was sent may hold a mix of old and new bytes");
+                --gate_->borrows;
+            }
+
+        private:
+            std::uint64_t digest() const noexcept;
+
+            ThreadGate* gate_ = nullptr;
+            const char* image_ = nullptr;
+            std::size_t bytes_ = 0;
+            const SplitMap* split_ = nullptr;
+            std::uint64_t digest_ = 0;
         };
         // Holds the buffer for one operation (XBUFFER_DETAIL_THREAD_HOLD).
         struct ThreadHold {
@@ -610,8 +685,8 @@ namespace xbuffer {
         };
 #endif
 // Holds `core` (an XBufferCore) for the rest of the enclosing block, as `what`
-// (XBUFFER_THREAD_CHECK); expands to nothing without the check.
-#if XBUFFER_THREAD_CHECK
+// (XBUFFER_USE_CHECK); expands to nothing without the check.
+#if XBUFFER_USE_CHECK
 #  define XBUFFER_DETAIL_THREAD_HOLD(core, what) \
     const ::xbuffer::detail::ThreadHold xbuffer_thread_hold_((core).thread_gate(), what)
 #else
@@ -620,7 +695,7 @@ namespace xbuffer {
 // The single checks on `core` (XBufferCore::thread_enter, thread_leave,
 // thread_use). Without the check they expand to nothing, so release code is
 // compiled from the same statements as before the check existed.
-#if XBUFFER_THREAD_CHECK
+#if XBUFFER_USE_CHECK
 #  define XBUFFER_DETAIL_THREAD_ENTER(core, what) (core).thread_enter(what)
 #  define XBUFFER_DETAIL_THREAD_LEAVE(core) (core).thread_leave()
 #  define XBUFFER_DETAIL_THREAD_USE(core, what) (core).thread_use(what)
@@ -628,6 +703,17 @@ namespace xbuffer {
 #  define XBUFFER_DETAIL_THREAD_ENTER(core, what) static_cast<void>(0)
 #  define XBUFFER_DETAIL_THREAD_LEAVE(core) static_cast<void>(0)
 #  define XBUFFER_DETAIL_THREAD_USE(core, what) static_cast<void>(0)
+#endif
+// The borrow checks on `core`: XBUFFER_DETAIL_CHANGE at every entry that
+// changes the buffer (all but read(), proxy reads, the saves, clone and
+// clone_into as the source, borrow_wire and the queries), and
+// XBUFFER_DETAIL_SCOPE_END where an edit(), build() or transact() closes.
+#if XBUFFER_USE_CHECK
+#  define XBUFFER_DETAIL_CHANGE(core, what) (core).borrow_change(what)
+#  define XBUFFER_DETAIL_SCOPE_END(core, what) (core).borrow_scope_end(what)
+#else
+#  define XBUFFER_DETAIL_CHANGE(core, what) static_cast<void>(0)
+#  define XBUFFER_DETAIL_SCOPE_END(core, what) static_cast<void>(0)
 #endif
 
         // A delta sender's touch marks: touch, touch_set and the allocator's own
@@ -687,6 +773,28 @@ namespace xbuffer {
                 return true;
             }
         };
+#if XBUFFER_USE_CHECK
+        // Every step is a bijection of the state, so a change inside one
+        // 8-byte word always changes the result.
+        inline std::uint64_t BorrowHold::digest() const noexcept {
+            std::uint64_t h = bytes_;
+            const unsigned parts = split_ ? split_->count : 0u;
+            std::size_t at = 0;
+            for (unsigned k = 0;; ++k) {
+                // The slot's blocks, then each window's: up to the next part.
+                const std::size_t end = k == parts ? bytes_
+                    : split_->parts[k].from() + (k == 0 ? 0u : split_->parts[k - 1u].shift);
+                for (; at + 8 <= end; at += 8) {
+                    std::uint64_t word;
+                    std::memcpy(&word, image_ + at, 8);
+                    h = (h ^ word) * 0x9E3779B97F4A7C15ull;
+                    h ^= h >> 32;
+                }
+                if (k == parts) return h;
+                at = split_->parts[k].begin;
+            }
+        }
+#endif
         // The parts of a split buffer copied to `to`, where the heads still
         // hold their distances in the parts (RootKey::merge).
         struct SplitCopy {
@@ -1347,6 +1455,7 @@ namespace xbuffer {
         XBufferCore() = default;
         ~XBufferCore() {
             XBUFFER_DETAIL_THREAD_USE(*this, "the buffer's destruction");
+            XBUFFER_DETAIL_CHANGE(*this, "the buffer's destruction");
             retire_ctl();
             unregister_registry();
             // The storage goes back to its slot or pool next. A settled owner
@@ -1461,6 +1570,7 @@ namespace xbuffer {
         // and invalid_state is recorded (it rolls back).
         void set_growth_policy(XGrowPolicy policy) {
             if (tx_) [[unlikely]] return record_error(XErrc::invalid_state);
+            XBUFFER_DETAIL_CHANGE(*this, "set_growth_policy()");
             if ((policy == XGrowPolicy::Relocating || policy == XGrowPolicy::Fitted) && buffer_.pool().enabled())
                 XBUFFER_THROW(XException(XErrc::invalid_argument,
                     "XGrowPolicy::Relocating and Fitted need storage without a pool"));
@@ -1509,6 +1619,7 @@ namespace xbuffer {
                 record_error(XErrc::invalid_state);
                 return {detail::VmReclaimStatus::Failed};
             }
+            XBUFFER_DETAIL_CHANGE(*this, "reclaim_tail_pages()");
             if (split()) return {detail::VmReclaimStatus::NoOp};
             return buffer_.reclaim_tail();
         }
@@ -1516,6 +1627,7 @@ namespace xbuffer {
         // and writable, no byte changed: madvise(MADV_POPULATE_WRITE) on
         // Linux, else an atomic "or 0" per page. Cold; repeatable.
         XBUFFER_DETAIL_COLD void prefault() noexcept {
+            XBUFFER_DETAIL_CHANGE(*this, "prefault()");
             if (split()) return;  // (every page its blocks lie on was written)
             if (!detail::populate_write_pages(buffer_.data(), buffer_.size()))
                 detail::touch_pages(buffer_.data(), buffer_.size());
@@ -1568,6 +1680,7 @@ namespace xbuffer {
         uint64_t epoch() const noexcept { return m_epoch; }
 
         bool grow(size_type extra_bytes) {
+            XBUFFER_DETAIL_CHANGE(*this, "grow()");
             if (extra_bytes == 0) return true;
             if (buffer_.empty() || extra_bytes > buffer_.maximum_capacity() - buffer_.size()) return false;
             // The allocator reads the storage's logical extent directly. No segment
@@ -1585,7 +1698,8 @@ namespace xbuffer {
         // add alignment - 8 per block above that) succeed without growth or a move. Grows in place where the
         // reservation allows, else moves a relocating buffer or movable slot (epoch). Never throws: ok,
         // capacity_exceeded past the maximum, out_of_storage when the OS refuses, invalid_state without a payload;
-        // on failure nothing changed.
+        // on failure nothing changed. An allocation that splits a free block may also grow the free directory into
+        // that room (a proxy then makes room again).
         // has_room: `bytes` more fit in the committed payload (proxies then run the operation inline).
         // (The header's used_end as it stands: a payload a proxy reached
         // has its arena. One below the header or past the size only takes
@@ -1614,6 +1728,16 @@ namespace xbuffer {
             if (need > buffer_.reservation_limit()) return packed_.pinned ? window_room(need) : XErrc::out_of_storage;
             // ensure_allocation_extent's growth, without its throw.
             return grow_for_room(extent_target(need, buffer_.reservation_limit()), need);
+        }
+
+        // reserve_in_place for one block, which a free block can hold too.
+        XErrc reserve_block_in_place(std::size_t bytes, std::size_t alignment) noexcept {
+            if (ctl_ && ctl_->sticky != XErrc::ok) return ctl_->sticky;
+            if (buffer_.empty()) return XErrc::invalid_state;
+            if (bytes > MAX_PAYLOAD - 8u) return XErrc::capacity_exceeded;
+            const size_type block = (static_cast<size_type>(bytes) + 7u) & ~size_type(7u);
+            if (alignment > 8) return reserve_in_place(block + (alignment - 8u));
+            return inband_holds(static_cast<std::uint32_t>(block)) ? XErrc::ok : reserve_in_place(block);
         }
 
         XErrc make_room(size_type bytes) noexcept {
@@ -1839,17 +1963,25 @@ namespace xbuffer {
         }
 
     public:
-        // ---- one thread per buffer (XBUFFER_THREAD_CHECK only; called through
+        // ---- one thread per buffer (XBUFFER_USE_CHECK only; called through
         // the XBUFFER_DETAIL_THREAD_* macros, which are empty without it).
         // thread_enter / thread_leave: an operation that keeps the buffer in
         // use starts and ends on this object (the same thread may nest them).
         // thread_use: no other thread is inside one. A failed check stops the
         // program (detail::thread_check_failed).
-#if XBUFFER_THREAD_CHECK
+#if XBUFFER_USE_CHECK
         void thread_enter(const char* what) noexcept { thread_gate_.enter(what); }
         void thread_leave() noexcept { thread_gate_.leave(); }
         void thread_use(const char* what) const noexcept { thread_gate_.use(what); }
         detail::ThreadGate& thread_gate() noexcept { return thread_gate_; }
+        // The borrow checks (XBUFFER_DETAIL_CHANGE, XBUFFER_DETAIL_SCOPE_END)
+        // and the hold of an XBorrowedWire of this buffer.
+        void borrow_change(const char* what) const noexcept { thread_gate_.change(what); }
+        void borrow_scope_end(const char* what) const noexcept { thread_gate_.scope_end(what); }
+        detail::BorrowHold borrow_hold() const noexcept {
+            const Split* const split = split_state();
+            return detail::BorrowHold(thread_gate_, buffer_.data(), used_end_clamped(), split ? &split->map : nullptr);
+        }
 #endif
 
         // ---- control block, sticky error, pin scopes.
@@ -1875,7 +2007,10 @@ namespace xbuffer {
         // failed buffer refuses the emission entries until clear_error().
         XErrc error() const noexcept { return ctl_ ? ctl_->sticky : XErrc::ok; }
         bool ok() const noexcept { return error() == XErrc::ok; }
-        void clear_error() noexcept { if (ctl_) ctl_->sticky = XErrc::ok; }
+        void clear_error() noexcept {
+            XBUFFER_DETAIL_CHANGE(*this, "clear_error()");
+            if (ctl_) ctl_->sticky = XErrc::ok;
+        }
         // Records `code` unless an earlier failure is recorded.
         void record_error(XErrc code) noexcept {
             if (code == XErrc::ok) return;
@@ -2529,8 +2664,13 @@ namespace xbuffer {
             std::memset(ptr, detail::stress_poison_byte, bytes);
         }
         // Stress mode: every pin scope's end moves the payload, so a plain
-        // reference kept past the scope points at released storage.
+        // reference kept past the scope points at released storage. Not
+        // while an XBorrowedWire exists: read() may not move borrowed bytes
+        // (these builds count the borrows by default, xbuffer_config.hpp).
         void stress_relocate() noexcept {
+#if XBUFFER_USE_CHECK
+            if (thread_gate_.borrows != 0) return;
+#endif
             if (packed_.growth_policy != XGrowPolicy::Relocating || buffer_.empty()) return;
             (void)replace_storage(buffer_.size(), true);
         }
@@ -2541,6 +2681,7 @@ namespace xbuffer {
         }
         XBUFFER_DETAIL_NOINLINE XErrc make_room_slow(size_type need, bool proxy) noexcept {
             XBUFFER_DETAIL_THREAD_USE(*this, "growing the buffer");
+            XBUFFER_DETAIL_CHANGE(*this, "growing the buffer");
             if (need > buffer_.maximum_capacity()) return XErrc::capacity_exceeded;
             const size_type limit = buffer_.reservation_limit();
             if (need <= limit) {
@@ -2648,6 +2789,7 @@ namespace xbuffer {
         // Inside a transaction nothing changes and invalid_state is recorded
         // (it rolls back; its rollback writes the old image into this length).
         void shrink_to_fit() {
+            XBUFFER_DETAIL_CHANGE(*this, "shrink_to_fit()");
             if (buffer_.empty() || split()) return;
             if (tx_) [[unlikely]] return record_error(XErrc::invalid_state);
             auto used = used_end_clamped();
@@ -2738,6 +2880,8 @@ namespace xbuffer {
             if (this == &other) return;
             XBUFFER_DETAIL_THREAD_USE(*this, "a swap of the buffer");
             XBUFFER_DETAIL_THREAD_USE(other, "a swap of the buffer");
+            XBUFFER_DETAIL_CHANGE(*this, "a swap of the buffer");
+            XBUFFER_DETAIL_CHANGE(other, "a swap of the buffer");
             if (tx_ || other.tx_) [[unlikely]] {
                 tx_abandon();
                 other.tx_abandon();
@@ -2938,6 +3082,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE void* allocate_block(std::uint32_t bytes, std::size_t alignment,
                                                         bool allow_growth = true) {
             XBUFFER_DETAIL_THREAD_USE(*this, "an allocation (a container or string that grows)");
+            XBUFFER_DETAIL_CHANGE(*this, "an allocation (a container or string that grows)");
             if (bytes != 0 && (bytes & 7u) == 0 && bytes <= small_block_max &&
                 alignment - 1u < 8u && (alignment & (alignment - 1u)) == 0) [[likely]] {
                 if (void* block = try_allocate_small(bytes)) [[likely]] return block;
@@ -2964,6 +3109,7 @@ namespace xbuffer {
         // SizeChecked false: bytes <= small_block_max is known.
         template <bool SizeChecked = true>
         XBUFFER_DETAIL_INLINE void* try_bump_first(std::uint32_t bytes) noexcept {
+            XBUFFER_DETAIL_CHANGE(*this, "an allocation (a container or string that grows)");
             if constexpr (SizeChecked)
                 if (bytes > small_block_max) return nullptr;
             char* const data = buffer_.data();
@@ -2980,6 +3126,7 @@ namespace xbuffer {
         // publish_first_block's bump from the payload base the caller's owner
         // lookup returned, so the owner's buffer pointer is not read again.
         XBUFFER_DETAIL_INLINE void* try_bump_first_at(char* data, std::uint32_t bytes) noexcept {
+            XBUFFER_DETAIL_CHANGE(*this, "an allocation (a container or string that grows)");
             auto* const sm = std::launder(reinterpret_cast<arena_header*>(data));
             if (inband_word(data + inband_bytes_at) != 0) return nullptr;
             const std::uint64_t start = sm->used_end;
@@ -3024,6 +3171,7 @@ namespace xbuffer {
         void* try_expand_block(void* ptr, std::uint32_t old_bytes, std::uint32_t new_bytes,
                                std::int32_t* head = nullptr) {
             XBUFFER_DETAIL_THREAD_USE(*this, "an allocation (a container or string that grows)");
+            XBUFFER_DETAIL_CHANGE(*this, "an allocation (a container or string that grows)");
             if (!ptr || buffer_.empty() || old_bytes == 0 || new_bytes == 0 ||
                 ((old_bytes | new_bytes) & 7u) != 0 || new_bytes > MAX_PAYLOAD) return nullptr;
             const auto base = reinterpret_cast<std::uintptr_t>(buffer_.data());
@@ -3240,6 +3388,16 @@ namespace xbuffer {
             std::uint32_t* e = inband_find(reinterpret_cast<std::uint32_t*>(base + dir), bytes);
             while (e[1] == 0 && e[0] != inband_end) e += 2;
             return e[1] == 0 ? nullptr : inband_split(e, bytes);
+        }
+
+        // Whether inband_take(bytes) finds a block.
+        bool inband_holds(std::uint32_t bytes) noexcept {
+            char* const base = buffer_.data();
+            const std::uint32_t dir = inband_word(base + inband_dir_at);
+            if (dir == 0) return false;
+            const std::uint32_t* e = inband_find(reinterpret_cast<std::uint32_t*>(base + dir), bytes);
+            while (e[1] == 0 && e[0] != inband_end) e += 2;
+            return e[1] != 0;
         }
 
         // In-band retire_block of a small block in range: cleared (M3),
@@ -4190,6 +4348,8 @@ namespace xbuffer {
         XBUFFER_DETAIL_NOINLINE void move_from(XBufferCore&& other) noexcept {
             XBUFFER_DETAIL_THREAD_USE(*this, "a move of the buffer");
             XBUFFER_DETAIL_THREAD_USE(other, "a move of the buffer");
+            XBUFFER_DETAIL_CHANGE(*this, "a move of the buffer");
+            XBUFFER_DETAIL_CHANGE(other, "a move of the buffer");
             if (holds_nothing()) [[likely]] {
                 // Nothing to retire (a new or moved-from target, as in all
                 // three moves of std::swap): take other's storage, record,
@@ -4618,6 +4778,7 @@ namespace xbuffer {
         // pointers into the old content are invalidated (epoch) and typed root
         // access is off until the caller finishes verification.
         XBUFFER_DETAIL_INLINE void begin_reinit() noexcept {
+            XBUFFER_DETAIL_CHANGE(*this, "replacing the content");
             if (ctl_ || has_deferred_frees()) [[unlikely]] end_lineage();
             advance_epoch();
             flags_.free_table_lost = false;
@@ -4862,6 +5023,56 @@ namespace xbuffer {
             return as_arena_alloc_failure([&] { return buffer_.expose_for_overwrite_v(size, clean_from); });
         }
 
+        // A receive its caller writes in place (XReceiver::prepare / commit).
+        // open_overwrite drops the content and exposes `size` bytes; until
+        // close_overwrite the logical length is 0, so every entry finds a
+        // buffer without an arena and nothing reads the bytes. reset_dirty_end
+        // holds the prepared size meanwhile (nothing else reads it at length
+        // 0); zero_from covers the bytes, so growth clears them. Any entry that
+        // gives the buffer a length again (a reset, a load) ends the receive.
+        //
+        // In place, when the storage holds the size and no pin scope is open:
+        // writes this object's own fields only. The payload is not read, not
+        // even its header (it is cold, and the receive overwrites it); so
+        // the zero watermark is not lowered as a shrinking reload does.
+        // False: an injected storage failure, nothing changed.
+        XBUFFER_DETAIL_INLINE bool can_open_overwrite_in_place(size_type size) const noexcept {
+            return !packed_.pinned && size != 0 && buffer_.holds_in_place(size);
+        }
+        XBUFFER_DETAIL_INLINE bool open_overwrite_in_place(size_type size) noexcept {
+            if (!buffer_.open_in_place(size)) [[unlikely]] return false;
+            begin_reinit();
+            packed_.reset_dirty_end = static_cast<std::uint32_t>(size);
+            return true;
+        }
+        // Any size, with reload's admission: the storage grows, or a movable
+        // slot moves (nothing is copied). At least the 40 bytes a failed
+        // receive leaves.
+        detail::vstatus open_overwrite(size_type size) {
+            size_type clean_from = 0;
+            XBUFFER_VTRY(reinit_for_overwrite(std::max(size, min_payload_size()), clean_from));
+            buffer_.set_length(0);
+            flags_.free_table_lost = false;
+            packed_.reset_dirty_end = static_cast<std::uint32_t>(size);
+            return detail::vok();
+        }
+        // Whether `size` received bytes lie within an open receive. The
+        // storage may have shrunk since (reclaim_tail_pages).
+        XBUFFER_DETAIL_INLINE bool overwrite_open(size_type size) const noexcept {
+            return buffer_.empty() && buffer_.data() != nullptr && size <= packed_.reset_dirty_end &&
+                   size <= buffer_.accessible_bytes();
+        }
+        // The received bytes [0, size), a dense image of `size` bytes, become
+        // the content; the caller publishes the root or resets the arena.
+        // What was used in between (a proxy that recorded no_root) ends.
+        XBUFFER_DETAIL_INLINE void close_overwrite(size_type size) noexcept {
+            if (ctl_ || has_deferred_frees()) [[unlikely]] end_lineage();
+            advance_epoch();
+            flags_.free_table_lost = false;
+            packed_.reset_dirty_end = 0;
+            buffer_.set_length(size);
+        }
+
         // clone()/clone_into(): the host state that travels with a payload
         // copied from a live buffer. The logical size grows to src's (at
         // most this maximum; the tail reads zero); the free state, typed
@@ -4890,12 +5101,14 @@ namespace xbuffer {
         // like reload_verified (epoch advances). On failure this owner is an
         // empty arena.
         XBUFFER_DETAIL_INLINE void clone_state_from(const XBufferCore& src) {
+            XBUFFER_DETAIL_CHANGE(*this, "clone_into() as its destination");
             if (clone_in_place(src)) [[likely]] return;
             clone_state_general(src);
         }
 
         // Non-throwing counterpart of clone_state_from for try_clone_into().
         detail::vstatus clone_state_from_v(const XBufferCore& src) {
+            XBUFFER_DETAIL_CHANGE(*this, "clone_into() as its destination");
             if (this == &src)
                 XBUFFER_VFAIL(XException, XErrc::invalid_state,
                     "clone_into(): source and destination are the same buffer");
@@ -4910,7 +5123,7 @@ namespace xbuffer {
                     XBUFFER_VFAIL(XBadAlloc, XErrc::out_of_storage, detail::arena_failure_message);
                 }
                 if (dirty > used) [[unlikely]] {
-                    std::memset(buffer_.data() + used, 0, dirty - used);
+                    std::memset(buffer_.data() + used, 0, std::min(dirty, logical) - used);
                     forget_reset_dirt();
                 }
                 flags_.free_table_lost = false;
@@ -4954,9 +5167,10 @@ namespace xbuffer {
                 XBUFFER_THROW(XBadAlloc());
             }
             // A clone is src byte for byte past used_end too: clear what
-            // the old content left there.
+            // the old content left there. Up to the logical length: past it
+            // growth clears, and reclaim_tail_pages may have taken the pages.
             if (dirty > used) [[unlikely]] {
-                std::memset(buffer_.data() + used, 0, dirty - used);
+                std::memset(buffer_.data() + used, 0, std::min(dirty, logical) - used);
                 forget_reset_dirt();
             }
             // A touch log describes the epoch it was made in: the new epoch
@@ -5049,10 +5263,10 @@ namespace xbuffer {
             else return used > packed_.reset_dirty_end ? used : size_type(packed_.reset_dirty_end);
         }
         // The storage was replaced, or everything a reset left lies past the
-        // logical length (the storage's zero_from covers it from there).
-        void forget_reset_dirt() noexcept {
-            if constexpr (!detail::scrub_reset) packed_.reset_dirty_end = 0;
-        }
+        // logical length (the storage's zero_from covers it from there). Also
+        // with XBUFFER_SCRUB_RESET, whose only mark is an open receive's
+        // size (open_overwrite).
+        void forget_reset_dirt() noexcept { packed_.reset_dirty_end = 0; }
 
         // An empty image: no root, no free block. The fingerprint words
         // are left as they are (a make<T>() writes them).
@@ -5329,8 +5543,9 @@ namespace xbuffer {
         // The spare watch's heads (note_spare); host only, allocated by the
         // first registration.
         std::unique_ptr<SpareList> spare_list_;
-#if XBUFFER_THREAD_CHECK
-        // The thread inside an operation that keeps this object in use.
+#if XBUFFER_USE_CHECK
+        // The thread inside an operation that keeps this object in use, and
+        // the number of XBorrowedWire objects of it.
         mutable detail::ThreadGate thread_gate_;
 #endif
     };
