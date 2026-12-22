@@ -1737,7 +1737,7 @@ XBUFFER_DETAIL_COLD inline const char* failure_advice(XErrc code) noexcept {
                    "delta); take a new proxy from root()";
         case XErrc::out_of_range:
             return "a write through a proxy that names no element; check the index against size(), the key with "
-                   "contains() or the XVariant alternative with holds<T>(), or add the element first";
+                   "contains(), an XOptional with has_value() or an XVariant with holds<T>(), or add it first";
         case XErrc::invalid_argument:
             return "the operation refuses its argument (a NaN key; assign_sorted() input that is not strictly "
                    "ascending); correct the input";
@@ -19241,11 +19241,12 @@ namespace proxy_detail {
             const std::uint64_t now = ctl->version;
             return live_at(ctl, version) ? now : 1u;
         }
-        // The object at `path` now, or null (stale, out of range, missing).
-        template <class T, class P>
+        // The object at `path` now, or null (stale, out of range, missing;
+        // unless Read: in an absent optional).
+        template <class T, bool Read = false, class P>
         XBUFFER_DETAIL_INLINE T* at(const P& path) noexcept {
             char* const base = sync();
-            return base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
+            return base ? reinterpret_cast<T*>(path.template resolve<Read>(base)) : nullptr;
         }
         // The payload base for a write that needs nothing more (the
         // version is current and plain: no hook is on), or null, and the
@@ -19541,10 +19542,13 @@ namespace proxy_detail {
     // Path fields are word-sized: a compiler passes two 32-bit fields of a
     // struct in one register and keeps them packed, unpacking on every
     // access.
+    // resolve<Read>(base): the object, or null when there is none. The value of
+    // an absent optional is there for a read only (PresentPath).
 
     // A fixed payload offset: the root and the members of fixed objects.
     struct RootPath {
         std::size_t off = 0;
+        template <bool Read = false>
         XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept { return base + off; }
         RootPath plus(std::uint32_t bytes) const noexcept { return {off + bytes}; }
         // A copy built from the fields: what the proxies hand to an
@@ -19559,8 +19563,9 @@ namespace proxy_detail {
         Parent parent;
         std::size_t index = 0;
         std::size_t sub = 0;
+        template <bool Read = false>
         XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
-            char* at = parent.resolve(base);
+            char* at = parent.template resolve<Read>(base);
             if (!at) [[unlikely]] return nullptr;
             auto* vec = reinterpret_cast<Vec*>(at);
             if (index >= vec->size_) [[unlikely]] return nullptr;
@@ -19681,8 +19686,9 @@ namespace proxy_detail {
         mutable std::uint32_t hint = 0;
         std::uint32_t sub = 0;
 
+        template <bool Read = false>
         XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
-            char* at = parent.resolve(base);
+            char* at = parent.template resolve<Read>(base);
             if (!at) [[unlikely]] return nullptr;
             auto* map = reinterpret_cast<Map*>(at);
             const std::uint32_t n = map->size_;
@@ -19852,9 +19858,10 @@ namespace proxy_detail {
         Parent parent;
         std::size_t index = 0;
         std::size_t sub = 0;
+        template <bool Read = false>
         XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
             if (index >= N) [[unlikely]] return nullptr;
-            char* at = parent.resolve(base);
+            char* at = parent.template resolve<Read>(base);
             if (!at) [[unlikely]] return nullptr;
             return at + index * sizeof(E) + sub;
         }
@@ -19868,13 +19875,32 @@ namespace proxy_detail {
     struct HeldPath {
         Parent parent;
         std::size_t sub = 0;
+        template <bool Read = false>
         XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
-            char* const at = parent.resolve(base);
+            char* const at = parent.template resolve<Read>(base);
             if (!at || !reinterpret_cast<const Variant*>(at)->template holds<A>()) [[unlikely]] return nullptr;
             return at + sub;
         }
         HeldPath plus(std::uint32_t bytes) const noexcept { return {parent, sub + bytes}; }
         XBUFFER_DETAIL_INLINE HeldPath copy() const noexcept { return {parent.copy(), sub}; }
+    };
+
+    // The value of the optional at `parent` (+ `sub` bytes into it): for a read
+    // always, for a write while it is present.
+    template <class Parent, class Optional>
+    struct PresentPath {
+        Parent parent;
+        std::size_t sub = 0;
+        template <bool Read = false>
+        XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
+            char* const at = parent.template resolve<Read>(base);
+            if (!at) [[unlikely]] return nullptr;
+            if constexpr (!Read)
+                if (!reinterpret_cast<const Optional*>(at)->has_value()) [[unlikely]] return nullptr;
+            return at + sub;
+        }
+        PresentPath plus(std::uint32_t bytes) const noexcept { return {parent, sub + bytes}; }
+        XBUFFER_DETAIL_INLINE PresentPath copy() const noexcept { return {parent.copy(), sub}; }
     };
 
     enum class Kind { value, record, string, vector, set, map, array, optional, variant };
@@ -19968,12 +19994,13 @@ namespace proxy_detail {
         RefBase(const Anchor& anchor, const Path& p) noexcept : a(anchor), path(p) {}
         RefBase(const Anchor& anchor, Path&& p) noexcept : a(anchor), path(std::move(p)) {}
 
-        // The object, or null (stale, out of range, missing key).
+        // The object, or null (stale, out of range, missing key): for a write,
+        // and from the const functions for a read.
         XBUFFER_DETAIL_INLINE T* get_ptr() noexcept {
             return a.template at<T>(path);
         }
         XBUFFER_DETAIL_INLINE const T* get_ptr() const noexcept {
-            return const_cast<RefBase*>(this)->get_ptr();
+            return const_cast<RefBase*>(this)->a.template at<T, true>(path);
         }
         // The object for a write that needs nothing more, or null (then
         // the write's other path: see Anchor::write_base).
@@ -20558,7 +20585,7 @@ class XRef<T, Path, proxy_detail::Kind::optional> : public proxy_detail::RefBase
 
 public:
     using value_type = T;
-    using value_ref = XRef<V, Path>;
+    using value_ref = XRef<std::conditional_t<std::is_const_v<T>, const V, V>, proxy_detail::PresentPath<Path, T>>;
     using Base::Base;
     XBUFFER_PROXY_ASSIGN
 
@@ -20568,9 +20595,10 @@ public:
     }
     // The state, not whether the proxy names an object (that is valid()).
     explicit operator bool() const noexcept { return has_value(); }
-    // The value (T{} when absent); never changes the state.
+    // The value; never changes the state. While absent (checked on each
+    // access) it reads T{}, and a write records out_of_range.
     XBUFFER_DETAIL_INLINE value_ref value() const noexcept {
-        return Base::template member_at<V>(value_offset);
+        return value_ref(Base::a, {Base::path, value_offset});
     }
     // Present with a fresh T{}: the value's proxy.
     value_ref emplace() noexcept {
@@ -20599,7 +20627,7 @@ public:
             Base::a.miss();
             return false;
         }
-        value_ref v = value();
+        auto v = Base::template member_at<V>(value_offset);   // written before it is present
         if (!assign_value(v, std::forward<U>(u))) return false;
         Base::a.version = v.a.version;   // the value's write may have moved the buffer
         T* const p = Base::get_ptr();
@@ -38764,8 +38792,9 @@ namespace xbuffer {
             mutable std::uint32_t hint = 0;
             std::uint32_t sub = 0;
 
+            template <bool Read = false>
             XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
-                auto* const map = reinterpret_cast<Map*>(parent.resolve(base));
+                auto* const map = reinterpret_cast<Map*>(parent.template resolve<Read>(base));
                 if (!map) [[unlikely]] return nullptr;
                 if (hint >= map->size() || !(map->entries_.data()[hint].first == key)) [[unlikely]] {
                     const auto it = map->find(key);

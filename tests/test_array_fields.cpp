@@ -1,7 +1,7 @@
 // std::array and C array fields whose elements hold strings, containers or
 // records of them, and the proxies of such fields:
 //   - spellings: [i], size(), iteration, a whole array of plain values, an
-//     array copied, an index past the end, a stale proxy;
+//     array copied, an index past the end, an absent optional, a stale proxy;
 //   - random writes against std: through proxies, inside edit() and in
 //     transactions (some refused), with relayouts and with buffers replaced by
 //     what they saved; deltas of both record kinds bring a replica along, for
@@ -142,6 +142,20 @@ void spellings() {
     b.root().row().names()[3] = "past the end";
     REQUIRE(b.error() == xo::XErrc::out_of_range);
     b.clear_error();
+    // An array in an absent optional: reads give empty elements, writes record.
+    auto held = b.root().maybe().value();
+    b.root().maybe().reset();
+    REQUIRE(held[1] == "" && held.size() == 2 && b.ok());
+    held[1] = kLong;
+    REQUIRE(b.error() == xo::XErrc::out_of_range && held[1] == "");
+    b.clear_error();
+    held[0].clear();
+    REQUIRE(b.error() == xo::XErrc::out_of_range);
+    b.clear_error();
+    b.root().maybe().emplace();
+    held[1] = kLong;
+    REQUIRE(b.ok() && (*b.root().maybe())[1] == kLong);
+
     const std::string other = Buffer::create(1024).save_verified();
     REQUIRE(bool(b.raw().try_reload_verified<State>(xo::XByteView(other))));
     row.names()[0] = "the content is another one";

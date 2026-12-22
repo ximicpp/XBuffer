@@ -120,6 +120,14 @@ of this file and in the pull requests.
     `out_of_range` for `find(missing_key) = v` and for an alternative that an `XVariant` does not hold,
     `no_root` for a default-constructed or moved-from buffer. A proxy of an alternative checks on each
     access that it is still held; it used to write into the new alternative's bytes.
+  - **Changed: a write or a removal through a proxy to the value of an absent `XOptional` records
+    `out_of_range`** and changes nothing: `u.hp().value() = 5`, `*u.hp() = 5`, `u.stat()->hp() = 5`. It
+    used to change bytes that nobody reads: the optional stayed absent, `ok()` stayed true and the value
+    was lost. A program with such a write now sees `ok()` false, and the buffer does not send until
+    `clear_error()`; in `transact()` the transaction rolls back. To store the value write `u.hp() = 5`, or
+    `u.stat().emplace().hp() = 5` for a record; where the write is meant for a present value only, test
+    `u.hp().has_value()` first. Reads through these proxies give the same values as before, and plain
+    references inside `edit()` are not checked. USER_GUIDE sections 2.4 and 3.5.
   - Fix: an `XMap` insertion with a key of a wider or differently signed number (`map[-1]` on
     `XMap<std::uint32_t, V>`, `map[0.1]` on `XMap<float, V>`) could store the converted key out of order
     or twice, and later lookups missed it. `find(0.1)` and the other lookups in containers with `float`
