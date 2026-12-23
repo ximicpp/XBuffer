@@ -52,6 +52,20 @@ struct Player {
 namespace pl {
 struct Strings { xo::XVector<xo::XString> text; };
 struct Groups { xo::XVector<Strings> rows; };
+// A trivially copyable leaf with an observable nonzero default. Constructing
+// a fresh record must visit both bases, its array, then the last member.
+struct Stamp {
+    static inline std::uint32_t next{};
+    std::uint32_t value = ++next;
+};
+struct Left { Stamp a; };
+struct Right { Stamp b; };
+struct Ordered : Left, Right {
+    Stamp pair[2];
+    xo::XString name;
+    Stamp last;
+};
+struct OrderedRows { xo::XVector<Ordered> rows; };
 struct Four {
     std::uint32_t id{};
     xo::XVector<std::uint32_t> values;
@@ -73,6 +87,11 @@ XBUFFER_RECORD(pl::Strings, text)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Strings, "test.proxy_limit.Strings")
 XBUFFER_RECORD(pl::Groups, rows)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Groups, "test.proxy_limit.Groups")
+XBUFFER_RECORD(pl::Stamp, value)
+XBUFFER_RECORD(pl::Left, a)
+XBUFFER_RECORD(pl::Right, b)
+XBUFFER_RECORD_DERIVED(pl::Ordered, (pl::Left, pl::Right), pair, name, last)
+XBUFFER_RECORD(pl::OrderedRows, rows)
 XBUFFER_RECORD(pl::Four, id, values, a, b, c, d)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Four, "test.proxy_limit.Four")
 XBUFFER_RECORD(pl::Cached, v, m)
@@ -751,6 +770,30 @@ void nested_index_writes() {
     need(rows.emplace_back().text().emplace_back().valid() && name.assign(body), "indices: position reused");
     b.reset();
     need(!name.assign(body) && b.error() == xo::XErrc::stale && b.plain_root().rows.empty(), "indices: reset");
+}
+
+void ordered_initialization() {
+    static_assert(std::is_trivially_copyable_v<pl::Stamp>);
+    static_assert(xo::detail::reflect_default_init_nothrow<pl::Ordered, xo::fixed_detail::allocator_ref>());
+    pl::Stamp::next = 0;
+    auto b = xo::XBuffer<pl::OrderedRows>::create();
+    auto rows = b.root().rows();
+    need(rows.reserve(8), "ordered: reserve");
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        for (unsigned i = 0; i < 8; ++i) {
+            const auto before = pl::Stamp::next;
+            auto row = rows.emplace_back();
+            const auto& r = b.plain_root().rows[i];
+            need(r.a.value == before + 1 && r.b.value == before + 2 &&
+                     r.pair[0].value == before + 3 && r.pair[1].value == before + 4 &&
+                     r.last.value == before + 5 && pl::Stamp::next == before + 5,
+                 "ordered: bases and array initialized once in order");
+            need(r.name.empty() && row.name().assign(std::string(64, 'a')), "ordered: fresh string");
+        }
+        // This multiple-inheritance record exercises local construction only.
+        need(b.ok() && rows.size() == 8, "ordered: append all rows");
+        rows.clear();
+    }
 }
 
 void nested_emplace() {
@@ -2442,6 +2485,7 @@ int main() {
     stable_lifetimes(false);
     stable_lifetimes(true);
     nested_emplace();
+    ordered_initialization();
     first_block_free_space();
     nested_index_writes();
     typed_maximum();
