@@ -4807,6 +4807,7 @@ namespace xbuffer {
                                                                XDeltaOptions options) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
+XBUFFER_DETAIL_CHECK_CLIENT_IMAGE(T);
 #ifdef XBUFFER_REJECT_IMPLICIT_PADDING
         static_assert(!has_implicit_padding_v<T>,
             "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
@@ -4879,6 +4880,7 @@ namespace xbuffer {
                                                       XDeltaOptions options) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
+XBUFFER_DETAIL_CHECK_CLIENT_IMAGE(T);
 #ifdef XBUFFER_REJECT_IMPLICIT_PADDING
         static_assert(!has_implicit_padding_v<T>,
             "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
@@ -4915,6 +4917,7 @@ namespace xbuffer {
                                                       XDeltaOptions options) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
+XBUFFER_DETAIL_CHECK_CLIENT_IMAGE(T);
 #ifdef XBUFFER_REJECT_IMPLICIT_PADDING
         static_assert(!has_implicit_padding_v<T>,
             "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");

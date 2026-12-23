@@ -125,7 +125,7 @@ namespace xbuffer {
             // quarantine its header check does not recompute the free
             // directory (inside a scope that would make held blocks
             // reusable).
-            static constexpr bool compact_rebuilds_directory = !pin_quarantine;
+            static constexpr bool compact_rebuilds_directory = !pin_quarantine && !asan_blocks;
             template<class T> static void save_into(XBufferCore&, std::string&, XSaveOptions);
             template<class T> static vstatus save_into_v(XBufferCore&, std::string&, XSaveOptions);
             template<class T> static bool save_small_into(XBufferCore&, std::string&, XWireEmission);
@@ -645,7 +645,7 @@ namespace xbuffer {
         // of f is skipped. f may not return a pointer, reference, string_view or
         // span.
         template<typename T, typename F>
-        XBUFFER_DETAIL_INLINE bool edit(F&& f, size_type expected_growth = 0) {
+        [[nodiscard("edit() returns false when a change failed, or when an earlier failure kept f from running: see error_message()")]] XBUFFER_DETAIL_INLINE bool edit(F&& f, size_type expected_growth = 0) {
             using R = std::invoke_result_t<F&, T&>;
             static_assert(std::is_void_v<R>,
                 "edit(f): f must return void (a value made inside may point into the payload; "
@@ -898,6 +898,7 @@ namespace xbuffer {
         }
 
         std::span<const std::byte> bytes() const noexcept {
+            this->retire_asan_blocks();
             const auto image = this->image_bytes();
             return std::span<const std::byte>(reinterpret_cast<const std::byte*>(image.data()), image.size());
         }
@@ -959,6 +960,7 @@ namespace xbuffer {
         [[nodiscard]] XBUFFER_DETAIL_INLINE std::optional<XBorrowedWire> borrow_wire(XSaveOptions options = {}) noexcept {
             static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
                 "borrow_wire<T>() requires an admitted fixed-schema wire type.");
+XBUFFER_DETAIL_CHECK_CLIENT_IMAGE(T);
 #ifdef XBUFFER_REJECT_IMPLICIT_PADDING
             static_assert(!has_implicit_padding_v<T>,
                 "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
@@ -970,6 +972,7 @@ namespace xbuffer {
             } else {
                 if constexpr (detail::pin_quarantine)
                     if (this->pinned()) return std::nullopt;
+                this->retire_asan_blocks();
                 if (this->block_failed() || !this->template root_is<T>()) [[unlikely]] return std::nullopt;
                 const auto* image = static_cast<const char*>(this->get_address());
                 const auto* arena = std::launder(reinterpret_cast<const arena_header*>(image));
@@ -1164,6 +1167,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE std::string save_verified(XSaveOptions options = {}) {
             static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
                 "save_verified<T>() requires an admitted fixed-schema wire type.");
+XBUFFER_DETAIL_CHECK_CLIENT_IMAGE(T);
 #ifdef XBUFFER_REJECT_IMPLICIT_PADDING
             static_assert(!has_implicit_padding_v<T>,
                 "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
@@ -2455,7 +2459,7 @@ namespace xbuffer {
         const T& plain_root() const { return const_cast<XBuffer*>(this)->plain_root(); }  // it writes nothing
         /// Pin scopes: f gets a plain reference to the root that cannot dangle.
         template <typename F>
-        bool edit(F&& f, size_type expected_growth = 0) { return XUntypedBuffer::edit<T>(std::forward<F>(f), expected_growth); }
+        [[nodiscard("edit() returns false when a change failed, or when an earlier failure kept f from running: see error_message()")]] bool edit(F&& f, size_type expected_growth = 0) { return XUntypedBuffer::edit<T>(std::forward<F>(f), expected_growth); }
         template <typename F>
         decltype(auto) read(F&& f) { return this->template read_as<T, true>(std::forward<F>(f)); }
         /// read(f) and plain_root() through a const buffer write nothing in

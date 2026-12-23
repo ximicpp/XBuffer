@@ -50,6 +50,9 @@
 #endif
 #if defined(XBUFFER_DETAIL_SLOT_ASAN)
 #  include <sanitizer/asan_interface.h>
+namespace xbuffer::detail { inline constexpr bool asan_blocks = true; }
+#else
+namespace xbuffer::detail { inline constexpr bool asan_blocks = false; }
 #endif
 
 

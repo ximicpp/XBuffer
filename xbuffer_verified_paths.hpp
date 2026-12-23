@@ -130,12 +130,14 @@ namespace detail {
     // not touched here.
     template<class T>
     void VerifiedPathsAccess::save_into(XBufferCore& source, std::string& out, XSaveOptions options) {
+        XBUFFER_DETAIL_CHECK_CLIENT_IMAGE(T);
         if (save_small_into<T>(source, out, options.emission)) [[likely]] return;
         XBUFFER_VREQUIRE(save_general_v(source, out, options.emission, root_type_ops<T>));
     }
 
     template<class T>
     vstatus VerifiedPathsAccess::save_into_v(XBufferCore& source, std::string& out, XSaveOptions options) {
+        XBUFFER_DETAIL_CHECK_CLIENT_IMAGE(T);
         if (save_small_into<T>(source, out, options.emission)) [[likely]] return vok();
         return save_general_v(source, out, options.emission, root_type_ops<T>);
     }
@@ -1192,6 +1194,7 @@ namespace detail {
     class FlatRecordWriter {
         using Field = schema::member_t<Root, Member>;
         static_assert(is_wire_admitted_v<Root> && compact_direct_supported<Root>());
+        XBUFFER_DETAIL_CHECK_CLIENT_COMPACT(Root);
         static_assert(std::is_same_v<typename Field::type, XVector<Element>>);
         static_assert(std::is_trivially_copyable_v<Element> && !compact_has_heads<Element>());
         static_assert(flat_projection_members<Root, Member>(
@@ -1380,6 +1383,7 @@ namespace detail {
     template<class T>
     XBUFFER_DETAIL_INLINE bool VerifiedPathsAccess::try_save_compact_into(XBufferCore& source, std::string& out,
                                                                           std::uint32_t slack_div) {
+        XBUFFER_DETAIL_CHECK_CLIENT_COMPACT(T);
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
         static_assert(sizeof(XWireHeader) == XWIRE_PAYLOAD_BEGIN);
@@ -1443,6 +1447,7 @@ namespace detail {
 
     template<class T>
     vstatus VerifiedPathsAccess::save_compact_into_v(XBufferCore& source, std::string& out, XCompactOptions options) {
+        XBUFFER_DETAIL_CHECK_CLIENT_COMPACT(T);
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
         return save_compact_v(source, out, options, root_type_ops<T>);
@@ -1555,6 +1560,7 @@ namespace detail {
     template<class T, class... M>
     vstatus VerifiedPathsAccess::save_composed_into_v(XBufferCore& source, std::string& out, XCompactOptions options,
                                                       const XAssign<M>&... assigns) {
+        XBUFFER_DETAIL_CHECK_CLIENT_COMPACT(T);
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
             "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
             "of this build say why (a member type, a base class, the layout, or a missing field list).");
@@ -1809,6 +1815,7 @@ namespace detail {
     vstatus VerifiedPathsAccess::save_compact_span_v(XBufferCore& source, std::size_t object_bytes, std::span<char> out,
                                                      XCompactOptions options, std::size_t& size,
                                                      const XAssign<M>&... assigns) {
+        XBUFFER_DETAIL_CHECK_CLIENT_COMPACT(T);
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
             "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
             "of this build say why (a member type, a base class, the layout, or a missing field list).");
@@ -1863,6 +1870,7 @@ namespace detail {
     template<bool At, class T, class... M>
     vstatus VerifiedPathsAccess::save_compact_at_v(XBufferCore& source, std::string& out, std::size_t offset,
                                                    XCompactOptions options, const XAssign<M>&... assigns) {
+        XBUFFER_DETAIL_CHECK_CLIENT_COMPACT(T);
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
             "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
             "of this build say why (a member type, a base class, the layout, or a missing field list).");

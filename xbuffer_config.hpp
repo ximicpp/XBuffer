@@ -275,14 +275,18 @@
 #ifndef XBUFFER_HARDENED
 #  define XBUFFER_HARDENED 0
 #endif
+// XBUFFER_SCRUB=1: the four scrub switches at once, nothing else.
+#ifndef XBUFFER_SCRUB
+#  define XBUFFER_SCRUB XBUFFER_HARDENED
+#endif
 #ifndef XBUFFER_SCRUB_POPPED
-#  define XBUFFER_SCRUB_POPPED XBUFFER_HARDENED
+#  define XBUFFER_SCRUB_POPPED XBUFFER_SCRUB
 #endif
 #ifndef XBUFFER_SCRUB_ERASED
-#  define XBUFFER_SCRUB_ERASED XBUFFER_HARDENED
+#  define XBUFFER_SCRUB_ERASED XBUFFER_SCRUB
 #endif
 #ifndef XBUFFER_SCRUB_PADDING
-#  define XBUFFER_SCRUB_PADDING XBUFFER_HARDENED
+#  define XBUFFER_SCRUB_PADDING XBUFFER_SCRUB
 #endif
 #ifndef XBUFFER_PIN_QUARANTINE
 #  define XBUFFER_PIN_QUARANTINE XBUFFER_HARDENED
@@ -291,7 +295,7 @@
 #  define XBUFFER_SAVE_SELF_CHECK XBUFFER_HARDENED
 #endif
 #ifndef XBUFFER_SCRUB_RESET
-#  define XBUFFER_SCRUB_RESET XBUFFER_HARDENED
+#  define XBUFFER_SCRUB_RESET XBUFFER_SCRUB
 #endif
 #ifndef XBUFFER_CHECK_UPLINK
 #  define XBUFFER_CHECK_UPLINK 1
@@ -488,6 +492,7 @@ namespace xbuffer::detail {
 inline constexpr bool scrub_popped = XBUFFER_SCRUB_POPPED != 0;
 inline constexpr bool scrub_erased = XBUFFER_SCRUB_ERASED != 0;
 inline constexpr bool scrub_reset = XBUFFER_SCRUB_RESET != 0;
+inline constexpr bool scrub_padding = XBUFFER_SCRUB_PADDING != 0;
 inline constexpr bool pin_quarantine = XBUFFER_PIN_QUARANTINE != 0;
 inline constexpr bool save_self_check = XBUFFER_SAVE_SELF_CHECK != 0;
 inline constexpr bool check_sorted = XBUFFER_CHECK_SORTED != 0;

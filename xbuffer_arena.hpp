@@ -2304,6 +2304,7 @@ namespace xbuffer {
             if constexpr (detail::pin_quarantine) {
                 if (pinned()) [[unlikely]] refuse_pinned_emit_slow(entry, out);
             } else {
+                retire_asan_blocks();
                 (void)entry;
                 (void)out;
             }
@@ -2313,6 +2314,7 @@ namespace xbuffer {
             if constexpr (detail::pin_quarantine) {
                 if (pinned()) [[unlikely]] return refuse_pinned_emit_v_slow(entry, out);
             } else {
+                retire_asan_blocks();
                 (void)entry;
                 (void)out;
             }
@@ -2529,11 +2531,13 @@ namespace xbuffer {
         }
         void retire_ctl() noexcept {
             if (scope_marks() == 0) [[likely]] return;
+            asan_unpoison_blocks();
             if (split_) [[unlikely]] drop_split();
             if (!ctl_) return;
             detail::XCtlPool::release(ctl_);
             ctl_ = nullptr;
             packed_.pinned = false;
+            asan_unpoison_blocks();
             quarantine_.clear();
             packed_.quarantined = 0;
             sync_blocked();
@@ -2545,6 +2549,7 @@ namespace xbuffer {
         // not be retired into the new one.
         XBUFFER_DETAIL_NOINLINE void end_lineage() noexcept {
             if (tx_) [[unlikely]] tx_abandon();
+            asan_unpoison_blocks();
             if (split_) [[unlikely]] drop_split();
             if (packed_.quarantined != 0) [[unlikely]] {  // (else nothing is listed: quarantine_block marks it)
                 quarantine_.clear();
@@ -2567,6 +2572,9 @@ namespace xbuffer {
             if (!ptr || bytes == 0 || address < base || address - base >= buffer_.size()) return;
             XBUFFER_TRY {
                 quarantine_.push_back((std::uint64_t(address - base) << 32) | bytes);
+#if defined(XBUFFER_DETAIL_SLOT_ASAN)
+                ASAN_POISON_MEMORY_REGION(ptr, bytes);
+#endif
             } XBUFFER_CATCH(...) {
                 inband_lose();
             }
@@ -2579,6 +2587,30 @@ namespace xbuffer {
         // (refuse_in_scope), else lay out one that grew (note_growth).
         // scope_whole, only while the image is read inside the scope: it stays
         // in one piece (splits()).
+        // AddressSanitizer builds: a block retired in a pin scope waits for the
+        // scope's end as in a quarantine build, poisoned, so a plain reference
+        // into it is reported at its next use. Nothing is refused: an entry
+        // that reads the whole image retires the listed blocks first.
+    public:
+        void asan_unpoison_blocks() const noexcept {
+#if defined(XBUFFER_DETAIL_SLOT_ASAN)
+            for (const auto entry : quarantine_)
+                ASAN_UNPOISON_MEMORY_REGION(buffer_.data() + (entry >> 32), static_cast<std::uint32_t>(entry));
+#endif
+        }
+        void retire_asan_blocks() const noexcept {
+#if defined(XBUFFER_DETAIL_SLOT_ASAN)
+            if (quarantine_.empty() || !packed_.pinned) return;
+            auto* self = const_cast<XBufferCore*>(this);
+            asan_unpoison_blocks();
+            auto blocks = std::move(self->quarantine_);
+            self->quarantine_.clear();
+            self->packed_.quarantined &= static_cast<std::uint8_t>(~scope_blocks);
+            for (const auto entry : blocks)
+                self->template retire_block<false>(self->buffer_.data() + (entry >> 32), static_cast<std::uint32_t>(entry));
+#endif
+        }
+    private:
         static constexpr std::uint8_t scope_blocks = 1, scope_split = 2, scope_refused = 4, scope_whole = 8,
                                       scope_grew = 16;
         void release_quarantine() noexcept {
@@ -2586,6 +2618,7 @@ namespace xbuffer {
         }
         XBUFFER_DETAIL_NOINLINE void release_quarantine_slow() noexcept {
             const bool grew = (packed_.quarantined & (scope_grew | scope_split)) != 0;
+            asan_unpoison_blocks();
             if (packed_.quarantined & scope_split) {
                 // (The blocks it listed go with the old layout.)
                 if (lay_out_at_end()) quarantine_.clear();
@@ -2965,6 +2998,7 @@ namespace xbuffer {
         // WholeImage: the image in one piece, in storage that reaches `room`
         // bytes, stands in for the slot. False when there is no storage for it.
         XBUFFER_DETAIL_COLD bool enter_whole(size_type room = 0) noexcept {
+            asan_unpoison_blocks();
             Split& split = *split_;
             const std::uint32_t used = split.map(arena()->used_end);
             const size_type maximum = split.home.maximum_capacity;
@@ -3600,6 +3634,7 @@ namespace xbuffer {
         // blocks released together (subtree retirement); only free blocks
         // are recorded. A small block in range is recorded inline
         // (inband_retire_small).
+        template <bool Hold = true>
         XBUFFER_DETAIL_INLINE void retire_block(void* ptr, std::uint32_t bytes) noexcept {
 #if defined(XBUFFER_STRESS_RELOCATE)
             // Stress mode: a retired block is poisoned, in a pin scope too (a
@@ -3608,8 +3643,8 @@ namespace xbuffer {
 #endif
             // Inside a pin scope a retired block is not reused until the
             // scope closes: plain references into it stay harmless.
-            if constexpr (detail::pin_quarantine)
-                if (packed_.pinned) [[unlikely]] return quarantine_block(ptr, bytes);
+            if constexpr (Hold && (detail::pin_quarantine || detail::asan_blocks))
+                if (packed_.pinned && (detail::pin_quarantine || !tx_)) [[unlikely]] return quarantine_block(ptr, bytes);
             // One compare tests the range: a ptr below the base wraps past
             // size() (no block crosses a payload's start: the host header
             // lies before it; null is pages below).

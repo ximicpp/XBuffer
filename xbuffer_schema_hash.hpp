@@ -824,6 +824,61 @@ namespace xbuffer {
         }
     } // namespace detail
 
+    // XBUFFER_CLIENT_VISIBLE(T): clients receive buffers of T, so no byte of a T that is sent may be left over from
+    // removed or earlier content. Every send of T then compiles only where that holds.
+    template <typename T> struct client_visible : std::false_type {};
+    namespace detail {
+        // Padding the library cannot zero: a user record's (the caller assigns it). A map entry's is zeroed with
+        // XBUFFER_SCRUB_PADDING.
+        template <typename T, bool Entries> consteval bool client_padding();
+        template <typename T, bool Entries, std::size_t... Is>
+        consteval bool client_padding_fields(std::index_sequence<Is...>) {
+            return (client_padding<typename schema::member_t<T, Is>::type, Entries>() || ... || false);
+        }
+        template <typename T> consteval bool own_padding() {
+            return []<std::size_t... Is>(std::index_sequence<Is...>) {
+                std::size_t covered = 0; bool gap = false;
+                ((gap = gap || schema::member_t<T, Is>::offset != covered,
+                  covered = schema::member_t<T, Is>::offset + sizeof(typename schema::member_t<T, Is>::type)), ...);
+                return gap || covered != sizeof(T);
+            }(std::make_index_sequence<schema::member_count_v<T>>{});
+        }
+        template <typename T, bool Entries> consteval bool client_padding() {
+            using U = std::remove_cv_t<T>;
+            if constexpr (fixed_size_scalar<U> || std::is_enum_v<U> || is_fixed_string_v<U>) return false;
+            else if constexpr (std::is_array_v<U>) return client_padding<std::remove_extent_t<U>, Entries>();
+            else if constexpr (is_fixed_vector_v<U>) return client_padding<typename U::value_type, Entries>();
+            else if constexpr (is_xkeyvalue_v<U>)
+                return (Entries && record_has_implicit_padding<U>(std::make_index_sequence<2>{})) ||
+                       client_padding<typename schema::member_t<U, 0>::type, Entries>() ||
+                       client_padding<typename schema::member_t<U, 1>::type, Entries>();
+            else return own_padding<U>() || client_padding_fields<U, Entries>(std::make_index_sequence<schema::member_count_v<U>>{});
+        }
+        template <typename T> consteval bool client_records_ok() {
+            if constexpr (client_visible<T>::value) return !client_padding<T, false>(); else return true;
+        }
+        template <typename T> consteval bool client_entries_ok() {
+            if constexpr (client_visible<T>::value) return scrub_padding || !client_padding<T, true>(); else return true;
+        }
+        template <typename T> inline constexpr bool client_image_ok =
+            !client_visible<T>::value || (scrub_popped && scrub_erased && scrub_reset);
+    }
+#define XBUFFER_DETAIL_CHECK_CLIENT_COMPACT(T)                                                                    \
+        static_assert(::xbuffer::detail::client_records_ok<T>(),                                                  \
+            "XBUFFER_CLIENT_VISIBLE: a record of this type has padding bytes between or after its fields, which " \
+            "can carry old memory to a client; make them explicit fields (XSpare<N>)");                           \
+        static_assert(::xbuffer::detail::client_entries_ok<T>(),                                                  \
+            "XBUFFER_CLIENT_VISIBLE: a map entry of this type has padding between key and value; build every "    \
+            "unit with XBUFFER_SCRUB=1 (or use a key as wide as the value's alignment)")
+#define XBUFFER_DETAIL_CHECK_CLIENT_IMAGE(T)                                                                      \
+        static_assert(::xbuffer::detail::client_image_ok<T>,                                                      \
+            "XBUFFER_CLIENT_VISIBLE: this build does not zero what is removed from a buffer, and an image or a "  \
+            "delta would send it to the client; build every unit with XBUFFER_SCRUB=1, or send this type with "   \
+            "save_compact()");                                                                                    \
+        XBUFFER_DETAIL_CHECK_CLIENT_COMPACT(T)
+#define XBUFFER_CLIENT_VISIBLE(Type) \
+    template <> struct xbuffer::client_visible<Type> : std::true_type {};
+
     // Opt-in per type: fails compilation when T carries implicit padding.
 #define XBUFFER_REQUIRE_NO_PADDING(Type) \
     static_assert(!::xbuffer::has_implicit_padding_v<Type>, \
