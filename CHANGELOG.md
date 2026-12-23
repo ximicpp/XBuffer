@@ -36,8 +36,16 @@ of this file and in the pull requests.
   replace it with `grow`. `test_shared_delta_publisher`, `test_shared_delta_publisher_errors`.
 - Fix: the receiver in SHARED_DELTA.md and `examples/shared_delta.cpp` called `apply_sync` outside
   `edit()`, where a default buffer cannot grow, so the first larger message failed. Both now call it inside
-  `edit()` of the client's buffer and add units with `emplace_back()`; `resize(size() + 1)` for each unit
-  copies the array every time and used up a maximum of 64 MiB before 10,000 units. `test_shared_delta_sync`.
+  `edit()` of the client's buffer and add units with `emplace_back()`. `test_shared_delta_sync`.
+- Fix: a vector grown by many small steps of `resize()` (`v.resize(v.size() + 1)` in a loop) moved all its
+  elements at every step, where `std::vector` doubles: 2,000 records with a string took 32 ms, and 10,000
+  failed with `capacity_exceeded` at the default maximum of 64 MiB, because of the free blocks left behind.
+  Scalars did the same when two vectors grew in turn, and so did a proxy's `append()` of a few records with
+  strings at a time. A `resize(n)` to less than 1.125 times the capacity now takes the block `push_back`
+  takes: 10,000 such records take 18 blocks and 1 ms. A larger one, such as the one `resize(n)` of an empty
+  vector, still takes exactly `n` elements and no more bytes on the wire, and so does `reserve(n)`. In
+  `edit()` and through proxies alike; a `resize()` within the capacity costs what it did.
+  `test_resize_steps`.
 - Clearer error texts, with the same codes. Bytes given to the wrong function say which one takes them (a
   delta given to `load` or `reload`, a whole message given to `apply_delta`, a shared delta given to
   either), and empty input says that it is empty. `out_of_storage` first names the common cause, a plain

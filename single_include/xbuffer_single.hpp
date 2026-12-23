@@ -11058,6 +11058,15 @@ namespace xbuffer {
         constexpr std::size_t next_capacity(std::size_t capacity) noexcept {
             return capacity ? capacity * 2u : first_capacity<E>();
         }
+        // Whether resize() to `count` past `capacity` is a small step (less
+        // than an eighth more). It then takes the block push_back would, so
+        // that many small steps stay linear; a larger one sizes exactly.
+        // (Not where a growth copies its elements deeply.)
+        template <class E>
+        constexpr bool small_step(std::size_t capacity, std::size_t count) noexcept {
+            if constexpr (alignof(E) > 8 || !can_relocate_without_allocation<E>()) return false;
+            else return count > capacity && count - capacity < (capacity + 7u) / 8u;
+        }
         // ... of a container of `capacity` that grows by one element.
         template <class E>
         constexpr std::size_t grow_bytes(std::size_t capacity) noexcept {
@@ -13378,6 +13387,36 @@ namespace xbuffer {
             }
         }
 
+        // The capacity a small step of resize() to `count` elements takes,
+        // with room for `extra` bytes besides: doubled, less at the maximum
+        // (Refit), as for push_back. 0 when that much cannot be had: the
+        // resize then goes on at its exact size.
+        XBUFFER_DETAIL_NOINLINE size_type step_capacity(size_type count, std::size_t extra) noexcept {
+            auto* const arena = reinterpret_cast<const XArena*>(detail::OwnerMap::payload_of(this));
+            auto* const owner = arena ? XBufferCore::owner_from_arena_noexcept(arena) : nullptr;
+            if (!owner || count > max_size() || extra > XBufferCore::MAX_PAYLOAD) return 0;
+            const auto reserved = [&](std::size_t bytes) {
+                return bytes + extra == 0 ? XErrc::ok
+                    : bytes > XBufferCore::MAX_PAYLOAD ? XErrc::capacity_exceeded : owner->reserve_in_place(bytes + extra);
+            };
+            const std::size_t doubled = std::size_t(capacity_) * 2u;
+            const XErrc code = reserved(fixed_detail::free_block_holds<XVectorCore>(*owner, doubled) ? 0u
+                : fixed_detail::carry_growth(*owner, *this, fixed_detail::growth_bytes(*owner, *this, doubled)));
+            if (code == XErrc::ok) return static_cast<size_type>(doubled);
+            if (code != XErrc::capacity_exceeded) return 0;
+            const auto fit = fixed_detail::refit_capacity(*owner, *this, count, extra);
+            return fit.capacity >= count && reserved(fixed_detail::refit_bytes(*owner, *this, fit)) == XErrc::ok
+                ? fit.capacity : 0;
+        }
+        // Room for a small step (small_step): false, with nothing changed,
+        // when `count` is none or there is no such room.
+        XBUFFER_DETAIL_NOINLINE bool reserve_step(std::size_t count) {
+            if (!fixed_detail::small_step<T>(capacity_, count)) return false;
+            const auto cap = step_capacity(static_cast<size_type>(count), 0);
+            if (cap != 0) reserve_refit(cap);
+            return cap != 0;
+        }
+
         // Appends `added` elements built by construct(dst): in place when the
         // block expands, else in one new block of `cap` elements or more. They
         // are built before the old block is retired, because they may be made
@@ -13397,6 +13436,20 @@ namespace xbuffer {
             }
             resize_construct(count, construct, room);
         }
+        // A small step of resize() to `count` elements built from `value`,
+        // which may lie in this vector (append_elements). False, with nothing
+        // changed, as reserve_step.
+        template <typename Value, typename Construct>
+        XBUFFER_DETAIL_NOINLINE bool append_step(size_type count, const Value& value, Construct construct) {
+            if (!fixed_detail::small_step<T>(capacity_, count)) return false;
+            std::size_t extra = 0;   // (a conversion that may throw is not run for an estimate)
+            if constexpr (!std::is_convertible_v<const Value&, std::string_view> ||
+                          std::is_nothrow_convertible_v<const Value&, std::string_view>)
+                extra = fixed_detail::deep_bytes(value);
+            const auto cap = step_capacity(count, std::size_t(count - size_) * extra);
+            if (cap != 0) append_elements(static_cast<size_type>(count - size_), cap, construct);
+            return cap != 0;
+        }
         // Appends deep copies of `values` (a proxy's append).
         void append_copies(std::span<const T> values) requires (!std::is_trivially_copyable_v<T>) {
             const std::size_t wanted = std::size_t(size_) + values.size();
@@ -13404,7 +13457,9 @@ namespace xbuffer {
             const auto added = static_cast<size_type>(checked_count(wanted) - size_);
             const auto alloc = element_binding();
             const T* next = values.data();
-            append_elements(added, 0, [&](T* dst) { fixed_detail::transfer_construct(dst, *next++, alloc); });
+            const auto construct = [&](T* dst) { fixed_detail::transfer_construct(dst, *next++, alloc); };
+            if (wanted <= capacity_) resize_construct(static_cast<size_type>(wanted), construct);
+            else append_elements(added, range_capacity(static_cast<size_type>(wanted)), construct);
         }
 
         // assign_range from the bytes of count elements at src, which need not
@@ -14334,6 +14389,7 @@ namespace xbuffer {
         }
 
         XBUFFER_DETAIL_NOINLINE void resize_default_scalar_grow(std::size_t requested) requires std::is_scalar_v<T> {
+            if (reserve_step(requested)) return resize_default_scalar(requested);
             XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::BlockRequest{requested}, );
             const auto count = checked_count(requested);
             const auto old_size = size_;
@@ -14356,7 +14412,10 @@ namespace xbuffer {
 
         // A new block has `count` elements, or `room` when that is more (left
         // out: a constant in the type, so that growth to `count` does not
-        // compute it).
+        // compute it), or takes a small step: Steps for default elements, Fill
+        // for copies of a value.
+        struct Steps {};
+        template <typename Value> struct Fill { const Value& value; };
         template <typename Construct, typename Room = std::integral_constant<size_type, 0>>
         void resize_construct(size_type count, Construct&& construct, Room room = {}) {
             const size_type cap = [&] {
@@ -14381,6 +14440,11 @@ namespace xbuffer {
                     XBUFFER_RETHROW;
                 }
             } else if constexpr (fixed_detail::can_relocate_without_allocation<T>()) {
+                if constexpr (std::is_same_v<Room, Steps>) {
+                    if (reserve_step(count)) return resize_construct(count, construct, room);   // within the capacity now
+                } else if constexpr (requires { room.value; }) {
+                    if (append_step(count, room.value, construct)) return;
+                }
                 // Stage every potentially throwing operation before touching the
                 // old prefix. In particular, fill arguments may refer to an old
                 // element or one of its owned subobjects.
@@ -15436,14 +15500,15 @@ namespace xbuffer {
         }
 
         XBUFFER_DETAIL_NOINLINE void resize_grow_or_general(std::size_t count) requires (!std::is_scalar_v<T>) {
-            if (count > Base::capacity_)
-                XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::Replacement{count}, );
+            // (After a small step the new elements go into the capacity.)
+            XBUFFER_SOFT_PREFLIGHT_IF(count > Base::capacity_ && !Base::reserve_step(count),
+                                      this, fixed_detail::Replacement{count}, );
             XBUFFER_SOFT_PREFLIGHT(this, Base::soft_count_bytes(count), );
             auto n = Base::checked_count(count);
             const auto alloc = Base::element_binding();
             Base::resize_construct(n, [&](T* dst) {
                 fixed_detail::default_construct(dst, alloc);
-            });
+            }, typename Base::Steps{});
         }
 
         void resize(std::size_t count, const T& value) {
@@ -15451,10 +15516,9 @@ namespace xbuffer {
                 XBUFFER_SOFT_PREFLIGHT(this, fixed_detail::Replacement{count}, );
             XBUFFER_SOFT_PREFLIGHT(this, Base::soft_count_bytes(count), );
             auto n = Base::checked_count(count);
-            const auto alloc = Base::element_binding();
-            Base::resize_construct(n, [&](T* dst) {
+            Base::resize_construct(n, [&value, alloc = Base::element_binding()](T* dst) {
                 fixed_detail::transfer_construct(dst, value, alloc);
-            });
+            }, typename Base::template Fill<T>{value});
         }
 
         template <typename Arg>
@@ -15462,10 +15526,9 @@ namespace xbuffer {
         void resize(std::size_t count, Arg&& arg) {
             XBUFFER_SOFT_PREFLIGHT(this, Base::soft_count_bytes(count), );
             auto n = Base::checked_count(count);
-            const auto alloc = Base::element_binding();
-            Base::resize_construct(n, [&](T* dst) {
+            Base::resize_construct(n, [&arg, alloc = Base::element_binding()](T* dst) {
                 fixed_detail::construct_bound(dst, alloc, arg);
-            });
+            }, typename Base::template Fill<std::remove_reference_t<Arg>>{arg});
         }
 
         void assign(std::size_t count, const T& value) {
@@ -21502,11 +21565,14 @@ public:
         }
         hook.save(Base::a, v, v->size_, n, n > v->capacity_);
         // Scalar resize can extend in place. Record construction
-        // stages a fresh run. Both grow to the requested count.
+        // stages a fresh run. Both grow to the requested count, a small step
+        // as push_back does.
         std::size_t bytes = 0;
         if (n > v->capacity_) {
             auto& owner = *Base::a.ctl->core;
-            if constexpr (std::is_scalar_v<E>) bytes = fixed_detail::growth_bytes(owner, *v, n);
+            if (fixed_detail::small_step<E>(v->capacity_, n))
+                bytes = fixed_detail::growth_bytes(owner, *v, fixed_detail::next_capacity<E>(v->capacity_));
+            else if constexpr (std::is_scalar_v<E>) bytes = fixed_detail::growth_bytes(owner, *v, n);
             else bytes = fixed_detail::replacement_bytes(owner, *v, n);
         }
         const bool ok = Base::a.run_allocating(bytes, [&](char* base) {
