@@ -170,6 +170,7 @@ if __name__ == "__main__":
     labels.add_argument("--g17", action="store_true", help="Compare G15, G16 and G17 defaults")
     labels.add_argument("--g18", action="store_true", help="Compare G16, G17 and G18 defaults")
     labels.add_argument("--g19", action="store_true", help="Compare G17, G18 and G19 defaults")
+    labels.add_argument("--g20", action="store_true", help="Compare G18, G19 and G20 defaults")
     labels.add_argument("--g16-pair", action="store_true", help="Compare G15, previous G16 and current G16 defaults")
     args = parser.parse_args()
     if args.g15:
@@ -186,6 +187,9 @@ if __name__ == "__main__":
         GROUPS = {"default": SLOTS}
     if args.g19:
         SLOTS = ("g17", "g18", "g19")
+        GROUPS = {"default": SLOTS}
+    if args.g20:
+        SLOTS = ("g18", "g19", "g20")
         GROUPS = {"default": SLOTS}
     if args.g16_pair:
         SLOTS = ("g15", "previous", "g16")

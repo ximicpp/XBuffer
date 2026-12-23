@@ -28,7 +28,7 @@ VECTOR = ("mode tag wave host capacity moved create check destroy trim index pri
 
 
 def design(roots):
-    if set(roots) in ({"g17", "g18"}, {"g18", "g19"}):
+    if set(roots) in ({"g17", "g18"}, {"g18", "g19"}, {"g19", "g20"}):
         old, current = sorted(roots)
         matched = {"prior": (old, 0), "default": (current, 0),
                    "bound960": (old, 960), "small": (current, 960),
@@ -48,7 +48,7 @@ def prepare(out, pads, roots):
             path = out / f"{kind}_{tag}.cpp"
             text = (HERE / source).read_text(encoding="utf8")
             if cap:
-                if version in ("g17", "g18", "g19"):
+                if version in ("g17", "g18", "g19", "g20"):
                     text = text.replace("using B = XBuffer<Small>;",
                                         "template<> inline constexpr std::size_t "
                                         f"xbuffer::default_maximum_capacity<Small> = {cap};\n"
@@ -231,6 +231,7 @@ if __name__ == "__main__":
     group.add_argument("--prepare", type=Path, nargs=4, metavar=("PADS", "G14", "G16", "G17"))
     group.add_argument("--prepare-pair", type=Path, nargs=3, metavar=("PADS", "G17", "G18"))
     group.add_argument("--prepare-g19", type=Path, nargs=3, metavar=("PADS", "G18", "G19"))
+    group.add_argument("--prepare-g20", type=Path, nargs=3, metavar=("PADS", "G19", "G20"))
     group.add_argument("--measure", type=Path)
     group.add_argument("--check", action="store_true")
     parser.add_argument("--reverse", action="store_true", help="Reverse each timed group in a second run")
@@ -242,9 +243,10 @@ if __name__ == "__main__":
     if args.prepare:
         pads, *roots = [p.resolve() for p in args.prepare]
         prepare(args.path.resolve(), pads, dict(zip(("g14", "g16", "g17"), roots, strict=True)))
-    elif args.prepare_pair or args.prepare_g19:
-        pads, old, current = [p.resolve() for p in (args.prepare_pair or args.prepare_g19)]
-        roots = {"g18": old, "g19": current} if args.prepare_g19 else {"g17": old, "g18": current}
+    elif args.prepare_pair or args.prepare_g19 or args.prepare_g20:
+        pads, old, current = [p.resolve() for p in (args.prepare_pair or args.prepare_g19 or args.prepare_g20)]
+        version = 20 if args.prepare_g20 else 19 if args.prepare_g19 else 18
+        roots = {f"g{version - 1}": old, f"g{version}": current}
         prepare(args.path.resolve(), pads, roots)
     elif args.measure:
         measure(args.path, args.measure, args.reverse)

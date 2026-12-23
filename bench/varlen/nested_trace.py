@@ -9,6 +9,7 @@ from review_stable import HERE, MODES, digest
 
 TAGS = ("g16", "g17", "g18")
 CURRENT = ("g17", "g18", "g19")
+G20 = ("g18", "g19", "g20")
 CASES = (("append1", 1, 256), ("append4", 4, 256), ("append16", 16, 256), ("default16", 16, 0),
          ("room16", 16, 32768), ("default200", 200, 0), ("default8192", 8192, 0))
 COUNTERS = "hot spare find grow soft chars".split()
@@ -85,13 +86,13 @@ int main(int argc, char** argv) {
     (path / "trace.cpp").write_bytes(src.encode())
 
 
-def measure(out, roots, allocation=False):
+def measure(out, roots, allocation=False, tags=None):
     out.mkdir()
     with (out / "trace.csv").open("x", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         counters = COUNTERS + (ALLOC if allocation else [])
         w.writerow(["tag", "mode", "case", "used", "logical", "open", "free", *counters, "image"])
-        for tag, root in zip(CURRENT if allocation else TAGS, roots, strict=True):
+        for tag, root in zip(tags or (CURRENT if allocation else TAGS), roots, strict=True):
             path = out / tag
             instrument(path, root, allocation)
             for mode in MODES:
@@ -107,15 +108,15 @@ def measure(out, roots, allocation=False):
                     assert len(fields) == 4 + len(counters) and image.stat().st_size == fields[0]
                     w.writerow([tag, mode, case, *fields, digest(image)])
                     image.rename(path / (mode + "_" + case + ".bin"))
-    check(out, allocation)
+    check(out, allocation, tags)
 
 
-def check(out, allocation=False):
+def check(out, allocation=False, tags=None):
     images, before = {}, {}
     slow = {}
     with (out / "trace.csv").open() as f:
         rows = csv.DictReader(f)
-        for tag in (CURRENT if allocation else TAGS):
+        for tag in tags or (CURRENT if allocation else TAGS):
             for mode in MODES:
                 for case, count, initial in CASES:
                     r = next(rows)
@@ -124,7 +125,7 @@ def check(out, allocation=False):
                     assert images.setdefault(case, state) == state, (tag, mode, case, state)
                     counters = [int(r[k]) for k in COUNTERS]
                     assert counters[:2] == [1, 0]
-                    key = (mode, case, tag in ("g18", "g19"))
+                    key = (mode, case, tag in G20)
                     assert before.setdefault(key, counters) == counters
                     if allocation:
                         first, calls, avoidable, lookups, futile = (int(r[k]) for k in ALLOC)
@@ -133,7 +134,7 @@ def check(out, allocation=False):
                         necessary = calls - avoidable, lookups - futile
                         assert slow.setdefault((mode, case), necessary) == necessary
                     if count == 16:
-                        assert counters[2:5] == ([1, 0, 0] if tag in ("g18", "g19")
+                        assert counters[2:5] == ([1, 0, 0] if tag in G20
                                                  else [3, 2, 2 if mode == "off" else 0])
                         assert counters[5] == int(mode == "off" and initial == 256)
         assert next(rows, None) is None
@@ -141,13 +142,14 @@ def check(out, allocation=False):
 
 
 if __name__ == "__main__":
-    allocation = sys.argv[1:2] == ["--g19"]
+    tags = G20 if sys.argv[1:2] == ["--g20"] else None
+    allocation = tags is not None or sys.argv[1:2] == ["--g19"]
     if allocation:
         del sys.argv[1]
     if not __debug__ or len(sys.argv) not in (2, 5):
-        sys.exit("usage: nested_trace.py [--g19] DATA [BASE PREVIOUS CANDIDATE]")
+        sys.exit("usage: nested_trace.py [--g19|--g20] DATA [BASE PREVIOUS CANDIDATE]")
     out = Path(sys.argv[1]).resolve()
     if len(sys.argv) == 2:
-        check(out, allocation)
+        check(out, allocation, tags)
     else:
-        measure(out, map(Path, sys.argv[2:]), allocation)
+        measure(out, map(Path, sys.argv[2:]), allocation, tags)

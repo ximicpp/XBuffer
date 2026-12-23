@@ -17,33 +17,39 @@ OFFSETS = (-1, *range(0, GAP + 1, 32))
 FINE = (-1, *range(0, GAP + 1, 16))
 
 
-def positions(path):
+def positions(path, exclude=("?nestea", "?nesteg")):
     text = path.read_text(errors="replace")
     return {s: int(a, 16) for a, s in re.findall(r"^ 0001:(\w+)\s+(\S+)\s+\w+ f", text, re.M)
-            if not s.startswith(("?nestea", "?nesteg"))}
+            if not s.startswith(exclude)}
 
 
-def prepare(out, root, offsets=OFFSETS):
-    out.mkdir()
-    cpp = '#include "common.cpp"\n#include <intrin.h>\n'
-    for name in ("nestea", "nesteg"):
+def compile_padded(out, root, cpp, offsets, names):
+    for index, name in enumerate(names):
         for n in offsets[2:]:
             # Distinct lengths prevent identical COMDAT folding at half the gap.
-            count = n - (4 if name == "nestea" else 5)
+            count = n - (4 + index)
             cpp += f"__declspec(noinline) void {name}{n}() {{\n" + "__nop();\n" * count + "}\n"
     (out / "relative.cpp").write_text(cpp)
     subprocess.run(["cl", "/nologo", "/c", "/std:c++20", "/utf-8", "/Zc:preprocessor", "/permissive-",
                     "/bigobj", "/O2", "/MT", "/DNDEBUG", *FLAGS, "/I" + str(root.resolve()),
                     "/I" + str(HERE), "/FA", "/Faref.asm", "/Fo:ref.obj", "relative.cpp"], cwd=out, check=True)
+
+
+def link(out, stem, sections):
+    pads = [f"/INCLUDE:?{prefix}{n}@@YAXXZ" for prefix, n in sections if n]
+    subprocess.run(["link", "/NOLOGO", "/OPT:REF", "/OUT:" + stem + ".exe",
+                    "/MAP:" + stem + ".map", *pads, "ref.obj"], cwd=out, check=True)
+
+
+def prepare(out, root, offsets=OFFSETS):
+    out.mkdir()
+    compile_padded(out, root, '#include "common.cpp"\n#include <intrin.h>\n', offsets, ("nestea", "nesteg"))
     with (out / "positions.csv").open("x", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow("offset nested size cache now main symbols moved object image".split())
         for offset in offsets:
             stem = str(offset)
-            pads = [f"/INCLUDE:?{prefix}{n}@@YAXXZ" for prefix, n in
-                    (("nestea", offset), ("nesteg", GAP - offset)) if offset >= 0 and n]
-            subprocess.run(["link", "/NOLOGO", "/OPT:REF", "/OUT:" + stem + ".exe",
-                            "/MAP:" + stem + ".map", *pads, "ref.obj"], cwd=out, check=True)
+            link(out, stem, (("nestea", offset), ("nesteg", GAP - offset)) if offset >= 0 else ())
             pos = positions(out / (stem + ".map"))
             name = next(k for k in pos if k.startswith("?nested@@"))
             start = pos[name]

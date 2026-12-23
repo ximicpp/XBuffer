@@ -54,14 +54,14 @@ def describe(runs, tags, offsets, cases=CASES):
         print("wins, median and worst %", sum(x < 0 for x in ratios), round(median(ratios), 2), round(max(ratios), 2))
 
 
-def leave_one_out(runs, tags):
+def leave_one_out(runs, tags, case="default16", offsets=nested_layout.OFFSETS[1:]):
     # Remove one entire turn, the same turn across all positions and versions.
     # Keep the original rounding between the two levels of medians.
     groups = []
     for run in runs:
         data = {}
         for row in read(run, "samples"):
-            if row["case"] != "default16" or row["offset"] == "-1" or row["tag"] not in tags:
+            if row["case"] != case or row["offset"] == "-1" or row["tag"] not in tags:
                 continue
             key = row["tag"], int(row["offset"])
             time = int(row["elapsed"]) / int(row["reps"]) / int(row["batch"])
@@ -73,19 +73,19 @@ def leave_one_out(runs, tags):
             def sample(key):
                 return median(round(median(t for j, t in other[key].items() if k != i or j != skip), 3)
                               for k, other in enumerate(groups))
-            a, b = [stats([sample((tag, n)) for n in nested_layout.OFFSETS[1:]]) for tag in tags]
+            a, b = [stats([sample((tag, n)) for n in offsets]) for tag in tags]
             deltas.append(b[4] - a[4])
     print(tags, "drop one turn, delta in pp min / max", round(min(deltas), 3), round(max(deltas), 3),
           "narrower", sum(d < 0 for d in deltas), "/", len(deltas))
 
 
-def repeatability(runs, tags):
+def repeatability(runs, tags, case="default16", offsets=nested_layout.OFFSETS[1:]):
     # Remove run-wide shifts. A position consistently above (or below)
     # its run mean adds positive covariance between different schedules.
     for tag in tags:
         centered = []
         for run in runs:
-            values = positions([run], tag, "default16", nested_layout.OFFSETS[1:])
+            values = positions([run], tag, case, offsets)
             average = mean(values)
             centered.append([v - average for v in values])
         total = mean(v * v for row in centered for v in row)
@@ -94,13 +94,13 @@ def repeatability(runs, tags):
               *(round(v, 3) for v in (total, shared, total - shared)))
 
 
-def by_address(runs, tags, offsets):
+def by_address(runs, tags, offsets, case="default16"):
     # A given pad length is not necessarily the same code-section offset
     # across versions. Keep all pads for the primary comparison.
     locations = []
     for tag in tags:
         index = {int(r["offset"]): int(r["nested"]) for r in read(runs[0], tag)}
-        values = positions(runs, tag, "default16", offsets)
+        values = positions(runs, tag, case, offsets)
         times = {index[k]: v for k, v in zip(offsets, values, strict=True)}
         locations.append(times)
         residues = sorted({address % 64 for address in times})
@@ -127,14 +127,14 @@ def historical(root):
     by_address(runs, ["g17", "g18"], offsets)
 
 
-def ordinary_replay(hot):
+def ordinary_replay(hot, builds=nested_trace.CURRENT):
     with TemporaryDirectory() as temp:
         replay = Path(temp) / "replay"
         driver = Path(__file__).with_name("review_g14.py")
-        subprocess.run([sys.executable, "-B", driver, hot, "--g19", "--replay", replay], check=True)
+        subprocess.run([sys.executable, "-B", driver, hot, "--" + builds[-1], "--replay", replay], check=True)
         for name in ("pairs", "summary"):
             assert read(hot, name) == read(replay, name)
-    operations(hot, nested_trace.CURRENT)
+    operations(hot, builds)
 
 
 def helper_listings(folder):
