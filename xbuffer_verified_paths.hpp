@@ -56,10 +56,7 @@ namespace detail {
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
             "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
             "of this build say why (a member type, a base class, the layout, or a missing field list).");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_REJECT_PADDING(T);
         return header_of(source, root_type_ops<T>, ImageDirectory, out_header, listed);
     }
 
@@ -155,10 +152,7 @@ namespace detail {
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
             "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
             "of this build say why (a member type, a base class, the layout, or a missing field list).");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
         // The header's checks for the state this path admits: a root key of
         // T, a complete free state, a used end below save_small_max. One load
         // tests the free state, the spare watch, a split and a refused
@@ -1196,9 +1190,7 @@ namespace detail {
         static_assert(std::is_trivially_copyable_v<Element> && !compact_has_heads<Element>());
         static_assert(flat_projection_members<Root, Member>(
             std::make_index_sequence<schema::member_count_v<Root>>{}));
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<Root>);
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_COMPACT(Root);
         static constexpr auto root_bytes = compact_root_end<Root>() - XWIRE_PAYLOAD_BEGIN;
         static constexpr auto max_bytes = (XBufferCore::MAX_PAYLOAD - compact_root_end<Root>()) & ~std::size_t(7u);
         static constexpr auto after_field = Field::offset + sizeof(typename Field::type);
@@ -1380,6 +1372,7 @@ namespace detail {
     template<class T>
     XBUFFER_DETAIL_INLINE bool VerifiedPathsAccess::try_save_compact_into(XBufferCore& source, std::string& out,
                                                                           std::uint32_t slack_div) {
+        XBUFFER_DETAIL_CHECK_SENT_COMPACT(T);
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
         static_assert(sizeof(XWireHeader) == XWIRE_PAYLOAD_BEGIN);
@@ -1443,6 +1436,7 @@ namespace detail {
 
     template<class T>
     vstatus VerifiedPathsAccess::save_compact_into_v(XBufferCore& source, std::string& out, XCompactOptions options) {
+        XBUFFER_DETAIL_CHECK_SENT_COMPACT(T);
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
         return save_compact_v(source, out, options, root_type_ops<T>);
@@ -1558,10 +1552,7 @@ namespace detail {
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
             "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
             "of this build say why (a member type, a base class, the layout, or a missing field list).");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_COMPACT(T);
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
         // An output inside the draft's storage is rejected untouched; after
@@ -1812,10 +1803,7 @@ namespace detail {
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
             "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
             "of this build say why (a member type, a base class, the layout, or a missing field list).");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_COMPACT(T);
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
         static_assert(sizeof(XWireHeader) == XWIRE_PAYLOAD_BEGIN);
@@ -1866,10 +1854,7 @@ namespace detail {
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
             "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
             "of this build say why (a member type, a base class, the layout, or a missing field list).");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_COMPACT(T);
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
         static_assert(sizeof(XWireHeader) == XWIRE_PAYLOAD_BEGIN);

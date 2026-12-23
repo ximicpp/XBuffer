@@ -27,8 +27,10 @@ else()
 endif()
 
 if(xbuffer_examples_little_endian)
+    # A server that sends to a client: XBUFFER_SCRUB=1, as server_to_client below.
     add_executable(delta_sync_example delta_sync.cpp)
     configure_xbuffer_target(delta_sync_example)
+    target_compile_definitions(delta_sync_example PRIVATE XBUFFER_SCRUB=1)
 
     add_executable(shared_delta_example shared_delta.cpp)
     configure_xbuffer_target(shared_delta_example)
@@ -72,6 +74,12 @@ foreach(use_case server_to_client client_uplink server_to_server inplace_receive
         add_test(NAME example_${use_case}_noexc COMMAND ${use_case}_noexc)
         set_tests_properties(example_${use_case} example_${use_case}_noexc PROPERTIES LABELS "examples")
     endif()
+endforeach()
+
+# server_to_client sends a type marked XBUFFER_CLIENT_VISIBLE; a server project
+# turns the switch on for all of its targets (cmake -DXBUFFER_SCRUB=ON).
+foreach(target server_to_client server_to_client_noexc)
+    target_compile_definitions(${target} PRIVATE XBUFFER_SCRUB=1)
 endforeach()
 
 # Several changes as one: transact() (docs/USER_GUIDE.md section 3.7,

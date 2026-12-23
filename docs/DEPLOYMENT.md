@@ -174,43 +174,71 @@ Data sent by clients to the server, and any data from the network, is untrusted 
 ### 4.1 No stale data in the wires you send
 
 A wire is the raw bytes of the arena, so before sending to clients make sure it contains nothing that
-should not be sent. The threat model (`docs/V2_THREAT_MODEL.md`) measured the sources below.
+should not be sent. The default build does not zero what containers vacate, record padding, or what a
+buffer held before a `reset()` (performance first, V2_THREAT_MODEL section 4.1): `save_verified`,
+`borrow_wire` and delta sync may send elements already erased, and content of an earlier message.
 
-**Since 2026-11-16 the default build does not zero the second and third kinds of bytes, and since
-2026-11-17 a reset does not zero either** (performance first, V2_THREAT_MODEL section 4.1). Data sent
-by `save_verified` and delta sync may contain elements already erased from
-containers, and content the buffer held before it was reset.
+**Mark every root type that clients receive**, in the header that declares it, at global scope:
 
-**A program that sends to receivers that should not see that content (typically clients) turns zeroing
-on**, in every unit of the program:
+```cpp
+XBUFFER_RECORD(WorldView, tick, units, spare)
+XBUFFER_REGISTER_SCHEMA_NAME(WorldView, "game.WorldView")
+XBUFFER_CLIENT_VISIBLE(WorldView)
+```
 
-- `XBUFFER_SCRUB_PADDING=1`, `XBUFFER_SCRUB_POPPED=1` and `XBUFFER_SCRUB_ERASED=1` always;
-- `XBUFFER_SCRUB_RESET=1` too, when one send buffer is `reset()` and used for different receivers in turn.
+A send of a marked type that could carry such bytes does not compile, and the message says what to change:
 
-In a pilot-scale measurement of one game world, the first three changed the bytes by less than 0.1% and
-the time of migration, full view and client increments by no more than the run-to-run noise. That noise
-was about 10%, so the measurement cannot show a smaller cost; V2_THREAT_MODEL section 4.1 has the
-instruction counts of each switch. `XBUFFER_HARDENED=1` (CMake: `-DXBUFFER_HARDENED=ON`) turns on all
-four, and also checks and restrictions that have nothing to do with stale data.
+| Use of a marked type | Default build | With `XBUFFER_SCRUB=1` |
+| --- | --- | --- |
+| `save_verified`, `borrow_wire`, `save_delta` | Does not compile | Compiles |
+| `save_compact` | Compiles | Compiles |
+| Only receives and reads (a client) | Compiles | Compiles |
+| Any send, and a record in the type has implicit padding | Does not compile: make the padding a field (`XSpare<N>`) | Does not compile |
+| Any send, and a map entry in the type has implicit padding (`XMap<std::int32_t, std::int64_t>`) | Does not compile | Compiles: the library zeroes it |
 
-Where the build cannot change, send on that path with `save_compact`: it writes no holes, and rewrites
-slack and string tails as 0. It copies the implicit padding of records as it is, so this holds only for
-types without implicit padding (P3 below).
+So a program that sends to clients does one of two things:
+
+- **Turn zeroing on with `XBUFFER_SCRUB=1`** (CMake: `-DXBUFFER_SCRUB=ON`), in every unit of the program.
+  It turns on the four switches `XBUFFER_SCRUB_POPPED`, `XBUFFER_SCRUB_ERASED`, `XBUFFER_SCRUB_PADDING` and
+  `XBUFFER_SCRUB_RESET`. In a pilot-scale measurement of one game world they changed the bytes by at most
+  0.1% and no path by more than the run-to-run noise of about 10%, except that receiving a migrated
+  object into a buffer that is `reset()` first took about 17% longer, less than 1 µs per frame.
+  V2_THREAT_MODEL section 4.1 has the instruction counts of each switch. `XBUFFER_HARDENED=1` turns on the
+  same four, and also checks and restrictions that have nothing to do with stale data.
+- **Send with `save_compact`** where the build cannot change: it writes no holes, and rewrites slack and
+  string tails as 0. It takes two to three times as long as sending the image.
+
+What the mark does not do:
+
+- **It is on the type, not on the connection.** The old bytes come from the program that changes the
+  object, often not the one the client is connected to: a gateway built with `XBUFFER_SCRUB=1` still
+  forwards what a map server built without it left in the object. With the mark in the shared header, each
+  of these programs is checked where it sends.
+- **An unmarked type gives no hint.** Nothing in the library knows that a type goes to clients; the
+  checklist in section 7 has a line for it.
+- **Objects written without the switch keep their old bytes**: saves made before the switch was on, and
+  images received from a program without it. Call `relayout()` once on such an object before it is sent
+  to a client; it lays the content out anew and leaves the rest behind.
+- **It says nothing about live data**, nor about bytes a client wrote (section 4.2). Shared deltas
+  (`XSyncPublisher`, `XSyncWriter`) hold field values only and need neither the mark nor the switch.
+
+**Split data by who may see it.** Everything alive in a buffer is sent, so server-internal fields and
+other players' data do not belong in an object that goes to a client. Keep the part of an entity that
+clients see as an object of its own and change it together with the server's part. Copying the visible
+fields into a message at each send costs more: 0.50 µs for one send and one receive of a game unit,
+against 0.33 µs when the visible part already was an object.
+
+Where the bytes come from; the threat model (`docs/V2_THREAT_MODEL.md` section 3.2) measured each source:
 
 | Source | Default build | With the switch | What you need to do |
 | --- | --- | --- | --- |
 | P1 freed blocks (holes): old blocks left after replacing a string with a longer value, erasing elements, or vector migration | Blocks are zeroed when freed, so holes in the arena are themselves 0 (not a switch) | Same | When forwarding received data, the bytes in the sender's wire holes are sent on unchanged (they are the sender's bytes, not this end's memory). Rebuild with `save_compact` before forwarding, see section 4.2 |
-| P2 spare container capacity: old elements in `[size, capacity)` after `clear()`, shrinking `resize()`, `erase`, `pop_back`; old string tails after shortening | Old elements and characters stay in the slack and are sent with the wire until a later append overwrites them | Vacated bytes are zeroed on shrink (`XBUFFER_SCRUB_ERASED`, `XBUFFER_SCRUB_POPPED`; `clear()` is therefore O(n)) | Turn both switches on, or send with `save_compact` |
-| P3 implicit padding bytes in structs | Padding carries bytes from the value the element was built from (usually on the stack) or, after a reset, bytes of the previous content; wires with the same content may differ. Every path copies padding as it is, `save_compact` included. `XMap` entries are records too (`XMap<std::int32_t, std::int64_t>` has 4 padding bytes per entry) | Container elements built or moved by the library (including `XMap` key-value pairs) have their padding zeroed (`XBUFFER_SCRUB_PADDING`) | Add `XBUFFER_REQUIRE_NO_PADDING(T)` to schemas sent to clients, or define `XBUFFER_REJECT_IMPLICIT_PADDING` globally, so implicit padding fails to compile; add explicit fields per the error. Types without implicit padding are not affected |
-| P4 content from before a reset: after `reset()`, bytes of the previous content stay in the slack, string tails and padding of the new content's blocks | Not zeroed. **One send buffer that builds messages for different receivers in turn carries content of the previous receiver's message inside the next wire** | `reset` zeroes all used bytes (`XBUFFER_SCRUB_RESET`) | For a send buffer used for different receivers in turn: turn the switch on, or send with `save_compact` (only for types without implicit padding, P3), or give each receiver its own buffer |
+| P2 spare container capacity: old elements in `[size, capacity)` after `clear()`, shrinking `resize()`, `erase`, `pop_back`; old string tails after shortening | Old elements and characters stay in the slack and are sent with the wire until a later append overwrites them | Vacated bytes are zeroed on shrink (`XBUFFER_SCRUB_ERASED`, `XBUFFER_SCRUB_POPPED`; `clear()` is therefore O(n)) | `XBUFFER_SCRUB=1`, or send with `save_compact` |
+| P3 implicit padding bytes in structs | Padding carries bytes from the value the element was built from (usually on the stack) or, after a reset, bytes of the previous content; wires with the same content may differ. Every path copies padding as it is, `save_compact` included. `XMap` entries are records too (`XMap<std::int32_t, std::int64_t>` has 4 padding bytes per entry) | Container elements built or moved by the library (including `XMap` key-value pairs) have their padding zeroed (`XBUFFER_SCRUB_PADDING`) | Give records no implicit padding: `XBUFFER_CLIENT_VISIBLE(T)` checks it where T is sent, `XBUFFER_REQUIRE_NO_PADDING(T)` where it is declared (put one on each record to find the padded one), `XBUFFER_REJECT_IMPLICIT_PADDING` for every type of the build. Types without implicit padding are not affected |
+| P4 content from before a reset: after `reset()`, bytes of the previous content stay in the slack, string tails and padding of the new content's blocks | Not zeroed. **One send buffer that builds messages for different receivers in turn carries content of the previous receiver's message inside the next wire** | `reset` zeroes all used bytes (`XBUFFER_SCRUB_RESET`) | `XBUFFER_SCRUB=1`, or send with `save_compact` (only for types without implicit padding, P3), or give each receiver its own buffer |
 
-Still keep in mind:
-
-- All data **currently alive** in a buffer is sent. Do not put server-internal fields or other
-  players' data in the same buffer as what you send down; build a separate buffer containing only
-  visible data before sending.
-- Validation only guarantees structural safety and does not check content; see "What validation does
-  not guarantee" above.
+Validation only guarantees structural safety and does not check content; see "What validation does not
+guarantee" above.
 
 ### 4.2 Forwarding client uplink data: rebuild with `save_compact`
 
@@ -447,8 +475,8 @@ Dictionaries use `contrib/zstd_dict` (separate C++17 component, zstd 1.5.x; see 
 - [ ] Every root type sent or received is pinned with `XBUFFER_PIN_SCHEMA`, and the pin file is in the server's and every client's build
 - [ ] Network input only goes through checked loads (`XBuffer<T>::load` / `try_load`, `XReceiver`), with `maximum_capacity` set
 - [ ] A server that faces outside clients is not built with `XBUFFER_CHECK_UPLINK=0`, and the receiver of a client connection is `XReceiver<XLink::from_client>` (section 4)
-- [ ] Schemas sent to clients have no implicit padding (`XBUFFER_REQUIRE_NO_PADDING` or `XBUFFER_REJECT_IMPLICIT_PADDING`), and buffers sent down contain only data visible to the client
-- [ ] A server that sends to clients is built with `XBUFFER_SCRUB_PADDING`, `XBUFFER_SCRUB_POPPED` and `XBUFFER_SCRUB_ERASED` at 1, and with `XBUFFER_SCRUB_RESET=1` when one send buffer is used for different clients in turn; or that path sends with `save_compact` (section 4.1; the default build zeroes neither the bytes containers vacate nor those a reset discards)
+- [ ] Every root type that clients receive is marked `XBUFFER_CLIENT_VISIBLE` in the shared header, and every program that changes or sends one is built with `XBUFFER_SCRUB=1`, or sends it with `save_compact` (section 4.1; the mark refuses the other sends and implicit padding, but nothing reports a missing mark)
+- [ ] Buffers sent down contain only data visible to the client, and saves made before `XBUFFER_SCRUB=1` are relaid once with `relayout()` before their objects go to a client (section 4.1)
 - [ ] The server has a wire length limit for client data (suggested starting point 1 MiB)
 - [ ] Client uplink data is rebuilt with `save_compact` before forwarding, and forwarded types have no implicit padding (section 4.2)
 - [ ] When received data is modified and sent again: the receiver fully validates and runs business checks (adding an application-level digest when needed), direct client links are same-version only, and no-exception clients leave limit headroom on buffers they modify (section 4.3)

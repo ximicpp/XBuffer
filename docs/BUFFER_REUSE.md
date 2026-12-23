@@ -26,7 +26,7 @@ for (...) {
 ```
 
 When the messages go to receivers that must not see each other's data, build the sender with
-`XBUFFER_SCRUB_RESET=1` or send with `save_compact_into`: `reset()` does not zero the previous message
+`XBUFFER_SCRUB=1` or send with `save_compact_into`: `reset()` does not zero the previous message
 (Semantics, below).
 
 The receiver's link decides the check (`XReceiver`, USER_GUIDE section 4); `rx.reload<XCheck::full>(in,
@@ -108,7 +108,7 @@ builds check the output against the draft only.
 - **`reset()` does not zero the previous content in the default build.** The new content's blocks are
   taken from the same bytes, and the parts of them that nothing is written to (spare capacity, the tail of
   a shortened string, record padding) still hold what was there. `save_verified`, `borrow_wire` and deltas
-  send those bytes. `XBUFFER_SCRUB_RESET=1` makes `reset()` zero them, and `save_compact` leaves them out
+  send those bytes. `XBUFFER_SCRUB=1` makes `reset()` zero them, and `save_compact` leaves them out
   except in record padding ([DEPLOYMENT.md section 4.1](DEPLOYMENT.md#41-no-stale-data-in-the-wires-you-send), row P4).
 - After a reload no byte of the earlier content shows up in the new content: gaps in the wire, the tail
   and bytes grown later all read as zero.

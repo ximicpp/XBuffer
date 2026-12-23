@@ -24,6 +24,10 @@
 //     together. Here: 8 bytes in a repeated element, at least 16 in a root
 //     type, rounded up so the record keeps no tail padding (padding cannot
 //     become a field later).
+//   - One XBUFFER_CLIENT_VISIBLE per root type that a server sends to a client:
+//     a send that could carry removed data to it then does not compile
+//     (docs/DEPLOYMENT.md section 4.1). The mark is here, not at the send,
+//     because the old bytes come from any program that changes the object.
 //   - Every connection starts with the schema handshake (make_schema_hello /
 //     accept_schema_hello / read_schema_ack, xbuffer_handshake.hpp), as the
 //     three use-case examples do.
@@ -56,6 +60,7 @@ struct WorldView {
 };
 XBUFFER_RECORD(WorldView, tick, units, spare)
 XBUFFER_REGISTER_SCHEMA_NAME(WorldView, "game.WorldView")
+XBUFFER_CLIENT_VISIBLE(WorldView)
 
 // ---- Client -> server: an order from a player --------------------------------
 

@@ -317,6 +317,7 @@ set(REFLECTION_TESTS
     test_engine_macros
     test_xoptional
     test_xvariant
+    test_client_visible
 )
 
 foreach(test_name ${REFLECTION_TESTS})
@@ -565,6 +566,43 @@ foreach(variant REORDER REMOVE REPLACE STORAGE)
     set_tests_properties(xvariant_family_${lower}_fail PROPERTIES
         LABELS evolution
         PASS_REGULAR_EXPRESSION "XVariant alternatives can only be appended")
+endforeach()
+
+# XBUFFER_CLIENT_VISIBLE (xbuffer_registration.hpp): the sends of a marked type
+# that compile in a build carry no old value (test_client_visible: by default
+# save_compact, test_client_visible_scrub: every send with XBUFFER_SCRUB=1), and
+# each of the others fails the build, naming what to change.
+if(TARGET test_client_visible)
+    add_executable(test_client_visible_scrub test_client_visible.cpp)
+    configure_xbuffer_target(test_client_visible_scrub)
+    xbuffer_enable_test_assertions(test_client_visible_scrub)
+    target_compile_definitions(test_client_visible_scrub PRIVATE XBUFFER_SCRUB=1)
+    add_test(NAME test_client_visible_scrub COMMAND test_client_visible_scrub)
+    set_tests_properties(test_client_visible_scrub PROPERTIES LABELS "reflection")
+endif()
+foreach(entry
+        "SAVE|this build leaves removed content in the buffer"
+        "SAVE_INTO|this build leaves removed content in the buffer"
+        "BORROW|this build leaves removed content in the buffer"
+        "DELTA|this build leaves removed content in the buffer"
+        "DELTA_SPAN|this build leaves removed content in the buffer"
+        "RECORD|a record in this type has implicit padding"
+        "RECORD_SCRUBBED|a record in this type has implicit padding"
+        "RECORD_IMAGE|a record in this type has implicit padding"
+        "ALTERNATIVE|a record in this type has implicit padding"
+        "ENTRY|a map entry in this type has implicit padding")
+    string(REPLACE "|" ";" parts "${entry}")
+    list(GET parts 0 variant)
+    list(GET parts 1 expected)
+    string(TOLOWER "${variant}" lower)
+    add_executable(client_visible_${lower}_fail EXCLUDE_FROM_ALL client_visible/send_fail.cpp)
+    configure_xbuffer_target(client_visible_${lower}_fail)
+    target_compile_definitions(client_visible_${lower}_fail PRIVATE CLIENT_VISIBLE_FAIL_${variant}=1)
+    add_test(NAME client_visible_${lower}_fail
+        COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target client_visible_${lower}_fail --config $<CONFIG>)
+    set_tests_properties(client_visible_${lower}_fail PROPERTIES
+        LABELS reflection
+        PASS_REGULAR_EXPRESSION "${expected}")
 endforeach()
 
 # Trust tiers by link type (xbuffer_receiver.hpp): XReceiver admit against

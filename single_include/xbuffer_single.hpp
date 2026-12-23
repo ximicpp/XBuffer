@@ -331,6 +331,8 @@
 // not set. They change inline functions: define them alike in every TU (else the program fails to link, see
 // "Configuration check" below). save_compact writes no holes and zeroes slack and string tails regardless; it
 // copies records' implicit padding as is (T5).
+//   XBUFFER_SCRUB            the four XBUFFER_SCRUB_* below at once: what a program that sends to clients turns
+//                            on, and what a type marked XBUFFER_CLIENT_VISIBLE asks for.
 //   XBUFFER_SCRUB_POPPED     M4: pop_back() zeroes the removed element.
 //   XBUFFER_SCRUB_ERASED     M4: clear(), shrinking resize(), erase and shorter assignments zero what
 //                            they vacate.
@@ -360,14 +362,17 @@
 #ifndef XBUFFER_HARDENED
 #  define XBUFFER_HARDENED 0
 #endif
+#ifndef XBUFFER_SCRUB
+#  define XBUFFER_SCRUB XBUFFER_HARDENED
+#endif
 #ifndef XBUFFER_SCRUB_POPPED
-#  define XBUFFER_SCRUB_POPPED XBUFFER_HARDENED
+#  define XBUFFER_SCRUB_POPPED XBUFFER_SCRUB
 #endif
 #ifndef XBUFFER_SCRUB_ERASED
-#  define XBUFFER_SCRUB_ERASED XBUFFER_HARDENED
+#  define XBUFFER_SCRUB_ERASED XBUFFER_SCRUB
 #endif
 #ifndef XBUFFER_SCRUB_PADDING
-#  define XBUFFER_SCRUB_PADDING XBUFFER_HARDENED
+#  define XBUFFER_SCRUB_PADDING XBUFFER_SCRUB
 #endif
 #ifndef XBUFFER_PIN_QUARANTINE
 #  define XBUFFER_PIN_QUARANTINE XBUFFER_HARDENED
@@ -376,7 +381,7 @@
 #  define XBUFFER_SAVE_SELF_CHECK XBUFFER_HARDENED
 #endif
 #ifndef XBUFFER_SCRUB_RESET
-#  define XBUFFER_SCRUB_RESET XBUFFER_HARDENED
+#  define XBUFFER_SCRUB_RESET XBUFFER_SCRUB
 #endif
 #ifndef XBUFFER_CHECK_UPLINK
 #  define XBUFFER_CHECK_UPLINK 1
@@ -573,6 +578,7 @@ namespace xbuffer::detail {
 inline constexpr bool scrub_popped = XBUFFER_SCRUB_POPPED != 0;
 inline constexpr bool scrub_erased = XBUFFER_SCRUB_ERASED != 0;
 inline constexpr bool scrub_reset = XBUFFER_SCRUB_RESET != 0;
+inline constexpr bool scrub_padding = XBUFFER_SCRUB_PADDING != 0;
 inline constexpr bool pin_quarantine = XBUFFER_PIN_QUARANTINE != 0;
 inline constexpr bool save_self_check = XBUFFER_SAVE_SELF_CHECK != 0;
 inline constexpr bool check_sorted = XBUFFER_CHECK_SORTED != 0;
@@ -18842,41 +18848,57 @@ namespace xbuffer {
     // source held it, and from there into every wire.
     // has_implicit_padding_v<T>: T, or a record, array or container element
     // type reachable from it, has bytes no field covers.
+    // `Caller`: only the padding the library cannot zero, so without a map
+    // entry's own (XBUFFER_SCRUB_PADDING zeroes it) and with that of an
+    // XVariant's alternatives, which its byte array hides.
     namespace detail {
-        template <typename T>
+        template <typename T, bool Caller = false>
         consteval bool has_implicit_padding();
 
-        template <typename U, std::size_t... Is>
+        template <typename U, bool Caller, std::size_t... Is>
         consteval bool record_has_implicit_padding(std::index_sequence<Is...>) {
+            constexpr bool own = !(Caller && is_xkeyvalue_v<U>);
             std::size_t covered = 0;
             bool padded = false;
             auto field = [&]<std::size_t I>() consteval {
                 using member = schema::member_t<U, I>;
                 using FieldType = typename member::type;
-                if (member::offset != covered) padded = true;
+                if (own && member::offset != covered) padded = true;
                 covered = member::offset + sizeof(FieldType);
-                if (has_implicit_padding<FieldType>()) padded = true;
+                if (has_implicit_padding<FieldType, Caller>()) padded = true;
             };
             (field.template operator()<Is>(), ...);
-            return padded || covered != sizeof(U);
+            return padded || (own && covered != sizeof(U));
         }
 
         template <typename T>
+        consteval bool alternative_has_implicit_padding() {
+            if constexpr (is_xvariant_spare_v<T>) return false;
+            else return has_implicit_padding<T, true>();
+        }
+        template <typename... Ts>
+        consteval bool alternatives_have_implicit_padding(variant_detail::list<Ts...>*) {
+            return (alternative_has_implicit_padding<Ts>() || ...);
+        }
+
+        template <typename T, bool Caller>
         consteval bool has_implicit_padding() {
             using U = std::remove_cv_t<T>;
             if constexpr (fixed_size_scalar<U> || std::is_enum_v<U> || is_fixed_string_v<U>) {
                 return false;
             } else if constexpr (std::is_array_v<U>) {
-                return has_implicit_padding<std::remove_extent_t<U>>();
+                return has_implicit_padding<std::remove_extent_t<U>, Caller>();
             } else if constexpr (is_fixed_vector_v<U>) {
                 // The 12-byte head is three u32 fields; elements live in the arena.
-                return has_implicit_padding<typename U::value_type>();
+                return has_implicit_padding<typename U::value_type, Caller>();
             } else if constexpr (is_xkeyvalue_v<U>) {
-                return record_has_implicit_padding<U>(std::make_index_sequence<2>{});
+                return record_has_implicit_padding<U, Caller>(std::make_index_sequence<2>{});
+            } else if constexpr (Caller && is_xvariant_v<U>) {
+                return alternatives_have_implicit_padding(static_cast<typename U::alternatives*>(nullptr));
             } else if constexpr (std::is_class_v<U>) {
                 static_assert(schema::base_count_v<U> == 0,
                     "has_implicit_padding_v does not support base classes");
-                return record_has_implicit_padding<U>(
+                return record_has_implicit_padding<U, Caller>(
                     std::make_index_sequence<schema::member_count_v<U>>{});
             } else {
                 static_assert(sizeof(U) == 0, "has_implicit_padding_v: non-admitted wire type");
@@ -18886,6 +18908,57 @@ namespace xbuffer {
 
     template <typename T>
     inline constexpr bool has_implicit_padding_v = detail::has_implicit_padding<T>();
+
+    // XBUFFER_CLIENT_VISIBLE(T) (xbuffer_registration.hpp): clients receive
+    // wires of T, so none may hold bytes of removed or earlier content.
+    template <typename T>
+    struct client_visible : std::false_type {};
+
+    namespace detail {
+        // What a marked root type T needs of the build. compact: for every
+        // send; image: also for those that copy the image (whole or changed
+        // runs) with the slack of its containers.
+        template <typename T>
+        struct ClientVisible {
+            using U = std::remove_cv_t<T>;
+            static constexpr bool marked = client_visible<U>::value;
+            static consteval bool records() {
+                if constexpr (marked) return !has_implicit_padding<U, true>();
+                else return true;
+            }
+            // (Padding that records() reports is not reported again.)
+            static consteval bool entries() {
+                if constexpr (marked && !scrub_padding) return !has_implicit_padding<U>() || !records();
+                else return true;
+            }
+            static consteval bool image() { return !marked || (scrub_popped && scrub_erased && scrub_reset); }
+        };
+    } // namespace detail
+
+    // The compile-time checks of the bytes a send writes, in each function that
+    // writes a wire of T: XBUFFER_DETAIL_CHECK_SENT_IMAGE where the image goes
+    // out, XBUFFER_DETAIL_CHECK_SENT_COMPACT where the content is written anew.
+#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
+#define XBUFFER_DETAIL_REJECT_PADDING(T)                                                                      \
+    static_assert(!::xbuffer::has_implicit_padding_v<T>,                                                      \
+        "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)")
+#else
+#define XBUFFER_DETAIL_REJECT_PADDING(T) static_assert(true)
+#endif
+#define XBUFFER_DETAIL_CHECK_SENT_COMPACT(T)                                                                  \
+    XBUFFER_DETAIL_REJECT_PADDING(T);                                                                         \
+    static_assert(::xbuffer::detail::ClientVisible<T>::records(),                                             \
+        "XBUFFER_CLIENT_VISIBLE: a record in this type has implicit padding, bytes that can carry old memory " \
+        "to a client; make them a field (XSpare<N> between or after the others)");                            \
+    static_assert(::xbuffer::detail::ClientVisible<T>::entries(),                                             \
+        "XBUFFER_CLIENT_VISIBLE: a map entry in this type has implicit padding, which only XBUFFER_SCRUB=1 "  \
+        "zeroes; build every unit with it (CMake: -DXBUFFER_SCRUB=ON), or use a key and a value without a gap")
+#define XBUFFER_DETAIL_CHECK_SENT_IMAGE(T)                                                                    \
+    XBUFFER_DETAIL_CHECK_SENT_COMPACT(T);                                                                     \
+    static_assert(::xbuffer::detail::ClientVisible<T>::image(),                                               \
+        "XBUFFER_CLIENT_VISIBLE: this build leaves removed content in the buffer, and this call would send "  \
+        "it to a client; build every unit with XBUFFER_SCRUB=1 (CMake: -DXBUFFER_SCRUB=ON), or send with "    \
+        "save_compact()")
 
     // M6: the library zeroes implicit padding of every container element it
     // constructs or relocates, so neither stale arena bytes nor the caller's
@@ -23412,10 +23485,7 @@ namespace xbuffer {
         [[nodiscard]] XBUFFER_DETAIL_INLINE std::optional<XBorrowedWire> borrow_wire(XSaveOptions options = {}) noexcept {
             static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
                 "borrow_wire<T>() requires an admitted fixed-schema wire type.");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-            static_assert(!has_implicit_padding_v<T>,
-                "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+            XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
             XBUFFER_DETAIL_THREAD_USE(*this, "borrow_wire()");
             if constexpr (detail::host_big_endian) {
                 (void)options;
@@ -23617,10 +23687,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE std::string save_verified(XSaveOptions options = {}) {
             static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
                 "save_verified<T>() requires an admitted fixed-schema wire type.");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-            static_assert(!has_implicit_padding_v<T>,
-                "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+            XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
             this->refuse_pinned_emit("save_verified<T>()");
             if (!this->block_failed() && this->template root_is<T>() && this->send_flags_clear()) [[likely]] {
                 const auto* image = static_cast<const char*>(this->get_address());
@@ -25072,8 +25139,8 @@ namespace xbuffer {
 #define XBUFFER_REGISTRATION_HPP
 
 // Registration macros used at global scope (XBUFFER_REGISTER_SCHEMA_NAME,
-// XBUFFER_PIN_SCHEMA, XBUFFER_ORDINARY_RECORDS) and the library's own
-// registrations of its containers. Part of xbuffer.hpp;
+// XBUFFER_CLIENT_VISIBLE, XBUFFER_PIN_SCHEMA, XBUFFER_ORDINARY_RECORDS) and
+// the library's own registrations of its containers. Part of xbuffer.hpp;
 // include that header. Usage: docs/USER_GUIDE.md.
 
 
@@ -25120,6 +25187,17 @@ struct _XBuffer_NS_Sentinel {};
     template<> struct xbuffer::schema_name<Type> {                \
         static constexpr std::string_view value = literal;                     \
     };
+
+// XBUFFER_CLIENT_VISIBLE(T): clients receive wires of the root type T. A send
+// of T that could carry removed content, earlier content or padding then does
+// not compile: save_verified, borrow_wire and save_delta need XBUFFER_SCRUB=1,
+// save_compact does not (docs/DEPLOYMENT.md section 4.1). The mark is on the
+// type and not at the send because the old bytes come from the program that
+// changes the object, often another one than the one the client is connected
+// to: put it in the header that all of them include.
+#define XBUFFER_CLIENT_VISIBLE(Type)                                           \
+    XBUFFER_CHECK_GLOBAL_NAMESPACE_("XBUFFER_CLIENT_VISIBLE")                  \
+    template<> struct xbuffer::client_visible<Type> : ::std::true_type {};
 
 // K7: compile-time pin of a type's wire layout (see schema_pin<T>()). Valid at
 // namespace or block scope. Use an alias for a type name containing commas.
@@ -25713,10 +25791,7 @@ namespace detail {
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
             "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
             "of this build say why (a member type, a base class, the layout, or a missing field list).");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_REJECT_PADDING(T);
         return header_of(source, root_type_ops<T>, ImageDirectory, out_header, listed);
     }
 
@@ -25812,10 +25887,7 @@ namespace detail {
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
             "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
             "of this build say why (a member type, a base class, the layout, or a missing field list).");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
         // The header's checks for the state this path admits: a root key of
         // T, a complete free state, a used end below save_small_max. One load
         // tests the free state, the spare watch, a split and a refused
@@ -26853,9 +26925,7 @@ namespace detail {
         static_assert(std::is_trivially_copyable_v<Element> && !compact_has_heads<Element>());
         static_assert(flat_projection_members<Root, Member>(
             std::make_index_sequence<schema::member_count_v<Root>>{}));
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<Root>);
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_COMPACT(Root);
         static constexpr auto root_bytes = compact_root_end<Root>() - XWIRE_PAYLOAD_BEGIN;
         static constexpr auto max_bytes = (XBufferCore::MAX_PAYLOAD - compact_root_end<Root>()) & ~std::size_t(7u);
         static constexpr auto after_field = Field::offset + sizeof(typename Field::type);
@@ -27037,6 +27107,7 @@ namespace detail {
     template<class T>
     XBUFFER_DETAIL_INLINE bool VerifiedPathsAccess::try_save_compact_into(XBufferCore& source, std::string& out,
                                                                           std::uint32_t slack_div) {
+        XBUFFER_DETAIL_CHECK_SENT_COMPACT(T);
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
         static_assert(sizeof(XWireHeader) == XWIRE_PAYLOAD_BEGIN);
@@ -27100,6 +27171,7 @@ namespace detail {
 
     template<class T>
     vstatus VerifiedPathsAccess::save_compact_into_v(XBufferCore& source, std::string& out, XCompactOptions options) {
+        XBUFFER_DETAIL_CHECK_SENT_COMPACT(T);
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
         return save_compact_v(source, out, options, root_type_ops<T>);
@@ -27215,10 +27287,7 @@ namespace detail {
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
             "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
             "of this build say why (a member type, a base class, the layout, or a missing field list).");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_COMPACT(T);
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
         // An output inside the draft's storage is rejected untouched; after
@@ -27469,10 +27538,7 @@ namespace detail {
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
             "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
             "of this build say why (a member type, a base class, the layout, or a missing field list).");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_COMPACT(T);
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
         static_assert(sizeof(XWireHeader) == XWIRE_PAYLOAD_BEGIN);
@@ -27523,10 +27589,7 @@ namespace detail {
         static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
             "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
             "of this build say why (a member type, a base class, the layout, or a missing field list).");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_COMPACT(T);
         static_assert(compact_direct_supported<T>(),
             "save_compact<T>(): every stored type must be at most 8-byte aligned");
         static_assert(sizeof(XWireHeader) == XWIRE_PAYLOAD_BEGIN);
@@ -33267,10 +33330,7 @@ namespace xbuffer {
                                                                XDeltaOptions options) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
         XBUFFER_DETAIL_THREAD_HOLD(*this, "save_delta<T>()");
         refuse_pinned_emit("save_delta<T>()", &out);
         // The short path first: its token holds only for this content and a
@@ -33339,10 +33399,7 @@ namespace xbuffer {
                                                       XDeltaOptions options) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
         XBUFFER_DETAIL_THREAD_HOLD(*this, "save_delta<T>()");
         XDeltaStats stats{};
         return detail::try_v_into(stats, [&]() -> detail::vstatus {
@@ -33359,6 +33416,8 @@ namespace xbuffer {
     XBUFFER_DETAIL_INLINE std::size_t XUntypedBuffer::save_delta_into(std::span<char> out, XDeltaBaseline& baseline,
                                                                XDeltaOptions options) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
+        static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
+        XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
         // (A recorded failure drops the touch log's token: the short path
         // does not apply then, and the general one refuses.)
         XBUFFER_DETAIL_THREAD_HOLD(*this, "save_delta<T>()");
@@ -33375,10 +33434,7 @@ namespace xbuffer {
                                                       XDeltaOptions options) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
         XBUFFER_DETAIL_THREAD_HOLD(*this, "save_delta<T>()");
         std::size_t n = 0;
         return detail::try_v_into(n, [&]() -> detail::vstatus {

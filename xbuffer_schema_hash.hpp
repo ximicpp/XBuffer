@@ -671,41 +671,57 @@ namespace xbuffer {
     // source held it, and from there into every wire.
     // has_implicit_padding_v<T>: T, or a record, array or container element
     // type reachable from it, has bytes no field covers.
+    // `Caller`: only the padding the library cannot zero, so without a map
+    // entry's own (XBUFFER_SCRUB_PADDING zeroes it) and with that of an
+    // XVariant's alternatives, which its byte array hides.
     namespace detail {
-        template <typename T>
+        template <typename T, bool Caller = false>
         consteval bool has_implicit_padding();
 
-        template <typename U, std::size_t... Is>
+        template <typename U, bool Caller, std::size_t... Is>
         consteval bool record_has_implicit_padding(std::index_sequence<Is...>) {
+            constexpr bool own = !(Caller && is_xkeyvalue_v<U>);
             std::size_t covered = 0;
             bool padded = false;
             auto field = [&]<std::size_t I>() consteval {
                 using member = schema::member_t<U, I>;
                 using FieldType = typename member::type;
-                if (member::offset != covered) padded = true;
+                if (own && member::offset != covered) padded = true;
                 covered = member::offset + sizeof(FieldType);
-                if (has_implicit_padding<FieldType>()) padded = true;
+                if (has_implicit_padding<FieldType, Caller>()) padded = true;
             };
             (field.template operator()<Is>(), ...);
-            return padded || covered != sizeof(U);
+            return padded || (own && covered != sizeof(U));
         }
 
         template <typename T>
+        consteval bool alternative_has_implicit_padding() {
+            if constexpr (is_xvariant_spare_v<T>) return false;
+            else return has_implicit_padding<T, true>();
+        }
+        template <typename... Ts>
+        consteval bool alternatives_have_implicit_padding(variant_detail::list<Ts...>*) {
+            return (alternative_has_implicit_padding<Ts>() || ...);
+        }
+
+        template <typename T, bool Caller>
         consteval bool has_implicit_padding() {
             using U = std::remove_cv_t<T>;
             if constexpr (fixed_size_scalar<U> || std::is_enum_v<U> || is_fixed_string_v<U>) {
                 return false;
             } else if constexpr (std::is_array_v<U>) {
-                return has_implicit_padding<std::remove_extent_t<U>>();
+                return has_implicit_padding<std::remove_extent_t<U>, Caller>();
             } else if constexpr (is_fixed_vector_v<U>) {
                 // The 12-byte head is three u32 fields; elements live in the arena.
-                return has_implicit_padding<typename U::value_type>();
+                return has_implicit_padding<typename U::value_type, Caller>();
             } else if constexpr (is_xkeyvalue_v<U>) {
-                return record_has_implicit_padding<U>(std::make_index_sequence<2>{});
+                return record_has_implicit_padding<U, Caller>(std::make_index_sequence<2>{});
+            } else if constexpr (Caller && is_xvariant_v<U>) {
+                return alternatives_have_implicit_padding(static_cast<typename U::alternatives*>(nullptr));
             } else if constexpr (std::is_class_v<U>) {
                 static_assert(schema::base_count_v<U> == 0,
                     "has_implicit_padding_v does not support base classes");
-                return record_has_implicit_padding<U>(
+                return record_has_implicit_padding<U, Caller>(
                     std::make_index_sequence<schema::member_count_v<U>>{});
             } else {
                 static_assert(sizeof(U) == 0, "has_implicit_padding_v: non-admitted wire type");
@@ -715,6 +731,57 @@ namespace xbuffer {
 
     template <typename T>
     inline constexpr bool has_implicit_padding_v = detail::has_implicit_padding<T>();
+
+    // XBUFFER_CLIENT_VISIBLE(T) (xbuffer_registration.hpp): clients receive
+    // wires of T, so none may hold bytes of removed or earlier content.
+    template <typename T>
+    struct client_visible : std::false_type {};
+
+    namespace detail {
+        // What a marked root type T needs of the build. compact: for every
+        // send; image: also for those that copy the image (whole or changed
+        // runs) with the slack of its containers.
+        template <typename T>
+        struct ClientVisible {
+            using U = std::remove_cv_t<T>;
+            static constexpr bool marked = client_visible<U>::value;
+            static consteval bool records() {
+                if constexpr (marked) return !has_implicit_padding<U, true>();
+                else return true;
+            }
+            // (Padding that records() reports is not reported again.)
+            static consteval bool entries() {
+                if constexpr (marked && !scrub_padding) return !has_implicit_padding<U>() || !records();
+                else return true;
+            }
+            static consteval bool image() { return !marked || (scrub_popped && scrub_erased && scrub_reset); }
+        };
+    } // namespace detail
+
+    // The compile-time checks of the bytes a send writes, in each function that
+    // writes a wire of T: XBUFFER_DETAIL_CHECK_SENT_IMAGE where the image goes
+    // out, XBUFFER_DETAIL_CHECK_SENT_COMPACT where the content is written anew.
+#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
+#define XBUFFER_DETAIL_REJECT_PADDING(T)                                                                      \
+    static_assert(!::xbuffer::has_implicit_padding_v<T>,                                                      \
+        "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)")
+#else
+#define XBUFFER_DETAIL_REJECT_PADDING(T) static_assert(true)
+#endif
+#define XBUFFER_DETAIL_CHECK_SENT_COMPACT(T)                                                                  \
+    XBUFFER_DETAIL_REJECT_PADDING(T);                                                                         \
+    static_assert(::xbuffer::detail::ClientVisible<T>::records(),                                             \
+        "XBUFFER_CLIENT_VISIBLE: a record in this type has implicit padding, bytes that can carry old memory " \
+        "to a client; make them a field (XSpare<N> between or after the others)");                            \
+    static_assert(::xbuffer::detail::ClientVisible<T>::entries(),                                             \
+        "XBUFFER_CLIENT_VISIBLE: a map entry in this type has implicit padding, which only XBUFFER_SCRUB=1 "  \
+        "zeroes; build every unit with it (CMake: -DXBUFFER_SCRUB=ON), or use a key and a value without a gap")
+#define XBUFFER_DETAIL_CHECK_SENT_IMAGE(T)                                                                    \
+    XBUFFER_DETAIL_CHECK_SENT_COMPACT(T);                                                                     \
+    static_assert(::xbuffer::detail::ClientVisible<T>::image(),                                               \
+        "XBUFFER_CLIENT_VISIBLE: this build leaves removed content in the buffer, and this call would send "  \
+        "it to a client; build every unit with XBUFFER_SCRUB=1 (CMake: -DXBUFFER_SCRUB=ON), or send with "    \
+        "save_compact()")
 
     // M6: the library zeroes implicit padding of every container element it
     // constructs or relocates, so neither stale arena bytes nor the caller's

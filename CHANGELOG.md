@@ -5,6 +5,19 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- New: `XBUFFER_CLIENT_VISIBLE(T)`, a mark for the root types that clients receive. By default the bytes of
+  removed elements, of earlier messages and of record padding stay in a buffer, and `save_verified`,
+  `borrow_wire` and `save_delta` send them; until now only the documentation said so. For a marked type a
+  send that could carry them does not compile, and the message names what to change: build with the new
+  `XBUFFER_SCRUB=1` (CMake: `-DXBUFFER_SCRUB=ON`), which turns on the four `XBUFFER_SCRUB_*` switches at once,
+  or send with `save_compact`; a record with padding needs an explicit field. A client that only receives
+  the type changes nothing. Defaults, the format and the code of types without the mark are unchanged.
+  Marked now: the server examples `server_to_client.cpp` and `delta_sync.cpp`. DEPLOYMENT.md section 4.1
+  also says how to split data by who may see it, and that an object saved without the switch needs one
+  `relayout()` before it goes to a client. `test_client_visible`: 16,000 random states, no old value in any
+  message that compiles.
+- Fix: `XBUFFER_REJECT_IMPLICIT_PADDING` did not check `save_delta_into` with a span as its output, nor did
+  that call check that T is a wire type. Both do now, as in the other forms.
 - Fix: a damaged length in a sparse message no longer makes a trusted receiver (`from_server`,
   `server_peer` with `admit`) ask for up to 2 GiB. The gaps of a sparse wire take no bytes, so a damaged
   `used_bytes` passes the size check, and since 2.3.0 the receiver raises its maximum to it. It now does so

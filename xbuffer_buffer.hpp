@@ -959,10 +959,7 @@ namespace xbuffer {
         [[nodiscard]] XBUFFER_DETAIL_INLINE std::optional<XBorrowedWire> borrow_wire(XSaveOptions options = {}) noexcept {
             static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
                 "borrow_wire<T>() requires an admitted fixed-schema wire type.");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-            static_assert(!has_implicit_padding_v<T>,
-                "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+            XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
             XBUFFER_DETAIL_THREAD_USE(*this, "borrow_wire()");
             if constexpr (detail::host_big_endian) {
                 (void)options;
@@ -1164,10 +1161,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE std::string save_verified(XSaveOptions options = {}) {
             static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
                 "save_verified<T>() requires an admitted fixed-schema wire type.");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-            static_assert(!has_implicit_padding_v<T>,
-                "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+            XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
             this->refuse_pinned_emit("save_verified<T>()");
             if (!this->block_failed() && this->template root_is<T>() && this->send_flags_clear()) [[likely]] {
                 const auto* image = static_cast<const char*>(this->get_address());

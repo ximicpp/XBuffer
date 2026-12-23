@@ -86,6 +86,7 @@ struct WorldView {
 };
 XBUFFER_RECORD(WorldView, tick, units, spare)
 XBUFFER_REGISTER_SCHEMA_NAME(WorldView, "game.WorldView")   // one stable name per root type
+XBUFFER_CLIENT_VISIBLE(WorldView)                           // clients receive it, see below
 
 XBUFFER_PIN_SCHEMA(WorldView, "record[s:40,a:8]{...}");     // pinned layout, see below
 ```
@@ -102,6 +103,12 @@ XBUFFER_PIN_SCHEMA(WorldView, "record[s:40,a:8]{...}");     // pinned layout, se
   time. `schema_pin<game::Player>("game::Player")` returns the whole line; its argument is the C++ name of
   the type, not the registered schema name. Regenerate and commit the line when the type changes
   ([SCHEMA_PINS.md](SCHEMA_PINS.md)).
+- **Mark each root type that a server sends to clients** with `XBUFFER_CLIENT_VISIBLE`. By default the
+  bytes of removed elements and of earlier messages stay in a buffer and are sent with it. For a marked
+  type such a send does not compile until the server is built with `XBUFFER_SCRUB=1` (CMake:
+  `-DXBUFFER_SCRUB=ON`) or sends with `save_compact`; a client build needs no change. The library cannot
+  tell that a type without the mark goes to clients, so make the line part of declaring such a type
+  ([DEPLOYMENT.md section 4.1](DEPLOYMENT.md#41-no-stale-data-in-the-wires-you-send)).
 - **Reserve bytes in the first release.** End every record with an `XSpare<N>` member (N zero bytes; 8
   in a repeated element and at least 16 in a root type are common choices, rounded up so the record keeps
   no tail padding). A later version takes new fields from these bytes and keeps the fingerprint, so
@@ -138,6 +145,9 @@ held.read([](const WorldView& v) { draw(v); });       // read plain members in p
   `root()` proxy (scattered fields), which stays valid when the buffer moves. Growth is automatic in
   both, up to `maximum_capacity`: nothing has to be sized or estimated in advance
   ([user guide section 3](USER_GUIDE.md#3-building-and-modifying)).
+- The example's server is built with `XBUFFER_SCRUB=1`, which its marked `WorldView` asks for
+  (section 3): units that died or left the view are not in the bytes. Server-internal fields do not belong
+  in `WorldView` at all: everything alive in a buffer is sent.
 - Sending: `save_verified_into` reuses the same string and stops allocating once it is large enough.
   A program that sends the bytes at once can skip the copy with `borrow_wire`
   ([USER_GUIDE.md](USER_GUIDE.md) section 4.6).

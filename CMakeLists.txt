@@ -46,6 +46,9 @@ option(XBUFFER_STRESS_LAYOUT "Test builds only: lay the content out at every gro
 # re-check the sender's own state per save. Off by default (speed first); ON
 # defines XBUFFER_HARDENED=1 for every target that links XBuffer::xbuffer.
 option(XBUFFER_HARDENED "Turn on every hardening switch (XBUFFER_HARDENED=1)" OFF)
+# Only the zeroing part of it, for a program that sends to clients
+# (docs/DEPLOYMENT.md section 4.1): types marked XBUFFER_CLIENT_VISIBLE ask for it.
+option(XBUFFER_SCRUB "Zero removed content, earlier content and padding (XBUFFER_SCRUB=1)" OFF)
 # Big-endian hosts (contrib/portable/README.md): ON defines
 # XBUFFER_PORTABLE=1 for every target that links XBuffer::xbuffer (and the
 # configure probes). Changes nothing on a little-endian host; 32-bit
@@ -151,6 +154,9 @@ if(NOT XBUFFER_STORAGE_ONLY)
     endif()
     if(XBUFFER_HARDENED)
         target_compile_definitions(xbuffer_common INTERFACE XBUFFER_HARDENED=1)
+    endif()
+    if(XBUFFER_SCRUB)
+        target_compile_definitions(xbuffer_common INTERFACE XBUFFER_SCRUB=1)
     endif()
 
     # An imported interface transfers the real settings to try_compile().

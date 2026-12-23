@@ -16,6 +16,11 @@
 // capacity behind; between ticks it relayouts the buffer when
 // relayout_advised() says so (docs/USER_GUIDE.md section 4.4). Only the
 // sender does that, never the client's copy.
+//
+// View is marked XBUFFER_CLIENT_VISIBLE, so save_delta compiles only with
+// XBUFFER_SCRUB=1 (examples/CMakeLists.txt): a delta copies changed bytes, and
+// without the switch some of them are data the server removed
+// (docs/DEPLOYMENT.md section 4.1).
 #include "../xbuffer_receiver.hpp"
 
 #include <cstdint>
@@ -34,9 +39,11 @@ XBUFFER_RECORD(Unit, id, hp, name)
 struct View {
     std::uint64_t tick;
     XVector<Unit> units;
+    XSpare<4> spare{};  // no padding in a type a client receives
 };
-XBUFFER_RECORD(View, tick, units)
+XBUFFER_RECORD(View, tick, units, spare)
 XBUFFER_REGISTER_SCHEMA_NAME(View, "example.View")
+XBUFFER_CLIENT_VISIBLE(View)
 
 int main() {
     // Server: the world as this client sees it.

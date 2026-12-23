@@ -50,6 +50,7 @@ contract. Key boundaries to keep in mind when evaluating reports:
   intentionally skip deep structural re-validation.
 - **Optional hardening (`-DXBUFFER_HARDENED=1`):** enables zeroing of vacated/freed/padding bytes,
   deferred reuse of retired blocks inside `edit()`/`read()` scopes, and sender-side re-validation on
-  save. Default builds optimize for throughput and do not scrub freed arena bytes.
+  save. Default builds optimize for throughput and do not scrub vacated bytes; `-DXBUFFER_SCRUB=1` turns on
+  the zeroing alone, and types marked `XBUFFER_CLIENT_VISIBLE` refuse to compile a send that needs it.
 - **Denial-of-service limits:** callers handling untrusted inputs must set appropriate per-buffer byte
   limits and `max_growth_ratio` / container caps according to their application budget.

@@ -517,7 +517,7 @@ child data of other containers never move.
 | `sort`, `swap(i, j)`, `reverse`, `rotate` | All valid as positions; they name the element that is there now | Same as `std::sort`, `std::swap` |
 | `reserve(n)`, `resize(n)` beyond capacity | All invalidated | Same as `std::vector` |
 | `resize(n)` within capacity | Shrinking invalidates element n and later; growing keeps all valid | Same as `std::vector` |
-| `clear()`, `assign(…)`, `= range` | All invalidated | Same as `std::vector`; `clear()` keeps capacity. The old elements' bytes stay in the slack by default; `XBUFFER_SCRUB_ERASED=1` zeroes them (DEPLOYMENT section 4.1) |
+| `clear()`, `assign(…)`, `= range` | All invalidated | Same as `std::vector`; `clear()` keeps capacity. The old elements' bytes stay in the slack by default; `XBUFFER_SCRUB=1` zeroes them (DEPLOYMENT section 4.1) |
 | `XString` assignment, `clear()`, `reserve()` | Previously obtained `view()`, `data()`, `c_str()` invalidated | Same as `std::string` |
 | `XSet` `insert`, `emplace`; `XMap` `try_emplace`, `emplace`, and `insert_or_assign` / `operator[]` inserting a new key | Insert position and later invalidated; all on growth | Same as `std::flat_set`, `std::flat_map`; **unlike `std::set`, `std::map`** (where inserts do not affect other elements) |
 | `XMap` `insert_or_assign` on an existing key | Other elements unaffected | Same as std |
@@ -1014,11 +1014,12 @@ in.read([](const Profile& r) { print(r.name.view()); });   // read plain members
 - **Forwarding data that a client sent: `save_compact` too**, never `load` and then `save_verified`,
   which carries whatever bytes the client wrote into holes and slack to the next receiver
   ([DEPLOYMENT.md section 4.2](DEPLOYMENT.md#42-forwarding-client-uplink-data-rebuild-with-save_compact)).
-- **A program that sends to clients** turns on `XBUFFER_SCRUB_PADDING`, `XBUFFER_SCRUB_POPPED` and
-  `XBUFFER_SCRUB_ERASED`, and `XBUFFER_SCRUB_RESET` as well when it calls `reset()` on one send buffer for
-  different clients in turn, in every unit of the program (section 5). The default build can send bytes of
-  record padding, of removed elements and of earlier content
-  ([DEPLOYMENT.md section 4.1](DEPLOYMENT.md#41-no-stale-data-in-the-wires-you-send)).
+- **A type that clients receive** is marked with `XBUFFER_CLIENT_VISIBLE(T)`, at global scope in the
+  header that declares it. The default build can send bytes of record padding, of removed elements and of
+  earlier content; for a marked type such a send does not compile. A server then builds every unit with
+  `XBUFFER_SCRUB=1` (CMake: `-DXBUFFER_SCRUB=ON`), or sends that type with `save_compact`; a client that
+  only receives it changes nothing. Keep the part of an object that clients may see as an object of its
+  own ([DEPLOYMENT.md section 4.1](DEPLOYMENT.md#41-no-stale-data-in-the-wires-you-send)).
 - A buffer filled to its maximum can have no room to list its free blocks. A save then writes the
   compact wire; a delta fails with `capacity_exceeded` until `relayout()` or a larger free makes room.
 - `load` always runs the full check. When it fails it throws `XException` and the root is never
@@ -1278,9 +1279,9 @@ then sent too. `nullopt` is a normal result and a later version may give it in o
 assume that a state can be borrowed; an object that is edited often is refused often with the default
 options. The form without a string never allocates, moves, writes or reports anything.
 
-What `save_verified` may send, `borrow_wire` may send: the switches that zero old data
-(`XBUFFER_SCRUB_*`) act when data is written, so they cover both, and data received from a client is
-still rebuilt with `save_compact` before it is forwarded.
+What `save_verified` may send, `borrow_wire` may send: `XBUFFER_SCRUB=1` zeroes old data when the
+object is changed, so it covers both (a type marked `XBUFFER_CLIENT_VISIBLE` needs it for both), and data
+received from a client is still rebuilt with `save_compact` before it is forwarded.
 
 **Checking the rule.** Release builds check nothing, as with a `std::string_view`: breaking the rule is
 undefined behavior. With `XBUFFER_USE_CHECK=1` (section 3.6) the fatal handler runs with
@@ -1356,7 +1357,7 @@ if (XStatus s = rx.commit(player, size); !s) log(s.error()); // the result of re
 | Do not use `std::sort`, `std::swap`, `std::reverse` or `std::rotate`, or a local copy, on records that hold an `XString`, `XVector`, `XSet` or `XMap`: they move elements through an object on the stack, which cannot own arena blocks. Use `XVector::sort`, `swap(i, j)`, `reverse` and `rotate`, and `xbuffer::swap` (section 3) | The write fails with `invalid_state`; without exceptions the strings of the elements already moved are lost |
 | The buffer outlives the plain references and borrowed spans taken from it | Dangling access |
 | All translation units in one executable use the same header version, compile options and toolchain | Inconsistent layout or schema identity; two XBuffer versions in one linked image are refused by the configuration check (next row) |
-| All translation units of one executable or shared library set the `XBUFFER_` hardening switches, `XBUFFER_CHECK_UPLINK`, `XBUFFER_USE_PMR`, `XBUFFER_NO_EXCEPTIONS`, `XBUFFER_THREAD_CACHES`, `XBUFFER_USE_CHECK` and the storage sizes (`XBUFFER_SLOT_MAX_BYTES` and the others in `xbuffer_config.hpp`) the same way (the CMake option `XBUFFER_HARDENED` does this for every target that links XBuffer), and include the same XBuffer version (`xbuffer_version.hpp`: major, minor, patch and prerelease) | The program does not link: a duplicate symbol `XBUFFER_CONFIG_MISMATCH__...` (GCC, Clang on Linux and Android; with LTO the assembler reports it already defined) or `LNK2038` (MSVC, clang-cl, which compare the macro text; a version mismatch names `XBUFFER_VERSION`). On Apple it aborts before `main` with "XBuffer configuration mismatch" (the message also names different XBuffer versions). The `NDEBUG`-dependent checks are exempt, so debug and release units may link together; `-DXBUFFER_NO_CONFIG_CHECK=1` turns the check off |
+| All translation units of one executable or shared library set the `XBUFFER_` hardening switches, `XBUFFER_CHECK_UPLINK`, `XBUFFER_USE_PMR`, `XBUFFER_NO_EXCEPTIONS`, `XBUFFER_THREAD_CACHES`, `XBUFFER_USE_CHECK` and the storage sizes (`XBUFFER_SLOT_MAX_BYTES` and the others in `xbuffer_config.hpp`) the same way (the CMake options `XBUFFER_HARDENED` and `XBUFFER_SCRUB` do this for every target that links XBuffer), and include the same XBuffer version (`xbuffer_version.hpp`: major, minor, patch and prerelease) | The program does not link: a duplicate symbol `XBUFFER_CONFIG_MISMATCH__...` (GCC, Clang on Linux and Android; with LTO the assembler reports it already defined) or `LNK2038` (MSVC, clang-cl, which compare the macro text; a version mismatch names `XBUFFER_VERSION`). On Apple it aborts before `main` with "XBuffer configuration mismatch" (the message also names different XBuffer versions). The `NDEBUG`-dependent checks are exempt, so debug and release units may link together; `-DXBUFFER_NO_CONFIG_CHECK=1` turns the check off |
 | Before receiving untrusted input, limit the wire length, `maximum_capacity` and the number of concurrent buffers | Even a single valid wire can use a lot of memory |
 | Little-endian platforms, 64-bit or 32-bit (i386 System V with `-malign-double`), with 8-bit bytes and IEEE 754 `float` and `double`; big-endian hosts only through the opt-in `XBUFFER_PORTABLE=1` extension ([contrib/portable](../contrib/portable/README.md)) | `static_assert` at compile time on other platforms (section 2.3) |
 | On Apple deployment targets below macOS 14 / iOS 17 (tvOS 17, watchOS 10), `XBUFFER_USE_PMR` automatically defaults to `0` (header-only `XMemoryResource` without `<memory_resource>`); forcing `-DXBUFFER_USE_PMR=1` on those older targets requires `std::pmr` symbols absent from the older system libc++ | `#error` at compile time if `-DXBUFFER_USE_PMR=1` is forced on older Apple deployment targets |

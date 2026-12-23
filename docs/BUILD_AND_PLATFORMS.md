@@ -135,7 +135,7 @@ client build needs:
   needs the conforming preprocessor, and the headers stop with an `#error`
   without it); with clang-cl, `/Zc:__cplusplus /permissive-`;
 - the same `XBUFFER_*` settings (for example `XBUFFER_DEFAULT_MAXIMUM_CAPACITY`,
-  `XBUFFER_USE_PMR`, `XBUFFER_CHECK_UPLINK`, `XBUFFER_HARDENED`) in every
+  `XBUFFER_USE_PMR`, `XBUFFER_CHECK_UPLINK`, `XBUFFER_SCRUB`, `XBUFFER_HARDENED`) in every
   translation unit of one executable;
 - no RTTI. Exceptions are optional: `-fno-exceptions`, or MSVC `/EHs-c-` with
   `_HAS_EXCEPTIONS=0` ([user guide 6.2](USER_GUIDE.md#62-no-exception-builds--fno-exceptions-msvc-ehs-c-)).
