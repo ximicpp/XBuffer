@@ -143,7 +143,7 @@ stops the build. `test_public_headers_warnings`: the header compiles without war
 The compatibility policy ([RELEASING.md](RELEASING.md) section 1.1) holds K3–K5 and K9–K11 between
 releases: each release reads, with the same meaning, what any other release of its major version
 writes. `test_compat_corpus` (C++20 and reflection builds, little-endian hosts) reads the corpora that
-2.0.0, 2.1.0, 2.1.1, 2.2.0 and 2.3.0 wrote ([tests/compat](../tests/compat/README.md)): whole wires in every send form,
+2.0.0, 2.1.0, 2.1.1, 2.2.0, 2.3.0 and 2.3.1 wrote ([tests/compat](../tests/compat/README.md)): whole wires in every send form,
 image delta streams of every baseline kind and a late joiner's key delta, shared deltas (XS 2.0), and an
 add-only family's wires, delta stream, shared deltas and handshake messages, each through every receive
 tier, with the writer's content digest and image required. Fixed-size messages are in the corpora

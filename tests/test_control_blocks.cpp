@@ -6,6 +6,7 @@
 // and static ones) give theirs back too; a buffer that gets no block records
 // host_allocation_failed for whatever needed it (a proxy, a scope) and sends
 // nothing until clear_error(); and an allocation handler may use buffers itself.
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
 
