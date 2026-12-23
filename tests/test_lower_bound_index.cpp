@@ -1,7 +1,8 @@
-// P1 regression: scalar keys take the branch-free lower_bound_index. Every
-// index must equal std::lower_bound on the same sorted data (duplicates,
-// empty and one-element ranges, keys below/above/between), and XMap/XSet with
-// scalar keys must match std::map/std::set after random insert/find/erase.
+// Scalar keys take the branch-free lower_bound_index, string keys compare
+// their first 8 bytes as a number first. Every index must equal
+// std::lower_bound on the same sorted data (duplicates, empty and one-element
+// ranges, keys below/above/between), and XMap/XSet must match
+// std::map/std::set after random insert/find/erase.
 #include "xbuffer.hpp"
 
 #include <algorithm>
@@ -25,12 +26,20 @@ struct Root {
     xo::XSet<std::int16_t> small;
     xo::XMap<Kind, std::int32_t> kinds;
     xo::XSet<double> reals;
-    xo::XMap<xo::XString, std::int32_t> named;  // non-scalar key keeps the old loop
+    xo::XMap<xo::XString, std::int32_t> named;
+};
+struct Texts {
+    xo::XMap<xo::XString, std::int32_t> map;
+    xo::XSet<xo::XString> set;
+    xo::XVector<xo::XString> list;
 };
 } // namespace lbi
 XBUFFER_RECORD_DERIVED(lbi::Root, (), wide, narrow, tiny, ids, small, kinds, reals, named)
 
+XBUFFER_RECORD(lbi::Texts, map, set, list)
+
 XBUFFER_REGISTER_SCHEMA_NAME(lbi::Root, "test.lower_bound_index.root")
+XBUFFER_REGISTER_SCHEMA_NAME(lbi::Texts, "test.lower_bound_index.texts")
 
 namespace {
 [[noreturn]] void fail(const std::string& message) {
@@ -51,10 +60,11 @@ template <class T> std::uint32_t reference(const std::vector<T>& v, const T& key
     return std::uint32_t(std::lower_bound(v.begin(), v.end(), key) - v.begin());
 }
 
-template <class T> std::uint32_t tested(const std::vector<T>& v, const T& key) {
+template <class T, class Key> std::uint32_t tested_as(const std::vector<T>& v, const Key& key) {
     return xo::fixed_detail::lower_bound_index(v.data(), std::uint32_t(v.size()), key,
                                                [](const T& x) -> const T& { return x; });
 }
+template <class T> std::uint32_t tested(const std::vector<T>& v, const T& key) { return tested_as(v, key); }
 
 // Every size 0..70 (all halving shapes), dense duplicates, every probe key
 // from below the minimum to above the maximum.
@@ -193,11 +203,120 @@ void containers() {
         if (it == r.named.end() || it->second != v) fail("named entry");
     }
 }
+
+// Strings of 0 to 40 bytes that are easily confused: shared beginnings of
+// 0 to 24 bytes, then few different bytes, '\0' and bytes above 0x7f among
+// them, so that many differ only in length, after the 8th byte or in a '\0'.
+std::string random_text(Rng& rng) {
+    static constexpr char bytes[] = {'\0', '\0', 'a', 'b', '\x7f', '\x80', '\xff'};
+    static constexpr std::uint32_t starts[] = {0, 0, 4, 7, 8, 9, 16, 24};
+    std::string text(starts[rng.below(8)], 'k');
+    if (rng.below(4) == 0) text.assign(text.size(), '\0');
+    const std::uint32_t most = rng.below(3) ? 4u : 40u - std::uint32_t(text.size());
+    for (std::uint32_t left = rng.below(most + 1); left > 0; --left) text.push_back(bytes[rng.below(sizeof bytes)]);
+    return text;
+}
+
+// The stored keys as they come from a buffer: inline, in a block, and in a
+// block with the characters of a longer value after their end.
+void text_index() {
+    Rng rng{20261223};
+    const auto view = [](const xo::XString& x) { return x.view(); };
+    for (int round = 0; round < 400; ++round) {
+        auto buf = xo::XBuffer<lbi::Texts>::create(std::size_t(16) << 10, xo::maximum_capacity(std::size_t(1) << 20));
+        std::vector<std::string> want(rng.below(60));
+        for (auto& text : want) text = random_text(rng);
+        std::sort(want.begin(), want.end());
+        const bool edited = buf.edit([&](lbi::Texts& t) {
+            for (const std::string& text : want) {
+                xo::XString& stored = t.list.emplace_back();
+                const std::uint32_t kind = rng.below(3);
+                if (kind == 1) stored.reserve(48);
+                if (kind == 2) stored = std::string(48, "\xff\x01z"[rng.below(3)]);
+                stored = text;
+            }
+        });
+        if (!edited) fail("texts: edit");
+        const auto& list = buf.plain_root().list;
+        const auto check = [&](const std::string& key) {
+            const std::uint32_t index =
+                std::uint32_t(std::lower_bound(want.begin(), want.end(), key) - want.begin());
+            const auto stored = [](const xo::XString& x) -> const xo::XString& { return x; };
+            const auto found = [&](const auto& k) {
+                return xo::fixed_detail::lower_bound_index(list.data(), list.size(), k, stored);
+            };
+            if (found(std::string_view(key)) != index || found(key) != index) fail("texts: index");
+            if (key.find('\0') == std::string::npos && found(key.c_str()) != index) fail("texts: index of a C string");
+            // Keys that are not XStrings read through their views.
+            if (tested(want, key) != index) fail("texts: index in std::strings");
+        };
+        for (const std::string& key : want) check(key);
+        for (int i = 0; i < 60; ++i) check(random_text(rng));
+        for (std::uint32_t i = 0; i < list.size(); ++i) {
+            if (view(list[i]) != want[i]) fail("texts: content");
+            if (xo::fixed_detail::lower_bound_index(list.data(), list.size(), list[i],
+                    [](const xo::XString& x) -> const xo::XString& { return x; }) !=
+                std::uint32_t(std::lower_bound(want.begin(), want.end(), want[i]) - want.begin()))
+                fail("texts: index of a stored key");
+        }
+    }
+}
+
+void text_containers() {
+    Rng rng{11};
+    auto buf = xo::XBuffer<lbi::Texts>::create(std::size_t(16) << 10, xo::maximum_capacity(std::size_t(16) << 20));
+    std::map<std::string, std::int32_t> map;
+    std::set<std::string> set;
+    for (int op = 0; op < 20000; ++op) {
+        const std::string key = random_text(rng);
+        const std::string_view k = key;
+        const std::int32_t value = std::int32_t(rng.below(1000));
+        const std::uint32_t pick = rng.below(5);
+        const bool edited = buf.edit([&](lbi::Texts& t) {
+            if (pick < 2) {
+                if (t.map.try_emplace(k, value).second != map.try_emplace(key, value).second) fail("text map insert");
+                if (t.set.insert(k).second != set.insert(key).second) fail("text set insert");
+            } else if (pick == 2) {
+                if (t.map.erase(k) != map.erase(key)) fail("text map erase");
+                if (t.set.erase(k) != set.erase(key)) fail("text set erase");
+            } else {
+                const auto it = map.find(key);
+                const auto x = t.map.find(k);
+                if ((x != t.map.end()) != (it != map.end())) fail("text map find");
+                if (it != map.end() && (x->first.view() != key || x->second != it->second)) fail("text map value");
+                if (t.set.contains(k) != set.contains(key)) fail("text set find");
+                if (t.map.lower_bound(k) - t.map.begin() != std::distance(map.begin(), map.lower_bound(key)))
+                    fail("text map lower_bound");
+            }
+        });
+        if (!edited) fail("text containers: edit");
+        if (op % 1999 == 0) {
+            const std::string wire = buf.save_verified();
+            auto loaded = xo::XBuffer<lbi::Texts>::try_load(wire, xo::maximum_capacity(std::size_t(16) << 20));
+            if (!loaded) fail("text containers: load");
+            buf = std::move(*loaded);
+        }
+    }
+    const auto& t = buf.plain_root();
+    if (t.map.size() != map.size() || t.set.size() != set.size()) fail("text containers: size");
+    auto x = t.map.begin();
+    for (const auto& [key, value] : map) {
+        if (x->first.view() != key || x->second != value) fail("text map entry");
+        ++x;
+    }
+    auto y = t.set.begin();
+    for (const auto& key : set) {
+        if (y->view() != key) fail("text set member");
+        ++y;
+    }
+}
 } // namespace
 
 int main() {
     raw_index();
     containers();
+    text_index();
+    text_containers();
     std::cout << "test_lower_bound_index passed\n";
     return 0;
 }

@@ -25,6 +25,7 @@
 #undef NDEBUG
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
+#include "xbuffer_hash_map.hpp"
 #include "xbuffer_receiver.hpp"
 
 #include <array>
@@ -59,6 +60,7 @@ struct Root {
     xo::XMap<xo::XString, xo::XString> by_name;
     xo::XMap<xo::XString, std::int32_t> counts;
     xo::XMap<std::int32_t, Item> items;
+    xo::XHashMap<xo::XString, xo::XString> hashed;
     xo::XOptional<std::int32_t> no_hp;
     xo::XOptional<xo::XString> no_tag;
     xo::XVector<std::uint8_t> padding;
@@ -69,7 +71,7 @@ struct Root {
 
 XBUFFER_RECORD(args_test::Item, id, name, values)
 XBUFFER_RECORD(args_test::Root, hp, tag, nums, item, text, names, rows, ints, words, by_id, by_name, counts, items,
-               no_hp, no_tag, padding, filler)
+               hashed, no_hp, no_tag, padding, filler)
 XBUFFER_REGISTER_SCHEMA_NAME(args_test::Root, "test.write_arguments.Root")
 
 using namespace args_test;
@@ -91,6 +93,12 @@ void check(bool ok, const std::string& what) {
 }
 
 // ---- arguments in the same buffer ----------------------------------------------
+
+// A type of the program that views characters, as a string library's own view does.
+struct Text {
+    std::string_view chars;
+    operator std::string_view() const noexcept { return chars; }
+};
 
 struct Setup {
     std::uint32_t count;   // elements of every container
@@ -136,6 +144,7 @@ std::string message(const Setup& s) {
             r.words.insert(text);
             r.by_id.insert_or_assign(std::int32_t(i) + 10, text);
             r.by_name.insert_or_assign(text, text);
+            r.hashed.insert_or_assign(text, text);
             r.counts.insert_or_assign(text, std::int32_t(i));
             fill(r.items[std::int32_t(i) + 10], s, i);
         }
@@ -277,6 +286,18 @@ void arguments_in_the_buffer(const Setup& s) {
         [&](const Root& p) { return p.no_tag && p.no_tag->view() == std::string_view(text).substr(1); });
     run("string = part of itself", [](auto r, const Root& p) { r.text() = p.text.view().substr(1); },
         [&](const Root& p) { return p.text.view() == std::string_view(text).substr(1); });
+    run("string = the proxy of another string", [&](auto r, const Root&) { r.text() = r.names()[last]; },
+        [&](const Root& p) { return p.text.view() == s.text(last); });
+    run("string = its own proxy", [](auto r, const Root&) { r.text() = r.text(); },
+        [&](const Root& p) { return p.text.view() == text; });
+    run("string = the proxy of a key", [&](auto r, const Root&) { r.text() = r.by_name().entry(last).key(); },
+        [&](const Root& p) { return p.text.view() == s.text(last); });
+    run("an empty string = the proxy of another string",
+        [&](auto r, const Root&) {
+            r.text().clear();
+            r.text() = r.names()[last];
+        },
+        [&](const Root& p) { return p.text.view() == s.text(last); });
 
     // Vectors.
     run("names emplace_back(view)", [&](auto r, const Root& p) { (void)r.names().emplace_back(p.names[last].view()); },
@@ -312,6 +333,15 @@ void arguments_in_the_buffer(const Setup& s) {
     run("words insert(part of its own element)",
         [&](auto r, const Root& p) { (void)r.words().insert((p.words.end() - 1)->view().substr(1)); },
         [&](const Root& p) { return p.words.size() == s.count + 1 && p.words.begin()->view() == tail; });
+    run("words insert(a type that views part of its own element)",
+        [&](auto r, const Root& p) { (void)r.words().insert(Text{(p.words.end() - 1)->view().substr(1)}); },
+        [&](const Root& p) { return p.words.size() == s.count + 1 && p.words.begin()->view() == tail; });
+    run("words insert(a string of the buffer)",
+        [&](auto r, const Root& p) {
+            check(r.words().erase(text), "words erase");   // (moves nothing)
+            (void)r.words().insert(p.text);
+        },
+        [&](const Root& p) { return p.words.size() == s.count && p.words.begin()->view() == text; });
     run("by_id insert_or_assign(new, own value)",
         [&](auto r, const Root& p) { (void)r.by_id().insert_or_assign(1, p.by_id.find(10)->second); },
         [&](const Root& p) { return p.by_id.size() == s.count + 1 && p.by_id.begin()->second.view() == text; });
@@ -347,7 +377,61 @@ void arguments_in_the_buffer(const Setup& s) {
             return p.by_name.size() == s.count + 1 && p.by_name.begin()->first.view() == tail &&
                    p.by_name.begin()->second.view() == "new";
         });
+    run("by_name insert_or_assign(own key, another value)",
+        [&](auto r, const Root& p) {
+            (void)r.by_name().insert_or_assign(p.by_name.begin()->first, (p.by_name.end() - 1)->second.view().substr(1));
+        },
+        [&](const Root& p) {
+            return p.by_name.size() == s.count && p.by_name.begin()->first.view() == text &&
+                   p.by_name.begin()->second.view() == tail;
+        });
+    run("by_name insert_or_assign(a type that views part of its key, own value)",
+        [&](auto r, const Root& p) {
+            const auto& e = *(p.by_name.end() - 1);
+            (void)r.by_name().insert_or_assign(Text{e.first.view().substr(1)}, e.second);
+        },
+        [&](const Root& p) {
+            return p.by_name.size() == s.count + 1 && p.by_name.begin()->first.view() == tail &&
+                   p.by_name.begin()->second.view() == s.text(last);
+        });
+    run("by_name try_emplace(a type that views part of its key, own value)",
+        [&](auto r, const Root& p) {
+            const auto& e = *(p.by_name.end() - 1);
+            (void)r.by_name().try_emplace(Text{e.first.view().substr(1)}, e.second);
+        },
+        [&](const Root& p) {
+            return p.by_name.size() == s.count + 1 && p.by_name.begin()->first.view() == tail &&
+                   p.by_name.begin()->second.view() == s.text(last);
+        });
+    // The same in a map that keeps the order of insertion.
+    const auto hashed_new = [&](const Root& p, std::string_view value) {
+        const auto it = p.hashed.find(tail);
+        return p.hashed.size() == s.count + 1 && it != p.hashed.end() && it->second.view() == value &&
+               p.hashed.at(text).view() == text;
+    };
+    run("hashed try_emplace(part of its key, own value)",
+        [&](auto r, const Root& p) {
+            const auto& e = *(p.hashed.end() - 1);
+            (void)r.hashed().try_emplace(e.first.view().substr(1), e.second);
+        },
+        [&](const Root& p) { return hashed_new(p, s.text(last)); });
+    run("hashed insert_or_assign(part of its key, view)",
+        [&](auto r, const Root& p) {
+            const auto& e = *(p.hashed.end() - 1);
+            (void)r.hashed().insert_or_assign(e.first.view().substr(1), e.second.view());
+        },
+        [&](const Root& p) { return hashed_new(p, s.text(last)); });
+    run("hashed insert_or_assign(own key, another value)",
+        [&](auto r, const Root& p) {
+            (void)r.hashed().insert_or_assign(p.hashed.begin()->first.view(), (p.hashed.end() - 1)->second.view().substr(1));
+        },
+        [&](const Root& p) { return p.hashed.size() == s.count && p.hashed.at(text).view() == tail; });
+    run("hashed[part of its key] = view",
+        [&](auto r, const Root& p) { r.hashed()[(p.hashed.end() - 1)->first.view().substr(1)] = "new"; },
+        [&](const Root& p) { return hashed_new(p, "new"); });
     // Present, and a value that is assigned in place.
+    run("counts[the proxy of a string] = 9", [&](auto r, const Root&) { r.counts()[r.names()[last]] = 9; },
+        [&](const Root& p) { return p.counts.size() == s.count && (p.counts.end() - 1)->second == 9; });
     run("counts insert_or_assign(old, 9)",
         [&](auto r, const Root& p) { (void)r.counts().insert_or_assign((p.counts.end() - 1)->first.view(), 9); },
         [&](const Root& p) { return p.counts.size() == s.count && (p.counts.end() - 1)->second == 9; });

@@ -536,8 +536,107 @@ namespace proxy_detail {
         }
     };
 
+    // The string key a proxy of a map's value keeps: up to 31 characters in
+    // place, more in a host block that every copy of the proxy shares. So
+    // only the first copy can fail, for lack of host memory (failed()).
+    class TextKey {
+    public:
+        TextKey() noexcept = default;
+        explicit TextKey(std::string_view text) noexcept {
+            const std::size_t count = text.size();
+            if (count > in_place) {
+                keep(text);
+                return;
+            }
+            if (count > 16) {
+                std::memcpy(rep_.bytes, text.data(), 16);
+                std::memcpy(rep_.bytes + count - 16, text.data() + count - 16, 16);
+            } else if (count != 0) {
+                fixed_detail::move_short_bytes(rep_.bytes, text.data(), count);
+            }
+            rep_.size = static_cast<unsigned char>(count);
+        }
+        TextKey(const TextKey& other) noexcept : rep_(other.rep_) {
+            if (rep_.size == shared) block()->owners.fetch_add(1, std::memory_order_relaxed);
+        }
+        TextKey(TextKey&& other) noexcept : rep_(other.rep_) { other.rep_.size = 0; }
+        TextKey& operator=(TextKey other) noexcept {
+            std::swap(rep_, other.rep_);
+            return *this;
+        }
+        ~TextKey() {
+            if (rep_.size == shared) [[unlikely]] release();
+        }
+        bool failed() const noexcept { return rep_.size == no_memory; }
+        std::string_view view() const noexcept {
+            if (rep_.size <= in_place) [[likely]] return {rep_.bytes, rep_.size};
+            if (rep_.size == no_memory) return {};
+            const Block* const b = block();
+            return {reinterpret_cast<const char*>(b + 1), b->count};
+        }
+
+    private:
+        static constexpr std::size_t in_place = 31;
+        static constexpr unsigned char shared = 32, no_memory = 33;   // sizes no text in place has
+        struct Block {   // and the characters after it
+            std::atomic<std::uint32_t> owners;
+            std::size_t count;
+        };
+        struct Rep {
+            alignas(8) char bytes[in_place] = {};   // the characters, or a Block*
+            unsigned char size = 0;
+        };
+        Rep rep_;
+        Block* block() const noexcept {
+            Block* b;
+            std::memcpy(&b, rep_.bytes, sizeof b);
+            return b;
+        }
+        XBUFFER_DETAIL_NOINLINE void keep(std::string_view text) noexcept {
+            void* const raw = ::operator new(sizeof(Block) + text.size(), std::nothrow);
+            rep_.size = raw ? shared : no_memory;
+            if (!raw) return;
+            Block* const b = ::new (raw) Block{1, text.size()};
+            std::memcpy(static_cast<void*>(b + 1), text.data(), text.size());
+            std::memcpy(rep_.bytes, &b, sizeof b);
+        }
+        XBUFFER_DETAIL_NOINLINE void release() noexcept {
+            Block* const b = block();
+            if (b->owners.fetch_sub(1, std::memory_order_acq_rel) == 1) ::operator delete(static_cast<void*>(b));
+        }
+    };
+    static_assert(sizeof(TextKey) == 32);
+
+    template <class K> inline constexpr bool text_key = std::is_base_of_v<XString, K>;
+    // A key of a map with keys K, kept outside the payload.
     template <class K>
-    using lookup_key_t = std::conditional_t<std::is_base_of_v<XString, K>, std::string, K>;
+    using lookup_key_t = std::conditional_t<text_key<K>, TextKey, K>;
+    struct ToTextKey {
+        TextKey operator()(std::string_view text) const noexcept { return TextKey(text); }
+    };
+    template <class K, class Key>
+    lookup_key_t<K> kept_key(const Key& key) noexcept {
+        if constexpr (!text_key<K>) {
+            return K(key);
+        } else if constexpr (fixed_detail::ordered_string_like<const Key&>) {
+            return TextKey(fixed_detail::ordered_view(key));
+        } else if constexpr (requires { key.with_view(ToTextKey{}); }) {   // the proxy of a string
+            return key.with_view(ToTextKey{});
+        } else {
+            return TextKey(std::string(key));
+        }
+    }
+    template <class K> const K& key_value(const K& key) noexcept { return key; }
+    inline std::string_view key_value(const TextKey& key) noexcept { return key.view(); }
+    template <class K> constexpr bool key_failed(const K&) noexcept { return false; }
+    inline bool key_failed(const TextKey& key) noexcept { return key.failed(); }
+    // A key argument for one operation: a string's characters where they are
+    // (Origin finds them again), any other key by value.
+    template <class K, class Key>
+    auto key_argument(const Key& key) noexcept {
+        if constexpr (text_key<K>) return fixed_detail::ordered_view(key);
+        else return K(key);
+    }
 
     // The value of `key` in the map at `parent` (+ `sub` bytes into the
     // entry). The index is a hint, checked against the key on every access;
@@ -560,9 +659,10 @@ namespace proxy_detail {
             const std::uint32_t n = map->size_;
             if (n == 0) return nullptr;
             Entry* items = fixed_detail::resolve_rel32_live<Entry>(&map->data_delta, map->data_delta);
-            if (hint >= n || !(items[hint].first == key)) [[unlikely]] {
+            const auto& sought = key_value(key);
+            if (hint >= n || !(items[hint].first == sought)) [[unlikely]] {
                 if (hint == absent) return nullptr;
-                auto it = map->find(key);
+                auto it = map->find(sought);
                 if (it == map->end()) return nullptr;
                 hint = static_cast<std::uint32_t>(std::to_address(it) - items);
             }
@@ -584,22 +684,41 @@ namespace proxy_detail {
     inline constexpr std::size_t max_elements = (XBufferCore::MAX_PAYLOAD - 8u) / sizeof(E);
 
     // A batch source that lives in the payload is copied out first (the
-    // payload may move or the block be retired by the batch itself): the
-    // source to read, or null (host_allocation_failed recorded).
+    // payload may move or the block be retired by the batch itself), into
+    // `keep`: the source to read, or null (host_allocation_failed recorded).
     template <class X>
-    const X* outside_payload(const Anchor& a, const X* src, std::size_t count, std::vector<X>& keep) noexcept {
+    class Kept {
+    public:
+        Kept() noexcept = default;
+        Kept(const Kept&) = delete;
+        Kept& operator=(const Kept&) = delete;
+        ~Kept() {
+            std::destroy_n(at_, count_);
+            ::operator delete(static_cast<void*>(at_), std::align_val_t(alignment));
+        }
+        const X* copy(const X* src, std::size_t count) noexcept {
+            at_ = static_cast<X*>(::operator new(count * sizeof(X), std::align_val_t(alignment), std::nothrow));
+            if (!at_) return nullptr;
+            std::uninitialized_copy_n(src, count, at_);
+            count_ = count;
+            return at_;
+        }
+
+    private:
+        static constexpr std::size_t alignment = (std::max)(alignof(X), alignof(std::max_align_t));
+        X* at_ = nullptr;
+        std::size_t count_ = 0;
+    };
+    template <class X>
+    const X* outside_payload(const Anchor& a, const X* src, std::size_t count, Kept<X>& keep) noexcept {
         auto* core = a.ctl->core;
         if (!src || count == 0 || !core) return src;
         const auto lo = reinterpret_cast<std::uintptr_t>(a.ctl->base);
         const auto at = reinterpret_cast<std::uintptr_t>(src);
         if (at < lo || at - lo >= core->raw_size()) return src;
-        XBUFFER_TRY {
-            keep.assign(src, src + count);
-        } XBUFFER_CATCH(...) {
-            a.fail(XErrc::host_allocation_failed);
-            return nullptr;
-        }
-        return keep.data();
+        const X* const copy = keep.copy(src, count);
+        if (!copy) a.fail(XErrc::host_allocation_failed);
+        return copy;
     }
 
     // The arguments of an allocating write may lie in the payload, or be views
@@ -1692,16 +1811,15 @@ public:
         assign(value.view());
         return *this;
     }
-    template <class P2>
-    XRef& operator=(const XRef<T, P2>& other) noexcept {
-        // Copy first: the source may be in this buffer, which may move.
-        const std::string value = other.copy();
-        assign(value);
+    // (The source may be in this buffer: assign() finds it again when the
+    // buffer moves.)
+    template <class U, class P2> requires std::is_same_v<std::remove_const_t<U>, T>
+    XRef& operator=(const XRef<U, P2>& other) noexcept {
+        other.with_view([this](std::string_view value) { assign(value); });
         return *this;
     }
     XRef& operator=(const XRef& other) noexcept {
-        const std::string value = other.copy();
-        assign(value);
+        other.with_view([this](std::string_view value) { assign(value); });
         return *this;
     }
     XBUFFER_DETAIL_INLINE bool append(std::string_view value) noexcept {
@@ -2691,7 +2809,7 @@ private:
             a.fail(XErrc::capacity_exceeded);
             return {a.version, v->size_, false};
         }
-        std::vector<E> copy;
+        proxy_detail::Kept<E> copy;
         if (src) {
             src = proxy_detail::outside_payload(a, src, count, copy);
             if (!src) return {a.version, v->size_, false};
@@ -2807,20 +2925,20 @@ public:
         if constexpr (plain) {
             if (s->size_ < s->capacity_) [[likely]] return s->insert(E(value)).second;
         }
-        const auto spot = proxy_detail::spot_of(*s, value, [](const E& item) -> const E& { return item; });
+        const auto& element = argument(value);
+        const auto spot = proxy_detail::spot_of(*s, element, [](const E& item) -> const E& { return item; });
         if (spot == proxy_detail::Spot::present) return false;
         bool inserted = false;
-        const auto copy = value_copy(value);
-        const std::size_t bytes = proxy_detail::insert_bytes(*s, spot) + proxy_detail::deep_bytes(value);
+        const std::size_t bytes = proxy_detail::insert_bytes(*s, spot) + proxy_detail::deep_bytes(element);
         proxy_detail::Origin origin(Base::a);
         (void)Base::a.run_allocating(bytes, [&](char* base) {
             T* w = reinterpret_cast<T*>(Base::path.resolve(base));
-            if (w) inserted = insert_at(*w, copy, value, origin.at(base));
+            if (w) inserted = w->insert(origin.at(base)(element)).second;
         }, [&] {
             return origin.at_maximum(Base::a, [&] {
                 return Base::a.template room_at_maximum<T>(Base::path, std::size_t(s->size_) + 1u,
-                                                           fixed_detail::insert_extra<E>(value));
-            }, read_from(copy, value));
+                                                           fixed_detail::insert_extra<E>(element));
+            }, element);
         });
         return inserted;
     }
@@ -2831,7 +2949,7 @@ public:
         if constexpr (std::is_floating_point_v<E>)
             for (const E& v : values)
                 if (fixed_detail::nan_key<E>(v)) [[unlikely]] { (void)refuse_nan(); return 0; }
-        std::vector<E> keep;
+        proxy_detail::Kept<E> keep;
         const E* src = proxy_detail::outside_payload(Base::a, values.data(), values.size(), keep);
         if (!src && !values.empty()) return 0;
         const T* now = Base::get_ptr();
@@ -2909,28 +3027,28 @@ private:
         char* const base = a.sync();
         T* s = base ? reinterpret_cast<T*>(path.resolve(base)) : nullptr;
         if (!s) return false;
-        const auto spot = proxy_detail::spot_of(*s, value, [](const E& item) -> const E& { return item; });
+        const auto& element = argument(value);
+        const auto spot = proxy_detail::spot_of(*s, element, [](const E& item) -> const E& { return item; });
         if (spot == proxy_detail::Spot::present) return false;
         const proxy_detail::Shape was = proxy_detail::shape_of(s, base);
-        const std::uint32_t index = index_of(s, value);   // now: `value` may lie in the payload
+        const std::uint32_t index = index_of(s, element);   // now: `value` may lie in the payload
         proxy_detail::save_elements(a, s, index, std::size_t(s->size_) + 1u, s->size_ >= s->capacity_);
         bool inserted = false, ok = true, in_place = false;
         if constexpr (plain) {
             if (s->size_ < s->capacity_) {
-                inserted = s->insert(E(value)).second;
+                inserted = s->insert(element).second;
                 in_place = true;
             }
         }
         if (!in_place) {
-            const auto copy = value_copy(value);
-            const std::size_t bytes = proxy_detail::insert_bytes(*s, spot) + proxy_detail::deep_bytes(value);
+            const std::size_t bytes = proxy_detail::insert_bytes(*s, spot) + proxy_detail::deep_bytes(element);
             proxy_detail::Origin origin(a);
             ok = a.run_allocating(bytes, [&](char* now) {
-                if (T* w = reinterpret_cast<T*>(path.resolve(now))) inserted = insert_at(*w, copy, value, origin.at(now));
+                if (T* w = reinterpret_cast<T*>(path.resolve(now))) inserted = w->insert(origin.at(now)(element)).second;
             }, [&] {
                 return origin.at_maximum(a, [&] {
-                    return a.room_at_maximum<T>(path, std::size_t(s->size_) + 1u, fixed_detail::insert_extra<E>(value));
-                }, read_from(copy, value));
+                    return a.room_at_maximum<T>(path, std::size_t(s->size_) + 1u, fixed_detail::insert_extra<E>(element));
+                }, element);
             });
         }
         if (!ok) proxy_detail::touches_lost(a);
@@ -2949,23 +3067,12 @@ private:
         if (erased) proxy_detail::touch_elements<T>(a, path, was, proxy_detail::Rewritten::removed(at));
         return erased;
     }
+    // What an insertion reads: a plain element by value, a string's characters
+    // or the value where they are (they may lie in the payload: Origin).
     template <class Arg>
-    static auto value_copy(const Arg& value) noexcept {
-        if constexpr (plain) return E(value);
-        else if constexpr (std::is_convertible_v<const Arg&, std::string_view>) return std::string(std::string_view(value));
-        else return nullptr;   // read in place
-    }
-    // What insert_at reads: the copy, or `value` in place.
-    template <class Copy, class Arg>
-    static const auto& read_from(const Copy& copy, const Arg& value) noexcept {
-        if constexpr (std::is_null_pointer_v<Copy>) return value;
-        else return copy;
-    }
-    // The insertion with the payload where it is now: the copy, or `value` in place.
-    template <class Copy, class Arg>
-    static bool insert_at(T& s, const Copy& copy, const Arg& value, const proxy_detail::Origin::At& at) {
-        if constexpr (std::is_null_pointer_v<Copy>) return s.insert(at(value)).second;
-        else return s.insert(copy).second;
+    static decltype(auto) argument(const Arg& value) noexcept {
+        if constexpr (plain || proxy_detail::text_key<E>) return proxy_detail::key_argument<E>(value);
+        else return (value);
     }
     XBUFFER_DETAIL_INLINE bool missing() const noexcept {
         Base::a.miss();
@@ -3022,7 +3129,9 @@ public:
         if (!m) return value_ref({}, ValuePath::absent);
         auto it = m->find(key);
         if (it == m->end()) return value_ref({}, ValuePath::absent);
-        return value_ref(LookupKey(key), static_cast<std::uint32_t>(std::to_address(it) - std::to_address(m->begin())));
+        LookupKey k = proxy_detail::kept_key<K>(key);
+        if (proxy_detail::key_failed(k)) [[unlikely]] return key_lost();
+        return value_ref(std::move(k), static_cast<std::uint32_t>(std::to_address(it) - std::to_address(m->begin())));
     }
     // A copy of the value of `key` in a plain map (`fallback` when absent).
     template <class Key>
@@ -3070,7 +3179,12 @@ public:
             csize_ = r.csize;
             return r.inserted;
         }
-        const Inserted r = emplace_slow(head_.anchor(Base::a), Base::path.copy(), key, std::forward<Args>(args)...);
+        const Inserted r = [&] {
+            if constexpr (proxy_detail::text_key<K>)
+                return emplace_slow(head_.anchor(Base::a), Base::path.copy(), fixed_detail::ordered_view(key), std::forward<Args>(args)...);
+            else
+                return emplace_slow(head_.anchor(Base::a), Base::path.copy(), key, std::forward<Args>(args)...);
+        }();
         Base::a.version = r.version;
         head_.forget();
         csize_ = r.csize;
@@ -3101,7 +3215,8 @@ public:
             T* m = Base::get_ptr();
             if (!m) return missing();
             std::uint32_t at = 0;
-            const auto spot = proxy_detail::spot_of(*m, key, [](const Entry& entry) -> const K& { return entry.first; }, &at);
+            const auto k = proxy_detail::key_argument<K>(key);
+            const auto spot = proxy_detail::spot_of(*m, k, [](const Entry& entry) -> const K& { return entry.first; }, &at);
             if constexpr (std::is_same_v<V, XString> && fixed_detail::string_view_like<const Value&>) {
                 if (spot == proxy_detail::Spot::present) {
                     (void)entry(at).value().assign(std::string_view(value));
@@ -3118,22 +3233,22 @@ public:
                 }
             }
             const std::size_t bytes = proxy_detail::insert_bytes(*m, spot) +
-                                      proxy_detail::deep_bytes(key) + proxy_detail::deep_bytes(value);
-            const LookupKey k(key);
+                                      proxy_detail::deep_bytes(k) + proxy_detail::deep_bytes(value);
             const bool hooked = proxy_detail::hooked(Base::a);
             const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(m, Base::a.ctl->base) : proxy_detail::Shape{};
             const std::uint32_t index = hooked ? index_of(m, k) : 0u;
             if (hooked) [[unlikely]] save_keyed(Base::a, m, index, spot);
             proxy_detail::Origin origin(Base::a);
             const bool ok = Base::a.run_allocating(bytes, [&](char* base) {
+                const auto place = origin.at(base);
                 if (T* w = reinterpret_cast<T*>(Base::path.resolve(base)))
-                    inserted = w->insert_or_assign(k, origin.at(base)(value)).second;
+                    inserted = w->insert_or_assign(place(k), place(value)).second;
             }, [&] {
                 return origin.at_maximum(Base::a, [&] {
                     return Base::a.template room_at_maximum<T>(
                         Base::path, std::size_t(m->size_) + (spot == proxy_detail::Spot::present ? 0u : 1u),
-                        fixed_detail::insert_extra<Entry>(key, value));
-                }, value);
+                        fixed_detail::insert_extra<Entry>(k, value));
+                }, k, value);
             });
             csize_ = size();
             if (hooked) [[unlikely]] touch_keyed(Base::a.copy(), Base::path.copy(), was, ok, index, inserted, true);
@@ -3150,7 +3265,7 @@ public:
         if constexpr (std::is_floating_point_v<K>)
             for (const Pair& e : entries)
                 if (fixed_detail::nan_key<K>(e.first)) [[unlikely]] { (void)refuse_nan(); return 0; }
-        std::vector<Pair> keep;
+        proxy_detail::Kept<Pair> keep;
         const Pair* src = proxy_detail::outside_payload(Base::a, entries.data(), entries.size(), keep);
         if (!src && !entries.empty()) return 0;
         const T* now = Base::get_ptr();
@@ -3214,11 +3329,13 @@ public:
     template <class Key>
     mapped_ref operator[](const Key& key) noexcept {
         // Copied first: the key may be part of this map, whose entries move.
-        LookupKey k(key);
+        LookupKey k = proxy_detail::kept_key<K>(key);
+        if (proxy_detail::key_failed(k)) [[unlikely]] return key_lost();
         // The entry is, or goes, where the key is found to belong.
         const T* const m = Base::get_ptr();
-        const std::uint32_t at = m ? index_of(m, k) : 0u;
-        if (!m || at == m->size_ || !(m->data()[at].first == k)) (void)try_emplace(k);
+        const auto& sought = proxy_detail::key_value(k);
+        const std::uint32_t at = m ? index_of(m, sought) : 0u;
+        if (!m || at == m->size_ || !(m->data()[at].first == sought)) (void)try_emplace(sought);
         return value_ref(std::move(k), at);
     }
     template <class Key>
@@ -3258,6 +3375,11 @@ private:
     mapped_ref value_ref(LookupKey key, std::uint32_t index) const noexcept {
         return mapped_ref(Base::a, ValuePath{Base::path, std::move(key), index,
                                              proxy_detail::member_offset(&Entry::second)});
+    }
+    // The host has no memory for a long key: recorded, and a proxy that names nothing.
+    XBUFFER_DETAIL_COLD mapped_ref key_lost() const noexcept {
+        Base::a.fail(XErrc::host_allocation_failed);
+        return value_ref({}, ValuePath::absent);
     }
     static XBUFFER_DETAIL_NOINLINE char32_t reload_size(const T* m) noexcept { return m->size_; }
     XBUFFER_DETAIL_INLINE bool missing() const noexcept {

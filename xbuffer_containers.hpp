@@ -1349,64 +1349,6 @@ namespace xbuffer {
             return true;
         }
 
-        template <typename Elem, typename KeyLike, typename KeyFn>
-        std::uint32_t lower_bound_index(const Elem* data, std::uint32_t size,
-                                        const KeyLike& key, KeyFn&& key_fn) {
-            if constexpr (std::is_scalar_v<std::remove_cvref_t<decltype(key_fn(*data))>> &&
-                          std::is_scalar_v<KeyLike>) {
-                // Scalar keys: branch-free halving (conditional move), same
-                // index as the loop below. Random keys made the loop's
-                // data-dependent branch mispredict about half the time.
-                if (size == 0) return 0;
-                const Elem* base = data;
-                std::uint32_t n = size;
-                while (n > 1) {
-                    const std::uint32_t half = n / 2;
-                    base = ordered_less(key_fn(base[half - 1]), key) ? base + half : base;
-                    n -= half;
-                }
-                return static_cast<std::uint32_t>(base - data) +
-                       static_cast<std::uint32_t>(ordered_less(key_fn(*base), key));
-            }
-            std::uint32_t first = 0;
-            std::uint32_t count = size;
-            while (count > 0) {
-                std::uint32_t step = count / 2;
-                std::uint32_t mid = first + step;
-                if (ordered_less(key_fn(data[mid]), key)) {
-                    first = mid + 1;
-                    count -= step + 1;
-                } else {
-                    count = step;
-                }
-            }
-            return first;
-        }
-
-        // Where a sorted insert of `key` goes when key <= the last of `size`
-        // (>= 1) elements: [0, size - 1]. Ascending inserts (a copy, a
-        // decode) append after one compare, so the search needs no bound
-        // check. Scalar keys halve over all `size`, others over size - 1.
-        // Always inlined: else Clang stops inlining XSet::insert.
-        template <typename Elem, typename KeyLike, typename KeyFn>
-        std::uint32_t insert_index_below_last(const Elem* data, std::uint32_t size,
-                                              const KeyLike& key, KeyFn&& key_fn) {
-            if constexpr (std::is_scalar_v<std::remove_cvref_t<decltype(key_fn(*data))>> &&
-                          std::is_scalar_v<KeyLike>) {
-                const Elem* base = data;
-                std::uint32_t n = size;
-                while (n > 1) {
-                    const std::uint32_t half = n / 2;
-                    base = ordered_less(key_fn(base[half - 1]), key) ? base + half : base;
-                    n -= half;
-                }
-                return static_cast<std::uint32_t>(base - data) +
-                       static_cast<std::uint32_t>(ordered_less(key_fn(*base), key));
-            } else {
-                return lower_bound_index(data, size - 1, key, key_fn);
-            }
-        }
-
         // The inline head of `count` (0..10) bytes at `src` as its two words
         // (little-endian): bytes 0..7, then bytes 8..10 with the length byte
         // 0x80 | count. Reads exactly `count` bytes. Built in registers: a
@@ -1443,6 +1385,102 @@ namespace xbuffer {
                      (std::uint64_t(static_cast<unsigned char>(src[count - 1])) << ((count - 1) * 8));
             }
             hi |= (0x80u | count) << 24;
+        }
+
+        // The first 8 bytes of a string as a number, bytes past its end as 0:
+        // where two strings differ here, the numbers have the strings' order.
+        // Equal numbers decide nothing (a string may hold '\0'). Reads only
+        // the string's own bytes. An XString's is defined after its class.
+        XBUFFER_DETAIL_INLINE std::uint64_t leading_bytes(const XString& value) noexcept;
+        XBUFFER_DETAIL_INLINE std::uint64_t leading_bytes(std::string_view value) noexcept {
+            std::uint64_t head;
+            if (value.size() >= 8) {
+                std::memcpy(&head, value.data(), 8);
+            } else {
+                std::uint32_t rest;
+                inline_string_words(value.data(), static_cast<std::uint32_t>(value.size()), head, rest);
+            }
+            return detail::host_big_endian ? head : detail::byteswap64(head);
+        }
+        template <typename T>
+        XBUFFER_DETAIL_INLINE std::uint64_t leading_bytes_of(const T& value) noexcept {
+            if constexpr (std::is_base_of_v<XString, T>) return leading_bytes(value);
+            else return leading_bytes(ordered_view(value));
+        }
+
+        template <typename Elem, typename KeyLike, typename KeyFn>
+        std::uint32_t lower_bound_index(const Elem* data, std::uint32_t size,
+                                        const KeyLike& key, KeyFn&& key_fn) {
+            if constexpr (std::is_scalar_v<std::remove_cvref_t<decltype(key_fn(*data))>> &&
+                          std::is_scalar_v<KeyLike>) {
+                // Scalar keys: branch-free halving (conditional move), same
+                // index as the loop below. Random keys made the loop's
+                // data-dependent branch mispredict about half the time.
+                if (size == 0) return 0;
+                const Elem* base = data;
+                std::uint32_t n = size;
+                while (n > 1) {
+                    const std::uint32_t half = n / 2;
+                    base = ordered_less(key_fn(base[half - 1]), key) ? base + half : base;
+                    n -= half;
+                }
+                return static_cast<std::uint32_t>(base - data) +
+                       static_cast<std::uint32_t>(ordered_less(key_fn(*base), key));
+            }
+            const auto search = [&](auto&& below) XBUFFER_DETAIL_LAMBDA_INLINE {
+                std::uint32_t first = 0;
+                std::uint32_t count = size;
+                while (count > 0) {
+                    std::uint32_t step = count / 2;
+                    std::uint32_t mid = first + step;
+                    if (below(key_fn(data[mid]))) {
+                        first = mid + 1;
+                        count -= step + 1;
+                    } else {
+                        count = step;
+                    }
+                }
+                return first;
+            };
+            using Stored = std::remove_cvref_t<decltype(key_fn(*data))>;
+            if constexpr (ordered_string_like<Stored> && ordered_string_like<KeyLike>) {
+                // Strings: the first 8 bytes decide most steps without a call
+                // to memcmp (about 60 instructions a step with it).
+                const std::string_view sought = ordered_view(key);
+                const std::uint64_t head = leading_bytes(sought);
+                return search([&](const Stored& stored) XBUFFER_DETAIL_LAMBDA_INLINE {
+                    const std::uint64_t stored_head = leading_bytes_of(stored);
+                    return stored_head != head ? stored_head < head : ordered_view(stored) < sought;
+                });
+            } else {
+                return search([&](const Stored& stored) XBUFFER_DETAIL_LAMBDA_INLINE {
+                    return ordered_less(stored, key);
+                });
+            }
+        }
+
+        // Where a sorted insert of `key` goes when key <= the last of `size`
+        // (>= 1) elements: [0, size - 1]. Ascending inserts (a copy, a
+        // decode) append after one compare, so the search needs no bound
+        // check. Scalar keys halve over all `size`, others over size - 1.
+        // Always inlined: else Clang stops inlining XSet::insert.
+        template <typename Elem, typename KeyLike, typename KeyFn>
+        std::uint32_t insert_index_below_last(const Elem* data, std::uint32_t size,
+                                              const KeyLike& key, KeyFn&& key_fn) {
+            if constexpr (std::is_scalar_v<std::remove_cvref_t<decltype(key_fn(*data))>> &&
+                          std::is_scalar_v<KeyLike>) {
+                const Elem* base = data;
+                std::uint32_t n = size;
+                while (n > 1) {
+                    const std::uint32_t half = n / 2;
+                    base = ordered_less(key_fn(base[half - 1]), key) ? base + half : base;
+                    n -= half;
+                }
+                return static_cast<std::uint32_t>(base - data) +
+                       static_cast<std::uint32_t>(ordered_less(key_fn(*base), key));
+            } else {
+                return lower_bound_index(data, size - 1, key, key_fn);
+            }
         }
     } // namespace fixed_detail
 
@@ -2352,6 +2390,14 @@ namespace xbuffer {
     };
 
     namespace fixed_detail {
+        XBUFFER_DETAIL_INLINE std::uint64_t leading_bytes(const XString& value) noexcept {
+            if (!value.is_inline() && value.data_delta != 0) return leading_bytes(value.view());
+            // Inline or empty: the characters are in the head, zeros after them.
+            std::uint64_t head;
+            std::memcpy(&head, static_cast<const void*>(&value), 8);
+            return detail::host_big_endian ? head : detail::byteswap64(head);
+        }
+
         // Fresh storage and head are in the same payload (rel32 cannot fail).
         // Consume any aliased inline source before publishing the new head.
         XBUFFER_DETAIL_INLINE void publish_first_chars(XString& s, void* raw, const char* src,
