@@ -39,6 +39,7 @@ struct View {
 XBUFFER_RECORD(Unit, id, name, spare)
 XBUFFER_RECORD(Hit, amount, kind)
 XBUFFER_RECORD(View, tick, units, hits)
+XBUFFER_REGISTER_SCHEMA_NAME(View, "test.client_visible_fail.View")
 XBUFFER_CLIENT_VISIBLE(View)
 
 int main() {
