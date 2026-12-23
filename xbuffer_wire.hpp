@@ -1839,11 +1839,49 @@ namespace xbuffer {
             }
             return vok();
         }
-        // The used size a wire's header claims (0: no readable header).
-        inline std::size_t wire_used(std::span<const std::byte> wire) {
+        // Whether every gap of a sparse wire begins as in the zero-run form of
+        // a 2.0.0 sender: after a nonzero word, or at offset 48 (the run was
+        // extended to where the zeros begin). A free block's body begins after
+        // its link word, zero in the last block of its size. The table may be
+        // unchecked: false when it does not fit the wire.
+        inline bool wire_gaps_as_zero_runs(const char* data, std::size_t size, const XWireHeader& header) noexcept {
+            const char* entry = data + sizeof(XWireHeader);
+            const char* const end = data + size;
+            if (header.extent_count > std::size_t(end - entry) / 8u) return false;
+            const char* at = entry + std::size_t(header.extent_count) * 8u;  // the extents' bytes
+            for (std::uint32_t i = 0; i < header.extent_count; ++i, entry += 8u) {
+                std::uint32_t e[2];
+                std::memcpy(e, entry, sizeof(e));
+                if (e[1] < 8u || e[1] > std::size_t(end - at)) return false;
+                at += e[1];
+                const std::uint64_t gap = std::uint64_t(e[0]) + e[1];
+                if (gap == header.used_bytes || gap == XWIRE_PAYLOAD_BEGIN + 8u) continue;
+                std::uint64_t before;
+                std::memcpy(&before, at - sizeof(before), sizeof(before));
+                if (before == 0) return false;
+            }
+            return header.extent_count != 0;
+        }
+        // The used size a trusted receiver may raise its maximum to for
+        // `wire`; 0: the maximum stands. The gaps of a sparse wire take no
+        // bytes, so a damaged used_bytes still passes the size check and could
+        // ask for the payload limit (2 GiB). Senders skip only the bodies of
+        // free blocks, which the header's free_bytes count: gaps larger than
+        // that are refused as before 2.3.0. The one other source, a 2.0.0
+        // sender's zero runs (spare capacity and zero fields too), is told by
+        // its form and taken. A wire that is damaged elsewhere may pass here:
+        // the call that follows reports it.
+        inline std::size_t wire_raise_to(std::span<const std::byte> wire) {
+            const auto* const data = reinterpret_cast<const char*>(wire.data());
+            const std::size_t size = wire.size_bytes();
             XWireHeader header{};
-            const XStatus status = try_v([&] { return read_wire_header(wire.data(), wire.size_bytes(), "XReceiver", header); });
-            return status ? static_cast<std::size_t>(header.used_bytes) : 0u;
+            const XStatus status = try_v([&] { return read_wire_header(data, size, "XReceiver", header); });
+            if (!status) return 0u;
+            // stored = size - 40 - table; gaps = used - 40 - stored.
+            const std::uint64_t used = header.used_bytes, table = std::uint64_t(header.extent_count) * 8u;
+            if (used + table > size + std::uint64_t(header.free_bytes) && !wire_gaps_as_zero_runs(data, size, header))
+                return 0u;
+            return static_cast<std::size_t>(used);
         }
 
         // used_bytes: the image holds its header and a root block, and ends

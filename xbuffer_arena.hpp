@@ -2173,7 +2173,7 @@ namespace xbuffer {
         // ---- control block, sticky error, pin scopes.
 
         // This lineage's control block (made on first use; null when no
-        // block can be allocated).
+        // block can be allocated, which error() then tells).
         XBUFFER_DETAIL_INLINE detail::XCtl* control() noexcept {
             XBUFFER_DETAIL_THREAD_USE(*this, "a proxy (root(), ref()) or a pin scope");
             // Acquire: a block another thread published (make_ctl) is seen
@@ -2191,15 +2191,23 @@ namespace xbuffer {
         }
         // The first failure a proxy or pin scope recorded (fail-soft). A
         // failed buffer refuses the emission entries until clear_error().
-        XErrc error() const noexcept { return ctl_ ? ctl_->sticky : XErrc::ok; }
+        XErrc error() const noexcept {
+            return ctl_ ? ctl_->sticky : ctl_refused() ? XErrc::host_allocation_failed : XErrc::ok;
+        }
         bool ok() const noexcept { return error() == XErrc::ok; }
+        // No control block could be allocated for a proxy or a scope: what
+        // asked for it did nothing, and with no block to record that in, the
+        // flags do. error() is host_allocation_failed until clear_error(), the
+        // end of the content, or a block made later, which takes the failure
+        // over.
+        bool ctl_refused() const noexcept { return (flags_.spare_watch & ctl_refused_on) != 0; }
         // What failed and what to do instead, in one sentence ("" without a
         // failure): the failing operation's own on the thread it failed on,
         // until another failure there; otherwise the code's. Copy it to keep it.
         const char* error_message() const noexcept {
             const XErrc code = error();
             const detail::FailureText& last = detail::failure_text();
-            const bool own = code != XErrc::ok && last.ctl == ctl_ && last.birth == ctl_->birth && last.code == code;
+            const bool own = code != XErrc::ok && ctl_ && last.ctl == ctl_ && last.birth == ctl_->birth && last.code == code;
             return own ? last.text : detail::failure_advice(code);
         }
         void clear_error() noexcept {
@@ -2209,13 +2217,14 @@ namespace xbuffer {
         // This thread's sentence too: the next failure, perhaps on another
         // thread, may have the same code.
         void drop_error() noexcept {
-            if (!ctl_) return;
+            if (!ctl_) return forget_refused_ctl();
             ctl_->sticky = XErrc::ok;
             detail::FailureText& last = detail::failure_text();
             if (last.ctl == ctl_) last.ctl = nullptr;
         }
         // Records a failure (never ok) and its sentence (null: the code's)
-        // unless an earlier one is recorded.
+        // unless an earlier one is recorded. Without a block the refusal of
+        // one is what stays recorded.
         XBUFFER_DETAIL_COLD void record_error(XErrc code, const char* text = nullptr) noexcept {
             if (auto* ctl = control()) record_in(*ctl, code, text);
         }
@@ -2249,14 +2258,23 @@ namespace xbuffer {
             if (!emit_failed()) [[likely]] return false;
             return refuse_failed_emit_slow(out);
         }
-        XBUFFER_DETAIL_INLINE bool emit_failed() const noexcept { return ctl_ && ctl_->sticky != XErrc::ok; }
+        XBUFFER_DETAIL_INLINE bool emit_failed() const noexcept {
+            return ctl_ ? ctl_->sticky != XErrc::ok : ctl_refused();
+        }
+        // emit_failed() for the fast paths that also test the flags
+        // (send_flags_clear), where a refused control block shows.
+        XBUFFER_DETAIL_INLINE bool block_failed() const noexcept { return ctl_ && ctl_->sticky != XErrc::ok; }
+        XBUFFER_DETAIL_INLINE bool refuse_block_failure(std::string& out) {
+            if (!block_failed()) [[likely]] return false;
+            return refuse_failed_emit_slow(out);
+        }
         XBUFFER_DETAIL_NOINLINE bool refuse_failed_emit_slow(std::string& out) {
             out.clear();
             const std::string message = failed_emit_message();
 #if XBUFFER_NO_EXCEPTIONS
-            detail::fatal(ctl_->sticky, message.c_str());
+            detail::fatal(error(), message.c_str());
 #else
-            throw XException(ctl_->sticky, message);
+            throw XException(error(), message);
 #endif
         }
         XBUFFER_DETAIL_INLINE detail::vstatus refuse_failed_emit_v(std::string& out) {
@@ -2265,10 +2283,10 @@ namespace xbuffer {
         }
         XBUFFER_DETAIL_NOINLINE detail::vstatus refuse_failed_emit_v_slow(std::string& out) {
             out.clear();
-            XBUFFER_VFAIL(XException, ctl_->sticky, failed_emit_message());
+            XBUFFER_VFAIL(XException, error(), failed_emit_message());
         }
         std::string failed_emit_message() const {
-            return std::string("the buffer has a recorded failure (") + to_string(ctl_->sticky) +
+            return std::string("the buffer has a recorded failure (") + to_string(error()) +
                 "); it emits no wire until clear_error(): " + error_message();
         }
 
@@ -2388,32 +2406,40 @@ namespace xbuffer {
 #if defined(XBUFFER_STRESS_RELOCATE)
             stress_relocate();
 #endif
-            return true;
+            return !ctl_refused();  // (a scope that opened bare had no failure)
         }
         // The lineage's first block, published with a compare-and-swap: when
         // two threads make it at once (which the one-thread rule forbids,
         // USER_GUIDE 3.6), one block stays and the other goes back to the
         // pool, so no proxy holds a block the buffer does not retire. ctl_
-        // stays null when no block can be allocated.
+        // stays null when no block can be allocated: refuse_ctl().
         XBUFFER_DETAIL_NOINLINE void make_ctl() noexcept {
             detail::XCtl* made = nullptr;
             if (split_) made = std::atomic_ref<detail::XCtl*>(split_->block).exchange(nullptr, std::memory_order_acq_rel);
             if (!made) made = new_block();
-            if (!made) return;
+            if (!made) return refuse_ctl();
             made->core = this;
             made->base = buffer_.data();
             // The hooks byte sync_hooks() would give it, before a proxy sees it.
             made->hooks = proxy_hooks();
             made->settle();
             // Pinned without a block: a bare scope is open on this owner.
-            // The block counts it, and the scope closes on it.
-            const bool bare_open = packed_.pinned;
-            if (bare_open) [[unlikely]] made->borrow = 1;
+            // The block counts it, and the scope closes on it. Blocked
+            // without one: an earlier block was refused, and this one holds
+            // that failure.
+            const bool marked = !pin_bare_free();
+            if (marked) [[unlikely]] {
+                made->borrow = packed_.pinned;
+                if (ctl_refused()) made->sticky = XErrc::host_allocation_failed;
+            }
             detail::XCtl* seen = nullptr;
             if (!std::atomic_ref<detail::XCtl*>(ctl_).compare_exchange_strong(
                     seen, made, std::memory_order_acq_rel, std::memory_order_acquire)) [[unlikely]]
                 return lost_ctl_race(made);
-            if (bare_open) [[unlikely]] handoff_ = made;
+            if (marked) [[unlikely]] {
+                if (packed_.pinned) handoff_ = made;
+                flags_.spare_watch &= static_cast<std::uint8_t>(~ctl_refused_on);
+            }
             // sync_blocked() without reading ctl_ again (a losing thread's
             // compare-and-swap may touch it meanwhile).
             packed_.blocked = 1;
@@ -2429,7 +2455,17 @@ namespace xbuffer {
         XBUFFER_DETAIL_COLD static void lost_ctl_race(detail::XCtl* made) noexcept {
             detail::XCtlPool::release(made);
         }
-        void sync_blocked() noexcept { packed_.blocked = ctl_ != nullptr || handoff_ != nullptr; }
+        // No block for a proxy or a scope (ctl_refused).
+        XBUFFER_DETAIL_COLD void refuse_ctl() noexcept {
+            flags_.spare_watch |= ctl_refused_on;
+            packed_.blocked = 1;
+            if (touch_log_) touch_log_->token = 0;  // as record_in
+        }
+        XBUFFER_DETAIL_COLD void forget_refused_ctl() noexcept {
+            flags_.spare_watch &= static_cast<std::uint8_t>(~ctl_refused_on);
+            sync_blocked();
+        }
+        void sync_blocked() noexcept { packed_.blocked = ctl_ != nullptr || handoff_ != nullptr || ctl_refused(); }
         // The hooks bytes from this owner's state. The block's (proxies): a
         // transaction saves before writes (its commit touches the write
         // set), else a touch log records them. The allocator's
@@ -2514,7 +2550,7 @@ namespace xbuffer {
                 quarantine_.clear();
                 packed_.quarantined = 0;
             }
-            if (!ctl_) return;
+            if (!ctl_) return forget_refused_ctl();
             ctl_->version += 2;
             ctl_->birth = ctl_->version;
             // settle(), as neither the version's parity nor the hooks changed.
@@ -2943,7 +2979,7 @@ namespace xbuffer {
             write_whole(split, split.whole.data(), used);
             split.record = std::move(owner_record_);
             split.flags = flags_;
-            flags_.spare_watch = 0;
+            flags_.spare_watch &= ctl_refused_on;
             packed_.quarantined |= scope_whole;
             follow_split(nullptr);
             buffer_.swap(split.whole);
@@ -2961,7 +2997,8 @@ namespace xbuffer {
             if (ctl_ && ctl_->base != buffer_.data()) [[unlikely]] move_ctl();
             owner_record_ = std::move(split.record);
             flags_.free_table_lost = split.flags.free_table_lost;
-            flags_.spare_watch = split.flags.spare_watch;
+            flags_.spare_watch = static_cast<std::uint8_t>((split.flags.spare_watch & ~ctl_refused_on) |
+                                                           (flags_.spare_watch & ctl_refused_on));
             packed_.quarantined &= static_cast<std::uint8_t>(~scope_whole);
             follow_split(&split.map);
         }
@@ -4147,9 +4184,9 @@ namespace xbuffer {
         // False after a lost free block or an unverified load, until a
         // verified load or save_verified recomputes the free blocks.
         bool free_table_complete() const noexcept { return !flags_.free_table_lost; }
-        // split() || !free_table_complete(), in one test.
-        bool split_or_table_lost() const noexcept {
-            constexpr auto either = std::bit_cast<std::uint32_t>(Flags{true, split_on, 0, false});
+        // split() || !free_table_complete(), or a refused control block, in one test.
+        bool image_unsendable() const noexcept {
+            constexpr auto either = std::bit_cast<std::uint32_t>(Flags{true, split_on | ctl_refused_on, 0, false});
             return (std::bit_cast<std::uint32_t>(flags_) & either) != 0;
         }
         // Incomplete inside a pin scope: what reads the image completes it
@@ -4170,7 +4207,8 @@ namespace xbuffer {
         static constexpr std::uint32_t spare_watch_min_bytes = 1024;
         static constexpr std::uint32_t spare_watch_slots = 8;
         bool spare_watched() const noexcept { return (flags_.spare_watch & spare_on) != 0; }
-        // A complete free state and no watched head: one load and compare.
+        // A complete free state, no watched head, no split and no refused
+        // control block: one load and compare.
         bool send_flags_clear() const noexcept {
             std::uint16_t flags;
             std::memcpy(&flags, &flags_, sizeof(flags));
@@ -5837,7 +5875,8 @@ namespace xbuffer {
         // free_table_lost: a free block was lost or the content is
         // unverified; spare_watch: spare_list_ may hold heads (spare_on), or
         // the buffer is split (split_on), which every path that reads the
-        // image has to look at too.
+        // image has to look at too, or it got no control block when it needed
+        // one (ctl_refused_on, a recorded failure).
         // save_small_into reads both in one load (send_flags_clear()).
         // hooks: what the allocator does besides its writes, one test for
         // it (alloc_hooked()): hook_touch, a touch log records them;
@@ -5855,7 +5894,7 @@ namespace xbuffer {
             bool typed_root_access_allowed = true;
         };
         static_assert(sizeof(Flags) == 4);
-        static constexpr std::uint8_t spare_on = 1, split_on = 2;  // Flags::spare_watch
+        static constexpr std::uint8_t spare_on = 1, split_on = 2, ctl_refused_on = 4;  // Flags::spare_watch
         void unwatch_spare() noexcept { flags_.spare_watch &= static_cast<std::uint8_t>(~spare_on); }
         // The hooks byte, and a moved-from owner's flags without it, as words.
         static constexpr std::uint32_t flags_hooks_bits = std::bit_cast<std::uint32_t>(Flags{false, 0, 0xff, false});
@@ -5907,8 +5946,9 @@ namespace xbuffer {
             XGrowPolicy growth_policy = XGrowPolicy::InPlace;
             // An open pin scope (mirrors ctl_->borrow, or a bare scope).
             bool pinned = false;
-            // ctl_ or handoff_ is set: edit's fast entry and a bare scope's
-            // close read it with the pin flag (sync_blocked keeps it).
+            // ctl_ or handoff_ is set, or a block was refused (ctl_refused):
+            // edit's fast entry and a bare scope's close read it with the pin
+            // flag (sync_blocked keeps it).
             std::uint8_t blocked = 0;
             // The quarantine holds blocks: a bare scope's close releases them.
             std::uint8_t quarantined = 0;

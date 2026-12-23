@@ -6706,7 +6706,7 @@ namespace xbuffer {
         // ---- control block, sticky error, pin scopes.
 
         // This lineage's control block (made on first use; null when no
-        // block can be allocated).
+        // block can be allocated, which error() then tells).
         XBUFFER_DETAIL_INLINE detail::XCtl* control() noexcept {
             XBUFFER_DETAIL_THREAD_USE(*this, "a proxy (root(), ref()) or a pin scope");
             // Acquire: a block another thread published (make_ctl) is seen
@@ -6724,15 +6724,23 @@ namespace xbuffer {
         }
         // The first failure a proxy or pin scope recorded (fail-soft). A
         // failed buffer refuses the emission entries until clear_error().
-        XErrc error() const noexcept { return ctl_ ? ctl_->sticky : XErrc::ok; }
+        XErrc error() const noexcept {
+            return ctl_ ? ctl_->sticky : ctl_refused() ? XErrc::host_allocation_failed : XErrc::ok;
+        }
         bool ok() const noexcept { return error() == XErrc::ok; }
+        // No control block could be allocated for a proxy or a scope: what
+        // asked for it did nothing, and with no block to record that in, the
+        // flags do. error() is host_allocation_failed until clear_error(), the
+        // end of the content, or a block made later, which takes the failure
+        // over.
+        bool ctl_refused() const noexcept { return (flags_.spare_watch & ctl_refused_on) != 0; }
         // What failed and what to do instead, in one sentence ("" without a
         // failure): the failing operation's own on the thread it failed on,
         // until another failure there; otherwise the code's. Copy it to keep it.
         const char* error_message() const noexcept {
             const XErrc code = error();
             const detail::FailureText& last = detail::failure_text();
-            const bool own = code != XErrc::ok && last.ctl == ctl_ && last.birth == ctl_->birth && last.code == code;
+            const bool own = code != XErrc::ok && ctl_ && last.ctl == ctl_ && last.birth == ctl_->birth && last.code == code;
             return own ? last.text : detail::failure_advice(code);
         }
         void clear_error() noexcept {
@@ -6742,13 +6750,14 @@ namespace xbuffer {
         // This thread's sentence too: the next failure, perhaps on another
         // thread, may have the same code.
         void drop_error() noexcept {
-            if (!ctl_) return;
+            if (!ctl_) return forget_refused_ctl();
             ctl_->sticky = XErrc::ok;
             detail::FailureText& last = detail::failure_text();
             if (last.ctl == ctl_) last.ctl = nullptr;
         }
         // Records a failure (never ok) and its sentence (null: the code's)
-        // unless an earlier one is recorded.
+        // unless an earlier one is recorded. Without a block the refusal of
+        // one is what stays recorded.
         XBUFFER_DETAIL_COLD void record_error(XErrc code, const char* text = nullptr) noexcept {
             if (auto* ctl = control()) record_in(*ctl, code, text);
         }
@@ -6782,14 +6791,23 @@ namespace xbuffer {
             if (!emit_failed()) [[likely]] return false;
             return refuse_failed_emit_slow(out);
         }
-        XBUFFER_DETAIL_INLINE bool emit_failed() const noexcept { return ctl_ && ctl_->sticky != XErrc::ok; }
+        XBUFFER_DETAIL_INLINE bool emit_failed() const noexcept {
+            return ctl_ ? ctl_->sticky != XErrc::ok : ctl_refused();
+        }
+        // emit_failed() for the fast paths that also test the flags
+        // (send_flags_clear), where a refused control block shows.
+        XBUFFER_DETAIL_INLINE bool block_failed() const noexcept { return ctl_ && ctl_->sticky != XErrc::ok; }
+        XBUFFER_DETAIL_INLINE bool refuse_block_failure(std::string& out) {
+            if (!block_failed()) [[likely]] return false;
+            return refuse_failed_emit_slow(out);
+        }
         XBUFFER_DETAIL_NOINLINE bool refuse_failed_emit_slow(std::string& out) {
             out.clear();
             const std::string message = failed_emit_message();
 #if XBUFFER_NO_EXCEPTIONS
-            detail::fatal(ctl_->sticky, message.c_str());
+            detail::fatal(error(), message.c_str());
 #else
-            throw XException(ctl_->sticky, message);
+            throw XException(error(), message);
 #endif
         }
         XBUFFER_DETAIL_INLINE detail::vstatus refuse_failed_emit_v(std::string& out) {
@@ -6798,10 +6816,10 @@ namespace xbuffer {
         }
         XBUFFER_DETAIL_NOINLINE detail::vstatus refuse_failed_emit_v_slow(std::string& out) {
             out.clear();
-            XBUFFER_VFAIL(XException, ctl_->sticky, failed_emit_message());
+            XBUFFER_VFAIL(XException, error(), failed_emit_message());
         }
         std::string failed_emit_message() const {
-            return std::string("the buffer has a recorded failure (") + to_string(ctl_->sticky) +
+            return std::string("the buffer has a recorded failure (") + to_string(error()) +
                 "); it emits no wire until clear_error(): " + error_message();
         }
 
@@ -6921,32 +6939,40 @@ namespace xbuffer {
 #if defined(XBUFFER_STRESS_RELOCATE)
             stress_relocate();
 #endif
-            return true;
+            return !ctl_refused();  // (a scope that opened bare had no failure)
         }
         // The lineage's first block, published with a compare-and-swap: when
         // two threads make it at once (which the one-thread rule forbids,
         // USER_GUIDE 3.6), one block stays and the other goes back to the
         // pool, so no proxy holds a block the buffer does not retire. ctl_
-        // stays null when no block can be allocated.
+        // stays null when no block can be allocated: refuse_ctl().
         XBUFFER_DETAIL_NOINLINE void make_ctl() noexcept {
             detail::XCtl* made = nullptr;
             if (split_) made = std::atomic_ref<detail::XCtl*>(split_->block).exchange(nullptr, std::memory_order_acq_rel);
             if (!made) made = new_block();
-            if (!made) return;
+            if (!made) return refuse_ctl();
             made->core = this;
             made->base = buffer_.data();
             // The hooks byte sync_hooks() would give it, before a proxy sees it.
             made->hooks = proxy_hooks();
             made->settle();
             // Pinned without a block: a bare scope is open on this owner.
-            // The block counts it, and the scope closes on it.
-            const bool bare_open = packed_.pinned;
-            if (bare_open) [[unlikely]] made->borrow = 1;
+            // The block counts it, and the scope closes on it. Blocked
+            // without one: an earlier block was refused, and this one holds
+            // that failure.
+            const bool marked = !pin_bare_free();
+            if (marked) [[unlikely]] {
+                made->borrow = packed_.pinned;
+                if (ctl_refused()) made->sticky = XErrc::host_allocation_failed;
+            }
             detail::XCtl* seen = nullptr;
             if (!std::atomic_ref<detail::XCtl*>(ctl_).compare_exchange_strong(
                     seen, made, std::memory_order_acq_rel, std::memory_order_acquire)) [[unlikely]]
                 return lost_ctl_race(made);
-            if (bare_open) [[unlikely]] handoff_ = made;
+            if (marked) [[unlikely]] {
+                if (packed_.pinned) handoff_ = made;
+                flags_.spare_watch &= static_cast<std::uint8_t>(~ctl_refused_on);
+            }
             // sync_blocked() without reading ctl_ again (a losing thread's
             // compare-and-swap may touch it meanwhile).
             packed_.blocked = 1;
@@ -6962,7 +6988,17 @@ namespace xbuffer {
         XBUFFER_DETAIL_COLD static void lost_ctl_race(detail::XCtl* made) noexcept {
             detail::XCtlPool::release(made);
         }
-        void sync_blocked() noexcept { packed_.blocked = ctl_ != nullptr || handoff_ != nullptr; }
+        // No block for a proxy or a scope (ctl_refused).
+        XBUFFER_DETAIL_COLD void refuse_ctl() noexcept {
+            flags_.spare_watch |= ctl_refused_on;
+            packed_.blocked = 1;
+            if (touch_log_) touch_log_->token = 0;  // as record_in
+        }
+        XBUFFER_DETAIL_COLD void forget_refused_ctl() noexcept {
+            flags_.spare_watch &= static_cast<std::uint8_t>(~ctl_refused_on);
+            sync_blocked();
+        }
+        void sync_blocked() noexcept { packed_.blocked = ctl_ != nullptr || handoff_ != nullptr || ctl_refused(); }
         // The hooks bytes from this owner's state. The block's (proxies): a
         // transaction saves before writes (its commit touches the write
         // set), else a touch log records them. The allocator's
@@ -7047,7 +7083,7 @@ namespace xbuffer {
                 quarantine_.clear();
                 packed_.quarantined = 0;
             }
-            if (!ctl_) return;
+            if (!ctl_) return forget_refused_ctl();
             ctl_->version += 2;
             ctl_->birth = ctl_->version;
             // settle(), as neither the version's parity nor the hooks changed.
@@ -7476,7 +7512,7 @@ namespace xbuffer {
             write_whole(split, split.whole.data(), used);
             split.record = std::move(owner_record_);
             split.flags = flags_;
-            flags_.spare_watch = 0;
+            flags_.spare_watch &= ctl_refused_on;
             packed_.quarantined |= scope_whole;
             follow_split(nullptr);
             buffer_.swap(split.whole);
@@ -7494,7 +7530,8 @@ namespace xbuffer {
             if (ctl_ && ctl_->base != buffer_.data()) [[unlikely]] move_ctl();
             owner_record_ = std::move(split.record);
             flags_.free_table_lost = split.flags.free_table_lost;
-            flags_.spare_watch = split.flags.spare_watch;
+            flags_.spare_watch = static_cast<std::uint8_t>((split.flags.spare_watch & ~ctl_refused_on) |
+                                                           (flags_.spare_watch & ctl_refused_on));
             packed_.quarantined &= static_cast<std::uint8_t>(~scope_whole);
             follow_split(&split.map);
         }
@@ -8680,9 +8717,9 @@ namespace xbuffer {
         // False after a lost free block or an unverified load, until a
         // verified load or save_verified recomputes the free blocks.
         bool free_table_complete() const noexcept { return !flags_.free_table_lost; }
-        // split() || !free_table_complete(), in one test.
-        bool split_or_table_lost() const noexcept {
-            constexpr auto either = std::bit_cast<std::uint32_t>(Flags{true, split_on, 0, false});
+        // split() || !free_table_complete(), or a refused control block, in one test.
+        bool image_unsendable() const noexcept {
+            constexpr auto either = std::bit_cast<std::uint32_t>(Flags{true, split_on | ctl_refused_on, 0, false});
             return (std::bit_cast<std::uint32_t>(flags_) & either) != 0;
         }
         // Incomplete inside a pin scope: what reads the image completes it
@@ -8703,7 +8740,8 @@ namespace xbuffer {
         static constexpr std::uint32_t spare_watch_min_bytes = 1024;
         static constexpr std::uint32_t spare_watch_slots = 8;
         bool spare_watched() const noexcept { return (flags_.spare_watch & spare_on) != 0; }
-        // A complete free state and no watched head: one load and compare.
+        // A complete free state, no watched head, no split and no refused
+        // control block: one load and compare.
         bool send_flags_clear() const noexcept {
             std::uint16_t flags;
             std::memcpy(&flags, &flags_, sizeof(flags));
@@ -10370,7 +10408,8 @@ namespace xbuffer {
         // free_table_lost: a free block was lost or the content is
         // unverified; spare_watch: spare_list_ may hold heads (spare_on), or
         // the buffer is split (split_on), which every path that reads the
-        // image has to look at too.
+        // image has to look at too, or it got no control block when it needed
+        // one (ctl_refused_on, a recorded failure).
         // save_small_into reads both in one load (send_flags_clear()).
         // hooks: what the allocator does besides its writes, one test for
         // it (alloc_hooked()): hook_touch, a touch log records them;
@@ -10388,7 +10427,7 @@ namespace xbuffer {
             bool typed_root_access_allowed = true;
         };
         static_assert(sizeof(Flags) == 4);
-        static constexpr std::uint8_t spare_on = 1, split_on = 2;  // Flags::spare_watch
+        static constexpr std::uint8_t spare_on = 1, split_on = 2, ctl_refused_on = 4;  // Flags::spare_watch
         void unwatch_spare() noexcept { flags_.spare_watch &= static_cast<std::uint8_t>(~spare_on); }
         // The hooks byte, and a moved-from owner's flags without it, as words.
         static constexpr std::uint32_t flags_hooks_bits = std::bit_cast<std::uint32_t>(Flags{false, 0, 0xff, false});
@@ -10440,8 +10479,9 @@ namespace xbuffer {
             XGrowPolicy growth_policy = XGrowPolicy::InPlace;
             // An open pin scope (mirrors ctl_->borrow, or a bare scope).
             bool pinned = false;
-            // ctl_ or handoff_ is set: edit's fast entry and a bare scope's
-            // close read it with the pin flag (sync_blocked keeps it).
+            // ctl_ or handoff_ is set, or a block was refused (ctl_refused):
+            // edit's fast entry and a bare scope's close read it with the pin
+            // flag (sync_blocked keeps it).
             std::uint8_t blocked = 0;
             // The quarantine holds blocks: a bare scope's close releases them.
             std::uint8_t quarantined = 0;
@@ -17402,11 +17442,49 @@ namespace xbuffer {
             }
             return vok();
         }
-        // The used size a wire's header claims (0: no readable header).
-        inline std::size_t wire_used(std::span<const std::byte> wire) {
+        // Whether every gap of a sparse wire begins as in the zero-run form of
+        // a 2.0.0 sender: after a nonzero word, or at offset 48 (the run was
+        // extended to where the zeros begin). A free block's body begins after
+        // its link word, zero in the last block of its size. The table may be
+        // unchecked: false when it does not fit the wire.
+        inline bool wire_gaps_as_zero_runs(const char* data, std::size_t size, const XWireHeader& header) noexcept {
+            const char* entry = data + sizeof(XWireHeader);
+            const char* const end = data + size;
+            if (header.extent_count > std::size_t(end - entry) / 8u) return false;
+            const char* at = entry + std::size_t(header.extent_count) * 8u;  // the extents' bytes
+            for (std::uint32_t i = 0; i < header.extent_count; ++i, entry += 8u) {
+                std::uint32_t e[2];
+                std::memcpy(e, entry, sizeof(e));
+                if (e[1] < 8u || e[1] > std::size_t(end - at)) return false;
+                at += e[1];
+                const std::uint64_t gap = std::uint64_t(e[0]) + e[1];
+                if (gap == header.used_bytes || gap == XWIRE_PAYLOAD_BEGIN + 8u) continue;
+                std::uint64_t before;
+                std::memcpy(&before, at - sizeof(before), sizeof(before));
+                if (before == 0) return false;
+            }
+            return header.extent_count != 0;
+        }
+        // The used size a trusted receiver may raise its maximum to for
+        // `wire`; 0: the maximum stands. The gaps of a sparse wire take no
+        // bytes, so a damaged used_bytes still passes the size check and could
+        // ask for the payload limit (2 GiB). Senders skip only the bodies of
+        // free blocks, which the header's free_bytes count: gaps larger than
+        // that are refused as before 2.3.0. The one other source, a 2.0.0
+        // sender's zero runs (spare capacity and zero fields too), is told by
+        // its form and taken. A wire that is damaged elsewhere may pass here:
+        // the call that follows reports it.
+        inline std::size_t wire_raise_to(std::span<const std::byte> wire) {
+            const auto* const data = reinterpret_cast<const char*>(wire.data());
+            const std::size_t size = wire.size_bytes();
             XWireHeader header{};
-            const XStatus status = try_v([&] { return read_wire_header(wire.data(), wire.size_bytes(), "XReceiver", header); });
-            return status ? static_cast<std::size_t>(header.used_bytes) : 0u;
+            const XStatus status = try_v([&] { return read_wire_header(data, size, "XReceiver", header); });
+            if (!status) return 0u;
+            // stored = size - 40 - table; gaps = used - 40 - stored.
+            const std::uint64_t used = header.used_bytes, table = std::uint64_t(header.extent_count) * 8u;
+            if (used + table > size + std::uint64_t(header.free_bytes) && !wire_gaps_as_zero_runs(data, size, header))
+                return 0u;
+            return static_cast<std::size_t>(used);
         }
 
         // used_bytes: the image holds its header and a root block, and ends
@@ -22878,8 +22956,8 @@ namespace xbuffer {
         // changed: a recorded failure (its code), no root of T (no_root), a
         // pin scope open (borrowed), a replica that follows deltas, or a
         // transaction already open on this buffer (invalid_state; the open
-        // one rolls back), no host memory for the undo log
-        // (host_allocation_failed).
+        // one rolls back), no host memory for the control block or the undo
+        // log (host_allocation_failed).
         //
         // Inside f: edit, build and relayout of this buffer are refused
         // with invalid_state (rolls back), and so is a delta of it (send
@@ -22937,6 +23015,10 @@ namespace xbuffer {
             if (this->follows_delta())
                 return detail::failure(XErrc::invalid_state, "transact(): a replica follows deltas; write on the sender");
             root.rebind(ref<T>());
+            if (this->ctl_refused()) [[unlikely]] {
+                this->drop_error();  // (nothing is lost: the caller has the failure)
+                return detail::failure(XErrc::host_allocation_failed, "transact(): no memory for the control block");
+            }
             if (!root) return detail::failure(XErrc::no_root, "transact(): no verified root object of type T");
             log = detail::tx_thread_log();
             if (!log || log->owner) {
@@ -23278,7 +23360,7 @@ namespace xbuffer {
         template <typename T>
         void save_verified_into(std::string& out, XSaveOptions options = {}) {
             this->refuse_pinned_emit("save_verified<T>()", &out);
-            if (refuse_failed_emit(out)) return;
+            if (refuse_block_failure(out)) return;
             detail::VerifiedPathsAccess::save_into<T>(*this, out, options);
         }
 
@@ -23287,7 +23369,7 @@ namespace xbuffer {
         XStatus try_save_verified_into(std::string& out, XSaveOptions options = {}) {
             return detail::try_v([&]() -> detail::vstatus {
                 XBUFFER_VTRY(this->refuse_pinned_emit_v("save_verified<T>()", &out));
-                XBUFFER_VTRY(refuse_failed_emit_v(out));
+                if (this->block_failed()) [[unlikely]] return this->refuse_failed_emit_v_slow(out);
                 return detail::VerifiedPathsAccess::save_into_v<T>(*this, out, options);
             });
         }
@@ -23298,7 +23380,7 @@ namespace xbuffer {
             std::string out;
             return detail::try_v_into(out, [&]() -> detail::vstatus {
                 XBUFFER_VTRY(this->refuse_pinned_emit_v("save_verified<T>()", &out));
-                XBUFFER_VTRY(refuse_failed_emit_v(out));
+                if (this->block_failed()) [[unlikely]] return this->refuse_failed_emit_v_slow(out);
                 return detail::VerifiedPathsAccess::save_into_v<T>(*this, out, options);
             });
         }
@@ -23327,7 +23409,7 @@ namespace xbuffer {
             } else {
                 if constexpr (detail::pin_quarantine)
                     if (this->pinned()) return std::nullopt;
-                if (this->emit_failed() || !this->template root_is<T>()) [[unlikely]] return std::nullopt;
+                if (this->block_failed() || !this->template root_is<T>()) [[unlikely]] return std::nullopt;
                 const auto* image = static_cast<const char*>(this->get_address());
                 const auto* arena = std::launder(reinterpret_cast<const arena_header*>(image));
                 const std::size_t used = arena->used_end;
@@ -23526,7 +23608,7 @@ namespace xbuffer {
                 "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
 #endif
             this->refuse_pinned_emit("save_verified<T>()");
-            if (!this->emit_failed() && this->template root_is<T>() && this->send_flags_clear()) [[likely]] {
+            if (!this->block_failed() && this->template root_is<T>() && this->send_flags_clear()) [[likely]] {
                 const auto* image = static_cast<const char*>(this->get_address());
                 const auto* arena = std::launder(reinterpret_cast<const arena_header*>(image));
                 const std::size_t used = arena->used_end;
@@ -24475,7 +24557,7 @@ namespace xbuffer {
             const std::span<const std::byte> wire(copy.get(), bytes);
             [[maybe_unused]] const size_type own = this->maximum_capacity();
             if constexpr (Raise) {
-                if (const size_type used = detail::wire_used(wire); used > own) {
+                if (const size_type used = detail::wire_raise_to(wire); used > own) {
                     reset_arena(0);   // ends the receive
                     (void)this->raise_maximum_for(used);
                 }
@@ -25722,11 +25804,11 @@ namespace detail {
 #endif
         // The header's checks for the state this path admits: a root key of
         // T, a complete free state, a used end below save_small_max. One load
-        // tests the free state, the spare watch and a split together.
+        // tests the free state, the spare watch, a split and a refused
+        // control block together.
         if (!source.template root_is<T>()) return false;
         if (!source.send_flags_clear()) [[unlikely]]
-            if (source.split() || !source.free_table_complete() ||
-                (source.spare_watched() && emission == XWireEmission::automatic))
+            if (source.image_unsendable() || (source.spare_watched() && emission == XWireEmission::automatic))
                 return false;
         const auto* image = static_cast<const char*>(source.get_address());
         const auto* arena = std::launder(reinterpret_cast<const XBufferCore::arena_header*>(image));
@@ -25806,10 +25888,12 @@ namespace detail {
 
     // Every save the fast path left: a split buffer (its image in one piece
     // first), an incomplete free state (recomputed), watched heads, long free
-    // runs, an output to grow, and the failures.
+    // runs, an output to grow, and the failures (a refused control block too,
+    // which the entries leave to the fast path's flags).
     inline XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::save_general_v(XBufferCore& source, std::string& out,
                                                                                XWireEmission emission,
                                                                                const RootTypeOps& type) {
+        if (source.ctl_refused()) [[unlikely]] return source.refuse_failed_emit_v_slow(out);
         // An empty buffer (moved from, or never given content) has no image
         // and no owner to resolve: refused as save_verified refuses it.
         if (!source.arena()) [[unlikely]]
@@ -26237,7 +26321,7 @@ namespace detail {
 
     // borrow_wire's test past its fast path: true when the wire that
     // save_verified writes with `emission` is the image as it stands. The
-    // caller checked the root and that no failure is recorded. An incomplete
+    // caller checked the root and the control block's failure. An incomplete
     // free state is recomputed by a save, never here; from
     // wire_free_run_min_gap free bytes a save may skip a run, so the answer is
     // no without looking for one. A split buffer's image lies in parts.
@@ -26245,7 +26329,7 @@ namespace detail {
     // would show, and only a type that is borrowed has it.
     template<class T>
     XBUFFER_DETAIL_NOINLINE bool VerifiedPathsAccess::image_is_wire(XBufferCore& source, XWireEmission emission) noexcept {
-        if (source.split_or_table_lost()) return false;
+        if (source.image_unsendable()) return false;
         if (emission == XWireEmission::dense) return true;
         if (source.arena()->free_bytes >= wire_free_run_min_gap) return false;
         if constexpr (compact_direct_supported<T>())
@@ -36669,7 +36753,7 @@ private:
         if (result.error().code != XErrc::capacity_exceeded) return;
         MaximumCapacity cap = cap_;
         const std::size_t own = dst.maximum_capacity();
-        if (!detail::ReceiverAccess::raise_for(dst, detail::wire_used(wire), cap)) return;
+        if (!detail::ReceiverAccess::raise_for(dst, detail::wire_raise_to(wire), cap)) return;
         result = reload_with<T, C>(dst, wire, cap);
         if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
     }
@@ -36677,7 +36761,7 @@ private:
     XBUFFER_DETAIL_COLD void load_raised(std::span<const std::byte> wire, XResult<Buffer>& result) {
         if (result.error().code != XErrc::capacity_exceeded) return;
         MaximumCapacity cap = cap_;
-        if (!detail::ReceiverAccess::raise_cap(detail::wire_used(wire), cap)) return;
+        if (!detail::ReceiverAccess::raise_cap(detail::wire_raise_to(wire), cap)) return;
         result = load_with<Buffer, T, C>(wire, cap);
     }
     // (The delta comes back from the cursor, which a refusal for the

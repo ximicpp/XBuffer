@@ -5,6 +5,21 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- Fix: a damaged length in a sparse message no longer makes a trusted receiver (`from_server`,
+  `server_peer` with `admit`) ask for up to 2 GiB. The gaps of a sparse wire take no bytes, so a damaged
+  `used_bytes` passes the size check, and since 2.3.0 the receiver raises its maximum to it. It now does so
+  only when the gaps are no larger than the free blocks the header counts, which holds for every sparse
+  wire of a sender since 2.0.0, or when they begin as the zero-run form of a 2.0.0 sender does (its gaps
+  are spare capacity too). Any other wire above the maximum is refused with `capacity_exceeded`, as before
+  2.3.0. `reload()`, `load()` and `prepare()` with `commit()` alike; other messages take no new
+  instruction. `test_receiver`.
+- Fix: a buffer that cannot allocate the control block of its proxies (64 bytes, from the system 4 KiB at
+  a time) no longer loses a proxy write in silence. `ok()` is false and `error()` is
+  `host_allocation_failed` until `clear_error()`, and the buffer refuses to send, as after any other failed
+  write; an `edit()` in which an operation failed returned true then and returns false now. `transact()`
+  returns the failure and records nothing. Cost: two instructions per `save_compact()` of a buffer
+  without a control block, none elsewhere. `test_control_blocks`.
+
 ## 2.3.0: one rule for references, transactions, whole ranges
 
 Minor release after 2.2.0. One rule for references is left: plain references inside `edit()` and

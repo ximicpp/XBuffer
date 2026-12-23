@@ -741,7 +741,9 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
 - **Failures do not throw or crash**: an allocating operation that cannot be done has no effect,
   returns false (or an empty proxy), and records the first error in the buffer (`error()`:
   `capacity_exceeded`, `out_of_storage`, `borrowed`, `stale`, `out_of_range`, `no_root`,
-  `invalid_argument`); later allocating operations fail immediately and the buffer refuses to send until
+  `invalid_argument`, `host_allocation_failed`); later allocating operations fail immediately and the
+  buffer refuses to send until `clear_error()`. A buffer that cannot allocate the control block its first
+  proxy needs records `host_allocation_failed`: that proxy names nothing, so take `root()` again after
   `clear_error()`. To make several operations take effect together or not at all, run them in
   `transact()` (section 3.7, experimental).
 - **Pinned scope** `edit(f)` / `read(f)`: f gets plain references and runs as fast as a plain

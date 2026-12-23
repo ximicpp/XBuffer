@@ -517,8 +517,8 @@ namespace xbuffer {
         // changed: a recorded failure (its code), no root of T (no_root), a
         // pin scope open (borrowed), a replica that follows deltas, or a
         // transaction already open on this buffer (invalid_state; the open
-        // one rolls back), no host memory for the undo log
-        // (host_allocation_failed).
+        // one rolls back), no host memory for the control block or the undo
+        // log (host_allocation_failed).
         //
         // Inside f: edit, build and relayout of this buffer are refused
         // with invalid_state (rolls back), and so is a delta of it (send
@@ -576,6 +576,10 @@ namespace xbuffer {
             if (this->follows_delta())
                 return detail::failure(XErrc::invalid_state, "transact(): a replica follows deltas; write on the sender");
             root.rebind(ref<T>());
+            if (this->ctl_refused()) [[unlikely]] {
+                this->drop_error();  // (nothing is lost: the caller has the failure)
+                return detail::failure(XErrc::host_allocation_failed, "transact(): no memory for the control block");
+            }
             if (!root) return detail::failure(XErrc::no_root, "transact(): no verified root object of type T");
             log = detail::tx_thread_log();
             if (!log || log->owner) {
@@ -917,7 +921,7 @@ namespace xbuffer {
         template <typename T>
         void save_verified_into(std::string& out, XSaveOptions options = {}) {
             this->refuse_pinned_emit("save_verified<T>()", &out);
-            if (refuse_failed_emit(out)) return;
+            if (refuse_block_failure(out)) return;
             detail::VerifiedPathsAccess::save_into<T>(*this, out, options);
         }
 
@@ -926,7 +930,7 @@ namespace xbuffer {
         XStatus try_save_verified_into(std::string& out, XSaveOptions options = {}) {
             return detail::try_v([&]() -> detail::vstatus {
                 XBUFFER_VTRY(this->refuse_pinned_emit_v("save_verified<T>()", &out));
-                XBUFFER_VTRY(refuse_failed_emit_v(out));
+                if (this->block_failed()) [[unlikely]] return this->refuse_failed_emit_v_slow(out);
                 return detail::VerifiedPathsAccess::save_into_v<T>(*this, out, options);
             });
         }
@@ -937,7 +941,7 @@ namespace xbuffer {
             std::string out;
             return detail::try_v_into(out, [&]() -> detail::vstatus {
                 XBUFFER_VTRY(this->refuse_pinned_emit_v("save_verified<T>()", &out));
-                XBUFFER_VTRY(refuse_failed_emit_v(out));
+                if (this->block_failed()) [[unlikely]] return this->refuse_failed_emit_v_slow(out);
                 return detail::VerifiedPathsAccess::save_into_v<T>(*this, out, options);
             });
         }
@@ -966,7 +970,7 @@ namespace xbuffer {
             } else {
                 if constexpr (detail::pin_quarantine)
                     if (this->pinned()) return std::nullopt;
-                if (this->emit_failed() || !this->template root_is<T>()) [[unlikely]] return std::nullopt;
+                if (this->block_failed() || !this->template root_is<T>()) [[unlikely]] return std::nullopt;
                 const auto* image = static_cast<const char*>(this->get_address());
                 const auto* arena = std::launder(reinterpret_cast<const arena_header*>(image));
                 const std::size_t used = arena->used_end;
@@ -1165,7 +1169,7 @@ namespace xbuffer {
                 "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
 #endif
             this->refuse_pinned_emit("save_verified<T>()");
-            if (!this->emit_failed() && this->template root_is<T>() && this->send_flags_clear()) [[likely]] {
+            if (!this->block_failed() && this->template root_is<T>() && this->send_flags_clear()) [[likely]] {
                 const auto* image = static_cast<const char*>(this->get_address());
                 const auto* arena = std::launder(reinterpret_cast<const arena_header*>(image));
                 const std::size_t used = arena->used_end;
@@ -2114,7 +2118,7 @@ namespace xbuffer {
             const std::span<const std::byte> wire(copy.get(), bytes);
             [[maybe_unused]] const size_type own = this->maximum_capacity();
             if constexpr (Raise) {
-                if (const size_type used = detail::wire_used(wire); used > own) {
+                if (const size_type used = detail::wire_raise_to(wire); used > own) {
                     reset_arena(0);   // ends the receive
                     (void)this->raise_maximum_for(used);
                 }

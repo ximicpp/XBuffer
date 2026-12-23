@@ -541,7 +541,7 @@ private:
         if (result.error().code != XErrc::capacity_exceeded) return;
         MaximumCapacity cap = cap_;
         const std::size_t own = dst.maximum_capacity();
-        if (!detail::ReceiverAccess::raise_for(dst, detail::wire_used(wire), cap)) return;
+        if (!detail::ReceiverAccess::raise_for(dst, detail::wire_raise_to(wire), cap)) return;
         result = reload_with<T, C>(dst, wire, cap);
         if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
     }
@@ -549,7 +549,7 @@ private:
     XBUFFER_DETAIL_COLD void load_raised(std::span<const std::byte> wire, XResult<Buffer>& result) {
         if (result.error().code != XErrc::capacity_exceeded) return;
         MaximumCapacity cap = cap_;
-        if (!detail::ReceiverAccess::raise_cap(detail::wire_used(wire), cap)) return;
+        if (!detail::ReceiverAccess::raise_cap(detail::wire_raise_to(wire), cap)) return;
         result = load_with<Buffer, T, C>(wire, cap);
     }
     // (The delta comes back from the cursor, which a refusal for the
