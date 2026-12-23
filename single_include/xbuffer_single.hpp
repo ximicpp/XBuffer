@@ -6993,22 +6993,23 @@ namespace xbuffer {
             // The hooks byte sync_hooks() would give it, before a proxy sees it.
             made->hooks = proxy_hooks();
             made->settle();
-            // Pinned without a block: a bare scope is open on this owner.
-            // The block counts it, and the scope closes on it. Blocked
-            // without one: an earlier block was refused, and this one holds
-            // that failure.
-            const bool marked = !pin_bare_free();
-            if (marked) [[unlikely]] {
-                made->borrow = packed_.pinned;
-                if (ctl_refused()) made->sticky = XErrc::host_allocation_failed;
-            }
             detail::XCtl* seen = nullptr;
             if (!std::atomic_ref<detail::XCtl*>(ctl_).compare_exchange_strong(
                     seen, made, std::memory_order_acq_rel, std::memory_order_acquire)) [[unlikely]]
                 return lost_ctl_race(made);
-            if (marked) [[unlikely]] {
+            // Only now, by the thread whose block stayed: a losing thread's
+            // read of Packed would race with the write of `blocked` below.
+            // Pinned without a block: a bare scope is open on this owner.
+            // The block counts it, and the scope closes on it. Blocked
+            // without one: an earlier block was refused, and this one holds
+            // that failure.
+            if (!pin_bare_free()) [[unlikely]] {
+                made->borrow = packed_.pinned;
                 if (packed_.pinned) handoff_ = made;
-                flags_.spare_watch &= static_cast<std::uint8_t>(~ctl_refused_on);
+                if (ctl_refused()) {
+                    made->sticky = XErrc::host_allocation_failed;
+                    flags_.spare_watch &= static_cast<std::uint8_t>(~ctl_refused_on);
+                }
             }
             // sync_blocked() without reading ctl_ again (a losing thread's
             // compare-and-swap may touch it meanwhile).

@@ -65,6 +65,10 @@ Faster:
 
 Fixes:
 
+- Two threads that take the first proxy of one buffer at the same moment. The one-thread rule forbids it
+  (USER_GUIDE.md section 3.6); the library still gives both the same control block. Since 2.3.1 the second
+  thread also read a flag that the first was writing, a data race that ThreadSanitizer reports; both still
+  got the same block. It reads nothing now. `test_thread_check`.
 - `XBUFFER_REJECT_IMPLICIT_PADDING` did not check `save_delta_into` with a span as its output, nor did
   that call check that T is a wire type. Both do now, as in the other forms.
 - **Documentation: a saved file is read with the full check, after a checksum that the application keeps
