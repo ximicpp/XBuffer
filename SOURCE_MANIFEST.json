@@ -5617,9 +5617,9 @@
       "sha256": "ba47ebdb0099f2f0c9a8946db00d04240a7d6ef5a43e1f5decb4bed70489cf0f"
     },
     "tests/test_control_blocks.cpp": {
-      "bytes": 17225,
+      "bytes": 17311,
       "mode": 420,
-      "sha256": "c00da6359812291dd6d1bd5a6d64152e84e2acd77155d92e28d408eec4d07111"
+      "sha256": "9444001a4a2bea6586c7be5b07e6591b193f73fa281d1d2248ee8425f5046611"
     },
     "tests/test_core_lifetime.cpp": {
       "bytes": 13408,
