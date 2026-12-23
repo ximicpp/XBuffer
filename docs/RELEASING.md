@@ -15,7 +15,8 @@ maintainer after validation and the release PR pass (pushing tags from automated
   `_PRERELEASE`, `_STRING` and the detail prerelease code: alpha 1, beta 2, preview 3, rc 4, stable 9,
   times 1000000 plus the number). It is checked in, not generated; CMake configure, the `meta` step of
   `tools/local_validate.sh` and `tools/prepare_release.py` (create, audit, pack-prefix) refuse a tree
-  whose header disagrees with `XBUFFER_VERSION`.
+  whose header disagrees with `XBUFFER_VERSION`. The last two also compare `Version` in
+  `csharp/XBuffer/Native.cs` with it (three numbers).
 - The tag is `v` plus the version, annotated, on the merge commit of the release PR. Legacy
   `v1.0.0` and `v2.0-*` tags belong to older prototype implementations. The pre-public internal V2
   iterations are tagged `internal-3.0.0` to `internal-4.3.0` (named `v3.0.0`–`v4.3.0` until 2026-11-26,
@@ -252,7 +253,11 @@ git push origin vX.Y.Z
 ```
 
 Optionally draft a GitHub release from the tag with the CHANGELOG section as the body (tick
-"pre-release" for prereleases).
+"pre-release" for prereleases). Attach the C# package: the tag starts
+`.github/workflows/native.yml`, whose artifact `package` holds `XBuffer.X.Y.Z.nupkg`, built, tested and
+installed on every platform that a runner has. The workflow does not cover NativeAOT and time: before the
+tag, run the C# tests once as a NativeAOT program and the benchmark once on Apple M4
+([csharp/README.md](../csharp/README.md#tests)).
 
 ## 6. When a verdict does not pass
 

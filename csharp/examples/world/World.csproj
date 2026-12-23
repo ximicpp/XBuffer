@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>  <!-- the generated code needs it -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="XBuffer" Version="*-*" />
+  </ItemGroup>
+
+</Project>

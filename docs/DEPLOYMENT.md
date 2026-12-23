@@ -7,7 +7,8 @@ prerequisites for releases, security and networking. API usage is in [USER_GUIDE
 
 XBuffer moves mutable state **between C++ programs that share the same schema**: between servers,
 and between servers and clients. Compilers and platforms may differ; the schema must be the same.
-It is not a cross-language protocol and not a long-term storage format.
+.NET programs can take part with C# code generated from the C++ types ([CSHARP.md](CSHARP.md),
+experimental). It is not a protocol for other languages and not a long-term storage format.
 
 Server to client is a core use case, next to server to server ([README](../README.md)). Client status
 in 2.3.1 (details in [CLIENT_TARGETS.md](CLIENT_TARGETS.md)):

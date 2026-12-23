@@ -62,6 +62,21 @@ def version_header_errors(data, full, name=VERSION_HEADER):
             errors.append(name + " disagrees with XBUFFER_VERSION " + full + ": expected #define " + macro +
                           " " + expected + ", found " + (" / ".join(found) if found else "no definition"))
     return errors
+
+
+CSHARP_NATIVE = "csharp/XBuffer/Native.cs"
+
+
+def csharp_version_errors(payload, full):
+    """The version in the C# sources (csharp/), when it disagrees with the version string full."""
+    if CSHARP_NATIVE not in payload:
+        return []
+    expected = "Version = {} << 16 | {} << 8 | {};".format(*VERSION_PATTERN.fullmatch(full).group(1, 2, 3))
+    if expected in payload[CSHARP_NATIVE].decode("utf-8", errors="replace"):
+        return []
+    return [CSHARP_NATIVE + " disagrees with XBUFFER_VERSION " + full + ": expected " + expected]
+
+
 PACKAGE_NAME = "xbuffer-" + VERSION
 MANIFEST_NAME = "SOURCE_MANIFEST.json"
 SCHEMA = "xbuffer-source/v1"
@@ -89,6 +104,7 @@ ROOT_FILES = ("CMakeLists.txt", "README.md", "XBUFFER_VERSION", "CHANGELOG.md", 
 # fails the archive when a shipped Markdown file links to a file that is not in it.
 DOC_FILES = tuple("docs/" + name + ".md" for name in (
     "ALPHA_COMPATIBILITY", "ARCHIVED_EVIDENCE", "BUFFER_REUSE", "BUILD_AND_PLATFORMS", "CHOOSING", "CLIENT_TARGETS",
+    "CSHARP",
     "DELTA_SYNC", "DEPLOYMENT", "DEVICE_TESTING", "FIXED_MESSAGE", "GAME_SERVER_ARCHITECTURE", "GETTING_STARTED",
     "HOW_IT_WORKS", "PACKAGING",
     "PERFORMANCE", "PERF_GATE", "RELEASING", "ROADMAP", "SCHEMA_EVOLUTION", "SCHEMA_PINS", "SHARED_DELTA",
@@ -393,7 +409,7 @@ def validate_payload(payload):
             raise ValueError("source member exceeds size limit: " + name)
     if payload["XBUFFER_VERSION"].decode("utf-8").strip() != VERSION:
         raise ValueError("XBUFFER_VERSION differs from " + VERSION)
-    for error in version_header_errors(payload[VERSION_HEADER], VERSION):
+    for error in version_header_errors(payload[VERSION_HEADER], VERSION) + csharp_version_errors(payload, VERSION):
         raise ValueError(error)
     check_cpp_and_cmake_closure(payload)
     check_markdown_link_closure(payload)
@@ -539,7 +555,8 @@ def check_closure(source, names=None):
               for name in REQUIRED_FILES if name not in payload]
     if "XBUFFER_VERSION" in payload and VERSION_HEADER in payload:
         full = payload["XBUFFER_VERSION"].decode("utf-8", errors="replace").strip()
-        errors += (version_header_errors(payload[VERSION_HEADER], full) if VERSION_PATTERN.fullmatch(full)
+        errors += (version_header_errors(payload[VERSION_HEADER], full) + csharp_version_errors(payload, full)
+                   if VERSION_PATTERN.fullmatch(full)
                    else ["XBUFFER_VERSION is malformed: " + full])
     errors += list(cpp_and_cmake_closure_errors(payload))
     errors += list(markdown_link_closure_errors(payload))

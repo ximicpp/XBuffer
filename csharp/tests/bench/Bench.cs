@@ -12,20 +12,15 @@ internal static class Bench {
     static long sink;       // what was read, so that the reading stays
     static Action<string> print;
 
-    internal static void Run(Action<string> output) {
-        bool before = XChecks.Enabled;
+    static void Main() {
         XChecks.Enabled = false;
-        try {
-            // The first pass lets the runtime finish compiling.
-            print = _ => { };
-            Units(20, 200);
-            Units(1000, 200);
-            print = output;
-            Units(20, 200);
-            Units(1000, 200);
-        } finally {
-            XChecks.Enabled = before;
-        }
+        // The first pass lets the runtime finish compiling.
+        print = _ => { };
+        Units(20, 200);
+        Units(1000, 200);
+        print = Console.WriteLine;
+        Units(20, 200);
+        Units(1000, 200);
     }
 
     // The best of some rounds, in nanoseconds for one of the `each` things `work` does.

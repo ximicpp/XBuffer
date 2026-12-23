@@ -1,6 +1,0 @@
-{
-    "name": "Tests",
-    "references": ["XBuffer"],
-    "allowUnsafeCode": true,
-    "autoReferenced": true
-}
