@@ -92,3 +92,20 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure --no-tests=error --parallel ${{ matrix.jobs }} --timeout 900
+
+  csharp:
+    name: C#, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, windows-2025 ]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Build and test
+        run: |
+          dotnet --version
+          dotnet run --project csharp/tests/Tests.csproj -c Release

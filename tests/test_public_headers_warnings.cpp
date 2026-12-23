@@ -32,6 +32,7 @@
 #include "../xbuffer_handshake.hpp"
 #include "../xbuffer_fixed_message.hpp"
 #include "../xbuffer_hash_map.hpp"
+#include "../xbuffer_csharp.hpp"
 #include "../xbuffer_fixed_string.hpp"
 #include "../xbuffer_delta.hpp"
 #include "../xbuffer_shared_delta.hpp"

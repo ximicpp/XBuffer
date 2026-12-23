@@ -82,7 +82,7 @@ def manifest(root: Path) -> dict[str, str]:
             for p in sorted(root.rglob("*")) if p.is_file()}
 
 
-FULL_OWN_HEADERS = ('xbuffer.hpp', 'xbuffer_arena.hpp', 'xbuffer_containers.hpp', 'xbuffer_wire.hpp', 'xbuffer_schema_hash.hpp', 'xbuffer_buffer.hpp', 'xbuffer_registration.hpp', 'xbuffer_schema_family.hpp', 'xbuffer_admission.hpp', 'xbuffer_core_lifetime.hpp', 'xbuffer_fixed_string.hpp', 'xbuffer_schema.hpp', 'xbuffer_schema_describe.hpp', 'xbuffer_schema_reflect.hpp', 'xbuffer_verified_paths.hpp', 'xbuffer_schema_names.hpp', 'xbuffer_handshake.hpp', 'xbuffer_delta.hpp', 'xbuffer_receiver.hpp', 'xbuffer_shared_delta.hpp', 'xbuffer_shared_publisher.hpp', 'xbuffer_proxy.hpp', 'xbuffer_fixed_message.hpp', 'xbuffer_hash_map.hpp')
+FULL_OWN_HEADERS = ('xbuffer.hpp', 'xbuffer_arena.hpp', 'xbuffer_containers.hpp', 'xbuffer_wire.hpp', 'xbuffer_schema_hash.hpp', 'xbuffer_buffer.hpp', 'xbuffer_registration.hpp', 'xbuffer_schema_family.hpp', 'xbuffer_admission.hpp', 'xbuffer_core_lifetime.hpp', 'xbuffer_fixed_string.hpp', 'xbuffer_schema.hpp', 'xbuffer_schema_describe.hpp', 'xbuffer_schema_reflect.hpp', 'xbuffer_verified_paths.hpp', 'xbuffer_schema_names.hpp', 'xbuffer_handshake.hpp', 'xbuffer_delta.hpp', 'xbuffer_receiver.hpp', 'xbuffer_shared_delta.hpp', 'xbuffer_shared_publisher.hpp', 'xbuffer_proxy.hpp', 'xbuffer_fixed_message.hpp', 'xbuffer_hash_map.hpp', 'xbuffer_csharp.hpp')
 
 
 def audit_install(prefix: Path, source: Path, suite: str, forbidden: list[Path]) -> dict:
@@ -171,7 +171,7 @@ def require_unchanged(root: Path, expected: dict[str, str], description: str):
 
 
 def validate_output_location(source: Path, out: Path):
-    for directory in ("cmake", "tests", "tools", "examples", "contrib", "include", "external"):
+    for directory in ("cmake", "tests", "tools", "examples", "contrib", "csharp", "include", "external"):
         if out == source / directory or source / directory in out.parents:
             raise ValueError("--out must be outside copied source trees: " + directory)
 
@@ -234,7 +234,7 @@ def main(argv=None):
         for item in source.iterdir():
             if item.is_file() and not item.name.startswith("."):
                 shutil.copy2(item, snapshot / item.name)
-        for directory in ("cmake", "tests", "tools", "examples", "contrib", "include"):
+        for directory in ("cmake", "tests", "tools", "examples", "contrib", "csharp", "include"):
             if (source / directory).is_dir():
                 shutil.copytree(source / directory, snapshot / directory,
                                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
