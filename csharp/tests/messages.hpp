@@ -47,6 +47,7 @@ namespace kitchen {
         XString name;
         XVector<Item> bag;
         double power;
+        std::array<std::uint16_t, 4> marks;
         XSpare<8> spare{};
     };
 
@@ -117,7 +118,7 @@ XBUFFER_RECORD(kitchen::Damage, amount, source)
 XBUFFER_RECORD(kitchen::Heal, amount)
 XBUFFER_RECORD(kitchen::Mark, kind, is)
 XBUFFER_RECORD(kitchen::Item, id, count, locked, star, rolls, path, table, price, last, mark, event, seen, spare)
-XBUFFER_RECORD(kitchen::Hero, id, alive, name, bag, power, spare)
+XBUFFER_RECORD(kitchen::Hero, id, alive, name, bag, power, marks, spare)
 XBUFFER_RECORD(kitchen::Kitchen, i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, flag, letter, raw, mode, level,
     region, old, pos, item, mark, hero, title, quad, path, tags, switches, maybe, maybe_pos, maybe_name,
     maybe_hero, event, shape, scores, doubles, letters, bits, modes, items, maybes, events, triples, lines, grid,

@@ -38,6 +38,7 @@ internal static class Ops {
         hero.id = (uint)v;
         hero.alive = v % 2 != 0;
         hero.power = v * 0.25;
+        hero.marks.Set(v & 3, (ushort)v);
         hero.name.Set(t);
         hero.bag.Add(ItemOf(v));
     }
@@ -328,6 +329,7 @@ internal static class Ops {
         d.U(h.id).U(h.alive).S(h.name.Utf8).U(h.bag.Count);
         foreach (Item x in h.bag) Add(ref d, x);
         d.D(h.power);
+        foreach (ushort mark in h.marks) d.U(mark);
     }
 }
 

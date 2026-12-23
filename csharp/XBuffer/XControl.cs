@@ -49,8 +49,17 @@ namespace XBufferNet {
                 c == Nothing ? "XBuffer: there is nothing here (TryGetValue returned false)" :
                 c->core == null ? "XBuffer: the buffer of this view is disposed" :
                 at == Removed ? "XBuffer: the element of this view was removed" :
-                "XBuffer: the content of this view was replaced, or too much moved since it was taken; take it from Root again");
+                Native.xc_follow(c, 0, version) == 0 ? "XBuffer: this view is too old, too much moved since it was taken; take it from Root again" :
+                "XBuffer: the content of this view was replaced; take it from Root again");
         }
+
+        // The container that a loop goes through, as it lies now: each step
+        // follows only what moved since the step before.
+        [MethodImpl(XT.Inline)]
+        internal static V Now<V>(V container, XCtl* c, uint offset, uint version) where V : struct, IXView<V> =>
+            c->version == version ? container : container.At(c, Follow(c, offset, version), c->version);
+        [MethodImpl(XT.Inline)]
+        internal static int Size(XCtl* c, uint head) => (int)((XHead*)(c->image + head))->size;
 
         // The block of views that name nothing.
         internal static readonly XCtl* Nothing = MakeNothing();

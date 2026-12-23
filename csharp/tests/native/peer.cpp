@@ -137,6 +137,7 @@ namespace {
             hero.id() = std::uint32_t(v);
             hero.alive() = v % 2 != 0;
             hero.power() = v * 0.25;
+            hero.marks()[std::size_t(v & 3)] = std::uint16_t(v);
             hero.name() = t;
             if (ok()) put(hero.bag().emplace_back(), item_of(v));
         };

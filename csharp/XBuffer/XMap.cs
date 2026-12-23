@@ -64,11 +64,14 @@ namespace XBufferNet {
 
         public Enumerator GetEnumerator() => new Enumerator(this);
         public struct Enumerator {
-            readonly XMap<K, T> map;
+            XMap<K, T> map;
             int index;
             internal Enumerator(XMap<K, T> map) { this.map = map; index = -1; }
             public KeyValuePair<K, T> Current => new KeyValuePair<K, T>(map.KeyAt(index), map.ValueAt(index));
-            public bool MoveNext() => ++index < map.Count;
+            public bool MoveNext() {
+                map = XCtl.Now(map, map.c, map.o, map.v);
+                return ++index < XCtl.Size(map.c, map.o);
+            }
         }
     }
 
@@ -130,11 +133,14 @@ namespace XBufferNet {
 
         public Enumerator GetEnumerator() => new Enumerator(this);
         public struct Enumerator {
-            readonly XMapOf<K, V> map;
+            XMapOf<K, V> map;
             int index;
             internal Enumerator(XMapOf<K, V> map) { this.map = map; index = -1; }
             public KeyValuePair<K, V> Current => new KeyValuePair<K, V>(map.KeyAt(index), map.ValueAt(index));
-            public bool MoveNext() => ++index < map.Count;
+            public bool MoveNext() {
+                map = XCtl.Now(map, map.c, map.o, map.v);
+                return ++index < XCtl.Size(map.c, map.o);
+            }
         }
     }
 
@@ -220,11 +226,14 @@ namespace XBufferNet {
 
         public Enumerator GetEnumerator() => new Enumerator(this);
         public struct Enumerator {
-            readonly XStringMap<T> map;
+            XStringMap<T> map;
             int index;
             internal Enumerator(XStringMap<T> map) { this.map = map; index = -1; }
             public KeyValuePair<XKeyString, T> Current => new KeyValuePair<XKeyString, T>(map.KeyAt(index), map.ValueAt(index));
-            public bool MoveNext() => ++index < map.Count;
+            public bool MoveNext() {
+                map = XCtl.Now(map, map.c, map.o, map.v);
+                return ++index < XCtl.Size(map.c, map.o);
+            }
         }
     }
 
@@ -309,11 +318,14 @@ namespace XBufferNet {
 
         public Enumerator GetEnumerator() => new Enumerator(this);
         public struct Enumerator {
-            readonly XStringMapOf<V> map;
+            XStringMapOf<V> map;
             int index;
             internal Enumerator(XStringMapOf<V> map) { this.map = map; index = -1; }
             public KeyValuePair<XKeyString, V> Current => new KeyValuePair<XKeyString, V>(map.KeyAt(index), map.ValueAt(index));
-            public bool MoveNext() => ++index < map.Count;
+            public bool MoveNext() {
+                map = XCtl.Now(map, map.c, map.o, map.v);
+                return ++index < XCtl.Size(map.c, map.o);
+            }
         }
     }
 }

@@ -45,7 +45,8 @@ namespace XBufferNet {
             return found;
         }
         public void Clear() => XCtl.Clear(c, Type, XCtl.Offset(c, o, v));
-        public ReadOnlySpan<K>.Enumerator GetEnumerator() => Span.GetEnumerator();
+        // As that of a vector: by position, it looks at the set again at each step.
+        public XVector<K>.Enumerator GetEnumerator() => new XVector<K>(c, o, v).GetEnumerator();
     }
 
     // XSet<XString>.
@@ -99,11 +100,14 @@ namespace XBufferNet {
 
         public Enumerator GetEnumerator() => new Enumerator(this);
         public struct Enumerator {
-            readonly XStringSet set;
+            XStringSet set;
             int index;
             internal Enumerator(XStringSet set) { this.set = set; index = -1; }
             public XKeyString Current => set[index];
-            public bool MoveNext() => ++index < set.Count;
+            public bool MoveNext() {
+                set = XCtl.Now(set, set.c, set.o, set.v);
+                return ++index < XCtl.Size(set.c, set.o);
+            }
         }
     }
 }
