@@ -95,6 +95,13 @@ namespace xbuffer {
         template <class T> inline constexpr CompactImageOps compact_image_ops = make_compact_image_ops<T>();
         template <class T> inline constexpr GrowthOps growth_ops = make_growth_ops<T>();
         template <class T> inline constexpr RootTypeOps root_type_ops = make_root_type_ops<T>();
+        // The table for the buffer `core`, as root_schema_hash.
+        const RootTypeOps& runtime_root_ops(const XBufferCore& core) noexcept;
+        template <class T>
+        XBUFFER_DETAIL_INLINE const RootTypeOps& root_ops_of([[maybe_unused]] const XBufferCore& core) noexcept {
+            if constexpr (runtime_root_v<T>) return runtime_root_ops(core);
+            else return root_type_ops<T>;
+        }
 
         // Internal friend bridge; no Core/container/wire field is added.
         struct VerifiedPathsAccess {
@@ -1489,8 +1496,8 @@ namespace xbuffer {
                                                                       std::optional<MaximumCapacity> cap,
                                                                       XMemoryResource* upstream, const char* who) {
             std::size_t used = 0;
-            XBUFFER_VTRY(load_image_general(data, cap, detail::wire_root_type_id<T>(), detail::wire_schema_hash<T>(), used,
-                                            who));
+            XBUFFER_VTRY(load_image_general(data, cap, detail::root_type_id_of<T>(*this), detail::root_schema_hash<T>(*this),
+                                            used, who));
             return finish_verified_load<T>(used, upstream, who);
         }
         XBUFFER_DETAIL_NOINLINE detail::vstatus load_image_general(std::span<const std::byte> data,
@@ -1520,6 +1527,7 @@ namespace xbuffer {
         friend class XCompactor;
         friend struct detail::DeltaAccess;
         friend struct detail::ReceiverAccess;
+        friend class detail::RuntimeBuffer;
 
     public:
         // ---- Delta sync (xbuffer_delta.hpp, docs/DELTA_SYNC.md) ----------
@@ -1855,45 +1863,49 @@ namespace xbuffer {
         // small_reload_max bytes, which the inline bitmaps validate.
         static constexpr std::size_t small_reload_max = detail::WireGranuleIndex::inline_extent;
 
-        // T's fixed header words: the magic and header size, then the
-        // fingerprint.
-        template <typename T>
-        static constexpr std::array<std::uint64_t, 3> image_words() noexcept {
-            return {XBufferCore::image_magic, detail::wire_schema_hash<T>(), detail::wire_root_type_id<T>()};
-        }
         // The smallest image of T: the header and the root object.
         template <typename T>
         static constexpr std::size_t root_end = XWIRE_PAYLOAD_BEGIN + sizeof(detail::root_storage_t<T>);
+        // Whether `used` bytes are fewer, for a root type known only at run
+        // time: its callers compare with root_end<T> too, a constant that the
+        // compilers place as they did.
+        template <typename T>
+        XBUFFER_DETAIL_INLINE bool below_runtime_root([[maybe_unused]] std::size_t used) const noexcept {
+            if constexpr (detail::runtime_root_v<T>) return used < XWIRE_PAYLOAD_BEGIN + detail::root_bytes_of<T>(*this);
+            else return false;
+        }
 
         // A dense image of T: the wire is T's image alone, copied as it is
         // (header fixed words T's, used_bytes and a one-word extent count
         // equal to the wire's size, holds the root, ends on a word). Any
         // other wire takes admit_wire_header, which reports the first error.
         template <typename T>
-        XBUFFER_DETAIL_INLINE static bool admit_image(std::span<const std::byte> data) noexcept {
+        XBUFFER_DETAIL_INLINE bool admit_image(std::span<const std::byte> data) const noexcept {
             static_assert(offsetof(XWireHeader, used_bytes) == 24 && offsetof(XWireHeader, extent_count) == 28);
             static_assert(root_end<T> >= sizeof(XWireHeader));
             const std::uint64_t size = data.size_bytes();
             if (size < root_end<T> || (size & 7u) != 0) return false;
+            if (below_runtime_root<T>(size)) return false;
             const std::byte* at = data.data();
             XBUFFER_DETAIL_OPAQUE(at);
             std::uint64_t words[4];
             std::memcpy(words, at, sizeof(words));
-            // Compared word by word with T's constants (immediates).
-            constexpr auto image = image_words<T>();
+            // Compared word by word with T's constants (immediates): the
+            // magic and header size, then the fingerprint.
             // (Big-endian: used_bytes is the high half of the host-order word.)
-            return words[0] == image[0] && words[1] == image[1] && words[2] == image[2] &&
+            return words[0] == image_magic && words[1] == detail::root_schema_hash<T>(*this) &&
+                   words[2] == detail::root_type_id_of<T>(*this) &&
                    words[3] == (detail::host_big_endian ? detail::word_of(static_cast<std::uint32_t>(size), 0) : size);
         }
 
         // Wire admission shared by load_verified and reload_verified.
         template <typename T>
-        static detail::vstatus admit_wire_header(std::span<const std::byte> data, XWireHeader& header,
-                                                 const char* who, detail::WireLayout& layout) {
+        detail::vstatus admit_wire_header(std::span<const std::byte> data, XWireHeader& header,
+                                          const char* who, detail::WireLayout& layout) const {
             static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
                 "load_verified<T>() requires an admitted fixed-schema wire type.");
-            return admit_wire_header_of(data, header, who, layout, detail::wire_root_type_id<T>(),
-                                        detail::wire_schema_hash<T>());
+            return admit_wire_header_of(data, header, who, layout, detail::root_type_id_of<T>(*this),
+                                        detail::root_schema_hash<T>(*this));
         }
         XBUFFER_DETAIL_NOINLINE static detail::vstatus admit_wire_header_of(
                 std::span<const std::byte> data, XWireHeader& header, const char* who, detail::WireLayout& layout,
@@ -1914,6 +1926,7 @@ namespace xbuffer {
         template <typename T>
         T* loaded_root(std::size_t used) noexcept {
             if (this->arena()->used_end != used || used < root_end<T>) return nullptr;
+            if (below_runtime_root<T>(used)) return nullptr;
             return detail::find_root<T>(*this);
         }
 
@@ -2190,16 +2203,16 @@ namespace xbuffer {
         template <typename T>
         void write_fingerprint() noexcept {
             auto* sm = this->arena();
-            sm->schema_hash = detail::wire_schema_hash<T>();
-            sm->root_type_id = detail::wire_root_type_id<T>();
+            sm->schema_hash = detail::root_schema_hash<T>(*this);
+            sm->root_type_id = detail::root_type_id_of<T>(*this);
         }
         template <typename T>
         bool holds_fingerprint() const noexcept {
             using U = std::remove_cv_t<T>;
             if constexpr (has_schema_name_v<U>) {
                 const auto* sm = this->arena();
-                return sm && sm->schema_hash == detail::wire_schema_hash<U>() &&
-                       sm->root_type_id == detail::wire_root_type_id<U>();
+                return sm && sm->schema_hash == detail::root_schema_hash<U>(*this) &&
+                       sm->root_type_id == detail::root_type_id_of<U>(*this);
             } else {
                 return true;
             }

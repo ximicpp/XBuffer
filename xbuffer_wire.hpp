@@ -87,6 +87,11 @@ namespace xbuffer {
         template <typename T>
         struct is_wire_admitted_impl;
 
+        // A root type known only at run time: its description was checked
+        // where it was written (xbuffer_csharp.hpp).
+        template <>
+        struct is_wire_admitted_impl<RuntimeRoot> : std::true_type {};
+
         template <typename T, std::size_t N>
         consteval bool reflected_member_wire_admitted() {
             using member = schema::member_t<T, N>;
@@ -1185,6 +1190,10 @@ namespace xbuffer {
                 }, check_coverage, recomputed, retained);
         }
 
+        // The walk below the root of a buffer whose root type is known only at
+        // run time (xbuffer_runtime_root.hpp).
+        vstatus runtime_root_validate(XBufferCore& xbuf, WireValidationContext& ctx);
+
         // The graph walk of an image loaded with its in-band free state: the
         // directory and its stacks are checked and tile the image with the
         // live blocks (load_verified, reload_verified, a delta key).
@@ -1241,7 +1250,11 @@ namespace xbuffer {
             if (ctx.segment->extent_count != 0) [[unlikely]] {
                 return wire_reject("wire validation: unsupported arena header flags");
             }
-            constexpr std::size_t root_block = (sizeof(T) + 7u) & ~std::size_t(7u);
+            const std::size_t root_bytes = [&] {
+                if constexpr (runtime_root_v<T>) return std::size_t(runtime_root_bytes(xbuf));
+                else return sizeof(T);
+            }();
+            const std::size_t root_block = (root_bytes + 7u) & ~std::size_t(7u);
             if (ctx.cursor == 0 &&
                 reinterpret_cast<const char*>(&root) == ctx.base + sizeof(XArena) &&
                 sizeof(XArena) + root_block <= used &&
@@ -1254,9 +1267,10 @@ namespace xbuffer {
 #endif
             } else {
                 XBUFFER_VTRY(register_owned_range(ctx.base, sizeof(XArena), ctx, "wire validation: invalid arena header"));
-                XBUFFER_VTRY(register_allocation(&root, sizeof(T), alignof(T), ctx));
+                XBUFFER_VTRY(register_allocation(&root, root_bytes, alignof(T), ctx));
             }
-            XBUFFER_VTRY(validate_wire_value(root, ctx));
+            if constexpr (runtime_root_v<T>) XBUFFER_VTRY(runtime_root_validate(xbuf, ctx));
+            else XBUFFER_VTRY(validate_wire_value(root, ctx));
             // The free regions after the live blocks (the graph walk's
             // cursor then covers the live blocks up to the first gap), each
             // checked against them and against each other.

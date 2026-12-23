@@ -345,6 +345,28 @@ namespace xbuffer {
     }
 
     class XBufferCore;
+
+    namespace detail {
+        // The root type of a buffer whose message type is known only at run
+        // time (xbuffer_runtime_root.hpp). The receive, save and delta
+        // templates take it as T; what they read from T they then read from
+        // the buffer, a RuntimeBuffer (root_schema_hash<T>(core) and the like,
+        // xbuffer_schema_hash.hpp). Never constructed: it names the root's
+        // first byte.
+        struct RuntimeRoot {
+            explicit RuntimeRoot(fixed_detail::allocator_ref) noexcept;
+        };
+        template <typename T>
+        inline constexpr bool runtime_root_v = std::is_same_v<std::remove_cv_t<T>, RuntimeRoot>;
+        class RuntimeBuffer;
+        std::uint64_t runtime_schema_hash(const XBufferCore& core) noexcept;
+        std::uint64_t runtime_root_type_id(const XBufferCore& core) noexcept;
+        std::uint32_t runtime_root_bytes(const XBufferCore& core) noexcept;
+    }
+    template <>
+    struct schema_name<detail::RuntimeRoot> {
+        static constexpr std::string_view value = "xbuffer::detail::RuntimeRoot";
+    };
     namespace detail {
         // What a write needs of a layout that makes its room (at the maximum,
         // or instead of longer storage): a block of `block` bytes for the
@@ -3403,12 +3425,21 @@ namespace xbuffer {
             return &key;
         }
 
+        // T's key in this buffer: a buffer whose root type is known only at
+        // run time holds its own (xbuffer_runtime_root.hpp).
+        template <typename T>
+        const RootKey* root_key_here() const noexcept {
+            if constexpr (detail::runtime_root_v<T>) return runtime_root_key();
+            else return root_key_of<T>();
+        }
+        const RootKey* runtime_root_key() const noexcept;
+
         // root_key_ is T's. That implies typed root access: the verified
         // save and root lookups skip the access check. Builds without NDEBUG
         // check every state change keeps it.
         template <typename T>
         bool root_is() const noexcept {
-            const bool is = root_key_ == root_key_of<T>();
+            const bool is = root_key_ == root_key_here<T>();
 #if !defined(NDEBUG)
             if (is && !flags_.typed_root_access_allowed) [[unlikely]] root_key_without_access();
 #endif
@@ -3423,7 +3454,7 @@ namespace xbuffer {
         // The bound root type has a schema name.
         bool root_named() const noexcept { return root_key_ && root_key_->named; }
         template <typename T>
-        void bind_root() noexcept { root_key_ = root_key_of<T>(); }
+        void bind_root() noexcept { root_key_ = root_key_here<T>(); }
 
     public:
         // A free range of the image: a free block or the free directory.

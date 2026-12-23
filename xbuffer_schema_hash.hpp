@@ -390,6 +390,19 @@ namespace xbuffer {
             T(alloc);
         };
 
+        // T's fingerprint for the buffer `core`: constants, or for a root type
+        // known only at run time the buffer's (xbuffer_runtime_root.hpp).
+        template <typename T>
+        XBUFFER_DETAIL_INLINE std::uint64_t root_schema_hash([[maybe_unused]] const XBufferCore& core) noexcept {
+            if constexpr (runtime_root_v<T>) return runtime_schema_hash(core);
+            else return wire_schema_hash<T>();
+        }
+        template <typename T>
+        XBUFFER_DETAIL_INLINE std::uint64_t root_type_id_of([[maybe_unused]] const XBufferCore& core) noexcept {
+            if constexpr (runtime_root_v<T>) return runtime_root_type_id(core);
+            else return wire_root_type_id<T>();
+        }
+
         inline fixed_detail::allocator_ref allocator_binding_for(XBufferCore& xbuf) {
             return {xbuf.arena()};
         }
@@ -612,7 +625,11 @@ namespace xbuffer {
 
         template <typename T>
         T* find_root(XBufferCore& xbuf) {
-            if constexpr (has_wire_allocator_ctor<T>) {
+            if constexpr (runtime_root_v<T>) {
+                const auto* sm = xbuf.arena();
+                return sm && sm->used_end >= XBufferCore::root_at + runtime_root_bytes(xbuf)
+                           ? xbuf.template root_storage_unchecked<T>() : nullptr;
+            } else if constexpr (has_wire_allocator_ctor<T>) {
                 return xbuf.template find_root_storage<T>();
             } else {
                 auto* wrapper = xbuf.template find_root_storage<ReflectRoot<T>>();
@@ -623,6 +640,13 @@ namespace xbuffer {
         // The storage type of T's root object (T itself, or its reflected wrapper).
         template <typename T>
         using root_storage_t = std::conditional_t<has_wire_allocator_ctor<T>, T, ReflectRoot<T>>;
+
+        // Its size in the buffer `core`.
+        template <typename T>
+        XBUFFER_DETAIL_INLINE std::size_t root_bytes_of([[maybe_unused]] const XBufferCore& core) noexcept {
+            if constexpr (runtime_root_v<T>) return runtime_root_bytes(core);
+            else return sizeof(root_storage_t<T>);
+        }
 
         // find_root for an image known to hold T's root (used_end >= 40 +
         // sizeof(root_storage_t<T>), checked by the caller).

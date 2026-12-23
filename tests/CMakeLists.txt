@@ -625,6 +625,9 @@ xbuffer_enable_test_assertions(test_inplace_receive_forced)
 target_compile_definitions(test_inplace_receive_forced PRIVATE XBUFFER_FORCE_FULL_CHECK=1)
 add_test(NAME test_inplace_receive_forced COMMAND test_inplace_receive_forced)
 set_tests_properties(test_inplace_receive_forced PROPERTIES LABELS "reflection")
+# A buffer whose root type is known only at run time (xbuffer_runtime_root.hpp)
+# against XBuffer<T>.
+add_xbuffer_test(test_runtime_root reflection)
 # A received free directory has at least two entries: every check of one
 # refuses a smaller one (docs/WIRE_FORMAT.md sections 4 and 5).
 add_xbuffer_test(test_free_directory_size reflection)

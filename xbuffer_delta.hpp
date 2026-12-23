@@ -1848,8 +1848,10 @@ namespace xbuffer {
             // compare. Its top bit is set and an epoch's is clear, so a log
             // without a token never matches a baseline without one.
             template <typename T>
-            static constexpr std::uint64_t type_mix =
-                ((wire_schema_hash<T>() * 0x9E3779B97F4A7C15ull) ^ wire_root_type_id<T>()) | (std::uint64_t(1) << 63);
+            static XBUFFER_DETAIL_INLINE std::uint64_t type_mix(const XBufferCore& core) noexcept {
+                return ((root_schema_hash<T>(core) * 0x9E3779B97F4A7C15ull) ^ root_type_id_of<T>(core)) |
+                       (std::uint64_t(1) << 63);
+            }
             // The token baseline b holds while the short path applies to it.
             static XBUFFER_DETAIL_INLINE std::uint64_t token_of(const XBufferCore& core, const DeltaTouchLog& log,
                                                                std::uint64_t mix) noexcept {
@@ -1857,7 +1859,7 @@ namespace xbuffer {
             }
             template <typename T>
             static XBUFFER_DETAIL_INLINE std::uint64_t token_of(const XBufferCore& core, const DeltaTouchLog& log) noexcept {
-                return token_of(core, log, type_mix<T>);
+                return token_of(core, log, type_mix<T>(core));
             }
             static std::uint32_t used_of(const char* image) noexcept {
                 std::uint32_t used;
@@ -2307,8 +2309,8 @@ namespace xbuffer {
                     b.reset();
                 }
                 // A baseline records one root type; another type starts over.
-                constexpr std::uint64_t schema_hash = wire_schema_hash<T>();
-                constexpr std::uint64_t root_type_id = wire_root_type_id<T>();
+                const std::uint64_t schema_hash = root_schema_hash<T>(core);
+                const std::uint64_t root_type_id = root_type_id_of<T>(core);
                 if (b.schema_hash_ != schema_hash || b.root_type_id_ != root_type_id) {
                     b.reset();
                     b.schema_hash_ = schema_hash;
@@ -2355,7 +2357,7 @@ namespace xbuffer {
                     const std::uint64_t bytes =
                         touched_runs(b, *log, cur, base_used, used, options.whole_blocks, runs);
                     if (runs.empty() && used == base_used) {
-                        pair_touch_log(core, b, type_mix<T>);
+                        pair_touch_log(core, b, type_mix<T>(core));
                         drop.b = nullptr;
                         out.clear();
                         stats.empty = true;
@@ -2426,7 +2428,7 @@ namespace xbuffer {
                     }
                     stats.compared_bytes = totals.compared;
                     if (!key && blocks.empty() && used == base_used) {
-                        if (pair) pair_touch_log(core, b, type_mix<T>);
+                        if (pair) pair_touch_log(core, b, type_mix<T>(core));
                         drop.b = nullptr;
                         out.clear();
                         stats.empty = true;
@@ -2467,7 +2469,7 @@ namespace xbuffer {
                 // A key delta also pairs with a log the buffer keeps, so the
                 // next touched_only delta compares only what was touched
                 // since.
-                if (pair || (key && log)) pair_touch_log(core, b, type_mix<T>);
+                if (pair || (key && log)) pair_touch_log(core, b, type_mix<T>(core));
                 drop.b = nullptr;
                 stats.delta_bytes = out.size();
                 out_stats = stats;
@@ -2889,12 +2891,21 @@ namespace xbuffer {
             // non-key delta patches (null: none); its lines and the check
             // map's that the delta needs are prefetched during the parse.
             // block_masks: a run frame's blocks are wanted too (in-place
-            // checks read them).
+            // checks read them). The wire names T by its fingerprint; that of
+            // a root type known only at run time is given in `out`.
             template <typename T>
             static vstatus parse(std::span<const std::byte> data, std::size_t room, const XDeltaCursor& cursor,
                                  std::size_t old_used, std::vector<DeltaBlockRef>& blocks,
                                  std::vector<DeltaRunRef>& runs, Parsed& out, const char* who,
                                  const char* replica = nullptr, bool block_masks = false) {
+                const std::uint64_t type_hash = [&] {
+                    if constexpr (runtime_root_v<T>) return out.schema_hash;
+                    else return wire_schema_hash<T>();
+                }();
+                const std::uint64_t type_id = [&] {
+                    if constexpr (runtime_root_v<T>) return out.root_type_id;
+                    else return wire_root_type_id<T>();
+                }();
                 const auto* p = reinterpret_cast<const unsigned char*>(data.data());
                 out.data = p;
                 const std::size_t n = data.size_bytes();
@@ -2949,17 +2960,17 @@ namespace xbuffer {
                         std::memcpy(&out.root_type_id, q + 8, 8);
                     }
                     q += 16;
-                    if (out.root_type_id != wire_root_type_id<T>())
+                    if (out.root_type_id != type_id)
                         XBUFFER_VFAIL(XException, XErrc::root_type_mismatch, msg(who, "root type id mismatch"));
-                    if (out.schema_hash != wire_schema_hash<T>())
+                    if (out.schema_hash != type_hash)
                         XBUFFER_VFAIL(XException, XErrc::schema_mismatch, msg(who, "schema hash mismatch"));
                 } else {
                     if (cursor.empty())
                         XBUFFER_VFAIL(XException, XErrc::delta_base_mismatch,
                                       msg(who, "no key delta applied yet (ask for a key delta)"));
-                    if (cursor.root_type_id_ != wire_root_type_id<T>())
+                    if (cursor.root_type_id_ != type_id)
                         XBUFFER_VFAIL(XException, XErrc::root_type_mismatch, msg(who, "root type id mismatch"));
-                    if (cursor.schema_hash_ != wire_schema_hash<T>())
+                    if (cursor.schema_hash_ != type_hash)
                         XBUFFER_VFAIL(XException, XErrc::schema_mismatch, msg(who, "schema hash mismatch"));
                     if (h.stream != cursor.stream_ || h.version - 1u != cursor.version_)
                         XBUFFER_VFAIL(XException, XErrc::delta_base_mismatch,
@@ -3392,6 +3403,7 @@ namespace xbuffer {
             // The map of the recorded state; false when it cannot be built
             // (full verification).
             template <typename T>
+                requires(!runtime_root_v<T>)
             static bool ensure_checks(XDeltaCursor& c, XBufferCore& core) {
                 if (c.checks_built_) return true;
                 const T* root = find_root<T>(core);
@@ -3420,6 +3432,14 @@ namespace xbuffer {
                 c.live_granules_ = live;
                 c.checks_built_ = true;
                 return true;
+            }
+            // A root type known only at run time has no members to build the
+            // map from: each verified delta is a whole verification.
+            template <typename T>
+                requires(runtime_root_v<T>)
+            static bool ensure_checks(XDeltaCursor& c, XBufferCore&) noexcept {
+                c.checks_valid_ = false;
+                return false;
             }
             // For tests: the kept map equals one built afresh (marks, live
             // blocks, nodes); true without a map. what: the first difference.
@@ -4110,7 +4130,10 @@ namespace xbuffer {
                     XBUFFER_VTRY(core.reinit_for_overwrite(used, clean_from));
                     char* base = core.data();
                     // The header first: the delta writes from byte 32 on.
-                    XBufferCore::write_image_header(base, used, wire_schema_hash<T>(), wire_root_type_id<T>());
+                    if constexpr (runtime_root_v<T>)
+                        XBufferCore::write_image_header(base, used, runtime_schema_hash(core), runtime_root_type_id(core));
+                    else
+                        XBufferCore::write_image_header(base, used, wire_schema_hash<T>(), wire_root_type_id<T>());
                     // Bytes a key delta leaves out are zero: from
                     // clean_from on already; below, each byte written once
                     // (blocks' words with their zeros, gaps zeroed).
@@ -4146,8 +4169,13 @@ namespace xbuffer {
                 core.note_delta_applied();
                 cursor.stream_ = parsed.header.stream;
                 cursor.version_ = parsed.header.version;
-                cursor.schema_hash_ = wire_schema_hash<T>();
-                cursor.root_type_id_ = wire_root_type_id<T>();
+                if constexpr (runtime_root_v<T>) {
+                    cursor.schema_hash_ = runtime_schema_hash(core);
+                    cursor.root_type_id_ = runtime_root_type_id(core);
+                } else {
+                    cursor.schema_hash_ = wire_schema_hash<T>();
+                    cursor.root_type_id_ = wire_root_type_id<T>();
+                }
                 if constexpr (Admit) {
                     cursor.last_check_ = XDeltaCheck::admit;  // no map: checks_valid_ stays false
                 } else {
@@ -4331,8 +4359,8 @@ namespace xbuffer {
                 const std::size_t used = parsed.header.used_bytes;
                 const std::size_t old_used = static_cast<std::size_t>(core.arena()->used_end);
                 DeltaTouchLog* const relay = relay_log(core);
-                using Storage = std::conditional_t<has_wire_allocator_ctor<T>, T, ReflectRoot<T>>;
-                if (sizeof(Storage) > used - XBufferCore::root_at || XBufferCore::root_at % alignof(Storage) != 0)
+                if (root_bytes_of<T>(core) > used - XBufferCore::root_at ||
+                    XBufferCore::root_at % alignof(root_storage_t<T>) != 0)
                     XBUFFER_VFAIL(XException, XErrc::root_mismatch, msg(who, "root not found"));
                 cursor.checks_valid_ = false;
 
@@ -4384,16 +4412,15 @@ namespace xbuffer {
             template <typename T>
             static XBUFFER_DETAIL_INLINE bool small_base_ok(const XBufferCore& core, const XDeltaCursor& cursor,
                                                             std::uint64_t stream, std::uint32_t version) noexcept {
-                using Storage = std::conditional_t<has_wire_allocator_ctor<T>, T, ReflectRoot<T>>;
-                static_assert(XBufferCore::root_at % alignof(Storage) == 0);
+                static_assert(XBufferCore::root_at % alignof(root_storage_t<T>) == 0);
                 if (version - 1u != cursor.version_ || version < 2u || stream != cursor.stream_ ||
-                    cursor.root_type_id_ != wire_root_type_id<T>() || cursor.schema_hash_ != wire_schema_hash<T>() ||
+                    cursor.root_type_id_ != root_type_id_of<T>(core) || cursor.schema_hash_ != root_schema_hash<T>(core) ||
                     !core.template root_is<T>())
                     return false;
                 const auto* const sm = core.arena();
                 if (sm == nullptr) return false;
                 const std::size_t used = static_cast<std::size_t>(sm->used_end);
-                return used <= core.raw_size() && used >= XBufferCore::root_at + sizeof(Storage);
+                return used <= core.raw_size() && used >= XBufferCore::root_at + root_bytes_of<T>(core);
             }
             // A short path's end after the bytes are written: new epoch (root
             // and key stay), bytes as touches of a relay, cursor at
@@ -4676,6 +4703,10 @@ namespace xbuffer {
                     }
                 }
                 Parsed parsed{};
+                if constexpr (runtime_root_v<T>) {
+                    parsed.schema_hash = root_schema_hash<T>(core);
+                    parsed.root_type_id = root_type_id_of<T>(core);
+                }
                 // The in-place checks read a run frame's blocks too.
 #if XBUFFER_DETAIL_BIG_ENDIAN
                 // (The replica is in host order: parse compares nothing with it.)
@@ -4843,7 +4874,7 @@ namespace xbuffer {
         XBufferCore::WholeImage whole(*this);
         XBUFFER_VTRY(whole.status());
         if (this->incomplete_in_scope()) [[unlikely]]
-            XBUFFER_VTRY(detail::VerifiedPathsAccess::complete_in_scope_v(*this, whole, detail::root_type_ops<T>));
+            XBUFFER_VTRY(detail::VerifiedPathsAccess::complete_in_scope_v(*this, whole, detail::root_ops_of<T>(*this)));
         T* root_ptr;
         if (this->template root_is<T>()) [[likely]] {
             // The root key is T's: the checks below hold (root<T>()).
@@ -4867,7 +4898,7 @@ namespace xbuffer {
         XBufferCore::WholeImage whole(*this);
         XBUFFER_VREQUIRE(whole.status());
         if (this->incomplete_in_scope()) [[unlikely]]
-            XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::complete_in_scope_v(*this, whole, detail::root_type_ops<T>));
+            XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::complete_in_scope_v(*this, whole, detail::root_ops_of<T>(*this)));
         T* root_ptr;
         if (this->template root_is<T>()) [[likely]] {
             // The root key is T's: the checks below hold (root<T>()).
