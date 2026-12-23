@@ -1,0 +1,198 @@
+name: Native libraries
+
+# The native library of the C# version (csharp/README.md) for every platform
+# that its packages carry, tested where a runner can load it. Each job leaves
+# its libraries as an artifact, native-<platform>.
+#
+# On a pull request that changes the library or its build, on every release
+# tag, and by hand; other changes meet it in checks.yml.
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths: [ 'csharp/native/**', 'csharp/tests/native/**', '.github/workflows/native.yml' ]
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CONFIGURE: cmake -S csharp/native -DCMAKE_BUILD_TYPE=Release -DXBUFFER_CORE_TESTS=ON
+
+jobs:
+  # Built against glibc 2.28 with the C++ run-time library inside, so it loads
+  # on every distribution since 2018.
+  linux:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: ubuntu-24.04, image: "quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7" }
+          - { arch: arm64, os: ubuntu-24.04-arm, image: "quay.io/pypa/manylinux_2_28_aarch64@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6" }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Build
+        run: >
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" -u "$(id -u):$(id -g)" ${{ matrix.image }}
+          sh -c "$CONFIGURE -B build && cmake --build build --parallel 4 --target all xbuffer_peer"
+      - name: Test on Ubuntu 22.04
+        run: >
+          docker run --rm -v "$PWD:$PWD:ro" -w "$PWD" ubuntu:22.04
+          sh -c "build/bin/test_native_core && build/bin/test_native_corpus tests/compat/corpus/*.xcorpus"
+      - name: Test from C#
+        run: dotnet run --project csharp/tests/Tests.csproj -c Release
+      - name: Keep only the library
+        run: |
+          mkdir out && cp build/csharp/tests/lib/libxbuffer_core.so out/
+          sh csharp/native/check_elf.sh out/libxbuffer_core.so
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with: { name: "native-linux-${{ matrix.arch }}", path: out, if-no-files-found: error }
+
+  windows:
+    name: Windows ${{ matrix.arch }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, vcvars: vcvars64 }
+          - { arch: x86, vcvars: vcvarsamd64_x86 }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Load the MSVC environment
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "no Visual Studio installation with the C++ tools" }
+          cmd /c "`"$vs\VC\Auxiliary\Build\${{ matrix.vcvars }}.bat`" >nul 2>&1 && set" |
+            Where-Object { $_ -match '^(PATH|INCLUDE|LIB|LIBPATH)=' } |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build
+        shell: bash
+        run: |
+          $CONFIGURE -B build -G Ninja -DCMAKE_CXX_COMPILER=cl
+          cmake --build build --target all xbuffer_peer
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Test from C#
+        shell: bash
+        run: |
+          dotnet publish csharp/tests/Tests.csproj -c Release -r win-${{ matrix.arch }} --self-contained -o app
+          app/Tests.exe
+      - name: Keep only the library
+        shell: bash
+        run: |
+          mkdir out && cp build/csharp/tests/lib/xbuffer_core.dll out/
+          # Only the system's own libraries: the C and C++ run-time ones are inside.
+          dumpbin -nologo -dependents out/xbuffer_core.dll | tee needs.txt
+          if grep -iE "msvcp|vcruntime|ucrtbase|api-ms" needs.txt; then exit 1; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with: { name: "native-windows-${{ matrix.arch }}", path: out, if-no-files-found: error }
+
+  # Phones load only what is aligned to their pages (16 KB from Android 15 on).
+  # The Intel library runs in an emulator, the two for phones under QEMU, where
+  # a program has to be static.
+  android:
+    name: Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Build
+        run: |
+          ndk=$(ls -d "$ANDROID_HOME"/ndk/29.* | tail -n 1)
+          android="-G Ninja -DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake -DANDROID_PLATFORM=android-21 -DANDROID_STL=c++_static"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            $CONFIGURE -B build/$abi $android -DANDROID_ABI=$abi
+            cmake --build build/$abi --target xbuffer_core
+            mkdir -p out/$abi && cp build/$abi/libxbuffer_core.so out/$abi/
+            sh csharp/native/check_elf.sh out/$abi/libxbuffer_core.so
+          done
+          cmake --build build/x86_64
+          for abi in arm64-v8a armeabi-v7a; do
+            # One program: the library gets the switch that the test sets for itself.
+            $CONFIGURE -B build/static-$abi $android -DANDROID_ABI=$abi -DXBUFFER_CORE_LIBRARY=STATIC \
+              -DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_CXX_FLAGS=-DXBUFFER_SCRUB_PADDING=1
+            cmake --build build/static-$abi
+          done
+      - name: Test the code for phones
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq qemu-user-static
+          qemu-aarch64-static build/static-arm64-v8a/bin/test_native_core
+          qemu-aarch64-static build/static-arm64-v8a/bin/test_native_corpus tests/compat/corpus/*.xcorpus
+          qemu-arm-static build/static-armeabi-v7a/bin/test_native_core
+          qemu-arm-static build/static-armeabi-v7a/bin/test_native_corpus tests/compat/corpus/*.xcorpus
+      - name: Load and test it in an emulator with 16 KB pages
+        run: |
+          sudo chmod 666 /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          image="system-images;android-35;google_apis_ps16k;x86_64"
+          yes | sdkmanager --install emulator platform-tools "$image" > /dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n test -k "$image"
+          # The default size of the data partition needs 12 GB of free disk.
+          sed -i 's/^disk.dataPartition.size=.*/disk.dataPartition.size=2G/' "$ANDROID_AVD_HOME/test.avd/config.ini"
+          emulator -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
+          timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' ||
+            { tail -n 30 emulator.log; df -h; exit 1; }
+          adb shell getconf PAGE_SIZE
+          adb push build/x86_64/bin/test_native_core build/x86_64/bin/test_native_corpus out/x86_64/libxbuffer_core.so tests/compat/corpus/*.xcorpus /data/local/tmp/
+          adb shell 'cd /data/local/tmp && export LD_LIBRARY_PATH=. && ./test_native_core && ./test_native_corpus *.xcorpus'
+          adb emu kill
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with: { name: native-android, path: out, if-no-files-found: error }
+
+  apple:
+    name: macOS and iOS
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Build for macOS, both processors in one library
+        run: |
+          $CONFIGURE -B build -G Ninja "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build build --target all xbuffer_peer
+      - name: Test on macOS
+        run: |
+          ctest --test-dir build --output-on-failure --no-tests=error
+          arch -x86_64 build/bin/test_native_core
+          dotnet run --project csharp/tests/Tests.csproj -c Release
+      - name: Build for iOS, and test in the simulator
+        run: |
+          $CONFIGURE -B build-ios -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/toolchains/ios-device.cmake"
+          cmake --build build-ios --target xbuffer_core
+          $CONFIGURE -B build-sim -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/toolchains/ios-simulator.cmake"
+          cmake --build build-sim
+          xcrun simctl boot "$(xcrun simctl list devices available | grep -m 1 -oE '[0-9A-F-]{36}')"
+          ctest --test-dir build-sim --output-on-failure --no-tests=error
+      - name: Keep only the libraries
+        run: |
+          mkdir -p out/macos out/ios
+          cp build/csharp/tests/lib/libxbuffer_core.dylib out/macos/
+          cp build-ios/libxbuffer_core.a out/ios/
+          lipo -info out/macos/libxbuffer_core.dylib out/ios/libxbuffer_core.a
+          otool -L out/macos/libxbuffer_core.dylib
+          # Only xc_* is visible in both.
+          for file in out/macos/libxbuffer_core.dylib out/ios/libxbuffer_core.a; do
+            nm -gUj "$file" | grep -v ':$' | sed '/^$/d' | sort -u | tee names.txt
+            grep -q '^_xc_load$' names.txt
+            if grep -v '^_xc_' names.txt; then exit 1; fi
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with: { name: native-apple, path: out, if-no-files-found: error }

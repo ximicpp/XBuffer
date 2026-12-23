@@ -74,6 +74,20 @@ inline void check_fields(const XType& type, const char* at, detail::WireValidati
     for (std::int32_t i = 0; i < type.fieldCount; ++i) check_member(*type.fieldType[i], at + type.fieldAt[i], ctx);
 }
 
+// The elements of a container of records, most of the work of a check: the
+// table is read once, and one string per record (a name) needs no dispatch.
+inline void check_records(const XType& type, const char* at, std::uint32_t count, detail::WireValidationContext& ctx) {
+    const XType* const* const field = type.fieldType;
+    const std::int32_t* const offset = type.fieldAt;
+    const std::size_t stride = std::uint32_t(type.size), fields = std::uint32_t(type.fieldCount);
+    if (fields == 1 && field[0]->kind == XK_String) {
+        for (at += offset[0]; count != 0; --count, at += stride) detail::validate_wire_value(text_at(at), ctx);
+        return;
+    }
+    for (; count != 0; --count, at += stride)
+        for (std::size_t i = 0; i < fields; ++i) check_member(*field[i], at + offset[i], ctx);
+}
+
 inline void check_container(const XType& type, const char* at, detail::WireValidationContext& ctx) {
     const Head head = load<Head>(at);
     const XType& e = *type.elem;
@@ -96,7 +110,7 @@ inline void check_container(const XType& type, const char* at, detail::WireValid
     const std::uint32_t stride = std::uint32_t(e.size);
     if (e.check) {
         if (e.kind == XK_Record)
-            for (std::uint32_t i = 0; i < head.size; ++i) check_fields(e, first + std::size_t(i) * stride, ctx);
+            check_records(e, first, head.size, ctx);
         else
             for (std::uint32_t i = 0; i < head.size; ++i) check_member(e, first + std::size_t(i) * stride, ctx);
     }
