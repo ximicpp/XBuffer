@@ -22,12 +22,8 @@ namespace XBufferNet {
     public unsafe struct XCtl {
         internal byte* image;       // may move at every call into the core
         internal uint version;      // one more for each move of elements a view may name
-        internal uint rootEnd;      // offsets below lie in the root object and never move
-        internal uint logBase;      // the version before log[0]
-        internal int logCount, logCapacity;
-        internal uint capacity;     // of the storage at `image`
+        internal uint rootEnd;      // offsets below lie in the root object and never move; 0: no root
         internal uint error;        // the XErrc of the last failed call
-        internal void* log;
         internal void* core;        // null: disposed
         internal void* next;
 
@@ -65,7 +61,7 @@ namespace XBufferNet {
             return c;
         }
 
-        // ---- calls into the core; `head` is a container head's offset ----
+        // ---- calls into the core; `type` is the container whose head is at `head` ----
 
         static uint Done(XCtl* c, uint result) {
             if (result == Failed) ThrowFailed(c);
@@ -76,28 +72,28 @@ namespace XBufferNet {
         static void ThrowFailed(XCtl* c) => throw new XBufferException((XError)c->error);
 
         // Room for one more element at `index`, zeroed; returns its offset.
-        internal static uint Open(XCtl* c, XType* element, uint head, uint index) {
+        internal static uint Open(XCtl* c, XType* type, uint head, uint index) {
             if (index > ((XHead*)(c->image + head))->size) XThrow.Index();
-            return Done(c, Native.xc_open(c, element, head, index));
+            return Done(c, Native.xc_open(c, type, head, index));
         }
 
         // The same for a set or map entry that starts with a string key.
-        internal static uint OpenText(XCtl* c, XType* element, uint head, uint index, ReadOnlySpan<byte> key) {
-            fixed (byte* k = key) return Done(c, Native.xc_open_text(c, element, head, index, k, (uint)key.Length));
+        internal static uint OpenText(XCtl* c, XType* type, uint head, uint index, ReadOnlySpan<byte> key) {
+            fixed (byte* k = key) return Done(c, Native.xc_open_text(c, type, head, index, k, (uint)key.Length));
         }
 
-        internal static void Remove(XCtl* c, XType* element, uint head, uint index) {
+        internal static void Remove(XCtl* c, XType* type, uint head, uint index) {
             if (index >= ((XHead*)(c->image + head))->size) XThrow.Index();
-            Done(c, Native.xc_remove(c, element, head, index));
+            Done(c, Native.xc_remove(c, type, head, index));
         }
 
-        internal static void Reserve(XCtl* c, XType* element, uint head, int capacity) {
+        internal static void Reserve(XCtl* c, XType* type, uint head, int capacity) {
             if (capacity < 0) XThrow.Index();
-            Done(c, Native.xc_reserve(c, element, head, (uint)capacity));
+            Done(c, Native.xc_reserve(c, type, head, (uint)capacity));
         }
 
-        internal static void Assign(XCtl* c, XType* element, uint head, void* source, int count) =>
-            Done(c, Native.xc_assign(c, element, head, source, (uint)count));
+        internal static void Assign(XCtl* c, XType* type, uint head, void* source, int count) =>
+            Done(c, Native.xc_assign(c, type, head, source, (uint)count));
 
         internal static void Clear(XCtl* c, XType* type, uint head) => Done(c, Native.xc_clear(c, type, head));
 
@@ -142,15 +138,15 @@ namespace XBufferNet {
         [DllImport(Library, CallingConvention = Call)]
         internal static extern uint xc_follow(XCtl* c, uint offset, uint version);
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_open(XCtl* c, XType* element, uint head, uint index);
+        internal static extern uint xc_open(XCtl* c, XType* type, uint head, uint index);
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_open_text(XCtl* c, XType* element, uint head, uint index, byte* key, uint length);
+        internal static extern uint xc_open_text(XCtl* c, XType* type, uint head, uint index, byte* key, uint length);
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_remove(XCtl* c, XType* element, uint head, uint index);
+        internal static extern uint xc_remove(XCtl* c, XType* type, uint head, uint index);
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_reserve(XCtl* c, XType* element, uint head, uint capacity);
+        internal static extern uint xc_reserve(XCtl* c, XType* type, uint head, uint capacity);
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_assign(XCtl* c, XType* element, uint head, void* source, uint count);
+        internal static extern uint xc_assign(XCtl* c, XType* type, uint head, void* source, uint count);
         [DllImport(Library, CallingConvention = Call)]
         internal static extern uint xc_clear(XCtl* c, XType* type, uint head);
         [DllImport(Library, CallingConvention = Call)]

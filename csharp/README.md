@@ -3,9 +3,9 @@
 Reads and changes XBuffer messages in place from C#: Unity clients and .NET programs exchange the
 same wires with C++ servers, with no serialization step and no garbage.
 
-**Status: in development, not usable yet.** The generator and the C# types it names are here; the
-native core that grows containers, checks messages and makes deltas, and the buffer class on top of
-it, follow. The API may change until then.
+**Status: in development, not usable yet.** The generator, the C# types it names and the native core
+are here; the buffer class that C# code creates, receives into and sends from follows. The API may
+change until then.
 
 ## How it fits together
 
@@ -14,6 +14,7 @@ it, follow. The API may change until then.
 | The C++ message types: the only source | your own headers |
 | The generator: writes their C# code | [`xbuffer_csharp.hpp`](../xbuffer_csharp.hpp), at the repository root with the other headers |
 | Views (`XString`, `XVector<T>`, `XMap<K, T>`, ...) that read and write fields in the buffer | [`com.ximicpp.xbuffer/Runtime`](com.ximicpp.xbuffer/Runtime) |
+| The native core: grows containers, checks messages, makes and applies deltas. One library for all message types, built from the C++ headers | [`native`](native) |
 | The same sources as a .NET library (netstandard2.1, C# 9) | [`nuget/XBuffer.csproj`](nuget/XBuffer.csproj) |
 
 ## Generating the C# code
@@ -57,4 +58,7 @@ What C# cannot have is reported with the type and the field, and no file is writ
 ## Tests
 
 `test_csharp_generator` (CTest) compares the output of every compiler with the committed file.
+`test_native_core` makes the same random edits through the native core and through `XBuffer<T>`: the
+bytes, the deltas and the verdict on every damaged message must be the same. `test_native_corpus`
+reads, changes and sends again the messages of [earlier releases](../tests/compat/corpus).
 `dotnet run --project csharp/tests/Tests.csproj` compares every C# layout with the C++ one.

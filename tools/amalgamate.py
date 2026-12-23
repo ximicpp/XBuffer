@@ -32,7 +32,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PRAGMA_ONCE = re.compile(r"^\s*#\s*pragma\s+once\b")
 LOCAL_INCLUDE = re.compile(r'^\s*#\s*include\s*"(xbuffer[A-Za-z0-9_]*\.hpp)"\s*(//.*)?$')
-BUILD_TOOLS = {"xbuffer_csharp.hpp"}  # for a program of the build, not for messages: left out
+LEFT_OUT = {"xbuffer_csharp.hpp", "xbuffer_runtime_root.hpp"}  # for the C# library's build, not for messages
 HEADER_LIST = re.compile(r"set\(XBUFFER_FULL_OWN_HEADERS(.*?)\)", re.S)
 
 
@@ -77,7 +77,7 @@ def generate():
     out.append("\n#ifndef XBUFFER_SINGLE_HEADER_HPP\n#define XBUFFER_SINGLE_HEADER_HPP\n\n")
     seen = set()
     for name in own_headers():
-        if name not in BUILD_TOOLS:
+        if name not in LEFT_OUT:
             inline(name, seen, out)
     out.append("\n#endif // XBUFFER_SINGLE_HEADER_HPP\n")
     return "".join(out)

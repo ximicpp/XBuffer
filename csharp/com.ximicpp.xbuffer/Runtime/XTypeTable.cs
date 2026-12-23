@@ -15,7 +15,7 @@ namespace XBufferNet {
     [StructLayout(LayoutKind.Sequential)]
     internal unsafe struct XType {
         public XKind kind;
-        public int size;
+        public int size, align;         // sizeof and alignof of the C++ type
         public XScalar order;           // a key type; also the key order of a set or map
         public int check;               // 1: some byte patterns are invalid
         public int fieldCount;          // Record: the members a full check visits
@@ -51,27 +51,37 @@ namespace XBufferNet {
             U32 = Scalar(4, XScalar.U32), I64 = Scalar(8, XScalar.I64), U64 = Scalar(8, XScalar.U64),
             F32 = Scalar(4, XScalar.F32), F64 = Scalar(8, XScalar.F64);
         // C++ char: a vector of it gets no spare capacity when the core lays an image out.
-        public static readonly XTypeRef Char = new XTypeRef(Make(XKind.Char, 1));
+        public static readonly XTypeRef Char = new XTypeRef(Make(XKind.Char, 1, 1));
         public static readonly XTypeRef Bool = MakeBool();
         public static readonly XTypeRef String = MakeString();
 
         // A value without containers and without bool; T is its C# type, and
-        // its size must be the one C++ has.
-        public static XTypeRef Plain<T>(int size) where T : unmanaged {
-            CheckSize(typeof(T), sizeof(T), size);
-            return new XTypeRef(Make(XKind.Plain, size));
+        // its size and alignment must be the ones C++ has.
+        public static XTypeRef Plain<T>(int size, int align) where T : unmanaged {
+            CheckLayout<T>(size, align);
+            return new XTypeRef(Make(XKind.Plain, size, align));
         }
 
         // A value without containers, but with a bool somewhere.
-        public static XTypeRef Plain<T>(int size, params (int at, XTypeRef type)[] fields) where T : unmanaged {
-            CheckSize(typeof(T), sizeof(T), size);
-            return Record(size, fields);
+        public static XTypeRef Plain<T>(int size, int align, params (int at, XTypeRef type)[] fields) where T : unmanaged {
+            CheckLayout<T>(size, align);
+            return Record(size, align, fields);
         }
 
         // The element of a view that knows only T, for moves, not for checks:
         // whether T has a bool inside is known to the generated tables alone.
         internal static XTypeRef Element<T>() where T : unmanaged =>
-            typeof(T) == typeof(XBool) ? Bool : new XTypeRef(Make(XKind.Plain, sizeof(T)));
+            typeof(T) == typeof(XBool) ? Bool : new XTypeRef(Make(XKind.Plain, sizeof(T), AlignOf<T>()));
+
+        // Sequential layout puts `value` where C++ would.
+        struct Aligned<T> where T : unmanaged {
+            public byte before;
+            public T value;
+        }
+        static int AlignOf<T>() where T : unmanaged {
+            Aligned<T> a;
+            return (int)((byte*)&a.value - (byte*)&a);
+        }
 
         public static XTypeRef Vector(XTypeRef element) => Container(XKind.Vector, element);
 
@@ -90,7 +100,7 @@ namespace XBufferNet {
         }
 
         internal static XTypeRef MapOf(XTypeRef key, XTypeRef value, int entrySize, int valueAt) {
-            var t = Container(XKind.Map, Record(entrySize, (0, key), (valueAt, value)));
+            var t = Container(XKind.Map, Record(entrySize, Math.Max(key.P->align, value.P->align), (0, key), (valueAt, value)));
             t.P->order = key.P->order;
             return t;
         }
@@ -98,13 +108,13 @@ namespace XBufferNet {
         public static XTypeRef Array(XTypeRef element, int count) {
             var fields = new (int, XTypeRef)[count];
             for (int i = 0; i < count; ++i) fields[i] = (i * element.P->size, element);
-            return Record(count * element.P->size, fields);
+            return Record(count * element.P->size, element.P->align, fields);
         }
 
         // Members in declaration order; those that need no check and hold no
         // container may be left out.
-        public static XTypeRef Record(int size, params (int at, XTypeRef type)[] fields) {
-            var t = Make(XKind.Record, size);
+        public static XTypeRef Record(int size, int align, params (int at, XTypeRef type)[] fields) {
+            var t = Make(XKind.Record, size, align);
             foreach (var (_, type) in fields) {
                 t->fieldCount += type.P->check;
                 t->headCount += type.P->headCount;
@@ -137,6 +147,10 @@ namespace XBufferNet {
             if (held != asked) XThrow.Alternative();
         }
 
+        static void CheckLayout<T>(int size, int align) where T : unmanaged {
+            CheckSize(typeof(T), sizeof(T), size);
+            CheckSize(typeof(Aligned<T>), AlignOf<T>(), align);
+        }
         internal static void CheckSize(Type type, int here, int cpp) {
             if (here != cpp)
                 throw new XBufferException("XBuffer: " + type + " takes " + here + " bytes here and " + cpp +
@@ -149,21 +163,22 @@ namespace XBufferNet {
             return p;
         }
 
-        static XType* Make(XKind kind, int size) {
+        static XType* Make(XKind kind, int size, int align) {
             var t = (XType*)Alloc(sizeof(XType));
             t->kind = kind;
             t->size = size;
+            t->align = align;
             return t;
         }
 
         static XTypeRef Scalar(int size, XScalar order) {
-            var t = Make(XKind.Plain, size);
+            var t = Make(XKind.Plain, size, size);
             t->order = order;
             return new XTypeRef(t);
         }
 
         static XTypeRef MakeBool() {
-            var t = Make(XKind.Bool, 1);
+            var t = Make(XKind.Bool, 1, 1);
             t->order = XScalar.U8;
             t->check = 1;
             return new XTypeRef(t);
@@ -183,7 +198,7 @@ namespace XBufferNet {
 
         // A container head: its own only head, at 0.
         static XType* Head(XKind kind) {
-            var t = Make(kind, sizeof(XHead));
+            var t = Make(kind, sizeof(XHead), 4);
             t->check = 1;
             t->headCount = 1;
             t->headAt = (int*)Alloc(sizeof(int));

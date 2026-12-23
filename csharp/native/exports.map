@@ -1,0 +1,4 @@
+{
+    global: xc_*;
+    local: *;
+};
