@@ -265,9 +265,14 @@ def validate_path_set(names):
                 raise ValueError("archive file is also a directory prefix: " + prefix)
 
 
+def dotnet_output(name):
+    """What a .NET build leaves in the source tree: csharp/**/bin and csharp/**/obj."""
+    return name.startswith("csharp/") and any(part in ("bin", "obj") for part in name.split("/"))
+
+
 def payload_name_allowed(name):
     valid_name(name)
-    if any(part in FORBIDDEN_PARTS for part in name.split("/")) or name.endswith((".pyc", ".pyo")):
+    if any(part in FORBIDDEN_PARTS for part in name.split("/")) or name.endswith((".pyc", ".pyo")) or dotnet_output(name):
         return False
     if name in REQUIRED_FILES + OPTIONAL_FILES:
         return True
@@ -434,6 +439,8 @@ def collect_source(source):
             name = relative + "/" + child.name
             no_links(child)
             if child.name in FORBIDDEN_PARTS or child.name == ".DS_Store" or child.name.endswith((".pyc", ".pyo")):
+                continue
+            if dotnet_output(name):
                 continue
             if child.is_dir():
                 walk(name)
