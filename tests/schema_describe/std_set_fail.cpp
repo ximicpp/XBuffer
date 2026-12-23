@@ -11,6 +11,6 @@ XBUFFER_RECORD(sdf::Tags, tags)
 
 int main() {
     auto buffer = xbuffer::XBuffer<sdf::Tags>::create(1024);
-    buffer.edit([](sdf::Tags& r) { r.tags.emplace_back(); });
+    (void)buffer.edit([](sdf::Tags& r) { r.tags.emplace_back(); });
     return buffer.ok() ? 0 : 1;
 }

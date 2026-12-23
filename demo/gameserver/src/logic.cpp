@@ -793,7 +793,7 @@ void Shard::create(OwnedPlayer& e, std::uint64_t player_id) {
         p.food() = 500;
         p.name() = "p" + std::to_string(player_id);
     }
-    e.player.edit(
+    if (!e.player.edit(
         [](PlayerRecord& p) {
             for (std::uint32_t hero = 1; hero <= 3; ++hero) {
                 game::Hero& h = p.heroes.emplace_back();
@@ -803,7 +803,7 @@ void Shard::create(OwnedPlayer& e, std::uint64_t player_id) {
             }
             p.items.emplace(100u, std::int64_t{5});
         },
-        256);
+        256)) edit_failed(e.player, "starter items");
     if (node_.options().profile == NewPlayerProfile::slg) add_slg_profile(e.player);
     {
         auto c = e.city.root();
@@ -813,12 +813,12 @@ void Shard::create(OwnedPlayer& e, std::uint64_t player_id) {
         c.y() = std::int32_t((player_id / 1000) % 1000);
         c.level() = 1;
     }
-    e.city.edit(
+    if (!e.city.edit(
         [](game::City& c) {
             c.buildings.emplace(std::uint32_t(game::Building::town_hall), 1);
             c.buildings.emplace(std::uint32_t(game::Building::farm), 1);
         },
-        64);
+        64)) edit_failed(e.city, "starter buildings");
     e.dirty = true;
     node_.creates.add();
 }
@@ -1241,8 +1241,7 @@ bool Shard::upgrade(OwnedPlayer& e, std::uint32_t building) {
     const std::int64_t cost = std::int64_t(level + 1) * per_level;
     if (e.player.read([](const PlayerRecord& p) { return p.gold; }) < cost) return refuse("gold");
     // The rules touch what they change (deltas with touched_only).
-    e.player.edit([&](PlayerRecord& p) { e.player.touch_set(p.gold, p.gold - cost); });
-    e.city.edit(
+    if (!e.city.edit(
         [&](game::City& c) {
             if (auto it = c.buildings.find(building); it != c.buildings.end()) {
                 e.city.touch_set(it->second, level + 1);
@@ -1252,7 +1251,12 @@ bool Shard::upgrade(OwnedPlayer& e, std::uint32_t building) {
             }
             if (game::Building(building) == game::Building::town_hall) e.city.touch_set(c.level, level + 1);
         },
-        64);
+        64)) {
+        edit_failed(e.city, "upgrade");
+        return refuse("no room");
+    }
+    if (!e.player.edit([&](PlayerRecord& p) { e.player.touch_set(p.gold, p.gold - cost); }))
+        edit_failed(e.player, "upgrade cost");
     return true;
 }
 
@@ -1260,12 +1264,15 @@ bool Shard::rename(OwnedPlayer& e, std::string_view name) {
     if (name.empty() || name.size() > 16) return refuse("name length");
     for (char ch : name)
         if (ch < 0x20 || ch > 0x7E) return refuse("name characters");
-    e.player.edit(
+    if (!e.player.edit(
         [&](PlayerRecord& p) {
             p.name.assign(name);
             e.player.touch(p.name);
         },
-        64);
+        64)) {
+        edit_failed(e.player, "rename");
+        return refuse("no room");
+    }
     return true;
 }
 
@@ -1335,13 +1342,13 @@ void Shard::command(std::uint64_t player_id, std::uint32_t gateway, std::uint32_
         case game::CommandKind::collect: {
             const std::int32_t farm = building_level(*e, game::Building::farm);
             XBuffer<PlayerRecord>& pb = e->player;
-            pb.edit([&](PlayerRecord& p) {
+            if (!pb.edit([&](PlayerRecord& p) {
                 pb.touch_set(p.gold, p.gold + 100);
                 pb.touch_set(p.food, p.food + 50 * farm);
 #ifndef GS_LOGIC_V1
                 if (p.vip_level < kMaxVipLevel) pb.touch_set(p.vip_level, p.vip_level + 1);
 #endif
-            });
+            })) edit_failed(pb, "collect");
             if (node_.options().profile == NewPlayerProfile::slg) collect_item(pb);
             changed = kPlayer;
             break;
@@ -1443,9 +1450,9 @@ void Shard::joined(std::uint64_t player_id, std::uint64_t alliance_id) {
     }
     bool changed = false;
     if (alliance_id != 0 && e->player.read([](const PlayerRecord& p) { return p.alliance_id; }) == 0) {
-        e->player.edit([&](PlayerRecord& p) { e->player.touch_set(p.alliance_id, alliance_id); });
-        e->dirty = true;
-        changed = true;
+        changed = e->player.edit([&](PlayerRecord& p) { e->player.touch_set(p.alliance_id, alliance_id); });
+        if (changed) e->dirty = true;
+        else edit_failed(e->player, "alliance id");
     }
     answer_join(*e, player_id, changed);
 }

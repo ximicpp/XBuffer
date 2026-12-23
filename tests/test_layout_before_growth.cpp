@@ -145,14 +145,14 @@ struct Churn {
             if (kind.text != 0) units[i].text() = text;
             else units[i].ids().assign(ids);
         } else {
-            if (replace) b.edit([&](World& w) {
+            if (replace) need(b.edit([&](World& w) {
                 w.units.erase(w.units.begin() + static_cast<std::ptrdiff_t>(i));
                 w.units.emplace_back();
-            });
-            b.edit([&](World& w) {
+            }), "edit()");
+            need(b.edit([&](World& w) {
                 if (kind.text != 0) w.units[i].text = text;
                 else w.units[i].ids.assign(ids.begin(), ids.end());
-            }, how == How::edits ? 0 : text.size() + ids.size() * 4 + 64);
+            }, how == How::edits ? 0 : text.size() + ids.size() * 4 + 64), "edit()");
         }
         if (replace) {
             m.erase(m.begin() + static_cast<std::ptrdiff_t>(i));

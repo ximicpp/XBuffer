@@ -312,11 +312,13 @@ p.scores().push_back(90);
 p.tags().insert(3);
 p.stats().insert_or_assign("hp", 100);
 
-buf.edit([](Profile& r) {               // inside a scope: plain references, as fast as a plain struct
-    for (std::int32_t& s : r.scores) s += 1;
-    r.scores.resize(100000);            // grows as it needs; r stays valid until the scope ends
-});
-if (!buf.ok()) { /* buf.error(): reason for the first failure; failures do not throw */ }
+if (!buf.edit([](Profile& r) {          // inside a scope: plain references, as fast as a plain struct
+        for (std::int32_t& s : r.scores) s += 1;
+        r.scores.resize(100000);        // grows as it needs; r stays valid until the scope ends
+    })) {
+    log(buf.error_message());           // the first failure, of the proxy writes above too; nothing throws
+    buf.clear_error();                  // buf goes on without the change that failed (section 6)
+}
 ```
 
 **One rule for references.** Where the code stands decides, not the size of the buffer or where it is
@@ -411,7 +413,7 @@ marches.stable_erase_if([](const March& m) { return m.eta <= 0; });   // marches
 On plain references the containers take whole ranges and have the usual names:
 
 ```cpp
-buf.edit([&](World& w) {
+const bool ok = buf.edit([&](World& w) {
     w.scores = std::vector<int>{3, 1, 2};                           // any range, also {3, 1, 2}
     w.scores.insert(w.scores.begin() + 1, more.begin(), more.end());
     w.lines.append_range(names);                                    // std::vector<std::string> into XVector<XString>
@@ -446,7 +448,7 @@ buf.edit([&](World& w) {
 ### Sorting and swapping elements
 
 ```cpp
-buf.edit([](World& w) {
+const bool ok = buf.edit([](World& w) {
     w.units.sort({}, &Unit::hp);                                    // by a member
     w.units.sort([](const Unit& a, const Unit& b) { return b.name < a.name; });
     w.units.swap(0, 3);                                             // by position
@@ -682,10 +684,10 @@ std::int32_t hp = u.hp();                  // read: converts to a value
 for (auto x : v.units()) total += x.hp();  // iterators are proxies too
 if (!world.ok()) { /* world.error(), world.error_message(): the first failure (section 6) */ }
 
-world.edit([&](View& w) {                  // pinned scope: plain references, as fast as a plain struct
+const bool ok = world.edit([&](View& w) {  // pinned scope: plain references, as fast as a plain struct
     for (Unit& x : w.units) x.hp -= dmg;
     w.units.emplace_back().id = 8;         // growth is fine here too; w does not move
-});
+});                                        // false: a change failed (section 6)
 ```
 
 - **Proxy (`XRef<T>`)**: returned by `root()` and `reset()`.
@@ -754,8 +756,9 @@ world.edit([&](View& w) {                  // pinned scope: plain references, as
   may be reused by another container right away. The f of `edit(f)` returns nothing; the f of `read(f)`
   returns a value, but not a pointer, reference, `string_view` or `span` (both checked at compile time).
   `edit()` returns false when an operation inside failed, and also when the buffer already had a
-  recorded failure (f does not run then). An `XException` or `std::bad_alloc` that leaves f is recorded
-  like a failed operation; any other exception passes through `edit()`, and what f wrote before it stays.
+  recorded failure (f does not run then); check it every time (section 6). An `XException` or
+  `std::bad_alloc` that leaves f is recorded like a failed operation; any other exception passes through
+  `edit()`, and what f wrote before it stays.
   Use a scope on hot paths and to hand data to existing code that takes `T&`.
   `edit(f, expected_growth)` is an optional hint for speed: it pays only when one scope outgrows the
   buffer's storage. Leave it out for small changes.
@@ -937,7 +940,7 @@ XBUFFER_RECORD(Zone, tick, units)
 
 auto zone = XBuffer<Zone>::create(4096);
 zone.root().units()[7u].hp() = 100;               // through proxies, as XMap
-zone.edit([](Zone& z) {
+const bool ok = zone.edit([](Zone& z) {
     z.units.at(7u).hp -= 5;
     z.units.try_emplace(8u);
     for (auto it = z.units.begin(); it != z.units.end();)
@@ -1409,6 +1412,23 @@ if (!done) log(to_string(buf.error()), buf.error_message());
   the thread, or on another thread, `error_message()` is usually the general sentence of the code. A
   refused save and a rolled-back `transact()` repeat the sentence in their message. The wording can
   change in any release: programs decide by `error()`.
+- **Check the result of every `edit()`**; the compiler warns when it is ignored. A failure stays recorded:
+  until `clear_error()`, every later `edit()` returns false without running its function, and the buffer
+  refuses to send. So one write to an entry that is not there, unnoticed, stops an object from
+  changing at all. Where the object may go on without the change:
+
+```cpp
+if (!world.edit([&](World& w) { /* ... */ })) {
+    log(world.error_message());      // which operation, and why
+    world.clear_error();             // world takes changes and is sent again
+}
+```
+
+  After `clear_error()` the operation that failed has had no effect and what the function did before it
+  stays; with exceptions nothing after it ran, without them the rest did. The object is valid either way.
+  Where half of a change is worse than none, use `transact()`
+  ([section 3.7](#37-several-changes-as-one-transact-experimental)), or load the object again. A
+  `(void)` before `edit()` is for code that checks `ok()` itself.
 - Host memory: when the process heap is exhausted, the `try_*` entries return
   `host_allocation_failed`, or the code of what failed without its text. A proxy that copies its
   argument first (a string key or value that lies in the buffer itself) is `noexcept`: without memory

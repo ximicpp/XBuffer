@@ -19,7 +19,7 @@ auto out = XBuffer<Msg>::create(16 * 1024, cap);
 std::string frame;
 for (...) {
     out.reset();                             // clear, rebuild a default-constructed root
-    out.edit([&](Msg& m) { fill(m); });
+    if (!out.edit([&](Msg& m) { fill(m); })) continue;   // out.error_message(); reset() clears the failure
     out.save_verified_into(frame);           // write into frame, reusing its capacity
     send(frame);
 }

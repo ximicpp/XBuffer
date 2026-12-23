@@ -884,7 +884,7 @@ void case_nested() {
                            static_cast<std::size_t>(b.raw().arena()->used_end));
     };
     auto one = XBuffer<Node>::create(8192);
-    one.edit([](Node& n) { fill(n, 2); });
+    CHECK(one.edit([](Node& n) { fill(n, 2); }));
     const Node& node = one.plain_root();
     struct Op {
         const char* name;
@@ -932,7 +932,7 @@ void case_nested() {
     for (int pad = 0; pad < 16; pad += 2) {   // every place in a 64-byte block
         g_step = pad;
         auto b = Trees::create(4096);
-        b.edit([&](nested::Tree& t) {
+        CHECK(b.edit([&](nested::Tree& t) {
             t.pad.resize(static_cast<std::uint32_t>(pad));
             for (int i = 0; i < 4; ++i) {
                 fill(t.items.emplace_back(), i);
@@ -943,7 +943,7 @@ void case_nested() {
             }
             (void)t.roster.insert(node);
             fill(t.best.emplace(), 9);
-        });
+        }));
         REQUIRE(b.ok());
         const std::string before = bytes_of(b);
         for (const Op& op : ops) {

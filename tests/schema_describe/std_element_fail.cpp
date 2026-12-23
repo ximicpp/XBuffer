@@ -12,6 +12,6 @@ XBUFFER_RECORD(sdf::Names, names)
 
 int main() {
     auto buffer = xbuffer::XBuffer<sdf::Names>::create(1024);
-    buffer.edit([](sdf::Names& r) { r.names[1] = "a name"; });
+    (void)buffer.edit([](sdf::Names& r) { r.names[1] = "a name"; });
     return buffer.ok() ? 0 : 1;
 }

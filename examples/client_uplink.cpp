@@ -102,7 +102,8 @@ struct Server {
     // rebuild for the next hop.
     XResult<std::size_t> forward(const std::string& wire, std::span<char> next_hop) {
         if (XStatus s = up.reload(kept, wire); !s) return std::move(s).error();  // XCheck::full on this link
-        kept.edit([](MoveOrder& o) { o.waypoints.clear(); });     // the server's own change
+        if (!kept.edit([](MoveOrder& o) { o.waypoints.clear(); }))  // the server's own change
+            return XError{kept.error(), kept.error_message()};
         return kept.try_save_compact_into(next_hop);  // into the caller's packet slot (experimental, USER_GUIDE section 9)
     }
 };

@@ -209,7 +209,7 @@ void api() {
 
 XBuffer<World> world() {
     auto b = XBuffer<World>::create(4096, cap());
-    b.edit([](World& v) {
+    CHECK(b.edit([](World& v) {
         v.tick = 1;
         v.boss = std::int64_t{42};
         for (int i = 0; i < 6; ++i) {
@@ -227,7 +227,7 @@ XBuffer<World> world() {
         v.flag = true;
         v.small = std::uint8_t{200};
         v.triple.emplace() = {1, 2, 3};
-    });
+    }));
     return b;
 }
 
@@ -305,12 +305,12 @@ void round_trip_and_tiers() {
 // optional (heap) string, then a save that verifies.
 void shift_paths() {
     auto w = world();
-    w.edit([](World& v) {
+    CHECK(w.edit([](World& v) {
         Unit fresh{};
         fresh.id = 99;
         v.units.insert(v.units.begin() + 1, fresh);
         v.units.erase(v.units.begin() + 3);
-    });
+    }));
     w.read([](const World& v) {
         CHECK(v.units.size() == 6 && v.units[1].id == 99 && !v.units[1].nick && v.units[2].id == 1 &&
               *v.units[2].hp == 101 && v.units[3].id == 3 && v.units[3].nick->view() == kLong &&
@@ -331,7 +331,7 @@ void reset_delta_compact_clone_relayout() {
     std::string delta;
     w.save_delta_into(delta, base);
     CHECK(bool(rx.apply_delta<World>(held, delta, cur)));
-    w.edit([](World& v) {
+    CHECK(w.edit([](World& v) {
         v.units[3].nick.reset();
         v.units[4].nick.reset();
         v.units[5].nick.reset();
@@ -339,7 +339,7 @@ void reset_delta_compact_clone_relayout() {
         v.boss.reset();
         v.list.reset();
         v.units[2].stat.emplace().hp = 77;
-    });
+    }));
     const std::size_t after = w.save_compact().size();
     CHECK(after < before);
     w.save_delta_into(delta, base);
@@ -348,10 +348,10 @@ void reset_delta_compact_clone_relayout() {
     CHECK(!h.units[3].nick && h.units[3].nick->size() == 0 && *h.units[0].hp == 5 && !h.boss &&
           h.boss.value_ == 0 && !h.list && h.list->empty() && h.units[2].stat->hp == 77);
     // An emplace after a reset.
-    w.edit([](World& v) {
+    CHECK(w.edit([](World& v) {
         v.units[3].nick = kLong;
         v.list.emplace().push_back(1);
-    });
+    }));
     w.save_delta_into(delta, base);
     CHECK(bool(rx.apply_delta<World>(held, delta, cur)));
     CHECK(held.root<World>().units[3].nick->view() == kLong && held.root<World>().list->size() == 1);
@@ -412,19 +412,19 @@ void fixed_message_and_shared_delta() {
 
 void family() {
     auto a = XBuffer<xopt::v1::Root>::create(4096, cap());
-    a.edit([](xopt::v1::Root& r) {
+    CHECK(a.edit([](xopt::v1::Root& r) {
         r.uid = 9;
         r.heroes.emplace_back().id = 1;
-    });
+    }));
     auto b2 = XBuffer<xopt::v2::Root>::try_load(a.save_verified(), cap());
     CHECK(b2.has_value());
     if (b2) CHECK(b2->plain_root().uid == 9 && !b2->plain_root().vip && !b2->plain_root().heroes[0].star);
     auto c = XBuffer<xopt::v2::Root>::create(4096, cap());
-    c.edit([](xopt::v2::Root& r) {
+    CHECK(c.edit([](xopt::v2::Root& r) {
         r.uid = 8;
         r.vip = std::int64_t{3};
         r.heroes.emplace_back().star = 5;
-    });
+    }));
     const std::string w2 = c.save_verified();
     auto b1 = XBuffer<xopt::v1::Root>::try_load(w2, cap());
     CHECK(b1.has_value());

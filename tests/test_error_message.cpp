@@ -219,7 +219,7 @@ void other_threads() {
     std::thread([&] { fail_local_record(b); }).join();
     need_failure(b, XErrc::invalid_state, kState, "b got the sentence of a failure that was cleared");
     b.clear_error();
-    need(!b.transact([&](XRef<ErrRoot>) { b.edit([](ErrRoot&) {}); }), "edit() inside transact()");
+    need(!b.transact([&](XRef<ErrRoot>) { (void)b.edit([](ErrRoot&) {}); }), "edit() inside transact()");
     std::thread([&] { fail_local_record(b); }).join();
     need_failure(b, XErrc::invalid_state, kState, "b got the sentence of a failure that was rolled back");
 }

@@ -198,7 +198,7 @@ static void bench_xbuffer() {
   const auto cap = XUntypedBuffer::maximum_capacity(1 << 24);
   auto make = [&] {
     auto b = XBuffer<C>::create(16 * 1024, cap);
-    b.edit([&](C& r) { xo::fill(r, g_char); });
+    (void)b.edit([&](C& r) { xo::fill(r, g_char); });
     if (!b.ok()) throw std::runtime_error("xbuffer fill failed");
     return b;
   };
@@ -235,7 +235,7 @@ static void bench_xbuffer() {
   auto rwb = make();
   auto body = [](C& r, const OpSet& o) {
     rw_once<C, xo::Item>(r, o, [](auto& m, uint64_t k, const xo::Item& it) { m[k] = it; }, [](auto& m, uint64_t k) { m.erase(k); }); };
-  double rw = time_rw([&](const OpSet& o) { rwb.edit([&](C& r) { body(r, o); }); });
+  double rw = time_rw([&](const OpSet& o) { (void)rwb.edit([&](C& r) { body(r, o); }); });
   if (!rwb.ok()) throw std::runtime_error("xbuffer rw failed");
   // report-only: plain_root() reference, no pin scope (what the 2024 code did with a raw pointer)
   auto rwp = make(); C& pr = rwp.plain_root();
@@ -243,7 +243,7 @@ static void bench_xbuffer() {
   if (!rwp.ok()) throw std::runtime_error("xbuffer rw (plain_root) failed");
   auto bulk = make();
   put("xbuffer bulk", "rw", time_rw([&](const OpSet& o) {
-    bulk.edit([&](C& r) { rw_xbuffer_bulk(r, o); });
+    (void)bulk.edit([&](C& r) { rw_xbuffer_bulk(r, o); });
   }));
   if (!bulk.ok()) throw std::runtime_error("xbuffer bulk rw failed");
   expect("xbuffer bulk rw", checksum(bulk.plain_root()), g_rw_sum);
@@ -277,7 +277,7 @@ static void bench_xbuffer_layout(const char* name) {
   using namespace xbuffer;
   const auto cap = XUntypedBuffer::maximum_capacity(1 << 24);
   auto src = XBuffer<C>::create(16 * 1024, cap);
-  src.edit([&](C& r) { xo::fill(r, g_char); });
+  (void)src.edit([&](C& r) { xo::fill(r, g_char); });
   if (!src.ok()) throw std::runtime_error("xbuffer layout fill failed");
   const auto wire = src.save_verified();
   put_bytes(name, wire.data(), wire.size());

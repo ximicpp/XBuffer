@@ -23268,6 +23268,8 @@ namespace xbuffer {
         // of f is skipped. f may not return a pointer, reference, string_view or
         // span.
         template<typename T, typename F>
+        [[nodiscard("edit() returns false when a change in it failed, or when an earlier failure kept it from "
+                    "running: see error_message() and clear_error()")]]
         XBUFFER_DETAIL_INLINE bool edit(F&& f, size_type expected_growth = 0) {
             using R = std::invoke_result_t<F&, T&>;
             static_assert(std::is_void_v<R>,
@@ -23357,6 +23359,7 @@ namespace xbuffer {
         // f may run more than once and must only write into the buffer. The
         // larger reservation stays, so a reused buffer pays once.
         template<typename T, typename F>
+        [[nodiscard("build() returns false when the message was not built: see error_message()")]]
         XBUFFER_DETAIL_INLINE bool build(F&& f, size_type expected_growth = 0) {
             using R = std::invoke_result_t<F&, T&>;
             static_assert(std::is_void_v<R>,
@@ -25072,6 +25075,8 @@ namespace xbuffer {
         const T& plain_root() const { return const_cast<XBuffer*>(this)->plain_root(); }  // it writes nothing
         /// Pin scopes: f gets a plain reference to the root that cannot dangle.
         template <typename F>
+        [[nodiscard("edit() returns false when a change in it failed, or when an earlier failure kept it from "
+                    "running: see error_message() and clear_error()")]]
         bool edit(F&& f, size_type expected_growth = 0) { return XUntypedBuffer::edit<T>(std::forward<F>(f), expected_growth); }
         template <typename F>
         decltype(auto) read(F&& f) { return this->template read_as<T, true>(std::forward<F>(f)); }

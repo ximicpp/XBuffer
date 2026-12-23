@@ -48,10 +48,10 @@ u.id() = 1;
 u.hp() = 100;
 u.name() = "Archer Captain";                    // own block; <= 10 bytes would sit in the head
 
-world.edit([](WorldView& v) {                   // hot loops: plain references at plain speed
+bool ok = world.edit([](WorldView& v) {         // hot loops: plain references at plain speed
     v.tick += 1;
     for (Unit& unit : v.units) unit.y += 1;
-});
+});                                             // false: world.error_message() says what failed
 
 std::string wire;                               // reused for every send
 world.save_verified_into(wire);                 // one copy, no per-field encoding

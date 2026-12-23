@@ -57,13 +57,19 @@ struct Server {
 
     void tick(std::uint64_t t) {
         // A pin scope gives plain references at plain speed for the loop.
-        world.edit([&](WorldView& v) {
+        if (!world.edit([&](WorldView& v) {
             v.tick = t;
             for (Unit& u : v.units) {
                 u.y += 1;
                 if (u.id == t) u.hp -= 25;
             }
-        });
+        })) {
+            // The change that failed is left out. Cleared, the world goes on
+            // without it; not cleared, it would refuse every later edit()
+            // and save.
+            std::printf("server: tick %llu: %s\n", static_cast<unsigned long long>(t), world.error_message());
+            world.clear_error();
+        }
     }
 
     // The arena bytes are the message; nothing is encoded per field.

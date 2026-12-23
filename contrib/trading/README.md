@@ -37,7 +37,7 @@ struct Book  { XVector<Order> pool; XIdIndex index; };
 XBUFFER_RECORD(Order, id, price, qty, flags)
 XBUFFER_RECORD(Book, pool, index)
 
-buf.edit([&](Book& b) {
+const bool ok = buf.edit([&](Book& b) {
     // The id stored at a position; any position must be safe (see below).
     auto key_of = [&](std::uint32_t pos) { return pos < b.pool.size() ? b.pool[pos].id : XIdIndex::no_id; };
     b.index.reserve(300'000, key_of);                // before the open: no growth during the day
@@ -56,7 +56,7 @@ Erase's own `key_of` still reads every book, since the entries it moves back can
 struct Shelf { XVector<Order> pool; /* the book's levels */ };
 struct Market { XVector<Shelf> books; XIdIndex index; };
 
-buf.edit([&](Market& m) {
+const bool ok = buf.edit([&](Market& m) {
     auto key_of = [&](std::uint32_t r) {                 // any book (erase moves entries of all)
         return m.books[r >> 24].pool[r & 0xffffff].id;   // checks of r left out: see below
     };

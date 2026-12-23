@@ -131,7 +131,10 @@ When a client has just joined or reconnected, the server sends the whole state.
 
 ```cpp
 // Server: modify in place, write into a reused string.
-world.edit([&](WorldView& v) { v.tick = t; for (Unit& u : v.units) u.y += 1; });
+if (!world.edit([&](WorldView& v) { v.tick = t; for (Unit& u : v.units) u.y += 1; })) {
+    log(world.error_message());         // what failed; the world goes on without that change
+    world.clear_error();
+}
 world.save_verified_into(wire);
 
 // Client: one receiver per link, one long-lived buffer reloaded again and again.
@@ -145,6 +148,9 @@ held.read([](const WorldView& v) { draw(v); });       // read plain members in p
   `root()` proxy (scattered fields), which stays valid when the buffer moves. Growth is automatic in
   both, up to `maximum_capacity`: nothing has to be sized or estimated in advance
   ([user guide section 3](USER_GUIDE.md#3-building-and-modifying)).
+- Check every `edit()`: the compiler warns when its result is ignored. False means that a change in it
+  failed, or that an earlier failure kept it from running, and until `clear_error()` the buffer runs no
+  `edit()` and refuses to send ([user guide section 6](USER_GUIDE.md#6-error-handling)).
 - The example's server is built with `XBUFFER_SCRUB=1`, which its marked `WorldView` asks for
   (section 3): units that died or left the view are not in the bytes. Server-internal fields do not belong
   in `WorldView` at all: everything alive in a buffer is sent.
@@ -224,18 +230,19 @@ in place.
 XReceiver<XLink::server_peer> rx{player_cap()};       // trusted tier
 if (XStatus s = rx.reload(player, wire); !s) refuse();
 player.root().gold() += 250;                           // scattered fields: the proxy
-player.edit([](PlayerState& p) {                       // a batch of allocating changes: one pinned scope
+const bool ok = player.edit([](PlayerState& p) {       // a batch of allocating changes: one pinned scope
     for (std::uint32_t item = 20; item < 40; ++item) p.items.push_back(item);
     p.quests[100u] = 4;
 });                                                    // it grows as needed, up to maximum_capacity
+if (!ok) refuse();                                     // player.error_message()
 player.save_verified_into(out);
 ```
 
 - `server_peer` is only for servers you control, never for client data.
 - Give every buffer an explicit `maximum_capacity`. A limit costs no memory: the storage follows the
   content.
-- After allocating bulk changes in `edit()`, check `ok()`: reaching `maximum_capacity` stops the
-  changes midway. Take plain references inside `edit()`, not before it: its end may move the content.
+- Check the result of `edit()`: reaching `maximum_capacity` stops the changes midway. Take plain
+  references inside `edit()`, not before it: its end may move the content.
 - When your transport can write to an address you give it, `rx.prepare(player, size)` gives the held
   buffer's own bytes to receive into and `rx.commit(player, size)` runs the checks of `reload` on them:
   one copy and the packet buffer less (`inplace_receive.cpp`,

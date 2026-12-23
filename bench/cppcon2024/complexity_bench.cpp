@@ -1398,7 +1398,7 @@ static void run_flat_workload(const char* tag, size_t k, std::mt19937_64& rng) {
   tasks.push_back([&] {
     using C = xo::Character;
     auto src = XBuffer<C>::create(64 * 1024, cap);
-    src.edit([&](C& r) { xo::fill(r, src_std); });
+    (void)src.edit([&](C& r) { xo::fill(r, src_std); });
     std::string w0 = src.save_verified();
     XReceiver<XLink::server_peer> rx(cap);
     auto held = XBuffer<C>::load(w0, cap);
@@ -1603,7 +1603,7 @@ static void run_rich_workload(const char* tag, const RichProfile& prof, std::mt1
     using C = xo_rich::RichCharacter;
     auto mk = [&](const rich_std::RichCharacter& ch, bool do_reserve, bool do_compact) {
       auto b = XBuffer<C>::create(128 * 1024, cap);
-      b.edit([&](C& r) { fill_xo_rich(r, ch, do_reserve); });
+      (void)b.edit([&](C& r) { fill_xo_rich(r, ch, do_reserve); });
       if (!b.ok()) throw std::runtime_error("xo rich fill");
       if (do_compact) {
         std::string cw = b.save_compact();
@@ -1657,7 +1657,7 @@ static void run_rich_workload(const char* tag, const RichProfile& prof, std::mt1
         auto rw_buf = mk(src_std, do_reserve, false);
         put(tag, "rw_rich", label, time_op([&](size_t i) {
           uint64_t h = 0;
-          rw_buf.edit([&](C& r) { h = mutate_rich_rw_tick(r, i, orig_title.c_str(), orig_desc.c_str()); });
+          (void)rw_buf.edit([&](C& r) { h = mutate_rich_rw_tick(r, i, orig_title.c_str(), orig_desc.c_str()); });
           if (!rw_buf.ok()) throw std::runtime_error("xo rw_rich");
           return h;
         }));
@@ -1684,7 +1684,7 @@ static void run_rich_workload(const char* tag, const RichProfile& prof, std::mt1
         auto held_hop = XBuffer<C>(XUntypedBuffer(64 * 1024, cap.with_growth(XGrowPolicy::Automatic)));
         std::string w_out;
         if (!rx.reload(held_hop, vwires[0])) throw std::runtime_error("xo hop check");
-        held_hop.edit([&](C& r) { mutate_rich_hop(r, 0, erase_keys[0]); });
+        (void)held_hop.edit([&](C& r) { mutate_rich_hop(r, 0, erase_keys[0]); });
         if (!held_hop.ok()) throw std::runtime_error("xo hop edit");
         held_hop.save_verified_into(w_out);
         auto check_buf = XBuffer<C>::load(w_out, cap);
@@ -1693,7 +1693,7 @@ static void run_rich_workload(const char* tag, const RichProfile& prof, std::mt1
         put(tag, "hop_trusted", label, time_op([&](size_t i) {
           const size_t k = i & (kVaried - 1);
           if (!rx.reload(held_hop, vwires[k])) throw std::runtime_error("xo ht");
-          held_hop.edit([&](C& r) { mutate_rich_hop(r, i, erase_keys[k]); });
+          (void)held_hop.edit([&](C& r) { mutate_rich_hop(r, i, erase_keys[k]); });
           if (!held_hop.ok()) throw std::runtime_error("xo hte");
           held_hop.save_verified_into(w_out);
           clobber(w_out.data());
@@ -1703,7 +1703,7 @@ static void run_rich_workload(const char* tag, const RichProfile& prof, std::mt1
           const size_t k = i & (kVaried - 1);
           held_hop.raw().reload_verified<C>(vwires[k]);
           if (!held_hop.ok()) throw std::runtime_error("xo hc");
-          held_hop.edit([&](C& r) { mutate_rich_hop(r, i, erase_keys[k]); });
+          (void)held_hop.edit([&](C& r) { mutate_rich_hop(r, i, erase_keys[k]); });
           if (!held_hop.ok()) throw std::runtime_error("xo hce");
           held_hop.save_verified_into(w_out);
           clobber(w_out.data());

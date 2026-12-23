@@ -159,10 +159,10 @@ bool hand_over(const std::string& wire) {
     for (int step = 0; step < 6; ++step) {
         // Each step runs on a thread of its own, after the previous one ended.
         on_other_thread([&] {
-            w.edit([&](Player& p) {
-                p.level = step;
-                p.items[static_cast<std::uint32_t>(step)] += 1;
-            });
+            if (!w.edit([&](Player& p) {
+                    p.level = step;
+                    p.items[static_cast<std::uint32_t>(step)] += 1;
+                })) ok = false;
             const long sum = w.read([](const Player& p) {
                 long s = 0;
                 for (auto v : p.items) s += v;

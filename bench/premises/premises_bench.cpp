@@ -120,7 +120,7 @@ static const auto kCap = XUntypedBuffer::maximum_capacity(size_t(1) << 27);
 static const auto kCapAuto = kCap.with_growth(XGrowPolicy::Automatic);
 static XBuffer<C> make_xo(const Character& c) {
   auto b = XBuffer<C>::create(16 * 1024, kCapAuto);
-  b.edit([&](C& r) { xo::fill(r, c); });
+  (void)b.edit([&](C& r) { xo::fill(r, c); });
   if (!b.ok()) throw std::runtime_error("xbuffer fill failed: " + std::to_string(int(b.error())));
   return b;
 }
@@ -134,17 +134,17 @@ static void dirty_grow(XBuffer<C>& b, double g) {
   if (g <= 0) return;
   auto extra = [&](size_t n) { return std::max<size_t>(1, size_t(std::ceil(double(n) * g))); };
   std::mt19937_64 rng(777);
-  b.edit([&](C& r) {
+  (void)b.edit([&](C& r) {
     const auto n0 = r.path.size(); const auto add = extra(n0);
     for (size_t i = 0; i < add; ++i) r.path.push_back(xo::Position{1.f, 2.f, 3.f});
     r.path.resize(n0);
   });
-  b.edit([&](C& r) {
+  (void)b.edit([&](C& r) {
     const auto n0 = r.attributes.size(); const auto add = extra(n0);
     for (size_t i = 0; i < add; ++i) r.attributes.push_back(4.f);
     r.attributes.resize(n0);
   });
-  b.edit([&](C& r) {
+  (void)b.edit([&](C& r) {
     const auto n0 = r.equips.size(); const auto add = extra(n0);
     for (size_t i = 0; i < add; ++i) {
       auto& e = r.equips.emplace_back(); e.id = 1; e.level = 2;
@@ -152,18 +152,18 @@ static void dirty_grow(XBuffer<C>& b, double g) {
     }
     while (r.equips.size() > n0) r.equips.pop_back();
   });
-  b.edit([&](C& r) {
+  (void)b.edit([&](C& r) {
     const auto n0 = r.skills.size(); const auto add = extra(n0);
     for (size_t i = 0; i < add; ++i) r.skills.push_back(xo::Skill{1, 2});
     r.skills.resize(n0);
   });
-  b.edit([&](C& r) {
+  (void)b.edit([&](C& r) {
     const auto add = extra(r.items.size());
     std::vector<uint64_t> keys;
     while (keys.size() < add) { uint64_t key = rng(); if (r.items.find(key) == r.items.end()) { keys.push_back(key); r.items[key] = xo::Item{1, 2, 3, 4}; } }
     for (uint64_t key : keys) r.items.erase(key);
   });
-  b.edit([&](C& r) {
+  (void)b.edit([&](C& r) {
     const std::string old(cc24::sv(r.name));
     r.name = std::string(64, 'n').c_str();
     r.name = old.c_str();
@@ -173,7 +173,7 @@ static void dirty_grow(XBuffer<C>& b, double g) {
 
 static void dirty_rw(XBuffer<C>& b, size_t n) {
   for (size_t i = 0; i < n; ++i)
-    b.edit([&](C& r) {
+    (void)b.edit([&](C& r) {
       cc24::rw_once<C, xo::Item>(r, op_at(i % g_keys.size()), [](auto& m, uint64_t key, const xo::Item& it) { m[key] = it; },
                                  [](auto& m, uint64_t key) { m.erase(key); });
     });
@@ -191,7 +191,7 @@ static void dirty_churn(XBuffer<C>& b, double k, size_t steps) {
   auto rnd = [&](size_t n) { return size_t(rng() % std::max<size_t>(1, n)); };
   for (size_t s = 0; s < steps; ++s) {
     const unsigned op = unsigned(rng() % 8);
-    b.edit([&](C& r) {
+    (void)b.edit([&](C& r) {
       r.level += 1;
       switch (op) {
         case 0: case 1: {  // insert or erase an item

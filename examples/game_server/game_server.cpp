@@ -83,6 +83,15 @@ void log(const char* fmt, ...) {
     std::fflush(stdout);
 }
 
+// For an edit() that returned false: the change that failed is left out (with
+// exceptions the rest of the function too). Cleared, the entity goes on without
+// it; not cleared, it would refuse every later edit() and save.
+template <class T>
+void edit_failed(XBuffer<T>& entity, const char* what) {
+    log("%s failed: %s\n", what, entity.error_message());
+    entity.clear_error();
+}
+
 unsigned long long ull(std::uint64_t v) { return static_cast<unsigned long long>(v); }
 
 std::string key(const char* kind, std::uint64_t id) { return std::string(kind) + ":" + std::to_string(id); }
@@ -237,7 +246,7 @@ public:
             p.food() = 500;
             p.name() = std::string(name);
         }
-        e.player.edit([](game::Player& p) {
+        if (!e.player.edit([](game::Player& p) {
             for (std::uint32_t hero = 1; hero <= 3; ++hero) {
                 game::Hero& h = p.heroes.emplace_back();
                 h.id = hero;
@@ -245,7 +254,7 @@ public:
                 h.star = 1;
             }
             p.items.emplace(100u, std::int64_t{5});  // starter items
-        });
+        })) edit_failed(e.player, "starter items");
         {
             auto c = e.city.root();
             c.city_id() = city_id;
@@ -254,10 +263,10 @@ public:
             c.y() = y;
             c.level() = 1;
         }
-        e.city.edit([](game::City& c) {
+        if (!e.city.edit([](game::City& c) {
             c.buildings.emplace(std::uint32_t(Building::town_hall), 1);
             c.buildings.emplace(std::uint32_t(Building::farm), 1);
-        });
+        })) edit_failed(e.city, "starter buildings");
         save(e);
         log("shard %d: created player %llu \"%s\" with city %llu\n", id_, ull(player_id), name, ull(city_id));
     }
@@ -271,7 +280,7 @@ public:
             r.name() = std::string(name);
             r.notice() = std::string("Welcome!");
         }
-        a.edit([&](game::Alliance& al) { al.members.push_back(leader_id); });
+        if (!a.edit([&](game::Alliance& al) { al.members.push_back(leader_id); })) edit_failed(a, "first member");
         a.save_verified_into(out_);
         cluster_.storage.put(key("alliance", alliance_id), out_);
         alliances_.insert_or_assign(alliance_id, std::move(a));
@@ -473,11 +482,14 @@ private:
         const std::int64_t cost = std::int64_t(level + 1) * per_level;
         const std::int64_t gold = e.player.read([](const game::Player& p) { return p.gold; });
         if (gold < cost) return refuse(e, "not enough gold");
-        e.player.root().gold() -= cost;
-        e.city.edit([&](game::City& c) {
+        if (!e.city.edit([&](game::City& c) {
             c.buildings[building] = level + 1;
             if (Building(building) == Building::town_hall) c.level = level + 1;
-        });
+        })) {
+            edit_failed(e.city, "upgrade");
+            return refuse(e, "no room");
+        }
+        e.player.root().gold() -= cost;
         e.dirty = true;
         return true;
     }
@@ -486,7 +498,10 @@ private:
         if (name.empty() || name.size() > 16) return refuse(e, "name length");
         for (char ch : name)
             if (ch < 0x20 || ch > 0x7E) return refuse(e, "name characters");
-        e.player.edit([&](game::Player& p) { p.name.assign(name); });
+        if (!e.player.edit([&](game::Player& p) { p.name.assign(name); })) {
+            edit_failed(e.player, "rename");
+            return refuse(e, "no room");
+        }
         e.dirty = true;
         return true;
     }
@@ -676,8 +691,9 @@ void Shard::add_member(std::uint64_t alliance_id, std::uint64_t player_id) {
             return true;
         });
         if (admitted) {
-            alliance.edit([&](game::Alliance& a) { a.members.push_back(player_id); });
-            dirty_alliances_.insert(alliance_id);
+            admitted = alliance.edit([&](game::Alliance& a) { a.members.push_back(player_id); });
+            if (admitted) dirty_alliances_.insert(alliance_id);
+            else edit_failed(alliance, "new member");
         }
     }
     log("shard %d: alliance %llu %s player %llu\n", id_, ull(alliance_id), admitted ? "admits" : "refuses",
@@ -799,7 +815,7 @@ private:
 std::string build_config() {
     auto t = XBuffer<game::ConfigTable>::create(512, maximum_capacity(kConfigLimit));
     t.root().version() = 7;
-    t.edit([](game::ConfigTable& c) {
+    if (!t.edit([](game::ConfigTable& c) {
         auto add = [&](Building b, std::int32_t max_level, std::int64_t gold) {
             game::BuildingConfig& e = c.buildings.emplace_back();
             e.building = std::uint32_t(b);
@@ -809,7 +825,7 @@ std::string build_config() {
         add(Building::town_hall, 25, 200);
         add(Building::farm, 20, 100);
         add(Building::barracks, 20, 150);
-    });
+    })) edit_failed(t, "configuration table");
     return t.save_compact();
 }
 
@@ -826,7 +842,7 @@ void write_v1_save(KvStore& kv, std::uint64_t player_id, std::uint64_t city_id) 
         r.food() = 800;
         r.name() = std::string("Carol");
     }
-    p.edit([](game_v1::Player& v) { v.heroes.emplace_back().id = 1; });
+    if (!p.edit([](game_v1::Player& v) { v.heroes.emplace_back().id = 1; })) edit_failed(p, "old save");
     kv.put(key("player", player_id), p.save_verified());
 
     auto c = XBuffer<game::City>::create(512, maximum_capacity(kCityLimit));
@@ -838,10 +854,10 @@ void write_v1_save(KvStore& kv, std::uint64_t player_id, std::uint64_t city_id) 
         r.y() = 12;
         r.level() = 3;
     }
-    c.edit([](game::City& v) {
+    if (!c.edit([](game::City& v) {
         v.buildings.emplace(std::uint32_t(Building::town_hall), 3);
         v.buildings.emplace(std::uint32_t(Building::farm), 4);
-    });
+    })) edit_failed(c, "old save");
     kv.put(key("city", city_id), c.save_verified());
 }
 
