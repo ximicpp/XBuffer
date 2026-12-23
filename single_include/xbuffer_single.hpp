@@ -10559,6 +10559,7 @@ namespace xbuffer {
 namespace xbuffer {
     // ---- Container implementation details.
     namespace detail {
+        template <class T, class... Heads> consteval bool heads_described();  // xbuffer_buffer.hpp
 
         // Container concepts (the tests' XCompactor oracle dispatches on them).
         template<typename T>
@@ -11058,14 +11059,23 @@ namespace xbuffer {
         constexpr std::size_t next_capacity(std::size_t capacity) noexcept {
             return capacity ? capacity * 2u : first_capacity<E>();
         }
+        // Whether resize() of a vector of E grows in small steps as push_back
+        // does: not where a growth copies its elements deeply, and not for an
+        // E that contains itself (local use only), which has no push_back.
+        template <class E>
+        consteval bool grows_in_steps() {
+            if constexpr (alignof(E) > 8 || !can_relocate_without_allocation<E>()) return false;
+            else if constexpr (std::is_trivially_copyable_v<E>) return true;
+            else return detail::heads_described<E>();
+        }
         // Whether resize() to `count` past `capacity` is a small step (less
         // than an eighth more). It then takes the block push_back would, so
-        // that many small steps stay linear; a larger one sizes exactly.
-        // (Not where a growth copies its elements deeply. A count above
-        // max_size(), where the product may wrap, is for step_capacity.)
+        // that many small steps stay linear; a larger one sizes exactly. (A
+        // count above max_size(), where the product may wrap, is for
+        // step_capacity.)
         template <class E>
         constexpr bool small_step(std::size_t capacity, std::size_t count) noexcept {
-            if constexpr (alignof(E) > 8 || !can_relocate_without_allocation<E>()) return false;
+            if constexpr (!grows_in_steps<E>()) return false;
             else return count > capacity && std::uint64_t(count) * 8u < std::uint64_t(capacity) * 9u;
         }
         // ... of a container of `capacity` that grows by one element.
@@ -13412,7 +13422,9 @@ namespace xbuffer {
         // Room for a small step (small_step): false, with nothing changed,
         // when `count` is none or there is no such room.
         bool reserve_step(std::size_t count) {
-            return fixed_detail::small_step<T>(capacity_, count) && take_step(count);
+            if constexpr (fixed_detail::grows_in_steps<T>())
+                return fixed_detail::small_step<T>(capacity_, count) && take_step(count);
+            else return false;
         }
         XBUFFER_DETAIL_NOINLINE bool take_step(std::size_t count) {
             const auto cap = step_capacity(count, 0);
@@ -14459,7 +14471,8 @@ namespace xbuffer {
             } else if constexpr (std::is_same_v<Room, Within>) {
                 // (The caller has made the room.)
             } else if constexpr (fixed_detail::can_relocate_without_allocation<T>()) {
-                if constexpr (std::is_same_v<Room, Steps>) {
+                if constexpr (!fixed_detail::grows_in_steps<T>()) {
+                } else if constexpr (std::is_same_v<Room, Steps>) {
                     if (fixed_detail::small_step<T>(capacity_, count) && default_step(count)) return;
                 } else if constexpr (requires { room.source; }) {
                     if (fixed_detail::small_step<T>(capacity_, count) && fill_step(count, room.source, construct)) return;
