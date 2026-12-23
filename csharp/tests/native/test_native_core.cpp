@@ -22,8 +22,11 @@ using namespace edits;
 
 // No host memory while `refuse` is set.
 static bool refuse = false;
+void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
+    return refuse ? nullptr : std::malloc(bytes != 0 ? bytes : 1u);
+}
 void* operator new(std::size_t bytes) {
-    void* const at = refuse ? nullptr : std::malloc(bytes != 0 ? bytes : 1u);
+    void* const at = operator new(bytes, std::nothrow);
     if (!at) throw std::bad_alloc();
     return at;
 }
