@@ -1,4 +1,4 @@
-# XBuffer User Guide (2.3.0, wire format 3.0)
+# XBuffer User Guide (2.3.1, wire format 3.0)
 
 This guide is for users of the library. It explains how to define types, build,
 modify, save and load them, and the constraints you must follow.
@@ -1368,7 +1368,7 @@ if (XStatus s = rx.commit(player, size); !s) log(s.error()); // the result of re
 | One payload (one buffer) | 2 GiB - 8 bytes (offsets are 32-bit) | `XBadAlloc` with `capacity_exceeded` when the buffer is created or an allocation would pass it. Split larger data across several buffers |
 | `maximum_capacity` | Default 64 MiB (`XBUFFER_DEFAULT_MAXIMUM_CAPACITY`) or the initial length if larger; at most the payload limit; `set_maximum_capacity(bytes)` changes it (experimental, section 3.4) | An allocation past it fails with `capacity_exceeded` (plain references throw `XBadAlloc`; proxies return false and record the code). A received wire that declares more is rejected before anything is reserved, except on a trusted link with the `admit` check, which raises the limit ([DEPLOYMENT.md section 5.1](DEPLOYMENT.md#51-where-buffers-live-and-when-they-move)) |
 | Elements in one `XVector`, `XSet` or `XMap` | `max_size()` = (2 GiB - 16 bytes) / `sizeof(T)`, and what fits in `maximum_capacity` | `capacity_exceeded` |
-| Growth by `push_back` / `insert` / `append` | Capacity doubles; when the doubled block does not fit, the container takes a smaller one, so one growing container fills `maximum_capacity`. Several that grow in turn leave freed blocks behind: a proxy write sheds them with a relayout, a write through a plain reference cannot | `capacity_exceeded` |
+| Growth by `push_back` / `insert` / `append`, and by `resize(n)` to less than 1.125 times the capacity | Capacity doubles (a `resize(n)` further than that takes exactly `n`, as `reserve(n)` does); when the doubled block does not fit, the container takes a smaller one, so one growing container fills `maximum_capacity`. Several that grow in turn leave freed blocks behind: a proxy write sheds them with a relayout, a write through a plain reference cannot | `capacity_exceeded` |
 | `XString` length | Less than 2 GiB - 8 bytes; up to 10 bytes are stored inside the 12-byte header | `capacity_exceeded` |
 | `XString` contents | Any bytes: there is no UTF-8 check and NUL bytes are allowed. Strings compare as unsigned bytes, so UTF-8 text sorts by code point | Not checked |
 | Floating-point keys (`XSet<float>`, `XMap<double, V>`, ...) | NaN is refused: it compares false with every key, so it has no place in the sorted order. -0.0 and +0.0 are the same key, as in `std::set`. Infinities are ordinary keys | Inserting NaN inserts nothing: plain references throw `XException` with `invalid_argument`; proxies return false (batch `insert`: 0) and record `invalid_argument` |
@@ -1572,7 +1572,7 @@ version of the headers a translation unit sees, for code that has to work with m
 | --- | --- |
 | `XBUFFER_VERSION_MAJOR`, `XBUFFER_VERSION_MINOR`, `XBUFFER_VERSION_PATCH` | Integers, usable in `#if` |
 | `XBUFFER_VERSION_PRERELEASE` | String literal: the prerelease (for example `"rc.1"`), `""` for a stable release |
-| `XBUFFER_VERSION_STRING` | String literal: the content of the `XBUFFER_VERSION` file (for example `"2.3.0-rc.1"`) |
+| `XBUFFER_VERSION_STRING` | String literal: the content of the `XBUFFER_VERSION` file (for example `"2.3.1-rc.1"`) |
 | `XBUFFER_VERSION_AT_LEAST(major, minor, patch)` | `1` when the headers are at least that version; compares major, minor and patch only, so a prerelease of X.Y.Z answers like X.Y.Z |
 
 ```cpp
@@ -1604,7 +1604,7 @@ above. They are experimental: they may change or go in any 2.x release (section 
 | Storage tuning | `XBufferPool`, `XStorage`, `SLOT_MAX`, `trim_slot_storage()`, `slot_storage_stats()`, and on `XBuffer<T>`: `reserved_bytes()`, `accessible_bytes()`, `reclaim_tail_pages()`, `prefault()` | below, section 3.4 |
 | Composing sender option | the composing `save_compact_into(out, options, xassign(...)...)` | below |
 | Compact wires into caller storage | `save_compact_into(std::span<char>, options, xassign(...)...)`, `save_compact_at(out, offset, options, xassign(...)...)` and their `try_` forms | below, [BUFFER_REUSE.md](BUFFER_REUSE.md) |
-| Viewport publisher additions | `xsync::XSyncTrackedDirtyTable` (`published_changes`), `xsync::XSyncConn<>`, the slot-aware `release(pub, cold, i, slot)`, a publication's retry and `abandon_publication(pub)`, `XSyncPublisher::interrupted()`, the tables' `grow(n)` | [SHARED_DELTA.md](SHARED_DELTA.md) |
+| Viewport publisher additions | `xsync::XSyncTrackedDirtyTable` (`published_changes`), `xsync::XSyncConn<>`, the slot-aware `release(pub, cold, i, slot)`, a publication's retry and `abandon_publication(pub)`, `XSyncPublisher::interrupted()`, the tables' `grow(n)` (since 2.3.1) | [SHARED_DELTA.md](SHARED_DELTA.md) |
 | Ending delta tracking of a buffer | `stop_delta_tracking()` on `XBuffer<T>` | section 4.3 |
 | Changing the limit (since 2.3.0) | `set_maximum_capacity(bytes)` | section 3.4 |
 | Proxy transactions (since 2.3.0) | `transact(f)` on `XBuffer<T>` (and `transact<T>(f)` on `XUntypedBuffer`), `XErrc::aborted` | section 3.7 |

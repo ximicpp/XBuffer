@@ -371,7 +371,11 @@ void another_kind(Receiver rx, const std::string& wire, const std::string& delta
 void names_the_right_function() {
     auto source = make(7);
     XDeltaBaseline baseline;
-    const std::string wire = source.save_verified();
+    std::string wire = source.save_verified();
+#if XBUFFER_DETAIL_BIG_ENDIAN
+    // A save is in host order; what travels is little-endian, as a delta is.
+    need(bool(xbuffer::portable::to_wire<ArgRoot>(wire)), "a whole message", "to_wire");
+#endif
     const std::string delta = source.save_delta(baseline);
     const std::string shared = std::string("XS\x02\x01", 4) + std::string(40, '\0');
     another_kind<XCheck::admit>(Trusted(maximum_capacity(kMax)), wire, delta, shared);

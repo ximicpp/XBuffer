@@ -68,7 +68,7 @@ Conn::prefetch(&conns[c] + 1);                          // the connection served
   image the table keeps; `XSyncRing<&T::id>` finds entries by the record's
   id for nearby, growing IDs. `XSyncDense` uses a fixed array index. Keyed tables have enters, leaves
   and slots. Fixed tables send changes and enter on key messages.
-- **Table sizes.** When entities are added, call `grow(n)`: new entries follow those there, which
+- **Table sizes.** When entities are added, call `grow(n)` (since 2.3.1): new entries follow those there, which
   keep their holders, images and bodies, so any number of connections may hold them and the call may
   come at any time of a tick, except while a publication is unfinished. `resize(n)` starts the table
   over. Call it only while no connection holds an entity: the holders would be forgotten and get no
@@ -262,7 +262,7 @@ struct ViewTarget {
         auto& units = v().units;
         while (units.size() <= slot) {
             const std::size_t before = units.size();
-            units.emplace_back();                        // doubles the capacity; resize(slot + 1) would copy at each unit
+            units.emplace_back();
             if (units.size() == before) return -1;       // no room (a build without exceptions goes on here)
         }
         held.resize(units.size());
@@ -353,7 +353,8 @@ keeps the stream and version of the last message applied.
 
 - The versions of a connection only go up, by one with each message, key
   messages included. `XSyncMessage` does this (a new connection's first
-  message has version 1); a sender by hand passes `++client.version` to both.
+  message has version 1; before 2.3.1 every key message had version 1); a sender by hand passes
+  `++client.version` to both.
   A delta does not carry the stream id. If each key started again at 1, a
   lost key could be followed by a delta that continues what the client still
   holds, and the client would apply it to the wrong entries without an error.

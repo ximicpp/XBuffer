@@ -23,7 +23,7 @@ There are two builds: the server's C++26 reflection build and the client's C++20
 | | | `schema_describe_*_fail` (omitted, order, duplicate, array, padding, enum, undescribed; the reflection build also has promise) | Missing, misordered or duplicate entries, members missed at arrays or padding, enums without a fixed underlying type, missing field lists, and violations of the plain-record promise fail the build with the expected error |
 | | | `describe_dump_slg` (reflection build only) | The field lists printed by `tools/describe_dump` via reflection equal those committed in `bench/slg` word for word |
 | | | `test_v2_golden` | The wire bytes of a fixed model are fixed (size + FNV-1a), and write-read-write is byte-identical |
-| K2 | Objects are built in the arena and read and written in place (including variable-length changes), with free blocks reused | `test_modify`, `test_vector`, `test_map_set`, `test_main_containers`, `test_string_replace`, `test_assign_range`, `test_stable_erase_if`, `test_resize_growth` | In-place modification semantics of each container |
+| K2 | Objects are built in the arena and read and written in place (including variable-length changes), with free blocks reused | `test_modify`, `test_vector`, `test_map_set`, `test_main_containers`, `test_string_replace`, `test_assign_range`, `test_stable_erase_if`, `test_resize_growth`, `test_resize_steps` | In-place modification semantics of each container |
 | | | `test_free_table_policy`, `test_allocator_model` | The free block reuse policy agrees with an independent oracle |
 | | | `test_mutation_failures`, `test_allocator_failures` | A single modification is atomic when allocation fails |
 | K3 | Independent output: `save_verified` emits a copy owned by the caller, and the buffer can keep changing after sending | `test_stability_contract` (K3 part) | After saving, modifying, growing, clearing and destroying the source buffer, the sent wire is unchanged and still loads the original content |
@@ -143,7 +143,7 @@ stops the build. `test_public_headers_warnings`: the header compiles without war
 The compatibility policy ([RELEASING.md](RELEASING.md) section 1.1) holds K3–K5 and K9–K11 between
 releases: each release reads, with the same meaning, what any other release of its major version
 writes. `test_compat_corpus` (C++20 and reflection builds, little-endian hosts) reads the corpora that
-2.0.0, 2.1.0, 2.1.1, 2.2.0 and 2.3.0 wrote ([tests/compat](../tests/compat/README.md)): whole wires in every send form,
+2.0.0, 2.1.0, 2.1.1, 2.2.0, 2.3.0 and 2.3.1 wrote ([tests/compat](../tests/compat/README.md)): whole wires in every send form,
 image delta streams of every baseline kind and a late joiner's key delta, shared deltas (XS 2.0), and an
 add-only family's wires, delta stream, shared deltas and handshake messages, each through every receive
 tier, with the writer's content digest and image required. Fixed-size messages are in the corpora

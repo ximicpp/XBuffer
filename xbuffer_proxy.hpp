@@ -2277,11 +2277,14 @@ public:
         }
         hook.save(Base::a, v, v->size_, n, n > v->capacity_);
         // Scalar resize can extend in place. Record construction
-        // stages a fresh run. Both grow to the requested count.
+        // stages a fresh run. Both grow to the requested count, a small step
+        // as push_back does.
         std::size_t bytes = 0;
         if (n > v->capacity_) {
             auto& owner = *Base::a.ctl->core;
-            if constexpr (std::is_scalar_v<E>) bytes = fixed_detail::growth_bytes(owner, *v, n);
+            if (fixed_detail::small_step<E>(v->capacity_, n))
+                bytes = fixed_detail::growth_bytes(owner, *v, fixed_detail::next_capacity<E>(v->capacity_));
+            else if constexpr (std::is_scalar_v<E>) bytes = fixed_detail::growth_bytes(owner, *v, n);
             else bytes = fixed_detail::replacement_bytes(owner, *v, n);
         }
         const bool ok = Base::a.run_allocating(bytes, [&](char* base) {
