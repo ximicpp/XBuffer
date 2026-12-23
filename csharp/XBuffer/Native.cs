@@ -5,7 +5,7 @@ namespace XBufferNet {
     // what each function does).
     internal static unsafe class Native {
         const string Library = "xbuffer_core";
-        const CallingConvention Call = CallingConvention.Cdecl;
+        const CallingConvention Call = CallingConvention.Winapi;  // XC_CALL
 
         // XC_INTERFACE of that file, and the release both sides come from.
         const uint Interface = 1, Version = 2 << 16 | 3 << 8 | 1;

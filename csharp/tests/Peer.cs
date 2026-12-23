@@ -5,7 +5,7 @@ using XBufferNet;
 // The C++ library with the same type (native/peer.cpp).
 internal sealed unsafe class Peer : IDisposable {
     const string Library = "xbuffer_peer";
-    const CallingConvention Call = CallingConvention.Cdecl;
+    const CallingConvention Call = CallingConvention.Winapi;  // PEER_CALL
     [DllImport(Library, CallingConvention = Call)] static extern void* peer_new(uint maximum);
     [DllImport(Library, CallingConvention = Call)] static extern void peer_free(void* p);
     [DllImport(Library, CallingConvention = Call)] static extern int peer_op(void* p, int op, int i, int j, int v, byte* text, int length);

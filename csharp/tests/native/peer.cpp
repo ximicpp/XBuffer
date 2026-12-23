@@ -14,8 +14,10 @@
 
 #ifdef _WIN32
 #  define PEER_API extern "C" __declspec(dllexport)
+#  define PEER_CALL __stdcall  // see XC_CALL
 #else
 #  define PEER_API extern "C" __attribute__((visibility("default")))
+#  define PEER_CALL
 #endif
 
 using namespace xbuffer;
@@ -308,12 +310,12 @@ namespace {
     std::int32_t code(const Result& result) { return result ? 0 : std::int32_t(result.error().code); }
 }
 
-PEER_API Peer* peer_new(std::uint32_t maximum) { return new Peer(maximum); }
-PEER_API void peer_free(Peer* p) { delete p; }
+PEER_API Peer* PEER_CALL peer_new(std::uint32_t maximum) { return new Peer(maximum); }
+PEER_API void PEER_CALL peer_free(Peer* p) { delete p; }
 
 // Edits: the XErrc of the operation that found no room.
-PEER_API std::int32_t peer_op(Peer* p, std::int32_t op, std::int32_t i, std::int32_t j, std::int32_t v, const char* text,
-                              std::int32_t length) {
+PEER_API std::int32_t PEER_CALL peer_op(Peer* p, std::int32_t op, std::int32_t i, std::int32_t j, std::int32_t v,
+                                        const char* text, std::int32_t length) {
     if (edit(p->buffer, op, i, j, v, std::string_view(text, std::size_t(length)))) return 0;
     const XErrc failed = p->buffer.error();
     p->buffer.clear_error();
@@ -322,21 +324,21 @@ PEER_API std::int32_t peer_op(Peer* p, std::int32_t op, std::int32_t i, std::int
 
 // `bytes`: the length, or -XErrc.
 // Free blocks sent as they are, left out where they are large, or (2) as the library chooses.
-PEER_API const char* peer_wire(Peer* p, std::int32_t how, std::int32_t* bytes) {
+PEER_API const char* PEER_CALL peer_wire(Peer* p, std::int32_t how, std::int32_t* bytes) {
     const XWireEmission emission = how == 0 ? XWireEmission::dense : how == 1 ? XWireEmission::free_runs : XWireEmission::automatic;
     const auto saved = p->buffer.try_save_verified_into(p->wire, {emission});
     *bytes = saved ? std::int32_t(p->wire.size()) : -code(saved);
     return p->wire.data();
 }
-PEER_API std::uint64_t peer_digest(Peer* p) {
+PEER_API std::uint64_t PEER_CALL peer_digest(Peer* p) {
     Digest d;
     p->buffer.read([&](const Kitchen& k) { d.add(k); });
     return d.h;
 }
-PEER_API std::int32_t peer_load(Peer* p, const char* wire, std::int32_t bytes) {
+PEER_API std::int32_t PEER_CALL peer_load(Peer* p, const char* wire, std::int32_t bytes) {
     return code(p->receiver.reload<XCheck::full>(p->buffer, std::string_view(wire, std::size_t(bytes))));
 }
-PEER_API const char* peer_delta(Peer* p, std::int32_t digest, std::int32_t* bytes) {
+PEER_API const char* PEER_CALL peer_delta(Peer* p, std::int32_t digest, std::int32_t* bytes) {
     XDeltaOptions options;
     options.digest = digest != 0;
     p->delta.clear();
@@ -344,12 +346,12 @@ PEER_API const char* peer_delta(Peer* p, std::int32_t digest, std::int32_t* byte
     *bytes = saved ? std::int32_t(p->delta.size()) : -code(saved);
     return p->delta.data();
 }
-PEER_API std::int32_t peer_apply(Peer* p, const char* delta, std::int32_t bytes) {
+PEER_API std::int32_t PEER_CALL peer_apply(Peer* p, const char* delta, std::int32_t bytes) {
     return code(p->receiver.apply_delta<XCheck::full>(p->buffer, std::string_view(delta, std::size_t(bytes)), p->cursor));
 }
 
 // The name of an XErrc, to compare with XError; null for a number without one.
-PEER_API const char* peer_error_name(std::int32_t number) {
+PEER_API const char* PEER_CALL peer_error_name(std::int32_t number) {
     const char* const name = to_string(static_cast<XErrc>(number));
     return std::strcmp(name, "unknown") == 0 ? nullptr : name;
 }
