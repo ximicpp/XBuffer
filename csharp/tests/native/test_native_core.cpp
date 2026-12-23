@@ -6,14 +6,32 @@
 //     and by apply, admitted and fully checked;
 //   - damaged messages: the same verdict, and the same content where one is
 //     accepted.
+// And the log of moves alone, against a model of where the elements lie.
 #define XBUFFER_SCRUB_PADDING 1   // the C++ side; C# never leaves anything in padding
 #include "../messages.hpp"
 #include "receive.hpp"
+#include "../../native/moves.hpp"
 
+#include <array>
+#include <cstdlib>
 #include <iterator>
+#include <new>
 #include <thread>
 
 using namespace edits;
+
+// No host memory while `refuse` is set.
+static bool refuse = false;
+void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
+    return refuse ? nullptr : std::malloc(bytes != 0 ? bytes : 1u);
+}
+void* operator new(std::size_t bytes) {
+    void* const at = operator new(bytes, std::nothrow);
+    if (!at) throw std::bad_alloc();
+    return at;
+}
+void operator delete(void* at) noexcept { std::free(at); }
+void operator delete(void* at, std::size_t) noexcept { std::free(at); }
 
 namespace tests {
     // Elements with containers inside elements with containers.
@@ -179,6 +197,121 @@ static void run_long_lived() {
     xc_free(c);
 }
 
+// The log of moves alone: two lists of 8-byte elements that change, grow and
+// are laid out anew, through more moves than it keeps and past the wrap of the
+// version. Views of elements that lie side by side find each of them.
+static void run_moves(std::uint32_t seed) {
+    using Moves = csharp::Moves;
+    constexpr std::uint32_t root_end = 100, size = 8;
+    struct List {
+        std::uint32_t at;
+        std::vector<std::uint32_t> ids;
+        std::uint32_t bytes() const { return std::uint32_t(ids.size()) * size; }
+    };
+    struct View {
+        std::uint32_t offset, version;
+        std::uint64_t step;
+        std::vector<std::uint32_t> ids;
+    };
+    Rng rng(seed);
+    XCtl c{};
+    Moves moves;
+    c.version = 0u - 40000u;
+    moves.replaced(c);
+    std::array<List, 2> lists{{{1000, {}}, {101000, {}}}};
+    std::vector<View> views;
+    std::uint32_t last_id = 0;
+    for (List& each : lists)
+        for (int i = 0; i < 1000; ++i) each.ids.push_back(++last_id);
+    std::uint64_t steps = 0, content = 0;       // what the log counts; and before this content
+    int alone = 0, old = 0, together = 0, whole = 0;
+    const auto moved = [&](std::uint32_t from, std::uint32_t bytes, std::int32_t shift) {
+        moves.moved(c, from, bytes, shift);
+        steps += bytes != 0;
+    };
+    for (int i = 0; i < 100000; ++i) {
+        ++step;
+        List& list = lists[rng() % 2];
+        const std::uint32_t count = std::uint32_t(list.ids.size()), op = rng() % 1000;
+        if (op < 480 || count == 0) {
+            const std::uint32_t k = rng() % (count + 1);
+            moved(list.at + k * size, (count - k) * size, size);
+            list.ids.insert(list.ids.begin() + k, ++last_id);
+        } else if (op < 960) {
+            const std::uint32_t k = rng() % count;
+            moved(list.at + k * size, size, Moves::gone);
+            moved(list.at + (k + 1) * size, (count - k - 1) * size, -std::int32_t(size));
+            list.ids.erase(list.ids.begin() + k);
+        } else if (op < 990) {      // a block of its own, or back
+            const std::uint32_t to = &list == &lists[0] ? 1000u + rng() % 2 * 50000 : 101000u + rng() % 2 * 50000;
+            if (to != list.at) moved(list.at, count * size, std::int32_t(to - list.at));
+            list.at = to;
+        } else {                    // a relayout: the lists after each other, in either order
+            std::uint32_t to = 1000 + rng() % 4 * 500;
+            const std::uint32_t first = rng() % 2;
+            moves.begin();
+            for (List* each : {&lists[first], &lists[1 - first]}) {
+                if (each->ids.empty()) continue;
+                moves.collect(each->at, each->bytes(), to);
+                ++steps;
+                each->at = to;
+                to += each->bytes();
+            }
+            moves.relaid(c);
+            ++steps;
+            moved(lists[1].at, lists[1].bytes(), std::int32_t(151000u - lists[1].at));   // both have room again
+            lists[1].at = 151000;
+        }
+        if (i == 20000) {
+            moves.replaced(c);
+            content = steps;
+            for (const View& v : views) CHECK(moves.follow({v.offset, size}, v.version, root_end).offset == XC_FAILED);
+            views.clear();
+        }
+        const List& seen = lists[rng() % 2];
+        if (i % 64 == 0 && !seen.ids.empty()) {
+            const std::uint32_t k = rng() % std::uint32_t(seen.ids.size());
+            const std::uint32_t n = 1 + rng() % (std::min)(std::uint32_t(seen.ids.size()) - k, 1u << rng() % 6);
+            View v{seen.at + k * size, c.version, steps, {seen.ids.begin() + k, seen.ids.begin() + k + n}};
+            if (views.size() < 400) views.push_back(std::move(v));
+            else views[rng() % 400] = std::move(v);
+        }
+        if (i % 1000 != 0) continue;
+        std::map<std::uint32_t, std::uint32_t> now;     // where each element lies
+        for (const List& each : lists)
+            for (std::uint32_t k = 0; k < each.ids.size(); ++k) now[each.ids[k]] = each.at + k * size;
+        for (const View& v : views) {
+            const std::uint32_t bytes = std::uint32_t(v.ids.size()) * size;
+            refuse = rng() % 2 != 0;    // then it walks where it would make a list
+            const Moves::Run run = moves.follow({v.offset, bytes}, v.version, root_end);
+            refuse = false;
+            CHECK(run.offset == moves.follow({v.offset, 1}, v.version, root_end).offset);
+            CHECK(moves.follow({40, size}, v.version, root_end).offset == 40);
+            if (run.offset == XC_FAILED) {
+                CHECK(steps - v.step > 32768);
+                ++old;
+                continue;
+            }
+            const auto first = now.find(v.ids[0]);
+            CHECK(run.offset == (first == now.end() ? XC_REMOVED : first->second));
+            if (first == now.end()) continue;
+            CHECK(run.bytes != 0 && run.bytes % size == 0 && run.bytes <= bytes);
+            std::uint32_t side_by_side = 1;
+            while (side_by_side < v.ids.size()) {
+                const auto next = now.find(v.ids[side_by_side]);
+                if (next == now.end() || next->second != first->second + side_by_side * size) break;
+                ++side_by_side;
+            }
+            CHECK(run.bytes <= side_by_side * size);
+            ++alone;
+            together += side_by_side > 1;
+            whole += side_by_side > 1 && run.bytes == side_by_side * size;
+        }
+    }
+    CHECK(steps - content > 65536 && old != 0 && alone > 1000);
+    CHECK(whole > together / 2);
+}
+
 // Misuse, and what a freed buffer leaves behind.
 static void run_lifetime() {
     CHECK(xc_abi() >> 32 == XC_INTERFACE);
@@ -231,6 +364,8 @@ int main(int argc, char** argv) {
     const std::uint32_t first = argc > 2 ? std::uint32_t(std::atoi(argv[2])) : 1;
     run_lifetime();
     run_long_lived();
+    for (std::uint32_t seed = first; seed < first + 4; ++seed) run_moves(seed);
+    step = 0;
     for (std::uint32_t seed = first; seed < first + 4; ++seed) {
         run<tests::Tree>(seed, seed % 4 == 1 ? large : 2000u + 500u * (seed % 5), steps / 4);
         run<kitchen::Kitchen>(seed, seed % 4 == 1 ? large : 4000u + 1000u * (seed % 5), steps / 4);

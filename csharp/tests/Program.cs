@@ -13,6 +13,7 @@ internal static class Program {
         try {
             Tables();
             Views.Run();
+            Loops.Run();
             Corpora.Run(Path.Combine(AppContext.BaseDirectory, "corpus"));
             Differential.Run(seeds, 4500);
             Differential.RunDamaged(damaged);

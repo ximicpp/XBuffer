@@ -133,6 +133,23 @@ internal static class Bench {
             }
         }, 100);
 
+        for (int i = 0; i < units; ++i) kitchen.Root.heroes.Add().id = (uint)i;
+        for (int i = 0; i < 10; ++i) kitchen.Root.lines.Add();
+        Time("a step of a loop, an insertion elsewhere", milliseconds, () => {
+            var root = kitchen.Root;
+            foreach (Hero hero in root.heroes) {
+                root.lines.Insert(0);
+                root.lines.RemoveAt(10);
+                sink = hero.id;
+            }
+        }, units);
+        var held = kitchen.Root.heroes[0];
+        for (int i = 0; i < 5000; ++i) {
+            kitchen.Root.lines.Insert(0);
+            kitchen.Root.lines.RemoveAt(10);
+        }
+        Time("read through a view 10,000 moves old", milliseconds, () => sink = held.id);
+
         var packedWire = PackedWorld.Write(packed);
         var output = new ArrayBufferWriter<byte>(1 << 17);
         PackedWorld kept = null;
