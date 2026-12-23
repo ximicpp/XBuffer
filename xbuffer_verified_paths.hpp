@@ -1445,6 +1445,9 @@ namespace detail {
     inline XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::save_compact_v(XBufferCore& source, std::string& out,
                                                                                XCompactOptions options,
                                                                                const RootTypeOps& type) {
+#if defined(XBUFFER_DETAIL_SLOT_ASAN)
+        source.release_held();  // (it may split the buffer: before `whole`)
+#endif
         // (A split buffer's used end is no bound of its wire.)
         const XBufferCore::WholeImage whole(source);
         XBUFFER_VTRY(whole.status());

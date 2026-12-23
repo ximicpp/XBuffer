@@ -371,7 +371,9 @@ bool test_pin_scopes() {
 #if XBUFFER_PIN_QUARANTINE
         for (auto& p : root.players) CHECK_SCOPE(p.items.data() != old_block);
 #endif
-#if defined(XBUFFER_STRESS_RELOCATE) && XBUFFER_PIN_QUARANTINE
+#if defined(XBUFFER_DETAIL_SLOT_ASAN)
+        CHECK_SCOPE(__asan_address_is_poisoned(old_block));  // a use is reported
+#elif defined(XBUFFER_STRESS_RELOCATE) && XBUFFER_PIN_QUARANTINE
         CHECK_SCOPE(old_block[0] == std::int32_t(0xDBDBDBDB));  // stress mode: poisoned
 #elif XBUFFER_PIN_QUARANTINE
         CHECK_SCOPE(old_block[0] == 0 && old_block[3] == 3);   // still readable, not reused
@@ -400,11 +402,17 @@ bool test_pin_scopes() {
     const auto large_wire = churn.save_verified<Root>(kImage).size();
 #if XBUFFER_PIN_QUARANTINE
     CHECK(large_wire > small_wire);    // the scope held every block it retired
+    const auto steady_wire = large_wire;
+#elif defined(XBUFFER_DETAIL_SLOT_ASAN)
+    // AddressSanitizer: it held 64 KiB of them, grew, and its end laid the content out.
+    CHECK(large_wire <= small_wire);
+    const auto steady_wire = small_wire;
 #else
     CHECK(large_wire == small_wire);   // blocks are reused inside the scope
+    const auto steady_wire = large_wire;
 #endif
     for (int i = 0; i < 2000; ++i) CHECK(churn_scope(4));
-    CHECK(churn.save_verified<Root>(kImage).size() == large_wire && churn.ok());
+    CHECK(churn.save_verified<Root>(kImage).size() == steady_wire && churn.ok());
     CHECK(churn.root<Root>().players.empty());
     // On entry a Relocating buffer whose reservation, past a slot, is more
     // than half used moves first. A slot goes on past its end instead.

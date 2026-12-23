@@ -23,6 +23,14 @@ of this file and in the pull requests.
   ignored result and names the functions that tell more. Behavior is unchanged. A project built with
   `-Werror` (MSVC: `/WX`) checks the result (USER_GUIDE.md section 6 has the pattern), or writes `(void)`
   before a call after which it checks `ok()`. The examples and the documentation check it now.
+- New: AddressSanitizer builds report a plain reference that was kept too long inside an `edit()`: to an
+  element whose vector or map has grown, into an element that was erased, to the characters of a string
+  that got longer, or into an object that outgrew its storage. AddressSanitizer reported these for
+  `std::vector` and said nothing for a buffer, where the write went into a freed block and the damaged
+  image was sent. A block freed inside a scope now stays unreadable until the scope ends; a scope keeps at
+  most 64 KiB of them, so an object close to its maximum can reach it a little earlier in these builds.
+  There is nothing to switch on, and other builds have the same code as before. USER_GUIDE.md section 3.5.
+  `test_dangling_reports`.
 - Fix: `XBUFFER_REJECT_IMPLICIT_PADDING` did not check `save_delta_into` with a span as its output, nor did
   that call check that T is a wire type. Both do now, as in the other forms.
 

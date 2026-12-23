@@ -250,6 +250,7 @@ set(REFLECTION_TESTS
     test_control_blocks
     test_pin_scope_emit
     test_pin_quarantine
+    test_dangling_reports
     test_retire_discard
     test_free_directory_room
     test_received_mutation
@@ -777,6 +778,7 @@ set(NO_EXCEPTIONS_TESTS
     test_control_blocks
     test_pin_scope_emit
     test_pin_quarantine
+    test_dangling_reports
     test_retire_discard
     test_free_directory_room
     test_reset_after_failed_reload
@@ -862,6 +864,7 @@ set(HARDENED_TESTS
     test_storage_by_content
     test_pin_scope_emit
     test_pin_quarantine
+    test_dangling_reports
     test_runtime_regressions
     test_resize_growth
     test_resize_steps
@@ -943,6 +946,19 @@ foreach(test_name test_pin_scope_emit test_pin_quarantine)
         set_tests_properties(${test_name}_hardened_noexc PROPERTIES LABELS "reflection;hardened;no-exceptions")
     endif()
 endforeach()
+# AddressSanitizer builds: the report itself, for each way to keep a reference
+# too long, at the function that uses it.
+if(CMAKE_CXX_FLAGS MATCHES "fsanitize=address" AND TARGET test_dangling_reports)
+    foreach(pattern RANGE 1 7)
+        if(pattern EQUAL 7 AND XBUFFER_STRESS_SPLIT)
+            continue()  # (its block grows past what a scope holds)
+        endif()
+        add_test(NAME dangling_report_${pattern} COMMAND test_dangling_reports ${pattern})
+        set_tests_properties(dangling_report_${pattern} PROPERTIES
+            LABELS "reflection;sanitizer"
+            PASS_REGULAR_EXPRESSION "use-after-poison[^#]*#0 [^#]*use_kept")
+    endforeach()
+endif()
 # xbuffer_version.hpp against the version CMake read from XBUFFER_VERSION.
 add_xbuffer_test(test_version basic)
 if(TARGET test_version)
