@@ -44,12 +44,13 @@ int main() {
     for (std::int32_t item : {101, 102, 103}) player.items().push_back(item);
 
     // 3. Hot loops: a pin scope hands out plain references at plain speed.
-    buffer.edit([](Player& p) {
+    if (!buffer.edit([](Player& p) {
         p.level += 1;
         for (std::int32_t& item : p.items) item += 1000;
-    });
-    if (!buffer.ok()) {
-        std::cerr << "write failed: " << static_cast<int>(buffer.error()) << "\n";
+    })) {
+        // A change in it, or one before it, failed (out of memory, the
+        // maximum reached). clear_error() lets the program go on without it.
+        std::cerr << "write failed: " << buffer.error_message() << "\n";
         return 1;
     }
 

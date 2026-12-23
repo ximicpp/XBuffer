@@ -392,7 +392,7 @@ void save_delta_and_compact_entries(const std::string& good) {
             if (rx && ds1) {
                 need(bool(rx->raw().try_apply_delta_verified<NoExcRoot>(delta1, cursor)), "apply key delta");
                 need(holds(*rx, 7, 300), "rx holds initial state");
-                buf->edit([](NoExcRoot& r) { r.id = 123; });
+                need(buf->edit([](NoExcRoot& r) { r.id = 123; }), "edit()");
                 std::vector<char> span_buf(4096);
                 auto dn = buf->try_save_delta_into(std::span<char>(span_buf), base);
                 need(bool(dn) && *dn > 0 && *dn <= span_buf.size(), "try_save_delta_into(span) incremental");
@@ -407,12 +407,12 @@ void save_delta_and_compact_entries(const std::string& good) {
 
             // XCompactor::try_compact and compact (must not abort in -fno-exceptions builds).
             // Fragment the buffer first by replacing string/vector repeatedly.
-            buf->edit([](NoExcRoot& r) {
+            need(buf->edit([](NoExcRoot& r) {
                 for (int i = 0; i < 6; ++i) {
                     r.name = std::string(120 + static_cast<std::size_t>(i * 17), 'x');
                     r.values.push_back(static_cast<std::uint32_t>(i));
                 }
-            });
+            }), "edit()");
             auto compacted = XCompactor::try_compact<NoExcRoot>(buf->raw());
             need(bool(compacted), "XCompactor::try_compact ok");
             if (compacted) {

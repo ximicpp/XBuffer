@@ -83,7 +83,10 @@ int main() {
         p.name() = "Alice";
         for (std::uint32_t item : {7u, 8u, 9u}) p.items().push_back(item);
     }
-    a.player.edit([](PlayerState& p) { p.quests.emplace(100u, 3); });
+    if (!a.player.edit([](PlayerState& p) { p.quests.emplace(100u, 3); })) {
+        std::printf("zone A: change failed: %s\n", a.player.error_message());
+        return 1;
+    }
 
     // A -> B.
     ZoneServer b{"zone B"};
@@ -98,8 +101,8 @@ int main() {
         p.quests[100u] = 4;
         p.quests.emplace(101u, 1);
     });
-    if (!ok || !b.player.ok()) {
-        std::printf("zone B: change failed: %s\n", to_string(b.player.error()));
+    if (!ok) {
+        std::printf("zone B: change failed: %s\n", b.player.error_message());
         return 1;
     }
 

@@ -75,7 +75,7 @@ int main() {
         // Server: change a few fields in place, then write the delta. A pin
         // scope gives plain references at plain speed; the buffer does not
         // move while it runs.
-        world.edit([&](View& v) {
+        if (!world.edit([&](View& v) {
             v.tick = std::uint64_t(tick);
             v.units[std::size_t(tick)].hp -= 7 * tick;
             if (tick == 3) {
@@ -84,7 +84,10 @@ int main() {
                 u.hp = 50;
                 u.name = "reinforcement";
             }
-        });
+        })) {
+            std::printf("tick %d: %s\n", tick, world.error_message());
+            world.clear_error();  // the change is left out; the world goes on
+        }
         const XDeltaStats stats = world.save_delta_into(delta, client_base);
         if (stats.empty) continue;  // nothing changed: nothing to send
         if (tick == 4) {

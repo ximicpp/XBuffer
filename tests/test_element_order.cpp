@@ -320,16 +320,16 @@ void throwing_comparison() {
     Random random{std::mt19937(5)};
     Buffer b = Buffer::create();
     eo::Model m;
-    b.edit([&](eo::Root& r) { add_elements(r, m, random, 100); });
+    check(b.edit([&](eo::Root& r) { add_elements(r, m, random, 100); }), "edit()");
     int calls = 0;
     bool thrown = false;
     try {
-        b.edit([&](eo::Root& r) {
+        check(b.edit([&](eo::Root& r) {
             r.nodes.sort([&](const eo::Node& a, const eo::Node& c) {
                 if (++calls == 200) throw 7;
                 return a.name < c.name;
             });
-        });
+        }), "edit()");
     } catch (int) {
         thrown = true;
     }
@@ -341,9 +341,9 @@ void throwing_comparison() {
 // Two objects of different buffers: refused, both unchanged.
 void swap_across_buffers() {
     Buffer a = Buffer::create(), b = Buffer::create();
-    a.edit([](eo::Root& r) { r.lines.emplace_back("a line of the first buffer"); });
-    b.edit([](eo::Root& r) { r.lines.emplace_back("a line of the second buffer"); });
-    check(!a.edit([&](eo::Root& x) { b.edit([&](eo::Root& y) { xo::swap(x.lines[0], y.lines[0]); }); }) || !b.ok(),
+    check(a.edit([](eo::Root& r) { r.lines.emplace_back("a line of the first buffer"); }), "edit()");
+    check(b.edit([](eo::Root& r) { r.lines.emplace_back("a line of the second buffer"); }), "edit()");
+    check(!a.edit([&](eo::Root& x) { (void)b.edit([&](eo::Root& y) { xo::swap(x.lines[0], y.lines[0]); }); }) || !b.ok(),
           "swap across buffers was not refused");
     check((a.ok() ? b.error() : a.error()) == xo::XErrc::invalid_argument, "swap across buffers: wrong code");
     a.clear_error();
@@ -370,7 +370,7 @@ void outside_every_buffer() {
 
     // One inside and one outside: refused.
     Buffer x = Buffer::create();
-    x.edit([](eo::Root& r) { r.lines.emplace_back("a line of the buffer"); });
+    check(x.edit([](eo::Root& r) { r.lines.emplace_back("a line of the buffer"); }), "edit()");
     bool refused = false;
     XBUFFER_TRY {
         refused = !x.edit([&](eo::Root& r) { xo::swap(r.lines[0], v[0]); });
@@ -450,12 +450,12 @@ void nothing_lost() {
 // front element end.
 void loops_end() {
     Buffer b = Buffer::create();
-    b.edit([](eo::Root& r) {
+    check(b.edit([](eo::Root& r) {
         for (int i = 0; i < 8; ++i) {
             r.numbers.push_back(7 - i);
             r.nodes.emplace_back().id = 7 - i;
         }
-    });
+    }), "edit()");
     int steps = 0;
     const auto more = [&] { check(++steps < 1000, "a loop does not end after a failure"); return true; };
     check(!b.edit([&](eo::Root& r) {

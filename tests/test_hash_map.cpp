@@ -170,7 +170,7 @@ ItemModel donor_model(std::uint32_t i) {
 const Item& donor(std::uint32_t i) {
     static Buffer buffer = [] {
         auto b = Buffer::create(4096);
-        b.edit([](Root& r) {
+        CHECK(b.edit([](Root& r) {
             for (std::uint32_t k = 0; k < 16; ++k) {
                 const ItemModel from = donor_model(k);
                 Item& to = r.items[static_cast<std::int32_t>(k)];
@@ -178,7 +178,7 @@ const Item& donor(std::uint32_t i) {
                 to.name = from.name;
                 to.values.assign(from.values.begin(), from.values.end());
             }
-        }, 8192);
+        }, 8192));
         return b;
     }();
     const Item* item = nullptr;
@@ -296,12 +296,12 @@ void model(int steps) {
         for (int i = 0; i < steps; ++i, ++g_step) {
             const Change c(random, span, erases_at(i, steps));
             c.to(m);
-            b.edit([&](Root& r) { c.to(r, [](const auto&) {}); }, std::size_t(1) << 20);
+            CHECK(b.edit([&](Root& r) { c.to(r, [](const auto&) {}); }, std::size_t(1) << 20));
             CHECK(b.ok());
             if (g_step % 1499 == 0 || i + 1 == steps) check_copies(b, m);
             if (g_step % 6007 == 0) CHECK(b.relayout() && same(b, m));
             if (random(4000) == 0) {
-                b.edit([](Root& r) { r.items.clear(); r.names.clear(); });
+                CHECK(b.edit([](Root& r) { r.items.clear(); r.names.clear(); }));
                 m.items.clear();
                 m.names.clear();
             }
@@ -367,7 +367,7 @@ void proxies(int steps, const char* part, Buffer b, xo::XDeltaRecord record) {
                 const Change c(random, span, erases);
                 c.to(m);
                 if (how < 5) c.to(b.root());
-                else b.edit([&](Root& r) { c.to(r, [&](const auto& written) { b.touch(written); }); }, std::size_t(1) << 20);
+                else CHECK(b.edit([&](Root& r) { c.to(r, [&](const auto& written) { b.touch(written); }); }, std::size_t(1) << 20));
             }
             CHECK(b.ok());
             if (random(7) == 0) CHECK(follower.follow(b));
@@ -395,14 +395,14 @@ void scopes(int steps) {
         Follower follower{round % 2 ? xo::XDeltaRecord::copy : xo::XDeltaRecord::touches};
         for (std::uint32_t scope = 0; scope < 6; ++scope, ++g_step) {
             const std::uint32_t changes = 1 + random(scope % 2 ? 400u : 40u), span = spans[1 + random(3)];
-            b.edit([&](Root& r) {
+            CHECK(b.edit([&](Root& r) {
                 for (std::uint32_t i = 0; i < changes; ++i) {
                     const Change c(random, span, 2 + scope);
                     c.to(m);
                     c.to(r, [&](const auto& written) { b.touch(written); });
                 }
                 CHECK(b.ok() && same(r, m));
-            });
+            }));
             CHECK(b.ok() && same(b, m) && follower.follow(b) && same(follower.replica, m));
         }
     }
@@ -431,9 +431,15 @@ void full(int steps) {
                 // Writes that are one operation of the map: all or nothing.
                 if (c.what < 3 || c.what == 8 || c.what == 9 || c.what == 12 || c.what == 14 || c.what == 15) continue;
                 c.to(next);
-                if (by_proxy) c.to(b.root());
-                else b.edit([&](Root& r) { c.to(r, [](const auto&) {}); });
-                if (b.ok()) {
+                bool done;
+                if (by_proxy) {
+                    c.to(b.root());
+                    done = b.ok();
+                } else {
+                    done = b.edit([&](Root& r) { c.to(r, [](const auto&) {}); });
+                    CHECK(done == b.ok());
+                }
+                if (done) {
                     m = std::move(next);
                 } else {
                     ++refused;
@@ -482,22 +488,22 @@ void full(int steps) {
     // A record that fails in a spare slot leaves bytes there.
     auto big = Buffer::create(4096);
     const Item* item = nullptr;
-    big.edit([&](Root& r) {
+    CHECK(big.edit([&](Root& r) {
         r.items[1].id = 0x1122334455;
         r.items[1].name = std::string(5000, 'x');
         item = &r.items.at(1);
-    }, 8192);
+    }, 8192));
     auto b = Buffer::create(2048, xo::maximum_capacity(4096));
-    b.edit([](Root& r) {
+    CHECK(b.edit([](Root& r) {
         r.items.reserve(20);
         for (int i = 0; i < 8; ++i) r.items[i].id = 7;
-    });
+    }));
     for (const bool by_proxy : {false, true}) {
         Follower follower{xo::XDeltaRecord::copy};
         b.root().items()[0].id() = 8;
         CHECK(follower.follow(b));
         if (by_proxy) CHECK(!b.root().items().try_emplace(9, *item));
-        else b.edit([&](Root& r) { (void)r.items.try_emplace(9, *item); });
+        else CHECK(!b.edit([&](Root& r) { (void)r.items.try_emplace(9, *item); }));
         CHECK(!b.ok());
         b.clear_error();
         b.root().items()[0].id() = 9;
@@ -530,15 +536,15 @@ void aliases() {
             auto names = b.root().names();
             switch (how) {
                 case 0:   // a value of the map becomes a key
-                    b.edit([&](Root& r) { (void)r.names.try_emplace(r.names.at(from), r.names.at(last)); }, 1u << 14);
+                    CHECK(b.edit([&](Root& r) { (void)r.names.try_emplace(r.names.at(from), r.names.at(last)); }, 1u << 14));
                     m.names.try_emplace(value, m.names[last]);
                     break;
                 case 1:   // a value assigned from another entry, or from itself
-                    b.edit([&](Root& r) { r.names.insert_or_assign(last, r.names.at(from)); }, 1u << 14);
+                    CHECK(b.edit([&](Root& r) { r.names.insert_or_assign(last, r.names.at(from)); }, 1u << 14));
                     m.names[last] = value;
                     break;
                 case 2:   // an entry erased by its own key
-                    b.edit([&](Root& r) { CHECK(r.names.erase(r.names.find(from)->first) == 1); });
+                    CHECK(b.edit([&](Root& r) { CHECK(r.names.erase(r.names.find(from)->first) == 1); }));
                     m.names.erase(from);
                     break;
                 case 3:   // the same through proxies: the payload may move first
@@ -573,31 +579,30 @@ void whole() {
         for (const std::uint32_t more : {0u, 6u, 90u, 400u}) {
             g_step = static_cast<int>(n * 1000 + more);
             auto from = Buffer::create(1 << 16);
-            from.edit([&](Root& r) {
+            CHECK(from.edit([&](Root& r) {
                 fill(r.plain, 3, more);
                 r.shelves[1].row = 9;
                 fill(r.shelves[1].counts, 3, more);
                 r.shelves[2].row = 7;
-            });
+            }));
             CHECK(from.ok());
             for (std::size_t maximum = 512; maximum < 16384; maximum += maximum / 16 / 16 * 16)
                 for (const bool record : {false, true}) {
                     auto b = Buffer::create(512, xo::maximum_capacity(maximum));
-                    b.edit([&](Root& r) {
-                        if (record) fill(r.shelves[1].counts, 0, n);
-                        else fill(r.plain, 0, n);
-                    });
-                    if (!b.ok()) continue;
+                    if (!b.edit([&](Root& r) {
+                            if (record) fill(r.shelves[1].counts, 0, n);
+                            else fill(r.plain, 0, n);
+                        })) continue;
                     Follower follower{xo::XDeltaRecord::copy};
                     CHECK(follower.follow(b));
                     from.read([&](const Root& s) {
-                        b.edit([&](Root& r) {
+                        const bool done = b.edit([&](Root& r) {
                             if (record) r.shelves.at(1) = s.shelves.at(1);
                             else r.plain = s.plain;
                             // (Of the record this test marks what it wrote itself.)
                             if (record) b.touch(r.shelves.at(1));
                         });
-                        const bool done = b.ok();
+                        CHECK(done == b.ok());
                         if (!done) ++refused;
                         b.clear_error();
                         b.read([&](const Root& r) {
@@ -620,13 +625,13 @@ void whole() {
         Follower follower{xo::XDeltaRecord::touches};
         Counts left, right;
         fill(right, 0, n);
-        b.edit([&](Root& r) {
+        CHECK(b.edit([&](Root& r) {
             fill(r.shelves[1].counts, 0, n);
             fill(r.shelves[2].counts, 100, 30);
-        });
+        }));
         CHECK(b.ok() && follower.follow(b));
         const auto step = [&](auto change) {
-            b.edit([&](Root& r) { change(r.shelves.at(1).counts, r.shelves.at(2).counts); });
+            CHECK(b.edit([&](Root& r) { change(r.shelves.at(1).counts, r.shelves.at(2).counts); }));
             CHECK(b.ok());
             b.read([&](const Root& r) {
                 CHECK(same_map(r.shelves.at(1).counts, left, equal) && same_map(r.shelves.at(2).counts, right, equal));
@@ -660,7 +665,7 @@ void hostile(int steps) {
     for (int round = 0; round < steps / 40; ++round, ++g_step) {
         auto b = Buffer::create(4096, xo::maximum_capacity(std::size_t(1) << 20));
         const std::uint32_t n = random(40);
-        b.edit([&](Root& r) {
+        CHECK(b.edit([&](Root& r) {
             for (std::uint32_t i = 0; i < n; ++i) {
                 r.plain[i] = i;
                 r.names[std::to_string(i)] = "v";
@@ -673,10 +678,10 @@ void hostile(int steps) {
             };
             spoil(r.plain.index_);
             spoil(r.names.index_);
-        }, std::size_t(1) << 16);
+        }, std::size_t(1) << 16));
         CHECK(b.ok());
         auto got = Buffer::load(b.save_verified());
-        got.edit([&](Root& r) {
+        CHECK(got.edit([&](Root& r) {
             for (int i = 0; i < 30; ++i) {
                 const std::uint32_t key = random(60);
                 const std::string name = std::to_string(key);
@@ -689,7 +694,7 @@ void hostile(int steps) {
                     default: r.names.insert_or_assign(name, "a-longer-text-than-fits-inline"); break;
                 }
             }
-        }, std::size_t(1) << 16);
+        }, std::size_t(1) << 16));
         const std::string before = image_of(got);
         for (const bool keep : {false, true}) {
             CHECK(bool(got.transact([&](xo::XRef<Root> r) {
@@ -705,13 +710,13 @@ void hostile(int steps) {
         CHECK(got.ok());
         // The entries are what they are; every one is found after a rebuild,
         // unless a wrong index let a key in twice.
-        got.edit([&](Root& r) {
+        CHECK(got.edit([&](Root& r) {
             std::map<std::uint64_t, int> keys;
             for (const auto& e : r.plain) ++keys[e.first];
             CHECK(r.plain.rebuild() == (keys.size() == r.plain.size()));
             for (const auto& [key, times] : keys) CHECK(r.plain.contains(key));
             CHECK(r.plain.size() > 8 || r.plain.index_.empty());
-        }, std::size_t(1) << 16);
+        }, std::size_t(1) << 16));
         CHECK(got.ok());
     }
     // An index too short for the entries passes the full check. What makes a
@@ -719,25 +724,25 @@ void hostile(int steps) {
     for (const std::uint32_t slots : {0u, 1u, 2u, 16u})
         for (const std::uint32_t n : {0u, 3u, 10u, 31u, 200u}) {
             auto b = Buffer::create(8192);
-            b.edit([&](Root& r) {
+            CHECK(b.edit([&](Root& r) {
                 for (std::uint32_t i = 0; i < 30; ++i) r.plain[i] = i;
                 r.plain.index_.resize(slots);
                 for (std::uint32_t& slot : r.plain.index_) slot = 1;
-            });
+            }));
             xo::XReceiver<xo::XLink::from_client> rx(xo::maximum_capacity(std::size_t(1) << 20));
             auto got = rx.load<Root, xo::XCheck::full>(b.save_compact());
             CHECK(bool(got));
             if (!got) continue;
-            got->edit([&](Root& r) { r.plain.reserve(n); }, std::size_t(1) << 14);
+            CHECK(got->edit([&](Root& r) { r.plain.reserve(n); }, std::size_t(1) << 14));
             const bool renewed = n > (slots < 2 ? 8 : slots - slots / 4);
             got->read([&](const Root& r) { CHECK(!(renewed || slots < 2) || whole_index(r.plain)); });
-            if (!renewed) got->edit([](Root& r) { CHECK(r.plain.rebuild()); }, std::size_t(1) << 14);
+            if (!renewed) CHECK(got->edit([](Root& r) { CHECK(r.plain.rebuild()); }, std::size_t(1) << 14));
             CHECK(got->ok());
             got->read([&](const Root& r) { CHECK(whole_index(r.plain) && r.plain.index_.size() >= 64); });
         }
     for (const std::uint32_t n : {4u, 30u}) {
         auto b = Buffer::create(4096);
-        b.edit([&](Root& r) {
+        CHECK(b.edit([&](Root& r) {
             for (std::uint32_t i = 0; i < n; ++i) r.plain[i] = i;
             CHECK(r.plain.rebuild());
             r.plain.entries_[2].first = 1;
@@ -745,7 +750,7 @@ void hostile(int steps) {
             // The index is whole all the same; the key gives its first entry.
             CHECK(r.plain.find(1) == r.plain.begin() + 1 && !r.plain.contains(2));
             for (std::uint32_t i = 3; i < n; ++i) CHECK(r.plain.at(i) == i);
-        });
+        }));
         CHECK(b.ok());
     }
 }
@@ -754,7 +759,7 @@ void api() {
     g_part = "api";
     g_step = 0;
     auto b = Buffer::create(4096, xo::maximum_capacity(std::size_t(1) << 22));
-    b.edit([](Root& r) {
+    CHECK(b.edit([](Root& r) {
         auto& map = r.plain;
         CHECK(map.empty() && map.find(1) == map.end() && map.count(1) == 0 && map.erase(1) == 0);
         const auto [at, inserted] = map.try_emplace(1, 10u);
@@ -776,9 +781,9 @@ void api() {
         map.clear();
         CHECK(map.empty() && !map.contains(4));
         CHECK(static_cast<const Root&>(r).items.find(4) == r.items.end());
-    }, std::size_t(1) << 17);
+    }, std::size_t(1) << 17));
     CHECK(b.ok());
-    b.edit([](Root& r) { r.plain.at(77) = 1; });
+    CHECK(!b.edit([](Root& r) { r.plain.at(77) = 1; }));
     CHECK(b.error() == xo::XErrc::out_of_range);
     b.clear_error();
 
@@ -794,7 +799,7 @@ void api() {
     CHECK(Text::hash(std::string_view("a\0", 2)) == 0x23af0b2f2685b908ull);
     CHECK(Text::hash("12345678") == 0xa70b49e53c262b68ull && Text::hash("123456789") == 0xdeaef2a648e237f0ull);
     // A key's own slot is the hash's top bits.
-    b.edit([](Root& r) {
+    CHECK(b.edit([](Root& r) {
         r.names.clear();
         for (int i = 0; i < 9; ++i) r.names[std::to_string(i)] = "x";
         CHECK(r.names.index_.size() == 16);
@@ -803,7 +808,7 @@ void api() {
             while (r.names.index_[slot] != 0 && r.names.index_[slot] != i + 1u) slot = (slot + 1u) & 15u;
             CHECK(r.names.index_[slot] == i + 1u);
         }
-    }, std::size_t(1) << 14);
+    }, std::size_t(1) << 14));
     CHECK(b.ok());
 
     // The hash function is part of the type: a record of the same layout is
@@ -833,12 +838,12 @@ void nested() {
         fill(d.spare.emplace_back(), 9);
     };
     auto from = Depots::create(4096);
-    from.edit(build, std::size_t(1) << 20);
+    CHECK(from.edit(build, std::size_t(1) << 20));
     const hm::Crate* other = nullptr;
     from.read([&](const hm::Depot& d) { other = &d.spare[0]; });
     const auto undone = [&](const char* what, auto change) {
         auto b = Depots::create(4096, xo::maximum_capacity(std::size_t(1) << 24));
-        b.edit(build, std::size_t(1) << 20);
+        CHECK(b.edit(build, std::size_t(1) << 20));
         const std::string before = b.save_verified();
         CHECK(!b.transact([&](xo::XRef<hm::Depot> d) {
             change(d);

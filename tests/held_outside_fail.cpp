@@ -18,6 +18,6 @@ XBUFFER_REGISTER_SCHEMA_NAME(HeldRoot, "test.HeldRoot")
 int main() {
     auto buffer = xbuffer::XBuffer<HeldRoot>::create();
     std::uint32_t sum = 0;
-    buffer.edit([&](HeldRoot& root) { Held copy = root.items[0]; sum += copy.id; });
+    (void)buffer.edit([&](HeldRoot& root) { Held copy = root.items[0]; sum += copy.id; });
     return static_cast<int>(sum);
 }

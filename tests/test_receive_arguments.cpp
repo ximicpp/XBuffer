@@ -66,7 +66,7 @@ void need(bool ok, const std::string& what, std::string_view detail = "") {
 
 XBuffer<ArgRoot> make(std::int32_t n, int items = 3) {
     auto b = XBuffer<ArgRoot>::create(4096, maximum_capacity(std::size_t(1) << 24));
-    b.edit([&](ArgRoot& r) {
+    need(b.edit([&](ArgRoot& r) {
         r.n = n;
         r.title = "a title longer than ten bytes";
         for (int i = 0; i < items; ++i) {
@@ -74,7 +74,7 @@ XBuffer<ArgRoot> make(std::int32_t n, int items = 3) {
             item.id = i;
             item.name = "an item with a longer name";
         }
-    });
+    }), "edit()");
     return b;
 }
 bool holds(const XBuffer<ArgRoot>& b, std::int32_t n) {
@@ -175,7 +175,7 @@ void arguments() {
     XDeltaBaseline baseline;
     const std::string key = source.save_delta(baseline);
     const std::string wire = source.save_verified(XSaveOptions{XWireEmission::dense});  // a view needs a dense wire
-    source.edit([](ArgRoot& r) { r.n = 8; });
+    need(source.edit([](ArgRoot& r) { r.n = 8; }), "edit()");
     const std::string delta = source.save_delta(baseline);
 
     accepts("std::string", wire, delta, key);
@@ -216,7 +216,7 @@ void arguments() {
 
     // A wire kept inside another message.
     XBuffer<ArgRoot> outer = make(1);
-    outer.edit([&](ArgRoot& r) { r.packed.assign(octets.begin(), octets.end()); });
+    need(outer.edit([&](ArgRoot& r) { r.packed.assign(octets.begin(), octets.end()); }), "edit()");
     outer.read([&](const ArgRoot& r) { need(rx.reload(dst, r.packed) && holds(dst, 7), "reload of an XVector<uint8_t>"); });
 
     // The borrowed wire of another buffer.
@@ -286,7 +286,7 @@ void failure_names() {
     XDeltaBaseline baseline;
     const std::string key = source.save_delta(baseline);
     const std::string wire = source.save_verified();
-    source.edit([](ArgRoot& r) { r.n = 8; });
+    need(source.edit([](ArgRoot& r) { r.n = 8; }), "edit()");
     const std::string next = source.save_delta(baseline);
     names<XCheck::admit>(Trusted(maximum_capacity(kMax)), wire, key, next);
     names<XCheck::full>(Trusted(maximum_capacity(kMax)), wire, key, next);

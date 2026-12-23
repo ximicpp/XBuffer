@@ -65,7 +65,7 @@ void demo_basic_usage() {
     // Write the game data in a pin scope: plain references at plain speed.
     // The buffer grows as the batch needs, and the references stay valid.
     print_subsection("Creating Game Data");
-    buffer.edit([](GameData& game) {
+    if (!buffer.edit([](GameData& game) {
         game.player_name = "Hero";
         game.player_id = 12345;
         game.level = 42;
@@ -92,8 +92,7 @@ void demo_basic_usage() {
         game.quest_progress["Main Quest"] = 75;
         game.quest_progress["Side Quest A"] = 100;
         game.quest_progress["Side Quest B"] = 50;
-    });
-    if (!buffer.ok()) throw XBadAlloc();
+    })) throw XBadAlloc();
     
     buffer.read([](const GameData& game) {
         print_check("Player created: " + std::string(game.player_name.c_str()));
@@ -202,12 +201,12 @@ void demo_serialization() {
     
     print_subsection("Creating Source Data");
     auto src_buf = XBuffer<GameData>::create(2048);
-    src_buf.edit([](GameData& src_game) {
+    if (!src_buf.edit([](GameData& src_game) {
         src_game.player_name = "SavedHero";
         src_game.player_id = 99999;
         src_game.level = 99;
         src_game.health = 100.0f;
-    });
+    })) throw XBadAlloc();
     
     print_check("Created game state");
     src_buf.read([](const GameData& src_game) {
@@ -297,7 +296,7 @@ void demo_compaction() {
     print_subsection("Creating Fragmented Buffer");
     auto xbuf = XBuffer<GameData>::create();
     
-    xbuf.edit([](GameData& game) {
+    if (!xbuf.edit([](GameData& game) {
         game.player_name = "FragmentedHero";
         game.player_id = 77777;
         game.level = 50;
@@ -318,17 +317,16 @@ void demo_compaction() {
         for (int i = 0; i < 50; i++) {
             game.achievements.insert(i);
         }
-    });
-    if (!xbuf.ok()) throw XBadAlloc();
+    })) throw XBadAlloc();
     print_info("Logical Size", std::to_string(xbuf.get_size()) + " bytes");
     
     print_subsection("Creating Fragmentation");
     // Remove some items to create holes
-    xbuf.edit([](GameData& game) {
+    if (!xbuf.edit([](GameData& game) {
         game.items.pop_back();
         game.items.pop_back();
         game.items.pop_back();
-    });
+    })) throw XBadAlloc();
     print_check("Buffer now holds freed blocks");
     
     print_subsection("A Compact Wire: save_compact()");
@@ -407,7 +405,7 @@ void demo_performance() {
 #endif
     
     // Insert 1000 items — reflection auto-injects allocator
-    xbuf.edit([](GameData& game) {
+    if (!xbuf.edit([](GameData& game) {
         game.items.reserve(1000);
         for (int i = 0; i < 1000; i++) {
             game.items.emplace_back();
@@ -418,8 +416,7 @@ void demo_performance() {
             std::string item_name = "Item_" + std::to_string(i);
             item.name = item_name.c_str();
         }
-    });
-    if (!xbuf.ok()) throw XBadAlloc();
+    })) throw XBadAlloc();
     
 #if HAS_CHRONO
     auto end = std::chrono::high_resolution_clock::now();

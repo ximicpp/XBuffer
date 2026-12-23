@@ -1364,7 +1364,7 @@ void string_first_block() {
             auto e5 = x.root().items().emplace_back();
             need(e5.note().assign(from), "bytes: assign a view into the payload");
         });
-        y.edit([&](Player& p) {
+        need(y.edit([&](Player& p) {
             for (std::int32_t i = 0; i < 4; ++i) {
                 auto& e = p.items.emplace_back();
                 e.id = i;
@@ -1374,7 +1374,7 @@ void string_first_block() {
             p.items[1].note.assign(long_b);
             p.items.emplace_back().note.assign(std::string(p.items[0].note));
             p.items.emplace_back().note.assign(std::string(p.items[2].note));
-        });
+        }), "bytes: edit()");
         need(x.ok() && y.ok(), "bytes: failures");
         need(image_of(x) == image_of(y), "bytes: proxies and edit() differ");
         need(x.root().items()[5].note() == long_a + "2" && x.root().items()[1].note() == long_b, "bytes: values");

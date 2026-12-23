@@ -41,7 +41,7 @@ void stop(int step) { std::printf("step %d\n", step); }
 int main() {
     auto buffer = XBuffer<World>::create(4096);
     XBuffer<World> none;
-    buffer.edit([](World& w) {
+    (void)buffer.edit([](World& w) {
         w.id = 1;
         w.name = "a name that is long enough";
         auto& sword = w.items.emplace_back();
@@ -86,7 +86,7 @@ int main() {
     const XVector<Item>& v_nowhere = reinterpret_cast<const XVector<Item>&>(nowhere);
     const World& w = buffer.plain_root();
     stop(1);
-    buffer.edit([](World&) { XVector<std::int32_t>().push_back(1); });   // outside a buffer: fails
+    (void)buffer.edit([](World&) { XVector<std::int32_t>().push_back(1); });   // outside a buffer: fails
     stop(2);
     buffer.reset();
     stop(3);

@@ -240,7 +240,7 @@ xo::XBuffer<pt::Root> churned(std::uint64_t seed) {
     auto buffer = xo::XBuffer<pt::Root>::create(
         64 * 1024, xo::XUntypedBuffer::maximum_capacity(16u << 20).with_growth(xo::XGrowPolicy::Automatic));
     for (int round = 0; round < 3; ++round) {
-        buffer.edit([&](pt::Root& r) {
+        CHECK(buffer.edit([&](pt::Root& r) {
             fill(r, rng, round);
             if (round < 2) {
                 r.heap_text = "";
@@ -249,7 +249,7 @@ xo::XBuffer<pt::Root> churned(std::uint64_t seed) {
                 r.items.erase(r.items.begin());
                 r.opt_text.reset();
             }
-        });
+        }));
     }
     return buffer;
 }
@@ -406,11 +406,11 @@ void test_layout() {
 
     // A root of byte-sized fields: only the header changes.
     auto plain = xo::XBuffer<pt::Plain>::create();
-    plain.edit([](pt::Plain& p) {
+    CHECK(plain.edit([](pt::Plain& p) {
         p.a = 3;
         std::memcpy(p.text, "abcdef", 7);
         for (int i = 0; i < 20; ++i) p.blob.push_back(std::byte(static_cast<std::uint8_t>(i)));
-    });
+    }));
     auto ps = portable::try_save_verified(plain, xo::XSaveOptions{xo::XWireEmission::dense});
     CHECK(ps);
     const Bytes pw = bytes_of(*ps);

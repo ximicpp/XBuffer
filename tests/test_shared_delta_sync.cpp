@@ -649,7 +649,7 @@ void default_view_in_edit() {
         RoomTarget t;
         xs::XSyncCursor cursor;
         explicit Client(xo::XBuffer<View> b) : view(std::move(b)) {
-            view.edit([](View& v) { v.cells.resize(kCells); });
+            if (!view.edit([](View& v) { v.cells.resize(kCells); })) fail("edit() of a new view", -1);
             t.buf = &view.raw();
         }
         xo::XStatus receive(std::string_view msg) {
@@ -684,8 +684,7 @@ void default_view_in_edit() {
 
     // A recorded failure from before keeps f from running: not a success, and
     // the next key message applies.
-    client.view.edit([](View& v) { v.cells.reserve(std::size_t(1) << 26); });
-    if (client.view.ok()) fail("the failure for the refused scope", -1);
+    if (client.view.edit([](View& v) { v.cells.reserve(std::size_t(1) << 26); }) || client.view.ok()) fail("the failure for the refused scope", -1);
     expect(client.receive(s.delta()), XErrc::capacity_exceeded, "a message for a failed view", -1);
     if (!client.cursor.empty()) fail("the cursor after a refused scope", -1);
     expect(client.receive(s.key()), XErrc::ok, "the key message after it", -1);

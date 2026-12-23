@@ -49,7 +49,7 @@ constexpr std::string_view kRows[] = {"edit.grown",   "edit.fresh",    "reload.g
 Buffer grown() {
     auto b = Buffer::create(256, maximum_capacity(std::size_t(1) << 20));
     const std::size_t start = b.accessible_bytes();
-    b.edit([](Player& p) {
+    (void)b.edit([](Player& p) {
         p.player_id = 900001;
         p.name.assign("player-with-a-plausible-name");
         for (int i = 0; i < 24; ++i) {

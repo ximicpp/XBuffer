@@ -51,11 +51,20 @@ constexpr std::uint32_t kSlgHeroes = 40;
 constexpr std::uint32_t kSlgItemKinds = 200;
 constexpr std::uint32_t kSlgFirstItem = 1000;
 
+// For an edit() that returned false: the change that failed is left out (with
+// exceptions the rest of the function too). Cleared, the entity goes on without
+// it; not cleared, it would refuse every later edit() and save.
+template <typename T>
+void edit_failed(XBuffer<T>& entity, const char* what) {
+    std::fprintf(stderr, "%s failed: %s\n", what, entity.error_message());
+    entity.clear_error();
+}
+
 // PlayerT: game::Player, or game_v1::Player in gs_logic_v1 (the previous
 // release of the server).
 template <typename PlayerT>
 void add_slg_profile(XBuffer<PlayerT>& p) {
-    p.edit(
+    if (!p.edit(
         [](PlayerT& v) {
             for (std::uint32_t hero = std::uint32_t(v.heroes.size()) + 1; hero <= kSlgHeroes; ++hero) {
                 game::Hero& h = v.heroes.emplace_back();
@@ -65,7 +74,7 @@ void add_slg_profile(XBuffer<PlayerT>& p) {
             }
             for (std::uint32_t i = 0; i < kSlgItemKinds; ++i) v.items.emplace(kSlgFirstItem + i, std::int64_t(i % 7 + 1));
         },
-        8192);
+        8192)) edit_failed(p, "slg profile");
 }
 
 // collect under the slg profile: one more of an item that rotates with the
@@ -74,7 +83,7 @@ void add_slg_profile(XBuffer<PlayerT>& p) {
 // moves entries).
 template <typename PlayerT>
 void collect_item(XBuffer<PlayerT>& p) {
-    p.edit(
+    if (!p.edit(
         [&p](PlayerT& v) {
             const std::uint32_t item = kSlgFirstItem + std::uint32_t((v.gold / 100) % kSlgItemKinds);
             if (auto it = v.items.find(item); it != v.items.end()) {
@@ -84,7 +93,7 @@ void collect_item(XBuffer<PlayerT>& p) {
                 p.touch(v.items);
             }
         },
-        64);
+        64)) edit_failed(p, "collected item");
 }
 
 // The static configuration table, as the offline tool would build it
@@ -92,7 +101,7 @@ void collect_item(XBuffer<PlayerT>& p) {
 inline std::string build_config(std::int64_t farm_gold_per_level = kFarmGoldPerLevel, std::uint32_t version = 1) {
     auto t = XBuffer<game::ConfigTable>::create(512, grow_to(kConfigLimit));
     t.root().version() = version;
-    t.edit(
+    if (!t.edit(
         [&](game::ConfigTable& c) {
             auto add = [&](game::Building b, std::int32_t max_level, std::int64_t gold) {
                 game::BuildingConfig& e = c.buildings.emplace_back();
@@ -104,7 +113,7 @@ inline std::string build_config(std::int64_t farm_gold_per_level = kFarmGoldPerL
             add(game::Building::farm, kFarmMaxLevel, farm_gold_per_level);
             add(game::Building::barracks, 20, 150);
         },
-        256);
+        256)) edit_failed(t, "configuration table");
     return t.save_compact();
 }
 

@@ -467,7 +467,7 @@ std::size_t batch_size(XBuffer<Root>& b) { return b.raw().root<Root>().ints.size
 XBuffer<Root> batch_target(const XUntypedBuffer::MaximumCapacity& cap, bool loaded) {
     auto b = XBuffer<Root>::create(4096, cap);
     if (!loaded) return b;
-    b.edit([](Root& root) { root.counter = 1; });
+    CHECK_SCOPE(b.edit([](Root& root) { root.counter = 1; }));
     return XBuffer<Root>::load(b.save_verified(), cap);
 }
 

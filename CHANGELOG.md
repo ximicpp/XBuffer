@@ -16,6 +16,13 @@ of this file and in the pull requests.
   also says how to split data by who may see it, and that an object saved without the switch needs one
   `relayout()` before it goes to a client. `test_client_visible`: 16,000 random states, no old value in any
   message that compiles.
+- New warning: `edit()` and `build()` are `[[nodiscard]]`. A failure in an `edit()`, such as a write to an
+  index that is not there, stays recorded: every later `edit()` of the buffer then returns false without
+  running its function, until `clear_error()`. A program that ignored the result kept an object that no
+  longer changed, and heard of it only when the next save was refused. The compiler now reports each
+  ignored result and names the functions that tell more. Behavior is unchanged. A project built with
+  `-Werror` (MSVC: `/WX`) checks the result (USER_GUIDE.md section 6 has the pattern), or writes `(void)`
+  before a call after which it checks `ok()`. The examples and the documentation check it now.
 - Fix: `XBUFFER_REJECT_IMPLICIT_PADDING` did not check `save_delta_into` with a span as its output, nor did
   that call check that T is a wire type. Both do now, as in the other forms.
 

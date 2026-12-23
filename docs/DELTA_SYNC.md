@@ -25,7 +25,7 @@ XDeltaBaseline base;                     // what this client holds: nothing yet
 std::string d;
 buf.save_delta_into(d, base);            // buf is an XBuffer<View>; first call: a key delta (full state)
 send(d);
-// ... mutate buf in place (buf.edit([&](View& v) { v.units[i].hp -= 3; }), ...)
+// ... mutate buf in place: buf.edit([&](View& v) { v.units[i].hp -= 3; }), buf.root(), ...
 if (buf.save_delta_into(d, base); !d.empty()) send(d);   // only what changed
 // The client lost its state or rejected a delta:
 base.reset();                            // next delta is a key delta again
@@ -79,12 +79,12 @@ By default `save_delta_into` compares the whole payload with the baseline
 server marks dirty objects anyway) can say so and have only that compared:
 
 ```cpp
-buf.edit([&](Player& p) {                // buf is an XBuffer<Player>
+const bool ok = buf.edit([&](Player& p) {   // buf is an XBuffer<Player>
     p.armies[a].troops[t].count += 5;
     buf.touch(p.armies[a].troops[t]);    // this object
     p.items[k] += 1;                     // may insert and move entries
     buf.touch(p.items);                  // the map: its head and its block
-});
+});                                      // false: USER_GUIDE section 6
 XDeltaOptions o;
 o.touched_only = true;
 buf.save_delta_into(d, base, o);         // compares the touched blocks only

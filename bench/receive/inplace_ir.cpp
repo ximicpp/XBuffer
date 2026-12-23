@@ -61,7 +61,7 @@ std::uint32_t next(std::uint32_t& s) {
 // A player with that many armies of 9 heroes and as many heroes at home.
 std::string make_wire(int armies) {
     auto b = XBuffer<Player>::create(std::size_t(64) << 10, cap());
-    b.edit([armies](Player& p) {
+    (void)b.edit([armies](Player& p) {
         std::uint32_t s = 20261222;
         p.player_id = 900001;
         p.name.assign("player-with-a-plausible-name");

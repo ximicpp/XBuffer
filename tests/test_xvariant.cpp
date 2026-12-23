@@ -258,7 +258,7 @@ void api() {
 
 XBuffer<World> world() {
     auto b = XBuffer<World>::create(4096, cap());
-    b.edit([](World& v) {
+    CHECK(b.edit([](World& v) {
         v.tick = 1;
         v.ev.emplace<Heal>(42);
         for (int i = 0; i < 6; ++i) {
@@ -274,7 +274,7 @@ XBuffer<World> world() {
         v.events.back() = Heal{11};
         v.maybe.emplace().emplace<Damage>(3, 4);
         v.nested.emplace<xvar::Tagged>(xvar::Tagged{xvar::Mode::walk, {1, 2, 3}, XOptional<std::int32_t>::of(5)});
-    });
+    }));
     return b;
 }
 
@@ -338,7 +338,7 @@ void round_trip_and_tiers() {
 // variant and a heap string, then a save that verifies.
 void shift_paths() {
     auto w = world();
-    w.edit([](World& v) {
+    CHECK(w.edit([](World& v) {
         Unit fresh{};
         fresh.id = 99;
         fresh.ev.emplace<Buff>(9, 9, 9);
@@ -346,7 +346,7 @@ void shift_paths() {
         v.units.erase(v.units.begin() + 3);
         v.events.insert(v.events.begin(), v.events[1]);
         v.events.erase(v.events.begin() + 2);
-    });
+    }));
     w.read([](const World& v) {
         CHECK(v.units.size() == 6 && v.units[1].id == 99 && v.units[1].ev.get_if<Buff>()->x == 9 &&
               v.units[2].id == 1 && v.units[2].ev.get_if<Damage>()->source == 101 && v.units[3].id == 3 &&
@@ -365,14 +365,14 @@ void delta_compact_clone_relayout() {
     std::string delta;
     w.save_delta_into(delta, base);
     CHECK(bool(rx.apply_delta<World>(held, delta, cur)));
-    w.edit([](World& v) {
+    CHECK(w.edit([](World& v) {
         v.ev.emplace<Damage>(1, 2);
         v.units[0].ev = Heal{5};
         v.units[1].ev.reset();
         v.events[1].emplace<Damage>(3, 3);
         v.maybe.reset();
         v.nested.emplace<Heal>(77);
-    });
+    }));
     w.save_delta_into(delta, base);
     CHECK(bool(rx.apply_delta<World>(held, delta, cur)));
     {
@@ -442,13 +442,13 @@ void fixed_message_and_shared_delta() {
 // and relays them; the newer reader reads the value. And back.
 void family() {
     auto c = XBuffer<xvar::v2::Root>::create(4096, cap());
-    c.edit([](xvar::v2::Root& r) {
+    CHECK(c.edit([](xvar::v2::Root& r) {
         r.uid = 8;
         r.ev.emplace<Buff>(1, 2, 3);
         r.log.emplace_back().emplace<Damage>(4, 5);
         r.log.emplace_back().emplace<Buff>(6, 7, 8);
         r.extra.emplace<Heal>(9);
-    });
+    }));
     const std::string w2 = c.save_verified();
     auto b1 = XBuffer<xvar::v1::Root>::try_load(w2, cap());
     CHECK(b1.has_value());
@@ -477,11 +477,11 @@ void family() {
     // An older writer: the newer reader reads its alternatives, and an empty
     // variant where the older version had spare bytes.
     auto a = XBuffer<xvar::v1::Root>::create(4096, cap());
-    a.edit([](xvar::v1::Root& r) {
+    CHECK(a.edit([](xvar::v1::Root& r) {
         r.uid = 9;
         r.ev.emplace<Heal>(1);
         r.log.emplace_back().emplace<Damage>(2, 3);
-    });
+    }));
     auto b2 = XBuffer<xvar::v2::Root>::try_load(a.save_verified(), cap());
     CHECK(b2.has_value());
     if (b2) {
