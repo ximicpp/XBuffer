@@ -37141,13 +37141,17 @@ namespace xbuffer::xsync {
             Conn::prefetch(&conn);
             start(root, 0, nullptr);
         }
-        /// A key message of stream: the connection starts over (version 1,
-        /// every slot free). Release the units it held first (contract 3).
+        /// A key message of stream: every slot is free again. Release the units
+        /// it held first (contract 3). The version goes on: started again at 1,
+        /// a delta after a lost key could be the next one of what the client
+        /// still holds.
         template <class Root>
         XSyncMessage(XSyncPublisher& pub, Conn& conn, cold_type& cold, XSyncOut& out, const Root& root, std::uint64_t stream)
             : pub_(&pub), conn_(&conn), cold_(&cold), out_(&out) {
             pub.require_message();
+            const std::uint32_t version = conn.version;
             conn = Conn{};
+            conn.version = version;
             if constexpr (Conn::keyed != 0) {
                 for (auto& v : cold.spill) v.clear();
 #if XBUFFER_SYNC_CHECKS
@@ -37393,14 +37397,28 @@ namespace xbuffer::xsync {
 #endif
         static constexpr unsigned table = K;
 
-        /// n entries, all new (nobody holds anything). Entities carried by an
-        /// abandoned publication are dropped with the rest.
+        /// Start over: n entries, all new (nobody holds anything). Only while
+        /// no connection holds an entity (a checks build reports invalid_state
+        /// otherwise): the holders would be forgotten and get no further
+        /// change. To add entities, call grow. Entities carried by an abandoned
+        /// publication are dropped with the rest.
         void resize(std::size_t n) {
             if (!pending_.empty()) sd_detail::sync_fail("xsync: finish publishing before resizing the dirty table");
+#if XBUFFER_SYNC_CHECKS
+            for (const Entry& e : e_)
+                if (e.hold > 0) sd_detail::sync_fail("xsync: resize while a connection holds an entity (grow(n) adds entries and keeps the holders)");
+#endif
             e_.assign(n, Entry{});
             carried_.clear();
             carried_lone_ = 0;
             change_tick_ = kSyncNever;
+        }
+        /// At least n entries: new ones after those there, which keep their
+        /// holders, bodies and dirty bits. For entities added at any time of a
+        /// tick, except while a publication is unfinished.
+        void grow(std::size_t n) {
+            if (!pending_.empty()) sd_detail::sync_fail("xsync: finish publishing before growing the dirty table");
+            if (n > e_.size()) e_.resize(n);
         }
         std::size_t size() const noexcept { return e_.size(); }
         std::size_t bytes() const noexcept {
@@ -37872,7 +37890,7 @@ namespace xbuffer::xsync {
         sd_detail::PublishedIndices published_;
     public:
         using Entry = typename Base::Entry;
-        using Base::entry_size, Base::table, Base::size, Base::holders;
+        using Base::entry_size, Base::table, Base::size, Base::holders, Base::grow;
         using Base::changes, Base::enters, Base::leaves, Base::release, Base::abandon_publication;
 #if XBUFFER_SYNC_CHECKS
         using Base::verify_delivered;
@@ -37945,11 +37963,18 @@ namespace xbuffer::xsync {
         static constexpr std::size_t entry_size = sizeof(Entry);
         static constexpr unsigned table = K;
 
-        /// Start over with room for n entries (rounded up for a ring).
+        /// Start over with room for n entries (rounded up for a ring). Only
+        /// while no connection holds an entity: with its image gone, the
+        /// entity's next change reaches nobody.
         void resize(std::size_t n) {
             if constexpr (kRing) n = std::bit_ceil(std::max<std::size_t>(n, 1));
             e_.assign(n, Entry{});
             ml_tick_ = kSyncNever;
+        }
+        /// At least n entries: new ones after those there, which keep their
+        /// images and bodies. For ids added at any time (a ring grows itself).
+        void grow(std::size_t n) requires (!kRing) {
+            if (n > e_.size()) e_.resize(n);
         }
         std::size_t capacity() const noexcept { return e_.size(); }
         std::size_t bytes() const noexcept { return e_.capacity() * sizeof(Entry); }
@@ -38145,7 +38170,7 @@ namespace xbuffer::xsync {
             if constexpr (kRing) {
                 e = &e_[id & (e_.size() - 1)];
                 if (e->tick != kSyncNever && std::uint32_t(RI::get(e->image)) != id) {
-                    if (RI::get(e->image) >= min_live(pub, src)) e = &grow(id, pub, src);
+                    if (RI::get(e->image) >= min_live(pub, src)) e = &grow_ring(id, pub, src);
                     else *e = Entry{};
                 }
             } else e = &e_[id];
@@ -38174,7 +38199,7 @@ namespace xbuffer::xsync {
         }
         // A live entity holds id's place: the ring doubles until every live
         // entry has a place of its own. Returns id's (new) entry.
-        template <class Src> Entry& grow(std::uint32_t id, XSyncPublisher& pub, Src& src) requires kRing {
+        template <class Src> Entry& grow_ring(std::uint32_t id, XSyncPublisher& pub, Src& src) requires kRing {
             for (std::size_t n = e_.size() * 2;; n *= 2) {
                 std::vector<Entry> r(n);
                 bool ok = true;
