@@ -152,6 +152,33 @@ static int run_damaged(std::uint32_t seed, int rounds) {
     return refused;
 }
 
+// A program keeps the view of the root for good, through more moves than the
+// core remembers; it ends with the content. A view of an element may end sooner.
+static void run_long_lived() {
+    XCtl* const c = xc_new(&tables::table_of<tests::Tree>(), detail::wire_schema_hash<tests::Tree>(),
+                           detail::wire_root_type_id<tests::Tree>(), 1u << 16);
+    CHECK(c && xc_reset(c) == 0);
+    const std::uint32_t before = c->version;
+    CHECK(xc_reset(c) == 0);
+    const XType& nodes = tables::table_of<decltype(tests::Tree::nodes)>();
+    const std::uint32_t at = XWIRE_PAYLOAD_BEGIN + std::uint32_t(schema::member_t<tests::Tree, 1>::offset);
+    const std::uint32_t root = c->version;
+    const std::uint32_t first = xc_open(c, &nodes, at, 0), taken = c->version;
+    CHECK(first != XC_FAILED);
+    for (std::uint32_t i = 0; c->version - taken < 200000; ++i) {
+        CHECK(xc_open(c, &nodes, at, 1) != XC_FAILED && xc_remove(c, &nodes, at, 1) == 0);
+        if (i % 1024 != 0) continue;
+        CHECK(xc_follow(c, at, root) == at && xc_follow(c, at, before) == XC_FAILED);
+        std::int32_t delta;
+        std::memcpy(&delta, c->image + at, sizeof delta);     // of the data, from the head of the list
+        const std::uint32_t now = at + std::uint32_t(delta), found = xc_follow(c, first, taken);
+        CHECK(found == now || (found == XC_FAILED && c->version - taken >= 32768));
+    }
+    CHECK(xc_follow(c, first, taken) == XC_FAILED);
+    CHECK(xc_reset(c) == 0 && xc_follow(c, at, root) == XC_FAILED);
+    xc_free(c);
+}
+
 // Misuse, and what a freed buffer leaves behind.
 static void run_lifetime() {
     CHECK(xc_abi() >> 32 == XC_INTERFACE);
@@ -203,6 +230,7 @@ int main(int argc, char** argv) {
     const int steps = argc > 1 ? std::atoi(argv[1]) : 4000;
     const std::uint32_t first = argc > 2 ? std::uint32_t(std::atoi(argv[2])) : 1;
     run_lifetime();
+    run_long_lived();
     for (std::uint32_t seed = first; seed < first + 4; ++seed) {
         run<tests::Tree>(seed, seed % 4 == 1 ? large : 2000u + 500u * (seed % 5), steps / 4);
         run<kitchen::Kitchen>(seed, seed % 4 == 1 ? large : 4000u + 1000u * (seed % 5), steps / 4);

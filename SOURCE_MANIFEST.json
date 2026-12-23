@@ -532,9 +532,9 @@
       "sha256": "86329f319dba66398f06044c47869edb680ed69f65f6924de1cdabb6791468af"
     },
     "csharp/XBuffer/XControl.cs": {
-      "bytes": 6558,
+      "bytes": 6596,
       "mode": 420,
-      "sha256": "ac6012e498ef5f87321fda020159c941ace6d264972d0cdac513278d06cffc8d"
+      "sha256": "df75e4b8beebafc5ac41e5fee643db34e2c5547be7e5a4839ce5437123c906b9"
     },
     "csharp/XBuffer/XError.cs": {
       "bytes": 1936,
@@ -617,9 +617,9 @@
       "sha256": "c20e5864693235db79da6dafa73d8c02cd793996231e8ffbc3726ce1e65d3e3a"
     },
     "csharp/native/moves.hpp": {
-      "bytes": 5287,
+      "bytes": 5645,
       "mode": 420,
-      "sha256": "08854014a061d6a63ae04618a93b927dc473ca106cc4b3d952eb57ce28aa0cfb"
+      "sha256": "4aaa828fbf34daa6c0aea4c2cce210fe0ee332ced0450bca8a6c7af50d340279"
     },
     "csharp/native/walks.hpp": {
       "bytes": 14304,
@@ -632,9 +632,9 @@
       "sha256": "fba6df4e8a3c072fd0ce9180b76c41accd9011fa322126616e8e891c9f8b9473"
     },
     "csharp/native/xbuffer_core.h": {
-      "bytes": 6376,
+      "bytes": 6462,
       "mode": 420,
-      "sha256": "64eea1f1882b808084038303feebdf2c1f9de8545ae2503fdc98f6ce0e6db2d2"
+      "sha256": "d3841734906d4884a31e22c39aeee036e0636f7e903a2734dfb3bc24d64c1d85"
     },
     "csharp/tests/CMakeLists.txt": {
       "bytes": 1388,
@@ -692,9 +692,9 @@
       "sha256": "d94432f939f1858b75ed80bfe61af7ed91fd4a91242c69cded4c36f287287bd6"
     },
     "csharp/tests/Views.cs": {
-      "bytes": 13600,
+      "bytes": 14177,
       "mode": 420,
-      "sha256": "403720f00361d68354f555e2322c9deb1de035b0d42e1cbe45686658868fc962"
+      "sha256": "761084bcbcee54cbfca2e284e42ff86ca8a3ac08dcb321796b708f36864b355c"
     },
     "csharp/tests/bench/Bench.cs": {
       "bytes": 7006,
@@ -747,9 +747,9 @@
       "sha256": "4d3a72de0b12f7285ef5008aad1f6c0badb5aee9c83a4f8a40a1d8af489080b1"
     },
     "csharp/tests/native/test_native_core.cpp": {
-      "bytes": 9629,
+      "bytes": 11206,
       "mode": 420,
-      "sha256": "46a77ee35ec587a9559f4204ca1a0adb8ee94b729a443012e067301ef595fe9b"
+      "sha256": "1a3be7662ddbbec031a1ed9f94208dd7e69becd1c5ac03838e7f6c61025c8a39"
     },
     "csharp/tests/native/test_native_corpus.cpp": {
       "bytes": 3713,
@@ -812,9 +812,9 @@
       "sha256": "1471439d1d6626390b3e9da6fcedaca8f0db2e2383e48b6a217bd1eb3dbf994c"
     },
     "docs/CHOOSING.md": {
-      "bytes": 5081,
+      "bytes": 5230,
       "mode": 420,
-      "sha256": "34c1932c90f81ba4805756ecf4273f1bfccae3772ff982f7b1464e023defdbc8"
+      "sha256": "c53d57a9e2ed06a9bf2a370aa3cbcb04f54e9ab9519c83268421b863efe818bd"
     },
     "docs/CLIENT_TARGETS.md": {
       "bytes": 16460,
@@ -822,9 +822,9 @@
       "sha256": "d7f64529809bff9715c9a01745c8a21bb8402c9966c1647492cd44341f4cd956"
     },
     "docs/CSHARP.md": {
-      "bytes": 9183,
+      "bytes": 9498,
       "mode": 420,
-      "sha256": "a85ede327f673c87d7764f753d61c415953f144e6f85bbb5eb547dfff31f5dc6"
+      "sha256": "e12026028ce3d9524cb4099398525fb59f293e048f9a558d00bc60e911d6bade"
     },
     "docs/DELTA_SYNC.md": {
       "bytes": 31063,

@@ -110,7 +110,8 @@ XC_API const void* XC_CALL xc_save_delta(XCtl* c, XBase* b, int32_t digest, uint
 // indexes are the caller's to check. XC_FAILED: failed, nothing changed.
 
 // Where what lay at `offset` at `version` lies now; XC_REMOVED, or XC_FAILED
-// when the content was replaced or the buffer freed.
+// when the content was replaced, the buffer freed, or, for an element, more
+// moved since than is kept (at least the last 32,768 blocks).
 XC_API uint32_t XC_CALL xc_follow(XCtl* c, uint32_t offset, uint32_t version);
 // One more element, every byte 0, before element `index`: its offset.
 XC_API uint32_t XC_CALL xc_open(XCtl* c, const XType* type, uint32_t head, uint32_t index);

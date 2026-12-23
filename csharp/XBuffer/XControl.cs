@@ -49,7 +49,7 @@ namespace XBufferNet {
                 c == Nothing ? "XBuffer: there is nothing here (TryGetValue returned false)" :
                 c->core == null ? "XBuffer: the buffer of this view is disposed" :
                 at == Removed ? "XBuffer: the element of this view was removed" :
-                "XBuffer: the content of this view was replaced; take it from Root again");
+                "XBuffer: the content of this view was replaced, or too much moved since it was taken; take it from Root again");
         }
 
         // The block of views that name nothing.

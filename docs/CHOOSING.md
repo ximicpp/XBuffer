@@ -1,8 +1,9 @@
 # Choosing XBuffer, or something else
 
-XBuffer fits when both ends are C++ programs built from the same type definitions, and the receiver
-needs to change the data and pass it on. When either of those is not true, another library is
-usually the better choice, and this page says which.
+XBuffer fits when both ends are C++ programs built from the same type definitions (or .NET programs with
+the C# code generated from them, experimental: [CSHARP.md](CSHARP.md)), and the receiver needs to change
+the data and pass it on. When either of those is not true, another library is usually the better choice,
+and this page says which.
 
 ## When XBuffer fits
 
@@ -21,7 +22,7 @@ usually the better choice, and this page says which.
 
 | Your situation | Why XBuffer does not fit | Consider |
 | --- | --- | --- |
-| A peer is written in another language | XBuffer is C++ only: the C++ types are the schema | FlatBuffers, Cap'n Proto, Protocol Buffers |
+| A peer is written in a language other than C++ and C# | The C++ types are the schema, and only C# code is generated from them | FlatBuffers, Cap'n Proto, Protocol Buffers |
 | Peers run different schema versions that evolve freely (rename, remove, reorder fields) | Types evolve add-only, into reserved spare space; both ends share one schema family ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md)) | Protocol Buffers |
 | Data is built once and then only read | Reading in place is fast, but the in-buffer allocator and free-space reuse are machinery you would not use | FlatBuffers, Cap'n Proto, cista |
 | The smallest possible message matters most | Uncompressed messages are 1.1x to 1.45x the size of zpp::bits (1.00x to 1.12x after zstd level 3), because containers carry spare capacity | zpp::bits |
@@ -38,7 +39,7 @@ growing strings and containers), and send them on.
 
 | Library | Edit after receiving, including growth | Send without an encode step | Freed space reused in the buffer | Same bytes across compilers and platforms | Receiver validates untrusted bytes | Built-in deltas | Languages |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **XBuffer** | Yes | Yes | Yes | Yes (little-endian; big-endian as an [extension](../contrib/portable/README.md)) | Yes | Yes | C++ |
+| **XBuffer** | Yes | Yes | Yes | Yes (little-endian; big-endian as an [extension](../contrib/portable/README.md)) | Yes | Yes | C++, C# (experimental) |
 | [Boost.Interprocess managed buffer][bip] | Yes | Only to processes with the same ABI | Yes | No | No | No | C++ |
 | [cista][cista] | Partly: its security notes say modified data from an untrusted source is not safe to access | Yes | No | Partly | Yes | No | C++ |
 | [Cap'n Proto][capnp] | No: readers are read-only; copy into a builder to change | Yes | No: discarded objects stay in the message | Yes | Yes | No | Many |

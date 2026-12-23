@@ -120,6 +120,17 @@ internal static class Views {
         baseline.Reset();
         Test.Require(receiver.ApplyDelta(sender.SaveDelta(baseline)) == XError.Ok && receiver.Root.i32 == 79, "a new stream");
         Test.Throws<InvalidOperationException>(() => _ = root.i32, "the root from before the new stream");
+
+        // A client keeps the root for as long as it is connected, a delta for each tick.
+        root = receiver.Root;
+        heroes = root.heroes;
+        first = heroes[0];
+        for (int tick = 1; tick <= 70000; ++tick) {
+            sender.Root.i32_(tick);
+            if (receiver.ApplyDelta(sender.SaveDelta(baseline)) != XError.Ok || root.i32 != tick || heroes[0].id != 6)
+                Test.Require(false, "the root after many deltas: " + tick);
+        }
+        Test.Throws<InvalidOperationException>(() => _ = first.id, "an element from before many deltas");
     }
     static void i32_(this Kitchen k, int value) => k.i32 = value;
 
