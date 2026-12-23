@@ -2191,35 +2191,28 @@ public:
     // the capacity this allocates nothing (an empty record owns no blocks).
     XBUFFER_DETAIL_INLINE element_ref emplace_back() noexcept {
         T* v;
-        if (head_.write_find(Base::a, Base::path, v)) [[likely]] {
-            if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
-            if (csize_ < v->capacity_) [[likely]] {
-                v->size_ = csize_;
-                (void)v->emplace_back();
-                ++csize_;
-                return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
-            }
-        }
-        return emplace_other();
+        if (!head_.write_find(Base::a, Base::path, v)) [[unlikely]] return emplace_other();
+        return emplace_at(*v);
     }
-    // emplace_back() off its plain path (see push_other).
+    // emplace_back() off its plain path: found again, then missing or hooked.
     XBUFFER_DETAIL_INLINE element_ref emplace_other() noexcept {
         T* const v = head_.find(Base::a, Base::path);
         if (!v) [[unlikely]] {
             missing();
             return element_ref();
         }
-        if (head_.hooked(Base::a)) [[unlikely]] {
-            if (!take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()))) return element_ref();
-        } else {
-            if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
-            if (csize_ < v->capacity_) [[likely]] {
-                v->size_ = csize_;
-                (void)v->emplace_back();
-                ++csize_;
-            } else if (!try_first(*v) && !grow_emplace()) {
-                return element_ref();
-            }
+        if (!head_.hooked(Base::a)) return emplace_at(*v);
+        if (!take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()))) return element_ref();
+        return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
+    }
+    // Unhooked. Another proxy can change the length without changing the
+    // version, so the vector supplies the index.
+    XBUFFER_DETAIL_INLINE element_ref emplace_at(T& v) noexcept {
+        if (v.size_ < v.capacity_) [[likely]] {
+            (void)v.emplace_back();
+            csize_ = v.size_;
+        } else if (!emplace_full(v)) {
+            return element_ref();
         }
         return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
     }
@@ -2474,26 +2467,32 @@ private:
         char32_t csize;
         bool ok;
     };
-    // Unhooked and full. Only install first storage when construction
-    // cannot fail or need a binding. No growth or callback during allocation,
-    // so v stays live. Use the same count and array lifetime as reserve.
-    XBUFFER_DETAIL_NOINLINE bool try_first(T& v) noexcept {
+    // Unhooked and full. When construction cannot fail or need a binding: the
+    // first storage (the same count and array lifetime as reserve), or a growth
+    // that has its room in the committed payload, so v stays where it is.
+    // Everything else goes through grow_emplace, which makes room first.
+    XBUFFER_DETAIL_NOINLINE bool emplace_full(T& v) noexcept {
         if constexpr (alignof(E) <= 8 && sizeof(E) <= XBufferCore::small_block_max / 4 &&
                       !fixed_detail::default_construct_reads_binding<E>() &&
                       detail::reflect_default_init_nothrow<E, fixed_detail::allocator_ref>()) {
-            if (v.capacity_) return false;
-            constexpr auto count = fixed_detail::first_capacity<E>();
-            const auto bytes = fixed_detail::block_bytes_of(count * sizeof(E));
-            void* raw = proxy_detail::first_block(Base::a, bytes);
-            if (!raw) return false;
-            auto* fresh = detail::begin_dynamic_array<E>(raw, count);
-            fixed_detail::set_rel32_in_payload(v.data_delta, &v.data_delta, fresh);
-            v.capacity_ = count;
+            if (!v.capacity_) {
+                constexpr auto count = fixed_detail::first_capacity<E>();
+                const auto bytes = fixed_detail::block_bytes_of(count * sizeof(E));
+                void* raw = proxy_detail::first_block(Base::a, bytes);
+                if (!raw) return grow_emplace();
+                auto* fresh = detail::begin_dynamic_array<E>(raw, count);
+                fixed_detail::set_rel32_in_payload(v.data_delta, &v.data_delta, fresh);
+                v.capacity_ = count;
+            } else if constexpr (fixed_detail::can_relocate_without_allocation<E>()) {
+                if (!Base::a.room(proxy_detail::grow_bytes<E>(v.capacity_))) return grow_emplace();
+            } else {
+                return grow_emplace();
+            }
             (void)v.emplace_back();
-            csize_ = 1;
+            csize_ = v.size_;
             return true;
         }
-        return false;
+        return grow_emplace();
     }
     // append_slow's operation of emplace_back(): one type, so that its two
     // callers share one append_slow.

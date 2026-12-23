@@ -7454,9 +7454,9 @@ namespace xbuffer {
                 follow_split(&split->map);
             }
             // A head in the window finds the owner here. This header has no
-            // block and says there are free ones, so the inline bump and
-            // tail expansion leave the work to the owner.
-            inband_set(window.payload() + inband_bytes_at, 8u);
+            // block and says there are more free bytes than any request, so
+            // the inline bump and tail expansion leave the work to the owner.
+            inband_set(window.payload() + inband_bytes_at, 0xfffffff8u);
             const auto shift = static_cast<std::uint32_t>(window.payload() - base);
             split->written[n] = split->map(arena()->used_end);
             split->map.parts[n] = {static_cast<std::uint32_t>(shift + used), shift};
@@ -8145,11 +8145,11 @@ namespace xbuffer {
         }
 
         // allocate_block for a string's first block: `bytes` is
-        // block_bytes_of(n), n > 0, alignment 1. With no hole recorded (each
-        // message built anew after a reset) it is the bump without the checks
-        // the contract settles; otherwise null, and the caller takes
-        // allocate_block (same placement). The caller found the payload, so
-        // used_end lies in [min_payload_size(), size()]: one compare.
+        // block_bytes_of(n), n > 0, alignment 1. When no hole can hold it (none
+        // is recorded in a message built anew after a reset) it is the bump
+        // without the checks the contract settles; otherwise null, and the
+        // caller takes allocate_block (same placement). The caller found the
+        // payload, so used_end lies in [min_payload_size(), size()]: one compare.
         // SizeChecked false: bytes <= small_block_max is known.
         template <bool SizeChecked = true>
         XBUFFER_DETAIL_INLINE void* try_bump_first(std::uint32_t bytes) noexcept {
@@ -8158,8 +8158,9 @@ namespace xbuffer {
                 if (bytes > small_block_max) return nullptr;
             char* const data = buffer_.data();
             auto* const sm = std::launder(reinterpret_cast<arena_header*>(data));
-            // No free block (the free bytes are zero).
-            if (inband_word(data + inband_bytes_at) != 0) return nullptr;
+            // No free block is larger than all of them together: with fewer
+            // free bytes than asked for, only the tail is left.
+            if (inband_word(data + inband_bytes_at) >= bytes) return nullptr;
             // used_end is 8-aligned (every image's is: see
             // check_reinit_payload), and so is the payload base.
             const std::uint64_t start = sm->used_end;
@@ -8172,7 +8173,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE void* try_bump_first_at(char* data, std::uint32_t bytes) noexcept {
             XBUFFER_DETAIL_CHANGE(*this, "an allocation (a container or string that grows)");
             auto* const sm = std::launder(reinterpret_cast<arena_header*>(data));
-            if (inband_word(data + inband_bytes_at) != 0) return nullptr;
+            if (inband_word(data + inband_bytes_at) >= bytes) return nullptr;
             const std::uint64_t start = sm->used_end;
             if (start + bytes > buffer_.size() || split_due()) [[unlikely]] return nullptr;
             sm->used_end = static_cast<std::uint32_t>(start + bytes);
@@ -21691,35 +21692,28 @@ public:
     // the capacity this allocates nothing (an empty record owns no blocks).
     XBUFFER_DETAIL_INLINE element_ref emplace_back() noexcept {
         T* v;
-        if (head_.write_find(Base::a, Base::path, v)) [[likely]] {
-            if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
-            if (csize_ < v->capacity_) [[likely]] {
-                v->size_ = csize_;
-                (void)v->emplace_back();
-                ++csize_;
-                return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
-            }
-        }
-        return emplace_other();
+        if (!head_.write_find(Base::a, Base::path, v)) [[unlikely]] return emplace_other();
+        return emplace_at(*v);
     }
-    // emplace_back() off its plain path (see push_other).
+    // emplace_back() off its plain path: found again, then missing or hooked.
     XBUFFER_DETAIL_INLINE element_ref emplace_other() noexcept {
         T* const v = head_.find(Base::a, Base::path);
         if (!v) [[unlikely]] {
             missing();
             return element_ref();
         }
-        if (head_.hooked(Base::a)) [[unlikely]] {
-            if (!take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()))) return element_ref();
-        } else {
-            if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
-            if (csize_ < v->capacity_) [[likely]] {
-                v->size_ = csize_;
-                (void)v->emplace_back();
-                ++csize_;
-            } else if (!try_first(*v) && !grow_emplace()) {
-                return element_ref();
-            }
+        if (!head_.hooked(Base::a)) return emplace_at(*v);
+        if (!take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()))) return element_ref();
+        return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
+    }
+    // Unhooked. Another proxy can change the length without changing the
+    // version, so the vector supplies the index.
+    XBUFFER_DETAIL_INLINE element_ref emplace_at(T& v) noexcept {
+        if (v.size_ < v.capacity_) [[likely]] {
+            (void)v.emplace_back();
+            csize_ = v.size_;
+        } else if (!emplace_full(v)) {
+            return element_ref();
         }
         return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
     }
@@ -21974,26 +21968,32 @@ private:
         char32_t csize;
         bool ok;
     };
-    // Unhooked and full. Only install first storage when construction
-    // cannot fail or need a binding. No growth or callback during allocation,
-    // so v stays live. Use the same count and array lifetime as reserve.
-    XBUFFER_DETAIL_NOINLINE bool try_first(T& v) noexcept {
+    // Unhooked and full. When construction cannot fail or need a binding: the
+    // first storage (the same count and array lifetime as reserve), or a growth
+    // that has its room in the committed payload, so v stays where it is.
+    // Everything else goes through grow_emplace, which makes room first.
+    XBUFFER_DETAIL_NOINLINE bool emplace_full(T& v) noexcept {
         if constexpr (alignof(E) <= 8 && sizeof(E) <= XBufferCore::small_block_max / 4 &&
                       !fixed_detail::default_construct_reads_binding<E>() &&
                       detail::reflect_default_init_nothrow<E, fixed_detail::allocator_ref>()) {
-            if (v.capacity_) return false;
-            constexpr auto count = fixed_detail::first_capacity<E>();
-            const auto bytes = fixed_detail::block_bytes_of(count * sizeof(E));
-            void* raw = proxy_detail::first_block(Base::a, bytes);
-            if (!raw) return false;
-            auto* fresh = detail::begin_dynamic_array<E>(raw, count);
-            fixed_detail::set_rel32_in_payload(v.data_delta, &v.data_delta, fresh);
-            v.capacity_ = count;
+            if (!v.capacity_) {
+                constexpr auto count = fixed_detail::first_capacity<E>();
+                const auto bytes = fixed_detail::block_bytes_of(count * sizeof(E));
+                void* raw = proxy_detail::first_block(Base::a, bytes);
+                if (!raw) return grow_emplace();
+                auto* fresh = detail::begin_dynamic_array<E>(raw, count);
+                fixed_detail::set_rel32_in_payload(v.data_delta, &v.data_delta, fresh);
+                v.capacity_ = count;
+            } else if constexpr (fixed_detail::can_relocate_without_allocation<E>()) {
+                if (!Base::a.room(proxy_detail::grow_bytes<E>(v.capacity_))) return grow_emplace();
+            } else {
+                return grow_emplace();
+            }
             (void)v.emplace_back();
-            csize_ = 1;
+            csize_ = v.size_;
             return true;
         }
-        return false;
+        return grow_emplace();
     }
     // append_slow's operation of emplace_back(): one type, so that its two
     // callers share one append_slow.

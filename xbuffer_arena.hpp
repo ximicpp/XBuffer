@@ -2911,9 +2911,9 @@ namespace xbuffer {
                 follow_split(&split->map);
             }
             // A head in the window finds the owner here. This header has no
-            // block and says there are free ones, so the inline bump and
-            // tail expansion leave the work to the owner.
-            inband_set(window.payload() + inband_bytes_at, 8u);
+            // block and says there are more free bytes than any request, so
+            // the inline bump and tail expansion leave the work to the owner.
+            inband_set(window.payload() + inband_bytes_at, 0xfffffff8u);
             const auto shift = static_cast<std::uint32_t>(window.payload() - base);
             split->written[n] = split->map(arena()->used_end);
             split->map.parts[n] = {static_cast<std::uint32_t>(shift + used), shift};
@@ -3602,11 +3602,11 @@ namespace xbuffer {
         }
 
         // allocate_block for a string's first block: `bytes` is
-        // block_bytes_of(n), n > 0, alignment 1. With no hole recorded (each
-        // message built anew after a reset) it is the bump without the checks
-        // the contract settles; otherwise null, and the caller takes
-        // allocate_block (same placement). The caller found the payload, so
-        // used_end lies in [min_payload_size(), size()]: one compare.
+        // block_bytes_of(n), n > 0, alignment 1. When no hole can hold it (none
+        // is recorded in a message built anew after a reset) it is the bump
+        // without the checks the contract settles; otherwise null, and the
+        // caller takes allocate_block (same placement). The caller found the
+        // payload, so used_end lies in [min_payload_size(), size()]: one compare.
         // SizeChecked false: bytes <= small_block_max is known.
         template <bool SizeChecked = true>
         XBUFFER_DETAIL_INLINE void* try_bump_first(std::uint32_t bytes) noexcept {
@@ -3615,8 +3615,9 @@ namespace xbuffer {
                 if (bytes > small_block_max) return nullptr;
             char* const data = buffer_.data();
             auto* const sm = std::launder(reinterpret_cast<arena_header*>(data));
-            // No free block (the free bytes are zero).
-            if (inband_word(data + inband_bytes_at) != 0) return nullptr;
+            // No free block is larger than all of them together: with fewer
+            // free bytes than asked for, only the tail is left.
+            if (inband_word(data + inband_bytes_at) >= bytes) return nullptr;
             // used_end is 8-aligned (every image's is: see
             // check_reinit_payload), and so is the payload base.
             const std::uint64_t start = sm->used_end;
@@ -3629,7 +3630,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE void* try_bump_first_at(char* data, std::uint32_t bytes) noexcept {
             XBUFFER_DETAIL_CHANGE(*this, "an allocation (a container or string that grows)");
             auto* const sm = std::launder(reinterpret_cast<arena_header*>(data));
-            if (inband_word(data + inband_bytes_at) != 0) return nullptr;
+            if (inband_word(data + inband_bytes_at) >= bytes) return nullptr;
             const std::uint64_t start = sm->used_end;
             if (start + bytes > buffer_.size() || split_due()) [[unlikely]] return nullptr;
             sm->used_end = static_cast<std::uint32_t>(start + bytes);

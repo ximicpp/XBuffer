@@ -9,6 +9,8 @@
 //   text.append     8 characters appended to one string through one proxy,
 //                   which clear() empties before the 50 rounds
 //   map.assign      b.root().names().insert_or_assign(a present key, 5 characters)
+//   records.append  a new object with 16 records of an integer and 64
+//                   characters, each one from emplace_back() (5 objects a call)
 //
 //   proxy_ir --list            the rows
 //   proxy_ir --check           every row leaves the content that it should
@@ -39,9 +41,19 @@ struct State {
     XMap<std::int32_t, XString> names;
     XString title;
 };
+struct Item {
+    std::int32_t id{};
+    XString note;
+};
+struct Unit {
+    XVector<Item> items;
+};
 } // namespace proxy_model
 XBUFFER_RECORD(proxy_model::State, n, lines, names, title)
 XBUFFER_REGISTER_SCHEMA_NAME(proxy_model::State, "bench.proxy.State")
+XBUFFER_RECORD(proxy_model::Item, id, note)
+XBUFFER_RECORD(proxy_model::Unit, items)
+XBUFFER_REGISTER_SCHEMA_NAME(proxy_model::Unit, "bench.proxy.Unit")
 
 namespace {
 using Buffer = xbuffer::XBuffer<proxy_model::State>;
@@ -89,6 +101,22 @@ Buffer make_state() {
     static const std::string text(5, 'y');
     for (std::int32_t i = 0; i < kRounds; ++i) b.root().names().insert_or_assign(i, text);
 }
+xbuffer::XBuffer<proxy_model::Unit> make_records() {
+    static const std::string text(64, 'r');
+    auto b = xbuffer::XBuffer<proxy_model::Unit>::create();
+    auto items = b.root().items();
+    for (std::int32_t i = 0; i < 16; ++i) {
+        auto item = items.emplace_back();
+        item.id() = i;
+        item.note().assign(text);
+    }
+    return b;
+}
+[[gnu::noinline]] void records_append(Buffer&) {
+    for (int i = 0; i < 5; ++i) {
+        if (!make_records().ok()) std::abort();
+    }
+}
 
 struct Row {
     const char* name;
@@ -98,7 +126,8 @@ constexpr Row kRows[] = {{"fresh.push_pop", fresh_push_pop},
                          {"held.push_pop", held_push_pop},
                          {"text.push_pop", text_push_pop},
                          {"text.append", text_append},
-                         {"map.assign", map_assign}};
+                         {"map.assign", map_assign},
+                         {"records.append", records_append}};
 
 // Every row leaves the vectors as they were, the last push below its end, and
 // the last one the names it wrote.
@@ -121,6 +150,15 @@ int check() {
             std::fprintf(stderr, "proxy_ir: %s leaves the wrong content\n", r.name);
             return 1;
         }
+    }
+    const auto records = make_records();
+    const auto& items = records.plain_root().items;
+    bool ok = records.ok() && items.size() == 16;
+    for (std::uint32_t i = 0; ok && i < 16; ++i)
+        ok = items[i].id == std::int32_t(i) && items[i].note.view() == std::string(64, 'r');
+    if (!ok) {
+        std::fprintf(stderr, "proxy_ir: records.append leaves the wrong content\n");
+        return 1;
     }
     std::printf("proxy_ir: check ok (%d entries, %d rounds a call)\n", int(kEntries), int(kRounds));
     return 0;
