@@ -1704,6 +1704,9 @@ private:
 
 namespace detail {
 inline constexpr const char* arena_failure_message = "XBuffer arena allocation failed";
+// create() with a first size above its maximum.
+inline constexpr const char* initial_size_message =
+    "XBuffer: the initial size is larger than the maximum capacity; raise maximum_capacity(n) or start smaller";
 // An allocation past the buffer's maximum_capacity, or a container, string
 // or block past the payload limit (XErrc::capacity_exceeded).
 inline constexpr const char* capacity_failure_message =
@@ -1726,8 +1729,9 @@ XBUFFER_DETAIL_COLD inline const char* failure_advice(XErrc code) noexcept {
         case XErrc::ok: return "";
         case XErrc::capacity_exceeded: return capacity_failure_message;
         case XErrc::out_of_storage:
-            return "the buffer's storage is full and may not grow here (XGrowPolicy::Explicit), or the system "
-                   "refused the memory; make room first: edit(f, expected_growth) or grow()";
+            return "the storage is full, and a plain reference outside edit() cannot get more: write in edit(f) or "
+                   "through root(); with XGrowPolicy::Explicit use edit(f, expected_growth) or grow(); or no "
+                   "memory is left";
         case XErrc::borrowed:
             return "the open pin scope (edit, read, build) has used up its storage, and the content may not move "
                    "inside it; clear_error() and run the scope again (its end makes room), or use "
@@ -9186,7 +9190,7 @@ namespace xbuffer {
             if (size > MAX_PAYLOAD || max_reserved > MAX_PAYLOAD)
                 XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, detail::payload_limit_message);
             size = std::max(size, min_payload_size());
-            if (size > max_reserved) XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, detail::arena_failure_message);
+            if (size > max_reserved) XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, detail::initial_size_message);
             StoragePlan plan;
             XBUFFER_VTRY(plan_storage(size, max_reserved, packed_.growth_policy, pool.enabled(), request, plan));
             XBUFFER_VTRY(as_arena_failure([&]() -> detail::vstatus {
@@ -17390,6 +17394,19 @@ namespace xbuffer {
             XBUFFER_VFAIL(XException, code, std::string(who) + what);
         }
 
+        // The input begins with none of a wire's first bytes: what it is
+        // instead and which function takes it, when that can be told.
+        XBUFFER_VNORETURN XBUFFER_DETAIL_COLD inline vstatus reject_not_a_wire(const void* data, std::size_t size, const char* who) {
+            const auto* b = static_cast<const unsigned char*>(data);
+            const bool delta = size >= 2 && b[0] == 'X' && b[1] == 'D';
+            const bool shared = size >= 2 && b[0] == 'X' && b[1] == 'S';
+            XBUFFER_VFAIL(XException, XErrc::bad_magic, std::string(who) + ": not an XBuffer wire (bad magic)" +
+                          (size == 0 ? ": the input is empty"
+                           : delta   ? ": this is a delta, use apply_delta"
+                           : shared  ? ": this is a shared delta, use apply_sync"
+                                     : ""));
+        }
+
         // Reads and version-checks the header of a `size`-byte wire. The
         // version is told apart first, so a short or older wire gets a
         // message naming it. V1 and V2.0 wires begin "XOFFV1" / "XOFFV2".
@@ -17399,12 +17416,10 @@ namespace xbuffer {
             if constexpr (host_big_endian) {
                 // A host-order image: the u64 magic word (a little-endian
                 // wire reads as bad magic; contrib/portable converts it).
-                if (size < sizeof(XWireHeader))
-                    return wire_reject(size < 8 ? XErrc::bad_magic : XErrc::truncated, who,
-                                       size < 8 ? ": not an XBuffer wire (bad magic)" : ": truncated wire header");
+                if (size < 8) return reject_not_a_wire(data, size, who);
+                if (size < sizeof(XWireHeader)) return wire_reject(XErrc::truncated, who, ": truncated wire header");
                 std::memcpy(&header, data, sizeof(header));
-                if ((header.magic & 0xFFFFu) != 0x4F58u)
-                    return wire_reject(XErrc::bad_magic, who, ": not an XBuffer wire (bad magic)");
+                if ((header.magic & 0xFFFFu) != 0x4F58u) return reject_not_a_wire(data, size, who);
                 if (header.magic != XWIRE_MAGIC)
                     XBUFFER_VFAIL(XException, XErrc::unsupported_version, std::string(who) + ": wire format " +
                                   std::to_string((header.magic >> 16) & 0xFFu) + "." +
@@ -17418,8 +17433,7 @@ namespace xbuffer {
                 }
                 return vok();
             }
-            if (size < 4 || b[0] != 'X' || b[1] != 'O')
-                return wire_reject(XErrc::bad_magic, who, ": not an XBuffer wire (bad magic)");
+            if (size < 4 || b[0] != 'X' || b[1] != 'O') return reject_not_a_wire(data, size, who);
             if (b[2] != XWIRE_FORMAT_MAJOR || b[3] != XWIRE_FORMAT_MINOR) {
                 if (size >= 6 && std::memcmp(b, "XOFFV1", 6) == 0)
                     return wire_reject(XErrc::unsupported_version, who,
@@ -31306,6 +31320,18 @@ namespace xbuffer {
                 return std::string(who) + ": " + what;
             }
 
+            // The input does not begin as a delta: what it is instead and
+            // which function takes it, when that can be told.
+            XBUFFER_VNORETURN XBUFFER_DETAIL_COLD static vstatus reject_not_a_delta(const unsigned char* p, std::size_t n, const char* who) {
+                const bool wire = n >= 2 && p[0] == 'X' && p[1] == 'O';
+                const bool shared = n >= 2 && p[0] == 'X' && p[1] == 'S';
+                XBUFFER_VFAIL(XException, XErrc::bad_magic, std::string(who) + ": not an XBuffer delta (bad magic)" +
+                              (n == 0   ? ": the input is empty"
+                               : wire   ? ": this is a whole message, use reload or load"
+                               : shared ? ": this is a shared delta, use apply_sync"
+                                        : ""));
+            }
+
             // Header and blocks or runs; nothing written to the buffer. room:
             // readable bytes past data's end. old_used: the replica's
             // used_end (0 without a verified root of T). replica: the image a
@@ -31323,8 +31349,7 @@ namespace xbuffer {
                 const std::size_t n = data.size_bytes();
                 out.end = p + n;
                 out.readable_end = out.end + room;
-                if (n < 2 || p[0] != 'X' || p[1] != 'D')
-                    XBUFFER_VFAIL(XException, XErrc::bad_magic, msg(who, "not an XBuffer delta (bad magic)"));
+                if (n < 2 || p[0] != 'X' || p[1] != 'D') return reject_not_a_delta(p, n, who);
                 if (n < 3) XBUFFER_VFAIL(XException, XErrc::truncated, msg(who, "delta shorter than its header"));
                 if ((p[2] >> 4) != XDELTA_FORMAT_MAJOR || (p[2] & 15u) != XDELTA_FORMAT_MINOR)
                     XBUFFER_VFAIL(XException, XErrc::unsupported_version,
@@ -35355,7 +35380,8 @@ namespace xbuffer::xsync {
             XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Root);
             start(out, root, version, 0, nullptr);
         }
-        /// A key message of stream: every entry the receiver keeps enters.
+        /// A key message of stream: every entry the receiver keeps enters. It
+        /// takes the connection's next version, like a delta.
         template <class Root>
         XSyncWriter(XSyncOut& out, const Root& root, std::uint32_t version, std::uint64_t stream) : out_(&out) {
             XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Root);
@@ -35918,8 +35944,13 @@ namespace xbuffer::xsync {
             }
             XBUFFER_DETAIL_COLD static vstatus head_error(const char* p, const char* end, const SyncStreamState& cur, std::size_t root) {
                 const std::size_t n = std::size_t(end - p);
-                if ((n >= 1 && p[0] != 'X') || (n >= 2 && p[1] != 'S'))
-                    return fail(XErrc::bad_magic, "shared delta: not an XS message");
+                if (n == 0) return fail(XErrc::truncated, "shared delta: the message is empty");
+                if (p[0] != 'X' || (n >= 2 && p[1] != 'S'))
+                    return fail(XErrc::bad_magic, p[0] == 'X' && p[1] == 'D'
+                                    ? "shared delta: not an XS message: this is a delta of one buffer, use apply_delta"
+                                : p[0] == 'X' && p[1] == 'O'
+                                    ? "shared delta: not an XS message: this is a whole message, use reload or load"
+                                    : "shared delta: not an XS message");
                 if (n >= 3 && static_cast<unsigned char>(p[2]) != kFormat)
                     return fail(XErrc::unsupported_version, "shared delta: unsupported XS format (this receiver reads XS 2.0)");
                 if (n < kSyncHead) return fail(XErrc::truncated, "shared delta: message shorter than its head");
@@ -36617,6 +36648,8 @@ public:
     /// checks every body and id before anything applies, so a rejected
     /// message changes nothing and the records' buffer stays one
     /// load_verified<T> accepts.
+    /// A target writes plain references: when its records lie in an XBuffer,
+    /// call apply_sync inside that buffer's edit(), where it can grow.
     template <XCheck C = default_mutable_check<L>, class Target>
     [[nodiscard]] XStatus apply_sync(XByteView msg, xsync::XSyncCursor& cursor, Target& target) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Target);
@@ -37141,13 +37174,17 @@ namespace xbuffer::xsync {
             Conn::prefetch(&conn);
             start(root, 0, nullptr);
         }
-        /// A key message of stream: the connection starts over (version 1,
-        /// every slot free). Release the units it held first (contract 3).
+        /// A key message of stream: every slot is free again. Release the units
+        /// it held first (contract 3). The version goes on: started again at 1,
+        /// a delta after a lost key could be the next one of what the client
+        /// still holds.
         template <class Root>
         XSyncMessage(XSyncPublisher& pub, Conn& conn, cold_type& cold, XSyncOut& out, const Root& root, std::uint64_t stream)
             : pub_(&pub), conn_(&conn), cold_(&cold), out_(&out) {
             pub.require_message();
+            const std::uint32_t version = conn.version;
             conn = Conn{};
+            conn.version = version;
             if constexpr (Conn::keyed != 0) {
                 for (auto& v : cold.spill) v.clear();
 #if XBUFFER_SYNC_CHECKS
@@ -37393,14 +37430,28 @@ namespace xbuffer::xsync {
 #endif
         static constexpr unsigned table = K;
 
-        /// n entries, all new (nobody holds anything). Entities carried by an
-        /// abandoned publication are dropped with the rest.
+        /// Start over: n entries, all new (nobody holds anything). Only while
+        /// no connection holds an entity (a checks build reports invalid_state
+        /// otherwise): the holders would be forgotten and get no further
+        /// change. To add entities, call grow. Entities carried by an abandoned
+        /// publication are dropped with the rest.
         void resize(std::size_t n) {
             if (!pending_.empty()) sd_detail::sync_fail("xsync: finish publishing before resizing the dirty table");
+#if XBUFFER_SYNC_CHECKS
+            for (const Entry& e : e_)
+                if (e.hold > 0) sd_detail::sync_fail("xsync: resize while a connection holds an entity (grow(n) adds entries and keeps the holders)");
+#endif
             e_.assign(n, Entry{});
             carried_.clear();
             carried_lone_ = 0;
             change_tick_ = kSyncNever;
+        }
+        /// At least n entries: new ones after those there, which keep their
+        /// holders, bodies and dirty bits. For entities added at any time of a
+        /// tick, except while a publication is unfinished.
+        void grow(std::size_t n) {
+            if (!pending_.empty()) sd_detail::sync_fail("xsync: finish publishing before growing the dirty table");
+            if (n > e_.size()) e_.resize(n);
         }
         std::size_t size() const noexcept { return e_.size(); }
         std::size_t bytes() const noexcept {
@@ -37872,7 +37923,7 @@ namespace xbuffer::xsync {
         sd_detail::PublishedIndices published_;
     public:
         using Entry = typename Base::Entry;
-        using Base::entry_size, Base::table, Base::size, Base::holders;
+        using Base::entry_size, Base::table, Base::size, Base::holders, Base::grow;
         using Base::changes, Base::enters, Base::leaves, Base::release, Base::abandon_publication;
 #if XBUFFER_SYNC_CHECKS
         using Base::verify_delivered;
@@ -37945,11 +37996,18 @@ namespace xbuffer::xsync {
         static constexpr std::size_t entry_size = sizeof(Entry);
         static constexpr unsigned table = K;
 
-        /// Start over with room for n entries (rounded up for a ring).
+        /// Start over with room for n entries (rounded up for a ring). Only
+        /// while no connection holds an entity: with its image gone, the
+        /// entity's next change reaches nobody.
         void resize(std::size_t n) {
             if constexpr (kRing) n = std::bit_ceil(std::max<std::size_t>(n, 1));
             e_.assign(n, Entry{});
             ml_tick_ = kSyncNever;
+        }
+        /// At least n entries: new ones after those there, which keep their
+        /// images and bodies. For ids added at any time (a ring grows itself).
+        void grow(std::size_t n) requires (!kRing) {
+            if (n > e_.size()) e_.resize(n);
         }
         std::size_t capacity() const noexcept { return e_.size(); }
         std::size_t bytes() const noexcept { return e_.capacity() * sizeof(Entry); }
@@ -38145,7 +38203,7 @@ namespace xbuffer::xsync {
             if constexpr (kRing) {
                 e = &e_[id & (e_.size() - 1)];
                 if (e->tick != kSyncNever && std::uint32_t(RI::get(e->image)) != id) {
-                    if (RI::get(e->image) >= min_live(pub, src)) e = &grow(id, pub, src);
+                    if (RI::get(e->image) >= min_live(pub, src)) e = &grow_ring(id, pub, src);
                     else *e = Entry{};
                 }
             } else e = &e_[id];
@@ -38174,7 +38232,7 @@ namespace xbuffer::xsync {
         }
         // A live entity holds id's place: the ring doubles until every live
         // entry has a place of its own. Returns id's (new) entry.
-        template <class Src> Entry& grow(std::uint32_t id, XSyncPublisher& pub, Src& src) requires kRing {
+        template <class Src> Entry& grow_ring(std::uint32_t id, XSyncPublisher& pub, Src& src) requires kRing {
             for (std::size_t n = e_.size() * 2;; n *= 2) {
                 std::vector<Entry> r(n);
                 bool ok = true;

@@ -2871,6 +2871,18 @@ namespace xbuffer {
                 return std::string(who) + ": " + what;
             }
 
+            // The input does not begin as a delta: what it is instead and
+            // which function takes it, when that can be told.
+            XBUFFER_VNORETURN XBUFFER_DETAIL_COLD static vstatus reject_not_a_delta(const unsigned char* p, std::size_t n, const char* who) {
+                const bool wire = n >= 2 && p[0] == 'X' && p[1] == 'O';
+                const bool shared = n >= 2 && p[0] == 'X' && p[1] == 'S';
+                XBUFFER_VFAIL(XException, XErrc::bad_magic, std::string(who) + ": not an XBuffer delta (bad magic)" +
+                              (n == 0   ? ": the input is empty"
+                               : wire   ? ": this is a whole message, use reload or load"
+                               : shared ? ": this is a shared delta, use apply_sync"
+                                        : ""));
+            }
+
             // Header and blocks or runs; nothing written to the buffer. room:
             // readable bytes past data's end. old_used: the replica's
             // used_end (0 without a verified root of T). replica: the image a
@@ -2888,8 +2900,7 @@ namespace xbuffer {
                 const std::size_t n = data.size_bytes();
                 out.end = p + n;
                 out.readable_end = out.end + room;
-                if (n < 2 || p[0] != 'X' || p[1] != 'D')
-                    XBUFFER_VFAIL(XException, XErrc::bad_magic, msg(who, "not an XBuffer delta (bad magic)"));
+                if (n < 2 || p[0] != 'X' || p[1] != 'D') return reject_not_a_delta(p, n, who);
                 if (n < 3) XBUFFER_VFAIL(XException, XErrc::truncated, msg(who, "delta shorter than its header"));
                 if ((p[2] >> 4) != XDELTA_FORMAT_MAJOR || (p[2] & 15u) != XDELTA_FORMAT_MINOR)
                     XBUFFER_VFAIL(XException, XErrc::unsupported_version,

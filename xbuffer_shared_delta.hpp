@@ -1308,7 +1308,8 @@ namespace xbuffer::xsync {
             XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Root);
             start(out, root, version, 0, nullptr);
         }
-        /// A key message of stream: every entry the receiver keeps enters.
+        /// A key message of stream: every entry the receiver keeps enters. It
+        /// takes the connection's next version, like a delta.
         template <class Root>
         XSyncWriter(XSyncOut& out, const Root& root, std::uint32_t version, std::uint64_t stream) : out_(&out) {
             XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Root);
@@ -1871,8 +1872,13 @@ namespace xbuffer::xsync {
             }
             XBUFFER_DETAIL_COLD static vstatus head_error(const char* p, const char* end, const SyncStreamState& cur, std::size_t root) {
                 const std::size_t n = std::size_t(end - p);
-                if ((n >= 1 && p[0] != 'X') || (n >= 2 && p[1] != 'S'))
-                    return fail(XErrc::bad_magic, "shared delta: not an XS message");
+                if (n == 0) return fail(XErrc::truncated, "shared delta: the message is empty");
+                if (p[0] != 'X' || (n >= 2 && p[1] != 'S'))
+                    return fail(XErrc::bad_magic, p[0] == 'X' && p[1] == 'D'
+                                    ? "shared delta: not an XS message: this is a delta of one buffer, use apply_delta"
+                                : p[0] == 'X' && p[1] == 'O'
+                                    ? "shared delta: not an XS message: this is a whole message, use reload or load"
+                                    : "shared delta: not an XS message");
                 if (n >= 3 && static_cast<unsigned char>(p[2]) != kFormat)
                     return fail(XErrc::unsupported_version, "shared delta: unsupported XS format (this receiver reads XS 2.0)");
                 if (n < kSyncHead) return fail(XErrc::truncated, "shared delta: message shorter than its head");

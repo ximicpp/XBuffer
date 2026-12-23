@@ -135,7 +135,8 @@ Larger gaps of any other shape mean a damaged header (`capacity_exceeded`).
 
 **Versions.** A reader reads the first four bytes before anything else: a
 buffer shorter than 4 bytes or not starting with `XO` is `not an XBuffer wire
-(bad magic)`; `XOFFV1` and `XOFFV2` (the 2.0 header) are named as formats 1
+(bad magic)`, with a few more words when it is empty, a delta (`XD`) or a
+shared delta (`XS`); `XOFFV1` and `XOFFV2` (the 2.0 header) are named as formats 1
 and 2.0; any other version bytes M.m give `wire format M.m is not supported;
 this build reads 3.0`. A `header_bytes` other than 40 is `unsupported header
 size`. Errors are prefixed with the calling API's name.

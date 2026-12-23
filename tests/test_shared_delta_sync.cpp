@@ -9,9 +9,10 @@
 // no key yet or a version gap (delta_base_mismatch), head errors, sections
 // on the root or on unknown tables, kinds a table does not take, ids not held
 // or already held, an entry twice in a message, sections cut short, bodies
-// that do not check, and the cursor after a partly applied admit. Last, a
+// that do not check, and the cursor after a partly applied admit. Then a
 // target whose tables are all fixed, without enter<K> and leave<K>, under
-// both checks.
+// both checks, and the receiver of the manual: a default buffer that takes each
+// message inside its edit().
 //
 // Built with XBUFFER_FORCE_FULL_CHECK=0 so admit is the real admit path. No
 // exception of its own: also built as test_shared_delta_sync_noexc.
@@ -616,8 +617,104 @@ void replicas_move_with_their_position() {
     tick();
 }
 
+// An enter that finds no room is refused, also where the operation fails
+// without an exception.
+struct RoomTarget : Target {
+    template <unsigned K> std::int64_t enter(std::uint32_t id) {
+        auto& units = view().units;
+        const std::size_t s = units.size();
+        if (idx.count(id)) return -1;
+        units.emplace_back();
+        if (units.size() == s) return -1;
+        idx.emplace(id, std::int64_t(s));
+        return std::int64_t(s);
+    }
+};
+
+// docs/SHARED_DELTA.md, "Receiver": the view is a buffer with the default
+// growth, and a message larger than its storage applies inside edit().
+template <xo::XCheck C>
+void default_view_in_edit() {
+    constexpr std::size_t count = 400;
+    Server s;
+    s.v().units.resize(count);
+    s.b().units.resize(count);
+    for (std::size_t k = 0; k < count; ++k) {
+        s.ids.push_back(std::uint32_t(k + 1));
+        s.v().units[k].id = s.ids.back();
+        s.v().units[k].name = "a name of more than 10 bytes";
+    }
+    struct Client {
+        xo::XBuffer<View> view;
+        RoomTarget t;
+        xs::XSyncCursor cursor;
+        explicit Client(xo::XBuffer<View> b) : view(std::move(b)) {
+            view.edit([](View& v) { v.cells.resize(kCells); });
+            t.buf = &view.raw();
+        }
+        xo::XStatus receive(std::string_view msg) {
+            xo::XStatus st;
+            const bool written = view.edit([&](View& v) {
+                if (xs::is_key(msg)) {
+                    v.units.clear();
+                    t.idx.clear();
+                }
+                st = receiver().apply_sync<C>(msg, cursor, t);
+            });
+            if (!written) {
+                st = xo::XError{view.error(), view.error_message()};
+                view.clear_error();
+                cursor.clear();
+            }
+            return st;
+        }
+    };
+    std::mt19937 rng(20261223);
+    auto pick = [&](unsigned n) { return unsigned(rng() % n); };
+
+    Client client(xo::XBuffer<View>::create());
+    const std::string key(s.key());
+    expect(client.receive(key), XErrc::ok, "a key message larger than a default view", 0);
+    if (!s.matches(client.t)) fail("a default view's records", 0);
+    for (int step = 1; step <= 40; ++step) {
+        for (int k = 0; k < 4; ++k) s.step(pick);
+        expect(client.receive(s.delta()), XErrc::ok, "a default view's delta", step);
+        if (!s.matches(client.t)) fail("a default view's records", step);
+    }
+
+    // A recorded failure from before keeps f from running: not a success, and
+    // the next key message applies.
+    client.view.edit([](View& v) { v.cells.reserve(std::size_t(1) << 26); });
+    if (client.view.ok()) fail("the failure for the refused scope", -1);
+    expect(client.receive(s.delta()), XErrc::capacity_exceeded, "a message for a failed view", -1);
+    if (!client.cursor.empty()) fail("the cursor after a refused scope", -1);
+    expect(client.receive(s.key()), XErrc::ok, "the key message after it", -1);
+    if (!s.matches(client.t)) fail("the records after it", -1);
+
+    // A maximum the message does not fit.
+    Client small(xo::XBuffer<View>::create(4096, xo::maximum_capacity(16384)));
+    expect(small.receive(key), XErrc::capacity_exceeded, "a view with a small maximum", -1);
+    if (!small.cursor.empty()) fail("the cursor after a view without room", -1);
+
+#if !XBUFFER_NO_EXCEPTIONS
+    // Outside edit() a default buffer has the storage it has; the text says
+    // where it gets more.
+    Client outside(xo::XBuffer<View>::create());
+    const auto st = receiver().apply_sync<C>(key, outside.cursor, outside.t);
+    expect(st, XErrc::out_of_storage, "a default view outside edit()", -1);
+    if (st.error().message.find("write in edit(f)") == std::string::npos) fail(st.error().message.c_str(), -1);
+    // Storage of the whole limit has the room there too.
+    Client fixed(xo::XBuffer<View>::create(4096, xo::maximum_capacity(1 << 20).with_growth(xo::XGrowPolicy::Automatic)));
+    expect(receiver().apply_sync<C>(key, fixed.cursor, fixed.t), XErrc::ok, "an Automatic view outside edit()", -1);
+    Client pinned(xo::XBuffer<View>::create(4096, xo::maximum_capacity(1 << 20).with_storage(xo::XStorage::Pinned)));
+    expect(receiver().apply_sync<C>(key, pinned.cursor, pinned.t), XErrc::ok, "a Pinned view outside edit()", -1);
+#endif
+}
+
 int main() {
     split_and_mixed_runs();
+    default_view_in_edit<xo::XCheck::admit>();
+    default_view_in_edit<xo::XCheck::full>();
     target_at_capacity();
     cursor_takes_a_target_at_any_address();
 #if XBUFFER_SYNC_CHECKS

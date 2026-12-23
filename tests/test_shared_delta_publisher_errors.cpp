@@ -496,8 +496,50 @@ void tracked_batches() {
     if (!s.units.published_changes(s.pub).empty()) ++failures;
     s.units.publish(s.pub, s.v({}), s.w);
     if (!s.units.published_changes(s.pub).empty()) ++failures;
+    s.w.bits[1] = 1;
+    s.units.publish(s.pub, s.v({1}), s.w);
+    s.units.grow(12);
+    if (s.units.published_changes(s.pub).size() != 1) ++failures;
+    expect_invalid("resize while a connection holds units", [&] { s.units.resize(8); });
+    if (s.units.size() != 12 || s.units.holders(1) != 1 || s.units.published_changes(s.pub).size() != 1) ++failures;
+    for (std::uint32_t i = 0; i < 4; ++i) s.units.release(s.pub, s.ac, i, i);
     s.units.resize(8);
-    if (!s.units.published_changes(s.pub).empty()) ++failures;
+    if (s.units.size() != 8 || !s.units.published_changes(s.pub).empty()) ++failures;
+}
+
+// grow() while a publication is unfinished is refused; after it was given up,
+// the entities it left are still carried and reach their holders.
+template <class DirtyTable> void grow_after_abandon() {
+    SetupFor<DirtyTable> s;
+    s.next();
+    for (int id : {0, 1}) { s.w.now[id] = {10 + id, 20 + id}; s.w.bits[id] = 3; }
+    int remaining = 1;
+    try {
+        s.units.publish(s.pub, s.v({0, 1}), InterruptedSource{&s.w, true, false, &remaining});
+        ++failures;
+    } catch (const std::runtime_error&) {
+    }
+    expect_invalid("growing an interrupted table", [&] { s.units.grow(9); });
+    const auto carried = s.units.abandon_publication(s.pub);
+    s.units.grow(64);
+    if (s.units.size() != 64 || carried.size() != 1 || carried[0] != 1) { std::fputs("FAIL grow() after an abandon\n", stderr); ++failures; }
+    const auto send = [&](std::initializer_list<std::int32_t> ids) {
+        Msg m(s.pub, s.a, s.ac, s.out, Root{});
+        s.units.changes(m, s.v(ids), s.v(ids));
+        m.finish();
+    };
+    send({0, 1, 2, 3});
+    s.next();
+    s.units.publish(s.pub, s.v({}), s.w);   // not listed: the table still owes it
+    send({0, 1, 2, 3});
+    xs::XSyncOut expected;
+    xs::XSyncWriter ref(expected, Root{}, s.a.version);
+    ref.begin(1, xs::change);
+    ref.change(1, s.w.now[1], 3);
+    ref.end();
+    ref.finish();
+    if (s.out.view() != expected.view()) { std::fputs("FAIL grow() dropped a carried change\n", stderr); ++failures; }
+    s.units.verify_delivered(s.pub);
 }
 
 void before_first_tick() {
@@ -524,6 +566,8 @@ int main() {
     before_first_tick();
     subscription_departures();
     tracked_batches();
+    grow_after_abandon<Table>();
+    grow_after_abandon<TrackedTable>();
     interrupted_input();
     for (bool after_abandon : {false, true}) {
         copy_throws<Table>(after_abandon);

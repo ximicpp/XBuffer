@@ -1787,6 +1787,19 @@ namespace xbuffer {
             XBUFFER_VFAIL(XException, code, std::string(who) + what);
         }
 
+        // The input begins with none of a wire's first bytes: what it is
+        // instead and which function takes it, when that can be told.
+        XBUFFER_VNORETURN XBUFFER_DETAIL_COLD inline vstatus reject_not_a_wire(const void* data, std::size_t size, const char* who) {
+            const auto* b = static_cast<const unsigned char*>(data);
+            const bool delta = size >= 2 && b[0] == 'X' && b[1] == 'D';
+            const bool shared = size >= 2 && b[0] == 'X' && b[1] == 'S';
+            XBUFFER_VFAIL(XException, XErrc::bad_magic, std::string(who) + ": not an XBuffer wire (bad magic)" +
+                          (size == 0 ? ": the input is empty"
+                           : delta   ? ": this is a delta, use apply_delta"
+                           : shared  ? ": this is a shared delta, use apply_sync"
+                                     : ""));
+        }
+
         // Reads and version-checks the header of a `size`-byte wire. The
         // version is told apart first, so a short or older wire gets a
         // message naming it. V1 and V2.0 wires begin "XOFFV1" / "XOFFV2".
@@ -1796,12 +1809,10 @@ namespace xbuffer {
             if constexpr (host_big_endian) {
                 // A host-order image: the u64 magic word (a little-endian
                 // wire reads as bad magic; contrib/portable converts it).
-                if (size < sizeof(XWireHeader))
-                    return wire_reject(size < 8 ? XErrc::bad_magic : XErrc::truncated, who,
-                                       size < 8 ? ": not an XBuffer wire (bad magic)" : ": truncated wire header");
+                if (size < 8) return reject_not_a_wire(data, size, who);
+                if (size < sizeof(XWireHeader)) return wire_reject(XErrc::truncated, who, ": truncated wire header");
                 std::memcpy(&header, data, sizeof(header));
-                if ((header.magic & 0xFFFFu) != 0x4F58u)
-                    return wire_reject(XErrc::bad_magic, who, ": not an XBuffer wire (bad magic)");
+                if ((header.magic & 0xFFFFu) != 0x4F58u) return reject_not_a_wire(data, size, who);
                 if (header.magic != XWIRE_MAGIC)
                     XBUFFER_VFAIL(XException, XErrc::unsupported_version, std::string(who) + ": wire format " +
                                   std::to_string((header.magic >> 16) & 0xFFu) + "." +
@@ -1815,8 +1826,7 @@ namespace xbuffer {
                 }
                 return vok();
             }
-            if (size < 4 || b[0] != 'X' || b[1] != 'O')
-                return wire_reject(XErrc::bad_magic, who, ": not an XBuffer wire (bad magic)");
+            if (size < 4 || b[0] != 'X' || b[1] != 'O') return reject_not_a_wire(data, size, who);
             if (b[2] != XWIRE_FORMAT_MAJOR || b[3] != XWIRE_FORMAT_MINOR) {
                 if (size >= 6 && std::memcmp(b, "XOFFV1", 6) == 0)
                     return wire_reject(XErrc::unsupported_version, who,

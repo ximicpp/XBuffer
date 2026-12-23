@@ -167,7 +167,8 @@ Once the client has a copy, the server stops sending the whole state:
   library's publisher `XSyncPublisher` (an experimental add-on, [user guide section 9](USER_GUIDE.md#9-add-ons-experimental));
   each changed entity is encoded once per tick, and every client
   that can see it receives the same bytes; the client writes them into its own records with
-  `rx.apply_sync(msg, cursor, target)`. See [SHARED_DELTA.md](SHARED_DELTA.md) and
+  `rx.apply_sync(msg, cursor, target)`, called inside `edit()` of the buffer that holds them. See
+  [SHARED_DELTA.md](SHARED_DELTA.md) and
   [user guide section 4.3](USER_GUIDE.md#43-delta-sync-send-only-the-changed-bytes).
 
 Both kinds of delta require one generation on both ends: the handshake answers `same` (the same

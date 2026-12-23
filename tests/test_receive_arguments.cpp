@@ -25,6 +25,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -82,7 +83,13 @@ bool holds(const XBuffer<ArgRoot>& b, std::int32_t n) {
 
 // ---- Arguments -----------------------------------------------------------
 
-struct Target {};  // apply_sync: only the arguments are looked at
+struct Target {  // apply_sync: only the arguments are looked at
+    using tables = std::tuple<ArgOther>;
+    template <unsigned K> static constexpr bool keyed = false;
+    ArgOther root;
+    template <unsigned K> std::int64_t find(std::uint32_t id) { return id == 0 ? 0 : -1; }
+    template <unsigned K> ArgOther& record(std::int64_t) { return root; }
+};
 struct MessageOfBytes {
     std::string text;
     operator Bytes() const { return std::as_bytes(std::span(text)); }
@@ -316,6 +323,70 @@ void failure_names() {
     low(raw.try_apply_delta_verified<ArgRoot>(magic, cursor), "apply_delta_verified<T>(): not an XBuffer delta (bad magic)");
 }
 
+// ---- Another kind of message ---------------------------------------------
+
+// A function that gets another kind of message, or nothing, says which
+// function takes it. The code stays the one of bytes it does not know.
+template <XCheck C, class Receiver>
+void another_kind(Receiver rx, const std::string& wire, const std::string& delta, const std::string& shared) {
+    const auto says = [](const auto& result, XErrc code, std::string_view part, const char* what) {
+        need(!result, what, "is refused");
+        if (result) return;
+        need(result.error().code == code, what, to_string(result.error().code));
+        need(result.error().message.find(part) != std::string::npos, what, result.error().message);
+    };
+    const std::string none, unknown = "{\"json\": \"some text that is no message\"}";
+    const std::string_view plain = "(bad magic)";
+    const auto ends = [&](const auto& result, const char* what) {
+        need(!result && result.error().message.ends_with(plain), what, result ? "" : result.error().message);
+    };
+    XBuffer<ArgRoot> dst;
+    says(rx.template load<ArgRoot, C>(delta), XErrc::bad_magic, "this is a delta, use apply_delta", "load of a delta");
+    says(rx.template load<ArgRoot, C>(shared), XErrc::bad_magic, "this is a shared delta, use apply_sync", "load of a shared delta");
+    says(rx.template load<ArgRoot, C>(none), XErrc::bad_magic, "the input is empty", "load of nothing");
+    ends(rx.template load<ArgRoot, C>(unknown), "load of text");
+    ends(rx.template load<ArgRoot, C>(std::string("X")), "load of one byte");
+    says(rx.template reload<C>(dst, delta), XErrc::bad_magic, "this is a delta, use apply_delta", "reload of a delta");
+    says(rx.template reload<C>(dst, none), XErrc::bad_magic, "the input is empty", "reload of nothing");
+    says(XBuffer<ArgRoot>::try_load(delta), XErrc::bad_magic, "this is a delta, use apply_delta", "try_load of a delta");
+
+    XDeltaCursor cursor;
+    says(rx.template apply_delta<C>(dst, wire, cursor), XErrc::bad_magic, "this is a whole message, use reload or load", "a whole message as a delta");
+    says(rx.template apply_delta<C>(dst, shared, cursor), XErrc::bad_magic, "this is a shared delta, use apply_sync", "a shared delta as a delta");
+    says(rx.template apply_delta<C>(dst, none, cursor), XErrc::bad_magic, "the input is empty", "nothing as a delta");
+    ends(rx.template apply_delta<C>(dst, unknown, cursor), "text as a delta");
+    ends(rx.template apply_delta<C>(dst, std::string("X"), cursor), "one byte as a delta");
+
+    if constexpr (Receiver::link != XLink::from_client) {
+        xsync::XSyncCursor sync;
+        Target target;
+        says(rx.template apply_sync<C>(delta, sync, target), XErrc::bad_magic, "a delta of one buffer, use apply_delta", "a delta as a shared delta");
+        says(rx.template apply_sync<C>(wire, sync, target), XErrc::bad_magic, "a whole message, use reload or load", "a whole message as a shared delta");
+        says(rx.template apply_sync<C>(none, sync, target), XErrc::truncated, "the message is empty", "nothing as a shared delta");
+        says(rx.template apply_sync<C>(std::string("X"), sync, target), XErrc::truncated, "shorter than its head", "one byte as a shared delta");
+        says(rx.template apply_sync<C>(unknown, sync, target), XErrc::bad_magic, "not an XS message", "text as a shared delta");
+    }
+}
+
+void names_the_right_function() {
+    auto source = make(7);
+    XDeltaBaseline baseline;
+    const std::string wire = source.save_verified();
+    const std::string delta = source.save_delta(baseline);
+    const std::string shared = std::string("XS\x02\x01", 4) + std::string(40, '\0');
+    another_kind<XCheck::admit>(Trusted(maximum_capacity(kMax)), wire, delta, shared);
+    another_kind<XCheck::full>(Trusted(maximum_capacity(kMax)), wire, delta, shared);
+    another_kind<XCheck::full>(Uplink(maximum_capacity(kMax)), wire, delta, shared);
+#if !XBUFFER_DETAIL_BIG_ENDIAN
+    // A view reads the bytes in place.
+    alignas(8) std::array<std::byte, 64> bytes{};
+    std::memcpy(bytes.data(), delta.data(), std::min(bytes.size(), delta.size()));
+    const auto view = Trusted(maximum_capacity(kMax)).view<ArgRoot>(std::span<const std::byte>(bytes));
+    need(!view && view.error().message.find("this is a delta, use apply_delta") != std::string::npos, "view of a delta",
+         view ? "" : view.error().message);
+#endif
+}
+
 // ---- Nothing received yet ------------------------------------------------
 
 void says_nothing_received(std::string_view text, const char* what) {
@@ -418,6 +489,7 @@ void prepare_raises() {
 int main() {
     arguments();
     failure_names();
+    names_the_right_function();
     nothing_received();
     prepare_raises();
     if (failures) return 1;

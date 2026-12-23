@@ -101,6 +101,9 @@ private:
 
 namespace detail {
 inline constexpr const char* arena_failure_message = "XBuffer arena allocation failed";
+// create() with a first size above its maximum.
+inline constexpr const char* initial_size_message =
+    "XBuffer: the initial size is larger than the maximum capacity; raise maximum_capacity(n) or start smaller";
 // An allocation past the buffer's maximum_capacity, or a container, string
 // or block past the payload limit (XErrc::capacity_exceeded).
 inline constexpr const char* capacity_failure_message =
@@ -123,8 +126,9 @@ XBUFFER_DETAIL_COLD inline const char* failure_advice(XErrc code) noexcept {
         case XErrc::ok: return "";
         case XErrc::capacity_exceeded: return capacity_failure_message;
         case XErrc::out_of_storage:
-            return "the buffer's storage is full and may not grow here (XGrowPolicy::Explicit), or the system "
-                   "refused the memory; make room first: edit(f, expected_growth) or grow()";
+            return "the storage is full, and a plain reference outside edit() cannot get more: write in edit(f) or "
+                   "through root(); with XGrowPolicy::Explicit use edit(f, expected_growth) or grow(); or no "
+                   "memory is left";
         case XErrc::borrowed:
             return "the open pin scope (edit, read, build) has used up its storage, and the content may not move "
                    "inside it; clear_error() and run the scope again (its end makes room), or use "

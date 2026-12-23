@@ -18,6 +18,8 @@
 //   message that freed it), a body written once per tick for all holders,
 //   key bodies shared by the connections entering in one tick, the ring
 //   reusing a dead mob's place and doubling for a live one, entry sizes.
+// - A lost key message: no later delta fits the state before it.
+// - Tables that grow while connections hold their entries.
 // With XBUFFER_SYNC_CHECKS (on without NDEBUG) contract 2 is verified every
 // tick. Built with XBUFFER_FORCE_FULL_CHECK=0 so admit is the real admit
 // path. No exception of its own: also built as test_shared_delta_publisher_noexc.
@@ -37,6 +39,7 @@
 #include <span>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace pt {
@@ -634,10 +637,175 @@ void fixed_subscriptions() {
     Msg reconnect(pub, hot[0], cold[0], out, root, 200);
     table.enters(reconnect, tiles, ids);
     reconnect.finish();
-    apply(0, root, 1, 200);
+    apply(0, root, 3, 200);   // a key takes the connection's next version
     Msg heartbeat(pub, hot[1], cold[1], out, root);
     heartbeat.finish();
     apply(1, root, 3, 101);
+}
+
+// A lost key message: the client refuses every delta until the next key
+// arrives. A key that started the versions again at 1 made the delta after it
+// the next one of the state the client still held, and its slots are others.
+void lost_key() {
+    using Conn = xs::XSyncConn<xs::XSyncFreeSlots<kUnit, 4>>;
+    using Msg = xs::XSyncMessage<Conn>;
+    Server<Conn> s(3, 3, 3, 1, 1);
+    auto& link = s.links.front();
+    const Server<Conn>::UnitSrc src{&s};
+    using Ids = std::vector<std::int32_t>;
+    const auto message = [&](bool key, const Ids& leave, const Ids& change, const Ids& enter) {
+        const Root root{std::int64_t(s.tick), 0};
+        const auto slots = [&](const Ids& of) { Ids v; for (auto i : of) v.push_back(link.units.at(i)); return v; };
+        const auto body = [&](Msg& m) {
+            s.units.leaves(m, leave, slots(leave));
+            s.units.changes(m, change, slots(change));
+            for (auto i : leave) link.units.erase(i);
+            s.units.enters(m, src, enter, [&](std::size_t r, std::uint32_t slot) { link.units[enter[r]] = std::int32_t(slot); });
+            m.finish();
+        };
+        if (key) {
+            for (const auto& [i, slot] : link.units) s.units.release(s.pub, link.cold, std::uint32_t(i), std::uint32_t(slot));
+            link.units.clear();
+            Msg m(s.pub, link.hot, link.cold, s.out, root, 7);
+            body(m);
+        } else {
+            Msg m(s.pub, link.hot, link.cold, s.out, root);
+            body(m);
+        }
+        return std::string(s.out.view());
+    };
+    const auto next = [&](Ids changed, std::int32_t hp) {
+        s.pub.begin_tick(++s.tick);
+        for (auto i : changed) { s.wu(std::uint32_t(i)).hp = hp; s.dirty[std::size_t(i)] = 1u << bHp; }
+        s.units.publish(s.pub, changed, src);
+        for (auto i : changed) s.dirty[std::size_t(i)] = 0;
+    };
+    const auto taken = [&](const std::string& bytes, long step) {
+        const auto one = [&](auto& client, auto check) {
+            if (xs::is_key(bytes)) client.reset();
+            return bool(receiver().apply_sync<decltype(check)::value>(bytes, client.cur, client.t));
+        };
+        const bool full = one(link.full, std::integral_constant<xo::XCheck, xo::XCheck::full>{});
+        const bool admit = one(link.admit, std::integral_constant<xo::XCheck, xo::XCheck::admit>{});
+        if (full != admit) fail("the two checks disagree about a message", step);
+        return full;
+    };
+    const auto view_is = [&](const Ids& units, long step) {   // by slot
+        for (View* v : {&link.full.buf.root<View>(), &link.admit.buf.root<View>()})
+            for (std::size_t slot = 0; slot < units.size(); ++slot)
+                if (!same(v->units[slot], s.wu(std::uint32_t(units[slot])))) fail("a client holds something else", step);
+    };
+
+    next({}, 0);
+    const auto first = message(true, {}, {}, {0, 1, 2});
+    if (link.hot.version != 1 || first[4] != 1) fail("the first key message has version 1", 1);
+    if (!taken(first, 1)) fail("the first key message", 1);
+    view_is({0, 1, 2}, 1);
+    next({0}, 50);
+    const auto lost = message(false, {}, {0}, {});
+    next({}, 0);
+    const auto gap = message(false, {1}, {}, {});
+    if (taken(gap, 3)) fail("a delta after a lost one", 3);
+    next({}, 0);
+    (void)message(true, {}, {}, {0, 2});   // the key the client asked for, lost too: unit 2 is at slot 1 now
+    if (link.hot.version != 4) fail("a key message takes the connection's next version", 4);
+    const auto held = link.full.cur.version();
+    next({2}, 77);
+    const auto after = message(false, {}, {2}, {});
+    if (taken(after, 5)) fail("a delta after a lost key message was applied to the state before it", 5);
+    if (link.full.cur.version() != held || link.full.buf.root<View>().units[1].hp == 77 || link.admit.buf.root<View>().units[1].hp == 77)
+        fail("a refused delta changed the client", 5);
+    next({}, 0);
+    if (!taken(message(true, {}, {}, {0, 2}), 6)) fail("the next key message", 6);
+    view_is({0, 2}, 6);
+    for (const auto& late : {lost, gap, after})   // and what the link held back
+        if (taken(late, 7)) fail("a late delta was applied over a newer key message", 7);
+    next({2}, 78);
+    if (!taken(message(false, {}, {2}, {}), 8)) fail("the delta after the key message", 8);
+    view_is({0, 2}, 8);
+}
+
+// grow(): entries are added while connections hold others, before the tick's
+// publish, between publish and the messages, and between two messages. The
+// ones there keep their holders, bodies and images.
+void growing_tables() {
+    using Conn = xs::XSyncConn<xs::XSyncFreeSlots<kUnit, 4>>;
+    using Msg = xs::XSyncMessage<Conn>;
+    using Ids = std::vector<std::int32_t>;
+    Server<Conn> s(5, 40, 40, 1, 2);   // the world has 40 units; the tables start small
+    UnitTable units;
+    CellTable cell;
+    units.grow(2);
+    cell.grow(1);
+    const Server<Conn>::UnitSrc src{&s};
+    const Server<Conn>::CellSrc cells{&s};
+    Ids known;   // the cells the clients have
+    const auto send = [&](unsigned which, const Ids& leave, const Ids& enter, const Ids& new_cells) {
+        auto& l = s.links[which];
+        const Root root{std::int64_t(s.tick), 0};
+        Ids gone, change, change_slot;
+        for (auto i : leave) { gone.push_back(l.units.at(i)); l.units.erase(i); }
+        for (auto i : units.published_changes(s.pub))
+            if (const auto it = l.units.find(std::int32_t(i)); it != l.units.end()) { change.push_back(it->first); change_slot.push_back(it->second); }
+        const auto body = [&](Msg& m) {
+            units.leaves(m, leave, gone);
+            units.changes(m, change, change_slot);
+            cell.changes(m, cells, known);
+            units.enters(m, src, enter, [&](std::size_t r, std::uint32_t slot) { l.units[enter[r]] = std::int32_t(slot); });
+            cell.enters(m, cells, new_cells);
+            m.finish();
+        };
+        if (l.key) { Msg m(s.pub, l.hot, l.cold, s.out, root, which + 1); body(m); l.key = false; }
+        else { Msg m(s.pub, l.hot, l.cold, s.out, root); body(m); }
+        s.apply(l.full, s.tick);
+        s.apply(l.admit, s.tick);
+        const auto check = [&](auto& client) {
+            View& v = client.buf.template root<View>();
+            for (const auto& [i, slot] : l.units)
+                if (!same(v.units[std::size_t(slot)], s.wu(std::uint32_t(i)))) fail("growing: a held unit differs", s.tick);
+            for (const Ids* set : {static_cast<const Ids*>(&known), &new_cells})
+                for (auto i : *set) if (!same(v.cells[std::size_t(i)], s.cells[std::size_t(i)])) fail("growing: a cell differs", s.tick);
+        };
+        check(l.full);
+        check(l.admit);
+    };
+    const auto tick = [&](const Ids& changed) {
+        s.pub.begin_tick(++s.tick);
+        for (auto i : changed) { s.wu(std::uint32_t(i)).hp += 7; s.dirty[std::size_t(i)] = 1u << bHp; }
+        units.publish(s.pub, changed, src);
+        for (auto i : changed) s.dirty[std::size_t(i)] = 0;
+    };
+    const auto cell_changes = [&] { for (auto i : known) s.cells[std::size_t(i)].owner += 3; };
+
+    tick({});
+    send(0, {}, {0, 1}, {0});
+    send(1, {}, {1}, {0});
+    known = {0};
+    units.grow(3);                      // before the publish
+    cell.grow(2);
+    cell_changes();
+    tick({0, 1, 2});
+    units.grow(20);                     // after it
+    if (units.published_changes(s.pub).size() != 2 || units.holders(0) != 1 || units.holders(1) != 2 || units.holders(19) != 0)
+        fail("grow() lost the published changes or the holders", s.tick);
+    send(0, {0}, {2, 19}, {1});
+    units.grow(30);                     // between two messages
+    cell.grow(5);
+    send(1, {}, {0, 19, 29}, {1});
+    known = {0, 1};
+    units.grow(4);                      // no fewer
+    cell.grow(1);
+    if (units.size() != 30 || cell.capacity() != 5) fail("grow() made a table smaller", s.tick);
+    for (int k = 0; k < 3; ++k) {
+        cell_changes();
+        tick({0, 1, 2, 19, 29});
+        send(0, {}, k == 1 ? Ids{std::int32_t(units.size()) - 1} : Ids{}, {});
+        send(1, k == 2 ? Ids{29} : Ids{}, {}, {});
+#if XBUFFER_SYNC_CHECKS
+        units.verify_delivered(s.pub);
+#endif
+        units.grow(units.size() + 1);
+    }
 }
 
 template <class Index> void fixed_images(std::int32_t id) {
@@ -684,6 +852,8 @@ int main() {
     pinned();
     ring();
     fixed_subscriptions();
+    lost_key();
+    growing_tables();
     published_dirty_bodies();
     fixed_images<xs::XSyncRing<&Mob::id>>(3);
     {   // hot stacks large enough

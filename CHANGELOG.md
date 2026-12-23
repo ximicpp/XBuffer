@@ -19,6 +19,30 @@ of this file and in the pull requests.
   write; an `edit()` in which an operation failed returned true then and returns false now. `transact()`
   returns the failure and records nothing. Cost: two instructions per `save_compact()` of a buffer
   without a control block, none elsewhere. `test_control_blocks`.
+- Fix: a client of the shared-delta publisher could apply a delta to the wrong state, without an error,
+  after a key message was lost or when an old delta arrived late. A key message started the versions again
+  at 1 and a delta does not say which stream it belongs to, so a later delta could be the next one of what
+  the client still held, where the slots belong to other entities. A key message now takes the connection's
+  next version. In every release since 2.0.0, only on links that lose or reorder messages; a reliable,
+  ordered link (TCP) is not affected. The fix is in the sender; the format is unchanged and clients of
+  every 2.x release benefit without an update. A sender that numbers its messages itself (`XSyncWriter`)
+  does the same: SHARED_DELTA.md, "Streams, versions and key messages". Cost: a few instructions per key
+  message, none per delta. `test_shared_delta_publisher`.
+- Fix: `examples/shared_delta.cpp` added units with `units.resize(n)`, which starts the table over: the
+  connections that held units were forgotten and a release build then never sent them a change of those
+  units. The shared-delta tables have a new `grow(n)`, which keeps the entries there, and the example calls
+  it. `resize(n)` still starts over and is for a table that no connection holds anything of; a dirty table
+  in a checks build now reports `invalid_state` otherwise. Code that calls `resize` to add entities:
+  replace it with `grow`. `test_shared_delta_publisher`, `test_shared_delta_publisher_errors`.
+- Fix: the receiver in SHARED_DELTA.md and `examples/shared_delta.cpp` called `apply_sync` outside
+  `edit()`, where a default buffer cannot grow, so the first larger message failed. Both now call it inside
+  `edit()` of the client's buffer and add units with `emplace_back()`; `resize(size() + 1)` for each unit
+  copies the array every time and used up a maximum of 64 MiB before 10,000 units. `test_shared_delta_sync`.
+- Clearer error texts, with the same codes. Bytes given to the wrong function say which one takes them (a
+  delta given to `load` or `reload`, a whole message given to `apply_delta`, a shared delta given to
+  either), and empty input says that it is empty. `out_of_storage` first names the common cause, a plain
+  reference outside `edit()`. `create()` with an initial size above the maximum says so.
+  `test_receive_arguments`, `test_error_message`, `test_wire_validation`.
 
 ## 2.3.0: one rule for references, transactions, whole ranges
 
