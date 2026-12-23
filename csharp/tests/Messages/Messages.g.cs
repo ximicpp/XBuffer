@@ -54,16 +54,22 @@ namespace Game {
         public XVectorOf<Hero> heroes { [MethodImpl(XT.Inline)] get => new XVectorOf<Hero>(__c, __o + 580, __v); }
         public XSet<uint> ids { [MethodImpl(XT.Inline)] get => new XSet<uint>(__c, __o + 592, __v); }
         public XSet<Mode> mode_set { [MethodImpl(XT.Inline)] get => new XSet<Mode>(__c, __o + 604, __v); }
-        public XStringSet words { [MethodImpl(XT.Inline)] get => new XStringSet(__c, __o + 616, __v); }
-        public XMap<uint, int> quests { [MethodImpl(XT.Inline)] get => new XMap<uint, int>(__c, __o + 628, __v); }
-        public XMap<byte, double> weights { [MethodImpl(XT.Inline)] get => new XMap<byte, double>(__c, __o + 640, __v); }
-        public XMap<Level, Item> by_level { [MethodImpl(XT.Inline)] get => new XMap<Level, Item>(__c, __o + 652, __v); }
-        public XMapOf<uint, Hero> by_id { [MethodImpl(XT.Inline)] get => new XMapOf<uint, Hero>(__c, __o + 664, __v); }
-        public XMapOf<short, XVector<long>> groups { [MethodImpl(XT.Inline)] get => new XMapOf<short, XVector<long>>(__c, __o + 676, __v); }
-        public XStringMap<int> stats { [MethodImpl(XT.Inline)] get => new XStringMap<int>(__c, __o + 688, __v); }
-        public XStringMap<long> totals { [MethodImpl(XT.Inline)] get => new XStringMap<long>(__c, __o + 700, __v); }
-        public XStringMapOf<Hero> by_name { [MethodImpl(XT.Inline)] get => new XStringMapOf<Hero>(__c, __o + 712, __v); }
-        public XStringMapOf<XString> aliases { [MethodImpl(XT.Inline)] get => new XStringMapOf<XString>(__c, __o + 724, __v); }
+        public XSet<sbyte> small { [MethodImpl(XT.Inline)] get => new XSet<sbyte>(__c, __o + 616, __v); }
+        public XSet<ushort> ports { [MethodImpl(XT.Inline)] get => new XSet<ushort>(__c, __o + 628, __v); }
+        public XSet<long> ledger { [MethodImpl(XT.Inline)] get => new XSet<long>(__c, __o + 640, __v); }
+        public XSet<ulong> guids { [MethodImpl(XT.Inline)] get => new XSet<ulong>(__c, __o + 652, __v); }
+        public XSet<double> points { [MethodImpl(XT.Inline)] get => new XSet<double>(__c, __o + 664, __v); }
+        public XStringSet words { [MethodImpl(XT.Inline)] get => new XStringSet(__c, __o + 676, __v); }
+        public XMap<uint, int> quests { [MethodImpl(XT.Inline)] get => new XMap<uint, int>(__c, __o + 688, __v); }
+        public XMap<byte, double> weights { [MethodImpl(XT.Inline)] get => new XMap<byte, double>(__c, __o + 700, __v); }
+        public XMap<float, int> by_price { [MethodImpl(XT.Inline)] get => new XMap<float, int>(__c, __o + 712, __v); }
+        public XMap<Level, Item> by_level { [MethodImpl(XT.Inline)] get => new XMap<Level, Item>(__c, __o + 724, __v); }
+        public XMapOf<uint, Hero> by_id { [MethodImpl(XT.Inline)] get => new XMapOf<uint, Hero>(__c, __o + 736, __v); }
+        public XMapOf<short, XVector<long>> groups { [MethodImpl(XT.Inline)] get => new XMapOf<short, XVector<long>>(__c, __o + 748, __v); }
+        public XStringMap<int> stats { [MethodImpl(XT.Inline)] get => new XStringMap<int>(__c, __o + 760, __v); }
+        public XStringMap<long> totals { [MethodImpl(XT.Inline)] get => new XStringMap<long>(__c, __o + 772, __v); }
+        public XStringMapOf<Hero> by_name { [MethodImpl(XT.Inline)] get => new XStringMapOf<Hero>(__c, __o + 784, __v); }
+        public XStringMapOf<XString> aliases { [MethodImpl(XT.Inline)] get => new XStringMapOf<XString>(__c, __o + 796, __v); }
         readonly XCtl* __c;
         readonly uint __o, __v;
         byte* __p { [MethodImpl(XT.Inline)] get => XCtl.At(__c, __o, __v); }
@@ -71,14 +77,14 @@ namespace Game {
         public Kitchen(XCtl* c, uint offset, uint version) { __c = c; __o = offset; __v = version; }
         [MethodImpl(XT.Inline)]
         Kitchen IXView<Kitchen>.At(XCtl* c, uint offset, uint version) => new Kitchen(c, offset, version);
-        int IXView<Kitchen>.Stride { [MethodImpl(XT.Inline)] get => 752; }
+        int IXView<Kitchen>.Stride { [MethodImpl(XT.Inline)] get => 824; }
         int IXView<Kitchen>.Align { [MethodImpl(XT.Inline)] get => 8; }
         XTypeRef IXView<Kitchen>.Type => __Types.__Kitchen;
         string IXRoot.SchemaName => "kitchen.Kitchen";
-        ulong IXRoot.SchemaHash => 0x5974de451d1afae1;
+        ulong IXRoot.SchemaHash => 0x49c07c90fc817b82;
         ulong IXRoot.TypeId => 0xfa48ff32a925c7cd;
         ReadOnlySpan<ulong> IXRoot.NameDigests => __digests;
-        static readonly ulong[] __digests = { 0xe06a846e68f092bb };
+        static readonly ulong[] __digests = { 0x3965446bd26455d8 };
     }
     public enum Mode : byte {
         idle = 0,
@@ -392,7 +398,7 @@ namespace Game {
         internal static readonly XTypeRef __Hero = XT.Record(48, 8, (4, XT.Bool), (8, XT.String),
             (20, XT.Vector(__Item)));
         internal static readonly XTypeRef __Kitchen_shape = XT.Plain<Kitchen_shape>(32, 8);
-        internal static readonly XTypeRef __Kitchen = XT.Record(752, 8, (48, XT.Bool), (64, __Pos), (72, __Item),
+        internal static readonly XTypeRef __Kitchen = XT.Record(824, 8, (48, XT.Bool), (64, __Pos), (72, __Item),
             (176, __Mark), (184, __Hero), (232, XT.String), (260, __Pos_x2), (276, XT.Array(XT.String, 2)),
             (300, XT.Array(XT.Bool, 3)), (304, XT.Plain<XOptional<int>>(8, 4)), (312, XT.Plain<XOptional<Pos>>(12, 4)),
             (324, XT.Record(16, 4, (4, XT.String))), (344, XT.Record(56, 8, (8, __Hero))), (400, __Event),
@@ -400,16 +406,18 @@ namespace Game {
             (484, XT.Vector(XT.Bool)), (496, XT.Vector(XT.U8)), (508, XT.Vector(__Item)),
             (520, XT.Vector(XT.Plain<XOptional<int>>(8, 4))), (532, XT.Vector(__Event)), (544, XT.Vector(__int_x3)),
             (556, XT.Vector(XT.String)), (568, XT.Vector(XT.Vector(XT.I32))), (580, XT.Vector(__Hero)),
-            (592, XT.Set(XT.U32)), (604, XT.Set(XT.U8)), (616, XT.Set(XT.String)),
-            (628, XT.Map<XMap<uint, int>>(XT.U32, XT.I32, 8, 4)),
-            (640, XT.Map<XMap<byte, double>>(XT.U8, XT.F64, 16, 8)),
-            (652, XT.Map<XMap<Level, Item>>(XT.I32, __Item, 112, 8)),
-            (664, XT.Map<XMapOf<uint, Hero>>(XT.U32, __Hero, 56, 8)),
-            (676, XT.Map<XMapOf<short, XVector<long>>>(XT.I16, XT.Vector(XT.I64), 16, 4)),
-            (688, XT.Map<XStringMap<int>>(XT.String, XT.I32, 16, 12)),
-            (700, XT.Map<XStringMap<long>>(XT.String, XT.I64, 24, 16)),
-            (712, XT.Map<XStringMapOf<Hero>>(XT.String, __Hero, 64, 16)),
-            (724, XT.Map<XStringMapOf<XString>>(XT.String, XT.String, 24, 12)));
+            (592, XT.Set(XT.U32)), (604, XT.Set(XT.U8)), (616, XT.Set(XT.I8)), (628, XT.Set(XT.U16)),
+            (640, XT.Set(XT.I64)), (652, XT.Set(XT.U64)), (664, XT.Set(XT.F64)), (676, XT.Set(XT.String)),
+            (688, XT.Map<XMap<uint, int>>(XT.U32, XT.I32, 8, 4)),
+            (700, XT.Map<XMap<byte, double>>(XT.U8, XT.F64, 16, 8)),
+            (712, XT.Map<XMap<float, int>>(XT.F32, XT.I32, 8, 4)),
+            (724, XT.Map<XMap<Level, Item>>(XT.I32, __Item, 112, 8)),
+            (736, XT.Map<XMapOf<uint, Hero>>(XT.U32, __Hero, 56, 8)),
+            (748, XT.Map<XMapOf<short, XVector<long>>>(XT.I16, XT.Vector(XT.I64), 16, 4)),
+            (760, XT.Map<XStringMap<int>>(XT.String, XT.I32, 16, 12)),
+            (772, XT.Map<XStringMap<long>>(XT.String, XT.I64, 24, 16)),
+            (784, XT.Map<XStringMapOf<Hero>>(XT.String, __Hero, 64, 16)),
+            (796, XT.Map<XStringMapOf<XString>>(XT.String, XT.String, 24, 12)));
         internal static readonly XTypeRef __Profile = XT.Record(40, 8, (8, XT.String), (24, XT.Bool));
         internal static readonly XTypeRef __Tick = XT.Record(16, 8, (8, XT.Bool));
         internal static readonly XTypeRef __Unit = XT.Record(40, 4, (20, XT.String));

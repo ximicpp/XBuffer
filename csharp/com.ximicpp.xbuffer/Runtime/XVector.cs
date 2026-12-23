@@ -48,7 +48,23 @@ namespace XBufferNet {
             ((T*)((byte*)h + h->delta))[index] = value;
         }
 
+        [MethodImpl(XT.Inline)]
         public void Add(T value) {
+            var h = XCtl.Head(c, o, v);
+            uint count = h->size;
+            if (count == h->capacity) {
+                AddGrown(value);
+                return;
+            }
+            // With room in the block the core would do the same: zeros first,
+            // because the assignment may leave padding as it is.
+            T* at = (T*)((byte*)h + h->delta) + count;
+            new Span<byte>(at, sizeof(T)).Clear();
+            *at = value;
+            h->size = count + 1;
+        }
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void AddGrown(T value) {
             uint h = XCtl.Offset(c, o, v);
             uint at = XCtl.Open(c, Type, h, ((XHead*)(c->image + h))->size);
             *(T*)(c->image + at) = value;

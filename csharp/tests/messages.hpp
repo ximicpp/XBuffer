@@ -85,9 +85,15 @@ namespace kitchen {
         XVector<Hero> heroes;
         XSet<std::uint32_t> ids;
         XSet<Mode> mode_set;
+        XSet<std::int8_t> small;
+        XSet<std::uint16_t> ports;
+        XSet<std::int64_t> ledger;
+        XSet<std::uint64_t> guids;
+        XSet<double> points;
         XSet<XString> words;
         XMap<std::uint32_t, std::int32_t> quests;
         XMap<std::uint8_t, double> weights;
+        XMap<float, std::int32_t> by_price;
         XMap<Level, Item> by_level;
         XMap<std::uint32_t, Hero> by_id;
         XMap<std::int16_t, XVector<std::int64_t>> groups;
@@ -115,7 +121,8 @@ XBUFFER_RECORD(kitchen::Hero, id, alive, name, bag, power, spare)
 XBUFFER_RECORD(kitchen::Kitchen, i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, flag, letter, raw, mode, level,
     region, old, pos, item, mark, hero, title, quad, path, tags, switches, maybe, maybe_pos, maybe_name,
     maybe_hero, event, shape, scores, doubles, letters, bits, modes, items, maybes, events, triples, lines, grid,
-    heroes, ids, mode_set, words, quests, weights, by_level, by_id, groups, stats, totals, by_name, aliases, spare)
+    heroes, ids, mode_set, small, ports, ledger, guids, points, words, quests, weights, by_price, by_level, by_id,
+    groups, stats, totals, by_name, aliases, spare)
 XBUFFER_RECORD(kitchen::Profile1, id, name, spare)
 XBUFFER_RECORD(kitchen::Profile2, id, name, rank, vip, spare)
 XBUFFER_RECORD(kitchen::Tick, frame, paused, spare)

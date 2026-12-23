@@ -3,10 +3,14 @@
 // XBuffer<T> reads it, and edits and sends them on.
 //
 // usage: test_native_corpus FILE...
+//        test_native_corpus --csharp ../Messages/Corpus.g.cs [--write]
+//                 the C# code of its types, compared or written
 #define main compat_corpus_main
 #include "../../../tests/compat/compat_corpus.cpp"
 #undef main
 #include "receive.hpp"
+#include "../committed.hpp"
+#include "../../../xbuffer_csharp.hpp"
 
 using namespace edits;
 
@@ -47,7 +51,13 @@ static void read_deltas(const std::vector<const Entry*>& chain, const char* cont
     }
 }
 
+static int generate_types(const char* path) {
+    return xbuffer::csharp::generate<cc::World, fam2::Player>(path, {.name_space = "Corpus"});
+}
+
 int main(int argc, char** argv) {
+    if (argc > 2 && std::strcmp(argv[1], "--csharp") == 0)
+        return argc > 3 ? generate_types(argv[2]) : committed::compare(argv[2], generate_types);
     for (int i = 1; i < argc; ++i) {
         std::string bytes, error;
         Corpus c;
