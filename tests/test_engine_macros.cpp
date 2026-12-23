@@ -161,6 +161,7 @@
 #include "../xbuffer_fixed_message.hpp"
 #include "../xbuffer_handshake.hpp"
 #include "../xbuffer_hash_map.hpp"
+#include "../xbuffer_delta_changes.hpp"
 #include "../xbuffer_csharp.hpp"
 #if !XBUFFER_DETAIL_BIG_ENDIAN  // the core of the C# library: little-endian hosts only (docs/CSHARP.md)
 #  include "../xbuffer_runtime_root.hpp"
@@ -234,9 +235,23 @@ int main() {
                "received optional and one-of values");
     });
 
+    XDeltaBaseline base;
+    XDeltaCursor cursor;
+    XDeltaChanges changes;
+    world.save_delta_into(wire, base);
+    expect(rx.apply_delta(held, wire, cursor) && changes.read(held, wire, cursor) && changes.everything(), "key delta");
+    unit.hp() = 90;
+    world.save_delta_into(wire, base);
+    expect(rx.apply_delta(held, wire, cursor) && changes.read(held, wire, cursor), "small delta");
+    held.read([&](const World& w) {
+        expect(changes.touches(w.units[0].hp) && !changes.touches(w.units[0].name) && !changes.touches(w.tick),
+               "what the delta changed");
+    });
+    expect(static_cast<bool>(world.try_save_verified_into(wire)), "save again");
+
     XReceiver<XLink::from_client> up{XUntypedBuffer::maximum_capacity(1 << 20)};
     auto view = up.view<World>(wire);
-    expect(view.has_value() && view->root().units[0].hp == 100, "uplink view");
+    expect(view.has_value() && view->root().units[0].hp == 90, "uplink view");
     if (view) expect(view->tier() == (XBUFFER_CHECK_UPLINK ? XCheck::bounds : XCheck::admit), "view tier");
 
     if (failures != 0) return 1;

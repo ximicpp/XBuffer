@@ -306,6 +306,7 @@ set(REFLECTION_TESTS
     test_delta_sync
     test_delta_small
     test_delta_touch_levels
+    test_delta_changes
     test_id_index
     test_portable
     test_prefault
@@ -758,6 +759,7 @@ set(NO_EXCEPTIONS_TESTS
     test_delta_format
     test_delta_small
     test_delta_touch_levels
+    test_delta_changes
     test_id_index
     test_portable
     test_prefault

@@ -519,3 +519,82 @@ delta by up to 35%, and the used bytes of the sender and its replicas by 28-42%.
 - Moved data is not detected (an erase from the middle sends the shifted
   tail).
 - No schema conversion of deltas.
+
+## 8. Which elements a delta changed: `XDeltaChanges` (experimental)
+
+Since 2.5.0. It may change or go in any 2.x release ([USER_GUIDE.md](USER_GUIDE.md) section 8).
+
+A client that shows 1,000 units wants to refresh the 30 that a delta changed. Without help it keeps the
+old values and compares all of them after each delta. The delta already names the bytes it wrote, and
+`XDeltaChanges` (`xbuffer_delta_changes.hpp`, which `xbuffer.hpp` does not include) turns them into
+elements and fields:
+
+```cpp
+#include "xbuffer_delta_changes.hpp"
+
+XDeltaChanges changes;                               // one beside each XDeltaCursor
+if (rx.apply_delta(held, d, cursor)) {
+    (void)changes.read(held, d, cursor);             // every delta, right after it was applied
+    held.read([&](const View& v) {
+        if (v.units.size() < shown.size()) remove_from(v.units.size());
+        changes.each(v.units, [&](std::size_t i) { refresh(i, v.units[i]); });
+        if (changes.touches(v.tick)) show_tick(v.tick);
+    });
+}
+```
+
+Nothing else changes: not the delta, not the sender, not the cursor, and not the code of a program that does
+not include the header.
+
+- **`each(container, f)`** calls `f(i)` for each element of an `XVector`, `XSet` or `XMap` that is new or
+  has another value, by position, in ascending order.
+- **`touches(value)`** says whether a field, an element, a record or a container is new or has another value.
+- **What an element owns is part of it.** A changed string, or a changed element of a vector inside a unit,
+  reports the unit, the vector and the element. A container also counts as changed when its size changed.
+- **`everything()`** is true when no more can be said than that anything may have changed; `each` and `touches`
+  then report all. That is so after a key delta, after the first `read()`, after a delta that was not read
+  before this one, and after a `read()` that returned false. The next delta is exact again.
+- **`read()` returns false** when the bytes are damaged or are not the delta that `cursor` applied last, and when
+  there is no memory. Ignoring the result misses nothing, since `everything()` is then true.
+
+**Nothing is missed, more may be reported.** Whatever has another value than at the last `read()` is
+reported, also where the delta does not carry its bytes: a container that got a new block or was swapped with
+another, an element that was removed and added again in another place, an `XOptional` that got a value of zeros,
+an `XVariant` that holds another type with the same bytes. An element whose value is the same may be
+reported too:
+- after an erase or insert before it, which moves it to another position, as in the delta itself (section 5,
+  "Stable positions");
+- when its container moved to another block (growth, `relayout()`);
+- when the sender sent it unchanged: `XDeltaRecord::touches` sends what was touched, `whole_blocks` whole
+  blocks.
+
+When a sender compares with a copy (the default) and an element's own fields change in place, exactly the
+changed elements are reported.
+
+**Rules**
+- Read every delta. One that was applied and not read makes the next `read()` report everything.
+- Pass plain references into `held`, from `read()` of the buffer: `v.units[i]`, not a copy of it. A copy is
+  reported as changed (a temporary does not compile).
+- Elements that were removed are not reported: compare `size()` with what you keep, as above.
+- Ask an `XOptional` or an `XVariant` itself whether it changed; what it held before is gone.
+- Of a fixed array ask `touches()` of each element. The same for the entries of an `XHashMap`, whose
+  erase moves the last entry into the hole.
+- The answers are about the last delta read, until `held` changes again.
+
+**Cost.** `read()` goes through the delta once and marks its bytes; `each` then visits the marked blocks, not
+the elements. Time of `read()` and `each()`, as a share of the time to compare every element with a kept
+copy (cloud x86-64, GCC 13 and Clang 18; units of 56 bytes with a short name):
+
+| Elements | Changed | Share |
+| ---: | ---: | --- |
+| 1,000 | 30 | about 1/5 |
+| 5,000 | 30 | about 1/14 |
+| 1,000 | 300 | a little under 1/2 |
+
+When a delta changes bytes in the strings or containers that elements own, `read()` also looks at the head of
+each of them once. For 1,000 units with three items each and four numbers in each item (containers three
+deep), 30 of them changed at all levels, that is about 0.7 of the time to compare.
+
+An `XDeltaChanges` takes an eighth of the size of the object, with a quarter of that as room to grow, and a
+copy of the root object without what its containers hold. It allocates when it first sees an object and when
+the object has outgrown that, not per delta.

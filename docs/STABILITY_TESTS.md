@@ -73,7 +73,8 @@ cases and random streams, including no-exception builds), `test_delta_format` (g
 delta wire 2.0), `fuzz_delta_sync` (pre-release ASan fuzz, both server and client builds, admit versus full
 differential), `test_receiver` (`apply_delta`'s default tier per link), `test_delta_small` (the short
 paths against the general path; a delta queued by the span overload survives a recorded failure and is
-written after `clear_error()`). Full conditions in [USER_GUIDE.md](USER_GUIDE.md) section 8.
+written after `clear_error()`), `test_delta_changes` (`XDeltaChanges`, experimental: every value of random
+streams against a copy, damaged deltas). Full conditions in [USER_GUIDE.md](USER_GUIDE.md) section 8.
 
 Viewport deltas use shared deltas (XS 2.0 since 4.0, `XReceiver::apply_sync`, since 3.5):
 `test_shared_delta` (record encoding: changed bodies, whole bodies, tampered bodies, boolean and mask out of
