@@ -1,0 +1,56 @@
+from pathlib import Path as P
+import sys,time,shutil,concurrent.futures as cf
+sys.path.insert(0,"src/bench/varlen")
+import nested_layout as n
+out=P(sys.argv[1]).resolve();out.mkdir()
+tags=sys.argv[2:]
+def prep(t):
+ if t=='g20':
+  shutil.copytree('../xbuffer-g20-20261223/release2/fine/g20',out/t)
+  return
+ r=out/(t+'_src')
+ shutil.copytree('d2/'+('both' if t in ['fliplen','len']else 'combo')+'_src',r)
+ if t.startswith('flip'):shutil.copyfile('h2/flip_src/xbuffer_buffer.hpp',r/'xbuffer_buffer.hpp')
+ f=r/'xbuffer_proxy.hpp'
+ s=f.read_text(encoding='utf8')
+ i=s.index('            if (',s.index('if (T* p = Base::write_ptr()',s.index('bool assign(std::string_view value)')))
+ j=s.index('            if (n == 0) {',i)
+ k=s.index('            // Only the increase',j)
+ e=s.index('\n        }\n        const Done done = assign_other',i)
+ clear=s[j:k];grow=s[k:e]
+ proof='p->data_delta == 0 || p->is_inline()'
+ size='n > T::inline_max && n < XBufferCore::small_block_max'
+ call='proxy_detail::try_first_chars(Base::a, *p, value)'
+ normal=grow.replace('p->data_delta != 0 && !p->is_inline() &&\n                ','')
+ if t in ['split','branch','flipsplit','last','order']:
+  middle=f'''            if ({proof}) {{
+                if ({size}) {{
+                    if ({call}) return true;
+                }} else if (p->try_assign_in_place(value)) return true;
+            }} else {{
+                if (p->try_assign_in_place(value)) return true;
+'''+normal+'\n            }'
+  if t=='branch':middle=middle.replace('if ('+size, 'if (n <= T::inline_max) {\n                    if (p->try_assign_in_place(value)) return true;\n                } else if (n < XBufferCore::small_block_max').replace('} else if (p->try_assign_in_place(value)) return true;', '}')
+  if t=='order':middle=middle.replace(proof,'p->is_inline() || p->data_delta == 0')
+  if t=='last':middle=middle.replace(normal,'\n'+clear+normal)+'\n'+clear
+  else:middle=clear+middle
+  s=s[:i]+middle+s[e:]
+ if t in ('single','len','flipsingle'):
+  s=s[:i]+s[i:j].replace('} else if (p->','}\n            if (p->')+s[j:]
+ if t in ('tiny','fliptiny'):
+  s=s.replace('if (p->data_delta != 0 && !p->is_inline() &&\n                Base::a.room(fixed_detail::growth_bytes(*Base::a.ctl->core, *p, n))) {\n                fixed_detail::assign_larger(*p, {Base::a.ctl->core->arena()}, value);\n                return true;\n            }','if (p->data_delta != 0 && !p->is_inline() && grow_bound(Base::a, *p, value)) return true;')
+  a=s.index('    static XBUFFER_DETAIL_NOINLINE Done assign_other')
+  s=s[:a]+'''    static XBUFFER_DETAIL_NOINLINE bool grow_bound(const proxy_detail::Anchor& a, T& p, std::string_view value) noexcept {
+        if (!a.room(fixed_detail::growth_bytes(*a.ctl->core, p, value.size()))) return false;
+        fixed_detail::assign_larger(p, {a.ctl->core->arena()}, value);
+        return true;
+    }
+'''+s[a:]
+ f.write_bytes(s.encode())
+ n.prepare(out/t,r,n.FINE)
+with cf.ThreadPoolExecutor(5)as pool:list(pool.map(prep,tags))
+print('built',time.strftime('%X'))
+d=out/'run'
+n.measure(out,d,tags,5,3,n.FINE,2113)
+n.check(d,tags,5,3,True,n.FINE,2113)
+print('done',time.strftime('%X'))

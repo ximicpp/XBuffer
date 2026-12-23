@@ -1,0 +1,65 @@
+from pathlib import Path as P
+import sys,csv,concurrent.futures as cf,subprocess as sp,shutil,statistics as st,time,random
+sys.path.insert(0,'src/bench/varlen')
+from nested_layout import FLAGS
+from review_stable import HERE,PADS,MODES,digest
+import compare
+old=P('../xbuffer-g20-20261223').resolve()
+base=old/'release2/images'
+out=P(sys.argv[1]).resolve();out.mkdir()
+tags=sys.argv[2:]
+def change(t,r):
+ k,code=t[0],t[1:]
+ root={'v':'verified','p':'known','k':'key','b':'branch'}[k]
+ for name in ('xbuffer_buffer.hpp','xbuffer_proxy.hpp'):shutil.copyfile('h3/'+root+'_src/'+name,r/name)
+ f=r/'xbuffer_proxy.hpp';s=f.read_text(encoding='utf8')
+ if code in ['out','leaf','slow']:
+  s=s.replace('XBUFFER_DETAIL_INLINE void* first_block(const Anchor& a, std::uint32_t bytes) noexcept {','XBUFFER_DETAIL_NOINLINE inline void* first_block(detail::XCtl* ctl, std::uint32_t bytes) noexcept {').replace('a.ctl->sticky != XErrc::ok) return nullptr;\n        auto& owner = *a.ctl->core;', 'ctl->sticky != XErrc::ok) return nullptr;\n        auto& owner = *ctl->core;').replace('owner.try_bump_first_at(a.ctl->base, bytes)','owner.try_bump_first_at(ctl->base, bytes)').replace('first_block(a, fixed_detail::','first_block(a.ctl, fixed_detail::').replace('first_block(Base::a, bytes)','first_block(Base::a.ctl, bytes)')
+  if code=='leaf':s=s.replace('owner.try_bump_first_at(ctl->base, bytes)','owner.try_bump_first_at(owner.data(), bytes)')
+ elif code in ('post','null','delta','length','fast','saved'):
+  i=s.index('            if (p->try_assign_in_place(value))')
+  j=s.index('            if (n == 0) {',i)
+  body=s[i:j]
+  proof='(p->is_inline() || p->data_delta == 0)'
+  size='n > T::inline_max && n < XBufferCore::small_block_max'
+  call='proxy_detail::try_first_chars(Base::a, *p, value)'
+  if code in ('null','delta','fast'):proof='(p->data_delta == 0 || p->is_inline())'
+  guard=proof+' && '+size if code in ('post','null','fast')else size+' && '+proof
+  body=body[:body.index('            if (n >')]+f'            if ({guard} && {call}) return true;\n'
+  if code in ('length','fast'):
+   s=s[:i].replace('        const auto n = value.size();\n        if (T* p = Base::write_ptr()) [[likely]] {\n','        if (T* p = Base::write_ptr()) [[likely]] {\n')+body.replace('            if (','            if (',1).replace('return true;\n','return true;\n            const auto n = value.size();\n',1)+s[j:]
+  else:s=s[:i]+body+s[j:]
+ elif code=='old':
+  s=s.replace('        if (owner.growth_policy() != XGrowPolicy::Stable && !owner.has_room(bytes))', '        if (void* fresh = owner.try_bump_first_at(owner.data(), bytes)) return fresh;\n        if (owner.growth_policy() != XGrowPolicy::Stable && !owner.has_room(bytes))').replace('owner.try_bump_first_at(a.ctl->base, bytes)','owner.try_bump_first<false>(bytes)')
+ else:raise ValueError(t)
+ f.write_bytes(s.encode())
+def name(tag,m,p):
+ return (base if tag in ['g20','g19']else out)/f'default_common_{tag}_{m}_{p}.exe'
+def prep(t):
+ if t in ('g19','g20'):return
+ r=out/(t+'_src');r.mkdir()
+ for f in (old/'src').glob('xbuffer*.hpp'):shutil.copyfile(f,r/f.name)
+ change(t,r)
+ for m in MODES:
+  obj=t+'_'+m+'.obj'
+  sp.run(['cl','/nologo','/c','/std:c++20','/utf-8','/Zc:preprocessor','/permissive-','/bigobj','/O2','/MT','/DNDEBUG',*(['/EHsc']if m=='on'else FLAGS),'/I'+str(r),'/FA','/Fa'+t+'_'+m+'.asm','/Fo:'+obj,HERE/'common.cpp'],cwd=out,check=True)
+  for p in PADS:
+   exe=name(t,m,p).name
+   sp.run(['link','/NOLOGO','/OUT:'+exe,'/MAP:'+exe+'.map',*(['/INCLUDE:pad',base/f'pad{p}.obj']if p else []),obj],cwd=out,check=True)
+with cf.ThreadPoolExecutor(6)as pool:list(pool.map(prep,tags))
+print('built',time.strftime('%X'))
+compare.pin(6)
+with (out/'hot.csv').open('x',newline='')as f:
+ w=csv.writer(f,lineterminator='\n')
+ w.writerow('turn pad mode tag case elapsed reps batch check'.split())
+ for turn in range(4):
+  for p in PADS:
+   for m in MODES:
+    order=tags.copy()
+    random.Random(908+turn*1000+p*2+int(m=='on')).shuffle(order)
+    for tag in order:
+     result=compare.run(name(tag,m,p),4)
+     for key,r in result['timings'].items():w.writerow([turn,p,m,tag,key,*r])
+     f.flush()
+  print(turn,time.strftime('%X'))
+print('done')

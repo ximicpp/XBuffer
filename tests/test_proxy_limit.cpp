@@ -430,6 +430,54 @@ void fitting_strings() {
     need(!b.append_fit(stale, "!") && b.error() == xo::XErrc::stale, "fit: stale proxy");
 }
 
+// Each typed factory must construct the root exactly once. Exercise
+// both arms of a runtime choice, including reuse after destruction.
+void typed_factories() {
+    // A reflected root constructs each member. Observe the default
+    // initializer of the Stamp member, not that of a scalar root field.
+    using B = xo::XBuffer<pl::Left>;
+    pl::Stamp::next = 0;
+    for (unsigned i = 1; i <= 32; ++i) {
+        const bool limited = (i % 2) != 0;
+        auto b = limited ? B::create(256, xo::stable(960)) : B::create();
+        auto r = b.root();
+        need(b.ok() && r.valid() && b.plain_root().a.value == i && pl::Stamp::next == i,
+             "factory: single root construction");
+        need(b.maximum_capacity() == (limited ? 960 : xo::default_maximum_capacity<pl::Left>),
+             "factory: capacity selection");
+        r.a().value() += 10;
+        need(b.plain_root().a.value == i + 10 && b.ok(), "factory: write through new root");
+    }
+}
+
+// Reacquiring a root inside a transaction must still see the write hook.
+// The control can survive a schema change at the same address.
+void reacquire_root() {
+    auto b = xo::XUntypedBuffer::create<Player>(4032, xo::stable(8192));
+    auto* base = b.data();
+    need(!b.ref<pl::Small>().valid(), "root: mismatch before first access");
+    auto initial = b.ref<Player>();
+    need(initial.valid() && !b.ref<pl::Small>().valid(), "root: mismatch with live control");
+    for (int i = 1; i <= 64; ++i) b.ref<Player>().gold() += i;
+    need(initial.gold().get() == 2080 && b.root<Player>().gold == 2080, "root: repeated access");
+    const auto tx = b.transact<Player>([&](auto root) {
+        b.ref<Player>().gold() += 17;
+        need(root.gold().get() == 2097, "root: transaction visibility");
+        return false;
+    });
+    need(!tx && tx.code() == xo::XErrc::aborted && initial.gold().get() == 2080 && b.ok(),
+         "root: rollback of reacquired proxy");
+    b.reset<pl::Small>();
+    auto small = b.ref<pl::Small>();
+    need(b.data() == base && !initial.valid() && !b.ref<Player>().valid() && small.valid(),
+         "root: type changed at the same address");
+    small.id() += 3;
+    need(b.root<pl::Small>().id == 3 && b.ok(), "root: new type");
+    b.reset<Player>();
+    need(!small.valid() && !initial.valid() && b.ref<Player>().gold().get() == 0 && b.ok(),
+         "root: same type again must not revive earlier proxies");
+}
+
 // A stable owner never moves to make room. The individual blocks in it
 // have their own lifetimes. Do not dereference an invalidated pointer.
 void stable_lifetimes(bool use_default) {
@@ -638,10 +686,15 @@ void inline_assignment_lengths() {
     need(name.assign(std::string_view{}) && name.empty(), "inline: default empty view");
     const auto limit = xo::XBufferCore::small_block_max;
     for (auto n : {xo::XString::inline_max + 1u, limit - 1u, limit, limit + 1u}) {
-        auto root = b.reset();
         const std::string text(n, 'z');
-        need(root.name().assign(text) && root.name().copy() == text &&
-                 b.raw().data() == base && b.try_save_verified(), "inline: first external allocation");
+        auto fresh = b.reset();
+        need(fresh.name().assign(text) && fresh.name().copy() == text &&
+                 b.raw().data() == base && b.try_save_verified(), "inline: null head");
+        for (const auto& prefix : {std::string{}, bytes, std::string(8, '\0')}) {
+            auto target = b.reset().name();
+            need(target.assign(prefix) && target.assign(text) && target.copy() == text &&
+                     b.raw().data() == base && b.try_save_verified(), "inline: first external allocation");
+        }
     }
 }
 
@@ -2471,6 +2524,8 @@ void push_growth() {
 } // namespace
 
 int main() {
+    typed_factories();
+    reacquire_root();
     churn(0, 200000);
     churn(1, 50000);
     churn(2, 50000);

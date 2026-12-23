@@ -41,17 +41,25 @@ def link(out, stem, sections):
                     "/MAP:" + stem + ".map", *pads, "ref.obj"], cwd=out, check=True)
 
 
-def prepare(out, root, offsets=OFFSETS, group=False):
+def prepare(out, root, offsets=OFFSETS, group=False, lead=0):
     out.mkdir()
     names = ("aaaBlock" if group else "nestea", "nesteg")
-    compile_padded(out, root, '#include "common.cpp"\n#include <intrin.h>\n', offsets, names)
+    cpp = '#include "common.cpp"\n#include <intrin.h>\n'
+    if lead:
+        assert not group and lead > 0 and lead % 16 == 0
+        # Fixed extra prefix for a second sweep at matched .text offsets.
+        cpp += f"__declspec(noinline) void nesteaExtra{lead}() {{\n" + "__nop();\n" * (lead - 7) + "}\n"
+    compile_padded(out, root, cpp, offsets, names)
     with (out / "positions.csv").open("x", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         header = "offset nested size cache now main symbols moved object image".split()
         w.writerow(header + (["full", "slow"] if group else []))
         for offset in offsets:
             stem = str(offset)
-            link(out, stem, zip(names, (offset, GAP - offset)) if offset >= 0 else ())
+            sections = list(zip(names, (offset, GAP - offset))) if offset >= 0 else []
+            if lead and offset >= 0:
+                sections.append(("nesteaExtra", lead))
+            link(out, stem, sections)
             pos = positions(out / (stem + ".map"), tuple("?" + n for n in names))
             name = next(k for k in pos if k.startswith("?nested@@"))
             start = pos[name]
@@ -111,7 +119,7 @@ def measure(build, out, tags, turns, ms, offsets=OFFSETS, seed=712):
             f.flush()
 
 
-def check(out, tags, turns, ms, save=False, offsets=OFFSETS, seed=712, group=False):
+def check(out, tags, turns, ms, save=False, offsets=OFFSETS, seed=712, group=False, leads=None):
     data, checks = {}, {}
     with (out / "samples.csv").open() as f:
         rows = csv.DictReader(f)
@@ -132,16 +140,17 @@ def check(out, tags, turns, ms, save=False, offsets=OFFSETS, seed=712, group=Fal
         assert ("full" in positions[0]) == group
         for name in ("object", "size", "symbols"):
             assert len({r[name] for r in positions}) == 1
+        lead = (leads or {}).get(tag, 0)
         moving = int(positions[2]["moved"]) if group else 1
         if group:
             assert 4 <= moving < int(positions[0]["symbols"])
         for row, offset in zip(positions, offsets):
-            assert int(row["nested"]) == int(positions[0]["nested"]) + max(0, offset)
+            assert int(row["nested"]) == int(positions[0]["nested"]) + (offset + lead if offset >= 0 else 0)
             assert int(row["moved"]) == (-1 if offset < 0 else moving * int(offset > 0))
             for k in (("cache", "full", "slow") if group else ("cache",)):
                 assert int(row[k]) == int(positions[0][k]) + (max(0, offset) if group else 0)
             for k in ("main", "now"):
-                assert int(row[k]) == int(positions[0][k]) + (GAP if offset >= 0 else 0)
+                assert int(row[k]) == int(positions[0][k]) + (GAP + lead if offset >= 0 else 0)
             table.append([tag, offset, *[round(median(data[tag, offset, name]), 3) for name in CASES]])
         for name in ("default16", "room16"):
             times = [median(data[tag, n, name]) for n in offsets[1:]]

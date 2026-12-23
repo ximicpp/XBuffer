@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import sys
 
-from nested_trace import CURRENT, G20, TAGS
+from nested_trace import CURRENT, G20, G21, TAGS
 from review_stable import MODES, PADS, digest
 
 
@@ -143,13 +143,16 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["--g20"]:
         tags = G20
         del sys.argv[1]
-    if not __debug__ or len(sys.argv) != (6 if tags == G20 else 5):
-        sys.exit("usage: nested_shape.py [--g19|--g20] OUT LAYOUT_BUILD COMMON_BUILD POPULATION_BUILD "
-                 "[TAIL_BUILD for --g20]")
+    elif sys.argv[1:2] == ["--g21"]:
+        tags = G21
+        del sys.argv[1]
+    if not __debug__ or len(sys.argv) != (6 if tags in (G20, G21) else 5):
+        sys.exit("usage: nested_shape.py [--g19|--g20|--g21] OUT LAYOUT_BUILD COMMON_BUILD POPULATION_BUILD "
+                 "[TAIL_BUILD for --g20 or --g21]")
     import json
 
     out, layout, ordinary, population = map(Path, sys.argv[1:5])
-    tails = Path(sys.argv[5]) if tags == G20 else None
+    tails = Path(sys.argv[5]) if tags in (G20, G21) else None
     collect(out, layout, ordinary, population, tags, tails)
     check(out, json.loads((ordinary / "manifest.json").read_text()),
           json.loads((population / "manifest.json").read_text()), tags,

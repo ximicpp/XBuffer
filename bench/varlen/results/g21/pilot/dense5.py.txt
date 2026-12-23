@@ -1,0 +1,40 @@
+from pathlib import Path as P
+import sys,time,shutil,concurrent.futures as cf
+sys.path.insert(0,"src/bench/varlen")
+import nested_layout as n
+out=P(sys.argv[1]).resolve();out.mkdir()
+tags=sys.argv[2:]
+def prep(t):
+ if t=='g20':
+  shutil.copytree('../xbuffer-g20-20261223/release2/fine/g20',out/t)
+  return
+ r=out/(t+'_src')
+ src={'grow':'d2/both','delta':'d2/combo','base':'d4/cached','normal':'d2/bump','ord':'d4/order','first':'d4/plain','cached':'d4/cached','direct':'d2/combo','cleared':'d2/both','orig':'d2/bump'}[t]
+ shutil.copytree(src+'_src',r)
+ f=r/'xbuffer_proxy.hpp'
+ s=f.read_text(encoding='utf8')
+ if t in ('cached','direct','cleared','orig'):
+  s=s.replace('XBUFFER_DETAIL_INLINE void* first_block(const Anchor& a, std::uint32_t bytes) noexcept {','''XBUFFER_DETAIL_NOINLINE inline void* first_allocation(detail::XCtl* ctl, std::uint32_t bytes) noexcept {''').replace('a.ctl->sticky != XErrc::ok) return nullptr;\n        auto& owner = *a.ctl->core;', 'ctl->sticky != XErrc::ok) return nullptr;\n        auto& owner = *ctl->core;').replace('owner.try_bump_first_at(a.ctl->base, bytes)','owner.try_bump_first_at(ctl->base, bytes)').replace('        return first_block_slow(owner, bytes);','''        return first_block_slow(owner, bytes);
+    }
+    XBUFFER_DETAIL_INLINE void* first_block(const Anchor& a, std::uint32_t bytes) noexcept {
+        return first_allocation(a.ctl, bytes);''')
+ else:
+  i=s.index('            // Only the increase is needed for a live tail.')
+  j=s.index('\n        }\n        const Done done = assign_other',i)
+  s=s[:i]+'''            if (p->data_delta != 0 && !p->is_inline() && grow_bound(Base::a.ctl, *p, value)) return true;'''+s[j:]
+  i=s.index('    static XBUFFER_DETAIL_NOINLINE Done assign_other')
+  s=s[:i]+'''    static XBUFFER_DETAIL_NOINLINE bool grow_bound(detail::XCtl* ctl, T& p, std::string_view value) noexcept {
+        auto& owner = *ctl->core;
+        if (ctl->sticky != XErrc::ok || !owner.has_room(fixed_detail::growth_bytes(owner, p, value.size()))) return false;
+        fixed_detail::assign_larger(p, {owner.arena()}, value);
+        return true;
+    }
+'''+s[i:]
+ f.write_bytes(s.encode())
+ n.prepare(out/t,r,n.FINE)
+with cf.ThreadPoolExecutor(5)as pool:list(pool.map(prep,tags))
+print('built',time.strftime('%X'))
+d=out/'run'
+n.measure(out,d,tags,5,3,n.FINE,2115)
+n.check(d,tags,5,3,True,n.FINE,2115)
+print('done',time.strftime('%X'))

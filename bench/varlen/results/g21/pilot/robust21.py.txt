@@ -1,0 +1,18 @@
+import csv,sys,statistics as st
+from pathlib import Path as P
+sys.path.insert(0,'src/bench/varlen')
+from check_g19 import stats
+from nested_layout import FINE
+for run in sys.argv[1:]:
+ d=P(run)/'run'
+ if not (d/'medians.csv').exists():continue
+ print('screen',run,'default, room: median ns / worst ns / spread / SD / P90:P10-1% / sd of means %64 / SD 32-step; append16 append200 reserve2048')
+ rows=list(csv.DictReader((d/'medians.csv').open()))
+ for tag in dict.fromkeys(a['tag']for a in rows):
+  a=[t for t in rows if int(t['offset'])>=0 and t['tag']==tag]
+  print(tag,end='  ')
+  for k in ('default16','room16'):
+   z=[float(t[k])for t in a]
+   r=stats(z)
+   print(' '.join(f'{x:5.1f}' for x in (r[1],r[2],*r[4:],st.pstdev([st.mean(z[i::4])for i in range(4)]),st.pstdev(z[::2]))),end='  ')
+  print(*[round(st.median(float(t[k])for t in a),1) for k in ('append16','append200','reserve2048')])

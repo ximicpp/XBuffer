@@ -1,0 +1,28 @@
+import re,sys,difflib,subprocess as sp
+from pathlib import Path as P
+sys.path.insert(0,'src/bench/varlen')
+from nested_layout import positions
+def block(f,key,limit=0):
+ pos=positions(f.with_suffix('.exe.map'))
+ by={v+0x140001000:k for k,v in pos.items()}
+ at=next(v for k,v in pos.items()if k.startswith(key))+0x140001000
+ stop=min(k for k in by if k>at)
+ text=sp.check_output(['dumpbin','/nologo','/disasm',f'/range:0x{at:X},0x{stop-1:X}',f],text=True,errors="replace")
+ r=[]
+ for line in text.splitlines():
+  x=re.match(r'^\s*([0-9A-F]+):\s+(?:[0-9A-F]{2} +)+(.+)$',line)
+  if not x:continue
+  asm=' '.join(x[2].split())
+  asm=re.sub(r'0{7}14[0-9A-F]{7}',lambda q:by.get(int(q[0],16),'addr')[:31],asm)
+  r.append(asm)
+  if limit and len(r)==limit:break
+ return at-0x140001000,r
+if __name__=='__main__':
+ for m in ['off','on']:
+  for key in ('?create_v@StableCache','?create@?$XBuffer@USmall@@','main'):
+   (o,a),(v,b)=[block(P(f'release2/typed/mass_{t}_{m}_0.exe'),key)for t in ['prior','default']]
+   print(m,key,o,v,len(a),len(b))
+   if key=='main':
+    print([(i,z)for i,z in enumerate(a)if z.startswith('call') and i<340])
+    print(''.join(difflib.unified_diff([u+'\n'for u in a[:270]],[u+'\n'for u in b[:270]],n=0))[:1020])
+   elif a!=b: print(list(difflib.unified_diff(a,b,n=0))[:12])

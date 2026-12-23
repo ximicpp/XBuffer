@@ -69,6 +69,9 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["--g20"]:
         SLOTS = ("g18", "g19", "g20")
         del sys.argv[1]
+    elif sys.argv[1:2] == ["--g21"]:
+        SLOTS = ("g19", "g20", "g21")
+        del sys.argv[1]
     if not __debug__ or len(sys.argv) != 5:
-        sys.exit("usage: python pressure.py [--g15..--g20] NEW_DIRECTORY BASE PREVIOUS CANDIDATE")
+        sys.exit("usage: python pressure.py [--g15..--g21] NEW_DIRECTORY BASE PREVIOUS CANDIDATE")
     run(Path(sys.argv[1]).resolve(), [Path(p) for p in sys.argv[2:]])

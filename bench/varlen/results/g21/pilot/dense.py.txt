@@ -1,0 +1,55 @@
+from pathlib import Path as P
+import sys,time,shutil,concurrent.futures as cf
+sys.path.insert(0,"src/bench/varlen")
+import nested_layout as n
+out=P(sys.argv[1]).resolve();out.mkdir()
+tags=sys.argv[2:]
+def prep(t):
+ if t=='g20':
+  shutil.copytree('../xbuffer-g20-20261223/release2/fine/g20',out/t)
+  return
+ r=out/(t+'_src')
+ shutil.copytree('h1/'+(t if t in ['split','bound']else 'split')+'_src',r)
+ f=r/'xbuffer_buffer.hpp'
+ s=f.read_text(encoding='utf8')
+ if t in ['typed','fast']:
+  s=(P('src')/'xbuffer_buffer.hpp').read_text(encoding='utf8').replace('        XRef<T> ref() noexcept {','        XBUFFER_DETAIL_NOINLINE XRef<T> ref() noexcept {',1)
+  s=s.replace('XRef<T> root() noexcept { return XUntypedBuffer::ref<T>(); }','''XRef<T> root() noexcept {
+            if (this->has_control() && this->template root_is<T>()) [[likely]] {
+                return XRef<T>(proxy_detail::Anchor(control()), proxy_detail::RootPath{root_at});
+            }
+            return XUntypedBuffer::ref<T>();
+        }''')
+  if t=='fast':s=s.replace('this->has_control() && this->template root_is<T>()','this->template root_is<T>() && this->has_control()')
+ if t=='cold':
+  s=s.replace('if (this->has_control() && this->template root_is<T>()) [[likely]] {','if (this->template root_is<T>() && this->has_control()) [[likely]] {')
+ if t=='simple':
+  s=s.replace('if (this->has_control() && this->template root_is<T>()) [[likely]] {','if (this->has_control() && this->template root_is<T>()) [[likely]] {').replace('''            T* root_ptr = ctl ? find_verified_root_ptr<T>() : nullptr;
+            if (!root_ptr) return XRef<T>();
+            return XRef<T>(proxy_detail::Anchor(ctl),
+                           proxy_detail::RootPath{static_cast<std::uint32_t>(
+                               reinterpret_cast<char*>(root_ptr) - data())});''','''            if (!ctl || !find_verified_root_ptr<T>()) return {};
+            return XRef<T>(proxy_detail::Anchor(ctl), proxy_detail::RootPath{root_at});''',1)
+ if t=='ctor':
+  a='''            if (this->has_control() && this->template root_is<T>()) [[likely]] {'''
+  s=s.replace(a,'''            if (!this->has_control() && !acquire_ref<T>()) return {};
+            if (this->template root_is<T>()) [[likely]] {''').replace('''        XBUFFER_DETAIL_NOINLINE XRef<T> ref_other() noexcept {
+            // Don't allocate on a type mismatch. Resolve after the first
+            // acquisition, whose handler may have replaced the root.
+            if (!this->has_control() && !find_verified_root_ptr<T>()) return XRef<T>();
+            auto* ctl = control();
+            T* root_ptr = ctl ? find_verified_root_ptr<T>() : nullptr;''','''        XBUFFER_DETAIL_NOINLINE bool acquire_ref() noexcept {
+            return find_verified_root_ptr<T>() && control();
+        }
+        template<typename T>
+        XBUFFER_DETAIL_NOINLINE XRef<T> ref_other() noexcept {
+            auto* ctl = control();
+            T* root_ptr = find_other_root_ptr<T>();''')
+ f.write_bytes(s.encode())
+ n.prepare(out/t,r,n.FINE)
+with cf.ThreadPoolExecutor(5)as pool:list(pool.map(prep,tags))
+print('built',time.strftime('%X'))
+d=out/'run'
+n.measure(out,d,tags,5,3,n.FINE,2111)
+n.check(d,tags,5,3,True,n.FINE,2111)
+print('done',time.strftime('%X'))

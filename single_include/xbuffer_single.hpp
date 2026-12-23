@@ -18467,16 +18467,15 @@ namespace proxy_detail {
     // credit for holes. Otherwise a tight tail must go through the same
     // growth/relayout preflight as a transactional or tracked writer.
     XBUFFER_DETAIL_NOINLINE inline void* first_block_slow(XBufferCore& owner, std::uint32_t bytes) noexcept {
-        // The inline bump handles zero free bytes. Small fragments left by
-        // retired blocks can still rule out every directory entry.
-        if (void* fresh = owner.try_bump_first_at(owner.data(), bytes)) return fresh;
         if (owner.growth_policy() != XGrowPolicy::Stable && !owner.has_room(bytes)) return nullptr;
         return owner.try_allocate_small(bytes);
     }
     XBUFFER_DETAIL_INLINE void* first_block(const Anchor& a, std::uint32_t bytes) noexcept {
         if (a.ctl->sticky != XErrc::ok) return nullptr;
         auto& owner = *a.ctl->core;
-        if (void* fresh = owner.try_bump_first<false>(bytes)) return fresh;
+        // A smaller free total rules out every hole, even on a fragmented
+        // image. Equality still requires the directory lookup.
+        if (void* fresh = owner.try_bump_first_at(a.ctl->base, bytes)) return fresh;
         return first_block_slow(owner, bytes);
     }
 
@@ -18528,12 +18527,12 @@ public:
     // recorded) when it cannot be done. Builds with and without exceptions
     // take the same path: nothing is thrown and caught inside the library.
     XBUFFER_DETAIL_INLINE bool assign(std::string_view value) noexcept {
-        // Keep one scalar length across the first-block and growth checks.
-        const auto n = value.size();
         if (T* p = Base::write_ptr()) [[likely]] {
             if (p->try_assign_in_place(value)) return true;
-            if (n > T::inline_max && n < XBufferCore::small_block_max &&
-                (p->is_inline() || p->data_delta == 0) && proxy_detail::try_first_chars(Base::a, *p, value)) return true;
+            const auto n = value.size();
+            if ((p->data_delta == 0 || p->is_inline()) &&
+                n > T::inline_max && n < XBufferCore::small_block_max &&
+                proxy_detail::try_first_chars(Base::a, *p, value)) return true;
             if (n == 0) {
                 p->clear();
                 return true;
@@ -20180,6 +20179,15 @@ namespace xbuffer {
             return detail::find_root<T>(*this);
         }
 
+        // Don't allocate on a type mismatch. Resolve again after the first
+        // acquisition, whose handler may have replaced the root.
+        template<typename T>
+        XBUFFER_DETAIL_NOINLINE detail::XCtl* ref_control() noexcept {
+            if (!this->has_control() && !(this->template root_is<T>() || find_other_root_ptr<T>())) return nullptr;
+            auto* ctl = control();
+            return ctl && (this->template root_is<T>() || find_other_root_ptr<T>()) ? ctl : nullptr;
+        }
+
         // The root for a pin scope, after the entry move and room for
         // `expected_growth`. A payload that may move moves now, as it cannot
         // inside the scope; one that does not (or an open scope) grows in
@@ -20236,15 +20244,11 @@ namespace xbuffer {
         // root of type T.
         template<typename T>
         XRef<T> ref() noexcept {
-            // Don't allocate on a type mismatch. Resolve after the first
-            // acquisition, whose handler may have replaced the root.
-            if (!this->has_control() && !find_verified_root_ptr<T>()) return XRef<T>();
-            auto* ctl = control();
-            T* root_ptr = ctl ? find_verified_root_ptr<T>() : nullptr;
-            if (!root_ptr) return XRef<T>();
-            return XRef<T>(proxy_detail::Anchor(ctl),
-                           proxy_detail::RootPath{static_cast<std::uint32_t>(
-                               reinterpret_cast<char*>(root_ptr) - data())});
+            auto* ctl = this->template root_is<T>() && this->has_control() ? control() : ref_control<T>();
+            if (!ctl) return {};
+            // Direct roots and the storage member of ReflectRoot both start
+            // at the first block. Anchor still captures this control's version.
+            return XRef<T>(proxy_detail::Anchor(ctl), proxy_detail::RootPath{root_at});
         }
 
         // Proxy transaction: f(XRef<T> root) runs once, and either all of
@@ -21741,9 +21745,8 @@ namespace xbuffer {
         static_assert(default_maximum_capacity<T> >= sizeof(arena_header) &&
                       default_maximum_capacity<T> <= XBufferCore::MAX_PAYLOAD,
                       "default_maximum_capacity<T> must be a valid arena payload limit");
-        // XUntypedBuffer's constructors, for create() only. Forced inline,
-        // capacity copied once into the base's parameter, so create()'s machine
-        // code is what the inherited constructors gave.
+        // Both create() overloads initialize their result directly. If root
+        // construction throws, the constructed base releases its storage.
         struct construct_tag {};
         // Charge the host-only prefix to the same first page as the root.
         static std::size_t default_initial() noexcept {
@@ -21751,7 +21754,9 @@ namespace xbuffer {
                               detail::SlotSlab::page_size() - detail::VirtualMemoryStorage::host_header);
         }
         XBUFFER_DETAIL_INLINE XBuffer(construct_tag, std::size_t size, const MaximumCapacity& cap)
-            : XUntypedBuffer(size, cap) {}
+            : XUntypedBuffer(size, cap) {
+            (void)XUntypedBuffer::template make<T>();
+        }
 
     public:
         using MaximumCapacity = xbuffer::MaximumCapacity;
@@ -21769,13 +21774,11 @@ namespace xbuffer {
 
         // ---- Create -------------------------------------------------------
         static XBuffer create(std::size_t reserve_bytes = default_initial()) {
-            return create(reserve_bytes, xbuffer::stable(default_maximum_capacity<T>));
+            return XBuffer(construct_tag{}, reserve_bytes, xbuffer::stable(default_maximum_capacity<T>));
         }
 
         static XBuffer create(std::size_t initial_bytes, MaximumCapacity cap) {
-            XBuffer xbuf(construct_tag{}, initial_bytes, cap);
-            (void)xbuf.XUntypedBuffer::template make<T>();
-            return xbuf;
+            return XBuffer(construct_tag{}, initial_bytes, cap);
         }
 
         /// Non-throwing buffer creation (safe in -fno-exceptions builds).

@@ -1137,16 +1137,15 @@ namespace proxy_detail {
     // credit for holes. Otherwise a tight tail must go through the same
     // growth/relayout preflight as a transactional or tracked writer.
     XBUFFER_DETAIL_NOINLINE inline void* first_block_slow(XBufferCore& owner, std::uint32_t bytes) noexcept {
-        // The inline bump handles zero free bytes. Small fragments left by
-        // retired blocks can still rule out every directory entry.
-        if (void* fresh = owner.try_bump_first_at(owner.data(), bytes)) return fresh;
         if (owner.growth_policy() != XGrowPolicy::Stable && !owner.has_room(bytes)) return nullptr;
         return owner.try_allocate_small(bytes);
     }
     XBUFFER_DETAIL_INLINE void* first_block(const Anchor& a, std::uint32_t bytes) noexcept {
         if (a.ctl->sticky != XErrc::ok) return nullptr;
         auto& owner = *a.ctl->core;
-        if (void* fresh = owner.try_bump_first<false>(bytes)) return fresh;
+        // A smaller free total rules out every hole, even on a fragmented
+        // image. Equality still requires the directory lookup.
+        if (void* fresh = owner.try_bump_first_at(a.ctl->base, bytes)) return fresh;
         return first_block_slow(owner, bytes);
     }
 
@@ -1198,12 +1197,12 @@ public:
     // recorded) when it cannot be done. Builds with and without exceptions
     // take the same path: nothing is thrown and caught inside the library.
     XBUFFER_DETAIL_INLINE bool assign(std::string_view value) noexcept {
-        // Keep one scalar length across the first-block and growth checks.
-        const auto n = value.size();
         if (T* p = Base::write_ptr()) [[likely]] {
             if (p->try_assign_in_place(value)) return true;
-            if (n > T::inline_max && n < XBufferCore::small_block_max &&
-                (p->is_inline() || p->data_delta == 0) && proxy_detail::try_first_chars(Base::a, *p, value)) return true;
+            const auto n = value.size();
+            if ((p->data_delta == 0 || p->is_inline()) &&
+                n > T::inline_max && n < XBufferCore::small_block_max &&
+                proxy_detail::try_first_chars(Base::a, *p, value)) return true;
             if (n == 0) {
                 p->clear();
                 return true;

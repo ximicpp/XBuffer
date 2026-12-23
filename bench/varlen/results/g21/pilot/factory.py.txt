@@ -1,0 +1,25 @@
+from viewmass import block,P
+from hashlib import sha256
+import sys,csv
+from pathlib import Path
+sys.path.insert(0,'src/bench/varlen')
+from review_stable import digest
+build=P(sys.argv[1])
+parts=[('g20','prior',P('release2')),('trial','default',P('release2')),('g21','default',build)]
+with (build/'shape/factory.csv').open('x',newline='')as f:
+ w=csv.writer(f,lineterminator='\n')
+ w.writerow(['tag','mode','image','key','offset','count','normalized','creation_calls'])
+ for m in ['off','on']:
+  for t,kind,d in parts:
+   exe=d/'typed'/f'mass_{kind}_{m}_0.exe'
+   for label,k in [('factory','?create@?$XBuffer@USmall@@'),('stable','?create_v@StableCache'),('caller','main'),('owner','?make_owner@')]:
+    try:at,body=block(exe,k)
+    except StopIteration:continue
+    calls=[v[5:]for v in body if v.startswith('call')]
+    if label=='caller':
+     a=next(i for i,v in enumerate(calls)if v.startswith('printf'))
+     b=next(i for i,v in enumerate(calls)if i>a and v.startswith('?now@'))
+     calls=calls[a+1:b]
+    if label not in ['owner','caller']:calls=[]
+    w.writerow([t,m,digest(exe),label,at,len(body),sha256('\n'.join(body).encode()).hexdigest(),' '.join(calls)])
+    print(t,m,label,at,len(body),' '.join(calls))

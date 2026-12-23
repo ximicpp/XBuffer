@@ -1,0 +1,109 @@
+diff --git a/xbuffer_buffer.hpp b/xbuffer_buffer.hpp
+index 9656c8b9d..f17775d82 100644
+--- a/xbuffer_buffer.hpp
++++ b/xbuffer_buffer.hpp
+@@ -319,6 +319,15 @@ namespace xbuffer {
+             return detail::find_root<T>(*this);
+         }
+
++        // Don't allocate on a type mismatch. Resolve again after the first
++        // acquisition, whose handler may have replaced the root.
++        template<typename T>
++        XBUFFER_DETAIL_NOINLINE detail::XCtl* ref_control() noexcept {
++            if (!this->has_control() && !find_verified_root_ptr<T>()) return nullptr;
++            auto* ctl = control();
++            return ctl && find_verified_root_ptr<T>() ? ctl : nullptr;
++        }
++
+         // The root for a pin scope, after the entry move and room for
+         // `expected_growth`. A payload that may move moves now, as it cannot
+         // inside the scope; one that does not (or an open scope) grows in
+@@ -375,15 +384,11 @@ namespace xbuffer {
+         // root of type T.
+         template<typename T>
+         XRef<T> ref() noexcept {
+-            // Don't allocate on a type mismatch. Resolve after the first
+-            // acquisition, whose handler may have replaced the root.
+-            if (!this->has_control() && !find_verified_root_ptr<T>()) return XRef<T>();
+-            auto* ctl = control();
+-            T* root_ptr = ctl ? find_verified_root_ptr<T>() : nullptr;
+-            if (!root_ptr) return XRef<T>();
+-            return XRef<T>(proxy_detail::Anchor(ctl),
+-                           proxy_detail::RootPath{static_cast<std::uint32_t>(
+-                               reinterpret_cast<char*>(root_ptr) - data())});
++            auto* ctl = this->has_control() && this->template root_is<T>() ? control() : ref_control<T>();
++            if (!ctl) return {};
++            // Direct roots and the storage member of ReflectRoot both start
++            // at the first block. Anchor still captures this control's version.
++            return XRef<T>(proxy_detail::Anchor(ctl), proxy_detail::RootPath{root_at});
+         }
+
+         // Proxy transaction: f(XRef<T> root) runs once, and either all of
+diff --git a/xbuffer_proxy.hpp b/xbuffer_proxy.hpp
+index 205bcef6a..a0a341202 100644
+--- a/xbuffer_proxy.hpp
++++ b/xbuffer_proxy.hpp
+@@ -1137,16 +1137,15 @@ namespace proxy_detail {
+     // credit for holes. Otherwise a tight tail must go through the same
+     // growth/relayout preflight as a transactional or tracked writer.
+     XBUFFER_DETAIL_NOINLINE inline void* first_block_slow(XBufferCore& owner, std::uint32_t bytes) noexcept {
+-        // The inline bump handles zero free bytes. Small fragments left by
+-        // retired blocks can still rule out every directory entry.
+-        if (void* fresh = owner.try_bump_first_at(owner.data(), bytes)) return fresh;
+         if (owner.growth_policy() != XGrowPolicy::Stable && !owner.has_room(bytes)) return nullptr;
+         return owner.try_allocate_small(bytes);
+     }
+     XBUFFER_DETAIL_INLINE void* first_block(const Anchor& a, std::uint32_t bytes) noexcept {
+         if (a.ctl->sticky != XErrc::ok) return nullptr;
+         auto& owner = *a.ctl->core;
+-        if (void* fresh = owner.try_bump_first<false>(bytes)) return fresh;
++        // A smaller free total rules out every hole, even on a fragmented
++        // image. Equality still requires the directory lookup.
++        if (void* fresh = owner.try_bump_first_at(owner.data(), bytes)) return fresh;
+         return first_block_slow(owner, bytes);
+     }
+
+@@ -1201,20 +1200,17 @@ public:
+         // Keep one scalar length across the first-block and growth checks.
+         const auto n = value.size();
+         if (T* p = Base::write_ptr()) [[likely]] {
+-            if (p->try_assign_in_place(value)) return true;
+-            if (n > T::inline_max && n < XBufferCore::small_block_max &&
+-                (p->is_inline() || p->data_delta == 0) && proxy_detail::try_first_chars(Base::a, *p, value)) return true;
++            // An inline or empty head cannot fit a non-inline value. Try
++            // the first block directly, keeping the source live until copied.
++            if ((p->data_delta == 0 || p->is_inline()) &&
++                n > T::inline_max && n < XBufferCore::small_block_max) {
++                if (proxy_detail::try_first_chars(Base::a, *p, value)) return true;
++            } else if (p->try_assign_in_place(value)) return true;
+             if (n == 0) {
+                 p->clear();
+                 return true;
+             }
+-            // Only the increase is needed for a live tail. Use the
+-            // resolved owner for both the preflight and the write.
+-            if (p->data_delta != 0 && !p->is_inline() &&
+-                Base::a.room(fixed_detail::growth_bytes(*Base::a.ctl->core, *p, n))) {
+-                fixed_detail::assign_larger(*p, {Base::a.ctl->core->arena()}, value);
+-                return true;
+-            }
++            if (p->data_delta != 0 && !p->is_inline() && grow_bound(Base::a.ctl, *p, value)) return true;
+         }
+         const Done done = assign_other(Base::a.copy(), Base::path.copy(), value);
+         Base::a.version = done.version;
+@@ -1313,6 +1309,15 @@ private:
+         std::uint64_t version;
+         bool ok;
+     };
++    // A live external tail only needs room for the increase. Pass its
++    // resolved control without taking the address of the temporary proxy.
++    static XBUFFER_DETAIL_NOINLINE bool grow_bound(detail::XCtl* ctl, T& p, std::string_view value) noexcept {
++        auto& owner = *ctl->core;
++        if (ctl->sticky != XErrc::ok || !owner.has_room(fixed_detail::growth_bytes(owner, p, value.size())))
++            return false;
++        fixed_detail::assign_larger(p, {owner.arena()}, value);
++        return true;
++    }
+     // A plain write can miss on version, path or capacity. Recheck hooks
+     // after resync. An in-place overwrite remains legal with a sticky error.
+     static XBUFFER_DETAIL_NOINLINE Done assign_other(proxy_detail::Anchor a, Path path,

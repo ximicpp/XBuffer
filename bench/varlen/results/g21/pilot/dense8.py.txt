@@ -1,0 +1,59 @@
+from pathlib import Path as P
+import sys,time,shutil,concurrent.futures as cf
+sys.path.insert(0,"src/bench/varlen")
+import nested_layout as n
+out=P(sys.argv[1]).resolve();out.mkdir()
+tags="g20 vfast empty head inline short live small cold bound".split()
+def change(t,r):
+ f=r/'xbuffer_proxy.hpp';s=f.read_text(encoding='utf8')
+ i=s.index('            if ((p->data_delta == 0 || p->is_inline()) &&\n')
+ j=s.index('\n        }\n        const Done done = assign_other',i)
+ clear='''            if (n == 0) {
+                p->clear();
+                return true;
+            }
+'''
+ cond='p->data_delta == 0 || p->is_inline()'
+ if t in ['inline','small']:cond='p->is_inline() || p->data_delta == 0'
+ first='''                if (n < XBufferCore::small_block_max &&
+                    proxy_detail::try_first_chars(Base::a, *p, value)) return true;
+'''
+ room='Base::a.room(fixed_detail::growth_bytes(*Base::a.ctl->core, *p, n))'
+ grow='''                fixed_detail::assign_larger(*p, {Base::a.ctl->core->arena()}, value);
+                return true;
+'''
+ if t in ('head','inline','live'):
+  first=first.replace('if (n <','if (n > T::inline_max && n <')
+ if t=='live':
+  body=clear+'            if (p->data_delta != 0 && !p->is_inline()) {\n                if ('+room+') {\n'+'    '+grow.rstrip().replace('\n','\n    ')+'\n                }\n            } else {\n'+first+'            }'
+ elif t in ('empty','short','small','head','inline','cold','bound'):
+  body=clear+'            if ('+cond+') {\n'+first+'            } else if ('+room+') {\n'+grow+'            }'
+  if t in ('head','inline'):
+   body=body[len(clear):].replace('else if (Base::','else if (n && Base::')+'\n'+clear.rstrip()
+  if t=='short':
+   body=clear+'            if ('+cond+') {\n                if (n < XBufferCore::small_block_max && proxy_detail::try_first_chars(Base::a, *p, value)) return true;\n            } else if ('+room+') {\n'+grow+'            }'
+   s=s.replace('first_block(a, fixed_detail::block_bytes_of(n + 1u))','first_block(a, (n + 8u) & ~7u)')
+   i=s.index('            if ((p->data_delta == 0 || p->is_inline()) &&\n')
+   j=s.index('\n        }\n        const Done done = assign_other',i)
+ s=s[:i]+body+s[j:]
+ if t in ('cold','bound'):
+  old=P('first_proxy.hpp').read_text(encoding='utf8')
+  mark='    // A plain write can miss on version, path or capacity.'
+  func=old[old.index('    // A live external tail only needs'):old.index(mark)]
+  s=s.replace(mark,func+mark,1).replace('} else if ('+room+') {\n'+grow,'} else if (grow_bound(Base::a.ctl, *p, value)) {\n                return true;\n',1)
+  if t=='bound':s=s.replace('owner.try_bump_first_at(a.ctl->base, bytes)','owner.try_bump_first_at(owner.data(), bytes)')
+ f.write_bytes(s.encode())
+def prep(t):
+ if t in ['g20','vfast']:
+  shutil.copytree('d7/'+t,out/t)
+  return
+ r=out/(t+'_src');r.mkdir()
+ for f in P('second21').glob('xbuffer*.hpp'):shutil.copyfile(f,r/f.name)
+ change(t,r)
+ n.prepare(out/t,r,n.FINE)
+with cf.ThreadPoolExecutor(5)as pool:list(pool.map(prep,tags))
+print('built',time.strftime('%X'))
+d=out/'run'
+n.measure(out,d,tags,5,3,n.FINE,2118)
+n.check(d,tags,5,3,True,n.FINE,2118)
+print('done',time.strftime('%X'))

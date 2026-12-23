@@ -1,0 +1,91 @@
+from pathlib import Path as P
+import csv,sys,time,shutil,random,subprocess as sp,concurrent.futures as cf
+sys.path.insert(0,'src/bench/varlen')
+from review_stable import HERE,MODES,PADS,digest
+from nested_layout import FLAGS,positions
+import compare
+out=P(sys.argv[1]).resolve();out.mkdir()
+tags=sys.argv[2:]
+base=P('release2').resolve()
+def change(t,r):
+ def read(what,key='xbuffer_buffer.hpp'):
+  return (P('s1')/(what+'_src')/key).read_text(encoding='utf8')
+ single=read('single')
+ # Retain one creation path. For natural let MSVC decide inlining.
+ start='        // XUntypedBuffer'
+ if t in ('built','single'):s=read(t)
+ elif t in ('natural','both','factory','head','owner','origin','first'):
+  other=read('matched')if t in ('both','factory','first')else single
+  i=single.index(start,single.index('    class XBuffer : private'))
+  j=other.index(start,other.index('    class XBuffer : private'))
+  s=other[:j]+single[i:]
+  if t in ('natural','factory'):s=s.replace('XBUFFER_DETAIL_INLINE XBuffer(construct_tag','XBuffer(construct_tag')
+  if t in ('head','first'):
+   shutil.copyfile('h3/verified_src/xbuffer_proxy.hpp',r/'xbuffer_proxy.hpp')
+  elif t=='origin':shutil.copyfile('../xbuffer-g20-20261223/src/xbuffer_proxy.hpp',r/'xbuffer_proxy.hpp')
+  elif t=='owner':
+   src=r/'xbuffer_proxy.hpp'
+   src.write_bytes(src.read_text(encoding='utf8').replace('owner.try_bump_first_at(a.ctl->base, bytes)','owner.try_bump_first_at(owner.data(), bytes)').encode())
+ else:raise ValueError(t)
+ (r/'xbuffer_buffer.hpp').write_bytes(s.encode())
+def name(t,q,m,p):
+ if t in ['vfast','g20']:
+  if q=='mass':return base/'typed'/f"mass_{'default'if t=='vfast'else 'prior'}_{m}_{p}.exe"
+  return base/'images'/f"default_common_{'g21'if t=='vfast'else 'g20'}_{m}_{p}.exe"
+ return out/f"{q}_{t}_{m}_{p}.exe"
+def prep(t):
+ if t in ['vfast','g20']:return
+ r=out/(t+'_src');r.mkdir()
+ for f in P('src').glob('xbuffer*.hpp'):shutil.copyfile(f,r/f.name)
+ change(t,r)
+ for m in MODES:
+  for q in ['mass','common']:
+   obj=f'{q}_{t}_{m}.obj'
+   sp.run(['cl','/nologo','/c','/std:c++20','/utf-8','/Zc:preprocessor','/permissive-','/bigobj','/O2','/MT','/DNDEBUG',*(['/EHsc']if m=='on'else FLAGS),*(['/DDENSITY_STABLE']if q=='mass'else []),'/I'+str(r),'/Fo:'+obj,HERE/(q+'.cpp')],cwd=out,check=True)
+   for p in PADS:
+    exe=name(t,q,m,p).name
+    sp.run(['link','/NOLOGO','/OUT:'+exe,'/MAP:'+exe+'.map',*(['/INCLUDE:pad',base/'images'/f'pad{p}.obj']if p else []),obj],cwd=out,check=True)
+with cf.ThreadPoolExecutor(6)as pool:list(pool.map(prep,tags))
+import nested_layout as n
+def dense(t):
+ if t in ('g20','vfast'):
+  shutil.copytree(P('d8b')/t,out/t)
+ else:n.prepare(out/t,out/(t+'_src'),n.FINE)
+with cf.ThreadPoolExecutor(5)as pool:list(pool.map(dense,tags))
+print('built',time.strftime('%X'))
+with (out/'pos.csv').open('x',newline='')as f:
+ w=csv.writer(f,lineterminator='\n');w.writerow(['tag','mode','create','cache','main','nested'])
+ for t in tags:
+  for m in MODES:
+   row=[t,m]
+   for q,keys in [('mass',['?create@?$XBuffer@USmall','?create_v@StableCache','main']),('common',['?nested@@'])]:
+    pos=positions(name(t,q,m,0).with_suffix('.exe.map'))
+    row.extend(next((v for k,v in pos.items() if k.startswith(key)),0)for key in keys)
+   w.writerow(row)
+compare.pin(6)
+with (out/'mass.csv').open('x',newline='')as f,(out/'hot.csv').open('x',newline='')as g:
+ w=csv.writer(f,lineterminator='\n');w.writerow('turn pad mode tag wave create destroy full used'.split())
+ h=csv.writer(g,lineterminator='\n');h.writerow('turn pad mode tag case elapsed reps batch check'.split())
+ for turn in range(3):
+  for p in PADS:
+   for m in MODES:
+    order=tags.copy()
+    random.Random(21400+turn*1000+p*2+int(m=='on')).shuffle(order)
+    for tag in order:
+     key=[turn,p,m,tag]
+     if turn!=1:
+      count=65536
+      lines=list(csv.reader(sp.check_output([name(tag,'mass',m,p),str(count),'0','3','0'],text=True).splitlines()))
+      for j in range(3):
+       a,b=lines[1+j*2:3+j*2]
+       assert a[:2]==['work',str(j)]and b[:2]==['time',str(j)]and int(b[6])==count*72
+       w.writerow([*key,j,b[2],b[3],a[3],b[6]])
+     result=compare.run(name(tag,'common',m,p),4)
+     for k,r in result['timings'].items():h.writerow([*key,k,*r])
+     g.flush();f.flush()
+  print(turn,time.strftime('%X'))
+print('common done',time.strftime('%X'))
+d=out/'run'
+n.measure(out,d,tags,5,3,n.FINE,2119)
+n.check(d,tags,5,3,True,n.FINE,2119)
+print('done',time.strftime('%X'))

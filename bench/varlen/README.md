@@ -1,5 +1,9 @@
 # Variable-length field growth
 
+[G21 hot root proxies and nested writes](G21.md) covers the complete
+program, controlled link layouts, cold and warm owners, and the
+[Windows reproduction driver](run_g21.py).
+
 [G16 small-owner results](G16_MEDIUM.md) compares cold activation,
 retained populations, cache saturation and the final string append paths.
 [The preceding study](G16_APPEND.md) covers aliasing, control pool

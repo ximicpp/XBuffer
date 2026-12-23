@@ -1,0 +1,18 @@
+from pathlib import Path as P
+import sys,time,shutil,concurrent.futures as cf
+sys.path.insert(0,"src/bench/varlen")
+import nested_layout as n
+out=P(sys.argv[1]).resolve();out.mkdir()
+tags=sys.argv[2:]
+def prep(t):
+ if t=='g20':
+  shutil.copytree('../xbuffer-g20-20261223/release2/fine/g20',out/t)
+  return
+ r=P('h3')/(t+'_src')
+ n.prepare(out/t,r,n.FINE)
+with cf.ThreadPoolExecutor(5)as pool:list(pool.map(prep,tags))
+print('built',time.strftime('%X'))
+d=out/'run'
+n.measure(out,d,tags,5,3,n.FINE,2116)
+n.check(d,tags,5,3,True,n.FINE,2116)
+print('done',time.strftime('%X'))

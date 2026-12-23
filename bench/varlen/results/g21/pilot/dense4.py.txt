@@ -1,0 +1,31 @@
+from pathlib import Path as P
+import sys,time,shutil,concurrent.futures as cf
+sys.path.insert(0,"src/bench/varlen")
+import nested_layout as n
+out=P(sys.argv[1]).resolve();out.mkdir()
+tags=sys.argv[2:]
+def prep(t):
+ if t=='g20':
+  shutil.copytree('../xbuffer-g20-20261223/release2/fine/g20',out/t)
+  return
+ r=out/(t+'_src')
+ src={'cached':'d2/both','head':'d2/combo','reverse':'d2/both','plain':'d3/single','flip':'d3/fliplen','order':'d2/both','empty':'d2/both','ref':'d2/combo','fbase':'d3/flip'}[t]
+ shutil.copytree(src+'_src',r)
+ f=r/'xbuffer_proxy.hpp'
+ s=f.read_text(encoding='utf8')
+ if t not in ['order','empty','ref']:
+  s=s.replace('owner.try_bump_first_at(owner.data(), bytes)','owner.try_bump_first_at(a.ctl->base, bytes)')
+ if t in ['reverse','order','ref']:s=s.replace('(p->data_delta == 0 || p->is_inline())','(p->is_inline() || p->data_delta == 0)')
+ if t=='empty':
+  i=s.index('            if (n > T::inline_max &&')
+  j=s.index('            if (n == 0) {',i)
+  k=s.index('            // Only the increase',j)
+  s=s[:i]+s[j:k]+s[i:j]+s[k:]
+ f.write_bytes(s.encode())
+ n.prepare(out/t,r,n.FINE)
+with cf.ThreadPoolExecutor(5)as pool:list(pool.map(prep,tags))
+print('built',time.strftime('%X'))
+d=out/'run'
+n.measure(out,d,tags,5,3,n.FINE,2114)
+n.check(d,tags,5,3,True,n.FINE,2114)
+print('done',time.strftime('%X'))

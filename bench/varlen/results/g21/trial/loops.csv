@@ -1,0 +1,95 @@
+tag,offset,instruction
+g20,0,"lea eax,[rdi+1]"
+g20,3,"mov dword ptr [rbp],eax"
+g20,6,"mov rbx,qword ptr [rbp+0000000000000100h]"
+g20,13,"lea r14,[000000014005F0E8h]"
+g20,20,"test rbx,rbx"
+g20,23,jne 000000014000BBB0
+g20,25,"cmp qword ptr [rbp+0000000000000090h],r14"
+g20,32,jne 000000014000BB8F
+g20,34,"mov rax,qword ptr [rbp+0000000000000098h]"
+g20,41,"add rax,28h"
+g20,45,jmp 000000014000BBA2
+g20,47,"lea rcx,[rbp+0000000000000080h]"
+g20,54,call 0000000140004230
+g20,59,"mov rbx,qword ptr [rbp+0000000000000100h]"
+g20,66,"test rax,rax"
+g20,69,je 000000014000BBE5
+g20,71,"test rbx,rbx"
+g20,74,je 000000014000BD22
+g20,80,"cmp qword ptr [rbp+0000000000000090h],r14"
+g20,87,jne 000000014000BBC6
+g20,89,"mov rax,qword ptr [rbp+0000000000000098h]"
+g20,96,"add rax,28h"
+g20,100,jmp 000000014000BBD2
+g20,102,"lea rcx,[rbp+0000000000000080h]"
+g20,109,call 0000000140004230
+g20,114,"test rax,rax"
+g20,117,je 000000014000BBE5
+g20,119,"mov rcx,qword ptr [rbx]"
+g20,122,"sub eax,dword ptr [rbp+0000000000000098h]"
+g20,128,"mov r8d,eax"
+g20,131,jmp 000000014000BBED
+g20,133,"xor ecx,ecx"
+g20,135,"xor r8d,r8d"
+g20,138,"mov rbx,r15"
+g20,141,"cmp qword ptr [rbx+8],rcx"
+g20,145,jne 000000014000BC0C
+g20,147,"mov rax,qword ptr [rbx+10h]"
+g20,151,"test rax,rax"
+g20,154,je 000000014000BC0C
+g20,156,"lea rdx,[r8+rax]"
+g20,160,"test rdx,rdx"
+g20,163,je 000000014000BC0C
+g20,165,"mov eax,dword ptr [rbp]"
+g20,168,"add dword ptr [rdx],eax"
+g20,170,jmp 000000014000BC31
+g20,172,"mov qword ptr [rbp+10h],rbx"
+g20,176,"mov qword ptr [rbp+18h],rcx"
+g20,180,"movaps xmm0,xmmword ptr [rbp+10h]"
+g20,184,"movdqa xmmword ptr [rbp+30h],xmm0"
+g20,189,"lea r9,[rbp+20h]"
+g20,193,"lea rdx,[rbp+30h]"
+g20,197,"lea rcx,[rbp+0000000000000180h]"
+g20,204,call 000000014000AAE0
+g20,209,inc edi
+g20,211,"cmp edi,esi"
+g20,213,jl 000000014000BB60
+g21,0,"lea edx,[rbx+1]"
+g21,3,"mov dword ptr [rbp],edx"
+g21,6,"cmp qword ptr [rbp+0000000000000090h],rsi"
+g21,13,jne 000000014000BC8B
+g21,15,"mov rax,qword ptr [rbp+0000000000000100h]"
+g21,22,"test rax,rax"
+g21,25,jne 000000014000BCAA
+g21,27,"lea rcx,[rbp+0000000000000080h]"
+g21,34,call 0000000140006AA0
+g21,39,"mov edx,dword ptr [rbp]"
+g21,42,"test rax,rax"
+g21,45,jne 000000014000BCAA
+g21,47,"mov rax,r14"
+g21,50,"xor r9d,r9d"
+g21,53,"xor r8d,r8d"
+g21,56,jmp 000000014000BCB3
+g21,58,"mov r9,qword ptr [rax]"
+g21,61,"mov r8d,28h"
+g21,67,"cmp qword ptr [rax+8],r9"
+g21,71,jne 000000014000BCCB
+g21,73,"mov rcx,qword ptr [rax+10h]"
+g21,77,"test rcx,rcx"
+g21,80,je 000000014000BCCB
+g21,82,"add rcx,r8"
+g21,85,je 000000014000BCCB
+g21,87,"add dword ptr [rcx],edx"
+g21,89,jmp 000000014000BCED
+g21,91,"mov qword ptr [rbp+10h],rax"
+g21,95,"mov qword ptr [rbp+18h],r9"
+g21,99,"movaps xmm0,xmmword ptr [rbp+10h]"
+g21,103,"movdqa xmmword ptr [rbp+30h],xmm0"
+g21,108,"lea r9,[rbp+20h]"
+g21,112,"lea rdx,[rbp+30h]"
+g21,116,"lea rcx,[rbp+70h]"
+g21,120,call 000000014000AC40
+g21,125,inc ebx
+g21,127,"cmp ebx,edi"
+g21,129,jl 000000014000BC70

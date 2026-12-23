@@ -1,0 +1,82 @@
+from pathlib import Path as P
+import sys,csv,concurrent.futures as cf,subprocess as sp,shutil,statistics as st,time,random
+sys.path.insert(0,'src/bench/varlen')
+from nested_layout import FLAGS
+from review_stable import HERE,PADS,MODES,digest
+import compare
+old=P('../xbuffer-g20-20261223').resolve()
+base=old/'release2/images'
+out=P(sys.argv[1]).resolve();out.mkdir()
+tags=sys.argv[2:]
+def change(t,r):
+ f=r/'xbuffer_buffer.hpp'
+ s=f.read_text(encoding='utf8')
+ i=s.index("            // Don't allocate on a type mismatch.")
+ j=s.index('\n        }',i)
+ orig=s[i:j]
+ helper='''
+        }
+
+    private:
+        template<typename T>
+        XBUFFER_DETAIL_NOINLINE detail::XCtl* ref_control() noexcept {
+            // Don't allocate on a type mismatch. Resolve again after the first
+            // acquisition, whose handler may have replaced the root.
+            if (!this->has_control() && !find_verified_root_ptr<T>()) return nullptr;
+            auto* ctl = control();
+            return ctl && find_verified_root_ptr<T>() ? ctl : nullptr;'''
+ inline='''            auto* ctl = this->has_control() && this->template root_is<T>() ? control() : ref_control<T>();
+            if (!ctl) return {};
+            return XRef<T>(proxy_detail::Anchor(ctl), proxy_detail::RootPath{root_at});'''
+ if t in ['ptr','flip','acq','chk','base']:
+  new=inline+helper
+  if t=='flip':new=new.replace('this->has_control() && this->template root_is<T>()','this->template root_is<T>() && this->has_control()')
+  if t=='acq':new='''            if (!this->template root_is<T>() && !find_other_root_ptr<T>()) return {};
+            auto* ctl = this->has_control() ? control() : ref_control<T>();
+'''+new[new.index('            if (!ctl)'):].replace('            if (!this->has_control() && !find_verified_root_ptr<T>()) return nullptr;\n','')
+  if t=='chk':new='''            if (!this->has_control() && !find_verified_root_ptr<T>()) return {};
+            auto* ctl = control();
+            if (!ctl || (!this->template root_is<T>() && !find_other_root_ptr<T>())) return {};
+            return XRef<T>(proxy_detail::Anchor(ctl), proxy_detail::RootPath{root_at});'''
+  if t=='base':new='''            auto* ctl = this->has_control() ? control() : ref_control<T>();
+            if (!ctl || (!this->template root_is<T>() && !find_other_root_ptr<T>())) return {};
+            return XRef<T>(proxy_detail::Anchor(ctl), proxy_detail::RootPath{root_at});'''+helper.replace('if (!this->has_control() && !find_verified_root_ptr<T>())','if (!find_verified_root_ptr<T>())').replace('            auto* ctl = control();\n            return ctl && find_verified_root_ptr<T>() ? ctl : nullptr;', '            return control();')
+  if '    private:' in new:new+='\n        }\n    public:\n';j+=len('\n        }')
+  f.write_bytes((s[:i]+new+s[j:]).encode())
+ else:
+  f=r/'xbuffer_proxy.hpp';s=f.read_text(encoding='utf8')
+  if t=='copy':s=s.replace('update([&](T& v) { v op rhs; });','update([rhs](T& v) { v op rhs; });')
+  elif t=='byval':s=s.replace('operator op(const U& rhs)','operator op(U rhs)').replace('update([&](T& v) { v op rhs; });','update([rhs](T& v) { v op rhs; });')
+  elif t=='direct':s=s.replace('update([&](T& v) { v op rhs; });','if (T* p = Base::write_ptr()) [[likely]] *p op rhs; else update([&](T& v) { v op rhs; });')
+  else:raise ValueError(t)
+  f.write_bytes(s.encode())
+def name(tag,m,p):
+ return (base if tag in ['g20','g19']else out)/f'default_common_{tag}_{m}_{p}.exe'
+def prep(t):
+ if t in ('g19','g20'):return
+ r=out/(t+'_src');r.mkdir()
+ for f in (old/'src').glob('xbuffer*.hpp'):shutil.copyfile(f,r/f.name)
+ change(t,r)
+ for m in MODES:
+  obj=t+'_'+m+'.obj'
+  sp.run(['cl','/nologo','/c','/std:c++20','/utf-8','/Zc:preprocessor','/permissive-','/bigobj','/O2','/MT','/DNDEBUG',*(['/EHsc']if m=='on'else FLAGS),'/I'+str(r),'/FA','/Fa'+t+'_'+m+'.asm','/Fo:'+obj,HERE/'common.cpp'],cwd=out,check=True)
+  for p in PADS:
+   exe=name(t,m,p).name
+   sp.run(['link','/NOLOGO','/OUT:'+exe,'/MAP:'+exe+'.map',*(['/INCLUDE:pad',base/f'pad{p}.obj']if p else []),obj],cwd=out,check=True)
+with cf.ThreadPoolExecutor(6)as pool:list(pool.map(prep,tags))
+print('built',time.strftime('%X'))
+compare.pin(6)
+with (out/'hot.csv').open('x',newline='')as f:
+ w=csv.writer(f,lineterminator='\n')
+ w.writerow('turn pad mode tag case elapsed reps batch check'.split())
+ for turn in range(4):
+  for p in PADS:
+   for m in MODES:
+    order=tags.copy()
+    random.Random(901+turn*1000+p*2+int(m=='on')).shuffle(order)
+    for tag in order:
+     result=compare.run(name(tag,m,p),4)
+     for key,r in result['timings'].items():w.writerow([turn,p,m,tag,key,*r])
+     f.flush()
+  print(turn,time.strftime('%X'))
+print('done')

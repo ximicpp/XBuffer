@@ -1,0 +1,16 @@
+import csv,statistics as st,sys
+from pathlib import Path as P
+for v in sys.argv[1:]:
+ rows=list(csv.DictReader((P(v)/"hot.csv").open()))
+ tags=list(sorted(set(r['tag']for r in rows)))
+ for m in ('on','off'):
+  print(m,'hot_proxy,default16,room16,append16,append200,reserve2048,hot_str64,create_inline')
+  for tag in tags:
+   print(tag,end=' ')
+   for case in ['hot_proxy','default16','room16','append16','append200','reserve2048','hot_str64','create_inline']:
+    d={(r['tag'],r['turn'],r['pad']):int(r['elapsed'])/int(r['reps'])/int(r['batch']) for r in rows if r['mode']==m and r['case']==case and r['tag']in (tag,'g20')}
+    a=[(v,d['g20',k,p]) for (t,k,p),v in d.items() if t==tag and ('g20',k,p) in d]
+    if not a:continue
+    if case=='hot_proxy': print(f"{st.median(x for x,y in a):.3f}",end=' ')
+    print('%+.2f'%st.median((x/y-1)*100 for x,y in a),end=' ')
+   print()

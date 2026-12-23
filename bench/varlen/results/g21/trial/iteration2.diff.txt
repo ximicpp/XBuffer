@@ -1,0 +1,48 @@
+--- a/xbuffer_buffer.hpp
++++ b/xbuffer_buffer.hpp
+@@ -321,0 +322,9 @@
++        // Don't allocate on a type mismatch. Resolve again after the first
++        // acquisition, whose handler may have replaced the root.
++        template<typename T>
++        XBUFFER_DETAIL_NOINLINE detail::XCtl* ref_control() noexcept {
++            if (!this->has_control() && !find_verified_root_ptr<T>()) return nullptr;
++            auto* ctl = control();
++            return ctl && (this->template root_is<T>() || find_other_root_ptr<T>()) ? ctl : nullptr;
++        }
++
+@@ -378,9 +387,5 @@
+-            // Don't allocate on a type mismatch. Resolve after the first
+-            // acquisition, whose handler may have replaced the root.
+-            if (!this->has_control() && !find_verified_root_ptr<T>()) return XRef<T>();
+-            auto* ctl = control();
+-            T* root_ptr = ctl ? find_verified_root_ptr<T>() : nullptr;
+-            if (!root_ptr) return XRef<T>();
+-            return XRef<T>(proxy_detail::Anchor(ctl),
+-                           proxy_detail::RootPath{static_cast<std::uint32_t>(
+-                               reinterpret_cast<char*>(root_ptr) - data())});
++            auto* ctl = this->template root_is<T>() && this->has_control() ? control() : ref_control<T>();
++            if (!ctl) return {};
++            // Direct roots and the storage member of ReflectRoot both start
++            // at the first block. Anchor still captures this control's version.
++            return XRef<T>(proxy_detail::Anchor(ctl), proxy_detail::RootPath{root_at});
+--- a/xbuffer_proxy.hpp
++++ b/xbuffer_proxy.hpp
+@@ -1140,3 +1139,0 @@
+-        // The inline bump handles zero free bytes. Small fragments left by
+-        // retired blocks can still rule out every directory entry.
+-        if (void* fresh = owner.try_bump_first_at(owner.data(), bytes)) return fresh;
+@@ -1149 +1146,3 @@
+-        if (void* fresh = owner.try_bump_first<false>(bytes)) return fresh;
++        // A smaller free total rules out every hole, even on a fragmented
++        // image. Equality still requires the directory lookup.
++        if (void* fresh = owner.try_bump_first_at(a.ctl->base, bytes)) return fresh;
+@@ -1201,2 +1199,0 @@
+-        // Keep one scalar length across the first-block and growth checks.
+-        const auto n = value.size();
+@@ -1205,2 +1202,4 @@
+-            if (n > T::inline_max && n < XBufferCore::small_block_max &&
+-                (p->is_inline() || p->data_delta == 0) && proxy_detail::try_first_chars(Base::a, *p, value)) return true;
++            const auto n = value.size();
++            if ((p->data_delta == 0 || p->is_inline()) &&
++                n > T::inline_max && n < XBufferCore::small_block_max &&
++                proxy_detail::try_first_chars(Base::a, *p, value)) return true;

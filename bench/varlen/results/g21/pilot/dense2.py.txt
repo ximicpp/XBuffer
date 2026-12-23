@@ -1,0 +1,38 @@
+from pathlib import Path as P
+import sys,time,shutil,concurrent.futures as cf
+sys.path.insert(0,"src/bench/varlen")
+import nested_layout as n
+out=P(sys.argv[1]).resolve();out.mkdir()
+tags=sys.argv[2:]
+def prep(t):
+ if t=='g20':
+  shutil.copytree('../xbuffer-g20-20261223/release2/fine/g20',out/t)
+  return
+ r=out/(t+'_src')
+ shutil.copytree('h2/'+(t if t in ['ptr','flip']else 'ptr')+'_src',r)
+ f=r/'xbuffer_proxy.hpp'
+ s=f.read_text(encoding='utf8')
+ if t in ('bump','both','combo','inner','tail'):
+  s=s.replace('        if (void* fresh = owner.try_bump_first_at(owner.data(), bytes)) return fresh;\n','').replace('owner.try_bump_first<false>(bytes)','owner.try_bump_first_at(owner.data(), bytes)')
+ if t in ('both','fresh','first','combo'):
+  i=s.index('            if (p->try_assign_in_place(value))')
+  j=s.index('            if (n == 0) {',i)
+  proof='(p->data_delta == 0 || p->is_inline())'
+  length='n > T::inline_max && n < XBufferCore::small_block_max'
+  key=proof+' && '+length if t in ('first','combo')else length+' && '+proof
+  s=s[:i]+f'''            if ({key}) {{
+                if (proxy_detail::try_first_chars(Base::a, *p, value)) return true;
+            }} else if (p->try_assign_in_place(value)) return true;
+'''+s[j:]
+ if t in ('inner','cold'):
+  i=s.index('            // Only the increase is needed for a live tail.')
+  j=s.index('\n        }\n        const Done done = assign_other',i)
+  s=s[:i]+s[j:]
+ f.write_bytes(s.encode())
+ n.prepare(out/t,r,n.FINE)
+with cf.ThreadPoolExecutor(5)as pool:list(pool.map(prep,tags))
+print('built',time.strftime('%X'))
+d=out/'run'
+n.measure(out,d,tags,5,3,n.FINE,2112)
+n.check(d,tags,5,3,True,n.FINE,2112)
+print('done',time.strftime('%X'))
