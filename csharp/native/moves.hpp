@@ -30,8 +30,9 @@ public:
     // The offset now of what lay at `offset` at `version`, or XC_REMOVED or XC_FAILED.
     std::uint32_t follow(std::uint32_t offset, std::uint32_t version, std::uint32_t root_end) const noexcept {
         const std::uint32_t passed = version - first_;   // modulo 2^32, as the versions are
+        // The root object never moves: its views end with the content, not with the steps kept here.
+        if (offset < root_end) return std::uint32_t(steps_.size()) - passed <= since_replaced_ ? offset : XC_FAILED;
         if (passed > steps_.size()) return XC_FAILED;
-        if (offset < root_end) return offset;
         for (std::size_t i = passed; i < steps_.size() && offset != XC_REMOVED; ++i) offset = after(steps_[i], offset);
         return offset;
     }
@@ -41,6 +42,7 @@ public:
         steps_.clear();
         ranges_.clear();
         dropped_ = 0;
+        since_replaced_ = 0;
         first_ = ++c.version;
     }
     void moved(XCtl& c, std::uint32_t from, std::uint32_t bytes, std::int32_t shift) noexcept {
@@ -104,8 +106,9 @@ private:
             return replaced(c);
         }
         ++c.version;
+        ++since_replaced_;
     }
-    // Only views older than the steps that stay end.
+    // Only views of elements end, those older than the steps that stay.
     void trim(std::size_t more) noexcept {
         if (steps_.size() + ranges_.size() + more <= most) return;
         std::size_t drop = steps_.size(), kept = 0, ranges = ranges_.size();
@@ -123,6 +126,7 @@ private:
     }
 
     std::vector<Range> steps_, ranges_, next_;
+    std::uint64_t since_replaced_ = 0;  // steps, dropped ones too; 64 bits: a content may see more than 2^32
     std::uint32_t dropped_ = 0;      // of ranges_, since the last replaced()
     std::uint32_t first_ = 0;        // the version before steps_[0]
     std::uint32_t next_target_ = 0;  // `target` in the relayout being written

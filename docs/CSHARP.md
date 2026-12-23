@@ -113,6 +113,9 @@ in the buffer, not an object.
   is removed, the content is replaced (another message, `Reset`) or the buffer is disposed, it throws
   `InvalidOperationException`. After a delta the views of the root's own fields stay valid, and views of
   elements end.
+- `Root` and the views of its own fields can be kept as long as the content stays. A view of an element is
+  for the work at hand: each use of it costs a little more with every move of other elements since it was
+  taken, and it may end after 32,768 of them. Take it from `Root` again rather than keep it for long.
 - Assign fields of a variable: `var world = buffer.Root; world.tick = 7;`. C# refuses
   `buffer.Root.tick = 7` (CS1612), because it cannot know that the view is not a copy.
 - Elements that are plain values are copies: `list[i]` reads one, `list.Set(i, value)` writes one.
