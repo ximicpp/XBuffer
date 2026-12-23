@@ -7,6 +7,10 @@ build_*/
 cmake-build-*/
 out/
 
+# .NET build output
+/csharp/**/bin/
+/csharp/**/obj/
+
 # WSL test build output
 wsl/wsl_tests_build/
 

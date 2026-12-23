@@ -122,36 +122,10 @@ namespace XBufferNet {
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void Alternative() => throw new InvalidOperationException("XBuffer: this one-of value holds another type; ask Is... first");
         [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void Disposed() => throw new ObjectDisposedException("XBuffer", "XBuffer: the buffer is disposed");
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void NoRoot() => throw new InvalidOperationException("XBuffer: the buffer holds no message; receive one, or call Reset for an empty one");
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void NaN() => throw new ArgumentException("XBuffer: NaN cannot be a key, it has no place in the order");
-    }
-
-    // The functions of the native core that the views use (csharp/native). A
-    // failed call returns uint.MaxValue and leaves its reason in XCtl.error.
-    internal static unsafe partial class Native {
-#if (UNITY_IOS || UNITY_TVOS || UNITY_VISIONOS) && !UNITY_EDITOR
-        const string Library = "__Internal";
-#else
-        const string Library = "xbuffer_core";
-#endif
-        const CallingConvention Call = CallingConvention.Cdecl;
-
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_follow(XCtl* c, uint offset, uint version);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_open(XCtl* c, XType* type, uint head, uint index);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_open_text(XCtl* c, XType* type, uint head, uint index, byte* key, uint length);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_remove(XCtl* c, XType* type, uint head, uint index);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_reserve(XCtl* c, XType* type, uint head, uint capacity);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_assign(XCtl* c, XType* type, uint head, void* source, uint count);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_clear(XCtl* c, XType* type, uint head);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_destroy(XCtl* c, XType* type, uint offset);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_set_text(XCtl* c, uint head, byte* text, uint length);
     }
 }

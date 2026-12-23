@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -66,6 +67,7 @@ namespace xbuffer::csharp {
             std::string name;
             std::size_t offset;
             Type* type;
+            std::string start = {};     // where a default member initializer starts it, unless at 0
         };
 
         // A C++ type as the writer sees it.
@@ -247,6 +249,31 @@ namespace xbuffer::csharp {
             void add_members(Type& t, std::index_sequence<I...>) {
                 (t.members.push_back({std::string(schema::member_t<T, I>::name), schema::member_t<T, I>::offset,
                                       add<typename schema::member_t<T, I>::type>()}), ...);
+                if constexpr (std::is_default_constructible_v<T>) {
+                    const T fresh{};
+                    (note_start<typename schema::member_t<T, I>::type>(t.members[I], &fresh), ...);
+                }
+            }
+            template <typename F>
+            static void note_start(Member& m, const void* record) {
+                if constexpr (std::is_arithmetic_v<F> || std::is_enum_v<F>) {
+                    F value;
+                    std::memcpy(&value, static_cast<const char*>(record) + m.offset, sizeof(F));
+                    if (value == F{}) return;
+                    if constexpr (std::is_same_v<F, bool>) {
+                        m.start = "true";
+                    } else if constexpr (std::is_floating_point_v<F>) {
+                        char text[32];
+                        std::snprintf(text, sizeof(text), "%g", static_cast<double>(value));
+                        m.start = text;
+                    } else if constexpr (std::is_enum_v<F>) {
+                        m.start = std::to_string(+static_cast<std::underlying_type_t<F>>(value));
+                        for (const auto& [name, number] : m.type->values)
+                            if (number == m.start) { m.start = name; break; }
+                    } else {
+                        m.start = std::to_string(+value);
+                    }
+                }
             }
 
             template <typename... As>
@@ -513,7 +540,7 @@ namespace xbuffer::csharp {
                 for (const Member& m : t.members) {
                     const std::string at = raised ? "[FieldOffset(" + number(m.offset) + ")] " : "";
                     if (m.type->kind == Kind::spare) line(2, at + "fixed byte __" + m.name + "[" + number(m.type->size) + "];");
-                    else line(2, at + "public " + m.type->name + " " + escaped(m.name) + ";");
+                    else line(2, at + "public " + m.type->name + " " + escaped(m.name) + ";" + start(m));
                 }
                 line(1, "}");
             }
@@ -605,6 +632,11 @@ namespace xbuffer::csharp {
                 line(1, "}");
             }
 
+            // New content is all zero bytes in C#.
+            static std::string start(const Member& m) {
+                return m.start.empty() ? "" : "    // starts at " + m.start + " in C++, not in C#";
+            }
+
             void write_property(const Member& m) {
                 const Type& t = *m.type;
                 if (t.kind == Kind::spare) return;
@@ -616,10 +648,10 @@ namespace xbuffer::csharp {
                     line(2, "public " + type + name + get + "new " + type + "(__c, __o + " + at + ", __v" +
                                 (array ? ", " + number(t.count) : "") + "); }");
                 } else if (t.kind == Kind::boolean) {
-                    line(2, "public bool" + name + get + "__p[" + at + "] != 0" + set + "__p[" + at + "] = value ? (byte)1 : (byte)0; }");
+                    line(2, "public bool" + name + get + "__p[" + at + "] != 0" + set + "__p[" + at + "] = value ? (byte)1 : (byte)0; }" + start(m));
                 } else {
                     const std::string place = "*(" + t.name + "*)(__p + " + at + ")";
-                    line(2, "public " + t.name + name + get + place + set + place + " = value; }");
+                    line(2, "public " + t.name + name + get + place + set + place + " = value; }" + start(m));
                 }
             }
 

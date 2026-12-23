@@ -8,8 +8,15 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
 
+  <!-- Where CMake put xbuffer_core and xbuffer_peer (csharp/README.md). -->
+  <PropertyGroup>
+    <NativeDirectory Condition="'$(NativeDirectory)' == ''">../../build/csharp/tests/lib</NativeDirectory>
+  </PropertyGroup>
+
   <ItemGroup>
     <Compile Include="*.cs" />
+    <None Include="$(NativeDirectory)/*xbuffer_*.*" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="../../tests/compat/corpus/*.xcorpus" LinkBase="corpus" CopyToOutputDirectory="PreserveNewest" Visible="false" />
     <ProjectReference Include="Messages/Messages.csproj" />
   </ItemGroup>
 

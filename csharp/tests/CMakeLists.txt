@@ -32,4 +32,18 @@ endif()
 file(GLOB corpora CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/tests/compat/corpus/*.xcorpus)
 add_test(NAME test_native_core COMMAND test_native_core)
 add_test(NAME test_native_corpus COMMAND test_native_corpus ${corpora})
-set_tests_properties(test_native_core test_native_corpus PROPERTIES LABELS "csharp")
+add_test(NAME test_csharp_corpus_types
+    COMMAND test_native_corpus --csharp ${CMAKE_CURRENT_SOURCE_DIR}/Messages/Corpus.g.cs)
+set_tests_properties(test_native_core test_native_corpus test_csharp_corpus_types PROPERTIES LABELS "csharp")
+
+# The libraries of the C# tests (Tests.csproj), side by side in lib/:
+#   cmake --build build --target xbuffer_peer
+#   dotnet run --project csharp/tests/Tests.csproj -c Release
+add_library(xbuffer_peer SHARED EXCLUDE_FROM_ALL native/peer.cpp)
+configure_xbuffer_target(xbuffer_peer)
+set_target_properties(xbuffer_peer PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+add_dependencies(xbuffer_peer xbuffer_core)
+add_custom_command(TARGET xbuffer_peer POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/lib
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:xbuffer_core> $<TARGET_FILE:xbuffer_peer> ${CMAKE_CURRENT_BINARY_DIR}/lib
+    VERBATIM)

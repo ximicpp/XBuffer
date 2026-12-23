@@ -1,17 +1,15 @@
 // The C# code generator (xbuffer_csharp.hpp):
 //   - every compiler writes the committed text for messages.hpp;
-//   - a type without a C# counterpart is reported with the field that has it.
+//   - a type without a C# counterpart is reported with the field that has it;
+//   - a field that C++ does not start at 0 has a comment.
 //
 //   test_csharp_generator Messages/Messages.g.cs          compares
 //   test_csharp_generator Messages/Messages.g.cs --write  writes the file again
+#include "committed.hpp"
 #include "messages.hpp"
 #include "../../xbuffer_hash_map.hpp"
 
-#include <cstdio>
 #include <cstring>
-#include <fstream>
-#include <iterator>
-#include <string>
 
 namespace first { struct Same { std::int32_t x; }; }
 namespace second { struct Same { std::int32_t y; }; }
@@ -35,6 +33,14 @@ namespace bad {
         XVariant<char, std::uint8_t> bytes;
     };
 }
+namespace fresh {
+    enum class Side : std::uint8_t { none, left, right };
+    struct Body { std::int32_t hp = 100; std::int32_t armor; float speed = 1.5f; Side side = Side::right; bool alive = true; };
+    struct Root { XString name; std::int64_t gold = -5; Side side = Side::left; bool ready = true; std::int32_t zero = 0; Body body; };
+}
+XBUFFER_RECORD(fresh::Body, hp, armor, speed, side, alive)
+XBUFFER_RECORD(fresh::Root, name, gold, side, ready, zero, body)
+XBUFFER_REGISTER_SCHEMA_NAME(fresh::Root, "fresh.Root")
 XBUFFER_RECORD(first::Same, x)
 XBUFFER_RECORD(second::Same, y)
 XBUFFER_RECORD(bad::Pair<std::int32_t>, a, b)
@@ -45,26 +51,24 @@ XBUFFER_REGISTER_SCHEMA_NAME(bad::Root, "bad.Root")
 namespace {
     int failures = 0;
 
-    std::string read(const char* path) {
-        std::ifstream in(path, std::ios::binary);
-        return {std::istreambuf_iterator<char>(in), {}};
-    }
-
-    void compare(const char* committed) {
-        const char* written = "test_csharp_generator.g.cs";
-        failures += generate_messages(written);
-        const std::string now = read(written), before = read(committed);
-        std::remove(written);
-        if (now == before && !now.empty()) return;
-        ++failures;
-        std::size_t line = 1, at = 0;
-        while (at < now.size() && at < before.size() && now[at] == before[at]) line += now[at++] == '\n';
-        const auto rest = [&](const std::string& text) {
-            const std::size_t start = at == 0 ? 0 : text.rfind('\n', at - 1) + 1;
-            return text.substr(start, text.find('\n', at) - start);
+    void starts() {
+        namespace gen = xbuffer::csharp::gen;
+        gen::Model model;
+        model.add_root<fresh::Root>();
+        const std::string text = gen::Writer(model.order, "Game").text();
+        std::size_t comments = 0;
+        for (std::size_t at = 0; (at = text.find("// starts at ", at)) != text.npos; ++at) ++comments;
+        const char* const expected[][2] = {
+            {"public int hp;", "100"}, {"public float speed;", "1.5"}, {"public Side side;", "right"}, {"public XBool alive;", "true"},
+            {"public long gold {", "-5"}, {"public Side side {", "left"}, {"public bool ready {", "true"},
         };
-        std::printf("%s differs from what this compiler writes, line %zu:\n  file: %s\n  now:  %s\n",
-                    committed, line, rest(before).c_str(), rest(now).c_str());
+        for (const auto& [field, start] : expected) {
+            const std::size_t at = text.find(field);
+            const std::string line = at == text.npos ? "" : text.substr(at, text.find('\n', at) - at);
+            if (line.find(std::string("    // starts at ") + start + " in C++") == line.npos)
+                ++failures, std::printf("no comment: %s %s: %s\n", field, start, line.c_str());
+        }
+        if (comments != std::size(expected)) ++failures, std::printf("%zu comments\n", comments);
     }
 
     void reports() {
@@ -99,7 +103,8 @@ namespace {
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[2], "--write") == 0) return generate_messages(argv[1]);
     if (argc != 2) return 2;
-    compare(argv[1]);
+    failures += committed::compare(argv[1], generate_messages);
+    starts();
     reports();
     std::printf("test_csharp_generator: %s\n", failures == 0 ? "passed" : "FAILED");
     return failures != 0;
