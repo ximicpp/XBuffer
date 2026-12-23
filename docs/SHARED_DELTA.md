@@ -262,7 +262,7 @@ struct ViewTarget {
         auto& units = v().units;
         while (units.size() <= slot) {
             const std::size_t before = units.size();
-            units.emplace_back();                        // doubles the capacity; resize(slot + 1) would copy at each unit
+            units.emplace_back();
             if (units.size() == before) return -1;       // no room (a build without exceptions goes on here)
         }
         held.resize(units.size());

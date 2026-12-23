@@ -205,6 +205,7 @@ set(REFLECTION_TESTS
     test_string_replace
     test_hot_path_constants
     test_resize_growth
+    test_resize_steps
     test_reflection_core
     test_reflection_advanced
     test_type_signatures
@@ -755,6 +756,7 @@ set(NO_EXCEPTIONS_TESTS
     test_stop_delta_tracking
     test_relayout
     test_layout_before_growth
+    test_resize_steps
     test_fixed_message
     test_receiver
     test_receiver_forced
@@ -862,6 +864,7 @@ set(HARDENED_TESTS
     test_pin_quarantine
     test_runtime_regressions
     test_resize_growth
+    test_resize_steps
     test_string_append
     test_xstring_direct_assign
     test_save_composed
