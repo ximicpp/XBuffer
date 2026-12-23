@@ -18,52 +18,72 @@ of this file and in the pull requests.
   message that compiles.
 - Fix: `XBUFFER_REJECT_IMPLICIT_PADDING` did not check `save_delta_into` with a span as its output, nor did
   that call check that T is a wire type. Both do now, as in the other forms.
-- Fix: a damaged length in a sparse message no longer makes a trusted receiver (`from_server`,
-  `server_peer` with `admit`) ask for up to 2 GiB. The gaps of a sparse wire take no bytes, so a damaged
-  `used_bytes` passes the size check, and since 2.3.0 the receiver raises its maximum to it. It now does so
-  only when the gaps are no larger than the free blocks the header counts, which holds for every sparse
-  wire of a sender since 2.0.0, or when they begin as the zero-run form of a 2.0.0 sender does (its gaps
-  are spare capacity too). Any other wire above the maximum is refused with `capacity_exceeded`, as before
-  2.3.0. `reload()`, `load()` and `prepare()` with `commit()` alike; other messages take no new
-  instruction. `test_receiver`.
-- Fix: a buffer that cannot allocate the control block of its proxies (64 bytes, from the system 4 KiB at
-  a time) no longer loses a proxy write in silence. `ok()` is false and `error()` is
-  `host_allocation_failed` until `clear_error()`, and the buffer refuses to send, as after any other failed
-  write; an `edit()` in which an operation failed returned true then and returns false now. `transact()`
-  returns the failure and records nothing. Cost: two instructions per `save_compact()` of a buffer
-  without a control block, none elsewhere. `test_control_blocks`.
-- Fix: a client of the shared-delta publisher could apply a delta to the wrong state, without an error,
-  after a key message was lost or when an old delta arrived late. A key message started the versions again
-  at 1 and a delta does not say which stream it belongs to, so a later delta could be the next one of what
-  the client still held, where the slots belong to other entities. A key message now takes the connection's
-  next version. In every release since 2.0.0, only on links that lose or reorder messages; a reliable,
-  ordered link (TCP) is not affected. The fix is in the sender; the format is unchanged and clients of
-  every 2.x release benefit without an update. A sender that numbers its messages itself (`XSyncWriter`)
-  does the same: SHARED_DELTA.md, "Streams, versions and key messages". Cost: a few instructions per key
-  message, none per delta. `test_shared_delta_publisher`.
-- Fix: `examples/shared_delta.cpp` added units with `units.resize(n)`, which starts the table over: the
-  connections that held units were forgotten and a release build then never sent them a change of those
-  units. The shared-delta tables have a new `grow(n)`, which keeps the entries there, and the example calls
-  it. `resize(n)` still starts over and is for a table that no connection holds anything of; a dirty table
-  in a checks build now reports `invalid_state` otherwise. Code that calls `resize` to add entities:
-  replace it with `grow`. `test_shared_delta_publisher`, `test_shared_delta_publisher_errors`.
-- Fix: the receiver in SHARED_DELTA.md and `examples/shared_delta.cpp` called `apply_sync` outside
-  `edit()`, where a default buffer cannot grow, so the first larger message failed. Both now call it inside
-  `edit()` of the client's buffer and add units with `emplace_back()`. `test_shared_delta_sync`.
-- Fix: a vector grown by many small steps of `resize()` (`v.resize(v.size() + 1)` in a loop) moved all its
-  elements at every step, where `std::vector` doubles: 2,000 records with a string took 32 ms, and 10,000
-  failed with `capacity_exceeded` at the default maximum of 64 MiB, because of the free blocks left behind.
-  Scalars did the same when two vectors grew in turn, and so did a proxy's `append()` of a few records with
-  strings at a time. A `resize(n)` to less than 1.125 times the capacity now takes the block `push_back`
-  takes: 10,000 such records take 18 blocks and 1 ms. A larger one, such as the one `resize(n)` of an empty
-  vector, still takes exactly `n` elements and no more bytes on the wire, and so does `reserve(n)`. In
-  `edit()` and through proxies alike; a `resize()` within the capacity costs what it did.
-  `test_resize_steps`.
-- Clearer error texts, with the same codes. Bytes given to the wrong function say which one takes them (a
-  delta given to `load` or `reload`, a whole message given to `apply_delta`, a shared delta given to
-  either), and empty input says that it is empty. `out_of_storage` first names the common cause, a plain
-  reference outside `edit()`. `create()` with an initial size above the maximum says so.
-  `test_receive_arguments`, `test_error_message`, `test_wire_validation`.
+
+## 2.3.1: shared deltas on links that lose messages, and small fixes
+
+Over a link that loses or reorders messages, a client could apply a shared delta to the wrong entries without
+an error. Every release from 2.0.0 to 2.3.0 is affected; the defect is in the sender, so updating the sender
+is enough. Links that deliver every message in order (TCP) are not affected.
+
+This patch release fixes that. It also fixes an example that left clients without changes, a damaged length
+that made a trusted receiver reserve too much memory, a proxy write lost when memory runs out, and vectors
+that grow by small steps of `resize()`. Wire 3.0, Delta 2.0, shared delta 2.0 and every schema fingerprint
+are unchanged, and every 2.x release reads what the others write.
+
+When upgrading:
+
+- A server that sends shared deltas through the library's publisher (`XSyncPublisher`) over a link that can
+  lose or reorder messages: update the server. Its clients need no update.
+- A server that numbers its messages itself (`XSyncWriter`): updating does not change your numbering. Give a
+  key message the next number too, not 1 (SHARED_DELTA.md, "Streams, versions and key messages").
+- Code that adds entities with `resize(n)` to a shared-delta table while connections hold entries: call
+  `grow(n)`. It is the one new function of this release, part of the experimental publisher. The fix needs it:
+  `resize(n)` starts the table over, and no other call added entries and kept the holders.
+
+Fixes:
+
+- **A key message continues the versions of its connection.** It started them again at 1, and a delta does
+  not say which stream it belongs to. When the key was lost, or an old delta arrived late, a later delta could
+  be the next one of what the client still held, where the slots belong to other entities, and the client
+  applied it. A reliable, ordered link (TCP) is not affected. The format is unchanged: receivers of every 2.x
+  release take a key message of any version. Cost: a few instructions per key message, none per delta.
+  `test_shared_delta_publisher`.
+- **Shared-delta tables have `grow(n)`.** `examples/shared_delta.cpp` added units with `units.resize(n)`, which
+  starts the table over: the connections that held units were forgotten, and a release build never sent them
+  another change of those units. `grow(n)` keeps the entries there, and the example calls it. `resize(n)` is
+  for a table that no connection holds anything of; a dirty table in a checks build now reports
+  `invalid_state` otherwise. `test_shared_delta_publisher`, `test_shared_delta_publisher_errors`.
+- **The receiver in SHARED_DELTA.md and in the example** called `apply_sync` outside `edit()`, where a default
+  buffer cannot grow, so the first larger message failed. Both now call it inside `edit()` of the client's
+  buffer and add units with `emplace_back()`. `test_shared_delta_sync`.
+- **A damaged length in a sparse message** no longer makes a trusted receiver (`from_server`, `server_peer`
+  with `admit`) ask for up to 2 GiB, as it could since 2.3.0. The gaps of a sparse wire take no bytes, so a
+  damaged `used_bytes` passes the size check, and the receiver raised its maximum to it. It now does so only
+  when the gaps are no larger than the free blocks the header counts, which holds for every sparse wire of a
+  sender since 2.0.0, or when they begin as the zero-run form of a 2.0.0 sender does. Any other wire above the
+  maximum is refused with `capacity_exceeded`, as before 2.3.0, by `reload()`, `load()` and `prepare()` with
+  `commit()` alike. Other messages take no new instruction. `test_receiver`.
+- **A buffer that cannot allocate the control block of its proxies** (64 bytes, from the system 4 KiB at a
+  time) no longer loses a proxy write in silence. `ok()` is false and `error()` is `host_allocation_failed`
+  until `clear_error()`, and the buffer refuses to send, as after any other failed write; an `edit()` in which
+  an operation failed returned true then and returns false now. `transact()` returns the failure and records
+  nothing. Cost: two instructions per `save_compact()` of a buffer without a control block, none elsewhere.
+  `test_control_blocks`.
+- **A vector grown by many small steps of `resize()`** (`v.resize(v.size() + 1)` in a loop) took a new block of
+  exactly the new size and moved all its elements at every step. The free blocks left behind added up: 10,000
+  records with a string failed with `capacity_exceeded` at the default maximum of 64 MiB. Two scalar vectors
+  that grew in turn did the same, and so did a proxy's `append()` of a few records with strings at a time. A
+  `resize(n)` to less than 1.125 times the capacity now takes the block `push_back` takes, 18 blocks for those
+  10,000 records, and leaves the spare capacity `push_back` leaves. A larger one, such as the one `resize(n)`
+  of an empty vector, still takes exactly `n` elements and no more bytes on the wire, and so does
+  `reserve(n)`. In `edit()` and through proxies alike. Cost: a `resize()` past the capacity first looks at
+  the size of the step; the benchmark that does this most, `formal.mutate`, takes 0.4% more instructions with
+  GCC 16 and 0.6% with P2996 Clang. `test_resize_steps`.
+- **Clearer error texts**, with the same codes. Bytes given to the wrong function say which one takes them (a
+  delta given to `load` or `reload`, a whole message given to `apply_delta`, a shared delta given to either),
+  and empty input says that it is empty. `out_of_storage` first names the common cause, a plain reference
+  outside `edit()`. `create()` with an initial size above the maximum says so. `test_receive_arguments`,
+  `test_error_message`, `test_wire_validation`.
 
 ## 2.3.0: one rule for references, transactions, whole ranges
 

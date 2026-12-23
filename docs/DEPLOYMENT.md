@@ -1,4 +1,4 @@
-# XBuffer Deployment Guide (2.3.0)
+# XBuffer Deployment Guide (2.3.1)
 
 This guide is for engineers integrating XBuffer into servers and clients. It covers the
 prerequisites for releases, security and networking. API usage is in [USER_GUIDE.md](USER_GUIDE.md).
@@ -10,7 +10,7 @@ and between servers and clients. Compilers and platforms may differ; the schema 
 It is not a cross-language protocol and not a long-term storage format.
 
 Server to client is a core use case, next to server to server ([README](../README.md)). Client status
-in 2.3.0 (details in [CLIENT_TARGETS.md](CLIENT_TARGETS.md)):
+in 2.3.1 (details in [CLIENT_TARGETS.md](CLIENT_TARGETS.md)):
 
 - Clients build with the C++20/C++23 field lists (`XBUFFER_RECORD`, each platform's native
   compiler, zero submodules) and servers with C++26 reflection; the wire is byte-identical.

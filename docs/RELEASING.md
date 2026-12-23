@@ -64,7 +64,9 @@ versions follow Semantic Versioning, with the wire format part of the contract:
   and changes nothing (2.3.0: a write through a proxy to a missing key, to an alternative that is not
   held or to the value of an absent `XOptional`). The CHANGELOG says what to write instead.
 - **Patch** (`2.Y.Z`): fixes only. A fix may reject an input that a check should always have rejected
-  (a malformed wire, a security fix); it does not reject a wire a correct writer produces.
+  (a malformed wire, a security fix); it does not reject a wire a correct writer produces. A fix that needs a
+  new function may add it; the CHANGELOG names the function and the reason (2.3.1: `grow(n)` of the
+  shared-delta tables, because `resize(n)` starts a table over).
 - Not covered: ABI (the library is header-only; one executable or process uses one version), names in
   `detail` namespaces, interfaces marked experimental in [USER_GUIDE.md](USER_GUIDE.md) (such as
   `XBufferPool`), performance numbers, the text of error messages and diagnostic output, and the
