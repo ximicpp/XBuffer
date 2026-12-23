@@ -35,6 +35,7 @@ set_target_properties(xbuffer_peer PROPERTIES
     CXX_EXTENSIONS OFF
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON
+    LINK_DEPENDS $<TARGET_FILE:xbuffer_core>    # copied again with every new core
     EXCLUDE_FROM_ALL ON)
 add_dependencies(xbuffer_peer xbuffer_core)
 add_custom_command(TARGET xbuffer_peer POST_BUILD

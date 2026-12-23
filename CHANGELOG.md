@@ -5,6 +5,19 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+- **C#: `foreach` loops that change the buffer, and views kept over many changes.** Every element of such a
+  loop was looked up through all moves since the loop had begun, so that its time grew with the square of the
+  number of elements. A step now follows only what moved since the step before, and a loop costs as much as
+  the changes in it. A view that is kept while many elements move finds its own faster: 10,000 moves later
+  with 5,000 instructions instead of 120,000 (GCC, x86-64), as soon as such views are used repeatedly; the
+  core keeps up to a few megabytes for that while they are. Which elements a loop visits and when a view
+  ends is unchanged. The exception of a view that ended with its age says so, and no longer that its content
+  may have been replaced. CSHARP.md section 4.2 has the rules for loops. `test_native_core`.
+- **C#: a `foreach` over an `XSet` of numbers or an `XArray` of values may change the buffer** as one over an
+  `XVector` may: it looks at the container again at each step. It went through a `Span` and could read the
+  old place of the values. Where nothing changes in the loop, `foreach (var x in ids.Span)` is as fast as
+  before. `GetEnumerator` returns another type, so `foreach (ref readonly var x in ids)` needs `.Span`.
+
 ## 2.4.0: C# programs, a mark for what clients receive, earlier reports of mistakes in `edit()`
 
 Minor release after 2.3.1. .NET programs can read, change and send the messages of C++ programs in place

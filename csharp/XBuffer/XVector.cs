@@ -86,13 +86,14 @@ namespace XBufferNet {
 
         // Looks at the vector again at each step, so the loop may change it.
         public struct Enumerator {
-            readonly XVector<T> vector;
+            XVector<T> vector;
             int next;
             internal Enumerator(XVector<T> vector) { this.vector = vector; next = 0; Current = default; }
             public T Current { [MethodImpl(XT.Inline)] get; private set; }
             [MethodImpl(XT.Inline)]
             public bool MoveNext() {
-                var h = XCtl.Head(vector.c, vector.o, vector.v);
+                vector = XCtl.Now(vector, vector.c, vector.o, vector.v);
+                var h = (XHead*)(vector.c->image + vector.o);
                 if ((uint)next >= h->size) return false;
                 Current = ((T*)((byte*)h + h->delta))[next++];
                 return true;
@@ -145,22 +146,57 @@ namespace XBufferNet {
         // they have moved to; Current throws for one that was removed since.
         public struct Enumerator {
             readonly XCtl* c;
-            readonly uint end, v;
-            uint at;
+            // The run: the element of this step and those up to `last`, which
+            // lie side by side at version `v`.
+            uint at, last, v;
+            // The elements after the run, as they lay when the loop began.
+            uint rest;
+            readonly uint end, began;
             [MethodImpl(XT.Inline)]
             internal Enumerator(XCtl* c, uint head) {
                 var h = (XHead*)(c->image + head);
                 this.c = c;
-                v = c->version;
+                v = began = c->version;
                 at = head + (uint)(h->delta - default(V).Stride);
-                end = at + (uint)((int)h->size * default(V).Stride);
+                last = at + (uint)((int)h->size * default(V).Stride);
+                rest = end = last + (uint)default(V).Stride;
             }
             public V Current { [MethodImpl(XT.Inline)] get => default(V).At(c, at, v); }
             [MethodImpl(XT.Inline)]
             public bool MoveNext() {
-                if (at == end) return false;
+                if (c->version != v || at == last) {
+                    if (at == last && rest == end) return false;
+                    this = Renewed(this);
+                }
                 at += (uint)default(V).Stride;
                 return true;
+            }
+
+            // The next run, as it lies now.
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            static Enumerator Renewed(Enumerator e) {
+                uint left = e.last - e.at, stride = (uint)default(V).Stride;
+                e.rest -= left;     // with what is left of the run before
+                uint run = left == 0 ? 0 : Follow(ref e, e.at + stride, e.v, left);
+                if (run == 0 && e.rest != e.end) run = Follow(ref e, e.rest, e.began, e.end - e.rest);
+                if (run == 0 && e.rest != e.end) {
+                    // This element is gone: a view of the time when it was there tells why.
+                    run = stride;
+                    e.v = e.began;
+                    e.last = e.rest;
+                    e.at = e.rest - stride;
+                }
+                e.rest += run;
+                return e;
+            }
+            // How much of `bytes` from `offset` on at `version` is a run now; 0: the first element is gone.
+            static uint Follow(ref Enumerator e, uint offset, uint version, uint bytes) {
+                uint first = Native.xc_follow_run(e.c, offset, version, &bytes);
+                if (first >= XCtl.Removed) return 0;
+                e.v = e.c->version;
+                e.at = first - (uint)default(V).Stride;
+                e.last = e.at + bytes;
+                return bytes;
             }
         }
     }
@@ -192,7 +228,34 @@ namespace XBufferNet {
             if ((uint)index >= (uint)length) XThrow.Index();
             ((T*)XCtl.At(c, o, v))[index] = value;
         }
-        public Span<T>.Enumerator GetEnumerator() => Span.GetEnumerator();
+        public Enumerator GetEnumerator() => new Enumerator(this);
+
+        // Looks at the array again at each step, so the loop may change the buffer.
+        public struct Enumerator {
+            readonly XCtl* c;
+            uint o, v;
+            readonly int length;
+            int next;
+            internal Enumerator(XArray<T> array) {
+                c = array.c;
+                o = array.o;
+                v = array.v;
+                length = array.length;
+                next = 0;
+                Current = default;
+            }
+            public T Current { [MethodImpl(XT.Inline)] get; private set; }
+            [MethodImpl(XT.Inline)]
+            public bool MoveNext() {
+                if (next == length) return false;
+                if (c->version != v) {
+                    o = XCtl.Offset(c, o, v);
+                    v = c->version;
+                }
+                Current = ((T*)(c->image + o))[next++];
+                return true;
+            }
+        }
     }
 
     // A C++ array of strings, containers, or records that hold them.

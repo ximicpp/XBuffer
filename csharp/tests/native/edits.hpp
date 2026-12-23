@@ -404,6 +404,8 @@ void check_views(Both<T>& b, Rng& rng) {
         const std::uint32_t at = xc_follow(b.c, view.offset, view.version);
         const auto found = now.find(view.id);
         CHECK(at == (found == now.end() ? XC_REMOVED : found->second));
+        std::uint32_t bytes = sizeof(view.id);
+        CHECK(xc_follow_run(b.c, view.offset, view.version, &bytes) == at && (at == XC_REMOVED || bytes == sizeof(view.id)));
         if (at != XC_REMOVED && rng() % 4 == 0) view = {at, b.c->version, view.id};
     }
 }
