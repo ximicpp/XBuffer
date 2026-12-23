@@ -405,6 +405,8 @@ public:
     /// checks every body and id before anything applies, so a rejected
     /// message changes nothing and the records' buffer stays one
     /// load_verified<T> accepts.
+    /// A target writes plain references: when its records lie in an XBuffer,
+    /// call apply_sync inside that buffer's edit(), where it can grow.
     template <XCheck C = default_mutable_check<L>, class Target>
     [[nodiscard]] XStatus apply_sync(XByteView msg, xsync::XSyncCursor& cursor, Target& target) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Target);

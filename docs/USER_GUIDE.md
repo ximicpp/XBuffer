@@ -1140,10 +1140,10 @@ if (XStatus r = rx.apply_delta(held, d, cursor); !r) ask_for_key_delta();
   compares the whole payload, a `touches` baseline sends a key delta).
 - For a viewport onto a shared world, shared deltas (format XS 2.0) are written per record: the
   server encodes each changed entity once per tick, every connection that sees it gets the same
-  bytes, and the client writes each record in place through `XReceiver<L>::apply_sync`. The
-  receiving side is part of the stable scope; the library's sender (the viewport publisher) is an
-  add-on (section 9). Usage, format and checks: [SHARED_DELTA.md](SHARED_DELTA.md); a complete loop:
-  `examples/shared_delta.cpp`.
+  bytes, and the client writes each record in place through `XReceiver<L>::apply_sync`, called inside
+  `edit()` of its buffer so that the buffer can grow. The receiving side is part of the stable scope;
+  the library's sender (the viewport publisher) is an add-on (section 9). Usage, format and checks:
+  [SHARED_DELTA.md](SHARED_DELTA.md); a complete loop: `examples/shared_delta.cpp`.
 
 ### 4.4 A sender that edits in place for a long time: `relayout()`
 
@@ -1433,7 +1433,9 @@ if (XStatus s = rx.reload(held, wire); !s) drop(s.error());   // XReceiver (sect
 `std::vector<std::uint8_t>`, `{pointer, size}` or `{first, last}` (`XByteView`; `view` takes the last two
 with `std::byte` pointers only). The message of a failed receive starts with the function you called and
 the check it ran, such as
-`XReceiver::reload<T, full>(): not an XBuffer wire (bad magic)`.
+`XReceiver::reload<T, full>(): not an XBuffer wire (bad magic)`. When the bytes are another kind of
+message, a delta given to `load` or a whole message given to `apply_delta`, it adds which function
+takes them.
 
 Every `XReceiver` entry returns `XStatus` or `XResult`. There are also non-throwing lifecycle entries
 `try_create`, `try_clone` and `try_clone_into`, and non-throwing emit
@@ -1602,7 +1604,7 @@ above. They are experimental: they may change or go in any 2.x release (section 
 | Storage tuning | `XBufferPool`, `XStorage`, `SLOT_MAX`, `trim_slot_storage()`, `slot_storage_stats()`, and on `XBuffer<T>`: `reserved_bytes()`, `accessible_bytes()`, `reclaim_tail_pages()`, `prefault()` | below, section 3.4 |
 | Composing sender option | the composing `save_compact_into(out, options, xassign(...)...)` | below |
 | Compact wires into caller storage | `save_compact_into(std::span<char>, options, xassign(...)...)`, `save_compact_at(out, offset, options, xassign(...)...)` and their `try_` forms | below, [BUFFER_REUSE.md](BUFFER_REUSE.md) |
-| Viewport publisher additions | `xsync::XSyncTrackedDirtyTable` (`published_changes`), `xsync::XSyncConn<>`, the slot-aware `release(pub, cold, i, slot)`, a publication's retry and `abandon_publication(pub)`, `XSyncPublisher::interrupted()` | [SHARED_DELTA.md](SHARED_DELTA.md) |
+| Viewport publisher additions | `xsync::XSyncTrackedDirtyTable` (`published_changes`), `xsync::XSyncConn<>`, the slot-aware `release(pub, cold, i, slot)`, a publication's retry and `abandon_publication(pub)`, `XSyncPublisher::interrupted()`, the tables' `grow(n)` | [SHARED_DELTA.md](SHARED_DELTA.md) |
 | Ending delta tracking of a buffer | `stop_delta_tracking()` on `XBuffer<T>` | section 4.3 |
 | Changing the limit (since 2.3.0) | `set_maximum_capacity(bytes)` | section 3.4 |
 | Proxy transactions (since 2.3.0) | `transact(f)` on `XBuffer<T>` (and `transact<T>(f)` on `XUntypedBuffer`), `XErrc::aborted` | section 3.7 |

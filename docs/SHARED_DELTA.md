@@ -68,6 +68,12 @@ Conn::prefetch(&conns[c] + 1);                          // the connection served
   image the table keeps; `XSyncRing<&T::id>` finds entries by the record's
   id for nearby, growing IDs. `XSyncDense` uses a fixed array index. Keyed tables have enters, leaves
   and slots. Fixed tables send changes and enter on key messages.
+- **Table sizes.** When entities are added, call `grow(n)`: new entries follow those there, which
+  keep their holders, images and bodies, so any number of connections may hold them and the call may
+  come at any time of a tick, except while a publication is unfinished. `resize(n)` starts the table
+  over. Call it only while no connection holds an entity: the holders would be forgotten and get no
+  further change of what they hold. A dirty table reports that as `invalid_state` in a checks build. A
+  ring table has no `grow(n)`; it doubles by itself.
 - **Dirty-table dispatch.** After `publish`, `changes(m, indices, slots)` copies the captured
   bodies. It needs no access to the game world. The overload that takes `src`, the form of
   earlier releases, ignores it and is deprecated. A tick with no published change writes only
@@ -154,7 +160,8 @@ checks each of them and every slot; release builds check the first):
 2. Every connection that holds an entity gets every change body of it:
    pass the affected entities that stay in its view to `changes`. Passing the full retained view is also valid.
 3. A connection that closes or gets a key message releases the entities it
-   held. Call `units.release(pub, cold, i, slot)` before resetting its connection state.
+   held. Call `units.release(pub, cold, i, slot)` before the key message is built or the connection's
+   state is reset.
    Checks builds use the slot to distinguish an already delivered change from a departure
    before delivery. The one-argument `release(i)` also drops a holder. With multiple holders
    that form can only bound the number of outstanding deliveries. Image tables need no release.
@@ -186,7 +193,7 @@ for (Unit& u : changed) {
     remember(u, at, xs::put_change_op(store, u.id, u, dirty_members(u)));
 }
 // Per client: the head (table 0), then sections of ops.
-xs::XSyncWriter m(msg, head, ++client.version);    // key: (msg, head, version, stream)
+xs::XSyncWriter m(msg, head, ++client.version);    // key: (msg, head, ++client.version, stream)
 m.leaves(kUnit, client.left_slots.data(), client.left_slots.size());
 m.begin(kUnit, xs::enter);
 for (Unit* u : client.entered) m.whole(client.slot_of(*u), *u);      // or a shared whole op
@@ -232,7 +239,8 @@ An op's id is what the receiver's `find` takes. Two ways:
 ### Receiver
 
 A target that maps ids to the client's own records, a cursor per stream,
-and a receiver built for the link.
+and a receiver built for the link. The target writes through plain
+references, so apply each message inside `edit()` of the client's buffer.
 
 ```cpp
 struct ViewTarget {
@@ -251,7 +259,13 @@ struct ViewTarget {
         else return v().units[std::size_t(h)];
     }
     template <unsigned K> std::int64_t enter(std::uint32_t slot) {     // keyed tables
-        if (slot >= v().units.size()) { v().units.resize(slot + 1); held.resize(slot + 1); }
+        auto& units = v().units;
+        while (units.size() <= slot) {
+            const std::size_t before = units.size();
+            units.emplace_back();                        // doubles the capacity; resize(slot + 1) would copy at each unit
+            if (units.size() == before) return -1;       // no room (a build without exceptions goes on here)
+        }
+        held.resize(units.size());
         held[slot] = true;
         return slot;
     }
@@ -262,11 +276,30 @@ struct ViewTarget {
 };
 
 XReceiver<XLink::from_server> rx(maximum_capacity(1 << 20));
+auto view = XBuffer<View>::create();
 xs::XSyncCursor cursor;                              // which stream and version the view holds
 ViewTarget t{&view, {}};
-if (xs::is_key(msg)) empty_units(t);                 // a key message enters every entry
-if (XStatus r = rx.apply_sync(msg, cursor, t); !r) ask_for_key();   // r.code(), r.error().message
+
+XStatus st;
+const bool written = view.edit([&](View&) {
+    if (xs::is_key(msg)) empty_units(t);             // a key message enters every entry
+    st = rx.apply_sync(msg, cursor, t);
+});
+if (!written) {                                      // view.error(), view.error_message()
+    view.clear_error();
+    cursor.clear();                                  // only a key message applies next
+}
+if (!written || !st) ask_for_key();                  // st.code(), st.error().message
 ```
+
+- **Why `edit()`.** Inside it the view grows up to its limit. Outside, a
+  plain reference only has the storage that is there: a default buffer fails
+  with `out_of_storage` on the first larger message. A view created with
+  `XGrowPolicy::Automatic` or `XStorage::Pinned` has room for its whole limit
+  and needs no `edit()`.
+- **Check both results.** `edit()` returns false when the view has a recorded
+  failure: a write found no room, or an earlier failure kept the function
+  from running, which leaves `st` at its initial success.
 
 `apply_sync` is a member of `XReceiver<XLink::server_peer>` and
 `XReceiver<XLink::from_server>`; on `from_client` it does not compile (a
@@ -318,6 +351,14 @@ message (`kFlagKey`) carries the stream id and enters every entry the client
 holds; every other message has the next version of that stream. The cursor
 keeps the stream and version of the last message applied.
 
+- The versions of a connection only go up, by one with each message, key
+  messages included. `XSyncMessage` does this (a new connection's first
+  message has version 1); a sender by hand passes `++client.version` to both.
+  A delta does not carry the stream id. If each key started again at 1, a
+  lost key could be followed by a delta that continues what the client still
+  holds, and the client would apply it to the wrong entries without an error.
+- When the numbers do start again (a new connection object, a server
+  restart), the client calls `cursor.clear()` before the first message.
 - A message whose version is not the cursor's plus one, or a delta before any
   key, is rejected with `delta_base_mismatch` and changes nothing: ask the
   server for a key message (lost or reordered message, client restart).

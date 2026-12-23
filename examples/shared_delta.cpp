@@ -54,11 +54,13 @@ XBUFFER_REGISTER_SCHEMA_NAME(View, "example.SharedView")
 enum : unsigned { kHead = 0, kUnit = 1 };
 using UnitBody = xs::XRecordBody<Unit>;
 
-static XBuffer<View> make_view() {
+// ---- server -------------------------------------------------------------------
+
+// The server keeps plain references to its world and writes through them
+// outside edit(): storage of the whole limit at once, which does not move.
+static XBuffer<View> make_world() {
     return XBuffer<View>::create(4096, maximum_capacity(1 << 20).with_growth(XGrowPolicy::Automatic));
 }
-
-// ---- server -------------------------------------------------------------------
 
 // The publisher (xbuffer_shared_publisher.hpp) keeps what the server needs
 // per connection: the version and the client's free slots (a hot part of a
@@ -78,8 +80,8 @@ struct ClientState {
 };
 
 struct Server {
-    XBuffer<View> world = make_view();
-    XBuffer<View> base = make_view();   // the images: what every holder of a unit has
+    XBuffer<View> world = make_world();
+    XBuffer<View> base = make_world();   // the images: what every holder of a unit has
     xs::XSyncPublisher pub;
     Units units;
     xs::XSyncOut msg;
@@ -112,7 +114,7 @@ struct Server {
         u.name = name;
         b().units.emplace_back();   // the image starts empty: nobody holds the unit yet
         dirty.push_back(0xF);       // its four members differ from the empty image
-        units.resize(w().units.size());
+        units.grow(w().units.size());   // not resize: connections hold the other units
     }
     void set_x(std::size_t i, std::int32_t x) { w().units[i].x = x; dirty[i] |= 2; }
     void set_hp(std::size_t i, std::int32_t hp) { w().units[i].hp = hp; dirty[i] |= 4; }
@@ -171,7 +173,8 @@ struct Server {
 // ---- client -------------------------------------------------------------------
 
 // The records apply_sync writes: the head, and units at the slots the server
-// gave them (a slot that leaves is cleared and reused).
+// gave them (a slot that leaves is cleared and reused). It writes through plain
+// references, so apply_sync runs inside edit() (Client::receive).
 struct ViewTarget {
     using tables = std::tuple<Head, Unit>;
     template <unsigned K> static constexpr bool keyed = K == kUnit;
@@ -189,10 +192,13 @@ struct ViewTarget {
         else return v().units[std::size_t(h)];
     }
     template <unsigned K> std::int64_t enter(std::uint32_t slot) {
-        if (slot >= v().units.size()) {
-            v().units.resize(std::size_t(slot) + 1);
-            held.resize(std::size_t(slot) + 1);
+        auto& units = v().units;
+        while (units.size() <= slot) {
+            const std::size_t before = units.size();
+            units.emplace_back();                       // doubles the capacity; resize(slot + 1) would copy at each unit
+            if (units.size() == before) return -1;      // no room (a build without exceptions goes on here)
         }
+        held.resize(units.size());
         held[slot] = true;
         return std::int64_t(slot);
     }
@@ -204,7 +210,7 @@ struct ViewTarget {
 
 struct Client {
     const char* name;
-    XBuffer<View> view = make_view();
+    XBuffer<View> view = XBuffer<View>::create();
     xs::XSyncCursor cursor;
     ViewTarget t{&view, {}};
 
@@ -216,30 +222,45 @@ struct Client {
         return n;
     }
 
+    // Applies one message in edit(): there the view grows up to its limit
+    // under the target's plain references.
     XStatus receive(XReceiver<XLink::from_server>& rx, std::string_view m) {
-        if (xs::is_key(m)) {
-            // A key message enters every unit: start from no units.
-            for (std::size_t s = 0; s < t.held.size(); ++s)
-                if (t.held[s]) UnitBody::clear(t.v().units[s]);
-            t.held.assign(t.held.size(), false);
+        XStatus st;
+        const bool written = view.edit([&](View& v) {
+            if (xs::is_key(m)) {
+                // A key message enters every unit: start from no units.
+                for (std::size_t s = 0; s < t.held.size(); ++s)
+                    if (t.held[s]) UnitBody::clear(v.units[s]);
+                t.held.assign(t.held.size(), false);
+            }
+            st = rx.apply_sync(m, cursor, t);
+        });
+        if (!written) {
+            // The view has a recorded failure: a write found no room, or an
+            // earlier failure kept the function from running (st is still ok).
+            st = XError{view.error(), view.error_message()};
+            view.clear_error();
+            cursor.clear();   // only a key message applies next
         }
-        return rx.apply_sync(m, cursor, t);
+        return st;
     }
 
     // Whether the client holds exactly the server's units in its range.
     bool matches(Server& s, const ClientState& c) {
-        if (t.v().head.tick != s.w().head.tick) return false;
-        std::map<std::uint32_t, const Unit*> mine;
-        for (std::size_t slot = 0; slot < t.held.size(); ++slot)
-            if (t.held[slot]) mine.emplace(t.v().units[slot].id, &t.v().units[slot]);
-        std::size_t n = 0;
-        for (const Unit& u : s.w().units) {
-            if (u.x < c.x0 || u.x >= c.x1) continue;
-            ++n;
-            const auto it = mine.find(u.id);
-            if (it == mine.end() || !UnitBody::same(*it->second, u)) return false;
-        }
-        return n == mine.size();
+        return view.read([&](const View& v) {
+            if (v.head.tick != s.w().head.tick) return false;
+            std::map<std::uint32_t, const Unit*> mine;
+            for (std::size_t slot = 0; slot < t.held.size(); ++slot)
+                if (t.held[slot]) mine.emplace(v.units[slot].id, &v.units[slot]);
+            std::size_t n = 0;
+            for (const Unit& u : s.w().units) {
+                if (u.x < c.x0 || u.x >= c.x1) continue;
+                ++n;
+                const auto it = mine.find(u.id);
+                if (it == mine.end() || !UnitBody::same(*it->second, u)) return false;
+            }
+            return n == mine.size();
+        });
     }
 };
 

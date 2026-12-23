@@ -218,7 +218,7 @@ int main() {
         p = base;
         p.header.magic ^= 0x20u; // 'x' 'O'
         reject(build(p), "not an XBuffer wire (bad magic)");
-        reject(std::string(), "not an XBuffer wire (bad magic)");
+        reject(std::string(), "not an XBuffer wire (bad magic): the input is empty");
         reject(original.substr(0, 3), "not an XBuffer wire (bad magic)");
         reject(original.substr(0, sizeof(XWireHeader) - 1), "truncated wire header");
     }

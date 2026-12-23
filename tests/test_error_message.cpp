@@ -99,6 +99,11 @@ void common_failures() {
         fill(b.root().ints());
         need_failure(b, XErrc::capacity_exceeded, "set_maximum_capacity", "the maximum through a proxy");
 
+        // A first size above it.
+        const auto larger = Buffer::try_create(4096, maximum_capacity(3000));
+        need(!larger && larger.error().code == XErrc::capacity_exceeded && has(larger.error().message, "initial size"),
+             "an initial size of 4,096 under a maximum of 3,000:", larger ? "" : larger.error().message.c_str());
+
         // Storage that does not grow in a scope: the policy, a reservation.
         auto fixed = Buffer::create(256, maximum_capacity(1u << 20).with_growth(XGrowPolicy::Explicit));
         need(!fixed.edit([&](ErrRoot& r) { fill(r.ints); }), "an Explicit buffer grew in a scope");
@@ -277,6 +282,23 @@ void own_exceptions() {
     need(!b.edit([](ErrRoot&) { throw std::bad_alloc(); }), "edit() let a bad_alloc out");
     need_failure(b, XErrc::host_allocation_failed, "host allocator", "a bad_alloc");
 }
+
+// A plain reference outside edit() on a buffer with the default growth: the
+// text names the case, and what it advises works.
+void plain_reference_outside_edit() {
+    auto b = Buffer::create();
+    const auto fill = [](ErrRoot& r) {
+        for (std::int32_t i = 0; i < 10000; ++i) r.ints.push_back(i);
+    };
+    try {
+        fill(b.plain_root());
+        need(false, "40,000 bytes in the storage of 4,096");
+    } catch (const XException& e) {
+        need(e.code() == XErrc::out_of_storage, "a plain reference outside edit():", to_string(e.code()));
+        need(has(e.what(), "a plain reference outside edit() cannot get more: write in edit(f)"), "the advice:", e.what());
+    }
+    need(b.edit(fill), "the same writes in edit()", b.error_message());
+}
 #endif
 } // namespace
 
@@ -312,6 +334,7 @@ int main() {
     refused_saves_and_transactions();
 #if !XBUFFER_NO_EXCEPTIONS
     own_exceptions();
+    plain_reference_outside_edit();
 #endif
     failed_clones();
     if (failures != 0) return 1;
