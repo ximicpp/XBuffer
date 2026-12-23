@@ -576,96 +576,6 @@
       "mode": 420,
       "sha256": "cced98bf31ba8bd5d16824093644f1bd8fcc5893eda5fd06dcbae63539c122ed"
     },
-    "csharp/XBuffer/bin/Release/netstandard2.1/XBuffer.deps.json": {
-      "bytes": 432,
-      "mode": 420,
-      "sha256": "52122c5183b27f32cb28661e9eea9d59ce0dca0b4fd5df8cf41327493e8a2301"
-    },
-    "csharp/XBuffer/bin/Release/netstandard2.1/XBuffer.dll": {
-      "bytes": 48640,
-      "mode": 420,
-      "sha256": "2627452446d5c68a7f2fa19548a480d44316b5d13f9e26853add878e240bd8e2"
-    },
-    "csharp/XBuffer/bin/Release/netstandard2.1/XBuffer.pdb": {
-      "bytes": 23540,
-      "mode": 420,
-      "sha256": "ad5bc80ac57f257581380fde598dec026dd69bf384f1fd769dc8eac2544052f7"
-    },
-    "csharp/XBuffer/obj/Release/netstandard2.1/.NETStandard,Version=v2.1.AssemblyAttributes.cs": {
-      "bytes": 204,
-      "mode": 420,
-      "sha256": "df351ab8cda38d16370d8aa74d934a81faf0e44ecc9a079bb1c5cc7a1f1575af"
-    },
-    "csharp/XBuffer/obj/Release/netstandard2.1/XBuffer.AssemblyInfo.cs": {
-      "bytes": 1383,
-      "mode": 420,
-      "sha256": "ba81927eb4596a48f8a727e660ae93b76fd819e0e5b3e64d01df16087dd33e56"
-    },
-    "csharp/XBuffer/obj/Release/netstandard2.1/XBuffer.AssemblyInfoInputs.cache": {
-      "bytes": 65,
-      "mode": 420,
-      "sha256": "673ba31b1ae4423329b5d8d5e708b42e46feb9f0d72192ee1bef3d110d838f19"
-    },
-    "csharp/XBuffer/obj/Release/netstandard2.1/XBuffer.GeneratedMSBuildEditorConfig.editorconfig": {
-      "bytes": 378,
-      "mode": 420,
-      "sha256": "d9153d40b83fc41b1cd89b9f88b9da6515254bc04011e36432408803b78eecad"
-    },
-    "csharp/XBuffer/obj/Release/netstandard2.1/XBuffer.assets.cache": {
-      "bytes": 143,
-      "mode": 420,
-      "sha256": "a0bfcf2d99a6ec60df7e9c88541e3b1f1cb04085d8b6db170b0560c586680b3f"
-    },
-    "csharp/XBuffer/obj/Release/netstandard2.1/XBuffer.csproj.CoreCompileInputs.cache": {
-      "bytes": 65,
-      "mode": 420,
-      "sha256": "058756e5235ac3f754a51bfb398ac4f763fd3a816286b04acd265e7a0f8fb3f5"
-    },
-    "csharp/XBuffer/obj/Release/netstandard2.1/XBuffer.csproj.FileListAbsolute.txt": {
-      "bytes": 976,
-      "mode": 420,
-      "sha256": "c1970b71bf7a3deffed03c13ead782b8d156a1ad15eb12dc12225cceb231915c"
-    },
-    "csharp/XBuffer/obj/Release/netstandard2.1/XBuffer.dll": {
-      "bytes": 48640,
-      "mode": 420,
-      "sha256": "2627452446d5c68a7f2fa19548a480d44316b5d13f9e26853add878e240bd8e2"
-    },
-    "csharp/XBuffer/obj/Release/netstandard2.1/XBuffer.pdb": {
-      "bytes": 23540,
-      "mode": 420,
-      "sha256": "ad5bc80ac57f257581380fde598dec026dd69bf384f1fd769dc8eac2544052f7"
-    },
-    "csharp/XBuffer/obj/Release/netstandard2.1/XBuffer.sourcelink.json": {
-      "bytes": 458,
-      "mode": 420,
-      "sha256": "23274ad4f468ae16967ea6d7d0423d6e0e4276d1ad74ebb7aad9a2b539a78869"
-    },
-    "csharp/XBuffer/obj/XBuffer.csproj.nuget.dgspec.json": {
-      "bytes": 2303,
-      "mode": 420,
-      "sha256": "448974cc6726b461d4c21185cd2dbcda552d58a9fdee64e093b735d670330fc8"
-    },
-    "csharp/XBuffer/obj/XBuffer.csproj.nuget.g.props": {
-      "bytes": 1094,
-      "mode": 420,
-      "sha256": "eb34653eeb58499974efd0d586fbf93da74e67d6f8c12b59572613bcae282496"
-    },
-    "csharp/XBuffer/obj/XBuffer.csproj.nuget.g.targets": {
-      "bytes": 149,
-      "mode": 420,
-      "sha256": "b14461e0cb1be3f77fcf9fe2fdd62889325ca92523d0f606980ed59eb5c4aa1c"
-    },
-    "csharp/XBuffer/obj/project.assets.json": {
-      "bytes": 2217,
-      "mode": 420,
-      "sha256": "946d03ef1e7da48e9fad2d8b09ac55f2f60fcf4d9be023a9125846cd691aef86"
-    },
-    "csharp/XBuffer/obj/project.nuget.cache": {
-      "bytes": 303,
-      "mode": 420,
-      "sha256": "dac90f53c03878e56ef06b564fea09bc31faff010e30e456d93fef8f20bacac9"
-    },
     "csharp/examples/world/Program.cs": {
       "bytes": 2328,
       "mode": 420,
@@ -760,116 +670,6 @@
       "bytes": 28402,
       "mode": 420,
       "sha256": "4fa50a9323a0871ccfecd25087405b687cc2bdb89006b92f856c83b2e2bd08f6"
-    },
-    "csharp/tests/Messages/bin/Release/netstandard2.1/Messages.deps.json": {
-      "bytes": 786,
-      "mode": 420,
-      "sha256": "3664debd7230294907870e4633194f83147853fd8b517bd972365fc18d54a44e"
-    },
-    "csharp/tests/Messages/bin/Release/netstandard2.1/Messages.dll": {
-      "bytes": 36864,
-      "mode": 420,
-      "sha256": "e6ad82452023904f5f93162c165362dfd65d5c27d0183b12ca94e703e9c7794c"
-    },
-    "csharp/tests/Messages/bin/Release/netstandard2.1/Messages.pdb": {
-      "bytes": 20276,
-      "mode": 420,
-      "sha256": "a02b10a1ce82c2790223d761c953f9c8200d1a15d61212ca61f454bb6f2ee432"
-    },
-    "csharp/tests/Messages/bin/Release/netstandard2.1/XBuffer.dll": {
-      "bytes": 48640,
-      "mode": 420,
-      "sha256": "2627452446d5c68a7f2fa19548a480d44316b5d13f9e26853add878e240bd8e2"
-    },
-    "csharp/tests/Messages/bin/Release/netstandard2.1/XBuffer.pdb": {
-      "bytes": 23540,
-      "mode": 420,
-      "sha256": "ad5bc80ac57f257581380fde598dec026dd69bf384f1fd769dc8eac2544052f7"
-    },
-    "csharp/tests/Messages/obj/Messages.csproj.nuget.dgspec.json": {
-      "bytes": 4722,
-      "mode": 420,
-      "sha256": "c5d9ec9b2b192af62444b6686f999676375a2c95c930edb203babb68d9f0f555"
-    },
-    "csharp/tests/Messages/obj/Messages.csproj.nuget.g.props": {
-      "bytes": 1094,
-      "mode": 420,
-      "sha256": "eb34653eeb58499974efd0d586fbf93da74e67d6f8c12b59572613bcae282496"
-    },
-    "csharp/tests/Messages/obj/Messages.csproj.nuget.g.targets": {
-      "bytes": 149,
-      "mode": 420,
-      "sha256": "b14461e0cb1be3f77fcf9fe2fdd62889325ca92523d0f606980ed59eb5c4aa1c"
-    },
-    "csharp/tests/Messages/obj/Release/netstandard2.1/.NETStandard,Version=v2.1.AssemblyAttributes.cs": {
-      "bytes": 204,
-      "mode": 420,
-      "sha256": "df351ab8cda38d16370d8aa74d934a81faf0e44ecc9a079bb1c5cc7a1f1575af"
-    },
-    "csharp/tests/Messages/obj/Release/netstandard2.1/Messages.AssemblyInfo.cs": {
-      "bytes": 978,
-      "mode": 420,
-      "sha256": "049f19fbc1be239ce35d943c45d474c7fa12ed17224456bfca934199414c3ce4"
-    },
-    "csharp/tests/Messages/obj/Release/netstandard2.1/Messages.AssemblyInfoInputs.cache": {
-      "bytes": 65,
-      "mode": 420,
-      "sha256": "85f5064003187edf2cc6c6c4133b957ab0eb567562214d0199dc727aacd5bc1b"
-    },
-    "csharp/tests/Messages/obj/Release/netstandard2.1/Messages.GeneratedMSBuildEditorConfig.editorconfig": {
-      "bytes": 383,
-      "mode": 420,
-      "sha256": "09acd9d84859f1500aaad7492b55766d56a25e4a25520b85ba81ceb5e59d19e5"
-    },
-    "csharp/tests/Messages/obj/Release/netstandard2.1/Messages.assets.cache": {
-      "bytes": 143,
-      "mode": 420,
-      "sha256": "a9305c525d4e87ac7c5314a82e4b9edf0dfe70f9e07354b6a64c421570f57b79"
-    },
-    "csharp/tests/Messages/obj/Release/netstandard2.1/Messages.csproj.AssemblyReference.cache": {
-      "bytes": 348,
-      "mode": 420,
-      "sha256": "4845a11935cb57c08d2df5017b25a6d6df7ab3b3278fe9b1c9681fd886d7415c"
-    },
-    "csharp/tests/Messages/obj/Release/netstandard2.1/Messages.csproj.CoreCompileInputs.cache": {
-      "bytes": 65,
-      "mode": 420,
-      "sha256": "61c262ee449abd55f11f23f0ff11f4cf20a2aa079f94375a0d0f919d62f562b0"
-    },
-    "csharp/tests/Messages/obj/Release/netstandard2.1/Messages.csproj.FileListAbsolute.txt": {
-      "bytes": 1468,
-      "mode": 420,
-      "sha256": "9c894df6dec400378528f4cea5deb91b46aa1e904125f6e5e3d65b2dd9d3d814"
-    },
-    "csharp/tests/Messages/obj/Release/netstandard2.1/Messages.csproj.Up2Date": {
-      "bytes": 0,
-      "mode": 420,
-      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    },
-    "csharp/tests/Messages/obj/Release/netstandard2.1/Messages.dll": {
-      "bytes": 36864,
-      "mode": 420,
-      "sha256": "e6ad82452023904f5f93162c165362dfd65d5c27d0183b12ca94e703e9c7794c"
-    },
-    "csharp/tests/Messages/obj/Release/netstandard2.1/Messages.pdb": {
-      "bytes": 20276,
-      "mode": 420,
-      "sha256": "a02b10a1ce82c2790223d761c953f9c8200d1a15d61212ca61f454bb6f2ee432"
-    },
-    "csharp/tests/Messages/obj/Release/netstandard2.1/Messages.sourcelink.json": {
-      "bytes": 458,
-      "mode": 420,
-      "sha256": "23274ad4f468ae16967ea6d7d0423d6e0e4276d1ad74ebb7aad9a2b539a78869"
-    },
-    "csharp/tests/Messages/obj/project.assets.json": {
-      "bytes": 3158,
-      "mode": 420,
-      "sha256": "d3f17e7855ed60508d73c67a8ebdbb6eea24bb80a30eb493505c0c005ec0bea7"
-    },
-    "csharp/tests/Messages/obj/project.nuget.cache": {
-      "bytes": 311,
-      "mode": 420,
-      "sha256": "b3330448cecabe7b34e5e762cbbac2ee4e848f330a577398b33e01ec1f90f4e2"
     },
     "csharp/tests/Ops.cs": {
       "bytes": 15741,
@@ -6987,9 +6787,9 @@
       "sha256": "08ca8452a36d820b8c7dfca316fe2c70fc0c1521825f3d5f192fba2becf05e51"
     },
     "tools/prepare_release.py": {
-      "bytes": 47436,
+      "bytes": 47733,
       "mode": 493,
-      "sha256": "11fdbd6e6d1e3dc529a493594cc6e65694e8eaeff4ba9f7fa196ccaf322a8416"
+      "sha256": "492ad76a6e7530906e4a48cb1456db20bdc2a8fece388be3a2e8964f5c320b40"
     },
     "tools/prepare_vm_cmake.py": {
       "bytes": 2823,
@@ -7122,9 +6922,9 @@
       "sha256": "fad05a56d53d154a62c6647a04b208546cb628fa03f674efd58859e8b7211727"
     },
     "tools/tests/test_prepare_release.py": {
-      "bytes": 32641,
+      "bytes": 32897,
       "mode": 420,
-      "sha256": "5dff5d05910d338fe2b5b8c53fbc45204803db17163495c1d5d9b944d9cfd5ad"
+      "sha256": "fd1c843804dbcaf7ef1d13261e263eb4d5d3011c585be66f109592c051c7dced"
     },
     "tools/tests/test_prepare_vm_cmake.py": {
       "bytes": 1745,

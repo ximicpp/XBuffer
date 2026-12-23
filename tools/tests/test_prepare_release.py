@@ -136,6 +136,8 @@ class ReleaseArchiveTests(unittest.TestCase):
         self.write(".git/HEAD", b"obsolete-unrelated-commit")
         self.write("build/private-binary", b"not distributed")
         self.write("docs/validation/history.tar.gz", b"not distributed")
+        self.write("csharp/XBuffer/obj/project.assets.json", b"not distributed")
+        self.write("csharp/tests/Messages/bin/Release/Messages.dll", b"not distributed")
         first, archive = self.create("first")
         for path in self.source.rglob("*"):
             if path.is_file():
@@ -148,6 +150,7 @@ class ReleaseArchiveTests(unittest.TestCase):
         self.assertFalse(any(name.startswith((".git/", "build/", "docs/validation/")) for name in payload
                              if name not in A.REQUIRED_FILES))
         self.assertNotIn("docs/validation/history.tar.gz", payload)
+        self.assertFalse(any("/obj/" in name or "/bin/" in name for name in payload))
         self.assertEqual(A.parse_json(manifest_data)["version"], A.VERSION)
 
     def test_real_extract_without_original_source_or_git_and_repackage(self):
