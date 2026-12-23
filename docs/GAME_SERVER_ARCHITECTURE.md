@@ -134,8 +134,10 @@ Storage is a key-value store of raw saves (`player:1001`, `city:5001`, `alliance
   periodically (`save_dirty`) and on logout. Before saving an entity that has been edited for a long
   time, `relayout_advised()` / `relayout()` shed the holes and spare capacity the edits left behind
   ([user guide 4.4](USER_GUIDE.md#44-a-sender-that-edits-in-place-for-a-long-time-relayout)).
-- **Load**: `get(key)` and `XReceiver<XLink::server_peer>::reload(buffer, bytes)`. Storage holds the
-  servers' own data, so the trusted tier applies.
+- **Load**: `get(key)` and `XReceiver<XLink::server_peer>::reload(buffer, bytes)`. The example keeps the
+  saves in the memory of the same process, so the trusted tier applies. Saves that come back from a disk or
+  a database take the full check, `reload<XCheck::full>` or `XBuffer<T>::try_load`, after a checksum that
+  the storage layer keeps ([`examples/save_file.cpp`](../examples/save_file.cpp)).
 - **Older saves**: a save written by an earlier version of an add-only family loads as the current
   version with no step (section 5). A save of an earlier *generation* is converted by the application
   with the old generation's types ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md) section 6).
@@ -246,8 +248,8 @@ command runs at most once. A production back end adds:
 - **Network**: sockets with length-prefixed frames ([`examples/server_to_client.cpp`](../examples/server_to_client.cpp)
   shows framing), TLS on client links, mTLS or a private network on server links.
 - **Authentication**: the gateway gets the session's player id from a login service.
-- **Persistence**: a real KV store, write batching, and keeping the previous save until the new one is
-  written.
+- **Persistence**: a real KV store, write batching, a checksum beside each save, and keeping the previous
+  save until the new one is written.
 - **Scene and map servers**: shared deltas for viewports ([SHARED_DELTA.md](SHARED_DELTA.md)), and a
   battle service that receives entity snapshots and returns results the same way the shards hand
   players over.

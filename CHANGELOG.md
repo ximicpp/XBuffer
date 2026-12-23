@@ -37,6 +37,14 @@ of this file and in the pull requests.
   Clang 18, the same records in an `edit()` 8% and 9% fewer. Part of that is one test: a string's or
   vector's first block no longer searches the free blocks when all of them together are smaller than it.
   The bytes of a buffer are the same as before. `test_proxy_records`.
+- Documentation: a saved file is read with the full check, `XBuffer<T>::try_load`, after a checksum that the
+  application keeps beside it. The user guide listed your own saved files under the trusted tier, which
+  does not look inside the image: a file with one damaged offset could make the program read or write out of
+  bounds. The full check alone is not enough either, because it sees the structure and not whether a value
+  changed: of 4,000 damaged saves it accepted 1,350, with a CRC-32 none got through. The new example
+  `save_file.cpp` shows the whole path, with a write that leaves the old save in place until the new one is
+  complete, and damages its own file to test it. No library change. A program that loads its saves on the
+  trusted tier: change to `try_load`, or to `reload<XCheck::full>` into a buffer it keeps.
 - Fix: `XBUFFER_REJECT_IMPLICIT_PADDING` did not check `save_delta_into` with a span as its output, nor did
   that call check that T is a wire type. Both do now, as in the other forms.
 
