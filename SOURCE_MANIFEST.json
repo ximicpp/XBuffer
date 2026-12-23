@@ -342,14 +342,14 @@
       "sha256": "3b738559f98a1fa3fe20332785e42786c40493b1575e91492aa45b2e79d13951"
     },
     "cmake/toolchains/android-arm64.cmake": {
-      "bytes": 2332,
+      "bytes": 2480,
       "mode": 420,
-      "sha256": "52ccaa81ad5c93f92203e2071a12f88019447e071e1660c25411da9b1e81f2b9"
+      "sha256": "ce338ccb72ad6c95539500dfcc40b69c98a62c5070b31c20e7e1d5ee6b843065"
     },
     "cmake/toolchains/android-armv7.cmake": {
-      "bytes": 2426,
+      "bytes": 2574,
       "mode": 420,
-      "sha256": "1f6846635431c2f217e7e273f8cf1817c6db5581f1239fa027c70319c36c58e3"
+      "sha256": "e9ffed5a8b62196e5292bb371870f0c6ad4aa402c03d2033b68f60157e173bd2"
     },
     "cmake/toolchains/clang-cl-x86_64.cmake": {
       "bytes": 4219,
@@ -372,9 +372,9 @@
       "sha256": "fbbc7745dcd875660df28845348a3b71d10a45764db23b69fa75467c7b0cdc05"
     },
     "cmake/toolchains/linux-armhf.cmake": {
-      "bytes": 1242,
+      "bytes": 1382,
       "mode": 420,
-      "sha256": "f8bc3f0ff47c1473b406b7063ed90085ab0a59600690f8e393b2212162811d67"
+      "sha256": "2b0cbf0cc9f1eafb1a4dae09af87570b7b6303c7d7c1870f9d0ffca09ecda92d"
     },
     "cmake/toolchains/linux-s390x.cmake": {
       "bytes": 1244,
@@ -397,14 +397,14 @@
       "sha256": "a13fafdc6fc4986450a6a6948ba623e22a22f545f8ff39e2a894832be108c098"
     },
     "cmake/toolchains/msvc-wine-x86.cmake": {
-      "bytes": 2178,
+      "bytes": 2279,
       "mode": 420,
-      "sha256": "04fddaf564f86bd5e927c6fc15240cf254f879e7515d2fb91c284cd138665185"
+      "sha256": "0546c995689e4bcbf11db044ccec6425e2cbae341f78c4ba396de00e95b8a8c0"
     },
     "cmake/toolchains/msvc-wine-x86_64.cmake": {
-      "bytes": 1694,
+      "bytes": 1795,
       "mode": 420,
-      "sha256": "ef6216329106a37a6461a785fdb07b655250bbb5642eafe866098f52954065d5"
+      "sha256": "6d92f5494a2470f807bec36fe162736c6ff140eebb59ae4867fca88930b2b0ba"
     },
     "contrib/debugger/README.md": {
       "bytes": 1982,
@@ -727,9 +727,9 @@
       "sha256": "64eea1f1882b808084038303feebdf2c1f9de8545ae2503fdc98f6ce0e6db2d2"
     },
     "csharp/tests/CMakeLists.txt": {
-      "bytes": 1107,
+      "bytes": 1388,
       "mode": 420,
-      "sha256": "20813fe00f84f3fbefc114d2b9f7d08c62a6895f79bc772fee56b2a760fef364"
+      "sha256": "1927169c6718f59b39d00173ad93cde5c788b6cf9d8e68a0f8397a7e6ba24017"
     },
     "csharp/tests/Corpora.cs": {
       "bytes": 9203,
@@ -922,9 +922,9 @@
       "sha256": "8ad222b92d4af9583cd98273003134129921eff789110bcbdb542f29dabb6671"
     },
     "csharp/tests/native/CMakeLists.txt": {
-      "bytes": 2030,
+      "bytes": 2268,
       "mode": 420,
-      "sha256": "224d60d60d090f68618ae405b6469bba9277a7e5fe1962cb708fbe1d653e400d"
+      "sha256": "5518839eef47d54cc46b6f1ef8977433517d62784698bc6eeb8023880dbdce69"
     },
     "csharp/tests/native/edits.hpp": {
       "bytes": 17744,
@@ -6162,9 +6162,9 @@
       "sha256": "a6dfbea2695089bacdedf0a62d6396e138bf5dda645aad83e8264dec493897d9"
     },
     "tests/test_engine_macros.cpp": {
-      "bytes": 7049,
+      "bytes": 7163,
       "mode": 420,
-      "sha256": "1f0e49a68f4d39d22a01fbea932b72dc4bc7da48f4b673010fd53bfed67e73dd"
+      "sha256": "d422d20abf5d00273f93f449b8e849f34a6af64f8af58459eddf0f7be72cd06c"
     },
     "tests/test_enum_support.cpp": {
       "bytes": 15183,
