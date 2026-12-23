@@ -482,22 +482,21 @@ namespace xbuffer {
 
         // Keep raw and alloc as values throughout this small, nonthrowing
         // walk. Capturing their addresses can force stack traffic per field.
-        template <typename T, typename Alloc, std::size_t... B, std::size_t... M>
-        XBUFFER_DETAIL_INLINE void reflect_init_all_small(void* raw, Alloc alloc,
-                                                         std::index_sequence<B...>,
-                                                         std::index_sequence<M...>) noexcept {
+        template <typename T, typename Alloc>
+        XBUFFER_DETAIL_INLINE void reflect_init_all_small(void* raw, Alloc alloc) noexcept {
             std::memset(raw, 0, sizeof(T));
             raw = static_cast<void*>(begin_fresh_ordinary_outer<T>(raw));
-            (reflect_init_base_nth<T, B>(raw, alloc), ...);
-            (reflect_init_nth<T, M>(raw, alloc), ...);
+            [raw, alloc]<std::size_t... B, std::size_t... M>(std::index_sequence<B...>, std::index_sequence<M...>) {
+                (reflect_init_base_nth<T, B>(raw, alloc), ...);
+                (reflect_init_nth<T, M>(raw, alloc), ...);
+            }(std::make_index_sequence<schema::base_count_v<T>>{},
+              std::make_index_sequence<schema::member_count_v<T>>{});
         }
 
         template <typename T, typename Alloc>
         XBUFFER_DETAIL_INLINE void reflect_init_all(void* raw, Alloc alloc) {
             if constexpr (sizeof(T) <= 256 && reflect_default_init_nothrow<T, Alloc>()) {
-                reflect_init_all_small<T>(raw, alloc,
-                    std::make_index_sequence<schema::base_count_v<T>>{},
-                    std::make_index_sequence<schema::member_count_v<T>>{});
+                reflect_init_all_small<T>(raw, alloc);
                 return;
             }
             std::memset(raw, 0, sizeof(T));  // zero ONCE at top level
