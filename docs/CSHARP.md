@@ -114,13 +114,19 @@ in the buffer, not an object.
   `InvalidOperationException`. After a delta the views of the root's own fields stay valid, and views of
   elements end.
 - `Root` and the views of its own fields can be kept as long as the content stays. A view of an element is
-  for the work at hand: each use of it costs a little more with every move of other elements since it was
-  taken, and it may end after 32,768 of them. Take it from `Root` again rather than keep it for long.
+  for the work at hand: after other elements have moved, each use of it looks up where its element lies now,
+  which takes the longer the more has moved, and it may end after 32,768 moves. Take it from `Root` again
+  rather than keep it for long.
+- A `foreach` may change the buffer, and also the list it goes through. Over records, strings and lists it
+  visits the elements that were there when it began, wherever they lie by then; one that was removed before
+  its turn throws when you read it. Over a list of plain values, a set, a map or an array it goes by
+  position and looks at the container again at each step.
 - Assign fields of a variable: `var world = buffer.Root; world.tick = 7;`. C# refuses
   `buffer.Root.tick = 7` (CS1612), because it cannot know that the view is not a copy.
 - Elements that are plain values are copies: `list[i]` reads one, `list.Set(i, value)` writes one.
-  `list.Span` reads and writes many at once, but only until the buffer changes next. `Assign` replaces
-  the whole list.
+  `list.Span` reads and writes many at once, but only until something is added or removed anywhere in the
+  buffer; until then `foreach (var x in list.Span)` is the fastest loop. Sets of numbers and arrays have a
+  `Span` too. `Assign` replaces the whole list.
 - A string has `Utf8` (the bytes, no garbage) and `ToString()` (a new C# string). Keys of string maps can
   be UTF-8 bytes or C# strings.
 - **What C# creates is all zero bytes**, also where C++ has another default: after `int hp = 100;` in the C++
@@ -144,7 +150,8 @@ Where the receiver must not see them, call `Relayout()` before sending: it leave
 ### 4.4 Memory and errors
 
 - `Dispose` buffers and baselines. There is no finalizer, because views might still be in use.
-- A buffer belongs to one thread at a time.
+- A buffer belongs to one thread at a time, also for reading: a view that looks up its element may write to the
+  memory of the native library.
 - A change that exceeds the maximum capacity throws `XBufferException` and leaves the buffer usable. The
   maximum is 64 MiB unless the constructor gets another, 16 MiB in a 32-bit process.
 - Space that changes left behind is used again; a buffer that is half empty is laid out anew before it

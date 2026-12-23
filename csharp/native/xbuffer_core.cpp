@@ -221,7 +221,13 @@ const void* XC_CALL xc_save_delta(XCtl* c, XBase* b, std::int32_t digest, std::u
 // ---- content ---------------------------------------------------------------
 
 std::uint32_t XC_CALL xc_follow(XCtl* c, std::uint32_t offset, std::uint32_t version) {
-    return c->core ? core_of(c).moves.follow(offset, version, c->rootEnd) : XC_FAILED;
+    return c->core ? core_of(c).moves.follow({offset, 1}, version, c->rootEnd).offset : XC_FAILED;
+}
+std::uint32_t XC_CALL xc_follow_run(XCtl* c, std::uint32_t offset, std::uint32_t version, std::uint32_t* bytes) {
+    if (!c->core) return XC_FAILED;
+    const auto now = core_of(c).moves.follow({offset, *bytes}, version, c->rootEnd);
+    *bytes = now.bytes;
+    return now.offset;
 }
 
 std::uint32_t XC_CALL xc_open(XCtl* c, const XType* type, std::uint32_t head, std::uint32_t index) {

@@ -34,7 +34,7 @@ extern "C" {
 #endif
 
 // Raised with every change of what C# and this library share.
-#define XC_INTERFACE 1u
+#define XC_INTERFACE 2u
 
 typedef enum XKind { XK_Plain, XK_Char, XK_Bool, XK_String, XK_Vector, XK_Set, XK_Map, XK_Record } XKind;
 typedef enum XScalar {
@@ -72,7 +72,7 @@ typedef struct XCtl {
 typedef struct XBase XBase;
 
 #define XC_FAILED 0xFFFFFFFFu   // the call failed: see XCtl.error
-#define XC_REMOVED 0xFFFFFFFEu  // xc_follow: the element is gone
+#define XC_REMOVED 0xFFFFFFFEu  // xc_follow, xc_follow_run: the element is gone
 
 // XC_INTERFACE in the upper half, then the library's version as 0xMMmmpp.
 XC_API uint64_t XC_CALL xc_abi(void);
@@ -113,6 +113,9 @@ XC_API const void* XC_CALL xc_save_delta(XCtl* c, XBase* b, int32_t digest, uint
 // when the content was replaced, the buffer freed, or, for an element, more
 // moved since than is kept (at least the last 32,768 blocks).
 XC_API uint32_t XC_CALL xc_follow(XCtl* c, uint32_t offset, uint32_t version);
+// The same for elements side by side, `*bytes` of them from `offset` on: where
+// the first one lies, and in `*bytes` how much still lies side by side there.
+XC_API uint32_t XC_CALL xc_follow_run(XCtl* c, uint32_t offset, uint32_t version, uint32_t* bytes);
 // One more element, every byte 0, before element `index`: its offset.
 XC_API uint32_t XC_CALL xc_open(XCtl* c, const XType* type, uint32_t head, uint32_t index);
 // The same for a set or map with string keys: the element starts with `key`.
