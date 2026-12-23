@@ -1446,9 +1446,12 @@ if (!world.edit([&](World& w) { /* ... */ })) {
   ([section 3.7](#37-several-changes-as-one-transact-experimental)), or load the object again. A
   `(void)` before `edit()` is for code that checks `ok()` itself.
 - Host memory: when the process heap is exhausted, the `try_*` entries return
-  `host_allocation_failed`, or the code of what failed without its text. A proxy that copies its
-  argument first (a string key or value that lies in the buffer itself) is `noexcept`: without memory
-  for that copy the program ends.
+  `host_allocation_failed`, or the code of what failed without its text. A write through a proxy records it
+  like any other failure. Few of them allocate: a proxy of a map's value keeps its key, one of more than 31
+  characters in a block of its own (without memory for it, `map[key]` and `find(key)` give a proxy that names
+  nothing), and a batch whose source lies in the buffer itself is copied first. What uses a standard container
+  fails as that container does: `copy()` and `str()`, and a range of strings that needs room made for it inside
+  a transaction or at the maximum size (the strings are copied to a `std::vector` first).
 
 ### 6.1 Non-throwing receive entry points
 

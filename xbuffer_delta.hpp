@@ -2560,12 +2560,13 @@ namespace xbuffer {
             }
             // The buffer holding p when it keeps a touch log (else null):
             // records that touch what they write look it up once per
-            // operation.
+            // operation. Null in a transaction too, whose commit touches
+            // what it wrote (tx_touch_write_set), and a rollback nothing.
             XBUFFER_DETAIL_INLINE static XBufferCore* touch_owner(const void* p) noexcept {
                 char* const payload = OwnerMap::payload_of(p);
                 if (payload == nullptr) [[unlikely]] return nullptr;
                 XBufferCore* const core = XBufferCore::owner_from_arena_noexcept(payload);
-                return core != nullptr && core->touch_log_ ? core : nullptr;
+                return core != nullptr && core->touch_log_ && core->tx_log() == nullptr ? core : nullptr;
             }
             // A write through a proxy (xbuffer_proxy.hpp) into a buffer that
             // keeps a touch log: its bytes, and the blocks a written value's

@@ -25,6 +25,25 @@ of this file and in the pull requests.
   `inventory/item/17`, take about 20% more instructions and up to 10% more time than before. Put the part
   that differs first where that matters. Maps with number keys have the same code as before. New gate row
   `proxy.map.find_text`.
+- **Writes by a string key through a proxy** (`root.items()[key].count() = 1`, and with `find(key)`). A proxy
+  keeps a key of up to 31 characters in place, where 16 or more took two host allocations; a longer one takes
+  one, which the copies of the proxy share. Together with the search above, a write to one of 100 entries
+  takes half the instructions for 24-character keys (GCC 13: 1,096 to 545; Clang 18: 1,062 to 539) and about
+  40% fewer for 8-character keys (856 to 490; 799 to 499). `name = other_name` between string proxies,
+  `set.insert(text)` and `map.insert_or_assign(key, value)` copy nothing outside the buffer any more.
+
+Fixed:
+
+- **A proxy write without host memory no longer ends the program.** `map[key]` and `map.find(key)` with a key
+  of 16 characters or more, a string proxy assigned to another, and `set.insert(text)` ended it when the
+  process heap was exhausted; in builds without exceptions, so did a batch of numbers read from the same
+  buffer. They now record `host_allocation_failed`, change nothing, and work again after `clear_error()`, as
+  the guide says of every failure. `test_proxy_host_memory`.
+- **`try_emplace` with a key of a type of your own that converts to `std::string_view`** stored wrong
+  characters when the key viewed a string of the same buffer and the write moved it.
+- **`XHashMap`: the delta after a transaction that was rolled back.** When the transaction had written such a
+  map near the buffer's maximum size, a sender with a `touches` baseline could make a delta that receivers
+  refuse (`delta run out of bounds`), so that they had to ask for the whole object.
 
 ## 2.4.0: C# programs, a mark for what clients receive, earlier reports of mistakes in `edit()`
 

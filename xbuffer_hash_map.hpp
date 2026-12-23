@@ -385,8 +385,9 @@ namespace xbuffer {
             XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
                 auto* const map = reinterpret_cast<Map*>(parent.template resolve<Read>(base));
                 if (!map) [[unlikely]] return nullptr;
-                if (hint >= map->size() || !(map->entries_.data()[hint].first == key)) [[unlikely]] {
-                    const auto it = map->find(key);
+                const auto& sought = key_value(key);
+                if (hint >= map->size() || !(map->entries_.data()[hint].first == sought)) [[unlikely]] {
+                    const auto it = map->find(sought);
                     if (it == map->end()) return nullptr;
                     hint = std::uint32_t(it - map->begin());
                 }
@@ -425,7 +426,10 @@ namespace xbuffer {
         bool empty() const noexcept { return size() == 0; }
         bool contains(key_arg key) const noexcept { return position_of(key) != T::none; }
         // The value of `key`, or an empty proxy.
-        mapped_ref find(key_arg key) const noexcept { return value_ref(LookupKey(key), position_of(key)); }
+        mapped_ref find(key_arg key) const noexcept {
+            const std::uint32_t at = position_of(key);
+            return at == T::none ? mapped_ref() : value_ref(proxy_detail::kept_key<K>(key), at);
+        }
         // Both true when inserted.
         template <class... Args>
         bool try_emplace(key_arg key, Args&&... args) noexcept {
@@ -437,8 +441,8 @@ namespace xbuffer {
         }
         // The value of `key`, inserted value-initialized when absent.
         mapped_ref operator[](key_arg key) noexcept {
-            LookupKey k(key);   // it may lie in this map, whose entries move
-            const std::uint32_t at = write<false>(k).first;
+            LookupKey k = proxy_detail::kept_key<K>(key);   // it may lie in this map, whose entries move
+            const std::uint32_t at = proxy_detail::key_failed(k) ? 0u : write<false>(proxy_detail::key_value(k)).first;
             return value_ref(std::move(k), at);
         }
         bool erase(key_arg key) noexcept {
@@ -483,7 +487,8 @@ namespace xbuffer {
             return m ? m->locate(key).position : T::none;
         }
         mapped_ref value_ref(LookupKey key, std::uint32_t at) const noexcept {
-            if (at == T::none) return mapped_ref();
+            if (proxy_detail::key_failed(key)) [[unlikely]] Base::a.fail(XErrc::host_allocation_failed);
+            if (at == T::none || proxy_detail::key_failed(key)) return mapped_ref();
             return mapped_ref(Base::a, ValuePath{Base::path, std::move(key), at, proxy_detail::member_offset(&Entry::second)});
         }
         // An insertion, or with Assign also an assignment: saved for a
@@ -501,16 +506,15 @@ namespace xbuffer {
             else proxy_detail::save_value(Base::a, m->entries_.data()[spot.position]);
             if (!present || !(std::is_nothrow_assignable_v<V&, Args&&> && ...))
                 growth.other += fixed_detail::insert_extra<Entry>(key, args...);
-            const LookupKey k(key);   // see operator[]
             proxy_detail::Origin origin(Base::a);
             bool inserted = false;
             (void)Base::a.run_allocating(growth.entries + growth.other, [&](char* base) {
-                [[maybe_unused]] const auto at = origin.at(base);
+                const auto at = origin.at(base);
                 T* const w = reinterpret_cast<T*>(Base::path.resolve(base));
                 if (!w) return;
-                if constexpr (Assign) inserted = w->insert_or_assign(k, at(std::forward<Args>(args))...).second;
-                else inserted = w->try_emplace(k, at(std::forward<Args>(args))...).second;
-            }, [&] { return origin.at_maximum(Base::a, [&] { return room_at_maximum(growth); }, args...); });
+                if constexpr (Assign) inserted = w->insert_or_assign(at(key), at(std::forward<Args>(args))...).second;
+                else inserted = w->try_emplace(at(key), at(std::forward<Args>(args))...).second;
+            }, [&] { return origin.at_maximum(Base::a, [&] { return room_at_maximum(growth); }, key, args...); });
             return {inserted ? std::uint32_t(growth.n) - 1u : spot.position, inserted};
         }
 
