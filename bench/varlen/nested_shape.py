@@ -48,6 +48,23 @@ def initialization(out, layout):
             writer.writerows((tag, i, lines[i]) for i in range(start, end))
 
 
+def group_shape(out, build):
+    """Compare the three unpadded links. Ignore MSVC's temporary serial numbers."""
+    import nested_layout
+
+    with out.open("x", newline="") as stream:
+        w = csv.writer(stream, lineterminator="\n")
+        w.writerow("tag symbols capacity_copy nested full slow lines normalized text".split())
+        for tag in ("g19", "fold", "g20"):
+            folder = build / tag
+            pos = nested_layout.positions(folder / "-1.map")
+            body = [re.sub(r"\$\d+", "$", line) for line in listing(folder / "ref.asm")]
+            offsets = [next((v for k, v in pos.items() if k.startswith(prefix)), -1)
+                       for prefix in ("??0MaximumCapacity@", "?nested@@", "?emplace_full@", "?first_block_slow@")]
+            w.writerow([tag, len(pos), *offsets, len(body), hashlib.sha256("\n".join(body).encode()).hexdigest(),
+                        code(folder / "-1.exe")])
+
+
 def pairs(suite, tags=TAGS):
     if suite == "tails":
         for mode in MODES:
@@ -116,6 +133,9 @@ def check(out, ordinary, population, tags=TAGS, tails=None):
 
 
 if __name__ == "__main__":
+    if __debug__ and len(sys.argv) == 4 and sys.argv[1] == "--group":
+        group_shape(Path(sys.argv[2]), Path(sys.argv[3]))
+        sys.exit(0)
     tags = TAGS
     if sys.argv[1:2] == ["--g19"]:
         tags = CURRENT

@@ -1,4 +1,4 @@
-"""MSVC x64. Relink one common.cpp object while moving only nested() inside a fixed gap."""
+"""MSVC x64. Shift nested() alone or with its helpers by relinking a fixed-size gap."""
 import argparse
 import csv
 from pathlib import Path
@@ -41,16 +41,18 @@ def link(out, stem, sections):
                     "/MAP:" + stem + ".map", *pads, "ref.obj"], cwd=out, check=True)
 
 
-def prepare(out, root, offsets=OFFSETS):
+def prepare(out, root, offsets=OFFSETS, group=False):
     out.mkdir()
-    compile_padded(out, root, '#include "common.cpp"\n#include <intrin.h>\n', offsets, ("nestea", "nesteg"))
+    names = ("aaaBlock" if group else "nestea", "nesteg")
+    compile_padded(out, root, '#include "common.cpp"\n#include <intrin.h>\n', offsets, names)
     with (out / "positions.csv").open("x", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
-        w.writerow("offset nested size cache now main symbols moved object image".split())
+        header = "offset nested size cache now main symbols moved object image".split()
+        w.writerow(header + (["full", "slow"] if group else []))
         for offset in offsets:
             stem = str(offset)
-            link(out, stem, (("nestea", offset), ("nesteg", GAP - offset)) if offset >= 0 else ())
-            pos = positions(out / (stem + ".map"))
+            link(out, stem, zip(names, (offset, GAP - offset)) if offset >= 0 else ())
+            pos = positions(out / (stem + ".map"), tuple("?" + n for n in names))
             name = next(k for k in pos if k.startswith("?nested@@"))
             start = pos[name]
             if offset == 0:
@@ -59,12 +61,20 @@ def prepare(out, root, offsets=OFFSETS):
             if offset >= 0:
                 assert fixed.keys() == pos.keys()
                 changed = {k: pos[k] - v for k, v in fixed.items() if pos[k] != v}
-                assert changed == ({name: offset} if offset else {}), list(changed.items())[:4]
+                if group and offset:
+                    if offset == offsets[2]:
+                        members = set(changed)
+                    assert changed == dict.fromkeys(members, offset)
+                else:
+                    assert changed == ({name: offset} if offset else {}), list(changed.items())[:4]
                 moved = len(changed)
             cache = next(v for k, v in pos.items() if k.startswith("?create_v@StableCache"))
             now = next(v for k, v in pos.items() if k.startswith("?now@steady_clock"))
+            helpers = [next(v for k, v in pos.items() if k.startswith(prefix))
+                       for prefix in ("?emplace_full@", "?first_block_slow@")] if group else []
             w.writerow([offset, start, now - start - (GAP - offset if offset >= 0 else 0), cache,
-                        now, pos["main"], len(pos), moved, digest(out / "ref.obj"), digest(out / (stem + ".exe"))])
+                        now, pos["main"], len(pos), moved, digest(out / "ref.obj"), digest(out / (stem + ".exe")),
+                        *helpers])
 
 
 def schedule(tags, turns, offsets=OFFSETS, seed=712):
@@ -101,7 +111,7 @@ def measure(build, out, tags, turns, ms, offsets=OFFSETS, seed=712):
             f.flush()
 
 
-def check(out, tags, turns, ms, save=False, offsets=OFFSETS, seed=712):
+def check(out, tags, turns, ms, save=False, offsets=OFFSETS, seed=712, group=False):
     data, checks = {}, {}
     with (out / "samples.csv").open() as f:
         rows = csv.DictReader(f)
@@ -119,11 +129,17 @@ def check(out, tags, turns, ms, save=False, offsets=OFFSETS, seed=712):
         with (out / (tag + ".csv")).open() as f:
             positions = list(csv.DictReader(f))
         assert [int(r["offset"]) for r in positions] == list(offsets)
-        for name in ("object", "size", "cache", "symbols"):
+        assert ("full" in positions[0]) == group
+        for name in ("object", "size", "symbols"):
             assert len({r[name] for r in positions}) == 1
+        moving = int(positions[2]["moved"]) if group else 1
+        if group:
+            assert 4 <= moving < int(positions[0]["symbols"])
         for row, offset in zip(positions, offsets):
             assert int(row["nested"]) == int(positions[0]["nested"]) + max(0, offset)
-            assert int(row["moved"]) == (-1 if offset < 0 else int(offset > 0))
+            assert int(row["moved"]) == (-1 if offset < 0 else moving * int(offset > 0))
+            for k in (("cache", "full", "slow") if group else ("cache",)):
+                assert int(row[k]) == int(positions[0][k]) + (max(0, offset) if group else 0)
             for k in ("main", "now"):
                 assert int(row[k]) == int(positions[0][k]) + (GAP if offset >= 0 else 0)
             table.append([tag, offset, *[round(median(data[tag, offset, name]), 3) for name in CASES]])
@@ -151,14 +167,16 @@ if __name__ == "__main__":
     parser.add_argument("--turns", type=int, default=6)
     parser.add_argument("--ms", type=int, default=8)
     parser.add_argument("--fine", action="store_true", help="Include intermediate 16-byte placements")
+    parser.add_argument("--group", action="store_true", help="Shift the caller together with its allocation helpers")
     parser.add_argument("--seed", type=int, default=712)
     args = parser.parse_args()
     if not __debug__ or args.ms < 1 or args.turns < 2:
         parser.error("use positive timing, at least two turns and enable assertions")
     offsets = FINE if args.fine else OFFSETS
     if args.prepare:
-        prepare(args.path.resolve(), args.prepare, offsets)
+        prepare(args.path.resolve(), args.prepare, offsets, args.group)
     else:
         if args.measure:
             measure(args.path.resolve(), args.measure, args.tags, args.turns, args.ms, offsets, args.seed)
-        check(args.measure or args.path, args.tags, args.turns, args.ms, bool(args.measure), offsets, args.seed)
+        check(args.measure or args.path, args.tags, args.turns, args.ms, bool(args.measure), offsets, args.seed,
+              args.group)

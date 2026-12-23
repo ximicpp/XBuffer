@@ -1,0 +1,96 @@
+{
+  "headers": {
+    "g19": {
+      "xbuffer.hpp": "a02f0089c21db7af3ad27964fbf49ff55a62e6cd674b3a976ebfb62f6ddc6142",
+      "xbuffer_admission.hpp": "949b7fc237b491fc53f03b81a5b0042ce8df010b0e597b7c2d6868e647a239cc",
+      "xbuffer_arena.hpp": "22eaec7f9e36f8c6ca1b089b8e88938e7ab2eb272eff73052ec46ddbae6b8105",
+      "xbuffer_buffer.hpp": "25890e72ffe71ff2e8dcb657b51d2213dd37b911e3b03f886ff2f50d99dd0cf2",
+      "xbuffer_config.hpp": "7d412ba2dda49fd47844a766553c431c63194e4f449817a2cab9161e22310821",
+      "xbuffer_containers.hpp": "eecb872b32caa269a99163745fa4e068e515c4bf6abb09411e4c89fd318ceef9",
+      "xbuffer_core_lifetime.hpp": "e53f738a3332c1b1ebc623b218da6d058570ee920cbc22b214b19015300e7c2e",
+      "xbuffer_delta.hpp": "a1e57d4e2706bd97f2e4ebc5e7da9b52b6387d4687bb7cd5ec4b8f7325d7e301",
+      "xbuffer_error.hpp": "a91f8cf24f5d8f3faace46192ffb06bbd1464821218cb79e79de6358cffa40d1",
+      "xbuffer_fixed_string.hpp": "2a4e8a6895a520dfd4501b5ebf0bcedd4c8d17f5f04470fe6c2828e106b86578",
+      "xbuffer_handshake.hpp": "348bbbfe9b0a81389d09e71212b66ac53a017813a84d748974813cd4ed49cdb6",
+      "xbuffer_proxy.hpp": "53fbbf10cc40400cc293cdcef0f50f023507c816c2d8d0b084ad76c985a895f6",
+      "xbuffer_receiver.hpp": "eef643ef42b8aaad1e81c3cd561b6e0bf50312a56099a0010ac118c6508af313",
+      "xbuffer_registration.hpp": "d896199d0ae882aaf728b5282f10b094f1a2fc9c9c92ed201becd333cb1e0fc9",
+      "xbuffer_schema.hpp": "5b754da4b76d66a0cb5a5630e183379afe08e62fb9f073b504ced1837baec21d",
+      "xbuffer_schema_describe.hpp": "92a36f15c769fb62a5021e16a79a88176c90dae5cd460e0429946cc252787832",
+      "xbuffer_schema_family.hpp": "a5890bf6d351d584c308cda793490eaab897a231d44015ee463c84281551f580",
+      "xbuffer_schema_hash.hpp": "a2015541dc02c19c65487ef81e60ede387afe8afa7cacdd67de5cc5bb3cdc375",
+      "xbuffer_schema_names.hpp": "63ea520c3fc1db23023947a76da4e566ca992f081d6314742b50bc8a5f4705cd",
+      "xbuffer_schema_reflect.hpp": "fde146655b73db5d0c3b89a0ff16cafa28f34b97cb4b0f162b7c690c50c3010b",
+      "xbuffer_shared_delta.hpp": "404b7bd2346e98c8fbc483c8d021753e5653e11b18384c1334b4a2b115327b87",
+      "xbuffer_shared_publisher.hpp": "92bfc54d694fcbbf502b3a10ae9c2fcf8783b93917cb33e5df9b4955afd4d377",
+      "xbuffer_slot_storage.hpp": "bbda78a8e2830b05afaaa8c2f769fe791690b56db6db47a4cfe9b29b346a4460",
+      "xbuffer_verified_paths.hpp": "dd889adcc2e96e2c64cf41dc9f0063e55004e5b0d427e118e4eea459a4c7904d",
+      "xbuffer_version.hpp": "ed418079f90db0388b68d36c46762a698e7c44774979d0eedf800231914a53fd",
+      "xbuffer_virtual_memory.hpp": "37a7ffb8dceaf30add5d4333f84674eb4ca865b9432e4539df6e2f3f462ca239",
+      "xbuffer_wire.hpp": "95e18c6930c8ee101845e3a34226cbcfbacff6da0592f646b2bad6cd06b4a9b9"
+    },
+    "g20": {
+      "xbuffer.hpp": "a02f0089c21db7af3ad27964fbf49ff55a62e6cd674b3a976ebfb62f6ddc6142",
+      "xbuffer_admission.hpp": "949b7fc237b491fc53f03b81a5b0042ce8df010b0e597b7c2d6868e647a239cc",
+      "xbuffer_arena.hpp": "22eaec7f9e36f8c6ca1b089b8e88938e7ab2eb272eff73052ec46ddbae6b8105",
+      "xbuffer_buffer.hpp": "25890e72ffe71ff2e8dcb657b51d2213dd37b911e3b03f886ff2f50d99dd0cf2",
+      "xbuffer_config.hpp": "7d412ba2dda49fd47844a766553c431c63194e4f449817a2cab9161e22310821",
+      "xbuffer_containers.hpp": "eecb872b32caa269a99163745fa4e068e515c4bf6abb09411e4c89fd318ceef9",
+      "xbuffer_core_lifetime.hpp": "e53f738a3332c1b1ebc623b218da6d058570ee920cbc22b214b19015300e7c2e",
+      "xbuffer_delta.hpp": "a1e57d4e2706bd97f2e4ebc5e7da9b52b6387d4687bb7cd5ec4b8f7325d7e301",
+      "xbuffer_error.hpp": "a91f8cf24f5d8f3faace46192ffb06bbd1464821218cb79e79de6358cffa40d1",
+      "xbuffer_fixed_string.hpp": "2a4e8a6895a520dfd4501b5ebf0bcedd4c8d17f5f04470fe6c2828e106b86578",
+      "xbuffer_handshake.hpp": "348bbbfe9b0a81389d09e71212b66ac53a017813a84d748974813cd4ed49cdb6",
+      "xbuffer_proxy.hpp": "53fbbf10cc40400cc293cdcef0f50f023507c816c2d8d0b084ad76c985a895f6",
+      "xbuffer_receiver.hpp": "eef643ef42b8aaad1e81c3cd561b6e0bf50312a56099a0010ac118c6508af313",
+      "xbuffer_registration.hpp": "d896199d0ae882aaf728b5282f10b094f1a2fc9c9c92ed201becd333cb1e0fc9",
+      "xbuffer_schema.hpp": "5b754da4b76d66a0cb5a5630e183379afe08e62fb9f073b504ced1837baec21d",
+      "xbuffer_schema_describe.hpp": "92a36f15c769fb62a5021e16a79a88176c90dae5cd460e0429946cc252787832",
+      "xbuffer_schema_family.hpp": "a5890bf6d351d584c308cda793490eaab897a231d44015ee463c84281551f580",
+      "xbuffer_schema_hash.hpp": "0ac3a10f9a50463df136b73ecd113d19b0da3a456c4fa4fb8ec1e2aac8c4c4aa",
+      "xbuffer_schema_names.hpp": "63ea520c3fc1db23023947a76da4e566ca992f081d6314742b50bc8a5f4705cd",
+      "xbuffer_schema_reflect.hpp": "fde146655b73db5d0c3b89a0ff16cafa28f34b97cb4b0f162b7c690c50c3010b",
+      "xbuffer_shared_delta.hpp": "404b7bd2346e98c8fbc483c8d021753e5653e11b18384c1334b4a2b115327b87",
+      "xbuffer_shared_publisher.hpp": "92bfc54d694fcbbf502b3a10ae9c2fcf8783b93917cb33e5df9b4955afd4d377",
+      "xbuffer_slot_storage.hpp": "bbda78a8e2830b05afaaa8c2f769fe791690b56db6db47a4cfe9b29b346a4460",
+      "xbuffer_verified_paths.hpp": "dd889adcc2e96e2c64cf41dc9f0063e55004e5b0d427e118e4eea459a4c7904d",
+      "xbuffer_version.hpp": "ed418079f90db0388b68d36c46762a698e7c44774979d0eedf800231914a53fd",
+      "xbuffer_virtual_memory.hpp": "37a7ffb8dceaf30add5d4333f84674eb4ca865b9432e4539df6e2f3f462ca239",
+      "xbuffer_wire.hpp": "95e18c6930c8ee101845e3a34226cbcfbacff6da0592f646b2bad6cd06b4a9b9"
+    }
+  },
+  "images": {
+    "default_common_g19_on_0.exe": [
+      "e1d31fdcceac7fdd26fcb5cdf33bac3b85e6ef5796cc05e4eed83e3b670850ea",
+      "efa32ceb0ab3a93b79828dd7d84b05c267f47e4d86aec43b56e947808bd098fe"
+    ],
+    "default_common_g19_on_1.exe": [
+      "cbf5d2334d1094a03683cbca4b4025d516c5252515ef8e06e18163c167c8f2a3",
+      "91bb997db787be40aaf9003d8a360e5d797cc118c42f9bd38f2fe07cc0d40a9f"
+    ],
+    "default_common_g19_on_16.exe": [
+      "cc15dee4edbc20af28c38f13d10f7bc0968e726f0e01fa1d1d378bc2c9a73231",
+      "aa70b70a602a9cfbba8906c39ca55cf99e3fbf13d59dc6cc5ad2e1e6dfc139df"
+    ],
+    "default_common_g19_on_32.exe": [
+      "e7e63fecbe7c73a5a6d42b5fe2ec71b9ca8bdc1777ec5f1c3efca86db119f94b",
+      "a95b7b256c8ce7095e58f213ed0da91a040409b9bd7106e3883dcbb2ae327f47"
+    ],
+    "default_common_g20_on_0.exe": [
+      "e84a90f4a2bfc99a68d607ee380fffb0d9488944901e0db74c97701da23b463e",
+      "fe81e5491914e35ad0f570db30261d24830759edc9fee13d0d5842e8b71cbc73"
+    ],
+    "default_common_g20_on_1.exe": [
+      "38ee8d155ebd4f8e0bdfd90a9ed97ffd44518b97e38c0932a6085f76e528f102",
+      "aba8e52ff68b3832728e5348abec610543a22f75de7bb12c138789e3f79f9e90"
+    ],
+    "default_common_g20_on_16.exe": [
+      "88bcf1893f2ec58ff5e9e4a36baab9a47c8beb364609c8af4ac39f701d8785fd",
+      "9ae92b3c7a4a69981a5bbfe3d7552709d056dd1cc3a917539c034be61824b777"
+    ],
+    "default_common_g20_on_32.exe": [
+      "5900d1360aaae932fc5c26f7650dc9ed76d8c4850b6058f01c43026aa533a6b1",
+      "d9d6a378b7d4e0d6747b1aa1018eb3e52bdc4fcd14e62fdd473ae6cbfa438649"
+    ]
+  }
+}
