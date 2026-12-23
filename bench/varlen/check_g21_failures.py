@@ -1,5 +1,6 @@
 """Exercise G21 rejection paths on copies in a new directory. Never edit the input archive."""
 import csv
+import json
 from pathlib import Path
 import shutil
 import sys
@@ -30,7 +31,7 @@ def main(root, out):
     if out == root or root in out.parents:
         sys.exit("use a fresh directory outside the input archive")
     out.mkdir()
-    final = root / "final"
+    final = root / "emplace"
     reject(out, "caller", final / "matched", "g21.csv", "nested", replay.nested_match.check)
     reject(out, "factory", root / "aligned", "positions.csv", "cache",
            lambda d: replay.proxy_population.check(d, True))
@@ -39,6 +40,8 @@ def main(root, out):
     reject(out, "growth", final / "tails", "tail_long.csv", "growth",
            lambda d: replay.replay_tails(d, 2048, replay.TAGS))
     reject(out, "population", final / "population", "times.csv", "turn", replay.population_pairs)
+    reject(out, "adjacent", final / "population", "adjacent.csv", "used",
+           lambda d: replay.proxy_pair.check(d / "adjacent.csv", json.loads((d / "manifest.json").read_text())))
 
 
 if __name__ == "__main__":

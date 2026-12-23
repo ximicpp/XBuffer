@@ -810,18 +810,24 @@ void nested_index_writes() {
     for (int i = 0; i < 8; ++i) need(rows.emplace_back().valid(), "indices: outer growth");
     need(name.copy() == body && name.assign("short"), "indices: re-resolve after outer growth");
     const auto status = b.transact([&](auto) {
-        need(name.assign(body), "indices: hooked write");
+        need(name.assign(body) && values.emplace_back().assign("undo") && values.size() == 2,
+             "indices: hooked write and append");
         return false;
     });
-    need(!status && name.copy() == "short", "indices: rollback");
+    need(!status && name.copy() == "short" && values.size() == 1, "indices: rollback");
+    need(values.emplace_back().assign("retry") && values.size() == 2, "indices: append after rollback");
     values.clear();
     need(!name.assign(body) && b.error() == xo::XErrc::out_of_range, "indices: inner missing");
     b.clear_error();
     rows.clear();
+    need(!values.emplace_back().valid() && b.error() == xo::XErrc::out_of_range, "indices: no outer row");
+    b.clear_error();
     need(!name.assign(body) && b.error() == xo::XErrc::out_of_range, "indices: outer missing");
     b.clear_error();
     need(rows.emplace_back().text().emplace_back().valid() && name.assign(body), "indices: position reused");
     b.reset();
+    need(!values.emplace_back().valid() && b.error() == xo::XErrc::stale, "indices: stale append");
+    b.clear_error();
     need(!name.assign(body) && b.error() == xo::XErrc::stale && b.plain_root().rows.empty(), "indices: reset");
 }
 

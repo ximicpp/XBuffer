@@ -1,0 +1,88 @@
+"""Fourth candidate plus the two emplace controls. Vary the miss path, keep a shared resolved write."""
+from pathlib import Path as P
+import sys, time, shutil, concurrent.futures as cf
+sys.path.insert(0,"src/bench/varlen")
+import nested_layout as n
+tags="g20 g21 fast single split check choose inline simple root".split()
+out=P(sys.argv[1]).resolve();out.mkdir()
+def prep(t):
+    if t in tags[:4]:
+        shutil.copytree("d11/"+t,out/t)
+        return
+    r=out/(t+'_src');r.mkdir()
+    for f in P("src").glob("xbuffer*.hpp"):shutil.copyfile(f,r/f.name)
+    f=r/'xbuffer_proxy.hpp'
+    raw=f.read_text(encoding='utf8')
+    start=raw.index("        // Resolve once. Another proxy")
+    end=raw.index("    element_ref emplace_other()",start)
+    ret=raw[raw.index("        return element_ref(head_",start):end]
+    new="""        // A cached plain head can append immediately. Re-resolve stale
+        // or hooked paths before making any changes.
+        T* v;
+"""
+    resolved="""    XBUFFER_DETAIL_INLINE bool emplace_resolved(T& v) noexcept {
+        if (v.size_ >= v.capacity_) return emplace_full(v);
+        (void)v.emplace_back();
+        csize_ = v.size_;
+        return true;
+    }
+
+"""
+    checked="""    XBUFFER_DETAIL_NOINLINE bool emplace_checked() noexcept {
+        T* const v = head_.find(Base::a, Base::path);
+        if (!v) {
+            missing();
+            return false;
+        }
+        if (head_.hooked(Base::a))
+            return take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()));
+        return emplace_resolved(*v);
+    }
+
+"""
+    if t=="split":
+        new+="""        if (!head_.write_find(Base::a, Base::path, v)) [[unlikely]] {
+            if (!emplace_checked()) return element_ref();
+        } else if (!emplace_resolved(*v)) return element_ref();
+"""+ret
+    elif t=="check":
+        new+="""        if (!head_.write_find(Base::a, Base::path, v)) [[unlikely]] return emplace_checked();
+        if (!emplace_resolved(*v)) return element_ref();
+"""+ret
+        checked=checked.replace('bool emplace_checked','element_ref emplace_checked').replace("return false;", "return element_ref();")
+        checked=checked[:checked.index("        if (head_.hooked")]+"""        if (head_.hooked(Base::a)) {
+            if (!take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()))) return element_ref();
+        } else if (!emplace_resolved(*v)) return element_ref();
+"""+ret+"\n"
+    elif t in ('choose','inline'):
+        new+="""        if (!(head_.write_find(Base::a, Base::path, v) ? emplace_resolved(*v) : emplace_checked()))
+            return element_ref();
+"""+ret
+        if t=='inline':checked=checked.replace("XBUFFER_DETAIL_NOINLINE","XBUFFER_DETAIL_INLINE")
+    elif t in ('simple','root'):
+        if t=='simple':
+            new+="""        if (!head_.write_find(Base::a, Base::path, v) || v->size_ >= v->capacity_) {
+            if (!emplace_checked()) return element_ref();
+        } else {
+            (void)v->emplace_back();
+            csize_ = v->size_;
+        }
+"""+ret
+        else:
+            new+="""        if constexpr (std::is_same_v<Path, proxy_detail::RootPath>) {
+            if (!head_.write_find(Base::a, Base::path, v)) [[unlikely]] {
+                if (!emplace_checked()) return element_ref();
+            } else if (!emplace_resolved(*v)) return element_ref();
+        } else if (!emplace_checked()) return element_ref();
+"""+ret
+    else:raise ValueError(t)
+    changed=raw[:start]+new+raw[end:]
+    private=changed.index('    char32_t csize_ = 0;',start)
+    changed=changed[:private]+resolved+checked+changed[private:]
+    f.write_bytes(changed.encode())
+    n.prepare(out/t,r,n.FINE)
+with cf.ThreadPoolExecutor(5)as pool:list(pool.map(prep,tags))
+print("prepared",time.strftime('%X'))
+n.measure(out,out/'run',tags,5,3,n.FINE,2122)
+n.check(out/'run',tags,5,3,True,n.FINE,2122)
+print("complete",time.strftime('%X'))

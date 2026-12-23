@@ -1654,21 +1654,11 @@ public:
     // Appends a value-initialized element and returns its proxy. Inside
     // the capacity this allocates nothing (an empty record owns no blocks).
     XBUFFER_DETAIL_INLINE element_ref emplace_back() noexcept {
-        // Resolve once. Another proxy can change the size without changing
-        // the version, so let the vector supply the live append index.
-        T* const v = head_.find(Base::a, Base::path);
-        if (!v) [[unlikely]] {
-            missing();
+        // A cached plain head can append immediately. Re-resolve stale
+        // or hooked paths before making any changes.
+        T* v;
+        if (!(head_.write_find(Base::a, Base::path, v) ? emplace_resolved(*v) : emplace_checked()))
             return element_ref();
-        }
-        if (head_.hooked(Base::a)) [[unlikely]] {
-            if (!take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()))) return element_ref();
-        } else if (v->size_ < v->capacity_) [[likely]] {
-            (void)v->emplace_back();
-            csize_ = v->size_;
-        } else if (!emplace_full(*v)) {
-            return element_ref();
-        }
         return element_ref(head_.anchor(Base::a), ElemPath{Base::path, csize_ - 1u, 0});
     }
     element_ref emplace_other() noexcept { return emplace_back(); }
@@ -1859,6 +1849,24 @@ public:
     }
 
 private:
+    XBUFFER_DETAIL_INLINE bool emplace_resolved(T& v) noexcept {
+        if (v.size_ >= v.capacity_) return emplace_full(v);
+        (void)v.emplace_back();
+        csize_ = v.size_;
+        return true;
+    }
+
+    XBUFFER_DETAIL_NOINLINE bool emplace_checked() noexcept {
+        T* const v = head_.find(Base::a, Base::path);
+        if (!v) {
+            missing();
+            return false;
+        }
+        if (head_.hooked(Base::a))
+            return take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()));
+        return emplace_resolved(*v);
+    }
+
     char32_t csize_ = 0;
     proxy_detail::Head<T, Path> head_;
 

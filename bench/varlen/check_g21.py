@@ -16,6 +16,7 @@ import nested_shape
 from nested_trace import G21, check as check_trace
 import proxy_alternate
 import proxy_context
+import proxy_decision
 import proxy_population
 import proxy_pair
 import proxy_repeat
@@ -361,18 +362,45 @@ def compare_links(root, final):
     assert next(links, None) is None
 
 
-def revised(root, prior):
-    final = root / "final"
-    last_screen(root)
+def emplace_screens(root):
+    previous = root / "final/fine"
+    for name, seed, refs, variants in (
+            ("d11", 2121, 2, "g20 g21 index early plain resolve first fast single separate"),
+            ("d12", 2122, 4, "g20 g21 fast single split check choose inline simple root")):
+        pilot = root / "pilot" / name
+        tags = variants.split()
+        layout.check(pilot, tags, 5, 3, offsets=layout.FINE, seed=seed)
+        for tag in tags[:refs]:
+            assert read(pilot, tag) == read(previous, tag)
+        for tag in tags:
+            for case in CASES:
+                metrics = stats(positions([pilot], tag, case, layout.FINE[1:]))
+                print(name, tag, case, "median / max / spread / SD / P90:P10 minus 1",
+                      *(round(v, 2) for v in metrics[1:3] + metrics[4:]))
+        previous = pilot
+
+
+def revised(root, prior, *, emplace=False):
+    final = root / ("emplace" if emplace else "final")
+    previous_run = root / "final" if emplace else root
     placements(final)
-    regressions(final, prior, final=True)
-    compare_links(root, final)
+    regressions(final, prior, final=not emplace)
     ordinary = json.loads((final / "ordinary/raw.json").read_text())["manifest"]
     pop = final / "population"
     proxy_pair.check(pop / "adjacent.csv", json.loads((pop / "manifest.json").read_text()))
     vector_sites(final, ordinary)
-    proxy_alternate.check(final / "alternate", ordinary)
-    previous = json.loads((root / "ordinary/raw.json").read_text())["manifest"]["headers"]["g21"]
+    if emplace:
+        prior_text = {(r["suite"], r["name"]): r["text"] for r in read(previous_run / "shape", "controls")}
+        for row in read(final / "shape", "controls"):
+            assert row["old_text"] == prior_text.pop((row["suite"], row["name"]))
+        assert not prior_text
+    else:
+        compare_links(root, final)
+        proxy_alternate.check(final / "alternate", ordinary)
+    earlier = json.loads((previous_run / "ordinary/raw.json").read_text())["manifest"]
+    if emplace:
+        proxy_decision.check(final / "decision.csv", earlier, ordinary)
+    previous = earlier["headers"]["g21"]
     assert {k for k, h in previous.items() if ordinary["headers"]["g21"][k] != h} == {"xbuffer_proxy.hpp"}
     for label in ("pressure", "trace", "init"):
         assert read(final, label) == read(root, label)
@@ -405,5 +433,9 @@ if __name__ == "__main__":
     regressions(folder, before)
     holdout(folder)
     print("Revised length check")
+    last_screen(folder)
     revised(folder, before)
+    emplace_screens(folder)
+    print("Shared emplace path")
+    revised(folder, before, emplace=True)
     print("G21 replay passed")

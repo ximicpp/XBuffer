@@ -1,0 +1,90 @@
+"""Late G21 experiment, from the fourth candidate. Never modify a checkout."""
+from pathlib import Path as P
+import concurrent.futures as cf
+import sys, shutil, time
+sys.path.insert(0,"src/bench/varlen")
+import nested_layout as n
+
+tags = "g20 g21 index early plain resolve first fast single separate".split()
+out = P(sys.argv[1]).resolve()
+out.mkdir()
+def rewrite(s, tag):
+    start=s.index("    XBUFFER_DETAIL_INLINE element_ref emplace_back() noexcept {")
+    end=s.index("    element_ref emplace_other()",start)
+    old=s[start:end]
+    sig=old[:old.index("        T* const v")]
+    find=old[len(sig):old.index("        if (head_.hooked")]
+    hook=old[old.index("        if (head_.hooked"):old.index(" else if (v->size_")]
+    tail=old[old.index("        return element_ref(head_"):]
+    simple=old[old.index("if (v->size_"):]
+    prefix="        const auto i = v->size_;\n"
+    index=simple.replace("v->size_ < v->capacity_","i < v->capacity_").replace("csize_ = v->size_;","csize_ = i + 1u;")
+    one=tail.replace("csize_ - 1u","i").splitlines()[0].strip()
+    early=index.replace("csize_ = i + 1u;","csize_ = i + 1u;\n            "+one)
+    plain=hook+"\n            "+tail.splitlines()[0].strip()+"\n        }\n"
+    plain=plain.replace("        }\n            return element_ref(head_", "            return element_ref(head_")
+    if tag=="index":
+        new=sig+find+prefix+hook+" else "+index
+    elif tag=="early":
+        new=sig+find+prefix+hook+" else "+early
+    elif tag=="plain":
+        new=sig+find+plain+prefix+"        "+index
+    elif tag in ("resolve","first"):
+        probe="        T* v;\n        if (!head_.write_find(Base::a, Base::path, v)) [[unlikely]] {\n"
+        miss=find.replace("T* const v =","v =")+plain
+        new=sig+probe+''.join('    '+line for line in miss.splitlines(keepends=True))+"        }\n"
+        new+=prefix+"        "+index if tag=="first" else "        "+simple
+    elif tag=="fast":
+        new=sig+"""        T* v;
+        if (!head_.write_find(Base::a, Base::path, v)) [[unlikely]] return emplace_checked();
+        """+simple+"private:\n"+old.replace("XBUFFER_DETAIL_INLINE element_ref emplace_back()", "XBUFFER_DETAIL_NOINLINE element_ref emplace_checked()")+"public:\n"
+    elif tag=="single":
+        new=sig+"""        T* v;
+        if (!head_.write_find(Base::a, Base::path, v)) [[unlikely]] {
+            v = head_.find(Base::a, Base::path);
+            if (!v) {
+                missing();
+                return element_ref();
+            }
+            if (head_.hooked(Base::a)) {
+                if (!take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()))) return element_ref();
+            } else if (!emplace_resolved(*v)) return element_ref();
+        } else if (!emplace_resolved(*v)) return element_ref();
+"""+tail+"""private:
+    XBUFFER_DETAIL_INLINE bool emplace_resolved(T& v) noexcept {
+        if (v.size_ >= v.capacity_) return emplace_full(v);
+        (void)v.emplace_back();
+        csize_ = v.size_;
+        return true;
+    }
+public:
+"""
+    elif tag=="separate":
+        new=sig+find+prefix+"""        if (!head_.hooked(Base::a) && i < v->capacity_) [[likely]] {
+            (void)v->emplace_back();
+            csize_ = i + 1u;
+        } else if (head_.hooked(Base::a)) {
+            if (!take(emplace_hooked(head_.anchor(Base::a), Base::path.copy()))) return element_ref();
+        } else if (!emplace_full(*v)) {
+            return element_ref();
+        }
+"""+tail
+    else:raise ValueError(tag)
+    return s[:start]+new+s[end:]
+
+def prep(t):
+    if t in tags[:2]:
+        shutil.copytree('release4/fine/'+t,out/t)
+        return
+    r=out/(t+'_src')
+    r.mkdir()
+    for p in P('src').glob('xbuffer*.hpp'):shutil.copyfile(p,r/p.name)
+    f=r/'xbuffer_proxy.hpp'
+    f.write_bytes(rewrite(f.read_text(encoding='utf8'),t).encode())
+    if '--preview' not in sys.argv:n.prepare(out/t,r,n.FINE)
+with cf.ThreadPoolExecutor(5)as pool:list(pool.map(prep,tags))
+print("prepared",time.strftime('%X'))
+if '--preview' not in sys.argv:
+    n.measure(out,out/'run',tags,5,3,n.FINE,2121)
+    n.check(out/'run',tags,5,3,True,n.FINE,2121)
+    print("complete",time.strftime('%X'))
