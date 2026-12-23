@@ -5,6 +5,19 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+New:
+
+- **`XDeltaChanges` (experimental): which elements a delta changed.** A client that shows 1,000 units and
+  wants to refresh the 30 that changed kept the old values and compared all of them after each delta. Now it
+  reads them from the delta it just applied: `changes.read(held, delta, cursor)`, then
+  `changes.each(v.units, f)` for the elements and `changes.touches(v.tick)` for a field. Whatever has
+  another value is reported, with what its strings and containers hold; more may be reported when elements or
+  blocks moved. It takes about a fifth of the time to compare 1,000 units of which 30 changed. Header
+  `xbuffer_delta_changes.hpp`, which `xbuffer.hpp` does not include; messages, deltas and existing interfaces
+  are unchanged. DELTA_SYNC.md section 8. `test_delta_changes`.
+
+Faster:
+
 - **C#: `foreach` loops that change the buffer, and views kept over many changes.** Every element of such a
   loop was looked up through all moves since the loop had begun, so that its time grew with the square of the
   number of elements. A step now follows only what moved since the step before, and a loop costs as much as

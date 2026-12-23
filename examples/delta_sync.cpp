@@ -17,10 +17,14 @@
 // relayout_advised() says so (docs/USER_GUIDE.md section 4.4). Only the
 // sender does that, never the client's copy.
 //
+// The client refreshes only what changed: XDeltaChanges (experimental) reads
+// it from the delta (docs/DELTA_SYNC.md section 8).
+//
 // View is marked XBUFFER_CLIENT_VISIBLE, so save_delta compiles only with
 // XBUFFER_SCRUB=1 (examples/CMakeLists.txt): a delta copies changed bytes, and
 // without the switch some of them are data the server removed
 // (docs/DEPLOYMENT.md section 4.1).
+#include "../xbuffer_delta_changes.hpp"
 #include "../xbuffer_receiver.hpp"
 
 #include <cstdint>
@@ -65,6 +69,17 @@ int main() {
     XDeltaCursor cursor;
     XReceiver<XLink::from_server> rx(maximum_capacity(1 << 20));
 
+    // What the client shows on screen follows each delta it applied.
+    XDeltaChanges changes;
+    const auto refresh = [&](const std::string& applied) {
+        (void)changes.read(held, applied, cursor);  // false: everything() is true, and each() names all
+        held.read([&](const View& v) {
+            std::printf("  refresh %s:", changes.everything() ? "everything" : "units");
+            changes.each(v.units, [&](std::size_t i) { std::printf(" %s (hp %d)", v.units[i].name.c_str(), v.units[i].hp); });
+            std::printf("\n");
+        });
+    };
+
     std::string delta;
     for (int tick = 1; tick <= 6; ++tick) {
         // Server, between ticks: shed what earlier edits left behind once it
@@ -103,10 +118,12 @@ int main() {
             world.save_delta_into(delta, client_base);
             if (!rx.apply_delta(held, delta, cursor)) return 1;
             std::printf("tick %d: key delta of %zu bytes applied\n", tick, delta.size());
+            refresh(delta);
             continue;
         }
         std::printf("tick %d: %s delta of %zu bytes applied (whole buffer %zu bytes)\n", tick,
                     stats.key ? "key" : "small", delta.size(), world.save_compact().size());
+        refresh(delta);
     }
 
     // The client's copy is the server's, read in place.

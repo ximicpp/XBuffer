@@ -39,6 +39,7 @@ Deployment requirements and untrusted input are in [DEPLOYMENT.md](DEPLOYMENT.md
 | **Receive** a request from a client, read only | `XReceiver<XLink::from_client> up(limit);` `up.view<Order>(wire)`; the client sends with `save_verified_into(out, XSaveOptions{XWireEmission::dense})` | 4 |
 | Receive an object you keep and change | `rx.reload(held, wire)`, into the same `held` each time | 4 |
 | Receive changes | `rx.apply_delta(held, delta, cursor)`; when it fails, ask for the whole object | 4.3 |
+| Learn which elements a delta changed | `changes.read(held, delta, cursor)`, then `changes.each(v.units, f)` (experimental) | 4.3 |
 | Let the socket write into the buffer | `rx.prepare(held, size)`, `recv`, `rx.commit(held, size)` | 4.7 |
 | Load one file | `XBuffer<World>::load(bytes, limit)` | 4 |
 
@@ -1152,6 +1153,11 @@ if (XStatus r = rx.apply_delta(held, d, cursor); !r) ask_for_key_delta();
 - A delta that does not match the copy's version (loss, reordering, restart) returns
   `delta_base_mismatch` and changes nothing; the sender calls `base.reset()` and sends a key delta.
 - The copy is read-only; to send changes back, use deltas in the other direction.
+- A receiver that refreshes only what changed keeps an `XDeltaChanges` (experimental, since 2.5.0,
+  `xbuffer_delta_changes.hpp`) beside the cursor: `changes.read(held, d, cursor)` after each delta, then
+  `changes.each(v.units, f)` calls `f(i)` for each element that is new or changed, and
+  `changes.touches(v.tick)` answers for one field. No old values to keep and compare:
+  [DELTA_SYNC.md](DELTA_SYNC.md) section 8.
 - Both ends work in one generation (the handshake answered `same` for the root type): the same
   version, or versions of one add-only family, which take the same deltas (section 7).
 - A buffer that sent `touched_only` deltas and will send none again (a replica's handed to a new
@@ -1649,6 +1655,7 @@ above. They are experimental: they may change or go in any 2.x release (section 
 | Changing the limit (since 2.3.0) | `set_maximum_capacity(bytes)` | section 3.4 |
 | Proxy transactions (since 2.3.0) | `transact(f)` on `XBuffer<T>` (and `transact<T>(f)` on `XUntypedBuffer`), `XErrc::aborted` | section 3.7 |
 | Hash map for large maps that change often (since 2.3.0) | `XHashMap<K, V>` in `xbuffer_hash_map.hpp` | section 3.8 |
+| Which elements a delta changed (since 2.5.0) | `XDeltaChanges` in `xbuffer_delta_changes.hpp` | [DELTA_SYNC.md](DELTA_SYNC.md) section 8 |
 
 The trading add-ons (the id index `XIdIndex` and shared memory publication) are not part of the
 library: they are in [contrib/trading](../contrib/trading/README.md).

@@ -32,6 +32,7 @@
 #include "../xbuffer_handshake.hpp"
 #include "../xbuffer_fixed_message.hpp"
 #include "../xbuffer_hash_map.hpp"
+#include "../xbuffer_delta_changes.hpp"
 #include "../xbuffer_csharp.hpp"
 #if !XBUFFER_DETAIL_BIG_ENDIAN  // the core of the C# library: little-endian hosts only (docs/CSHARP.md)
 #  include "../xbuffer_runtime_root.hpp"
@@ -318,6 +319,16 @@ int main() {
     (void)buffer.save_delta_into(delta, baseline);
     need(static_cast<bool>(peer.apply_delta(replica, delta, cursor)), "small delta");
     need(replica.read([](const Root& r) { return r.level == 4; }), "replica follows");
+    XDeltaChanges changes;
+    need(changes.read(replica, delta, cursor) && changes.everything(), "the first delta read");
+    root.level() = 3;
+    (void)buffer.save_delta_into(delta, baseline);
+    need(peer.apply_delta(replica, delta, cursor) && changes.read(replica, delta, cursor), "delta read");
+    need(replica.read([&](const Root& r) {
+        std::size_t items = 0;
+        changes.each(r.items, [&](std::size_t) { ++items; });
+        return items == 0 && changes.touches(r.level) && !changes.touches(r.stats) && !changes.touches(r.name);
+    }), "what the delta changed");
 
     auto copy = buffer.clone();
     need(copy.save_verified() == buffer.save_verified(), "clone");

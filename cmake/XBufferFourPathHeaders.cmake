@@ -23,6 +23,7 @@ set(XBUFFER_FULL_OWN_HEADERS
     xbuffer_proxy.hpp
     xbuffer_fixed_message.hpp
     xbuffer_hash_map.hpp
+    xbuffer_delta_changes.hpp
     xbuffer_csharp.hpp
     xbuffer_runtime_root.hpp
 )
