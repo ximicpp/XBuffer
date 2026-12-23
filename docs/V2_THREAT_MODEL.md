@@ -52,8 +52,9 @@ strength:
 
 Receive checks have three tiers (decided 2026-11-04; the trusted and bounds tier interfaces were added
 in 3.4): the trusted tier checks only wire header admission and the image bounds, and is for server to
-server, server to client and your own saved files; it is **not** an entry point for untrusted input
-(debug and sanitizer builds still validate fully). The trusted tier for whole-buffer receive and deltas
+server and server to client; it is **not** an entry point for untrusted input (debug and sanitizer
+builds still validate fully), nor for saved files, which take the full check and a checksum that the
+application keeps (`examples/save_file.cpp`): damage that leaves the structure intact passes every tier. The trusted tier for whole-buffer receive and deltas
 is `XReceiver<XLink::server_peer / from_server>::reload / load / apply_delta` (`xbuffer_receiver.hpp`);
 `XReceiver<XLink::from_client>` rejects the trusted tier at compile time; a client connection
 mistakenly built as a trusted-link receiver is found by code review. A deployment whose clients are its

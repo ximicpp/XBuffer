@@ -27,15 +27,16 @@ and build the examples:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DXBUFFER_CXX_STANDARD=20
-cmake --build build --config Release --target helloworld server_to_client client_uplink server_to_server inplace_receive
+cmake --build build --config Release --target helloworld server_to_client client_uplink server_to_server inplace_receive save_file
 ./build/bin/Release/helloworld
 ./build/bin/Release/server_to_client
 ./build/bin/Release/client_uplink
 ./build/bin/Release/server_to_server
 ./build/bin/Release/inplace_receive
+./build/bin/Release/save_file
 ```
 
-The last four examples also have no-exception builds (`server_to_client_noexc` and so on); after a full
+The last five examples also have no-exception builds (`server_to_client_noexc` and so on); after a full
 build, `ctest --test-dir build -C Release -L examples` runs them with the others.
 
 | Use case | Sender → receiver | Receiver (link) | Default check tier | Example |
@@ -45,8 +46,9 @@ build, `ctest --test-dir build -C Release -L examples` runs them with the others
 | Viewport: each client sees part of a shared world | Server → client | `XReceiver<XLink::from_server>::apply_sync` | Trusted | [`shared_delta.cpp`](../examples/shared_delta.cpp) |
 | Uplink commands | Client → server | `XReceiver<XLink::from_client>::view` | Bounds (read-only) | [`client_uplink.cpp`](../examples/client_uplink.cpp) |
 | Keeping, modifying or forwarding client data | Client → server | `XReceiver<XLink::from_client>::reload` | Full | [`client_uplink.cpp`](../examples/client_uplink.cpp) |
-| Player migration, saving | Server ↔ server | `XReceiver<XLink::server_peer>` | Trusted | [`server_to_server.cpp`](../examples/server_to_server.cpp) |
+| Player migration, state handed to a storage server | Server ↔ server | `XReceiver<XLink::server_peer>` | Trusted | [`server_to_server.cpp`](../examples/server_to_server.cpp) |
 | Receiving straight from the socket into the held buffer | Any receive that keeps the data | `prepare` / `commit` of the same receivers | The link's | [`inplace_receive.cpp`](../examples/inplace_receive.cpp) |
+| Saved files, database rows | Program → a later run of it | `XBuffer<T>::try_load`, after a checksum | Full | [`save_file.cpp`](../examples/save_file.cpp) |
 | Matching schema versions on connect | Both directions | `xbuffer_handshake.hpp` | — | [`schema_handshake.cpp`](../examples/schema_handshake.cpp) |
 
 The check tier follows the link and is decided by the receiver's type; there is no global switch
