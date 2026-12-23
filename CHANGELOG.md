@@ -31,6 +31,12 @@ of this file and in the pull requests.
   most 64 KiB of them, so an object close to its maximum can reach it a little earlier in these builds.
   There is nothing to switch on, and other builds have the same code as before. USER_GUIDE.md section 3.5.
   `test_dangling_reports`.
+- Faster: records appended through a proxy (`emplace_back()`, then the fields). The proxy finds its vector
+  once instead of twice, and a full vector grows where it is when its buffer has the room. A new object with
+  16 records of an integer and 64 characters takes 20% fewer instructions with GCC 13 and 19% fewer with
+  Clang 18, the same records in an `edit()` 8% and 9% fewer. Part of that is one test: a string's or
+  vector's first block no longer searches the free blocks when all of them together are smaller than it.
+  The bytes of a buffer are the same as before. `test_proxy_records`.
 - Documentation: a saved file is read with the full check, `XBuffer<T>::try_load`, after a checksum that the
   application keeps beside it. The user guide listed your own saved files under the trusted tier, which
   does not look inside the image: a file with one damaged offset could make the program read or write out of
