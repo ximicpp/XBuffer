@@ -5897,9 +5897,9 @@
       "sha256": "484f8f39d9e3fb8ab317b9c62b8b01fff41d8d9f93966604876f7b799a553242"
     },
     "tests/test_receive_arguments.cpp": {
-      "bytes": 25029,
+      "bytes": 25227,
       "mode": 420,
-      "sha256": "6d7b5faa88dbbe2a45ecdea0eeec571aae6ae6280a4cf9df7d2e9bd1b494fa23"
+      "sha256": "0ba9dfbc52c0ce7f60134e20075b946838278034668c72cbc5684113bf4f6914"
     },
     "tests/test_received_fuzz.cpp": {
       "bytes": 7063,
