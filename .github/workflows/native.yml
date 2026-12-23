@@ -175,9 +175,9 @@ jobs:
           dotnet run --project csharp/tests/Tests.csproj -c Release
       - name: Build for iOS, and test in the simulator
         run: |
-          $CONFIGURE -B build-ios -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/ios-device.cmake
+          $CONFIGURE -B build-ios -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/toolchains/ios-device.cmake"
           cmake --build build-ios --target xbuffer_core
-          $CONFIGURE -B build-sim -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/ios-simulator.cmake
+          $CONFIGURE -B build-sim -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/toolchains/ios-simulator.cmake"
           cmake --build build-sim
           xcrun simctl boot "$(xcrun simctl list devices available | grep -m 1 -oE '[0-9A-F-]{36}')"
           ctest --test-dir build-sim --output-on-failure --no-tests=error

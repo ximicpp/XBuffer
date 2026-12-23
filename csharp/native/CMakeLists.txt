@@ -2,7 +2,9 @@
 # this repository's build it is built with the tests. Alone, as the packages
 # carry it (.github/workflows/native.yml), with the tests that run on its target:
 #   cmake -S csharp/native -B build-native -DCMAKE_BUILD_TYPE=Release [-DXBUFFER_CORE_TESTS=ON]
-cmake_minimum_required(VERSION 3.20)
+# Up to 3.30: with the older policies project() drops the processor that the iOS
+# toolchain files set (CMP0126).
+cmake_minimum_required(VERSION 3.20...3.30)
 project(xbuffer_core LANGUAGES CXX)
 
 set(library SHARED)
