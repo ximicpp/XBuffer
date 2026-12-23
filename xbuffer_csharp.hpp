@@ -643,7 +643,7 @@ namespace xbuffer::csharp {
                         return "XT.Map<" + t.name + ">(" + table(*t.key) + ", " + table(*t.element) + ", " +
                                number(t.count) + ", " + number(t.at) + ")";
                     case Kind::optional:
-                        return (t.view ? "XT.Record(" : "XT.Plain<" + t.name + ">(") + number(t.size) +
+                        return (t.view ? "XT.Record(" : "XT.Plain<" + t.name + ">(") + number(t.size) + ", " + number(t.align) +
                                (t.view || t.has_bool ? ", (" + number(t.element->align) + ", " + table(*t.element) + ")" : "") + ")";
                     case Kind::array:
                         if (!t.value_array) return "XT.Array(" + table(*t.element) + ", " + number(t.count) + ")";
@@ -668,7 +668,7 @@ namespace xbuffer::csharp {
                 if (t.element) write_table(*t.element);
                 for (Member& m : t.members) write_table(*m.type);
                 if (t.kind != Kind::record && t.kind != Kind::variant && !(t.kind == Kind::array && t.value_array)) return;
-                std::vector<std::string> items{number(t.size)};
+                std::vector<std::string> items{number(t.size), number(t.align)};
                 if (t.kind == Kind::array && t.has_bool)
                     items.push_back("(0, XT.Array(" + table(*t.element) + ", " + number(t.count) + "))");
                 for (const Member& m : t.members) {

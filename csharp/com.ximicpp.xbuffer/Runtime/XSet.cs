@@ -8,7 +8,7 @@ namespace XBufferNet {
         static class Table {
             internal static readonly XTypeRef Type = XT.Set(XKey<K>.Type);
         }
-        static XType* Element => Table.Type.P->elem;
+        static XType* Type => Table.Type.P;
 
         readonly XCtl* c;
         readonly uint o, v;
@@ -36,15 +36,15 @@ namespace XBufferNet {
         }
         // False: it was there already.
         public bool Add(K key) {
-            XSorted.Make(c, Element, XCtl.Offset(c, o, v), sizeof(K), key, out bool made);
+            XSorted.Make(c, Type, XCtl.Offset(c, o, v), sizeof(K), key, out bool made);
             return made;
         }
         public bool Remove(K key) {
             uint h = XCtl.Offset(c, o, v), i = XSorted.Find((XHead*)(c->image + h), sizeof(K), key, out bool found);
-            if (found) XCtl.Remove(c, Element, h, i);
+            if (found) XCtl.Remove(c, Type, h, i);
             return found;
         }
-        public void Clear() => XCtl.Clear(c, Table.Type.P, XCtl.Offset(c, o, v));
+        public void Clear() => XCtl.Clear(c, Type, XCtl.Offset(c, o, v));
         public ReadOnlySpan<K>.Enumerator GetEnumerator() => Span.GetEnumerator();
     }
 
@@ -53,7 +53,7 @@ namespace XBufferNet {
         static class Table {
             internal static readonly XTypeRef Type = XT.Set(XT.String);
         }
-        static XType* Element => Table.Type.P->elem;
+        static XType* Type => Table.Type.P;
 
         readonly XCtl* c;
         readonly uint o, v;
@@ -74,15 +74,15 @@ namespace XBufferNet {
         }
         // False: it was there already.
         public bool Add(ReadOnlySpan<byte> utf8) {
-            XSorted.Make(c, Element, XCtl.Offset(c, o, v), sizeof(XHead), utf8, out bool made);
+            XSorted.Make(c, Type, XCtl.Offset(c, o, v), sizeof(XHead), utf8, out bool made);
             return made;
         }
         public bool Remove(ReadOnlySpan<byte> utf8) {
             uint h = XCtl.Offset(c, o, v), i = XSorted.Find((XHead*)(c->image + h), sizeof(XHead), utf8, out bool found);
-            if (found) XCtl.Remove(c, Element, h, i);
+            if (found) XCtl.Remove(c, Type, h, i);
             return found;
         }
-        public void Clear() => XCtl.Clear(c, Table.Type.P, XCtl.Offset(c, o, v));
+        public void Clear() => XCtl.Clear(c, Type, XCtl.Offset(c, o, v));
 
         public bool Contains(string key) {
             using var utf8 = new XUtf8(key, stackalloc byte[XUtf8.OnStack]);

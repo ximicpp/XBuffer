@@ -44,7 +44,7 @@ namespace XBufferNet {
     public readonly unsafe struct XOptionalOf<V> : IXView<XOptionalOf<V>> where V : struct, IXView<V> {
         static class Table {
             internal static readonly XTypeRef Type =
-                XT.Record(default(V).Align + default(V).Stride, (default(V).Align, default(V).Type));
+                XT.Record(default(V).Align + default(V).Stride, default(V).Align, (default(V).Align, default(V).Type));
         }
         readonly XCtl* c;
         readonly uint o, v;

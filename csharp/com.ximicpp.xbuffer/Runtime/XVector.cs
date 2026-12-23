@@ -10,7 +10,7 @@ namespace XBufferNet {
         static class Table {
             internal static readonly XTypeRef Type = XT.Vector(XT.Element<T>());
         }
-        static XType* Element => Table.Type.P->elem;
+        static XType* Type => Table.Type.P;
 
         readonly XCtl* c;
         readonly uint o, v;
@@ -50,20 +50,20 @@ namespace XBufferNet {
 
         public void Add(T value) {
             uint h = XCtl.Offset(c, o, v);
-            uint at = XCtl.Open(c, Element, h, ((XHead*)(c->image + h))->size);
+            uint at = XCtl.Open(c, Type, h, ((XHead*)(c->image + h))->size);
             *(T*)(c->image + at) = value;
         }
         public void Insert(int index, T value) {
-            uint at = XCtl.Open(c, Element, XCtl.Offset(c, o, v), (uint)index);
+            uint at = XCtl.Open(c, Type, XCtl.Offset(c, o, v), (uint)index);
             *(T*)(c->image + at) = value;
         }
-        public void RemoveAt(int index) => XCtl.Remove(c, Element, XCtl.Offset(c, o, v), (uint)index);
-        public void Clear() => XCtl.Clear(c, Table.Type.P, XCtl.Offset(c, o, v));
-        public void Reserve(int capacity) => XCtl.Reserve(c, Element, XCtl.Offset(c, o, v), capacity);
+        public void RemoveAt(int index) => XCtl.Remove(c, Type, XCtl.Offset(c, o, v), (uint)index);
+        public void Clear() => XCtl.Clear(c, Type, XCtl.Offset(c, o, v));
+        public void Reserve(int capacity) => XCtl.Reserve(c, Type, XCtl.Offset(c, o, v), capacity);
 
         // The whole content at once; `values` may lie in this buffer.
         public void Assign(ReadOnlySpan<T> values) {
-            fixed (T* p = values) XCtl.Assign(c, Element, XCtl.Offset(c, o, v), p, values.Length);
+            fixed (T* p = values) XCtl.Assign(c, Type, XCtl.Offset(c, o, v), p, values.Length);
         }
 
         public Enumerator GetEnumerator() => new Enumerator(this);
@@ -90,7 +90,7 @@ namespace XBufferNet {
         static class Table {
             internal static readonly XTypeRef Type = XT.Vector(default(V).Type);
         }
-        static XType* Element => Table.Type.P->elem;
+        static XType* Type => Table.Type.P;
 
         readonly XCtl* c;
         readonly uint o, v;
@@ -115,13 +115,13 @@ namespace XBufferNet {
 
         public V Add() {
             uint h = XCtl.Offset(c, o, v);
-            return New(XCtl.Open(c, Element, h, ((XHead*)(c->image + h))->size));
+            return New(XCtl.Open(c, Type, h, ((XHead*)(c->image + h))->size));
         }
-        public V Insert(int index) => New(XCtl.Open(c, Element, XCtl.Offset(c, o, v), (uint)index));
+        public V Insert(int index) => New(XCtl.Open(c, Type, XCtl.Offset(c, o, v), (uint)index));
         V New(uint at) => default(V).At(c, at, c->version);
-        public void RemoveAt(int index) => XCtl.Remove(c, Element, XCtl.Offset(c, o, v), (uint)index);
-        public void Clear() => XCtl.Clear(c, Table.Type.P, XCtl.Offset(c, o, v));
-        public void Reserve(int capacity) => XCtl.Reserve(c, Element, XCtl.Offset(c, o, v), capacity);
+        public void RemoveAt(int index) => XCtl.Remove(c, Type, XCtl.Offset(c, o, v), (uint)index);
+        public void Clear() => XCtl.Clear(c, Type, XCtl.Offset(c, o, v));
+        public void Reserve(int capacity) => XCtl.Reserve(c, Type, XCtl.Offset(c, o, v), capacity);
 
         public Enumerator GetEnumerator() => new Enumerator(c, XCtl.Offset(c, o, v));
 

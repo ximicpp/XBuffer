@@ -17,7 +17,7 @@ namespace XBufferNet {
         static class Table {
             internal static readonly XTypeRef Type = XT.MapOf(XKey<K>.Type, XT.Element<T>(), EntrySize, Skip);
         }
-        static XType* Element => Table.Type.P->elem;
+        static XType* Type => Table.Type.P;
 
         readonly XCtl* c;
         readonly uint o, v;
@@ -54,13 +54,13 @@ namespace XBufferNet {
             }
         }
         // Adds the key, or changes its value.
-        public void Set(K key, T value) => *Value(XSorted.Make(c, Element, XCtl.Offset(c, o, v), EntrySize, key, out _)) = value;
+        public void Set(K key, T value) => *Value(XSorted.Make(c, Type, XCtl.Offset(c, o, v), EntrySize, key, out _)) = value;
         public bool Remove(K key) {
             uint h = XCtl.Offset(c, o, v), i = XSorted.Find((XHead*)(c->image + h), EntrySize, key, out bool found);
-            if (found) XCtl.Remove(c, Element, h, i);
+            if (found) XCtl.Remove(c, Type, h, i);
             return found;
         }
-        public void Clear() => XCtl.Clear(c, Table.Type.P, XCtl.Offset(c, o, v));
+        public void Clear() => XCtl.Clear(c, Type, XCtl.Offset(c, o, v));
 
         public Enumerator GetEnumerator() => new Enumerator(this);
         public struct Enumerator {
@@ -83,7 +83,7 @@ namespace XBufferNet {
         static class Table {
             internal static readonly XTypeRef Type = XT.MapOf(XKey<K>.Type, default(V).Type, EntrySize, Skip);
         }
-        static XType* Element => Table.Type.P->elem;
+        static XType* Type => Table.Type.P;
 
         readonly XCtl* c;
         readonly uint o, v;
@@ -120,13 +120,13 @@ namespace XBufferNet {
             }
         }
         // The value of this key; a new empty one when it is missing.
-        public V GetOrAdd(K key) => Value(XSorted.Make(c, Element, XCtl.Offset(c, o, v), EntrySize, key, out _));
+        public V GetOrAdd(K key) => Value(XSorted.Make(c, Type, XCtl.Offset(c, o, v), EntrySize, key, out _));
         public bool Remove(K key) {
             uint h = XCtl.Offset(c, o, v), i = XSorted.Find((XHead*)(c->image + h), EntrySize, key, out bool found);
-            if (found) XCtl.Remove(c, Element, h, i);
+            if (found) XCtl.Remove(c, Type, h, i);
             return found;
         }
-        public void Clear() => XCtl.Clear(c, Table.Type.P, XCtl.Offset(c, o, v));
+        public void Clear() => XCtl.Clear(c, Type, XCtl.Offset(c, o, v));
 
         public Enumerator GetEnumerator() => new Enumerator(this);
         public struct Enumerator {
@@ -150,7 +150,7 @@ namespace XBufferNet {
         static class Table {
             internal static readonly XTypeRef Type = XT.MapOf(XT.String, XT.Element<T>(), EntrySize, Skip);
         }
-        static XType* Element => Table.Type.P->elem;
+        static XType* Type => Table.Type.P;
 
         readonly XCtl* c;
         readonly uint o, v;
@@ -187,13 +187,13 @@ namespace XBufferNet {
             }
         }
         // Adds the key, or changes its value.
-        public void Set(ReadOnlySpan<byte> key, T value) => *Value(XSorted.Make(c, Element, XCtl.Offset(c, o, v), EntrySize, key, out _)) = value;
+        public void Set(ReadOnlySpan<byte> key, T value) => *Value(XSorted.Make(c, Type, XCtl.Offset(c, o, v), EntrySize, key, out _)) = value;
         public bool Remove(ReadOnlySpan<byte> key) {
             uint h = XCtl.Offset(c, o, v), i = XSorted.Find((XHead*)(c->image + h), EntrySize, key, out bool found);
-            if (found) XCtl.Remove(c, Element, h, i);
+            if (found) XCtl.Remove(c, Type, h, i);
             return found;
         }
-        public void Clear() => XCtl.Clear(c, Table.Type.P, XCtl.Offset(c, o, v));
+        public void Clear() => XCtl.Clear(c, Type, XCtl.Offset(c, o, v));
 
         public bool ContainsKey(string key) {
             using var utf8 = new XUtf8(key, stackalloc byte[XUtf8.OnStack]);
@@ -239,7 +239,7 @@ namespace XBufferNet {
         static class Table {
             internal static readonly XTypeRef Type = XT.MapOf(XT.String, default(V).Type, EntrySize, Skip);
         }
-        static XType* Element => Table.Type.P->elem;
+        static XType* Type => Table.Type.P;
 
         readonly XCtl* c;
         readonly uint o, v;
@@ -276,13 +276,13 @@ namespace XBufferNet {
             }
         }
         // The value of this key; a new empty one when it is missing.
-        public V GetOrAdd(ReadOnlySpan<byte> key) => Value(XSorted.Make(c, Element, XCtl.Offset(c, o, v), EntrySize, key, out _));
+        public V GetOrAdd(ReadOnlySpan<byte> key) => Value(XSorted.Make(c, Type, XCtl.Offset(c, o, v), EntrySize, key, out _));
         public bool Remove(ReadOnlySpan<byte> key) {
             uint h = XCtl.Offset(c, o, v), i = XSorted.Find((XHead*)(c->image + h), EntrySize, key, out bool found);
-            if (found) XCtl.Remove(c, Element, h, i);
+            if (found) XCtl.Remove(c, Type, h, i);
             return found;
         }
-        public void Clear() => XCtl.Clear(c, Table.Type.P, XCtl.Offset(c, o, v));
+        public void Clear() => XCtl.Clear(c, Type, XCtl.Offset(c, o, v));
 
         public bool ContainsKey(string key) {
             using var utf8 = new XUtf8(key, stackalloc byte[XUtf8.OnStack]);
