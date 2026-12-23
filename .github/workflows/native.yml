@@ -142,9 +142,14 @@ jobs:
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
           image="system-images;android-35;google_apis_ps16k;x86_64"
           yes | sdkmanager --install emulator platform-tools "$image" > /dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir "$ANDROID_AVD_HOME"
           echo no | avdmanager create avd -n test -k "$image"
+          # The default size of the data partition needs 12 GB of free disk.
+          sed -i 's/^disk.dataPartition.size=.*/disk.dataPartition.size=2G/' "$ANDROID_AVD_HOME/test.avd/config.ini"
           emulator -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
-          timeout 600 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' ||
+            { tail -n 30 emulator.log; df -h; exit 1; }
           adb shell getconf PAGE_SIZE
           adb push build/x86_64/bin/test_native_core build/x86_64/bin/test_native_corpus out/x86_64/libxbuffer_core.so tests/compat/corpus/*.xcorpus /data/local/tmp/
           adb shell 'cd /data/local/tmp && export LD_LIBRARY_PATH=. && ./test_native_core && ./test_native_corpus *.xcorpus'
