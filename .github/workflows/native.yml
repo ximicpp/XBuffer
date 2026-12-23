@@ -5,15 +5,14 @@ name: Native libraries
 # artifact, native-<platform>; the last ones make the NuGet package (artifact
 # `package`) and install it into a new project.
 #
-# On a pull request that changes the library or its build, on every release
-# tag, and by hand; other changes meet it in checks.yml.
+# On a pull request that changes the library or its build, and by hand on the
+# commit of a release (docs/RELEASING.md section 5); other changes meet it in
+# checks.yml.
 
 on:
   pull_request:
     branches: [ main ]
     paths: [ 'csharp/native/**', 'csharp/tests/native/**', 'csharp/XBuffer/XBuffer.csproj', '.github/workflows/native.yml' ]
-  push:
-    tags: [ 'v*' ]
   workflow_dispatch:
 
 permissions:

@@ -64,14 +64,17 @@ versions follow Semantic Versioning, with the wire format part of the contract:
   Nor is it an incompatible change when a write whose value was lost without a sign now records an error
   and changes nothing (2.3.0: a write through a proxy to a missing key, to an alternative that is not
   held or to the value of an absent `XOptional`). The CHANGELOG says what to write instead.
+  Nor is a new compiler warning, also for programs that turn warnings into errors (2.4.0: an ignored result
+  of `edit()` or `build()`).
 - **Patch** (`2.Y.Z`): fixes only. A fix may reject an input that a check should always have rejected
   (a malformed wire, a security fix); it does not reject a wire a correct writer produces. A fix that needs a
   new function may add it; the CHANGELOG names the function and the reason (2.3.1: `grow(n)` of the
   shared-delta tables, because `resize(n)` starts a table over).
 - Not covered: ABI (the library is header-only; one executable or process uses one version), names in
   `detail` namespaces, interfaces marked experimental in [USER_GUIDE.md](USER_GUIDE.md) (such as
-  `XBufferPool`), performance numbers, the text of error messages and diagnostic output, and the
-  minimum compiler and platform versions, which a minor release may raise.
+  `XBufferPool`), the C# version ([CSHARP.md](CSHARP.md), experimental), performance numbers, the text of
+  error messages and diagnostic output, and the minimum compiler and platform versions, which a minor
+  release may raise.
 - Stable releases (`2.0.0` and later) accept CMake `find_package` requests for any compatible version
   of the same major version (`SameMajorVersion`); prereleases remain `exact-full-version-only`.
 
@@ -158,8 +161,10 @@ g++-mingw-w64-i686-posix g++-arm-linux-gnueabihf g++-s390x-linux-gnu qemu-user-s
 x86 target (`tools/msvc-wine/fetch_msvc.py /opt/msvc`) and NDK r29 (`/opt/android-ndk-r29`). Paste `REPORT.md` into the release PR.
 
 Each step runs once on C. The steps can be divided over several machines with `--steps`, at the same
-time. The GitHub checks of C count as its `gcc13-c++20` and `clang18-c++20` columns, and a release needs
-one complete pass of the Apple clang check on C. After a fix, only the steps it affects run again.
+time. The GitHub checks of C, or of a pull request head with the same tree, count as its `gcc13-c++20`,
+`clang18-c++20` and `msvc-c++20` columns (of the last, only the wire corpus is then checked by hand), and a
+release needs one complete pass of the Apple clang check on C. After a fix, only the steps it affects run
+again.
 
 The `compat` step (in every tier, `tools/compat_corpus.sh`) checks section 1.1 across releases: C
 reads the corpus every earlier release of the major version wrote ([tests/compat](../tests/compat/README.md)),
@@ -253,11 +258,13 @@ git push origin vX.Y.Z
 ```
 
 Optionally draft a GitHub release from the tag with the CHANGELOG section as the body (tick
-"pre-release" for prereleases). Attach the C# package: the tag starts
-`.github/workflows/native.yml`, whose artifact `package` holds `XBuffer.X.Y.Z.nupkg`, built, tested and
-installed on every platform that a runner has. The workflow does not cover NativeAOT and time: before the
-tag, run the C# tests once as a NativeAOT program and the benchmark once on Apple M4
-([csharp/README.md](../csharp/README.md#tests)).
+"pre-release" for prereleases), and attach the C# package. It is made before the tag, so that every file of
+the release is there when the release is approved: start `.github/workflows/native.yml` by hand on `main`
+when the merge commit is its head (the package names the commit it was built from). Its artifact `package`
+holds `XBuffer.X.Y.Z.nupkg`, built, tested and installed on every platform that a runner has. The workflow
+does not cover NativeAOT and time: before the tag, run the C# tests once as a NativeAOT program and the
+benchmark once on Apple M4 ([csharp/README.md](../csharp/README.md#tests)); results of an earlier commit
+with the same code count.
 
 ## 6. When a verdict does not pass
 
