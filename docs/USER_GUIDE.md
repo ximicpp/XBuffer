@@ -1064,11 +1064,18 @@ if (auto v = up.view<Order>(wire)) {                // bounds tier: read-only in
 
 | Tier | Default for | What it checks | What you can do after receiving |
 | --- | --- | --- | --- |
-| Trusted (`XCheck::admit`) | Server to server, server to client, your own saved files | Wire header (fingerprint, limit, root offset) and the image bounds (extent table, total length); no graph walk | Read and write in place, send again |
+| Trusted (`XCheck::admit`) | Server to server, server to client | Wire header (fingerprint, limit, root offset) and the image bounds (extent table, total length); no graph walk | Read and write in place, send again |
 | Bounds (`XCheck::bounds`) | Client to server, `view` | The wire header, and one walk of the container headers from the root: every block inside the payload and aligned, size not above capacity, heap strings NUL-terminated, inline strings at most 10 bytes, bools only 0 or 1. Not block overlap, tiling, set/map key order or padding bytes | Read-only in place (`XView<T>`), no copy |
-| Full (`XCheck::full`) | Client to server, `reload` and the others; `XBuffer<T>::load` | The wire header, the schema, the free directory and its blocks, a full graph walk from the root, and that live and free blocks exactly tile the used area | Read and write in place, send again |
+| Full (`XCheck::full`) | Client to server, `reload` and the others; `XBuffer<T>::load` and `try_load`; saved files | The wire header, the schema, the free directory and its blocks, a full graph walk from the root, and that live and free blocks exactly tile the used area | Read and write in place, send again |
 
 - **No tier checks content**: a well-formed message with changed field values is accepted.
+- **Saved files**, and rows of a database, are read with `XBuffer<T>::try_load`, not with the trusted
+  tier, although your own program wrote them: a disk or a copy can damage them. The full check keeps every
+  access inside the buffer; whether a number is still the one that was saved it cannot see, so keep a
+  checksum beside the bytes and compare it first. Of 4,000 damaged 9 KB saves the full check alone accepted
+  1,350, with a CRC-32 none. The check takes 0.7 µs for such a save and a simple CRC-32 25 µs, little beside
+  reading a file. Write to a second file, flush it to the disk, then rename it over the old one.
+  [`examples/save_file.cpp`](../examples/save_file.cpp) does all of it.
 - **The trusted tier** assumes that the sender is your own service from the same build and that the link
   has TLS or mTLS or is on an internal network. It is not for untrusted input, and `XCheck::admit` does
   not compile on `from_client`. In builds without `NDEBUG` and under ASan and TSan it runs the full
