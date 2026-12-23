@@ -57,6 +57,9 @@ set(XBUFFER_LITTLE_ENDIAN_ONLY_TESTS
     # The frozen cross-version corpora are little-endian wires; a big-endian
     # host reads wires through contrib/portable (test_portable).
     test_compat_corpus
+    # The core of the C# library, which has no big-endian build
+    # (docs/CSHARP.md).
+    test_runtime_root
 )
 
 # Sets result to TRUE (and lists target_name) when source_name is not built here.
