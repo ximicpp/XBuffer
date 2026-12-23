@@ -13,6 +13,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CXX_SIMULATE_ID STREQ
     set_source_files_properties(test_native_core.cpp test_native_corpus.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O1>")
 endif()
+# They have more functions than MSVC's plain object format has sections for (C1128 with Visual Studio 2022).
+if(MSVC)
+    set_source_files_properties(test_native_core.cpp test_native_corpus.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+endif()
 file(GLOB corpora CONFIGURE_DEPENDS ${root}/tests/compat/corpus/*.xcorpus)
 add_test(NAME test_native_core COMMAND test_native_core)
 add_test(NAME test_native_corpus COMMAND test_native_corpus ${corpora})
