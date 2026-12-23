@@ -1019,6 +1019,16 @@ void shared_push_length() {
         need(other.push_back(cap) && a.size() == cap + 1, "shared push: grow at actual end");
         for (std::uint32_t i = 0; i <= cap; ++i)
             need(a.get(i) == i, "shared push: preserve order");
+        // Neither a length increase nor a shrink needs to change the
+        // version. A third writer can miss several updates in either direction.
+        auto third = a;
+        other.clear();
+        for (std::uint32_t i = 0; i < 17; ++i)
+            need(other.push_back(i + 10), "shared push: rebuild through other");
+        need(third.push_back(27) && a.push_back(28) && other.push_back(29),
+             "shared push: refresh after shrink and multiple appends");
+        need(a.size() == 20 && a.get(16) == 26 && a.get(17) == 27 && a.get(18) == 28 && a.get(19) == 29,
+             "shared push: preserve all writers");
         other.clear();
         need(a.push_back(7) && other.push_back(8), "shared push: refill");
         a.pop_back();

@@ -1,0 +1,26 @@
+"""Collect caller hashes from two completed dense builds. Run in an x64 Python environment with pefile."""
+import csv
+from pathlib import Path
+import sys
+import hashlib
+import pefile
+
+out, old, revised = map(Path, sys.argv[1:])
+with out.open("x", newline="") as f:
+    w = csv.writer(f, lineterminator="\n")
+    w.writerow("build tag offset image text nested".split())
+    for label, build in (("third", old), ("final", revised)):
+        for tag in ("g20", "g21"):
+            folder = build / "fine" / tag
+            with (folder / "positions.csv").open() as rows:
+                for row in csv.DictReader(rows):
+                    exe = folder / (row["offset"] + ".exe")
+                    h = hashlib.sha256(exe.read_bytes()).hexdigest()
+                    assert h == row["image"]
+                    with pefile.PE(str(exe), fast_load=True) as pe:
+                        text, = (s.get_data() for s in pe.sections if s.Name.rstrip(b"\0") == b".text")
+                    start = int(row["nested"])
+                    stop = start + int(row["size"])
+                    assert 0 < start < stop < len(text)
+                    w.writerow([label, tag, row["offset"], h, hashlib.sha256(text).hexdigest(),
+                                hashlib.sha256(text[start:stop]).hexdigest()])

@@ -30,14 +30,15 @@ def main(root, out):
     if out == root or root in out.parents:
         sys.exit("use a fresh directory outside the input archive")
     out.mkdir()
-    reject(out, "caller", root / "matched", "g21.csv", "nested", replay.nested_match.check)
+    final = root / "final"
+    reject(out, "caller", final / "matched", "g21.csv", "nested", replay.nested_match.check)
     reject(out, "factory", root / "aligned", "positions.csv", "cache",
            lambda d: replay.proxy_population.check(d, True))
     reject(out, "work", root / "pilot/d9", "samples.csv", "check",
            lambda d: replay.layout.check(d, replay.PILOTS[-1].split(), 5, 3, offsets=replay.layout.FINE, seed=2119))
-    reject(out, "growth", root / "tails", "tail_long.csv", "growth",
+    reject(out, "growth", final / "tails", "tail_long.csv", "growth",
            lambda d: replay.replay_tails(d, 2048, replay.TAGS))
-    reject(out, "population", root / "population", "times.csv", "turn", replay.population_pairs)
+    reject(out, "population", final / "population", "times.csv", "turn", replay.population_pairs)
 
 
 if __name__ == "__main__":

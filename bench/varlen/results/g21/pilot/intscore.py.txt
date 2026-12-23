@@ -1,0 +1,14 @@
+import csv,sys,statistics as st
+from pathlib import Path as P
+rows=list(csv.DictReader(P(sys.argv[1]).open()))
+tags=list(dict.fromkeys(r['tag']for r in rows))
+keys=['alternate','reserve_only','reuse64','reuse512','reuse2048','reserve2048','hot_proxy','default16','room16','append16','append200','preres200']
+for m in ('on','off'):
+ print(m,*keys)
+ data={(r['tag'],r['case'],r['pad'],r['turn']):int(r['elapsed'])/int(r['reps'])/int(r['batch'])for r in rows if r['mode']==m}
+ for t in tags:
+  print(f"{t:8}",end='')
+  for k in keys:
+   v=[100*(y/data['g20',key,p,u]-1)for (a,key,p,u),y in data.items() if key==k and a==t and ('g20',key,p,u) in data]
+   print(f'{st.median(v):+6.1f}'if v else '   -- ',end=' ')
+  print()

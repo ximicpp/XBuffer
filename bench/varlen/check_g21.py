@@ -17,6 +17,7 @@ from nested_trace import G21, check as check_trace
 import proxy_alternate
 import proxy_context
 import proxy_population
+import proxy_pair
 import proxy_repeat
 import proxy_restore
 import proxy_shift
@@ -211,7 +212,7 @@ def factories(root):
         print(mode, "creation calls in selected owner driver", rows["g21", mode, "caller"]["creation_calls"])
 
 
-def regressions(root, prior):
+def regressions(root, prior, final=False):
     nested_init.check(root, TAGS)
     check_trace(root, True, G21)
     rows = read(root, "trace")
@@ -246,7 +247,8 @@ def regressions(root, prior):
     expected = ((t, n) for t in TAGS for n in layout.FINE)
     for r, (tag, n) in zip(agreement, expected, strict=True):
         assert r["tag"] == tag and int(r["offset"]) == n
-        assert len(bytes.fromhex(r["screen"])) == 32 and r["screen"] == r["dense"]
+        assert len(bytes.fromhex(r["dense"])) == 32
+        assert r["screen"] == ("" if final and tag == "g21" and n != -1 else r["dense"])
         assert r["regular"] == (r["dense"] if n in layout.OFFSETS else "")
         if n == -1:
             assert r["dense"] == references[tag]
@@ -274,6 +276,115 @@ def regressions(root, prior):
     assert checks[0]["observed"].endswith("0 tests failed out of 346")
 
 
+def last_screen(root):
+    tags = "g20 both free call append autoappend chars".split()
+    layout.check(root / "pilot/d10", tags, 5, 3, offsets=layout.FINE, seed=2120)
+    for tag in tags[:2]:
+        assert read(root / "pilot/d10", tag) == read(root / "pilot/d9", tag)
+    # Letting MSVC decide whether to inline emplace_back gave an
+    # independent build with identical code. Preserve it as a noise control.
+    pilot = root / "pilot/d10"
+    code = {}
+    entries = iter(read(pilot, "code"))
+    for tag in ("both", "autoappend"):
+        for image in read(pilot, tag):
+            r = next(entries)
+            assert (r["tag"], r["offset"], r["image"]) == (tag, image["offset"], image["image"])
+            assert len(bytes.fromhex(r["text"])) == 32
+            assert code.setdefault(r["offset"], r["text"]) == r["text"]
+    assert next(entries, None) is None and len(code) == len(layout.FINE)
+    for case in CASES:
+        a, b = (positions([pilot], t, case, layout.FINE[1:]) for t in ("both", "autoappend"))
+        print(case, "same code spread % / median absolute site difference %",
+              *(round(x, 3) for x in (stats(a)[4], stats(b)[4], median(
+                  abs(100 * (x / y - 1)) for x, y in zip(a, b, strict=True)))))
+    tags = "g20 g21 live local step stale current refresh".split()
+    data, work = {}, {}
+    for r in read(root / "pilot/integers", "samples"):
+        key = (r["tag"], r["mode"], r["suite"], r["case"], int(r["turn"]), int(r["pad"]))
+        elapsed, reps, batch, gold = (int(r[k]) for k in ("elapsed", "reps", "batch", "check"))
+        assert elapsed >= 5000000 and min(reps, batch) > 0 and key not in data
+        assert work.setdefault(key[2:4], (batch, gold)) == (batch, gold)
+        data[key] = elapsed / reps / batch
+    assert len(work) == 26 and set(data) == {
+        (t, m, suite, case, i, p) for t in tags for m in ("on", "off") for suite, case in work
+        for i in range(5) for p in proxy_repeat.PADS}
+    for mode in ("on", "off"):
+        for t in tags:
+            print(t, mode, "alternate / reserve / wire %", *(round(median(
+                100 * (data[t, mode, suite, case, i, p] / data["g20", mode, suite, case, i, p] - 1)
+                for i in range(5) for p in proxy_repeat.PADS), 3)
+                for suite, case in (("integers", "alternate"), ("common", "reserve2048"), ("common", "wire"))))
+
+
+def vector_sites(final, ordinary):
+    # The 33 shifted nested callers share one position for vector_case.
+    # This is a repeated observation of one integer layout per build.
+    links = iter(read(final / "shape", "vectors"))
+    for tag in TAGS:
+        dense = {int(r["offset"]): r["image"] for r in read(final / "fine", tag)}
+        common = {n: ordinary["images"][f"default_common_{tag}_off_{n}.exe"][0] for n in proxy_repeat.PADS}
+        sites = {}
+        for suite, images in (("fine", dense), ("common", common)):
+            for n, image in images.items():
+                r = next(links)
+                assert (r["tag"], r["suite"], int(r["pad"]), r["image"]) == (tag, suite, n, image)
+                assert len(bytes.fromhex(r["span"])) == 32
+                sites[suite, n] = int(r["start"]), int(r["size"]), r["span"]
+        assert sites["common", 0] == sites["fine", -1]
+        assert len({sites["fine", n] for n in layout.FINE[1:]}) == 1
+        assert sites["fine", 0][0] - sites["fine", -1][0] == layout.GAP
+        assert len({sites["common", n][0] for n in common}) == len(common)
+        print(tag, "vector_case positions, dense then whole program", sites["fine", 0][0],
+              *(sites["common", n][0] for n in common))
+    assert next(links, None) is None
+
+
+def compare_links(root, final):
+    links = iter(read(final / "shape", "linked"))
+    previous = {}
+    for label, build in (("third", root), ("final", final)):
+        agreement = {(r["tag"], r["offset"]): r["dense"] for r in read(build / "shape", "agreement")}
+        for tag in TAGS:
+            identical = 0
+            for site in read(build / "fine", tag):
+                h = next(links)
+                key = tag, site["offset"]
+                assert (h["build"], h["tag"], h["offset"]) == (label, *key)
+                assert h["image"] == site["image"] and h["text"] == agreement[key]
+                assert len(bytes.fromhex(h["nested"])) == 32
+                info = site["nested"], site["size"], h["nested"]
+                identical += previous.setdefault(key, info) == info
+            if label == "final":
+                print(tag, "unchanged caller bytes and address relative to third", identical, "/", len(layout.FINE))
+                assert identical == len(layout.FINE)
+    assert next(links, None) is None
+
+
+def revised(root, prior):
+    final = root / "final"
+    last_screen(root)
+    placements(final)
+    regressions(final, prior, final=True)
+    compare_links(root, final)
+    ordinary = json.loads((final / "ordinary/raw.json").read_text())["manifest"]
+    pop = final / "population"
+    proxy_pair.check(pop / "adjacent.csv", json.loads((pop / "manifest.json").read_text()))
+    vector_sites(final, ordinary)
+    proxy_alternate.check(final / "alternate", ordinary)
+    previous = json.loads((root / "ordinary/raw.json").read_text())["manifest"]["headers"]["g21"]
+    assert {k for k, h in previous.items() if ordinary["headers"]["g21"][k] != h} == {"xbuffer_proxy.hpp"}
+    for label in ("pressure", "trace", "init"):
+        assert read(final, label) == read(root, label)
+    for suite in ("images", "typed", "fixed"):
+        pairs = [r for r in read(final / "shape", "controls") if r["suite"] == suite]
+        assert pairs and len({r["name"] for r in pairs}) == len(pairs)
+        for row in pairs:
+            for k in ("old_text", "text"):
+                assert len(bytes.fromhex(row[k])) == 32
+        print(suite, "unchanged code sections", sum(r["old_text"] == r["text"] for r in pairs), "/", len(pairs))
+
+
 if __name__ == "__main__":
     if not __debug__ or len(sys.argv) != 2:
         sys.exit("usage: check_g21.py G21_RESULTS")
@@ -289,8 +400,10 @@ if __name__ == "__main__":
     proxy_population.check(folder / "relink")
     proxy_population.check(folder / "aligned", True)
     factories(folder)
-    print("Selected implementation")
+    print("Third candidate")
     placements(folder)
     regressions(folder, before)
     holdout(folder)
+    print("Revised length check")
+    revised(folder, before)
     print("G21 replay passed")

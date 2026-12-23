@@ -1,0 +1,66 @@
+"""Independent screen for the two-writer counterexample. Source trees in scratch only."""
+import csv,sys,subprocess as sp,random,shutil,time,concurrent.futures as cf
+from pathlib import Path as P
+sys.path.insert(0,'src/bench/varlen')
+from review_stable import HERE,PADS,MODES
+from nested_layout import FLAGS
+import compare
+out=P(sys.argv[1]).resolve();out.mkdir()
+base=P('release3b/images').resolve()
+tags='g20 g21 live local step stale current refresh'.split()
+def name(t,q,m,p):return (base if t in tags[:2]else out)/f'default_{q}_{t}_{m}_{p}.exe'
+def build(t):
+ if t in tags[:2]:return
+ src=out/(t+'_src');src.mkdir()
+ for f in P('src').glob('xbuffer*.hpp'):shutil.copyfile(f,src/f.name)
+ f=src/'xbuffer_proxy.hpp'
+ code=f.read_text(encoding='utf8')
+ a='''        if (v->size_ != csize_) [[unlikely]] csize_ = reload_size(v);
+        const auto i = csize_;'''
+ variants={
+ 'live': '        const auto i = v->size_;',
+ 'local': '''        auto i = csize_;
+        if (v->size_ != i) [[unlikely]] i = reload_size(v);''',
+ 'step': '''        auto i = csize_;
+        if (v->size_ != i) [[unlikely]] {
+            ++i;
+            if (v->size_ != i) i = reload_size(v);
+        }''',
+ 'stale': '''        const auto current = v->size_;
+        auto i = csize_;
+        if (current != i) [[unlikely]] {
+            if (current == i + 1) ++i;
+            else i = reload_size(v);
+        }''',
+ 'current': '''        const auto i = v->size_ == csize_ ? csize_ : reload_size(v);''',
+ 'refresh': '''        if (v->size_ != csize_) [[unlikely]] csize_ = v->size_;
+        const auto i = csize_;'''}
+ assert code.count(a)==1
+ f.write_bytes(code.replace(a,variants[t]).encode())
+ for m in MODES:
+  for suite in ('common','integers'):
+   obj=t+m+suite+'.obj'
+   sp.run(['cl','/nologo','/c','/std:c++20','/utf-8','/Zc:preprocessor','/permissive-','/bigobj','/O2','/MT','/DNDEBUG',*(['/EHsc']if m=='on'else FLAGS),'/I'+str(src),'/Fo:'+obj,HERE/(suite+'.cpp')],cwd=out,check=True)
+   for p in PADS:
+    exe=name(t,suite,m,p).name
+    sp.run(['link','/NOLOGO','/OUT:'+exe,'/MAP:'+exe+'.map',*(['/INCLUDE:pad',base/f'pad{p}.obj']if p else []),obj],cwd=out,check=True)
+with cf.ThreadPoolExecutor(6)as pool:list(pool.map(build,tags))
+print('built',time.strftime('%X'))
+compare.pin(6)
+checks={}
+with (out/'samples.csv').open('x',newline='')as f:
+ w=csv.writer(f,lineterminator='\n')
+ w.writerow('turn pad mode tag suite case elapsed reps batch check'.split())
+ for turn in range(5):
+  for p in PADS:
+   for m in MODES:
+    order=tags.copy()
+    random.Random(21800+turn*1000+p*2+int(m=='on')).shuffle(order)
+    for tag in order:
+     for suite in ('integers','common'):
+      result=compare.run(name(tag,suite,m,p),5)
+      assert checks.setdefault((suite,m),compare.signature(result))==compare.signature(result)
+      for k,r in result['timings'].items():w.writerow([turn,p,m,tag,suite,k,*r])
+     f.flush()
+  print(turn,time.strftime('%X'))
+print('done')

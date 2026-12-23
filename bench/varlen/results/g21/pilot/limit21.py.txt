@@ -1,0 +1,26 @@
+from pathlib import Path as P
+import sys,time,shutil,concurrent.futures as cf
+sys.path.insert(0,"src/bench/varlen")
+import nested_layout as n
+out=P(sys.argv[1]).resolve();out.mkdir()
+tags="g20 both free call append autoappend chars".split()
+def prep(t):
+ if t in ['g20','both']:
+  shutil.copytree('s2/'+t,out/t)
+  return
+ r=out/(t+'_src');r.mkdir()
+ for f in P('src').glob('xbuffer*.hpp'):shutil.copyfile(f,r/f.name)
+ f=r/'xbuffer_proxy.hpp'
+ s=f.read_text(encoding='utf8')
+ sym='bool assign(std::string_view value) noexcept'if t in ('free','call')else 'bool try_first_chars('if t=='chars' else 'element_ref emplace_back() noexcept'
+ marker='XBUFFER_DETAIL_INLINE '+sym
+ assert s.count(marker)==1
+ attr='inline ' if t in ('free','autoappend')else 'XBUFFER_DETAIL_NOINLINE inline '
+ f.write_bytes(s.replace(marker,attr+sym).encode())
+ n.prepare(out/t,r,n.FINE)
+with cf.ThreadPoolExecutor(5)as pool:list(pool.map(prep,tags))
+print('built',time.strftime('%X'))
+d=out/'run'
+n.measure(out,d,tags,5,3,n.FINE,2120)
+n.check(d,tags,5,3,True,n.FINE,2120)
+print('done',time.strftime('%X'))

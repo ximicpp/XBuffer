@@ -1,0 +1,31 @@
+"""Measure the integer function spans in the G21 nested links and common benchmark."""
+from pathlib import Path
+import csv
+import hashlib
+import pefile
+import sys
+
+out, bench, build = map(Path, sys.argv[1:])
+sys.path.insert(0, str(bench))
+from nested_layout import positions, FINE, GAP
+from review_stable import PADS
+
+with out.open("x", newline="") as f:
+    w = csv.writer(f, lineterminator="\n")
+    w.writerow("tag suite pad image start size span".split())
+    for tag in ("g20", "g21"):
+        for suite, pads in (("fine", FINE), ("common", PADS)):
+            for pad in pads:
+                if suite == "fine":
+                    path = build / "fine" / tag / (str(pad) + ".exe")
+                    symbols = positions(path.with_suffix(".map"))
+                else:
+                    path = build / "images" / f"default_common_{tag}_off_{pad}.exe"
+                    symbols = positions(path.with_suffix(".exe.map"))
+                start, = (v for k, v in symbols.items() if k.startswith("?vector_case@@"))
+                stop = min(v for v in symbols.values() if v > start)
+                with pefile.PE(str(path), fast_load=True) as pe:
+                    text, = (s.get_data() for s in pe.sections if s.Name.rstrip(b"\0") == b".text")
+                assert 0 < start < stop < len(text)
+                w.writerow([tag, suite, pad, hashlib.sha256(path.read_bytes()).hexdigest(), start, stop - start,
+                            hashlib.sha256(text[start:stop]).hexdigest()])
