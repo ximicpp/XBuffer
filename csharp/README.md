@@ -37,6 +37,6 @@ reaches the netstandard2.1 projects, which refuse it.
 ## The package
 
 `.github/workflows/native.yml` builds the core for every platform, tests it there, makes the package from
-the libraries it built, and runs the example with it. It runs for pull requests that change the core, for
-release tags and by hand. The package is its artifact `package`; a release attaches it
+the libraries it built, and runs the example with it. It runs for pull requests that change the core, and by
+hand for a release. The package is its artifact `package`; a release attaches it
 ([RELEASING.md](../docs/RELEASING.md)).

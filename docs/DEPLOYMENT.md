@@ -1,4 +1,4 @@
-# XBuffer Deployment Guide (2.3.1)
+# XBuffer Deployment Guide (2.4.0)
 
 This guide is for engineers integrating XBuffer into servers and clients. It covers the
 prerequisites for releases, security and networking. API usage is in [USER_GUIDE.md](USER_GUIDE.md).
@@ -11,15 +11,15 @@ and between servers and clients. Compilers and platforms may differ; the schema 
 experimental). It is not a protocol for other languages and not a long-term storage format.
 
 Server to client is a core use case, next to server to server ([README](../README.md)). Client status
-in 2.3.1 (details in [CLIENT_TARGETS.md](CLIENT_TARGETS.md)):
+in 2.4.0 (details in [CLIENT_TARGETS.md](CLIENT_TARGETS.md)):
 
 - Clients build with the C++20/C++23 field lists (`XBUFFER_RECORD`, each platform's native
   compiler, zero submodules) and servers with C++26 reflection; the wire is byte-identical.
-- For 2.3.0 the full CTest passed on these targets, and each of them read the Wire 3.0 reference corpus
-  written by the server and wrote the same bytes: Windows x64 (MSVC 19.44 C++20 and C++23, clang-cl 19,
+- For 2.4.0 the full CTest passed on these targets, and each of them read the Wire 3.0 reference corpus
+  written by the server and wrote the same bytes: Windows x64 (MSVC 19.44 C++23, clang-cl 19,
   MinGW-w64 GCC) and Windows x86 (MSVC 19.44, MinGW-w64 GCC) under Wine; Android arm64-v8a (NDK r29 and
-  r30) and armeabi-v7a (NDK r29) under QEMU. The full CTest also passed natively with MSVC on Windows
-  x64 and with Apple clang 21 on macOS arm64.
+  r30) and armeabi-v7a (NDK r29) under QEMU. The full CTest also passed natively with MSVC C++20 on
+  Windows x64 and with Apple clang 21 on macOS arm64.
 - Dated results on Apple systems and phones: on 2026-11-24, before 2.0.0, a physical Android 11 phone
   (arm64-v8a, NDK 27) and an iPhone 15 Pro Max (`XBUFFER_USE_PMR=0`), and the iOS simulator on
   internal-4.2.0, passed the full CTest and the same corpus check.

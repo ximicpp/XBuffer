@@ -20,8 +20,10 @@ set(CMAKE_LINKER "${XBUFFER_MSVC_WINE}/link")
 set(CMAKE_AR "${XBUFFER_MSVC_WINE}/lib")
 find_program(XBUFFER_LLVM_RC NAMES llvm-rc llvm-rc-21 llvm-rc-20 llvm-rc-19 llvm-rc-18 REQUIRED)
 set(CMAKE_RC_COMPILER "${XBUFFER_LLVM_RC}")
-# No manifest step (mt.exe is not in the tree): console test programs need none.
+# No manifest step (rc.exe and mt.exe are not in the tree): console test programs
+# and the C# version's native library need none.
 set(CMAKE_EXE_LINKER_FLAGS_INIT "/MANIFEST:NO")
+set(CMAKE_SHARED_LINKER_FLAGS_INIT "/MANIFEST:NO")
 
 # Static CRT and STL (/MT): see msvc-flags.cmake.
 set(CMAKE_USER_MAKE_RULES_OVERRIDE "${CMAKE_CURRENT_LIST_DIR}/msvc-flags.cmake")

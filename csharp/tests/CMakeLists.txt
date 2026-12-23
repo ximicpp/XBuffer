@@ -19,4 +19,9 @@ endif()
 add_subdirectory(../native native)
 set_target_properties(xbuffer_core PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin/$<CONFIG>)
+if(XBUFFER_CORE_LIBRARY STREQUAL "STATIC" AND NOT APPLE)
+    # The library and a test are one program: the same switches in both. (On
+    # Apple systems the library keeps its own code to itself.)
+    target_compile_definitions(xbuffer_core PUBLIC XBUFFER_SCRUB_PADDING=1)
+endif()
 add_subdirectory(native native-tests)

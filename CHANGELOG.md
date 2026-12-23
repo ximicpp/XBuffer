@@ -5,25 +5,47 @@ of this file and in the pull requests.
 
 ## Unreleased
 
-- New: `XBUFFER_CLIENT_VISIBLE(T)`, a mark for the root types that clients receive. By default the bytes of
+## 2.4.0: C# programs, a mark for what clients receive, earlier reports of mistakes in `edit()`
+
+Minor release after 2.3.1. .NET programs can read, change and send the messages of C++ programs in place
+(experimental). Three mistakes that used to pass without a sign are now reported: a message type for clients
+sent in a way that carries old values, an `edit()` whose failure nobody looked at, and a plain reference kept
+too long inside a scope (in AddressSanitizer builds). Appending records through a proxy is faster. Wire 3.0,
+Delta 2.0, shared delta 2.0 and every schema fingerprint are unchanged, and every 2.x release reads what the
+others write.
+
+When upgrading:
+
+- `edit()` and `build()` are `[[nodiscard]]`. A program that ignores the result gets a warning, and one built
+  with `-Werror` (MSVC: `/WX`) does not compile until it checks the result (USER_GUIDE.md section 6 has the
+  pattern) or writes `(void)` before a call after which it checks `ok()`. Behavior is unchanged.
+- A program that loads its own saved files on the trusted tier: change to `XBuffer<T>::try_load`, or to
+  `reload<XCheck::full>` into a buffer it keeps, and keep a checksum beside the file (below).
+
+New:
+
+- **C# (experimental).** .NET programs read, change and send the same messages in place, without a
+  serialization step and without garbage, and exchange deltas with C++ both ways. The new header
+  `xbuffer_csharp.hpp` writes the C# code of your message types; one native library, built from the C++
+  headers, serves all of them. The NuGet package `XBuffer.2.4.0.nupkg` is among the files of this release,
+  with the library for Windows x64 and x86, macOS, and Linux x64 and arm64; it is tested on .NET 11. It may
+  change in a minor release. [CSHARP.md](docs/CSHARP.md) is the guide, and says what C# does not have. Types
+  that C++ programs use compile to the same code as before.
+- **`XBUFFER_CLIENT_VISIBLE(T)`**, a mark for the root types that clients receive. By default the bytes of
   removed elements, of earlier messages and of record padding stay in a buffer, and `save_verified`,
   `borrow_wire` and `save_delta` send them; until now only the documentation said so. For a marked type a
   send that could carry them does not compile, and the message names what to change: build with the new
   `XBUFFER_SCRUB=1` (CMake: `-DXBUFFER_SCRUB=ON`), which turns on the four `XBUFFER_SCRUB_*` switches at once,
   or send with `save_compact`; a record with padding needs an explicit field. A client that only receives
   the type changes nothing. Defaults, the format and the code of types without the mark are unchanged.
-  Marked now: the server examples `server_to_client.cpp` and `delta_sync.cpp`. DEPLOYMENT.md section 4.1
-  also says how to split data by who may see it, and that an object saved without the switch needs one
-  `relayout()` before it goes to a client. `test_client_visible`: 16,000 random states, no old value in any
-  message that compiles.
-- New warning: `edit()` and `build()` are `[[nodiscard]]`. A failure in an `edit()`, such as a write to an
+  DEPLOYMENT.md section 4.1 also says how to split data by who may see it, and that an object saved without
+  the switch needs one `relayout()` before it goes to a client. `test_client_visible`.
+- **The compiler reports an ignored `edit()` or `build()`.** A failure in an `edit()`, such as a write to an
   index that is not there, stays recorded: every later `edit()` of the buffer then returns false without
   running its function, until `clear_error()`. A program that ignored the result kept an object that no
-  longer changed, and heard of it only when the next save was refused. The compiler now reports each
-  ignored result and names the functions that tell more. Behavior is unchanged. A project built with
-  `-Werror` (MSVC: `/WX`) checks the result (USER_GUIDE.md section 6 has the pattern), or writes `(void)`
-  before a call after which it checks `ok()`. The examples and the documentation check it now.
-- New: AddressSanitizer builds report a plain reference that was kept too long inside an `edit()`: to an
+  longer changed, and heard of it only when the next save was refused. The warning names the functions that
+  tell more. The examples and the documentation check the result now.
+- **AddressSanitizer builds report a plain reference that was kept too long inside an `edit()`**: to an
   element whose vector or map has grown, into an element that was erased, to the characters of a string
   that got longer, or into an object that outgrew its storage. AddressSanitizer reported these for
   `std::vector` and said nothing for a buffer, where the write went into a freed block and the damaged
@@ -31,27 +53,31 @@ of this file and in the pull requests.
   most 64 KiB of them, so an object close to its maximum can reach it a little earlier in these builds.
   There is nothing to switch on, and other builds have the same code as before. USER_GUIDE.md section 3.5.
   `test_dangling_reports`.
-- Faster: records appended through a proxy (`emplace_back()`, then the fields). The proxy finds its vector
-  once instead of twice, and a full vector grows where it is when its buffer has the room. A new object with
+
+Faster:
+
+- **Records appended through a proxy** (`emplace_back()`, then the fields). The proxy finds its vector once
+  instead of twice, and a full vector grows where it is when its buffer has the room. A new object with
   16 records of an integer and 64 characters takes 20% fewer instructions with GCC 13 and 19% fewer with
   Clang 18, the same records in an `edit()` 8% and 9% fewer. Part of that is one test: a string's or
   vector's first block no longer searches the free blocks when all of them together are smaller than it.
   The bytes of a buffer are the same as before. `test_proxy_records`.
-- Documentation: a saved file is read with the full check, `XBuffer<T>::try_load`, after a checksum that the
-  application keeps beside it. The user guide listed your own saved files under the trusted tier, which
-  does not look inside the image: a file with one damaged offset could make the program read or write out of
-  bounds. The full check alone is not enough either, because it sees the structure and not whether a value
-  changed: of 4,000 damaged saves it accepted 1,350, with a CRC-32 none got through. The new example
-  `save_file.cpp` shows the whole path, with a write that leaves the old save in place until the new one is
-  complete, and damages its own file to test it. No library change. A program that loads its saves on the
-  trusted tier: change to `try_load`, or to `reload<XCheck::full>` into a buffer it keeps.
-- Fix: `XBUFFER_REJECT_IMPLICIT_PADDING` did not check `save_delta_into` with a span as its output, nor did
+
+Fixes:
+
+- Two threads that take the first proxy of one buffer at the same moment. The one-thread rule forbids it
+  (USER_GUIDE.md section 3.6); the library still gives both the same control block. Since 2.3.1 the second
+  thread also read a flag that the first was writing, a data race that ThreadSanitizer reports; both still
+  got the same block. It reads nothing now. `test_thread_check`.
+- `XBUFFER_REJECT_IMPLICIT_PADDING` did not check `save_delta_into` with a span as its output, nor did
   that call check that T is a wire type. Both do now, as in the other forms.
-- **C# (experimental).** .NET programs read, change and send the same messages in place, without a
-  serialization step and without garbage, and exchange deltas with C++ both ways. The new header
-  `xbuffer_csharp.hpp` writes the C# code of your message types; one native library, built from the C++
-  headers, serves all of them. The release has a NuGet package. [CSHARP.md](docs/CSHARP.md) is the guide.
-  No existing header changes the code it generates.
+- **Documentation: a saved file is read with the full check, after a checksum that the application keeps
+  beside it.** The user guide listed your own saved files under the trusted tier, which does not look inside
+  the image: a file with one damaged offset could make the program read or write out of bounds. The full
+  check alone is not enough either, because it sees the structure and not whether a value changed: of 4,000
+  damaged saves it accepted 1,350, with a CRC-32 none got through. The new example `save_file.cpp` shows the
+  whole path, with a write that leaves the old save in place until the new one is complete. No library
+  change.
 
 ## 2.3.1: shared deltas on links that lose messages, and small fixes
 

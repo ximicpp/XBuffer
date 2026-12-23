@@ -1886,7 +1886,7 @@ namespace xbuffer {
             static_assert(root_end<T> >= sizeof(XWireHeader));
             const std::uint64_t size = data.size_bytes();
             if (size < root_end<T> || (size & 7u) != 0) return false;
-            if (below_runtime_root<T>(size)) return false;
+            if (below_runtime_root<T>(static_cast<std::size_t>(size))) return false;
             const std::byte* at = data.data();
             XBUFFER_DETAIL_OPAQUE(at);
             std::uint64_t words[4];

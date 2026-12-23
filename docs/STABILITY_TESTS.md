@@ -54,10 +54,10 @@ native compiler, using the same library and the same wire as the server. It is n
 client target runs [tools/native_targets.sh](../tools/native_targets.sh) once. The
 [source archive instructions](CLIENT_TARGETS.md) cover the runtime and server corpus inputs.
 
-| Check | What it tests | Status (2.3.0) |
+| Check | What it tests | Status (2.4.0) |
 |---|---|---|
-| Full CTest on the target (Release) | The tests of K0–K7 above that run in both builds pass on the target's compiler and standard library | Passed: Windows x64 (MSVC 19.44 C++20 and C++23, clang-cl 19, MinGW-w64 GCC) and Windows x86 (MSVC 19.44, MinGW-w64 GCC) under Wine, Android arm64-v8a (NDK r29 and r30) and armeabi-v7a (NDK r29) under QEMU, each with its no-exceptions tests; natively, MSVC on Windows x64 and Apple clang 21 on macOS arm64. Dated, before 2.0.0: the iOS simulator, a physical Android 11 phone and a physical iPhone 15 Pro Max ([CLIENT_TARGETS.md](CLIENT_TARGETS.md), [DEVICE_TESTING.md](DEVICE_TESTING.md)) |
-| Reading the reference corpus | All corpus files written by the server's C++26 reflection build are accepted by the target's full-check load | Accepted by every target above that runs `tools/native_targets.sh` (the two native GitHub runs check CTest only) |
+| Full CTest on the target (Release) | The tests of K0–K7 above that run in both builds pass on the target's compiler and standard library | Passed: Windows x64 (MSVC 19.44 C++23, clang-cl 19, MinGW-w64 GCC) and Windows x86 (MSVC 19.44, MinGW-w64 GCC) under Wine, Android arm64-v8a (NDK r29 and r30) and armeabi-v7a (NDK r29) under QEMU, each with its no-exceptions tests; natively, MSVC C++20 on Windows x64 and Apple clang 21 on macOS arm64. Dated, before 2.0.0: the iOS simulator, a physical Android 11 phone and a physical iPhone 15 Pro Max ([CLIENT_TARGETS.md](CLIENT_TARGETS.md), [DEVICE_TESTING.md](DEVICE_TESTING.md)) |
+| Reading the reference corpus | All corpus files written by the server's C++26 reflection build are accepted by the target's full-check load | Accepted by every target above that runs `tools/native_targets.sh` (the two native GitHub runs check CTest only; for MSVC C++20 the corpus is checked under Wine) |
 | Writing the corpus, `diff -r` | The corpus written by the target is byte-identical to the reference | Byte-identical on the same targets |
 | Engine macros (`test_engine_macros`, `test_engine_macros_noexc`, in the full CTest) | The client headers build and run after the function-like macros engines define first (Unreal Engine's `check`, `verify`, `ensure`, `LIKELY`; Apple `AssertMacros.h`'s `check`, `verify`, `require`) | Added in internal-4.3.0; runs wherever the full CTest runs |
 
@@ -144,7 +144,7 @@ stops the build. `test_public_headers_warnings`: the header compiles without war
 The compatibility policy ([RELEASING.md](RELEASING.md) section 1.1) holds K3–K5 and K9–K11 between
 releases: each release reads, with the same meaning, what any other release of its major version
 writes. `test_compat_corpus` (C++20 and reflection builds, little-endian hosts) reads the corpora that
-2.0.0, 2.1.0, 2.1.1, 2.2.0, 2.3.0 and 2.3.1 wrote ([tests/compat](../tests/compat/README.md)): whole wires in every send form,
+2.0.0, 2.1.0, 2.1.1, 2.2.0, 2.3.0, 2.3.1 and 2.4.0 wrote ([tests/compat](../tests/compat/README.md)): whole wires in every send form,
 image delta streams of every baseline kind and a late joiner's key delta, shared deltas (XS 2.0), and an
 add-only family's wires, delta stream, shared deltas and handshake messages, each through every receive
 tier, with the writer's content digest and image required. Fixed-size messages are in the corpora
