@@ -5,6 +5,17 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+Faster:
+
+- **Lookups in an `XMap` or `XSet` by a string.** The search compares the first 8 bytes of the keys as one
+  number and reads the rest only where they are equal. A lookup of an 8-character key among 100 takes 38%
+  fewer instructions (GCC 13; Clang 18: 32%), and one of a 12-character key among 1,000 takes 36% fewer when
+  the keys differ early. The gain shrinks as the common beginning of the keys gets longer: with 7 characters
+  in common the count is what it was, and keys that all begin with the same 8 characters or more, such as
+  `inventory/item/17`, take about 20% more instructions and up to 10% more time than before. Put the part
+  that differs first where that matters. Maps with number keys have the same code as before. New gate row
+  `proxy.map.find_text`.
+
 ## 2.4.0: C# programs, a mark for what clients receive, earlier reports of mistakes in `edit()`
 
 Minor release after 2.3.1. .NET programs can read, change and send the messages of C++ programs in place

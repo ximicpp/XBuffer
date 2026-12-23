@@ -9,6 +9,8 @@
 //   text.append     8 characters appended to one string through one proxy,
 //                   which clear() empties before the 50 rounds
 //   map.assign      b.root().names().insert_or_assign(a present key, 5 characters)
+//   map.find_text   find() of 50 of the 100 keys of 8 characters in a map read
+//                   through plain_root(): no proxy, the plain lookup by a string
 //   records.append  a new object with 16 records of an integer and 64
 //                   characters, each one from emplace_back() (5 objects a call)
 //
@@ -25,6 +27,7 @@
 #include <cstdlib>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #if PROXY_IR_COUNT
 #include <valgrind/callgrind.h>
@@ -48,12 +51,17 @@ struct Item {
 struct Unit {
     XVector<Item> items;
 };
+struct Prices {
+    XMap<XString, std::int32_t> by_name;
+};
 } // namespace proxy_model
 XBUFFER_RECORD(proxy_model::State, n, lines, names, title)
 XBUFFER_REGISTER_SCHEMA_NAME(proxy_model::State, "bench.proxy.State")
 XBUFFER_RECORD(proxy_model::Item, id, note)
 XBUFFER_RECORD(proxy_model::Unit, items)
 XBUFFER_REGISTER_SCHEMA_NAME(proxy_model::Unit, "bench.proxy.Unit")
+XBUFFER_RECORD(proxy_model::Prices, by_name)
+XBUFFER_REGISTER_SCHEMA_NAME(proxy_model::Prices, "bench.proxy.Prices")
 
 namespace {
 using Buffer = xbuffer::XBuffer<proxy_model::State>;
@@ -117,6 +125,29 @@ xbuffer::XBuffer<proxy_model::Unit> make_records() {
         if (!make_records().ok()) std::abort();
     }
 }
+// The prices of 100 names and the sum of the ones that map.find_text reads.
+struct PriceList {
+    xbuffer::XBuffer<proxy_model::Prices> buffer = xbuffer::XBuffer<proxy_model::Prices>::create();
+    std::vector<std::string> names;
+    std::int64_t expected = 0;
+    PriceList() {
+        for (std::int32_t i = 0; i < 100; ++i) {
+            char name[16];
+            std::snprintf(name, sizeof name, "unit%04d", int(i * 37 % 100));
+            names.emplace_back(name);
+            buffer.root().by_name().insert_or_assign(name, i);
+            if (i < kRounds) expected += i;
+        }
+    }
+};
+[[gnu::noinline]] void map_find_text(Buffer&) {
+    static const PriceList prices;
+    std::int64_t sum = 0;
+    const auto& by_name = prices.buffer.plain_root().by_name;
+    for (std::int32_t i = 0; i < kRounds; ++i)
+        sum += by_name.find(std::string_view(prices.names[std::size_t(i)]))->second;
+    if (sum != prices.expected) std::abort();
+}
 
 struct Row {
     const char* name;
@@ -127,6 +158,7 @@ constexpr Row kRows[] = {{"fresh.push_pop", fresh_push_pop},
                          {"text.push_pop", text_push_pop},
                          {"text.append", text_append},
                          {"map.assign", map_assign},
+                         {"map.find_text", map_find_text},
                          {"records.append", records_append}};
 
 // Every row leaves the vectors as they were, the last push below its end, and
