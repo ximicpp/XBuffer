@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- The generated code as a game would build it: in its own assembly, with
-       the oldest C# and .NET that XBuffer supports. -->
+  <!-- The generated code in its own assembly, with the oldest C# and .NET that
+       XBuffer supports. -->
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
     <LangVersion>9</LangVersion>
@@ -10,7 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../nuget/XBuffer.csproj" />
+    <ProjectReference Include="../../XBuffer/XBuffer.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,6 +1,0 @@
-{
-    "name": "XBuffer",
-    "rootNamespace": "XBufferNet",
-    "allowUnsafeCode": true,
-    "autoReferenced": true
-}

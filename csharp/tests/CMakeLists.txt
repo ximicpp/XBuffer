@@ -8,7 +8,8 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CXX_SIMULATE_ID S
     target_compile_options(test_csharp_generator PRIVATE -Wall -Wextra -Wshadow -Wconversion -Wsign-conversion)
 endif()
 add_test(NAME test_csharp_generator
-    COMMAND test_csharp_generator ${CMAKE_CURRENT_SOURCE_DIR}/Messages/Messages.g.cs)
+    COMMAND test_csharp_generator ${CMAKE_CURRENT_SOURCE_DIR}/Messages/Messages.g.cs
+        ${CMAKE_CURRENT_SOURCE_DIR}/../examples/world/World.g.cs)
 set_tests_properties(test_csharp_generator PROPERTIES LABELS "csharp")
 
 # The native library has no big-endian build.

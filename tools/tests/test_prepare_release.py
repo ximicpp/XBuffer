@@ -295,6 +295,12 @@ class ReleaseArchiveTests(unittest.TestCase):
         result = A.check_closure(Path(__file__).resolve().parents[2])
         self.assertEqual(result["errors"], [])
 
+    def test_csharp_version_must_agree_with_xbuffer_version(self):
+        sources = {A.CSHARP_NATIVE: b"const uint Interface = 1, Version = 2 << 16 | 4 << 8 | 0;"}
+        self.assertEqual(A.csharp_version_errors({}, "2.4.0"), [])
+        self.assertEqual(A.csharp_version_errors(sources, "2.4.0-rc.1"), [])
+        self.assertEqual(len(A.csharp_version_errors(sources, "2.4.1")), 1)
+
     def test_version_header_must_agree_with_xbuffer_version(self):
         self.assertEqual(A.version_header_macros("2.0.0"), {
             "XBUFFER_VERSION_MAJOR": "2", "XBUFFER_VERSION_MINOR": "0", "XBUFFER_VERSION_PATCH": "0",

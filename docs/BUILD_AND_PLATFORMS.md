@@ -10,6 +10,7 @@ Requirements, building, installing and consuming the library, and the storage ru
 | Full library, C++26 reflection build (servers), `XBuffer::xbuffer` | P2996 Clang with `<experimental/meta>` and matching libc++, or GCC 16+ (`-freflection`, `<meta>`, libstdc++); CMake 3.30+; little-endian target, 64-bit or [32-bit](#32-bit-hosts); Linux, macOS, Windows, FreeBSD or OpenBSD VM APIs |
 | Client build, field-list backend | C++20 or C++23 with the platform's native compiler (Android NDK Clang, MSVC 19.44 with `/Zc:preprocessor`, clang-cl, MinGW GCC, Apple clang for iOS 15+ and macOS 12+); one `XBUFFER_RECORD` line per record; CMake 3.20+; little-endian target, 64-bit or [32-bit](#32-bit-hosts) |
 | Big-endian hosts (opt-in extension) | The client build with `XBUFFER_PORTABLE=1` (CMake `-DXBUFFER_PORTABLE=ON`); a big-endian host converts at the boundary with `contrib/portable/xbuffer_portable.hpp`, which also gives it delta sync and shared deltas: [contrib/portable](../contrib/portable/README.md) |
+| C# programs (experimental) | .NET with netstandard2.1, tested on .NET 11; the package has the native library for Windows, macOS and Linux: [CSHARP.md](CSHARP.md) |
 | OS storage only, `XBuffer::storage` | C++17 compiler; CMake 3.13+; Linux, macOS, Windows, FreeBSD or OpenBSD VM APIs and threads |
 | Maintained validation tools and their tests | Python 3.10+; CMake/CTest 3.21+ for storage, 3.30+ for full; the C++ library has no Python runtime dependency |
 

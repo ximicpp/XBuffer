@@ -101,14 +101,14 @@ std::span<const std::byte> bytes_of(const void* data, std::uint32_t bytes) noexc
 
 extern "C" {
 
-std::uint64_t xc_abi(void) {
+std::uint64_t XC_CALL xc_abi(void) {
     return std::uint64_t(XC_INTERFACE) << 32 | std::uint32_t(XBUFFER_VERSION_MAJOR) << 16 |
            std::uint32_t(XBUFFER_VERSION_MINOR) << 8 | std::uint32_t(XBUFFER_VERSION_PATCH);
 }
 
 // ---- buffers ---------------------------------------------------------------
 
-XCtl* xc_new(const XType* root, std::uint64_t schemaHash, std::uint64_t rootTypeId, std::uint32_t maximumCapacity) {
+XCtl* XC_CALL xc_new(const XType* root, std::uint64_t schemaHash, std::uint64_t rootTypeId, std::uint32_t maximumCapacity) {
     XCtl* c = spares().take();
     if (!c) c = new (std::nothrow) XCtl{};
     if (!c) return nullptr;
@@ -123,7 +123,7 @@ XCtl* xc_new(const XType* root, std::uint64_t schemaHash, std::uint64_t rootType
     return c;
 }
 
-void xc_free(XCtl* c) {
+void XC_CALL xc_free(XCtl* c) {
     if (!c || !c->core) return;
     delete &core_of(c);
     c->core = nullptr;
@@ -133,21 +133,21 @@ void xc_free(XCtl* c) {
     spares().give(c);
 }
 
-std::uint32_t xc_reset(XCtl* c) {
+std::uint32_t XC_CALL xc_reset(XCtl* c) {
     return received(c, run([&] {
         core_of(c).reset();
         return XErrc::ok;
     }));
 }
 
-std::uint32_t xc_load(XCtl* c, const void* wire, std::uint32_t bytes, std::int32_t full) {
+std::uint32_t XC_CALL xc_load(XCtl* c, const void* wire, std::uint32_t bytes, std::int32_t full) {
     return received(c, run([&] {
         const auto data = bytes_of(wire, bytes);
         return code_of(full ? core_of(c).reload<false>(data) : core_of(c).reload<true>(data));
     }));
 }
 
-void* xc_prepare(XCtl* c, std::uint32_t bytes, std::int32_t full) {
+void* XC_CALL xc_prepare(XCtl* c, std::uint32_t bytes, std::int32_t full) {
     void* room = nullptr;
     const std::uint32_t code = received(c, run([&] {
         const auto to = full ? core_of(c).prepare<false>(bytes) : core_of(c).prepare<true>(bytes);
@@ -156,13 +156,13 @@ void* xc_prepare(XCtl* c, std::uint32_t bytes, std::int32_t full) {
     }));
     return code == 0 ? room : nullptr;
 }
-std::uint32_t xc_commit(XCtl* c, std::uint32_t bytes, std::int32_t full) {
+std::uint32_t XC_CALL xc_commit(XCtl* c, std::uint32_t bytes, std::int32_t full) {
     return received(c, run([&] {
         return code_of(full ? core_of(c).commit<false>(bytes) : core_of(c).commit<true>(bytes));
     }));
 }
 
-std::uint32_t xc_apply(XCtl* c, const void* delta, std::uint32_t bytes, std::int32_t full) {
+std::uint32_t XC_CALL xc_apply(XCtl* c, const void* delta, std::uint32_t bytes, std::int32_t full) {
     Core& core = core_of(c);
     const auto data = bytes_of(delta, bytes);
     const bool had_root = core.has_root();
@@ -176,27 +176,27 @@ std::uint32_t xc_apply(XCtl* c, const void* delta, std::uint32_t bytes, std::int
     return std::uint32_t(finish(c, code));
 }
 
-std::uint32_t xc_verify(XCtl* c) {
+std::uint32_t XC_CALL xc_verify(XCtl* c) {
     return std::uint32_t(finish(c, run([&] {
         core_of(c).verify_image();
         return XErrc::ok;
     })));
 }
-std::uint32_t xc_relayout(XCtl* c) {
+std::uint32_t XC_CALL xc_relayout(XCtl* c) {
     Core& core = core_of(c);
     core.laying_out = true;
     const XErrc code = run([&] { return code_of(core.relayout()); });
     core.laying_out = false;
     return std::uint32_t(finish(c, code));
 }
-std::uint32_t xc_shrink(XCtl* c) {
+std::uint32_t XC_CALL xc_shrink(XCtl* c) {
     return std::uint32_t(finish(c, run([&] {
         core_of(c).shrink_to_fit();
         return core_of(c).error();
     })));
 }
 
-const void* xc_wire(XCtl* c, std::uint32_t* bytes) {
+const void* XC_CALL xc_wire(XCtl* c, std::uint32_t* bytes) {
     std::span<const char> wire;
     const XErrc code = run([&] {
         const auto saved = core_of(c).save(core_of(c).wire);
@@ -207,9 +207,9 @@ const void* xc_wire(XCtl* c, std::uint32_t* bytes) {
     return finish(c, code) == XErrc::ok ? wire.data() : nullptr;
 }
 
-XBase* xc_base_new(void) { return new (std::nothrow) XBase; }
-void xc_base_free(XBase* b) { delete b; }
-const void* xc_save_delta(XCtl* c, XBase* b, std::int32_t digest, std::uint32_t* bytes) {
+XBase* XC_CALL xc_base_new(void) { return new (std::nothrow) XBase; }
+void XC_CALL xc_base_free(XBase* b) { delete b; }
+const void* XC_CALL xc_save_delta(XCtl* c, XBase* b, std::int32_t digest, std::uint32_t* bytes) {
     XDeltaOptions options;
     options.digest = digest != 0;
     b->delta.clear();
@@ -220,43 +220,43 @@ const void* xc_save_delta(XCtl* c, XBase* b, std::int32_t digest, std::uint32_t*
 
 // ---- content ---------------------------------------------------------------
 
-std::uint32_t xc_follow(XCtl* c, std::uint32_t offset, std::uint32_t version) {
+std::uint32_t XC_CALL xc_follow(XCtl* c, std::uint32_t offset, std::uint32_t version) {
     return c->core ? core_of(c).moves.follow(offset, version, c->rootEnd) : XC_FAILED;
 }
 
-std::uint32_t xc_open(XCtl* c, const XType* type, std::uint32_t head, std::uint32_t index) {
+std::uint32_t XC_CALL xc_open(XCtl* c, const XType* type, std::uint32_t head, std::uint32_t index) {
     std::uint32_t at = 0;
     return changed(c, csharp::open(core_of(c), *type, head, index, nullptr, at)) == 0 ? at : XC_FAILED;
 }
-std::uint32_t xc_open_text(XCtl* c, const XType* type, std::uint32_t head, std::uint32_t index, const void* key,
-                           std::uint32_t length) {
+std::uint32_t XC_CALL xc_open_text(XCtl* c, const XType* type, std::uint32_t head, std::uint32_t index, const void* key,
+                                   std::uint32_t length) {
     std::uint32_t at = 0;
     const std::string_view text(static_cast<const char*>(key), length);
     return changed(c, csharp::open(core_of(c), *type, head, index, &text, at)) == 0 ? at : XC_FAILED;
 }
-std::uint32_t xc_remove(XCtl* c, const XType* type, std::uint32_t head, std::uint32_t index) {
+std::uint32_t XC_CALL xc_remove(XCtl* c, const XType* type, std::uint32_t head, std::uint32_t index) {
     const csharp::Elements e(*type->elem);
     csharp::Container(core_of(c), e, Place(core_of(c), head).head()).remove(index);
     return 0;
 }
-std::uint32_t xc_reserve(XCtl* c, const XType* type, std::uint32_t head, std::uint32_t capacity) {
+std::uint32_t XC_CALL xc_reserve(XCtl* c, const XType* type, std::uint32_t head, std::uint32_t capacity) {
     return changed(c, csharp::reserve(core_of(c), *type, head, capacity));
 }
-std::uint32_t xc_assign(XCtl* c, const XType* type, std::uint32_t head, const void* source, std::uint32_t count) {
+std::uint32_t XC_CALL xc_assign(XCtl* c, const XType* type, std::uint32_t head, const void* source, std::uint32_t count) {
     return changed(c, csharp::assign(core_of(c), *type, head, source, count));
 }
-std::uint32_t xc_clear(XCtl* c, const XType* type, std::uint32_t head) {
+std::uint32_t XC_CALL xc_clear(XCtl* c, const XType* type, std::uint32_t head) {
     const csharp::Elements e(*type->elem);
     csharp::Container(core_of(c), e, Place(core_of(c), head).head()).clear();
     return 0;
 }
-std::uint32_t xc_destroy(XCtl* c, const XType* type, std::uint32_t offset) {
+std::uint32_t XC_CALL xc_destroy(XCtl* c, const XType* type, std::uint32_t offset) {
     char* const at = core_of(c).image() + offset;
     csharp::Container::release(core_of(c), *type, at);
     std::memset(at, 0, std::uint32_t(type->size));
     return 0;
 }
-std::uint32_t xc_set_text(XCtl* c, std::uint32_t head, const void* text, std::uint32_t length) {
+std::uint32_t XC_CALL xc_set_text(XCtl* c, std::uint32_t head, const void* text, std::uint32_t length) {
     Core& core = core_of(c);
     XRef<XString, Place> string(proxy_detail::Anchor(core.control()), Place(core, head));
     const bool done = string.assign(std::string_view(static_cast<const char*>(text), length));

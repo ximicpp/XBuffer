@@ -20,6 +20,15 @@
 #  define XC_API __attribute__((visibility("default")))
 #endif
 
+// On 32-bit Windows the convention of the Windows API: the .NET 11.0 JIT can
+// lose the result of a cdecl call (dotnet/runtime issue 137798). The other
+// platforms have only one.
+#if defined(_WIN32)
+#  define XC_CALL __stdcall
+#else
+#  define XC_CALL
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -66,35 +75,35 @@ typedef struct XBase XBase;
 #define XC_REMOVED 0xFFFFFFFEu  // xc_follow: the element is gone
 
 // XC_INTERFACE in the upper half, then the library's version as 0xMMmmpp.
-XC_API uint64_t xc_abi(void);
+XC_API uint64_t XC_CALL xc_abi(void);
 
 // ---- buffers ---------------------------------------------------------------
 // A buffer without a root; null when the host has no memory.
-XC_API XCtl* xc_new(const XType* root, uint64_t schemaHash, uint64_t rootTypeId, uint32_t maximumCapacity);
-XC_API void xc_free(XCtl* c);
+XC_API XCtl* XC_CALL xc_new(const XType* root, uint64_t schemaHash, uint64_t rootTypeId, uint32_t maximumCapacity);
+XC_API void XC_CALL xc_free(XCtl* c);
 
 // These return an XErrc, 0 for ok. `full`: the full check, else the header is
 // checked and a maximum that the sender outgrew is raised (a trusted link). A
 // refused message leaves no root.
-XC_API uint32_t xc_reset(XCtl* c);  // an empty root
-XC_API uint32_t xc_load(XCtl* c, const void* wire, uint32_t bytes, int32_t full);
+XC_API uint32_t XC_CALL xc_reset(XCtl* c);  // an empty root
+XC_API uint32_t XC_CALL xc_load(XCtl* c, const void* wire, uint32_t bytes, int32_t full);
 // Receiving in place: room for `bytes` in the buffer (null: failed), and the message there.
-XC_API void* xc_prepare(XCtl* c, uint32_t bytes, int32_t full);
-XC_API uint32_t xc_commit(XCtl* c, uint32_t bytes, int32_t full);
-XC_API uint32_t xc_apply(XCtl* c, const void* delta, uint32_t bytes, int32_t full);
-XC_API uint32_t xc_verify(XCtl* c);    // the full check of the content as it is
-XC_API uint32_t xc_relayout(XCtl* c);  // the content dense, without free blocks
-XC_API uint32_t xc_shrink(XCtl* c);    // storage past the content given back
+XC_API void* XC_CALL xc_prepare(XCtl* c, uint32_t bytes, int32_t full);
+XC_API uint32_t XC_CALL xc_commit(XCtl* c, uint32_t bytes, int32_t full);
+XC_API uint32_t XC_CALL xc_apply(XCtl* c, const void* delta, uint32_t bytes, int32_t full);
+XC_API uint32_t XC_CALL xc_verify(XCtl* c);    // the full check of the content as it is
+XC_API uint32_t XC_CALL xc_relayout(XCtl* c);  // the content dense, without free blocks
+XC_API uint32_t XC_CALL xc_shrink(XCtl* c);    // storage past the content given back
 
 // What to send, valid until the buffer changes: the image itself when it is
 // the wire. Null: failed.
-XC_API const void* xc_wire(XCtl* c, uint32_t* bytes);
-XC_API XBase* xc_base_new(void);
-XC_API void xc_base_free(XBase* b);
+XC_API const void* XC_CALL xc_wire(XCtl* c, uint32_t* bytes);
+XC_API XBase* XC_CALL xc_base_new(void);
+XC_API void XC_CALL xc_base_free(XBase* b);
 // The change since the last delta of `b`, the whole content the first time;
 // `digest`: with a digest that the receiver checks. Valid until the next call
 // with `b`. Null: failed.
-XC_API const void* xc_save_delta(XCtl* c, XBase* b, int32_t digest, uint32_t* bytes);
+XC_API const void* XC_CALL xc_save_delta(XCtl* c, XBase* b, int32_t digest, uint32_t* bytes);
 
 // ---- content ---------------------------------------------------------------
 // `head`: the offset of a container's head; `type`: the container. Offsets and
@@ -102,19 +111,20 @@ XC_API const void* xc_save_delta(XCtl* c, XBase* b, int32_t digest, uint32_t* by
 
 // Where what lay at `offset` at `version` lies now; XC_REMOVED, or XC_FAILED
 // when the content was replaced or the buffer freed.
-XC_API uint32_t xc_follow(XCtl* c, uint32_t offset, uint32_t version);
+XC_API uint32_t XC_CALL xc_follow(XCtl* c, uint32_t offset, uint32_t version);
 // One more element, every byte 0, before element `index`: its offset.
-XC_API uint32_t xc_open(XCtl* c, const XType* type, uint32_t head, uint32_t index);
+XC_API uint32_t XC_CALL xc_open(XCtl* c, const XType* type, uint32_t head, uint32_t index);
 // The same for a set or map with string keys: the element starts with `key`.
-XC_API uint32_t xc_open_text(XCtl* c, const XType* type, uint32_t head, uint32_t index, const void* key, uint32_t length);
-XC_API uint32_t xc_remove(XCtl* c, const XType* type, uint32_t head, uint32_t index);
-XC_API uint32_t xc_reserve(XCtl* c, const XType* type, uint32_t head, uint32_t capacity);
+XC_API uint32_t XC_CALL xc_open_text(XCtl* c, const XType* type, uint32_t head, uint32_t index, const void* key,
+                                     uint32_t length);
+XC_API uint32_t XC_CALL xc_remove(XCtl* c, const XType* type, uint32_t head, uint32_t index);
+XC_API uint32_t XC_CALL xc_reserve(XCtl* c, const XType* type, uint32_t head, uint32_t capacity);
 // A vector of plain elements takes `count` elements from `source`, which may lie in the buffer.
-XC_API uint32_t xc_assign(XCtl* c, const XType* type, uint32_t head, const void* source, uint32_t count);
-XC_API uint32_t xc_clear(XCtl* c, const XType* type, uint32_t head);
+XC_API uint32_t XC_CALL xc_assign(XCtl* c, const XType* type, uint32_t head, const void* source, uint32_t count);
+XC_API uint32_t XC_CALL xc_clear(XCtl* c, const XType* type, uint32_t head);
 // Every container in the value at `offset` ends, its bytes become 0.
-XC_API uint32_t xc_destroy(XCtl* c, const XType* type, uint32_t offset);
-XC_API uint32_t xc_set_text(XCtl* c, uint32_t head, const void* text, uint32_t length);
+XC_API uint32_t XC_CALL xc_destroy(XCtl* c, const XType* type, uint32_t offset);
+XC_API uint32_t XC_CALL xc_set_text(XCtl* c, uint32_t head, const void* text, uint32_t length);
 
 #ifdef __cplusplus
 }

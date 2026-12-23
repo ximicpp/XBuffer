@@ -1,8 +1,0 @@
-{
-  "name": "com.ximicpp.xbuffer",
-  "displayName": "XBuffer",
-  "version": "2.3.1",
-  "unity": "2021.3",
-  "description": "Reads and changes XBuffer messages in place, without a serialization step and without garbage. Experimental.",
-  "license": "MIT"
-}

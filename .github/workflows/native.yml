@@ -1,8 +1,9 @@
 name: Native libraries
 
-# The native library of the C# version (csharp/README.md) for every platform
-# that its packages carry, tested where a runner can load it. Each job leaves
-# its libraries as an artifact, native-<platform>.
+# The native library of the C# version (csharp/README.md) for every platform,
+# tested where a runner can load it. Each job leaves its libraries as an
+# artifact, native-<platform>; the last ones make the NuGet package (artifact
+# `package`) and install it into a new project.
 #
 # On a pull request that changes the library or its build, on every release
 # tag, and by hand; other changes meet it in checks.yml.
@@ -10,7 +11,7 @@ name: Native libraries
 on:
   pull_request:
     branches: [ main ]
-    paths: [ 'csharp/native/**', 'csharp/tests/native/**', '.github/workflows/native.yml' ]
+    paths: [ 'csharp/native/**', 'csharp/tests/native/**', 'csharp/XBuffer/XBuffer.csproj', '.github/workflows/native.yml' ]
   push:
     tags: [ 'v*' ]
   workflow_dispatch:
@@ -49,6 +50,8 @@ jobs:
         run: >
           docker run --rm -v "$PWD:$PWD:ro" -w "$PWD" ubuntu:22.04
           sh -c "build/bin/test_native_core && build/bin/test_native_corpus tests/compat/corpus/*.xcorpus"
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 11.0.x }
       - name: Test from C#
         run: dotnet run --project csharp/tests/Tests.csproj -c Release
       - name: Keep only the library
@@ -87,6 +90,8 @@ jobs:
           cmake --build build --target all xbuffer_peer
       - name: Test
         run: ctest --test-dir build --output-on-failure --no-tests=error
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 11.0.x }
       - name: Test from C#
         shell: bash
         run: |
@@ -168,6 +173,8 @@ jobs:
         run: |
           $CONFIGURE -B build -G Ninja "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
           cmake --build build --target all xbuffer_peer
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 11.0.x }
       - name: Test on macOS
         run: |
           ctest --test-dir build --output-on-failure --no-tests=error
@@ -196,3 +203,52 @@ jobs:
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with: { name: native-apple, path: out, if-no-files-found: error }
+
+  package:
+    name: Package
+    needs: [ linux, windows, apple ]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@v4
+        with: { pattern: "native-*", path: natives }
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 11.0.x }
+      - name: Make the package
+        run: |
+          add() { mkdir -p "runtimes/$2/native" && cp "natives/$1" "runtimes/$2/native/"; }
+          add native-windows-x64/xbuffer_core.dll win-x64
+          add native-windows-x86/xbuffer_core.dll win-x86
+          add native-linux-x64/libxbuffer_core.so linux-x64
+          add native-linux-arm64/libxbuffer_core.so linux-arm64
+          add native-apple/macos/libxbuffer_core.dylib osx
+          dotnet pack csharp/XBuffer -c Release -o out "-p:NativeLibraries=$PWD/runtimes"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with: { name: package, path: out, if-no-files-found: error }
+
+  install:
+    name: Install, ${{ matrix.os }}
+    needs: package
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, ubuntu-24.04-arm, windows-2025, macos-26 ]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@v4
+        with: { name: package, path: package }
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 11.0.x }
+      - name: Run the example with the package, outside the repository
+        shell: bash
+        run: |
+          cp -r csharp/examples/world "$RUNNER_TEMP/world"
+          package=$PWD/package
+          if [ "$RUNNER_OS" = Windows ]; then package=$(cygpath -w "$package"); fi
+          cd "$RUNNER_TEMP/world"
+          dotnet run "-p:RestoreAdditionalProjectSources=$package"

@@ -47,6 +47,11 @@ of this file and in the pull requests.
   trusted tier: change to `try_load`, or to `reload<XCheck::full>` into a buffer it keeps.
 - Fix: `XBUFFER_REJECT_IMPLICIT_PADDING` did not check `save_delta_into` with a span as its output, nor did
   that call check that T is a wire type. Both do now, as in the other forms.
+- **C# (experimental).** .NET programs read, change and send the same messages in place, without a
+  serialization step and without garbage, and exchange deltas with C++ both ways. The new header
+  `xbuffer_csharp.hpp` writes the C# code of your message types; one native library, built from the C++
+  headers, serves all of them. The release has a NuGet package. [CSHARP.md](docs/CSHARP.md) is the guide.
+  No existing header changes the code it generates.
 
 ## 2.3.1: shared deltas on links that lose messages, and small fixes
 

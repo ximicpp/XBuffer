@@ -1,10 +1,10 @@
 // The C# code generator (xbuffer_csharp.hpp):
-//   - every compiler writes the committed text for messages.hpp;
+//   - every compiler writes the committed text for messages.hpp and for the example;
 //   - a type without a C# counterpart is reported with the field that has it;
 //   - a field that C++ does not start at 0 has a comment.
 //
-//   test_csharp_generator Messages/Messages.g.cs          compares
-//   test_csharp_generator Messages/Messages.g.cs --write  writes the file again
+//   test_csharp_generator Messages/Messages.g.cs ../examples/world/World.g.cs [--write]
+// compares the files, or writes them again.
 #include "committed.hpp"
 #include "messages.hpp"
 #include "../../xbuffer_hash_map.hpp"
@@ -50,6 +50,11 @@ XBUFFER_REGISTER_SCHEMA_NAME(bad::Root, "bad.Root")
 
 namespace {
     int failures = 0;
+
+    // The same as examples/world/generate.cpp.
+    int generate_example(const char* path) {
+        return xbuffer::csharp::generate<WorldView, MoveOrder>(path, {.name_space = "Game"});
+    }
 
     void starts() {
         namespace gen = xbuffer::csharp::gen;
@@ -101,9 +106,9 @@ namespace {
 }
 
 int main(int argc, char** argv) {
-    if (argc == 3 && std::strcmp(argv[2], "--write") == 0) return generate_messages(argv[1]);
-    if (argc != 2) return 2;
-    failures += committed::compare(argv[1], generate_messages);
+    if (argc == 4 && std::strcmp(argv[3], "--write") == 0) return generate_messages(argv[1]) | generate_example(argv[2]);
+    if (argc != 3) return 2;
+    failures += committed::compare(argv[1], generate_messages) + committed::compare(argv[2], generate_example);
     starts();
     reports();
     std::printf("test_csharp_generator: %s\n", failures == 0 ? "passed" : "FAILED");

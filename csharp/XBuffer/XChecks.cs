@@ -9,27 +9,17 @@ namespace XBufferNet {
     //   - what is about to be sent gets it too: damage done through a Span
     //     that the buffer had outgrown is found here, not at the receiver;
     //   - an XBuffer or XDeltaBaseline that was never disposed is reported.
-    // On in the Unity editor, in development players, and in .NET programs
-    // whose own assembly is a debug build. Set it before the first buffer.
+    // On in programs whose own assembly is a debug build. Set it before the
+    // first buffer.
     public static class XChecks {
         public static bool Enabled { get; set; } = Default();
 
         // Where a leak is reported, on the finalizer thread.
-#if UNITY_5_3_OR_NEWER
-        public static Action<string> Report { get; set; } = UnityEngine.Debug.LogError;
-#else
         public static Action<string> Report { get; set; } = Console.Error.WriteLine;
-#endif
 
         static bool Default() {
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
-            return true;
-#elif UNITY_5_3_OR_NEWER
-            return false;
-#else
             var debuggable = Assembly.GetEntryAssembly()?.GetCustomAttribute<DebuggableAttribute>();
             return debuggable != null && debuggable.IsJITOptimizerDisabled;
-#endif
         }
     }
 

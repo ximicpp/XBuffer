@@ -4,24 +4,20 @@ namespace XBufferNet {
     // The C interface of the native core (csharp/native/xbuffer_core.h says
     // what each function does).
     internal static unsafe class Native {
-#if (UNITY_IOS || UNITY_TVOS || UNITY_VISIONOS) && !UNITY_EDITOR
-        const string Library = "__Internal";
-#else
         const string Library = "xbuffer_core";
-#endif
-        const CallingConvention Call = CallingConvention.Cdecl;
+        const CallingConvention Call = CallingConvention.Winapi;  // XC_CALL
 
         // XC_INTERFACE of that file, and the release both sides come from.
         const uint Interface = 1, Version = 2 << 16 | 3 << 8 | 1;
 
         // Throws when the loaded library belongs to another version of this
-        // package: the Unity editor keeps the old one loaded until it restarts.
+        // package, such as one left beside the program.
         internal static XTypeRef Checked(XTypeRef root) {
             ulong core = xc_abi();
             if (core != ((ulong)Interface << 32 | Version))
                 throw new XBufferException("XBuffer: the C# code is version " + Name(Version) + " (interface " + Interface +
                                            "), but the native library that is loaded is version " + Name((uint)core) +
-                                           " (interface " + (core >> 32) + "); update both and restart the editor or the program");
+                                           " (interface " + (core >> 32) + "); update both");
             return root;
         }
         static string Name(uint version) => (version >> 16) + "." + (version >> 8 & 0xFF) + "." + (version & 0xFF);
