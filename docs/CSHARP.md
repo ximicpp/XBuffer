@@ -150,7 +150,8 @@ Where the receiver must not see them, call `Relayout()` before sending: it leave
 ### 4.4 Memory and errors
 
 - `Dispose` buffers and baselines. There is no finalizer, because views might still be in use.
-- A buffer belongs to one thread at a time.
+- A buffer belongs to one thread at a time, also for reading: a view that looks up its element may write to the
+  memory of the native library.
 - A change that exceeds the maximum capacity throws `XBufferException` and leaves the buffer usable. The
   maximum is 64 MiB unless the constructor gets another, 16 MiB in a 32-bit process.
 - Space that changes left behind is used again; a buffer that is half empty is laid out anew before it
