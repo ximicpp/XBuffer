@@ -566,7 +566,8 @@ reported too:
   "Stable positions");
 - when its container moved to another block (growth, `relayout()`);
 - when the sender sent it unchanged: `XDeltaRecord::touches` sends what was touched, `whole_blocks` whole
-  blocks.
+  blocks;
+- on a big-endian host, when it shares an 8-byte word with something that changed.
 
 When a sender compares with a copy (the default) and an element's own fields change in place, exactly the
 changed elements are reported.

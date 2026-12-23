@@ -212,8 +212,6 @@ namespace xbuffer {
                 return at < end ? at : end;
             }
             XBUFFER_DETAIL_INLINE void add(std::size_t b, std::uint64_t mask) noexcept {
-                // A scalar's little-endian bytes lie elsewhere in its word here.
-                if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) mask = delta_word_bytes.of[delta_byte_flags(mask)];
                 masks_.data()[b] |= mask;
                 blocks_.data()[b / 64u] |= std::uint64_t(1) << (b % 64u);
             }
@@ -229,6 +227,8 @@ namespace xbuffer {
                 used_ = used;
                 return true;
             }
+            // A big-endian host marks the whole 8-byte words of what the delta
+            // wrote: the little-endian bytes it names lie elsewhere in them.
             bool take_runs(const unsigned char* q, const unsigned char* end) noexcept {
                 std::uint64_t at = XDELTA_IMAGE_BEGIN;
                 while (q != end) {
@@ -236,7 +236,12 @@ namespace xbuffer {
                     if (!delta_get_varint(q, end, gap) || !delta_get_varint(q, end, bytes)) return false;
                     at += gap;
                     if (bytes == 0 || at + bytes > used_ || std::size_t(end - q) < bytes) return false;
-                    mark(static_cast<std::size_t>(at), bytes);
+                    if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
+                        const std::size_t from = static_cast<std::size_t>(at) / 8u * 8u;
+                        mark(from, (std::min)((static_cast<std::size_t>(at) + bytes + 7u) / 8u * 8u, used_) - from);
+                    } else {
+                        mark(static_cast<std::size_t>(at), bytes);
+                    }
                     at += bytes;
                     q += bytes;
                 }
@@ -274,6 +279,7 @@ namespace xbuffer {
                         (b == 0 && unsigned(std::countr_zero(mask)) < XDELTA_IMAGE_BEGIN) ||
                         (b == last && unsigned(std::countl_zero(mask)) < 63u - (used_ - 1u) % delta_block))
                         return false;
+                    if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) mask = delta_word_bytes.of[delta_byte_flags(mask)];
                     add(static_cast<std::size_t>(b), mask);
                     q += bytes;
                 }

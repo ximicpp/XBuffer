@@ -113,6 +113,9 @@ using dc::Unit;
 using dc::World;
 using Rng = std::mt19937_64;
 
+// A big-endian host reports what shares an 8-byte word with a change too.
+constexpr bool to_the_byte = !XBUFFER_DETAIL_BIG_ENDIAN;
+
 void need(bool ok, const std::string& what) {
     if (ok) return;
     std::cerr << "test_delta_changes: FAILED: " << what << "\n";
@@ -211,7 +214,7 @@ void compare(const xo::XDeltaChanges& changes, const T& root, const Copy& then, 
         totals.changed += changed;
         totals.reported += told;
         need(told || !changed, where + ": " + path + " changed and touches() says no");
-        need(!exact || changed || !told, where + ": " + path + " did not change and touches() says yes");
+        need(!exact || !to_the_byte || changed || !told, where + ": " + path + " did not change and touches() says yes");
         if constexpr (container_v<V>) {
             std::vector<bool> named(v.size());
             std::size_t last = 0;
@@ -568,7 +571,7 @@ void stream(std::uint64_t seed, Send how, bool digest, bool whole_blocks, bool e
         need(changes.read(held, delta, cursor), where + ": refused");
         need(changes.everything() == (stats.key || !follows), where + ": everything()");
         ++totals.reads;
-        totals.exact += exact && !changes.everything();
+        totals.exact += exact && to_the_byte && !changes.everything();
         totals.whole += changes.everything();
         compare(changes, now, then, exact && !changes.everything(), where);
         then = copy_of(now);
@@ -647,7 +650,7 @@ void other_deltas() {
          "other: a delta of another stream");
     need(!changes.read(foreign.held, older, foreign.cursor), "other: a delta of another stream, its buffer");
     need(changes.read(link.held, older, link.cursor) && !changes.everything() && changes.touches(w->numbers[1]) &&
-             !changes.touches(w->numbers[0]) && !changes.touches(w->tick),
+             !(to_the_byte && changes.touches(w->numbers[0])) && !changes.touches(w->tick),
          "other: exact after refused ones");
     w = &link.pass(tick);
     need(!changes.read(link.held, older, link.cursor) && changes.everything(), "other: the delta before");
