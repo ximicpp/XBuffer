@@ -77,17 +77,16 @@ capacity (a 2^k maximum maps one more granule for its last 64 bytes and page
 rounding), and sets its entries while it is mapped (a pooled mapping keeps
 them). On Windows the table is committed at the first registration.
 
-Lookups follow five rules:
+Lookups follow four rules:
 
 1. Only to allocate, grow or retire a block; reads and writes of existing
    elements never look up.
 2. Never in relocation or SHIFT (elements move as bytes).
 3. The same-image check of a move is one table read when both heads lie in
    one granule.
-4. One lookup per operation, passed down to the regrow paths.
-5. A container that destroys its elements passes its owner down, so element
-   heads, and the heads nested in aggregate elements, retire their blocks
-   without a lookup each.
+4. One lookup per operation, passed down to the regrow paths. A container
+   that destroys its elements makes one for its own block and one for each
+   block that an element retires.
 
 A head outside every image (a stack temporary) holds empty and inline values;
 an operation on it that needs a block throws. A head constructed in place in an

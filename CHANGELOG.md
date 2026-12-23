@@ -44,6 +44,10 @@ Fixed:
 - **`XHashMap`: the delta after a transaction that was rolled back.** When the transaction had written such a
   map near the buffer's maximum size, a sender with a `touches` baseline could make a delta that receivers
   refuse (`delta run out of bounds`), so that they had to ask for the whole object.
+- `assign` and `append` of a `std::span<const bool>` through the proxy of an `XVector<bool>` compile.
+- Tools: a test that the kernel ends under wine (no memory) fails its CTest run in the 64-bit Windows columns.
+  With wine32 installed it counted as passed: `wine` then starts a 64-bit program as another process and
+  exits with 0. The toolchain files take the 64-bit loader.
 
 ## 2.4.0: C# programs, a mark for what clients receive, earlier reports of mistakes in `edit()`
 
