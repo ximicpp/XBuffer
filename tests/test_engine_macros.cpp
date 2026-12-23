@@ -162,7 +162,9 @@
 #include "../xbuffer_handshake.hpp"
 #include "../xbuffer_hash_map.hpp"
 #include "../xbuffer_csharp.hpp"
-#include "../xbuffer_runtime_root.hpp"
+#if !XBUFFER_DETAIL_BIG_ENDIAN  // the core of the C# library: little-endian hosts only (docs/CSHARP.md)
+#  include "../xbuffer_runtime_root.hpp"
+#endif
 #include "../xbuffer_receiver.hpp"
 #include "../xbuffer_shared_delta.hpp"
 #include "../xbuffer_shared_publisher.hpp"
