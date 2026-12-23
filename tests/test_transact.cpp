@@ -265,6 +265,15 @@ void fuzz(const Kind& k, std::uint64_t seed, int steps) {
 #endif
                     ++compared;
                     if (!same_image(twin, s.src)) {
+#if defined(XBUFFER_DETAIL_SLOT_ASAN)
+                        // AddressSanitizer builds hold the blocks an operation
+                        // retires until its scope ends, in a transaction they
+                        // do not: the twin's blocks may lie elsewhere from
+                        // here on, with the same content.
+                        constexpr XCompactOptions canonical{.slack_div = 0};
+                        twin_live = false;
+                        if (twin.save_compact(canonical) == s.src.clone().save_compact(canonical)) continue;
+#endif
                         describe_diff(twin, s.src);
                         twin_differs = true;
                         twin_live = false;

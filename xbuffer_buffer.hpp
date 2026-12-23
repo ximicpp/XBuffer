@@ -970,6 +970,7 @@ namespace xbuffer {
             } else {
                 if constexpr (detail::pin_quarantine)
                     if (this->pinned()) return std::nullopt;
+                this->release_held();
                 if (this->block_failed() || !this->template root_is<T>()) [[unlikely]] return std::nullopt;
                 const auto* image = static_cast<const char*>(this->get_address());
                 const auto* arena = std::launder(reinterpret_cast<const arena_header*>(image));

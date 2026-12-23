@@ -763,8 +763,17 @@ const bool ok = world.edit([&](View& w) {  // pinned scope: plain references, as
   `edit(f, expected_growth)` is an optional hint for speed: it pays only when one scope outgrows the
   buffer's storage. Leave it out for small changes.
 - **Hardened builds** (`XBUFFER_PIN_QUARANTINE=1`, part of `XBUFFER_HARDENED=1`): blocks freed in a scope
-  are reused only after it ends, so invalidated references still read the old content. Save, send and
-  clone after the scope returns (section 3.6).
+  are reused only after it ends, so invalidated references still read the old content (an
+  AddressSanitizer build reports them). Save, send and clone after the scope returns (section 3.6).
+- **AddressSanitizer builds** (`-fsanitize=address`, MSVC `/fsanitize=address`) report an invalidated
+  reference at the line that uses it, as `use-after-poison`: a reference to an element whose vector or map
+  has grown, into an element that was erased, to the characters of a string that got longer. Build your
+  tests that way; there is nothing to switch on. It works inside a scope: a freed block waits, unreadable,
+  until the scope ends. A scope keeps up to 64 KiB of them, and at most a quarter of the room left below
+  the maximum, so an object can use that much more in these builds, and a larger freed block is not
+  watched. After a save, clone or delta inside the scope the blocks freed before it are not watched any
+  more. Not reported: growth that happens in place, references kept past the scope, and the move of the
+  last block into new storage once the buffer uses more than 1/128 of its maximum.
 - **`plain_root()`** is an unprotected plain reference that dangles when the buffer moves. Use it only
   on a buffer created or loaded with `with_storage(XStorage::Pinned)`, or not at all.
 

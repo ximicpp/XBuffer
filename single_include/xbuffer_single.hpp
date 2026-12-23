@@ -6318,6 +6318,7 @@ namespace xbuffer {
         // Linux, else an atomic "or 0" per page. Cold; repeatable.
         XBUFFER_DETAIL_COLD void prefault() noexcept {
             XBUFFER_DETAIL_CHANGE(*this, "prefault()");
+            release_held();
             if (split()) return;  // (every page its blocks lie on was written)
             if (!detail::populate_write_pages(buffer_.data(), buffer_.size()))
                 detail::touch_pages(buffer_.data(), buffer_.size());
@@ -6847,6 +6848,7 @@ namespace xbuffer {
             if constexpr (detail::pin_quarantine) {
                 if (pinned()) [[unlikely]] refuse_pinned_emit_slow(entry, out);
             } else {
+                release_held();
                 (void)entry;
                 (void)out;
             }
@@ -6856,6 +6858,7 @@ namespace xbuffer {
             if constexpr (detail::pin_quarantine) {
                 if (pinned()) [[unlikely]] return refuse_pinned_emit_v_slow(entry, out);
             } else {
+                release_held();
                 (void)entry;
                 (void)out;
             }
@@ -6925,6 +6928,7 @@ namespace xbuffer {
             if (!ctl || ctl->borrow == 0) return;
             if (--ctl->borrow != 0) return;
             if (auto* core = ctl->core) {
+                core->release_held();
                 core->packed_.pinned = false;
                 core->release_quarantine();
 #if defined(XBUFFER_STRESS_RELOCATE)
@@ -6944,6 +6948,7 @@ namespace xbuffer {
                 pin_exit(taken);
                 return ok;
             }
+            release_held();
             packed_.pinned = false;
             release_quarantine();
 #if defined(XBUFFER_STRESS_RELOCATE)
@@ -7072,6 +7077,7 @@ namespace xbuffer {
         }
         void retire_ctl() noexcept {
             if (scope_marks() == 0) [[likely]] return;
+            unpoison_held();
             if (split_) [[unlikely]] drop_split();
             if (!ctl_) return;
             detail::XCtlPool::release(ctl_);
@@ -7088,6 +7094,7 @@ namespace xbuffer {
         // not be retired into the new one.
         XBUFFER_DETAIL_NOINLINE void end_lineage() noexcept {
             if (tx_) [[unlikely]] tx_abandon();
+            unpoison_held();
             if (split_) [[unlikely]] drop_split();
             if (packed_.quarantined != 0) [[unlikely]] {  // (else nothing is listed: quarantine_block marks it)
                 quarantine_.clear();
@@ -7110,11 +7117,101 @@ namespace xbuffer {
             if (!ptr || bytes == 0 || address < base || address - base >= buffer_.size()) return;
             XBUFFER_TRY {
                 quarantine_.push_back((std::uint64_t(address - base) << 32) | bytes);
+#if defined(XBUFFER_DETAIL_SLOT_ASAN)
+                if (!tx_) ASAN_POISON_MEMORY_REGION(ptr, bytes);
+#endif
             } XBUFFER_CATCH(...) {
                 inband_lose();
             }
             packed_.quarantined |= scope_blocks;
         }
+
+    public:
+        // AddressSanitizer builds: a block retired in a pin scope is held, its
+        // bytes poisoned, until the scope ends, so a plain reference kept past
+        // the change that retired its block is reported at its next use. The
+        // list is the quarantine's, but nothing is refused for it: what reads
+        // the image as a whole and the scope's end put the held blocks back
+        // first (release_held), by the rule of other builds. With pin
+        // quarantine they stay listed and are only readable again. Other
+        // builds: no code.
+#if defined(XBUFFER_DETAIL_SLOT_ASAN)
+        void release_held() const noexcept {
+            if (!quarantine_.empty()) [[unlikely]] const_cast<XBufferCore*>(this)->release_held_slow();
+        }
+        // The content goes, and its held blocks with it.
+        void unpoison_held() const noexcept {
+            for (const auto entry : quarantine_)
+                ASAN_UNPOISON_MEMORY_REGION(buffer_.data() + (entry >> 32), static_cast<std::uint32_t>(entry));
+        }
+
+    private:
+        // Most a scope holds: 1,024 blocks, 64 KiB, and a quarter of the room
+        // it has left, so a scope near its maximum reuses blocks as in other
+        // builds. A block past that is retired at once.
+        static constexpr std::size_t held_blocks_max = 1024;
+        static constexpr std::uint64_t held_bytes_max = std::uint64_t(64) * 1024;
+
+        std::uint64_t held_bytes() const noexcept {
+            std::uint64_t sum = 0;
+            for (const auto entry : quarantine_) sum += static_cast<std::uint32_t>(entry);
+            return sum;
+        }
+        // The image's length, and the most it can reach in the open scope.
+        struct ScopeRoom { std::uint64_t used, limit; };
+        ScopeRoom scope_room() const noexcept {
+            if (const Split* const split = split_state())
+                return {split->map(arena()->used_end), split->home.maximum_capacity};
+            return {arena()->used_end, packed_.growth_policy == XGrowPolicy::Explicit ? buffer_.size()
+                                       : splits() ? buffer_.maximum_capacity() : buffer_.reservation_limit()};
+        }
+        // Whether the open scope can hold `bytes` more. (Not in a transaction,
+        // whose undo log copies whole 64-byte blocks.)
+        bool can_hold(std::uint32_t bytes) const noexcept {
+            if (tx_ || quarantine_.size() >= held_blocks_max) return false;
+            const ScopeRoom room = scope_room();
+            return room.used <= room.limit &&
+                   held_bytes() + bytes <= (std::min)(held_bytes_max, (room.limit - room.used) / 4u);
+        }
+        // Whether the last block, instead of going on in a window, moves to a
+        // fresh block of `new_bytes` so that the old one can be held. The hole
+        // it leaves outlasts the scope: only in the first 1/128 of the maximum.
+        bool holds_carried(std::uint32_t old_bytes, std::uint32_t new_bytes) const noexcept {
+            const ScopeRoom room = scope_room();
+            return can_hold(old_bytes) && room.used + new_bytes <= room.limit / 128u;
+        }
+        // False: the block is not held.
+        XBUFFER_DETAIL_NOINLINE bool hold_block(void* ptr, std::uint32_t bytes) noexcept {
+            const std::uint64_t at = reinterpret_cast<std::uintptr_t>(ptr) - reinterpret_cast<std::uintptr_t>(buffer_.data());
+            if (bytes == 0 || (bytes & 7u) != 0 || at + bytes > used_end_clamped() || !can_hold(bytes)) return false;
+            XBUFFER_TRY {
+                quarantine_.push_back((at << 32) | bytes);
+            } XBUFFER_CATCH(...) {
+                return false;
+            }
+            packed_.quarantined |= scope_blocks;
+            ASAN_POISON_MEMORY_REGION(ptr, bytes);
+            return true;
+        }
+        XBUFFER_DETAIL_NOINLINE void release_held_slow() noexcept {
+            unpoison_held();
+            if constexpr (!detail::pin_quarantine) {
+                auto blocks = std::move(quarantine_);
+                quarantine_.clear();
+                packed_.quarantined &= static_cast<std::uint8_t>(~scope_blocks);
+                for (const auto entry : blocks)
+                    retire_block<false>(buffer_.data() + (entry >> 32), static_cast<std::uint32_t>(entry));
+                blocks.clear();
+                quarantine_.swap(blocks);
+            }
+        }
+#else
+        static void release_held() noexcept {}
+        static void unpoison_held() noexcept {}
+
+    private:
+        static constexpr std::uint64_t held_bytes() noexcept { return 0; }
+#endif
         // Packed::quarantined, what a pin scope's close has to do besides
         // clearing the pin flag: retire the listed blocks (the bit also covers
         // a block whose listing failed), before that make a split buffer one
@@ -7175,7 +7272,8 @@ namespace xbuffer {
         // mode, test builds, XBUFFER_STRESS_LAYOUT: whether there are any.)
         bool half_free() const noexcept {
             const Split* const split = split_state();
-            const std::uint64_t free = inband_free_bytes(), used = arena()->used_end;
+            const std::uint64_t free = inband_free_bytes() + (detail::pin_quarantine ? 0u : held_bytes());
+            const std::uint64_t used = arena()->used_end;
 #if defined(XBUFFER_STRESS_LAYOUT)
             if (free != 0) return true;
 #endif
@@ -7508,6 +7606,7 @@ namespace xbuffer {
         // WholeImage: the image in one piece, in storage that reaches `room`
         // bytes, stands in for the slot. False when there is no storage for it.
         XBUFFER_DETAIL_COLD bool enter_whole(size_type room = 0) noexcept {
+            release_held();
             Split& split = *split_;
             const std::uint32_t used = split.map(arena()->used_end);
             const size_type maximum = split.home.maximum_capacity;
@@ -7796,6 +7895,7 @@ namespace xbuffer {
         // copy, valid until the next read of the image or the scope's end;
         // empty when there is no storage for it.
         XBUFFER_DETAIL_INLINE std::span<const char> image_bytes() const noexcept {
+            release_held();
             if (split()) [[unlikely]] return whole_bytes();
             return {buffer_.data(), buffer_.size()};
         }
@@ -8090,6 +8190,9 @@ namespace xbuffer {
                                                                      std::uint32_t new_bytes,
                                                                      std::int32_t& head) noexcept {
             const auto at = static_cast<std::uint32_t>(static_cast<const char*>(block) - buffer_.data());
+#if defined(XBUFFER_DETAIL_SLOT_ASAN)
+            if (holds_carried(old_bytes, new_bytes)) return nullptr;
+#endif
             if (open_window(new_bytes, at) != XErrc::ok) return nullptr;
             char* const to = buffer_.data() + arena()->used_end;
             std::memcpy(to, block, old_bytes);
@@ -8142,7 +8245,8 @@ namespace xbuffer {
         // ptr/bytes is exactly one live block, or a run of adjacent live
         // blocks released together (subtree retirement); only free blocks
         // are recorded. A small block in range is recorded inline
-        // (inband_retire_small).
+        // (inband_retire_small). Hold false: not held in the scope either.
+        template <bool Hold = true>
         XBUFFER_DETAIL_INLINE void retire_block(void* ptr, std::uint32_t bytes) noexcept {
 #if defined(XBUFFER_STRESS_RELOCATE)
             // Stress mode: a retired block is poisoned, in a pin scope too (a
@@ -8153,6 +8257,10 @@ namespace xbuffer {
             // scope closes: plain references into it stay harmless.
             if constexpr (detail::pin_quarantine)
                 if (packed_.pinned) [[unlikely]] return quarantine_block(ptr, bytes);
+#if defined(XBUFFER_DETAIL_SLOT_ASAN)
+            if constexpr (Hold && !detail::pin_quarantine)
+                if (packed_.pinned && hold_block(ptr, bytes)) return;
+#endif
             // One compare tests the range: a ptr below the base wraps past
             // size() (no block crosses a payload's start: the host header
             // lies before it; null is pages below).
@@ -23593,6 +23701,7 @@ namespace xbuffer {
             } else {
                 if constexpr (detail::pin_quarantine)
                     if (this->pinned()) return std::nullopt;
+                this->release_held();
                 if (this->block_failed() || !this->template root_is<T>()) [[unlikely]] return std::nullopt;
                 const auto* image = static_cast<const char*>(this->get_address());
                 const auto* arena = std::launder(reinterpret_cast<const arena_header*>(image));
@@ -27282,6 +27391,9 @@ namespace detail {
     inline XBUFFER_DETAIL_NOINLINE vstatus VerifiedPathsAccess::save_compact_v(XBufferCore& source, std::string& out,
                                                                                XCompactOptions options,
                                                                                const RootTypeOps& type) {
+#if defined(XBUFFER_DETAIL_SLOT_ASAN)
+        source.release_held();  // (it may split the buffer: before `whole`)
+#endif
         // (A split buffer's used end is no bound of its wire.)
         const XBufferCore::WholeImage whole(source);
         XBUFFER_VTRY(whole.status());
