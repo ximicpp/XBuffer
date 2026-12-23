@@ -1,0 +1,315 @@
+tag,entry,instruction
+g18,0,"sub	rsp, 40"
+g18,1,"cmp	BYTE PTR [rcx+120], 4"
+g18,2,"lea	r8, QWORD PTR [rcx+32]"
+g18,3,"mov	r9d, edx"
+g18,4,"mov	r11, rcx"
+g18,5,je	SHORT $LN@first_bloc
+g18,6,"mov	rdx, QWORD PTR [r8]"
+g18,7,"cmp	rdx, 40"
+g18,8,jb	SHORT $LN@first_bloc
+g18,9,"mov	rax, QWORD PTR [rcx+24]"
+g18,10,"mov	ecx, r9d"
+g18,11,"mov	eax, DWORD PTR [rax+24]"
+g18,12,"add	rax, r9"
+g18,13,"cmp	rax, rdx"
+g18,14,jbe	SHORT $LN@first_bloc
+g18,15,"xor	eax, eax"
+g18,16,"add	rsp, 40"
+g18,17,ret	0
+g18,18,"mov	rcx, r9"
+g18,19,"cmp	QWORD PTR [r8], 40"
+g18,20,jae	SHORT $LN@first_bloc
+g18,21,"xor	edx, edx"
+g18,22,"mov	eax, edx"
+g18,23,"add	rsp, 40"
+g18,24,ret	0
+g18,25,"mov	QWORD PTR [rsp+32], rdi"
+g18,26,"mov	rdi, QWORD PTR [r11+24]"
+g18,27,"mov	eax, DWORD PTR [rdi+32]"
+g18,28,"test	eax, eax"
+g18,29,je	$LN@first_bloc
+g18,30,"mov	r10d, DWORD PTR [rax+rdi]"
+g18,31,"lea	r8, QWORD PTR [rdi+8]"
+g18,32,"add	r8, rax"
+g18,33,"cmp	r10d, 16"
+g18,34,ja	$LL@first_bloc
+g18,35,"mov	eax, DWORD PTR [r8]"
+g18,36,"cmp	eax, r9d"
+g18,37,jae	SHORT $LN@first_bloc
+g18,38,npad	7
+g18,39,"mov	eax, DWORD PTR [r8+8]"
+g18,40,"lea	rdx, QWORD PTR [r8+8]"
+g18,41,"cmp	eax, r9d"
+g18,42,jae	SHORT $LN@first_bloc
+g18,43,"mov	eax, DWORD PTR [r8+16]"
+g18,44,"lea	rdx, QWORD PTR [r8+16]"
+g18,45,"cmp	eax, r9d"
+g18,46,jae	SHORT $LN@first_bloc
+g18,47,"mov	eax, DWORD PTR [r8+24]"
+g18,48,"lea	rdx, QWORD PTR [r8+24]"
+g18,49,"cmp	eax, r9d"
+g18,50,jae	SHORT $LN@first_bloc
+g18,51,"mov	eax, DWORD PTR [r8+32]"
+g18,52,"add	r8, 32"
+g18,53,"cmp	eax, r9d"
+g18,54,jb	SHORT $LL@first_bloc
+g18,55,"mov	rdx, r8"
+g18,56,"mov	ecx, DWORD PTR [rdx+4]"
+g18,57,"cmp	eax, r9d"
+g18,58,jne	SHORT $LN@first_bloc
+g18,59,"test	ecx, ecx"
+g18,60,je	SHORT $LL@first_bloc
+g18,61,"cmp	BYTE PTR [r11+2], 0"
+g18,62,je	SHORT $LN@first_bloc
+g18,63,"cmp	QWORD PTR [r11+184], 0"
+g18,64,jne	$LN@first_bloc
+g18,65,"mov	eax, DWORD PTR [rdi+rcx]"
+g18,66,"mov	DWORD PTR [rdx+4], eax"
+g18,67,"xor	edx, edx"
+g18,68,"mov	DWORD PTR [rdi+rcx], edx"
+g18,69,"sub	DWORD PTR [rdi+36], r9d"
+g18,70,"mov	QWORD PTR [rsp+48], rbx"
+g18,71,"lea	rbx, QWORD PTR [rdi+rcx]"
+g18,72,"cmp	QWORD PTR [r11+160], rdx"
+g18,73,je	SHORT $LN@first_bloc
+g18,74,"mov	edx, ecx"
+g18,75,"mov	r8d, 4"
+g18,76,"mov	rcx, r11"
+g18,77,call	?inband_log@XBufferCore@xbuffer@@QEAAXII@Z
+g18,78,"mov	rdi, QWORD PTR [rsp+32]"
+g18,79,"mov	rdx, rbx"
+g18,80,"mov	rbx, QWORD PTR [rsp+48]"
+g18,81,"mov	rax, rdx"
+g18,82,"add	rsp, 40"
+g18,83,ret	0
+g18,84,"add	rcx, rdi"
+g18,85,"mov	eax, DWORD PTR [rcx]"
+g18,86,"mov	DWORD PTR [rdx+4], eax"
+g18,87,"xor	edx, edx"
+g18,88,"mov	DWORD PTR [rcx], edx"
+g18,89,"mov	rax, rcx"
+g18,90,"sub	DWORD PTR [rdi+36], r9d"
+g18,91,"mov	rdi, QWORD PTR [rsp+32]"
+g18,92,"add	rsp, 40"
+g18,93,ret	0
+g18,94,"test	ecx, ecx"
+g18,95,jne	SHORT $LN@first_bloc
+g18,96,npad	1
+g18,97,"cmp	DWORD PTR [rdx], -1"
+g18,98,je	SHORT $LN@first_bloc
+g18,99,"add	rdx, 8"
+g18,100,"cmp	DWORD PTR [rdx+4], 0"
+g18,101,je	SHORT $LL@first_bloc
+g18,102,"cmp	DWORD PTR [rdx+4], 0"
+g18,103,je	SHORT $LN@first_bloc
+g18,104,"mov	r8d, r9d"
+g18,105,"mov	rcx, r11"
+g18,106,"mov	rdi, QWORD PTR [rsp+32]"
+g18,107,"add	rsp, 40"
+g18,108,jmp	?inband_split@XBufferCore@xbuffer@@QEAAPEAXPEAII@Z
+g18,109,"mov	rcx, r9"
+g18,110,"lea	r8, QWORD PTR [r11+32]"
+g18,111,"mov	r10d, DWORD PTR [rdi+24]"
+g18,112,"lea	rdx, QWORD PTR [r10+rdi]"
+g18,113,"test	dl, 7"
+g18,114,jne	SHORT $LN@first_bloc
+g18,115,"lea	rax, QWORD PTR [rcx+r10]"
+g18,116,"cmp	rax, QWORD PTR [r8]"
+g18,117,ja	SHORT $LN@first_bloc
+g18,118,"lea	eax, DWORD PTR [r10+r9]"
+g18,119,"mov	DWORD PTR [rdi+24], eax"
+g18,120,"mov	rax, rdx"
+g18,121,"mov	rdi, QWORD PTR [rsp+32]"
+g18,122,"add	rsp, 40"
+g18,123,ret	0
+g18,124,"mov	rdi, QWORD PTR [rsp+32]"
+g18,125,"xor	edx, edx"
+g18,126,"mov	eax, edx"
+g18,127,"add	rsp, 40"
+g18,128,ret	0
+g18,129,npad	8
+g18,130,"mov	edx, r10d"
+g18,131,"shr	edx, 1"
+g18,132,"lea	eax, DWORD PTR [rdx*2-2]"
+g18,133,"cmp	DWORD PTR [r8+rax*4], r9d"
+g18,134,jae	SHORT $LN@first_bloc
+g18,135,"lea	eax, DWORD PTR [rdx+rdx]"
+g18,136,"lea	r8, QWORD PTR [r8+rax*4]"
+g18,137,"sub	r10d, edx"
+g18,138,"cmp	r10d, 16"
+g18,139,ja	SHORT $LL@first_bloc
+g18,140,jmp	$LN@first_bloc
+g18,141,"mov	r8d, ecx"
+g18,142,"mov	rcx, r11"
+g18,143,"mov	rdi, QWORD PTR [rsp+32]"
+g18,144,"add	rsp, 40"
+g18,145,jmp	?inband_take_exact_tx@XBufferCore@xbuffer@@QEAAPEAXPEAIII@Z
+g19,0,push	rbx
+g19,1,"sub	rsp, 32"
+g19,2,"cmp	BYTE PTR [rcx+120], 4"
+g19,3,"mov	rbx, rcx"
+g19,4,"mov	r9d, edx"
+g19,5,je	SHORT $LN@first_bloc
+g19,6,"mov	r8, QWORD PTR [rcx+32]"
+g19,7,"cmp	r8, 40"
+g19,8,jb	SHORT $LN@first_bloc
+g19,9,"mov	rax, QWORD PTR [rcx+24]"
+g19,10,"mov	ecx, r9d"
+g19,11,"mov	eax, DWORD PTR [rax+24]"
+g19,12,"add	rax, r9"
+g19,13,"cmp	rax, r8"
+g19,14,jbe	SHORT $LN@first_bloc
+g19,15,"xor	eax, eax"
+g19,16,"add	rsp, 32"
+g19,17,pop	rbx
+g19,18,ret	0
+g19,19,"mov	rcx, r9"
+g19,20,"mov	r10, QWORD PTR [rbx+32]"
+g19,21,"xor	r11d, r11d"
+g19,22,"cmp	r10, 40"
+g19,23,jb	SHORT $LN@first_bloc
+g19,24,"mov	rax, QWORD PTR [rbx+24]"
+g19,25,"test	rax, rax"
+g19,26,je	SHORT $LN@first_bloc
+g19,27,"mov	edx, DWORD PTR [rax+36]"
+g19,28,jmp	SHORT $LN@first_bloc
+g19,29,"mov	edx, r11d"
+g19,30,"mov	eax, edx"
+g19,31,"cmp	rax, rcx"
+g19,32,jae	SHORT $LN@first_bloc
+g19,33,"mov	rdx, QWORD PTR [rbx+24]"
+g19,34,"cmp	DWORD PTR [rdx+36], r9d"
+g19,35,jae	$LN@first_bloc
+g19,36,"mov	r8d, DWORD PTR [rdx+24]"
+g19,37,"lea	rax, QWORD PTR [r8+rcx]"
+g19,38,"cmp	rax, r10"
+g19,39,ja	$LN@first_bloc
+g19,40,"lea	eax, DWORD PTR [r8+r9]"
+g19,41,"lea	r11, QWORD PTR [r8+rdx]"
+g19,42,"mov	DWORD PTR [rdx+24], eax"
+g19,43,"mov	rax, r11"
+g19,44,"add	rsp, 32"
+g19,45,pop	rbx
+g19,46,ret	0
+g19,47,"cmp	r10, 40"
+g19,48,jb	$LN@first_bloc
+g19,49,"mov	QWORD PTR [rsp+48], rsi"
+g19,50,"mov	rsi, QWORD PTR [rbx+24]"
+g19,51,"mov	eax, DWORD PTR [rsi+32]"
+g19,52,"test	eax, eax"
+g19,53,je	$LN@first_bloc
+g19,54,"mov	r10d, DWORD PTR [rax+rsi]"
+g19,55,"lea	r8, QWORD PTR [rsi+8]"
+g19,56,"add	r8, rax"
+g19,57,"cmp	r10d, 16"
+g19,58,ja	$LL@first_bloc
+g19,59,"mov	eax, DWORD PTR [r8]"
+g19,60,"cmp	eax, r9d"
+g19,61,jae	SHORT $LN@first_bloc
+g19,62,npad	4
+g19,63,"mov	eax, DWORD PTR [r8+8]"
+g19,64,"lea	rdx, QWORD PTR [r8+8]"
+g19,65,"cmp	eax, r9d"
+g19,66,jae	SHORT $LN@first_bloc
+g19,67,"mov	eax, DWORD PTR [r8+16]"
+g19,68,"lea	rdx, QWORD PTR [r8+16]"
+g19,69,"cmp	eax, r9d"
+g19,70,jae	SHORT $LN@first_bloc
+g19,71,"mov	eax, DWORD PTR [r8+24]"
+g19,72,"lea	rdx, QWORD PTR [r8+24]"
+g19,73,"cmp	eax, r9d"
+g19,74,jae	SHORT $LN@first_bloc
+g19,75,"mov	eax, DWORD PTR [r8+32]"
+g19,76,"add	r8, 32"
+g19,77,"cmp	eax, r9d"
+g19,78,jb	SHORT $LL@first_bloc
+g19,79,"mov	rdx, r8"
+g19,80,"mov	ecx, DWORD PTR [rdx+4]"
+g19,81,"cmp	eax, r9d"
+g19,82,jne	SHORT $LN@first_bloc
+g19,83,"test	ecx, ecx"
+g19,84,je	SHORT $LL@first_bloc
+g19,85,"cmp	BYTE PTR [rbx+2], r11b"
+g19,86,je	SHORT $LN@first_bloc
+g19,87,"cmp	QWORD PTR [rbx+184], r11"
+g19,88,jne	$LN@first_bloc
+g19,89,"mov	eax, DWORD PTR [rsi+rcx]"
+g19,90,"mov	DWORD PTR [rdx+4], eax"
+g19,91,"mov	DWORD PTR [rsi+rcx], r11d"
+g19,92,"sub	DWORD PTR [rsi+36], r9d"
+g19,93,"mov	QWORD PTR [rsp+56], rdi"
+g19,94,"lea	rdi, QWORD PTR [rsi+rcx]"
+g19,95,"cmp	QWORD PTR [rbx+160], r11"
+g19,96,je	SHORT $LN@first_bloc
+g19,97,"mov	edx, ecx"
+g19,98,"mov	r8d, 4"
+g19,99,"mov	rcx, rbx"
+g19,100,call	?inband_log@XBufferCore@xbuffer@@QEAAXII@Z
+g19,101,"mov	rsi, QWORD PTR [rsp+48]"
+g19,102,"mov	r11, rdi"
+g19,103,"mov	rdi, QWORD PTR [rsp+56]"
+g19,104,"mov	rax, r11"
+g19,105,"add	rsp, 32"
+g19,106,pop	rbx
+g19,107,ret	0
+g19,108,"add	rcx, rsi"
+g19,109,"mov	eax, DWORD PTR [rcx]"
+g19,110,"mov	DWORD PTR [rdx+4], eax"
+g19,111,"mov	rax, rcx"
+g19,112,"mov	DWORD PTR [rcx], r11d"
+g19,113,"sub	DWORD PTR [rsi+36], r9d"
+g19,114,"mov	rsi, QWORD PTR [rsp+48]"
+g19,115,"add	rsp, 32"
+g19,116,pop	rbx
+g19,117,ret	0
+g19,118,"test	ecx, ecx"
+g19,119,jne	SHORT $LN@first_bloc
+g19,120,npad	3
+g19,121,"cmp	DWORD PTR [rdx], -1"
+g19,122,je	SHORT $LN@first_bloc
+g19,123,"add	rdx, 8"
+g19,124,"cmp	DWORD PTR [rdx+4], r11d"
+g19,125,je	SHORT $LL@first_bloc
+g19,126,"cmp	DWORD PTR [rdx+4], r11d"
+g19,127,je	SHORT $LN@first_bloc
+g19,128,"mov	r8d, r9d"
+g19,129,"mov	rcx, rbx"
+g19,130,"mov	rsi, QWORD PTR [rsp+48]"
+g19,131,"add	rsp, 32"
+g19,132,pop	rbx
+g19,133,jmp	?inband_split@XBufferCore@xbuffer@@QEAAPEAXPEAII@Z
+g19,134,"mov	rcx, r9"
+g19,135,"mov	edx, DWORD PTR [rsi+24]"
+g19,136,"lea	r8, QWORD PTR [rdx+rsi]"
+g19,137,"test	r8b, 7"
+g19,138,jne	SHORT $LN@first_bloc
+g19,139,"lea	rax, QWORD PTR [rdx+rcx]"
+g19,140,"cmp	rax, QWORD PTR [rbx+32]"
+g19,141,ja	SHORT $LN@first_bloc
+g19,142,"lea	eax, DWORD PTR [rdx+r9]"
+g19,143,"mov	r11, r8"
+g19,144,"mov	DWORD PTR [rsi+24], eax"
+g19,145,"mov	rsi, QWORD PTR [rsp+48]"
+g19,146,"mov	rax, r11"
+g19,147,"add	rsp, 32"
+g19,148,pop	rbx
+g19,149,ret	0
+g19,150,npad	4
+g19,151,"mov	edx, r10d"
+g19,152,"shr	edx, 1"
+g19,153,"lea	eax, DWORD PTR [rdx*2-2]"
+g19,154,"cmp	DWORD PTR [r8+rax*4], r9d"
+g19,155,jae	SHORT $LN@first_bloc
+g19,156,"lea	eax, DWORD PTR [rdx+rdx]"
+g19,157,"lea	r8, QWORD PTR [r8+rax*4]"
+g19,158,"sub	r10d, edx"
+g19,159,"cmp	r10d, 16"
+g19,160,ja	SHORT $LL@first_bloc
+g19,161,jmp	$LN@first_bloc
+g19,162,"mov	r8d, ecx"
+g19,163,"mov	rcx, rbx"
+g19,164,"mov	rsi, QWORD PTR [rsp+48]"
+g19,165,"add	rsp, 32"
+g19,166,pop	rbx
+g19,167,jmp	?inband_take_exact_tx@XBufferCore@xbuffer@@QEAAPEAXPEAIII@Z

@@ -14,6 +14,7 @@ CASES = ("append1", "append4", "append16", "default16", "room16", "append200", "
 FLAGS = ["/EHs-c-", "/D_HAS_EXCEPTIONS=0", "/DXBUFFER_NO_EXCEPTIONS=1"]
 GAP = 512
 OFFSETS = (-1, *range(0, GAP + 1, 32))
+FINE = (-1, *range(0, GAP + 1, 16))
 
 
 def positions(path):
@@ -22,11 +23,11 @@ def positions(path):
             if not s.startswith(("?nestea", "?nesteg"))}
 
 
-def prepare(out, root):
+def prepare(out, root, offsets=OFFSETS):
     out.mkdir()
     cpp = '#include "common.cpp"\n#include <intrin.h>\n'
     for name in ("nestea", "nesteg"):
-        for n in OFFSETS[2:]:
+        for n in offsets[2:]:
             # Distinct lengths prevent identical COMDAT folding at half the gap.
             count = n - (4 if name == "nestea" else 5)
             cpp += f"__declspec(noinline) void {name}{n}() {{\n" + "__nop();\n" * count + "}\n"
@@ -37,7 +38,7 @@ def prepare(out, root):
     with (out / "positions.csv").open("x", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow("offset nested size cache now main symbols moved object image".split())
-        for offset in OFFSETS:
+        for offset in offsets:
             stem = str(offset)
             pads = [f"/INCLUDE:?{prefix}{n}@@YAXXZ" for prefix, n in
                     (("nestea", offset), ("nesteg", GAP - offset)) if offset >= 0 and n]
@@ -60,28 +61,31 @@ def prepare(out, root):
                         now, pos["main"], len(pos), moved, digest(out / "ref.obj"), digest(out / (stem + ".exe"))])
 
 
-def schedule(tags, turns):
+def schedule(tags, turns, offsets=OFFSETS, seed=712):
     for t in range(turns):
-        order = list(OFFSETS)
-        random.Random(712 + t).shuffle(order)
+        order = list(offsets)
+        random.Random(seed + t).shuffle(order)
         for j, offset in enumerate(order):
             for tag in tags if (t + j) % 2 else tags[::-1]:
                 yield t, offset, tag
 
 
-def measure(build, out, tags, turns, ms):
+def measure(build, out, tags, turns, ms, offsets=OFFSETS, seed=712):
     compare.pin(6)
     out.mkdir()
     sig = None
     for tag in tags:
         folder = build / tag
-        for row in csv.DictReader((folder / "positions.csv").open()):
+        with (folder / "positions.csv").open() as f:
+            rows = list(csv.DictReader(f))
+        assert [int(r["offset"]) for r in rows] == list(offsets)
+        for row in rows:
             assert digest(folder / (row["offset"] + ".exe")) == row["image"]
         (out / (tag + ".csv")).write_bytes((folder / "positions.csv").read_bytes())
     with (out / "samples.csv").open("x", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow("turn offset tag case elapsed reps batch check".split())
-        for t, offset, tag in schedule(tags, turns):
+        for t, offset, tag in schedule(tags, turns, offsets, seed):
             result = compare.run(build / tag / f"{offset}.exe", ms)
             if sig is None:
                 sig = compare.signature(result)
@@ -91,11 +95,11 @@ def measure(build, out, tags, turns, ms):
             f.flush()
 
 
-def check(out, tags, turns, ms, save=False):
+def check(out, tags, turns, ms, save=False, offsets=OFFSETS, seed=712):
     data, checks = {}, {}
     with (out / "samples.csv").open() as f:
         rows = csv.DictReader(f)
-        for t, offset, tag in schedule(tags, turns):
+        for t, offset, tag in schedule(tags, turns, offsets, seed):
             for name in CASES:
                 row = next(rows)
                 assert list(row.values())[:4] == [str(t), str(offset), tag, name]
@@ -108,17 +112,17 @@ def check(out, tags, turns, ms, save=False):
     for tag in tags:
         with (out / (tag + ".csv")).open() as f:
             positions = list(csv.DictReader(f))
-        assert [int(r["offset"]) for r in positions] == list(OFFSETS)
+        assert [int(r["offset"]) for r in positions] == list(offsets)
         for name in ("object", "size", "cache", "symbols"):
             assert len({r[name] for r in positions}) == 1
-        for row, offset in zip(positions, OFFSETS):
+        for row, offset in zip(positions, offsets):
             assert int(row["nested"]) == int(positions[0]["nested"]) + max(0, offset)
             assert int(row["moved"]) == (-1 if offset < 0 else int(offset > 0))
             for k in ("main", "now"):
                 assert int(row[k]) == int(positions[0][k]) + (GAP if offset >= 0 else 0)
             table.append([tag, offset, *[round(median(data[tag, offset, name]), 3) for name in CASES]])
         for name in ("default16", "room16"):
-            times = [median(data[tag, n, name]) for n in OFFSETS[1:]]
+            times = [median(data[tag, n, name]) for n in offsets[1:]]
             print(tag, name, "native / best / median / worst / spread %",
                   *(round(x, 2) for x in (median(data[tag, -1, name]), min(times), median(times),
                                          max(times), 100 * (max(times) / min(times) - 1))))
@@ -140,12 +144,15 @@ if __name__ == "__main__":
     parser.add_argument("--tags", nargs="+", default=["g16", "g17", "g18"])
     parser.add_argument("--turns", type=int, default=6)
     parser.add_argument("--ms", type=int, default=8)
+    parser.add_argument("--fine", action="store_true", help="Include intermediate 16-byte placements")
+    parser.add_argument("--seed", type=int, default=712)
     args = parser.parse_args()
     if not __debug__ or args.ms < 1 or args.turns < 2:
         parser.error("use positive timing, at least two turns and enable assertions")
+    offsets = FINE if args.fine else OFFSETS
     if args.prepare:
-        prepare(args.path.resolve(), args.prepare)
+        prepare(args.path.resolve(), args.prepare, offsets)
     else:
         if args.measure:
-            measure(args.path.resolve(), args.measure, args.tags, args.turns, args.ms)
-        check(args.measure or args.path, args.tags, args.turns, args.ms, bool(args.measure))
+            measure(args.path.resolve(), args.measure, args.tags, args.turns, args.ms, offsets, args.seed)
+        check(args.measure or args.path, args.tags, args.turns, args.ms, bool(args.measure), offsets, args.seed)

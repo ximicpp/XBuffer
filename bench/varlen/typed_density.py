@@ -1,4 +1,4 @@
-"""Win64 mass and vector controls for G17 and G18. Use fresh directories in an x64 developer shell."""
+"""Win64 mass and vector controls. Use fresh directories in an x64 developer shell."""
 import argparse
 import csv
 import json
@@ -25,14 +25,15 @@ RAW = "n mode pad turn position tag wave".split() + METRICS
 MEM = ("n mode tag wave phase used logical mapped committed resident private working_set idle "
        "idle_map idle_commit hits misses slab_map").split()
 VECTOR = ("mode tag wave host capacity moved create check destroy trim index private resident peak idle trimmed").split()
-MATCHED = {"prior": ("g17", 0), "default": ("g18", 0),
-           "bound960": ("g17", 960), "small": ("g18", 960),
-           "bound4032": ("g17", 4032), "page": ("g18", 4032)}
 
 
 def design(roots):
-    if set(roots) == {"g17", "g18"}:
-        return MATCHED, [("prior", "default"), ("bound960", "small"), ("bound4032", "page")]
+    if set(roots) in ({"g17", "g18"}, {"g18", "g19"}):
+        old, current = sorted(roots)
+        matched = {"prior": (old, 0), "default": (current, 0),
+                   "bound960": (old, 960), "small": (current, 960),
+                   "bound4032": (old, 4032), "page": (current, 4032)}
+        return matched, [("prior", "default"), ("bound960", "small"), ("bound4032", "page")]
     assert set(roots) == {"g14", "g16", "g17"}
     return TAGS, PAIRS
 
@@ -47,7 +48,7 @@ def prepare(out, pads, roots):
             path = out / f"{kind}_{tag}.cpp"
             text = (HERE / source).read_text(encoding="utf8")
             if cap:
-                if version in ("g17", "g18"):
+                if version in ("g17", "g18", "g19"):
                     text = text.replace("using B = XBuffer<Small>;",
                                         "template<> inline constexpr std::size_t "
                                         f"xbuffer::default_maximum_capacity<Small> = {cap};\n"
@@ -83,21 +84,25 @@ def prepare(out, pads, roots):
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
 
-def schedule(tags=TAGS):
+def schedule(tags=TAGS, reverse=False):
     for n in SIZES:
         for i, pad in enumerate(PADS):
             for mode in (MODES if i % 2 else MODES[::-1]):
                 order = list(tags)
                 k = (i + 4 * (mode == "off")) % len(order)
                 order = order[k:] + order[:k]
+                if reverse:
+                    order.reverse()
                 for turn in range(2):
                     for pos, tag in enumerate(order if not turn else reversed(order)):
                         yield [n, mode, pad, turn, pos, tag]
 
 
-def measure(build, out):
+def measure(build, out, reverse=False):
     pin(6)
     meta = json.loads((build / "manifest.json").read_text())
+    if reverse:
+        meta["reverse"] = True
     tags, _ = design(meta["headers"])
     for exe, (sha, _) in meta["images"].items():
         assert sha == digest(build / exe)
@@ -111,7 +116,7 @@ def measure(build, out):
     with (out / "times.csv").open("x", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow(RAW)
-        for key in schedule(tags):
+        for key in schedule(tags, reverse):
             n, mode, pad, turn, pos, tag = key
             rows = run("mass", tag, mode, pad, n, 0, 3, 0)
             assert rows[0][-1] == str(int(mode == "off")) and rows[-1][0] == "trim"
@@ -141,7 +146,8 @@ def measure(build, out):
 
 
 def check(out, save=False):
-    tags, pairs = design(json.loads((out / "manifest.json").read_text())["headers"])
+    meta = json.loads((out / "manifest.json").read_text())
+    tags, pairs = design(meta["headers"])
 
     def read(f):
         with (out / f).open(newline="") as fp:
@@ -156,7 +162,7 @@ def check(out, save=False):
     rows = iter(read("times.csv"))
     assert next(rows) == RAW
     data = {}
-    for key in schedule(tags):
+    for key in schedule(tags, meta.get("reverse", False)):
         n, mode, pad, turn, _, tag = key
         for wave in range(3):
             row = next(rows)
@@ -224,18 +230,23 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--prepare", type=Path, nargs=4, metavar=("PADS", "G14", "G16", "G17"))
     group.add_argument("--prepare-pair", type=Path, nargs=3, metavar=("PADS", "G17", "G18"))
+    group.add_argument("--prepare-g19", type=Path, nargs=3, metavar=("PADS", "G18", "G19"))
     group.add_argument("--measure", type=Path)
     group.add_argument("--check", action="store_true")
+    parser.add_argument("--reverse", action="store_true", help="Reverse each timed group in a second run")
     args = parser.parse_args()
+    if args.reverse and not args.measure:
+        parser.error("--reverse requires --measure")
     if not __debug__:
         parser.error("enable assertions")
     if args.prepare:
         pads, *roots = [p.resolve() for p in args.prepare]
         prepare(args.path.resolve(), pads, dict(zip(("g14", "g16", "g17"), roots, strict=True)))
-    elif args.prepare_pair:
-        pads, old, current = [p.resolve() for p in args.prepare_pair]
-        prepare(args.path.resolve(), pads, {"g17": old, "g18": current})
+    elif args.prepare_pair or args.prepare_g19:
+        pads, old, current = [p.resolve() for p in (args.prepare_pair or args.prepare_g19)]
+        roots = {"g18": old, "g19": current} if args.prepare_g19 else {"g17": old, "g18": current}
+        prepare(args.path.resolve(), pads, roots)
     elif args.measure:
-        measure(args.path, args.measure)
+        measure(args.path, args.measure, args.reverse)
     else:
         check(args.path)

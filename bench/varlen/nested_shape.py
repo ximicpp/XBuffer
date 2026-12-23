@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import sys
 
-from nested_trace import TAGS
+from nested_trace import CURRENT, TAGS
 from review_stable import MODES, PADS, digest
 
 
@@ -16,21 +16,32 @@ def code(path):
         return hashlib.sha256(section.get_data()).hexdigest()
 
 
-def listing(path):
+def listing(path, symbol="?nested@@"):
     lines = path.read_text(errors="replace").splitlines()
-    i, j = [n for n, text in enumerate(lines) if text.startswith("?nested@@")]
+    i, j = [n for n, text in enumerate(lines) if text.startswith(symbol)]
     # Ignore auto-numbered MSVC labels and comments. Retain opcodes,
     # register allocation, numeric operands and the named call targets.
     return [re.sub(r"\$([A-Za-z_]+)\d+\b", r"$\1", line.split(";")[0].strip())
             for line in lines[i:j] if line.startswith("\t") and line.split(";")[0].strip()]
 
 
-def pairs(suite):
+def first_block(out, layout):
+    # Keep the instructions of the allocation helper for inspection even
+    # when the compiler leaves the calling loop unchanged.
+    with (out / "first_block.csv").open("x", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["tag", "entry", "instruction"])
+        for tag in ("g18", "g19"):
+            lines = listing(layout / tag / "ref.asm", "?first_block_slow@")
+            writer.writerows((tag, i, line) for i, line in enumerate(lines))
+
+
+def pairs(suite, tags=TAGS):
     if suite == "independent":
         for kind in ("ordinary", "integers"):
             for mode in MODES:
                 for pad in PADS:
-                    yield [f"default_{kind}_{tag}_{mode}_{pad}.exe" for tag in ("g17", "g18")]
+                    yield [f"default_{kind}_{tag}_{mode}_{pad}.exe" for tag in tags[1:]]
         return
     for a, b in (("prior", "default"), ("bound960", "small"), ("bound4032", "page")):
         for mode in MODES:
@@ -39,12 +50,14 @@ def pairs(suite):
                     yield [f"{kind}_{tag}_{mode}_{pad}.exe" for tag in (a, b)]
 
 
-def collect(out, layout, ordinary, population):
+def collect(out, layout, ordinary, population, tags=TAGS):
     out.mkdir()
+    if tags == CURRENT:
+        first_block(out, layout)
     with (out / "shape.csv").open("x", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow("tag lines calls jumps normalized reference ordinary image".split())
-        for tag in TAGS:
+        for tag in tags:
             instructions = listing(layout / tag / "ref.asm")
             exe = ordinary / f"default_common_{tag}_off_0.exe"
             w.writerow([tag, len(instructions), sum(s.startswith("call") for s in instructions),
@@ -55,30 +68,37 @@ def collect(out, layout, ordinary, population):
         with (out / (suite + ".csv")).open("x", newline="") as f:
             w = csv.writer(f, lineterminator="\n")
             w.writerow("old current old_text current_text old_image current_image".split())
-            for a, b in pairs(suite):
+            for a, b in pairs(suite, tags):
                 w.writerow([a, b, code(build / a), code(build / b), digest(build / a), digest(build / b)])
 
 
-def check(out, ordinary, population):
+def check(out, ordinary, population, tags=TAGS):
     with (out / "shape.csv").open() as f:
         shapes = list(csv.DictReader(f))
-    for tag, r in zip(TAGS, shapes, strict=True):
+    for tag, r in zip(tags, shapes, strict=True):
         assert tag == r["tag"] and r["reference"] == r["ordinary"]
         assert r["image"] == ordinary["images"][f"default_common_{tag}_off_0.exe"][0]
-    assert shapes[0]["normalized"] == shapes[1]["normalized"]
+    if tags == TAGS:
+        assert shapes[0]["normalized"] == shapes[1]["normalized"]
     for suite, manifest in (("population", population), ("independent", ordinary)):
         with (out / (suite + ".csv")).open() as f:
-            for (a, b), r in zip(pairs(suite), csv.DictReader(f), strict=True):
-                assert (a, b) == (r["old"], r["current"]) and r["old_text"] == r["current_text"]
+            for (a, b), r in zip(pairs(suite, tags), csv.DictReader(f), strict=True):
+                assert (a, b) == (r["old"], r["current"])
+                if tags == TAGS:
+                    assert r["old_text"] == r["current_text"]
                 assert [r["old_image"], r["current_image"]] == [manifest["images"][x][0] for x in (a, b)]
 
 
 if __name__ == "__main__":
+    tags = TAGS
+    if sys.argv[1:2] == ["--g19"]:
+        tags = CURRENT
+        del sys.argv[1]
     if not __debug__ or len(sys.argv) != 5:
-        sys.exit("usage: nested_shape.py OUT LAYOUT_BUILD COMMON_BUILD POPULATION_BUILD")
+        sys.exit("usage: nested_shape.py [--g19] OUT LAYOUT_BUILD COMMON_BUILD POPULATION_BUILD")
     import json
 
     out, layout, ordinary, population = map(Path, sys.argv[1:])
-    collect(out, layout, ordinary, population)
+    collect(out, layout, ordinary, population, tags)
     check(out, json.loads((ordinary / "manifest.json").read_text()),
-          json.loads((population / "manifest.json").read_text()))
+          json.loads((population / "manifest.json").read_text()), tags)

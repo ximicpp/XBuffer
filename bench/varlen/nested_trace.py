@@ -8,12 +8,14 @@ from nested_layout import FLAGS
 from review_stable import HERE, MODES, digest
 
 TAGS = ("g16", "g17", "g18")
+CURRENT = ("g17", "g18", "g19")
 CASES = (("append1", 1, 256), ("append4", 4, 256), ("append16", 16, 256), ("default16", 16, 0),
          ("room16", 16, 32768), ("default200", 200, 0), ("default8192", 8192, 0))
 COUNTERS = "hot spare find grow soft chars".split()
+ALLOC = "first slow undersized lookups futile".split()
 
 
-def instrument(path, root):
+def instrument(path, root, allocation=False):
     path.mkdir()
     for header in root.glob("xbuffer*.hpp"):
         text = header.read_text(encoding="utf8")
@@ -25,6 +27,21 @@ def instrument(path, root):
                 ("bool soft_preflight_slow(const Head* head, std::size_t bytes) noexcept {",
                  "if constexpr (std::is_same_v<Head, XString>) ++::calls.chars; else ++::calls.soft;")],
         }
+        if allocation:
+            if header.name == "xbuffer_arena.hpp":
+                lookup = "std::uint32_t* const e = inband_find(reinterpret_cast<std::uint32_t*>(base + dir), bytes);"
+                start = text.index("void* inband_allocate_small(")
+                stop = text.index("static void inband_take_head(", start)
+                assert text[start:stop].count(lookup) == 1
+                text = text[:start] + text[start:stop].replace(
+                    lookup, "++::calls.lookups; if (free_block_bytes() < bytes) ++::calls.futile;\n" + lookup
+                ) + text[stop:]
+            edits["xbuffer_proxy.hpp"].extend([
+                ("void* first_block(const Anchor& a, std::uint32_t bytes) noexcept {", "++::calls.first;"),
+                ("void* first_block_slow(XBufferCore& owner, std::uint32_t bytes) noexcept {",
+                 "++::calls.slow;\n            if (owner.free_block_bytes() < bytes && owner.has_room(bytes))"
+                 " ++::calls.undersized;")
+            ])
         for pattern, extra in edits.get(header.name, []):
             assert text.count(pattern) == 1
             text = text.replace(pattern, pattern + "\n            " + extra)
@@ -59,17 +76,24 @@ int main(int argc, char** argv) {
     CHECK(nested(1, count, initial) == gold);
 }
 """
+    if allocation:
+        src = src.replace("soft, chars;", "soft, chars, first, slow, undersized, lookups, futile;")
+        src = src.replace(r'%u\n", used', r'%u,%u,%u,%u,%u,%u\n", used')
+        src = src.replace("calls.soft, calls.chars);",
+                          "calls.soft, calls.chars, calls.first, calls.slow, calls.undersized,"
+                          " calls.lookups, calls.futile);")
     (path / "trace.cpp").write_bytes(src.encode())
 
 
-def measure(out, roots):
+def measure(out, roots, allocation=False):
     out.mkdir()
     with (out / "trace.csv").open("x", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
-        w.writerow(["tag", "mode", "case", "used", "logical", "open", "free", *COUNTERS, "image"])
-        for tag, root in zip(TAGS, roots, strict=True):
+        counters = COUNTERS + (ALLOC if allocation else [])
+        w.writerow(["tag", "mode", "case", "used", "logical", "open", "free", *counters, "image"])
+        for tag, root in zip(CURRENT if allocation else TAGS, roots, strict=True):
             path = out / tag
-            instrument(path, root)
+            instrument(path, root, allocation)
             for mode in MODES:
                 flags = ["/EHsc"] if mode == "on" else FLAGS
                 name = mode + ".exe"
@@ -80,17 +104,18 @@ def measure(out, roots):
                     result = subprocess.check_output([path / name, str(count), str(initial)], cwd=path, text=True)
                     fields = list(map(int, result.strip().split(",")))
                     image = path / "image.bin"
-                    assert len(fields) == 10 and image.stat().st_size == fields[0]
+                    assert len(fields) == 4 + len(counters) and image.stat().st_size == fields[0]
                     w.writerow([tag, mode, case, *fields, digest(image)])
                     image.rename(path / (mode + "_" + case + ".bin"))
-    check(out)
+    check(out, allocation)
 
 
-def check(out):
+def check(out, allocation=False):
     images, before = {}, {}
+    slow = {}
     with (out / "trace.csv").open() as f:
         rows = csv.DictReader(f)
-        for tag in TAGS:
+        for tag in (CURRENT if allocation else TAGS):
             for mode in MODES:
                 for case, count, initial in CASES:
                     r = next(rows)
@@ -99,20 +124,30 @@ def check(out):
                     assert images.setdefault(case, state) == state, (tag, mode, case, state)
                     counters = [int(r[k]) for k in COUNTERS]
                     assert counters[:2] == [1, 0]
-                    if tag != "g18":
-                        assert before.setdefault((mode, case), counters) == counters
+                    key = (mode, case, tag in ("g18", "g19"))
+                    assert before.setdefault(key, counters) == counters
+                    if allocation:
+                        first, calls, avoidable, lookups, futile = (int(r[k]) for k in ALLOC)
+                        assert first == count + 1 and 0 <= avoidable <= calls <= first
+                        assert 0 <= futile <= lookups
+                        necessary = calls - avoidable, lookups - futile
+                        assert slow.setdefault((mode, case), necessary) == necessary
                     if count == 16:
-                        assert counters[2:5] == ([1, 0, 0] if tag == "g18" else [3, 2, 2 if mode == "off" else 0])
+                        assert counters[2:5] == ([1, 0, 0] if tag in ("g18", "g19")
+                                                 else [3, 2, 2 if mode == "off" else 0])
                         assert counters[5] == int(mode == "off" and initial == 256)
         assert next(rows, None) is None
     print("Verified nested images, lookups, fallback calls and allocation checks")
 
 
 if __name__ == "__main__":
+    allocation = sys.argv[1:2] == ["--g19"]
+    if allocation:
+        del sys.argv[1]
     if not __debug__ or len(sys.argv) not in (2, 5):
-        sys.exit("usage: nested_trace.py DATA [G16 G17 G18]")
+        sys.exit("usage: nested_trace.py [--g19] DATA [BASE PREVIOUS CANDIDATE]")
     out = Path(sys.argv[1]).resolve()
     if len(sys.argv) == 2:
-        check(out)
+        check(out, allocation)
     else:
-        measure(out, map(Path, sys.argv[2:]))
+        measure(out, map(Path, sys.argv[2:]), allocation)

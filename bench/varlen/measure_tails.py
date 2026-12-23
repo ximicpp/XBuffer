@@ -69,6 +69,8 @@ if __name__ == "__main__":
                         help="Use G16 and G17 images in this order")
     labels.add_argument("--g18", dest="tags", action="store_const", const=("g17", "g18"),
                         help="Use G17 and G18 images in this order")
+    labels.add_argument("--g19", dest="tags", action="store_const", const=("g18", "g19"),
+                        help="Use G18 and G19 images in this order")
     parser.set_defaults(tags=("g15", "g16"))
     args = parser.parse_args()
     if not __debug__:

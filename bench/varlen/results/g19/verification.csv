@@ -1,0 +1,27 @@
+case,mode,observed,outcome
+ctest,release,"100% tests passed, 0 tests failed out of 346",pass
+asan_proxy,off,test_asan_off 0,pass
+clang-cl,off,clang_off 0,pass
+amalgamation,off,single_off 0,pass
+asan_differential,off,mixed_asan_off 0 100000 steps,pass
+asan_stress,off,stress_asan_off 0 steps 80000,pass
+mixed_replacements,off,50000 mixed replacements passed,pass
+owner_stress,off,batches left 0,pass
+threaded,off,checked 658920 hits,pass
+thread_teardown,off,remaining 0,pass
+unmodified_g18,off,test_proxy_limit: OK,pass
+asan_proxy,on,test_asan_on 0,pass
+clang-cl,on,clang_on 0,pass
+amalgamation,on,single_on 0,pass
+asan_differential,on,mixed_asan_on 0 100000 steps,pass
+asan_stress,on,stress_asan_on 0 steps 80000,pass
+mixed_replacements,on,50000 mixed replacements passed,pass
+owner_stress,on,batches left 0,pass
+threaded,on,checked 658920 hits,pass
+thread_teardown,on,remaining 0,pass
+unmodified_g18,on,test_proxy_limit: OK,pass
+proxy,test_noslot_off,test_noslot_off 0,pass
+proxy,test_scrub_off,test_scrub_off 0,pass
+access,both,all passed,pass
+growth,both,10 matching traces,pass
+proxy_no_cache,off,test_proxy_limit: OK,pass
