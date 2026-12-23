@@ -378,27 +378,27 @@ namespace Game {
     }
     // What the native core needs to know of these types.
     static partial class __Types {
-        internal static readonly XTypeRef __Pos = XT.Plain<Pos>(8);
-        internal static readonly XTypeRef __int_x3 = XT.Plain<int_x3>(12);
-        internal static readonly XTypeRef __Pos_x2 = XT.Plain<Pos_x2>(16);
-        internal static readonly XTypeRef __short_x3 = XT.Plain<short_x3>(6);
-        internal static readonly XTypeRef __short_x3_x2 = XT.Plain<short_x3_x2>(12);
-        internal static readonly XTypeRef __Mark = XT.Plain<Mark>(8);
-        internal static readonly XTypeRef __Damage = XT.Plain<Damage>(8);
-        internal static readonly XTypeRef __Heal = XT.Plain<Heal>(4);
-        internal static readonly XTypeRef __Event = XT.Plain<Event>(16);
-        internal static readonly XTypeRef __XBool_x2 = XT.Plain<XBool_x2>(2, (0, XT.Array(XT.Bool, 2)));
-        internal static readonly XTypeRef __Item = XT.Plain<Item>(104, (6, XT.Bool), (88, __XBool_x2));
-        internal static readonly XTypeRef __Hero = XT.Record(48, (4, XT.Bool), (8, XT.String),
+        internal static readonly XTypeRef __Pos = XT.Plain<Pos>(8, 4);
+        internal static readonly XTypeRef __int_x3 = XT.Plain<int_x3>(12, 4);
+        internal static readonly XTypeRef __Pos_x2 = XT.Plain<Pos_x2>(16, 4);
+        internal static readonly XTypeRef __short_x3 = XT.Plain<short_x3>(6, 2);
+        internal static readonly XTypeRef __short_x3_x2 = XT.Plain<short_x3_x2>(12, 2);
+        internal static readonly XTypeRef __Mark = XT.Plain<Mark>(8, 8);
+        internal static readonly XTypeRef __Damage = XT.Plain<Damage>(8, 4);
+        internal static readonly XTypeRef __Heal = XT.Plain<Heal>(4, 4);
+        internal static readonly XTypeRef __Event = XT.Plain<Event>(16, 8);
+        internal static readonly XTypeRef __XBool_x2 = XT.Plain<XBool_x2>(2, 1, (0, XT.Array(XT.Bool, 2)));
+        internal static readonly XTypeRef __Item = XT.Plain<Item>(104, 8, (6, XT.Bool), (88, __XBool_x2));
+        internal static readonly XTypeRef __Hero = XT.Record(48, 8, (4, XT.Bool), (8, XT.String),
             (20, XT.Vector(__Item)));
-        internal static readonly XTypeRef __Kitchen_shape = XT.Plain<Kitchen_shape>(32);
-        internal static readonly XTypeRef __Kitchen = XT.Record(752, (48, XT.Bool), (64, __Pos), (72, __Item),
+        internal static readonly XTypeRef __Kitchen_shape = XT.Plain<Kitchen_shape>(32, 8);
+        internal static readonly XTypeRef __Kitchen = XT.Record(752, 8, (48, XT.Bool), (64, __Pos), (72, __Item),
             (176, __Mark), (184, __Hero), (232, XT.String), (260, __Pos_x2), (276, XT.Array(XT.String, 2)),
-            (300, XT.Array(XT.Bool, 3)), (304, XT.Plain<XOptional<int>>(8)), (312, XT.Plain<XOptional<Pos>>(12)),
-            (324, XT.Record(16, (4, XT.String))), (344, XT.Record(56, (8, __Hero))), (400, __Event),
+            (300, XT.Array(XT.Bool, 3)), (304, XT.Plain<XOptional<int>>(8, 4)), (312, XT.Plain<XOptional<Pos>>(12, 4)),
+            (324, XT.Record(16, 4, (4, XT.String))), (344, XT.Record(56, 8, (8, __Hero))), (400, __Event),
             (416, __Kitchen_shape), (448, XT.Vector(XT.I32)), (460, XT.Vector(XT.F64)), (472, XT.Vector(XT.Char)),
             (484, XT.Vector(XT.Bool)), (496, XT.Vector(XT.U8)), (508, XT.Vector(__Item)),
-            (520, XT.Vector(XT.Plain<XOptional<int>>(8))), (532, XT.Vector(__Event)), (544, XT.Vector(__int_x3)),
+            (520, XT.Vector(XT.Plain<XOptional<int>>(8, 4))), (532, XT.Vector(__Event)), (544, XT.Vector(__int_x3)),
             (556, XT.Vector(XT.String)), (568, XT.Vector(XT.Vector(XT.I32))), (580, XT.Vector(__Hero)),
             (592, XT.Set(XT.U32)), (604, XT.Set(XT.U8)), (616, XT.Set(XT.String)),
             (628, XT.Map<XMap<uint, int>>(XT.U32, XT.I32, 8, 4)),
@@ -410,12 +410,12 @@ namespace Game {
             (700, XT.Map<XStringMap<long>>(XT.String, XT.I64, 24, 16)),
             (712, XT.Map<XStringMapOf<Hero>>(XT.String, __Hero, 64, 16)),
             (724, XT.Map<XStringMapOf<XString>>(XT.String, XT.String, 24, 12)));
-        internal static readonly XTypeRef __Profile = XT.Record(40, (8, XT.String), (24, XT.Bool));
-        internal static readonly XTypeRef __Tick = XT.Record(16, (8, XT.Bool));
-        internal static readonly XTypeRef __Unit = XT.Record(40, (20, XT.String));
-        internal static readonly XTypeRef __WorldView = XT.Record(40, (8, XT.Vector(__Unit)));
-        internal static readonly XTypeRef __MoveOrder = XT.Record(48, (20, XT.Vector(XT.I32)));
-        internal static readonly XTypeRef __PlayerState = XT.Record(80, (24, XT.String), (36, XT.Vector(XT.U32)),
+        internal static readonly XTypeRef __Profile = XT.Record(40, 8, (8, XT.String), (24, XT.Bool));
+        internal static readonly XTypeRef __Tick = XT.Record(16, 8, (8, XT.Bool));
+        internal static readonly XTypeRef __Unit = XT.Record(40, 4, (20, XT.String));
+        internal static readonly XTypeRef __WorldView = XT.Record(40, 8, (8, XT.Vector(__Unit)));
+        internal static readonly XTypeRef __MoveOrder = XT.Record(48, 8, (20, XT.Vector(XT.I32)));
+        internal static readonly XTypeRef __PlayerState = XT.Record(80, 8, (24, XT.String), (36, XT.Vector(XT.U32)),
             (48, XT.Map<XMap<uint, int>>(XT.U32, XT.I32, 8, 4)));
     }
 }

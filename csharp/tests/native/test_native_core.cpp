@@ -1,0 +1,216 @@
+// The C interface of the C# version (csharp/native) against XBuffer<T>:
+//   - random edits through both, at small maxima too: the same image after
+//     each, and every view finds its element or that it is gone;
+//   - the same wires, and deltas that differ in their stream id only;
+//   - each side receives the other's messages, by load, by prepare and commit
+//     and by apply, admitted and fully checked;
+//   - damaged messages: the same verdict, and the same content where one is
+//     accepted.
+#define XBUFFER_SCRUB_PADDING 1   // the C++ side; C# never leaves anything in padding
+#include "../messages.hpp"
+#include "receive.hpp"
+
+#include <iterator>
+#include <thread>
+
+using namespace edits;
+
+namespace tests {
+    // Elements with containers inside elements with containers.
+    struct Leaf {
+        std::uint32_t id{};
+        std::uint16_t kind{};
+        XString text;
+    };
+    struct Node {
+        std::uint32_t id{};
+        XVector<Leaf> leaves;
+        XString name;
+        XMap<XString, Leaf> named;
+        XOptional<Leaf> best;
+        XVector<std::uint8_t> raw;
+    };
+    struct Tree {
+        std::uint64_t tick{};
+        XVector<Node> nodes;
+        XMap<std::uint32_t, Node> by_id;
+        XVector<XVector<XString>> tables;
+        XSet<XString> words;
+        XString title;
+    };
+}
+XBUFFER_RECORD(tests::Leaf, id, kind, text)
+XBUFFER_RECORD(tests::Node, id, leaves, name, named, best, raw)
+XBUFFER_RECORD(tests::Tree, tick, nodes, by_id, tables, words, title)
+XBUFFER_REGISTER_SCHEMA_NAME(tests::Tree, "tests.Tree")
+
+// Edits, wires and deltas; `maximum`: of the sender.
+template <class T>
+static void run(std::uint32_t seed, std::uint32_t maximum, int steps) {
+    Rng rng(seed);
+    Both<T> from(maximum), to(large);
+    XDeltaBaseline cpp_base;
+    XDeltaCursor cpp_cursor;
+    XBase* base = xc_base_new();
+    std::string cpp_wire, cpp_delta;
+    int deltas = 0;
+    for (int i = 0; i < steps; ++i) {
+        ++step;
+        change(from, from.cpp.root(), rng);
+        CHECK(from.same());
+        CHECK(xc_verify(from.c) == 0);
+        if (rng() % 16 == 0) check_views(from, rng);
+        if (rng() % 128 == 0) {
+            CHECK(code(from.cpp.relayout()) == xc_relayout(from.c));
+            CHECK(from.same());
+            check_views(from, rng);
+        }
+        if (rng() % 1024 == 0) {
+            (void)from.cpp.reset();
+            CHECK(xc_reset(from.c) == 0 && from.same());
+            for (const auto& view : from.views) CHECK(xc_follow(from.c, view.offset, view.version) == XC_FAILED);
+            from.views.clear();
+        }
+        if (rng() % 8 == 0) {
+            const auto borrowed = from.cpp.try_borrow_wire(cpp_wire);
+            std::uint32_t bytes = 0;
+            const void* const wire = xc_wire(from.c, &bytes);
+            CHECK(bool(borrowed) == (wire != nullptr) && (borrowed || code(borrowed) == from.c->error));
+            CHECK(from.same());
+            if (borrowed) {
+                const std::string sent(static_cast<const char*>(wire), bytes);
+                CHECK(std::string_view(*borrowed) == sent);
+                CHECK(receive(to, sent, rng() % 2, rng() % 2) == 0);
+                cpp_base = XDeltaBaseline();
+                xc_base_free(base);
+                base = xc_base_new();
+                CHECK(xc_shrink(to.c) == 0);
+                to.cpp.shrink_to_fit();
+            }
+        }
+        if (rng() % 2 == 0) {
+            const bool digest = rng() % 2 != 0;
+            const auto saved = from.cpp.try_save_delta_into(cpp_delta, cpp_base, {digest});
+            std::uint32_t bytes = 0;
+            const void* const theirs = xc_save_delta(from.c, base, digest, &bytes);
+            CHECK(bool(saved) == (theirs != nullptr) && (saved || code(saved) == from.c->error));
+            CHECK(from.same());
+            if (!saved || saved->empty) {
+                CHECK(bytes == 0);
+                continue;
+            }
+            // Each baseline names its own stream (bytes 4 to 12).
+            const std::string delta(static_cast<const char*>(theirs), bytes);
+            std::string mine = cpp_delta;
+            CHECK(mine.size() == bytes);
+            std::memcpy(mine.data() + 4, delta.data() + 4, 8);
+            CHECK(mine == delta);
+            const std::uint32_t version = to.c->version;
+            CHECK(apply(to, delta, cpp_delta, cpp_cursor, rng() % 2 != 0) == 0);
+            CHECK(xc_follow(to.c, XWIRE_PAYLOAD_BEGIN, version) == (saved->key ? XC_FAILED : XWIRE_PAYLOAD_BEGIN));
+            CHECK(xc_follow(to.c, to.c->rootEnd, version) == (saved->key ? XC_FAILED : XC_REMOVED));
+            ++deltas;
+        }
+    }
+    CHECK(deltas > steps / 8);
+    xc_base_free(base);
+}
+
+// Damaged wires and deltas, fully checked.
+template <class T>
+static int run_damaged(std::uint32_t seed, int rounds) {
+    Rng rng(seed);
+    Both<T> from(large), to(large);
+    for (int i = 0; i < 400; ++i) change(from, from.cpp.root(), rng);
+    std::string wire, key, delta;
+    XDeltaBaseline base;
+    CHECK(from.cpp.try_save_delta_into(key, base));
+    for (int i = 0; i < 6; ++i) change(from, from.cpp.root(), rng);
+    CHECK(from.cpp.try_save_delta_into(delta, base));
+    from.cpp.save_verified_into(wire, {XWireEmission::dense});
+    const auto damage = [&](std::string bytes) {
+        for (std::uint32_t n = 1 + rng() % 3; n != 0; --n) {
+            char& byte = bytes[rng() % bytes.size()];
+            byte = rng() % 4 == 0 ? char(byte ^ (1 << rng() % 8)) : char(rng());
+        }
+        if (rng() % 16 == 0) bytes.resize(rng() % bytes.size());
+        return bytes;
+    };
+    int refused = 0;
+    for (int i = 0; i < rounds; ++i) {
+        ++step;
+        refused += receive(to, damage(wire), true, i % 2 != 0) != 0;
+        if (i % 4 != 0) continue;
+        CHECK(receive(to, wire, true, false) == 0);
+        XDeltaCursor cursor;
+        const std::string bad_key = damage(key), bad_delta = damage(delta);
+        (void)apply(to, bad_key, bad_key, cursor, true);
+        CHECK(apply(to, key, key, cursor, true) == 0);
+        (void)apply(to, bad_delta, bad_delta, cursor, true);
+    }
+    CHECK(refused > rounds / 4 && refused < rounds);
+    return refused;
+}
+
+// Misuse, and what a freed buffer leaves behind.
+static void run_lifetime() {
+    CHECK(xc_abi() >> 32 == XC_INTERFACE);
+    const XType& type = tables::table_of<tests::Tree>();
+    const auto make = [&](std::uint32_t maximum) {
+        return xc_new(&type, detail::wire_schema_hash<tests::Tree>(), detail::wire_root_type_id<tests::Tree>(), maximum);
+    };
+    XCtl* const c = make(1u << 16);
+    CHECK(c && c->rootEnd == 0 && xc_verify(c) == std::uint32_t(XErrc::no_root));
+    std::uint32_t bytes = 1;
+    CHECK(xc_wire(c, &bytes) == nullptr && c->error != 0 && bytes == 0);
+    CHECK(xc_reset(c) == 0);
+    const std::uint32_t version = c->version, title = XWIRE_PAYLOAD_BEGIN + std::uint32_t(schema::member_t<tests::Tree, 5>::offset);
+    CHECK(xc_follow(c, title, version) == title);
+    const std::string much(1u << 17, 'x');
+    CHECK(xc_set_text(c, title, much.data(), std::uint32_t(much.size())) == XC_FAILED);
+    CHECK(c->error == std::uint32_t(XErrc::capacity_exceeded));
+    CHECK(xc_set_text(c, title, much.data(), 100) == 0);
+    // A write through an old pointer, into a block that is free by now.
+    std::int32_t delta;
+    std::memcpy(&delta, c->image + title, sizeof delta);
+    const std::uint32_t nodes = XWIRE_PAYLOAD_BEGIN + std::uint32_t(schema::member_t<tests::Tree, 1>::offset);
+    CHECK(xc_open(c, &tables::table_of<decltype(tests::Tree::nodes)>(), nodes, 0) != XC_FAILED);    // behind the title
+    CHECK(xc_set_text(c, title, much.data(), 5000) == 0 && xc_verify(c) == 0);
+    std::memset(c->image + title + delta, 0xFF, 8);
+    CHECK(xc_verify(c) == std::uint32_t(XErrc::invalid_payload));
+    CHECK(xc_load(c, much.data(), 10, 0) != 0 && c->rootEnd == 0 && xc_follow(c, title, version) == XC_FAILED);
+    xc_free(c);
+    CHECK(c->core == nullptr && c->version != version && xc_follow(c, title, version) == XC_FAILED);
+    // The next buffer takes the block: the old view stays dead.
+    XCtl* const next = make(1u << 16);
+    CHECK(next == c && xc_reset(next) == 0 && xc_follow(next, title, version) == XC_FAILED);
+    xc_free(next);
+    // Buffers of several threads, each its own.
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t)
+        threads.emplace_back([&] {
+            for (int i = 0; i < 200; ++i) {
+                XCtl* const mine = make(1u << 16);
+                if (!mine || xc_reset(mine) != 0 || xc_set_text(mine, title, much.data(), 50) != 0) std::abort();
+                xc_free(mine);
+            }
+        });
+    for (auto& t : threads) t.join();
+}
+
+// Steps for each type, 4000 unless given; a longer run by hand takes more.
+int main(int argc, char** argv) {
+    const int steps = argc > 1 ? std::atoi(argv[1]) : 4000;
+    const std::uint32_t first = argc > 2 ? std::uint32_t(std::atoi(argv[2])) : 1;
+    run_lifetime();
+    for (std::uint32_t seed = first; seed < first + 4; ++seed) {
+        run<tests::Tree>(seed, seed % 4 == 1 ? large : 2000u + 500u * (seed % 5), steps / 4);
+        run<kitchen::Kitchen>(seed, seed % 4 == 1 ? large : 4000u + 1000u * (seed % 5), steps / 4);
+    }
+    const int edits = step;
+    CHECK(refusals > edits / 100);   // the small maxima were reached
+    const int refused = run_damaged<tests::Tree>(first, steps) + run_damaged<kitchen::Kitchen>(first, steps);
+    std::printf("native core: %d edits (%d without room), %d damaged messages (%d refused) ok\n", edits,
+                refusals, step - edits, refused);
+    return 0;
+}

@@ -73,21 +73,21 @@ namespace XBufferNet {
 
         // The offset of the element with this key; made, with the rest of it
         // zero, when there is none.
-        internal static uint Make<K>(XCtl* c, XType* element, uint head, int stride, K key, out bool made) where K : unmanaged {
+        internal static uint Make<K>(XCtl* c, XType* type, uint head, int stride, K key, out bool made) where K : unmanaged {
             var h = (XHead*)(c->image + head);
             uint i = Find(h, stride, key, out bool found);
             made = !found;
             if (found) return head + (uint)(h->delta + (int)i * stride);
             if (i == NaN) XThrow.NaN();
-            uint at = XCtl.Open(c, element, head, i);
+            uint at = XCtl.Open(c, type, head, i);
             *(K*)(c->image + at) = key;
             return at;
         }
-        internal static uint Make(XCtl* c, XType* element, uint head, int stride, ReadOnlySpan<byte> key, out bool made) {
+        internal static uint Make(XCtl* c, XType* type, uint head, int stride, ReadOnlySpan<byte> key, out bool made) {
             var h = (XHead*)(c->image + head);
             uint i = Find(h, stride, key, out bool found);
             made = !found;
-            return found ? head + (uint)(h->delta + (int)i * stride) : XCtl.OpenText(c, element, head, i, key);
+            return found ? head + (uint)(h->delta + (int)i * stride) : XCtl.OpenText(c, type, head, i, key);
         }
 
         // Not on the first element of a zeroed head, whose data has no place.
