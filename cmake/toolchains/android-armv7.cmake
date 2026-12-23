@@ -38,6 +38,8 @@ list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES ANDROID_NDK ANDROID_PLATFORM XB
 if(XBUFFER_ANDROID_QEMU)
     # Set before the NDK file: it creates this cache entry empty, then prepends its own flags.
     set(CMAKE_EXE_LINKER_FLAGS "-static" CACHE STRING "Flags used by the linker.")
+    # A static program cannot use the shared native library of the C# version.
+    set(XBUFFER_CORE_LIBRARY STATIC CACHE STRING "SHARED or STATIC")
 endif()
 include("${ANDROID_NDK}/build/cmake/android.toolchain.cmake")
 # Programs (ninja, qemu) run on the host: without this, the Ninja generator

@@ -13,6 +13,8 @@ set(CMAKE_CXX_COMPILER "${XBUFFER_ARMHF_CXX}")
 # -Werror target (-Wpsabi): nothing this build passes between objects of two compilers.
 set(CMAKE_CXX_FLAGS_INIT "-Wno-psabi")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-static")
+# A static program cannot use the shared native library of the C# version.
+set(XBUFFER_CORE_LIBRARY STATIC CACHE STRING "SHARED or STATIC")
 find_program(XBUFFER_QEMU_ARM NAMES qemu-arm-static qemu-arm)
 if(XBUFFER_QEMU_ARM)
     set(CMAKE_CROSSCOMPILING_EMULATOR "${XBUFFER_QEMU_ARM}")
