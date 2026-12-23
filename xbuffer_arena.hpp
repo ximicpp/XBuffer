@@ -2496,11 +2496,11 @@ namespace xbuffer {
             sm->used_end = static_cast<std::uint32_t>(start + bytes);
             return payload_byte_address(static_cast<size_type>(start));
         }
-        // publish_first_block's bump from the payload base the caller's owner
-        // lookup returned, so the owner's buffer pointer is not read again.
+        // First allocation with a known payload base. No individual free
+        // block can exceed the total. Equality still needs an exact lookup.
         XBUFFER_DETAIL_INLINE void* try_bump_first_at(char* data, std::uint32_t bytes) noexcept {
             auto* const sm = std::launder(reinterpret_cast<arena_header*>(data));
-            if (inband_word(data + inband_bytes_at) != 0) return nullptr;
+            if (inband_word(data + inband_bytes_at) >= bytes) return nullptr;
             const std::uint64_t start = sm->used_end;
             if (start + bytes > buffer_.size()) [[unlikely]] return nullptr;
             sm->used_end = static_cast<std::uint32_t>(start + bytes);

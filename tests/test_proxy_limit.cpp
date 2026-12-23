@@ -51,6 +51,7 @@ struct Player {
 } // namespace pl
 namespace pl {
 struct Strings { xo::XVector<xo::XString> text; };
+struct Groups { xo::XVector<Strings> rows; };
 struct Four {
     std::uint32_t id{};
     xo::XVector<std::uint32_t> values;
@@ -70,6 +71,8 @@ XBUFFER_RECORD(pl::Player, gold, name, items, bag)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Player, "test.proxy_limit.Player")
 XBUFFER_RECORD(pl::Strings, text)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Strings, "test.proxy_limit.Strings")
+XBUFFER_RECORD(pl::Groups, rows)
+XBUFFER_REGISTER_SCHEMA_NAME(pl::Groups, "test.proxy_limit.Groups")
 XBUFFER_RECORD(pl::Four, id, values, a, b, c, d)
 XBUFFER_REGISTER_SCHEMA_NAME(pl::Four, "test.proxy_limit.Four")
 XBUFFER_RECORD(pl::Cached, v, m)
@@ -684,6 +687,70 @@ void ordinary_first_block_preflight() {
         return std::string(b.raw().data(), b.raw().arena()->used_end);
     };
     need(run(false) == run(true), "preflight: same layout with and without hooks");
+}
+
+// A 64-character value needs 72 bytes including the NUL and rounding.
+// The first retired block also provides the 72-byte free directory.
+void first_block_free_space() {
+    using B = xo::XBuffer<pl::Strings>;
+    const std::string note(64, 'g');
+    for (const unsigned hole : {64u, 72u, 80u}) {
+        auto run = [&](unsigned mode) {
+            auto b = B::create(4032, xo::stable(4032));
+            auto rows = b.root().text();
+            need(rows.reserve(3), "free space: reserve heads");
+            auto old = rows.emplace_back();
+            auto guard = rows.emplace_back();
+            auto next = rows.emplace_back();
+            need(old.assign(std::string(72 + hole - 1, 'a')) && guard.assign(note), "free space: seed");
+            const auto& text = b.plain_root().text;
+            const auto offset = [&](unsigned i) { return text[i].data() - b.raw().data(); };
+            const auto first = offset(0);
+            need(old.assign(std::string(511, 'b')) && b.raw().free_block_bytes() == hole, "free space: hole");
+            const auto used = b.raw().arena()->used_end;
+            // The source is another live block in the same payload.
+            const auto write = [&](auto) { return next.assign(text[1].view()); };
+            if (mode == 0) need(write(b.root()), "free space: proxy");
+            if (mode == 1) need(bool(b.transact(write)), "free space: transaction");
+            if (mode == 2) {
+                need(bool(b.edit([](pl::Strings& r) { r.text[2].assign(r.text[1].view()); })), "free space: edit");
+            }
+            const bool reuse = hole >= 72;
+            need(b.ok() && next.copy() == note && guard.copy() == note && offset(2) == (reuse ? first : used) &&
+                     b.raw().arena()->used_end == used + (reuse ? 0 : 72) &&
+                     b.raw().free_block_bytes() == hole - (reuse ? 72 : 0),
+                 "free space: bump, exact fit or split");
+            need(bool(b.try_save_verified()), "free space: verify");
+            return std::string(b.raw().data(), b.raw().arena()->used_end);
+        };
+        const auto ordinary = run(0);
+        need(ordinary == run(1) && ordinary == run(2), "free space: identical images");
+    }
+}
+
+void nested_index_writes() {
+    auto b = xo::XBuffer<pl::Groups>::create();
+    auto rows = b.root().rows();
+    auto values = rows.emplace_back().text();
+    auto name = values.emplace_back();
+    const std::string body(64, 'm');
+    need(name.assign(body), "indices: initial write");
+    for (int i = 0; i < 8; ++i) need(rows.emplace_back().valid(), "indices: outer growth");
+    need(name.copy() == body && name.assign("short"), "indices: re-resolve after outer growth");
+    const auto status = b.transact([&](auto) {
+        need(name.assign(body), "indices: hooked write");
+        return false;
+    });
+    need(!status && name.copy() == "short", "indices: rollback");
+    values.clear();
+    need(!name.assign(body) && b.error() == xo::XErrc::out_of_range, "indices: inner missing");
+    b.clear_error();
+    rows.clear();
+    need(!name.assign(body) && b.error() == xo::XErrc::out_of_range, "indices: outer missing");
+    b.clear_error();
+    need(rows.emplace_back().text().emplace_back().valid() && name.assign(body), "indices: position reused");
+    b.reset();
+    need(!name.assign(body) && b.error() == xo::XErrc::stale && b.plain_root().rows.empty(), "indices: reset");
 }
 
 void nested_emplace() {
@@ -2375,6 +2442,8 @@ int main() {
     stable_lifetimes(false);
     stable_lifetimes(true);
     nested_emplace();
+    first_block_free_space();
+    nested_index_writes();
     typed_maximum();
     default_owners();
     stable_after_peak();

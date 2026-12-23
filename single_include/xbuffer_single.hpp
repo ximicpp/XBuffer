@@ -7308,11 +7308,11 @@ namespace xbuffer {
             sm->used_end = static_cast<std::uint32_t>(start + bytes);
             return payload_byte_address(static_cast<size_type>(start));
         }
-        // publish_first_block's bump from the payload base the caller's owner
-        // lookup returned, so the owner's buffer pointer is not read again.
+        // First allocation with a known payload base. No individual free
+        // block can exceed the total. Equality still needs an exact lookup.
         XBUFFER_DETAIL_INLINE void* try_bump_first_at(char* data, std::uint32_t bytes) noexcept {
             auto* const sm = std::launder(reinterpret_cast<arena_header*>(data));
-            if (inband_word(data + inband_bytes_at) != 0) return nullptr;
+            if (inband_word(data + inband_bytes_at) >= bytes) return nullptr;
             const std::uint64_t start = sm->used_end;
             if (start + bytes > buffer_.size()) [[unlikely]] return nullptr;
             sm->used_end = static_cast<std::uint32_t>(start + bytes);
@@ -18467,6 +18467,9 @@ namespace proxy_detail {
     // credit for holes. Otherwise a tight tail must go through the same
     // growth/relayout preflight as a transactional or tracked writer.
     XBUFFER_DETAIL_NOINLINE inline void* first_block_slow(XBufferCore& owner, std::uint32_t bytes) noexcept {
+        // The inline bump handles zero free bytes. Small fragments left by
+        // retired blocks can still rule out every directory entry.
+        if (void* fresh = owner.try_bump_first_at(owner.data(), bytes)) return fresh;
         if (owner.growth_policy() != XGrowPolicy::Stable && !owner.has_room(bytes)) return nullptr;
         return owner.try_allocate_small(bytes);
     }

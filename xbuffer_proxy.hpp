@@ -1137,6 +1137,9 @@ namespace proxy_detail {
     // credit for holes. Otherwise a tight tail must go through the same
     // growth/relayout preflight as a transactional or tracked writer.
     XBUFFER_DETAIL_NOINLINE inline void* first_block_slow(XBufferCore& owner, std::uint32_t bytes) noexcept {
+        // The inline bump handles zero free bytes. Small fragments left by
+        // retired blocks can still rule out every directory entry.
+        if (void* fresh = owner.try_bump_first_at(owner.data(), bytes)) return fresh;
         if (owner.growth_policy() != XGrowPolicy::Stable && !owner.has_room(bytes)) return nullptr;
         return owner.try_allocate_small(bytes);
     }
