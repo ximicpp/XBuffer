@@ -9,7 +9,7 @@ internal static class Differential {
     static readonly byte[] text = new byte[300];
 
     // Lengths around the 10 bytes that fit into a string's head, and longer ones.
-    static ReadOnlySpan<byte> Text(Random r) {
+    internal static ReadOnlySpan<byte> Text(Random r) {
         int length = r.Next(4) switch { 0 => r.Next(4), 1 => r.Next(8, 13), 2 => r.Next(40), _ => r.Next(300) };
         // Few different ones when short: keys come again.
         for (int i = 0; i < length; ++i) text[i] = (byte)('a' + r.Next(length < 4 ? 3 : 26));

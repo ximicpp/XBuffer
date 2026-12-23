@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 
 namespace XBufferNet {
     // XSet of numbers or enums: a sorted array without duplicates.
-    public readonly unsafe struct XSet<K> : IXView<XSet<K>> where K : unmanaged {
+    public readonly unsafe struct XSet<K> : IXView<XSet<K>>, IXList where K : unmanaged {
         static class Table {
             internal static readonly XTypeRef Type = XT.Set(XKey<K>.Type);
         }
@@ -50,7 +50,7 @@ namespace XBufferNet {
     }
 
     // XSet<XString>.
-    public readonly unsafe struct XStringSet : IXView<XStringSet> {
+    public readonly unsafe struct XStringSet : IXView<XStringSet>, IXList {
         static class Table {
             internal static readonly XTypeRef Type = XT.Set(XT.String);
         }

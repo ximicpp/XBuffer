@@ -114,6 +114,7 @@ const Table& build() {
             for (std::size_t i = 0; i < std::tuple_size_v<T>; ++i)
                 t.add(i * sizeof(typename T::value_type), table_of<typename T::value_type>());
         } else if constexpr (xd::is_xoptional_v<T>) {
+            t.type.order = XS_Optional;
             t.add(alignof(typename T::value_type), table_of<typename T::value_type>());
         } else {
             add_members<T>(t, std::make_index_sequence<xbuffer::schema::member_count_v<T>>{});

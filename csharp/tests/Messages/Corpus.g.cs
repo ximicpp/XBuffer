@@ -186,7 +186,7 @@ namespace Corpus {
             (56, XT.String), (68, XT.Vector(__Unit)), (80, XT.Vector(__Item)),
             (92, XT.Map<XMapOf<long, Item>>(XT.I64, __Item, 48, 8)), (104, XT.Set(XT.U32)),
             (116, XT.Map<XStringMap<uint>>(XT.String, XT.U32, 16, 12)), (128, XT.Vector(XT.String)),
-            (140, XT.Vector(XT.U64)), (152, XT.Record(16, 4, (4, XT.String))), (168, XT.Plain<XOptional<int>>(8, 4)),
+            (140, XT.Vector(XT.U64)), (152, XT.Optional(16, 4, XT.String)), (168, XT.Plain<XOptional<int>>(8, 4)),
             (176, __World_choice));
         internal static readonly XTypeRef __Hero = XT.Record(28, 4, (8, XT.String));
         internal static readonly XTypeRef __Player = XT.Record(56, 8, (16, XT.String), (28, XT.Vector(__Hero)));

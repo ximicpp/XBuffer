@@ -675,8 +675,9 @@ namespace xbuffer::csharp {
                         return "XT.Map<" + t.name + ">(" + table(*t.key) + ", " + table(*t.element) + ", " +
                                number(t.count) + ", " + number(t.at) + ")";
                     case Kind::optional:
-                        return (t.view ? "XT.Record(" : "XT.Plain<" + t.name + ">(") + number(t.size) + ", " + number(t.align) +
-                               (t.view || t.has_bool ? ", (" + number(t.element->align) + ", " + table(*t.element) + ")" : "") + ")";
+                        if (t.view) return "XT.Optional(" + number(t.size) + ", " + number(t.align) + ", " + table(*t.element) + ")";
+                        return "XT.Plain<" + t.name + ">(" + number(t.size) + ", " + number(t.align) +
+                               (t.has_bool ? ", (" + number(t.element->align) + ", " + table(*t.element) + ")" : "") + ")";
                     case Kind::array:
                         if (!t.value_array) return "XT.Array(" + table(*t.element) + ", " + number(t.count) + ")";
                         [[fallthrough]];

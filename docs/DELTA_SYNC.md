@@ -564,7 +564,7 @@ an `XVariant` that holds another type with the same bytes. An element whose valu
 reported too:
 - after an erase or insert before it, which moves it to another position, as in the delta itself (section 5,
   "Stable positions");
-- when its container moved to another block (growth, `relayout()`);
+- when its container grew or moved to another block (`relayout()`);
 - when the sender sent it unchanged: `XDeltaRecord::touches` sends what was touched, `whole_blocks` whole
   blocks;
 - on a big-endian host, when it shares an 8-byte word with something that changed.

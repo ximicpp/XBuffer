@@ -14,6 +14,7 @@ internal sealed unsafe class Peer : IDisposable {
     [DllImport(Library, CallingConvention = Call)] static extern int peer_load(void* p, byte* wire, int bytes);
     [DllImport(Library, CallingConvention = Call)] static extern byte* peer_delta(void* p, int digest, int* bytes);
     [DllImport(Library, CallingConvention = Call)] static extern int peer_apply(void* p, byte* delta, int bytes);
+    [DllImport(Library, CallingConvention = Call)] static extern byte* peer_changes(void* p, byte* delta, int bytes);
     [DllImport(Library, CallingConvention = Call)] static extern byte* peer_error_name(int number);
 
     readonly void* p;
@@ -29,6 +30,10 @@ internal sealed unsafe class Peer : IDisposable {
     }
     internal XError Apply(ReadOnlySpan<byte> delta) {
         fixed (byte* d = delta) return (XError)peer_apply(p, d, delta.Length);
+    }
+    // What the delta that was applied last changed (peer.cpp, Told).
+    internal string Changes(ReadOnlySpan<byte> delta) {
+        fixed (byte* d = delta) return Marshal.PtrToStringAnsi((IntPtr)peer_changes(p, d, delta.Length));
     }
 
     internal enum Send { Dense, FreeRuns, Automatic }
