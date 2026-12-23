@@ -4818,10 +4818,7 @@ namespace xbuffer {
                                                                XDeltaOptions options) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
         XBUFFER_DETAIL_THREAD_HOLD(*this, "save_delta<T>()");
         refuse_pinned_emit("save_delta<T>()", &out);
         // The short path first: its token holds only for this content and a
@@ -4890,10 +4887,7 @@ namespace xbuffer {
                                                       XDeltaOptions options) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
         XBUFFER_DETAIL_THREAD_HOLD(*this, "save_delta<T>()");
         XDeltaStats stats{};
         return detail::try_v_into(stats, [&]() -> detail::vstatus {
@@ -4910,6 +4904,8 @@ namespace xbuffer {
     XBUFFER_DETAIL_INLINE std::size_t XUntypedBuffer::save_delta_into(std::span<char> out, XDeltaBaseline& baseline,
                                                                XDeltaOptions options) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
+        static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
+        XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
         // (A recorded failure drops the touch log's token: the short path
         // does not apply then, and the general one refuses.)
         XBUFFER_DETAIL_THREAD_HOLD(*this, "save_delta<T>()");
@@ -4926,10 +4922,7 @@ namespace xbuffer {
                                                       XDeltaOptions options) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
-#ifdef XBUFFER_REJECT_IMPLICIT_PADDING
-        static_assert(!has_implicit_padding_v<T>,
-            "XBUFFER_REJECT_IMPLICIT_PADDING: the wire type has implicit padding (threat model T5/P3)");
-#endif
+        XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
         XBUFFER_DETAIL_THREAD_HOLD(*this, "save_delta<T>()");
         std::size_t n = 0;
         return detail::try_v_into(n, [&]() -> detail::vstatus {

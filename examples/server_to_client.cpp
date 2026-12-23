@@ -11,7 +11,11 @@
 //             one add-only family are accepted (docs/SCHEMA_EVOLUTION.md);
 //   server  - mutate the state in place (proxy, or edit() for loops), write
 //             the wire into a reused string (save_verified_into) with the
-//             default emission, which sends a churned buffer compact;
+//             default emission, which sends a churned buffer compact. The
+//             server is built with XBUFFER_SCRUB=1 (examples/CMakeLists.txt):
+//             WorldView is marked XBUFFER_CLIENT_VISIBLE, and without the
+//             switch this send does not compile, because units that died or
+//             left the view would still be in the bytes;
 //   link    - frame each wire with its length and cap the frame size;
 //   client  - one XReceiver<XLink::from_server> per link (trusted tier: the
 //             header and image bounds are checked, the graph is not walked),

@@ -2,8 +2,8 @@
 #define XBUFFER_REGISTRATION_HPP
 
 // Registration macros used at global scope (XBUFFER_REGISTER_SCHEMA_NAME,
-// XBUFFER_PIN_SCHEMA, XBUFFER_ORDINARY_RECORDS) and the library's own
-// registrations of its containers. Part of xbuffer.hpp;
+// XBUFFER_CLIENT_VISIBLE, XBUFFER_PIN_SCHEMA, XBUFFER_ORDINARY_RECORDS) and
+// the library's own registrations of its containers. Part of xbuffer.hpp;
 // include that header. Usage: docs/USER_GUIDE.md.
 
 #include "xbuffer_buffer.hpp"
@@ -51,6 +51,17 @@ struct _XBuffer_NS_Sentinel {};
     template<> struct xbuffer::schema_name<Type> {                \
         static constexpr std::string_view value = literal;                     \
     };
+
+// XBUFFER_CLIENT_VISIBLE(T): clients receive wires of the root type T. A send
+// of T that could carry removed content, earlier content or padding then does
+// not compile: save_verified, borrow_wire and save_delta need XBUFFER_SCRUB=1,
+// save_compact does not (docs/DEPLOYMENT.md section 4.1). The mark is on the
+// type and not at the send because the old bytes come from the program that
+// changes the object, often another one than the one the client is connected
+// to: put it in the header that all of them include.
+#define XBUFFER_CLIENT_VISIBLE(Type)                                           \
+    XBUFFER_CHECK_GLOBAL_NAMESPACE_("XBUFFER_CLIENT_VISIBLE")                  \
+    template<> struct xbuffer::client_visible<Type> : ::std::true_type {};
 
 // K7: compile-time pin of a type's wire layout (see schema_pin<T>()). Valid at
 // namespace or block scope. Use an alias for a type name containing commas.

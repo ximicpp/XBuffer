@@ -139,8 +139,9 @@ server to client (`server_to_client.cpp`), deltas (`delta_sync.cpp`,
    `edit()`, save self-checks) is off by default and turned on together with
    `-DXBUFFER_HARDENED=1`. Without it, bytes of elements a container removed,
    and of what a reused buffer held before `reset()`, can travel in
-   `save_verified` output; where a receiver must not see them,
-   turn on the zeroing switches or send with `save_compact`
+   `save_verified` output. Mark the types that clients receive with
+   `XBUFFER_CLIENT_VISIBLE`: such a send of them then does not compile until
+   the zeroing is on (`XBUFFER_SCRUB=1`) or it is a `save_compact`
    ([deployment guide 4.1](DEPLOYMENT.md#41-no-stale-data-in-the-wires-you-send)).
 
 The format is specified in [WIRE_FORMAT.md](WIRE_FORMAT.md) (wire format 3.0).

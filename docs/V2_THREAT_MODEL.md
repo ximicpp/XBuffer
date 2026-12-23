@@ -81,7 +81,7 @@ in section 5.
 | T2 | Tampering with field values (A3) | **Not protected** | A wire that only changes scalar values passes validation; the wire header has no checksum (format 2.1 removed the always-zero `crc32c`) and no MAC. TLS or message signatures must be used outside the library |
 | T3 | Forging schema identity | No privilege gained | The schema fingerprint (64-bit FNV-1a) is a consistency check, not authentication: an attacker copying the fingerprint can only make the receiver fully validate against **the receiver's own type** |
 | T4 | Resource exhaustion | **Bounded by default** (M1: 64 MiB default when no limit is passed) | See 3.1; servers receiving client data should still set a smaller limit (DEPLOYMENT section 5) |
-| T5 | Old bytes of deleted data sent with the wire (A4) | **Partly protected** (since 2026-11-16, performance first); essentially protected with `XBUFFER_HARDENED=1`, or with `save_compact` for types without implicit padding | Freed blocks are still zeroed (P1, M3). The default build does not zero bytes vacated by containers (P2) or padding bytes (P3), and `save_verified`, `borrow_wire` (the same bytes) and delta sync send them as they are; since 2026-11-17 `reset` does not zero either, so a reused buffer carries bytes of its previous content into the slack and padding of the next (P4). `XBUFFER_HARDENED=1` turns on M4 and M6 (the default behavior in internal-4.0.0 and earlier); `save_compact` never carries old bytes from holes, container slack or string tails in any build, but copies the implicit padding of records as it is (P3, P4). See 3.2 and 4.1 |
+| T5 | Old bytes of deleted data sent with the wire (A4) | **Partly protected** (since 2026-11-16, performance first); essentially protected with `XBUFFER_SCRUB=1`, or with `save_compact` for types without implicit padding; for types marked `XBUFFER_CLIENT_VISIBLE` the other sends do not compile | Freed blocks are still zeroed (P1, M3). The default build does not zero bytes vacated by containers (P2) or padding bytes (P3), and `save_verified`, `borrow_wire` (the same bytes) and delta sync send them as they are; since 2026-11-17 `reset` does not zero either, so a reused buffer carries bytes of its previous content into the slack and padding of the next (P4). `XBUFFER_SCRUB=1` (part of `XBUFFER_HARDENED=1`) turns on M4, M6 and the zeroing on reset (the default behavior in internal-4.0.0 and earlier); `save_compact` never carries old bytes from holes, container slack or string tails in any build, but copies the implicit padding of records as it is (P3, P4). See 3.2 and 4.1 |
 | T6 | Different compilers interpret the same wire differently | One case found and fixed | When an enum key defines only `operator<=>`, Clang and GCC order sets oppositely and reject each other's wires; the fix is in the GCC 16 port PR, and the `wire-matrix` step of `tools/local_validate.sh` (daily and release tiers) has every compiler load every other compiler's wire corpus |
 | T7 | Invalid business values (negative gold and the like) | **Not protected** | Not part of structural validation; check them as ordinary business input |
 | T8 | Amplifying cost with old-generation images (schema evolution) | **Not applicable since 2026-12-08** | The library converts nothing between generations (the stored-data converter was removed); an image of another generation fails the full check like any other wire of another fingerprint |
@@ -157,7 +157,7 @@ fields and so on), and P3 could also leak data from the server's stack.
 
 **Status (since 2026-11-16):** performance comes first by default, so zeroing for P2 and P3 became
 compile switches, **off by default**; since 2026-11-17 so is the zeroing on reset (P4 below).
-`XBUFFER_HARDENED=1` turns them all on (the default behavior in
+`XBUFFER_SCRUB=1` turns them all on (the default behavior in
 internal-4.0.0 and earlier), or each can be turned on separately (section 4.1). In the default build, bytes sent
 by `save_verified`, `borrow_wire` and delta sync may contain elements already erased from
 containers, and content the buffer held before it was reset. `save_compact` writes no holes and rewrites slack and string tails as 0, but copies the implicit
@@ -207,8 +207,10 @@ padding of records as it is, so for types with implicit padding it carries the b
   string tails; implicit padding in records is still copied byte for byte, so forwarded types must have
   no implicit padding ([DEPLOYMENT.md](DEPLOYMENT.md) section 4.2).
 
-Regression tests: `test_wire_hole_zeroing` (P1, P2, forwarding, M1/M2), `test_implicit_padding` (P3) and
-`test_reset_used_range` (P4). Each test is built twice: the default build checks that holes are 0, that `save_compact` carries no old
+Regression tests: `test_client_visible` (random edits of every container; no message of a marked type may
+hold a value the object no longer holds, by default for `save_compact` and with `XBUFFER_SCRUB=1` for
+every send, and `client_visible_*_fail` for the sends that must not compile), `test_wire_hole_zeroing`
+(P1, P2, forwarding, M1/M2), `test_implicit_padding` (P3) and `test_reset_used_range` (P4). Each test is built twice: the default build checks that holes are 0, that `save_compact` carries no old
 bytes (their types have no implicit padding), and that content is correct; the `XBUFFER_HARDENED=1` build (`*_hardened`) checks that the wire
 contains no old bytes at all, that padding is 0 and that the wire is deterministic.
 
@@ -226,6 +228,7 @@ the zeroing on reset too, and all are turned on by the switches of section 4.1; 
 | M4 | (Off by default) Zero the element bytes vacated when a container shrinks (P2): `XBUFFER_SCRUB_ERASED=1` covers `clear`, shrinking `resize`, `erase` and assigning a shorter value; `XBUFFER_SCRUB_POPPED=1` covers `pop_back` | Cost only on the modification path, proportional to the bytes removed; when on, `clear()` is O(n) |
 | M5 | Documentation: DEPLOYMENT states "checking the wire length is not enough, a limit must be set", and P1–P3 | No code impact |
 | M6 | Padding bytes (P3): compile-time check switches (`XBUFFER_REQUIRE_NO_PADDING`, `XBUFFER_REJECT_IMPLICIT_PADDING`) make a schema with implicit padding an error so users turn it into explicit fields; with `XBUFFER_SCRUB_PADDING=1` (off by default) the library zeroes padding positions when building or moving container elements | The compile-time check has no run-time cost; the cost of zeroing is in 4.1 |
+| M7 | `XBUFFER_CLIENT_VISIBLE(T)`: a send of the root type T that could carry the bytes of P2, P3 or P4 does not compile ([DEPLOYMENT.md](DEPLOYMENT.md) section 4.1) | No run-time code. A type without the mark behaves as before, and nothing reports that the mark is missing |
 
 ### 4.1 Hardening switches (off by default since 2026-11-16)
 
@@ -234,7 +237,8 @@ a buffer being sent with the wire (P2, P3 and P4 of T5) or against the caller's 
 Because performance comes first by default (including reset zeroing since 2026-11-17), every item is a
 compile switch, default 0;
 `-DXBUFFER_<name>=1` turns one on, and `-DXBUFFER_HARDENED=1` (CMake option `XBUFFER_HARDENED=ON`)
-turns on all items not set individually. The switches change the behavior of inline functions, so all
+turns on all items not set individually. `-DXBUFFER_SCRUB=1` (CMake option `XBUFFER_SCRUB=ON`) does so
+for the four `XBUFFER_SCRUB_*` items alone. The switches change the behavior of inline functions, so all
 translation units of one program must use the same values.
 
 | Switch | When on | When off (default) | Instructions saved by turning it off |
@@ -270,11 +274,9 @@ Not switches and unchanged:
 - The M1 default limit, argument checks, `XBUFFER_FORCE_FULL_CHECK` (default 1 in debug and sanitizer
   builds, where the trusted tier runs full validation anyway).
 
-When sending to receivers that must not see deleted data, turn on `XBUFFER_SCRUB_PADDING`,
-`XBUFFER_SCRUB_POPPED` and `XBUFFER_SCRUB_ERASED`, and `XBUFFER_SCRUB_RESET` when one send buffer is used
-for different receivers in turn ([DEPLOYMENT.md](DEPLOYMENT.md) section 4.1); `XBUFFER_HARDENED=1` turns on
-all four. Or send on that path with `save_compact` and give the sent types no implicit padding
-(`XBUFFER_REQUIRE_NO_PADDING(T)` or `XBUFFER_REJECT_IMPLICIT_PADDING`).
+When sending to receivers that must not see deleted data, mark the types they receive with
+`XBUFFER_CLIENT_VISIBLE` and turn on `XBUFFER_SCRUB` ([DEPLOYMENT.md](DEPLOYMENT.md) section 4.1), or send on
+that path with `save_compact` and give the sent types no implicit padding (the mark checks that too).
 
 ## 5. Continuous fuzzing
 
