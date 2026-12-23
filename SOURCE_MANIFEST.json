@@ -32,9 +32,9 @@
       "sha256": "f1f7f98c21afb92057a18d0917892d568ff5b4ede2586bbcac0bdfc97d523ba6"
     },
     "CHANGELOG.md": {
-      "bytes": 150141,
+      "bytes": 150525,
       "mode": 420,
-      "sha256": "b3232bf082120758cdd915bdd898f9a3ddc2e00294284706fde0e4563c02c753"
+      "sha256": "1237841a619141bb3d9f58d28ea10dcb309d1fc93e444ef2c8796427db9768ce"
     },
     "CMakeLists.txt": {
       "bytes": 11469,
@@ -5517,9 +5517,9 @@
       "sha256": "870137827d20ad4f9790eacb14bc96502c38e0b5581de74fca0713853feb3ed4"
     },
     "single_include/xbuffer_single.hpp": {
-      "bytes": 2092610,
+      "bytes": 2092714,
       "mode": 420,
-      "sha256": "7de9f85fa894a58fbee0c0afc3326e224b909f98637b3008f314dce2debf70b3"
+      "sha256": "3896b8e58a8534e112728772707f5295982e70feb1985aa2426455f75ec2aaa1"
     },
     "tests/CMakeLists.txt": {
       "bytes": 68178,
@@ -7157,9 +7157,9 @@
       "sha256": "f2521652f2efdd11301877b52036ad67bf9b244d11158f5ce95c6d4b5f5f3d7e"
     },
     "xbuffer_arena.hpp": {
-      "bytes": 329689,
+      "bytes": 329793,
       "mode": 420,
-      "sha256": "a5ef198412dad0db073ae77e33be7d0471638fea463573ce580a31fac7d3d3a2"
+      "sha256": "68a9fe8db443f54830a6baa8bc89c9a28f31783d0693c9a570874b90ff855008"
     },
     "xbuffer_buffer.hpp": {
       "bytes": 147429,
