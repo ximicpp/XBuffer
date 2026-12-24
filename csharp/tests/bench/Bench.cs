@@ -112,6 +112,34 @@ internal static class Bench {
             Require(replica.ApplyDelta(source.SaveDelta(baseline)) == XError.Ok);
         });
 
+        // Which units to show again, of 3 in 100 that changed.
+        using var tracking = new XBuffer<WorldView>(XLink.FromServer);
+        using var second = new XDeltaBaseline();
+        void Change(XBuffer<WorldView> receiver, XDeltaBaseline of) {
+            var all = source.Root.units;
+            for (int i = 0; i < units; i += 33) {
+                var unit = all[i];
+                unit.x ^= 1;
+                unit.hp ^= 1;
+            }
+            Require(receiver.ApplyDelta(source.SaveDelta(of)) == XError.Ok);
+        }
+        Time("change 3% of the units, make and apply the delta", milliseconds, () => Change(replica, baseline));
+        var shown = new Shown[units];
+        Time("  the same, compare every unit with a copy", milliseconds, () => {
+            Change(replica, baseline);
+            var all = replica.Root.units;
+            for (int i = 0; i < all.Count; ++i)
+                if (shown[i].Update(all[i])) ++sink;
+        });
+        Change(tracking, second);
+        tracking.ClearChanges();
+        Time("  the same, ask Changed", milliseconds, () => {
+            Change(tracking, second);
+            foreach (int i in tracking.Changed(tracking.Root.units)) sink += i;
+            tracking.ClearChanges();
+        });
+
         using var kitchen = XBuffer<Kitchen>.Create();
         Time("add an int", milliseconds, () => {
             var scores = kitchen.Root.scores;
@@ -166,6 +194,24 @@ internal static class Bench {
             PackedWorld.Write(kept, output);
         });
         print(string.Format("  receive, read all: {0:F1} times as fast as MemoryPack", other / read));
+    }
+
+    // What a program without Changed keeps of a unit.
+    struct Shown {
+        uint id, owner;
+        int x, y, hp;
+        byte[] name;
+        internal bool Update(Unit u) {
+            var now = u.name.Utf8;
+            if (id == u.id && owner == u.owner && x == u.x && y == u.y && hp == u.hp && now.SequenceEqual(name)) return false;
+            id = u.id;
+            owner = u.owner;
+            x = u.x;
+            y = u.y;
+            hp = u.hp;
+            if (!now.SequenceEqual(name)) name = now.ToArray();
+            return true;
+        }
     }
 
     static void ReadAll(WorldView world) {

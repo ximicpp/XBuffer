@@ -10,13 +10,13 @@ namespace XBufferNet {
     internal enum XKind { Plain, Char, Bool, String, Vector, Set, Map, Record }
 
     // How the keys of a set or a map are ordered.
-    internal enum XScalar { None, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64, Text }
+    internal enum XScalar { None, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64, Text, Optional }
 
     [StructLayout(LayoutKind.Sequential)]
     internal unsafe struct XType {
         public XKind kind;
         public int size, align;         // sizeof and alignof of the C++ type
-        public XScalar order;           // a key type; also the key order of a set or map
+        public XScalar order;           // a key type; also the key order of a set or map; Optional: an XOptionalOf
         public int check;               // 1: some byte patterns are invalid
         public int fieldCount;          // Record: the members a full check visits
         public int headCount;           // container heads inside one value, nested records flattened
@@ -136,6 +136,13 @@ namespace XBufferNet {
                 }
             }
             return new XTypeRef(t);
+        }
+
+        // An XOptionalOf: the byte that says whether there is a value, then the value.
+        public static XTypeRef Optional(int size, int align, XTypeRef value) {
+            var t = Record(size, align, (align, value));
+            t.P->order = XScalar.Optional;
+            return t;
         }
 
         [MethodImpl(Inline)]

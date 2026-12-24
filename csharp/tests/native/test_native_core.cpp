@@ -4,12 +4,15 @@
 //   - the same wires, and deltas that differ in their stream id only;
 //   - each side receives the other's messages, by load, by prepare and commit
 //     and by apply, admitted and fully checked;
+//   - after each delta, the same elements and fields changed as XDeltaChanges
+//     says; over several deltas, those of each;
 //   - damaged messages: the same verdict, and the same content where one is
 //     accepted.
 // And the log of moves alone, against a model of where the elements lie.
 #define XBUFFER_SCRUB_PADDING 1   // the C++ side; C# never leaves anything in padding
 #include "../messages.hpp"
 #include "receive.hpp"
+#include "changes.hpp"
 #include "../../native/moves.hpp"
 
 #include <array>
@@ -48,6 +51,10 @@ namespace tests {
         XOptional<Leaf> best;
         XVector<std::uint8_t> raw;
     };
+    struct Row {
+        std::uint32_t id{};
+        std::array<XString, 9> cells;
+    };
     struct Tree {
         std::uint64_t tick{};
         XVector<Node> nodes;
@@ -55,11 +62,13 @@ namespace tests {
         XVector<XVector<XString>> tables;
         XSet<XString> words;
         XString title;
+        XVector<Row> rows;
     };
 }
 XBUFFER_RECORD(tests::Leaf, id, kind, text)
 XBUFFER_RECORD(tests::Node, id, leaves, name, named, best, raw)
-XBUFFER_RECORD(tests::Tree, tick, nodes, by_id, tables, words, title)
+XBUFFER_RECORD(tests::Row, id, cells)
+XBUFFER_RECORD(tests::Tree, tick, nodes, by_id, tables, words, title, rows)
 XBUFFER_REGISTER_SCHEMA_NAME(tests::Tree, "tests.Tree")
 
 // Edits, wires and deltas; `maximum`: of the sender.
@@ -71,6 +80,7 @@ static void run(std::uint32_t seed, std::uint32_t maximum, int steps) {
     XDeltaCursor cpp_cursor;
     XBase* base = xc_base_new();
     std::string cpp_wire, cpp_delta;
+    Changed changed;
     int deltas = 0;
     for (int i = 0; i < steps; ++i) {
         ++step;
@@ -102,6 +112,7 @@ static void run(std::uint32_t seed, std::uint32_t maximum, int steps) {
                 cpp_base = XDeltaBaseline();
                 xc_base_free(base);
                 base = xc_base_new();
+                changed.replaced(to);
                 CHECK(xc_shrink(to.c) == 0);
                 to.cpp.shrink_to_fit();
             }
@@ -127,10 +138,11 @@ static void run(std::uint32_t seed, std::uint32_t maximum, int steps) {
             CHECK(apply(to, delta, cpp_delta, cpp_cursor, rng() % 2 != 0) == 0);
             CHECK(xc_follow(to.c, XWIRE_PAYLOAD_BEGIN, version) == (saved->key ? XC_FAILED : XWIRE_PAYLOAD_BEGIN));
             CHECK(xc_follow(to.c, to.c->rootEnd, version) == (saved->key ? XC_FAILED : XC_REMOVED));
+            changed.check(to, delta, cpp_cursor, rng);
             ++deltas;
         }
     }
-    CHECK(deltas > steps / 8);
+    CHECK(deltas > steps / 8 && changed.exact > deltas / 4 && changed.together > deltas / 32);
     xc_base_free(base);
 }
 
@@ -195,6 +207,72 @@ static void run_long_lived() {
     CHECK(xc_follow(c, first, taken) == XC_FAILED);
     CHECK(xc_reset(c) == 0 && xc_follow(c, at, root) == XC_FAILED);
     xc_free(c);
+}
+
+// What changed, in cases that random edits seldom make.
+static void run_changes() {
+    using tests::Tree;
+    XBuffer<Tree> from = XBuffer<Tree>::create(4096, maximum_capacity(large));
+    Both<Tree> to(large);
+    XDeltaBaseline base;
+    XDeltaCursor cursor;
+    XDeltaChanges mine;
+    const auto pass = [&](auto&& change) {
+        CHECK(from.edit(change));
+        std::string delta;
+        CHECK(from.try_save_delta_into(delta, base));
+        CHECK(apply(to, delta, delta, cursor, true) == 0);
+        CHECK(mine.read(to.cpp, delta, cursor));
+    };
+    const auto says = [&](const auto& value, bool changed) {
+        std::uint32_t end = 0;
+        return mine.touches(value) == changed && (xc_changed(to.c, to.offset(&value), sizeof value, 1, 0, &end) == 0) == changed;
+    };
+    pass([](Tree& t) {
+        for (int i = 0; i < 3; ++i) {
+            auto& node = t.nodes.emplace_back();
+            node.raw.reserve(600);
+            node.raw.resize(255);
+            node.name = std::string(200, 'n');
+            node.leaves.emplace_back().text = std::string(300, 'l');
+        }
+        t.nodes[0].name = std::string(5000, 'n');
+        for (int i = 0; i < 2; ++i) t.rows.emplace_back().cells[8] = std::string(20, 'c');
+    });
+    // A new element whose byte was 0 before, and a size whose low byte becomes 0.
+    xc_clear_changes(to.c);
+    pass([](Tree& t) { t.nodes[1].raw.push_back(0); });
+    const Tree* t = &to.cpp.plain_root();
+    CHECK(says(t->nodes[1], true) && says(t->nodes[1].raw, true) && says(t->nodes[1].raw[255], true) &&
+          says(t->nodes[0], false) && says(t->nodes[1].name, false));
+    // The end of a long string.
+    xc_clear_changes(to.c);
+    pass([](Tree& t) { t.nodes[2].name = std::string(199, 'n') + '!'; });
+    t = &to.cpp.plain_root();
+    CHECK(says(t->nodes[2], true) && says(t->nodes[2].name, true) && says(t->nodes[2].raw, false) && says(t->nodes[1], false));
+    // A string of an element of an element, the middle of a string of many
+    // blocks, and the last of many strings.
+    xc_clear_changes(to.c);
+    pass([](Tree& t) {
+        t.nodes[2].leaves[0].text = std::string(150, 'l') + '!' + std::string(149, 'l');
+        t.nodes[0].name = std::string(2500, 'n') + '!' + std::string(2499, 'n');
+        t.rows[1].cells[8] = std::string(19, 'c') + '!';
+    });
+    t = &to.cpp.plain_root();
+    CHECK(says(t->nodes[2], true) && says(t->nodes[2].leaves[0], true) && says(t->nodes[2].name, false));
+    CHECK(says(t->nodes[0], true) && says(t->nodes[0].raw, false) && says(t->nodes[1], false) && says(t->rows[1], true) &&
+          says(t->rows[1].cells[8], true) && says(t->rows[1].cells[7], false) && says(t->rows[0], false));
+    // The receiver moved elements itself, though all are back.
+    xc_clear_changes(to.c);
+    const std::uint32_t nodes = to.offset(&t->nodes);
+    const XType& type = tables::table_of<decltype(Tree::nodes)>();
+    CHECK(xc_open(to.c, &type, nodes, 0) != XC_FAILED && xc_remove(to.c, &type, nodes, 0) == 0);
+    CHECK(from.edit([](Tree& t) { ++t.tick; }));
+    std::string delta;
+    CHECK(from.try_save_delta_into(delta, base));
+    CHECK(xc_apply(to.c, delta.data(), std::uint32_t(delta.size()), 0) == 0);
+    std::uint32_t end = 0;
+    CHECK(xc_changed(to.c, nodes, sizeof t->nodes, 1, 0, &end) == 0);
 }
 
 // The log of moves alone: two lists of 8-byte elements that change, grow and
@@ -364,6 +442,7 @@ int main(int argc, char** argv) {
     const std::uint32_t first = argc > 2 ? std::uint32_t(std::atoi(argv[2])) : 1;
     run_lifetime();
     run_long_lived();
+    run_changes();
     for (std::uint32_t seed = first; seed < first + 4; ++seed) run_moves(seed);
     step = 0;
     for (std::uint32_t seed = first; seed < first + 4; ++seed) {

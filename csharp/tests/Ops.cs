@@ -299,6 +299,21 @@ internal static class Ops {
         return d.Hash;
     }
 
+    internal static ulong Hash(Hero h) {
+        var d = Fnv.New();
+        Add(ref d, h);
+        return d.Hash;
+    }
+    internal static ulong Hash(XString text) {
+        var d = Fnv.New();
+        return d.S(text.Utf8).Hash;
+    }
+    internal static ulong Hash(XVector<int> row) {
+        var d = Fnv.New();
+        foreach (int x in row) d.U(x);
+        return d.Hash;
+    }
+
     static void Add(ref Fnv d, Pos p) => d.F(p.x).F(p.y);
     static void Add(ref Fnv d, Mark m) => d.U(m.kind).U(m.@is);
     static void Add(ref Fnv d, XOptional<int> x) {

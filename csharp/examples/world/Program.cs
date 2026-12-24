@@ -45,8 +45,10 @@ return 0;
 void Receive(byte[] delta) {
     XError error = view.ApplyDelta(delta);
     if (error != XError.Ok) throw new InvalidOperationException("refused: " + error);
-    foreach (Unit unit in view.Root.units)
-        Console.WriteLine("tick " + view.Root.tick + ": " + unit.name + ", " + unit.hp + " hp");
+    var world = view.Root;
+    foreach (int i in view.Changed(world.units))        // the first time all, then those that changed
+        Console.WriteLine("tick " + world.tick + ": " + world.units[i].name + ", " + world.units[i].hp + " hp");
+    view.ClearChanges();
 }
 
 static class Rules {

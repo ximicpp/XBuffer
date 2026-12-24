@@ -14,6 +14,7 @@ internal static class Program {
             Tables();
             Views.Run();
             Loops.Run();
+            Changes.Run(Math.Max(1, seeds / 5), 1500);
             Corpora.Run(Path.Combine(AppContext.BaseDirectory, "corpus"));
             Differential.Run(seeds, 4500);
             Differential.RunDamaged(damaged);

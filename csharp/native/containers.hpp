@@ -6,6 +6,7 @@
 // xbuffer_containers.hpp): the same blocks in the same order, the same room
 // asked for (csharp/tests/native compares them byte for byte).
 
+#include "changes.hpp"
 #include "walks.hpp"
 
 #include <memory>
@@ -36,6 +37,7 @@ struct Core : detail::RuntimeBuffer {
     Moves moves;
     bool laying_out = false;  // inside xc_relayout: compact wires replace the image
     XDeltaCursor cursor;
+    Changes changes;
     std::string wire;
 };
 

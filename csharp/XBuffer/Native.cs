@@ -8,7 +8,7 @@ namespace XBufferNet {
         const CallingConvention Call = CallingConvention.Winapi;  // XC_CALL
 
         // XC_INTERFACE of that file, and the release both sides come from.
-        const uint Interface = 2, Version = 2 << 16 | 4 << 8 | 0;
+        const uint Interface = 3, Version = 2 << 16 | 4 << 8 | 0;
 
         // Throws when the loaded library belongs to another version of this
         // package, such as one left beside the program.
@@ -39,6 +39,10 @@ namespace XBufferNet {
         internal static extern uint xc_commit(XCtl* c, uint bytes, int full);
         [DllImport(Library, CallingConvention = Call)]
         internal static extern uint xc_apply(XCtl* c, byte* delta, uint bytes, int full);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern uint xc_changed(XCtl* c, uint first, uint stride, uint count, uint from, uint* end);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_clear_changes(XCtl* c);
         [DllImport(Library, CallingConvention = Call)]
         internal static extern uint xc_verify(XCtl* c);
         [DllImport(Library, CallingConvention = Call)]

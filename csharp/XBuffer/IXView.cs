@@ -2,11 +2,12 @@ using System;
 using System.ComponentModel;
 
 namespace XBufferNet {
-    // A view: a small value {control block, offset, version} that names one
-    // string, container or record in a buffer. Copy it freely. It follows its
-    // element when the buffer changes shape, and throws
-    // InvalidOperationException once the element is gone. The members are for
-    // generated code; they are constants of the type, asked of default(V).
+    // A view: a small value {control block, offset, version}, in this order
+    // (XPlace), that names one string, container or record in a buffer. Copy
+    // it freely. It follows its element when the buffer changes shape, and
+    // throws InvalidOperationException once the element is gone. The members
+    // are for generated code; they are constants of the type, asked of
+    // default(V).
     [EditorBrowsable(EditorBrowsableState.Never)]
     public unsafe interface IXView<V> where V : struct {
         V At(XCtl* c, uint offset, uint version);

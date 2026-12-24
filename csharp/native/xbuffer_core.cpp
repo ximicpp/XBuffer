@@ -93,6 +93,12 @@ std::uint32_t received(XCtl* c, XErrc code) noexcept {
 }
 std::uint32_t changed(XCtl* c, XErrc code) noexcept { return finish(c, code) == XErrc::ok ? 0u : XC_FAILED; }
 
+// The bytes of the image that are in use.
+std::size_t used_of(const Core& core) noexcept {
+    const auto* const arena = core.arena();
+    return arena ? static_cast<std::size_t>(arena->used_end) : 0u;
+}
+
 std::span<const std::byte> bytes_of(const void* data, std::uint32_t bytes) noexcept {
     return {static_cast<const std::byte*>(data), bytes};
 }
@@ -166,14 +172,29 @@ std::uint32_t XC_CALL xc_apply(XCtl* c, const void* delta, std::uint32_t bytes, 
     Core& core = core_of(c);
     const auto data = bytes_of(delta, bytes);
     const bool had_root = core.has_root();
+    core.changes.before(*c);
     const XErrc code = run([&] {
         return code_of(full ? core.apply_delta<false>(data, core.cursor) : core.apply_delta<true>(data, core.cursor));
     });
     // A refused change leaves the content as it was, unless it was a whole one.
-    if (code != XErrc::ok ? core.has_root() != had_root : (std::to_integer<unsigned>(data[3]) & XDELTA_FLAG_KEY) != 0)
-        return received(c, code);
-    if (code == XErrc::ok) core.moves.moved(*c, c->rootEnd, XBufferCore::MAX_PAYLOAD - c->rootEnd, csharp::Moves::gone);
-    return std::uint32_t(finish(c, code));
+    if (code != XErrc::ok ? core.has_root() != had_root : (std::to_integer<unsigned>(data[3]) & XDELTA_FLAG_KEY) != 0) {
+        (void)received(c, code);
+    } else {
+        if (code == XErrc::ok) core.moves.moved(*c, c->rootEnd, XBufferCore::MAX_PAYLOAD - c->rootEnd, csharp::Moves::gone);
+        (void)finish(c, code);
+    }
+    if (code == XErrc::ok) core.changes.applied(*c, csharp::Walks::type_of(core), used_of(core), data, core.cursor);
+    return std::uint32_t(code);
+}
+std::uint32_t XC_CALL xc_changed(XCtl* c, std::uint32_t first, std::uint32_t stride, std::uint32_t count, std::uint32_t from,
+                                 std::uint32_t* end) {
+    if (c->core) return core_of(c).changes.next(*c, first, stride, count, from, *end);
+    *end = count;
+    return (std::min)(from, count);
+}
+void XC_CALL xc_clear_changes(XCtl* c) {
+    Core& core = core_of(c);
+    core.changes.clear(*c, csharp::Walks::type_of(core), used_of(core), core.cursor);
 }
 
 std::uint32_t XC_CALL xc_verify(XCtl* c) {

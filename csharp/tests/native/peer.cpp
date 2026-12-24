@@ -4,6 +4,7 @@
 #define XBUFFER_SCRUB_PADDING 1     // C# never leaves anything in padding
 #define XBUFFER_FORCE_FULL_CHECK 0
 #include "../messages.hpp"
+#include "../../../xbuffer_delta_changes.hpp"
 #include "../../../xbuffer_receiver.hpp"
 
 #include <bit>
@@ -28,7 +29,8 @@ struct Peer {
     XReceiver<XLink::from_server> receiver;
     XDeltaBaseline baseline;
     XDeltaCursor cursor;
-    std::string wire, delta;
+    XDeltaChanges changes;
+    std::string wire, delta, told;
     explicit Peer(std::uint32_t maximum)
         : buffer(XBuffer<Kitchen>::create(4096, maximum_capacity(maximum))), receiver(maximum_capacity(maximum)) {}
 };
@@ -74,6 +76,45 @@ namespace {
         }
         template <class M> void member(const M& m) { add(m); }
         template <std::size_t N> void member(const XSpare<N>&) {}
+    };
+
+    // What XDeltaChanges says: a digit for each value, the changed positions of
+    // each container. Changes.cs writes the same text.
+    struct Told {
+        const XDeltaChanges& changes;
+        std::string& out;
+        template <class T>
+        void value(const T& v) { out += changes.touches(v) ? '1' : '0'; }
+        template <class C>
+        void list(const C& c) {
+            out += changes.touches(c) ? '[' : '(';
+            const auto add = [&](std::size_t i) { out += std::to_string(i) + ' '; };
+            if constexpr (detail::is_delta_container_v<C>) {
+                changes.each(c, add);
+            } else {
+                for (std::size_t i = 0; i < std::size(c); ++i)
+                    if (changes.touches(c[i])) add(i);
+            }
+        }
+        void hero(const Hero& h) { value(h), value(h.name), list(h.bag), list(h.marks); }
+        void kitchen(const Kitchen& k) {
+            value(k), hero(k.hero), value(k.title), list(k.quad), list(k.path), list(k.tags), list(k.switches);
+            value(k.maybe_name), value(k.maybe_hero);
+            if (k.maybe_name) value(*k.maybe_name);
+            if (k.maybe_hero) hero(*k.maybe_hero);
+            list(k.scores), list(k.doubles), list(k.letters), list(k.bits), list(k.modes), list(k.items), list(k.maybes);
+            list(k.events), list(k.triples), list(k.lines), list(k.grid), list(k.heroes);
+            for (const auto& line : k.lines) value(line);
+            for (const auto& row : k.grid) list(row);
+            for (const auto& h : k.heroes) hero(h);
+            list(k.ids), list(k.mode_set), list(k.small), list(k.ports), list(k.ledger), list(k.guids), list(k.points);
+            list(k.words), list(k.quests), list(k.weights), list(k.by_price), list(k.by_level), list(k.by_id), list(k.groups);
+            list(k.stats), list(k.totals), list(k.by_name), list(k.aliases);
+            for (const auto& [key, h] : k.by_id) hero(h);
+            for (const auto& [key, group] : k.groups) list(group);
+            for (const auto& [key, h] : k.by_name) hero(h);
+            for (const auto& [key, alias] : k.aliases) value(alias);
+        }
     };
 
     Mode mode_of(int v) { return v % 3 == 0 ? Mode::run : v % 3 == 1 ? Mode::attack : Mode::dead; }
@@ -349,6 +390,13 @@ PEER_API const char* PEER_CALL peer_delta(Peer* p, std::int32_t digest, std::int
 }
 PEER_API std::int32_t PEER_CALL peer_apply(Peer* p, const char* delta, std::int32_t bytes) {
     return code(p->receiver.apply_delta<XCheck::full>(p->buffer, std::string_view(delta, std::size_t(bytes)), p->cursor));
+}
+// What the delta that was applied last changed.
+PEER_API const char* PEER_CALL peer_changes(Peer* p, const char* delta, std::int32_t bytes) {
+    (void)p->changes.read(p->buffer, std::string_view(delta, std::size_t(bytes)), p->cursor);
+    p->told.clear();
+    p->buffer.read([&](const Kitchen& k) { Told{p->changes, p->told}.kitchen(k); });
+    return p->told.c_str();
 }
 
 // The name of an XErrc, to compare with XError; null for a number without one.

@@ -25,10 +25,11 @@ dotnet run --project csharp/tests/bench -c Release             # time, and Memor
 ```
 
 The C# tests make the same random edits in C# and in C++ and compare the bytes, the content read, the
-deltas both ways and the verdict on every damaged message; they read, change and send again the messages
-of [earlier releases](../tests/compat/corpus). CTest has the tests without C#: `test_csharp_generator`
-and `test_csharp_corpus_types` compare the output of every compiler with the committed files (with
-`--write` they write them), `test_native_core` and `test_native_corpus` test the native core.
+deltas both ways, what each delta changed and the verdict on every damaged message; they read, change
+and send again the messages of [earlier releases](../tests/compat/corpus). CTest has the tests without
+C#: `test_csharp_generator` and `test_csharp_corpus_types` compare the output of every compiler with the
+committed files (with `--write` they write them), `test_native_core` and `test_native_corpus` test the
+native core.
 
 For NativeAOT, publish a project of your own that has `<PublishAot>true</PublishAot>`, compiles
 `tests/*.cs` and refers to `tests/Messages/Messages.csproj`; `-p:PublishAot=true` on the command line also

@@ -15,6 +15,12 @@ New:
   blocks moved. It takes about a fifth of the time to compare 1,000 units of which 30 changed. Header
   `xbuffer_delta_changes.hpp`, which `xbuffer.hpp` does not include; messages, deltas and existing interfaces
   are unchanged. DELTA_SYNC.md section 8. `test_delta_changes`.
+- **C#: `Changed` and `HasChanged` tell what the deltas changed.** `foreach (int i in client.Changed(world.units))`
+  gives the positions of the units that have another value than at the last `client.ClearChanges()`, over all
+  deltas applied since, without garbage; `HasChanged(view)` answers for a record, a string or a container. The
+  same rules as `XDeltaChanges` in C++, and the same answers for the same delta. Nothing is kept track of
+  before the first `ClearChanges()`. Generate the C# code of your messages again: the tables of `XOptionalOf`
+  fields say more. CSHARP.md section 4.3. `test_native_core`.
 
 Faster:
 

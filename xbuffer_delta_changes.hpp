@@ -105,6 +105,29 @@ namespace xbuffer {
                 }
             }
 
+            // No marks, of no image.
+            void reset() noexcept {
+                clear();
+                used_ = 0;
+            }
+            // Those of an image of `used` bytes that did not change. False: no memory.
+            bool start(std::size_t used) noexcept {
+                clear();
+                return cover(used);
+            }
+            // The marks of `other` too. False: no memory, and nothing was added.
+            bool add(const DeltaMarks& other) noexcept {
+                if (other.used_ > masks_.size() * delta_block) {
+                    DeltaMarks larger;
+                    if (!larger.cover(other.used_)) return false;
+                    (void)larger.add(*this);
+                    *this = std::move(larger);
+                }
+                used_ = (std::max)(used_, other.used_);
+                other.for_each_block(other.used_, [&](std::size_t b, std::size_t) { add(b, other.masks_.data()[b]); });
+                return true;
+            }
+
             // The bytes [at, at + bytes) lie in the image.
             bool holds(std::size_t at, std::size_t bytes) const noexcept {
                 return masks_.size() != 0 && bytes <= used_ && at <= used_ - bytes;
@@ -606,20 +629,25 @@ namespace xbuffer {
                 if (used < root_end) return false;
                 const DeltaMarks::Taken taken = marks_.take(delta, cursor.stream(), cursor.version(), used);
                 if (taken == DeltaMarks::Taken::refused) return false;
-                const std::size_t room = (root_end + delta_block - 1u) / delta_block * delta_block;
-                known = taken == DeltaMarks::Taken::parts && before_.size() == room && stream_ == cursor.stream() &&
-                        version_ != 0 && version_ + 1u == cursor.version();
-                if (known) {
-                    marks_.keep_changed(before_.data(), image, root_end);
-                } else {
-                    version_ = 0;
-                    if (before_.size() != room && !before_.make(room)) return false;
-                    std::memcpy(before_.data(), image, root_end);
-                }
+                known = taken == DeltaMarks::Taken::parts && before_.size() == room_for(root_end) &&
+                        stream_ == cursor.stream() && version_ != 0 && version_ + 1u == cursor.version();
+                if (known) marks_.keep_changed(before_.data(), image, root_end);
+                else if (!copy_root(image, root_end)) return false;
                 image_ = image;
                 root_end_ = root_end;
                 stream_ = cursor.stream();
                 version_ = cursor.version();
+                return true;
+            }
+            // Nothing has changed as of now, at cursor's version. False: no memory.
+            bool start(const char* image, std::size_t used, std::size_t root_end, const XDeltaCursor& cursor) noexcept {
+                everything_ = true;
+                if (used < root_end || !marks_.start(used) || !copy_root(image, root_end)) return false;
+                image_ = image;
+                root_end_ = root_end;
+                stream_ = cursor.stream();
+                version_ = cursor.version();
+                everything_ = false;
                 return true;
             }
             DeltaMarkWalk walk() noexcept { return {marks_, image_, before_.data(), root_end_}; }
@@ -640,6 +668,17 @@ namespace xbuffer {
             }
 
         private:
+            static std::size_t room_for(std::size_t root_end) noexcept {
+                return (root_end + delta_block - 1u) / delta_block * delta_block;
+            }
+            bool copy_root(const char* image, std::size_t root_end) noexcept {
+                version_ = 0;
+                const std::size_t room = room_for(root_end);
+                if (before_.size() != room && !before_.make(room)) return false;
+                std::memcpy(before_.data(), image, root_end);
+                return true;
+            }
+
             DeltaMarks marks_;
             DeltaRoom<char> before_;  // the image's bytes [0, root_end_), zeros to a whole block
             const char* image_ = nullptr;

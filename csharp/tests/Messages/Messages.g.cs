@@ -402,7 +402,7 @@ namespace Game {
         internal static readonly XTypeRef __Kitchen = XT.Record(840, 8, (48, XT.Bool), (64, __Pos), (72, __Item),
             (176, __Mark), (184, __Hero), (240, XT.String), (268, __Pos_x2), (284, XT.Array(XT.String, 2)),
             (308, XT.Array(XT.Bool, 3)), (312, XT.Plain<XOptional<int>>(8, 4)), (320, XT.Plain<XOptional<Pos>>(12, 4)),
-            (332, XT.Record(16, 4, (4, XT.String))), (352, XT.Record(64, 8, (8, __Hero))), (416, __Event),
+            (332, XT.Optional(16, 4, XT.String)), (352, XT.Optional(64, 8, __Hero)), (416, __Event),
             (432, __Kitchen_shape), (464, XT.Vector(XT.I32)), (476, XT.Vector(XT.F64)), (488, XT.Vector(XT.Char)),
             (500, XT.Vector(XT.Bool)), (512, XT.Vector(XT.U8)), (524, XT.Vector(__Item)),
             (536, XT.Vector(XT.Plain<XOptional<int>>(8, 4))), (548, XT.Vector(__Event)), (560, XT.Vector(__int_x3)),

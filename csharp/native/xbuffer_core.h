@@ -34,18 +34,19 @@ extern "C" {
 #endif
 
 // Raised with every change of what C# and this library share.
-#define XC_INTERFACE 2u
+#define XC_INTERFACE 3u
 
 typedef enum XKind { XK_Plain, XK_Char, XK_Bool, XK_String, XK_Vector, XK_Set, XK_Map, XK_Record } XKind;
 typedef enum XScalar {
-    XS_None, XS_I8, XS_U8, XS_I16, XS_U16, XS_I32, XS_U32, XS_I64, XS_U64, XS_F32, XS_F64, XS_Text
+    XS_None, XS_I8, XS_U8, XS_I16, XS_U16, XS_I32, XS_U32, XS_I64, XS_U64, XS_F32, XS_F64, XS_Text, XS_Optional
 } XScalar;
 
 // A type. Tables are never freed.
 typedef struct XType {
     int32_t kind;              // XKind
     int32_t size, align;       // sizeof and alignof of the C++ type
-    int32_t order;             // XScalar: of a key type, and of the keys of a set or map
+    int32_t order;             // XScalar: of a key type, and of the keys of a set or map; XS_Optional: a Record
+                               // that is an XOptional, whose byte 0 says whether it has a value
     int32_t check;             // 1: some byte patterns are invalid
     int32_t fieldCount;        // Record: the members a full check visits
     int32_t headCount;         // container heads inside one value, nested records flattened
@@ -91,6 +92,13 @@ XC_API uint32_t XC_CALL xc_load(XCtl* c, const void* wire, uint32_t bytes, int32
 XC_API void* XC_CALL xc_prepare(XCtl* c, uint32_t bytes, int32_t full);
 XC_API uint32_t XC_CALL xc_commit(XCtl* c, uint32_t bytes, int32_t full);
 XC_API uint32_t XC_CALL xc_apply(XCtl* c, const void* delta, uint32_t bytes, int32_t full);
+// What the deltas applied since the last xc_clear_changes changed; everything
+// before the first one, after a key delta, and where it is not known better.
+// Of `count` elements of `stride` bytes from offset `first` on: the first one
+// from index `from` on that has another value or is new, with all it owns, and
+// in `*end` the next one after it that has not. `count`: there is none.
+XC_API uint32_t XC_CALL xc_changed(XCtl* c, uint32_t first, uint32_t stride, uint32_t count, uint32_t from, uint32_t* end);
+XC_API void XC_CALL xc_clear_changes(XCtl* c);
 XC_API uint32_t XC_CALL xc_verify(XCtl* c);    // the full check of the content as it is
 XC_API uint32_t XC_CALL xc_relayout(XCtl* c);  // the content dense, without free blocks
 XC_API uint32_t XC_CALL xc_shrink(XCtl* c);    // storage past the content given back

@@ -110,6 +110,42 @@ namespace XBufferNet {
 
         int Full => full ? 1 : 0;
 
+        // ---- what the deltas changed (experimental) ----
+        // Since the last ClearChanges, over all deltas applied since. Whatever
+        // has another value than then, or is new, is reported, with the strings
+        // and lists it holds; a little more may be, such as elements that an
+        // insertion before them moved. Before the first ClearChanges, and after
+        // a whole message or a key delta, everything is.
+
+        // The positions of the changed elements of a list, set or map:
+        //     foreach (int i in buffer.Changed(world.units)) Refresh(i, world.units[i]);
+        // Elements that were removed are not among them: compare Count.
+        public XChanges Changed<L>(L list) where L : unmanaged, IXView<L>, IXList {
+            var c = Live;
+            uint at = XPlace.In(c, list);
+            var h = (XHead*)(c->image + at);
+            return new XChanges(c, at + (uint)h->delta, default(L).Type.P->elem->size, h->size);
+        }
+        public XChanges Changed<T>(XArray<T> array) where T : unmanaged {
+            var c = Live;
+            return new XChanges(c, XPlace.In(c, array), sizeof(T), (uint)array.Length);
+        }
+        public XChanges Changed<V>(XArrayOf<V> array) where V : unmanaged, IXView<V> {
+            var c = Live;
+            return new XChanges(c, XPlace.In(c, array), default(V).Stride, (uint)array.Length);
+        }
+
+        // Whether anything in a record, string or container changed.
+        public bool HasChanged<V>(V view) where V : unmanaged, IXView<V> {
+            var c = Live;
+            uint end;
+            return Native.xc_changed(c, XPlace.In(c, view), (uint)default(V).Stride, 1, 0, &end) == 0;
+        }
+
+        // Everything is up to date: from here on, only what the next deltas
+        // change is reported. The first call makes ApplyDelta keep track.
+        public void ClearChanges() => Native.xc_clear_changes(Live);
+
         // ---- sending ----
 
         // The bytes to send, valid until the buffer changes. Most of the time

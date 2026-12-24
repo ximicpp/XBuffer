@@ -135,7 +135,7 @@ in the buffer, not an object.
   generated code has a comment at every number, `bool` and enum with such a default.
 - A map or set of floating-point keys refuses NaN.
 
-### 4.3 Sending
+### 4.3 Sending, and what a delta changed
 
 `Wire` is the message, ready to send, valid until the buffer changes. For state that changes a little at
 a time, `SaveDelta(baseline)` gives what changed since the last call with that baseline, the first time
@@ -146,6 +146,34 @@ order. When `ApplyDelta` returns `XError.DeltaBaseMismatch`, ask for a new strea
 A message can still hold bytes of removed elements and, in a buffer that was `Reset`, of earlier messages.
 Where the receiver must not see them, call `Relayout()` before sending: it leaves them behind. The mark
 `XBUFFER_CLIENT_VISIBLE` of a C++ type ([DEPLOYMENT.md](DEPLOYMENT.md) section 4.1) has no effect in C#.
+
+A client that shows a thousand units and refreshes those that changed need not keep a copy and compare
+(since 2.5.0):
+
+```csharp
+while (NextDelta(out var bytes))                               // all that arrived since the last frame
+    if (client.ApplyDelta(bytes) != XError.Ok) return AskForNewStream();
+var world = client.Root;
+foreach (int i in client.Changed(world.units))                 // positions, ascending, no garbage
+    Refresh(i, world.units[i]);
+if (client.HasChanged(world.title)) ShowTitle(world.title);
+client.ClearChanges();                                         // all shown: start again from here
+```
+
+- `Changed(list)` takes a list, set, map or array, `HasChanged(view)` a record, string or container.
+  A changed string, or a changed element of a list inside a unit, counts for the unit too. A field that is a
+  plain value is no view: compare it with what you show, or ask for the record it lies in.
+- Both answer for all deltas since the last `ClearChanges()`. Whatever has another value than then, or is
+  new, is reported; a little more may be, such as units that an insertion before them moved to another
+  position. Ask before you call `ClearChanges()`, and call it only when everything is shown.
+- Everything counts as changed until the first `ClearChanges()`, and after a whole message or a delta that
+  starts a stream. Until then `ApplyDelta` does not keep track, so a program that never asks pays nothing.
+- Units that were removed are not reported: compare `Count`.
+
+For 1,000 units of which 30 changed, keeping track and asking take about a quarter of the time that comparing
+all of them with a copy takes. It saves less when a delta changes what the lists inside the units hold (up to
+0.8 of that time), and nothing for 20 units. [DELTA_SYNC.md](DELTA_SYNC.md) section 8 has the rules of the C++
+interface, which answers for one delta at a time.
 
 ### 4.4 Memory and errors
 

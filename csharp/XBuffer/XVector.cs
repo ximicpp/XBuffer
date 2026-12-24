@@ -6,7 +6,7 @@ using System.Runtime.CompilerServices;
 namespace XBufferNet {
     // XVector<T> of numbers, enums and plain structs. Elements are read by
     // value; Set writes one, Span reads and writes many at once.
-    public readonly unsafe struct XVector<T> : IXView<XVector<T>> where T : unmanaged {
+    public readonly unsafe struct XVector<T> : IXView<XVector<T>>, IXList where T : unmanaged {
         static class Table {
             internal static readonly XTypeRef Type = XT.Vector(XT.Element<T>());
         }
@@ -103,7 +103,7 @@ namespace XBufferNet {
 
     // XVector<T> of strings, containers, and records that hold them. Elements
     // are views; Add and Insert return the new element, empty.
-    public readonly unsafe struct XVectorOf<V> : IXView<XVectorOf<V>> where V : struct, IXView<V> {
+    public readonly unsafe struct XVectorOf<V> : IXView<XVectorOf<V>>, IXList where V : struct, IXView<V> {
         static class Table {
             internal static readonly XTypeRef Type = XT.Vector(default(V).Type);
         }
