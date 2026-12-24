@@ -84,7 +84,6 @@ constexpr xo::XCompactOptions kTight{.slack_div = 0};
 struct Totals {
     std::size_t deltas = 0, keys = 0, empties = 0, digests = 0, shrinks = 0;
     std::size_t corrupt_rejected = 0, corrupt_accepted = 0, late_joins = 0;
-    std::size_t checks[4] = {};  // by XDeltaCheck: key, none, in_place, full
     std::uint64_t delta_bytes = 0, full_bytes = 0;
 } totals;
 
@@ -109,14 +108,6 @@ xo::XStatus apply_entry(xo::XBuffer<Root>& rep, const std::string& d, xo::XDelta
 #endif
     auto r = rep.raw().template try_apply_delta_verified<Root>(d, cur);
     if (!r) need(r.code() != xo::XErrc::ok && !r.error().message.empty(), "rejected without a code and message");
-    {
-        // The receiver's map of checked bytes, kept from delta to delta,
-        // equals the one built afresh (a stale mark could let a later delta
-        // skip a check the whole verification makes).
-        const char* what = "";
-        const bool agree = xo::detail::DeltaAccess::checks_agree<Root>(cur, rep.raw(), what);
-        need(agree, std::string("receiver map differs from a fresh one: ") + what);
-    }
 #if !XBUFFER_NO_EXCEPTIONS
     need(bool(thrown) != bool(r), std::string("try_apply_delta_verified ") + (r ? "accepted" : "rejected (" +
          r.error().message + ")") + " where apply_delta_verified " + (thrown ? "threw (" + thrown->message + ")"
@@ -197,8 +188,7 @@ void fill(fz::Root& r, std::mt19937_64& rng) {
 }
 
 // Changes that keep the structure (scalars, bools, vector elements, map
-// values, inline strings that stay inline): deltas the receiver applies
-// unchecked or with in-place checks.
+// values, inline strings that stay inline).
 void mutate_light(fz::Root& r, std::mt19937_64& rng) {
     for (int n = 1 + int(rng() % 4); n > 0; --n) {
         switch (rng() % 6) {
@@ -286,7 +276,6 @@ void random_stream(std::uint64_t seed, int steps) {
         auto r = apply_entry(rep, d, cur);
         need(bool(r), where + ": delta rejected: " + (r ? std::string() : r.error().message));
         need((cur.last_check() == xo::XDeltaCheck::key) == stats.key, where + ": key delta not reported as key");
-        ++totals.checks[std::size_t(cur.last_check())];
         same_state(src.plain_root(), src, rep, where);
         need(cur.version() == base.version() && cur.stream() == base.stream(), where + ": cursor does not follow");
         if (joined) {
@@ -807,8 +796,8 @@ std::string poke_delta(const xo::XBuffer<T>& rep, const xo::XDeltaCursor& cur, s
     return poke_delta(rep.raw(), cur, at, bytes);
 }
 
-// Which check each kind of change takes, and the in-place checks rejecting
-// what verification rejects.
+// Each kind of change applied and verified whole, and hand-made deltas that
+// verification rejects.
 void check_path_case() {
     std::mt19937_64 rng(5);
     const auto cap = xo::XUntypedBuffer::maximum_capacity(kLimit).with_growth(xo::XGrowPolicy::Automatic);
@@ -832,51 +821,45 @@ void check_path_case() {
     xo::XDeltaCursor cur;
     need(bool(apply_entry(rep, delta_of(src, base), cur)) && cur.last_check() == xo::XDeltaCheck::key,
          "check path: key delta");
-    const auto step = [&](const char* what, xo::XDeltaCheck want, auto&& change) {
+    const auto step = [&](const char* what, auto&& change) {
         change();
         const auto d = delta_of(src, base);
         need(!d.empty(), std::string("check path: no delta for ") + what);
         auto res = apply_entry(rep, d, cur);
         need(bool(res), std::string("check path: rejected ") + what + (res ? "" : ": " + res.error().message));
-        // A big-endian replica verifies every delta whole (no checked-byte map).
-        if (XBUFFER_DETAIL_BIG_ENDIAN) want = xo::XDeltaCheck::full;
-        need(cur.last_check() == want, std::string("check path: unexpected check for ") + what + ": " +
-                                           std::to_string(int(cur.last_check())));
+        need(cur.last_check() == xo::XDeltaCheck::full, std::string("check path: not verified whole: ") + what);
         same_state(src.plain_root(), src, rep, std::string("check path: ") + what);
     };
-    // A big-endian replica verifies every delta whole (no checked-byte map).
-    const auto be_full = [](xo::XDeltaCheck c) { return XBUFFER_DETAIL_BIG_ENDIAN ? xo::XDeltaCheck::full : c; };
-    using C = xo::XDeltaCheck;
-    step("a scalar", C::none, [&] { r.epoch = 77; });
-    step("vector elements", C::none, [&] { r.items[1].vals[2] = 9; r.items[2].id = 30; });
-    step("a map value", C::none, [&] { r.attrs.begin()->second = 11; });
-    step("inline characters", C::none, [&] { r.items[0].name = "m0"; });
-    step("a bool", C::in_place, [&] { r.items[1].flag = true; });
-    step("an inline length", C::in_place, [&] { r.items[0].name = "longer"; });
-    step("an inline string emptied", C::in_place, [&] { r.items[2].name = ""; });
-    step("a scalar after in-place checks", C::none, [&] { r.epoch = 78; });
-    step("a heap string", C::in_place, [&] { r.items[2].name = "a name too long to be inline"; });
-    step("a heap string within its block", C::in_place, [&] { r.title = "a shorter title, still on the heap"; });
-    step("a set insert within capacity", C::in_place, [&] { r.keys.insert(7); r.keys.insert(1); });
-    step("a set erase", C::in_place, [&] { r.keys.erase(*r.keys.begin()); });
-    step("scalar vector sizes within capacity", C::in_place, [&] { r.items[0].vals.push_back(4); r.items[0].vals.push_back(5); });
-    step("a scalar vector shrinks", C::in_place, [&] { r.items[0].vals.pop_back(); });
-    step("a set insert past capacity", C::in_place, [&] { for (std::uint32_t k = 100; k < 120; ++k) r.keys.insert(k); });
-    step("a scalar vector past capacity", C::in_place, [&] { for (int k = 0; k < 40; ++k) r.items[1].vals.push_back(std::uint16_t(k)); });
-    step("a heap string past its block", C::in_place, [&] { r.items[2].name = std::string(70, 'q'); });
-    step("a scalar after moves", C::none, [&] { r.epoch = 80; });
-    step("heap strings become inline and empty", C::in_place, [&] { r.items[2].name = "tiny"; r.title = ""; });
-    step("an empty string gets a block", C::in_place, [&] { r.title = "a title that comes back on the heap again"; });
-    step("a vector of records grows within capacity", C::in_place, [&] { r.items.emplace_back().id = 9; });
-    step("a new record with a heap name and values", C::in_place, [&] {
+    step("a scalar", [&] { r.epoch = 77; });
+    step("vector elements", [&] { r.items[1].vals[2] = 9; r.items[2].id = 30; });
+    step("a map value", [&] { r.attrs.begin()->second = 11; });
+    step("inline characters", [&] { r.items[0].name = "m0"; });
+    step("a bool", [&] { r.items[1].flag = true; });
+    step("an inline length", [&] { r.items[0].name = "longer"; });
+    step("an inline string emptied", [&] { r.items[2].name = ""; });
+    step("a scalar again", [&] { r.epoch = 78; });
+    step("a heap string", [&] { r.items[2].name = "a name too long to be inline"; });
+    step("a heap string within its block", [&] { r.title = "a shorter title, still on the heap"; });
+    step("a set insert within capacity", [&] { r.keys.insert(7); r.keys.insert(1); });
+    step("a set erase", [&] { r.keys.erase(*r.keys.begin()); });
+    step("scalar vector sizes within capacity", [&] { r.items[0].vals.push_back(4); r.items[0].vals.push_back(5); });
+    step("a scalar vector shrinks", [&] { r.items[0].vals.pop_back(); });
+    step("a set insert past capacity", [&] { for (std::uint32_t k = 100; k < 120; ++k) r.keys.insert(k); });
+    step("a scalar vector past capacity", [&] { for (int k = 0; k < 40; ++k) r.items[1].vals.push_back(std::uint16_t(k)); });
+    step("a heap string past its block", [&] { r.items[2].name = std::string(70, 'q'); });
+    step("a scalar after moves", [&] { r.epoch = 80; });
+    step("heap strings become inline and empty", [&] { r.items[2].name = "tiny"; r.title = ""; });
+    step("an empty string gets a block", [&] { r.title = "a title that comes back on the heap again"; });
+    step("a vector of records grows within capacity", [&] { r.items.emplace_back().id = 9; });
+    step("a new record with a heap name and values", [&] {
         auto& it = r.items.emplace_back();
         it.id = 10;
         it.name = "a record name that needs a heap block";
         for (int k = 0; k < 5; ++k) it.vals.push_back(std::uint16_t(k));
     });
-    step("a vector of records shrinks", C::in_place, [&] { r.items.pop_back(); });
+    step("a vector of records shrinks", [&] { r.items.pop_back(); });
     // (items[0..2] stay where they are: the hand-made deltas below use them.)
-    step("a vector of records past capacity", C::in_place, [&] {
+    step("a vector of records past capacity", [&] {
         for (std::uint32_t k = 0; k < 6; ++k) {
             auto& it = r.items.emplace_back();
             it.id = 20 + k;
@@ -884,16 +867,16 @@ void check_path_case() {
             it.vals.push_back(std::uint16_t(k));
         }
     });
-    step("a record erased from the middle", C::in_place, [&] { r.items.erase(r.items.begin() + 4); });
-    step("records erased and one added", C::in_place, [&] {
+    step("a record erased from the middle", [&] { r.items.erase(r.items.begin() + 4); });
+    step("records erased and one added", [&] {
         r.items.erase(r.items.begin() + 3);
         r.items.erase(r.items.begin() + 5);
         r.items.emplace_back().name = "another record name long enough for a heap block";
     });
-    step("a scalar vector gets its first block", C::in_place, [&] { r.items.back().vals.push_back(1); });
-    step("a scalar after a full check", C::none, [&] { r.epoch = 79; });
+    step("a scalar vector gets its first block", [&] { r.items.back().vals.push_back(1); });
+    step("a last scalar", [&] { r.epoch = 79; });
 
-    // Hand-made deltas through the in-place checks and the unchecked path.
+    // Hand-made deltas.
     const char* rbase = static_cast<const char*>(rep.raw().get_address());
     const auto off = [&](const void* p) { return std::size_t(static_cast<const char*>(p) - rbase); };
     const auto rejects = [&](const char* what, const std::string& d, const char* text) {
@@ -952,15 +935,14 @@ void check_path_case() {
                 poke_delta(rep, cur, head, head_bytes(holes[0].first, 1, holes[0].second / 2)),
                 "invalid free blocks");
         {
-            // A record brought back past the size is verified on its own:
-            // first a bool of 2 in the slot past the size (a free byte then),
+            // A record brought back past the size: first a bool of 2 in the slot past the size (a free byte then),
             // then the size that takes it in.
             const std::size_t items = off(&rep.plain_root().items);
             const std::uint32_t size = rep.plain_root().items.size() + 1u;
             const auto& slot = rep.plain_root().items.data()[size - 1];
             const std::size_t flag = off(&slot.flag);
             auto res = apply_entry(rep, poke_delta(rep, cur, flag, std::string(1, '\x02')), cur);
-            need(bool(res) && cur.last_check() == be_full(C::none), "check path: a byte past the size was checked");
+            need(bool(res), "check path: a byte past the size was refused");
             std::string b(4, '\0');
             xbuffer_test::le_store(&b[0], size);
             rejects("a record brought back with a bool of 2", poke_delta(rep, cur, items + 4, b), "invalid bool");
@@ -970,7 +952,6 @@ void check_path_case() {
             res = apply_entry(rep, poke_delta(rep, cur, items + 4, b), tc);
             // Accepted only if the whole verification accepts the result.
             if (res) {
-                need(tc.last_check() == be_full(C::in_place), "check path: a record brought back was not checked in place");
                 need(bool(typed_load(rep.save_verified())), "check path: a record brought back does not verify");
                 cur = tc;
             }
@@ -989,8 +970,7 @@ void check_path_case() {
         }
     }
     {
-        // A vector of records that moves or shrinks has all its elements
-        // verified again and what its old elements owned freed.
+        // A vector of records that moves or shrinks frees what its old elements owned.
         const std::size_t items = off(&rep.plain_root().items);
         const auto items_head = [&](std::int64_t data_at, std::uint32_t size, std::uint32_t capacity) {
             const auto delta = std::int32_t(data_at - std::int64_t(items));
@@ -1015,7 +995,6 @@ void check_path_case() {
         auto tc = cur;
         auto res = apply_entry(rep, poke_delta(rep, cur, items + 4, b), tc);
         if (res) {
-            need(tc.last_check() == be_full(C::in_place), "check path: a shrunk vector of records was not checked in place");
             need(bool(typed_load(rep.save_verified())), "check path: a shrunk vector of records does not verify");
             cur = tc;
         } else {
@@ -1023,12 +1002,12 @@ void check_path_case() {
         }
     }
     {
-        // Free bytes take any value without a check.
+        // A scalar takes any value.
         auto tc = cur;
         const auto d = poke_delta(rep, cur, off(&rep.plain_root().epoch), std::string("\x01\x02\x03\x04", 4));
         auto res = apply_entry(rep, d, tc);
-        need(bool(res) && tc.last_check() == be_full(C::none), "check path: free bytes were not applied unchecked");
-        need(bool(typed_load(rep.save_verified())), "check path: unchecked result does not verify");
+        need(bool(res), "check path: a scalar's bytes were refused");
+        need(bool(typed_load(rep.save_verified())), "check path: the result does not verify");
     }
 }
 
@@ -1731,15 +1710,9 @@ int main(int argc, char** argv) {
     need(totals.keys >= std::size_t(streams), "too few key deltas");
     need(totals.shrinks > 0 && totals.digests > 0 && totals.corrupt_rejected > 0 && totals.late_joins > 0,
          "a path was never taken");
-    // (A big-endian replica has one check path: the whole verification.)
-    need(streams < 10 || (XBUFFER_DETAIL_BIG_ENDIAN ? totals.checks[3] > 0
-                                                    : totals.checks[1] > 0 && totals.checks[2] > 0 && totals.checks[3] > 0),
-         "a receiver check path was never taken");
     std::cout << "test_delta_sync: " << streams << " streams x " << steps << " steps, " << totals.deltas
               << " deltas (" << totals.keys << " key, " << totals.digests << " with digest), " << totals.empties
-              << " empty, " << totals.shrinks << " shrinks, " << totals.late_joins << " late joins; receiver checks: "
-              << totals.checks[1] << " none, " << totals.checks[2] << " in place, " << totals.checks[3]
-              << " full; corrupted: " << totals.corrupt_rejected << " rejected, "
+              << " empty, " << totals.shrinks << " shrinks, " << totals.late_joins << " late joins; corrupted: " << totals.corrupt_rejected << " rejected, "
               << totals.corrupt_accepted << " accepted as valid payloads; delta bytes " << totals.delta_bytes
               << " vs full wires " << totals.full_bytes << "; touched_only: " << touch_totals.deltas << " deltas, "
               << touch_totals.relayed << " relayed, compared " << touch_totals.compared_touched << " of "

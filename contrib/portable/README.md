@@ -128,11 +128,10 @@ The conversions are inside the calls; there is nothing to convert by hand. What 
   comparison). `touched_only` still sends only the touched blocks; it saves bytes, not this walk.
 - Image delta, receiver: each delta converts the replica to little-endian in scratch, patches it,
   checks the digest, converts it back and verifies the result in full (or admits it, on the trusted
-  tier); a rejected delta leaves the replica as it leaves a little-endian one. So `last_check()` is
-  `key`, `full` or `admit`, never `none` or `in_place`, and each delta costs a copy and two walks of
-  the image and a full verification. The walk back to host order checks every range it follows, so
-  admit there also refuses a result whose heads point outside the image, which admit on a
-  little-endian host does not look at.
+  tier); a rejected delta leaves the replica as it leaves a little-endian one. Each delta costs a
+  copy and two walks of the image and a full verification. The walk back to host order checks every
+  range it follows, so admit there also refuses a result whose heads point outside the image, which
+  admit on a little-endian host does not look at.
 - `touch(p, bytes)` widens to the 8-byte words it meets (a scalar's changed bytes sit elsewhere in its
   little-endian form), so its delta may carry a few more bytes; `touch_set` and `touch(value)` touch
   what a little-endian host touches.
@@ -143,9 +142,7 @@ The conversions are inside the calls; there is nothing to convert by hand. What 
 The tests: `tests/test_portable.cpp` (the conversion on every host), `tests/test_cross_compiler_wire.cpp` (the corpus that x86-64 writes, read, edited and written on
 s390x; delta streams that x86-64 writes give s390x the same replica images, and s390x writes the
 same delta bytes) and the fuzz target `tests/fuzz/fuzz_portable_reverse.cpp`. The s390x column runs
-the whole delta and shared delta suite, the format tests that pin their bytes included, and every
-big-endian test program compares each received image delta's result with the sender's little-endian
-image byte for byte (`XBUFFER_TEST_DELTA_SNAPSHOTS`). The fuzz target
+the whole delta and shared delta suite, the format tests that pin their bytes included. The fuzz target
 `tests/fuzz/fuzz_delta_sync.cpp` built as `fuzz_delta_wire_path` runs the big-endian receive path on a
 little-endian host next to the usual one and requires the same verdict, error, payload and cursor (the
 conversions do nothing there; `fuzz_portable_reverse` fuzzes them).

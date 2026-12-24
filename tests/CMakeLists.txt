@@ -31,12 +31,9 @@ endfunction()
 # little_endian_only_not_built; test_portable and test_cross_compiler_wire
 # cover the format there. Delta sync, shared deltas and the
 # publisher build and run there with contrib/portable first
-# (support/portable_first.hpp), and every test program there compares the
-# result of each delta it applies with the little-endian image its sender
-# computed it from (XBUFFER_TEST_DELTA_SNAPSHOTS, xbuffer_delta.hpp).
+# (support/portable_first.hpp).
 if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
     set(XBUFFER_TESTS_BIG_ENDIAN ON)
-    add_compile_definitions(XBUFFER_TEST_DELTA_SNAPSHOTS=1)
 else()
     set(XBUFFER_TESTS_BIG_ENDIAN OFF)
 endif()

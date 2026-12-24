@@ -1,16 +1,13 @@
 // A delta that announces a payload larger than the replica's maximum
 // capacity is refused with capacity_exceeded before anything is sized for
 // it (pre-release fuzz 3.5.0, input tests/fuzz/regressions/delta_sync/
-// 509a8c24e3): the map of checked bytes is about a third of the announced
-// payload, and was allocated before the arena's growth was refused. Key and
-// non-key deltas, block and run frames, the full check; the replica and the
+// 509a8c24e3). Key and non-key deltas, block and run frames, the full check; the replica and the
 // cursor are left as they were, and no single allocation during the apply is
 // larger than 1 MiB. The trust tier admit of a trusted link raises the
 // maximum and applies such a delta (XReceiver): nothing on the heap is sized
 // for it either, and when it fails (no address space for the payload) the
 // replica, the cursor and the maximum are as they were.
-// An apply whose n-th allocation fails, for every n: it goes through with a
-// longer check or is refused with the replica as it was, and never ends the
+// An apply whose n-th allocation fails, for every n: it goes through or is refused with the replica as it was, and never ends the
 // program. Not in NO_EXCEPTIONS_TESTS: the hook on operator new throws.
 #include <cstdint>
 #include <cstdlib>
@@ -19,9 +16,6 @@
 #include <string>
 #include <vector>
 
-// The snapshot comparison of big-endian test builds allocates after a delta is
-// applied: refused there, an applied delta would look like a refused one.
-#undef XBUFFER_TEST_DELTA_SNAPSHOTS
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
@@ -220,14 +214,10 @@ void run(const char* name, xo::XStatus (*apply)(Buffer&, const std::string&, xo:
     }
 }
 
-// The full check of the changed parts keeps a map of the containers. The
-// delta gives `longer` items a name that no longer fits inline (a new block)
-// and adds `added` items that own blocks, so the map grows before the delta is
-// accepted and after.
-struct Outcomes {
-    int refused = 0, whole = 0, in_place = 0;
-};
-void failed_allocations(int items, int longer, int added, Outcomes& seen) {
+// The delta gives `longer` items a name that no longer fits inline (a new
+// block) and adds `added` items that own blocks. Returns how many of the
+// allocations, refused, refused the delta.
+int failed_allocations(int items, int longer, int added) {
     const std::string which = std::to_string(items) + " items, " + std::to_string(longer) + " longer, " +
                               std::to_string(added) + " added, allocation ";
     auto src = Buffer::create(4096, xo::XUntypedBuffer::maximum_capacity(kReplicaCap));
@@ -249,6 +239,7 @@ void failed_allocations(int items, int longer, int added, Outcomes& seen) {
     const auto same = [](const std::string& now, const std::string& before) {
         return now.compare(0, before.size(), before) == 0 && now.find_first_not_of('\0', before.size()) == std::string::npos;
     };
+    int refused = 0;
     for (int n = 1;; ++n) {
         const std::string where = which + std::to_string(n) + " refused";
         Buffer rep{xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kReplicaCap))};
@@ -260,7 +251,6 @@ void failed_allocations(int items, int longer, int added, Outcomes& seen) {
         const xo::XStatus r = full(rep, d, cur);
         const bool all_served = host::fail_at > 0;
         host::fail_at = 0;
-        const auto check = cur.last_check();
         if (r) {
             need(rep.save_compact() == want, where + ": accepted, and the replica differs");
         } else {
@@ -271,10 +261,9 @@ void failed_allocations(int items, int longer, int added, Outcomes& seen) {
         }
         if (all_served) {
             need(bool(r), which + "none refused: the delta");
-            seen.in_place += check == xo::XDeltaCheck::in_place;
-            return;
+            return refused;
         }
-        ++(r ? seen.whole : seen.refused);
+        refused += !r;
     }
 }
 } // namespace
@@ -284,17 +273,10 @@ int main() {
     run("admit", &admit, false);
     run("full runs", &full, true);
     run("admit runs", &admit, true);
-    Outcomes seen;
-    int rounds = 0;
+    int refused = 0;
     for (int items = 1; items <= 24; ++items)
-        for (const int added : {0, 1, 5}) {
-            failed_allocations(items, (items + 1) / 2, added, seen);
-            ++rounds;
-        }
-    // (A big-endian replica is always checked whole.)
-    need(seen.in_place == (XBUFFER_DETAIL_BIG_ENDIAN ? 0 : rounds) && (XBUFFER_DETAIL_BIG_ENDIAN || seen.whole > 0) &&
-             seen.refused > 0,
-         "refused allocations: a kind of outcome is missing");
+        for (const int added : {0, 1, 5}) refused += failed_allocations(items, (items + 1) / 2, added);
+    need(refused > 0, "refused allocations: no delta was refused");
     if (failures) return 1;
     std::cout << "test_delta_capacity: all checks passed\n";
     return 0;
