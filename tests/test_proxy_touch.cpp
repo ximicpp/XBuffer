@@ -20,8 +20,7 @@
 // comparisons (the log is kept across growth moves). Fixed cases: a proxy
 // made before the log existed touches; a growth move keeps the log (the next
 // touched_only delta compares less than a whole comparison); batch touches
-// the whole object; after stop_delta_tracking proxy writes still work and the
-// next log starts over. No try/catch: also built as test_proxy_touch_noexc.
+// the whole object. No try/catch: also built as test_proxy_touch_noexc.
 //
 //   test_proxy_touch [steps] [first-seed]     (default 700 steps per storage kind)
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
@@ -120,30 +119,6 @@ void case_batch() {
     REQUIRE(s.rx.root().players()[2].level().get() == 42);
 }
 
-// After stop_delta_tracking proxies write without touching; the next
-// touched_only delta makes a new log and compares everything.
-void case_stop_tracking() {
-    g_kind = "fixed";
-    g_op = "stop_tracking";
-    Stream s(Buffer::create(4096, XUntypedBuffer::maximum_capacity(std::size_t(1) << 22).with_growth(XGrowPolicy::Automatic)), 13);
-    auto ints = s.src.root().ints();
-    REQUIRE(ints.push_back(1));
-    s.sync();
-    s.src.stop_delta_tracking();
-    REQUIRE(ints.push_back(2) && s.src.root().title().assign("after stop"));
-    XDeltaOptions touched;
-    touched.touched_only = true;
-    std::string dt, dw;
-    const auto st = s.src.save_delta_into(dt, s.tb, touched);
-    const auto sw = s.src.save_delta_into(dw, s.wb);
-    REQUIRE(dt == dw && st.compared_bytes == sw.compared_bytes);
-    REQUIRE(bool(s.rt.raw().template try_apply_delta_verified<Root>(dt, s.tcur)) && same_image(s.src, s.rt));
-    REQUIRE(ints.push_back(3));
-    s.xb.reset();  // its stream ended with the log: a key delta next
-    s.sync();
-    REQUIRE(s.rx.root().ints().size() == 3u);
-}
-
 } // namespace
 
 int main(int argc, char** argv) {
@@ -152,7 +127,6 @@ int main(int argc, char** argv) {
     case_proxy_before_log();
     case_move_keeps_log();
     case_batch();
-    case_stop_tracking();
     std::uint64_t seed = first;
     for (const Kind& k : kKinds) {
         if (g_failures) break;

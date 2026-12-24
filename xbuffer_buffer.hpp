@@ -1307,11 +1307,6 @@ namespace xbuffer {
         /// assigned.
         template <typename T, typename V>
         bool touch_set(T& field, const V& value);
-        /// Experimental: ends delta tracking and frees the touch log, for a buffer that will not send
-        /// deltas again. A later delta compares everything (a touches one sends a key delta) and
-        /// the next pairing starts a new log. Content and baselines stay valid.
-        void stop_delta_tracking() noexcept;
-
         /// Applies a delta to this buffer, which holds the state `cursor` records (any buffer for a
         /// key delta). The result is verified as load_verified<T> verifies a wire. A rejected
         /// non-key delta leaves both as they were; a key delta rejected after its header leaves the
@@ -2050,11 +2045,9 @@ namespace xbuffer {
         using XUntypedBuffer::get_size;
         using XUntypedBuffer::address_stable;
         using XUntypedBuffer::prefetch_for_update;
-        /// Storage tuning (experimental). prefault(): every page made resident and writable before a
-        /// latency-critical period (USER_GUIDE section 9).
+        /// Storage tuning (experimental, USER_GUIDE section 9).
         using XUntypedBuffer::reserved_bytes;
         using XUntypedBuffer::accessible_bytes;
-        using XUntypedBuffer::prefault;
 
         // A proxy of the root: valid across moves of the payload and of this buffer, fail-soft. With a
         // field list its fields have accessors: buf.root().units().emplace_back().hp() = 5.
@@ -2182,7 +2175,6 @@ namespace xbuffer {
         }
         using XUntypedBuffer::touch;
         using XUntypedBuffer::touch_set;
-        using XUntypedBuffer::stop_delta_tracking;
 
         XBuffer clone() const { return XBuffer(XUntypedBuffer::clone()); }
         void clone_into(XBuffer& dst) const { XUntypedBuffer::clone_into(dst); }

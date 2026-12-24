@@ -32,7 +32,8 @@ What each release changed and what to do when upgrading. Every 2.x release reads
   `reload_verified` and their `try_` forms, `XMemoryResource` and `XBUFFER_USE_PMR`. The check takes its working memory from
   `operator new`, so clients on old iOS and macOS versions need no switch. `XBUFFER_OWNER_MAP_SHARED` is gone too.
 - Removed, experimental: `save_compact_at` and `try_save_compact_at` (write with `save_compact_into`),
-  `trim_slot_storage()`, `slot_storage_stats()` with `XSlotStorageStats`, and `reclaim_tail_pages()`.
+  `trim_slot_storage()`, `slot_storage_stats()` with `XSlotStorageStats`, `reclaim_tail_pages()`, and `prefault()` and
+  `stop_delta_tracking()`, which only the trading example used.
 
 ## 2.5.0
 

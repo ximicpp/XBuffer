@@ -1680,13 +1680,6 @@ namespace xbuffer {
                 XBufferCore& core = xbuf;
                 if (DeltaTouchLog* log = core.touch_log_.get()) touch_range(core, *log, p, bytes);
             }
-            // Paired baselines keep the log's id, which no new log gets: their next delta finds the touches
-            // unknown.
-            XBUFFER_DETAIL_COLD static void stop_tracking(XUntypedBuffer& xbuf) noexcept {
-                XBufferCore& core = xbuf;
-                core.touch_log_.reset();
-                core.sync_hooks();
-            }
             // The buffer holding p when it keeps a touch log, else null. Null in a transaction too: its
             // commit touches what it wrote.
             XBUFFER_DETAIL_INLINE static XBufferCore* touch_owner(const void* p) noexcept {
@@ -2867,9 +2860,6 @@ namespace xbuffer {
         } else {
             detail::DeltaAccess::touch(*this, p, bytes);
         }
-    }
-    inline void XUntypedBuffer::stop_delta_tracking() noexcept {
-        detail::DeltaAccess::stop_tracking(*this);
     }
     template <typename T, typename V>
     XBUFFER_DETAIL_INLINE bool XUntypedBuffer::touch_set(T& field, const V& value) {

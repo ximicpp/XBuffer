@@ -3,7 +3,7 @@
 // they never depend on whether contrib/portable is included (the template
 // entries refuse without it there: tests/big_endian/refusal_fail.cpp).
 // key_delta_into and try_key_delta_into of an empty baseline report
-// invalid_state, touch(p, bytes) and stop_delta_tracking change no byte, and
+// invalid_state, touch(p, bytes) changes no byte, and
 // XSyncPublisher::begin_tick starts a tick.
 #include "../experimental/xbuffer_shared_publisher.hpp"
 
@@ -35,11 +35,9 @@ int main() {
     buffer.plain_root().id = 7;
     const std::string before = buffer.save_verified();
 
-    // touch(p, bytes) and stop_delta_tracking: nothing to track before a
-    // delta, on any host.
+    // touch(p, bytes): nothing to track before a delta, on any host.
     buffer.touch(&buffer.plain_root().id, sizeof(std::uint64_t));
-    buffer.stop_delta_tracking();
-    need(buffer.save_verified() == before, "touch and stop_delta_tracking changed the image");
+    need(buffer.save_verified() == before, "touch changed the image");
 
     XDeltaBaseline baseline;
     std::string out = "keep";

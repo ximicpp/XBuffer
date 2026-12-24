@@ -170,7 +170,6 @@ static_assert(requires(B& b, std::string& out, std::span<char> span, XDeltaBasel
     b.touch(r.id);
     b.touch(static_cast<const void*>(&r.id), sizeof r.id);
     { b.touch_set(r.id, 7) } -> std::same_as<bool>;
-    { b.stop_delta_tracking() } noexcept -> std::same_as<void>;
 });
 
 // ---- Copies and layout ------------------------------------------------------------------------
@@ -196,7 +195,6 @@ static_assert(!std::is_constructible_v<B, const U&>);
 static_assert(requires(B& b) {
     { b.reserved_bytes() } -> std::convertible_to<std::size_t>;
     { b.accessible_bytes() } -> std::convertible_to<std::size_t>;
-    { b.prefault() } noexcept -> std::same_as<void>;
 });
 
 // ---- The receiver's typed entries -----------------------------------------------------------------
