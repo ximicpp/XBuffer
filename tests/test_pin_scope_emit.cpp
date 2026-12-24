@@ -16,6 +16,7 @@
 #include <vector>
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
+#include "support/checked_delta.hpp"
 using namespace xbuffer;
 
 struct Player {
@@ -283,7 +284,7 @@ bool check_delta(const DeltaEntry& e, Scope scope) {
     XDeltaCursor cursor;
     std::string d;
     CHECK(e.emit(b, base, d) == XErrc::ok && !d.empty());   // the key delta, outside any scope
-    CHECK(rep.raw().try_apply_delta_verified<Player>(d, cursor));
+    CHECK(xbuffer_test::apply_checked(rep, d, cursor));
     d = "keep";
     XErrc in = XErrc::unspecified;
     bool unchanged = false, ok_in = false;
@@ -303,12 +304,12 @@ bool check_delta(const DeltaEntry& e, Scope scope) {
     } else {
         CHECK(in == XErrc::ok);   // a delta made inside the scope
     }
-    if (!d.empty()) CHECK(rep.raw().try_apply_delta_verified<Player>(d, cursor));
+    if (!d.empty()) CHECK(xbuffer_test::apply_checked(rep, d, cursor));
     CHECK(same_state(b, rep));
     // The stream goes on: the next change's delta follows the replica's state.
     b.root().level() = 1234;
     CHECK(e.emit(b, base, d) == XErrc::ok && !d.empty());
-    const auto next = rep.raw().try_apply_delta_verified<Player>(d, cursor);
+    const auto next = xbuffer_test::apply_checked(rep, d, cursor);
     CHECK(next);
     CHECK(rep.read([](const Player& p) { return p.level; }) == 1234 && same_state(b, rep));
     return true;

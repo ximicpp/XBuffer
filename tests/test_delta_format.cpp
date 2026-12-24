@@ -17,6 +17,7 @@
 #include <string>
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer_receiver.hpp"
+#include "support/checked_delta.hpp"
 using namespace xbuffer;
 
 struct FrozenRoot {
@@ -207,15 +208,9 @@ int main() {
     sender_writes_frozen_bytes();
     receiver_applies_frozen_bytes(
         [](XUntypedBuffer& b, const std::string& d, XDeltaCursor& c) {
-            return b.try_apply_delta_verified<FrozenRoot>(d, c).has_value();
+            return xbuffer_test::apply_checked<FrozenRoot>(b, d, c).has_value();
         },
-        "apply_delta_verified");
-    receiver_applies_frozen_bytes(
-        [](XUntypedBuffer& b, const std::string& d, XDeltaCursor& c) {
-            static XReceiver<XLink::from_server> rx(XUntypedBuffer::maximum_capacity(1 << 20));
-            return rx.apply_delta<FrozenRoot>(b, d, c).has_value();
-        },
-        "XReceiver admit");
+        "XReceiver::apply_delta");
     if (failures) {
         std::fprintf(stderr, "test_delta_format: %d failure(s)\n", failures);
         return 1;

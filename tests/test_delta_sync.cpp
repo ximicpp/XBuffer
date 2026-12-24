@@ -6,21 +6,20 @@
 // sender's payload byte for byte, the same hole set and the same contents,
 // and the cursor follows the baseline. Corrupted deltas (flipped, truncated,
 // extended) either reject, leaving the replica and cursor exactly as they
-// were, or are accepted only as a payload that verifies (with a digest: only
-// as the sender's exact result). Fixed cases: empty deltas, base mismatch,
+// were, or are accepted, with a digest only as the sender's exact result. Fixed cases: empty deltas, base mismatch,
 // out-of-order and repeated deltas, wrong root type, a replica changed
-// locally (caught by the digest), capacity limits, rejected key deltas, the
+// locally (caught by the digest), rejected key deltas, the
 // xxHash64 digest against reference values, replicas fed on several threads
 // at once (and one at thread exit), baselines that record touches instead
 // of a copy (XDeltaRecord::touches), containers that move into holes below
 // the receiver's used size (touched_only), and a viewport-like model whose
 // delta sizes are reported. The 64-byte block mask (SSE2, NEON or the word
 // form) matches a byte-by-byte reference, also for blocks that end where a
-// readable page ends. With exceptions on, the throwing entry must
-// report exactly what the try_ entry reports. No try/catch of its own: also
-// built as test_delta_sync_noexc.
+// readable page ends. No try/catch of its own: also built as
+// test_delta_sync_noexc.
 #include "le_bytes.hpp"
 #include "fuzz/v2_fuzz_core.hpp"
+#include "support/checked_delta.hpp"
 
 #include <functional>
 #include <set>
@@ -87,39 +86,11 @@ struct Totals {
     std::uint64_t delta_bytes = 0, full_bytes = 0;
 } totals;
 
-// try_apply_delta_verified, and (exceptions on) the throwing entry on a copy
-// of the same replica and cursor, which must agree on outcome, code, message
-// and result.
+// The delta received, then the full check of the image it leaves.
 template <class Root>
 xo::XStatus apply_entry(xo::XBuffer<Root>& rep, const std::string& d, xo::XDeltaCursor& cur) {
-#if !XBUFFER_NO_EXCEPTIONS
-    std::optional<xo::XBuffer<Root>> twin;
-    if (rep.raw().arena() && rep.has_root()) twin.emplace(rep.clone());
-    else twin.emplace(xo::XBuffer<Root>(xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(rep.maximum_capacity()
-                                                                                 ? rep.maximum_capacity()
-                                                                                 : kLimit))));
-    auto twin_cursor = cur;
-    std::optional<xo::XError> thrown;
-    try {
-        twin->raw().template apply_delta_verified<Root>(d, twin_cursor);
-    } catch (const xo::XException& e) {
-        thrown = xo::XError{e.code(), e.what()};
-    }
-#endif
-    auto r = rep.raw().template try_apply_delta_verified<Root>(d, cur);
+    auto r = xbuffer_test::apply_checked(rep, d, cur);
     if (!r) need(r.code() != xo::XErrc::ok && !r.error().message.empty(), "rejected without a code and message");
-#if !XBUFFER_NO_EXCEPTIONS
-    need(bool(thrown) != bool(r), std::string("try_apply_delta_verified ") + (r ? "accepted" : "rejected (" +
-         r.error().message + ")") + " where apply_delta_verified " + (thrown ? "threw (" + thrown->message + ")"
-                                                                           : "accepted"));
-    if (thrown) {
-        need(thrown->code == r.code() && thrown->message == r.error().message,
-             "try_ and throwing entries report different errors: " + r.error().message + " / " + thrown->message);
-    } else if (rep.raw().arena() && rep.has_root()) {
-        need(payload_of(*twin) == payload_of(rep), "throwing entry produced a different payload");
-        need(twin_cursor.version() == cur.version(), "throwing entry moved the cursor differently");
-    }
-#endif
     return r;
 }
 
@@ -130,16 +101,14 @@ void same_state(fz::Root& src_root, Buffer& src, Buffer& rep, const std::string&
     need(rep.save_compact(kTight) == src.save_compact(kTight), where + ": replica compact wire differs");
 }
 
-// Corrupted copies of `d` applied to the replica with a copy of its cursor,
-// so that they take the same check path as `d` would (the throwing entry of
-// apply_entry runs on a clone, which is verified in full: both must agree).
-// An accepted one must verify; the replica is then restored from a clone,
-// which the cursor no longer matches (its next delta is verified in full).
+// Corrupted copies of `d`. A rejected one leaves replica and cursor as they were; an accepted one with
+// a digest is the sender's exact result. Without a digest the bytes may say anything: not read, dropped.
 void corrupt_trials(Buffer& rep, const xo::XDeltaCursor& cur, const std::string& d, bool digest,
                     const std::string& expected_payload, std::mt19937_64& rng, const std::string& where) {
     const auto before = payload_of(rep);
     const auto before_holes = holes_of(rep);
     const auto before_dump = dump(rep.plain_root());
+    static xo::XReceiver<xo::XLink::from_server> rx(xo::XUntypedBuffer::maximum_capacity(kLimit));
     for (int k = 0; k < 6; ++k) {
         std::string bad = d;
         switch (rng() % 6) {
@@ -156,7 +125,7 @@ void corrupt_trials(Buffer& rep, const xo::XDeltaCursor& cur, const std::string&
         if (bad == d) continue;
         auto saved = rep.clone();
         auto tc = cur;
-        auto r = apply_entry(rep, bad, tc);
+        auto r = rx.apply_delta(rep, bad, tc);
         if (!r) {
             need(payload_of(rep) == before && holes_of(rep) == before_holes,
                  where + ": a rejected delta changed the replica (" + r.error().message + ")");
@@ -164,8 +133,6 @@ void corrupt_trials(Buffer& rep, const xo::XDeltaCursor& cur, const std::string&
             need(dump(rep.plain_root()) == before_dump, where + ": a rejected delta changed the contents");
             ++totals.corrupt_rejected;
         } else {
-            auto again = typed_load(rep.save_verified());
-            need(bool(again), where + ": an accepted corrupted delta left a payload that does not verify");
             if (digest) need(payload_of(rep) == expected_payload, where + ": a digest delta accepted another result");
             ++totals.corrupt_accepted;
             rep = std::move(saved);
@@ -275,7 +242,6 @@ void random_stream(std::uint64_t seed, int steps) {
         if (!stats.key && rng() % 2 == 0) corrupt_trials(rep, cur, d, options.digest, payload_of(src), rng, where);
         auto r = apply_entry(rep, d, cur);
         need(bool(r), where + ": delta rejected: " + (r ? std::string() : r.error().message));
-        need((cur.last_check() == xo::XDeltaCheck::key) == stats.key, where + ": key delta not reported as key");
         same_state(src.plain_root(), src, rep, where);
         need(cur.version() == base.version() && cur.stream() == base.stream(), where + ": cursor does not follow");
         if (joined) {
@@ -424,22 +390,6 @@ void fixed_cases() {
         same_state(src.plain_root(), src, rep, "resync");
     }
 
-    // The replica's maximum capacity: growth past it rejects, nothing changes.
-    {
-        auto src = Buffer::create(4096, cap);
-        fill(src.plain_root(), rng);
-        xo::XDeltaBaseline base;
-        Buffer rep{xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(64 * 1024))};
-        xo::XDeltaCursor cur;
-        need(bool(apply_entry(rep, delta_of(src, base), cur)), "key rejected");
-        auto& big = src.plain_root().items.emplace_back();
-        for (int i = 0; i < 40000; ++i) big.vals.push_back(std::uint16_t(i));
-        const auto held = payload_of(rep);
-        auto r = apply_entry(rep, delta_of(src, base), cur);
-        need(!r && r.code() == xo::XErrc::capacity_exceeded, "growth past the maximum capacity applied");
-        need(payload_of(rep) == held && cur.version() == 1, "capacity rejection changed the replica");
-    }
-
     // A key delta rejected after its header: the buffer is left empty, the
     // cursor cleared; a good key delta then applies.
     {
@@ -453,10 +403,11 @@ void fixed_cases() {
         need(bool(apply_entry(rep, key, cur)), "key rejected");
         base.reset();
         src.plain_root().epoch += 3;
-        key = delta_of(src, base);
+        xo::XDeltaOptions with_digest;
+        with_digest.digest = true;
+        key = delta_of(src, base, with_digest);
         // used_end (the second header varint) one word further: the header
-        // checks pass, verification of the patched payload rejects (its last
-        // word is neither live nor free).
+        // checks pass, the digest of the patched payload rejects.
         std::size_t at = 12;
         const auto skip_varint = [&] { while (std::uint8_t(key[at]) & 0x80) ++at; ++at; };
         skip_varint();  // version
@@ -468,7 +419,8 @@ void fixed_cases() {
         }
         const std::string bad = key.substr(0, used_at) + varint(used + 1) + key.substr(at);
         auto r = apply_entry(rep, bad, cur);
-        need(!r && cur.empty() && !rep.has_root(), "rejected key delta did not leave the buffer empty");
+        need(!r && r.code() == xo::XErrc::digest_mismatch && cur.empty() && !rep.has_root(),
+             "rejected key delta did not leave the buffer empty");
         need(bool(apply_entry(rep, key, cur)), "good key delta after a rejected one");
         same_state(src.plain_root(), src, rep, "key after reject");
     }
@@ -501,7 +453,7 @@ void view_sizes() {
     xo::XDeltaCursor cur;
     std::string d;
     (void)server.save_delta_into(d, base);
-    need(bool(client.raw().try_apply_delta_verified<dz::View>(d, cur)), "view key delta rejected");
+    need(bool(apply_entry(client, d, cur)), "view key delta rejected");
     const std::size_t key_bytes = d.size();
     std::uint64_t delta_sum = 0, full_sum = 0, compact_sum = 0, blocks = 0;
     const int ticks = 200;
@@ -525,7 +477,7 @@ void view_sizes() {
         blocks += stats.blocks;
         full_sum += server.save_verified().size();
         compact_sum += server.save_compact(kTight).size();
-        need(bool(client.raw().try_apply_delta_verified<dz::View>(d, cur)), "view delta rejected at tick " + std::to_string(t));
+        need(bool(apply_entry(client, d, cur)), "view delta rejected at tick " + std::to_string(t));
         need(payload_of(client) == payload_of(server), "view replica differs at tick " + std::to_string(t));
     }
     std::cout << "view (120 units, 30% move, 5% hp, 2 leave + 2 enter per tick): key delta " << key_bytes
@@ -766,39 +718,8 @@ void block_section_case() {
     same_state(src.plain_root(), src, rep, "block section");
 }
 
-// A delta with one block that writes `bytes` at payload offset `at`, as the
-// next delta of the cursor's stream onto the replica's current extent.
-// One delta writing `bytes` at payload offset `at` (one block entry per
-// 64-byte block it touches: block k is payload bytes [64k, 64k + 64)).
-std::string poke_delta(const xo::XUntypedBuffer& rep, const xo::XDeltaCursor& cur, std::size_t at, const std::string& bytes) {
-    std::string section;
-    std::uint32_t blocks = 0;
-    std::size_t prev = 0;
-    for (std::size_t from = 0; from < bytes.size();) {
-        const std::size_t i = at + from, block = i / 64, n = std::min(bytes.size() - from, 64 - i % 64);
-        std::uint64_t mask = 0;
-        for (std::size_t k = 0; k < n; ++k) mask |= std::uint64_t(1) << (i % 64 + k);
-        section += varint(std::uint32_t(blocks == 0 ? block : block - prev - 1));
-        unsigned sel = 0;
-        for (int w = 0; w < 8; ++w) if ((mask >> (8 * w)) & 0xFF) sel |= 1u << w;
-        section += char(sel);
-        for (int w = 0; w < 8; ++w) if ((mask >> (8 * w)) & 0xFF) section += char(mask >> (8 * w));
-        section += bytes.substr(from, n);
-        prev = block;
-        ++blocks;
-        from += n;
-    }
-    (void)rep;
-    return delta_header(cur.stream(), cur.version() + 1, blocks) + section;
-}
-template <class T>
-std::string poke_delta(const xo::XBuffer<T>& rep, const xo::XDeltaCursor& cur, std::size_t at, const std::string& bytes) {
-    return poke_delta(rep.raw(), cur, at, bytes);
-}
-
-// Each kind of change applied and verified whole, and hand-made deltas that
-// verification rejects.
-void check_path_case() {
+// Each kind of change, one delta each.
+void changes_case() {
     std::mt19937_64 rng(5);
     const auto cap = xo::XUntypedBuffer::maximum_capacity(kLimit).with_growth(xo::XGrowPolicy::Automatic);
     auto src = Buffer::create(4096, cap);
@@ -819,16 +740,14 @@ void check_path_case() {
     xo::XDeltaBaseline base;
     Buffer rep{xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kLimit))};
     xo::XDeltaCursor cur;
-    need(bool(apply_entry(rep, delta_of(src, base), cur)) && cur.last_check() == xo::XDeltaCheck::key,
-         "check path: key delta");
+    need(bool(apply_entry(rep, delta_of(src, base), cur)), "changes: key delta");
     const auto step = [&](const char* what, auto&& change) {
         change();
         const auto d = delta_of(src, base);
-        need(!d.empty(), std::string("check path: no delta for ") + what);
+        need(!d.empty(), std::string("changes: no delta for ") + what);
         auto res = apply_entry(rep, d, cur);
-        need(bool(res), std::string("check path: rejected ") + what + (res ? "" : ": " + res.error().message));
-        need(cur.last_check() == xo::XDeltaCheck::full, std::string("check path: not verified whole: ") + what);
-        same_state(src.plain_root(), src, rep, std::string("check path: ") + what);
+        need(bool(res), std::string("changes: rejected ") + what + (res ? "" : ": " + res.error().message));
+        same_state(src.plain_root(), src, rep, std::string("changes: ") + what);
     };
     step("a scalar", [&] { r.epoch = 77; });
     step("vector elements", [&] { r.items[1].vals[2] = 9; r.items[2].id = 30; });
@@ -858,7 +777,6 @@ void check_path_case() {
         for (int k = 0; k < 5; ++k) it.vals.push_back(std::uint16_t(k));
     });
     step("a vector of records shrinks", [&] { r.items.pop_back(); });
-    // (items[0..2] stay where they are: the hand-made deltas below use them.)
     step("a vector of records past capacity", [&] {
         for (std::uint32_t k = 0; k < 6; ++k) {
             auto& it = r.items.emplace_back();
@@ -875,140 +793,6 @@ void check_path_case() {
     });
     step("a scalar vector gets its first block", [&] { r.items.back().vals.push_back(1); });
     step("a last scalar", [&] { r.epoch = 79; });
-
-    // Hand-made deltas.
-    const char* rbase = static_cast<const char*>(rep.raw().get_address());
-    const auto off = [&](const void* p) { return std::size_t(static_cast<const char*>(p) - rbase); };
-    const auto rejects = [&](const char* what, const std::string& d, const char* text) {
-        const auto before = payload_of(rep);
-        auto tc = cur;
-        auto res = apply_entry(rep, d, tc);
-        need(!res, std::string("check path: accepted ") + what);
-        // (A big-endian replica may refuse it first while converting.)
-        need(res.error().message.find(text) != std::string::npos ||
-                 (XBUFFER_DETAIL_BIG_ENDIAN && res.error().message.find("portable") != std::string::npos),
-             std::string("check path: wrong error for ") + what + ": " + res.error().message);
-        need(payload_of(rep) == before && tc.version() == cur.version(),
-             std::string("check path: rejecting ") + what + " changed the replica");
-    };
-    rejects("a bool of 2", poke_delta(rep, cur, off(&rep.plain_root().items[0].flag), std::string(1, '\x02')),
-            "invalid bool representation");
-    rejects("inline padding", poke_delta(rep, cur, off(&rep.plain_root().items[0].name) + 9, std::string(1, 'z')),
-            "nonzero padding");
-    rejects("an inline length of 11", poke_delta(rep, cur, off(&rep.plain_root().items[0].name) + 11, std::string(1, char(0x8B))),
-            "exceeds 10");
-    rejects("unordered set keys", poke_delta(rep, cur, off(&*rep.plain_root().keys.begin()), std::string(4, '\xFF')),
-            "set keys not strictly ordered");
-    rejects("a vector size past capacity", poke_delta(rep, cur, off(&rep.plain_root().items[0].vals) + 4, std::string(1, '\x7F')),
-            "size exceeds capacity");
-    rejects("a missing terminator",
-            poke_delta(rep, cur, off(rep.plain_root().title.data() + rep.plain_root().title.size()), std::string(1, 'x')),
-            "missing terminator");
-    {
-        // Moved blocks are checked against the live and free blocks.
-        const std::size_t head = off(&rep.plain_root().items[0].vals);
-        const auto head_bytes = [&](std::int64_t data_at, std::uint32_t size, std::uint32_t capacity) {
-            const auto delta = std::int32_t(data_at - std::int64_t(head));
-            std::string b(12, '\0');
-            xbuffer_test::le_store(&b[0], delta);
-            xbuffer_test::le_store(&b[4], size);
-            xbuffer_test::le_store(&b[8], capacity);
-            return b;
-        };
-        rejects("a vector block onto another live block",
-                poke_delta(rep, cur, head, head_bytes(std::int64_t(off(rep.plain_root().items[2].vals.data())), 2, 4)),
-                "wire validation");
-        rejects("a vector block over the arena header", poke_delta(rep, cur, head, head_bytes(8, 2, 4)),
-                "wire validation");
-        rejects("a vector block past used_end",
-                poke_delta(rep, cur, head, head_bytes(std::int64_t(rep.raw().arena()->used_end) - 8, 2, 8)),
-                "wire validation");
-        rejects("a vector block that is not 8-aligned",
-                poke_delta(rep, cur, head, head_bytes(std::int64_t(off(rep.plain_root().items[0].vals.data())) + 2, 2, 4)),
-                "wire validation");
-        std::vector<std::pair<std::uint32_t, std::uint32_t>> holes;
-        rep.raw().for_each_free_block([&](xo::XBufferCore::WireHole h) { holes.emplace_back(h.offset, h.bytes); });
-        need(!holes.empty(), "check path: no hole to move into");
-        // (The free regions are registered after the live blocks: the free
-        // block now overlaps one.)
-        rejects("a vector block into a free block the directory keeps",
-                poke_delta(rep, cur, head, head_bytes(holes[0].first, 1, holes[0].second / 2)),
-                "invalid free blocks");
-        {
-            // A record brought back past the size: first a bool of 2 in the slot past the size (a free byte then),
-            // then the size that takes it in.
-            const std::size_t items = off(&rep.plain_root().items);
-            const std::uint32_t size = rep.plain_root().items.size() + 1u;
-            const auto& slot = rep.plain_root().items.data()[size - 1];
-            const std::size_t flag = off(&slot.flag);
-            auto res = apply_entry(rep, poke_delta(rep, cur, flag, std::string(1, '\x02')), cur);
-            need(bool(res), "check path: a byte past the size was refused");
-            std::string b(4, '\0');
-            xbuffer_test::le_store(&b[0], size);
-            rejects("a record brought back with a bool of 2", poke_delta(rep, cur, items + 4, b), "invalid bool");
-            res = apply_entry(rep, poke_delta(rep, cur, flag, std::string(1, '\x01')), cur);
-            need(bool(res), "check path: the slot past the size was not restored");
-            auto tc = cur;
-            res = apply_entry(rep, poke_delta(rep, cur, items + 4, b), tc);
-            // Accepted only if the whole verification accepts the result.
-            if (res) {
-                need(bool(typed_load(rep.save_verified())), "check path: a record brought back does not verify");
-                cur = tc;
-            }
-        }
-        const std::size_t title = off(&rep.plain_root().title);  // a heap string with a block of at least 48 bytes
-        if (title % 64 + 4 <= 64) {
-            std::string t(4, '\0');
-            const auto tdelta = std::int32_t(std::int64_t(off(rep.plain_root().items[2].vals.data())) - std::int64_t(title));
-            xbuffer_test::le_store(&t[0], tdelta);
-            rejects("a string block onto a vector's block", poke_delta(rep, cur, title, t), "wire validation");
-        } else {
-            std::string t(4, '\0');
-            const std::uint32_t tcap = 0x10000;
-            xbuffer_test::le_store(&t[0], tcap);
-            rejects("a string block past used_end", poke_delta(rep, cur, title + 8, t), "wire validation");
-        }
-    }
-    {
-        // A vector of records that moves or shrinks frees what its old elements owned.
-        const std::size_t items = off(&rep.plain_root().items);
-        const auto items_head = [&](std::int64_t data_at, std::uint32_t size, std::uint32_t capacity) {
-            const auto delta = std::int32_t(data_at - std::int64_t(items));
-            std::string b(12, '\0');
-            xbuffer_test::le_store(&b[0], delta);
-            xbuffer_test::le_store(&b[4], size);
-            xbuffer_test::le_store(&b[8], capacity);
-            return b;
-        };
-        need(!rep.plain_root().title.empty() && rep.plain_root().title.size() > 10, "check path: no heap title");
-        rejects("a vector of records moved onto a live block",
-                poke_delta(rep, cur, items, items_head(std::int64_t(off(rep.plain_root().title.data())), 1, 1)),
-                "wire validation");
-        // Shrunk by hand, with no hole for what the last record owned:
-        // accepted only if the whole verification accepts the result.
-        const std::uint32_t size = rep.plain_root().items.size();
-        need(size > 1, "check path: too few records");
-        std::string b(4, '\0');
-        const std::uint32_t smaller = size - 1u;
-        xbuffer_test::le_store(&b[0], smaller);
-        const auto before = payload_of(rep);
-        auto tc = cur;
-        auto res = apply_entry(rep, poke_delta(rep, cur, items + 4, b), tc);
-        if (res) {
-            need(bool(typed_load(rep.save_verified())), "check path: a shrunk vector of records does not verify");
-            cur = tc;
-        } else {
-            need(payload_of(rep) == before, "check path: rejecting a shrunk vector of records changed the replica");
-        }
-    }
-    {
-        // A scalar takes any value.
-        auto tc = cur;
-        const auto d = poke_delta(rep, cur, off(&rep.plain_root().epoch), std::string("\x01\x02\x03\x04", 4));
-        auto res = apply_entry(rep, d, tc);
-        need(bool(res), "check path: a scalar's bytes were refused");
-        need(bool(typed_load(rep.save_verified())), "check path: the result does not verify");
-    }
 }
 
 // Changes with their touch() marks: exactly the objects and containers
@@ -1503,14 +1287,14 @@ void touched_growth_case() {
         xo::XDeltaCursor cur;
         std::string d;
         (void)src.save_delta_into(d, base, touched);
-        need(bool(rep.raw().try_apply_delta_verified<dz::View>(d, cur)), where + ": key delta");
+        need(bool(apply_entry(rep, d, cur)), where + ": key delta");
         auto& name = src.plain_root().slots[0].name;
         name = "a name too long to stay inline";  // a new block at the end
         need(holes_of(src).empty(), where + ": holes after the change");
         src.touch(&name, sizeof(name));  // the head only
         const auto st = src.save_delta_into(d, base, touched);
         need(!st.empty, where + ": no delta");
-        auto r = rep.raw().try_apply_delta_verified<dz::View>(d, cur);
+        auto r = apply_entry(rep, d, cur);
         need(bool(r), where + ": delta rejected: " + (r ? std::string() : r.error().message));
         need(payload_of(src) == payload_of(rep), where + ": the grown bytes were not sent");
     }
@@ -1640,7 +1424,7 @@ void thread_scratch_case() {
                 for (int r = 0; r < replicas; ++r) {
                     (void)src.save_delta_into(d, bases[std::size_t(r)]);
                     if (d.empty()) continue;
-                    auto res = reps[std::size_t(r)]->raw().try_apply_delta_verified<dz::View>(d, curs[std::size_t(r)]);
+                    auto res = xbuffer_test::apply_checked(*reps[std::size_t(r)], d, curs[std::size_t(r)]);
                     if (!res) {
                         errors[t] = "thread delta rejected: " + res.error().message;
                         break;
@@ -1657,9 +1441,9 @@ void thread_scratch_case() {
             l.expect = payload_of(src);
             l.rep = std::make_unique<xo::XBuffer<dz::View>>(xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kLimit)));
 #if XBUFFER_THREAD_CACHES
-            at_exit.run = [&l] { l.applied = bool(l.rep->raw().try_apply_delta_verified<dz::View>(l.key, l.cur)); };
+            at_exit.run = [&l] { l.applied = bool(xbuffer_test::apply_checked(*l.rep, l.key, l.cur)); };
 #else
-            l.applied = bool(l.rep->raw().try_apply_delta_verified<dz::View>(l.key, l.cur));
+            l.applied = bool(xbuffer_test::apply_checked(*l.rep, l.key, l.cur));
 #endif
         });
     for (auto& th : pool) th.join();
@@ -1691,7 +1475,7 @@ int main(int argc, char** argv) {
     fixed_cases();
     diff_reference_case();
     block_section_case();
-    check_path_case();
+    changes_case();
     wrong_type_case();
     view_sizes();
     touched_fixed_case();

@@ -389,7 +389,7 @@ PEER_API const char* PEER_CALL peer_delta(Peer* p, std::int32_t digest, std::int
     return p->delta.data();
 }
 PEER_API std::int32_t PEER_CALL peer_apply(Peer* p, const char* delta, std::int32_t bytes) {
-    return code(p->receiver.apply_delta<XCheck::full>(p->buffer, std::string_view(delta, std::size_t(bytes)), p->cursor));
+    return code(p->receiver.apply_delta(p->buffer, std::string_view(delta, std::size_t(bytes)), p->cursor));
 }
 // What the delta that was applied last changed.
 PEER_API const char* PEER_CALL peer_changes(Peer* p, const char* delta, std::int32_t bytes) {

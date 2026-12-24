@@ -13,8 +13,7 @@ namespace xbuffer {
 enum class XLink : std::uint8_t { server_peer, from_server, from_client };
 enum class XCheck : std::uint8_t {
     // The wire framing only, no graph walk: for a sender that is our own code over a protected
-    // transport. For a delta its framing, stream and version, and every run or block inside
-    // [32, used).
+    // transport.
     admit,
     // Read-only: the framing, then one walk that keeps every const access inside the payload. Not
     // checked: overlap, coverage, key order, padding.
@@ -238,9 +237,9 @@ public:
     static constexpr XLink link = L;
 
     /// `cap` describes every buffer this receiver gives storage to; a destination with storage has
-    /// its own maximum. From a client, and with XCheck::full on any link, a wire or delta above the
-    /// maximum is refused (capacity_exceeded). On a trusted link with admit the maximum is raised
-    /// instead, to the larger of what is needed and twice its value.
+    /// its own maximum. From a client, and with XCheck::full on any link, a wire above the maximum is
+    /// refused (capacity_exceeded). A wire admitted on a trusted link, and every delta, raises the
+    /// maximum instead, to the larger of what is needed and twice its value.
     explicit XReceiver(MaximumCapacity cap) noexcept : cap_(cap) {}
     MaximumCapacity maximum_capacity() const noexcept { return cap_; }
 
@@ -305,29 +304,23 @@ public:
         return load_as<XUntypedBuffer, T, C>(wire);
     }
 
-    /// Applies `delta` to `dst`, the replica `cursor` follows (docs/DELTA_SYNC.md). On failure dst
-    /// keeps its content; a failed key delta leaves it empty. With full every delta costs a check of
-    /// the whole payload.
-    template <typename T, XCheck C = default_mutable_check<L>>
+    /// Applies `delta` to `dst`, the replica `cursor` follows (docs/DELTA_SYNC.md). Checked: its framing,
+    /// stream and version, and that every run or block lies inside [32, used), not what the bytes say.
+    /// On failure dst keeps its content; a failed key delta leaves it empty.
+    template <typename T>
     [[nodiscard]] XStatus apply_delta(XUntypedBuffer& dst, XByteView delta, XDeltaCursor& cursor) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         static_assert(L != XLink::from_client,
                       "XReceiver<XLink::from_client>::apply_delta: deltas go from a server to its clients and between "
                       "servers; a client sends whole messages");
-        check_mutable<C>();
-        if constexpr (raises<C>) {
-            XStatus status = apply_with<T, C>(dst, delta, cursor, cap_);
-            if (!status) [[unlikely]] apply_raised<T, C>(dst, cursor, status);
-            return status;
-        } else {
-            return apply_with<T, C>(dst, delta, cursor, cap_);
-        }
+        XStatus status = apply_with<T>(dst, delta, cursor, cap_);
+        if (!status) [[unlikely]] apply_raised<T>(dst, cursor, status);
+        return status;
     }
 
-    template <XCheck C = default_mutable_check<L>, typename T>
+    template <typename T>
     [[nodiscard]] XStatus apply_delta(XBuffer<T>& dst, XByteView delta, XDeltaCursor& cursor) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
-        return apply_delta<T, C>(dst.raw(), delta, cursor);
+        return apply_delta<T>(dst.raw(), delta, cursor);
     }
 
     /// Applies the shared delta `msg` to the records `target` keeps for the stream `cursor` follows
@@ -437,15 +430,10 @@ private:
                 return detail::ReceiverAccess::load_admit<T>(raw_of(out), wire, cap);
         });
     }
-    template <typename T, XCheck C>
+    template <typename T>
     XStatus apply_with(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor,
                        const MaximumCapacity& cap) {
-        if constexpr (C == XCheck::full || detail::force_full_check) {
-            return detail::try_v([&] { return detail::DeltaAccess::apply<T, false>(dst, delta, cursor, cap); },
-                                 "XReceiver::apply_delta<T, full>()");
-        } else {
-            return detail::try_v([&] { return detail::DeltaAccess::apply<T, true>(dst, delta, cursor, cap); });
-        }
+        return detail::try_v([&] { return detail::DeltaAccess::apply<T>(dst, delta, cursor, cap); });
     }
     // When `result` was refused for the maximum and that can be raised, the call once more. Out of
     // line, so that the calls above inline as before.
@@ -466,14 +454,14 @@ private:
         result = load_with<Buffer, T, C>(wire, cap);
     }
     // The delta comes back from the cursor: the caller keeps no copy across the call.
-    template <typename T, XCheck C>
+    template <typename T>
     XBUFFER_DETAIL_COLD void apply_raised(XUntypedBuffer& dst, XDeltaCursor& cursor, XStatus& result) {
         const auto refused = detail::DeltaAccess::take_refused(cursor);
         if (result.error().code != XErrc::capacity_exceeded || refused.used == 0) return;
         MaximumCapacity cap = cap_;
         const std::size_t own = dst.maximum_capacity();
         if (!detail::ReceiverAccess::raise_for(dst, refused.used, cap)) return;
-        result = apply_with<T, C>(dst, refused.delta, cursor, cap);
+        result = apply_with<T>(dst, refused.delta, cursor, cap);
         if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
     }
 

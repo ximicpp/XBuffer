@@ -93,11 +93,11 @@ void case_move_keeps_log() {
             std::fprintf(stderr, "  after the move: touched_only compared %llu, whole %llu\n",
                          (unsigned long long)st.compared_bytes, (unsigned long long)sw.compared_bytes);
         REQUIRE(st.compared_bytes * 8 < sw.compared_bytes);
-        REQUIRE(bool(s.rt.raw().template try_apply_delta_verified<Root>(dt, s.tcur)) && same_image(s.src, s.rt));
+        REQUIRE(bool(xbuffer_test::apply_checked(s.rt, dt, s.tcur)) && same_image(s.src, s.rt));
         std::string dx;
         const auto sx = s.src.save_delta_into(dx, s.xb);
         REQUIRE(!sx.empty && !sx.key);
-        REQUIRE(bool(s.rx.raw().template try_apply_delta_verified<Root>(dx, s.xcur)) && same_image(s.src, s.rx));
+        REQUIRE(bool(xbuffer_test::apply_checked(s.rx, dx, s.xcur)) && same_image(s.src, s.rx));
     }
     REQUIRE(moves == 3);
 }

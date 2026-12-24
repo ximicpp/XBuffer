@@ -7,7 +7,7 @@ Security fixes ship in the latest release, as a patch release of the current maj
 Please do not open a public issue. Use **Report a vulnerability** under the repository's **Security > Advisories**, with
 
 - the version or commit, compiler, platform, C++ standard and `XBUFFER_` switches;
-- the entry point (`load`, `XReceiver<XLink::from_client>`, `XCheck::full`, a delta, the handshake);
+- the entry point (`load`, `XReceiver<XLink::from_client>`, `XCheck::full`, the handshake);
 - the bytes or a small program that shows it.
 
 We aim to answer within 5 business days, and publish after a fix with a regression test is out.

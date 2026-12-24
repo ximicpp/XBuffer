@@ -231,7 +231,7 @@
 #    define XBUFFER_SYNC_CHECKS 1
 #  endif
 #endif
-// XReceiver: every admit runs the full check instead.
+// XReceiver: every admit runs the full check instead (a delta has none, apply_delta).
 #ifndef XBUFFER_FORCE_FULL_CHECK
 #  if !defined(NDEBUG) || defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #    define XBUFFER_FORCE_FULL_CHECK 1

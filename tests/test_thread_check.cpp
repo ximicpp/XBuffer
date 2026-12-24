@@ -33,6 +33,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
+#include "support/checked_delta.hpp"
 
 using namespace xbuffer;
 
@@ -121,7 +122,7 @@ bool hand_over(const std::string& wire) {
     bool ok = true;
     auto send_delta = [&] {
         (void)w.save_delta_into(delta, baseline);
-        if (!delta.empty()) replica.raw().apply_delta_verified<Player>(delta, cursor);
+        if (!delta.empty() && !xbuffer_test::apply_checked(replica, delta, cursor)) ok = false;
     };
     send_delta();   // the key delta, on this thread
     auto root = w.root();

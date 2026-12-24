@@ -1,34 +1,18 @@
-// libFuzzer target for the delta sync receiver (xbuffer_delta.hpp,
-// docs/DELTA_SYNC.md): XUntypedBuffer::try_apply_delta_verified / apply_delta_verified
-// on a replica that holds a verified state, the entry a client or a storage
-// server feeds with bytes from the network.
+// libFuzzer target for the delta sync receiver (xbuffer_delta.hpp, docs/DELTA_SYNC.md):
+// XReceiver<from_server>::apply_delta on a replica that holds a state. Its parse and patch stay in
+// bounds on any input (ASan), although no link takes deltas from a peer it does not trust.
 //
 // Every apply goes through apply_checked(), which requires:
-//   - try_ and throwing entries (on a clone) agree: outcome, code, message, payload;
-//   - a rejected delta leaves the replica (payload, free blocks, contents) and the
-//     cursor exactly as they were (a key delta rejected after its header
-//     checks may instead leave the replica empty and the cursor cleared);
-//   - an accepted delta leaves a payload whose save_verified() wire loads
-//     with load_verified and re-saves byte-identically;
-//   - built with XBUFFER_TEST_DELTA_WIRE_PATH (fuzz_delta_wire_path, the
-//     whole executable, contrib/portable first): the big-endian receive path
-//     (copy, patch, digest, full check or admit, install; the conversions
-//     are empty on a little-endian host), taken on two more clones with
-//     copies of the cursor, accepts and rejects what the usual full check
-//     and admit do, with the same error code, payload, free blocks and
-//     cursor, and a rejection leaves its clone and cursor as they were (or,
-//     a key delta, empty). Admit only up to kWireAdmitLimit: a trusted link
-//     follows a few bytes that declare a payload of 2 GB, and this path
-//     writes every byte of it;
-//   - XReceiver<from_server>::apply_delta with XCheck::admit (trust tier P2),
-//     on another clone with a copy of the cursor: it accepts every delta the
-//     full check accepts, with the same payload, free blocks and cursor; it rejects
-//     with the same error every delta the parse rejects (any code but the
-//     ones the checks of section 3 give); a rejected admit leaves its clone
-//     and cursor as they were, or (key delta) empty; a delta it accepts
-//     beyond the full check is not read (one above the harness's limit
-//     among them: a trusted link raises the maximum). Its own parse and
-//     patch must stay in bounds on any input (ASan).
+//   - a rejected delta leaves the replica (payload, free blocks, contents) and the cursor exactly as
+//     they were (a key delta rejected after its header checks may instead leave the replica empty and
+//     the cursor cleared);
+//   - an accepted delta whose image verifies leaves a payload whose save_verified() wire loads and
+//     re-saves byte-identically. One whose image does not verify is dropped unread, as is one above
+//     the harness's limit (the receiver raises the maximum);
+//   - built with XBUFFER_TEST_DELTA_WIRE_PATH (fuzz_delta_wire_path, the whole executable,
+//     contrib/portable first): the big-endian receive path (copy, patch, digest, install; the
+//     conversions are empty on a little-endian host), taken on another clone, ends as the usual one,
+//     up to kWireLimit: a few bytes can declare a payload of 2 GB, and this path writes every byte.
 //
 // The first input byte picks the schema (bit 0: the fuzz model fz::Root of
 // v2_fuzz_core.hpp, or a viewport-like vector of unit records) and the mode
@@ -51,6 +35,7 @@
 // Build: -DXBUFFER_BUILD_FUZZERS=ON (libFuzzer); fuzz_delta_sync_replay is the
 // same file linked with replay_main.cpp (any compiler).
 #include "v2_fuzz_core.hpp"
+#include "../support/checked_delta.hpp"
 
 #include <span>
 
@@ -133,7 +118,7 @@ template <class Root>
 bool has_state(xo::XBuffer<Root>& b) { return b.raw().arena() && b.has_root(); }
 
 #if defined(XBUFFER_TEST_DELTA_WIRE_PATH)
-constexpr std::uint64_t kWireAdmitLimit = 16 * kLimit;
+constexpr std::uint64_t kWireLimit = 16 * kLimit;
 // The payload size a delta's header declares, 0 when it declares none.
 std::uint64_t declared_bytes(const std::string& d) {
     if (d.size() < xo::XDELTA_HEADER_FIXED || (std::uint8_t(d[3]) & xo::XDELTA_FLAG_EXTENT) == 0) return 0;
@@ -153,21 +138,19 @@ std::uint64_t declared_bytes(const std::string& d) {
 template <class Root>
 std::string dump_of(xo::XBuffer<Root>& b) { return has_state(b) ? dump(b.plain_root()) : std::string("<none>"); }
 
-// XBUFFER_FUZZ_STATS=1: at exit, applies by outcome and receiver check
-// (key, none, in_place, full), to see that a corpus reaches the fast paths.
+// XBUFFER_FUZZ_STATS=1: at exit, applies by outcome, to see what a corpus reaches.
 struct Stats {
-    std::size_t rejected = 0, accepted[2] = {}, admitted = 0, admit_rejected = 0;
+    std::size_t rejected = 0, verified = 0, dropped = 0;
     ~Stats() {
         const char* e = std::getenv("XBUFFER_FUZZ_STATS");
         if (!e || !*e) return;
-        std::fprintf(stderr, "fuzz_delta_sync: rejected %zu, accepted key %zu full %zu; "
-                     "admit accepted %zu rejected %zu\n",
-                     rejected, accepted[0], accepted[1], admitted, admit_rejected);
+        std::fprintf(stderr, "fuzz_delta_sync: rejected %zu, accepted %zu, accepted and dropped unread %zu\n",
+                     rejected, verified, dropped);
     }
 } g_stats;
 
-// One apply through both entries, with the checks of the header comment.
-// `key` says whether `d` is (claims to be) a key delta (flag bit 0).
+// One apply with the checks of the header comment. A delta that is accepted and dropped gives an
+// error, with `rep` and `cur` as before.
 template <class Root>
 xo::XStatus apply_checked(xo::XBuffer<Root>& rep, const std::string& d, xo::XDeltaCursor& cur,
                           const std::string& where) {
@@ -175,151 +158,70 @@ xo::XStatus apply_checked(xo::XBuffer<Root>& rep, const std::string& d, xo::XDel
     const auto before = payload_of(rep);
     const auto before_holes = holes_of(rep);
     const auto before_dump = dump_of(rep);
-    const auto before_version = cur.version();
-    const auto before_stream = cur.stream();
+    const auto before_cur = cur;
     const bool key = d.size() > 3 && (static_cast<unsigned char>(d[3]) & 1u);
-
-    std::optional<xo::XBuffer<Root>> twin;
-    if (had) twin.emplace(rep.clone());
-    else twin.emplace(xo::XBuffer<Root>(xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kLimit))));
-    auto twin_cursor = cur;
-    std::optional<xo::XError> thrown;
-    try {
-        twin->raw().template apply_delta_verified<Root>(d, twin_cursor);
-    } catch (const xo::XException& e) {
-        thrown = xo::XError{e.code(), e.what()};
-    }
-
-    // Trust tier admit on another clone, before the replica changes.
-    std::optional<xo::XBuffer<Root>> admitted;
-    if (had) admitted.emplace(rep.clone());
-    else admitted.emplace(xo::XBuffer<Root>(xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kLimit))));
-    auto admit_cursor = cur;
-    static xo::XReceiver<xo::XLink::from_server> rx(xo::XUntypedBuffer::maximum_capacity(kLimit));
-    static_assert(!xo::detail::force_full_check, "the harness needs the real admit");
-    const xo::XStatus a = rx.apply_delta(*admitted, d, admit_cursor);
-#if defined(XBUFFER_TEST_DELTA_WIRE_PATH)
-    // The big-endian receive path, full and admit, on two more clones.
-    const auto fresh = [&] {
-        return had ? rep.clone()
+    const auto copy_of = [&](xo::XBuffer<Root>& b) {
+        return had ? b.clone()
                    : xo::XBuffer<Root>(xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kLimit)));
     };
-    std::optional<xo::XBuffer<Root>> wire_full, wire_admit;
-    wire_full.emplace(fresh());
-    wire_admit.emplace(fresh());
-    auto wire_full_cursor = cur;
-    auto wire_admit_cursor = cur;
-    xo::detail::DeltaAccess::test_wire_path() = true;
-    const xo::XStatus wf = wire_full->raw().template try_apply_delta_verified<Root>(d, wire_full_cursor);
-    const bool wire_admits = declared_bytes(d) <= kWireAdmitLimit;
-    const xo::XStatus wa = wire_admits ? rx.apply_delta(*wire_admit, d, wire_admit_cursor) : xo::XStatus();
-    xo::detail::DeltaAccess::test_wire_path() = false;
-#endif
-
-    auto r = rep.raw().template try_apply_delta_verified<Root>(d, cur);
-    if (r) ++g_stats.accepted[cur.last_check() == xo::XDeltaCheck::full];
-    else ++g_stats.rejected;
-    if (!r) need(r.code() != xo::XErrc::ok && !r.error().message.empty(), where + ": rejected without a code and message");
-    need(bool(thrown) != bool(r), where + ": try_apply_delta_verified " +
-         (r ? std::string("accepted") : "rejected (" + r.error().message + ")") +
-         " where apply_delta_verified (full verification) " +
-         (thrown ? "threw (" + thrown->message + ")" : std::string("accepted")));
-    if (thrown) {
-        need(thrown->code == r.code() && thrown->message == r.error().message,
-             where + ": the two entries report different errors: " + r.error().message + " / " +
-             thrown->message);
-    } else {
-        need(payload_of(*twin) == payload_of(rep), where + ": full verification produced a different payload");
-        need(holes_of(*twin) == holes_of(rep), where + ": full verification produced a different hole set");
-        need(twin_cursor.version() == cur.version() && twin_cursor.stream() == cur.stream(),
-             where + ": full verification moved the cursor differently");
-    }
-
-    if (r) {
-        need(bool(a), where + ": admit rejected a delta the full check accepts (" +
-             (a ? std::string() : a.error().message) + ")");
-        if (a) {
-            need(admit_cursor.last_check() == xo::XDeltaCheck::admit, where + ": admit not reported as admit");
-            need(payload_of(*admitted) == payload_of(rep), where + ": admit produced a different payload");
-            need(holes_of(*admitted) == holes_of(rep), where + ": admit produced a different hole set");
-            need(admit_cursor.version() == cur.version() && admit_cursor.stream() == cur.stream(),
-                 where + ": admit moved the cursor differently");
-        }
-    } else {
-        // Codes only the checks after the parse give (section 3: the
-        // verification, the in-place checks, the root binding, the digest
-        // of the result). Admit checks the root before it patches and the
-        // digest after, the full check the digest first: a delta wrong in
-        // both is refused by each with its own first finding.
-        // The whole verification also needs the replica's free table.
-        const auto c = r.code();
-        const bool checks_only = c == xo::XErrc::invalid_payload || c == xo::XErrc::root_mismatch ||
-                                 c == xo::XErrc::digest_mismatch ||
-                                 c == xo::XErrc::invalid_payload_header || c == xo::XErrc::capacity_exceeded ||
-                                 c == xo::XErrc::out_of_storage || c == xo::XErrc::host_allocation_failed ||
-                                 r.error().message.find("free table incomplete") != std::string::npos;
-        if (!checks_only)
-            need(!a && a.code() == r.code(), where + ": admit and the full check disagree on a parse error: " +
-                 r.error().message + " / " + (a ? std::string("accepted") : a.error().message));
-    }
-    if (!a) {
-        const bool unchanged = payload_of(*admitted) == before && holes_of(*admitted) == before_holes &&
-                               admit_cursor.version() == before_version && admit_cursor.stream() == before_stream;
-        const bool cleared = key && !has_state(*admitted) && admit_cursor.version() == 0;
-        need(unchanged || cleared, where + ": a rejected admit changed the replica or the cursor (" +
-             a.error().message + ")");
-    }
-    if (a) ++g_stats.admitted; else ++g_stats.admit_rejected;
-#if defined(XBUFFER_TEST_DELTA_WIRE_PATH)
-    // Each big-endian path against its usual one. An admitted payload's free
-    // blocks are walked only when the full check accepted it too.
-    const auto same_end = [&](const char* tier, bool verified, const xo::XStatus& usual, xo::XBuffer<Root>& usual_buf,
-                              const xo::XDeltaCursor& usual_cur, const xo::XStatus& wire, xo::XBuffer<Root>& wire_buf,
-                              const xo::XDeltaCursor& wire_cur) {
-        const std::string w = where + ": big-endian path, " + tier + ": ";
-        need(bool(wire) == bool(usual), w + (wire ? std::string("accepted") : "rejected (" + wire.error().message + ")") +
-             " where the usual path " + (usual ? std::string("accepted") : "rejected (" + usual.error().message + ")"));
-        if (usual && wire) {
-            // Admit on a trusted link raises a maximum the delta outgrew: a
-            // payload past the harness's limit is compared by size.
-            if (usual_buf.raw().arena()->used_end > kLimit)
-                need(wire_buf.raw().arena()->used_end == usual_buf.raw().arena()->used_end, w + "a different size");
-            else
-                need(payload_of(wire_buf) == payload_of(usual_buf), w + "a different payload");
-            if (verified) need(holes_of(wire_buf) == holes_of(usual_buf), w + "a different hole set");
-            need(wire_cur.version() == usual_cur.version() && wire_cur.stream() == usual_cur.stream() &&
-                 wire_cur.empty() == usual_cur.empty(), w + "moved the cursor differently");
-        } else if (!usual && !wire) {
-            need(wire.code() == usual.code(), w + "another error: " + wire.error().message + " / " + usual.error().message);
-        }
-        if (!wire) {
-            const bool unchanged = payload_of(wire_buf) == before && holes_of(wire_buf) == before_holes &&
-                                   wire_cur.version() == before_version && wire_cur.stream() == before_stream;
-            const bool cleared = key && !has_state(wire_buf) && wire_cur.version() == 0;
-            need(unchanged || cleared, w + "a rejection changed the replica or the cursor (" + wire.error().message + ")");
-        }
+    auto saved = copy_of(rep);
+    const auto rejected = [&](const std::string& path, const xo::XStatus& status, xo::XBuffer<Root>& buf,
+                              const xo::XDeltaCursor& cursor) {
+        need(status.code() != xo::XErrc::ok && !status.error().message.empty(), path + "rejected without a code and message");
+        const bool unchanged = payload_of(buf) == before && holes_of(buf) == before_holes && dump_of(buf) == before_dump &&
+                               cursor.version() == before_cur.version() && cursor.stream() == before_cur.stream();
+        const bool cleared = key && !has_state(buf) && cursor.version() == 0;
+        need(unchanged || cleared, path + "a rejected delta changed the replica or the cursor (" + status.error().message + ")");
     };
-    same_end("full", true, r, rep, cur, wf, *wire_full, wire_full_cursor);
-    if (wire_admits) same_end("admit", bool(r), a, *admitted, admit_cursor, wa, *wire_admit, wire_admit_cursor);
-#endif
 
-    if (!r) {
-        const bool unchanged = payload_of(rep) == before && holes_of(rep) == before_holes &&
-                               dump_of(rep) == before_dump && cur.version() == before_version &&
-                               cur.stream() == before_stream;
-        // A key delta rejected after its header checks leaves the buffer
-        // empty and the cursor cleared (as a failed reload_verified).
-        const bool cleared = key && !has_state(rep) && cur.version() == 0;
-        need(unchanged || cleared, where + ": a rejected delta changed the replica or the cursor (" +
-             r.error().message + ")");
-    } else {
-        need(has_state(rep), where + ": an accepted delta left no root");
-        const auto wire = rep.save_verified();
-        auto again = typed_load<Root>(wire);
-        need(bool(again), where + ": an accepted delta left a payload that does not verify");
-        need(again->save_verified() == wire, where + ": accepted payload does not re-save byte-identically");
-        need(dump(again->plain_root()) == dump(rep.plain_root()), where + ": accepted payload reads differently after a load");
+    static xo::XReceiver<xo::XLink::from_server> rx(xo::XUntypedBuffer::maximum_capacity(kLimit));
+    const xo::XStatus r = rx.apply_delta(rep, d, cur);
+    if (!r) rejected(where + ": ", r, rep, cur);
+
+#if defined(XBUFFER_TEST_DELTA_WIRE_PATH)
+    if (declared_bytes(d) <= kWireLimit) {
+        const std::string path = where + ": big-endian path: ";
+        auto wire = copy_of(saved);
+        auto wire_cur = before_cur;
+        xo::detail::DeltaAccess::test_wire_path() = true;
+        const xo::XStatus w = rx.apply_delta(wire, d, wire_cur);
+        xo::detail::DeltaAccess::test_wire_path() = false;
+        need(bool(w) == bool(r), path + (w ? std::string("accepted") : "rejected (" + w.error().message + ")") +
+             " where the usual path " + (r ? std::string("accepted") : "rejected (" + r.error().message + ")"));
+        if (w) {
+            // A payload past the harness's limit is compared by size.
+            const auto used = rep.raw().arena()->used_end;
+            need(wire.raw().arena()->used_end == used && (used > kLimit || payload_of(wire) == payload_of(rep)),
+                 path + "a different payload");
+            need(wire_cur.version() == cur.version() && wire_cur.stream() == cur.stream(),
+                 path + "moved the cursor differently");
+        } else {
+            need(w.code() == r.code(), path + "another error: " + w.error().message + " / " + r.error().message);
+            rejected(path, w, wire, wire_cur);
+        }
     }
+#endif
+    if (!r) {
+        ++g_stats.rejected;
+        return r;
+    }
+
+    need(has_state(rep), where + ": an accepted delta left no root");
+    const xo::XStatus verdict = rep.raw().arena()->used_end > kLimit
+                                    ? xo::XStatus(xo::XError{xo::XErrc::capacity_exceeded, "above the harness's limit"})
+                                    : xbuffer_test::verify_image<Root>(rep.raw());
+    if (!verdict) {
+        ++g_stats.dropped;
+        rep = std::move(saved);
+        cur = before_cur;
+        return verdict;
+    }
+    ++g_stats.verified;
+    const auto wire = rep.save_verified();
+    auto again = typed_load<Root>(wire);
+    need(bool(again), where + ": the image verifies, its saved wire does not load");
+    need(again->save_verified() == wire, where + ": accepted payload does not re-save byte-identically");
+    need(dump(again->plain_root()) == dump(rep.plain_root()), where + ": accepted payload reads differently after a load");
     return r;
 }
 
@@ -342,8 +244,7 @@ void fill(fz::Root& r, std::mt19937_64& rng) {
         r.attrs.insert_or_assign(std::string_view(random_text(rng, 14)), std::uint64_t(rng()));
 }
 
-// Structure-keeping changes (deltas the receiver applies unchecked or with
-// in-place checks), then sometimes structural ones.
+// Structure-keeping changes, then sometimes structural ones.
 void mutate(fz::Root& r, std::mt19937_64& rng, unsigned kind) {
     if (kind % 4 == 3) { mutate_valid(r, rng); return; }
     for (int n = 1 + int(rng() % 4); n > 0; --n) {
@@ -431,8 +332,7 @@ void mutate(dfz::View& v, std::mt19937_64& rng, unsigned kind) {
 
 // ---------------------------------------------------------------------------
 // Fixture: a sender, its baseline and a replica that holds the sender's
-// state after a key delta and `warm` further deltas (so its map of checked
-// bytes is built and has followed changes).
+// state after a key delta and `warm` further deltas.
 // ---------------------------------------------------------------------------
 template <class Root>
 struct Fixture {
@@ -453,7 +353,7 @@ struct Fixture {
             std::string d;
             const auto stats = src.save_delta_into(d, base);
             if (stats.empty) continue;
-            auto r = rep.raw().template try_apply_delta_verified<Root>(d, cur);
+            auto r = xbuffer_test::apply_checked(rep, d, cur);
             if (!r) fail("delta: fixture delta rejected: " + r.error().message);
         }
         if (payload_of(src) != payload_of(rep)) fail("delta: fixture replica differs from the sender");
@@ -563,8 +463,8 @@ void run_stream(std::uint8_t seed, In& in) {
             need(payload_of(f.src) == payload_of(f.rep), where + ": empty delta although the payload changed");
             continue;
         }
-        // Corruptions chosen by the input, each applied to the replica first
-        // (with a copy of its cursor, so the same check path is taken).
+        // Corruptions chosen by the input, each applied to the replica first,
+        // with a copy of its cursor.
         for (int k = in.u8() % 4; k > 0 && !d.empty(); --k) {
             std::string bad = d;
             const std::uint8_t how = in.u8();
@@ -589,7 +489,7 @@ void run_stream(std::uint8_t seed, In& in) {
                 const bool still_digest = bad.size() > 3 && (std::uint8_t(bad[3]) & 4u) != 0;
                 if (o.digest && !stats.key && still_digest)
                     need(payload_of(f.rep) == payload_of(f.src), where + ": a digest delta accepted another result");
-                f.rep = std::move(saved); // its next delta is verified in full
+                f.rep = std::move(saved);
             } else if (!has_state(f.rep)) {
                 f.rep = std::move(saved); // rejected key delta: replica emptied
             }

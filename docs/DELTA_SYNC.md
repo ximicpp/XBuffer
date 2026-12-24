@@ -32,8 +32,8 @@ if (XStatus r = rx.apply_delta(view, d, cursor); !r) {
 view.read([](const View& v) { use(v); });
 ```
 
-`apply_delta` does not throw. It checks the framing only; `apply_delta<XCheck::full>` checks the result as `load`
-would (section 3). On `from_client` it does not compile: a client sends whole messages.
+`apply_delta` does not throw. It checks the framing, not what the bytes mean (section 3). On `from_client` it does
+not compile: a client sends whole messages.
 
 A receiver that joins a group later starts from the group's recorded state:
 
@@ -127,20 +127,17 @@ Every byte written lies below `used_end`, and nothing may follow the last sectio
 
 **Applying.** A key delta applies to an all-zero image of `used_end` bytes. Any other delta applies to version
 `version - 1` of the same stream; bytes past a smaller `used_end` are zeroed. The receiver checks the frame,
-then patches, then checks the digest and the result (section 3).
+then patches, then checks the digest.
 
 **Errors** are those of wires, plus `delta_base_mismatch` (the delta is for another state than the copy holds)
 and `digest_mismatch`. A block or run out of bounds is `invalid_extent_table`.
 
 ## 3. What the receiver checks
 
-**Full check.** The result must pass exactly what `XBuffer<T>::load` checks of the same image, with the same
-errors. Plan for the cost of one full check of the buffer per delta.
-
-**Trusted links.** `server_peer` and `from_server` use `admit` by default: the framing, the stream and version, the
-fingerprint of a key delta, and that every byte written and the root lie inside the image. What the bytes mean
-is the sender's promise. `XBUFFER_FORCE_FULL_CHECK=1` (the default without `NDEBUG` and under sanitizers) makes
-every link use the full check. `from_client` takes no deltas.
+The framing, the stream and version, the fingerprint of a key delta, and that every byte written and the root lie
+inside the image. What the bytes mean is the sender's promise, in every build: `XBUFFER_FORCE_FULL_CHECK` checks whole
+messages only. While developing, send with `digest = true`: it finds a change that was not touched and a copy that was
+changed.
 
 ## 4. Guarantees
 
@@ -177,7 +174,7 @@ about 120 instructions.
 ## 7. Cost
 
 - **Sender**: a comparison of the image, or of the touched blocks, with the baseline.
-- **Receiver**: the bytes written, then the check of section 3. Working memory is shared by all cursors, or baselines, of a thread;
+- **Receiver**: the bytes written, and with `digest` a pass over the image. Working memory is shared by all cursors, or baselines, of a thread;
   `XDeltaCursor::release_scratch()` and `XDeltaBaseline::release()` free it.
 - **Size**: in the viewport model of `tests/test_delta_sync.cpp` (120 units; per tick 30% move, 5% lose hp, 2 leave
   and 2 enter) a delta is about 260 bytes, a `save_compact` 5,946.

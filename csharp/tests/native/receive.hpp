@@ -51,12 +51,11 @@ std::uint32_t receive(Both<T>& to, const std::string& wire, bool full, bool in_p
 
 // Deltas from one sender: `mine` for C++, `theirs` for the C interface.
 template <class T>
-std::uint32_t apply(Both<T>& to, const std::string& mine, const std::string& theirs, XDeltaCursor& cursor, bool full) {
+std::uint32_t apply(Both<T>& to, const std::string& mine, const std::string& theirs, XDeltaCursor& cursor) {
     XReceiver<XLink::from_server> rx(maximum_capacity(large));
-    doing(full ? "a checked delta" : "a delta", std::uint32_t(mine.size()));
-    const std::uint32_t verdict = code(full ? rx.template apply_delta<XCheck::full>(to.cpp, mine, cursor)
-                                            : rx.template apply_delta<XCheck::admit>(to.cpp, mine, cursor));
-    check_received(to, verdict, xc_apply(to.c, theirs.data(), std::uint32_t(theirs.size()), full));
+    doing("a delta", std::uint32_t(mine.size()));
+    const std::uint32_t verdict = code(rx.apply_delta(to.cpp, mine, cursor));
+    check_received(to, verdict, xc_apply(to.c, theirs.data(), std::uint32_t(theirs.size())));
     return verdict;
 }
 

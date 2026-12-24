@@ -20,7 +20,7 @@ holds, for fixed inputs:
 Each entry carries the digest of its content (every field, read through the public API) and, for wires
 and image deltas, the hash of the image it loads as. A reader takes each entry every way the stable
 API offers (full-check load, `XReceiver` reload admit and full, the bounds-tier view of a dense wire,
-`apply_delta` admit and full, `apply_sync` admit and full, the other version of the family, the views of a fixed message),
+`apply_delta`, `apply_sync` admit and full, the other version of the family, the views of a fixed message),
 requires the writer's digest and image, and edits each whole wire and saves it again. An entry that a
 reader cannot read, or reads differently, is a defect to fix before the next release.
 

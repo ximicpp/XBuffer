@@ -39,15 +39,13 @@ static void read_wire(const Entry& e, const char* content) {
 
 template <class T>
 static void read_deltas(const std::vector<const Entry*>& chain, const char* content) {
-    for (const bool full : {false, true}) {
-        Both<T> to(large);
-        XDeltaCursor cursor;
-        for (const Entry* e : chain) {
-            ++step;
-            ++messages;
-            CHECK(apply(to, e->bytes, e->bytes, cursor, full) == 0);
-            CHECK(digest(to.cpp.plain_root()) == e->at(content));
-        }
+    Both<T> to(large);
+    XDeltaCursor cursor;
+    for (const Entry* e : chain) {
+        ++step;
+        ++messages;
+        CHECK(apply(to, e->bytes, e->bytes, cursor) == 0);
+        CHECK(digest(to.cpp.plain_root()) == e->at(content));
     }
 }
 

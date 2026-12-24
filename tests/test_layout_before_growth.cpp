@@ -25,6 +25,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
+#include "support/checked_delta.hpp"
 
 #if !XBUFFER_NO_EXCEPTIONS
 #include "host_failpoint.hpp"
@@ -310,7 +311,7 @@ void not_there() {
     for (int i = 0; i < 2; ++i) {
         sender.root().tick() = i;
         const auto delta = sender.try_save_delta(baseline);
-        need(delta && replica.raw().try_apply_delta_verified<World>(xo::XByteView(*delta), cursor).has_value(),
+        need(delta && xbuffer_test::apply_checked(replica, xo::XByteView(*delta), cursor).has_value(),
              "replica: a delta");
     }
     replica.raw().shrink_to_fit();

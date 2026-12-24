@@ -162,14 +162,12 @@ std::uint32_t XC_CALL xc_commit(XCtl* c, std::uint32_t bytes, std::int32_t full)
     }));
 }
 
-std::uint32_t XC_CALL xc_apply(XCtl* c, const void* delta, std::uint32_t bytes, std::int32_t full) {
+std::uint32_t XC_CALL xc_apply(XCtl* c, const void* delta, std::uint32_t bytes) {
     Core& core = core_of(c);
     const auto data = bytes_of(delta, bytes);
     const bool had_root = core.has_root();
     core.changes.before(*c);
-    const XErrc code = run([&] {
-        return code_of(full ? core.apply_delta<false>(data, core.cursor) : core.apply_delta<true>(data, core.cursor));
-    });
+    const XErrc code = run([&] { return code_of(core.apply_delta(data, core.cursor)); });
     // A refused change leaves the content as it was, unless it was a whole one.
     if (code != XErrc::ok ? core.has_root() != had_root : (std::to_integer<unsigned>(data[3]) & XDELTA_FLAG_KEY) != 0) {
         (void)received(c, code);

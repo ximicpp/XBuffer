@@ -104,7 +104,7 @@ namespace XBufferNet {
         // from a server: a buffer for XLink.FromClient, or of Create, throws.
         public XError ApplyDelta(ReadOnlySpan<byte> delta) {
             if (!takesDeltas) throw new InvalidOperationException("XBuffer: only a buffer made with XLink.ServerPeer or XLink.FromServer takes deltas");
-            fixed (byte* d = delta) return (XError)Native.xc_apply(Live, d, (uint)delta.Length, Full);
+            fixed (byte* d = delta) return (XError)Native.xc_apply(Live, d, (uint)delta.Length);
         }
 
         int Full => full ? 1 : 0;

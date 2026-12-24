@@ -846,12 +846,11 @@ template <class V, class D> void apply_delta(V& v, HeldIndex& at, const D& d) {
 //   std::size_t n_diff(int c)                  save_delta_into against the client's baseline
 //   std::size_t n_key(int c)                   key delta for the first pull (untimed here)
 //   void n_key_recv(int c, int k, int b)       the client applies the key delta (b = c)
-//   void n_apply(int c, int k)                 the client applies its delta (patch + verify)
+//   void n_apply(int c, int k)                 the client applies its delta
 //   auto& n_held(int c, int k)                 its view; must read the same as held(c, k)
 //   std::string_view n_wire()                  the delta n_diff wrote (bytes, N*W replay)
 //   void n_apply_from(int c, const std::string&)   n_apply of a stored delta (N*W; c = clients)
 //   void n_bview(int c)                        browse (NB): lay out the view, tiles in a ring of slots (untimed)
-//   int n_check(int c)                         optional: how client c's last apply was checked (NB.check_*, report only)
 //   void n_move(int c, const MapWorld&, const ViewRect&, const std::vector<int32_t>& changed)   browse: the new
 //                                              rectangle, the tiles that entered or left, owner changes; timed in NB.send
 
@@ -1067,7 +1066,7 @@ template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys
             // each client follows its new rectangle (units and marches that entered,
             // changed or left, from the same tracker as U*; tiles that entered or
             // left, tile owners that changed) and writes the delta against the
-            // client's baseline; the client patches and verifies. The view must read
+            // client's baseline; the client patches. The view must read
             // as the client's EB pull of this round (same request id and tick).
             if constexpr (native) if (nb_on()) {
                 for (int c = 0; c < vs.clients; ++c) {
@@ -1079,13 +1078,6 @@ template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys
                     timed(st, k.ndiff.c_str(), [&] { nd = ops.n_diff(c); });
                     timed(st, k.nrecv.c_str(), [&] { ops.n_apply(c, 0); });
                     if (query_view(ops.n_held(c, 0)) != query_view(ops.held(c, 0))) throw std::runtime_error("native browse delta: view differs from the client's pull");
-                    if constexpr (requires { ops.n_check(0); }) {
-                        // How the apply was checked (report only): a delta that moves records'
-                        // blocks takes the whole verification.
-                        static const char* const kCheck[] = {".check_key", ".check_none", ".check_in_place", ".check_full"};
-                        const int ck = ops.n_check(c);
-                        if (ck >= 0 && ck < 4) st.bytes[k.nname + kCheck[ck]] += 1;
-                    }
                     st.bytes[k.ndelta] += nd;
                     st.bytes[k.nmsg] += 1;
                     const auto nw = ops.n_wire();

@@ -37,7 +37,7 @@ namespace XBufferNet {
         [DllImport(Library, CallingConvention = Call)]
         internal static extern uint xc_commit(XCtl* c, uint bytes, int full);
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_apply(XCtl* c, byte* delta, uint bytes, int full);
+        internal static extern uint xc_apply(XCtl* c, byte* delta, uint bytes);
         [DllImport(Library, CallingConvention = Call)]
         internal static extern uint xc_changed(XCtl* c, uint first, uint stride, uint count, uint from, uint* end);
         [DllImport(Library, CallingConvention = Call)]

@@ -256,8 +256,7 @@ static_assert(!std::is_convertible_v<B*, XBufferCore*>);
 // ---- Low-level names: on XUntypedBuffer, not on XBuffer<T> ----------------------------------------
 // One concept per name; the probe checks both classes.
 #define XB_SURFACE_PROBE(name, ...)                                                       \
-    template <class X> concept has_##name = requires(X& x, const std::string& wire,      \
-                                                   XDeltaCursor& cursor) { __VA_ARGS__; }; \
+    template <class X> concept has_##name = requires(X& x, const std::string& wire) { __VA_ARGS__; }; \
     static_assert(has_##name<U>, #name " is expected on XUntypedBuffer");                 \
     static_assert(!has_##name<B>, #name " must not be reachable on XBuffer<T>");
 
@@ -285,8 +284,6 @@ XB_SURFACE_PROBE(load_verified, X::template load_verified<SurfaceRoot>(wire))
 XB_SURFACE_PROBE(try_load_verified, X::template try_load_verified<SurfaceRoot>(wire))
 XB_SURFACE_PROBE(reload_verified, x.template reload_verified<SurfaceRoot>(wire))
 XB_SURFACE_PROBE(try_reload_verified, x.template try_reload_verified<SurfaceRoot>(wire))
-XB_SURFACE_PROBE(apply_delta_verified, x.template apply_delta_verified<SurfaceRoot>(wire, cursor))
-XB_SURFACE_PROBE(try_apply_delta_verified, x.template try_apply_delta_verified<SurfaceRoot>(wire, cursor))
 XB_SURFACE_PROBE(relayout_t, x.template relayout<SurfaceRoot>())
 
 #undef XB_SURFACE_PROBE

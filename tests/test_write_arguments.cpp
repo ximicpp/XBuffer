@@ -27,6 +27,7 @@
 #include "xbuffer.hpp"
 #include "experimental/xbuffer_hash_map.hpp"
 #include "xbuffer_receiver.hpp"
+#include "support/checked_delta.hpp"
 
 #include <array>
 #include <cstdint>
@@ -175,7 +176,7 @@ struct Replica {
         full = !delta && delta.error().code == xo::XErrc::capacity_exceeded;
         // (Empty: nothing was touched.)
         return delta && (delta->empty() ||
-                         buffer.raw().try_apply_delta_verified<Root>(xo::XByteView(*delta), cursor).has_value());
+                         xbuffer_test::apply_checked(buffer, xo::XByteView(*delta), cursor).has_value());
     }
 };
 

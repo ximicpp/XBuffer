@@ -1,6 +1,6 @@
 // Trust tiers by link type (xbuffer_receiver.hpp), phases P1 and P2:
-// XReceiver reload / load / apply_delta with XCheck::admit against the full
-// check.
+// XReceiver reload / load with XCheck::admit against the full check, and
+// apply_delta.
 //
 // Built with XBUFFER_FORCE_FULL_CHECK=0 so that admit is the real admit path
 // even though test assertions undefine NDEBUG (test_receiver_forced covers
@@ -445,112 +445,9 @@ bool payload_equal(const XBufferCore& a, const XBufferCore& b) {
                        used(a) - XWIRE_PAYLOAD_BEGIN) == 0;
 }
 
-// The changes a server makes between deltas: scalars, strings across the
-// inline and heap forms, vector growth and erasure, map inserts and erases,
-// and now and then a reset that shrinks the payload.
-void mutate(XUntypedBuffer& b, Rng& rng) {
-    auto& r = b.root<RxRoot>();
-    switch (rng.below(9)) {
-    case 0: r.seq = rng.next(); break;
-    case 1: r.flag = !r.flag; break;
-    case 2:
-        if (!r.values.empty()) r.values[rng.below(std::uint32_t(r.values.size()))] = std::uint32_t(rng.next());
-        break;
-    case 3: r.title = std::string(rng.below(3) ? rng.below(10) : 20 + rng.below(80), char('a' + rng.below(26))).c_str(); break;
-    case 4: edit(b, std::uint32_t(rng.next())); break;
-    case 5:
-        if (!r.items.empty()) r.items.erase(r.items.begin() + std::ptrdiff_t(rng.below(std::uint32_t(r.items.size()))));
-        break;
-    case 6:
-        if (!r.names.empty()) r.names.erase(r.names.begin()->first);
-        break;
-    case 7:
-        if (!r.items.empty()) {
-            auto& item = r.items[rng.below(std::uint32_t(r.items.size()))];
-            if (rng.below(2) || item.marks.empty()) item.marks.push_back(std::uint16_t(rng.next()));
-            else item.marks.pop_back();
-            item.name = std::string(rng.below(30), 'k').c_str();
-        }
-        break;
-    default:
-        if (rng.below(6) == 0) {
-            b.reset<RxRoot>();
-            b.root<RxRoot>().seq = rng.next();
-        } else if (!r.values.empty()) {
-            r.values.pop_back();
-        }
-        break;
-    }
-}
-
-// Differential: on every delta of random streams, admit leaves the same
-// payload, free table, root and cursor as apply_delta_verified, with and
-// without a digest, for key deltas, late joins and a full apply now and then
-// on the admitted replica (which then verifies the whole payload).
-void delta_admit_matches_full() {
-    XReceiver<XLink::from_server> rx(cap());
-    std::size_t deltas = 0, keys = 0, fulls = 0, joins = 0;
-    for (std::uint64_t seed = 1; seed <= 40; ++seed) {
-        Rng rng{seed * 7919};
-        auto src = make_source(seed, seed % 4 == 0 ? 3000 : 200);
-        XDeltaBaseline base(seed * 2 + 1);
-        auto admitted = XUntypedBuffer::create<RxRoot>(4096, cap());
-        auto verified = XUntypedBuffer::create<RxRoot>(4096, cap());
-        auto late = XUntypedBuffer::create<RxRoot>(4096, cap());
-        XDeltaCursor ca, cv, cl;
-        bool joined = false;
-        for (int step = 0; step < 60; ++step) {
-            if (step > 0) {
-                if (rng.below(25) == 0) base.reset();  // the receiver asked for a resync
-                const auto changes = 1 + rng.below(3);
-                for (std::uint32_t k = 0; k < changes; ++k) mutate(src, rng);
-            }
-            XDeltaOptions options;
-            options.digest = rng.below(2) != 0;
-            options.whole_blocks = rng.below(4) == 0;
-            std::string d;
-            const auto stats = src.save_delta_into<RxRoot>(d, base, options);
-            if (stats.empty) continue;
-            ++deltas;
-            keys += stats.key;
-            const bool full = !stats.key && step % 9 == 4;
-            const XStatus a = full ? rx.apply_delta<RxRoot, XCheck::full>(admitted, d, ca)
-                                   : rx.apply_delta<RxRoot>(admitted, d, ca);
-            need(a.has_value(), "admit rejected a valid delta");
-            need(verified.try_apply_delta_verified<RxRoot>(d, cv).has_value(), "verified rejected a valid delta");
-            if (full) {
-                // The first full apply after admits verifies the whole payload.
-                need(ca.last_check() == XDeltaCheck::full, "full after admit did not verify in full");
-                ++fulls;
-            } else {
-                need(ca.last_check() == XDeltaCheck::admit, "admit not reported as admit");
-            }
-            need(used_bytes_equal(admitted, verified), "admitted payload differs");
-            need(payload_equal(admitted, src), "admitted payload differs from the sender");
-            need(same_free_table(admitted, verified), "admitted free table differs");
-            need(checksum(admitted) == checksum(verified), "admitted root reads differ");
-            need(ca.version() == cv.version() && ca.stream() == cv.stream(), "admit cursor does not follow");
-            if (joined) {
-                need(rx.apply_delta<RxRoot>(late, d, cl).has_value(), "late admit rejected a shared delta");
-                need(payload_equal(late, src), "late admitted payload differs");
-            } else if (rng.below(6) == 0) {
-                need(rx.apply_delta<RxRoot>(late, base.key_delta(options), cl).has_value(), "late key admit");
-                need(payload_equal(late, src) && cl.last_check() == XDeltaCheck::admit, "late join");
-                joined = true;
-                ++joins;
-            }
-        }
-        // The admitted replica is a buffer like any other: it re-saves and verifies.
-        need(admitted.save_verified<RxRoot>() == verified.save_verified<RxRoot>(), "admitted re-save differs");
-        need(XUntypedBuffer::try_load_verified<RxRoot>(bytes_of(admitted.save_verified<RxRoot>()), cap()).has_value(),
-             "admitted replica does not verify");
-    }
-    need(deltas > 1500 && keys > 40 && fulls > 100 && joins > 10, "delta differential coverage");
-}
-
-// Admit keeps the delta's framing checks; a rejected delta leaves the replica
+// The framing checks of a delta; a rejected delta leaves the replica
 // and the cursor as they were (a rejected key delta empties the replica).
-void delta_admit_rejects() {
+void delta_rejects() {
     XReceiver<XLink::server_peer> rx(cap());
     auto src = make_source(41, 400);
     XDeltaBaseline base(77);
@@ -632,10 +529,9 @@ void delta_admit_rejects() {
          "admit after rejections");
 }
 
-// What admit does not check: what the bytes mean. A delta that points a
-// vector head outside the payload passes admit; the full check of a later
-// delta on the same cursor verifies the whole payload and rejects it.
-void delta_admit_skips_graph() {
+// What a delta is not checked for: what the bytes mean. One that points a vector head outside the
+// payload applies.
+void delta_skips_graph() {
     auto src = XUntypedBuffer::create<RxRoot>(4096, cap());
     auto& r = src.root<RxRoot>();
     for (std::uint32_t i = 0; i < 40; ++i) r.values.push_back(i);
@@ -670,15 +566,7 @@ void delta_admit_skips_graph() {
         return;
     }
     need(admitted.has_value(), "admit checked what the bytes mean");
-    need(cur.last_check() == XDeltaCheck::admit && cur.version() == 2, "bad delta admitted");
-    // The next delta of the stream writes nothing; checked in full it verifies
-    // the whole payload, which no longer verifies.
-    std::string next = {'X', 'D', char(0x20), char(0)};
-    next += xbuffer_test::le_bytes(stream);
-    next += varint(cur.version() + 1) + varint(0);
-    const auto st = peer.apply_delta<RxRoot, XCheck::full>(dst, next, cur);
-    need(!st && st.code() != XErrc::delta_base_mismatch, "full after a bad admitted delta accepted the payload");
-    need(cur.version() == 2, "a rejected full apply moved the cursor");
+    need(cur.version() == 2, "an admitted delta did not move the cursor");
 }
 
 // ---- The receiver's limit for a destination without storage --------------
@@ -686,8 +574,9 @@ void delta_admit_skips_graph() {
 // storage (default constructed or moved from) give it storage as the
 // receiver's load would: the receiver's MaximumCapacity is the limit. A
 // destination with storage has its own limit. With the full check a limit
-// refuses what is above it; with admit (these links are trusted) the limit
-// is raised to the larger of what the content needs and twice its value.
+// refuses what is above it; with admit (these links are trusted) and for a
+// delta it is raised to the larger of what the content needs and twice its
+// value.
 
 constexpr std::size_t kSmallMax = std::size_t(64) << 10;
 auto small_cap() { return maximum_capacity(kSmallMax); }
@@ -710,12 +599,6 @@ template <XCheck C, typename Rx>
 XStatus reload_with(Rx& rx, XBuffer<RxRoot>& dst, const std::string& wire) {
     if constexpr (C == XCheck::full) return rx.template reload<XCheck::full>(dst, wire);
     else return rx.reload(dst, wire);
-}
-
-template <XCheck C, typename Rx>
-XStatus apply_with(Rx& rx, XBuffer<RxRoot>& dst, const std::string& delta, XDeltaCursor& cursor) {
-    if constexpr (C == XCheck::full) return rx.template apply_delta<XCheck::full>(dst, delta, cursor);
-    else return rx.apply_delta(dst, delta, cursor);
 }
 
 // A destination without storage: default constructed, or moved from.
@@ -790,7 +673,6 @@ void reload_into_empty_uses_receiver_limit() {
          "untyped destination within the limit");
 }
 
-template <XCheck C>
 void key_delta_into_empty_uses_receiver_limit() {
     XReceiver<XLink::from_server> rx(small_cap());
     auto small_src = make_source(43, 200);
@@ -799,29 +681,19 @@ void key_delta_into_empty_uses_receiver_limit() {
     std::string small_key, large_key;
     need(small_src.save_delta_into<RxRoot>(small_key, small_base).key, "a first delta is a key delta");
     need(large_src.save_delta_into<RxRoot>(large_key, large_base).key, "a first delta is a key delta (large)");
-    constexpr bool raises = C == XCheck::admit;
     each_empty_destination([&](XBuffer<RxRoot>& dst) {
-        XDeltaCursor cursor;
-        if constexpr (raises) {
-            XBuffer<RxRoot> big;
-            XDeltaCursor big_cursor;
-            need(apply_with<C>(rx, big, large_key, big_cursor).has_value() && big.maximum_capacity() > kSmallMax &&
-                     payload_equal(big.raw(), large_src),
-                 "admit key delta above the receiver's limit");
-        } else {
-            need(refused_for_capacity(apply_with<C>(rx, dst, large_key, cursor)), "key delta above the receiver's limit");
-            need(dst.raw().arena() == nullptr && cursor.version() == 0, "a refused key delta changes nothing");
-        }
-        need(apply_with<C>(rx, dst, small_key, cursor).has_value(), "key delta within the receiver's limit");
+        XBuffer<RxRoot> big;
+        XDeltaCursor big_cursor, cursor;
+        need(rx.apply_delta(big, large_key, big_cursor).has_value() && big.maximum_capacity() > kSmallMax &&
+                 payload_equal(big.raw(), large_src),
+             "key delta above the receiver's limit");
+        need(rx.apply_delta(dst, small_key, cursor).has_value(), "key delta within the receiver's limit");
         need(dst.maximum_capacity() == kSmallMax, "key delta storage has the receiver's limit");
         need(dst.has_root() && payload_equal(dst.raw(), small_src), "key delta payload");
         XDeltaCursor other;
-        if constexpr (raises)
-            need(apply_with<C>(rx, dst, large_key, other).has_value() && dst.maximum_capacity() > kSmallMax &&
-                     payload_equal(dst.raw(), large_src),
-                 "admit raises its own limit for the large key delta");
-        else
-            need(refused_for_capacity(apply_with<C>(rx, dst, large_key, other)), "its own limit refuses the large key delta");
+        need(rx.apply_delta(dst, large_key, other).has_value() && dst.maximum_capacity() > kSmallMax &&
+                 payload_equal(dst.raw(), large_src),
+             "its own limit is raised for the large key delta");
     });
 }
 
@@ -862,10 +734,9 @@ void failed_receive_keeps_own_growth_policy() {
     auto large_src = make_large_source();
     const auto small_wire = small_src.save_verified<RxRoot>();
     const auto large_wire = large_src.save_verified<RxRoot>();
-    XDeltaBaseline small_base(7), large_base(8);
-    std::string small_key, large_key;
+    XDeltaBaseline small_base(7);
+    std::string small_key;
     need(small_src.save_delta_into<RxRoot>(small_key, small_base).key, "a first delta is a key delta");
-    need(large_src.save_delta_into<RxRoot>(large_key, large_base).key, "a first delta is a key delta (large)");
     for (const XGrowPolicy own : {XGrowPolicy::InPlace, XGrowPolicy::Explicit, XGrowPolicy::Automatic}) {
         XBuffer<RxRoot> dst;
         dst.set_growth_policy(own);
@@ -877,12 +748,8 @@ void failed_receive_keeps_own_growth_policy() {
             need(as_before(), "a refused reload keeps the buffer's own growth policy");
         }
         XDeltaCursor cursor;
-        need(!apply_with<C>(impossible, dst, small_key, cursor).has_value(), "key delta: storage that cannot be made");
+        need(!impossible.apply_delta(dst, small_key, cursor).has_value(), "key delta: storage that cannot be made");
         need(as_before() && cursor.version() == 0, "key delta: no storage, the buffer's own growth policy");
-        if constexpr (C == XCheck::full) {
-            need(refused_for_capacity(apply_with<C>(rx, dst, large_key, cursor)), "key delta above the limit");
-            need(as_before() && cursor.version() == 0, "a refused key delta keeps the buffer's own growth policy");
-        }
         // Accepted: the receiver's policy, as its load gives.
         need(reload_with<C>(rx, dst, small_wire).has_value() && dst.growth_policy() == XGrowPolicy::InPlace,
              "an accepted reload takes the receiver's growth policy");
@@ -892,8 +759,7 @@ void failed_receive_keeps_own_growth_policy() {
 void receiver_limit_for_empty_destinations() {
     reload_into_empty_uses_receiver_limit<XCheck::admit>();
     reload_into_empty_uses_receiver_limit<XCheck::full>();
-    key_delta_into_empty_uses_receiver_limit<XCheck::admit>();
-    key_delta_into_empty_uses_receiver_limit<XCheck::full>();
+    key_delta_into_empty_uses_receiver_limit();
     destination_with_storage_keeps_own_limit<XCheck::admit>();
     destination_with_storage_keeps_own_limit<XCheck::full>();
     failed_receive_keeps_own_growth_policy<XCheck::admit>();
@@ -1034,9 +900,8 @@ int main() {
     admit_skips_graph();
     typed_and_links();
     reload_reuses_buffer();
-    delta_admit_matches_full();
-    delta_admit_rejects();
-    delta_admit_skips_graph();
+    delta_rejects();
+    delta_skips_graph();
     receiver_limit_for_empty_destinations();
     damaged_sparse_length<XLink::server_peer>();
     damaged_sparse_length<XLink::from_server>();
