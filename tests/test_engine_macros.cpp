@@ -156,6 +156,7 @@
 #define TRANSPARENT 1
 #endif
 
+#include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer.hpp"
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
 #include "../xbuffer_fixed_message.hpp"
