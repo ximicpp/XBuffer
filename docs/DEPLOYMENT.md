@@ -99,9 +99,8 @@ Record padding is still copied, so put `XBUFFER_REQUIRE_NO_PADDING(ChatMsg)` on 
   limits sized to the data, small buffers (they sit in slots), an `XBufferPool` or `relocating(max)`.
 - **Linux** allows about 32,700 VM-backed buffers per process (`vm.max_map_count`). Buffers on slots do not
   count.
-- **Hot state of one thread belongs in one buffer**, such as all order books of a shard: many hot buffers
-  evict each other from the cache and take 1.7 to 2.2 times as long. State that is saved, migrated or synced
-  on its own, such as a player, has its own buffer.
+- **Hot state of one thread belongs in one buffer**: many hot buffers evict each other from the cache and take 1.7 to
+  2.2 times as long. State that is saved, migrated or synced on its own, such as a player, has its own buffer.
 
 ### 5.1 Where buffers live, and when they move
 
@@ -123,20 +122,18 @@ the slot has: to a slot of about twice the size, and above 256 KiB to VM storage
 
 - Frame every message with its length and refuse long ones before copying. The library defines no framing.
 - An image carries spare capacity and holes. For data that is only read, `save_compact` with
-  `XCompactOptions{.slack_div = 0}` is the smallest. State with nested containers (order books) goes out with
+  `XCompactOptions{.slack_div = 0}` is the smallest. State with nested containers goes out with
   `save_compact_into`, since `save_verified` does not count their spare capacity: 13.5 MB instead of 20.9 MB in
   one measurement.
 - When the peer already holds a copy, send deltas ([DELTA_SYNC.md](DELTA_SYNC.md), [SHARED_DELTA.md](SHARED_DELTA.md)).
 
-**Compression** happens outside the library, usually on client links only: zstd level 3 for messages of a KB and
-more (321 KB to 123 KB for a game scene); for small ones a zstd dictionary
-([contrib/zstd_dict](../contrib/zstd_dict/README.md): 197 bytes to 56) or batches; lz4 when CPU is tight. Limit
-the decompressed length, then run the normal receive check.
+**Compression** happens outside the library, usually on client links only: zstd level 3 for messages of a KB and more
+(321 KB to 123 KB for a game scene); for small ones a zstd dictionary (197 bytes to 56 in one measurement) or batches;
+lz4 when CPU is tight. Limit the decompressed length, then run the normal receive check.
 
 ## 7. A game server on XBuffer
 
-[`examples/game_server`](../examples/game_server/game_server.cpp) is this design as one program,
-[`demo/gameserver`](../demo/gameserver/README.md) as processes over TCP with Redis.
+[`demo/gameserver`](../demo/gameserver/README.md) is this design as processes over TCP with Redis.
 
 ```
  clients                gateway                 logic shards (1 thread each)          storage

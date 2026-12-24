@@ -4,12 +4,6 @@
 //   - Flat-12KB : 2024 Character scaled k=4 (~11.5 KB, ~82% flat POD vectors, 38 containers, depth 2)
 //   - Rich-12KB : Commercial nested Character (~11.9 KB zpp / ~16.3 KB XBuffer, 373 containers, depth 4)
 // Compares trusted_reuse, varied_reuse (16 shapes, fits in L2), checked_reuse, fresh, send/recv split, and view.
-//
-// -DCC_IR_COUNT=1 adds an instruction-count mode for valgrind --tool=callgrind --collect-atstart=no
-// (bench/per_message): with CC_IR=<n> in the environment every measured operation runs 64 warm-up
-// iterations and then n counted ones, and its value column is the number of its callgrind dump
-// ("ir_<number>") instead of nanoseconds. Without the definition nothing changes and no valgrind
-// header is needed; with it and without CC_IR the run times as usual.
 
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
@@ -37,10 +31,6 @@
 
 #include "common.hpp"
 #include "character.hpp"
-
-#if CC_IR_COUNT
-#include <valgrind/callgrind.h>
-#endif
 
 #include <algorithm>
 #include <chrono>
@@ -216,30 +206,8 @@ static void put(const char* workload, const char* metric, const char* lib, doubl
   std::fflush(stdout);
 }
 
-#if CC_IR_COUNT
-static int g_ir_seq = 0;
-static long ir_iters() {
-  static const long n = [] { const char* e = std::getenv("CC_IR"); return e ? std::atol(e) : 0L; }();
-  return n;
-}
-#endif
-
 template <class F>
 static double time_op(F&& f, size_t min_iters = 100, int rounds = 7) {
-#if CC_IR_COUNT
-  if (const long n = ir_iters(); n > 0) {
-    uint64_t acc0 = 0;
-    for (size_t i = 0; i < 64; ++i) acc0 += f(i);
-    CALLGRIND_TOGGLE_COLLECT;
-    for (size_t i = 0; i < size_t(n); ++i) acc0 += f(i);
-    CALLGRIND_TOGGLE_COLLECT;
-    char name[32];
-    std::snprintf(name, sizeof name, "ir_%d", g_ir_seq);
-    CALLGRIND_DUMP_STATS_AT(name);
-    g_sink = g_sink + acc0;
-    return double(g_ir_seq++);
-  }
-#endif
   if (g_quick) { min_iters = 20; rounds = 3; }
   uint64_t acc = 0;
   for (int i = 0; i < 8; ++i) acc += f(size_t(i));

@@ -42,9 +42,7 @@
 #include "../xbuffer_shared_delta.hpp"
 #include "../xbuffer_shared_publisher.hpp"
 #include "../xbuffer_proxy.hpp"
-#include "../contrib/trading/xbuffer_id_index.hpp"
 #include "../xbuffer_schema_names.hpp"
-#include "../contrib/trading/xbuffer_shm_publish.hpp"
 
 using namespace xbuffer;
 
@@ -257,31 +255,6 @@ void shared_publisher() {
              "client units");
     need(!target.held[std::size_t(slot[0])], "the unit that left is gone");
 }
-
-#if XBUFFER_SHM_PUBLISH
-// A shared memory publication: a lease read and a copy read.
-void shm_publication() {
-    using warn_guard::Roster;
-    const std::string name = "xb_warn_" + std::to_string(static_cast<unsigned long>(::getpid()));
-    (void)XShmPublisher<Roster>::remove(name);
-    auto pub = XShmPublisher<Roster>::create(name, XShmOptions{3, 4, 1u << 16});
-    need(static_cast<bool>(pub), "shared region");
-    if (!pub) return;
-    auto roster = XBuffer<Roster>::create(4096, XUntypedBuffer::maximum_capacity(1u << 16));
-    need(roster.edit([](Roster& r) { r.heroes.emplace_back().name = "a hero in shared memory"; }), "edit");
-    auto published = pub->publish(roster);
-    need(published && published->published, "publish");
-    auto reader = XShmReader<Roster>::open(name);
-    need(static_cast<bool>(reader), "reader");
-    if (reader) {
-        std::size_t n = 0;
-        need(static_cast<bool>(reader->read([&](const XView<Roster>& v) { n = v->heroes.size(); })) && n == 1, "lease read");
-        auto copy = XBuffer<Roster>::create(4096, XUntypedBuffer::maximum_capacity(1u << 16));
-        need(reader->copy_into(copy) && copy.read([](const Roster& r) { return r.heroes.size() == 1; }), "copy read");
-    }
-    (void)XShmPublisher<Roster>::remove(name);
-}
-#endif
 }  // namespace
 
 int main() {
@@ -358,9 +331,6 @@ int main() {
     }
 
     shared_publisher();
-#if XBUFFER_SHM_PUBLISH
-    shm_publication();
-#endif
 
     using warn_guard::Extras;
     auto extras = XBuffer<Extras>::create(4096, cap);

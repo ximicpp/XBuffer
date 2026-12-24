@@ -16,7 +16,7 @@
 #   p2996-ir    the same with P2996 Clang
 #   asm         tools/perf_gate/asm_equal.py, which reports whether the benchmark programs have the same
 #               machine code, and type_size.py, the code size of one more message type; both compilers
-#   demo, gameserver, trading   the programs of demo/, built with GCC 16 and run
+#   gameserver  demo/gameserver, built with GCC 16 and run
 #
 # The other steps are columns: tools/native_targets.sh builds one configuration, runs all its tests and
 # reads the wire corpus of the GCC 16 C++26 build. Up to K run at the same time (default 4).
@@ -41,7 +41,7 @@ IMAGE=mirror.gcr.io/library/gcc@sha256:27470de79376e1033091a1f2cbfa805a10d790dcb
 P2996_ROOT=${P2996_ROOT:-/opt/p2996-toolchain}
 CACHE=${XBUFFER_VALIDATE_CACHE:-$HOME/.cache/xbuffer-validate}
 MERGE_STEPS="meta asan ir p2996-ir asm compat"
-PLAIN_STEPS="meta compat fuzz diff ir p2996-ir asm demo gameserver trading"
+PLAIN_STEPS="meta compat fuzz diff ir p2996-ir asm gameserver"
 COLUMNS_ALL="gcc asan tsan p2996 gcc16-c++20 gcc16-c++23 gcc16-c++26d p2996-c++20
     gcc13-c++20 gcc13-c++20-asan clang18-c++20 clang18-c++20-asan
     msvc-c++20 msvc-c++23 msvc-x86-c++20 clang-cl-c++20 mingw-c++20 mingw-i686-c++20
@@ -184,13 +184,6 @@ demo_build() {   # NAME CMAKE_FLAGS TARGETS
         cmake --build '$WORK/$1' --parallel $JOBS --target $3"
 }
 
-step_demo() {
-    local zstd="$CACHE/zstd-1.5.7.tar.gz"
-    [[ -f $zstd ]] || curl -fsSL -o "$zstd" https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz || return 1
-    demo_build demo "-DXBUFFER_BUILD_DEMOS=ON -DMAPDEMO_ZSTD_URL=$zstd" "mapdemo_a mapdemo_b mapdemo_client mapdemo_client_v1 mapdemo_selftest" &&
-        in_gcc "MAPDEMO_CLIENT2='$WORK/demo/bin/Release/mapdemo_client_v1' demo/mapstate/tools/run_all_tiers.sh '$WORK/demo/bin/Release' '$WORK/demo-results'"
-}
-
 # The host's Redis with its libraries, for the image, which has none.
 redis_bundle() {
     local dir=$1 name path
@@ -209,11 +202,6 @@ step_gameserver() {
     demo_build gameserver "-DXBUFFER_BUILD_GAMESERVER_DEMO=ON -DGS_REDIS_SERVER=$redis/bin/redis-server -DGS_REDIS_CLI=$redis/bin/redis-cli" \
         "gs_logic gs_logic_v1 gs_gateway gs_bot gs_unit_tests gs_client gs_client_noexc gs_client_tests gs_client_tests_noexc" &&
         in_gcc "PATH='$redis/bin':\$PATH ctest --test-dir '$WORK/gameserver' -L demo --output-on-failure --timeout 1800"
-}
-
-step_trading() {
-    demo_build trading -DXBUFFER_BUILD_TRADING_DEMO=ON "td_gateway td_state td_state_v2 td_strategy td_risk td_replay" &&
-        in_gcc "ctest --test-dir '$WORK/trading' -L demo -V --timeout 600"
 }
 
 # ---------------------------------------------------------------- columns

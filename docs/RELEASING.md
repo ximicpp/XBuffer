@@ -77,15 +77,8 @@ Version and documents only, titled `Release X.Y.Z`:
 2. In [CHANGELOG.md](../CHANGELOG.md) move `## Unreleased` under `## X.Y.Z`: what to do when upgrading first, then what
    changed, in a few lines.
 3. Replace the old version in the documents: `git grep -n '<old version>' -- '*.md'`.
-4. Regenerate the single header and the README's link to it:
-
-   ```sh
-   python3 tools/amalgamate.py                        # writes single_include/xbuffer_single.hpp
-   python3 tools/amalgamate.py --godbolt-link vX.Y.Z  # paste into README.md as [try-online]
-   ```
-
-5. Freeze the corpus of this version: `tools/compat_corpus.sh --freeze vX.Y.Z`.
-6. Run `tools/local_validate.sh --steps meta,compat`, and install the library into an empty prefix once.
+4. Freeze the corpus of this version: `tools/compat_corpus.sh --freeze vX.Y.Z`.
+5. Run `tools/local_validate.sh --steps meta,compat`, and install the library into an empty prefix once.
 
 ## 5. Tagging
 

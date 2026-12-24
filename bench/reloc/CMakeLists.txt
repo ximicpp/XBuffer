@@ -13,7 +13,7 @@ set(XBUFFER_ROOT "${_reloc_default_root}" CACHE PATH "XBuffer checkout (next_cpp
 if(NOT XBUFFER_ROOT)
   message(FATAL_ERROR "reloc_bench needs -DXBUFFER_ROOT=<XBuffer checkout>")
 endif()
-# Instruction-count build for the CI performance gate (see README.md).
+# Instruction-count build for the CI performance gate.
 # OFF leaves the timing path unchanged.
 option(RELOC_IR_COUNT "Toggle callgrind collection around the XBuffer timed regions" OFF)
 

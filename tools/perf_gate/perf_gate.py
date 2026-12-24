@@ -5,13 +5,10 @@ Builds three copies of the benchmarks in one job -- anchor (bench/perf/ANCHOR),
 base and head -- all from the head's benchmark sources, counts the instructions
 of every timed phase of the SLG benchmark (S scale), the formal acceptance
 harness (M fixture), every case of the relocation tax benchmark, the two
-demo-set hole table items (SLGD_*), the add-only type evolution rows
-(bench/evolution/family_ir.cpp, family.*), the borrowed-send rows
-(bench/send/borrow_ir.cpp, borrow.*), the receive-in-place rows
-(bench/receive/inplace_ir.cpp, inplace.*), the rows of a buffer that grew in
-a scope (bench/scope/scope_ir.cpp, scope.*) and the single proxy writes
-(bench/proxy/proxy_ir.cpp, proxy.*) under callgrind, and judges head/base
-and head/anchor against the thresholds in docs/PERF_GATE.md.
+demo-set hole table items (SLGD_*) and every row of the small programs of
+bench/ir (add-only type evolution, borrowed send, receive in place, a buffer
+that grew in a scope, single proxy writes) under callgrind, and judges
+head/base and head/anchor against the thresholds in docs/PERF_GATE.md.
 
 Instruction counts only block regressions. They are never evidence that code
 got faster; timing conclusions come from the Mac formal batch (L2).
@@ -49,15 +46,9 @@ from pathlib import Path
 SLG_DIR = "bench/slg"
 FORMAL_DIR = "bench/formal"
 RELOC_DIR = "bench/reloc"
-# Programs that name, check and count their own rows (--list, --check, --row NAME N): kind -> (source, the
-# macro that turns callgrind collection on). The binary is <kind>_ir, the metrics are <kind>.<row>.
-ROW_PROGRAMS = {
-    "family": ("bench/evolution/family_ir.cpp", "FAMILY_IR_COUNT"),
-    "borrow": ("bench/send/borrow_ir.cpp", "BORROW_IR_COUNT"),
-    "inplace": ("bench/receive/inplace_ir.cpp", "INPLACE_IR_COUNT"),
-    "scope": ("bench/scope/scope_ir.cpp", "SCOPE_IR_COUNT"),
-    "proxy": ("bench/proxy/proxy_ir.cpp", "PROXY_IR_COUNT"),
-}
+IR_DIR = "bench/ir"
+# The programs of bench/ir: the binary is <kind>_ir, the metrics are <kind>.<row>.
+ROW_PROGRAMS = ("family", "borrow", "inplace", "scope", "proxy")
 ANCHOR_FILE = "bench/perf/ANCHOR"
 LEDGER_FILE = "bench/perf/ledger.json"
 ROLES = ("anchor", "base", "head")
@@ -87,7 +78,7 @@ ROW_CALLS = "20"
 # (BORROW_WIRE) costs at most BORROW_MARGIN instructions per call more than the same decision written by
 # hand (BORROW_HAND), and calls nothing: every function in its profile is the benchmark's own.
 BORROW_WIRE, BORROW_HAND, BORROW_MARGIN = "borrow.small.wire", "borrow.small.hand", 6
-BORROW_OWN_FN = re.compile(r"^main$|\brun_row<|\bborrow_rows::")
+BORROW_OWN_FN = re.compile(r"^main$|\brows_main\(|\brun\(|\brun_row<|\bborrow_rows::")
 
 # Thresholds (docs/PERF_GATE.md, design H3 section 5.3).
 TOTAL_WARN, TOTAL_FAIL = 1.003, 1.010          # head/base, scenario totals and formal judged phases
@@ -248,12 +239,11 @@ def reloc_build_cmd(prof, lib: Path, reloc: Path, outdir: Path, extra):
 def row_build_cmd(kind, prof, lib: Path, bench: Path, outdir: Path, extra):
     """Compile command of the row program <kind>_ir (its source in `bench`) against library tree `lib`, or
     None when there is none."""
-    rel, count_macro = ROW_PROGRAMS[kind]
-    src = bench / rel
+    src = bench / IR_DIR / f"{kind}.cpp"
     if not src.is_file():
         return None
     return shlex.split(prof["cxx"]) + prof["std"] + ["-O3", "-DNDEBUG", f"-I{lib}"] + extra + [
-        f"-I{bench}/{SLG_DIR}/include", f"-D{count_macro}=1", str(src), "-o", str(outdir / f"{kind}_ir")] + prof["link"]
+        f"-I{bench}/{SLG_DIR}/include", "-DIR_COUNT=1", str(src), "-o", str(outdir / f"{kind}_ir")] + prof["link"]
 
 
 def compile_log(cmd, r):
@@ -265,7 +255,7 @@ def cmd_build(a):
     plan = load_json(work / "plan.json")
     # Base and anchor build with the head's benchmarks when they can, so a benchmark source
     # missing from the head drops its rows on both sides and no row reports it.
-    for rel in (*(src for src, _ in ROW_PROGRAMS.values()), f"{plan.get('reloc_dir', RELOC_DIR)}/reloc_bench.cpp"):
+    for rel in (*(f"{IR_DIR}/{kind}.cpp" for kind in ROW_PROGRAMS), f"{plan.get('reloc_dir', RELOC_DIR)}/reloc_bench.cpp"):
         if not (Path(plan["bench_root"]) / rel).is_file():
             raise SystemExit(f"the head has no {rel}: the gate would lose its rows without a failure")
     prof = compiler_profile(a.compiler, a.cxx)

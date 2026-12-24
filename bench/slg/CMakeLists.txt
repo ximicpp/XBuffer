@@ -10,15 +10,12 @@ else()
   set(_slg_default_root "")
 endif()
 set(XBUFFER_ROOT "${_slg_default_root}" CACHE PATH "XBuffer checkout (next_cpp26)")
-# Instruction-count build for the CI performance gate (see bench/slg/README.md).
+# Instruction-count build for the CI performance gate.
 # OFF leaves the timing path unchanged.
 option(SLG_IR_COUNT "Toggle callgrind collection around timed regions" OFF)
 # Memory build for --mode mem (scoring V3, report only): counts operator new bytes.
 # OFF leaves the timing path unchanged; never time with it ON.
 option(SLG_MEMCOUNT "Count live heap bytes for --mode mem" OFF)
-# Diagnostic programs (not part of any measurement).
-option(SLG_BUILD_PROBES "Build erase_probe and small_msg_probe" OFF)
-option(SLG_BUILD_REGRESSION_TESTS "Build and register SLG regression tests" OFF)
 
 if(SLG_WITH_XBUFFER AND DEFINED XBUFFER_CXX_STANDARD)
   set(CMAKE_CXX_STANDARD ${XBUFFER_CXX_STANDARD})
@@ -116,51 +113,4 @@ if(SLG_WITH_XBUFFER)
   target_compile_definitions(slg_bench PRIVATE SLG_WITH_XBUFFER=1)
 endif()
 
-# Differential test of the held-view id index (include/slg/flat_held_index.hpp);
-# bench/ci_smoke.sh runs it. Asserts stay on in every build type.
-add_executable(flat_held_index_test tests/flat_held_index_test.cpp)
-target_include_directories(flat_held_index_test PRIVATE include/slg)
-if(MSVC)
-  target_compile_options(flat_held_index_test PRIVATE /EHsc)
-endif()
-
-if(SLG_BUILD_REGRESSION_TESTS)
-  if(NOT SLG_WITH_XBUFFER)
-    message(FATAL_ERROR "SLG_BUILD_REGRESSION_TESTS requires SLG_WITH_XBUFFER=ON")
-  endif()
-  enable_testing()
-  add_custom_target(slg_regression_tests DEPENDS flat_held_index_test)
-  add_test(NAME slg.flat_held_index COMMAND flat_held_index_test)
-  function(slg_add_regression name)
-    add_executable(${name}_test tests/${name}_test.cpp)
-    target_include_directories(${name}_test PRIVATE include adapters bench)
-    target_link_libraries(${name}_test PRIVATE XBuffer::xbuffer)
-    if(MSVC)
-      target_compile_options(${name}_test PRIVATE /EHsc /utf-8)
-    endif()
-    add_dependencies(slg_regression_tests ${name}_test)
-    add_test(NAME slg.${name} COMMAND ${name}_test)
-  endfunction()
-  slg_add_regression(uplink_order_paths)
-  slg_add_regression(uplink_frame)
-  slg_add_regression(packed_marches)
-  slg_add_regression(native_patch_copy)
-  slg_add_regression(view_resize_delta)
-endif()
-
 message(STATUS "slg_bench formats:xbuffer=${SLG_WITH_XBUFFER} ir_count=${SLG_IR_COUNT} cereal=${CEREAL_INCLUDE} protobuf=${Protobuf_FOUND} flatbuffers=${FLATC} zpp_bits=${ZPP_BITS_INCLUDE} cista=${CISTA_INCLUDE} compression=${ZSTD_LIB}")
-if(SLG_BUILD_PROBES)
-  add_executable(erase_probe bench/erase_probe.cpp)
-  target_include_directories(erase_probe PRIVATE include)
-  if(SLG_WITH_XBUFFER)
-    target_link_libraries(erase_probe PRIVATE XBuffer::xbuffer)
-    target_compile_definitions(erase_probe PRIVATE SLG_WITH_XBUFFER=1)
-  endif()
-
-  # small-message probe (diagnostic, thread "small-message overhead")
-  if(SLG_WITH_XBUFFER)
-    add_executable(small_msg_probe bench/small_msg_probe.cpp)
-    target_include_directories(small_msg_probe PRIVATE include adapters bench)
-    target_link_libraries(small_msg_probe PRIVATE XBuffer::xbuffer)
-  endif()
-endif()

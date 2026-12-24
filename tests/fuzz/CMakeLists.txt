@@ -178,25 +178,6 @@ add_test(NAME fuzz_schema_handshake_smoke
 set_tests_properties(fuzz_schema_handshake_smoke PROPERTIES
     LABELS "fuzz" FIXTURES_REQUIRED fuzz_schema_handshake_seeds)
 
-# XIdIndex (contrib/trading/xbuffer_id_index.hpp): any bytes as its table and counter, then any
-# operations; the seeds come from its replay build.
-add_executable(fuzz_id_index fuzz_id_index.cpp)
-configure_xbuffer_target(fuzz_id_index)
-xbuffer_enable_test_assertions(fuzz_id_index)
-target_compile_options(fuzz_id_index PRIVATE -fsanitize=fuzzer)
-target_link_options(fuzz_id_index PRIVATE -fsanitize=fuzzer)
-target_link_libraries(fuzz_id_index PRIVATE ${XBUFFER_FUZZER_LINK_LIBS})
-set(XBUFFER_FUZZ_ID_INDEX_SEEDS "${CMAKE_CURRENT_BINARY_DIR}/seeds/id_index")
-add_test(NAME fuzz_id_index_seeds
-    COMMAND $<TARGET_FILE:fuzz_id_index_replay> --write-seeds "${XBUFFER_FUZZ_ID_INDEX_SEEDS}")
-set_tests_properties(fuzz_id_index_seeds PROPERTIES
-    LABELS "fuzz" FIXTURES_SETUP fuzz_id_index_seeds)
-add_test(NAME fuzz_id_index_smoke
-    COMMAND $<TARGET_FILE:fuzz_id_index> -seed=1 -runs=20000 -max_len=8192
-            -rss_limit_mb=2048 -timeout=30 "${XBUFFER_FUZZ_ID_INDEX_SEEDS}")
-set_tests_properties(fuzz_id_index_smoke PROPERTIES
-    LABELS "fuzz" FIXTURES_REQUIRED fuzz_id_index_seeds)
-
 # contrib/portable (xbuffer_portable.hpp): any bytes as a wire to reverse from either byte order;
 # the first byte picks the schema and the order. Reversing twice must restore the bytes, and a
 # reversed wire must load and save back to itself. The seeds come from its replay build.

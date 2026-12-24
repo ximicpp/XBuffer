@@ -143,4 +143,3 @@ return `XStatus` or `XResult` (`XReceiver`, `try_load`, `try_save_*`), and check
 
 - [User guide](USER_GUIDE.md): a table with the call for each task, then every rule.
 - [Deployment guide](DEPLOYMENT.md): the checklist before production, and the design of a game server.
-- [Trading systems](TRADING.md): order books, replicas and snapshots.

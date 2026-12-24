@@ -1,6 +1,6 @@
 // SLG prototype: the same domain model as model_std.hpp, built on XBuffer containers.
 // Member names and order match model_std.hpp so that the templates in
-// generic.hpp run unchanged on both. Requires P2996 Clang (see README).
+// generic.hpp run unchanged on both.
 #pragma once
 #include <cstdint>
 #include "xbuffer.hpp"
@@ -123,8 +123,7 @@ struct alignas(8) ViewDelta {
 // unions or [[no_unique_address]]), so all are declared ordinary records, as a
 // user following the guide would. Element vectors (Hero, Skill, Buff, March...)
 // then relocate by SHIFT on erase/reserve, and the shard ticks remove arrived
-// marches with stable_erase_if. Before 2026-10-22 only March was declared
-// (StableEraseOrdinaryMembers); see bench/slg/MANIFEST.
+// marches with stable_erase_if.
 //
 // XBUFFER_RECORD carries the same declaration plus the field list a build
 // without reflection needs; a C++26 build checks each line against reflection.

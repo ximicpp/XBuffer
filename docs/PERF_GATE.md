@@ -27,11 +27,11 @@ callgrind counts them per byte.
 | `slg.*`, `slgd.*` | `bench/slg` | The game server scenarios; `slgd.whole` is a whole run |
 | `formal.*` | `bench/formal` | Load, query, mutate, emit, reload |
 | `reloc.*` | `bench/reloc` | Container operations, one by one |
-| `family.*` | `bench/evolution/family_ir.cpp` | Messages between two versions of one add-only family |
-| `borrow.*` | `bench/send/borrow_ir.cpp` | `borrow_wire()` |
-| `inplace.*` | `bench/receive/inplace_ir.cpp` | `prepare()` and `commit()` against `reload()` |
-| `scope.*` | `bench/scope/scope_ir.cpp` | A buffer that outgrew its slot in an `edit()` |
-| `proxy.*` | `bench/proxy/proxy_ir.cpp` | Single writes through proxies |
+| `family.*` | `bench/ir/family.cpp` | Messages between two versions of one add-only family |
+| `borrow.*` | `bench/ir/borrow.cpp` | `borrow_wire()` |
+| `inplace.*` | `bench/ir/inplace.cpp` | `prepare()` and `commit()` against `reload()` |
+| `scope.*` | `bench/ir/scope.cpp` | A buffer that outgrew its slot in an `edit()` |
+| `proxy.*` | `bench/ir/proxy.cpp` | Single writes through proxies |
 
 A commit whose API does not fit the head's benchmarks is built with its own; the report says "different bench".
 
@@ -87,5 +87,5 @@ python3 tools/perf_gate/perf_gate.py prepare --work $W --base origin/main --head
 python3 tools/perf_gate/perf_gate.py run --work $W --compiler gcc16 --cereal /tmp/cereal/include
 ```
 
-A new benchmark program is one file with `--list`, `--check` and `--row <row> N`, like `bench/send/borrow_ir.cpp`, and an
-entry in `perf_gate.py`.
+A new benchmark program is one file in `bench/ir/` with `--list`, `--check` and `--row <row> N`, and its name in `ROW_PROGRAMS` of
+`perf_gate.py`.

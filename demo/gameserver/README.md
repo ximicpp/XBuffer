@@ -1,8 +1,8 @@
 # Game server demo
 
-A multi-process SLG / MMO back end built on XBuffer. It shows how the patterns in
-[docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md) section 7 look with real TCP links, several
-logic nodes, Redis as the store, and a load generator that measures them:
+A multi-process SLG / MMO back end built on XBuffer, the design of
+[docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md) section 7: real TCP links, several logic nodes, Redis as the store, and a
+load generator that measures them:
 
 ```
  gs_bot (N clients)          gs_gateway                       gs_logic node 0..M-1                    Redis
@@ -21,8 +21,8 @@ images. Nothing is encoded or decoded per field anywhere. On a logic node a comm
 landed in the receive buffer, changed in place, and its delta is written straight into the send buffer:
 no thread hand-off on the way, no copy of the delta, and no allocation once the buffers have grown.
 
-The schema is the one of [`examples/game_server/game_schema.hpp`](../../examples/game_server/game_schema.hpp):
-one root type per entity (`Player`, `City`, `Alliance`), the client `Command`, and the `ConfigTable`.
+The schema is [`include/gs/game_schema.hpp`](include/gs/game_schema.hpp): one root type per entity
+(`Player`, `City`, `Alliance`), the client `Command`, and the `ConfigTable`.
 
 ## The four guarantees
 
@@ -65,30 +65,7 @@ Not covered: moving a dead node's players to another node when it does not come 
 supervisor restarts it), Redis's own availability (replication, failover), transport encryption. A node
 that dies loses its players' changes since their last save, migrated or not.
 
-## 1. What production game servers do, and where this demo stands
-
-The common shape of SLG and MMO back ends (cloudwu's Skynet, Pitaya, Nakama, Orleans and Akka based
-services, and the in-house stacks they inspired):
-
-| Concern | Common practice | This demo | XBuffer's part |
-| --- | --- | --- | --- |
-| Client connections | Gateway processes hold long-lived TCP (or WebSocket / KCP) connections, length-prefixed frames, never run game logic | `gs_gateway`, one event loop, frames of at most 4 KiB from clients | The gateway forwards the client's command bytes unchanged |
-| Version checks | A protocol version at login; mismatched clients are told to update | The first frame carries the protocol version and the schema hello (`accept_schema_hello`) | Add-only families pass, other generations are refused |
-| Login and reconnect | A ticket from the login service; a session token; a dropped connection may resume within a grace period, then the client gets a full state | An HMAC-SHA-256 ticket the gateway checks without state; `g_login_ok` only once the node has the player; reconnect within 15 s resumes and brings key deltas | A key delta is the full state; the client keeps one receive path |
-| Exactly what happened | Sequence numbers per command, idempotent retries, an answer for every request | `u32 seq` on every command, deduplicated by the node; every command ends in an ack on its delta or a result code | — |
-| Liveness, abuse | Heartbeats, per-session rate limits, frame size caps | Ping every 2 s, closed after 10 s of silence; token bucket per session; length checked before buffering | `XReceiver<XLink::from_client>` (bounds tier, default `XBUFFER_CHECK_UPLINK=1`) checks the structure, game rules the values |
-| Game logic | Entities sharded by id over nodes; inside a node, actors or single-threaded services own entities (no locks) | `gs_logic`: N shard threads, each with its own event loop and its own link from every gateway; one `XBuffer` per entity, owned by one shard; messages between shards are jobs posted to their loops | Commands read in place (`view`), changed in place (proxies, `edit()`), every change touched (`touch`, `touch_set`); no object model to keep in sync with a wire format |
-| Ownership | One owner per entity, decided by a store or a coordinator (Redis, etcd, ZooKeeper); a node that lost an entity must not write it | An owner record per entity in Redis (`gs:owner:<kind>:<id>`), checked by the same Lua script that writes the save; a login goes to the home node, which claims the player or answers `redirect` | — |
-| State to clients | Snapshot on login, then deltas or events; full resync on gaps | Key delta at login and resume; after a command, small deltas for the entities it changed, written straight into the link's send buffer | `try_save_delta_into` a span with `touched_only`: the touched bytes that changed (about 23 B per command here); a digest in Debug and sanitizer builds catches a change nobody touched |
-| Persistence | Redis as the hot store, MySQL / MongoDB as cold storage; one blob per player (often a protobuf blob); dirty flags, periodic write-back, a write on logout | Write-behind thread, pipelined save scripts, dirty entities saved every second and on logout; a backlog that keeps the newest save per entity while Redis is away; a spill file at shutdown | The blob is the arena image (`save_verified_into`), loaded with `reload` at the trusted tier |
-| Cross-server moves | Serialize the player, send it to the target, switch the owner, resync the client; drain a server before a restart | Two-step handoff: `n_migrate` (both images, the source's owner token) -> owner record moved (`transfer`) -> `n_migrate_ack` to the source and `l_moved` to the gateway -> key deltas; the source keeps the player until the ack, and Redis decides when none comes. `POST /drain`, `POST /rebalance` | The images are sent as they are |
-| Cross-entity requests | Messages between actors by id (alliance, mail, trade) | Joining an alliance: player's shard -> alliance's shard (on any node) -> back, by id | — |
-| Scenes and AOI | Grid or cross-linked-list AOI on scene servers, viewport updates | Not repeated here: see shared deltas ([SHARED_DELTA.md](../../docs/SHARED_DELTA.md)) and [`demo/mapstate`](../mapstate/README.md) | Shared deltas per viewport |
-| Hot update | Scripts or config tables reloaded without a restart; rolling upgrades of the servers | Config table as an XBuffer image each shard loads; `POST /reload-config` gives every shard the new bytes in turn. A rolling upgrade from `gs_logic_v1` (the previous release's `Player`) to `gs_logic`: drain, stop, start, rebalance, node by node | Add-only schema evolution lets clients and servers update in any order: both releases share links, saves and migrations |
-| Client platforms | Engines build Windows, iOS and Android clients, often without exceptions (MSVC `/EHs-c-`, `-fno-exceptions`); the protocol code is shared by the client and the bots | The client core (`client_core.hpp`): protocol, replicas and sequence rules with no socket and no exception; `gs_bot` and `gs_client` (POSIX or Winsock) are built on it; `gs_client` builds with MSVC `/EHs-c-` and plays against the Linux servers | Every entry the client uses reports failures as values (`try_*`, `XStatus` / `XResult`); `edit()` fails softly |
-| Monitoring, load tests | Metrics per process, bots that replay player behavior | Prometheus `/metrics` per process; `gs_bot` with latency percentiles, byte counts, CPU per process; a same-machine A/B script | — |
-
-## 2. Processes and threads
+## 1. Processes and threads
 
 **`gs_gateway`** (one event loop thread)
 
@@ -312,7 +289,7 @@ was stopped or cut off) learns it within a second (the write-behind thread reads
 every round), stops serving, saves and releases what it still owns (saves of entities the new
 incarnation claimed are refused), and exits with 3: `superseded by a newer incarnation`.
 
-## 3. Frames (protocol 2)
+## 2. Frames (protocol 2)
 
 Client connections use `u32 length | u8 type | body` (little-endian): every byte counts on a mobile
 link. Server links (gateway to node, node to node) use `u32 length | u8 type | u8 pad | u16 0 | body`
@@ -402,7 +379,7 @@ classes gets its own mapping, and Linux allows 65,530 per process by default (`v
 a 256 KiB player limit (one mapping per player) the node aborted at about 28,500 players. With these
 limits 40,000 players use about 2,000 mappings.
 
-## 4. Build, run and operate
+## 3. Build, run and operate
 
 The demo sources are in the Git repository, not in the release source archive (which ships only this
 README); build from a checkout. Linux or macOS, with Redis (`redis-server`, `redis-cli`) installed:
@@ -561,7 +538,7 @@ says whether they did); the others report only, until the change that fixes them
 All the scenarios above are required but `perf` and `soak`, which run only when named: `perf` is a
 measurement for comparisons, `soak` takes 30 minutes.
 
-## 5. Results
+## 4. Results
 
 One 4-core cloud container runs everything: Redis, two logic nodes with 4 shards each, the gateway and the
 bots, over loopback. The bots and the gateway compete with the logic nodes for the same 4 cores, so these
@@ -596,53 +573,6 @@ What the numbers say:
 - Login, resume and migration need no extra code paths on the client: each ends in key deltas, which the
   same `apply_delta` call takes.
 
-### The command path, before and after
-
-The same machine, the previous step of this demo (one IO thread per node that decoded every frame and
-posted it to a shard mailbox, and posted the shard's frames back) against the current one:
-
-| | Before | After |
-| --- | --- | --- |
-| Logic-node CPU per command at a fixed 20,000 cmd/s, 2 nodes x 2 shards (`tools/perf_ab.sh`, A B A B A B, medians) | 13.2 us | 7.1 us (0.54x) |
-| Gateway CPU per command, the same runs | 12.9 us | 13.2 us (1.03x) |
-| p50 / p99, the same runs | 1.66 / 6.7 ms | 1.66 / 3.8 ms |
-| 1,000 bots x 10 cmd/s, 2 nodes x 4 shards (one run each): shard time / node CPU / gateway CPU per command | 5.3 / 18.3 / 13.8 us | 2.2 / 12.4 / 17.5 us |
-| 2,000 bots x 50 cmd/s, the same | 3.2 / 6.7 / 8.1 us | 1.3 / 3.1 / 9.4 us |
-| RSS per player, 40,000 players on one node (`capacity`), `minimal` profile, `--baseline copy` / `touches` | 10.2 KiB | 11.1 / 10.4 KiB |
-| The same, `slg` profile (about 5 KiB per player) | 20.8 KiB | 22.9 / 16.7 KiB |
-
-- A logic node spends about half the CPU per command: no frame changes threads, and a delta compares only
-  the touched blocks and is written where it is sent from.
-- The gateway pays for the links: with 4 shards per node it holds 8 node links instead of 2 and makes
-  more, smaller sends and receives on them (1.27x per command at 10,000 cmd/s, 1.15x at 100,000; no
-  change with 2 shards). The nodes save more than it spends.
-- `touched_only` keeps a touch log of 256 bytes per player and city buffer, which the `copy` baseline
-  pays on top of its copy (+0.9 KiB per player here). `--baseline touches` drops the copy: for an
-  SLG-sized player it saves a quarter of the node's memory, for the cost of a few bytes per delta (touched
-  bytes that did not change still travel).
-
-### Soak and sanitizers
-
-The `soak` scenario, 30 minutes run once by hand (1,000 bots x 5 cmd/s, 2 nodes x 2 shards, seed 7):
-11 faults (3 node kills, 3 node restarts by `SIGTERM`, 2 Redis kills, 3 rounds of 100 migrations), 900
-session resumes; 8,988,452 of 9,000,000 commands completed, none without an answer, no timeout, and 200
-of 200 saves equal the replicas. RSS from minute 5 to the end: node 0 -7.6% (killed in minute 27 and
-started again, it took no migrated players in after that), node 1 +1.3%, the gateway +2.0%, Redis
-+1.0%. Before minute 5 the scenario moves 100 players from each node to the other and back: the library
-keeps a process's slot chunks and free slots for reuse (the `gs_slot_*` metrics), so a node's first
-intake of migrated players is a step up to its working set (six 4 MiB chunks here), not growth. Without
-that warm-up, the same faults measured node 1 at +11.0%, almost all of it at its first intake.
-
-Checked with AddressSanitizer + UndefinedBehaviorSanitizer and with ThreadSanitizer builds of all the
-programs (GCC 13), every fault scenario, with `--delta-digest on` (their default): no sanitizer report,
-and none of the 3.9 million digested deltas failed its digest. The instrumented builds run several times
-slower, so a few load checks are for Release builds only: under ASan, `slow-client`'s gateway RSS
-(ASan's quarantine keeps freed memory); under TSan, `slow-client`'s p99, `overload`'s rate limiting (the
-bots cannot send faster than the limit) and `login-storm`'s 50 ms stall.
-
-Builds on macOS too (Apple clang 21 in C++20, P2996 Clang in C++26 with reflection), where the loop
-uses poll(); the runs above are Linux only.
-
 ### Hostile-client checks (`gs_bot`, before the load)
 
 | Input | Result |
@@ -656,23 +586,9 @@ uses poll(); the runs above are Linux only.
 | 200 bytes of garbage as a command | Refused by the bounds check, no delta |
 | A valid command afterwards | Applied on the same connection |
 
-## 6. What this demo leaves out
+## 5. What this demo leaves out
 
-Only what the four guarantees need is in; these are out, on purpose:
-
-| Left out | Why |
-| --- | --- |
-| Changes to the library, the wire header or `game_schema.hpp` | Every gap this demo closed was in the application layer: sequence numbers, owner records and tickets live in the frames and in Redis |
-| TLS | Terminated at the load balancer or a proxy in production, independent of XBuffer; [Operations](#operations) says where it goes |
-| Cold storage, Redis availability (Sentinel, Cluster) | Storage operations; the design relies only on Redis's compare-then-write scripts |
-| Moving a dead node's players to other nodes on its own | Needs membership management (an etcd-like service); a supervisor restarts the node, and its players get `retry_later` for those seconds |
-| Alliance migration | Alliances stay on their home node; joins get `retry_later` while it restarts |
-| View and alliance broadcast | A new feature for a next round; it would show shared baselines ([SHARED_DELTA.md](../../docs/SHARED_DELTA.md)) |
-| Saves as a delta log | The first follow-up to consider: a save round would write each entity's deltas instead of its image |
-| Client link compression, game timers, GM tools, billing | Unrelated to the four guarantees |
-| The fault scenarios in the default steps of `tools/local_validate.sh` | They take minutes; the `gameserver` step runs them |
-
-Also outside the demo: the login service (the gateway checks tickets signed with a shared secret; here
-the bots and `gs_client` sign their own), scenes and AOI (see shared deltas and
-[`demo/mapstate`](../mapstate/README.md)), and a balancer in front of several gateways (`run_demo.sh`
-starts one gateway; the `multi-gateway` scenario starts two).
+TLS (terminated at the load balancer, see [Operations](#operations)), the login service (the gateway checks
+tickets signed with a shared secret; the bots sign their own), cold storage and Redis availability, moving a
+dead node's players to other nodes on its own, alliance migration, scenes and AOI
+([SHARED_DELTA.md](../../docs/SHARED_DELTA.md)), and a balancer in front of several gateways.

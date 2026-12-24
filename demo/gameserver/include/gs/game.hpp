@@ -1,9 +1,8 @@
-// Game server demo: the schema (shared with examples/game_server) and helpers
-// every process uses.
+// Game server demo: the schema and helpers every process uses.
 #ifndef GS_GAME_HPP
 #define GS_GAME_HPP
 
-#include "game_server/game_schema.hpp"  // examples/game_server: Player, City, Alliance, Command, ConfigTable
+#include "gs/game_schema.hpp"  // Player, City, Alliance, Command, ConfigTable
 #include "gs/protocol.hpp"
 
 #include <cstdint>

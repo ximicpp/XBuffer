@@ -111,7 +111,7 @@ UBSan, and a release ships only without findings ([RELEASING.md](RELEASING.md)).
 | `apply_sync` | `fuzz_shared_delta` |
 | Versions of one add-only family | `fuzz_schema_family` |
 | The handshake | `fuzz_schema_handshake` |
-| `contrib/portable`, `contrib/trading` | `fuzz_portable_reverse`, `fuzz_id_index` |
+| `contrib/portable` | `fuzz_portable_reverse` |
 
 Fixed-size messages are covered by `test_fixed_message`, which tries every outcome of their few checks. A
 finding becomes an input in `tests/fuzz/regressions/`.

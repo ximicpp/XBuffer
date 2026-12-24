@@ -8,7 +8,6 @@
 
 #include "xbuffer.hpp"
 #include "xbuffer_hash_map.hpp"
-#include "contrib/trading/xbuffer_id_index.hpp"
 #include "schema_describe/dump_cases.hpp"
 
 #include <array>
@@ -159,7 +158,6 @@ static_assert(same_as_reflection<xo::XOptional<xo::XString>>());
 static_assert(same_as_reflection<xo::XOptional<sd::Vec3>>());
 static_assert(same_as_reflection<xo::XVariant<std::int64_t, sd::Vec3>>());
 static_assert(same_as_reflection<xo::XVariant<std::uint8_t, xo::XVariantSpare<12>>>());
-static_assert(same_as_reflection<xo::XIdIndex>());
 #endif
 
 namespace {

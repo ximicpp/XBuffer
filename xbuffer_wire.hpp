@@ -68,8 +68,7 @@ namespace xbuffer {
 
         // A record whose signature names what its fields do not show (a hash
         // table's hash function): T::xbuffer_signature_tag, a string literal,
-        // goes before its signature, so another tag is another type
-        // (contrib/trading/xbuffer_id_index.hpp).
+        // goes before its signature, so another tag is another type.
         template <typename T>
         concept has_signature_tag = requires { T::xbuffer_signature_tag; };
 
