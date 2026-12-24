@@ -60,7 +60,8 @@ These steps are done by the maintainer, from the maintainer's GitHub account.
    proposed as `ximicpp-xbuffer`; the vcpkg reviewer found the project as the first web result for
    "xbuffer" and suggested the short name (microsoft/vcpkg#55653).
 2. Run `./vcpkg format-manifest ports/xbuffer/vcpkg.json` and `./vcpkg x-add-version xbuffer`;
-   commit both the port and the generated `versions/` files.
+   commit both the port and the generated `versions/` files. When the registry has the new version,
+   change the version that the README's "Use it" section names for vcpkg.
 3. Open the pull request as a draft until its CI passes. The guide asks new ports for six months of
    releases or of public development; the repository has been public since 2024. Say in the pull
    request that the project took the name XBuffer in 2.0.0 and has kept it since, because the

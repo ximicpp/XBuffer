@@ -43,7 +43,8 @@ in [toolchains/README.md](../toolchains/README.md),
 ## Build and consume
 
 C++20/C++23 builds can configure directly from a plain Git checkout with no
-submodules initialized (`-DXBUFFER_CXX_STANDARD=20` or `23`). For C++26
+submodules initialized (`-DXBUFFER_CXX_STANDARD=20` or `23`); `git clone --depth 1`
+fetches about 5 MB instead of the 460 MB of the full history. For C++26
 reflection builds from Git, first initialize the exact submodules using the
 [LF-preserving recipe](PACKAGING.md#fixed-inputs) (the versioned source archive
 already contains them).

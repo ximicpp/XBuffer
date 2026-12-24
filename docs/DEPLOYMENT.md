@@ -74,8 +74,8 @@ layout change, or a fingerprint change declared neither as an added field nor as
 
 ## 3. Build consistency
 
-Toolchains verified for internal-3.1.0 (local platform matrix, internal-3.1.0 RC 1a1b210; later releases
-run the same platforms again, section 1):
+Toolchains the project checks. Section 1 says which of them ran for 2.5.0; Linux arm64 and real devices ran
+at the dates in [CLIENT_TARGETS.md](CLIENT_TARGETS.md):
 
 | Use | Platform | Compiler and standard library |
 | --- | --- | --- |

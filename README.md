@@ -87,6 +87,10 @@ find_package(XBuffer CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE XBuffer::xbuffer)
 ```
 
+The vcpkg registry has **2.1.1**; this page and the documents describe 2.5.0. Most of the examples here need
+newer interfaces, and 2.1.1 has defects that 2.2.0 fixed, among them writes that lose a value without an
+error ([CHANGELOG.md](CHANGELOG.md)). Use the archive above for the current version.
+
 C++20 / C++23 uses only the C++ standard library (`XBUFFER_RECORD` per struct). For C++26
 reflection (GCC 16+ or P2996 Clang, no `XBUFFER_RECORD` required), use the release archive
 ([xbuffer-2.5.0.tar.gz](https://github.com/ximicpp/XBuffer/releases/download/v2.5.0/xbuffer-2.5.0.tar.gz),
