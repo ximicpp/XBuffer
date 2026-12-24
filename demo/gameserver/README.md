@@ -226,7 +226,7 @@ Two switches choose what a client's baseline keeps:
 - `--baseline copy|touches`. `copy` (the default) keeps a copy of what each client holds and sends the
   touched bytes that differ from it. `touches` keeps no copy and sends the touched bytes as they are
   (`XDeltaRecord::touches`): a few bytes more per delta (a touched byte that did not change still
-  travels), and no copy of each player and city in memory ([Results](#5-results) has the numbers).
+  travels), and no copy of each player and city in memory ([Results](#4-results) has the numbers).
 - `--delta-digest on|off` (default on in Debug and sanitizer builds, off in Release). Each delta carries
   the digest of the state it produces (8 bytes). A rule that changes a field and forgets to touch it
   leaves the client with a state whose digest does not match: the client counts a
