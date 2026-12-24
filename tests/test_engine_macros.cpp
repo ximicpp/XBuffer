@@ -58,9 +58,6 @@
 #include <utility>
 #include <vector>
 #include <version>
-#if __has_include(<memory_resource>)
-#include <memory_resource>
-#endif
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN

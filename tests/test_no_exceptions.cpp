@@ -731,15 +731,6 @@ int main(int argc, char** argv) {
                                                                                            describe(thrown));
 #endif
     }
-    // A null upstream is an argument error, not a payload error.
-    {
-        auto loaded = XUntypedBuffer::try_load_verified<NoExcRoot>(
-            std::span<const std::byte>(reinterpret_cast<const std::byte*>(good.data()), good.size()), cap(),
-            nullptr);
-        need(!loaded && loaded.code() == XErrc::invalid_argument &&
-                 loaded.error().message == "validation scratch: null upstream",
-             "null upstream: " + describe(loaded.error()));
-    }
 
     if (failures) {
         std::cerr << "test_no_exceptions: " << failures << " failure(s)\n";

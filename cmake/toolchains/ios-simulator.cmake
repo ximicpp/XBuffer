@@ -6,7 +6,6 @@
 #
 # CTest runs each program with `xcrun simctl spawn`, on the simulator device named by
 # XBUFFER_IOS_SIM_DEVICE (a UDID, or "booted" for the one already booted).
-# Below iOS 17, XBUFFER_USE_PMR automatically falls back to header-only XMemoryResource.
 set(CMAKE_SYSTEM_NAME iOS)
 set(CMAKE_OSX_SYSROOT iphonesimulator)
 set(CMAKE_OSX_ARCHITECTURES arm64)

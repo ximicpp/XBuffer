@@ -30,9 +30,6 @@
 #include <algorithm>
 #include <limits>
 #include <memory>
-#if XBUFFER_USE_PMR
-#include <memory_resource>
-#endif
 #include <new>
 #include <stdexcept>
 #include <exception>
@@ -71,60 +68,6 @@ static_assert(alignof(std::int16_t) == 2 && alignof(std::int32_t) == 4 && aligno
     "(docs/BUILD_AND_PLATFORMS.md, 32-bit hosts)");
 
 namespace xbuffer {
-#if XBUFFER_USE_PMR
-    using XMemoryResource = std::pmr::memory_resource;
-    inline XMemoryResource* default_memory_resource() noexcept {
-        return std::pmr::new_delete_resource();
-    }
-#else
-    // Minimal polymorphic allocator interface used when std::pmr is disabled
-    // (older Apple deployment targets or -DXBUFFER_USE_PMR=0).
-    class XMemoryResource {
-    public:
-        virtual ~XMemoryResource() = default;
-        void* allocate(std::size_t bytes, std::size_t alignment = alignof(std::max_align_t)) {
-            return do_allocate(bytes, alignment);
-        }
-        void deallocate(void* p, std::size_t bytes, std::size_t alignment = alignof(std::max_align_t)) {
-            do_deallocate(p, bytes, alignment);
-        }
-        bool is_equal(const XMemoryResource& other) const noexcept {
-            return do_is_equal(other);
-        }
-
-    private:
-        virtual void* do_allocate(std::size_t bytes, std::size_t alignment) = 0;
-        virtual void do_deallocate(void* p, std::size_t bytes, std::size_t alignment) = 0;
-        virtual bool do_is_equal(const XMemoryResource& other) const noexcept = 0;
-    };
-
-    namespace detail {
-        class NewDeleteMemoryResource final : public XMemoryResource {
-            void* do_allocate(std::size_t bytes, std::size_t alignment) override {
-                if (alignment > __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
-                    return ::operator new(bytes, std::align_val_t{alignment});
-                }
-                return ::operator new(bytes);
-            }
-            void do_deallocate(void* p, std::size_t, std::size_t alignment) override {
-                if (alignment > __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
-                    ::operator delete(p, std::align_val_t{alignment});
-                    return;
-                }
-                ::operator delete(p);
-            }
-            bool do_is_equal(const XMemoryResource& other) const noexcept override {
-                return this == &other;
-            }
-        };
-    } // namespace detail
-
-    inline XMemoryResource* default_memory_resource() noexcept {
-        static detail::NewDeleteMemoryResource resource;
-        return &resource;
-    }
-#endif
-
     template <typename T> struct XVectorCore;
 
     namespace detail {

@@ -241,8 +241,7 @@ namespace xbuffer {
         }
 
         // Retained validation words of a long-lived reload buffer: bitmaps of
-        // payloads above inline_extent reuse them instead of a fresh host
-        // block. They grow to the largest payload validated and go with the
+        // payloads above inline_extent reuse them. They grow to the largest payload validated and go with the
         // buffer. The validator clears every
         // word it reads, as on fresh memory; they never reach the payload or
         // wire.
@@ -272,8 +271,7 @@ namespace xbuffer {
         // of 8), so a granule bit records exactly what a byte index would.
         //
         // Payloads up to inline_extent use words inside the index; larger
-        // ones a reload buffer's retained words or one upstream block,
-        // returned when the index dies. Size follows the payload extent,
+        // ones a reload buffer's retained words or the index's own. Size follows the payload extent,
         // already bounded by the maximum capacity, never a wire count. Both
         // bitmaps are cleared once, on the first registration.
         class WireGranuleIndex {
@@ -285,10 +283,6 @@ namespace xbuffer {
             WireGranuleIndex& operator=(const WireGranuleIndex&) = delete;
             WireGranuleIndex(WireGranuleIndex&&) = delete;
             WireGranuleIndex& operator=(WireGranuleIndex&&) = delete;
-            ~WireGranuleIndex() {
-                if (block_) block_upstream_->deallocate(block_, block_words_ * sizeof(std::uint64_t),
-                                                        alignof(std::uint64_t));
-            }
 
             bool prepared() const noexcept { return owned_ != nullptr; }
             XBUFFER_DETAIL_INLINE std::uint64_t* owned_words() const noexcept { return owned_; }
@@ -296,23 +290,12 @@ namespace xbuffer {
             // a multiple of 8) is never registered and never free.
             std::size_t granules() const noexcept { return granules_; }
 
-            void prepare(std::size_t extent, XMemoryResource* upstream,
-                         WireValidationScratch* retained) {
+            // Out of line, so that general(), called for each block, inlines.
+            XBUFFER_DETAIL_NOINLINE void prepare(std::size_t extent, WireValidationScratch* retained) {
                 const auto granules = extent / 8u;
                 const auto words = (granules + 63u) / 64u;
-                std::uint64_t* storage;
-                if (words <= inline_words) {
-                    storage = inline_;
-                } else if (retained) {
-                    storage = retained->words(2 * words);
-                } else {
-                    if (!upstream) XBUFFER_THROW(std::invalid_argument("validation scratch: null upstream"));
-                    storage = static_cast<std::uint64_t*>(
-                        upstream->allocate(2 * words * sizeof(std::uint64_t), alignof(std::uint64_t)));
-                    block_ = storage;
-                    block_words_ = 2 * words;
-                    block_upstream_ = upstream;
-                }
+                std::uint64_t* const storage =
+                    words <= inline_words ? inline_ : (retained ? *retained : own_).words(2 * words);
                 // Clear only the live bitmap up front; the free bitmap is cleared
                 // lazily on first free-region touch (wires without holes skip it).
                 if (words) std::memset(storage, 0, words * sizeof(std::uint64_t));
@@ -453,9 +436,7 @@ namespace xbuffer {
             std::uint64_t* free_ = nullptr;
             std::size_t words_ = 0;
             std::size_t granules_ = 0;
-            std::uint64_t* block_ = nullptr;
-            std::size_t block_words_ = 0;
-            XMemoryResource* block_upstream_ = nullptr;
+            WireValidationScratch own_;
             std::uint64_t inline_[2 * inline_words];
         };
 
@@ -463,13 +444,6 @@ namespace xbuffer {
         inline constinit bool wire_validation_cursor = true;
         // Test switch for XUntypedBuffer's small dense reload path (differential on/off runs).
         inline constinit bool small_reload_fast_path = true;
-
-        // default_memory_resource(), looked up once: verified reloads
-        // name it on every read, and the lookup may be an out-of-line call.
-        inline XMemoryResource* default_wire_upstream() noexcept {
-            static XMemoryResource* const resource = default_memory_resource();
-            return resource;
-        }
 
         struct WireValidationContext {
             static constexpr std::size_t no_cursor = ~std::size_t(0);
@@ -481,9 +455,7 @@ namespace xbuffer {
             // proves the payload is tiled exactly.
             std::uint64_t owned_bytes = 0;
             std::uint64_t free_bytes = 0;
-            // Host-only scratch for bitmaps above the inline size: a reload
-            // buffer's retained words when set, else one upstream block.
-            XMemoryResource* upstream = default_wire_upstream();
+            // A reload buffer's words for bitmaps above the inline size.
             WireValidationScratch* retained = nullptr;
             // Cursor path: while no hole is registered and every live block
             // starts where the previous ended (canonical preorder), the live
@@ -503,7 +475,7 @@ namespace xbuffer {
             // no_cursor.
             WireGranuleIndex& general() {
                 auto& bits = granules;
-                if (!bits.prepared()) bits.prepare(extent(), upstream, retained);
+                if (!bits.prepared()) bits.prepare(extent(), retained);
                 if (cursor != no_cursor) {
                     if (cursor) bits.mark(false, 0, cursor / 8u);
                     cursor = no_cursor;
@@ -1095,7 +1067,6 @@ namespace xbuffer {
         // free regions (used to recompute them from the live set).
         template <typename T, typename RegisterFree>
         vstatus verify_structural_wire_graph_with(const T& root, XBufferCore& xbuf,
-                                                  XMemoryResource* upstream,
                                                   RegisterFree&& register_free,
                                                   bool check_coverage,
                                                   std::vector<XBufferCore::WireHole>* recomputed,
@@ -1103,13 +1074,12 @@ namespace xbuffer {
 
         template <typename T>
         vstatus verify_structural_wire_graph(const T& root, XBufferCore& xbuf,
-                                             XMemoryResource* upstream,
                                              const void* holes,
                                              std::size_t hole_count,
                                              bool check_coverage = true,
                                              std::vector<XBufferCore::WireHole>* recomputed = nullptr,
                                              WireValidationScratch* retained = nullptr) {
-            return verify_structural_wire_graph_with(root, xbuf, upstream,
+            return verify_structural_wire_graph_with(root, xbuf,
                 [&](WireValidationContext& ctx) -> vstatus {
                     if (holes && hole_count != 0) return register_wire_holes(holes, hole_count, ctx);
                     return vok();
@@ -1124,9 +1094,9 @@ namespace xbuffer {
         // directory and its stacks are checked and tile the image with the
         // live blocks (load_verified, reload_verified, a delta key).
         template <typename T>
-        vstatus verify_loaded_image(const T& root, XBufferCore& xbuf, XMemoryResource* upstream,
-                                    WireValidationScratch* retained, const char* who) {
-            return verify_structural_wire_graph_with(root, xbuf, upstream,
+        vstatus verify_loaded_image(const T& root, XBufferCore& xbuf, WireValidationScratch* retained,
+                                    const char* who) {
+            return verify_structural_wire_graph_with(root, xbuf,
                 [&](WireValidationContext& ctx) -> vstatus { return register_inband_free_regions(xbuf, ctx, who); },
                 true, nullptr, retained);
         }
@@ -1135,13 +1105,10 @@ namespace xbuffer {
         // blocks, each region checked against them as it is registered).
         template <typename T, typename RegisterFree>
         vstatus verify_structural_wire_graph_with(const T& root, XBufferCore& xbuf,
-                                                  XMemoryResource* upstream,
                                                   RegisterFree&& register_free,
                                                   bool check_coverage,
                                                   std::vector<XBufferCore::WireHole>* recomputed,
                                                   WireValidationScratch* retained) {
-            if (!upstream)
-                XBUFFER_VFAIL_STD(std::invalid_argument, XErrc::invalid_argument, "validation scratch: null upstream");
             const auto used = xbuf.arena()->used_end;
             // used_end <= size is an allocator/load invariant: this only turns
             // a corrupted extent into an error instead of an out-of-bounds
@@ -1154,24 +1121,11 @@ namespace xbuffer {
             // 1 KiB context for an aggregate initializer (with or without
             // [[indeterminate]]) and for a default-initialized one without
             // the attribute.
-#if defined(__APPLE__) && defined(__clang__)
-            // Initialize the supplied resource directly rather than looking up
-            // the default and immediately replacing it.
-            WireValidationContext ctx{
-                .base = static_cast<const char*>(xbuf.get_address()),
-                .end = validated_end,
-                .segment = xbuf.arena(),
-                .upstream = upstream,
-                .retained = retained,
-            };
-#else
             XBUFFER_INDETERMINATE WireValidationContext ctx;
             ctx.base = static_cast<const char*>(xbuf.get_address());
             ctx.end = validated_end;
             ctx.segment = xbuf.arena();
-            ctx.upstream = upstream;
             ctx.retained = retained;
-#endif
             // An image is dense: a loaded wire's extent count is cleared.
             if (ctx.segment->extent_count != 0) [[unlikely]] {
                 return wire_reject("wire validation: unsupported arena header flags");
@@ -1205,8 +1159,7 @@ namespace xbuffer {
         }
 
         template <typename T>
-        vstatus verify_structural_wire_graph(const T& root, XBufferCore& xbuf,
-                                             XMemoryResource* upstream = default_memory_resource()) {
+        vstatus verify_structural_wire_graph(const T& root, XBufferCore& xbuf) {
             // A live buffer's own free regions, the directory block too: they
             // tile the payload with the live blocks.
             std::vector<XBufferCore::WireHole> holes;
@@ -1215,7 +1168,7 @@ namespace xbuffer {
                 holes.reserve(xbuf.free_region_count());
                 xbuf.for_each_free_region([&](XBufferCore::WireHole hole) { holes.push_back(hole); });
             }
-            return verify_structural_wire_graph(root, xbuf, upstream,
+            return verify_structural_wire_graph(root, xbuf,
                 complete ? holes.data() : nullptr, holes.size(), complete);
         }
     } // namespace detail

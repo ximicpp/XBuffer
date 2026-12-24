@@ -1110,8 +1110,7 @@ namespace xbuffer {
         detail::vstatus ensure_hole_table_v(const T& root, bool* listed = nullptr) {
             if (this->free_table_complete() || this->split()) return detail::vok();
             std::vector<WireHole> holes;
-            XBUFFER_VTRY(detail::verify_structural_wire_graph(root, *this, default_memory_resource(),
-                                                              nullptr, 0, false, &holes));
+            XBUFFER_VTRY(detail::verify_structural_wire_graph(root, *this, nullptr, 0, false, &holes));
             return this->replace_free_blocks_v(holes, listed);
         }
 
@@ -1169,15 +1168,11 @@ namespace xbuffer {
             return load_verified<T>(data, cap);
         }
 
-        // `upstream` gives the validation bitmaps of a payload above 32 KiB
-        // (one block per call; a fresh context and bitmaps every call). It
-        // must be non-null and outlive this synchronous call.
         template <typename T>
         static XUntypedBuffer load_verified(XByteView data,
-                                     std::optional<MaximumCapacity> cap = std::nullopt,
-                                     XMemoryResource* upstream = default_memory_resource()) {
+                                     std::optional<MaximumCapacity> cap = std::nullopt) {
             XUntypedBuffer xbuf;
-            XBUFFER_VREQUIRE(xbuf.load_verified_v<T>(data, cap, upstream));
+            XBUFFER_VREQUIRE(xbuf.load_verified_v<T>(data, cap));
             return xbuf;
         }
 
@@ -1186,10 +1181,9 @@ namespace xbuffer {
         /// admission and verification. Also in builds without exceptions.
         template <typename T>
         static XResult<XUntypedBuffer> try_load_verified(XByteView data,
-                                                  std::optional<MaximumCapacity> cap = std::nullopt,
-                                                  XMemoryResource* upstream = default_memory_resource()) {
+                                                  std::optional<MaximumCapacity> cap = std::nullopt) {
             return detail::try_v_emplace<XUntypedBuffer>([&](XUntypedBuffer& xbuf) {
-                return xbuf.load_verified_v<T>(data, cap, upstream);
+                return xbuf.load_verified_v<T>(data, cap);
             });
         }
 
@@ -1202,19 +1196,18 @@ namespace xbuffer {
         /// (root<T>() throws) until a successful reload_verified or
         /// reset<T>(). Committed pages are kept (reclaim_tail_pages()).
         /// Validation scratch for payloads above 32 KiB stays with this
-        /// buffer, so a reload loop does not allocate per message; a non-null `upstream` gives it instead, one
-        /// block per call.
+        /// buffer, so a reload loop does not allocate per message.
         template <typename T>
-        void reload_verified(XByteView data, XMemoryResource* upstream = nullptr) {
-            XBUFFER_VREQUIRE(reload_into<T>(data, upstream));
+        void reload_verified(XByteView data) {
+            XBUFFER_VREQUIRE(reload_into<T>(data));
         }
 
         /// reload_verified without exceptions: ok, or the code and message it
         /// would have thrown; the buffer is left as reload_verified leaves
         /// it.
         template <typename T>
-        XStatus try_reload_verified(XByteView data, XMemoryResource* upstream = nullptr) {
-            return detail::try_v([&] { return reload_into<T>(data, upstream); });
+        XStatus try_reload_verified(XByteView data) {
+            return detail::try_v([&] { return reload_into<T>(data); });
         }
 
     private:
@@ -1342,40 +1335,35 @@ namespace xbuffer {
             return detail::VerifiedPathsAccess::save_composed_into_v<T>(*this, out, options, first, rest...);
         }
 
-        // upstream == nullptr: this buffer's reload scratch. The small
-        // image's in-place path is inline at the caller (a receive loop);
+        // The small image's in-place path is inline at the caller (a receive loop);
         // any other wire takes reload_into_general. `fresh`: the
         // XReceiver's capacity, used only when this buffer has no storage.
         template <typename T, typename... Fresh>
         XBUFFER_DETAIL_INLINE detail::vstatus reload_into(std::span<const std::byte> data,
-                                                          XMemoryResource* upstream, const Fresh&... fresh) {
+                                                          const Fresh&... fresh) {
             constexpr const char* who = "reload_verified<T>()";
             const std::size_t size = data.size_bytes();
             if (admit_image<T>(data) && size <= small_reload_max && detail::small_reload_fast_path &&
                 this->can_reload_image_in_place(size)) [[likely]] {
-                // An image <= small_reload_max: the inline bitmaps suffice, so
-                // neither upstream nor the retained scratch is touched.
+                // An image <= small_reload_max: the inline bitmaps suffice.
                 if (!this->reload_image_in_place(reinterpret_cast<const char*>(data.data()), size)) [[unlikely]]
                     return reload_storage_failed();
                 XBUFFER_ROLLBACK_BEGIN
                     auto* root_ptr = detail::image_root<T>(*this);
-                    XBUFFER_VTRY(detail::verify_loaded_image(*root_ptr, *this,
-                                                             upstream ? upstream : detail::default_wire_upstream(),
-                                                             nullptr, who));
+                    XBUFFER_VTRY(detail::verify_loaded_image(*root_ptr, *this, nullptr, who));
                     publish_loaded_root<T>(root_ptr);
                 XBUFFER_ROLLBACK_END(reset_arena(0))
                 return detail::vok();
             }
-            return reload_into_general<T>(data, upstream, fresh...);
+            return reload_into_general<T>(data, fresh...);
         }
         // An XReceiver's reload: a buffer that has storage keeps its own
         // limit; one without storage takes reload_into_empty.
         template <typename T>
         XBUFFER_DETAIL_NOINLINE detail::vstatus reload_into_general(std::span<const std::byte> data,
-                                                                    XMemoryResource* upstream,
                                                                     const MaximumCapacity& fresh) {
-            if (this->data() == nullptr) [[unlikely]] return reload_into_empty<T>(data, upstream, fresh);
-            return reload_into_general<T>(data, upstream);
+            if (this->data() == nullptr) [[unlikely]] return reload_into_empty<T>(data, fresh);
+            return reload_into_general<T>(data);
         }
         // An XReceiver's reload into a buffer without storage: storage with
         // the receiver's MaximumCapacity, as its load gives, then the
@@ -1383,35 +1371,28 @@ namespace xbuffer {
         // the limit: capacity_exceeded).
         template <typename T>
         XBUFFER_DETAIL_COLD detail::vstatus reload_into_empty(std::span<const std::byte> data,
-                                                              XMemoryResource* upstream,
                                                               const MaximumCapacity& fresh) {
             const XGrowPolicy own = this->growth_policy();
             XBUFFER_ROLLBACK_BEGIN
                 XBUFFER_VTRY(this->create_receiver_storage(std::min<size_type>(data.size_bytes(), fresh.value),
                                                            fresh));
-                XBUFFER_VTRY(reload_into_general<T>(data, upstream));
+                XBUFFER_VTRY(reload_into_general<T>(data));
             XBUFFER_ROLLBACK_END(this->drop_receiver_storage(own))
             return detail::vok();
         }
         template <typename T>
-        XBUFFER_DETAIL_NOINLINE detail::vstatus reload_into_general(std::span<const std::byte> data,
-                                                                    XMemoryResource* upstream) {
+        XBUFFER_DETAIL_NOINLINE detail::vstatus reload_into_general(std::span<const std::byte> data) {
             constexpr const char* who = "reload_verified<T>()";
             bool refused = false;
             XBUFFER_ROLLBACK_BEGIN
-                detail::WireValidationScratch* retained = nullptr;
-                if (!upstream) {
-                    if (!reload_scratch_) reload_scratch_ = std::make_unique<detail::WireValidationScratch>();
-                    retained = reload_scratch_.get();
-                    upstream = detail::default_wire_upstream();
-                }
+                auto& retained = retained_reload_scratch();
                 XWireHeader header{};
                 detail::WireLayout layout;
                 XBUFFER_VTRY(admit_wire_header<T>(data, header, who, layout));
                 refused = this->scope_refuses(header.used_bytes);
                 if (refused) XBUFFER_VFAIL(XException, XErrc::borrowed, scope_refused_message);
                 XBUFFER_VTRY(reinit_from_wire({layout.stored, layout.extents, layout.extent_count}, header.used_bytes));
-                XBUFFER_VTRY(finish_verified_load<T>(header.used_bytes, upstream, who, retained));
+                XBUFFER_VTRY(finish_verified_load<T>(header.used_bytes, who, &retained));
             XBUFFER_ROLLBACK_END(if (!refused) reset_arena(0))
             return detail::vok();
         }
@@ -1422,10 +1403,7 @@ namespace xbuffer {
         template <typename T>
         XBUFFER_DETAIL_INLINE detail::vstatus load_verified_v(std::span<const std::byte> data,
                                                               std::optional<MaximumCapacity> cap,
-                                                              XMemoryResource* upstream,
                                                               const char* who = "load_verified<T>()") {
-            if (!upstream) [[unlikely]]
-                XBUFFER_VFAIL_STD(std::invalid_argument, XErrc::invalid_argument, "validation scratch: null upstream");
             const std::size_t size = data.size_bytes();
             const auto capacity = cap ? *cap : MaximumCapacity{DEFAULT_MAXIMUM_CAPACITY};
             if (admit_image<T>(data) && size <= capacity.value && capacity.value <= MAX_PAYLOAD &&
@@ -1437,21 +1415,21 @@ namespace xbuffer {
                     XBUFFER_VFAIL(XBadAlloc, XErrc::out_of_storage, detail::arena_failure_message);
                 }
                 auto* root_ptr = detail::image_root<T>(*this);
-                XBUFFER_VTRY(detail::verify_loaded_image(*root_ptr, *this, upstream, nullptr, who));
+                XBUFFER_VTRY(detail::verify_loaded_image(*root_ptr, *this, nullptr, who));
                 publish_loaded_root<T>(root_ptr);
                 return detail::vok();
             }
-            return load_verified_general<T>(data, cap, upstream, who);
+            return load_verified_general<T>(data, cap, who);
         }
 
         template <typename T>
         XBUFFER_DETAIL_NOINLINE detail::vstatus load_verified_general(std::span<const std::byte> data,
                                                                       std::optional<MaximumCapacity> cap,
-                                                                      XMemoryResource* upstream, const char* who) {
+                                                                      const char* who) {
             std::size_t used = 0;
             XBUFFER_VTRY(load_image_general(data, cap, detail::root_type_id_of<T>(*this), detail::root_schema_hash<T>(*this),
                                             used, who));
-            return finish_verified_load<T>(used, upstream, who);
+            return finish_verified_load<T>(used, who);
         }
         XBUFFER_DETAIL_NOINLINE detail::vstatus load_image_general(std::span<const std::byte> data,
                                                                    const std::optional<MaximumCapacity>& cap,
@@ -1892,13 +1870,13 @@ namespace xbuffer {
         // graph walk, with the image's free blocks (directory and stacks,
         // checked as registered) tiling the image with the live blocks.
         template <typename T>
-        detail::vstatus finish_verified_load(std::size_t used, XMemoryResource* upstream, const char* who,
+        detail::vstatus finish_verified_load(std::size_t used, const char* who,
                                              detail::WireValidationScratch* retained = nullptr) {
             auto* root_ptr = loaded_root<T>(used);
             if (!root_ptr) {
                 XBUFFER_VFAIL(XException, XErrc::root_mismatch, std::string(who) + ": root not found");
             }
-            XBUFFER_VTRY(detail::verify_loaded_image(*root_ptr, *this, upstream, retained, who));
+            XBUFFER_VTRY(detail::verify_loaded_image(*root_ptr, *this, retained, who));
             publish_loaded_root<T>(root_ptr);
             return detail::vok();
         }
@@ -2039,8 +2017,7 @@ namespace xbuffer {
             auto* root_ptr = detail::image_root<T>(*this);
             if constexpr (!Admit) {
                 XBUFFER_ROLLBACK_BEGIN
-                    XBUFFER_VTRY(detail::verify_loaded_image(*root_ptr, *this, detail::default_wire_upstream(), nullptr,
-                                                             "XReceiver::commit<T>()"));
+                    XBUFFER_VTRY(detail::verify_loaded_image(*root_ptr, *this, nullptr, "XReceiver::commit<T>()"));
                 XBUFFER_ROLLBACK_END(reset_arena(0))
             }
             publish_loaded_root<T>(root_ptr);
@@ -2050,10 +2027,9 @@ namespace xbuffer {
         template <typename T>
         XBUFFER_DETAIL_NOINLINE detail::vstatus commit_checked(std::size_t bytes) {
             XBUFFER_ROLLBACK_BEGIN
-                if (!reload_scratch_) reload_scratch_ = std::make_unique<detail::WireValidationScratch>();
+                auto& retained = retained_reload_scratch();
                 this->close_overwrite(bytes);
-                XBUFFER_VTRY(finish_verified_load<T>(bytes, detail::default_wire_upstream(), "XReceiver::commit<T>()",
-                                                     reload_scratch_.get()));
+                XBUFFER_VTRY(finish_verified_load<T>(bytes, "XReceiver::commit<T>()", &retained));
             XBUFFER_ROLLBACK_END(reset_arena(0))
             return detail::vok();
         }
@@ -2084,7 +2060,7 @@ namespace xbuffer {
             }
             XBUFFER_ROLLBACK_BEGIN
                 if constexpr (Admit) XBUFFER_VTRY(reload_admit_v<T>(wire, fresh));
-                else XBUFFER_VTRY(reload_into<T>(wire, nullptr, fresh));
+                else XBUFFER_VTRY(reload_into<T>(wire, fresh));
             XBUFFER_ROLLBACK_END(if (this->maximum_capacity() > own) (void)this->maximum_to(own))
             return detail::vok();
         }
@@ -2520,13 +2496,13 @@ namespace xbuffer {
         /// rejected wire. Receivers that reuse one buffer use XReceiver.
         static XBuffer load(XByteView data, std::optional<MaximumCapacity> cap = std::nullopt) {
             XBuffer xbuf;
-            XBUFFER_VREQUIRE(xbuf.load_verified_v<T>(data, cap, default_memory_resource(), "XBuffer<T>::load()"));
+            XBUFFER_VREQUIRE(xbuf.load_verified_v<T>(data, cap, "XBuffer<T>::load()"));
             return xbuf;
         }
         /// load without exceptions: the buffer, or the code and message load would have thrown.
         static XResult<XBuffer> try_load(XByteView data, std::optional<MaximumCapacity> cap = std::nullopt) {
             return detail::try_v_emplace<XBuffer>([&](XBuffer& xbuf) {
-                return xbuf.load_verified_v<T>(data, cap, default_memory_resource(), "XBuffer<T>::try_load()");
+                return xbuf.load_verified_v<T>(data, cap, "XBuffer<T>::try_load()");
             });
         }
 
