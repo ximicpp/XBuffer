@@ -135,8 +135,8 @@ static Verdict verdict(const R& result) {
     return {result.error().code, result.error().message};
 }
 
-// A wire or delta received by both sides, admitted and checked: the same
-// verdict and content.
+// A wire received by both sides, admitted or checked: the same verdict and
+// content.
 template <bool Admit>
 static void receive_both(Pair& to, const std::string& wire) {
     constexpr XCheck check = Admit ? XCheck::admit : XCheck::full;
@@ -212,13 +212,8 @@ static void run_pair(std::uint32_t seed, std::size_t cap, int steps) {
                 std::memcpy(same.data() + 4, typed_delta.data() + 4, 8);
                 CHECK(same == typed_delta);
                 XReceiver<XLink::from_server> rx(maximum_capacity(maximum));
-                if (rng() % 2) {
-                    CHECK(rx.apply_delta<XCheck::admit>(to.typed, runtime_delta, typed_cursor));
-                    CHECK(to.runtime->apply_delta<true>(bytes_of(typed_delta), runtime_cursor));
-                } else {
-                    CHECK(rx.apply_delta<XCheck::full>(to.typed, runtime_delta, typed_cursor));
-                    CHECK(to.runtime->apply_delta<false>(bytes_of(typed_delta), runtime_cursor));
-                }
+                CHECK(rx.apply_delta(to.typed, runtime_delta, typed_cursor));
+                CHECK(to.runtime->apply_delta(bytes_of(typed_delta), runtime_cursor));
                 CHECK(to.same());
                 CHECK(detail::try_v([&] { return to.runtime->verify_image(); }));
                 ++deltas;
@@ -255,14 +250,13 @@ static void run_damaged(std::uint32_t seed, int rounds) {
         receive_both<false>(to, damage(wire));
         XDeltaCursor a, b;
         const std::string bad_key = damage(key);
-        CHECK(verdict(rx.apply_delta<XCheck::full>(to.typed, bad_key, a)) ==
-              verdict(to.runtime->apply_delta<false>(bytes_of(bad_key), b)));
+        CHECK(verdict(rx.apply_delta(to.typed, bad_key, a)) == verdict(to.runtime->apply_delta(bytes_of(bad_key), b)));
         CHECK(to.same());
-        CHECK(rx.apply_delta<XCheck::full>(to.typed, key, a));
-        CHECK(to.runtime->apply_delta<false>(bytes_of(key), b));
+        CHECK(rx.apply_delta(to.typed, key, a));
+        CHECK(to.runtime->apply_delta(bytes_of(key), b));
         const std::string bad = damage(delta);
-        const Verdict typed = verdict(rx.apply_delta<XCheck::full>(to.typed, bad, a));
-        CHECK(typed == verdict(to.runtime->apply_delta<false>(bytes_of(bad), b)));
+        const Verdict typed = verdict(rx.apply_delta(to.typed, bad, a));
+        CHECK(typed == verdict(to.runtime->apply_delta(bytes_of(bad), b)));
         CHECK(to.same());
         refused += typed.code != XErrc::ok;
     }

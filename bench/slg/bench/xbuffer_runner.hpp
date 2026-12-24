@@ -53,8 +53,7 @@ struct XoModel {
 // Trust tier (3.4 P1, #228; susu 07:17Z 11-04): the same model, every reuse-protocol
 // receive of a whole wire through XReceiver with XCheck::admit (server <-> server:
 // XLink::server_peer; server -> client: XLink::from_server) instead of
-// reload_verified; every native delta receive through the same receiver's
-// apply_delta (trust tier P2: admit, no map of checked bytes).
+// reload_verified. Native deltas go through a receiver's apply_delta in both.
 struct XoTrustedModel : XoModel {
     static constexpr const char* name = "xbuffer_trusted";
     static constexpr bool trusted = true;
@@ -86,18 +85,11 @@ template <class M> class XBufferRunnerT final : public Runner {
             b.template reload_verified<T>(w);
         }
     }
-    // A delta receive: try_apply_delta_verified, or (Trusted) the receiver for link L
-    // with its default check (admit for server_peer / from_server: trust tier P2).
     template <class T, xbuffer::XLink L, class W>
-    static xbuffer::XStatus apply_delta_wire(xbuffer::XUntypedBuffer& b, const W& w,
-                                                         xbuffer::XDeltaCursor& c) {
+    static xbuffer::XStatus apply_delta_wire(xbuffer::XUntypedBuffer& b, const W& w, xbuffer::XDeltaCursor& c) {
         using namespace xbuffer;
-        if constexpr (Trusted) {
-            static XReceiver<L> rx(XUntypedBuffer::maximum_capacity(XUntypedBuffer::DEFAULT_MAXIMUM_CAPACITY));
-            return rx.template apply_delta<T>(b, w, c);
-        } else {
-            return b.template try_apply_delta_verified<T>(w, c);
-        }
+        static XReceiver<L> rx(XUntypedBuffer::maximum_capacity(XUntypedBuffer::DEFAULT_MAXIMUM_CAPACITY));
+        return rx.template apply_delta<T>(b, w, c);
     }
     static constexpr auto kPeer = xbuffer::XLink::server_peer;
     static constexpr auto kClient = xbuffer::XLink::from_server;
@@ -607,13 +599,6 @@ public:
             if (!st) throw std::runtime_error("native storage delta rejected: " + std::string(st.error().message));
         }
         PlayerState& n_store_held(int p) { return nh.at(p).template root<PlayerState>(); }
-        // Which check the last storage apply ran: 0 key, 1 none, 2 in place, 3 full; 4 = nothing
-        // changed; 5 admit (xbuffer_trusted).
-        int n_store_check(int p) {
-            if (nd.empty()) return 4;
-            const auto c = nc[p].last_check();
-            return c == xbuffer::XDeltaCheck::admit ? 5 : int(c);
-        }
         void n_store_prime_all() {
             for (int p = 0; p < int(r->players_.size()); ++p) { n_store_diff(p); n_store_recv(p); }
         }
@@ -935,8 +920,6 @@ public:
             if (!r) throw std::runtime_error("native delta rejected: " + std::string(r.error().message));
         }
         xm::ViewSnapshot& n_held(int c, int) { return nheld[std::size_t(c)]->template root<xm::ViewSnapshot>(); }
-        // How the client's last apply was checked (report only): 0 key, 1 none, 2 in place, 3 full.
-        int n_check(int c) const { return int(ncur[std::size_t(c)].last_check()); }
         std::string_view n_wire() const { return ndelta; }
         void n_apply_from(int c, const std::string& d) {
             const xbuffer::XStatus r = apply_delta_wire<xm::ViewSnapshot, kClient>(*nheld[std::size_t(c)], d, ncur[std::size_t(c)]);

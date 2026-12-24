@@ -20,6 +20,7 @@
 #include "xbuffer.hpp"
 #include "xbuffer_delta.hpp"
 #include "experimental/xbuffer_hash_map.hpp"
+#include "support/checked_delta.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -228,7 +229,7 @@ void states(int entries, int i) {
             }
             const auto stats = b.save_delta_into(delta, baseline, touched);
             REQUIRE(b.ok() && stats.key == (round == 0));
-            REQUIRE(stats.empty || bool(replica.raw().template try_apply_delta_verified<State>(delta, cursor)));
+            REQUIRE(stats.empty || bool(xbuffer_test::apply_checked(replica, delta, cursor)));
         }
         REQUIRE(done<W>(b, i, before) && done<W>(replica, i, before));
     }

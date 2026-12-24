@@ -4,8 +4,8 @@ using System.Reflection;
 
 namespace XBufferNet {
     // The checks of development builds. While Enabled is true:
-    //   - every message and delta gets the full check, whatever its link, so a trusted sender
-    //     does not raise the maximum capacity;
+    //   - every whole message gets the full check, whatever its link, so a trusted sender does not
+    //     raise the maximum capacity with one;
     //   - what is about to be sent gets it too: damage done through an outgrown Span is found here;
     //   - an XBuffer or XDeltaBaseline that was never disposed is reported.
     // On in programs whose own assembly is a debug build. Set it before the first buffer.

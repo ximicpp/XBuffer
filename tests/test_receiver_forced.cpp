@@ -1,7 +1,7 @@
 // XBUFFER_FORCE_FULL_CHECK=1 (the default without NDEBUG and under ASan or
 // TSan): every admit runs the full check, so a sender's bad graph is
-// rejected instead of used, and every delta is checked. No exception of its
-// own: also built as test_receiver_forced_noexc.
+// rejected instead of used. No exception of its own: also built as
+// test_receiver_forced_noexc.
 #define XBUFFER_FORCE_FULL_CHECK 1
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include <cstdint>
@@ -39,21 +39,6 @@ int main() {
     if (!rx.reload<ForcedRoot>(dst, wire)) { std::fputs("FAIL: forced admit of a valid wire\n", stderr); ++failures; }
     if (rx.reload<ForcedRoot>(dst, bad)) { std::fputs("FAIL: forced admit accepted a bad graph\n", stderr); ++failures; }
     if (rx.load_untyped<ForcedRoot>(bad)) { std::fputs("FAIL: forced admit load accepted a bad graph\n", stderr); ++failures; }
-    // Deltas: a forced admit is apply_delta_verified (key, then a checked delta).
-    XDeltaBaseline base(5);
-    auto replica = XUntypedBuffer::create<ForcedRoot>(4096, cap);
-    XDeltaCursor cur;
-    if (!rx.apply_delta<ForcedRoot>(replica, src.save_delta<ForcedRoot>(base), cur) ||
-        cur.last_check() != XDeltaCheck::key) {
-        std::fputs("FAIL: forced admit of a key delta\n", stderr);
-        ++failures;
-    }
-    src.root<ForcedRoot>().id = 4;
-    if (!rx.apply_delta<ForcedRoot>(replica, src.save_delta<ForcedRoot>(base), cur) ||
-        cur.last_check() == XDeltaCheck::admit) {
-        std::fputs("FAIL: forced admit of a delta was not checked\n", stderr);
-        ++failures;
-    }
     // A free directory of one entry (docs/WIRE_FORMAT.md section 4) after the
     // compact image: the forced full check refuses it on every entry, the
     // view included (it checks a copy); the twin with two entries passes.

@@ -6,6 +6,8 @@ What each release changed and what to do when upgrading. Every 2.x release reads
 
 ## Unreleased
 
+This will be 3.0.0: the entries marked **Incompatible** change the stable interface. The wire format is the same.
+
 - The documentation is much shorter: one document per subject, and no internal records. Links into removed pages find them
   under the tag `v2.5.0`.
 - A C++26 build from a Git checkout needs no submodule: Boost is gone, and TypeLayout is only used by one test.
@@ -20,9 +22,11 @@ What each release changed and what to do when upgrading. Every 2.x release reads
 - **Incompatible: `XReceiver<XLink::from_client>::apply_delta` does not compile any more.** A client sends whole messages,
   and the server receives them with `view`, `reload` or `load`. In C#, `ApplyDelta` throws in a buffer made with
   `XLink.FromClient` or `Create()`.
-- Changed: a delta checked in full (`XCheck::full`, `apply_delta_verified`) costs a full check of the buffer, about 1 µs
-  for 12 KB and 87 µs for 1.6 MB. It checked only what the delta changed before. The default check is unchanged.
-  `XDeltaCursor::last_check()` answers `XDeltaCheck::full` for it, no longer `none` or `in_place`.
+- **Incompatible: the full check of deltas is gone.** `XReceiver::apply_delta` takes no `XCheck` any more, on every link
+  and in every build: write `rx.apply_delta(view, d, cursor)`. It checks the framing, the stream and version and the bounds,
+  as the default always did on links from a server. `XBUFFER_FORCE_FULL_CHECK` and `XChecks.Enabled` in C# check whole
+  messages only: while developing, save with `digest = true`, which finds a change that was not touched. Also gone:
+  `apply_delta_verified`, `try_apply_delta_verified`, `XDeltaCheck` and `XDeltaCursor::last_check()`.
 - Moved: the headers of experimental add-ons are in `experimental/`. Write `#include "experimental/xbuffer_hash_map.hpp"`,
   `"experimental/xbuffer_delta_changes.hpp"` or `"experimental/xbuffer_shared_publisher.hpp"`, in a checkout and in an
   installed package. `xbuffer_csharp.hpp` is in `csharp/`; an installed package has it beside `xbuffer.hpp`, as before.

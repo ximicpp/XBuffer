@@ -91,7 +91,7 @@ XC_API uint32_t XC_CALL xc_load(XCtl* c, const void* wire, uint32_t bytes, int32
 // Receiving in place: room for `bytes` in the buffer (null: failed), and the message there.
 XC_API void* XC_CALL xc_prepare(XCtl* c, uint32_t bytes, int32_t full);
 XC_API uint32_t XC_CALL xc_commit(XCtl* c, uint32_t bytes, int32_t full);
-XC_API uint32_t XC_CALL xc_apply(XCtl* c, const void* delta, uint32_t bytes, int32_t full);
+XC_API uint32_t XC_CALL xc_apply(XCtl* c, const void* delta, uint32_t bytes);  // from a server: never the full check
 // What the deltas applied since the last xc_clear_changes changed; everything
 // before the first one, after a key delta, and where it is not known better.
 // Of `count` elements of `stride` bytes from offset `first` on: the first one

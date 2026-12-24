@@ -135,7 +135,7 @@ static void run(std::uint32_t seed, std::uint32_t maximum, int steps) {
             std::memcpy(mine.data() + 4, delta.data() + 4, 8);
             CHECK(mine == delta);
             const std::uint32_t version = to.c->version;
-            CHECK(apply(to, delta, cpp_delta, cpp_cursor, rng() % 2 != 0) == 0);
+            CHECK(apply(to, delta, cpp_delta, cpp_cursor) == 0);
             CHECK(xc_follow(to.c, XWIRE_PAYLOAD_BEGIN, version) == (saved->key ? XC_FAILED : XWIRE_PAYLOAD_BEGIN));
             CHECK(xc_follow(to.c, to.c->rootEnd, version) == (saved->key ? XC_FAILED : XC_REMOVED));
             changed.check(to, delta, cpp_cursor, rng);
@@ -146,7 +146,7 @@ static void run(std::uint32_t seed, std::uint32_t maximum, int steps) {
     xc_base_free(base);
 }
 
-// Damaged wires and deltas, fully checked.
+// Damaged wires, fully checked, and damaged deltas: what one that is accepted leaves is not read.
 template <class T>
 static int run_damaged(std::uint32_t seed, int rounds) {
     Rng rng(seed);
@@ -174,9 +174,9 @@ static int run_damaged(std::uint32_t seed, int rounds) {
         CHECK(receive(to, wire, true, false) == 0);
         XDeltaCursor cursor;
         const std::string bad_key = damage(key), bad_delta = damage(delta);
-        (void)apply(to, bad_key, bad_key, cursor, true);
-        CHECK(apply(to, key, key, cursor, true) == 0);
-        (void)apply(to, bad_delta, bad_delta, cursor, true);
+        (void)apply(to, bad_key, bad_key, cursor);
+        CHECK(apply(to, key, key, cursor) == 0);
+        (void)apply(to, bad_delta, bad_delta, cursor);
     }
     CHECK(refused > rounds / 4 && refused < rounds);
     return refused;
@@ -221,7 +221,7 @@ static void run_changes() {
         CHECK(from.edit(change));
         std::string delta;
         CHECK(from.try_save_delta_into(delta, base));
-        CHECK(apply(to, delta, delta, cursor, true) == 0);
+        CHECK(apply(to, delta, delta, cursor) == 0);
         CHECK(mine.read(to.cpp, delta, cursor));
     };
     const auto says = [&](const auto& value, bool changed) {
@@ -270,7 +270,7 @@ static void run_changes() {
     CHECK(from.edit([](Tree& t) { ++t.tick; }));
     std::string delta;
     CHECK(from.try_save_delta_into(delta, base));
-    CHECK(xc_apply(to.c, delta.data(), std::uint32_t(delta.size()), 0) == 0);
+    CHECK(xc_apply(to.c, delta.data(), std::uint32_t(delta.size())) == 0);
     std::uint32_t end = 0;
     CHECK(xc_changed(to.c, nodes, sizeof t->nodes, 1, 0, &end) == 0);
 }

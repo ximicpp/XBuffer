@@ -27,7 +27,7 @@
 // wires and image deltas, the hash of the image the entry loads as (its dense
 // save). A reader takes each entry every way the stable API offers (load with
 // the full check; XReceiver reload admit and full; the bounds-tier view of a
-// dense wire; apply_delta admit and full; apply_sync admit and full; the other
+// dense wire; apply_delta; apply_sync admit and full; the other
 // version of the family) and requires the writer's digest and image. It also
 // edits each whole wire and requires the writer's digest after the same edit.
 //
@@ -852,29 +852,17 @@ void write_deltas(Corpus& c) {
     }
 }
 
-struct Replica {
-    xo::XBuffer<cc::World> buf;
-    xo::XDeltaCursor cursor;
-};
-
-template <xo::XCheck C>
-void apply_world(Report& r, xo::XReceiver<xo::XLink::from_server>& rx, Replica& rep, const Entry& e, const char* how) {
-    r.entry = e.name;
-    xo::XStatus st = xo::XStatus{};
-    if constexpr (C == xo::XCheck::full) st = rx.template apply_delta<xo::XCheck::full>(rep.buf, e.bytes, rep.cursor);
-    else st = rx.apply_delta(rep.buf, e.bytes, rep.cursor);
-    r.status(st, std::string("apply_delta ") + how);
-    if (!st || !rep.buf.has_root()) return;
-    r.same(digest(rep.buf.plain_root()), e.at("content"), std::string(how) + ": content");
-    r.same(hash_bytes(dense_image(rep.buf)), e.at("image"), std::string(how) + ": image");
-}
-
 void read_chain(Report& r, const std::vector<const Entry*>& chain) {
     xo::XReceiver<xo::XLink::from_server> rx(cap());
-    Replica admit, full;
+    xo::XBuffer<cc::World> replica;
+    xo::XDeltaCursor cursor;
     for (const Entry* e : chain) {
-        apply_world<xo::XCheck::admit>(r, rx, admit, *e, "admit");
-        apply_world<xo::XCheck::full>(r, rx, full, *e, "full");
+        r.entry = e->name;
+        const xo::XStatus st = rx.apply_delta(replica, e->bytes, cursor);
+        r.status(st, "apply_delta");
+        if (!st || !replica.has_root()) continue;
+        r.same(digest(replica.plain_root()), e->at("content"), "apply_delta: content");
+        r.same(hash_bytes(dense_image(replica)), e->at("image"), "apply_delta: image");
     }
 }
 
@@ -1327,7 +1315,7 @@ void write_family(Corpus& c) {
         family_step(snd, k);
         std::string d;
         (void)snd.save_delta_into(d, base);
-        if (xo::XStatus st = rx.template apply_delta<xo::XCheck::full>(v1, d, cursor); !st)
+        if (xo::XStatus st = rx.apply_delta(v1, d, cursor); !st)
             throw std::runtime_error("family delta: the writer's own version-1 replica refused it: " +
                                      st.error().message);
         Entry& e = c.add("f.d." + std::to_string(k), std::move(d));
@@ -1352,10 +1340,9 @@ void write_family(Corpus& c) {
 template <class Own, class Other>
 void read_family_delta(Report& r, const Corpus& c) {
     xo::XReceiver<xo::XLink::from_server> rx(cap());
-    xo::XBuffer<Own> admit, full;
-    xo::XDeltaCursor ca, cf;
+    xo::XBuffer<Own> own;
     xo::XBuffer<Other> other;
-    xo::XDeltaCursor co;
+    xo::XDeltaCursor own_cursor, other_cursor;
     for (int k = 0;; ++k) {
         const Entry* e = c.find("f.d." + std::to_string(k));
         if (!e) {
@@ -1364,17 +1351,15 @@ void read_family_delta(Report& r, const Corpus& c) {
             break;
         }
         r.entry = e->name;
-        r.status(rx.apply_delta(admit, e->bytes, ca), "version 2 apply_delta admit");
-        r.status(rx.template apply_delta<xo::XCheck::full>(full, e->bytes, cf), "version 2 apply_delta full");
-        r.status(rx.template apply_delta<xo::XCheck::full>(other, e->bytes, co), "version 1 apply_delta full");
-        if (admit.has_root()) {
-            r.same(digest(admit.plain_root()), e->at("content"), "version 2 admit: content");
-            r.same(hash_bytes(dense_image(admit)), e->at("image"), "version 2 admit: image");
+        r.status(rx.apply_delta(own, e->bytes, own_cursor), "version 2 apply_delta");
+        r.status(rx.apply_delta(other, e->bytes, other_cursor), "version 1 apply_delta");
+        if (own.has_root()) {
+            r.same(digest(own.plain_root()), e->at("content"), "version 2 apply_delta: content");
+            r.same(hash_bytes(dense_image(own)), e->at("image"), "version 2 apply_delta: image");
         }
-        if (full.has_root()) r.same(digest(full.plain_root()), e->at("content"), "version 2 full: content");
         if (other.has_root()) {
-            r.same(digest(other.plain_root()), e->at("other"), "version 1 full: content");
-            r.same(hash_bytes(dense_image(other)), e->at("image"), "version 1 full: image");
+            r.same(digest(other.plain_root()), e->at("other"), "version 1 apply_delta: content");
+            r.same(hash_bytes(dense_image(other)), e->at("image"), "version 1 apply_delta: image");
         }
     }
 }

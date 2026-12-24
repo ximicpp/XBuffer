@@ -27,6 +27,7 @@
 #include "../xbuffer.hpp"
 #include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
+#include "support/checked_delta.hpp"
 #include "zero_run_wire.hpp"        // a 2.0.0 sender's zero-run form (tests/support)
 using namespace xbuffer;
 
@@ -374,14 +375,14 @@ void save_delta_and_compact_entries(const std::string& good) {
             need(bool(rx), "delta rx create");
             XDeltaCursor cursor;
             if (rx && ds1) {
-                need(bool(rx->raw().try_apply_delta_verified<NoExcRoot>(delta1, cursor)), "apply key delta");
+                need(bool(xbuffer_test::apply_checked(*rx, delta1, cursor)), "apply key delta");
                 need(holds(*rx, 7, 300), "rx holds initial state");
                 need(buf->edit([](NoExcRoot& r) { r.id = 123; }), "edit()");
                 std::vector<char> span_buf(4096);
                 auto dn = buf->try_save_delta_into(std::span<char>(span_buf), base);
                 need(bool(dn) && *dn > 0 && *dn <= span_buf.size(), "try_save_delta_into(span) incremental");
                 if (dn) {
-                    need(bool(rx->raw().try_apply_delta_verified<NoExcRoot>(
+                    need(bool(xbuffer_test::apply_checked(*rx,
                              std::span<const std::byte>(reinterpret_cast<const std::byte*>(span_buf.data()), *dn),
                              cursor)),
                          "apply incremental span delta");

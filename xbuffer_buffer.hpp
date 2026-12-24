@@ -1307,15 +1307,6 @@ namespace xbuffer {
         /// assigned.
         template <typename T, typename V>
         bool touch_set(T& field, const V& value);
-        /// Applies a delta to this buffer, which holds the state `cursor` records (any buffer for a
-        /// key delta). The result is verified as load_verified<T> verifies a wire. A rejected
-        /// non-key delta leaves both as they were; a key delta rejected after its header leaves the
-        /// buffer empty and `cursor` cleared. Either way ask the sender for a key delta
-        /// (XDeltaBaseline::reset). Element pointers are invalidated; proxies re-resolve.
-        template <typename T>
-        void apply_delta_verified(XByteView delta, XDeltaCursor& cursor);
-        template <typename T>
-        XStatus try_apply_delta_verified(XByteView delta, XDeltaCursor& cursor);
 
     private:
     public:

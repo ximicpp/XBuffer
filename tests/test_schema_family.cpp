@@ -24,6 +24,7 @@
 #include "schema_family/player_versions.hpp"
 #include "../xbuffer_handshake.hpp"
 #include "../xbuffer_receiver.hpp"
+#include "support/checked_delta.hpp"
 #include "zero_run_wire.hpp"
 
 #include <array>
@@ -382,8 +383,8 @@ void deltas_pair() {
         (void)a.save_delta_into(da, ba);
         (void)b.save_delta_into(db, bb);
         CHECK(da == db);
-        CHECK(bool(rx_b.raw().template try_apply_delta_verified<B>(da, ca)));
-        CHECK(bool(rx_a.raw().template try_apply_delta_verified<A>(db, cb)));
+        CHECK(bool(xbuffer_test::apply_checked(rx_b, da, ca)));
+        CHECK(bool(xbuffer_test::apply_checked(rx_a, db, cb)));
         CHECK(wire_of(rx_b) == wire_of(a));
         CHECK(wire_of(rx_a) == wire_of(b));
     }

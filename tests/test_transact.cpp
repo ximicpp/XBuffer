@@ -785,7 +785,7 @@ void case_touches() {
     std::string dt, dw, dx;
     const auto sx = s.src.save_delta_into(dx, s.xb);
     REQUIRE(!sx.empty && !sx.key);
-    REQUIRE(bool(s.rx.raw().template try_apply_delta_verified<Root>(dx, s.xcur)) && same_image(s.src, s.rx));
+    REQUIRE(bool(xbuffer_test::apply_checked(s.rx, dx, s.xcur)) && same_image(s.src, s.rx));
     const auto st1 = s.src.save_delta_into(dt, s.tb, touched);
     const auto sw = s.src.save_delta_into(dw, s.wb);
     REQUIRE(dt == dw && !st1.empty);
@@ -793,7 +793,7 @@ void case_touches() {
         std::fprintf(stderr, "  touches: touched_only compared %llu, whole %llu\n",
                      (unsigned long long)st1.compared_bytes, (unsigned long long)sw.compared_bytes);
     REQUIRE(st1.compared_bytes * 16 < sw.compared_bytes);
-    REQUIRE(bool(s.rt.raw().template try_apply_delta_verified<Root>(dt, s.tcur)) && same_image(s.src, s.rt));
+    REQUIRE(bool(xbuffer_test::apply_checked(s.rt, dt, s.tcur)) && same_image(s.src, s.rt));
 
     st = s.src.transact([](XRef<Root> root) -> bool {
         auto ps = root.players();
@@ -953,10 +953,10 @@ void case_nested() {
             XDeltaCursor cursor;
             std::string delta;
             (void)src.save_delta_into(delta, base);
-            REQUIRE(bool(dst.raw().template try_apply_delta_verified<nested::Tree>(delta, cursor)));
+            REQUIRE(bool(xbuffer_test::apply_checked(dst, delta, cursor)));
             REQUIRE(bool(src.transact([&](Ref r) { op.run(r, node); })) && bytes_of(src) != before);
             (void)src.save_delta_into(delta, base);
-            REQUIRE(bool(dst.raw().template try_apply_delta_verified<nested::Tree>(delta, cursor)));
+            REQUIRE(bool(xbuffer_test::apply_checked(dst, delta, cursor)));
             REQUIRE(bytes_of(dst) == bytes_of(src));
         }
     }

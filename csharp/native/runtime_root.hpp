@@ -87,10 +87,8 @@ public:
         return try_v([&] { return ReceiverAccess::commit<RuntimeRoot, raises<Admit>, raises<Admit>>(*this, bytes, cap_); },
                      "XReceiver::commit<T>()");
     }
-    template <bool Admit>
     XStatus apply_delta(std::span<const std::byte> delta, XDeltaCursor& cursor) {
-        return XReceiver<XLink::from_server>(cap_)
-            .template apply_delta<RuntimeRoot, Admit ? XCheck::admit : XCheck::full>(*this, delta, cursor);
+        return XReceiver<XLink::from_server>(cap_).template apply_delta<RuntimeRoot>(*this, delta, cursor);
     }
 
     // The image itself when it is the wire, else the wire saved into `scratch`.

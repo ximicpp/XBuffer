@@ -21,6 +21,7 @@
 #include "xbuffer.hpp"
 #include "raw_root.hpp"   // load_raw, raw_root (tests/support)
 #include "xbuffer_receiver.hpp"
+#include "support/checked_delta.hpp"
 #include "zero_run_wire.hpp"
 
 #if !XBUFFER_NO_EXCEPTIONS
@@ -268,7 +269,7 @@ void streams(double k, int ticks, int every) {
             if (d.empty()) continue;
             x.keys += stats.key;
             const xo::XStatus r = x.admit ? receiver.apply_delta(x.rx, d, x.cursor)
-                                          : x.rx.raw().try_apply_delta_verified<rl::Hero>(d, x.cursor);
+                                          : xbuffer_test::apply_checked(x.rx, d, x.cursor);
             need(r.has_value(), std::string(x.name) + ": apply rejected at tick " + std::to_string(t) + ": " +
                                     r.error().message);
             need(same_image(sx, x.rx.raw()), std::string(x.name) + ": receiver differs at tick " + std::to_string(t));

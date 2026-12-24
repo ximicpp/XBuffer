@@ -10,6 +10,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
+#include "support/checked_delta.hpp"
 
 #include <array>
 #include <cstdint>
@@ -353,7 +354,7 @@ struct Stream {
         compared += stats->compared_bytes;
         image += b.raw().bytes().size();
         if (!delta.empty()) {
-            const auto applied = replica.raw().try_apply_delta_verified<Doc>(xo::XByteView(delta), cursor);
+            const auto applied = xbuffer_test::apply_checked(replica, xo::XByteView(delta), cursor);
             if (!applied) fail(std::string(where) + ": apply_delta: " + applied.error().message);
         }
         if (!(model_of(replica.plain_root()) == m)) fail(std::string(where) + ": a replica differs");
@@ -469,7 +470,7 @@ xo::XErrc replace(xo::XBuffer<Doc>& b, xo::XBuffer<Doc>& from, unsigned how) {
         xo::XDeltaCursor cursor;
         std::string key;
         check(static_cast<bool>(from.raw().try_save_delta_into<Doc>(key, baseline)), "a key delta");
-        const auto applied = b.raw().try_apply_delta_verified<Doc>(xo::XByteView(key), cursor);
+        const auto applied = xbuffer_test::apply_checked(b, xo::XByteView(key), cursor);
         return applied ? xo::XErrc::ok : applied.error().code;
     }
     if (how == 3) {

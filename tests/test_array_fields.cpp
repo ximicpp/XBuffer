@@ -4,8 +4,7 @@
 //     array copied, an index past the end, an absent optional, a stale proxy;
 //   - random writes against std: through proxies, inside edit() and in
 //     transactions (some refused), with relayouts and with buffers replaced by
-//     what they saved; deltas of both record kinds bring a replica along, for
-//     a trusting and for a checking receiver;
+//     what they saved; deltas of both record kinds bring a replica along;
 //   - elements with such arrays sorted, swapped, reversed, rotated and erased;
 //   - a corrupted string inside an array is refused by the full check;
 //   - two versions of a type, and the bodies a shared delta sends for a record;
@@ -16,6 +15,7 @@
 #include "xbuffer_delta.hpp"
 #include "xbuffer_receiver.hpp"
 #include "xbuffer_shared_delta.hpp"
+#include "support/checked_delta.hpp"
 
 #include <algorithm>
 #include <array>
@@ -292,7 +292,6 @@ void random_writes(unsigned seed) {
     auto b = Buffer::create(1024);
     auto replica = Buffer::create(1024);
     Model m;
-    xo::XReceiver<xo::XLink::server_peer> receiver(xo::XUntypedBuffer::maximum_capacity(std::size_t(1) << 20));
     const bool touches = seed % 2 != 0;
     xo::XDeltaBaseline baseline(touches ? xo::XDeltaRecord::touches : xo::XDeltaRecord::copy);
     xo::XDeltaCursor cursor;
@@ -327,9 +326,7 @@ void random_writes(unsigned seed) {
                 const auto saved = b.try_save_delta_into(bytes, baseline, xo::XDeltaOptions{});
                 REQUIRE(bool(saved));
                 if (bytes.empty()) break;
-                const xo::XStatus applied = seed % 3 ? receiver.apply_delta(replica, bytes, cursor)
-                                                     : receiver.apply_delta<xo::XCheck::full>(replica, bytes, cursor);
-                REQUIRE(applied && replica.read([&](const State& s) { return same(s, m); }));
+                REQUIRE(xbuffer_test::apply_checked(replica, bytes, cursor) && replica.read([&](const State& s) { return same(s, m); }));
                 break;
             }
         }

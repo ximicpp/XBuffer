@@ -2,7 +2,7 @@
 // sections 4 and 5). The allocator keeps an unused entry after each insertion
 // only from two entries up, and the library never writes a smaller directory;
 // every check of a received one refuses it: the full check of a load or
-// reload, the in-place check of a delta, and a checked table of free blocks
+// reload, and a checked table of free blocks
 // (XBufferCore::inband_adopt_table). A two-entry directory is accepted, and
 // the buffer then allocates and retires as any other. XCheck::admit takes the
 // free state as the sender's promise, as before.
@@ -21,7 +21,7 @@
 #include <string>
 #include <vector>
 #include "../xbuffer_receiver.hpp"
-#include "support/le_bytes.hpp"
+#include "support/checked_delta.hpp"
 using namespace xbuffer;
 
 struct FdRoot {
@@ -73,8 +73,6 @@ std::uint32_t get32(const std::string& s, std::size_t at) {
     return v;
 }
 void put32(std::string& s, std::size_t at, std::uint32_t v) { std::memcpy(s.data() + at, &v, 4); }
-// Delta bytes are little-endian on every host.
-void put32_le(std::string& s, std::size_t at, std::uint32_t v) { xbuffer_test::le_store(s.data() + at, v); }
 
 constexpr std::size_t kUsedAt = offsetof(XWireHeader, used_bytes);
 constexpr std::size_t kExtentsAt = offsetof(XWireHeader, extent_count);
@@ -82,13 +80,12 @@ constexpr std::size_t kDirAt = offsetof(XWireHeader, free_dir);
 constexpr std::size_t kFreeBytesAt = offsetof(XWireHeader, free_bytes);
 
 // An empty directory of `cap` entries at `at` (n = 0, every entry unused).
-void write_directory(std::string& w, std::size_t at, std::uint32_t entries,
-                     void (*put)(std::string&, std::size_t, std::uint32_t) = put32) {
-    put(w, at, 0);
-    put(w, at + 4, entries);
+void write_directory(std::string& w, std::size_t at, std::uint32_t entries) {
+    put32(w, at, 0);
+    put32(w, at + 4, entries);
     for (std::uint32_t k = 0; k < entries; ++k) {
-        put(w, at + 8 + 8 * k, 0xFFFFFFFFu);
-        put(w, at + 12 + 8 * k, 0);
+        put32(w, at + 8 + 8 * k, 0xFFFFFFFFu);
+        put32(w, at + 12 + 8 * k, 0);
     }
 }
 
@@ -316,135 +313,8 @@ void two_entries_accepted(const std::string& w, const std::string& what) {
     need(bool(client.reload<FdRoot, XCheck::full>(dst, w)), what + ": reload of the two-entry wire");
 }
 
-// ---- Deltas ---------------------------------------------------------------
-std::string varint(std::uint32_t v) {
-    std::string out;
-    for (; v >= 0x80; v >>= 7) out += char(0x80 | (v & 0x7F));
-    return out + char(v);
-}
-
-// A block-frame delta (docs/DELTA_SYNC.md) that writes `pokes` (image offset,
-// bytes) as the next delta of the cursor's stream; with `used` nonzero it
-// sets used_end too (EXTENT).
-std::string poke_delta(const XDeltaCursor& cur, std::uint32_t used,
-                       const std::vector<std::pair<std::size_t, std::string>>& pokes) {
-    std::map<std::size_t, std::map<unsigned, char>> blocks;  // 64-byte block -> byte -> value
-    for (const auto& [at, bytes] : pokes)
-        for (std::size_t k = 0; k < bytes.size(); ++k) blocks[(at + k) / 64][unsigned((at + k) % 64)] = bytes[k];
-    std::string section;
-    std::size_t prev = 0;
-    bool first = true;
-    for (const auto& [block, writes] : blocks) {
-        std::uint64_t mask = 0;
-        std::string data;
-        for (const auto& [i, value] : writes) {
-            mask |= std::uint64_t(1) << i;
-            data += value;
-        }
-        section += varint(std::uint32_t(first ? block : block - prev - 1));
-        unsigned sel = 0;
-        for (int w = 0; w < 8; ++w)
-            if ((mask >> (8 * w)) & 0xFF) sel |= 1u << w;
-        section += char(sel);
-        for (int w = 0; w < 8; ++w)
-            if ((mask >> (8 * w)) & 0xFF) section += char(mask >> (8 * w));
-        section += data;
-        prev = block;
-        first = false;
-    }
-    std::string h = {'X', 'D', char(0x20), char(used != 0 ? 0x08 : 0x00)};
-    h += xbuffer_test::le_bytes(cur.stream());
-    h += varint(cur.version() + 1);
-    if (used != 0) h += varint((used - 40) / 8);
-    return h + varint(std::uint32_t(blocks.size())) + section;
-}
-
 std::string payload_of(const XUntypedBuffer& b) {
     return std::string(b.data(), static_cast<std::size_t>(b.arena()->used_end));
-}
-
-// A delta that appends an empty directory of `entries` entries at the
-// replica's used_end and names it in the header.
-std::string directory_delta(const XUntypedBuffer& rep, const XDeltaCursor& cur, std::uint32_t entries) {
-    const auto used = static_cast<std::uint32_t>(rep.arena()->used_end);
-    std::string dir(8 + 8 * entries, '\0');
-    write_directory(dir, 0, entries, put32_le);
-    std::string header(8, '\0');
-    put32_le(header, 0, used);
-    put32_le(header, 4, 0);
-    return poke_delta(cur, used + static_cast<std::uint32_t>(dir.size()), {{kDirAt, header}, {used, dir}});
-}
-
-void deltas() {
-    XReceiver<XLink::server_peer> peer(cap());
-    // Key delta: a sender that admitted the one-entry wire (a trusted link)
-    // sends it whole.
-    {
-        auto sender = peer.load_untyped<FdRoot>(directory_at_end(1));
-        need(bool(sender), "key delta: the sender admits the wire");
-        if (sender) {
-            XDeltaBaseline base(11);
-            const std::string key = sender->save_delta<FdRoot>(base);
-            auto rep = XUntypedBuffer::create<FdRoot>(4096, cap());
-            XDeltaCursor cur;
-            auto st = peer.apply_delta<FdRoot, XCheck::full>(rep, key, cur);
-            need(!st && invalid_free_blocks(st.error()), "key delta with a one-entry directory refused");
-            need(!rep.has_root<FdRoot>() && cur.empty(), "a refused key delta left a root or a cursor");
-            // The two-entry sender's key delta applies.
-            auto sender2 = peer.load_untyped<FdRoot>(directory_at_end(2));
-            XDeltaBaseline base2(12);
-            need(bool(sender2) && bool(peer.apply_delta<FdRoot, XCheck::full>(rep, sender2->save_delta<FdRoot>(base2), cur)),
-                 "key delta with a two-entry directory");
-        }
-    }
-    // Later deltas onto a replica of the source content.
-    auto src = XUntypedBuffer::create<FdRoot>(4096, cap());
-    {
-        auto& r = src.root<FdRoot>();
-        r.seq = 7;
-        r.name = "abc";
-        for (std::uint32_t i = 0; i < 4; ++i) r.inventory.push_back(100 + i);
-    }
-    XDeltaBaseline base(13);
-    auto rep = XUntypedBuffer::create<FdRoot>(4096, cap());
-    XDeltaCursor cur;
-    need(bool(peer.apply_delta<FdRoot, XCheck::full>(rep, src.save_delta<FdRoot>(base), cur)), "replica key delta");
-    src.root<FdRoot>().seq = 9;
-    need(bool(peer.apply_delta<FdRoot, XCheck::full>(rep, src.save_delta<FdRoot>(base), cur)), "replica delta");
-    {
-        const std::string before = payload_of(rep);
-        const auto version = cur.version();
-        auto st = peer.apply_delta<FdRoot, XCheck::full>(rep, directory_delta(rep, cur, 1), cur);
-        need(!st && invalid_free_blocks(st.error()), "a delta leaving a one-entry directory refused");
-        need(payload_of(rep) == before && cur.version() == version && rep.has_root<FdRoot>(),
-             "a refused delta changed the replica or the cursor");
-    }
-    {
-        // The same with the whole check: a cursor whose map does not match
-        // (a copy of the cursor on a clone) takes it.
-        auto clone = rep.clone();
-        XDeltaCursor copy = cur;
-        const std::string before = payload_of(clone);
-        auto st = peer.apply_delta<FdRoot, XCheck::full>(clone, directory_delta(clone, copy, 1), copy);
-        need(!st && invalid_free_blocks(st.error()), "whole check: a delta leaving a one-entry directory refused");
-        need(payload_of(clone) == before && copy.version() == cur.version(),
-             "whole check: a refused delta changed the replica or the cursor");
-    }
-    {
-        // A two-entry directory the same way is accepted, and the replica
-        // then allocates and retires.
-        auto st = peer.apply_delta<FdRoot, XCheck::full>(rep, directory_delta(rep, cur, 2), cur);
-        need(bool(st), "a delta leaving a two-entry directory");
-        need(rep.free_table_complete(), "the replica's free table after the two-entry delta");
-        XBuffer<FdRoot> typed(std::move(rep));
-        Expected e;
-        e.seq = 9;
-        e.name = "abc";
-        e.inventory = {100, 101, 102, 103};
-        exercise(typed, e, "replica");
-        auto again = peer.load<FdRoot, XCheck::full>(typed.save_verified());
-        need(bool(again) && holds(*again, e), "the replica's saved result passes the full check");
-    }
 }
 
 // ---- A checked table of free blocks ------------------------------------------
@@ -583,7 +453,6 @@ std::string nonzero_bodies(unsigned char fill) {
     sizes.push_back(2048);  // three adjacent ones form a free run of 6 KiB
     const std::string wire = with_free_blocks(src.save_compact(), sizes, 3, fill);
     XReceiver<XLink::from_client> client(cap());
-    XReceiver<XLink::server_peer> peer(cap());
     auto loaded = client.load<NzRoot, XCheck::full>(wire);
     need(bool(loaded), what + ": the full check accepts the wire");
     if (!loaded) return {};
@@ -599,14 +468,14 @@ std::string nonzero_bodies(unsigned char fill) {
         opt.digest = true;
         opt.touched_only = touched;
         XBuffer<NzRoot> rep(XUntypedBuffer(4096, cap()));
-        need(bool(peer.apply_delta<XCheck::full>(rep, s.save_delta(base, opt), cur)), what + ": key delta");
+        need(bool(xbuffer_test::apply_checked(rep, s.save_delta(base, opt), cur)), what + ": key delta");
         need(image_of(rep) == image_of(s), what + ": replica image after the key delta");
         need(s.edit([&](NzRoot& m) {
                  nested_edits(m);
                  if (touched) s.touch(m);
              }),
              what + ": edits");
-        auto st = peer.apply_delta<XCheck::full>(rep, s.save_delta(base, opt), cur);
+        auto st = xbuffer_test::apply_checked(rep, s.save_delta(base, opt), cur);
         need(bool(st), what + ": delta after the edits" + (st ? "" : ": " + st.error().message));
         need(image_of(rep) == image_of(s), what + ": replica image after the delta");
         need(values_of(rep) == values_of(s), what + ": replica values");
@@ -633,7 +502,6 @@ int main() {
     full_check_refuses(directory_inside(1), "one-entry directory inside the image");
     two_entries_accepted(directory_at_end(2), "two-entry directory at the end");
     two_entries_accepted(directory_inside(2), "two-entry directory inside the image");
-    deltas();
     checked_table();
     nonzero_free_block_bodies();
     if (failures) {

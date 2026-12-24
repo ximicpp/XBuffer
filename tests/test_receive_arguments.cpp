@@ -152,10 +152,9 @@ void accepts(const char* name, const Arg& wire, const Arg& delta, const std::str
     need(rx.apply_delta(replica, delta, cursor) && holds(replica, 8), say("apply_delta"));
     XDeltaCursor raw_cursor;
     XBuffer<ArgRoot> raw;
-    need(bool(rx.template apply_delta<ArgRoot, XCheck::full>(raw.raw(), key, raw_cursor)),
-         say("the key delta before apply_delta<full>"));
-    need(rx.template apply_delta<ArgRoot, XCheck::full>(raw.raw(), delta, raw_cursor) && holds(raw, 8),
-         say("apply_delta<full> of a raw buffer"));
+    need(bool(rx.template apply_delta<ArgRoot>(raw.raw(), key, raw_cursor)), say("the key delta of a raw buffer"));
+    need(rx.template apply_delta<ArgRoot>(raw.raw(), delta, raw_cursor) && holds(raw, 8),
+         say("apply_delta of a raw buffer"));
 }
 
 template <class V>
@@ -239,7 +238,7 @@ void fails(const Result& result, XErrc code, std::string_view function, const st
 }
 
 template <XCheck C, class Receiver>
-void names(Receiver rx, const std::string& wire, const std::string& key, const std::string& next) {
+void names(Receiver rx, const std::string& wire) {
     const std::string mode = C == XCheck::full ? "full" : "admit";
     const auto name = [&](const char* function) { return "XReceiver::" + std::string(function) + "<T, " + mode + ">"; };
     std::string magic = wire, cut = wire.substr(0, wire.size() - 8);
@@ -271,16 +270,6 @@ void names(Receiver rx, const std::string& wire, const std::string& key, const s
     }
     fails(rx.template load<ArgRoot, C>(std::string()), XErrc::bad_magic, name("load"), "load of nothing, " + mode);
 
-    if constexpr (Receiver::link != XLink::from_client) {
-        XDeltaCursor cursor;
-        XBuffer<ArgRoot> replica;
-        const auto apply = name("apply_delta");
-        fails(rx.template apply_delta<C>(replica, wire, cursor), XErrc::bad_magic, apply, "a wire as a delta, " + mode);
-        fails(rx.template apply_delta<C>(replica, next, cursor), XErrc::delta_base_mismatch, apply, "a delta first, " + mode);
-        need(bool(rx.template apply_delta<C>(replica, key, cursor)), "the key delta");
-        need(bool(rx.template apply_delta<C>(replica, next, cursor)), "the next delta");
-        fails(rx.template apply_delta<C>(replica, next, cursor), XErrc::delta_base_mismatch, apply, "a delta twice, " + mode);
-    }
 }
 
 void failure_names() {
@@ -290,9 +279,19 @@ void failure_names() {
     const std::string wire = source.save_verified();
     need(source.edit([](ArgRoot& r) { r.n = 8; }), "edit()");
     const std::string next = source.save_delta(baseline);
-    names<XCheck::admit>(Trusted(maximum_capacity(kMax)), wire, key, next);
-    names<XCheck::full>(Trusted(maximum_capacity(kMax)), wire, key, next);
-    names<XCheck::full>(Uplink(maximum_capacity(kMax)), wire, key, next);
+    names<XCheck::admit>(Trusted(maximum_capacity(kMax)), wire);
+    names<XCheck::full>(Trusted(maximum_capacity(kMax)), wire);
+    names<XCheck::full>(Uplink(maximum_capacity(kMax)), wire);
+
+    Trusted rx(maximum_capacity(kMax));
+    XDeltaCursor cursor;
+    XBuffer<ArgRoot> replica;
+    const char* const apply = "XReceiver::apply_delta<T>";
+    fails(rx.apply_delta(replica, wire, cursor), XErrc::bad_magic, apply, "a wire as a delta");
+    fails(rx.apply_delta(replica, next, cursor), XErrc::delta_base_mismatch, apply, "a delta first");
+    need(bool(rx.apply_delta(replica, key, cursor)), "the key delta");
+    need(bool(rx.apply_delta(replica, next, cursor)), "the next delta");
+    fails(rx.apply_delta(replica, next, cursor), XErrc::delta_base_mismatch, apply, "a delta twice");
 
     // A wire above the maximum, where the maximum is a guard: the text says
     // what to pass, under a name both interfaces have.
@@ -321,8 +320,6 @@ void failure_names() {
     low(XUntypedBuffer::try_load_verified<ArgRoot>(magic), "load_verified<T>(): not an XBuffer wire (bad magic)");
     auto raw = XUntypedBuffer::create<ArgRoot>(4096, maximum_capacity(kMax));
     low(raw.try_reload_verified<ArgRoot>(magic), "reload_verified<T>(): not an XBuffer wire (bad magic)");
-    XDeltaCursor cursor;
-    low(raw.try_apply_delta_verified<ArgRoot>(magic, cursor), "apply_delta_verified<T>(): not an XBuffer delta (bad magic)");
 }
 
 // ---- Another kind of message ---------------------------------------------
@@ -354,11 +351,11 @@ void another_kind(Receiver rx, const std::string& wire, const std::string& delta
 
     if constexpr (Receiver::link != XLink::from_client) {
         XDeltaCursor cursor;
-        says(rx.template apply_delta<C>(dst, wire, cursor), XErrc::bad_magic, "this is a whole message, use reload or load", "a whole message as a delta");
-        says(rx.template apply_delta<C>(dst, shared, cursor), XErrc::bad_magic, "this is a shared delta, use apply_sync", "a shared delta as a delta");
-        says(rx.template apply_delta<C>(dst, none, cursor), XErrc::bad_magic, "the input is empty", "nothing as a delta");
-        ends(rx.template apply_delta<C>(dst, unknown, cursor), "text as a delta");
-        ends(rx.template apply_delta<C>(dst, std::string("X"), cursor), "one byte as a delta");
+        says(rx.apply_delta(dst, wire, cursor), XErrc::bad_magic, "this is a whole message, use reload or load", "a whole message as a delta");
+        says(rx.apply_delta(dst, shared, cursor), XErrc::bad_magic, "this is a shared delta, use apply_sync", "a shared delta as a delta");
+        says(rx.apply_delta(dst, none, cursor), XErrc::bad_magic, "the input is empty", "nothing as a delta");
+        ends(rx.apply_delta(dst, unknown, cursor), "text as a delta");
+        ends(rx.apply_delta(dst, std::string("X"), cursor), "one byte as a delta");
 
         xsync::XSyncCursor sync;
         Target target;

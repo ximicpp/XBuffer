@@ -127,11 +127,10 @@ The conversions are inside the calls; there is nothing to convert by hand. What 
   converts the whole image before it compares (a cost proportional to the used bytes, on top of the
   comparison). `touched_only` still sends only the touched blocks; it saves bytes, not this walk.
 - Image delta, receiver: each delta converts the replica to little-endian in scratch, patches it,
-  checks the digest, converts it back and verifies the result in full (or admits it, on the trusted
-  tier); a rejected delta leaves the replica as it leaves a little-endian one. Each delta costs a
-  copy and two walks of the image and a full verification. The walk back to host order checks every
-  range it follows, so admit there also refuses a result whose heads point outside the image, which
-  admit on a little-endian host does not look at.
+  checks the digest and converts it back; a rejected delta leaves the replica as it leaves a
+  little-endian one. Each delta costs a copy and two walks of the image. The walk back to host order
+  checks every range it follows, so a result whose heads point outside the image is refused there,
+  which a little-endian host does not look at.
 - `touch(p, bytes)` widens to the 8-byte words it meets (a scalar's changed bytes sit elsewhere in its
   little-endian form), so its delta may carry a few more bytes; `touch_set` and `touch(value)` touch
   what a little-endian host touches.

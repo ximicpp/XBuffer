@@ -14,7 +14,7 @@
 // blocks), a copy baseline pairing in between (a shared touch log), a
 // baseline object that moves (another owner of the log), resets and a
 // content replacement (key deltas). Each delta is applied to two replicas,
-// one per path, through XReceiver<from_server> (trust tier admit); the
+// one per path, through XReceiver<from_server>; the
 // replicas must hold the same payload and cursor, and each relays what it
 // applies with a touches baseline of its own (the receiver's touch log
 // replay), whose deltas must also match. Corrupted copies of each delta
@@ -148,7 +148,7 @@ void same_replica(const Buffer& a, const xo::XDeltaCursor& ca, const Buffer& b, 
                   const std::string& where) {
     // (The free blocks are payload bytes: compared with them.)
     need(payload_of(a) == payload_of(b), where + ": replica payloads differ");
-    need(ca.stream() == cb.stream() && ca.version() == cb.version() && ca.last_check() == cb.last_check(),
+    need(ca.stream() == cb.stream() && ca.version() == cb.version(),
          where + ": cursors differ");
 }
 
@@ -156,13 +156,10 @@ void same_replica(const Buffer& a, const xo::XDeltaCursor& ca, const Buffer& b, 
 xo::XStatus apply(bool general, Buffer& rep, const std::string& d, xo::XDeltaCursor& cur) {
     static Receiver rx(xo::XUntypedBuffer::maximum_capacity(kLimit));
     if (!general) return rx.apply_delta(rep, d, cur);
-    constexpr bool admit = !xo::detail::force_full_check;
-    return xo::detail::try_v(
-        [&] {
-            return Access::apply_general<fz::Root, admit>(rep.raw(), std::as_bytes(std::span(d)), cur,
-                                                          xo::XUntypedBuffer::maximum_capacity(kLimit));
-        },
-        admit ? nullptr : "XReceiver::apply_delta<T, full>()");
+    return xo::detail::try_v([&] {
+        return Access::apply_general<fz::Root>(rep.raw(), std::as_bytes(std::span(d)), cur,
+                                               xo::XUntypedBuffer::maximum_capacity(kLimit));
+    });
 }
 
 // Corrupted copies of d: the same outcome, error and result on both paths.

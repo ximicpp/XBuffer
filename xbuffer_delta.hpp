@@ -80,15 +80,6 @@ namespace xbuffer {
     inline constexpr std::size_t XDELTA_RUN_HEADER = 16;    // run frame: bytes before the optional fields
     inline constexpr std::size_t XDELTA_IMAGE_BEGIN = 32;   // the first image byte a delta writes
 
-    /// What the receiver checked for the last delta it applied.
-    enum class XDeltaCheck : std::uint8_t {
-        key,       ///< a key delta: the whole payload was verified
-        none,      ///< no longer reported (2.5 and before)
-        in_place,  ///< no longer reported (2.5 and before)
-        full,      ///< the whole payload was verified after the delta was applied
-        admit,     ///< XReceiver on a trusted link: framing, bounds and the root's place only
-    };
-
     namespace detail {
         inline constexpr std::size_t delta_block = 64;
 
@@ -967,7 +958,6 @@ namespace xbuffer {
         bool empty() const noexcept { return version_ == 0; }
         std::uint64_t stream() const noexcept { return stream_; }
         std::uint32_t version() const noexcept { return version_; }
-        XDeltaCheck last_check() const noexcept { return last_check_; }
         /// Only a key delta applies next.
         void clear() noexcept {
             stream_ = 0;
@@ -990,7 +980,6 @@ namespace xbuffer {
         std::uint32_t version_ = 0;
         std::uint64_t schema_hash_ = 0;
         std::uint64_t root_type_id_ = 0;
-        XDeltaCheck last_check_ = XDeltaCheck::key;
         detail::DeltaReceiveScratch own_scratch_;
 #if XBUFFER_DETAIL_DELTA_WIRE_PATH
         detail::DeltaCopy saved_image_;
@@ -1987,7 +1976,7 @@ namespace xbuffer {
             }
 
             // Nothing is written to the buffer. room: readable bytes past data's end. old_used: the
-            // replica's used_end (0 without a verified root of T). replica: the image a non-key delta
+            // replica's used_end (0 without a root of T). replica: the image a non-key delta
             // patches (null: none), prefetched.
             template <typename T>
             static vstatus parse(std::span<const std::byte> data, std::size_t room, const XDeltaCursor& cursor,
@@ -2276,7 +2265,7 @@ namespace xbuffer {
 
 #if XBUFFER_DETAIL_DELTA_WIRE_PATH
             // ---- big-endian host (portable_codec, contrib/portable) -----------
-            // The receiver converts its image, applies the delta, converts back and verifies the whole.
+            // The receiver converts its image, applies the delta and converts back.
             static vstatus codec_status(const XStatus& status, const char* who) {
                 if (!status) XBUFFER_VFAIL(XException, status.code(), std::string(who) + ": " + status.error().message);
                 return vok();
@@ -2315,18 +2304,16 @@ namespace xbuffer {
                 if (used > old_used) std::memset(base + old_used, 0, used - old_used);
             }
             // A non-key delta on a big-endian replica: all or nothing, the image is copied first.
-            template <typename T, bool Admit>
+            template <typename T>
             static vstatus apply_incremental_be(XUntypedBuffer& xbuf, const Parsed& parsed, XDeltaCursor& cursor,
                                                 const char* who) {
                 XBufferCore& core = xbuf;
                 const std::size_t used = parsed.header.used_bytes;
                 const std::size_t old_used = static_cast<std::size_t>(core.arena()->used_end);
                 DeltaTouchLog* const relay = relay_log(core);
-                if constexpr (Admit) {
-                    using Storage = std::conditional_t<has_wire_allocator_ctor<T>, T, ReflectRoot<T>>;
-                    if (sizeof(Storage) > used - XBufferCore::root_at || XBufferCore::root_at % alignof(Storage) != 0)
-                        XBUFFER_VFAIL(XException, XErrc::root_mismatch, msg(who, "root not found"));
-                }
+                using Storage = std::conditional_t<has_wire_allocator_ctor<T>, T, ReflectRoot<T>>;
+                if (sizeof(Storage) > used - XBufferCore::root_at || XBufferCore::root_at % alignof(Storage) != 0)
+                    XBUFFER_VFAIL(XException, XErrc::root_mismatch, msg(who, "root not found"));
                 DeltaCopy& saved = cursor.saved_image_;
                 XBUFFER_TRY {
                     saved.clear();
@@ -2346,14 +2333,8 @@ namespace xbuffer {
                     delta_store_le(base + offsetof(XBufferCore::arena_header, used_end), static_cast<std::uint32_t>(used));
                     XBUFFER_VTRY(check_digest<T>(core, parsed, who));
                     XBUFFER_VTRY(codec_status(portable_codec<T>::to_host(image_span(base, used)), who));
-                    if constexpr (!Admit) {
-                        const T* root_ptr = find_root<T>(core);
-                        if (!root_ptr) XBUFFER_VFAIL(XException, XErrc::root_mismatch, msg(who, "root not found"));
-                        XBUFFER_VTRY(verify_loaded_image(*root_ptr, core, &xbuf.retained_reload_scratch(), who));
-                    }
                 XBUFFER_ROLLBACK_END(restore_image(core, saved.data(), old_used, used))
 
-                if constexpr (!Admit) core.take_loaded_free_state();
                 core.advance_epoch();
                 core.note_delta_applied();
                 if (relay) {
@@ -2361,7 +2342,6 @@ namespace xbuffer {
                     relay->epoch = core.epoch();
                 }
                 cursor.version_ = parsed.header.version;
-                cursor.last_check_ = Admit ? XDeltaCheck::admit : XDeltaCheck::full;
                 return vok();
             }
 #endif
@@ -2372,8 +2352,8 @@ namespace xbuffer {
                 return log && log->epoch == core.epoch() ? log : nullptr;
             }
 
-            // Admit: the root inside the used payload; the free blocks are the sender's, unchecked.
-            template <typename T, bool Admit = false>
+            // Checked: the root inside the used payload. The free blocks are the sender's.
+            template <typename T>
             static vstatus apply_key(XUntypedBuffer& xbuf, const Parsed& parsed, XDeltaCursor& cursor, const char* who) {
                 XBufferCore& core = xbuf;
                 const std::size_t used = parsed.header.used_bytes;
@@ -2413,11 +2393,7 @@ namespace xbuffer {
                     }
 #endif
                     core.take_loaded_free_state();
-                    if constexpr (Admit) {
-                        XBUFFER_VTRY(xbuf.template finish_admitted_load<T>(used, who));
-                    } else {
-                        XBUFFER_VTRY(xbuf.template finish_verified_load<T>(used, who, &xbuf.retained_reload_scratch()));
-                    }
+                    XBUFFER_VTRY(xbuf.template finish_admitted_load<T>(used, who));
                 XBUFFER_ROLLBACK_END(core.reset_arena(0))
                 core.note_delta_applied();
                 cursor.stream_ = parsed.header.stream;
@@ -2429,7 +2405,6 @@ namespace xbuffer {
                     cursor.schema_hash_ = wire_schema_hash<T>();
                     cursor.root_type_id_ = wire_root_type_id<T>();
                 }
-                cursor.last_check_ = Admit ? XDeltaCheck::admit : XDeltaCheck::key;
                 return vok();
             }
 
@@ -2465,22 +2440,20 @@ namespace xbuffer {
                 core.arena()->used_end = static_cast<std::uint32_t>(old_used);
             }
 
-            // A non-key delta, patched in place. Admit: the parse's checks and the root inside the payload.
-            // Full: the whole payload verified. An undo copy where a check can still refuse the bytes.
-            template <typename T, bool Admit>
+            // A non-key delta, patched in place, with an undo copy where the digest can still refuse it.
+            template <typename T>
             static vstatus apply_incremental(XUntypedBuffer& xbuf, const Parsed& parsed, XDeltaCursor& cursor,
                                              DeltaReceiveScratch& scratch, const char* who) {
                 XBufferCore& core = xbuf;
                 const std::size_t used = parsed.header.used_bytes;
                 const std::size_t old_used = static_cast<std::size_t>(core.arena()->used_end);
                 DeltaTouchLog* const relay = relay_log(core);
-                if constexpr (Admit)
-                    if (root_bytes_of<T>(core) > used - XBufferCore::root_at ||
-                        XBufferCore::root_at % alignof(root_storage_t<T>) != 0)
-                        XBUFFER_VFAIL(XException, XErrc::root_mismatch, msg(who, "root not found"));
+                if (root_bytes_of<T>(core) > used - XBufferCore::root_at ||
+                    XBufferCore::root_at % alignof(root_storage_t<T>) != 0)
+                    XBUFFER_VFAIL(XException, XErrc::root_mismatch, msg(who, "root not found"));
 
                 auto& undo = scratch.undo;
-                const bool keep_undo = !Admit || parsed.digest_present;
+                const bool keep_undo = parsed.digest_present;
                 if (keep_undo) {
                     const std::size_t undo_bytes = parsed.undo_bytes + (used < old_used ? old_used - used : 0u);
                     XBUFFER_TRY {
@@ -2505,15 +2478,9 @@ namespace xbuffer {
                 if (keep_undo) {
                     XBUFFER_ROLLBACK_BEGIN
                         XBUFFER_VTRY(check_digest<T>(core, parsed, who));
-                        if constexpr (!Admit) {
-                            const T* root_ptr = find_root<T>(core);
-                            if (!root_ptr) XBUFFER_VFAIL(XException, XErrc::root_mismatch, msg(who, "root not found"));
-                            XBUFFER_VTRY(verify_loaded_image(*root_ptr, core, &xbuf.retained_reload_scratch(), who));
-                        }
                     XBUFFER_ROLLBACK_END(roll_back(core, parsed, undo.data(), old_used))
                 }
 
-                if constexpr (!Admit) core.take_loaded_free_state();
                 core.advance_epoch();
                 core.note_delta_applied();
                 if (relay) {
@@ -2521,7 +2488,6 @@ namespace xbuffer {
                     relay->epoch = core.epoch();
                 }
                 cursor.version_ = parsed.header.version;
-                cursor.last_check_ = Admit ? XDeltaCheck::admit : XDeltaCheck::full;
                 return vok();
             }
 
@@ -2550,7 +2516,6 @@ namespace xbuffer {
                     relay->epoch = core.epoch();
                 }
                 cursor.version_ = version;
-                cursor.last_check_ = XDeltaCheck::admit;
             }
 
             // A block frame with no flags and few blocks, read in place in one pass with the checks of parse
@@ -2705,12 +2670,12 @@ namespace xbuffer {
             }
 
             // `fresh`: an XReceiver's capacity, for a key delta into a buffer without storage.
-            template <typename T, bool Admit = false, typename... Fresh>
+            template <typename T, typename... Fresh>
             static vstatus apply(XUntypedBuffer& xbuf, std::span<const std::byte> data, XDeltaCursor& cursor,
                                  const Fresh&... fresh) {
                 static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
-                              "apply_delta_verified<T>() requires an admitted fixed-schema wire type.");
-                if constexpr (Admit && !XBUFFER_DETAIL_BIG_ENDIAN) {
+                              "XReceiver::apply_delta<T>() requires an admitted fixed-schema wire type.");
+                if constexpr (!XBUFFER_DETAIL_BIG_ENDIAN) {
 #if defined(XBUFFER_TEST_DELTA_WIRE_PATH)
                     if (!test_wire_path())
 #endif
@@ -2721,19 +2686,19 @@ namespace xbuffer {
                             return vok();
                     }
                 }
-                return apply_general<T, Admit>(xbuf, data, cursor, fresh...);
+                return apply_general<T>(xbuf, data, cursor, fresh...);
             }
-            template <typename T, bool Admit>
+            template <typename T>
             XBUFFER_DETAIL_NOINLINE static vstatus apply_general(XUntypedBuffer& xbuf, std::span<const std::byte> data,
                                                                  XDeltaCursor& cursor,
                                                                  const XUntypedBuffer::MaximumCapacity& fresh) {
                 if (static_cast<XBufferCore&>(xbuf).data() == nullptr) [[unlikely]]
-                    return apply_into_empty<T, Admit>(xbuf, data, cursor, fresh);
-                return apply_general<T, Admit>(xbuf, data, cursor);
+                    return apply_into_empty<T>(xbuf, data, cursor, fresh);
+                return apply_general<T>(xbuf, data, cursor);
             }
             // Storage with the receiver's MaximumCapacity, then the usual path. On failure the buffer is as
             // before.
-            template <typename T, bool Admit>
+            template <typename T>
             XBUFFER_DETAIL_COLD static vstatus apply_into_empty(XUntypedBuffer& xbuf, std::span<const std::byte> data,
                                                                 XDeltaCursor& cursor,
                                                                 const XUntypedBuffer::MaximumCapacity& fresh) {
@@ -2742,17 +2707,17 @@ namespace xbuffer {
                 receive_scratch(cursor).refused_used = 0;
                 XBUFFER_ROLLBACK_BEGIN
                     XBUFFER_VTRY(core.create_receiver_storage(XWIRE_PAYLOAD_BEGIN, fresh));
-                    XBUFFER_VTRY(apply_general<T, Admit>(xbuf, data, cursor));
+                    XBUFFER_VTRY(apply_general<T>(xbuf, data, cursor));
                 XBUFFER_ROLLBACK_END(core.drop_receiver_storage(own))
                 return vok();
             }
-            template <typename T, bool Admit>
+            template <typename T>
             XBUFFER_DETAIL_NOINLINE static vstatus apply_general(XUntypedBuffer& xbuf, std::span<const std::byte> data,
                                                                  XDeltaCursor& cursor) {
-                constexpr const char* who = Admit ? "XReceiver::apply_delta<T, admit>()" : "apply_delta_verified<T>()";
+                constexpr const char* who = "XReceiver::apply_delta<T>()";
                 XBufferCore& core = xbuf;
                 XBUFFER_DETAIL_PREFETCH_WITH_MSVC(&cursor, 1);
-                // A non-key delta patches a verified root of T that this cursor's key delta produced.
+                // A non-key delta patches a root of T that this cursor's key delta produced.
                 const bool has_state = core.template root_is<T>() && core.arena() != nullptr;
                 const std::size_t old_used = has_state ? static_cast<std::size_t>(core.arena()->used_end) : 0u;
                 // A copy with room past its end, so that blocks are scattered a word at a time.
@@ -2792,17 +2757,17 @@ namespace xbuffer {
                     scratch.refused_used = parsed.header.used_bytes;
                     XBUFFER_VFAIL(XBadAlloc, XErrc::capacity_exceeded, arena_failure_message);
                 }
-                if (parsed.key) return apply_key<T, Admit>(xbuf, parsed, cursor, who);
+                if (parsed.key) return apply_key<T>(xbuf, parsed, cursor, who);
                 if (!has_state)
                     XBUFFER_VFAIL(XException, XErrc::delta_base_mismatch,
                                   msg(who, "buffer holds no verified root of this type (ask for a key delta)"));
 #if XBUFFER_DETAIL_BIG_ENDIAN
-                return apply_incremental_be<T, Admit>(xbuf, parsed, cursor, who);
+                return apply_incremental_be<T>(xbuf, parsed, cursor, who);
 #else
 #if defined(XBUFFER_TEST_DELTA_WIRE_PATH)
-                if (test_wire_path()) return apply_incremental_be<T, Admit>(xbuf, parsed, cursor, who);
+                if (test_wire_path()) return apply_incremental_be<T>(xbuf, parsed, cursor, who);
 #endif
-                return apply_incremental<T, Admit>(xbuf, parsed, cursor, scratch, who);
+                return apply_incremental<T>(xbuf, parsed, cursor, scratch, who);
 #endif
             }
         };
@@ -3023,17 +2988,5 @@ namespace xbuffer {
         auto stats = try_save_delta_into<T>(out, baseline, options);
         if (!stats) return std::move(stats).error();
         return XResult<std::string>(std::move(out));
-    }
-
-    template <typename T>
-    void XUntypedBuffer::apply_delta_verified(XByteView delta, XDeltaCursor& cursor) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
-        XBUFFER_VREQUIRE(detail::DeltaAccess::apply<T>(*this, delta, cursor));
-    }
-
-    template <typename T>
-    XStatus XUntypedBuffer::try_apply_delta_verified(XByteView delta, XDeltaCursor& cursor) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
-        return detail::try_v([&] { return detail::DeltaAccess::apply<T>(*this, delta, cursor); });
     }
 } // namespace xbuffer

@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 #include "xbuffer.hpp"
+#include "support/checked_delta.hpp"
 using namespace xbuffer;
 
 namespace ptouch {
@@ -161,7 +162,7 @@ struct Stream {
         if (!sx.empty) {
             ++totals.touches_deltas;
             totals.touches_bytes += dx.size();
-            const auto r = rx.raw().template try_apply_delta_verified<Root>(dx, xcur);
+            const auto r = xbuffer_test::apply_checked(rx, dx, xcur);
             if (!r) std::fprintf(stderr, "  touches delta rejected: %s\n", r.error().message.c_str());
             REQUIRE(bool(r));
         }
@@ -181,7 +182,7 @@ struct Stream {
         totals.shorter += st.compared_bytes < sw.compared_bytes;
         if (!st.empty) {
             ++totals.touched_deltas;
-            const auto r = rt.raw().template try_apply_delta_verified<Root>(dt, tcur);
+            const auto r = xbuffer_test::apply_checked(rt, dt, tcur);
             if (!r) std::fprintf(stderr, "  touched_only delta rejected: %s\n", r.error().message.c_str());
             REQUIRE(bool(r));
         }

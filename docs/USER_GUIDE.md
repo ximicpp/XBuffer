@@ -447,7 +447,7 @@ if (auto v = up.view<Order>(wire)) {                // bounds tier: read-only in
   `XBUFFER_CHECK_UPLINK=0` gives client links the trusted tier too: never on a server that faces outside
   clients.
 - **Deltas come from a server.** `apply_delta` and `apply_sync` do not compile on `from_client`: a client sends
-  whole messages, such as an order to carry out.
+  whole messages, such as an order to carry out. `apply_delta` takes no `XCheck`: every delta has the trusted tier.
 - **`view` needs** a dense wire (always so under 4 KiB) that starts on an 8-byte boundary, and bytes that stay
   unchanged while it is used.
 - **A failed `reload`** leaves the buffer empty, without a root. To keep the old content on a failure, use
@@ -664,7 +664,7 @@ versions is never promised.
 | K1 | Schemas are plain C++ aggregates; field lists and C++26 reflection give identical wire bytes |
 | K2 | Objects are built and changed in place, variable-length changes included, and free blocks are reused |
 | K3 | A save is a copy that the caller owns; `borrow_wire` gives the same bytes without the copy |
-| K4 | The three receive tiers of section 4; the full tier rejects truncation, out-of-bounds, overlap, incomplete tiling, invalid values and schema mismatch, in deltas too |
+| K4 | The three receive tiers of section 4; the full tier rejects truncation, out-of-bounds, overlap, incomplete tiling, invalid values and schema mismatch |
 | K5 | A received buffer can be changed and sent again; its free space travels with it |
 | K6 | Schema fingerprints must match exactly |
 | K7 | The same object representation on every verified compiler and platform |

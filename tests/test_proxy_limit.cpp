@@ -32,6 +32,7 @@
 //   - the same paths with and without exceptions (this file builds as both).
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
+#include "support/checked_delta.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -465,7 +466,7 @@ void full_strings() {
         std::string d, ref;
         (void)b.save_delta_into(d, touched, options);
         (void)b.save_delta_into(ref, full);
-        need(!d.empty() && d == ref && replica.raw().try_apply_delta_verified<Player>(d, cursor).has_value() &&
+        need(!d.empty() && d == ref && xbuffer_test::apply_checked(replica, d, cursor).has_value() &&
                  image_of(replica) == image_of(b), "full: touched delta");
     };
     sync();
@@ -1225,7 +1226,7 @@ void tail_delta() {
         (void)b.save_delta_into(dt, touched, options);
         (void)b.save_delta_into(dw, whole);
         need(!dt.empty() && dt == dw, "tail: touch log differs from whole comparison");
-        need(replica.raw().try_apply_delta_verified<Player>(dt, cursor).has_value() &&
+        need(xbuffer_test::apply_checked(replica, dt, cursor).has_value() &&
                  image_of(replica) == image_of(b), "tail: replica");
     };
     auto name = b.root().name();
@@ -1280,7 +1281,7 @@ void refusals() {
         for (int tick = 0; tick < 3; ++tick) {  // a key delta, then small ones
             s.root().gold() = tick;
             (void)s.save_delta_into(d, base);
-            const xo::XStatus applied = rx.raw().try_apply_delta_verified<Player>(d, cursor);
+            const xo::XStatus applied = xbuffer_test::apply_checked(rx, d, cursor);
             need(applied.has_value(), "replica: apply failed: " + applied.error().message);
             need(image_of(rx) == image_of(s), "replica: differs from its sender");
             const auto image = image_of(rx);

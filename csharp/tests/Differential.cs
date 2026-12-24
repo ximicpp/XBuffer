@@ -110,7 +110,7 @@ internal static class Differential {
         int refused = 0;
         using var cpp = new Peer();
         using var mine = new XBuffer<Kitchen>(XLink.FromClient);
-        using var replica = Checked();
+        using var replica = new XBuffer<Kitchen>(XLink.FromServer);    // its content is not read
         for (int round = 0; round < rounds;) {
             using var source = new Peer();
             for (int step = 0; step < 200; ++step) source.Edit(r.Next(70), r.Next(1000), r.Next(24), r.Next(100000), Text(r));
@@ -136,17 +136,6 @@ internal static class Differential {
         }
         Test.Require(refused > rounds / 8 && refused < rounds, "the damage is too large or too small");
         Console.WriteLine("ok  " + rounds + " damaged messages, " + refused + " refused, and " + rounds / 4 + " damaged deltas");
-    }
-
-    // Deltas come from a server; a development build checks all of them.
-    static XBuffer<Kitchen> Checked() {
-        bool before = XChecks.Enabled;
-        XChecks.Enabled = true;
-        try {
-            return new XBuffer<Kitchen>(XLink.FromServer);
-        } finally {
-            XChecks.Enabled = before;
-        }
     }
 
     static byte[] damaged = new byte[0];

@@ -55,6 +55,7 @@
 // the standard, while the distributions differ between standard libraries.
 // Each draw is a separate statement, never two arguments of one call.
 #include "../contrib/portable/xbuffer_portable.hpp"  // first: it includes the library
+#include "support/checked_delta.hpp"
 #include "zero_run_wire.hpp"
 
 #include <array>
@@ -472,7 +473,7 @@ std::vector<std::string> applied_as(const std::vector<std::string>& deltas) {
         xo::XBuffer<R> rep(xo::XUntypedBuffer(4096, cap()));
         xo::XDeltaCursor cur;
         for (std::size_t k = 0; k < kDeltaSteps; ++k) {
-            const auto status = rep.raw().template try_apply_delta_verified<R>(deltas[s * kDeltaSteps + k], cur);
+            const auto status = xbuffer_test::apply_checked(rep, deltas[s * kDeltaSteps + k], cur);
             if (!status)
                 fail(std::string("delta stream ") + kDeltaStreams[s] + " step " + std::to_string(k) +
                      " rejected: " + status.error().message);

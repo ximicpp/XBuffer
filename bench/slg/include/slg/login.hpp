@@ -13,7 +13,7 @@
 // often (all armies and items) as a PlayerPatch instead of the whole player.
 //
 // XBuffer native (xbuffer_delta.hpp): LK.* login as a key delta, LN.* self
-// deltas with save_delta_into / try_apply_delta_verified (one baseline per
+// deltas with save_delta_into / XReceiver::apply_delta (one baseline per
 // online client); SN.* saves to storage as a delta against what storage holds.
 // Every native receiver's state is checked equal to the application-level one.
 // After each round of LN deltas the server's players are relayouted where
@@ -317,10 +317,6 @@ template <class Ops> void run_dirty_save(Ops& ops, const std::vector<int>& who, 
             std::size_t k = 0;
             timed(st, "SN.diff", [&] { k = ops.n_store_diff(p); });
             timed(st, "SN.store_recv", [&] { ops.n_store_recv(p); });
-            if constexpr (requires { ops.n_store_check(p); }) {
-                static const char* const names[6] = {"SN.check_key", "SN.check_none", "SN.check_in_place", "SN.check_full", "SN.check_empty", "SN.check_admit"};
-                st.bytes[names[ops.n_store_check(p)]] += 1;
-            }
             Digest a, b;
             dig_player(a, ops.player(p)); dig_player(b, ops.n_store_held(p));
             if (a.h != b.h) throw std::runtime_error("native storage delta: player differs");
