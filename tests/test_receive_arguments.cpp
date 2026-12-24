@@ -152,9 +152,9 @@ void accepts(const char* name, const Arg& wire, const Arg& delta, const std::str
     need(rx.apply_delta(replica, delta, cursor) && holds(replica, 8), say("apply_delta"));
     XDeltaCursor raw_cursor;
     XBuffer<ArgRoot> raw;
-    need(bool(up.template apply_delta<ArgRoot, XCheck::full>(raw.raw(), key, raw_cursor)),
+    need(bool(rx.template apply_delta<ArgRoot, XCheck::full>(raw.raw(), key, raw_cursor)),
          say("the key delta before apply_delta<full>"));
-    need(up.template apply_delta<ArgRoot, XCheck::full>(raw.raw(), delta, raw_cursor) && holds(raw, 8),
+    need(rx.template apply_delta<ArgRoot, XCheck::full>(raw.raw(), delta, raw_cursor) && holds(raw, 8),
          say("apply_delta<full> of a raw buffer"));
 }
 
@@ -271,14 +271,16 @@ void names(Receiver rx, const std::string& wire, const std::string& key, const s
     }
     fails(rx.template load<ArgRoot, C>(std::string()), XErrc::bad_magic, name("load"), "load of nothing, " + mode);
 
-    XDeltaCursor cursor;
-    XBuffer<ArgRoot> replica;
-    const auto apply = name("apply_delta");
-    fails(rx.template apply_delta<C>(replica, wire, cursor), XErrc::bad_magic, apply, "a wire as a delta, " + mode);
-    fails(rx.template apply_delta<C>(replica, next, cursor), XErrc::delta_base_mismatch, apply, "a delta first, " + mode);
-    need(bool(rx.template apply_delta<C>(replica, key, cursor)), "the key delta");
-    need(bool(rx.template apply_delta<C>(replica, next, cursor)), "the next delta");
-    fails(rx.template apply_delta<C>(replica, next, cursor), XErrc::delta_base_mismatch, apply, "a delta twice, " + mode);
+    if constexpr (Receiver::link != XLink::from_client) {
+        XDeltaCursor cursor;
+        XBuffer<ArgRoot> replica;
+        const auto apply = name("apply_delta");
+        fails(rx.template apply_delta<C>(replica, wire, cursor), XErrc::bad_magic, apply, "a wire as a delta, " + mode);
+        fails(rx.template apply_delta<C>(replica, next, cursor), XErrc::delta_base_mismatch, apply, "a delta first, " + mode);
+        need(bool(rx.template apply_delta<C>(replica, key, cursor)), "the key delta");
+        need(bool(rx.template apply_delta<C>(replica, next, cursor)), "the next delta");
+        fails(rx.template apply_delta<C>(replica, next, cursor), XErrc::delta_base_mismatch, apply, "a delta twice, " + mode);
+    }
 }
 
 void failure_names() {
@@ -350,14 +352,14 @@ void another_kind(Receiver rx, const std::string& wire, const std::string& delta
     says(rx.template reload<C>(dst, none), XErrc::bad_magic, "the input is empty", "reload of nothing");
     says(XBuffer<ArgRoot>::try_load(delta), XErrc::bad_magic, "this is a delta, use apply_delta", "try_load of a delta");
 
-    XDeltaCursor cursor;
-    says(rx.template apply_delta<C>(dst, wire, cursor), XErrc::bad_magic, "this is a whole message, use reload or load", "a whole message as a delta");
-    says(rx.template apply_delta<C>(dst, shared, cursor), XErrc::bad_magic, "this is a shared delta, use apply_sync", "a shared delta as a delta");
-    says(rx.template apply_delta<C>(dst, none, cursor), XErrc::bad_magic, "the input is empty", "nothing as a delta");
-    ends(rx.template apply_delta<C>(dst, unknown, cursor), "text as a delta");
-    ends(rx.template apply_delta<C>(dst, std::string("X"), cursor), "one byte as a delta");
-
     if constexpr (Receiver::link != XLink::from_client) {
+        XDeltaCursor cursor;
+        says(rx.template apply_delta<C>(dst, wire, cursor), XErrc::bad_magic, "this is a whole message, use reload or load", "a whole message as a delta");
+        says(rx.template apply_delta<C>(dst, shared, cursor), XErrc::bad_magic, "this is a shared delta, use apply_sync", "a shared delta as a delta");
+        says(rx.template apply_delta<C>(dst, none, cursor), XErrc::bad_magic, "the input is empty", "nothing as a delta");
+        ends(rx.template apply_delta<C>(dst, unknown, cursor), "text as a delta");
+        ends(rx.template apply_delta<C>(dst, std::string("X"), cursor), "one byte as a delta");
+
         xsync::XSyncCursor sync;
         Target target;
         says(rx.template apply_sync<C>(delta, sync, target), XErrc::bad_magic, "a delta of one buffer, use apply_delta", "a delta as a shared delta");

@@ -87,7 +87,8 @@ find out at login, compare `XBuffer<WorldView>.SchemaHash` with `wire_schema_has
 
 `Wire` is the message, valid until the buffer changes. `SaveDelta(baseline)` gives what changed since the last call with that
 baseline, and the receiver calls `ApplyDelta`. After `XError.DeltaBaseMismatch` the sender calls `baseline.Reset()`. C# and
-C++ use the same deltas ([DELTA_SYNC.md](DELTA_SYNC.md)).
+C++ use the same deltas ([DELTA_SYNC.md](DELTA_SYNC.md)). They come from a server: a buffer made with `XLink.FromClient`,
+or with `Create()`, throws.
 
 A message can carry bytes of removed elements and of earlier messages. Call `Relayout()` before sending to a receiver that
 must not see them; `XBUFFER_CLIENT_VISIBLE` has no effect in C#.

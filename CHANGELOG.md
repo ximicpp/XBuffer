@@ -17,9 +17,12 @@ What each release changed and what to do when upgrading. Every 2.x release reads
 - Clearer compile errors for a record that contains itself, and for `buffer.root() = local` with a record that was made
   outside a buffer.
 - C#: the exception for `XError.CapacityExceeded` says to pass a larger `maximumCapacity`.
-- Changed: a delta checked in full (`XReceiver<XLink::from_client>`, `XCheck::full`, `apply_delta_verified`) costs a full
-  check of the buffer, about 1 µs for 12 KB and 87 µs for 1.6 MB. It checked only what the delta changed before. Trusted
-  links are unchanged. `XDeltaCursor::last_check()` answers `XDeltaCheck::full` for it, no longer `none` or `in_place`.
+- **Incompatible: `XReceiver<XLink::from_client>::apply_delta` does not compile any more.** A client sends whole messages,
+  and the server receives them with `view`, `reload` or `load`. In C#, `ApplyDelta` throws in a buffer made with
+  `XLink.FromClient` or `Create()`.
+- Changed: a delta checked in full (`XCheck::full`, `apply_delta_verified`) costs a full check of the buffer, about 1 µs
+  for 12 KB and 87 µs for 1.6 MB. It checked only what the delta changed before. The default check is unchanged.
+  `XDeltaCursor::last_check()` answers `XDeltaCheck::full` for it, no longer `none` or `in_place`.
 - Moved: the headers of experimental add-ons are in `experimental/`. Write `#include "experimental/xbuffer_hash_map.hpp"`,
   `"experimental/xbuffer_delta_changes.hpp"` or `"experimental/xbuffer_shared_publisher.hpp"`, in a checkout and in an
   installed package. `xbuffer_csharp.hpp` is in `csharp/`; an installed package has it beside `xbuffer.hpp`, as before.

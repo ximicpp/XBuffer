@@ -311,6 +311,9 @@ public:
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XStatus apply_delta(XUntypedBuffer& dst, XByteView delta, XDeltaCursor& cursor) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
+        static_assert(L != XLink::from_client,
+                      "XReceiver<XLink::from_client>::apply_delta: deltas go from a server to its clients and between "
+                      "servers; a client sends whole messages");
         check_mutable<C>();
         if constexpr (raises<C>) {
             XStatus status = apply_with<T, C>(dst, delta, cursor, cap_);

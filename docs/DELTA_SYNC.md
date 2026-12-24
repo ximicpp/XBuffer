@@ -32,8 +32,8 @@ if (XStatus r = rx.apply_delta(view, d, cursor); !r) {
 view.read([](const View& v) { use(v); });
 ```
 
-`apply_delta` does not throw. On trusted links it checks the framing only; `apply_delta<XCheck::full>` checks
-the result as `load` would, which is the only choice on `from_client` (section 3).
+`apply_delta` does not throw. It checks the framing only; `apply_delta<XCheck::full>` checks the result as `load`
+would (section 3). On `from_client` it does not compile: a client sends whole messages.
 
 A receiver that joins a group later starts from the group's recorded state:
 
@@ -139,8 +139,8 @@ errors. Plan for the cost of one full check of the buffer per delta.
 
 **Trusted links.** `server_peer` and `from_server` use `admit` by default: the framing, the stream and version, the
 fingerprint of a key delta, and that every byte written and the root lie inside the image. What the bytes mean
-is the sender's promise. `from_client` always uses the full check, and `XBUFFER_FORCE_FULL_CHECK=1` (the default
-without `NDEBUG` and under sanitizers) makes every link do so.
+is the sender's promise. `XBUFFER_FORCE_FULL_CHECK=1` (the default without `NDEBUG` and under sanitizers) makes
+every link use the full check. `from_client` takes no deltas.
 
 ## 4. Guarantees
 

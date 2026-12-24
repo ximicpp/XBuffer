@@ -317,6 +317,7 @@ xbuffer_refuses(receiver
     "commit_admit|data from a client is never admitted unchecked"
     "view_admit|view it with XCheck::bounds"
     "view_write|VIEW_WRITE_MARKER|C2662|C3490|C3892"
+    "delta|a client sends whole messages"
     "sync|a client's uplink is not read as one")
 # Deltas need contrib/portable on a big-endian host, fixed messages have no big-endian form.
 if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")

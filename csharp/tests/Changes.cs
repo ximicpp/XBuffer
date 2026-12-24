@@ -14,7 +14,7 @@ internal static class Changes {
             using var source = new Peer();
             using var cpp = new Peer();
             using var each = new XBuffer<Kitchen>(XLink.FromServer);    // clears after every delta
-            using var some = new XBuffer<Kitchen>(XLink.FromClient);    // clears now and then
+            using var some = new XBuffer<Kitchen>(XLink.ServerPeer);    // clears now and then
             Dictionary<string, ulong> then = null;
             for (int step = 0; step < steps; ++step) {
                 Test.Doing = "changes, seed " + seed + ", step " + step;

@@ -21,7 +21,8 @@ Untrusted bytes enter only through these, in every build (with and without refle
 
 - `XBuffer<T>::load` / `try_load` and every call of `XReceiver<XLink::from_client>`: the full check, or the
   bounds check for `view`;
-- the same calls with `XCheck::full` or `XCheck::bounds` on any other link;
+- the same calls, and `apply_delta` and `apply_sync`, with `XCheck::full` or `XCheck::bounds` on any other link
+  (from a client those two do not compile);
 - the handshake, `accept_schema_hello` and `read_schema_ack` (at most 64 KiB);
 - the fixed-size messages, `view_fixed_message`, `view_fixed_batch` and `peek_fixed_batch_tag`.
 
