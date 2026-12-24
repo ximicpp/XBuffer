@@ -34,9 +34,6 @@
 #  if defined(__APPLE__)
 #    include <TargetConditionals.h>
 #  endif
-#  if defined(XBUFFER_OWNER_MAP_SHARED)
-#    include <dlfcn.h>
-#  endif
 #else
 #  error "XBuffer slot storage requires Windows, Linux, macOS, FreeBSD, or OpenBSD"
 #endif
@@ -186,43 +183,21 @@ struct OwnerMap {
     }
 };
 
-#if defined(_WIN32) || defined(XBUFFER_OWNER_MAP_SHARED)
+#if defined(_WIN32)
 // A PE image stores zero-initialized COMDAT data in the file (MinGW GCC: a
 // 64 MiB executable), so on Windows the table is committed at the first
 // registration; while null no region exists. Set once; a thread holding a head
 // has synchronized with the registration, so relaxed loads see it.
-//
-// XBUFFER_OWNER_MAP_SHARED (Linux, Apple): for a process loading many shared
-// libraries built with this header (the phone test host): about 50 own 64 MiB
-// tables fill an iPhone process's address space, so they take the one the
-// executable exports as xbuffer_owner_map_shared(bytes), else map their own.
 inline std::atomic<std::uint8_t*> owner_map_table{nullptr};
 
 inline bool OwnerMap::ready() noexcept {
     if (owner_map_table.load(std::memory_order_acquire)) return true;
-#if defined(_WIN32)
     auto* fresh = static_cast<std::uint8_t*>(
         ::VirtualAlloc(nullptr, entries, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
     if (!fresh) return false;
     std::uint8_t* expected = nullptr;
     if (!owner_map_table.compare_exchange_strong(expected, fresh, std::memory_order_acq_rel))
         ::VirtualFree(fresh, 0, MEM_RELEASE);
-#else
-    using Shared = std::uint8_t* (*)(std::size_t);
-    std::uint8_t* fresh = nullptr;
-    bool mapped = false;
-    if (auto shared = reinterpret_cast<Shared>(::dlsym(RTLD_DEFAULT, "xbuffer_owner_map_shared"))) {
-        fresh = shared(entries);
-    } else {
-        void* p = ::mmap(nullptr, entries, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-        fresh = p == MAP_FAILED ? nullptr : static_cast<std::uint8_t*>(p);
-        mapped = fresh != nullptr;
-    }
-    if (!fresh) return false;
-    std::uint8_t* expected = nullptr;
-    if (!owner_map_table.compare_exchange_strong(expected, fresh, std::memory_order_acq_rel) && mapped)
-        ::munmap(fresh, entries);
-#endif
     return true;
 }
 
@@ -295,7 +270,7 @@ inline void owner_map_no_huge_pages(std::uint8_t* table) noexcept {
 
 inline void OwnerMap::set(const void* begin, std::size_t bytes, std::uint8_t value) noexcept {
     if (bytes == 0) return;
-#if defined(_WIN32) || defined(XBUFFER_OWNER_MAP_SHARED)
+#if defined(_WIN32)
     std::uint8_t* const table = owner_map_table.load(std::memory_order_acquire);
     if (!table) return;  // entry 0 before any registration: nothing to clear
 #else
@@ -383,8 +358,8 @@ public:
     static constexpr std::size_t range_bytes =
 #if UINTPTR_MAX <= 0xFFFFFFFFu
         std::size_t(64) << 20;   // 4 GiB of addresses in all
-#elif (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(XBUFFER_OWNER_MAP_SHARED)
-        std::size_t(128) << 20;  // a process has about 3.4 GiB to reserve, or many libraries share one
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+        std::size_t(128) << 20;  // a process has about 3.4 GiB to reserve
 #else
         std::size_t(2) << 30;
 #endif

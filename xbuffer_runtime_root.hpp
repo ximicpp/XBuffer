@@ -135,7 +135,7 @@ public:
         const RuntimeRoot* root = has_root() ? find_root<RuntimeRoot>(*this) : nullptr;
         if (!root) XBUFFER_VFAIL(XException, XErrc::no_root, "verify_image(): the buffer holds no root");
         if (!this->free_table_complete()) return verify_structural_wire_graph(*root, static_cast<XBufferCore&>(*this));
-        return verify_loaded_image(*root, static_cast<XBufferCore&>(*this), default_wire_upstream(), nullptr, "verify_image()");
+        return verify_loaded_image(*root, static_cast<XBufferCore&>(*this), nullptr, "verify_image()");
     }
 
 private:

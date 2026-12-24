@@ -3,8 +3,6 @@
 #
 #   cmake -S . -B build/iphone -G Ninja -DXBUFFER_CXX_STANDARD=20 \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/ios-device.cmake
-#
-# Below iOS 17, XBUFFER_USE_PMR automatically falls back to header-only XMemoryResource.
 set(CMAKE_SYSTEM_NAME iOS)
 set(CMAKE_OSX_SYSROOT iphoneos)
 set(CMAKE_OSX_ARCHITECTURES arm64)

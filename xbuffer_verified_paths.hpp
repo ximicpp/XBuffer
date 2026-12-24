@@ -1524,8 +1524,7 @@ namespace detail {
 
     template <class T> bool image_holds_root(XBufferCore& source) { return find_root<T>(source) != nullptr; }
     template <class T> vstatus image_free_blocks(XBufferCore& source, std::vector<XBufferCore::WireHole>& holes) {
-        return verify_structural_wire_graph(*find_root<T>(source), source, default_memory_resource(),
-                                            nullptr, 0, false, &holes);
+        return verify_structural_wire_graph(*find_root<T>(source), source, nullptr, 0, false, &holes);
     }
     template <class T>
     std::size_t write_compact_image(XBufferCore& source, char* out, std::size_t limit, std::uint32_t slack_div) noexcept {

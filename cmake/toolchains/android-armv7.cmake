@@ -7,8 +7,7 @@
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/android-armv7.cmake -DANDROID_NDK=<ndk>
 #
 # ANDROID_NDK (cache or environment, also ANDROID_NDK_ROOT / ANDROID_NDK_HOME) is the
-# NDK root. libc++ is linked statically into each program, so std::pmr does not
-# depend on the device's Android version.
+# NDK root. libc++ is linked statically into each program.
 #
 # XBUFFER_ANDROID_QEMU=ON links the programs fully static and runs CTest through
 # qemu-arm user mode, so the suite runs on a Linux host without a device or an

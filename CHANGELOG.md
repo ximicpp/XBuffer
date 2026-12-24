@@ -24,6 +24,9 @@ What each release changed and what to do when upgrading. Every 2.x release reads
   `MemoryStats::usage_percent()`, `replace_free_blocks()`, `try_expand()` of the arena, `XAllocator`,
   `schema_name_signature<T>()`, the owner lookup and layout statistics, `XBUFFER_STRESS_RELOCATE` and
   `XBUFFER_STRESS_SPLIT`.
+- Removed, low-level: the `std::pmr` hook of the full check, with the memory resource argument of `load_verified`,
+  `reload_verified` and their `try_` forms, `XMemoryResource` and `XBUFFER_USE_PMR`. The check takes its working memory from
+  `operator new`, so clients on old iOS and macOS versions need no switch. `XBUFFER_OWNER_MAP_SHARED` is gone too.
 
 ## 2.5.0
 

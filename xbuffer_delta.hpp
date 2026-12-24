@@ -2599,8 +2599,7 @@ namespace xbuffer {
                     if constexpr (!Admit) {
                         const T* root_ptr = find_root<T>(core);
                         if (!root_ptr) XBUFFER_VFAIL(XException, XErrc::root_mismatch, msg(who, "root not found"));
-                        XBUFFER_VTRY(verify_loaded_image(*root_ptr, core, default_wire_upstream(),
-                                                         &xbuf.retained_reload_scratch(), who));
+                        XBUFFER_VTRY(verify_loaded_image(*root_ptr, core, &xbuf.retained_reload_scratch(), who));
                     }
                 XBUFFER_ROLLBACK_END(restore_image(core, saved.data(), old_used, used))
 
@@ -2673,8 +2672,7 @@ namespace xbuffer {
                     if constexpr (Admit) {
                         XBUFFER_VTRY(xbuf.template finish_admitted_load<T>(used, who));
                     } else {
-                        XBUFFER_VTRY(xbuf.template finish_verified_load<T>(used, default_wire_upstream(), who,
-                                                                           &xbuf.retained_reload_scratch()));
+                        XBUFFER_VTRY(xbuf.template finish_verified_load<T>(used, who, &xbuf.retained_reload_scratch()));
                     }
                 XBUFFER_ROLLBACK_END(core.reset_arena(0))
                 core.note_delta_applied();
@@ -2771,8 +2769,7 @@ namespace xbuffer {
                         if constexpr (!Admit) {
                             const T* root_ptr = find_root<T>(core);
                             if (!root_ptr) XBUFFER_VFAIL(XException, XErrc::root_mismatch, msg(who, "root not found"));
-                            XBUFFER_VTRY(verify_loaded_image(*root_ptr, core, default_wire_upstream(),
-                                                             &xbuf.retained_reload_scratch(), who));
+                            XBUFFER_VTRY(verify_loaded_image(*root_ptr, core, &xbuf.retained_reload_scratch(), who));
                         }
                     XBUFFER_ROLLBACK_END(roll_back(core, parsed, undo.data(), old_used))
                 }

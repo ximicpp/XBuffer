@@ -336,65 +336,6 @@
 #  endif
 #endif
 
-// ---- Validation scratch memory resource (optional std::pmr) ----------------
-// Verification needs an allocate/deallocate hook only for payloads past the
-// 32 KiB inline bitmap without retained scratch. Apple's libc++ exports
-// std::pmr only from macOS 14 / iOS 17 / tvOS 17 / watchOS 10; below that (or
-// with -DXBUFFER_USE_PMR=0) a header-only XMemoryResource over operator
-// new/delete is used.
-#if defined(__APPLE__)
-#  include <version>
-#  if defined(_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS)
-#    define XBUFFER_DETAIL_APPLE_SYSTEM_LIBCXX _LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS
-#  elif defined(_LIBCPP_VERSION) && !defined(_LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS)
-#    define XBUFFER_DETAIL_APPLE_SYSTEM_LIBCXX 1
-#  else
-#    define XBUFFER_DETAIL_APPLE_SYSTEM_LIBCXX 0
-#  endif
-#else
-#  define XBUFFER_DETAIL_APPLE_SYSTEM_LIBCXX 0
-#endif
-
-#if XBUFFER_DETAIL_APPLE_SYSTEM_LIBCXX && ( \
-    (defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 140000) || \
-    (defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ < 170000) || \
-    (defined(__ENVIRONMENT_TV_OS_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_TV_OS_VERSION_MIN_REQUIRED__ < 170000) || \
-    (defined(__ENVIRONMENT_WATCH_OS_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_WATCH_OS_VERSION_MIN_REQUIRED__ < 100000))
-#  define XBUFFER_DETAIL_APPLE_PMR_AVAILABLE 0
-#else
-#  define XBUFFER_DETAIL_APPLE_PMR_AVAILABLE 1
-#endif
-
-#if !defined(XBUFFER_USE_PMR)
-#  if !XBUFFER_DETAIL_APPLE_PMR_AVAILABLE
-#    define XBUFFER_USE_PMR 0
-#  elif defined(__has_include)
-#    if __has_include(<memory_resource>)
-#      define XBUFFER_USE_PMR 1
-#    else
-#      define XBUFFER_USE_PMR 0
-#    endif
-#  else
-#    define XBUFFER_USE_PMR 1
-#  endif
-#endif
-
-#if XBUFFER_USE_PMR && !XBUFFER_DETAIL_APPLE_PMR_AVAILABLE
-#  error "XBUFFER_USE_PMR=1 needs macOS 14 / iOS 17 / tvOS 17 / watchOS 10 or newer (std::pmr in the Apple system libc++); omit XBUFFER_USE_PMR or set -DXBUFFER_USE_PMR=0 for older Apple targets"
-#endif
-
-// Floating-point std::to_chars is exported by Apple's system libc++ starting
-// from macOS 13.3 / iOS 16.3 / tvOS 16.3 / watchOS 9.4.
-#if XBUFFER_DETAIL_APPLE_SYSTEM_LIBCXX && ( \
-    (defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 130300) || \
-    (defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ < 160300) || \
-    (defined(__ENVIRONMENT_TV_OS_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_TV_OS_VERSION_MIN_REQUIRED__ < 160300) || \
-    (defined(__ENVIRONMENT_WATCH_OS_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_WATCH_OS_VERSION_MIN_REQUIRED__ < 90400))
-#  define XBUFFER_DETAIL_TO_CHARS_FLOAT 0
-#else
-#  define XBUFFER_DETAIL_TO_CHARS_FLOAT 1
-#endif
-
 // ---- Storage sizes -----------------------------------------------------------
 // The slot slab, the relocating buffer's later reservations and the
 // retired-block discard (xbuffer_slot_storage.hpp, xbuffer_arena.hpp;
@@ -481,7 +422,7 @@ inline constexpr bool check_sorted = XBUFFER_CHECK_SORTED != 0;
 #define XBUFFER_DETAIL_CONFIG_VALUES                                                         \
     XBUFFER_SCRUB_POPPED != 0, XBUFFER_SCRUB_ERASED != 0, XBUFFER_SCRUB_PADDING != 0,        \
     XBUFFER_PIN_QUARANTINE != 0, XBUFFER_SAVE_SELF_CHECK != 0, XBUFFER_SCRUB_RESET != 0,     \
-    XBUFFER_CHECK_UPLINK != 0, XBUFFER_USE_PMR != 0, XBUFFER_NO_EXCEPTIONS != 0,             \
+    XBUFFER_CHECK_UPLINK != 0, XBUFFER_NO_EXCEPTIONS != 0,             \
     XBUFFER_THREAD_CACHES != 0, XBUFFER_SLOT_MAX_BYTES, XBUFFER_RELOCATE_STEP_BYTES,         \
     XBUFFER_SLOT_RETAIN_BYTES, XBUFFER_RETIRE_DISCARD_BYTES,                                 \
     XBUFFER_VERSION_MAJOR, XBUFFER_VERSION_MINOR, XBUFFER_VERSION_PATCH,                    \
@@ -495,7 +436,6 @@ inline constexpr bool check_sorted = XBUFFER_CHECK_SORTED != 0;
 #    pragma detect_mismatch("XBUFFER_SAVE_SELF_CHECK", XBUFFER_DETAIL_STR(XBUFFER_SAVE_SELF_CHECK))
 #    pragma detect_mismatch("XBUFFER_SCRUB_RESET", XBUFFER_DETAIL_STR(XBUFFER_SCRUB_RESET))
 #    pragma detect_mismatch("XBUFFER_CHECK_UPLINK", XBUFFER_DETAIL_STR(XBUFFER_CHECK_UPLINK))
-#    pragma detect_mismatch("XBUFFER_USE_PMR", XBUFFER_DETAIL_STR(XBUFFER_USE_PMR))
 #    pragma detect_mismatch("XBUFFER_NO_EXCEPTIONS", XBUFFER_DETAIL_STR(XBUFFER_NO_EXCEPTIONS))
 #    pragma detect_mismatch("XBUFFER_THREAD_CACHES", XBUFFER_DETAIL_STR(XBUFFER_THREAD_CACHES))
 #    pragma detect_mismatch("XBUFFER_SLOT_MAX_BYTES", XBUFFER_DETAIL_STR(XBUFFER_SLOT_MAX_BYTES))

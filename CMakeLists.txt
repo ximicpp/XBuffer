@@ -64,8 +64,8 @@ set_property(CACHE XBUFFER_SCHEMA_BACKEND PROPERTY STRINGS auto describe)
 if(XBUFFER_BUILD_TESTS)
     enable_testing()
 endif()
-# MinGW: libstdc++ as a DLL keeps its own operator new, so std::pmr and other
-# library-internal allocations bypass a test's replacement operator new. Link
+# MinGW: libstdc++ as a DLL keeps its own operator new, so its internal
+# allocations bypass a test's replacement operator new. Link
 # the runtime statically so replacements see every allocation (project-local;
 # not part of the exported interface).
 if(MINGW AND XBUFFER_TOP_LEVEL)
@@ -110,14 +110,10 @@ if(NOT XBUFFER_STORAGE_ONLY)
 
     # Build-tree convenience only. Installed consumers locate their toolchain
     # explicitly; these directories are never exported.
-    # Apple clang C++20/23 builds no longer depend on system libc++ std::pmr
-    # (XBUFFER_USE_PMR automatically falls back to header-only XMemoryResource
-    # below macOS 14 / iOS 17). Default to macOS 12.0 if unset so projects can
-    # freely target older macOS releases without hitting a std::pmr gate.
+    # Default to macOS 12.0 if unset so projects can target older macOS releases.
     # The C++26 build keeps the compiler's default (P2996 Clang ships its own libc++).
     # Top level only: an embedding project (FetchContent, add_subdirectory) keeps its
-    # own deployment target, and the headers pick XBUFFER_USE_PMR from it (0 below
-    # macOS 14 / iOS 17).
+    # own deployment target.
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET
        AND NOT XBUFFER_CXX_STANDARD STREQUAL "26" AND XBUFFER_TOP_LEVEL)
         set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS deployment version" FORCE)

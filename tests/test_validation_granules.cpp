@@ -1,7 +1,7 @@
 // The granule validation index (one bit per 8-byte payload granule, live and
 // free bitmaps) against an independent byte-interval oracle: error category
 // and order, no state change on rejection, sparse gaps, recomputed holes,
-// storage (inline, upstream block, retained reload words), real global new
+// storage (inline, the index's own words, retained reload words), real global new
 // failures in typed load, and typed hostile wires through the single-check
 // head path. No timer. A live registration is checked against the live
 // blocks only: the validator registers the free regions after every live
@@ -12,9 +12,6 @@
 #include <array>
 #include <cstring>
 #include <iostream>
-#if XBUFFER_USE_PMR
-#include <memory_resource>
-#endif
 #include <string>
 #include <string_view>
 #include <vector>
@@ -53,21 +50,22 @@ void need(bool ok, const char* message) { if (!ok) throw std::runtime_error(mess
 std::size_t oracle_operations{}, priority_cases{}, derived_cases{}, storage_cases{},
     typed_rejections{}, failpoints{}, cursor_operations{};
 
-struct Resource final : xo::XMemoryResource {
-    std::size_t allocations{}, deallocations{}, requested{}, live{};
-    bool fail_next = false;
-    void* do_allocate(std::size_t bytes, std::size_t alignment) override {
-        if (fail_next) { fail_next = false; throw std::bad_alloc(); }
-        auto* p = xo::default_memory_resource()->allocate(bytes, alignment);
-        ++allocations; requested += bytes; live += bytes;
-        return p;
+// Bitmaps above the inline size are one host block of exactly this size; no
+// other allocation of an armed registration (an error's message) is as large.
+std::size_t bitmap_bytes(std::size_t extent) { return 2 * ((extent / 8 + 63) / 64) * 8; }
+struct HostWords {
+    std::size_t extent, blocks{};
+    template <class F> void operator()(F&& f, long fail_after = -1) {
+        struct Count {
+            HostWords& host;
+            ~Count() {
+                for (std::size_t i = 0; i < fail_new::attempts; ++i)
+                    host.blocks += fail_new::requests[i] == bitmap_bytes(host.extent);
+            }
+        } count{*this};
+        fail_new::Arm arm(fail_after);
+        f();
     }
-    void do_deallocate(void* p, std::size_t bytes, std::size_t alignment) override {
-        xo::default_memory_resource()->deallocate(p, bytes, alignment);
-        ++deallocations; live -= bytes;
-    }
-    bool do_is_equal(const xo::XMemoryResource& x) const noexcept override { return this == &x; }
-    void balanced() const { need(live == 0 && allocations == deallocations, "scratch resource not balanced"); }
 };
 
 struct State {
@@ -121,9 +119,10 @@ void pairwise_oracle() {
                                wd::WireGranuleIndex::inline_extent + 8, std::size_t{70001}}) {
         std::vector<std::uint64_t> storage(extent / 8 + 2);
         const char* base = reinterpret_cast<const char*>(storage.data());
-        Resource upstream;
+        HostWords host{extent};
+        const auto outside = fail_new::live();
         {
-            wd::WireValidationContext ctx{.base = base, .end = base + extent, .upstream = &upstream,
+            wd::WireValidationContext ctx{.base = base, .end = base + extent,
                                           .cursor = cursor ? 0 : wd::WireValidationContext::no_cursor};
             Ranges owned, free;
             std::size_t prefix = 0; // end of the contiguous live prefix while only it was registered
@@ -145,7 +144,7 @@ void pairwise_oracle() {
                 }
                 const auto before = save(ctx);
                 bool rejected = false;
-                try { reg(f, base + b, n, ctx); }
+                try { host([&] { reg(f, base + b, n, ctx); }); }
                 catch (const xo::XException& e) {
                     need(expected && std::string_view(e.what()) == expected, "oracle error category or order differs");
                     rejected = true;
@@ -168,10 +167,10 @@ void pairwise_oracle() {
                     }
                 ++oracle_operations;
             }
-            need(upstream.allocations == (extent > wd::WireGranuleIndex::inline_extent + 7 ? 1u : 0u),
-                 "bitmap storage is not inline up to 32 KiB and one upstream block above");
+            need(host.blocks == (extent > wd::WireGranuleIndex::inline_extent + 7 ? 1u : 0u),
+                 "bitmap storage is not inline up to 32 KiB and one host block above");
         }
-        upstream.balanced();
+        need(fail_new::live() == outside, "validation words not freed");
     }
 }
 
@@ -286,15 +285,9 @@ void recomputed_runs() {
     }
 }
 
-// Storage: inline up to 32 KiB, one upstream block above, retained words for
-// a reload buffer, no default-resource use, and upstream failure commits nothing.
+// Storage: inline up to 32 KiB, one host block above, retained words for a
+// reload buffer, and a failed allocation commits nothing.
 void storage() {
-#if XBUFFER_USE_PMR
-    struct DefaultGuard {
-        std::pmr::memory_resource* old = std::pmr::set_default_resource(std::pmr::null_memory_resource());
-        ~DefaultGuard() { std::pmr::set_default_resource(old); }
-    } guard;
-#endif
     static_assert(std::is_aggregate_v<wd::WireValidationContext>);
     static_assert(!std::is_copy_constructible_v<wd::WireValidationContext>);
     static_assert(!std::is_move_constructible_v<wd::WireValidationContext>);
@@ -302,38 +295,37 @@ void storage() {
     const char* base = reinterpret_cast<const char*>(storage.data());
     {
         wd::WireValidationContext ctx{.base = base, .end = base + 256};
-        need(ctx.upstream == xo::default_memory_resource(), "context captured the default memory resource");
-        reg(false, base + 8, 8, ctx); reg(true, base + 32, 8, ctx);
+        HostWords host{256};
+        host([&] { reg(false, base + 8, 8, ctx); reg(true, base + 32, 8, ctx); });
+        need(fail_new::attempts == 0, "a payload up to 32 KiB took host words");
     }
     for (bool fail : {false, true}) {
-        Resource upstream;
+        const auto outside = fail_new::live();
         {
-            wd::WireValidationContext ctx{.base = base, .end = base + 70000, .upstream = &upstream};
-            upstream.fail_next = fail;
+            HostWords host{70000};
+            wd::WireValidationContext ctx{.base = base, .end = base + 70000};
             bool caught = false;
-            try { reg(false, base + 64, 8, ctx); } catch (const std::bad_alloc&) { caught = true; }
-            need(caught == fail, "upstream failure not propagated as std::bad_alloc");
+            try { host([&] { reg(false, base + 64, 8, ctx); }, fail ? 0 : -1); }
+            catch (const std::bad_alloc&) { caught = true; }
+            need(caught == fail, "allocation failure not propagated as std::bad_alloc");
             if (fail) {
-                need(!ctx.granules.prepared() && ctx.owned_bytes == 0, "upstream failure committed partial state");
-                reg(false, base + 64, 8, ctx);
+                need(!ctx.granules.prepared() && ctx.owned_bytes == 0, "allocation failure committed partial state");
+                host([&] { reg(false, base + 64, 8, ctx); });
             }
-            const auto words = (70000 / 8 + 63) / 64;
-            need(upstream.allocations == 1 && upstream.requested == 2 * words * 8, "upstream block is not two bitmaps of the payload");
+            need(host.blocks == (fail ? 2u : 1u) && fail_new::attempts == 1, "host block is not two bitmaps of the payload");
             need(ctx.granules.member(false, 8) && !ctx.granules.member(false, 9), "registration after failure");
         }
-        upstream.balanced();
+        need(fail_new::live() == outside, "validation words not freed");
         ++storage_cases;
     }
     {
         wd::WireValidationScratch retained;
-        Resource upstream;
         for (std::size_t extent : {std::size_t{40000}, std::size_t{70000}, std::size_t{50000}}) {
             const auto before = fail_new::live();
-            wd::WireValidationContext ctx{.base = base, .end = base + extent, .upstream = &upstream, .retained = &retained};
+            wd::WireValidationContext ctx{.base = base, .end = base + extent, .retained = &retained};
             // Stale bits from an earlier, larger payload must not survive.
             reg(false, base + 48, extent / 8 * 8 - 48, ctx);
             need(ctx.owned_bytes == extent / 8 * 8 - 48, "retained words were not cleared");
-            need(upstream.allocations == 0, "retained words used the upstream");
             if (extent == 50000) need(fail_new::live() == before, "retained words grew for a smaller payload");
         }
         ++storage_cases;
@@ -361,16 +353,17 @@ void hole_table() {
         {{{h, 8}, {60000, 9992}, {304, 8}}, nullptr, 1},
     };
     for (const auto& c : cases) {
-        Resource upstream;
+        HostWords host{extent};
+        const auto outside = fail_new::live();
         {
-            wd::WireValidationContext ctx{.base = base, .end = base + extent, .upstream = &upstream};
+            wd::WireValidationContext ctx{.base = base, .end = base + extent};
             reg(false, base, header, ctx);
             bool caught = false;
             std::string what;
-            try { wd::register_wire_holes(c.holes.data(), c.holes.size(), ctx); }
+            try { host([&] { wd::register_wire_holes(c.holes.data(), c.holes.size(), ctx); }); }
             catch (const xo::XException& e) { caught = true; what = e.what(); }
             need(c.expected ? caught && what == c.expected : !caught, "hole table error differs");
-            need(upstream.allocations == c.allocations, "hole table took host words before its first entry passed");
+            need(host.blocks == c.allocations, "hole table took host words before its first entry passed");
             if (!c.expected) {
                 std::uint64_t holes = 0;
                 for (const auto& hole : c.holes) holes += hole.bytes;
@@ -384,7 +377,7 @@ void hole_table() {
                 }
             }
         }
-        upstream.balanced();
+        need(fail_new::live() == outside, "validation words not freed");
         ++storage_cases;
     }
 }
@@ -522,8 +515,8 @@ std::string big_wire(Big kind) {
     return buffer.save_verified<BigRoot>();
 }
 
-// Every global new failpoint of typed load (above 32 KiB: the upstream block
-// is one of them; the owner itself allocates none): std::bad_alloc or XBadAlloc, nothing leaked, wire intact,
+// Every global new failpoint of typed load (above 32 KiB: the bitmap words
+// are one of them; the owner itself allocates none): std::bad_alloc or XBadAlloc, nothing leaked, wire intact,
 // next load recovers. A reload loop over a hole-free large wire allocates
 // nothing after its first reload.
 void typed_new_failures() {

@@ -80,7 +80,7 @@ namespace detail {
         template <typename T>
         static vstatus reload_full(XUntypedBuffer& dst, std::span<const std::byte> wire,
                                    const XUntypedBuffer::MaximumCapacity& cap) {
-            return dst.template reload_into<T>(wire, nullptr, cap);
+            return dst.template reload_into<T>(wire, cap);
         }
         template <typename T>
         static vstatus reload_admit(XUntypedBuffer& dst, std::span<const std::byte> wire,
@@ -99,7 +99,7 @@ namespace detail {
         template <typename T>
         static vstatus load_full(XUntypedBuffer& dst, std::span<const std::byte> wire, XUntypedBuffer::MaximumCapacity cap,
                                  const char* who) {
-            return dst.template load_verified_v<T>(wire, cap, default_memory_resource(), who);
+            return dst.template load_verified_v<T>(wire, cap, who);
         }
         template <typename T>
         static vstatus load_admit(XUntypedBuffer& dst, std::span<const std::byte> wire, XUntypedBuffer::MaximumCapacity cap) {
