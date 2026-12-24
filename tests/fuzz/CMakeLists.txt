@@ -1,7 +1,7 @@
 # G5: libFuzzer targets. Configure with -DXBUFFER_BUILD_FUZZERS=ON and a clang
 # whose resource directory has the fuzzer runtime; add ASan/UBSan through
-# CMAKE_CXX_FLAGS. CTest runs a short smoke over the seed corpus; CI runs the
-# long sessions (.github/workflows/fuzz.yml).
+# CMAKE_CXX_FLAGS. CTest runs a short smoke over the seed corpus;
+# tools/fuzz_hosted.sh and tools/fuzz_libfuzzer.sh run the long sessions.
 # A libFuzzer runtime built against libstdc++ (the apt.llvm.org compiler-rt
 # package) needs it at link time even though the library itself uses libc++;
 # the two standard libraries share no symbols and libFuzzer's API is C.

@@ -32,7 +32,7 @@ DIFF = '''v2 fuzz FAILED: case 4711: typed=accept, reload=reject(bad header 0x10
 '''
 
 
-# Shape of a real drill crash (fuzz.yml run 39783623036): frames without a
+# Shape of a real drill crash (GitHub run 39783623036): frames without a
 # function name (libc, no symbols) sit between symbolized ones.
 INJECT = '''XBUFFER_FUZZ_INJECT_CRASH: injected crash (drill input)
 ==116== ERROR: libFuzzer: deadly signal

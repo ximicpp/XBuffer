@@ -2417,6 +2417,46 @@ namespace xbuffer {
         // property of T, so a std or pointer member is the first error).
         template <typename T>
         inline constexpr bool member_types_explained_v = explain_member_types<std::remove_cv_t<T>, explain_seen<>>::value;
+
+        // Whether T, or a record in it, holds itself: in a container of its own
+        // type, directly or through other records. Every trait of a wire type
+        // would need its own answer for such a type. Records: those on the way
+        // to T.
+        template <typename T, typename... Records>
+        consteval bool contains_itself();
+        template <typename T, typename... Records, std::size_t... I>
+        consteval bool members_contain_itself(std::index_sequence<I...>) {
+            return (contains_itself<std::remove_cv_t<schema::member_type_t<T, I>>, Records..., T>() || ...);
+        }
+        template <typename T, typename... Records>
+        consteval bool contains_itself() {
+            if constexpr (std::is_array_v<T>) {
+                return contains_itself<std::remove_cv_t<std::remove_all_extents_t<T>>, Records...>();
+            } else if constexpr (is_fixed_flat_map_v<T>) {
+                return contains_itself<typename T::key_type, Records...>() ||
+                       contains_itself<typename T::mapped_type, Records...>();
+            } else if constexpr (is_fixed_flat_set_v<T> || is_fixed_vector_v<T>) {
+                return contains_itself<typename T::value_type, Records...>();
+            } else if constexpr (explain_step_v<T> == explain_step::record) {
+                if constexpr ((std::is_same_v<T, Records> || ...)) return true;
+                else return members_contain_itself<T, Records...>(std::make_index_sequence<schema::member_count_v<T>>{});
+            } else {
+                return false;
+            }
+        }
+        template <typename T, bool Recursive>
+        struct recursion_check {
+            static_assert(!Recursive,
+                "XBuffer: this type contains itself (a container of its own type, directly or through other "
+                "records), and an XBuffer cannot hold such a type: keep the elements in one XVector and let them "
+                "name each other by index");
+            static constexpr bool value = !Recursive;
+        };
+        // Checked where XBuffer<T> makes a root and where T's fingerprint is
+        // computed. A local root of the low-level buffer may contain itself.
+        template <typename T>
+        inline constexpr bool not_recursive_v =
+            recursion_check<std::remove_cv_t<T>, contains_itself<std::remove_cv_t<T>>()>::value;
     } // namespace detail
 
     namespace detail {

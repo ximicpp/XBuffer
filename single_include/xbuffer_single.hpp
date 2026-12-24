@@ -18268,6 +18268,46 @@ namespace xbuffer {
         // property of T, so a std or pointer member is the first error).
         template <typename T>
         inline constexpr bool member_types_explained_v = explain_member_types<std::remove_cv_t<T>, explain_seen<>>::value;
+
+        // Whether T, or a record in it, holds itself: in a container of its own
+        // type, directly or through other records. Every trait of a wire type
+        // would need its own answer for such a type. Records: those on the way
+        // to T.
+        template <typename T, typename... Records>
+        consteval bool contains_itself();
+        template <typename T, typename... Records, std::size_t... I>
+        consteval bool members_contain_itself(std::index_sequence<I...>) {
+            return (contains_itself<std::remove_cv_t<schema::member_type_t<T, I>>, Records..., T>() || ...);
+        }
+        template <typename T, typename... Records>
+        consteval bool contains_itself() {
+            if constexpr (std::is_array_v<T>) {
+                return contains_itself<std::remove_cv_t<std::remove_all_extents_t<T>>, Records...>();
+            } else if constexpr (is_fixed_flat_map_v<T>) {
+                return contains_itself<typename T::key_type, Records...>() ||
+                       contains_itself<typename T::mapped_type, Records...>();
+            } else if constexpr (is_fixed_flat_set_v<T> || is_fixed_vector_v<T>) {
+                return contains_itself<typename T::value_type, Records...>();
+            } else if constexpr (explain_step_v<T> == explain_step::record) {
+                if constexpr ((std::is_same_v<T, Records> || ...)) return true;
+                else return members_contain_itself<T, Records...>(std::make_index_sequence<schema::member_count_v<T>>{});
+            } else {
+                return false;
+            }
+        }
+        template <typename T, bool Recursive>
+        struct recursion_check {
+            static_assert(!Recursive,
+                "XBuffer: this type contains itself (a container of its own type, directly or through other "
+                "records), and an XBuffer cannot hold such a type: keep the elements in one XVector and let them "
+                "name each other by index");
+            static constexpr bool value = !Recursive;
+        };
+        // Checked where XBuffer<T> makes a root and where T's fingerprint is
+        // computed. A local root of the low-level buffer may contain itself.
+        template <typename T>
+        inline constexpr bool not_recursive_v =
+            recursion_check<std::remove_cv_t<T>, contains_itself<std::remove_cv_t<T>>()>::value;
     } // namespace detail
 
     namespace detail {
@@ -18808,6 +18848,8 @@ namespace xbuffer {
                     "XBUFFER_SCHEMA_FAMILY: the versions of one family must register the same "
                     "schema name (XBUFFER_REGISTER_SCHEMA_NAME), since the fingerprint covers it");
                 return wire_schema_hash<First>();
+            } else if constexpr (!not_recursive_v<T>) {
+                return 0;  // reported there
             } else {
                 return fnv1a_append(fnv1a(schema_name<T>::value),
                                     std::string_view(wire_signature_value<std::remove_cv_t<T>>));
@@ -21103,6 +21145,10 @@ public:
         (void)set(value);
         return *this;
     }
+    // A record with strings or containers has them in a buffer only. GCC and
+    // Clang quote the deleted line in their error.
+    template <std::same_as<T> R> requires (!std::is_trivially_copyable_v<R>)
+    XRef& operator=(const R&) = delete;  // a record with strings or containers lives in a buffer: write its fields (u.name() = "x"), or build it in an XBuffer and copy it with u.set(other.root())
     // A copy of a record of plain values.
     T get() const noexcept requires std::is_trivially_copyable_v<T> {
         if (const T* p = Base::get_ptr()) return *p;
@@ -25330,12 +25376,14 @@ namespace xbuffer {
 
         // ---- Create -------------------------------------------------------
         static XBuffer create(std::size_t reserve_bytes = 4096) {
+            static_assert(detail::not_recursive_v<T>, "T cannot be the root of an XBuffer");
             XBuffer xbuf(construct_tag{}, reserve_bytes);
             (void)xbuf.XUntypedBuffer::template make<T>();
             return xbuf;
         }
 
         static XBuffer create(std::size_t initial_bytes, MaximumCapacity cap) {
+            static_assert(detail::not_recursive_v<T>, "T cannot be the root of an XBuffer");
             XBuffer xbuf(construct_tag{}, initial_bytes, cap);
             (void)xbuf.XUntypedBuffer::template make<T>();
             return xbuf;
@@ -25343,12 +25391,14 @@ namespace xbuffer {
 
         /// Non-throwing buffer creation (safe in -fno-exceptions builds).
         static XResult<XBuffer> try_create(std::size_t reserve_bytes = 4096) {
+            static_assert(detail::not_recursive_v<T>, "T cannot be the root of an XBuffer");
             auto created = XUntypedBuffer::try_create<T>(reserve_bytes);
             if (!created) return std::move(created).error();
             return XResult<XBuffer>(XBuffer(std::move(*created)));
         }
 
         static XResult<XBuffer> try_create(std::size_t initial_bytes, MaximumCapacity cap) {
+            static_assert(detail::not_recursive_v<T>, "T cannot be the root of an XBuffer");
             auto created = XUntypedBuffer::try_create<T>(initial_bytes, cap);
             if (!created) return std::move(created).error();
             return XResult<XBuffer>(XBuffer(std::move(*created)));

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """findings.json for the GCC 16 nightly fuzz jobs (gcc16-diff, gcc16-replay).
 
-Used by .github/workflows/fuzz.yml on the runner host, next to
+Used by tools/fuzz_nightly.sh, next to
 tools/fuzz_findings.py (the libFuzzer jobs), whose error types and signatures
 it reuses so the report job reads both the same way. Binaries run through a
 wrapper (build/gcc-docker) that starts them in the GCC 16 image with the

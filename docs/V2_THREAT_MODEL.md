@@ -319,8 +319,8 @@ Status (0.3.0-beta.1): F1–F3 were implemented and F4's short PR runs ran in CI
 workflow was written, but GitHub scheduled jobs only trigger on the default branch, so it did not run,
 and a 4.8-million-case GCC 16 ASan+UBSan differential fuzz run before release stood in for it.
 
-Status (beta.2, from 2026-10-23; history, none of it is scheduled any more): `fuzz.yml` and `ci.yml` were
-switched off and are kept but do not run. The daily long runs moved to a cloud Docker host running
+Status (beta.2, from 2026-10-23; history, none of it is scheduled any more): the workflows
+`fuzz.yml` and `ci.yml` were switched off (2.5.1 removes them). The daily long runs moved to a cloud Docker host running
 `tools/fuzz_nightly.sh` (every day at 02:23 Beijing time):
 
 - GCC 16 ASan+UBSan differential fuzzing: `test_v2_fuzz` with 4 processes, seeds rotating by date
@@ -337,7 +337,7 @@ switched off and are kept but do not run. The daily long runs moved to a cloud D
 - libFuzzer coverage-guided fuzzing (F1, F2, since 2026-10-27): the same night `tools/fuzz_libfuzzer.sh`
   runs next, building `fuzz_v2_wire` and `fuzz_wire_schemas` (ASan+UBSan) natively on the host with the
   P2996 toolchain built in the cloud (clang-p2996 d77eff1, with compiler-rt's libFuzzer runtime), with
-  the same steps as the libfuzzer job of `fuzz.yml`: first replay the existing corpus and seeds in a
+  the same steps as the libfuzzer job of the former `fuzz.yml`: first replay the existing corpus and seeds in a
   single process, then run `-fork=4` for about 20 minutes, then merge the corpus and reproduce and
   minimize findings. The corpus is kept across nights as a persistent tarball; paths in the
   debug info are mapped to `/workspace`, and signatures match the Docker job. The first night found

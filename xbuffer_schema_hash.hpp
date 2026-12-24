@@ -379,6 +379,8 @@ namespace xbuffer {
                     "XBUFFER_SCHEMA_FAMILY: the versions of one family must register the same "
                     "schema name (XBUFFER_REGISTER_SCHEMA_NAME), since the fingerprint covers it");
                 return wire_schema_hash<First>();
+            } else if constexpr (!not_recursive_v<T>) {
+                return 0;  // reported there
             } else {
                 return fnv1a_append(fnv1a(schema_name<T>::value),
                                     std::string_view(wire_signature_value<std::remove_cv_t<T>>));

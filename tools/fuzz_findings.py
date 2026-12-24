@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Turn one libFuzzer job's output into findings.json and a corpus summary.
 
-Used by .github/workflows/fuzz.yml on the runner host. Commands that need the
-fuzzer binary run through a wrapper (build/xo-docker) that starts them in the
-P2996 image with the workspace at /workspace, so every path passed here is
-relative to the workspace root.
+Used by tools/fuzz_libfuzzer.sh. Commands that need the fuzzer binary run
+through a wrapper (--wrapper), for which the workspace can be at /workspace, so
+every path passed here is relative to the workspace root.
 
   findings  replay every crash/leak/timeout/oom artifact, compute a signature,
             minimize one crash or leak input per signature, write

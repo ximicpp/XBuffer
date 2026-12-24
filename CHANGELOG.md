@@ -5,6 +5,20 @@ of this file and in the pull requests.
 
 ## Unreleased
 
+Better error texts, and a sanitizer run on every pull request. Messages, deltas and generated machine code
+are unchanged.
+
+- **A record that contains itself**, such as a tree node with an `XVector` of nodes: the first error now says
+  so and what to do instead (keep the elements in one `XVector` and let them name each other by index). GCC
+  printed over 100 lines that ended in "incomplete type". It did not compile before either.
+  `wire_admission_recursive_fail`, `wire_admission_recursive_load_fail`.
+- **Assigning a record with strings or containers that was made outside a buffer** (`buffer.root() = local`):
+  the error quotes a line that says to write the fields, or to build the record in an `XBuffer` and copy it
+  with `set(other.root())`. `record_from_outside_fail`.
+- **C#: the exception for `XError.CapacityExceeded`** says to pass a larger `maximumCapacity`.
+- GitHub checks: the C++20 CTest also runs with AddressSanitizer and UndefinedBehaviorSanitizer (Clang 18,
+  Linux x86-64). Five workflow files that had been switched off since October are gone.
+
 ## 2.5.0: which elements a delta changed, faster string keys, writes that survive a lack of memory
 
 Minor release after 2.4.0. A receiver can ask which elements the delta it just applied changed, in C++ and in

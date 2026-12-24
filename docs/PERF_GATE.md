@@ -12,7 +12,7 @@ function diff table and the cache-sim comparison instead.
 **Merge evidence** (since 2026-12-22): each check runs once, on the merge result.
 
 - PRs that change the library: the GitHub checks (`checks.yml`: the full C++20 CTest with GCC 13,
-  Clang 18, MSVC and Apple clang), and one local run of
+  Clang 18, MSVC and Apple clang, and with Clang 18 under ASan and UBSan), and one local run of
   `tools/local_validate.sh --steps "meta asan ir p2996-ir asm compat"`, with the two Ir gates judged per
   section 3.
 - PRs that do not touch the library: the GitHub checks (they do not run when only Markdown files change),
@@ -45,22 +45,20 @@ a PR of the chain changes, rerun these steps for every PR whose head or base cha
 affects of the top's run.
 
 A failure on the release candidate gets a fix PR first, and nothing is released until it is fixed.
-On GitHub only `checks.yml` runs by itself (build and CTest, no perf gate); `perf-gate.yml` is kept but
-disabled, and the gate runs through the local validation script (section 6).
+On GitHub only `checks.yml` runs by itself (build and CTest, no perf gate); the gate runs through the local
+validation script (section 6).
 
 ## 1. What it does
 
-`.github/workflows/perf-gate.yml` runs on PRs targeting `main` (ignoring PRs that only change `docs/**`
-and `*.md`), on pushes to `main` and on manual triggers, with one job each for GCC 16 and P2996 Clang,
-both judged:
+The steps `ir` (GCC 16) and `p2996-ir` (P2996 Clang) of `tools/local_validate.sh` run
+`tools/perf_gate/perf_gate.py`, and both are judged:
 
-1. Export three copies of the library code in the same job: **anchor** (`bench/perf/ANCHOR`), **base**
-   (the merge-base for a PR, the first parent for a push) and **head**.
+1. Export three copies of the library code in the same run: **anchor** (`bench/perf/ANCHOR`), **base**
+   (`--base`; for a PR the merge-base) and **head**.
 2. All three are compiled into `slg_bench`, `sc_xbuffer` and `reloc_bench` with **head's bench code**
-   (for manual replays, the bench code of the chosen branch) (`bench/slg/`, `bench/formal/`,
-   `bench/reloc/`). When base or anchor does not compile with head's bench (the public API changed), it
+   (`bench/slg/`, `bench/formal/`, `bench/reloc/`). When base or anchor does not compile with head's bench (the public API changed), it
    uses its own version's bench instead, marked "different bench" with a warning; if that still does not
-   compile it is marked "not comparable" and the job does not fail; before this PR merges, the PR body
+   compile it is marked "not comparable" and the run does not fail; before this PR merges, the PR body
    must explain it and attach a cache-sim comparison (section 5a), and the post-merge Mac review must
    cover it. `reloc_bench` is optional: when base or anchor cannot compile it, only the `reloc.*`
    comparisons are missing (warning); when head cannot compile it, the build fails. `family_ir`
@@ -102,8 +100,8 @@ both judged:
      recorded in the 2026-10-26 Ir calibration archive.
 5. One SLG stage of head, formal mutate and the first reloc item each run once more, and the two Ir
    counts must be bit-identical, or the gate fails (results not trustworthy).
-6. Judge by the thresholds of section 3: one table in the job summary and a JSON artifact
-   `perf-gate-<compiler>-<head sha>.json` (90 days). No PR comments.
+6. Judge by the thresholds of section 3: one table in `ir-<compiler>/summary.md` and all rows in
+   `ir-<compiler>/gate.json`, in the work directory of the run.
 7. For every metric with a warning, a failure or a ledger exemption, list a function diff table from the
    same callgrind output (see section 5).
 
@@ -216,10 +214,10 @@ reference or a proxy across a loop, so what one write costs on a new proxy shows
 
 ## 5. Reading the results
 
-- Job summary: the first line is always the bold sentence above; then the verdict, the list of
+- `summary.md`: the first line is always the bold sentence above; then the verdict, the list of
   failures/warnings/notes, a table of judged subjects and stages over threshold, and each scenario's
   stages that changed most.
-- Artifacts: `perf-gate-<compiler>-<sha>.json` (all rows, including report-only stages), `plan.json`,
+- Beside it: `gate.json` (all rows, including report-only stages), `plan.json`,
   `build-*.json`, `ir-*.json`, build logs.
 - Function diff table: for every metric with a warning, a failure or an "exempted" mark, the 10 functions
   whose self Ir (that is, `callgrind_annotate --inclusive=no`; GCC's `[clone …]` suffixes are merged into
@@ -284,16 +282,10 @@ runs as usual:
   code. The simulated cache is not any real machine, and conclusions still rest on the post-merge Mac
   review. The Ir reported by cache-sim runs differs slightly from normal runs and is not used.
 
-## 6. Manual triggers and replays
+## 6. Running it, and replays
 
-Actions → "Perf gate (instruction counts)" → Run workflow, choose a branch with `bench/` (usually main),
-and enter `base`, `head`, `anchor` (optional, defaults to that branch's `bench/perf/ANCHOR`) and
-`compilers`. The bench code comes from the chosen branch, so commits from before `bench/` was checked in
-can be replayed, and Mac candidates can be pre-checked. When replaying commits from before GCC 16 support
-landed, the GCC side is not comparable; look only at P2996. When replaying historical commits, set
-`anchor` to `base`, otherwise head÷anchor compares against a newer commit.
-
-Locally (needs GCC 16 or P2996 Clang, valgrind, python3):
+`tools/local_validate.sh --steps "ir p2996-ir" --base <commit>` runs both gates. By hand (needs GCC 16 or
+P2996 Clang, valgrind, python3):
 
 ```bash
 git submodule update --init external/typelayout
@@ -303,6 +295,10 @@ python3 tools/perf_gate/perf_gate.py prepare --work $W --base origin/main --head
 python3 tools/perf_gate/perf_gate.py run --work $W --compiler gcc16 --cereal /tmp/cereal/include
 python3 tools/perf_gate/test_perf_gate.py   # self-test of the verdict logic, no compiler needed
 ```
+
+When replaying commits from before GCC 16 support landed, the GCC side is not comparable; look only at
+P2996. When replaying historical commits, set `--anchor` to the base, otherwise head÷anchor compares
+against a newer commit.
 
 `build`'s `--cxx` can be a command (for example g++ wrapped in docker), and `--extra-flags` appends
 compile options (add `-static-libstdc++ -static-libgcc` when the host valgrind runs a binary built in a

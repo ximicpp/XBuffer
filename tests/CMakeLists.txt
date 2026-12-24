@@ -504,6 +504,8 @@ set(XBUFFER_WIRE_FAIL_CASES
     "ALIGN|alignment above 8"
     "POINTER|a pointer, member pointer or reference is not a wire value"
     "BASE|a wire record has no base classes"
+    "RECURSIVE|this type contains itself"
+    "RECURSIVE_LOAD|this type contains itself"
 )
 foreach(entry ${XBUFFER_WIRE_FAIL_CASES})
     string(REPLACE "|" ";" parts "${entry}")
@@ -709,6 +711,14 @@ add_test(NAME held_outside_fail
 set_tests_properties(held_outside_fail PROPERTIES
     LABELS reflection
     PASS_REGULAR_EXPRESSION "cannot leave its buffer: read it there|C2280")
+# Nor is one that was made outside a buffer assigned to a proxy.
+add_executable(record_from_outside_fail EXCLUDE_FROM_ALL record_from_outside_fail.cpp)
+configure_xbuffer_target(record_from_outside_fail)
+add_test(NAME record_from_outside_fail
+    COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target record_from_outside_fail --config $<CONFIG>)
+set_tests_properties(record_from_outside_fail PROPERTIES
+    LABELS reflection
+    PASS_REGULAR_EXPRESSION "a record with strings or containers lives in a buffer|C2280")
 
 # Fixed messages (xbuffer_fixed_message.hpp): records with no arena container,
 # sent as their own bytes and read in place.
