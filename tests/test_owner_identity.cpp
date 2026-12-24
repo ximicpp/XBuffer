@@ -1,6 +1,5 @@
 // Stable host owner identity (V2: the host page before the payload names the
 // owner) and callback-safe allocator bookkeeping. No timer.
-#define XBUFFER_OWNER_LOOKUP_DIAGNOSTICS 1
 #include <array>
 #include <atomic>
 #include <cstdlib>
@@ -118,17 +117,6 @@ auto binding(xo::XUntypedBuffer& buffer) { return buffer.root<OwnerRoot>().numbe
 xo::XBufferCore* owner_of(const fd::allocator_ref& ref) {
     return xo::XBufferCore::owner_from_arena_noexcept(ref.segment);
 }
-bool in_payload(const xo::XBufferCore& owner, const void* p, std::size_t bytes) {
-    const auto base = reinterpret_cast<std::uintptr_t>(owner.get_address());
-    const auto at = reinterpret_cast<std::uintptr_t>(p);
-    return owner.get_address() && at >= base && at - base <= owner.get_size() &&
-           bytes <= owner.get_size() - (at - base);
-}
-bool registry_and_tls_untouched() {
-    const auto& s = dt::owner_lookup_stats;
-    return s.entries == 0 && s.cache_hits == 0 && s.cold_lookups == 0 && s.dead_records == 0 &&
-           s.slow_revalidations == 0;
-}
 xo::XUntypedBuffer* source = nullptr;
 xo::XUntypedBuffer* target = nullptr;
 xo::XUntypedBuffer* auxiliary = nullptr;
@@ -197,24 +185,20 @@ void hot_lookup_is_nonallocating_and_does_not_change_payload() {
     auto buffer = make_buffer(); auto a = binding(buffer);
     need(owner_of(a) == &buffer, "host page does not name the owner");
     const auto bytes = buffer.copy_bytes();
-    dt::reset_owner_lookup_stats();
     const auto before = host::allocations.load(), live = host::live.load();
     host::fail_after = 0;
     for (unsigned i = 0; i != 4096; ++i)
         need(&xo::XBufferCore::owner_from_arena(a.segment) == &buffer, "hot lookup returned another owner");
     need(host::fail_after == 0, "hot lookup attempted host allocation"); host::fail_after = -1;
     need(host::allocations.load() == before && host::live.load() == live, "hot lookup allocated or released");
-    need(registry_and_tls_untouched(), "V2 owner lookup used the TLS cache/registry path");
     need(buffer.copy_bytes() == bytes, "host identity changed persisted bytes");
     // Allocation and retirement resolve the owner the same way.
     auto* warm = fd::allocate_dynamic_bytes(a, 24, 8); fd::retire_dynamic_bytes(a, warm, 24);
-    dt::reset_owner_lookup_stats();
     for (unsigned i = 0; i != 64; ++i) {
         auto* p = fd::allocate_dynamic_bytes(a, 24, 8);
         need(p == warm, "exact-size free-table reuse differs");
         fd::retire_dynamic_bytes(a, p, 24);
     }
-    need(registry_and_tls_untouched(), "allocate/retire consulted the TLS cache/registry path");
 }
 
 void lookup_ignores_other_owners_and_registration_failures() {
@@ -224,14 +208,13 @@ void lookup_ignores_other_owners_and_registration_failures() {
     // V2 retirement records the block in the host-side free table; warm the
     // 32-byte bin so the measured allocate/retire pair needs no host memory.
     auto* warm = fd::allocate_dynamic_bytes(ref, 32, 8); fd::retire_dynamic_bytes(ref, warm, 32);
-    dt::reset_owner_lookup_stats(); const auto before = host::allocations.load();
+    const auto before = host::allocations.load();
     host::fail_after = 0; dt::fail_next_registry_registration();
     auto* raw = fd::allocate_dynamic_bytes(ref, 32, 8);
     fd::retire_dynamic_bytes(ref, raw, 32);
     need(host::fail_after == 0 && host::allocations.load() == before, "owner lookup allocated");
     host::fail_after = -1;
     need(raw == warm && seed.free_table_complete() && seed.free_block_count() == 1, "free-table reuse differs");
-    need(registry_and_tls_untouched(), "owner lookup consulted the registry");
     // The record is made on an owner's first identity request.
     bool caught = false;
     try { auto made = make_buffer(); (void)made.owner_identity(); } catch (const xo::XBadAlloc&) { caught = true; }

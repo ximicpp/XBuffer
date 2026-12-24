@@ -1,7 +1,6 @@
 set(XBUFFER_FOUR_PATH_TEST_PROGRAMS
     test_verified_paths
     test_stable_erase_if
-    test_locator_soundness
 )
 foreach(program IN LISTS XBUFFER_FOUR_PATH_TEST_PROGRAMS)
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${program}.cpp" OR TARGET ${program})

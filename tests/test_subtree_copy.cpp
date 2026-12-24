@@ -3,32 +3,28 @@
 // Purpose: container copy assignment and allocator-extended copy construction
 //          copy the source subtree into one fresh segment: memcpy + fix-up walk
 //          when the source is one contiguous range, otherwise a compacting
-//          preorder walk (packed, capacity = size). Each case clones one random arena three
-//          times: A and A2 run with the fast path, B with the element-wise
-//          reference path (XBUFFER_TEST_HOOKS switch). Checked:
-//   a. determinism: A and A2 payload, free table and save bytes are equal
-//      (A and B bytes are NOT compared);
+//          preorder walk (packed, capacity = size). Each case clones one random
+//          arena three times: A and A2 run the operation, B copies the same
+//          values field by field (copy_fields). Checked:
+//   a. determinism: A and A2 payload, free table and save bytes are equal;
 //   b. legality: save_verified succeeds and its output loads again;
-//   c. logical equality: destination digest == source digest == B's, and the
-//      whole root digest of A == B (sizes, scalars, strings, key order only);
-//   d. the source is unchanged (another arena byte for byte, the same arena
-//      by digest);
+//   c. logical equality: destination digest == source digest, and the whole
+//      root digest of A == B (sizes, scalars, strings, key order only);
+//   d. the source is unchanged (another arena byte for byte);
 //   e. hygiene: zero implicit padding (sources carry dirty padding), zero
 //      spare capacity and block tails, zero inline string tails, zero holes;
 //   f. the same random mutations on A and B keep b and c;
-//   g. allocation failure in an Explicit arena: A ends byte-identical to B
-//      and logically unchanged (the fast path falls back before any change);
+//   g. allocation failure in an arena without room: logically unchanged;
 //   h. aliasing: self, siblings, cousins in one root, another arena, element
 //      push_back from the same vector;
-//   i. coverage: whole and compact copies, every skip/fallback/retirement
-//      kind, > 4096 B segments; a compacted copy is one packed range;
+//   i. coverage: contiguous and scattered sources, > 4096 B segments; every
+//      copy is one range, packed when the source was scattered;
 //   j. steady state: repeated same-shape assignment stops growing used_end
-//      from the third assignment (reported for B as well).
+//      from the third assignment.
 //
 // usage: test_subtree_copy [cases] [seed]
 // ============================================================================
 
-#define XBUFFER_TEST_HOOKS 1
 #include "../xbuffer.hpp"
 
 #include <cstdint>
@@ -370,6 +366,40 @@ std::string build_wire(Rng& rng) {
     return buf.save_verified();
 }
 
+// ---- the reference copy: every value on its own ---------------------------
+template <class T> void copy_fields(T& to, const T& from);
+
+template <class T, std::size_t I>
+void copy_member(T& to, const T& from) {
+    constexpr auto member = std::meta::nonstatic_data_members_of(
+        ^^T, std::meta::access_context::unchecked())[I];
+    copy_fields(to.[:member:], from.[:member:]);
+}
+
+template <class T>
+void copy_fields(T& to, const T& from) {
+    if constexpr (xd::is_fixed_string_v<T>) {
+        to.assign(from.view());
+    } else if constexpr (requires { to.contains(*from.begin()); }) {  // a set
+        to.clear();
+        for (const auto& key : from) to.insert(key);
+    } else if constexpr (requires { typename T::mapped_type; }) {
+        to.clear();
+        for (const auto& pair : from) copy_fields(to[pair.first], pair.second);
+    } else if constexpr (xd::is_fixed_vector_v<T>) {
+        to.clear();
+        for (std::uint32_t i = 0; i < from.size(); ++i) copy_fields(to.emplace_back(), from[i]);
+    } else if constexpr (std::is_array_v<T>) {
+        for (std::size_t i = 0; i < std::extent_v<T>; ++i) copy_fields(to[i], from[i]);
+    } else if constexpr (std::is_scalar_v<T>) {
+        to = from;
+    } else {
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (copy_member<T, I>(to, from), ...);
+        }(std::make_index_sequence<xbuffer::schema::member_count_v<T>>{});
+    }
+}
+
 // ---- copy operations -------------------------------------------------------
 struct Op {
     int kind = 0;
@@ -391,55 +421,52 @@ Op choose_op(Rng& rng, sc::Root& dst, sc::Root& other, bool allow_cross = true) 
     return op;
 }
 
-// Applies op to dst (src is dst itself unless op.cross). Returns the source
-// subtree's digest taken before the copy, or "" when nothing was copied.
-std::string apply_op(sc::Root& dst, sc::Root& other, const Op& op) {
+// Applies op to dst (src is dst itself unless op.cross), or copies the same
+// values field by field. Returns the source subtree's digest taken before the
+// copy, or "" when nothing was copied.
+std::string apply_op(sc::Root& dst, sc::Root& other, const Op& op, bool by_fields = false) {
     sc::Root& src = op.cross ? other : dst;
+    auto assign = [&](auto& to, auto& from) {
+        auto d = digest_of(from);
+        if (!by_fields) to = from;
+        else if (&to != &from) copy_fields(to, from);
+        return d;
+    };
+    auto append = [&](auto& to, auto& from, std::uint32_t at) {
+        auto d = digest_of(from[at]);
+        if (!by_fields) {
+            to.push_back(from[at]);
+        } else {
+            to.reserve(to.size() + 1);  // from may be the same vector
+            copy_fields(to.emplace_back(), from[at]);
+        }
+        return d;
+    };
     switch (op.kind) {
-    case 0: { auto d = digest_of(src.mb); dst.ma = src.mb; return d; }
-    case 1: {
+    case 0: return assign(dst.ma, src.mb);
+    case 1:
         if (dst.ma.empty() || src.mb.empty()) return {};
-        auto d = digest_of(src.mb[op.j].leaves);
-        dst.ma[op.i].leaves = src.mb[op.j].leaves;
-        return d;
-    }
-    case 2: { auto d = digest_of(src.pb); dst.pa = src.pb; return d; }
-    case 3: { auto d = digest_of(src.nb); dst.na = src.nb; return d; }
-    case 4: { auto d = digest_of(src.db); dst.da = src.db; return d; }
-    case 5: { auto d = digest_of(src.sb); dst.sa = src.sb; return d; }
-    case 6: {
+        return assign(dst.ma[op.i].leaves, src.mb[op.j].leaves);
+    case 2: return assign(dst.pa, src.pb);
+    case 3: return assign(dst.na, src.nb);
+    case 4: return assign(dst.da, src.db);
+    case 5: return assign(dst.sa, src.sb);
+    case 6:
         if (dst.ma.empty() || src.mb.empty()) return {};
-        auto d = digest_of(src.mb[op.j].tags);
-        dst.ma[op.i].tags = src.mb[op.j].tags;
-        return d;
-    }
-    case 7: { // record copy assignment: memberwise container assignments
+        return assign(dst.ma[op.i].tags, src.mb[op.j].tags);
+    case 7: // record copy assignment: memberwise container assignments
         if (dst.ma.empty() || src.mb.empty()) return {};
-        auto d = digest_of(src.mb[op.j]);
-        dst.ma[op.i] = src.mb[op.j];
-        return d;
-    }
-    case 8: { // allocator-extended copy construction of every container member
+        return assign(dst.ma[op.i], src.mb[op.j]);
+    case 8: // allocator-extended copy construction of every container member
         if (src.mb.empty()) return {};
-        auto d = digest_of(src.mb[op.j]);
-        dst.ma.push_back(src.mb[op.j]);
-        return d;
-    }
-    case 9: { // cousins in one root (always the destination's own root)
+        return append(dst.ma, src.mb, op.j);
+    case 9: // cousins in one root (always the destination's own root)
         if (dst.ma.size() < 2) return {};
-        const auto k = (op.i + 1) % dst.ma.size();
-        auto d = digest_of(dst.ma[k].leaves);
-        dst.ma[op.i].leaves = dst.ma[k].leaves;
-        return d;
-    }
-    default: { // self assignment and push_back of an element of the same vector
-        auto& v = dst.ma;
-        v = v;
-        if (v.empty()) return {};
-        auto d = digest_of(v[op.i]);
-        v.push_back(v[op.i]);
-        return d;
-    }
+        return assign(dst.ma[op.i].leaves, dst.ma[(op.i + 1) % dst.ma.size()].leaves);
+    default: // self assignment and push_back of an element of the same vector
+        (void)assign(dst.ma, dst.ma);
+        if (dst.ma.empty()) return {};
+        return append(dst.ma, dst.ma, op.i);
     }
 }
 
@@ -466,7 +493,7 @@ std::string written_digest(sc::Root& dst, const Op& op, std::size_t ma_size_befo
 }
 
 // ---- mutations (f) ---------------------------------------------------------
-void mutate(sc::Root& r, sc::Root& other, Rng& rng) {
+void mutate(sc::Root& r, sc::Root& other, Rng& rng, bool by_fields = false) {
     switch (rng() % 8) {
     case 0:
         if (!r.ma.empty()) fill_leaf(r.ma[pick(rng, r.ma.size())].leaves.emplace_back(), rng, false, false);
@@ -498,17 +525,21 @@ void mutate(sc::Root& r, sc::Root& other, Rng& rng) {
         break;
     default: {
         auto op = choose_op(rng, r, other);
-        (void)apply_op(r, other, op);
+        (void)apply_op(r, other, op, by_fields);
         break;
     }
     }
 }
 
 struct Coverage {
-    std::size_t cases = 0, large_hits = 0, explicit_throws = 0, explicit_only_b = 0, in_place_throws = 0, packed_checks = 0;
+    std::size_t cases = 0, contiguous = 0, scattered = 0, large = 0, explicit_throws = 0, in_place_throws = 0;
 };
 
-xd::SubtreeCopyStats& stats() { return xd::subtree_copy_stats; }
+xd::SubtreeExtent extent_of(const xo::XVector<sc::Mid>& v) {
+    xd::SubtreeExtent extent;
+    xd::subtree_measure_elements<sc::Mid>(v.data(), v.size_, v.capacity_, extent);
+    return extent;
+}
 
 void run_case(std::size_t index, Rng& rng, Coverage& cov) {
     const auto where = "case " + std::to_string(index);
@@ -519,31 +550,23 @@ void run_case(std::size_t index, Rng& rng, Coverage& cov) {
     auto b = load(wire);
     auto s = load(source_wire);
     const auto s_before = state_bytes(s);
-    const auto root_before = digest_of(a.plain_root());
 
     const auto op = choose_op(rng, a.plain_root(), s.plain_root());
     const auto ma_before = a.plain_root().ma.size();
+    const auto from = extent_of((op.cross ? s : a).plain_root().mb);
 
-    const auto hits_before = stats().whole_hits + stats().compact_hits;
-    const auto compact_before = stats().compact_hits;
-    const auto bytes_before = stats().bytes;
-    std::string src_a, src_a2, src_b;
-    src_a = apply_op(a.plain_root(), s.plain_root(), op);
-    // A compacted copy is one packed preorder range with no spare capacity,
-    // so the next copy from it can take the whole path.
-    if (op.kind == 0 && stats().compact_hits == compact_before + 1) {
-        const auto& ma = a.plain_root().ma;
-        xd::SubtreeExtent extent;
-        xd::subtree_measure_elements<sc::Mid>(ma.data(), ma.size_, ma.capacity_, extent);
-        if (!extent.contiguous() || extent.sum != extent.exact || extent.sum != stats().bytes - bytes_before)
-            fail(where + ": compacted copy is not one packed range");
-        ++cov.packed_checks;
+    const auto src_a = apply_op(a.plain_root(), s.plain_root(), op);
+    // The copy is one preorder range, so the next copy from it can take the
+    // whole path; from a scattered source it has no spare capacity either.
+    if (op.kind == 0 && from.exact) {
+        const auto to = extent_of(a.plain_root().ma);
+        if (!to.contiguous()) fail(where + ": the copy is not one range");
+        if (!from.contiguous() && to.sum != to.exact) fail(where + ": the compacted copy is not packed");
+        ++(from.contiguous() ? cov.contiguous : cov.scattered);
+        if (to.sum > 4096) ++cov.large;
     }
-    if (stats().whole_hits + stats().compact_hits > hits_before && stats().bytes - bytes_before > 4096) ++cov.large_hits;
-    src_a2 = apply_op(a2.plain_root(), s.plain_root(), op);
-    xd::subtree_copy_hook_enabled = false;
-    src_b = apply_op(b.plain_root(), s.plain_root(), op);
-    xd::subtree_copy_hook_enabled = true;
+    const auto src_a2 = apply_op(a2.plain_root(), s.plain_root(), op);
+    const auto src_b = apply_op(b.plain_root(), s.plain_root(), op, true);
     if (src_a != src_b || src_a != src_a2) fail(where + ": source digests differ before the copy");
 
     // a. determinism
@@ -551,18 +574,13 @@ void run_case(std::size_t index, Rng& rng, Coverage& cov) {
     if (a.save_verified() != a2.save_verified()) fail(where + ": A and A2 saves differ");
     // b. legality
     legal(a, where + " A");
-    legal(b, where + " B");
     // c. logical equality
-    if (!src_a.empty()) {
-        const auto written = written_digest(a.plain_root(), op, ma_before);
-        if (written != src_a) fail(where + ": destination digest != source digest (kind " + std::to_string(op.kind) + ")");
-        if (written != written_digest(b.plain_root(), op, ma_before)) fail(where + ": destination digest A != B");
-    }
+    if (!src_a.empty() && written_digest(a.plain_root(), op, ma_before) != src_a)
+        fail(where + ": destination digest != source digest (kind " + std::to_string(op.kind) + ")");
     if (digest_of(a.plain_root()) != digest_of(b.plain_root())) fail(where + ": root digest A != B (kind " + std::to_string(op.kind) + ")");
-    (void)root_before;
     // d. source unchanged
     if (state_bytes(s) != s_before) fail(where + ": source arena changed");
-    // e. hygiene (padding of the written subtree, which element-wise also zeroes)
+    // e. hygiene (and the padding of the written subtree)
     hygiene(a.plain_root(), where + " A");
     if (!src_a.empty())
         visit_written(a.plain_root(), op, ma_before, [&](const auto& v) { hygiene(v, where + " A written", true); });
@@ -573,9 +591,7 @@ void run_case(std::size_t index, Rng& rng, Coverage& cov) {
     Rng ma(mseed), mb(mseed);
     for (int step = 0; step < 6; ++step) {
         mutate(a.plain_root(), s.plain_root(), ma);
-        xd::subtree_copy_hook_enabled = false;
-        mutate(b.plain_root(), s.plain_root(), mb);
-        xd::subtree_copy_hook_enabled = true;
+        mutate(b.plain_root(), s.plain_root(), mb, true);
         const auto at = where + " step " + std::to_string(step);
         if (digest_of(a.plain_root()) != digest_of(b.plain_root())) fail(at + ": root digest A != B after mutation");
         legal(a, at + " A");
@@ -586,10 +602,8 @@ void run_case(std::size_t index, Rng& rng, Coverage& cov) {
     ++cov.cases;
 }
 
-// g. An arena with little room. Under Explicit it does not grow, so the fast
-// path falls back before any change and A ends exactly as the element-wise B
-// (success or failure). A buffer that grows in place may still copy one of the
-// inner vectors as a range before it throws: there only the content counts.
+// g. An arena with little room: a copy that does not fit throws and leaves the
+// content as it was.
 void run_full_case(std::size_t index, Rng& rng, Coverage& cov, xo::XGrowPolicy policy) {
     const bool exact = policy == xo::XGrowPolicy::Explicit;
     const auto where = (exact ? "explicit case " : "in-place case ") + std::to_string(index);
@@ -597,35 +611,17 @@ void run_full_case(std::size_t index, Rng& rng, Coverage& cov, xo::XGrowPolicy p
     xo::XWireHeader header{};
     std::memcpy(&header, wire.data(), sizeof(header));
     const auto room = std::size_t(header.used_bytes) + 8u * (rng() % 64);
-    auto cap = xo::XUntypedBuffer::maximum_capacity(room).with_growth(policy);
-    auto a = Buffer::load(wire, cap);
-    auto b = Buffer::load(wire, cap);
+    auto a = Buffer::load(wire, xo::XUntypedBuffer::maximum_capacity(room).with_growth(policy));
     const auto before = digest_of(a.plain_root());
     Op op = choose_op(rng, a.plain_root(), a.plain_root(), false);
     // One container assignment each (a record assignment is several).
     if (op.kind == 7 || op.kind == 8 || op.kind == 10) op.kind = 0;
-    bool threw_a = false, threw_b = false;
-    try { (void)apply_op(a.plain_root(), a.plain_root(), op); } catch (const xo::XBadAlloc&) { threw_a = true; }
-    xd::subtree_copy_hook_enabled = false;
-    try { (void)apply_op(b.plain_root(), b.plain_root(), op); } catch (const xo::XBadAlloc&) { threw_b = true; }
-    xd::subtree_copy_hook_enabled = true;
-    // One range may fit where many blocks do not (A succeeds, B throws);
-    // when A throws, its fast path fell back first, so it is exactly B.
-    if (!exact) {
-        if ((threw_a || threw_b) && digest_of((threw_a ? a : b).plain_root()) != before)
-            fail(where + ": strong guarantee broken (kind " + std::to_string(op.kind) + ")");
-        if (threw_a) ++cov.in_place_throws;
-        if (!threw_a && !threw_b && digest_of(a.plain_root()) != digest_of(b.plain_root()))
-            fail(where + ": root digest A != B");
-    } else if (threw_a) {
-        ++cov.explicit_throws;
-        if (!threw_b) fail(where + ": A threw XBadAlloc, B did not");
-        if (state_bytes(a) != state_bytes(b)) fail(where + ": A differs from B after XBadAlloc");
+    try {
+        const auto src = apply_op(a.plain_root(), a.plain_root(), op);
+        if (!src.empty() && written_digest(a.plain_root(), op, 0) != src) fail(where + ": destination digest != source digest");
+    } catch (const xo::XBadAlloc&) {
+        ++(exact ? cov.explicit_throws : cov.in_place_throws);
         if (digest_of(a.plain_root()) != before) fail(where + ": strong guarantee broken (kind " + std::to_string(op.kind) + ")");
-    } else if (threw_b) {
-        ++cov.explicit_only_b;
-    } else if (digest_of(a.plain_root()) != digest_of(b.plain_root())) {
-        fail(where + ": root digest A != B");
     }
     legal(a, where + " A");
     hygiene(a.plain_root(), where + " A");
@@ -641,47 +637,15 @@ void steady_state(Rng& rng) {
         for (int i = 0; i < 4; ++i) fill_mid(scratch.plain_root().mb.emplace_back(), rng, false, false, 5);
         source.plain_root().mb = scratch.plain_root().mb;  // a contiguous copy
     }
-    for (int side = 0; side < 2; ++side) {
-        const bool fast = side == 0;
-        auto dst = load(build_wire(rng));
-        xd::subtree_copy_hook_enabled = fast;
-        const auto hits_before = stats().whole_hits;
-        std::vector<std::uint64_t> curve;
-        for (int k = 0; k < 100; ++k) {
-            dst.plain_root().ma = source.plain_root().mb;
-            curve.push_back(used_end(dst));
-        }
-        xd::subtree_copy_hook_enabled = true;
-        if (fast) {
-            if (stats().whole_hits - hits_before != 100) fail("steady state: not every assignment took the whole path");
-            for (std::size_t k = 2; k < curve.size(); ++k)
-                if (curve[k] != curve[1]) fail("steady state: used_end grew at assignment " + std::to_string(k + 1));
-        }
-        legal(dst, "steady state");
-        std::cout << "  steady state " << (fast ? "A" : "B") << ": used_end after 1/2/3/100 = "
-                  << curve[0] << "/" << curve[1] << "/" << curve[2] << "/" << curve.back()
-                  << " free_bytes=" << dst.raw().free_block_bytes()
-                  << " wire_bytes=" << dst.save_verified().size() << "\n";
+    auto dst = load(build_wire(rng));
+    std::vector<std::uint64_t> curve;
+    for (int k = 0; k < 100; ++k) {
+        dst.plain_root().ma = source.plain_root().mb;
+        curve.push_back(used_end(dst));
     }
-    // Random shapes: reported only.
-    for (int side = 0; side < 2; ++side) {
-        const bool fast = side == 0;
-        Rng shapes(4242);
-        auto dst = load(build_wire(shapes));
-        auto src = load(build_wire(shapes));
-        xd::subtree_copy_hook_enabled = fast;
-        for (int k = 0; k < 100; ++k) {
-            src.plain_root().ma.clear();
-            src.plain_root().mb.clear();
-            build_mids(src.plain_root().ma, src.plain_root().mb, shapes);
-            dst.plain_root().ma = src.plain_root().mb;
-        }
-        xd::subtree_copy_hook_enabled = true;
-        legal(dst, "random shapes");
-        std::cout << "  random shapes " << (fast ? "A" : "B") << ": used_end=" << used_end(dst)
-                  << " free_bytes=" << dst.raw().free_block_bytes()
-                  << " wire_bytes=" << dst.save_verified().size() << "\n";
-    }
+    for (std::size_t k = 2; k < curve.size(); ++k)
+        if (curve[k] != curve[1]) fail("steady state: used_end grew at assignment " + std::to_string(k + 1));
+    legal(dst, "steady state");
 }
 
 } // namespace
@@ -692,24 +656,14 @@ int main(int argc, char** argv) {
     std::cout << "test_subtree_copy: cases=" << cases << " seed=" << seed << "\n";
     Rng rng(seed);
     Coverage cov;
-    stats() = {};
     for (std::size_t c = 0; c < cases; ++c) run_case(c, rng, cov);
     for (std::size_t c = 0; c < cases / 4 + 50; ++c) run_full_case(c, rng, cov, xo::XGrowPolicy::Explicit);
     for (std::size_t c = 0; c < cases / 4 + 50; ++c) run_full_case(c, rng, cov, xo::XGrowPolicy::InPlace);
-    const auto st = stats();
-    std::cout << "  whole_hits=" << st.whole_hits << " compact_hits=" << st.compact_hits
-              << " pod_hits=" << st.pod_hits << " bytes=" << st.bytes << " large_hits=" << cov.large_hits << "\n"
-              << "  whole skipped: layout=" << st.whole_skipped_layout << " slack=" << st.whole_skipped_slack
-              << "  element-wise: type=" << st.fallback_type << " alloc=" << st.fallback_alloc << "\n"
-              << "  retire whole=" << st.whole_retires << " piecewise=" << st.piecewise_retires
-              << " explicit_throws=" << cov.explicit_throws
-              << " explicit_only_b=" << cov.explicit_only_b << " in_place_throws=" << cov.in_place_throws
-              << " packed_checks=" << cov.packed_checks << "\n";
+    std::cout << "  contiguous=" << cov.contiguous << " scattered=" << cov.scattered << " large=" << cov.large
+              << " explicit_throws=" << cov.explicit_throws << " in_place_throws=" << cov.in_place_throws << "\n";
     // i. coverage
-    if (!st.whole_hits || !st.compact_hits || !st.pod_hits || !st.whole_skipped_layout ||
-        !st.whole_skipped_slack || !st.fallback_alloc || !st.whole_retires || !st.piecewise_retires || !cov.large_hits ||
-        !cov.explicit_throws || !cov.in_place_throws || !cov.packed_checks)
-        fail("coverage: a hit, fallback or retirement kind never occurred");
+    if (!cov.contiguous || !cov.scattered || !cov.large || !cov.explicit_throws || !cov.in_place_throws)
+        fail("coverage: a kind of source or failure never occurred");
     steady_state(rng);
     std::cout << "test_subtree_copy: " << cov.cases << " differential cases passed\n";
     return 0;

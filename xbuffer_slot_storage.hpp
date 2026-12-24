@@ -329,8 +329,6 @@ struct SlotGeometry {
     static constexpr std::size_t slab_slot_bytes =
         !enabled ? 0 : max_slot_bytes > relocating_slot_bytes ? max_slot_bytes : relocating_slot_bytes;
     static constexpr std::size_t classes = enabled ? slot_log2(slab_slot_bytes) - min_shift + 1 : 0;
-    // The classes the Auto rule uses; the others serve relocating buffers only.
-    static constexpr std::size_t auto_classes = enabled ? slot_log2(max_slot_bytes) - min_shift + 1 : 0;
     // Largest payload the Auto rule puts in a slot (SLOT_MAX).
     static constexpr std::size_t max_payload = enabled ? max_slot_bytes - header_bytes : 0;
     // Largest payload any slot holds.
@@ -348,13 +346,6 @@ struct SlotGeometry {
     // Smallest Auto class whose payload holds `bytes`; `classes` if none does.
     static constexpr std::size_t class_for(std::size_t bytes) noexcept {
         if (!enabled || bytes > max_payload) return classes;
-        std::size_t cls = 0;
-        while (payload_bytes(cls) < bytes) ++cls;
-        return cls;
-    }
-    // Smallest slab class whose payload holds `bytes`; `classes` if none does.
-    static constexpr std::size_t slab_class_for(std::size_t bytes) noexcept {
-        if (!enabled || bytes > slab_max_payload) return classes;
         std::size_t cls = 0;
         while (payload_bytes(cls) < bytes) ++cls;
         return cls;

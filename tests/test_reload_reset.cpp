@@ -166,7 +166,7 @@ void save_into_is_an_independent_copy() {
     need(r.reset().id().get() == 0, "XBuffer reset");
 }
 
-void reload_scratch_survives_release_and_swap() {
+void reload_scratch_survives_swap() {
     const auto good = make_wire(3, 100, 3);
     const auto other = make_wire(4, 50, 2);
     auto in = XUntypedBuffer::create<ReloadRoot>(4096, cap());
@@ -174,9 +174,6 @@ void reload_scratch_survives_release_and_swap() {
     auto fresh = XUntypedBuffer::load_verified<ReloadRoot>(other, cap());
     in.reload_verified<ReloadRoot>(other);
     need(payload_equal(in, fresh) && in.save_verified<ReloadRoot>(kImage) == other, "reload with reused scratch");
-    in.release_reload_scratch();
-    in.reload_verified<ReloadRoot>(good);
-    need(in.save_verified<ReloadRoot>(kImage) == good, "reload after releasing scratch");
     auto peer = XUntypedBuffer::create<ReloadRoot>(4096, cap());
     swap(in, peer);
     peer.reload_verified<ReloadRoot>(other);
@@ -475,7 +472,7 @@ int main() {
         failed_reload_is_rootless_then_recovers();
         reset_equals_create();
         save_into_is_an_independent_copy();
-        reload_scratch_survives_release_and_swap();
+        reload_scratch_survives_swap();
         root_follows_reloads();
         small_reload_matches_general_path();
         reload_equals_load();

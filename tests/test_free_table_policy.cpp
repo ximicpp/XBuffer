@@ -412,7 +412,7 @@ void lifecycle_move_swap_reload() {
     std::vector<Hole> regions;
     destination.for_each_free_region([&](Hole h) { regions.push_back(h); });
     xo::XBufferCore reloaded(wire.data(), wire.size(), cap);
-    reloaded.replace_free_blocks(regions);
+    (void)reloaded.replace_free_blocks_v(regions);
     need(reloaded.free_table_complete() && same_holes(holes_of(reloaded), holes), "reloaded table not canonical");
     need(std::memcmp(reloaded.data(), destination.data(), destination.arena()->used_end) == 0,
          "write-read-write image bytes differ");

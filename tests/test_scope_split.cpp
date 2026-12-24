@@ -1076,7 +1076,6 @@ void bytes_in_scope() {
 void refusals() {
     using xo::detail::VmOperation;
     const auto refuse = [] { xo::detail::fail_next_vm_operation(VmOperation::Reserve); };
-#if !defined(XBUFFER_STRESS_SPLIT)  // (stress mode asks twice)
     {
         Model m;
         auto b = small_buffer(m);
@@ -1120,7 +1119,6 @@ void refusals() {
             check(way != 2 || from.raw().reservation_limit() == limit, "the other buffer stays as it was");
         }
     }
-#endif
     for (const std::size_t count : {std::size_t(3000), std::size_t(60000), std::size_t(sizeof(void*) == 8 ? 700000 : 200000)}) {
         Model m;
         auto b = small_buffer(m);

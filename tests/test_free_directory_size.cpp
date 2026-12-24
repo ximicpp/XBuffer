@@ -465,10 +465,10 @@ void checked_table() {
             need(adopted == XBufferCore::inband_adopted::rejected, "a checked one-entry directory adopted");
             need(after == before && !core.free_table_complete() && core.inband_dir() == 0,
                  "a rejected table changed the buffer");
-            // replace_free_blocks records the region anew instead.
-            core.replace_free_blocks({hole});
+            // replace_free_blocks_v records the region anew instead.
+            (void)core.replace_free_blocks_v({hole});
             need(core.free_table_complete() && core.inband_dir() != 0 && core.inband_dir() != dir,
-                 "replace_free_blocks after the rejection");
+                 "replace_free_blocks_v after the rejection");
             std::uint32_t entries_now = 0;
             std::memcpy(&entries_now, core.data() + core.inband_dir() + 4, 4);
             need(entries_now >= XBufferCore::inband_dir_cap_min, "the rebuilt directory's entries");

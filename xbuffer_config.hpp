@@ -4,20 +4,6 @@
 // C++17; includes only xbuffer_version.hpp (the version macros).
 #include "xbuffer_version.hpp"
 
-// ---- Old switch names -----------------------------------------------------------
-// Before 2.0.0 the switches were XOFFSET_*. An old -DXOFFSET_...= would be ignored
-// silently, so a build that defines a documented switch under its old name stops here.
-#if defined(XOFFSET_CHECK_SORTED) || defined(XOFFSET_CHECK_UPLINK) || defined(XOFFSET_FORCE_FULL_CHECK) || \
-    defined(XOFFSET_HARDENED) || defined(XOFFSET_NO_CONFIG_CHECK) || defined(XOFFSET_NO_EXCEPTIONS) || \
-    defined(XOFFSET_PIN_QUARANTINE) || defined(XOFFSET_SAVE_SELF_CHECK) || defined(XOFFSET_SCRUB_ERASED) || \
-    defined(XOFFSET_SCRUB_PADDING) || defined(XOFFSET_SCRUB_POPPED) || defined(XOFFSET_SCRUB_RESET) || \
-    defined(XOFFSET_SLOT_MAX_BYTES) || defined(XOFFSET_SLOT_RETAIN_BYTES) || defined(XOFFSET_SYNC_CHECKS) || \
-    defined(XOFFSET_THREAD_CACHES) || defined(XOFFSET_USE_PMR) || defined(XOFFSET_DEFAULT_MAXIMUM_CAPACITY) || \
-    defined(XOFFSET_OWNER_MAP_SHARED) || defined(XOFFSET_REJECT_IMPLICIT_PADDING) || \
-    defined(XOFFSET_SCHEMA_BACKEND_DESCRIBE)
-#  error "XBuffer: a switch is defined under its old name XOFFSET_*; the library is XBuffer since 2.0.0 and the switch is now XBUFFER_* (same suffix, CHANGELOG 'Renamed to XBuffer')"
-#endif
-
 // ---- Platform ---------------------------------------------------------------
 // 64-bit or 32-bit little-endian, with the scalar representation every
 // supported ABI shares: xbuffer_arena.hpp refuses anything else at compile
@@ -313,51 +299,11 @@
 // On by default without NDEBUG.
 //   XBUFFER_SYNC_CHECKS           the shared publisher's consistency checks, and a receiver cursor used
 //                                 by two applies at once.
-//   XBUFFER_MOVE_OWNERSHIP_CHECKS a move assignment stealing a container's tree first excludes that
-//                                 either head lies inside the other's tree; release builds rely on the
-//                                 caller not moving a container into or out of its own subobject.
 #if !defined(XBUFFER_SYNC_CHECKS)
 #  if defined(NDEBUG)
 #    define XBUFFER_SYNC_CHECKS 0
 #  else
 #    define XBUFFER_SYNC_CHECKS 1
-#  endif
-#endif
-#if !defined(XBUFFER_MOVE_OWNERSHIP_CHECKS)
-#  if defined(NDEBUG)
-#    define XBUFFER_MOVE_OWNERSHIP_CHECKS 0
-#  else
-#    define XBUFFER_MOVE_OWNERSHIP_CHECKS 1
-#  endif
-#endif
-// The two rules a buffer's user keeps: one thread per buffer (USER_GUIDE 3.6), and no change while an
-// XBorrowedWire of it exists (USER_GUIDE 4.6). Off by default in every build, NDEBUG or not; turn it on in
-// every unit of a debug or test build:
-//   XBUFFER_USE_CHECK             Threads: an operation that keeps a buffer in use while it runs (an edit(),
-//                                 read() or build() scope, transact(), a proxy batch, a proxy write that
-//                                 allocates, save_delta_into, apply_delta_verified, touch) marks the buffer
-//                                 with its thread; another thread that starts one of these, makes a proxy (root(),
-//                                 ref()), saves, clones, moves or destroys the buffer meanwhile stops the
-//                                 program (the fatal handler with XErrc::borrowed, then abort). The same
-//                                 thread may nest them. With none running, another thread may take the
-//                                 buffer over. Borrowed wires: each XBorrowedWire is counted on its buffer
-//                                 and holds a digest of the borrowed content. The program stops the same
-//                                 way when an operation would change the buffer meanwhile (edit(), a proxy
-//                                 write that allocates, reset(), grow(), a reload, a move, the
-//                                 destruction, ...), when the content is found changed as an XBorrowedWire
-//                                 ends, and when an edit() scope or a batch ends before the XBorrowedWire
-//                                 made in it. The check adds a member to every buffer, so it is part of the
-//                                 configuration check below. It does not follow NDEBUG: in a program that
-//                                 links units built with and without NDEBUG, the start and the end of one
-//                                 operation could run function bodies of different settings and leave a
-//                                 stale mark, which would stop the program for nothing.
-// XBUFFER_STRESS_RELOCATE (this repository's test builds) moves the payload when a read() scope closes, which
-// the library itself never does; it turns the check on by default, so that a buffer with borrowed bytes stays.
-#if !defined(XBUFFER_USE_CHECK)
-#  if defined(XBUFFER_STRESS_RELOCATE)
-#    define XBUFFER_USE_CHECK 1
-#  else
-#    define XBUFFER_USE_CHECK 0
 #  endif
 #endif
 // XReceiver: every admit runs the full check instead (a sender bug is then
@@ -497,7 +443,6 @@ inline constexpr bool scrub_padding = XBUFFER_SCRUB_PADDING != 0;
 inline constexpr bool pin_quarantine = XBUFFER_PIN_QUARANTINE != 0;
 inline constexpr bool save_self_check = XBUFFER_SAVE_SELF_CHECK != 0;
 inline constexpr bool check_sorted = XBUFFER_CHECK_SORTED != 0;
-inline constexpr bool use_check = XBUFFER_USE_CHECK != 0;
 } // namespace xbuffer::detail
 
 // ---- Configuration check ------------------------------------------------------
@@ -522,8 +467,7 @@ inline constexpr bool use_check = XBUFFER_USE_CHECK != 0;
 // only through them; a rename would silently end that, which no test within one header set can see.
 // No data path changes. The check is per linked image: a shared library may have its own configuration if
 // no XBuffer object crosses its boundary. NDEBUG-only checks (CHECK_SORTED, SYNC_CHECKS,
-// MOVE_OWNERSHIP_CHECKS, FORCE_FULL_CHECK) are not part of it, so debug and release units may link.
-// XBUFFER_USE_CHECK is (it adds a member to every buffer); it is 0 unless set, so this still holds.
+// FORCE_FULL_CHECK) are not part of it, so debug and release units may link.
 // -DXBUFFER_NO_CONFIG_CHECK=1 leaves it out (GCC on MinGW and Cygwin always does).
 #define XBUFFER_DETAIL_STR2(...) #__VA_ARGS__
 #define XBUFFER_DETAIL_STR(x) XBUFFER_DETAIL_STR2(x)
@@ -539,7 +483,7 @@ inline constexpr bool use_check = XBUFFER_USE_CHECK != 0;
     XBUFFER_PIN_QUARANTINE != 0, XBUFFER_SAVE_SELF_CHECK != 0, XBUFFER_SCRUB_RESET != 0,     \
     XBUFFER_CHECK_UPLINK != 0, XBUFFER_USE_PMR != 0, XBUFFER_NO_EXCEPTIONS != 0,             \
     XBUFFER_THREAD_CACHES != 0, XBUFFER_SLOT_MAX_BYTES, XBUFFER_RELOCATE_STEP_BYTES,         \
-    XBUFFER_SLOT_RETAIN_BYTES, XBUFFER_RETIRE_DISCARD_BYTES, XBUFFER_USE_CHECK != 0,         \
+    XBUFFER_SLOT_RETAIN_BYTES, XBUFFER_RETIRE_DISCARD_BYTES,                                 \
     XBUFFER_VERSION_MAJOR, XBUFFER_VERSION_MINOR, XBUFFER_VERSION_PATCH,                    \
     XBUFFER_DETAIL_VERSION_PRERELEASE_CODE
 #if !XBUFFER_NO_CONFIG_CHECK
@@ -558,7 +502,6 @@ inline constexpr bool use_check = XBUFFER_USE_CHECK != 0;
 #    pragma detect_mismatch("XBUFFER_RELOCATE_STEP_BYTES", XBUFFER_DETAIL_STR(XBUFFER_RELOCATE_STEP_BYTES))
 #    pragma detect_mismatch("XBUFFER_SLOT_RETAIN_BYTES", XBUFFER_DETAIL_STR(XBUFFER_SLOT_RETAIN_BYTES))
 #    pragma detect_mismatch("XBUFFER_RETIRE_DISCARD_BYTES", XBUFFER_DETAIL_STR(XBUFFER_RETIRE_DISCARD_BYTES))
-#    pragma detect_mismatch("XBUFFER_USE_CHECK", XBUFFER_DETAIL_STR(XBUFFER_USE_CHECK))
 #    pragma detect_mismatch("XBUFFER_VERSION", XBUFFER_VERSION_STRING)
 #  elif defined(__APPLE__) && (defined(__GNUC__) || defined(__clang__))
 #    include <cstdio>

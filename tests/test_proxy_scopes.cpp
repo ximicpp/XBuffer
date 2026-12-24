@@ -373,8 +373,6 @@ bool test_pin_scopes() {
 #endif
 #if defined(XBUFFER_DETAIL_SLOT_ASAN)
         CHECK_SCOPE(__asan_address_is_poisoned(old_block));  // a use is reported
-#elif defined(XBUFFER_STRESS_RELOCATE) && XBUFFER_PIN_QUARANTINE
-        CHECK_SCOPE(old_block[0] == std::int32_t(0xDBDBDBDB));  // stress mode: poisoned
 #elif XBUFFER_PIN_QUARANTINE
         CHECK_SCOPE(old_block[0] == 0 && old_block[3] == 3);   // still readable, not reused
 #endif

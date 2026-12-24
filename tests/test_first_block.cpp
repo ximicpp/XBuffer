@@ -53,7 +53,7 @@ std::size_t predicted_offset(const xo::XUntypedBuffer& buffer, std::uint32_t byt
     buffer.for_each_free_region([&](Hole h) { holes.push_back(h); });
     const auto wire = buffer.copy_bytes();
     xo::XBufferCore twin(wire.data(), wire.size(), xo::XBufferCore::maximum_capacity(8u * 1024u * 1024u));
-    twin.replace_free_blocks(holes);
+    (void)twin.replace_free_blocks_v(holes);
     return static_cast<std::size_t>(static_cast<char*>(twin.allocate_block(bytes, 8)) - twin.data());
 }
 

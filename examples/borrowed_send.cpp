@@ -4,8 +4,7 @@
 // save_verified() gives a copy the caller owns. borrow_wire() gives the same
 // bytes where they already are, in the buffer, for a program that sends them
 // at once. The rule: while an XBorrowedWire exists, the buffer it came from
-// (and the string given to borrow_wire) must not change. Tests and debug
-// builds with XBUFFER_USE_CHECK=1 stop at the operation that breaks it.
+// (and the string given to borrow_wire) must not change.
 #include "../xbuffer.hpp"
 #include "../xbuffer_receiver.hpp"
 

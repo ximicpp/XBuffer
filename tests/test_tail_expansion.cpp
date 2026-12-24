@@ -44,6 +44,12 @@ namespace {
 
 std::size_t extent(std::size_t bytes) { return (bytes + 7u) & ~std::size_t(7); }
 
+// The last block grown where it lies; a refusal changes nothing.
+bool expand(XBufferCore& buffer, void* ptr, std::uint32_t old_bytes, std::uint32_t new_bytes) {
+    using Arena = XBufferCore::arena_header;
+    return buffer.try_expand_block(ptr, Arena::block_size(old_bytes), Arena::block_size(new_bytes)) != nullptr;
+}
+
 std::size_t offset_of(const XBufferCore& buffer, const void* ptr) {
     return reinterpret_cast<std::uintptr_t>(ptr) -
            reinterpret_cast<std::uintptr_t>(buffer.get_address());
@@ -189,7 +195,7 @@ void split_reuse_keeps_exact_extents() {
     auto* reused = static_cast<unsigned char*>(buffer.arena()->allocate_aligned(32, 8));
     assert(reused == large && buffer.arena()->used_end == used);
     assert(buffer.free_block_count() == 1 && has_hole(buffer, large + 32, 224 - dir));
-    reject_without_change(buffer, [&] { return buffer.arena()->try_expand(reused, 32, 96); });
+    reject_without_change(buffer, [&] { return expand(buffer, reused, 32, 96); });
     auto* rest = static_cast<unsigned char*>(buffer.arena()->allocate_aligned(224 - dir, 8));
     assert(rest == large + 32 && buffer.free_block_count() == 0 && buffer.arena()->used_end == used);
     // Retire cleared the block (M3) and reuse left nothing in it: no free
@@ -199,7 +205,7 @@ void split_reuse_keeps_exact_extents() {
     auto* tail = static_cast<unsigned char*>(buffer.arena()->allocate_aligned(64, 8));
     assert(offset_of(buffer, tail) == used);
     std::memset(tail, 0x2a, 64);
-    assert(buffer.arena()->try_expand(tail, 64, 384));
+    assert(expand(buffer, tail, 64, 384));
     assert(buffer.arena()->used_end == used + 384);
     for (std::size_t i = 0; i < 64; ++i) assert(tail[i] == 0x2a);
     buffer.arena()->deallocate(tail, 384);
@@ -280,27 +286,27 @@ void bounds_alignment_and_failure_atomicity() {
     auto* first = buffer.arena()->allocate_aligned(64, 64);
     auto* tail = buffer.arena()->allocate_aligned(64, 64);
     std::memset(tail, 0x42, 64);
-    reject_without_change(buffer, [&] { return buffer.arena()->try_expand(first, 64, 128); });
+    reject_without_change(buffer, [&] { return expand(buffer, first, 64, 128); });
     // The alignment-checked entry point rejects invalid alignments; V2 blocks
     // are 8-aligned, so a stricter in-place expansion request is refused too.
     const auto ref = fixed_detail::allocator_ref_of(buffer.arena());
     for (const auto alignment : {std::size_t(0), std::size_t(3), std::size_t(1) << (sizeof(std::size_t) == 8 ? 32 : 31)})
         reject_without_change(buffer, [&] { return fixed_detail::try_expand_dynamic_bytes(ref, tail, 64, 128, alignment); });
     reject_without_change(buffer, [&] {
-        return buffer.arena()->try_expand(tail, 64, std::numeric_limits<std::uint32_t>::max());
+        return expand(buffer, tail, 64, std::numeric_limits<std::uint32_t>::max());
     });
     const auto remaining = buffer.get_size() - offset_of(buffer, tail);
     reject_without_change(buffer, [&] {
-        return buffer.arena()->try_expand(tail, 64, static_cast<std::uint32_t>(remaining + 1));
+        return expand(buffer, tail, 64, static_cast<std::uint32_t>(remaining + 1));
     });
     const auto accessible = buffer.accessible_bytes();
-    assert(buffer.arena()->try_expand(tail, 64, static_cast<std::uint32_t>(remaining)));
+    assert(expand(buffer, tail, 64, static_cast<std::uint32_t>(remaining)));
     assert(buffer.arena()->used_end == buffer.get_size());
     assert(buffer.get_size() == 4096 && buffer.accessible_bytes() == accessible);
     for (std::size_t i = 0; i < 64; ++i) assert(static_cast<unsigned char*>(tail)[i] == 0x42);
     assert(buffer.grow(4096));
-    assert(buffer.arena()->try_expand(tail, static_cast<std::uint32_t>(remaining),
-                                      static_cast<std::uint32_t>(remaining + 4096)));
+    assert(expand(buffer, tail, static_cast<std::uint32_t>(remaining),
+                  static_cast<std::uint32_t>(remaining + 4096)));
     assert(buffer.arena()->used_end == 8192);
 
     auto limited = XUntypedBuffer::create<TailExpansionRoot>(4096, XUntypedBuffer::maximum_capacity(4096));

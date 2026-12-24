@@ -191,8 +191,6 @@ namespace proxy_detail {
             if (ctl->sticky != XErrc::ok) return false;
             auto* core = ctl->core;
             if (!core) return false;
-            XBUFFER_DETAIL_THREAD_HOLD(*core, "a proxy write that allocates");
-            XBUFFER_DETAIL_CHANGE(*core, "a proxy write that allocates");
             XErrc room = bytes > XBufferCore::MAX_PAYLOAD
                 ? XErrc::capacity_exceeded
                 : core->make_write_room(static_cast<XBufferCore::size_type>(bytes));
@@ -397,10 +395,6 @@ namespace proxy_detail {
         f(*p);
         detail::proxy_touch(*a.ctl->core, p, sizeof(T));
         return true;
-    }
-    template <class T, class F>
-    XBUFFER_DETAIL_NOINLINE bool hooked_update(Anchor a, T* p, F& f) noexcept {
-        return hooked_update_in(a, p, f);
     }
 
     // ---- paths: where the object is, given the payload base ----------------
@@ -1020,11 +1014,7 @@ namespace proxy_detail {
             if (!p) [[unlikely]] return false;
             // In a transaction: the object and its blocks saved first.
             if (hooked(a)) [[unlikely]] save_value(a, *p);
-#if XBUFFER_USE_CHECK
-            BatchExit exit{a.ctl, detail::ThreadGate::Exit(a.ctl->core->thread_gate())};
-#else
             BatchExit exit{a.ctl};
-#endif
             detail::run_fail_soft([&] { f(*p); }, [&](XErrc code, const char* text) { a.fail(code, text); });
             // f wrote through a plain reference: a touch log gets the whole
             // object and every block it reaches.
@@ -1106,10 +1096,6 @@ namespace proxy_detail {
     private:
         struct BatchExit {
             detail::XCtl* ctl;
-#if XBUFFER_USE_CHECK
-            // Ends batch_enter's thread hold, after the body below.
-            detail::ThreadGate::Exit hold;
-#endif
             ~BatchExit() { XBufferCore::pin_exit(ctl); }
         };
         // Up to `bytes` of room, less at the maximum.
@@ -1127,7 +1113,6 @@ namespace proxy_detail {
                 a.miss();
                 return nullptr;
             }
-            XBUFFER_DETAIL_CHANGE(*core, "a proxy batch");
             if (expected_growth != 0 && !core->pinned() && !a.room(expected_growth)) {
                 XErrc room = expected_growth > XBufferCore::MAX_PAYLOAD
                     ? XErrc::capacity_exceeded

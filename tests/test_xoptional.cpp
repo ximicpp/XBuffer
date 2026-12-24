@@ -107,7 +107,7 @@ using xopt::World;
 
 template <class T>
 consteval bool names_are(std::string_view text) {
-    return detail::schema_names::name_signature<T>() == text;
+    return detail::schema_names::name_digest<T>() == detail::fnv1a(text);
 }
 
 // ---- compile-time layout facts ---------------------------------------------

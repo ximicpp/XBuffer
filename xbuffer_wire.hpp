@@ -243,7 +243,7 @@ namespace xbuffer {
         // Retained validation words of a long-lived reload buffer: bitmaps of
         // payloads above inline_extent reuse them instead of a fresh host
         // block. They grow to the largest payload validated and go with the
-        // buffer (or release_reload_scratch()). The validator clears every
+        // buffer. The validator clears every
         // word it reads, as on fresh memory; they never reach the payload or
         // wire.
         class WireValidationScratch {
@@ -251,8 +251,7 @@ namespace xbuffer {
             WireValidationScratch() = default;
             WireValidationScratch(const WireValidationScratch&) = delete;
             WireValidationScratch& operator=(const WireValidationScratch&) = delete;
-            ~WireValidationScratch() { release(); }
-            std::size_t capacity() const noexcept { return capacity_; }
+            ~WireValidationScratch() { delete[] words_; }
             std::uint64_t* words(std::size_t count) {
                 if (count > capacity_) {
                     auto* fresh = new std::uint64_t[count];
@@ -261,11 +260,6 @@ namespace xbuffer {
                     capacity_ = count;
                 }
                 return words_;
-            }
-            void release() noexcept {
-                delete[] words_;
-                words_ = nullptr;
-                capacity_ = 0;
             }
         private:
             std::uint64_t* words_ = nullptr;
@@ -301,8 +295,6 @@ namespace xbuffer {
             // Granules of the payload; a trailing partial granule (extent not
             // a multiple of 8) is never registered and never free.
             std::size_t granules() const noexcept { return granules_; }
-            // Host words this index took from outside itself (0: inline or retained).
-            std::size_t upstream_words() const noexcept { return block_words_; }
 
             void prepare(std::size_t extent, XMemoryResource* upstream,
                          WireValidationScratch* retained) {
@@ -384,23 +376,6 @@ namespace xbuffer {
                     return (fbits[w0] & m) ? 2 : 0;
                 }
                 return overlap_words(g0, g1);
-            }
-            // True when a granule of [g0, g1) is live. A live block is checked
-            // against live blocks only: free regions are registered after
-            // every live block, each checked against both.
-            XBUFFER_DETAIL_INLINE bool live_hit(std::size_t g0, std::size_t g1) const noexcept {
-                const auto w0 = g0 / 64u, w1 = (g1 - 1u) / 64u;
-                if (w0 == w1) [[likely]]
-                    return (owned_[w0] & (~std::uint64_t(0) << (g0 % 64u)) &
-                            (~std::uint64_t(0) >> (63u - (g1 - 1u) % 64u))) != 0;
-                return live_hit_words(g0, g1);
-            }
-            XBUFFER_DETAIL_NOINLINE bool live_hit_words(std::size_t g0, std::size_t g1) const noexcept {
-                const auto w0 = g0 / 64u, w1 = (g1 - 1u) / 64u;
-                if (owned_[w0] & (~std::uint64_t(0) << (g0 % 64u))) return true;
-                for (auto w = w0 + 1u; w < w1; ++w)
-                    if (owned_[w]) return true;
-                return (owned_[w1] & (~std::uint64_t(0) >> (63u - (g1 - 1u) % 64u))) != 0;
             }
             XBUFFER_DETAIL_NOINLINE unsigned overlap_words(std::size_t g0, std::size_t g1) noexcept {
                 std::uint64_t* const fbits = ensure_free();
@@ -496,43 +471,6 @@ namespace xbuffer {
             return resource;
         }
 
-#if defined(XBUFFER_VALIDATION_LAYOUT_STATS)
-        // Diagnostic build only: per root type, layout classes of wires that
-        // pass, printed to stderr at exit. canonical: the cursor path
-        // validated the whole graph; ascending: blocks at rising offsets with
-        // holes between; out_of_order: a block starts below the previous end
-        // (first_offset_sum, out_of_order_blocks).
-        struct WireLayoutStats {
-            const char* type = nullptr;
-            WireLayoutStats* next = nullptr;
-            std::uint64_t canonical = 0, ascending = 0, out_of_order = 0;
-            std::uint64_t out_of_order_blocks = 0, first_offset_sum = 0;
-        };
-        inline WireLayoutStats* wire_layout_stats_list = nullptr;
-        struct WireLayoutStatsReport {
-            ~WireLayoutStatsReport() {
-                for (auto* s = wire_layout_stats_list; s; s = s->next)
-                    std::fprintf(stderr,
-                        "xbuffer layout stats %s: canonical %llu ascending %llu out_of_order %llu"
-                        " out_of_order_blocks %llu first_offset_sum %llu\n", s->type,
-                        (unsigned long long)s->canonical, (unsigned long long)s->ascending,
-                        (unsigned long long)s->out_of_order, (unsigned long long)s->out_of_order_blocks,
-                        (unsigned long long)s->first_offset_sum);
-            }
-        };
-        inline WireLayoutStatsReport wire_layout_stats_report;
-        template <typename T> inline WireLayoutStats wire_layout_stats_of{};
-        template <typename T> WireLayoutStats& wire_layout_stats() {
-            auto& s = wire_layout_stats_of<T>;
-            if (!s.type) {
-                s.type = typeid(T).name();
-                s.next = wire_layout_stats_list;
-                wire_layout_stats_list = &s;
-            }
-            return s;
-        }
-#endif
-
         struct WireValidationContext {
             static constexpr std::size_t no_cursor = ~std::size_t(0);
             const char* base{};
@@ -555,10 +493,6 @@ namespace xbuffer {
             // result and first error. no_cursor: bitmaps only.
             std::size_t cursor = wire_validation_cursor ? 0 : no_cursor;
             WireGranuleIndex granules{};
-#if defined(XBUFFER_VALIDATION_LAYOUT_STATS)
-            std::size_t stats_end = 0, stats_first = no_cursor;
-            std::uint64_t stats_out_of_order = 0;
-#endif
 
             std::size_t extent() const noexcept {
                 return static_cast<std::size_t>(reinterpret_cast<std::uintptr_t>(end) -
@@ -607,13 +541,6 @@ namespace xbuffer {
         // register_owned_general.
         XBUFFER_DETAIL_INLINE vstatus register_owned_granules(std::size_t begin, std::size_t bytes,
                                                                  WireValidationContext& ctx) {
-#if defined(XBUFFER_VALIDATION_LAYOUT_STATS)
-            if (begin < ctx.stats_end) {
-                if (ctx.stats_first == WireValidationContext::no_cursor) ctx.stats_first = begin;
-                ++ctx.stats_out_of_order;
-            }
-            ctx.stats_end = begin + bytes;
-#endif
             if (begin == ctx.cursor) [[likely]] {
                 ctx.cursor = begin + bytes;
                 ctx.owned_bytes += bytes;
@@ -1261,9 +1188,6 @@ namespace xbuffer {
                 (reinterpret_cast<std::uintptr_t>(&root) & (std::max<std::size_t>(alignof(T), 8u) - 1u)) == 0) [[likely]] {
                 ctx.cursor = sizeof(XArena) + root_block;
                 ctx.owned_bytes = sizeof(XArena) + root_block;
-#if defined(XBUFFER_VALIDATION_LAYOUT_STATS)
-                ctx.stats_end = sizeof(XArena) + root_block;
-#endif
             } else {
                 XBUFFER_VTRY(register_owned_range(ctx.base, sizeof(XArena), ctx, "wire validation: invalid arena header"));
                 XBUFFER_VTRY(register_allocation(&root, root_bytes, alignof(T), ctx));
@@ -1275,18 +1199,6 @@ namespace xbuffer {
             // checked against them and against each other.
             XBUFFER_VTRY(register_free(ctx));
             if (check_coverage) XBUFFER_VTRY(require_exact_coverage(ctx));
-#if defined(XBUFFER_VALIDATION_LAYOUT_STATS)
-            auto& stats = wire_layout_stats<T>();
-            if (!ctx.granules.prepared()) {
-                ++stats.canonical;
-            } else if (ctx.stats_out_of_order == 0) {
-                ++stats.ascending;
-            } else {
-                ++stats.out_of_order;
-                stats.out_of_order_blocks += ctx.stats_out_of_order;
-                stats.first_offset_sum += ctx.stats_first;
-            }
-#endif
             // Every byte not covered by a live block is free.
             if (recomputed) collect_unowned_runs(ctx, *recomputed);
             return vok();
@@ -1343,26 +1255,6 @@ namespace xbuffer {
             }
         }
 
-        // For a string head, or a vector head of trivially copyable elements,
-        // the generic function evaluates one containment test (no recursion);
-        // this is that test, inline. Other types call the generic function.
-        template <typename T>
-        XBUFFER_DETAIL_INLINE bool move_assignment_owns_address_fast(
-                const T& value, const void* address) noexcept {
-            using CleanT = std::remove_cv_t<T>;
-            if constexpr (std::is_trivially_copyable_v<CleanT> || std::is_array_v<CleanT> ||
-                          !is_owning_head<CleanT>::value) {
-                return move_assignment_owns_address(value, address);
-            } else if constexpr (detail::is_fixed_string_v<CleanT>) {
-                return move_assignment_contains(value.data(), value.owned_extent(), address);
-            } else if constexpr (std::is_trivially_copyable_v<typename CleanT::value_type>) {
-                return move_assignment_contains(value.data(),
-                    std::size_t(value.capacity_) * sizeof(typename CleanT::value_type), address);
-            } else {
-                return move_assignment_owns_address(value, address);
-            }
-        }
-
         template <typename T, std::size_t I>
         consteval bool member_can_relocate() {
             using member = schema::member_t<T, I>;
@@ -1393,55 +1285,6 @@ namespace xbuffer {
                     return (member_can_relocate<T, I>() && ...);
                 }(std::make_index_sequence<members>{});
             } else return false;
-        }
-
-        // Detect a head embedded anywhere in the other's owned tree.
-        // No allocation, object relocation, or source mutation occurs here.
-        template <typename T>
-        bool move_assignment_owns_address(const T& value, const void* address) noexcept {
-            using CleanT = std::remove_cv_t<T>;
-            if constexpr (std::is_trivially_copyable_v<CleanT>) {
-                return false;
-            } else if constexpr (std::is_array_v<CleanT>) {
-                for (const auto& child : value) {
-                    if (move_assignment_owns_address(child, address)) return true;
-                }
-                return false;
-            } else if constexpr (is_owning_head<CleanT>::value) {
-                if constexpr (detail::is_fixed_string_v<CleanT>) {
-                    return move_assignment_contains(value.data(), value.owned_extent(), address);
-                } else {
-                    const auto* elements = value.data();
-                    if (move_assignment_contains(elements,
-                        std::size_t(value.capacity_) * sizeof(typename CleanT::value_type), address))
-                        return true;
-                    if constexpr (!std::is_trivially_copyable_v<typename CleanT::value_type>) {
-                        const auto count = value.size();
-                        const auto* last = elements ? elements + count : nullptr;
-                        for (auto* item = elements; item != last; ++item) {
-                            const auto& child = *item;
-                            if (move_assignment_owns_address(child, address)) return true;
-                        }
-                    }
-                    return false;
-                }
-            } else if constexpr (std::is_class_v<CleanT> &&
-                                 is_byte_copy_safe_v<CleanT>) {
-                bool found = false;
-                detail::for_each_reflected_subobject<CleanT>([&](auto index) {
-                    using Base = schema::base_t<CleanT, decltype(index)::value>;
-                    if (!found) found = move_assignment_owns_address(
-                        static_cast<const Base&>(value), address);
-                }, [&](auto index) {
-                    using member = schema::member_t<CleanT, decltype(index)::value>;
-                    if constexpr (!member::is_bit_field) {
-                        if (!found) found = move_assignment_owns_address(member::get(value), address);
-                    }
-                });
-                return found;
-            } else {
-                return false;
-            }
         }
 
         // Both slots must be in the same bounded arena. Only inline ownership
@@ -1651,7 +1494,6 @@ namespace xbuffer {
         std::size_t total_size;
         std::size_t free_size;
         std::size_t used_size;
-        double usage_percent() const { return total_size > 0 ? (static_cast<double>(used_size) * 100.0 / static_cast<double>(total_size)) : 0.0; }
     };
 
     inline MemoryStats memory_stats(XBufferCore& xbuf) {

@@ -1314,8 +1314,6 @@ private:
     // 256 MiB, or SLG_XBUFFER_CAP_MIB=N MiB (an iPhone gives a process about
     // 3.4 GiB of address space, docs/DEPLOYMENT.md, SC-12). The shard keeps a
     // 256 MiB reservation of its own (Automatic, pooled under reuse).
-    // Verify passes in an XBUFFER_STRESS_RELOCATE build (a moved-from payload
-    // is poisoned and unmapped): no path verify runs reads a stale root.
     static xbuffer::XUntypedBuffer::MaximumCapacity cap(bool shard = false) {
         using xbuffer::XUntypedBuffer;
         static const std::size_t small = [] {

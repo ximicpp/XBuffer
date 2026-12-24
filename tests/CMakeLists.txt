@@ -403,37 +403,14 @@ if(TARGET test_control_blocks)
     target_link_libraries(test_control_blocks PRIVATE Threads::Threads)
 endif()
 
-# One thread per buffer (USER_GUIDE 3.6): the control block's compare-and-swap,
-# hand-overs and nesting in every build; with XBUFFER_USE_CHECK=1 also the
-# cross-thread overlaps the check must stop. test_thread_check takes the
-# configured setting (on in Debug test builds), test_thread_check_on always has
-# the check. Both run in the tsan step.
-add_xbuffer_test(test_thread_check reflection)
-if(TARGET test_thread_check)
-    target_link_libraries(test_thread_check PRIVATE Threads::Threads)
-    add_executable(test_thread_check_on test_thread_check.cpp)
-    configure_xbuffer_target(test_thread_check_on)
-    xbuffer_enable_test_assertions(test_thread_check_on)
-    target_compile_definitions(test_thread_check_on PRIVATE XBUFFER_USE_CHECK=1)
-    target_link_libraries(test_thread_check_on PRIVATE Threads::Threads)
-    add_test(NAME test_thread_check_on COMMAND test_thread_check_on)
-    set_tests_properties(test_thread_check_on PROPERTIES LABELS "reflection")
-endif()
-
-# Borrowed send (USER_GUIDE 4.6): the borrowed bytes against save_verified, the
-# operations allowed meanwhile, the refusals; with XBUFFER_USE_CHECK=1 also every
-# operation the check must stop. test_borrowed_send_on always has the check.
-add_xbuffer_test(test_borrowed_send reflection)
-if(TARGET test_borrowed_send)
-    target_link_libraries(test_borrowed_send PRIVATE Threads::Threads)
-    add_executable(test_borrowed_send_on test_borrowed_send.cpp)
-    configure_xbuffer_target(test_borrowed_send_on)
-    xbuffer_enable_test_assertions(test_borrowed_send_on)
-    target_compile_definitions(test_borrowed_send_on PRIVATE XBUFFER_USE_CHECK=1)
-    target_link_libraries(test_borrowed_send_on PRIVATE Threads::Threads)
-    add_test(NAME test_borrowed_send_on COMMAND test_borrowed_send_on)
-    set_tests_properties(test_borrowed_send_on PROPERTIES LABELS "reflection")
-endif()
+# One thread per buffer (USER_GUIDE 3.6), and a borrowed wire that another
+# thread sends (4.6). Both run in the tsan step.
+foreach(test_name test_thread_check test_borrowed_send)
+    add_xbuffer_test(${test_name} reflection)
+    if(TARGET ${test_name})
+        target_link_libraries(${test_name} PRIVATE Threads::Threads)
+    endif()
+endforeach()
 
 # Relocating storage under the phone rule: a 4 MiB first move, then doubling.
 if(TARGET test_relocating_storage)
@@ -940,9 +917,6 @@ endforeach()
 # too long, at the function that uses it.
 if(CMAKE_CXX_FLAGS MATCHES "fsanitize=address" AND TARGET test_dangling_reports)
     foreach(pattern RANGE 1 7)
-        if(pattern EQUAL 7 AND XBUFFER_STRESS_SPLIT)
-            continue()  # (its block grows past what a scope holds)
-        endif()
         add_test(NAME dangling_report_${pattern} COMMAND test_dangling_reports ${pattern})
         set_tests_properties(dangling_report_${pattern} PROPERTIES
             LABELS "reflection;sanitizer"
@@ -1270,7 +1244,7 @@ set_target_properties(config_check_same_save PROPERTIES EXCLUDE_FROM_ALL OFF)
 add_test(NAME config_check_same COMMAND config_check_same)
 set_tests_properties(config_check_same PROPERTIES LABELS "config_check" PASS_REGULAR_EXPRESSION "^OK")
 # MinGW and Cygwin builds have no check (XBUFFER_NO_CONFIG_CHECK).
-set(xbuffer_config_check_variants scrub uplink slot thread version)
+set(xbuffer_config_check_variants scrub uplink slot version)
 if(MINGW OR CYGWIN)
     set(xbuffer_config_check_variants "")
 endif()
@@ -1284,9 +1258,6 @@ foreach(variant IN LISTS xbuffer_config_check_variants)
     elseif(variant STREQUAL "slot")
         set(save_definitions XBUFFER_SLOT_MAX_BYTES=65536u)
         set(load_definitions XBUFFER_SLOT_MAX_BYTES=262144u)
-    elseif(variant STREQUAL "thread")
-        set(save_definitions XBUFFER_USE_CHECK=1)
-        set(load_definitions XBUFFER_USE_CHECK=0)
     endif()
     if(variant STREQUAL "version")
         # Two XBuffer versions in one program: the save unit sees another
@@ -1327,16 +1298,7 @@ foreach(variant IN LISTS xbuffer_config_check_variants)
         LABELS "config_check"
         PASS_REGULAR_EXPRESSION "${expected}")
 endforeach()
-# A documented switch defined under its name from before 2.0.0 (XOFFSET_*) stops the
-# build (xbuffer_config.hpp) instead of being ignored.
-add_executable(config_check_old_name_fail EXCLUDE_FROM_ALL config_check/old_switch_name.cpp)
-configure_xbuffer_target(config_check_old_name_fail)
-add_test(NAME config_check_old_name_fail
-    COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target config_check_old_name_fail --config $<CONFIG>)
-set_tests_properties(config_check_old_name_fail PROPERTIES
-    LABELS "config_check"
-    PASS_REGULAR_EXPRESSION "a switch is defined under its old name")
-# The same on the CMake side: a configure that sets an option under its old name stops
+# A configure that sets an option under its name from before 2.0.0 (XOFFSET_*) stops
 # (CMakeLists.txt, before project()).
 add_test(NAME config_check_old_cmake_option_fail
     COMMAND ${CMAKE_COMMAND} -S ${PROJECT_SOURCE_DIR} -B ${CMAKE_CURRENT_BINARY_DIR}/config_check_old_cmake_option
