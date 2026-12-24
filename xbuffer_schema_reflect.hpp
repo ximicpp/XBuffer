@@ -1,10 +1,8 @@
 #ifndef XBUFFER_SCHEMA_REFLECT_HPP
 #define XBUFFER_SCHEMA_REFLECT_HPP
 
-// Reflection backend of the schema field interface (see xbuffer_schema.hpp):
-// C++26 P2996 reflection answers every query for every class, with no
-// description written by the user. Members and bases are seen regardless of
-// access, as the library has always seen them.
+// The reflection backend of xbuffer_schema.hpp (C++26 P2996). Members and bases are seen
+// regardless of access.
 
 #if __has_include(<meta>)
 #include <meta>
@@ -90,8 +88,7 @@ namespace xbuffer::schema {
         return true;
     }
 
-    // XBUFFER_RECORD under reflection: the field list must say what reflection
-    // sees, and an XBUFFER_RECORD must keep its promise.
+    // A field list must say what reflection sees, and an XBUFFER_RECORD must keep its promise.
     namespace reflect_detail {
         template <class T>
         consteval bool description_bases_match() {

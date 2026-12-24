@@ -1,9 +1,8 @@
 #ifndef XBUFFER_FIXED_STRING_HPP
 #define XBUFFER_FIXED_STRING_HPP
 
-// Compile-time strings for the wire ABI signature (wire_abi_signature<T>(),
-// schema hashes). Taken from TypeLayout's FixedString / to_fixed_string
-// (Boost Software License 1.0, TypeLayout Development Team).
+// Compile-time strings, from TypeLayout's FixedString / to_fixed_string (Boost Software
+// License 1.0, TypeLayout Development Team).
 
 #include <compare>
 #include <cstddef>
@@ -11,7 +10,6 @@
 #include <string_view>
 
 namespace xbuffer::fixed_text {
-    // FixedString<N>: N characters plus a terminating null.
     template <std::size_t N>
     struct FixedString {
         char value[N + 1];
@@ -88,7 +86,7 @@ namespace xbuffer::fixed_text {
     template <std::size_t N>
     FixedString(const char (&)[N]) -> FixedString<N - 1>;
 
-    // The parts one after another, each copied once (a + b + c copies a twice).
+    // Each part copied once; a + b + c copies a twice.
     template <std::size_t... N>
     consteval auto join(const FixedString<N>&... parts) noexcept {
         FixedString<(N + ... + 0)> result;
@@ -112,7 +110,6 @@ namespace xbuffer::fixed_text {
         return n;
     }
 
-    // Decimal text of V, exactly sized.
     template <std::size_t V>
     consteval auto to_fixed_string() noexcept {
         constexpr std::size_t digits = count_digits(V);

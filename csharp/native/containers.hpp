@@ -1,10 +1,8 @@
 #ifndef XBUFFER_CSHARP_CONTAINERS_HPP
 #define XBUFFER_CSHARP_CONTAINERS_HPP
 
-// The changes of vectors, sets and maps, driven by an XType table. They leave
-// the image that the proxies of the C++ containers leave (xbuffer_proxy.hpp,
-// xbuffer_containers.hpp): the same blocks in the same order, the same room
-// asked for (csharp/tests/native compares them byte for byte).
+// The changes of vectors, sets and maps, driven by an XType table. They leave the image that the proxies of the
+// C++ containers leave: the same blocks in the same order (csharp/tests/native compares them byte for byte).
 
 #include "changes.hpp"
 #include "walks.hpp"
@@ -13,7 +11,6 @@
 #include <string>
 
 namespace xbuffer::csharp {
-
 // The buffer behind one XCtl.
 struct Core : detail::RuntimeBuffer {
     Core(XCtl& control, const XType& root, std::uint64_t schema_hash, std::uint64_t root_type_id, MaximumCapacity maximum)
@@ -41,8 +38,8 @@ struct Core : detail::RuntimeBuffer {
     std::string wire;
 };
 
-// The head that a call changes, wherever a relayout has moved it: a path for
-// the proxies' machinery (proxy_detail::Anchor).
+// The head that a call changes, wherever a relayout has moved it: a path for the proxies' machinery
+// (proxy_detail::Anchor).
 struct Place {
     Core* core;
     Place(Core& c, std::uint32_t head) noexcept : core(&c) { c.moves.target = head; }
@@ -52,7 +49,7 @@ struct Place {
     Head& head() const noexcept { return *reinterpret_cast<Head*>(resolve(core->image())); }
 };
 
-// ---- room (fixed_detail, for run-time sizes) --------------------------------
+// Room: fixed_detail, for run-time sizes.
 
 struct Elements {
     const XType& type;
@@ -101,14 +98,11 @@ struct Elements {
     }
 };
 
-// ---- a container in place ----------------------------------------------------
-
-// A vector, set or map whose room is made: XVectorCore's operations. They
-// throw as those do and then leave the container as it was.
+// A vector, set or map whose room is made: XVectorCore's operations. They throw as those do and then leave
+// the container as it was.
 class Container {
 public:
     Container(Core& core, const Elements& e, Head& head) noexcept : core_(core), e_(e), head_(head) {}
-
     char* data() const noexcept { return reinterpret_cast<char*>(&head_) + head_.delta; }
 
     void reserve(std::size_t capacity) {
@@ -220,9 +214,8 @@ public:
         if (watched() && count <= quarter && old > quarter) note_spare();
     }
 
-    // Ends every container in the value of `type` at `at`: their blocks are
-    // freed and their heads empty, in a destructor's order: the members from
-    // the last to the first, a container's elements from the first on.
+    // Ends every container in the value of `type` at `at`, in a destructor's order: the members from the last to
+    // the first, a container's elements from the first on.
     static void release(Core& core, const XType& type, char* at) noexcept {
         for (std::int32_t k = type.headCount; k-- > 0;) {
             const XType& t = *type.headType[k];
@@ -272,7 +265,6 @@ private:
         rebase(to, count, std::int32_t(to - from));
         for (std::uint32_t i = 0; i < count; ++i) empty_heads(from + i * e_.size);
     }
-    // The live elements into a fresh block.
     void move_run(char* fresh) noexcept {
         char* const old = data();
         if (!e_.heads) {
@@ -318,8 +310,8 @@ private:
         const auto grow = [&](std::size_t capacity) { reserve(capacity); };
         grow_or_refit(grown_capacity(), std::size_t(head_.size) + 1u, grow, grow);
     }
-    // An element with heads after the last one of a full block: built in the
-    // new block before the others move there.
+    // An element with heads after the last one of a full block: built in the new block before the others move
+    // there.
     char* append_grown(const std::string_view* key) {
         std::uint32_t capacity = 0;
         char* fresh = nullptr;
@@ -363,9 +355,6 @@ private:
     Head& head_;
 };
 
-// ---- changes that may need room (proxy_detail) -------------------------------
-
-// Anchor::room_at_maximum for the container at `place`.
 inline XErrc room_at_maximum(const Place& place, const Elements& e, std::size_t need, std::size_t extra) noexcept {
     Core& core = *place.core;
     if (need > XBufferCore::MAX_PAYLOAD || extra > XBufferCore::MAX_PAYLOAD) return XErrc::capacity_exceeded;
@@ -390,8 +379,8 @@ inline XErrc room_at_maximum(const Place& place, const Elements& e, std::size_t 
     return request.block == 0 ? XErrc::capacity_exceeded : core.relayout_for_growth(request);
 }
 
-// Makes room for `bytes`, then runs change(container): ok, or the failure.
-// At the maximum, room for `need` elements and `extra` bytes will do.
+// Makes room for `bytes`, then runs change(container): ok, or the failure. At the maximum, room for `need`
+// elements and `extra` bytes will do.
 template <class Change>
 XErrc change_with_room(const Place& place, const Elements& e, std::size_t bytes, std::size_t need, std::size_t extra,
                        Change&& change) noexcept {
@@ -471,7 +460,6 @@ inline XErrc assign(Core& core, const XType& type, std::uint32_t head, const voi
     const std::size_t capacity = (std::max)(std::size_t(count), (std::min)(e.max(), std::size_t(now.capacity) * 2u));
     return change_with_room(place, e, e.block(capacity), count, 0, [&](Container c) { c.assign(source, count); });
 }
-
 } // namespace xbuffer::csharp
 
 #endif

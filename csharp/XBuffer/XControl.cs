@@ -5,18 +5,16 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace XBufferNet {
-    // A container head in the image (docs/WIRE_FORMAT.md): the data lies
-    // `delta` bytes from the head.
+    // A container head in the image (docs/WIRE_FORMAT.md): the data lies `delta` bytes from the head.
     [StructLayout(LayoutKind.Sequential)]
     internal struct XHead {
         public int delta;
         public uint size, capacity;
     }
 
-    // What C# and the native core share about one buffer. Offsets count from
-    // the image's first byte. The memory is never given back to the system: a
-    // view that outlives its buffer finds a newer version here and throws.
-    // Used by generated code only.
+    // What C# and the native core share about one buffer. Offsets count from the image's first byte.
+    // The memory is never given back to the system: a view that outlives its buffer finds a newer
+    // version here and throws. Used by generated code only.
     [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct XCtl {
@@ -53,8 +51,8 @@ namespace XBufferNet {
                 "XBuffer: the content of this view was replaced; take it from Root again");
         }
 
-        // The container that a loop goes through, as it lies now: each step
-        // follows only what moved since the step before.
+        // The container that a loop goes through, as it lies now: each step follows only what moved
+        // since the step before.
         [MethodImpl(XT.Inline)]
         internal static V Now<V>(V container, XCtl* c, uint offset, uint version) where V : struct, IXView<V> =>
             c->version == version ? container : container.At(c, Follow(c, offset, version), c->version);
@@ -70,7 +68,7 @@ namespace XBufferNet {
             return c;
         }
 
-        // ---- calls into the core; `type` is the container whose head is at `head` ----
+        // Calls into the core; `type` is the container whose head is at `head`.
 
         static uint Done(XCtl* c, uint result) {
             if (result == Failed) ThrowFailed(c);

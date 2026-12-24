@@ -1,23 +1,17 @@
 #ifndef XBUFFER_BUFFER_HPP
 #define XBUFFER_BUFFER_HPP
 
-// XUntypedBuffer (one root object per buffer: make, save, load and reload with
-// validation), XBuffer<T> and XByteView. Part of xbuffer.hpp; include that.
-// API: docs/USER_GUIDE.md.
+// XUntypedBuffer (one root object per buffer), XBuffer<T> and XByteView. Part of
+// xbuffer.hpp; include that. API: docs/USER_GUIDE.md.
 
 #include "xbuffer_schema_hash.hpp"
 
 namespace xbuffer {
-    // XUntypedBuffer -- Single root object per buffer (make/root/has_root).
-    // ========================================================================
     namespace detail {
-        // save_compact's admission (xbuffer_verified_paths.hpp).
         template <class U> consteval bool compact_direct_supported();
-        // The payload bytes of save_compact's image (xbuffer_verified_paths.hpp).
         template <class T> std::size_t measure_compact(const T& root, std::size_t limit, std::uint32_t slack_div) noexcept;
 
-        // XUntypedBuffer::relayout: the image is written with this slack
-        // (XCompactOptions::slack_div), and relayout_advised measures with it.
+        // The slack relayout writes and relayout_advised measures with.
         inline constexpr std::uint32_t relayout_slack_div = 8;
         // The thread's relayout scratch is kept up to this capacity.
         inline constexpr std::size_t relayout_scratch_keep_max = std::size_t(256) * 1024;
@@ -30,8 +24,8 @@ namespace xbuffer {
             std::string image;
             ~RelayoutScratch() { relayout_scratch_available() = false; }
         };
-        // The thread's relayout scratch; null once it is destroyed (a
-        // relayout from a later thread_local destructor uses its own).
+        // Null once it is destroyed: a relayout from a later thread_local destructor uses
+        // its own.
         inline std::string* relayout_thread_scratch() noexcept {
             if (!relayout_scratch_available()) return nullptr;
             static thread_local RelayoutScratch scratch;
@@ -45,33 +39,29 @@ namespace xbuffer {
             TxLog log;
             ~ThreadTxLog() { tx_log_available() = false; }
         };
-        // The thread's transaction undo log (XUntypedBuffer::transact); null
-        // once it is destroyed.
+        // The thread's transaction undo log; null once it is destroyed.
         inline TxLog* tx_thread_log() noexcept {
             if (!tx_log_available()) return nullptr;
             static thread_local ThreadTxLog local;
             return &local.log;
         }
 #else
-        // No per-thread caches (XBUFFER_THREAD_CACHES): each relayout uses
-        // its own scratch, and each transaction its own undo log.
+        // No per-thread caches (XBUFFER_THREAD_CACHES).
         constexpr std::string* relayout_thread_scratch() noexcept { return nullptr; }
         constexpr TxLog* tx_thread_log() noexcept { return nullptr; }
 #endif
 
-        // The send and relayout paths outside the per-message fast ones are
-        // compiled once: what they need of a root type T is in these tables.
+        // The send and relayout paths outside the per-message fast ones are compiled once:
+        // what they need of a root type T is in these tables.
 
-        // The compact wire of an image's T root (null: save_compact does not
-        // admit T), without the slack that would pass the buffer's maximum.
+        // The compact wire of an image's T root (null: save_compact does not admit T), without
+        // the slack that would pass the buffer's maximum.
         struct CompactImageOps {
             std::size_t (*write)(XBufferCore&, char* out, std::size_t limit, std::uint32_t slack_div) noexcept;
-            // Its payload bytes; slack_div becomes 0 when the slack is left out.
+            // slack_div becomes 0 when the slack is left out.
             std::size_t (*measure)(XBufferCore&, std::uint32_t& slack_div) noexcept;
         };
-        // The two walks of a relayout at the maximum (relayout_growing). A
-        // table of its own: every root key has it (relayout_root), and must not
-        // bring in the walks of a send.
+        // A table of its own: every root key has it and must not bring in the walks of a send.
         struct GrowthMeasure;
         struct GrowthWriter;
         struct GrowthOps {
@@ -95,7 +85,6 @@ namespace xbuffer {
         template <class T> inline constexpr CompactImageOps compact_image_ops = make_compact_image_ops<T>();
         template <class T> inline constexpr GrowthOps growth_ops = make_growth_ops<T>();
         template <class T> inline constexpr RootTypeOps root_type_ops = make_root_type_ops<T>();
-        // The table for the buffer `core`, as root_schema_hash.
         const RootTypeOps& runtime_root_ops(const XBufferCore& core) noexcept;
         template <class T>
         XBUFFER_DETAIL_INLINE const RootTypeOps& root_ops_of([[maybe_unused]] const XBufferCore& core) noexcept {
@@ -103,11 +92,9 @@ namespace xbuffer {
             else return root_type_ops<T>;
         }
 
-        // Internal friend bridge; no Core/container/wire field is added.
         struct VerifiedPathsAccess {
-            // Compiled once (the _in forms: inline in another of these).
-            // `listed`: see XBufferCore::replace_free_blocks_v (null: no room for
-            // the free directory is a failure).
+            // Compiled once (the _in forms: inline in another of these). `listed`: see
+            // XBufferCore::replace_free_blocks_v (null: no room for the free directory is a failure).
             static vstatus header_of(XBufferCore&, const RootTypeOps&, bool image_directory, XWireHeader&,
                                      bool* listed = nullptr);
             static vstatus header_in(XBufferCore&, const RootTypeOps&, bool image_directory, XWireHeader&,
@@ -128,10 +115,8 @@ namespace xbuffer {
             template<class T> static XWireHeader header(XBufferCore&);
             template<class T, bool ImageDirectory = true>
             static vstatus header_v(XBufferCore&, XWireHeader&, bool* listed = nullptr);
-            // A compact wire writes its own free state, so with pin
-            // quarantine its header check does not recompute the free
-            // directory (inside a scope that would make held blocks
-            // reusable).
+            // A compact wire writes its own free state: its header check does not recompute the
+            // free directory, which inside a scope would make held blocks reusable.
             static constexpr bool compact_rebuilds_directory = !pin_quarantine;
             template<class T> static void save_into(XBufferCore&, std::string&, XSaveOptions);
             template<class T> static vstatus save_into_v(XBufferCore&, std::string&, XSaveOptions);
@@ -155,16 +140,13 @@ namespace xbuffer {
                                                                              XCompactOptions, std::size_t&, const XAssign<M>&...);
         };
     }
-
 } // namespace xbuffer
 
 #include "xbuffer_proxy.hpp"
 
 namespace xbuffer {
-    // The bytes of a wire or delta as the load, reload and apply entries take
-    // them: a std::string, a std::string_view, anything that converts to
-    // std::span<const std::byte>, any other run of bytes, {pointer, size} or
-    // {first, last}. A view: the bytes must outlive the call.
+    // The bytes of a wire or delta as the load, reload and apply entries take them. A
+    // view: the bytes must outlive the call.
     class XByteView {
     public:
         template <typename S>
@@ -176,7 +158,6 @@ namespace xbuffer {
                       !std::is_convertible_v<const R&, std::string_view>)
         XByteView(const R& bytes) noexcept : bytes_(bytes) {}
 
-        // Any other run of bytes: std::vector<char>, std::span<const std::uint8_t>.
         template <typename R>
             requires (!std::is_convertible_v<const R&, std::string_view> &&
                       !std::is_convertible_v<const R&, std::span<const std::byte>> &&
@@ -202,13 +183,9 @@ namespace xbuffer {
         std::span<const std::byte> bytes_;
     };
 
-    // A wire given by borrow_wire(): the buffer's own bytes, or the caller's
-    // string when they had to be saved there. A pointer and a length, usable as
-    // a std::string_view or a std::span<const std::byte>; it owns nothing.
-    // While an XBorrowedWire exists, neither the buffer it came from nor that
-    // string may change (USER_GUIDE 4.6 lists what is allowed; nothing checks
-    // it), and what was taken from it (a pointer, a view) is valid only as
-    // long. After a move only the target holds the wire.
+    // A wire given by borrow_wire(): the buffer's own bytes, or the caller's string when they
+    // had to be saved there. It owns nothing. While it exists, neither the buffer nor that
+    // string may change (USER_GUIDE 4.6; nothing checks it).
     class XBorrowedWire {
     public:
         XBorrowedWire() noexcept = default;
@@ -276,7 +253,6 @@ namespace xbuffer {
             return xbuf;
         }
 
-        /// Non-throwing buffer creation (safe in -fno-exceptions builds).
         template <typename T>
         static XResult<XUntypedBuffer> try_create(std::size_t reserve_bytes = 4096) {
             XUntypedBuffer xbuf;
@@ -295,8 +271,7 @@ namespace xbuffer {
             });
         }
 
-        /// Create the root object. Growth/shrink/save retain its address;
-        /// replacing this buffer's storage or destroying it invalidates the pointer.
+        /// The address is stable until this buffer's storage is replaced or destroyed.
         template<typename T>
         T* make() { return make_inline<T>(); }
 
@@ -345,8 +320,7 @@ namespace xbuffer {
                 XBUFFER_THROW(XException(XErrc::invalid_state, "make<T>(): root object already exists. "
                     "Call root<T>() to access the existing object."));
             }
-            // A root the smallest slot may not hold: the slot of a small
-            // initial size moves to one that does.
+            // The smallest slot may not hold the root: move to one that does.
             constexpr size_type root_block = arena_header::block_size(sizeof(detail::root_storage_t<T>));
             if constexpr (root_at + root_block > detail::SlotGeometry::payload_bytes(0))
                 if (this->growth_policy() != XGrowPolicy::Explicit) (void)this->make_room(root_block);
@@ -359,11 +333,9 @@ namespace xbuffer {
 
     private:
         // An open pin scope of edit, build or read. Bare (the pin flag,
-        // XBufferCore::pin_bare_free): a block made while it is open takes it
-        // over and the close exits that block. Counted: entered on the
-        // lineage's block (ctl; null when the entry failed), which follows
-        // the content if this object moves. f is inlined once after either
-        // entry; build once more in its retry.
+        // XBufferCore::pin_bare_free): a block made while it is open takes it over and the close
+        // exits that block. Counted: entered on the lineage's block (ctl; null when the entry
+        // failed), which follows the content if this object moves.
         struct PinScope {
             XBufferCore* core;
             detail::XCtl* ctl;
@@ -376,8 +348,7 @@ namespace xbuffer {
             }
             PinScope(const PinScope&) = delete;
             PinScope& operator=(const PinScope&) = delete;
-            // Closes the scope. False: a failure was recorded inside it (a
-            // counted scope: the buffer's state as the scope ends).
+            // False: a failure was recorded inside it.
             XBUFFER_DETAIL_INLINE bool close() noexcept {
                 open = false;
                 if (bare) [[likely]] return core->pin_close_bare();
@@ -397,11 +368,9 @@ namespace xbuffer {
             return detail::find_root<T>(*this);
         }
 
-        // The root for a pin scope, after room for `expected_growth`. A
-        // relocating reservation more than half full moves now, as it cannot
-        // inside the scope; other storage grows in place up to its limit, as
-        // an Explicit buffer does not grow inside the scope. Room that cannot
-        // be made is left to the operation inside.
+        // The root for a pin scope, after room for `expected_growth`. A relocating reservation
+        // more than half full moves now, as it cannot inside the scope. Room that cannot be made
+        // is left to the operation inside.
         template<typename T>
         T* pin_root(size_type expected_growth) {
             size_type want = expected_growth;
@@ -417,9 +386,8 @@ namespace xbuffer {
         }
 
     public:
-        // The root: when the root key is T's (make<T>(), a verified load of
-        // T, reset<T>(), a clone of such a buffer) it is at root_at, read
-        // with one compare. Anything else takes the checked path.
+        // When the root key is T's the root is at root_at, read with one compare. Anything else
+        // takes the checked path.
         template<typename T>
         T& root() { return root_as<T, false>(); }
 
@@ -427,8 +395,7 @@ namespace xbuffer {
         const T& root() const { return const_cast<XUntypedBuffer*>(this)->template root<T>(); }  // it writes nothing
 
     private:
-        // `Typed`: for XBuffer<T>, whose buffer without content says so in
-        // the terms of that interface.
+        // `Typed`: for XBuffer<T>, whose errors speak of that interface.
         template<typename T, bool Typed>
         XBUFFER_DETAIL_INLINE T& root_as() {
             if (this->template root_is<T>()) [[likely]] return *detail::image_root<std::remove_cv_t<T>>(*this);
@@ -440,10 +407,9 @@ namespace xbuffer {
                 XBUFFER_THROW(XException(XErrc::no_root, detail::failure_advice(XErrc::no_root)));
         }
 
-        // root<T>()'s checked path, out of line so the inlined compare
-        // stays a compare and a load: a root read through another type
-        // (same fingerprint, or any type when the root type has no schema
-        // name), or a failure.
+        // Out of line so the inlined compare stays a compare and a load: a root read through
+        // another type (same fingerprint, or any type when the root type has no schema name),
+        // or a failure.
         template<typename T, bool Typed>
         XBUFFER_DETAIL_NOINLINE T& root_checked() {
             if constexpr (Typed) require_content();
@@ -459,11 +425,8 @@ namespace xbuffer {
         }
 
     public:
-        // ---- proxies and pin scopes (xbuffer_proxy.hpp)
-
-        // A proxy of the root: valid across moves of the payload (and of this
-        // XUntypedBuffer object); fail-soft. When the buffer has no root of type
-        // T the proxy names nothing, and a write through it records no_root.
+        // A proxy of the root: valid across moves of the payload and of this object; fail-soft.
+        // When the buffer has no root of type T a write through it records no_root.
         template<typename T>
         XRef<T> ref() noexcept {
             const proxy_detail::RootPath path{root_at};
@@ -473,7 +436,6 @@ namespace xbuffer {
         }
 
     private:
-        // ref<T>()'s checked path, out of line as root_checked().
         template<typename T>
         XBUFFER_DETAIL_NOINLINE proxy_detail::Anchor anchor_checked() noexcept {
             auto* const ctl = control();
@@ -482,37 +444,18 @@ namespace xbuffer {
         }
 
     public:
-        // Proxy transaction: f(XRef<T> root) runs once, and either all of
-        // its writes through proxies of this buffer stay or none do. Each
-        // 64-byte block a write reaches is saved before its first write
-        // (one copy per block; the allocator's blocks too), so a rollback
-        // puts the image back as it was, holes included. A touch log gets
-        // the blocks written (delta streams send them), not each write.
+        // Proxy transaction: f(XRef<T> root) runs once, and either all of its writes through
+        // proxies of this buffer stay or none do. f returns void or bool. Rolled back: f returned
+        // false (aborted), an operation inside failed (its code), or f threw (rethrown). Refused
+        // before f: a recorded failure (its code), no root of T (no_root), a pin scope open
+        // (borrowed), a replica that follows deltas or a transaction already open
+        // (invalid_state), no host memory (host_allocation_failed).
         //
-        // f returns void or bool. ok: f returned (true) and no operation
-        // inside failed; the writes stay. Rolled back, with nothing kept:
-        // f returned false (aborted); an operation inside failed (its
-        // code, as error() would give it; the recorded failure is cleared);
-        // f threw (rethrown after the rollback). Refused before f, nothing
-        // changed: a recorded failure (its code), no root of T (no_root), a
-        // pin scope open (borrowed), a replica that follows deltas, or a
-        // transaction already open on this buffer (invalid_state; the open
-        // one rolls back), no host memory for the control block or the undo
-        // log (host_allocation_failed).
-        //
-        // Inside f: edit, build and relayout of this buffer are refused
-        // with invalid_state (rolls back), and so is a delta of it (send
-        // after transact returns). A reset, reload or clone_into of it, or
-        // a move or swap of this buffer object, ends the transaction with
-        // its writes kept: invalid_state. Plain references from proxies
-        // write without saving: write through proxies only. Storage may
-        // grow or move inside f as with any proxy write, and a relayout at
-        // the maximum works (the rollback restores the image before it). The
-        // commit of a transaction that grew may lay the content out again
-        // (XBufferCore::layout_pays).
-        // Each thread keeps one undo log between transactions (released
-        // past 64 MiB); a transaction on another buffer inside f uses one
-        // of its own. It is not atomic together with this one.
+        // Plain references from proxies write without saving: write through proxies only. Inside
+        // f, edit, build, relayout and a delta of this buffer are refused and roll back. A reset,
+        // reload or clone_into of it, or a move or swap of this object, ends the transaction with
+        // its writes kept: invalid_state. A transaction on another buffer inside f is not atomic
+        // together with this one.
         template<typename T, typename F>
         [[nodiscard]] XBUFFER_DETAIL_INLINE XStatus transact(F&& f) {
             using R = std::invoke_result_t<F&, XRef<T>&>;
@@ -540,7 +483,6 @@ namespace xbuffer {
         }
 
     private:
-        // transact's start: the checks, the root's proxy, the undo log.
         template<typename T>
         XBUFFER_DETAIL_NOINLINE XStatus tx_enter(detail::TxLog*& log, XRef<T>& root) {
             if (!this->ok()) [[unlikely]]
@@ -555,7 +497,7 @@ namespace xbuffer {
                 return detail::failure(XErrc::invalid_state, "transact(): a replica follows deltas; write on the sender");
             root.rebind(ref<T>());
             if (this->ctl_refused()) [[unlikely]] {
-                this->clear_error();  // (nothing is lost: the caller has the failure)
+                this->clear_error();  // nothing is lost: the caller has the failure
                 return detail::failure(XErrc::host_allocation_failed, "transact(): no memory for the control block");
             }
             if (!root) return detail::failure(XErrc::no_root, "transact(): no verified root object of type T");
@@ -571,7 +513,6 @@ namespace xbuffer {
             }
             return {};
         }
-        // transact's end after f returned: commit, or roll back.
         XBUFFER_DETAIL_NOINLINE XStatus tx_leave(detail::TxLog& log, bool keep) {
             if (this->tx_log() != &log) {
                 tx_free(&log);
@@ -594,7 +535,7 @@ namespace xbuffer {
             tx_free(&log);
             return {};
         }
-        // f threw: roll back (when the transaction is still this buffer's).
+        // f threw: roll back, when the transaction is still this buffer's.
         XBUFFER_DETAIL_COLD void tx_unwind(detail::TxLog& log) noexcept {
             if (this->tx_log() == &log) this->tx_rollback();
             tx_free(&log);
@@ -604,22 +545,14 @@ namespace xbuffer {
         }
 
     public:
-
-        // Pin scope: f(T& root) with plain references at plain speed. The
-        // payload grows while it runs and no byte of it moves; the scope's end
-        // may move it (a movable slot that was too small). A relocating
-        // reservation cannot go past its end inside a scope (`borrowed`), so it
-        // moves at the entry when more than half of it is used. The end of a
-        // scope refused with `borrowed` moves the buffer to storage with the
-        // room it asked for: the same scope works when it is run again. An
-        // Explicit buffer does not grow inside a scope (`out_of_storage`). On
-        // entry the buffer makes room for `expected_growth` bytes, on every kind of
-        // storage. That, and the end of a scope that grew, lays the content out
-        // again when half of the used bytes are free (XBufferCore::layout_pays:
-        // plain references from before dangle). False when an operation inside failed (the first failure is
-        // error()); that operation has no effect, and with exceptions the rest
-        // of f is skipped. f may not return a pointer, reference, string_view or
-        // span.
+        // Pin scope: f(T& root) with plain references at plain speed. No byte of the payload moves
+        // while it runs; the entry and the end may move it. A relocating reservation cannot go past
+        // its end inside a scope (`borrowed`): it moves at the entry when more than half used, and
+        // after such a failure at the end, so the same scope works when it is run again. An
+        // Explicit buffer does not grow inside a scope (`out_of_storage`). False when an operation
+        // inside failed (the first failure is error()); that operation has no effect, and with
+        // exceptions the rest of f is skipped. f may not return a pointer, reference, string_view
+        // or span.
         template<typename T, typename F>
         [[nodiscard("edit() returns false when a change in it failed, or when an earlier failure kept it from "
                     "running: see error_message() and clear_error()")]]
@@ -628,9 +561,7 @@ namespace xbuffer {
             static_assert(std::is_void_v<R>,
                 "edit(f): f must return void (a value made inside may point into the payload; "
                 "use read(f) to compute a value)");
-            // Fast entry: no growth asked, the root key is T's and nothing
-            // has to happen first (edit_quiet: no block, no open scope, a
-            // payload that stays put). The scope is bare.
+            // No growth asked, the root key is T's and nothing has to happen first (edit_quiet).
             ScopeEntry<T> entry;
             if (expected_growth == 0 && this->template root_is<T>() && this->edit_quiet()) [[likely]] {
                 entry = {detail::image_root<std::remove_cv_t<T>>(*this), nullptr};
@@ -673,16 +604,14 @@ namespace xbuffer {
             return PinScope::close_counted(this, ctl);
         }
 #endif
-        // An entered scope of edit or build: the root, and the block the
-        // scope counts on (null: a bare scope). A null root: nothing entered.
+        // The root (null: nothing entered) and the block the scope counts on (null: a bare scope).
         template<typename T>
         struct ScopeEntry {
             T* root;
             detail::XCtl* ctl;
         };
-        // edit's entry when something has to happen first: a failed buffer
-        // refuses, a payload that may move moves (pin_root), a nested scope
-        // counts on the lineage's block.
+        // edit's entry when something has to happen first: a failed buffer refuses, a payload
+        // that may move moves, a nested scope counts on the lineage's block.
         template<typename T>
         XBUFFER_DETAIL_NOINLINE ScopeEntry<T> edit_enter(size_type expected_growth) {
             if (!ok()) return {nullptr, nullptr};
@@ -695,18 +624,12 @@ namespace xbuffer {
         }
 
     public:
-
-        // A message in one step, for senders that fill a new one each time:
-        // reset<T>(), then f(T& root) in a pin scope on the fresh root (no
-        // root lookup, and no entry move: the emptied payload is at its
-        // smallest). Otherwise as edit<T>(f, expected_growth); f must return
-        // void. A failed buffer starts over (reset clears the failure).
+        // A message in one step: reset<T>(), then f(T& root) in a pin scope on the fresh root,
+        // otherwise as edit<T>(). A failed buffer starts over (reset clears the failure).
         //
-        // A Relocating buffer whose reservation proves too small is built
-        // again: reset, a reservation of at least twice the size reached,
-        // and f once more, until it fits or the buffer is at its maximum. So
-        // f may run more than once and must only write into the buffer. The
-        // larger reservation stays, so a reused buffer pays once.
+        // A Relocating buffer whose reservation proves too small is built again with at least
+        // twice the size, until it fits or the buffer is at its maximum. So f may run more than
+        // once and must only write into the buffer. The larger reservation stays.
         template<typename T, typename F>
         [[nodiscard("build() returns false when the message was not built: see error_message()")]]
         XBUFFER_DETAIL_INLINE bool build(F&& f, size_type expected_growth = 0) {
@@ -714,8 +637,7 @@ namespace xbuffer {
             static_assert(std::is_void_v<R>,
                 "build(f): f must return void (a value made inside may point into the payload; "
                 "use read(f) to compute a value)");
-            // Each message of a stream: the root key is T's and a bare scope
-            // may open (no block, so no end of lineage either).
+            // Each message of a stream: the root key is T's and a bare scope may open.
             ScopeEntry<T> entry;
             if (expected_growth == 0 && this->pin_bare_free() && this->template root_is<T>()) [[likely]] {
                 entry = {&reset_same_root<T, false>(), nullptr};
@@ -732,14 +654,11 @@ namespace xbuffer {
         }
 
     private:
-        // A reset<T>() for the cold paths below, out of line.
         template<typename T>
         XBUFFER_DETAIL_NOINLINE T& reset_cold() {
             return reset<T>();
         }
-        // build's entry after reset<T>(): a bare scope when one may open and
-        // no growth is asked, else edit's. The fresh root, or null with
-        // nothing entered.
+        // A bare scope when one may open and no growth is asked, else edit's entry.
         template<typename T>
         XBUFFER_DETAIL_NOINLINE ScopeEntry<T> build_enter(size_type expected_growth) {
             if (this->tx_log()) [[unlikely]] return refuse_in_transaction<T>();
@@ -750,25 +669,22 @@ namespace xbuffer {
             }
             return edit_enter<T>(expected_growth);
         }
-        // edit or build inside a transaction (plain references write
-        // without saving): refused, and the transaction rolls back.
+        // edit or build inside a transaction (plain references write without saving): refused,
+        // and the transaction rolls back.
         template<typename T>
         XBUFFER_DETAIL_COLD ScopeEntry<T> refuse_in_transaction() noexcept {
             this->record_error(XErrc::invalid_state);
             return {nullptr, nullptr};
         }
-        // A failure a larger reservation can cure: the scope could not move
-        // the payload, and its close did (`moved`) or the buffer can still
-        // grow.
+        // A failure a larger reservation can cure: the scope could not move the payload, and its
+        // close did (`moved`) or the buffer can still grow.
         bool build_outgrew(bool moved) const noexcept {
             const XErrc e = error();
             if ((e != XErrc::out_of_storage && e != XErrc::borrowed) || this->pinned()) return false;
             return moved || (!this->address_stable() && reservation_limit() < maximum_capacity());
         }
-        // build's later attempts (at most 16) while a larger reservation can
-        // cure the failure: the one the scope's close moved to, else one of
-        // at least twice the size reached, then build's entry and f again
-        // (its one other copy).
+        // build's later attempts (at most 16), with the reservation the scope's close moved to or
+        // one of at least twice the size reached.
         template<typename T, typename F>
         XBUFFER_DETAIL_NOINLINE bool build_again(F& f) {
             for (int attempt = 0; attempt < 16; ++attempt) {
@@ -794,15 +710,13 @@ namespace xbuffer {
         }
 
     public:
-
-        // Read-only pin scope: returns f(const T& root). The result may not
-        // be (or hold) a pointer, reference, string_view or span.
+        // Read-only pin scope: returns f(const T& root), which may not be (or hold) a pointer,
+        // reference, string_view or span.
         template<typename T, typename F>
         decltype(auto) read(F&& f) { return read_as<T, false>(std::forward<F>(f)); }
 
-        // read(f) through a const buffer: it writes nothing in the buffer, so
-        // several threads may read one at the same time while none changes it.
-        // Not a pin scope, so f must not change the buffer another way either.
+        // Through a const buffer: writes nothing, so several threads may read at the same time
+        // while none changes the buffer. Not a pin scope: f must not change it another way either.
         template<typename T, typename F>
         auto read(F&& f) const { return read_as<T, false>(std::forward<F>(f)); }
 
@@ -835,14 +749,13 @@ namespace xbuffer {
             return static_cast<R>(f(const_cast<XUntypedBuffer*>(this)->template root_as<T, Typed>()));  // also for void
         }
 
-        // read's scope on a lineage with a block, or nested in another
-        // scope: counted on the block (null: not entered).
+        // read's scope on a lineage with a block, or nested in another scope: counted on the
+        // block (null: not entered).
         XBUFFER_DETAIL_NOINLINE detail::XCtl* read_enter() noexcept {
             return pin_enter();
         }
 
     public:
-
         template<typename T>
         bool has_root() const {
             if (this->root_named() && !matches_schema<T>()) return false;
@@ -856,8 +769,7 @@ namespace xbuffer {
             return XArenaAllocator<T>(this->arena());
         }
 
-        // The binding is T's: a root of a type with a schema name was made or
-        // loaded, and the image header holds T's fingerprint.
+        // The image holds T's fingerprint: a root of a type with a schema name was made or loaded.
         template <typename T>
         bool matches_schema() const {
             if (!this->root_named()) return false;
@@ -873,10 +785,8 @@ namespace xbuffer {
             return std::span<const std::byte>(reinterpret_cast<const std::byte*>(image.data()), image.size());
         }
 
-        // Serialize with normalized transport semantics: preserve the live object graph,
-        // but compact away spare tail capacity before emitting bytes.
-        // Inside a transaction the length stays (a rollback writes the old
-        // image into it): the image is the used bytes all the same.
+        // Compacts away spare tail capacity first, but not inside a transaction, whose rollback
+        // writes the old image into this length.
         std::string save() {
             this->refuse_pinned_emit("save()");
             const XBufferCore::WholeImage whole(*this);
@@ -896,7 +806,6 @@ namespace xbuffer {
             detail::VerifiedPathsAccess::save_into<T>(*this, out, options);
         }
 
-        /// Non-throwing save_verified_into (safe in -fno-exceptions builds).
         template <typename T>
         XStatus try_save_verified_into(std::string& out, XSaveOptions options = {}) {
             return detail::try_v([&]() -> detail::vstatus {
@@ -906,7 +815,6 @@ namespace xbuffer {
             });
         }
 
-        /// Non-throwing save_verified (safe in -fno-exceptions builds).
         template <typename T>
         XResult<std::string> try_save_verified(XSaveOptions options = {}) {
             std::string out;
@@ -914,15 +822,9 @@ namespace xbuffer {
             return out;
         }
 
-        // The buffer's own bytes, when they are the wire save_verified<T>(options)
-        // would write now; nullopt when that wire is not the image as it
-        // stands (it would be compacted or skip a free run, the free state is
-        // incomplete), without a root of T, with a recorded failure, on a
-        // big-endian host, inside a pin scope of a quarantine build, and inside
-        // one that grew past the buffer's slot (its image lies in parts). Never
-        // allocates, moves, writes or reports. The common case reads the owner's
-        // first cache line, its control block pointer and the image header, all
-        // in line; the rest is image_is_wire.
+        // The buffer's own bytes, when they are the wire save_verified<T>(options) would write now,
+        // else nullopt (it would be compacted, no root of T, a recorded failure, a scope that grew
+        // past the slot, ...). Never allocates, moves, writes or reports.
         template <typename T>
         [[nodiscard]] XBUFFER_DETAIL_INLINE std::optional<XBorrowedWire> borrow_wire(XSaveOptions options = {}) noexcept {
             static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
@@ -949,9 +851,8 @@ namespace xbuffer {
             }
         }
 
-        // The same bytes always, for a caller with a string to spare: borrowed
-        // when possible, else saved into `scratch` by save_verified_into (its
-        // results and errors).
+        // The same bytes always: borrowed when possible, else saved into `scratch` by
+        // save_verified_into.
         template <typename T>
         [[nodiscard]] XBorrowedWire borrow_wire(std::string& scratch, XSaveOptions options = {}) {
             if (auto wire = borrow_wire<T>(options)) [[likely]] return std::move(*wire);
@@ -959,7 +860,6 @@ namespace xbuffer {
             return XBorrowedWire(scratch.data(), scratch.size());
         }
 
-        /// Non-throwing borrow_wire(scratch) (safe in -fno-exceptions builds).
         template <typename T>
         [[nodiscard]] XResult<XBorrowedWire> try_borrow_wire(std::string& scratch, XSaveOptions options = {}) {
             if (auto wire = borrow_wire<T>(options)) [[likely]] return XResult<XBorrowedWire>(std::move(*wire));
@@ -967,11 +867,9 @@ namespace xbuffer {
             return XResult<XBorrowedWire>(XBorrowedWire(scratch.data(), scratch.size()));
         }
 
-        // Compacted wire by direct traversal: preorder blocks, strings of at
-        // most 10 bytes inline, no holes, capacity == size except the bounded
-        // slack of XCompactOptions (slack_div = 0: the canonical, smallest
-        // wire). Same checks as save_verified; the source is unchanged. Every
-        // receiver accepts it.
+        // Compacted wire by direct traversal: preorder blocks, short strings inline, no holes,
+        // capacity == size except the bounded slack of XCompactOptions (slack_div = 0: the
+        // canonical, smallest wire). The source is unchanged.
         template <typename T>
         XBUFFER_DETAIL_INLINE void save_compact_into(std::string& out, XCompactOptions options = {}) {
             if (refuse_failed_emit(out)) return;
@@ -980,7 +878,6 @@ namespace xbuffer {
             save_compact_into_checked<T>(out, options);
         }
 
-        /// Non-throwing save_compact_into (safe in -fno-exceptions builds).
         template <typename T>
         XStatus try_save_compact_into(std::string& out, XCompactOptions options = {}) {
             return detail::try_v([&]() -> detail::vstatus {
@@ -991,14 +888,11 @@ namespace xbuffer {
             });
         }
 
-        // Composes a wire from parts: the wire save_compact_into would write
-        // after `*a.target = *a.source` for every assignment (sources read as
-        // they were), without changing this buffer or any source. Targets are
-        // distinct, non-overlapping member subobjects of the root (not inside
-        // a container); their padding is written as zero. Throws XException
-        // on a bad or missing target or source, or past the wire limit; out
-        // is then empty. With XBUFFER_SAVE_SELF_CHECK it also refuses an
-        // output that meets an input, untouched.
+        // The wire save_compact_into would write after `*a.target = *a.source` for every
+        // assignment (sources read as they were), without changing this buffer or any source.
+        // Targets are distinct, non-overlapping member subobjects of the root (not inside a
+        // container). Throws XException on a bad target or source, or past the wire limit; out
+        // is then empty.
         template <typename T, typename A0, typename... A>
         void save_compact_into(std::string& out, XCompactOptions options, const XAssign<A0>& first,
                                const XAssign<A>&... rest) {
@@ -1008,7 +902,6 @@ namespace xbuffer {
             XBUFFER_VREQUIRE(save_composed_into_checked_v<T>(out, options, first, rest...));
         }
 
-        /// Non-throwing composed save_compact_into (safe in -fno-exceptions builds).
         template <typename T, typename A0, typename... A>
         XStatus try_save_compact_into(std::string& out, XCompactOptions options, const XAssign<A0>& first,
                                       const XAssign<A>&... rest) {
@@ -1020,11 +913,9 @@ namespace xbuffer {
             });
         }
 
-        /// Writes the compact wire save_compact_into would write (after the
-        /// assignments, if any) into caller storage and returns its size. A
-        /// larger wire leaves `out` untouched and returns the size it
-        /// needs; an empty span asks for the size. An output that meets
-        /// this buffer or an input is refused (invalid_state), untouched.
+        /// Writes the wire into caller storage and returns its size. A larger wire leaves `out`
+        /// untouched and returns the size it needs; an empty span asks for the size. An output
+        /// that meets this buffer or an input is refused (invalid_state), untouched.
         /// Experimental (USER_GUIDE section 9).
         template <typename T, typename... M>
         [[nodiscard]] std::size_t save_compact_into(std::span<char> out, XCompactOptions options = {},
@@ -1034,7 +925,6 @@ namespace xbuffer {
             return size;
         }
 
-        /// Non-throwing span save_compact_into (safe in -fno-exceptions builds).
         template <typename T, typename... M>
         [[nodiscard]] XResult<std::size_t> try_save_compact_into(std::span<char> out, XCompactOptions options = {},
                                                                  const XAssign<M>&... assigns) {
@@ -1051,7 +941,6 @@ namespace xbuffer {
             return out;
         }
 
-        /// Non-throwing save_compact (safe in -fno-exceptions builds).
         template <typename T>
         XResult<std::string> try_save_compact(XCompactOptions options = {}) {
             std::string out;
@@ -1059,8 +948,8 @@ namespace xbuffer {
             return out;
         }
 
-        // If a host allocation failure (or an unverified load) left the free
-        // state incomplete, recompute it exactly from the live graph.
+        // A host allocation failure can leave the free state incomplete: recompute it from the
+        // live graph.
         template <typename T>
         void ensure_hole_table(const T& root) {
             XBUFFER_VREQUIRE(ensure_hole_table_v(root));
@@ -1074,12 +963,9 @@ namespace xbuffer {
             return this->replace_free_blocks_v(holes, listed);
         }
 
-        // The wire header of this image as T's: the image's own header with
-        // T's fingerprint.
         template <typename T>
         XWireHeader image_wire_header() const {
-            // The used extent: used_end, at least the header, at most the
-            // logical length.
+            // The used extent: used_end, at least the header, at most the logical length.
             const auto* sm = this->arena();
             const auto used = std::min<std::uint64_t>(
                 std::max<std::uint64_t>(sm->used_end, sizeof(arena_header)), this->raw_size());
@@ -1136,9 +1022,7 @@ namespace xbuffer {
             return xbuf;
         }
 
-        /// load_verified without exceptions: the buffer, or the code and
-        /// message load_verified would have thrown, with the same
-        /// admission and verification. Also in builds without exceptions.
+        /// The code and message load_verified would have thrown, also in builds without exceptions.
         template <typename T>
         static XResult<XUntypedBuffer> try_load_verified(XByteView data,
                                                   std::optional<MaximumCapacity> cap = std::nullopt) {
@@ -1147,24 +1031,16 @@ namespace xbuffer {
             });
         }
 
-        /// Verified load INTO this buffer, reusing its mapping, maximum
-        /// capacity and owner registration. Admission and verification are
-        /// those of load_verified<T>(wire, this buffer's MaximumCapacity).
-        /// Every reference, pointer and span into the previous content is
-        /// invalidated; proxies re-resolve. On failure the exception
-        /// propagates and the buffer is left empty without typed root access
-        /// (root<T>() throws) until a successful reload_verified or
-        /// reset<T>(). Committed pages are kept.
-        /// Validation scratch for payloads above 32 KiB stays with this
-        /// buffer, so a reload loop does not allocate per message.
+        /// Verified load INTO this buffer, reusing its mapping, maximum capacity and owner
+        /// registration. Every reference, pointer and span into the previous content is
+        /// invalidated; proxies re-resolve. On failure the buffer is left empty without typed root
+        /// access until a successful reload_verified or reset<T>().
         template <typename T>
         void reload_verified(XByteView data) {
             XBUFFER_VREQUIRE(reload_into<T>(data));
         }
 
-        /// reload_verified without exceptions: ok, or the code and message it
-        /// would have thrown; the buffer is left as reload_verified leaves
-        /// it.
+        /// The buffer is left as reload_verified leaves it.
         template <typename T>
         XStatus try_reload_verified(XByteView data) {
             return detail::try_v([&] { return reload_into<T>(data); });
@@ -1189,8 +1065,8 @@ namespace xbuffer {
                 XBUFFER_THROW(XException(XErrc::no_root, "save_verified<T>(): no root object of requested type"));
             }
             if constexpr (detail::compact_direct_supported<T>()) {
-                // Free blocks that cannot be listed (no room for the directory
-                // at the maximum): the compact wire has none.
+                // Free blocks that cannot be listed (no room for the directory at the maximum): the
+                // compact wire has none.
                 XBUFFER_VREQUIRE(ensure_hole_table_v(*root_ptr, &listed));
                 if (!listed) [[unlikely]] return save_compact<T>(XCompactOptions{.slack_div = 0});
             } else {
@@ -1199,8 +1075,6 @@ namespace xbuffer {
             const char* base = static_cast<const char*>(this->get_address());
             const auto header = image_wire_header<T>();
             if (options.emission == XWireEmission::automatic) {
-                // The free bytes alone, or the whole choice (watched heads,
-                // the root's own spare from wire_spare_scan_min used bytes).
                 if constexpr (detail::compact_direct_supported<T>())
                     if (detail::wire_prefers_compact(header.used_bytes, header.free_bytes) ||
                         ((spare_watched() || header.used_bytes >= detail::wire_spare_scan_min) &&
@@ -1225,8 +1099,7 @@ namespace xbuffer {
             return out;
         }
 
-        // save_compact_into past its reused-output path: the full checks,
-        // then the general writer (measure, reserve, write).
+        // save_compact_into past its reused-output path: the full checks, then the general writer.
         template <typename T>
         XBUFFER_DETAIL_NOINLINE void save_compact_into_checked(std::string& out, XCompactOptions options) {
             XBUFFER_VREQUIRE(save_compact_into_checked_v<T>(out, options));
@@ -1241,7 +1114,6 @@ namespace xbuffer {
             return detail::VerifiedPathsAccess::save_compact_into_v<T>(*this, out, options);
         }
 
-        // The typed-root checks of save_compact<T>(), past the fast test.
         template <typename T>
         XBUFFER_DETAIL_INLINE detail::vstatus compact_root_v() {
             if (this->template root_is<T>()) [[likely]] return detail::vok();
@@ -1252,7 +1124,7 @@ namespace xbuffer {
             return detail::vok();
         }
 
-        // The recorded failure, without touching any output.
+        // Without touching any output.
         XBUFFER_DETAIL_NOINLINE detail::vstatus recorded_emit_failure_v() {
             std::string discard;
             return refuse_failed_emit_v(discard);
@@ -1278,8 +1150,7 @@ namespace xbuffer {
             return detail::VerifiedPathsAccess::save_composed_into_v<T>(*this, out, options, first, rest...);
         }
 
-        // The small image's in-place path is inline at the caller (a receive loop);
-        // any other wire takes reload_into_general. `fresh`: the
+        // The small image's in-place path is inline at the caller (a receive loop). `fresh`: the
         // XReceiver's capacity, used only when this buffer has no storage.
         template <typename T, typename... Fresh>
         XBUFFER_DETAIL_INLINE detail::vstatus reload_into(std::span<const std::byte> data,
@@ -1288,7 +1159,7 @@ namespace xbuffer {
             const std::size_t size = data.size_bytes();
             if (admit_image<T>(data) && size <= small_reload_max && detail::small_reload_fast_path &&
                 this->can_reload_image_in_place(size)) [[likely]] {
-                // An image <= small_reload_max: the inline bitmaps suffice.
+                // At most small_reload_max: the inline bitmaps suffice.
                 if (!this->reload_image_in_place(reinterpret_cast<const char*>(data.data()), size)) [[unlikely]]
                     return reload_storage_failed();
                 XBUFFER_ROLLBACK_BEGIN
@@ -1300,18 +1171,15 @@ namespace xbuffer {
             }
             return reload_into_general<T>(data, fresh...);
         }
-        // An XReceiver's reload: a buffer that has storage keeps its own
-        // limit; one without storage takes reload_into_empty.
+        // A buffer that has storage keeps its own limit.
         template <typename T>
         XBUFFER_DETAIL_NOINLINE detail::vstatus reload_into_general(std::span<const std::byte> data,
                                                                     const MaximumCapacity& fresh) {
             if (this->data() == nullptr) [[unlikely]] return reload_into_empty<T>(data, fresh);
             return reload_into_general<T>(data);
         }
-        // An XReceiver's reload into a buffer without storage: storage with
-        // the receiver's MaximumCapacity, as its load gives, then the
-        // existing path. On failure the buffer is as before (a wire above
-        // the limit: capacity_exceeded).
+        // Storage with the receiver's MaximumCapacity, as its load gives. On failure the buffer is
+        // as before (a wire above the limit: capacity_exceeded).
         template <typename T>
         XBUFFER_DETAIL_COLD detail::vstatus reload_into_empty(std::span<const std::byte> data,
                                                               const MaximumCapacity& fresh) {
@@ -1340,9 +1208,8 @@ namespace xbuffer {
             return detail::vok();
         }
 
-        // load_verified into this default-constructed buffer: dense
-        // slot-sized images take the direct slot path with in-place
-        // verification; the rest load_verified_general.
+        // Into a default-constructed buffer: dense slot-sized images take the direct slot path with
+        // in-place verification.
         template <typename T>
         XBUFFER_DETAIL_INLINE detail::vstatus load_verified_v(std::span<const std::byte> data,
                                                               std::optional<MaximumCapacity> cap,
@@ -1382,9 +1249,8 @@ namespace xbuffer {
             detail::WireLayout layout;
             XBUFFER_VTRY(admit_wire_header_of(data, header, who, layout, root_type_id, schema_hash));
             const auto used = static_cast<std::size_t>(header.used_bytes);
-            // M1: without an explicit limit a wire may claim at most the
-            // default maximum; a sparse wire of a few hundred bytes could
-            // otherwise make the receiver reserve up to MAX_PAYLOAD.
+            // M1: without an explicit limit a wire may claim at most the default maximum; a sparse
+            // wire of a few hundred bytes could otherwise make the receiver reserve up to MAX_PAYLOAD.
             const auto capacity = cap ? *cap : MaximumCapacity{DEFAULT_MAXIMUM_CAPACITY};
             XBUFFER_VTRY(detail::require_wire_within_capacity(used, capacity.value, cap.has_value(), who));
             used_out = used;
@@ -1404,26 +1270,19 @@ namespace xbuffer {
         friend class detail::RuntimeBuffer;
 
     public:
-        // ---- Delta sync (xbuffer_delta.hpp, docs/DELTA_SYNC.md) ----------
-        // Writes into `out` a delta that turns the state `baseline` records
-        // (what one receiver holds) into this buffer's current state, and
-        // advances `baseline`. Only differing payload bytes are sent; an
-        // empty baseline gives a key delta, which applies to any buffer. When
-        // nothing changed `out` is empty and the version does not advance.
-        // The buffer is unchanged (beyond recomputing an incomplete free
-        // table, as save_verified does).
+        // Delta sync (xbuffer_delta.hpp, docs/DELTA_SYNC.md). Writes a delta that turns the state
+        // `baseline` records (what one receiver holds) into this buffer's current state, and
+        // advances `baseline`. An empty baseline gives a key delta, which applies to any buffer.
+        // When nothing changed `out` is empty and the version does not advance.
         template <typename T>
         XDeltaStats save_delta_into(std::string& out, XDeltaBaseline& baseline, XDeltaOptions options = {});
-        /// The same into caller memory: returns the delta's size (0: nothing
-        /// changed). A delta larger than `out` is not written: its size is
-        /// returned, `baseline` keeps it and the next save_delta_into writes
-        /// it first. A recorded buffer failure leaves the queued delta for
-        /// retry after clear_error().
+        /// Into caller memory: returns the delta's size (0: nothing changed). A delta larger than
+        /// `out` is not written: its size is returned, `baseline` keeps it and the next
+        /// save_delta_into writes it first.
         template <typename T>
         std::size_t save_delta_into(std::span<char> out, XDeltaBaseline& baseline, XDeltaOptions options = {});
         template <typename T>
         std::string save_delta(XDeltaBaseline& baseline, XDeltaOptions options = {});
-        /// Non-throwing delta emission (safe in -fno-exceptions builds).
         template <typename T>
         XResult<XDeltaStats> try_save_delta_into(std::string& out, XDeltaBaseline& baseline, XDeltaOptions options = {});
         template <typename T>
@@ -1431,76 +1290,53 @@ namespace xbuffer {
         template <typename T>
         XResult<std::string> try_save_delta(XDeltaBaseline& baseline, XDeltaOptions options = {});
     private:
-        // save_delta_into(std::string&) past its short path.
         template <typename T>
         XDeltaStats save_delta_into_general(std::string& out, XDeltaBaseline& baseline, XDeltaOptions options);
         template <typename T>
         detail::vstatus save_delta_into_general_v(std::string& out, XDeltaBaseline& baseline, XDeltaOptions options,
                                                   XDeltaStats& out_stats);
     public:
-        /// For touched_only deltas: records that `value` (an object in this
-        /// payload) and everything it reaches may have changed. Call it after
-        /// the change: a container that moved is marked where it is now (the
-        /// old block becomes a hole, which the delta finds itself).
+        /// For touched_only deltas: `value` (an object in this payload) and everything it reaches
+        /// may have changed. Call it after the change: a container that moved is marked where it is
+        /// now.
         template <typename T>
         void touch(const T& value) noexcept;
-        /// The same for the payload bytes [p, p + bytes) alone.
+        /// The payload bytes [p, p + bytes) alone.
         void touch(const void* p, std::size_t bytes) noexcept;
-        /// Assigns `value` to `field` only when they differ, then touches it
-        /// (a scalar: only its changed bytes); returns whether it assigned.
-        /// Touches then name exactly what an XDeltaRecord::touches delta
-        /// sends.
+        /// Assigns `value` to `field` only when they differ, then touches it; returns whether it
+        /// assigned.
         template <typename T, typename V>
         bool touch_set(T& field, const V& value);
-        /// Experimental: ends delta tracking. The touch log and its memory
-        /// go, so touch(), touch_set(), a record's touches and the allocator
-        /// record nothing again (one null check each). For a buffer that will
-        /// not send deltas again, such as a replica handed to a new primary.
-        /// A later delta is one after a lost touch (a paired baseline
-        /// compares everything, a touches one sends a key delta) and the next
-        /// pairing starts a new log. Content and baselines stay valid. Cold;
-        /// repeatable.
+        /// Experimental: ends delta tracking and frees the touch log, for a buffer that will not send
+        /// deltas again. A later delta compares everything (a touches one sends a key delta) and
+        /// the next pairing starts a new log. Content and baselines stay valid.
         void stop_delta_tracking() noexcept;
 
-        /// Applies a delta of save_delta_into to this buffer, which holds the
-        /// state `cursor` records (any buffer for a key delta). The result is
-        /// verified as load_verified<T> verifies a wire; on success the
-        /// buffer holds the sender's payload byte for byte and `cursor`
-        /// advances. A rejected non-key delta leaves both as they were; a key
-        /// delta rejected after its header leaves the buffer empty and
-        /// `cursor` cleared. Either way ask the sender for a key delta
-        /// (XDeltaBaseline::reset). Element pointers are invalidated (the
-        /// root keeps its address while the root offset and storage stay;
-        /// proxies re-resolve).
+        /// Applies a delta to this buffer, which holds the state `cursor` records (any buffer for a
+        /// key delta). The result is verified as load_verified<T> verifies a wire. A rejected
+        /// non-key delta leaves both as they were; a key delta rejected after its header leaves the
+        /// buffer empty and `cursor` cleared. Either way ask the sender for a key delta
+        /// (XDeltaBaseline::reset). Element pointers are invalidated; proxies re-resolve.
         template <typename T>
         void apply_delta_verified(XByteView delta, XDeltaCursor& cursor);
-        /// apply_delta_verified without exceptions: ok, or the code and
-        /// message it would have thrown (same buffer and cursor state).
         template <typename T>
         XStatus try_apply_delta_verified(XByteView delta, XDeltaCursor& cursor);
 
     private:
-
     public:
-
-        /// Empties this buffer and constructs a fresh root of T, reusing
-        /// the mapping and owner registration, like `*this =
-        /// create<T>(get_size(), this buffer's MaximumCapacity)`. A size
-        /// below T's root (a failed reload leaves the 40-byte header) grows
-        /// to hold it, whatever the growth policy. Invalidates references
-        /// like reload_verified.
+        /// Empties this buffer and constructs a fresh root of T, reusing the mapping and owner
+        /// registration. A size below T's root grows to hold it, whatever the growth policy.
+        /// Invalidates references like reload_verified.
         template <typename T>
         XBUFFER_DETAIL_INLINE T& reset() {
-            // The same root type again (each message of a stream): the root
-            // key and the fingerprint already are what make<T>() would write.
+            // The same root type again: the root key and the fingerprint already are what make<T>()
+            // would write.
             if (this->template root_is<T>()) [[likely]] return reset_same_root<T, true>();
             return reset_general<T>();
         }
 
     private:
-        // reset<T>() of a buffer whose root key is T's: an empty root in
-        // place of the old one (XBufferCore::reset_keeping_root). Without
-        // MayHaveBlock the caller knows the lineage has no block.
+        // Without MayHaveBlock the caller knows the lineage has no block.
         template<typename T, bool MayHaveBlock>
         XBUFFER_DETAIL_INLINE T& reset_same_root() {
             using U = std::remove_cv_t<T>;
@@ -1527,23 +1363,17 @@ namespace xbuffer {
                 XBUFFER_THROW(XException(XErrc::borrowed, XBufferCore::scope_refused_message));
             reset_arena(this->home_size());
             if (!this->arena()) XBUFFER_THROW(XException(XErrc::invalid_state, "reset<T>(): buffer has no arena"));
-            // After a failed reload only the header is left: room for the
-            // root first, as a proxy's write makes it (an Explicit buffer
-            // grows too). No room: make_inline reports it.
+            // After a failed reload only the header is left: room for the root first (an Explicit
+            // buffer grows too). No room: make_inline reports it.
             if constexpr (sizeof(S) <= MAX_PAYLOAD)
                 (void)this->make_room(arena_header::block_size(static_cast<std::uint32_t>(sizeof(S))));
             return *this->template make_inline<T>();
         }
 
     public:
-
-        /// An independent copy in the same process: one copy of the used
-        /// payload into a new owner with this buffer's size, maximum capacity,
-        /// growth policy and pool. Free table, typed root access and schema
-        /// binding come along, so the copy behaves the same (same allocations,
-        /// same save_verified bytes); no wire, no verification. Throws
-        /// XException without an arena and XBadAlloc when the owner cannot be
-        /// created; this buffer is not modified.
+        /// An independent copy in the same process: one copy of the used payload into a new owner
+        /// with this buffer's size, maximum capacity, growth policy and pool. No verification.
+        /// Throws XException without an arena and XBadAlloc when the owner cannot be created.
         XUntypedBuffer clone() const {
             this->refuse_pinned_emit("clone()");
             const XBufferCore::WholeImage whole(*this);
@@ -1556,13 +1386,10 @@ namespace xbuffer {
             return out;
         }
 
-        /// The same copy into an existing buffer, reusing its mapping, address,
-        /// registration, maximum capacity and growth policy; dst's size becomes
-        /// this buffer's, at most its maximum. References into dst are
-        /// invalidated and dst.epoch() advances. Throws XException when dst is
-        /// this buffer (nothing changes) and XBadAlloc when the used bytes exceed
-        /// dst's maximum; on any other failure dst is an empty arena without a
-        /// root.
+        /// The same copy into an existing buffer, reusing its mapping, address, registration,
+        /// maximum capacity and growth policy. References into dst are invalidated and dst.epoch()
+        /// advances. Throws XException when dst is this buffer (nothing changes) and XBadAlloc when
+        /// the used bytes exceed dst's maximum; on any other failure dst has no root.
         void clone_into(XUntypedBuffer& dst) const {
             this->refuse_pinned_emit("clone_into()");
             const XBufferCore::WholeImage whole(*this);
@@ -1570,7 +1397,6 @@ namespace xbuffer {
             dst.clone_state_from(*this);
         }
 
-        /// Non-throwing counterparts of clone() and clone_into() (safe without exceptions).
         XResult<XUntypedBuffer> try_clone() const {
             XUntypedBuffer out;
             return detail::try_v_into(out, [&]() -> detail::vstatus {
@@ -1595,30 +1421,16 @@ namespace xbuffer {
             });
         }
 
-        /// Relayout of a sender that edits in place across ticks: the content
-        /// is rewritten in place, same values, as the image save_compact
-        /// writes (preorder, no holes, short strings inline, XCompactOptions{}
-        /// slack). It sheds freed blocks and spare capacity, which every
-        /// per-used-byte path pays for: delta compares, key deltas, touches,
-        /// clone and replica memory. Call it between ticks, after the sends;
-        /// relayout_advised() says when. Never for a replica that applies
-        /// deltas (its layout must stay its sender's). The library does the
-        /// same by itself, later, when the storage would get longer and half of
-        /// the used bytes are free (USER_GUIDE 3.4).
+        /// Rewrites the content in place as the image save_compact writes, shedding freed blocks
+        /// and spare capacity: for a sender that edits in place across ticks. Call it between
+        /// ticks, after the sends; relayout_advised() says when. Never for a replica that applies
+        /// deltas (its layout must stay its sender's). root() and proxies stay valid; plain
+        /// references, pointers, spans and string_views do not (epoch() advances). Each delta
+        /// stream sends one larger delta next.
         ///
-        /// Afterwards used_end is the image's size with no free block. root()
-        /// and proxies stay valid; plain references, pointers, spans and
-        /// string_views are invalid (epoch() advances). Each delta stream
-        /// sends one larger delta next (a copy baseline compares everything, a
-        /// touches one sends a key delta). Length and committed pages stay.
-        ///
-        /// ok also when the image would not be smaller (content left as is).
-        /// Refused with nothing changed and no failure recorded: in a pin
-        /// scope (borrowed), with a recorded failure, without a verified root
-        /// of T (no_root), on a storage failure (out_of_storage), when the
-        /// scratch cannot be allocated (host_allocation_failed; without
-        /// exceptions std::string terminates). The thread's scratch is kept up
-        /// to 256 KiB.
+        /// ok also when the image would not be smaller. Refused, with nothing changed: in a pin
+        /// scope (borrowed), with a recorded failure, without a verified root of T (no_root), on a
+        /// storage failure (out_of_storage), when the scratch cannot be allocated.
         template <typename T>
         [[nodiscard]] XStatus relayout() {
             using U = std::remove_cv_t<T>;
@@ -1628,8 +1440,7 @@ namespace xbuffer {
         }
 
     private:
-        // relayout<T>(), compiled once: `keyed` is root_is<T>(), `image` T's
-        // compact_image_ops.
+        // Compiled once: `keyed` is root_is<T>(), `image` T's compact_image_ops.
         XBUFFER_DETAIL_NOINLINE XStatus relayout_image(bool keyed, const detail::CompactImageOps& image) {
             if (this->tx_log()) [[unlikely]] {
                 this->record_error(XErrc::invalid_state);
@@ -1650,14 +1461,9 @@ namespace xbuffer {
         }
 
     public:
-
-        /// True when relayout<T>() pays: used_end is at least twice the used
-        /// size of the last relayout of this content, or of the image a
-        /// relayout would write. That size is measured (one walk) on the
-        /// first call after the content changed hands (make, reset, load,
-        /// reload, clone_into, a move or swap, a payload move); after that a
-        /// compare and a few loads. After a known large shrink call
-        /// relayout() directly. False without a verified root of T.
+        /// True when used_end is at least twice the used size of the last relayout of this content,
+        /// or of the image a relayout would write (measured by one walk on the first call after the
+        /// content changed hands). After a known large shrink call relayout() directly.
         template <typename T>
         XBUFFER_DETAIL_INLINE bool relayout_advised() noexcept {
             using U = std::remove_cv_t<T>;
@@ -1671,17 +1477,13 @@ namespace xbuffer {
         }
 
     private:
-        // The relayout that makes a write's room: the content dense, the
-        // block and bytes `request` asks for, and part of what is left shared
-        // among the containers (xbuffer_verified_paths.hpp). Compiled once:
-        // `keyed` is root_is<T>(), `ops` T's growth_ops.
+        // The relayout that makes a write's room (xbuffer_verified_paths.hpp).
         template <typename T>
         friend XErrc detail::relayout_root(XBufferCore& core, const detail::GrowthRequest& request) noexcept;
         XErrc relayout_growing(const detail::GrowthRequest& request, bool keyed, const detail::GrowthOps& ops) noexcept;
 
-        // Past admission: the image with slack into `scratch`, the plain
-        // one when that is not smaller than used_end, nothing when neither
-        // is; then the image replaces the content in place.
+        // Past admission: the image with slack into `scratch`, the plain one when that is not
+        // smaller than used_end, nothing when neither is.
         XStatus relayout_through(std::string& scratch, const detail::CompactImageOps& image) {
             const std::uint32_t used = this->arena_unchecked()->used_end;
             XBUFFER_TRY {
@@ -1702,13 +1504,12 @@ namespace xbuffer {
                 return XError{XErrc::out_of_storage, "relayout<T>(): the storage failed; the content is unchanged"};
             return {};
         }
-        // save_compact's image into `out`, which keeps its storage for the
-        // next relayout. False: past the format limit, or (slack_div != 0)
-        // the image with slack would not shrink used_end.
+        // False: past the format limit, or (slack_div != 0) the image with slack would not shrink
+        // used_end.
         bool write_relayout_image(std::string& out, std::uint32_t slack_div, const detail::CompactImageOps& image) {
             if (detail::VerifiedPathsAccess::try_compact(*this, out, slack_div, image)) [[likely]] return true;
-            // The writer wants room for used_end bytes without slack (the plain
-            // image is never larger) and for the measured image with it.
+            // The writer wants room for used_end bytes without slack (the plain image is never
+            // larger) and for the measured image with it.
             const std::size_t used = this->arena_unchecked()->used_end;
             std::size_t bound = used;
             if (slack_div != 0) {
@@ -1718,8 +1519,6 @@ namespace xbuffer {
             out.reserve(bound + bound / 8);
             return detail::VerifiedPathsAccess::try_compact(*this, out, slack_div, image);
         }
-        // relayout_advised() on the first call for this content: the size of
-        // the image a relayout would write becomes the mark.
         template <typename T>
         XBUFFER_DETAIL_NOINLINE bool relayout_advised_measure() noexcept {
             if (!this->template root_is<T>()) return false;
@@ -1731,26 +1530,22 @@ namespace xbuffer {
             return this->relayout_mark_reached();
         }
 
-        // Small dense reload (reload_verified): an image of at most
-        // small_reload_max bytes, which the inline bitmaps validate.
+        // An image of at most this size is validated with the inline bitmaps.
         static constexpr std::size_t small_reload_max = detail::WireGranuleIndex::inline_extent;
 
         // The smallest image of T: the header and the root object.
         template <typename T>
         static constexpr std::size_t root_end = XWIRE_PAYLOAD_BEGIN + sizeof(detail::root_storage_t<T>);
-        // Whether `used` bytes are fewer, for a root type known only at run
-        // time: its callers compare with root_end<T> too, a constant that the
-        // compilers place as they did.
+        // For a root type known only at run time: its callers compare with root_end<T> too, a
+        // constant that the compilers place as they did.
         template <typename T>
         XBUFFER_DETAIL_INLINE bool below_runtime_root([[maybe_unused]] std::size_t used) const noexcept {
             if constexpr (detail::runtime_root_v<T>) return used < XWIRE_PAYLOAD_BEGIN + detail::root_bytes_of<T>(*this);
             else return false;
         }
 
-        // A dense image of T: the wire is T's image alone, copied as it is
-        // (header fixed words T's, used_bytes and a one-word extent count
-        // equal to the wire's size, holds the root, ends on a word). Any
-        // other wire takes admit_wire_header, which reports the first error.
+        // The wire is T's image alone, copied as it is (no holes, holds the root, ends on a word).
+        // Any other wire takes admit_wire_header, which reports the first error.
         template <typename T>
         XBUFFER_DETAIL_INLINE bool admit_image(std::span<const std::byte> data) const noexcept {
             static_assert(offsetof(XWireHeader, used_bytes) == 24 && offsetof(XWireHeader, extent_count) == 28);
@@ -1762,15 +1557,12 @@ namespace xbuffer {
             XBUFFER_DETAIL_OPAQUE(at);
             std::uint64_t words[4];
             std::memcpy(words, at, sizeof(words));
-            // Compared word by word with T's constants (immediates): the
-            // magic and header size, then the fingerprint.
-            // (Big-endian: used_bytes is the high half of the host-order word.)
+            // Big-endian: used_bytes is the high half of the host-order word.
             return words[0] == image_magic && words[1] == detail::root_schema_hash<T>(*this) &&
                    words[2] == detail::root_type_id_of<T>(*this) &&
                    words[3] == (detail::host_big_endian ? detail::word_of(static_cast<std::uint32_t>(size), 0) : size);
         }
 
-        // Wire admission shared by load_verified and reload_verified.
         template <typename T>
         detail::vstatus admit_wire_header(std::span<const std::byte> data, XWireHeader& header,
                                           const char* who, detail::WireLayout& layout) const {
@@ -1793,8 +1585,7 @@ namespace xbuffer {
                                              who, layout);
         }
 
-        // The root of a loaded image of `used` bytes (T's, or its reflected
-        // wrapper's, at offset 40), or null when the image cannot hold it.
+        // T's root, or its reflected wrapper's, at offset 40; null when the image cannot hold it.
         template <typename T>
         T* loaded_root(std::size_t used) noexcept {
             if (this->arena()->used_end != used || used < root_end<T>) return nullptr;
@@ -1802,16 +1593,13 @@ namespace xbuffer {
             return detail::find_root<T>(*this);
         }
 
-        // Typed access to the root of T that a load admitted (at root_at).
         template <typename T>
         XBUFFER_DETAIL_INLINE void publish_loaded_root(T*) noexcept {
             flags_.typed_root_access_allowed = true;
             this->template bind_root<T>();
         }
 
-        // Post-copy verification of load_verified and reload_verified: the
-        // graph walk, with the image's free blocks (directory and stacks,
-        // checked as registered) tiling the image with the live blocks.
+        // The graph walk, with the image's free blocks tiling the image with the live blocks.
         template <typename T>
         detail::vstatus finish_verified_load(std::size_t used, const char* who,
                                              detail::WireValidationScratch* retained = nullptr) {
@@ -1824,11 +1612,8 @@ namespace xbuffer {
             return detail::vok();
         }
 
-        // ---- Trust tier admit (xbuffer_receiver.hpp, XCheck::admit) ------
-        // The parse, admission and copy of reload_verified / load_verified
-        // without the graph walk: only that the image holds the root is
-        // checked. The rest, free blocks included, is the sender's promise:
-        // trusted links only.
+        // XCheck::admit: the parse, admission and copy without the graph walk; only that the image
+        // holds the root is checked. The rest is the sender's promise: trusted links only.
         template <typename T>
         XBUFFER_DETAIL_INLINE detail::vstatus finish_admitted_load(std::size_t used, const char* who) {
             auto* root_ptr = loaded_root<T>(used);
@@ -1839,9 +1624,8 @@ namespace xbuffer {
             return detail::vok();
         }
 
-        // A dense image of T in place (each message of a stream): the header
-        // compare, one copy and the stores that publish T's root at offset
-        // 40, inline in the caller. Everything else takes the general path.
+        // A dense image of T in place (each message of a stream), inline in the caller. Everything
+        // else takes the general path.
         template <typename T>
         XBUFFER_DETAIL_INLINE detail::vstatus reload_admit_v(std::span<const std::byte> data, const MaximumCapacity& fresh) {
             const std::size_t size = data.size_bytes();
@@ -1854,16 +1638,13 @@ namespace xbuffer {
             return reload_admit_general<T>(data, fresh);
         }
 
-        // An injected storage failure of reload_image_in_place: the buffer
-        // is left empty, as after any failed reload.
+        // The buffer is left empty, as after any failed reload.
         XBUFFER_DETAIL_COLD detail::vstatus reload_storage_failed() {
             reset_arena(0);
             XBUFFER_VFAIL(XBadAlloc, XErrc::out_of_storage, detail::arena_failure_message);
         }
 
-        // A buffer with storage keeps its own limit; one without takes the
-        // existing path with the receiver's MaximumCapacity
-        // (reload_into_empty).
+        // A buffer with storage keeps its own limit; one without takes the receiver's.
         template <typename T>
         XBUFFER_DETAIL_NOINLINE detail::vstatus reload_admit_general(std::span<const std::byte> data,
                                                                      const MaximumCapacity& fresh) {
@@ -1898,15 +1679,10 @@ namespace xbuffer {
             return detail::vok();
         }
 
-        // ---- Receive in place (XReceiver::prepare / commit) --------------
-        // prepare: `bytes` bytes of this storage for the caller to write; the
-        // content is dropped and the length is 0 until commit
-        // (XBufferCore::open_overwrite). A failure leaves the buffer as a
-        // failed reload does; inside a pin scope it is unchanged (borrowed).
-        // The storage already holding them is the steady state: one straight
-        // run of code that touches this object only, everything else is cold.
-        // `Raise`: on a trusted link (XReceiver::raises) a maximum below
-        // `bytes` is raised, and put back when that fails.
+        // XReceiver::prepare: `bytes` bytes of this storage for the caller to write. The content is
+        // dropped and the length is 0 until commit. A failure leaves the buffer as a failed reload
+        // does; inside a pin scope it is unchanged (borrowed). `Raise`: on a trusted link a maximum
+        // below `bytes` is raised, and put back when that fails.
         template <bool Raise>
         XBUFFER_DETAIL_INLINE detail::vstatus prepare_v(std::size_t bytes, const MaximumCapacity& fresh,
                                                         std::span<std::byte>& out) {
@@ -1921,8 +1697,7 @@ namespace xbuffer {
                 XBUFFER_VFAIL(XException, XErrc::borrowed,
                               "XReceiver::prepare(): an edit(), read() or build() of the destination is running");
             if (this->data() == nullptr) {
-                // As reload_into_empty: storage with the receiver's
-                // MaximumCapacity, none again on failure.
+                // As reload_into_empty.
                 MaximumCapacity cap = fresh;
                 if (raise) (void)raise_cap(bytes, cap);
                 const XGrowPolicy own = this->growth_policy();
@@ -1944,11 +1719,8 @@ namespace xbuffer {
             return detail::vok();
         }
 
-        // commit: the first `bytes` of what prepare gave, checked where they
-        // are, become the content: reload's checks, codes and result. A dense
-        // image is admitted (and, up to small_reload_max bytes, verified)
-        // inline; a larger one is verified in commit_checked. `Raise`: as
-        // reload on a trusted link (XReceiver::raises).
+        // XReceiver::commit: the first `bytes` of what prepare gave, checked where they are, become
+        // the content, with reload's checks, codes and result.
         template <typename T, bool Admit, bool Raise>
         XBUFFER_DETAIL_INLINE detail::vstatus commit_v(std::size_t bytes, const MaximumCapacity& fresh) {
             if (!this->overwrite_open(bytes) || !admit_image<T>(received(bytes))) [[unlikely]]
@@ -1966,7 +1738,6 @@ namespace xbuffer {
             publish_loaded_root<T>(root_ptr);
             return detail::vok();
         }
-        // An admitted image of any size: the full check, with the retained scratch.
         template <typename T>
         XBUFFER_DETAIL_NOINLINE detail::vstatus commit_checked(std::size_t bytes) {
             XBUFFER_ROLLBACK_BEGIN
@@ -1976,12 +1747,9 @@ namespace xbuffer {
             XBUFFER_ROLLBACK_END(reset_arena(0))
             return detail::vok();
         }
-        // Without an open receive of that many bytes: invalid_state, the
-        // buffer unchanged. Otherwise a wire that is no dense image of T (one
-        // with an extent table, a malformed one) is copied out and reloaded:
-        // its bytes cannot be spread, or the first error reported, where they
-        // lie. Spread, it may pass the maximum that held the wire: raised
-        // for the reload, and put back when that fails.
+        // Without an open receive of that many bytes: invalid_state, the buffer unchanged. Otherwise
+        // a wire that is no dense image of T is copied out and reloaded: it cannot be spread, or its
+        // first error reported, where it lies. Spread, it may pass the maximum that held the wire.
         template <typename T, bool Admit, bool Raise>
         XBUFFER_DETAIL_COLD detail::vstatus commit_general(std::size_t bytes, const MaximumCapacity& fresh) {
             if (!this->overwrite_open(bytes))
@@ -2011,9 +1779,7 @@ namespace xbuffer {
             return {reinterpret_cast<const std::byte*>(this->data()), bytes};
         }
 
-        // load_verified_v with the admit check into this default-constructed buffer:
-        // dense slot-sized images take the direct slot path; the rest
-        // load_admit_general.
+        // load_verified_v with the admit check.
         template <typename T>
         XBUFFER_DETAIL_INLINE detail::vstatus load_admit_v(std::span<const std::byte> data, MaximumCapacity cap) {
             const std::size_t size = data.size_bytes();
@@ -2043,8 +1809,8 @@ namespace xbuffer {
             return finish_admitted_load<T>(used, who);
         }
 
-        // XBufferCore::raise_maximum_for, for a buffer yet to be made: false
-        // when `needed` is no matter of the maximum `cap` (nothing changed).
+        // XBufferCore::raise_maximum_for, for a buffer yet to be made: false when `needed` is no
+        // matter of the maximum `cap`.
         static bool raise_cap(std::size_t needed, MaximumCapacity& cap) noexcept {
             if (needed == 0 || needed > MAX_PAYLOAD || needed <= cap.value) return false;
             const std::size_t doubled = cap.value > MAX_PAYLOAD / 2 ? std::size_t(MAX_PAYLOAD) : cap.value * 2;
@@ -2065,9 +1831,7 @@ namespace xbuffer {
             return detail::vok();
         }
 
-        // T's fingerprint in the image header (only a type with a schema name
-        // has one). make<T>() writes it and a buffer whose root key is such a
-        // T holds it, so a save copies the image as it is.
+        // T's fingerprint in the image header (only a type with a schema name has one).
         template <typename T>
         void write_fingerprint() noexcept {
             auto* sm = this->arena();
@@ -2100,13 +1864,11 @@ namespace xbuffer {
             }
             return detail::vok();
         }
-
     };
 
-    // XUntypedBuffer adds two pointers to XBufferCore and nothing else (new flags go
-    // into XBufferCore's padding), so vectors and optionals of it keep their size.
-    // Itanium puts the pointers in the 64-byte aligned core's tail padding; MSVC
-    // takes one more 64-byte unit.
+    // XUntypedBuffer adds two pointers to XBufferCore and nothing else (new flags go into
+    // XBufferCore's padding), so vectors and optionals of it keep their size. Itanium puts them
+    // in the aligned core's tail padding; MSVC takes one more 64-byte unit.
     static_assert(alignof(XBufferCore) == 64 &&
                       (sizeof(void*) != 8 || sizeof(XBufferCore) == 256),
                   "XBufferCore: four 64-byte lines");
@@ -2114,14 +1876,9 @@ namespace xbuffer {
                   "XUntypedBuffer grew: put the new field into XBufferCore's padding");
 
     namespace detail {
-        // A root key's relayout (XBufferCore::relayout_for_growth). Every
-        // XBufferCore that binds a root is an XUntypedBuffer. None for a type
-        // relayout<T>() does not take (no schema name, or one save_compact does
-        // not admit).
-        // The two conditions are nested so that compact_direct_supported<T>
-        // is not instantiated for a type without a schema name: a fresh root
-        // first binds the key of its construction wrapper (ReflectRoot<T>),
-        // which the field-list backend has no field list for.
+        // A root key's relayout. Every XBufferCore that binds a root is an XUntypedBuffer. The
+        // conditions are nested so that compact_direct_supported<T> is not instantiated for a type
+        // without a schema name: ReflectRoot<T> has no field list.
         template <class T>
         XErrc relayout_root(XBufferCore& core, const GrowthRequest& request) noexcept {
             return static_cast<XUntypedBuffer&>(core).relayout_growing(request, core.template root_is<T>(), growth_ops<T>);
@@ -2134,9 +1891,8 @@ namespace xbuffer {
             } else return nullptr;
         }
 
-        // Whether every record reached from T has its description, so that its
-        // heads can be found. `Heads`: the containers on the way to T; one of
-        // them again is a recursive type (a node that holds nodes), which no
+        // Whether every record reached from T has its description, so that its heads can be found.
+        // `Heads`: the containers on the way to T; one of them again is a recursive type, which no
         // trait of a wire type can be asked about: no.
         template <class T, class... Heads>
         consteval bool heads_described() {
@@ -2162,7 +1918,6 @@ namespace xbuffer {
                 return true;
             }
         }
-        // Whether a T holds a container's head (whose elements may hold more).
         template <class T>
         consteval bool holds_heads() {
             using CleanT = std::remove_cv_t<T>;
@@ -2182,10 +1937,8 @@ namespace xbuffer {
                 return false;
             }
         }
-        // Every head reached from `value`, in a split buffer's parts, gets in
-        // `copy` the distance it has there. The parts are only read; when the
-        // copy lies over the last one a head is read before it is written, and
-        // each is read once.
+        // Every head reached from `value`, in a split buffer's parts, gets in `copy` the distance it
+        // has there. When the copy lies over the last part a head is read before it is written.
         template <class T>
         void merge_heads(const T& value, const SplitCopy& copy) noexcept {
             using CleanT = std::remove_cv_t<T>;
@@ -2215,7 +1968,6 @@ namespace xbuffer {
                     });
             }
         }
-        // A root key's merge.
         template <class T>
         void merge_root([[maybe_unused]] const SplitCopy& copy) noexcept {
             if constexpr (holds_heads<T>())
@@ -2228,23 +1980,19 @@ namespace xbuffer {
         }
     } // namespace detail
 
-    // The capacity of a buffer (tier 1 code never names the low-level classes):
-    // xbuffer::maximum_capacity(bytes) and xbuffer::relocating(maximum), each
-    // with .with_growth / .with_pool / .with_storage / .with_reserve.
+    // xbuffer::maximum_capacity(bytes) and xbuffer::relocating(maximum), each with
+    // .with_growth / .with_pool / .with_storage / .with_reserve.
     using MaximumCapacity = XBufferCore::MaximumCapacity;
     inline MaximumCapacity maximum_capacity(std::size_t bytes) noexcept { return XBufferCore::maximum_capacity(bytes); }
     inline MaximumCapacity relocating(std::size_t maximum = XBufferCore::MAX_PAYLOAD) noexcept {
         return XBufferCore::relocating(maximum);
     }
 
-    // XBuffer<T>: the buffer of one root type, the one public buffer class
-    // (docs/USER_GUIDE.md). Every member forwards to XUntypedBuffer (raw()),
-    // which carries no compatibility promise.
+    // The buffer of one root type, the one public buffer class (docs/USER_GUIDE.md). Every
+    // member forwards to XUntypedBuffer (raw()), which carries no compatibility promise.
     template<typename T>
     class XBuffer : private XUntypedBuffer {
-        // XUntypedBuffer's constructors, for create() only. Forced inline,
-        // capacity copied once into the base's parameter, so create()'s machine
-        // code is what the inherited constructors gave.
+        // For create() only. Forced inline: the capacity is copied once.
         struct construct_tag {};
         XBUFFER_DETAIL_INLINE XBuffer(construct_tag, std::size_t size) : XUntypedBuffer(size) {}
         XBUFFER_DETAIL_INLINE XBuffer(construct_tag, std::size_t size, const MaximumCapacity& cap)
@@ -2264,7 +2012,6 @@ namespace xbuffer {
         void swap(XBuffer& other) noexcept { XUntypedBuffer::swap(other); }
         friend void swap(XBuffer& a, XBuffer& b) noexcept { a.swap(b); }
 
-        // ---- Create -------------------------------------------------------
         static XBuffer create(std::size_t reserve_bytes = 4096) {
             static_assert(detail::not_recursive_v<T>, "T cannot be the root of an XBuffer");
             XBuffer xbuf(construct_tag{}, reserve_bytes);
@@ -2279,7 +2026,6 @@ namespace xbuffer {
             return xbuf;
         }
 
-        /// Non-throwing buffer creation (safe in -fno-exceptions builds).
         static XResult<XBuffer> try_create(std::size_t reserve_bytes = 4096) {
             static_assert(detail::not_recursive_v<T>, "T cannot be the root of an XBuffer");
             auto created = XUntypedBuffer::try_create<T>(reserve_bytes);
@@ -2294,8 +2040,7 @@ namespace xbuffer {
             return XResult<XBuffer>(XBuffer(std::move(*created)));
         }
 
-        // ---- Limits -------------------------------------------------------
-        /// This buffer's limit (the payload never grows past it).
+        // This buffer's limit (the payload never grows past it).
         size_type maximum_capacity() const noexcept { return XUntypedBuffer::maximum_capacity(); }
         using XUntypedBuffer::growth_policy;
         using XUntypedBuffer::set_growth_policy;
@@ -2305,27 +2050,19 @@ namespace xbuffer {
         using XUntypedBuffer::get_size;
         using XUntypedBuffer::address_stable;
         using XUntypedBuffer::prefetch_for_update;
-        /// Storage tuning (experimental): the reservation, its enabled part,
-        /// and prefault() (every page made resident and writable before a
-        /// latency-critical period, no byte changed; USER_GUIDE section 9).
+        /// Storage tuning (experimental). prefault(): every page made resident and writable before a
+        /// latency-critical period (USER_GUIDE section 9).
         using XUntypedBuffer::reserved_bytes;
         using XUntypedBuffer::accessible_bytes;
         using XUntypedBuffer::prefault;
 
-        // ---- Access -------------------------------------------------------
-        // A proxy of the root: valid across moves of the payload and of this
-        // buffer, fail-soft (xbuffer_proxy.hpp). With a field list its fields
-        // have named accessors: buf.root().units().emplace_back().hp() = 5.
+        // A proxy of the root: valid across moves of the payload and of this buffer, fail-soft. With a
+        // field list its fields have accessors: buf.root().units().emplace_back().hp() = 5.
         XRef<T> root() noexcept { return XUntypedBuffer::ref<T>(); }
 
-        /// A plain reference to the root with no protection: it dangles when
-        /// the payload moves: on a movable slot or a Relocating buffer, a proxy
-        /// operation that needs room, the end of a scope that grew past the
-        /// storage, edit() with an expected_growth, grow() past the
-        /// reservation, or a reload that does not fit. On every storage but
-        /// XStorage::Pinned the first three may also lay the content out again
-        /// (USER_GUIDE 3.4). Prefer root(), or a pin
-        /// scope (edit / read), inside which it cannot move.
+        /// A plain reference to the root with no protection: it dangles when the payload moves, as on
+        /// a proxy operation that needs room, the end of a scope that grew, grow() or a reload
+        /// (USER_GUIDE 3.4). Prefer root(), or a pin scope, inside which it cannot move.
         T& plain_root() { return this->template root_as<T, true>(); }
         const T& plain_root() const { return const_cast<XBuffer*>(this)->plain_root(); }  // it writes nothing
         /// Pin scopes: f gets a plain reference to the root that cannot dangle.
@@ -2335,32 +2072,25 @@ namespace xbuffer {
         bool edit(F&& f, size_type expected_growth = 0) { return XUntypedBuffer::edit<T>(std::forward<F>(f), expected_growth); }
         template <typename F>
         decltype(auto) read(F&& f) { return this->template read_as<T, true>(std::forward<F>(f)); }
-        /// read(f) and plain_root() through a const buffer write nothing in
-        /// it: several threads may read one buffer this way at the same time
-        /// while none changes it (std::as_const(buf).read(f)). Nothing pins the
-        /// content, so f must not change the buffer either.
+        /// Through a const buffer: several threads may read one buffer at the same time while none
+        /// changes it (std::as_const(buf).read(f)). Nothing pins the content: f must not change it.
         template <typename F>
         auto read(F&& f) const { return this->template read_as<T, true>(std::forward<F>(f)); }
-        /// Proxy transaction: f(XRef<T> root) -> void or bool; its proxy
-        /// writes all stay or are all rolled back (see XUntypedBuffer).
+        /// f(XRef<T> root) -> void or bool; its proxy writes all stay or are all rolled back.
         template <typename F>
         [[nodiscard]] XStatus transact(F&& f) { return XUntypedBuffer::transact<T>(std::forward<F>(f)); }
-        /// Empties the buffer and makes a new root; a proxy of it (proxies
-        /// of the old content become stale).
+        /// Empties the buffer and makes a new root; proxies of the old content become stale.
         XRef<T> reset() {
             (void)XUntypedBuffer::reset<T>();
             return XUntypedBuffer::ref<T>();
         }
-        /// Returns true if a root object exists.
         bool has_root() const { return XUntypedBuffer::has_root<T>(); }
 
-        // ---- Errors -------------------------------------------------------
         using XUntypedBuffer::ok;
         using XUntypedBuffer::error;
         using XUntypedBuffer::error_message;
         using XUntypedBuffer::clear_error;
 
-        // ---- Send ---------------------------------------------------------
         XBUFFER_DETAIL_INLINE std::string save_verified(XSaveOptions options = {}) { return XUntypedBuffer::save_verified<T>(options); }
         void save_verified_into(std::string& out, XSaveOptions options = {}) {
             XUntypedBuffer::save_verified_into<T>(out, options);
@@ -2371,18 +2101,16 @@ namespace xbuffer {
         XStatus try_save_verified_into(std::string& out, XSaveOptions options = {}) {
             return XUntypedBuffer::try_save_verified_into<T>(out, options);
         }
-        /// The wire without the copy: the bytes save_verified(options) would write now, in the buffer's own
-        /// memory (USER_GUIDE 4.6). While the XBorrowedWire exists the buffer must not change: read(), the
-        /// saves, clone() and queries are allowed, edit(), writes, a move or the destruction are not.
-        /// With `scratch` (reused by the caller) always a wire: borrowed when possible, else saved there as
-        /// save_verified_into does, with its errors.
+        /// The bytes save_verified(options) would write now, in the buffer's own memory (USER_GUIDE
+        /// 4.6). While the XBorrowedWire exists the buffer must not change. With `scratch` always a
+        /// wire: borrowed when possible, else saved there as save_verified_into does.
         [[nodiscard]] XBorrowedWire borrow_wire(std::string& scratch, XSaveOptions options = {}) {
             return XUntypedBuffer::borrow_wire<T>(scratch, options);
         }
         [[nodiscard]] XResult<XBorrowedWire> try_borrow_wire(std::string& scratch, XSaveOptions options = {}) {
             return XUntypedBuffer::try_borrow_wire<T>(scratch, options);
         }
-        /// Without one: nullopt when the bytes cannot be borrowed (a normal result: any state may give it).
+        /// nullopt when the bytes cannot be borrowed (a normal result: any state may give it).
         [[nodiscard]] XBUFFER_DETAIL_INLINE std::optional<XBorrowedWire> borrow_wire(XSaveOptions options = {}) noexcept {
             return XUntypedBuffer::borrow_wire<T>(options);
         }
@@ -2416,23 +2144,20 @@ namespace xbuffer {
             return XUntypedBuffer::try_save_compact_into<T>(out, options, first, rest...);
         }
 
-        // ---- Receive into a new buffer (full validation) ------------------
-        /// A new buffer holding `data` (at most `cap`, default the default
-        /// maximum capacity), with the full check; throws XException on a
-        /// rejected wire. Receivers that reuse one buffer use XReceiver.
+        // A new buffer holding `data` (at most `cap`), with the full check; throws XException on a
+        // rejected wire. Receivers that reuse one buffer use XReceiver.
         static XBuffer load(XByteView data, std::optional<MaximumCapacity> cap = std::nullopt) {
             XBuffer xbuf;
             XBUFFER_VREQUIRE(xbuf.load_verified_v<T>(data, cap, "XBuffer<T>::load()"));
             return xbuf;
         }
-        /// load without exceptions: the buffer, or the code and message load would have thrown.
         static XResult<XBuffer> try_load(XByteView data, std::optional<MaximumCapacity> cap = std::nullopt) {
             return detail::try_v_emplace<XBuffer>([&](XBuffer& xbuf) {
                 return xbuf.load_verified_v<T>(data, cap, "XBuffer<T>::try_load()");
             });
         }
 
-        // ---- Deltas (docs/DELTA_SYNC.md) ----------------------------------
+        // Deltas (docs/DELTA_SYNC.md).
         XBUFFER_DETAIL_INLINE XDeltaStats save_delta_into(std::string& out, XDeltaBaseline& baseline,
                                                           XDeltaOptions options = {}) {
             return XUntypedBuffer::save_delta_into<T>(out, baseline, options);
@@ -2459,7 +2184,6 @@ namespace xbuffer {
         using XUntypedBuffer::touch_set;
         using XUntypedBuffer::stop_delta_tracking;
 
-        // ---- Copies and layout --------------------------------------------
         XBuffer clone() const { return XBuffer(XUntypedBuffer::clone()); }
         void clone_into(XBuffer& dst) const { XUntypedBuffer::clone_into(dst); }
         XResult<XBuffer> try_clone() const {
@@ -2472,7 +2196,7 @@ namespace xbuffer {
         [[nodiscard]] XStatus relayout() { return XUntypedBuffer::relayout<T>(); }
         bool relayout_advised() noexcept { return XUntypedBuffer::relayout_advised<T>(); }
 
-        // ---- Low level (USER_GUIDE "Low-level interface": no promise) -----
+        // Low level (USER_GUIDE "Low-level interface": no promise).
         XUntypedBuffer& raw() noexcept { return *this; }
         const XUntypedBuffer& raw() const noexcept { return *this; }
     };

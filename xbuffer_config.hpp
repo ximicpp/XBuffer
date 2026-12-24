@@ -1,21 +1,12 @@
 #pragma once
-// Compiler and platform detection, the attribute macros and the build
-// switches with their defaults: every XBuffer header takes them from here.
-// Includes only xbuffer_version.hpp (the version macros).
+// Compiler and platform detection, attribute macros and the build switches with their defaults.
 #include "xbuffer_version.hpp"
 
-// ---- Platform ---------------------------------------------------------------
-// 64-bit or 32-bit little-endian, with the scalar representation every
-// supported ABI shares: xbuffer_arena.hpp refuses anything else at compile
-// time. Big-endian hosts build only with XBUFFER_PORTABLE=1
-// (contrib/portable/README.md); on a little-endian host the switch changes
-// nothing.
+// Big-endian hosts build only with XBUFFER_PORTABLE=1 (contrib/portable/README.md).
 #ifndef XBUFFER_PORTABLE
 #  define XBUFFER_PORTABLE 0
 #endif
-// A big-endian host keeps its images in host order (contrib/portable converts
-// at the boundary). GCC and Clang name the byte order; MSVC targets are
-// little-endian.
+// A big-endian host keeps its images in host order; contrib/portable converts at the boundary.
 #if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 #  define XBUFFER_DETAIL_BIG_ENDIAN 1
 #else
@@ -23,9 +14,7 @@
 #endif
 
 #if defined(_WIN32)
-// The lean <windows.h>, without min/max: no rpcndr.h (`small`, `hyper`), winsock.h or
-// shellapi.h behind a client's back. Both macros are set only for this include; a
-// client that needs more includes those headers itself (or <windows.h> first).
+// The lean <windows.h>, without min/max. A client that needs more includes it first.
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #    define XBUFFER_DETAIL_UNDEF_LEAN_AND_MEAN
@@ -45,11 +34,8 @@
 #  endif
 #endif
 
-// ---- Exceptions ---------------------------------------------------------------
-// On (the default when available): every failure throws; the try_* receive
-// entries return the code and message. Off (-fno-exceptions, /EHs-c-,
-// -DXBUFFER_NO_EXCEPTIONS=1): the receive path returns its first failure to the
-// try_* entry and any other failure calls the fatal handler.
+// Off (-fno-exceptions, /EHs-c-): the receive path returns its first failure to the try_*
+// entry and any other failure calls the fatal handler.
 #if !defined(XBUFFER_NO_EXCEPTIONS)
 #  if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #    define XBUFFER_NO_EXCEPTIONS 0
@@ -61,9 +47,7 @@
 #  error "XBUFFER_NO_EXCEPTIONS=0 requires a build with exceptions enabled"
 #endif
 
-// ---- Attributes ---------------------------------------------------------------
-// Forced inlining, and its opposite. COLD also tells GCC and Clang that the
-// call is rare (MSVC has only noinline).
+// COLD also tells GCC and Clang that the call is rare.
 #if defined(_MSC_VER) && !defined(__clang__)
 #define XBUFFER_DETAIL_INLINE __forceinline
 #define XBUFFER_DETAIL_NOINLINE __declspec(noinline)
@@ -73,7 +57,7 @@
 #define XBUFFER_DETAIL_INLINE inline __attribute__((always_inline))
 #define XBUFFER_DETAIL_NOINLINE __attribute__((noinline))
 #define XBUFFER_DETAIL_COLD __attribute__((noinline, cold))
-// A lambda's call operator inlined (written after its parameter list).
+// Written after a lambda's parameter list.
 #define XBUFFER_DETAIL_LAMBDA_INLINE __attribute__((always_inline))
 #else
 #define XBUFFER_DETAIL_INLINE inline
@@ -81,70 +65,55 @@
 #define XBUFFER_DETAIL_COLD
 #define XBUFFER_DETAIL_LAMBDA_INLINE
 #endif
-// A value the optimizer must take as it is, in one register: a pointer that
-// several loads use stays one address instead of being selected again for
-// each (LLVM folds an offset into a select of a string's two buffers).
+// A value kept in one register: LLVM otherwise selects the pointer again for each load.
 #if defined(__GNUC__) || defined(__clang__)
 #define XBUFFER_DETAIL_OPAQUE(value) __asm__("" : "+r"(value))
 #else
 #define XBUFFER_DETAIL_OPAQUE(value) ((void)0)
 #endif
 
-// Inlining that GCC 16 does on its own in C++26 mode but not in C++23 (it
-// keeps these out of line in push_back: +7% instructions on reloc.hero
-// push_back_grow). Forced only for GCC below C++26: C++26 machine code is
-// unchanged, and Clang inlines less around them when they are forced.
+// GCC keeps these out of line below C++26 (push_back +7% instructions).
 #if __cplusplus <= 202302L && defined(__GNUC__) && !defined(__clang__)
 #define XBUFFER_DETAIL_INLINE_GCC_BELOW_26 XBUFFER_DETAIL_INLINE
 #else
 #define XBUFFER_DETAIL_INLINE_GCC_BELOW_26
 #endif
 
-// Forced inlining for Clang only, where its inline cost model stops at a
-// function that GCC still inlines (the flat map and set erase).
+// Where only Clang's cost model stops inlining (the flat map and set erase).
 #if defined(__clang__)
 #define XBUFFER_DETAIL_INLINE_CLANG XBUFFER_DETAIL_INLINE
 #else
 #define XBUFFER_DETAIL_INLINE_CLANG inline
 #endif
 
-// Kept out of line for Clang only, where inlining a function can make Clang
-// keep its caller out of line in turn (assign_trivial_copy); GCC inlines both.
+// Where inlining a function makes Clang keep its caller out of line.
 #if defined(__clang__)
 #define XBUFFER_DETAIL_NOINLINE_CLANG XBUFFER_DETAIL_NOINLINE
 #else
 #define XBUFFER_DETAIL_NOINLINE_CLANG inline
 #endif
 
-// Kept out of line for GCC only, where inlining a function into its one
-// caller can stop GCC inlining a callee it inlined before (write_wire_body);
-// forced out of line, Clang runs more instructions (P2996 slg.C.snapshot
-// +164 Ir).
+// Where inlining a function stops GCC inlining another one; Clang gets slower with it.
 #if defined(__GNUC__) && !defined(__clang__)
 #define XBUFFER_DETAIL_NOINLINE_GCC XBUFFER_DETAIL_NOINLINE inline
 #else
 #define XBUFFER_DETAIL_NOINLINE_GCC inline
 #endif
 
-// Forced inlining for MSVC only, where its inline cost model stops at flat-map
-// insert/erase helpers that GCC and Clang already inline.
+// Where only MSVC's cost model stops inlining (flat-map insert and erase helpers).
 #if defined(_MSC_VER) && !defined(__clang__)
 #define XBUFFER_DETAIL_INLINE_MSVC XBUFFER_DETAIL_INLINE
 #else
 #define XBUFFER_DETAIL_INLINE_MSVC inline
 #endif
 
-// Forced inlining only without exceptions (the inline-string check of the
-// wire validation; see validate_wire_element).
 #if XBUFFER_NO_EXCEPTIONS
 #define XBUFFER_DETAIL_INLINE_NO_EXCEPTIONS XBUFFER_DETAIL_INLINE
 #else
 #define XBUFFER_DETAIL_INLINE_NO_EXCEPTIONS inline
 #endif
 
-// A cache prefetch hint for reading (rw 0) or writing (rw 1). PREFETCH is
-// emitted by GCC and Clang only; PREFETCH_WITH_MSVC also by MSVC on x64 (the
-// delta and receiver loops).
+// A prefetch hint for reading (rw 0) or writing (rw 1).
 #if defined(__GNUC__) || defined(__clang__)
 #define XBUFFER_DETAIL_PREFETCH(p, rw) __builtin_prefetch((p), (rw))
 #define XBUFFER_DETAIL_PREFETCH_WITH_MSVC(p, rw) __builtin_prefetch((p), (rw))
@@ -159,21 +128,18 @@
 #define XBUFFER_DETAIL_PREFETCH_WITH_MSVC(p, rw) ((void)(p))
 #endif
 
-// An assumption the optimizer may use.
 #if defined(_MSC_VER) && !defined(__clang__)
 #define XBUFFER_DETAIL_ASSUME(x) __assume(x)
 #elif defined(__clang__)
 #define XBUFFER_DETAIL_ASSUME(x) __builtin_assume(x)
 #elif defined(__GNUC__)
-// Not [[assume]]: GCC outlines its expression and passes the address of the
-// enclosing object, which keeps a proxy in memory (dead stores every op).
+// Not [[assume]]: GCC outlines it and passes the object's address, which keeps a proxy in memory.
 #define XBUFFER_DETAIL_ASSUME(x) do { if (!(x)) __builtin_unreachable(); } while (0)
 #else
 #define XBUFFER_DETAIL_ASSUME(x) ((void)0)
 #endif
 
-// A loop that usually runs one to three times: no vector code (its prologue
-// and epilogue cost more than the loop).
+// A loop that usually runs one to three times: no vector code.
 #if !defined(XBUFFER_DETAIL_NOVECTOR)
 #  if defined(__clang__)
 #    define XBUFFER_DETAIL_NOVECTOR _Pragma("clang loop vectorize(disable)")
@@ -185,8 +151,7 @@
 #    define XBUFFER_DETAIL_NOVECTOR
 #  endif
 #endif
-// The same before a do-while loop. GCC 14 ignores the pragma there in a
-// template and warns ("ignoring loop annotation", an error under -Werror).
+// For a do-while loop, where GCC 14 warns about the pragma in a template.
 #if !defined(XBUFFER_DETAIL_NOVECTOR_DO)
 #  if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 14
 #    define XBUFFER_DETAIL_NOVECTOR_DO
@@ -195,9 +160,7 @@
 #  endif
 #endif
 
-// [[indeterminate]] (C++26) where the compiler has it: an automatic variable
-// whose bytes are written before they are read does not get the erroneous-
-// behaviour fill (GCC 16 zeroes it; Clang without the attribute does not).
+// Spares GCC 16 zeroing a variable that is written before it is read.
 #if defined(__has_cpp_attribute)
 #if __has_cpp_attribute(indeterminate)
 #define XBUFFER_INDETERMINATE [[indeterminate]]
@@ -208,39 +171,23 @@
 #endif
 
 // ---- Hardening switches (docs/V2_THREAT_MODEL.md, section 4.1) -----------
-// These cost time on the mutate and send paths and guard only against stale bytes on the wire (T5) or a
-// caller's own mistake, so each is OFF unless asked: -DXBUFFER_<NAME>=1, or -DXBUFFER_HARDENED=1 for every one
-// not set. They change inline functions: define them alike in every TU (else the program fails to link, see
-// "Configuration check" below). save_compact writes no holes and zeroes slack and string tails regardless; it
-// copies records' implicit padding as is (T5).
-//   XBUFFER_SCRUB            the four XBUFFER_SCRUB_* below at once: what a program that sends to clients turns
-//                            on, and what a type marked XBUFFER_CLIENT_VISIBLE asks for.
-//   XBUFFER_SCRUB_POPPED     M4: pop_back() zeroes the removed element.
-//   XBUFFER_SCRUB_ERASED     M4: clear(), shrinking resize(), erase and shorter assignments zero what
-//                            they vacate.
-//   XBUFFER_SCRUB_PADDING    M6: padding inside stored elements is zeroed when constructed or copied.
-//   XBUFFER_PIN_QUARANTINE   a block retired inside an edit() / read() scope is not reused before it
-//                            closes, so an invalidated plain reference still reads old bytes. In any pin
-//                            scope the image, delta and clone entries refuse with borrowed
-//                            (XBufferCore::refuse_pinned_emit); save_compact is allowed.
-//   XBUFFER_SAVE_SELF_CHECK  save_verified(_into) re-checks the arena header and that the output does not
-//                            overlap the source.
-//   XBUFFER_SCRUB_RESET      reset() zeroes the payload it discards. Off: old bytes stay past the new
-//                            used_end and the next blocks' slack and padding carry them.
-// Not a switch, because deltas rely on it (holes are zero on both sides): a retired block is always zeroed
-// (M3).
-//
-// A precondition check, off for the same reason, on without NDEBUG too:
-//   XBUFFER_CHECK_SORTED     XMap / XSet assign_sorted() throw invalid_argument, the container unchanged,
-//                            on input that is not strictly ascending. Off: lookups of such a container miss.
-//
-// One check is ON by default, because without it any client can make a server read or write outside the
-// wire:
-//   XBUFFER_CHECK_UPLINK     XReceiver<XLink::from_client> checks by default (bounds for view(), full for
-//                            a mutable result) and refuses XCheck::admit. =0, for clients that are the
-//                            deployment's own code over a protected transport: a client link defaults to
-//                            admit like trusted links; bounds and full remain per call. XBUFFER_HARDENED
-//                            does not change it.
+// OFF by default: they guard only against stale bytes on the wire or a caller's own mistake.
+// -DXBUFFER_<NAME>=1, or -DXBUFFER_HARDENED=1 for all of them; the same in every TU.
+//   XBUFFER_SCRUB            the four XBUFFER_SCRUB_* below; XBUFFER_CLIENT_VISIBLE types need it.
+//   XBUFFER_SCRUB_POPPED     pop_back() zeroes the removed element.
+//   XBUFFER_SCRUB_ERASED     clear(), a shrinking resize(), erase and shorter assignments zero
+//                            what they vacate.
+//   XBUFFER_SCRUB_PADDING    padding inside stored elements is zeroed.
+//   XBUFFER_SCRUB_RESET      reset() zeroes the payload it discards.
+//   XBUFFER_PIN_QUARANTINE   a block retired inside an edit() / read() scope is not reused before
+//                            it closes.
+//   XBUFFER_SAVE_SELF_CHECK  save_verified(_into) re-checks the arena header and that the output
+//                            does not overlap the source.
+//   XBUFFER_CHECK_SORTED     assign_sorted() throws on input that is not strictly ascending (on
+//                            without NDEBUG too).
+// Not a switch: a retired block is always zeroed, deltas rely on it.
+// ON by default: XBUFFER_CHECK_UPLINK, the check of what a client sends. Set it to 0 only when the
+// clients are your own code over a protected transport.
 #ifndef XBUFFER_HARDENED
 #  define XBUFFER_HARDENED 0
 #endif
@@ -276,10 +223,7 @@
 #  endif
 #endif
 
-// ---- Debug checks -------------------------------------------------------------
-// On by default without NDEBUG.
-//   XBUFFER_SYNC_CHECKS           the shared publisher's consistency checks, and a receiver cursor used
-//                                 by two applies at once.
+// On without NDEBUG: the shared publisher's consistency checks, and a cursor used by two applies.
 #if !defined(XBUFFER_SYNC_CHECKS)
 #  if defined(NDEBUG)
 #    define XBUFFER_SYNC_CHECKS 0
@@ -287,8 +231,7 @@
 #    define XBUFFER_SYNC_CHECKS 1
 #  endif
 #endif
-// XReceiver: every admit runs the full check instead (a sender bug is then
-// rejected rather than used). Also on under AddressSanitizer or ThreadSanitizer.
+// XReceiver: every admit runs the full check instead.
 #ifndef XBUFFER_FORCE_FULL_CHECK
 #  if !defined(NDEBUG) || defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #    define XBUFFER_FORCE_FULL_CHECK 1
@@ -302,13 +245,7 @@
 #  endif
 #endif
 
-// ---- Per-thread caches -----------------------------------------------------
-// Free slots, free control blocks and idle windows each have a trivial
-// thread_local flag that their cache clears on thread exit, so late destructors
-// take the global path. GCC on MinGW and Cygwin emulates TLS: blocks can be freed before
-// thread_local destructors run and a late access gets a fresh block, so
-// neither is reliable and those targets use only the global structures. Clang
-// on MinGW has native TLS and keeps them.
+// Off where GCC emulates TLS (MinGW, Cygwin): the caches' flags are not reliable at thread exit.
 #ifndef XBUFFER_THREAD_CACHES
 #  if (defined(__MINGW32__) || defined(__CYGWIN__)) && defined(__GNUC__) && !defined(__clang__)
 #    define XBUFFER_THREAD_CACHES 0
@@ -317,17 +254,12 @@
 #  endif
 #endif
 
-// ---- Storage sizes -----------------------------------------------------------
-// The slot slab, the relocating buffer's later reservations and the
-// retired-block discard (xbuffer_slot_storage.hpp, xbuffer_arena.hpp;
-// docs/USER_GUIDE.md 3.4).
+// ---- Storage sizes (docs/USER_GUIDE.md 3.4) ---------------------------------
 #ifndef XBUFFER_SLOT_MAX_BYTES
 #  define XBUFFER_SLOT_MAX_BYTES (256u * 1024u)
 #endif
-// Where a relocating buffer goes when its first reservation is full: 0 is
-// its whole maximum (servers: one move), otherwise that many bytes, then
-// doubling (phones: iOS without the extended virtual addressing entitlement
-// has about 7 GiB; 32-bit hosts have 4 GiB of address space in all).
+// Where a relocating buffer goes when its first reservation is full: 0 is its whole
+// maximum, otherwise that many bytes, then doubling (phones and 32-bit hosts).
 #ifndef XBUFFER_RELOCATE_STEP_BYTES
 #  if (defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 4) || (defined(_WIN32) && !defined(_WIN64))
 #    define XBUFFER_RELOCATE_STEP_BYTES (4u * 1024u * 1024u)
@@ -347,16 +279,12 @@
 #ifndef XBUFFER_SLOT_RETAIN_BYTES
 #  define XBUFFER_SLOT_RETAIN_BYTES (64u * 1024u * 1024u)
 #endif
-// A retired arena block of at least this many bytes gives its whole pages
-// back to the OS instead of being cleared with memset (Linux; 0 disables).
-// Arena storage is always private anonymous memory (VM owner or slot), so the
-// pages read back as zero, which is what the M3 hole rule needs.
+// A retired block of at least this many bytes gives its pages back to the OS instead of
+// being cleared (Linux; 0 disables).
 #ifndef XBUFFER_RETIRE_DISCARD_BYTES
 #  define XBUFFER_RETIRE_DISCARD_BYTES (16u * 1024u)
 #endif
 
-// The switches as constants: code tests them with if constexpr, so each
-// switch has one #if (its definition above).
 namespace xbuffer::detail {
 inline constexpr bool scrub_popped = XBUFFER_SCRUB_POPPED != 0;
 inline constexpr bool scrub_erased = XBUFFER_SCRUB_ERASED != 0;
@@ -368,29 +296,11 @@ inline constexpr bool check_sorted = XBUFFER_CHECK_SORTED != 0;
 } // namespace xbuffer::detail
 
 // ---- Configuration check ------------------------------------------------------
-// The switches and sizes above change inline functions and shared storage layout, so every TU must see the
-// same values: otherwise the linker keeps one copy of each inline function and a unit silently runs code
-// built for another configuration (a scrub skipped, a slot freed to the wrong class). Two XBuffer versions in
-// one program are the same ODR violation, so the version (major, minor, patch, prerelease) is one of the
-// values. A program whose units disagree is refused:
-//   ELF (Linux, Android), GCC and Clang: no link. Each unit instantiates config_guard<values...>, defining
-//     the hidden symbol
-//     XBUFFER_CONFIG_MISMATCH__same_XBuffer_version_and_XBUFFER_switches_in_every_translation_unit
-//     in its COMDAT group; disagreeing units bring two groups and a duplicate symbol (with LTO the
-//     assembler reports it). Values are template arguments, so 262144u and (256u * 1024u) agree. Costs a
-//     one-instruction function and a pointer.
-//   MSVC and clang-cl: no link. #pragma detect_mismatch, LNK2038 naming the setting (XBUFFER_VERSION for the
-//     version). It compares macro text, so spell values alike. Costs nothing.
-//   Mach-O (Apple), no COMDAT groups: stops at startup. Each unit's static initializer compares
-//     config_tag<values...>::id with the first unit's and, if they differ, writes "XBuffer configuration
-//     mismatch" to stderr and aborts before main.
-// Frozen from 2.0.0: the ELF symbol, the detect_mismatch key "XBUFFER_VERSION" and, on Apple,
-// detail::config_first (a hidden inline const char*). Releases in one program are checked against each other
-// only through them; a rename would silently end that, which no test within one header set can see.
-// No data path changes. The check is per linked image: a shared library may have its own configuration if
-// no XBuffer object crosses its boundary. NDEBUG-only checks (CHECK_SORTED, SYNC_CHECKS,
-// FORCE_FULL_CHECK) are not part of it, so debug and release units may link.
-// -DXBUFFER_NO_CONFIG_CHECK=1 leaves it out (GCC on MinGW and Cygwin always does).
+// Every TU must see the same switches, sizes and version; a program whose units disagree is
+// refused: a duplicate ELF symbol, LNK2038 with MSVC, or an abort before main on Apple.
+// Frozen from 2.0.0, because releases are checked against each other only through them: the ELF
+// symbol, the detect_mismatch key "XBUFFER_VERSION" and, on Apple, detail::config_first.
+// -DXBUFFER_NO_CONFIG_CHECK=1 leaves the check out.
 #define XBUFFER_DETAIL_STR2(...) #__VA_ARGS__
 #define XBUFFER_DETAIL_STR(x) XBUFFER_DETAIL_STR2(x)
 #if !defined(XBUFFER_NO_CONFIG_CHECK)
@@ -445,7 +355,6 @@ struct config_check {
         }
     }
 };
-// One per translation unit (internal linkage), run before main.
 static const config_check config_check_instance{&config_tag<XBUFFER_DETAIL_CONFIG_VALUES>::id};
 } // namespace xbuffer::detail
 #  elif defined(__GNUC__) || defined(__clang__)

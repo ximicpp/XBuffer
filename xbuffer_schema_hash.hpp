@@ -1,18 +1,13 @@
 #ifndef XBUFFER_SCHEMA_HASH_HPP
 #define XBUFFER_SCHEMA_HASH_HPP
 
-// A wire type's ABI signature and schema hash, the implicit-padding check,
-// schema pins (K7), and the reflection-based construction and transfer of
-// records. Part of xbuffer.hpp; include that header. Pins,
-// hash and evolution: docs/SCHEMA_EVOLUTION.md.
+// A wire type's ABI signature and schema hash, the implicit-padding check, schema pins, and
+// the construction and transfer of records by their schema (docs/SCHEMA_EVOLUTION.md).
 
 #include "xbuffer_wire.hpp"
 
 namespace xbuffer {
-    // Add-only type evolution (docs/SCHEMA_EVOLUTION.md):
-    // XBUFFER_SCHEMA_FAMILY(New, Prev) (xbuffer_schema_family.hpp) names Prev
-    // the version New adds fields to. The versions of one family have the
-    // same image bytes and carry the fingerprint of the first one.
+    // Specialized by XBUFFER_SCHEMA_FAMILY(New, Prev).
     template <typename T>
     struct xschema_family {
         using previous = void;
@@ -33,14 +28,10 @@ namespace xbuffer {
     template <typename T>
     using schema_family_first_t = typename detail::schema_family_first<std::remove_cv_t<T>>::type;
 
-    // T is a later version of a family: its fingerprint is the first's.
     template <typename T>
     inline constexpr bool in_schema_family_v =
         !std::is_void_v<typename xschema_family<std::remove_cv_t<T>>::previous>;
 
-    // ========================================================================
-    // Reflection-based construction and transfer (C++26 P2996).
-    // ========================================================================
     namespace detail {
         namespace ft = ::xbuffer::fixed_text;
 
@@ -72,8 +63,7 @@ namespace xbuffer {
         template <typename T>
         inline constexpr bool is_xkeyvalue_v = is_xkeyvalue<std::remove_cv_t<T>>::value;
 
-        // Built once per type: a record's text holds the text of every type inside it, and
-        // Clang evaluates a consteval call again at every use.
+        // Built once per type: Clang evaluates a consteval call again at every use.
         template <typename T>
         consteval auto compute_wire_abi_signature();
         template <typename T>
@@ -81,11 +71,8 @@ namespace xbuffer {
         template <typename T>
         consteval auto wire_abi_signature() { return wire_signature_value<std::remove_cv_t<T>>; }
 
-        // Does a set or map key order by plain char? char is signed on x86-64,
-        // Apple arm64 and Windows and unsigned on Linux and Android arm64, so
-        // the sides sort such keys differently and reject each other's wire
-        // under the same schema hash. XString compares as unsigned char
-        // everywhere.
+        // char is signed on some targets and unsigned on others: they would sort such keys differently
+        // under one schema hash. XString compares as unsigned char everywhere.
         template <typename T>
         consteval bool key_orders_by_plain_char();
 
@@ -232,8 +219,7 @@ namespace xbuffer {
                             wire_record_fields<U>(std::make_index_sequence<field_count>{}), ft::FixedString{"}"});
         }
 
-        // An XVariant's alternatives joined by '|'; reserves are not listed
-        // (they show only through s, a and n).
+        // Reserves are not listed: they show through s, a and n.
         template <typename... As>
         struct xvariant_alternatives_signature;
         template <>
@@ -277,12 +263,10 @@ namespace xbuffer {
                        wire_abi_signature<std::remove_extent_t<U>>() +
                        ft::FixedString{">"};
             } else if constexpr (is_spare_v<U>) {
-                // Reserved bytes: opaque, alignment 1, never a record.
                 return ft::FixedString{"spare["} +
                        ft::to_fixed_string<sizeof(U)>() +
                        ft::FixedString{"]"};
             } else if constexpr (is_xvariant_v<U>) {
-                // xvariant[s:,a:,n:<storage size>]<alternative|alternative|...>.
                 return ft::FixedString{"xvariant[s:"} +
                        ft::to_fixed_string<sizeof(U)>() +
                        ft::FixedString{",a:"} +
@@ -293,7 +277,6 @@ namespace xbuffer {
                        xvariant_signature_of(static_cast<typename U::alternatives*>(nullptr)) +
                        ft::FixedString{">"};
             } else if constexpr (is_xoptional_v<U>) {
-                // The state head and the value: xoptional[s:,a:]<T>.
                 return ft::FixedString{"xoptional[s:"} +
                        ft::to_fixed_string<sizeof(U)>() +
                        ft::FixedString{",a:"} +
@@ -302,9 +285,6 @@ namespace xbuffer {
                        wire_abi_signature<typename U::value_type>() +
                        ft::FixedString{">"};
             } else if constexpr (has_signature_tag<U>) {
-                // A record (its fields as any record's) under its tag: a
-                // record with another tag is another type, whatever its
-                // layout.
                 return ft::FixedString{U::xbuffer_signature_tag} + wire_record_signature<U>();
             } else if constexpr (is_fixed_string_v<U>) {
                 return fixed_sequence_header_signature<U>(ft::FixedString{"xstring"}) +
@@ -361,7 +341,6 @@ namespace xbuffer {
             }
         }
 
-        // Evaluated once per type, as the signature.
         template <typename T>
         consteval std::uint64_t compute_wire_schema_hash();
         template <typename T>
@@ -372,8 +351,6 @@ namespace xbuffer {
         template <typename T>
         consteval std::uint64_t compute_wire_schema_hash() {
             if constexpr (in_schema_family_v<T>) {
-                // A later version of a family carries the first version's
-                // fingerprint: the same image bytes under one hash.
                 using First = schema_family_first_t<T>;
                 static_assert(schema_name<std::remove_cv_t<T>>::value == schema_name<First>::value,
                     "XBUFFER_SCHEMA_FAMILY: the versions of one family must register the same "
@@ -392,8 +369,7 @@ namespace xbuffer {
             T(alloc);
         };
 
-        // T's fingerprint for the buffer `core`: constants, or for a root type
-        // known only at run time the buffer's (csharp/native/runtime_root.hpp).
+        // Constants, or the buffer's for a root type known only at run time (csharp/native).
         template <typename T>
         XBUFFER_DETAIL_INLINE std::uint64_t root_schema_hash([[maybe_unused]] const XBufferCore& core) noexcept {
             if constexpr (runtime_root_v<T>) return runtime_schema_hash(core);
@@ -516,21 +492,17 @@ namespace xbuffer {
                 reflect_init_all_small<T>(raw, alloc);
                 return;
             }
-            std::memset(raw, 0, sizeof(T));  // zero ONCE at top level
+            std::memset(raw, 0, sizeof(T));  // once, at the top level
             raw = static_cast<void*>(begin_fresh_ordinary_outer<T>(raw));
             reflect_init_all_impl<T>(raw, alloc);
         }
-        // reflect_init_all inlined: a root's construction (make<T>(), and
-        // reset<T>() once per message), where the call costs as much as
-        // the stores of a small root.
+        // Inlined for a root, where the call costs as much as a small root's stores.
         template <typename T, typename Alloc>
         XBUFFER_DETAIL_INLINE void reflect_init_root(void* raw, Alloc alloc) {
             std::memset(raw, 0, sizeof(T));
             raw = static_cast<void*>(begin_fresh_ordinary_outer<T>(raw));
             reflect_init_all_impl<T>(raw, alloc);
         }
-
-        // -- Reflection Transfer (move/copy with allocator injection) --
 
         template <typename T, typename Src, typename Alloc>
         void reflect_transfer_init_all_impl(void* dst, Src&& src, Alloc alloc);
@@ -579,12 +551,11 @@ namespace xbuffer {
 
         template <typename T, typename Src, typename Alloc>
         void reflect_transfer_init_all(void* dst, Src&& src, Alloc alloc) {
-            std::memset(dst, 0, sizeof(T));  // zero ONCE at top level
+            std::memset(dst, 0, sizeof(T));  // once, at the top level
             dst = static_cast<void*>(begin_fresh_ordinary_outer<T>(dst));
             reflect_transfer_init_all_impl<T>(dst, std::forward<Src>(src), alloc);
         }
 
-        // Internal wrapper: constructs T via reflection on raw storage.
         template <typename T>
         struct ReflectRoot {
             alignas(T) unsigned char storage[sizeof(T)];
@@ -613,8 +584,6 @@ namespace xbuffer {
             }
         }
 
-        // T's root constructed empty in `raw`, its block at root_at (see
-        // XBufferCore::reset_keeping_root).
         template <typename T>
         XBUFFER_DETAIL_INLINE T* construct_root_at(XBufferCore& xbuf, char* raw) {
             const fixed_detail::allocator_ref alloc{xbuf.arena_unchecked()};
@@ -639,19 +608,16 @@ namespace xbuffer {
             }
         }
 
-        // The storage type of T's root object (T itself, or its reflected wrapper).
         template <typename T>
         using root_storage_t = std::conditional_t<has_wire_allocator_ctor<T>, T, ReflectRoot<T>>;
 
-        // Its size in the buffer `core`.
         template <typename T>
         XBUFFER_DETAIL_INLINE std::size_t root_bytes_of([[maybe_unused]] const XBufferCore& core) noexcept {
             if constexpr (runtime_root_v<T>) return runtime_root_bytes(core);
             else return sizeof(root_storage_t<T>);
         }
 
-        // find_root for an image known to hold T's root (used_end >= 40 +
-        // sizeof(root_storage_t<T>), checked by the caller).
+        // The caller checked that the image holds T's root.
         template <typename T>
         XBUFFER_DETAIL_INLINE T* image_root(XBufferCore& xbuf) noexcept {
             auto* storage = xbuf.template root_storage_unchecked<root_storage_t<T>>();
@@ -659,9 +625,7 @@ namespace xbuffer {
             else return &storage->ref();
         }
 
-        // Wire header of an image of `used` bytes with T's fingerprint and
-        // the given free state; the writer sets extent_count. Sizes fit:
-        // used_bytes <= MAX_PAYLOAD < 2 GiB.
+        // The writer sets extent_count. Sizes fit: used_bytes <= MAX_PAYLOAD < 2 GiB.
         constexpr XWireHeader make_wire_header_of(std::uint64_t used, std::uint32_t free_dir, std::uint32_t free_bytes,
                                                   std::uint64_t schema_hash, std::uint64_t root_type_id) noexcept {
             XWireHeader header{};
@@ -680,7 +644,6 @@ namespace xbuffer {
                                                std::uint32_t free_bytes = 0) noexcept {
             return make_wire_header_of(used, free_dir, free_bytes, wire_schema_hash<T>(), wire_root_type_id<T>());
         }
-
     } // namespace detail (reflection)
 
     template <typename T>
@@ -693,13 +656,9 @@ namespace xbuffer {
         return detail::wire_abi_signature<T>();
     }
 
-    // M6 (threat model T5/P3): implicit padding is copied into the arena as the
-    // source held it, and from there into every wire.
-    // has_implicit_padding_v<T>: T, or a record, array or container element
-    // type reachable from it, has bytes no field covers.
-    // `Caller`: only the padding the library cannot zero, so without a map
-    // entry's own (XBUFFER_SCRUB_PADDING zeroes it) and with that of an
-    // XVariant's alternatives, which its byte array hides.
+    // Implicit padding is copied into the arena, and from there into every wire (threat model T5).
+    // `Caller`: only the padding the library cannot zero: without a map entry's own, with that of
+    // an XVariant's alternatives.
     namespace detail {
         template <typename T, bool Caller = false>
         consteval bool has_implicit_padding();
@@ -738,7 +697,6 @@ namespace xbuffer {
             } else if constexpr (std::is_array_v<U>) {
                 return has_implicit_padding<std::remove_extent_t<U>, Caller>();
             } else if constexpr (is_fixed_vector_v<U>) {
-                // The 12-byte head is three u32 fields; elements live in the arena.
                 return has_implicit_padding<typename U::value_type, Caller>();
             } else if constexpr (is_xkeyvalue_v<U>) {
                 return record_has_implicit_padding<U, Caller>(std::make_index_sequence<2>{});
@@ -758,15 +716,12 @@ namespace xbuffer {
     template <typename T>
     inline constexpr bool has_implicit_padding_v = detail::has_implicit_padding<T>();
 
-    // XBUFFER_CLIENT_VISIBLE(T) (xbuffer_registration.hpp): clients receive
-    // wires of T, so none may hold bytes of removed or earlier content.
+    // Set by XBUFFER_CLIENT_VISIBLE(T): no wire of T may hold bytes of removed or earlier content.
     template <typename T>
     struct client_visible : std::false_type {};
 
     namespace detail {
-        // What a marked root type T needs of the build. compact: for every
-        // send; image: also for those that copy the image (whole or changed
-        // runs) with the slack of its containers.
+        // `compact` holds for every send; `image` also for those that copy the image as it is.
         template <typename T>
         struct ClientVisible {
             using U = std::remove_cv_t<T>;
@@ -775,7 +730,7 @@ namespace xbuffer {
                 if constexpr (marked) return !has_implicit_padding<U, true>();
                 else return true;
             }
-            // (Padding that records() reports is not reported again.)
+            // Padding that records() reports is not reported again.
             static consteval bool entries() {
                 if constexpr (marked && !scrub_padding) return !has_implicit_padding<U>() || !records();
                 else return true;
@@ -784,9 +739,8 @@ namespace xbuffer {
         };
     } // namespace detail
 
-    // The compile-time checks of the bytes a send writes, in each function that
-    // writes a wire of T: XBUFFER_DETAIL_CHECK_SENT_IMAGE where the image goes
-    // out, XBUFFER_DETAIL_CHECK_SENT_COMPACT where the content is written anew.
+    // The checks of the bytes a send of T writes: _IMAGE where the image goes out, _COMPACT where
+    // the content is written anew.
 #ifdef XBUFFER_REJECT_IMPLICIT_PADDING
 #define XBUFFER_DETAIL_REJECT_PADDING(T)                                                                      \
     static_assert(!::xbuffer::has_implicit_padding_v<T>,                                                      \
@@ -809,14 +763,10 @@ namespace xbuffer {
         "it to a client; build every unit with XBUFFER_SCRUB=1 (CMake: -DXBUFFER_SCRUB=ON), or send with "    \
         "save_compact()")
 
-    // M6: the library zeroes implicit padding of every container element it
-    // constructs or relocates, so neither stale arena bytes nor the caller's
-    // stack reach the wire (records, arrays, XKeyValue); padding of a record
-    // the caller assigns directly is out of its reach.
+    // The library zeroes the padding of every container element it constructs or relocates; that
+    // of a record the caller assigns directly is out of its reach.
     namespace detail {
-        // `count` runs of `bytes` padding bytes, `stride` apart from `offset`.
-        // An array contributes its element's ranges once, repeated by count,
-        // so a large array costs no more compile time than one element.
+        // An array contributes its element's ranges once, repeated by count, which keeps compile time low.
         struct PaddingRange { std::size_t offset; std::size_t bytes; std::size_t stride = 0; std::size_t count = 1; };
 
         template <typename T>
@@ -860,8 +810,6 @@ namespace xbuffer {
             } else if constexpr (is_xkeyvalue_v<U>) {
                 collect_record_padding<U>(out, base, std::make_index_sequence<2>{});
             } else if constexpr (std::is_class_v<U> && !is_fixed_string_v<U> && !is_fixed_vector_v<U>) {
-                // Records with bases are left alone (layout of base subobjects
-                // is not walked here).
                 if constexpr (schema::base_count_v<U> == 0)
                     collect_record_padding<U>(out, base,
                         std::make_index_sequence<schema::member_count_v<U>>{});
@@ -906,9 +854,7 @@ namespace xbuffer {
                     for (std::size_t i = 0; i < r.count; ++i) std::memset(bytes + r.offset + i * r.stride, 0, r.bytes);
             }
         }
-        // M6 at the places the library constructs or copies a stored element:
-        // zero_implicit_padding with XBUFFER_SCRUB_PADDING, nothing without
-        // (the padding then holds whatever the source value held there).
+        // Nothing without XBUFFER_SCRUB_PADDING.
         template <class T>
         XBUFFER_DETAIL_INLINE_GCC_BELOW_26 void scrub_implicit_padding([[maybe_unused]] T* object) noexcept {
 #if XBUFFER_SCRUB_PADDING
@@ -917,7 +863,6 @@ namespace xbuffer {
         }
     } // namespace detail
 
-    // Opt-in per type: fails compilation when T carries implicit padding.
 #define XBUFFER_REQUIRE_NO_PADDING(Type) \
     static_assert(!::xbuffer::has_implicit_padding_v<Type>, \
         "XBuffer: " #Type " has implicit padding bytes, which can carry stale memory into a wire " \
@@ -928,10 +873,8 @@ namespace xbuffer {
         return detail::wire_schema_hash<T>();
     }
 
-    // K7 schema pins. XBUFFER_PIN_SCHEMA(T, "<signature>") fails compilation on
-    // any compiler or target whose wire layout of T differs from the pinned
-    // text; the diagnostic shows the layout that compiler computed.
-    // schema_pin<T>("T") returns the pin line for the current layout.
+    // XBUFFER_PIN_SCHEMA(T, "<signature>") fails to compile where T's wire layout differs from the
+    // pinned text; schema_pin<T>("T") returns the line for the current layout.
     namespace detail {
         template <std::size_t N>
         struct SchemaPinMessage {

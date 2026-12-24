@@ -4,9 +4,8 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace XBufferNet {
-    // What the native core needs to know of a message type. The generated code
-    // builds the tables once per type; they live in native memory for the rest
-    // of the process. The layouts here are the core's (csharp/native).
+    // What the native core needs to know of a message type. The generated code builds the tables once per
+    // type; they live in native memory for the rest of the process. The layouts are the core's (csharp/native).
     internal enum XKind { Plain, Char, Bool, String, Vector, Set, Map, Record }
 
     // How the keys of a set or a map are ordered.
@@ -55,8 +54,7 @@ namespace XBufferNet {
         public static readonly XTypeRef Bool = MakeBool();
         public static readonly XTypeRef String = MakeString();
 
-        // A value without containers and without bool; T is its C# type, and
-        // its size and alignment must be the ones C++ has.
+        // A value without containers and without bool; T's size and alignment must be the ones C++ has.
         public static XTypeRef Plain<T>(int size, int align) where T : unmanaged {
             CheckLayout<T>(size, align);
             return new XTypeRef(Make(XKind.Plain, size, align));
@@ -68,8 +66,8 @@ namespace XBufferNet {
             return Record(size, align, fields);
         }
 
-        // The element of a view that knows only T, for moves, not for checks:
-        // whether T has a bool inside is known to the generated tables alone.
+        // The element of a view that knows only T, for moves, not for checks: whether T has a bool inside is
+        // known to the generated tables alone.
         internal static XTypeRef Element<T>() where T : unmanaged =>
             typeof(T) == typeof(XBool) ? Bool : new XTypeRef(Make(XKind.Plain, sizeof(T), AlignOf<T>()));
 
@@ -111,8 +109,7 @@ namespace XBufferNet {
             return Record(count * element.P->size, element.P->align, fields);
         }
 
-        // Members in declaration order; those that need no check and hold no
-        // container may be left out.
+        // Members in declaration order; those that need no check and hold no container may be left out.
         public static XTypeRef Record(int size, int align, params (int at, XTypeRef type)[] fields) {
             var t = Make(XKind.Record, size, align);
             foreach (var (_, type) in fields) {

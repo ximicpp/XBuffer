@@ -1,8 +1,8 @@
 #ifndef XBUFFER_CSHARP_MOVES_HPP
 #define XBUFFER_CSHARP_MOVES_HPP
 
-// Where the elements that C# views name have moved to, so that a view made
-// before an insertion, a growth or a relayout still finds its element.
+// Where the elements that C# views name have moved to: a view made before an insertion, a growth or a
+// relayout still finds its element.
 
 #include "xbuffer_core.h"
 
@@ -14,9 +14,8 @@
 #include <vector>
 
 namespace xbuffer::csharp {
-
-// One step for each version of XCtl since `first_`: a range that moved or
-// ended, or the many ranges that one relayout moved.
+// One step for each version of XCtl since `first_`: a range that moved or ended, or the many ranges that one
+// relayout moved.
 class Moves {
 public:
     struct Range {
@@ -28,14 +27,12 @@ public:
     // The offset of the head that the running call changes: kept up to date.
     std::uint32_t target = 0;
 
-    // Bytes that lie side by side.
     struct Run {
         std::uint32_t offset, bytes;
     };
 
-    // Where a run that lay there at `version` lies now: at least its first
-    // byte, and as much after it as every step moved together with it. The
-    // offset is XC_REMOVED or XC_FAILED when the first byte is gone or unknown.
+    // Where a run that lay there at `version` lies now: at least its first byte, and as much after it as every
+    // step moved together with it. The offset is XC_REMOVED or XC_FAILED when the first byte is gone or unknown.
     Run follow(Run run, std::uint32_t version, std::uint32_t root_end) noexcept {
         const std::uint32_t passed = version - first_;   // modulo 2^32, as the versions are
         const std::size_t count = steps_.size();
@@ -68,8 +65,8 @@ public:
         add(c, step);
     }
 
-    // The ranges of one relayout, collected while it is written: taken over
-    // (relaid) when it replaces the content, else the next begin() drops them.
+    // The ranges of one relayout, collected while it is written: taken over (relaid) when it replaces the
+    // content, else the next begin() drops them.
     void begin() noexcept {
         next_.clear();
         next_target_ = target;
@@ -124,11 +121,8 @@ private:
         return run;
     }
 
-    // ---- many steps at once ----
-    // What 64, 512 or 4,096 steps in a row did together, as one sorted list,
-    // which a view that is older than all of them passes with one search. To
-    // make it costs as much as a few dozen walks over its steps, so it waits
-    // until some views have walked there.
+    // What 64, 512 or 4,096 steps in a row did together, as one sorted list, which a view that is older than all of
+    // them passes with one search. Making it costs a few dozen walks over its steps, so it waits for some.
 
     // The bytes from `from` on, up to the next piece, go by `shift`, or are gone.
     struct Piece {
@@ -145,8 +139,8 @@ private:
     static constexpr std::size_t size_of(std::size_t level) noexcept {
         return level == 0 ? smallest : factor * size_of(level - 1);
     }
-    // Lists start where the version is a multiple of their size, so that they
-    // stay right when older steps go: so many steps after `version`.
+    // Lists start where the version is a multiple of their size, so that they stay right when older steps go: so
+    // many steps after `version`.
     static std::size_t to_next(std::size_t size, std::uint32_t version) noexcept { return (0u - version) & (size - 1u); }
 
     // The piece with `offset`, of `count` from `at` on.
@@ -229,8 +223,8 @@ private:
         if (!to.empty() && to.back().from == from) to.pop_back();
         if (to.empty() || to.back().shift != shift) to.push_back({from, shift});
     }
-    // What a step writes over is gone. So the pieces never lie on each other
-    // after their steps, and a range adds four of them to a list at most.
+    // What a step writes over is gone: the pieces never lie on each other after their steps, and a range adds
+    // four of them to a list at most.
     void list(const Range& step, Pieces& to) const {
         if (step.shift == many) {   // a relayout moves everything that views may name
             const Range* const ranges = ranges_.data() + std::uint32_t(step.from - dropped_);
@@ -273,7 +267,7 @@ private:
         }
     }
 
-    // (Without host memory for the step, older views end.)
+    // Without host memory for the step, older views end.
     void add(XCtl& c, const Range& step) noexcept {
         trim(1);
         try {
@@ -315,7 +309,6 @@ private:
     std::uint32_t next_target_ = 0;  // `target` in the relayout being written
     bool lost_ = false;
 };
-
 } // namespace xbuffer::csharp
 
 #endif

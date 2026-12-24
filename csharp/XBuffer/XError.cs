@@ -1,8 +1,8 @@
 using System;
 
 namespace XBufferNet {
-    // What went wrong: the names and numbers of the C++ XErrc
-    // (xbuffer_error.hpp), so the logs of both ends compare directly.
+    // The names and numbers of the C++ XErrc (xbuffer_error.hpp): the logs of both ends compare
+    // directly.
     public enum XError {
         Ok = 0,
         // Wire framing.
@@ -38,8 +38,8 @@ namespace XBufferNet {
         Unspecified = 255,
     }
 
-    // A change that could not be made (the buffer is at its maximum
-    // capacity), or a set-up mistake. Receiving returns an XError instead.
+    // A change that could not be made (the buffer is at its maximum capacity), or a set-up mistake.
+    // Receiving returns an XError instead.
     public sealed class XBufferException : Exception {
         public XError Error { get; }
         public XBufferException(XError error) : base("XBuffer: " + error + Hint(error)) { Error = error; }

@@ -1,11 +1,9 @@
 #ifndef XBUFFER_CSHARP_WALKS_HPP
 #define XBUFFER_CSHARP_WALKS_HPP
 
-// The library's walks over a message, driven by an XType table instead of a
-// C++ type: the full check, the compact wire and the relayouts. Each does what
-// its template does, in the same order, so verdicts and bytes are the same
-// (csharp/tests/native compares them). Strings have one type, so their part is
-// the template itself.
+// The library's walks over a message, driven by an XType table instead of a C++ type: the full check, the compact
+// wire and the relayouts. Each does what its template does, in the same order (csharp/tests/native compares the
+// bytes).
 
 #include "moves.hpp"
 #include "runtime_root.hpp"
@@ -15,7 +13,6 @@
 #endif
 
 namespace xbuffer::csharp {
-
 struct Head {
     std::int32_t delta;
     std::uint32_t size, capacity;
@@ -35,7 +32,7 @@ inline XString& text_at(char* head) noexcept { return *reinterpret_cast<XString*
 constexpr std::size_t block_bytes(std::size_t bytes) noexcept { return (bytes + 7u) & ~std::size_t(7u); }
 inline std::size_t max_count(const XType& e) noexcept { return (XBufferCore::MAX_PAYLOAD - 8u) / std::uint32_t(e.size); }
 
-// ---- the full check (detail::validate_wire_value) ---------------------------
+// The full check: detail::validate_wire_value.
 
 template <class T>
 bool ascending(const char* first, std::uint32_t count, std::uint32_t stride) noexcept {
@@ -74,8 +71,7 @@ inline void check_fields(const XType& type, const char* at, detail::WireValidati
     for (std::int32_t i = 0; i < type.fieldCount; ++i) check_member(*type.fieldType[i], at + type.fieldAt[i], ctx);
 }
 
-// The elements of a container of records, most of the work of a check: the
-// table is read once, and one string per record (a name) needs no dispatch.
+// Most of the work of a check: the table is read once, and one string per record (a name) needs no dispatch.
 inline void check_records(const XType& type, const char* at, std::uint32_t count, detail::WireValidationContext& ctx) {
     const XType* const* const field = type.fieldType;
     const std::int32_t* const offset = type.fieldAt;
@@ -131,8 +127,6 @@ inline void check_value(const XType& type, const char* at, detail::WireValidatio
     }
 }
 
-// ---- the compact wire and the relayouts --------------------------------------
-
 inline std::uint32_t capacity_for(const XType& element, std::uint32_t count, std::uint32_t slack_div) noexcept {
     return element.kind == XK_Char ? count : detail::compact_capacity<int>(count, slack_div);
 }
@@ -162,8 +156,8 @@ void measure_value(const XType& type, const char* at, W& w) noexcept {
     }
 }
 
-// detail::direct_value: writes those blocks and the heads in the copy of `type`
-// at w.base + `to`. `moves` gets the ranges of elements that views may name.
+// detail::direct_value: writes those blocks and the heads in the copy of `type` at w.base + `to`. `moves` gets the
+// ranges of elements that views may name.
 struct Source {
     const char* image;
     Moves* moves;   // null: the image stays, this is what is sent
@@ -205,7 +199,6 @@ void write_value(const XType& type, const char* at, std::size_t to, W& w, const 
     }
 }
 
-// The walks of detail::RuntimeType.
 struct Walks {
     static const XType& type_of(const XBufferCore& core) noexcept {
         return *static_cast<const XType*>(detail::runtime_type(core).shape);
@@ -290,7 +283,6 @@ struct Walks {
         return heads != 0 && heads <= detail::wire_spare_scan_max_heads;
     }
 };
-
 } // namespace xbuffer::csharp
 
 #endif

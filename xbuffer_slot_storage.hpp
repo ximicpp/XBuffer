@@ -1,19 +1,10 @@
 #pragma once
 
-// Slot storage: the library slab for small payloads (docs/USER_GUIDE.md section
-// 3.4). A 4 MiB chunk serves one power-of-two class, carved on demand. A slot
-// is aligned to its size; its 64-byte header ends with the owner word at
-// payload - 8 (as in a VM region) and records dirty_end, from which the payload
-// is known zero. Free slots go to bounded per-thread lists that spill to one
-// global list per class. Slots are never unmapped: free slots above the
-// retention budget (slot_trim(): every free slot) give their pages back. A
-// slot of at least a page then leaves the list for a bare list kept outside
-// the slots, so that none of its pages, header included, stays resident; a
-// smaller slot shares its page and stays listed.
-// Chunks come in order from the low half of ranges of reserved addresses, whose
-// high half serves windows (SlotRanges).
-// Chunks and the owner table avoid transparent huge pages (Linux). No atfork
-// handlers.
+// Slot storage: the slab for small payloads (docs/USER_GUIDE.md section 3.4). A 4 MiB chunk
+// serves one power-of-two class. A slot is aligned to its size; its 64-byte header ends with
+// the owner word at payload - 8 and records dirty_end, from which the payload is known zero.
+// Free slots go to per-thread lists, then to one global list per class; above the retention
+// budget they give their pages back. Slots are never unmapped. No atfork handlers.
 
 #include "xbuffer_config.hpp"
 
@@ -26,7 +17,6 @@
 #include <new>
 
 #if defined(_WIN32)
-// <windows.h> comes from xbuffer_config.hpp.
 #elif defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
 #  include <sys/mman.h>
 #  include <sys/resource.h>
@@ -49,19 +39,11 @@
 #  include <sanitizer/asan_interface.h>
 #endif
 
-
-// XBUFFER_SLOT_MAX_BYTES and the other storage sizes: xbuffer_config.hpp.
-
 namespace xbuffer {
-// Owner-table lookups sit on every allocate, grow and retire; GCC stops
-// inlining them once the table reads are atomic, so they are forced inline
-// (XBUFFER_DETAIL_INLINE).
+// Lookups are forced inline: GCC stops inlining them once the table reads are atomic.
 
 namespace detail {
-
 #if defined(_WIN32)
-// Both slot chunks and direct VM owners must start on a granule boundary.
-// Let Windows select and reserve the aligned range in one operation.
 inline void* reserve_aligned_windows(std::size_t bytes, std::size_t alignment, DWORD flags, DWORD protection) noexcept {
 #  if defined(MEM_EXTENDED_PARAMETER_TYPE_BITS)
     using Allocate = PVOID (WINAPI*)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER*, ULONG);
@@ -83,8 +65,7 @@ inline void* reserve_aligned_windows(std::size_t bytes, std::size_t alignment, D
         return allocate(nullptr, nullptr, bytes, flags, protection, &parameter, 1);
     }
 #  endif
-    // Older SDKs and systems only support probing. Serialize our probes
-    // across both allocators. Unrelated mappings can still win the race.
+    // Older systems only support probing: our probes take turns, unrelated mappings can still win.
     static SRWLOCK lock = SRWLOCK_INIT;
     ::AcquireSRWLockExclusive(&lock);
     void* region = nullptr;
@@ -108,23 +89,18 @@ constexpr std::size_t slot_log2(std::size_t value) noexcept {
     return shift;
 }
 
-// Owner lookup: the payload base of an address (a head names no owner). One byte per 4 MiB granule
-// of a 48-bit address space: 0 no region, else bit 7 set and bits 0..5 k: the region (slot or VM
-// mapping) starts at a 2^k boundary with the 64-byte host header and a payload of at most 2^k
-// bytes. For every payload byte a, a - 64 lies in [region, region + 2^k), so masking finds the
-// region. A VM payload whose maximum is 2^k (the 64 MiB default) ends up to 64 bytes into the next
-// granule, which belongs to the mapping and has the same entry. Slot chunks set their entry once; a
-// VM payload sets its granules' entries while mapped. Entries change only while no head lives in
-// the region, but one granule's entry can be written by two threads (one unmaps, another maps
-// again): the kernel orders them, C++ does not, so every access is relaxed atomic.
+// Owner lookup: the payload base of an address. One byte per 4 MiB granule of a 48-bit address
+// space: 0 no region, else bit 7 set and bits 0..5 k: the region (slot or VM mapping) starts at
+// a 2^k boundary with the 64-byte host header, so masking a - 64 finds it. Entries change only
+// while no head lives in the region, but two threads can write one (unmap, then map again), so
+// every access is relaxed atomic.
 struct OwnerMap {
     static constexpr std::size_t granule_shift = 22;
     static constexpr std::size_t granule_bytes = std::size_t(1) << granule_shift;
     static constexpr std::size_t address_bits = sizeof(void*) == 8 ? 48 : 32;
     static constexpr std::size_t entries = std::size_t(1) << (address_bits - granule_shift);
-    static constexpr std::uint8_t slot_bit = 0x80;   // a region: payload 64 bytes in
+    static constexpr std::uint8_t slot_bit = 0x80;
     static constexpr std::uintptr_t header_bytes = 64;
-    // The payload base for a nonzero entry `e` read at payload address `a`.
     XBUFFER_DETAIL_INLINE static std::uintptr_t decode(std::uintptr_t a, std::uint8_t e) noexcept {
         return ((a - header_bytes) & (~std::uintptr_t(0) << (e & 63u))) + header_bytes;
     }
@@ -132,14 +108,11 @@ struct OwnerMap {
     static std::size_t index(std::uintptr_t address) noexcept {
         return (address >> granule_shift) & (entries - 1);
     }
-    // Makes the table usable before a region registers; false when it cannot
-    // be allocated (only on Windows, where it is allocated at run time).
+    // False when the table cannot be allocated (only on Windows, where that happens at run time).
     static bool ready() noexcept;
     static std::uint8_t entry(std::uintptr_t address) noexcept;
-    // Where entry(address) is read from, or null while no table exists; for
-    // a prefetch hint only (it is not an atomic access).
+    // For a prefetch hint only: it is not an atomic access. Null while no table exists.
     static const std::uint8_t* entry_address(std::uintptr_t address) noexcept;
-    // Relaxed atomic byte access.
     XBUFFER_DETAIL_INLINE static std::uint8_t load(const std::uint8_t& e) noexcept {
 #if defined(__GNUC__) || defined(__clang__)
         return __atomic_load_n(&e, __ATOMIC_RELAXED);
@@ -155,39 +128,32 @@ struct OwnerMap {
 #endif
     }
     static char* payload_of(const void* p) noexcept;
-    // The payload of a if b belongs to the same buffer, else null: the same
-    // payload, or the slot and the windows of a split buffer, which name one
-    // owner. One table read when both are in one granule (granules are never
-    // shared).
+    // The payload of a if b belongs to the same buffer (the same payload, or the slot and the
+    // windows of a split buffer), else null.
     static char* same_payload(const void* a, const void* b) noexcept;
-    // The owner a payload names (payload - 8, the end of the host header).
+    // The end of the host header.
     static void*& owner_word(char* payload) noexcept { return reinterpret_cast<void**>(payload)[-1]; }
-    // The rest of same_payload, for an address in another granule than a's.
     XBUFFER_DETAIL_NOINLINE static char* same_owner(char* pa, const void* b) noexcept {
         char* const pb = payload_of(b);
         if (pb == pa) return pa;
         return pb && owner_word(pa) && owner_word(pa) == owner_word(pb) ? pa : nullptr;
     }
-    // Sets (or with entry 0 clears) the entries of [begin, begin + bytes).
     static void set(const void* begin, std::size_t bytes, std::uint8_t value) noexcept;
     static bool reachable(const void* begin, std::size_t bytes) noexcept {
         const auto a = reinterpret_cast<std::uintptr_t>(begin);
-        // #if, not if constexpr: MSVC compiles the discarded branch of a
-        // non-template (C4293 on the 64-bit shifts in a 32-bit build).
+        // #if, not if constexpr: MSVC compiles the discarded branch of a non-template.
 #if UINTPTR_MAX > 0xFFFFFFFFu
         return bytes != 0 && (a >> address_bits) == 0 &&
                bytes <= (std::uintptr_t(1) << address_bits) - a;
 #else
-        return bytes != 0 && std::uint64_t(bytes) <= (std::uint64_t(1) << address_bits) - a;  // every address
+        return bytes != 0 && std::uint64_t(bytes) <= (std::uint64_t(1) << address_bits) - a;
 #endif
     }
 };
 
 #if defined(_WIN32)
-// A PE image stores zero-initialized COMDAT data in the file (MinGW GCC: a
-// 64 MiB executable), so on Windows the table is committed at the first
-// registration; while null no region exists. Set once; a thread holding a head
-// has synchronized with the registration, so relaxed loads see it.
+// A PE image stores zero-initialized COMDAT data in the file, so on Windows the table is
+// committed at the first registration. A thread holding a head has synchronized with it.
 inline std::atomic<std::uint8_t*> owner_map_table{nullptr};
 
 inline bool OwnerMap::ready() noexcept {
@@ -211,9 +177,8 @@ XBUFFER_DETAIL_INLINE const std::uint8_t* OwnerMap::entry_address(std::uintptr_t
     return table ? table + index(address) : nullptr;
 }
 #else
-// Zero-initialized (BSS): untouched pages cost no memory. Mach-O puts a
-// weak zero-initialized variable in __DATA,__data (all 64 MiB in the
-// file); the zero-fill section keeps it out.
+// Mach-O puts a weak zero-initialized variable in __DATA,__data, all 64 MiB in the file; the
+// zero-fill section keeps it out.
 #if defined(__APPLE__)
 __attribute__((section("__DATA,__bss")))
 #endif
@@ -243,18 +208,14 @@ XBUFFER_DETAIL_INLINE char* OwnerMap::same_payload(const void* a, const void* b)
     const std::uint8_t e = entry(ua);
     if (e == 0) return nullptr;
     char* const pa = reinterpret_cast<char*>(decode(ua, e));
-    // In one granule, two payload bytes share a region exactly when they share
-    // a 2^k block: a payload byte is never in its region's first 64 bytes, and
-    // a 2^k boundary is a granule boundary when 2^k covers granules.
+    // In one granule, two payload bytes share a region exactly when they share a 2^k block.
     if (index(ua) == index(ub)) return ((ua ^ ub) >> (e & 63u)) == 0 ? pa : nullptr;
     return same_owner(pa, b);
 }
 
 #if defined(__linux__) && defined(MADV_NOHUGEPAGE)
-// With transparent huge pages "always" the first entry written would make a
-// whole huge page of this sparse table resident (measured: 2 MiB per process
-// under 4 KiB pages, 32 MiB under 16 KiB pages), where base pages hold the few
-// entries a process writes. Lookups touch a page or two of the table either way.
+// With transparent huge pages the first entry written would make 2 to 32 MiB of this sparse
+// table resident.
 inline void owner_map_no_huge_pages(std::uint8_t* table) noexcept {
     static const bool done = [table] {
         const long page = ::sysconf(_SC_PAGESIZE);
@@ -272,7 +233,7 @@ inline void OwnerMap::set(const void* begin, std::size_t bytes, std::uint8_t val
     if (bytes == 0) return;
 #if defined(_WIN32)
     std::uint8_t* const table = owner_map_table.load(std::memory_order_acquire);
-    if (!table) return;  // entry 0 before any registration: nothing to clear
+    if (!table) return;  // before any registration
 #else
     std::uint8_t* const table = owner_map_table;
 #endif
@@ -291,24 +252,21 @@ struct SlotGeometry {
     static constexpr std::size_t min_shift = 10;   // 1 KiB
     static constexpr std::size_t chunk_shift = 22; // 4 MiB
     static constexpr std::size_t chunk_bytes = std::size_t(1) << chunk_shift;
-    // The Auto storage rule's largest slot (SLOT_MAX + 64).
+    // The Auto storage rule's largest slot.
     static constexpr std::size_t max_slot_bytes = XBUFFER_SLOT_MAX_BYTES;
     static constexpr bool enabled = max_slot_bytes != 0;
     static_assert(max_slot_bytes == 0 ||
                   ((max_slot_bytes & (max_slot_bytes - 1)) == 0 &&
                    max_slot_bytes >= (std::size_t(1) << min_shift) && max_slot_bytes <= chunk_bytes),
                   "XBUFFER_SLOT_MAX_BYTES must be 0 or a power of two from 1 KiB to 4 MiB");
-    // A relocating buffer's largest first reservation (its slot, payload + 64).
+    // A relocating buffer's largest first reservation.
     static constexpr std::size_t relocating_slot_bytes = std::size_t(1) << 20;
-    // The slab's largest slot: both of the above (none without slots).
     static constexpr std::size_t slab_slot_bytes =
         !enabled ? 0 : max_slot_bytes > relocating_slot_bytes ? max_slot_bytes : relocating_slot_bytes;
     static constexpr std::size_t classes = enabled ? slot_log2(slab_slot_bytes) - min_shift + 1 : 0;
-    // Largest payload the Auto rule puts in a slot (SLOT_MAX).
+    // Largest payload the Auto rule puts in a slot.
     static constexpr std::size_t max_payload = enabled ? max_slot_bytes - header_bytes : 0;
-    // Largest payload any slot holds.
     static constexpr std::size_t slab_max_payload = enabled ? slab_slot_bytes - header_bytes : 0;
-    // A relocating buffer's first payload reservation.
     static constexpr std::size_t relocating_payload = relocating_slot_bytes - header_bytes;
     static constexpr std::size_t retain_bytes = XBUFFER_SLOT_RETAIN_BYTES;
 
@@ -318,7 +276,7 @@ struct SlotGeometry {
     static constexpr std::size_t payload_bytes(std::size_t cls) noexcept {
         return slot_bytes(cls) - header_bytes;
     }
-    // Smallest Auto class whose payload holds `bytes`; `classes` if none does.
+    // `classes` if none does.
     static constexpr std::size_t class_for(std::size_t bytes) noexcept {
         if (!enabled || bytes > max_payload) return classes;
         std::size_t cls = 0;
@@ -332,9 +290,9 @@ struct SlotHeader {
     SlotHeader* next;       // free-list link, only while free
     std::size_t dirty_end;  // payload offset from which every byte is zero
     std::uint32_t cls;
-    std::uint32_t accounted; // bytes it adds to the global free_dirty while listed
+    std::uint32_t accounted;  // bytes it adds to the global free_dirty while listed
     char unused[SlotGeometry::header_bytes - 3 * sizeof(void*) - 2 * sizeof(std::uint32_t)];
-    void* owner;            // payload - 8: the XBufferCore owner word
+    void* owner;
 
     char* payload() noexcept { return reinterpret_cast<char*>(this) + SlotGeometry::header_bytes; }
     static SlotHeader* from_payload(char* payload) noexcept {
@@ -344,14 +302,10 @@ struct SlotHeader {
 static_assert(sizeof(SlotHeader) == SlotGeometry::header_bytes);
 static_assert(offsetof(SlotHeader, owner) == SlotGeometry::header_bytes - sizeof(void*));
 
-// Addresses for slot chunks and windows. A range is reserved address space (no
-// memory). Chunks are taken in order from its low end, at most 256 MiB and at
-// most half of it, and kept for the life of the process; windows are taken from
-// the rest and given back. A window therefore lies after every slot of its range
-// and ends less than 2 GiB after it, so a 32-bit offset from the slot reaches all
-// of it: that is where a buffer whose slot is full inside a pin scope can
-// continue. Where no range can be reserved (an address-space limit) a chunk is
-// mapped alone, without windows.
+// Reserved address space for slot chunks and windows. Chunks are taken from the low end of a
+// range and kept; windows come from the rest and are given back. A window lies after every slot
+// of its range and ends less than 2 GiB after it, so a 32-bit offset from the slot reaches it:
+// there a buffer whose slot is full inside a pin scope continues.
 class SlotRanges {
 public:
     static constexpr std::size_t unit = SlotGeometry::chunk_bytes;
@@ -363,10 +317,9 @@ public:
 #else
         std::size_t(2) << 30;
 #endif
-    // The smallest range worth reserving: two chunks and two units of windows.
+    // Two chunks and two units of windows.
     static constexpr std::size_t min_range_bytes = 4 * unit;
 
-    // One chunk: `unit` bytes at a multiple of `unit`, zero and writable.
     static char* take_chunk() noexcept {
         auto& state = global();
         std::lock_guard<std::mutex> lock(state.mutex);
@@ -386,12 +339,9 @@ public:
         return chunk;
     }
 
-    // A window: `bytes` (a power of two, at least `unit`) at a multiple of
-    // `bytes`, after `after`: a slot or a window of the same range. The first
-    // free one, or the last (`from_end`: one that no other has to follow, so
-    // that the small ones, which others follow, stay in front). Every window
-    // lies after every slot. Addresses only: enable() makes a part usable.
-    // Null when there is none.
+    // A window of `bytes` (a power of two) after `after`, a slot or a window of the same range: the
+    // first free one, or the last (`from_end`), so that the small ones stay in front. Addresses
+    // only: enable() makes a part usable. Null when there is none.
     static char* take_window(const void* after, std::size_t bytes, bool from_end = false) noexcept {
         if (bytes < unit || (bytes & (bytes - 1)) != 0) return nullptr;
         auto& state = global();
@@ -411,8 +361,7 @@ public:
         return nullptr;
     }
 
-    // Gives a window back: its content and its memory are gone. (If the
-    // system refuses, the addresses are not used again.)
+    // If the system refuses, the addresses are not used again.
     static void give_window(char* window, std::size_t bytes) noexcept {
         if (!disable(window, bytes)) return;
         auto& state = global();
@@ -421,7 +370,6 @@ public:
             mark(*range, static_cast<std::size_t>(window - range->begin) / unit - range->low_units(), bytes / unit, false);
     }
 
-    // Makes reserved pages readable and writable; fresh ones read as zero.
     static bool enable(void* begin, std::size_t bytes) noexcept {
 #if defined(_WIN32)
         return ::VirtualAlloc(begin, bytes, MEM_COMMIT, PAGE_READWRITE) != nullptr;
@@ -441,7 +389,6 @@ private:
         std::size_t units;      // a power of two
         std::size_t chunks;     // taken, from the low end
         std::uint8_t taken[(max_window_units + 7) / 8];  // window units, after low_units()
-        // The units for chunks, at the low end.
         std::size_t low_units() const noexcept { return units / 2 < max_low_units ? units / 2 : max_low_units; }
     };
     struct State {
@@ -475,12 +422,10 @@ private:
         }
     }
 
-    // The largest range the address space gives, from range_bytes down.
     static void add_range(State& state) noexcept {
         std::size_t bytes = range_bytes;
 #if !defined(_WIN32)
-        // Under a limit on addresses, a sixteenth of it at most. (OpenBSD has
-        // no RLIMIT_AS: its RLIMIT_DATA counts anonymous mappings.)
+        // Under a limit on addresses, a sixteenth of it at most. OpenBSD has only RLIMIT_DATA.
 #if defined(RLIMIT_AS)
         constexpr auto addresses = RLIMIT_AS;
 #else
@@ -504,7 +449,6 @@ private:
         }
     }
 
-    // Addresses only, at a multiple of `alignment`.
     static char* reserve(std::size_t bytes, std::size_t alignment) noexcept {
 #if defined(_WIN32)
         return static_cast<char*>(reserve_aligned_windows(bytes, alignment, MEM_RESERVE, PAGE_NOACCESS));
@@ -528,7 +472,6 @@ private:
         ::munmap(begin, bytes);
 #endif
     }
-    // Back to addresses only.
     static bool disable(char* begin, std::size_t bytes) noexcept {
 #if defined(_WIN32)
         return ::VirtualFree(begin, bytes, MEM_DECOMMIT) != 0;
@@ -540,11 +483,7 @@ private:
 #endif
     }
 #if !defined(_WIN32)
-    // A buffer touches the pages of its slot it writes (relocating-only
-    // classes: a page or two). With transparent huge pages "always", a
-    // huge page would make up to 2 MiB of a chunk resident for them
-    // (measured under 4 KiB pages: 65.5 KiB per relocating small buffer
-    // instead of 4.0 KiB, 7.4 KiB per default small buffer instead of 4.2).
+    // A huge page would make up to 2 MiB resident for the page or two a buffer touches.
     static void no_huge_pages([[maybe_unused]] void* begin, [[maybe_unused]] std::size_t bytes) noexcept {
 #if defined(__linux__) && defined(MADV_NOHUGEPAGE)
         (void)::madvise(begin, bytes, MADV_NOHUGEPAGE);
@@ -557,7 +496,7 @@ class SlotSlab {
 public:
     static constexpr std::size_t classes = SlotGeometry::classes;
 
-    // Returns a slot of class `cls` with its payload unpoisoned, or nullptr.
+    // The payload is unpoisoned.
     static SlotHeader* acquire(std::size_t cls) noexcept {
         SlotHeader* slot = nullptr;
         if (cache_available()) {
@@ -578,7 +517,7 @@ public:
         return slot;
     }
 
-    // `slot` must be free of any owner; its dirty_end must be current.
+    // `slot` has no owner and its dirty_end is current.
     static void release(SlotHeader* slot) noexcept {
         const auto cls = slot->cls;
         poison(slot);
@@ -590,7 +529,7 @@ public:
         slot->next = cache.head[cls];
         cache.head[cls] = slot;
         if (++cache.count[cls] > cache_limit(cls)) {
-            // Return the older half; the most recently freed stay warm here.
+            // The most recently freed stay warm here.
             const auto keep = cache_limit(cls) / 2u;
             SlotHeader* last_kept = cache.head[cls];
             for (std::size_t i = 1; i < keep; ++i) last_kept = last_kept->next;
@@ -620,11 +559,9 @@ public:
 
 private:
     friend struct SlotProbe;
-    // Free slots whose every page, header included, was given back: the
-    // list lives here, as the slots' own bytes are gone, with the dirty_end
-    // each had (0 on Linux, where the pages read back as zero; elsewhere the
-    // content is unspecified and dirty_end stays, for zeroing). Grown with
-    // realloc under the lock; never freed (process lifetime, like the chunks).
+    // Free slots whose every page was given back, listed here because their own bytes are gone.
+    // dirty_end is 0 on Linux, where the pages read back as zero; elsewhere their content is
+    // unspecified and it stays.
     struct BareSlot {
         SlotHeader* slot;
         std::size_t dirty_end;
@@ -664,14 +601,12 @@ private:
         }
     };
 
-    // Up to 64 slots or 1 MiB per class, and at least 4.
     static constexpr std::size_t cache_limit(std::size_t cls) noexcept {
         const auto by_bytes = (std::size_t(1) << 20) / SlotGeometry::slot_bytes(cls);
         return by_bytes > 64 ? 64 : by_bytes < 4 ? 4 : by_bytes;
     }
 
-    // Same pattern as the free-table cache: this trivial flag outlives the
-    // cache, so late thread and static destructors use the global lists.
+    // Outlives the cache, so late thread and static destructors use the global lists.
     static bool& cache_available() noexcept {
 #if XBUFFER_THREAD_CACHES
         static thread_local bool available = true;
@@ -719,8 +654,7 @@ private:
             return slot;
         }
         if (auto& bare = state.bare[cls]; bare.count) {
-            // Its header page reads back as zero (Linux) or unspecified:
-            // written afresh, like a carved slot's.
+            // Its header page reads back as zero or unspecified: written afresh.
             const BareSlot entry = bare.entries[--bare.count];
             SlotHeader* const slot = entry.slot;
             slot->next = nullptr;
@@ -742,7 +676,6 @@ private:
         }
         auto* slot = reinterpret_cast<SlotHeader*>(state.carve[cls]);
         state.carve[cls] += SlotGeometry::slot_bytes(cls);
-        // Fresh anonymous pages: the whole slot reads as zero.
         slot->next = nullptr;
         slot->dirty_end = 0;
         slot->cls = static_cast<std::uint32_t>(cls);
@@ -754,9 +687,7 @@ private:
     static void give_back(SlotHeader* first, SlotHeader* last, std::size_t count,
                           std::size_t cls) noexcept {
         auto& state = global();
-        // The budget counts the memory a free slot keeps: the pages from its
-        // header to dirty_end. A slot smaller than a page shares it and counts
-        // the dirtied bytes.
+        // The pages from the header to dirty_end; a slot smaller than a page counts the dirtied bytes.
         const auto payload = SlotGeometry::payload_bytes(cls), page = page_size();
         const auto rest = SlotGeometry::slot_bytes(cls) < page ? 0 : page - 1;
         std::lock_guard<std::mutex> lock(state.mutex);
@@ -772,24 +703,20 @@ private:
         if (state.free_dirty > SlotGeometry::retain_bytes) shed(state, cls, count);
     }
 
-    // Gives back the pages of the first `n` slots of class cls's list (those
-    // just given back). A slot of at least a page moves to the bare list with
-    // every page discarded; a smaller one, or one the bare list has no room
-    // for, stays listed and keeps its header page.
+    // Gives back the pages of the first `n` slots of the list. A slot smaller than a page, or one
+    // the bare list has no room for, stays listed and keeps its header page.
     static void shed(State& state, std::size_t cls, std::size_t n) noexcept {
         const bool whole = SlotGeometry::slot_bytes(cls) >= page_size();
         SlotHeader** link = &state.free[cls];
         for (; n && *link; --n) {
             SlotHeader* const slot = *link;
-            if (whole && make_bare(state, cls, link)) continue; // unlinked: *link is the next one
+            if (whole && make_bare(state, cls, link)) continue;  // *link is the next one now
             discard(state, slot);
             link = &slot->next;
         }
     }
 
-    // Moves the listed slot `*link` to the bare list (unlinking it) and
-    // discards all its pages. False, changing nothing, when the bare list
-    // cannot grow or the pages cannot be given back.
+    // False, changing nothing, when the bare list cannot grow or the pages cannot be given back.
     static bool make_bare(State& state, std::size_t cls, SlotHeader** link) noexcept {
         SlotHeader* const slot = *link;
         auto& bare = state.bare[cls];
@@ -819,8 +746,7 @@ private:
         return true;
     }
 
-    // Discards the whole pages after the header page. Linux reads them back
-    // as zero; elsewhere their content is unspecified and dirty_end stays.
+    // Linux reads the pages back as zero; elsewhere their content is unspecified and dirty_end stays.
     static void discard(State& state, SlotHeader* slot) noexcept {
         const auto page = page_size();
         const auto bytes = SlotGeometry::slot_bytes(slot->cls);
@@ -837,8 +763,7 @@ private:
 #else
         (void)::VirtualAlloc(from, length, MEM_RESET, PAGE_READWRITE);
 #endif
-        // The pages are gone (elsewhere dirty_end stays, for zeroing, but
-        // the memory is returned): only the header page still counts.
+        // Only the header page still counts.
         if (slot->accounted > page) {
             state.free_dirty -= slot->accounted - page;
             slot->accounted = static_cast<std::uint32_t>(page);
@@ -857,10 +782,8 @@ private:
     }
 };
 
-// Clears [p, p + n) of a retired arena block by discarding the whole pages
-// inside it (they read back as zero) and clearing the partial pages at both
-// ends. Returns false, having changed nothing, where pages cannot be discarded
-// that way (not Linux, block too small, or madvise refused): the caller clears.
+// Clears [p, p + n) by discarding the whole pages inside it. False, nothing changed, where
+// pages cannot be discarded that way: the caller clears.
 inline bool discard_retired_pages(void* p, std::size_t n) noexcept {
 #if defined(__linux__) && XBUFFER_RETIRE_DISCARD_BYTES
     if (n < XBUFFER_RETIRE_DISCARD_BYTES) return false;
@@ -878,9 +801,8 @@ inline bool discard_retired_pages(void* p, std::size_t n) noexcept {
 #endif
 }
 
-// Makes the pages over [p, p + n) resident and writable without changing a
-// byte, in one call (Linux 5.14+, MADV_POPULATE_WRITE; one mapping). False
-// where unavailable: the caller touches the pages (XBufferCore::prefault).
+// Makes the pages resident and writable without changing a byte (Linux 5.14+). False where
+// unavailable.
 #if defined(__linux__) && !defined(MADV_POPULATE_WRITE)
 #define MADV_POPULATE_WRITE 23
 #endif
@@ -898,9 +820,7 @@ inline bool populate_write_pages(void* p, std::size_t n) noexcept {
 #endif
 }
 
-// The part of a split buffer that lies in a window (XBufferCore::open_window):
-// a region like a slot's or a mapping's, host header, then payload. Bytes past
-// what was written read as zero.
+// The part of a split buffer in a window (XBufferCore::open_window): host header, then payload.
 struct SplitWindow {
     static constexpr std::size_t header_bytes = SlotGeometry::header_bytes;
     static constexpr std::size_t least_step = std::size_t(256) * 1024;
@@ -912,8 +832,7 @@ struct SplitWindow {
     std::size_t capacity() const noexcept { return bytes - header_bytes; }
     std::size_t accessible() const noexcept { return enabled - header_bytes; }
 
-    // Payload bytes [0, need) are usable: at least that many, in steps that
-    // double. False when the system refuses.
+    // Payload bytes [0, need) are usable. False when the system refuses.
     bool reach(std::size_t need) noexcept {
         need += header_bytes;
         if (need <= enabled) return true;
@@ -930,7 +849,6 @@ struct SplitWindow {
         enabled = target;
         return true;
     }
-    // Zeroes the payload bytes [from, to), which were written.
     void clear(std::size_t from, std::size_t to) noexcept {
         if (to > from) std::memset(payload() + from, 0, to - from);
     }
@@ -942,21 +860,15 @@ struct SplitWindow {
     }
 };
 
-// Where windows come from: the smallest size, 4 MiB, from the few a thread
-// keeps, larger ones from SlotRanges. A window lies after every slot of its
-// range, so an offset from the slot reaches it.
+// Windows of the smallest size come from the few a thread keeps, larger ones from SlotRanges.
 class SplitWindows {
 public:
     static constexpr std::size_t least = SlotRanges::unit;
-    // A kept window's written bytes are zeroed up to here; past it its pages
-    // go back to the system.
+    // A kept window is zeroed up to here; past it its pages go back to the system.
     static constexpr std::size_t keep_written = std::size_t(256) * 1024;
 
-    // A window of `bytes` whose payload lies after `after` (a payload address)
-    // and ends at most `reach` bytes past `origin`, its first `need` payload
-    // bytes usable, named as `owner`'s. `last`: no larger one will follow it.
-    // (One of the smallest size may be kept and then taken by any buffer.)
-    // False: none.
+    // A window after `after` that ends at most `reach` bytes past `origin`, its first `need` payload
+    // bytes usable. `last`: no larger one will follow it.
     static bool take(SplitWindow& out, const char* origin, const char* after, std::size_t bytes, std::size_t need,
                      std::size_t reach, bool last, void* owner) noexcept {
         const auto fits = [&](const char* region) noexcept {
@@ -985,8 +897,7 @@ public:
         return true;
     }
 
-    // Takes a window back whose payload bytes [0, head) and [from, to) were
-    // written.
+    // Payload bytes [0, head) and [from, to) were written.
     static void give(SplitWindow& window, std::size_t head, std::size_t from, std::size_t to) noexcept {
         OwnerMap::set(window.region, window.bytes, 0);
         const bool few = head + (to - from) <= keep_written;
@@ -1013,10 +924,8 @@ public:
     }
 
 private:
-    // One thread's idle windows: a buffer takes one from its slot's range, so
-    // a few, for a process with several ranges. Another thread takes them
-    // only through reclaim(). A word holds a region (a multiple of `least`)
-    // and how much of it is enabled, in units of 4 KiB.
+    // One thread's idle windows. A word holds a region (a multiple of `least`) and how much of it is
+    // enabled, in units of 4 KiB. Other threads take them only through reclaim().
     struct Cache {
         static constexpr std::size_t room = 4, step = 4096;
         static_assert(least / step < least);
@@ -1094,12 +1003,11 @@ private:
         Cache* first = nullptr;
     };
     static Registry& registry() noexcept {
-        // Process lifetime, as SlotSlab's.
         alignas(Registry) static unsigned char storage[sizeof(Registry)];
         static Registry* all = ::new (static_cast<void*>(storage)) Registry;
         return *all;
     }
-    // As SlotSlab's: the flag outlives the cache.
+    // Outlives the cache, as SlotSlab's.
     static bool& available() noexcept {
 #if XBUFFER_THREAD_CACHES
         static thread_local bool active = true;
@@ -1117,6 +1025,5 @@ private:
         window = SplitWindow{};
     }
 };
-
 } // namespace detail
 } // namespace xbuffer

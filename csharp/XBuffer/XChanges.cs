@@ -7,8 +7,7 @@ namespace XBufferNet {
     [EditorBrowsable(EditorBrowsableState.Never)]
     public interface IXList { }
 
-    // The positions that XBuffer.Changed found, in ascending order, for one
-    // foreach. No garbage.
+    // The positions that XBuffer.Changed found, in ascending order, for one foreach.
     public readonly unsafe struct XChanges {
         readonly XCtl* c;
         readonly uint first, stride, count;     // the elements: offset, size, number
@@ -42,8 +41,8 @@ namespace XBufferNet {
     }
 
     internal static unsafe class XPlace {
-        // The offset, as it is now, of a view or an array in the buffer of
-        // `c`. All of them start with {control block, offset, version}.
+        // The offset now of a view or an array in the buffer of `c`. All of them start with
+        // {control block, offset, version}.
         internal static uint In<V>(XCtl* c, V view) where V : unmanaged {
             var at = (byte*)&view;
             var of = *(XCtl**)at;

@@ -1,15 +1,13 @@
 #ifndef XBUFFER_CSHARP_CHANGES_HPP
 #define XBUFFER_CSHARP_CHANGES_HPP
 
-// Which elements the deltas changed (xc_changed): what XDeltaChanges does for a
-// C++ type, driven by an XType table. The marks are the same
-// (csharp/tests/native compares the answers); here they add up over deltas.
+// Which elements the deltas changed (xc_changed): what XDeltaChanges does for a C++ type, driven by an
+// XType table (csharp/tests/native compares the answers). Here the marks add up over deltas.
 
 #include "walks.hpp"
 #include "../../experimental/xbuffer_delta_changes.hpp"
 
 namespace xbuffer::csharp {
-
 // detail::DeltaMarkWalk, which says what each step is for.
 struct MarkWalk {
     detail::DeltaMarks& marks;
@@ -52,9 +50,7 @@ private:
         const std::uint32_t n = load<Head>(head).size;
         return !text_at(head).is_inline() && n != 0 && marks.any(offset(data_of(head)), n);
     }
-    // Not 0 where within() is true, and nearly always 0 where it is false: the
-    // marks of the whole 64-byte blocks that the blocks of a value lie in. The
-    // table is read once for all elements of a container.
+    // As DeltaMarkWalk's. The table is read once for all elements of a container.
     class Glance {
     public:
         Glance(const MarkWalk& walk, const XType& type) noexcept
@@ -95,7 +91,7 @@ private:
             return all;
         }
         XBUFFER_DETAIL_INLINE std::uint64_t block(const char* p, std::size_t bytes) const noexcept {
-            // (No bytes: a look at a neighbor, or last < first.)
+            // No bytes: a look at a neighbor, or last < first.
             const std::size_t at = std::size_t(p - image_), last = (at + bytes - 1u) / 64u;
             std::size_t b = at / 64u;
             if (last - b > 32u) [[unlikely]] return bytes != 0 && marks_.any(at, bytes);
@@ -205,7 +201,7 @@ private:
 // What changed since clear(), over all deltas applied since.
 class Changes {
 public:
-    // From now on. Until the first time nothing is kept, and everything counts as changed.
+    // Until the first time nothing is kept, and everything counts as changed.
     void clear(const XCtl& c, const XType& type, std::size_t used, const XDeltaCursor& cursor) noexcept {
         on_ = true;
         older_.reset();
@@ -214,7 +210,6 @@ public:
         version_ = c.version;
     }
 
-    // Before a delta is applied, and after it was.
     void before(const XCtl& c) noexcept {
         if (on_ && !all_) all_ = c.version != version_ || (read_ && !older_.add(last_.marks()));
     }
@@ -233,8 +228,8 @@ public:
         version_ = c.version;
     }
 
-    // The first of the elements from `from` on that changed, or count, and in
-    // `end` the next one after it that did not.
+    // The first of the elements from `from` on that changed, or count, and in `end` the next one after it that
+    // did not.
     std::uint32_t next(const XCtl& c, std::size_t first, std::size_t stride, std::uint32_t count, std::uint32_t from,
                        std::uint32_t& end) const noexcept {
         end = count;
@@ -261,7 +256,6 @@ private:
     std::uint32_t version_ = 0;  // XCtl.version that the marks are of
     bool on_ = false, read_ = false, all_ = true;  // read_: last_ has the marks of a delta
 };
-
 } // namespace xbuffer::csharp
 
 #endif

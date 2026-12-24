@@ -1,6 +1,5 @@
 #pragma once
-// Error codes and the non-throwing result types shared by every XBuffer
-// header (the exception switch is in xbuffer_config.hpp).
+// Error codes and the non-throwing result types.
 #include "xbuffer_config.hpp"
 
 #include <atomic>
@@ -15,12 +14,8 @@
 #include <utility>
 
 namespace xbuffer {
-
-// What went wrong, independent of how it is reported. Receive entries report
-// the same code (and message) whether they throw or return it.
 enum class XErrc : std::uint16_t {
     ok = 0,
-    // Wire framing: header, tables and section lengths.
     bad_magic = 1,                 // not an XBuffer wire
     unsupported_version = 2,       // another wire format version
     truncated = 3,                 // shorter than the wire header
@@ -32,16 +27,13 @@ enum class XErrc : std::uint16_t {
     invalid_extent_table = 9,
     incomplete_input = 10,         // a direct receive did not deliver what it announced
     delta_base_mismatch = 11,      // a delta for another state than the replica holds (ask for a key delta)
-    // Payload verification.
     invalid_payload = 32,          // the structural graph check rejected the payload
     root_mismatch = 33,            // no root at the declared offset, or a non-normalized extent
     invalid_payload_header = 34,   // the 40-byte image header is malformed
     digest_mismatch = 35,          // a delta's result differs from the sender's digest
-    // Limits and resources.
     capacity_exceeded = 64,        // more than the maximum capacity (or the format limit)
     out_of_storage = 65,           // the arena or its OS storage could not provide memory
     host_allocation_failed = 66,   // the host allocator failed (std::bad_alloc)
-    // Usage.
     invalid_argument = 96,
     invalid_state = 97,            // not valid in the object's current state
     length_error = 98,
@@ -101,26 +93,18 @@ private:
 
 namespace detail {
 inline constexpr const char* arena_failure_message = "XBuffer arena allocation failed";
-// create() with a first size above its maximum.
 inline constexpr const char* initial_size_message =
     "XBuffer: the initial size is larger than the maximum capacity; raise maximum_capacity(n) or start smaller";
-// An allocation past the buffer's maximum_capacity, or a container, string
-// or block past the payload limit (XErrc::capacity_exceeded).
 inline constexpr const char* capacity_failure_message =
     "XBuffer allocation exceeds maximum_capacity or the payload limit of 2 GiB - 8 bytes; "
     "raise the maximum (set_maximum_capacity) or shed freed space (relayout)";
-// A string or container with content that is no part of a buffer (a local
-// record, XErrc::invalid_state).
 inline constexpr const char* unbound_failure_message =
     "a container, or a string of more than 10 bytes, cannot hold content outside a buffer; "
     "add the element first (auto& x = v.emplace_back()) and fill it there";
-// A maximum capacity (or a payload) above XBufferCore::MAX_PAYLOAD.
 inline constexpr const char* payload_limit_message =
     "XBuffer maximum capacity exceeds the payload limit of 2 GiB - 8 bytes "
     "(XBufferCore::MAX_PAYLOAD; offsets inside a payload are 32-bit)";
 
-// What a buffer's recorded failure means and what to do instead, for a
-// failure that came without a sentence of its own (error_message()).
 XBUFFER_DETAIL_COLD inline const char* failure_advice(XErrc code) noexcept {
     switch (code) {
         case XErrc::ok: return "";
@@ -164,23 +148,19 @@ public:
     XBadAlloc(XErrc code, const std::string& what) : XException(code, what) {}
 };
 
-// A failure reported without an exception: the code and the message the
-// throwing entry would have thrown.
 struct XError {
     XErrc code = XErrc::ok;
     std::string message;
 };
 
-// The code of a library exception (what a try_* entry reports for it).
 inline XErrc error_code_of(const XException& e) noexcept { return e.code(); }
 inline XErrc error_code_of(const std::bad_alloc&) noexcept { return XErrc::host_allocation_failed; }
 inline XErrc error_code_of(const std::invalid_argument&) noexcept { return XErrc::invalid_argument; }
 inline XErrc error_code_of(const std::length_error&) noexcept { return XErrc::length_error; }
 inline XErrc error_code_of(const std::exception&) noexcept { return XErrc::unspecified; }
 
-// Called for a failure that cannot be returned in a build without
-// exceptions; it must not return (the library aborts if it does). Engines
-// install their crash reporter here. Unused when exceptions are on.
+// Called for a failure that cannot be returned in a build without exceptions; it must not
+// return (the library aborts if it does).
 using XFatalHandler = void (*)(XErrc code, const char* message);
 
 namespace detail {
@@ -195,8 +175,6 @@ inline XFatalHandler set_fatal_handler(XFatalHandler handler) noexcept {
 }
 
 namespace detail {
-// Without a handler the failure is written to stderr before the abort, so
-// a crash always says what went wrong.
 [[noreturn]] inline void fatal(XErrc code, const char* message) noexcept {
     if (auto* handler = fatal_handler_slot().load()) handler(code, message);
     std::fprintf(stderr, "XBuffer fatal error (%s): %s\n", to_string(code),
@@ -211,21 +189,15 @@ template <class E>
 } // namespace detail
 
 namespace detail {
-// Fail-soft region (proxies and pin scopes without exceptions): while one
-// is open on this thread, a failed arena allocation records its code here
-// and returns null instead of calling the fatal handler; the container
-// operation then returns without effect.
+// While a region is open on this thread, a failed arena allocation records its code here and
+// returns null instead of calling the fatal handler.
 struct SoftFailState {
     int depth = 0;
     XErrc code = XErrc::ok;
-    // The last failure's sentence (null: its code's), and the region's depth.
     const char* text = nullptr;
     int text_depth = 0;
 #if XBUFFER_NO_EXCEPTIONS
-    // The last growth's preflight: its container, and the capacity to take
-    // instead of the doubled one, which passes the maximum (0: the doubled).
-    // The growth that follows reads and clears it; one that did not follow (a
-    // key was there already) leaves it for the next preflight to overwrite.
+    // The container and capacity the next growth takes instead of the doubled one.
     const void* refit_for = nullptr;
     std::uint32_t refit = 0;
 #endif
@@ -234,8 +206,7 @@ inline SoftFailState& soft_fail_state() noexcept {
     static thread_local SoftFailState state;
     return state;
 }
-// True (and `code` recorded, with `text`, a literal) inside a fail-soft
-// region.
+// `text`: a literal.
 XBUFFER_DETAIL_COLD inline bool soft_fail(XErrc code, const char* text = nullptr) noexcept {
     auto& state = soft_fail_state();
     if (state.depth == 0) return false;
@@ -258,8 +229,7 @@ public:
         ++state.depth;
         state.code = XErrc::ok;
     }
-    // The region's failure is its owner's to handle (failed(), code());
-    // the enclosing region keeps its own.
+    // The enclosing region keeps its own failure.
     ~SoftFailScope() {
         auto& state = soft_fail_state();
         --state.depth;
@@ -273,8 +243,6 @@ public:
 private:
     XErrc saved_;
 };
-// The sentence of the failed region that closed just now (null: its code's;
-// also when a region inside it failed later).
 XBUFFER_DETAIL_COLD inline const char* closed_soft_fail_text() noexcept {
     const auto& state = soft_fail_state();
     return state.text_depth == state.depth + 1 ? state.text : nullptr;
@@ -287,7 +255,6 @@ class XResult;
 namespace detail {
 struct xresult_emplace_tag {};
 
-// The error an XResult with a value reports.
 XBUFFER_DETAIL_COLD inline const XError& empty_error() noexcept {
     static const XError empty{};
     return empty;
@@ -297,8 +264,7 @@ template <class T, class Step>
 XBUFFER_DETAIL_INLINE XResult<T> try_v_emplace(Step&& step);
 } // namespace detail
 
-// expected-style result of a try_* entry: a value or an XError. The union
-// keeps the success path from constructing XError::message (std::string).
+// A value or an XError; the union keeps the success path from constructing XError::message.
 template <class T>
 class XResult {
 public:
@@ -334,21 +300,17 @@ public:
         return *this;
     }
     ~XResult() noexcept { destroy(); }
-
     XBUFFER_DETAIL_INLINE bool has_value() const noexcept { return has_value_; }
     XBUFFER_DETAIL_INLINE explicit operator bool() const noexcept { return has_value_; }
     T& value() & { require_value(); return value_; }
     const T& value() const& { require_value(); return value_; }
     T&& value() && { require_value(); return std::move(value_); }
-    // Unchecked access, like std::optional and std::expected: only with a
-    // value. Builds without NDEBUG (and XBUFFER_HARDENED=1 builds) check it
-    // and fail as value() does.
+    // Only with a value; builds without NDEBUG check it.
     XBUFFER_DETAIL_INLINE T& operator*() & noexcept { debug_require(); return value_; }
     XBUFFER_DETAIL_INLINE const T& operator*() const& noexcept { debug_require(); return value_; }
     XBUFFER_DETAIL_INLINE T&& operator*() && noexcept { debug_require(); return std::move(value_); }
     XBUFFER_DETAIL_INLINE T* operator->() noexcept { debug_require(); return &value_; }
     XBUFFER_DETAIL_INLINE const T* operator->() const noexcept { debug_require(); return &value_; }
-    // The error; an empty XError (code ok, no message) when there is a value.
     const XError& error() const& noexcept { return has_value_ ? detail::empty_error() : error_; }
     XError error() && noexcept { return has_value_ ? XError{} : std::move(error_); }
     XErrc code() const noexcept { return has_value_ ? XErrc::ok : error_.code; }
@@ -438,7 +400,6 @@ public:
     XBUFFER_DETAIL_INLINE bool has_value() const noexcept { return !has_error_; }
     XBUFFER_DETAIL_INLINE explicit operator bool() const noexcept { return !has_error_; }
     const XError& error() const& noexcept { return has_error_ ? error_ : detail::empty_error(); }
-    // The error; an empty XError (code ok, no message) when there is none.
     XError error() && noexcept { return has_error_ ? std::move(error_) : XError{}; }
     XBUFFER_DETAIL_INLINE XErrc code() const noexcept { return has_error_ ? error_.code : XErrc::ok; }
 
@@ -457,10 +418,8 @@ private:
 using XStatus = XResult<void>;
 
 namespace detail {
-// Receive-path status. With exceptions every failure throws and a function
-// returning vstatus returns void (the code is what it was without this
-// type). Without them it returns false after recording the failure in
-// pending_error(), and XBUFFER_VTRY passes a false up.
+// Receive-path status: void with exceptions; without them false after a failure recorded in
+// pending_error(), which XBUFFER_VTRY passes up.
 #if XBUFFER_NO_EXCEPTIONS
 struct [[nodiscard]] vstatus {
     bool ok;
@@ -473,9 +432,7 @@ using vstatus = void;
 constexpr void vok() noexcept {}
 #endif
 
-// The first failure of the current receive call (no-exceptions builds).
-// Function-local: for a namespace-scope inline thread_local with a destructor
-// MinGW GCC emits a strong TLS init symbol per TU, so two TUs fail to link.
+// Function-local: at namespace scope MinGW GCC emits a strong TLS symbol per TU.
 inline XError& pending_error() noexcept {
     static thread_local XError error;
     return error;
@@ -496,8 +453,7 @@ inline bool record_failure(XErrc code, std::string message) {
     fatal(pending_error().code, pending_error().message.c_str());
 }
 
-// A failure that is returned: `code` and the text, without the text when
-// there is no memory for it.
+// Without the text when there is no memory for it.
 XBUFFER_DETAIL_COLD inline XError failure(XErrc code, const char* text, const char* more = "") {
     XError out{code, {}};
 #if XBUFFER_NO_EXCEPTIONS
@@ -509,8 +465,7 @@ XBUFFER_DETAIL_COLD inline XError failure(XErrc code, const char* text, const ch
 }
 
 #if !XBUFFER_NO_EXCEPTIONS
-// Inside a catch block: the error a try_* entry reports for the exception
-// in flight. Exceptions that are not std::exception propagate.
+// The exception in flight; one that is not a std::exception propagates.
 XBUFFER_DETAIL_COLD inline XError current_exception_error() {
     const auto error = [](XErrc code, const char* text) { return failure(code, text); };
     try {
@@ -529,7 +484,6 @@ XBUFFER_DETAIL_COLD inline XError current_exception_error() {
 }
 #endif
 
-// The pending failure, moved out (no-exceptions builds).
 XBUFFER_DETAIL_COLD inline XError take_pending_error() noexcept {
     XError error = std::move(pending_error());
     pending_error().code = XErrc::ok;
@@ -537,9 +491,8 @@ XBUFFER_DETAIL_COLD inline XError take_pending_error() noexcept {
     return error;
 }
 
-// A failure of the receive path starts with the name of the function that
-// checks ("reload_verified<T>(): bad magic"). Here it takes the name of the
-// one the user called, `entry`; a text without such a start stays as it is.
+// A message names the function that checks ("reload_verified<T>(): bad magic"); here it takes
+// the name of the one the user called.
 XBUFFER_DETAIL_COLD inline XError entered_as(const char* entry, XError error) noexcept {
     const std::size_t at = error.message.find(">(): ");
     if (at == std::string::npos) return error;
@@ -550,7 +503,6 @@ XBUFFER_DETAIL_COLD inline XError entered_as(const char* entry, XError error) no
 #endif
     return error;
 }
-// What a try_* entry reports, under the name of `entry`.
 XBUFFER_DETAIL_COLD inline XError failure_of(const char* entry) {
 #if XBUFFER_NO_EXCEPTIONS
     return entered_as(entry, take_pending_error());
@@ -559,9 +511,7 @@ XBUFFER_DETAIL_COLD inline XError failure_of(const char* entry) {
 #endif
 }
 
-// A try_* entry around a receive-path call `step` (returning vstatus): its
-// failure comes back as an XError instead of an exception or a fatal error.
-// `entry`: see entered_as (null: the step's function is the one called).
+// Runs a receive-path call; its failure comes back as an XError. `entry`: see entered_as.
 template <class Step>
 XBUFFER_DETAIL_INLINE XStatus try_v(Step&& step, const char* entry = nullptr) {
 #if XBUFFER_NO_EXCEPTIONS
@@ -578,7 +528,7 @@ XBUFFER_DETAIL_INLINE XStatus try_v(Step&& step, const char* entry = nullptr) {
 #endif
 }
 
-// try_v for a call that fills `out`: `out` itself on success.
+// `out` itself on success.
 template <class T, class Step>
 XBUFFER_DETAIL_INLINE XResult<T> try_v_into(T& out, Step&& step) {
     XStatus status = try_v(step);
@@ -586,8 +536,7 @@ XBUFFER_DETAIL_INLINE XResult<T> try_v_into(T& out, Step&& step) {
     return XResult<T>(std::move(out));
 }
 
-// Constructs T directly inside the returned XResult<T> (NRVO, no move_from)
-// and fills it with `step(value)`. On failure destroys T and stores the error.
+// T is constructed directly inside the returned XResult<T>.
 template <class T, class Step>
 XBUFFER_DETAIL_INLINE XResult<T> try_v_emplace(Step&& step) {
     XResult<T> out(xresult_emplace_tag{});
@@ -606,10 +555,8 @@ XBUFFER_DETAIL_INLINE XResult<T> try_v_emplace(Step&& step) {
 struct IgnoreFailure {
     void operator()(XErrc, const char*) const noexcept {}
 };
-// Runs f in a fail-soft region (a pin scope): the code of a failed arena
-// allocation, or ok. With exceptions, an XException or std::bad_alloc that f
-// lets out is caught and turned into its code; others propagate. A failure
-// goes to fail(code, text) after the region (text null: the code's sentence).
+// Runs f in a fail-soft region. A failure goes to fail(code, text) after the region (text
+// null: the code's sentence).
 template <class F, class Fail = IgnoreFailure>
 XBUFFER_DETAIL_INLINE XErrc run_fail_soft(F&& f, Fail&& fail = {}) {
 #if XBUFFER_NO_EXCEPTIONS
@@ -637,14 +584,11 @@ XBUFFER_DETAIL_INLINE XErrc run_fail_soft(F&& f, Fail&& fail = {}) {
 }
 } // namespace detail
 
-
 #if XBUFFER_NO_EXCEPTIONS
-// A failure outside the receive path: there is nobody to return it to.
 #  define XBUFFER_THROW(...) ::xbuffer::detail::fatal_from(__VA_ARGS__)
 #  define XBUFFER_TRY if (true)
 #  define XBUFFER_CATCH(...) else if (false)
 #  define XBUFFER_RETHROW ::xbuffer::detail::unreachable_rethrow()
-// Receive path: record and return false.
 #  define XBUFFER_VFAIL(Exception, code, ...) \
     return ::xbuffer::detail::record_failure((code), (__VA_ARGS__))
 #  define XBUFFER_VFAIL_STD(Exception, code, ...) \
@@ -654,17 +598,13 @@ XBUFFER_DETAIL_INLINE XErrc run_fail_soft(F&& f, Fail&& fail = {}) {
         ::xbuffer::XErrc::host_allocation_failed, std::bad_alloc().what())
 #  define XBUFFER_VTRY(...) \
     do { if (!(__VA_ARGS__)) [[unlikely]] return false; } while (0)
-// XBUFFER_VTRY in a function that returns `failed` instead of a vstatus.
 #  define XBUFFER_VTRY_OR(failed, ...) \
     do { if (!(__VA_ARGS__)) [[unlikely]] return failed; } while (0)
-// A receive-path call from code that cannot return the failure.
 #  define XBUFFER_VREQUIRE(...) \
     do { if (!(__VA_ARGS__)) ::xbuffer::detail::fatal_pending(); } while (0)
 #  define XBUFFER_VNORETURN
-// A receive-path block whose failure runs `undo` before it propagates. With
-// exceptions it is try { ... } catch (...) { undo; throw; }; without them
-// the block is a lambda whose false runs undo and returns false. The block
-// must not return from the enclosing function.
+// A receive-path block whose failure runs `undo` before it propagates. It must not return from
+// the enclosing function.
 #  define XBUFFER_ROLLBACK_BEGIN \
     if (!([&]() -> ::xbuffer::detail::vstatus {
 #  define XBUFFER_ROLLBACK_END(...) \
@@ -674,9 +614,7 @@ XBUFFER_DETAIL_INLINE XErrc run_fail_soft(F&& f, Fail&& fail = {}) {
 #  define XBUFFER_TRY try
 #  define XBUFFER_CATCH(...) catch (__VA_ARGS__)
 #  define XBUFFER_RETHROW throw
-// Exception is an XBuffer exception type taking (code, message).
 #  define XBUFFER_VFAIL(Exception, code, ...) throw Exception((code), (__VA_ARGS__))
-// A standard exception type taking only the message.
 #  define XBUFFER_VFAIL_STD(Exception, code, ...) throw Exception(__VA_ARGS__)
 #  define XBUFFER_VFAIL_BAD_ALLOC() throw std::bad_alloc()
 #  define XBUFFER_VTRY(...) (__VA_ARGS__)
@@ -688,14 +626,9 @@ XBUFFER_DETAIL_INLINE XErrc run_fail_soft(F&& f, Fail&& fail = {}) {
 #endif
 
 namespace detail {
-// The cold throw of a request past maximum_capacity or the payload limit (a
-// container, string or block that cannot exist in any payload, or growth
-// past the maximum): XBadAlloc with capacity_exceeded, as proxies and the
-// preflight report it; out_of_storage is for storage the policy or OS
-// cannot provide.
+// The request can never fit; out_of_storage is for storage the OS cannot provide.
 [[noreturn]] XBUFFER_DETAIL_COLD inline void throw_capacity_exceeded() {
     XBUFFER_THROW(XBadAlloc(XErrc::capacity_exceeded, capacity_failure_message));
 }
 } // namespace detail
-
 } // namespace xbuffer

@@ -2,13 +2,10 @@
 #define XBUFFER_ADMISSION_HPP
 
 // Admission: may a value of T live in an XUntypedBuffer and be moved as bytes?
-// has_pointer<T>: a pointer, member pointer or reference, or a vtable or
-// virtual base, at any depth; without reflection a union or non-aggregate
-// class is opaque and counts as one. byte_copy_safe<T>: trivially copyable
-// without a pointer, or a pointer-free class or union whose bases and members
-// are byte_copy_safe. Specialize is_byte_copy_safe<T> for a type the walk
-// cannot see; it answers direct queries only, not the member walk of an
-// enclosing record. tests/test_admission_typelayout.cpp cross-checks.
+// has_pointer<T>: a pointer, reference, vtable or virtual base at any depth; without
+// reflection a union or non-aggregate class is opaque and counts as one. Specialize
+// is_byte_copy_safe<T> for a type the walk cannot see; it answers direct queries only,
+// not the member walk of an enclosing record.
 
 #include "xbuffer_schema.hpp"
 #include <cstddef>
