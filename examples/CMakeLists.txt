@@ -83,6 +83,3 @@ if(xbuffer_examples_little_endian)
         endforeach()
     endif()
 endif()
-
-# Test host builds (XBUFFER_TEST_HOST): the examples also become test host modules.
-xbuffer_test_host_modules()

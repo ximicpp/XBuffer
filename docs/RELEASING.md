@@ -54,7 +54,8 @@ runs every step once: the full CTest with GCC 16 and P2996 Clang, the sanitizers
 Windows, Android, 32-bit and big-endian columns, the demos and the compatibility corpus. The script's header lists the
 steps and the toolchains they need; `--steps` divides them over machines. The GitHub checks of C count for their
 compilers. A column without its toolchain is named in the release pull request, but a 32-bit or big-endian one fails,
-because nothing else checks those. After a fix run only what it affects.
+because nothing else checks those. On a Mac with Xcode, `tools/native_targets.sh ios-simulator` runs the same CTest in
+the iOS simulator. After a fix run only what it affects.
 
 ### 3.1 Fuzzing changed receive code (K4)
 
@@ -102,16 +103,3 @@ Make the GitHub release from the tag, with the CHANGELOG section as its text. Th
 ## 7. When a check fails
 
 Tag the last commit that passed, with the release pull request branched from it, or postpone the release.
-
-## 8. Phones
-
-A run on a real phone is worth it when storage, page handling or the client columns changed. Both scripts install a test
-app, run the CTest programs in it, and compare the messages with those of a Linux build:
-
-```sh
-tools/device/android_device.sh                 # a phone in developer mode with adb; its header lists the steps
-tools/device/ios_device.sh device OUT --steps build,info,ctest,slg,mem   # a Mac with Xcode and a signing team
-```
-
-Unlock the phone, plug it in and let it cool down between timed runs. Times from a phone are compared only with times from
-the same phone.

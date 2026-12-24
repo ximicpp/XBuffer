@@ -110,4 +110,4 @@ pages on a device, consoles, a build inside an Unreal project.
 
 [`tools/native_targets.sh`](../tools/native_targets.sh) runs the same check for one target:
 `host --std 26 --write-ref CORPUS` writes the reference corpus, and `<target> --std 20 --ref CORPUS` compares a
-client with it. The phones are in [RELEASING.md](RELEASING.md#8-phones).
+client with it. On a real phone, test the app that contains the library.
