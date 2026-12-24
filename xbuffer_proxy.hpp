@@ -179,6 +179,16 @@ namespace proxy_detail {
             return base;
         }
 
+        // The object a write goes to; null when the proxy names nothing (recorded).
+        template <class C, class Path>
+        XBUFFER_DETAIL_INLINE C* target(const Path& path) noexcept {
+            char* const base = sync_write();
+            if (!base) [[unlikely]] return nullptr;
+            C* const c = reinterpret_cast<C*>(path.resolve(base));
+            if (!c) [[unlikely]] miss();
+            return c;
+        }
+
         // The allocating slow path: room for `bytes` more (the buffer may
         // move), then `op(base)` with the new base. When the maximum refuses
         // `bytes`, or laying the content out comes before longer storage,
@@ -810,13 +820,8 @@ namespace proxy_detail {
     // cannot be had.
     template <class C, class Path>
     bool reserve_at(Anchor& a, const Path& path, std::size_t need) noexcept {
-        char* const base = a.sync_write();
-        if (!base) return false;
-        const C* c = reinterpret_cast<const C*>(path.resolve(base));
-        if (!c) {
-            a.miss();
-            return false;
-        }
+        C* const c = a.template target<C>(path);
+        if (!c) return false;
         if (need <= c->capacity_) return true;
         if (need > max_elements<typename C::value_type>) {
             a.fail(XErrc::capacity_exceeded);
@@ -1444,22 +1449,16 @@ private:
     // on, or the proxy names nothing (miss recorded).
     static XBUFFER_DETAIL_NOINLINE Wrote set_other(proxy_detail::Anchor a, Path path,
                                                    proxy_detail::arg_t<T> value) noexcept {
-        T* const p = a.template at<T>(path);
-        if (!p) [[unlikely]] {
-            a.miss();
-            return {a.version, false};
-        }
+        T* const p = a.template target<T>(path);
+        if (!p) [[unlikely]] return {a.version, false};
         if (proxy_detail::hooked(a)) return {a.version, proxy_detail::hooked_store_in<T>(a, p, value)};
         *p = value;
         return {a.version, true};
     }
     template <class F>
     static XBUFFER_DETAIL_NOINLINE Wrote update_other(proxy_detail::Anchor a, Path path, F& f) noexcept {
-        T* const p = a.template at<T>(path);
-        if (!p) [[unlikely]] {
-            a.miss();
-            return {a.version, false};
-        }
+        T* const p = a.template target<T>(path);
+        if (!p) [[unlikely]] return {a.version, false};
         if (proxy_detail::hooked(a)) return {a.version, proxy_detail::hooked_update_in(a, p, f)};
         f(*p);
         return {a.version, true};
@@ -1882,11 +1881,8 @@ private:
     // after resync. An in-place overwrite remains legal with a sticky error.
     static XBUFFER_DETAIL_NOINLINE Done write_other(proxy_detail::Anchor a, Path path, std::string_view value,
                                                      bool at_end) noexcept {
-        T* const p = a.template at<T>(path);
-        if (!p) {
-            a.miss();
-            return {a.version, false};
-        }
+        T* const p = a.template target<T>(path);
+        if (!p) return {a.version, false};
         if (proxy_detail::hooked(a)) return write_hooked(a, path, value, at_end);
         // The first characters, as assign() writes them (from this length on
         // append() too takes a block of exactly the characters).
@@ -1905,13 +1901,8 @@ private:
         return {a.version, true};
     }
     static XBUFFER_DETAIL_NOINLINE Done assign_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
-        char* const base0 = a.sync_write();
-        if (!base0) return {a.version, false};
-        T* now = reinterpret_cast<T*>(path.resolve(base0));
-        if (!now) {
-            a.miss();
-            return {a.version, false};
-        }
+        T* const now = a.template target<T>(path);
+        if (!now) return {a.version, false};
         const auto bytes = fixed_detail::growth_bytes(*a.ctl->core, *now, value.size());
         if (a.room(bytes)) {
             now->assign(value);
@@ -1973,13 +1964,9 @@ private:
     template <bool Tx>
     static XBUFFER_DETAIL_INLINE Done write_with(proxy_detail::Anchor& a, const Path& path, std::string_view value,
                                                  bool at_end) noexcept {
-        char* const base0 = a.sync_write();
-        T* const p = base0 ? reinterpret_cast<T*>(path.resolve(base0)) : nullptr;
-        if (!p) {
-            if (base0) a.miss();
-            return {a.version, false};
-        }
-        const Chars was = chars_of(*p, base0);
+        T* const p = a.template target<T>(path);
+        if (!p) return {a.version, false};
+        const Chars was = chars_of(*p, a.ctl->base);
         if constexpr (Tx) {
             const std::size_t n = at_end ? std::size_t(was.size) + value.size() : value.size();
             save_chars_tx(a.copy(), *p, at_end ? was.size : 0u, (std::max)(std::size_t(was.size), n) + 1u);
@@ -1991,13 +1978,8 @@ private:
         return done;
     }
     static XBUFFER_DETAIL_NOINLINE Done append_slow(proxy_detail::Anchor a, Path path, std::string_view value) noexcept {
-        char* const base0 = a.sync_write();
-        if (!base0) return {a.version, false};
-        T* now = reinterpret_cast<T*>(path.resolve(base0));
-        if (!now) {
-            a.miss();
-            return {a.version, false};
-        }
+        T* const now = a.template target<T>(path);
+        if (!now) return {a.version, false};
         const std::size_t total = std::size_t(now->size()) + value.size();
         auto& owner = *a.ctl->core;
         const auto bytes = fixed_detail::growth_bytes(owner, *now, append_capacity(*now, total));
@@ -2414,24 +2396,9 @@ public:
 
     // Appends `values` (they may live in this buffer, even in this vector).
     XBUFFER_DETAIL_INLINE bool append(std::span<const E> values) noexcept requires plain {
-        char* const base = Base::a.sync_write();
-        if (!base) [[unlikely]] return false;
-        T* v = reinterpret_cast<T*>(Base::path.resolve(base));
-        if (!v) [[unlikely]] return missing();
-        const std::size_t n = v->size_;
-        const std::size_t count = values.size();
-        if (count <= std::size_t(v->capacity_) - n) [[likely]] {
-            if (proxy_detail::hooked(Base::a)) [[unlikely]] proxy_detail::save_elements(Base::a, v, n, n + count, false);
-            if (count != 0)
-                std::memmove(fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta) + n,
-                             values.data(), count * sizeof(E));
-            v->size_ = static_cast<char32_t>(n + count);
-            csize_ = v->size_;
-            if (proxy_detail::hooked(Base::a)) [[unlikely]]
-                touch_appended(Base::a.copy(), v, static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(n + count));
-            return true;
-        }
-        return take(fill_slow(head_.anchor(Base::a), Base::path.copy(), values.data(), count, E{}, false));
+        return append_plain(values.size(), values.data(), E{}, [&](E* at) XBUFFER_DETAIL_LAMBDA_INLINE {
+            if (!values.empty()) std::memmove(at, values.data(), values.size_bytes());
+        });
     }
     template <std::size_t N>
     bool append(const E (&values)[N]) noexcept requires plain {
@@ -2442,21 +2409,7 @@ public:
     }
     // Appends `count` copies of `value`.
     bool append(std::uint32_t count, const E& value) noexcept requires plain {
-        char* const base = Base::a.sync_write();
-        if (!base) [[unlikely]] return false;
-        T* v = reinterpret_cast<T*>(Base::path.resolve(base));
-        if (!v) [[unlikely]] return missing();
-        const std::size_t n = v->size_;
-        if (count <= std::size_t(v->capacity_) - n) [[likely]] {
-            if (proxy_detail::hooked(Base::a)) [[unlikely]] proxy_detail::save_elements(Base::a, v, n, n + count, false);
-            std::fill_n(fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta) + n, count, value);
-            v->size_ = static_cast<char32_t>(n + count);
-            csize_ = v->size_;
-            if (proxy_detail::hooked(Base::a)) [[unlikely]]
-                touch_appended(Base::a.copy(), v, static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(n + count));
-            return true;
-        }
-        return take(fill_slow(head_.anchor(Base::a), Base::path.copy(), nullptr, count, value, false));
+        return append_plain(count, nullptr, value, [&](E* at) XBUFFER_DETAIL_LAMBDA_INLINE { std::fill_n(at, count, value); });
     }
     // Appends copies of records (strings and containers copied deeply); they
     // may live in this buffer, even in this vector.
@@ -2469,10 +2422,8 @@ public:
     }
     // Replaces the elements with `values` (they may live in this buffer).
     bool assign(std::span<const E> values) noexcept requires plain {
-        char* const base = Base::a.sync_write();
-        if (!base) [[unlikely]] return false;
-        T* v = reinterpret_cast<T*>(Base::path.resolve(base));
-        if (!v) [[unlikely]] return missing();
+        T* const v = Base::a.template target<T>(Base::path);
+        if (!v) [[unlikely]] return false;
         if (values.size() <= v->capacity_) [[likely]] {
             const Hook hook = hook_of(v);
             hook.save(Base::a, v, 0, (std::max)(std::size_t(v->size_), values.size()), false);
@@ -2563,6 +2514,23 @@ private:
         XString& s = v.emplace_back();
         if (raw) fixed_detail::publish_first_chars(s, raw, text.data(), n, n);
         else (void)s.try_assign_in_place(text);
+        return true;
+    }
+    // Appends `count` elements that `put` writes, or fill_slow (from `src` or `value`).
+    template <class Put>
+    XBUFFER_DETAIL_INLINE bool append_plain(std::size_t count, const E* src, const E& value, Put put) noexcept {
+        T* const v = Base::a.template target<T>(Base::path);
+        if (!v) [[unlikely]] return false;
+        const std::size_t n = v->size_;
+        if (count > std::size_t(v->capacity_) - n) [[unlikely]]
+            return take(fill_slow(head_.anchor(Base::a), Base::path.copy(), src, count, value, false));
+        const bool hooked = proxy_detail::hooked(Base::a);
+        if (hooked) [[unlikely]] proxy_detail::save_elements(Base::a, v, n, n + count, false);
+        put(fixed_detail::resolve_rel32_live<E>(&v->data_delta, v->data_delta) + n);
+        v->size_ = static_cast<char32_t>(n + count);
+        csize_ = v->size_;
+        if (hooked) [[unlikely]]
+            touch_appended(Base::a.copy(), v, static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(n + count));
         return true;
     }
     XBUFFER_DETAIL_INLINE bool missing() const noexcept {
@@ -2687,11 +2655,8 @@ private:
     }
     template <Remove what>
     static XBUFFER_DETAIL_NOINLINE Grow remove_other_of(proxy_detail::Anchor a, Path path, std::uint32_t i) noexcept {
-        T* const v = a.template at<T>(path);
-        if (!v) {
-            a.miss();
-            return {a.version, 0, false};
-        }
+        T* const v = a.template target<T>(path);
+        if (!v) return {a.version, 0, false};
         const std::uint32_t n = v->size_;
         if constexpr (what == Remove::last) i = n - 1u;
         if constexpr (what != Remove::all)
@@ -2786,13 +2751,8 @@ private:
     // A source inside the payload is copied out first: the payload may move.
     static XBUFFER_DETAIL_NOINLINE Grow fill_slow(proxy_detail::Anchor a, Path path, const E* src, std::size_t count,
                                                   E value, bool replace) noexcept requires plain {
-        char* const base0 = a.sync_write();
-        if (!base0) return {a.version, 0, false};
-        T* v = reinterpret_cast<T*>(path.resolve(base0));
-        if (!v) {
-            a.miss();
-            return {a.version, 0, false};
-        }
+        T* const v = a.template target<T>(path);
+        if (!v) return {a.version, 0, false};
         const std::size_t n = replace ? 0 : std::size_t(v->size_);
         if (count > proxy_detail::max_elements<E> - n) {
             a.fail(XErrc::capacity_exceeded);
@@ -2835,13 +2795,8 @@ private:
     static XBUFFER_DETAIL_NOINLINE Grow append_slow(proxy_detail::Anchor a, Path path, std::size_t extra, Op&& op,
                                                     proxy_detail::Rewritten rewritten, std::size_t count,
                                                     const Args&... args) noexcept {
-        char* const base0 = a.sync_write();
-        if (!base0) return {a.version, 0, false};
-        T* v = reinterpret_cast<T*>(path.resolve(base0));
-        if (!v) {
-            a.miss();
-            return {a.version, 0, false};
-        }
+        T* const v = a.template target<T>(path);
+        if (!v) return {a.version, 0, false};
         const std::size_t bytes = DefaultEmplace
             ? fixed_detail::growth_bytes(*a.ctl->core, *v, fixed_detail::next_capacity<E>(v->capacity_))
             : proxy_detail::grow_bytes<E>(v->capacity_) + extra;
@@ -3442,19 +3397,14 @@ private:
     template <class Key, class... Args>
     static XBUFFER_DETAIL_NOINLINE Inserted emplace_slow(proxy_detail::Anchor a, Path path, const Key& key,
                                                          Args&&... args) noexcept {
-        char* const base0 = a.sync_write();
-        if (!base0) return {a.version, 0, false};
-        T* m = reinterpret_cast<T*>(path.resolve(base0));
-        if (!m) {
-            a.miss();
-            return {a.version, 0, false};
-        }
+        T* const m = a.template target<T>(path);
+        if (!m) return {a.version, 0, false};
         const auto spot = proxy_detail::spot_of(*m, key, [](const Entry& entry) -> const K& { return entry.first; });
         if (spot == proxy_detail::Spot::present) return {a.version, m->size_, false};
         const std::size_t bytes = proxy_detail::insert_bytes(*m, spot) + proxy_detail::deep_bytes(key) +
                                   (std::size_t(0) + ... + proxy_detail::deep_bytes(args));
         const bool hooked = proxy_detail::hooked(a);
-        const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(m, base0) : proxy_detail::Shape{};
+        const proxy_detail::Shape was = hooked ? proxy_detail::shape_of(m, a.ctl->base) : proxy_detail::Shape{};
         const std::uint32_t index = hooked ? index_of(m, key) : 0u;
         if (hooked) [[unlikely]]
             proxy_detail::save_elements(a, m, index, std::size_t(m->size_) + 1u, m->size_ >= m->capacity_);

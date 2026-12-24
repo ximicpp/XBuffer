@@ -804,56 +804,33 @@ namespace xbuffer::xsync {
             } else {
                 n += plain_change_bytes(mask);
             }
-            if constexpr (M::container_mask != 0) {
-                if (const std::uint64_t cm = mask & M::container_mask) {
-                    if constexpr (M::container_member_count <= 8) {
-                        [&]<std::size_t... K>(std::index_sequence<K...>) XBUFFER_DETAIL_LAMBDA_INLINE {
-                            ((M::template kind<K> != sd_detail::kMemberPlain && ((cm >> K) & 1u)
-                                  ? (void)(n += member_room<K>(r)) : (void)0), ...);
-                        }(std::make_index_sequence<M::N>{});
-                    } else {
-                        for (std::uint64_t m = cm; m; m &= m - 1)
-                            M::container_member(unsigned(std::countr_zero(m)), [&]<std::size_t K>() XBUFFER_DETAIL_LAMBDA_INLINE {
-                                n += member_room<K>(r);
-                            });
-                    }
-                }
-            }
+            each_container(mask, [&]<std::size_t K>() XBUFFER_DETAIL_LAMBDA_INLINE { n += member_room<K>(r); });
             return n;
         }
         /// Writes the change body of the members in mask (bits past the
         /// members ignored) of r at d (change_room(r, mask) writable bytes);
         /// returns its end.
         XBUFFER_DETAIL_INLINE static char* put_change(char* d, const T& r, std::uint64_t mask) noexcept {
-#if XBUFFER_DETAIL_BIG_ENDIAN
-            return put_change_be(d, r, mask);
-#endif
             using M = members;
             if constexpr (in_family) mask = numbered_mask(mask);
             mask &= M::all;
             sd_detail::store<typename M::Mask>(d, typename M::Mask(mask));
             d += sizeof(typename M::Mask);
+#if XBUFFER_DETAIL_BIG_ENDIAN
+            const WireCopy wire(r);
+            const char* s = wire.bytes;
+#else
             const auto* s = reinterpret_cast<const char*>(&r);
+#endif
             // Uniform contiguous runs of same-size plain scalars use a tight ctz loop;
             // remaining plain members use guarded small chunks with compile-time memcpy sizes.
             [&]<std::size_t... G>(std::index_sequence<G...>) XBUFFER_DETAIL_LAMBDA_INLINE {
-                (put_plain_group<G>(d, s, mask), ...);
+                (each_plain<G>(mask, [&]<std::size_t Bytes>(std::size_t at) XBUFFER_DETAIL_LAMBDA_INLINE {
+                    std::memcpy(d, s + at, Bytes);
+                    d += Bytes;
+                }), ...);
             }(std::make_index_sequence<M::plain_group_count>{});
-            if constexpr (M::container_mask != 0) {
-                if (const std::uint64_t cm = mask & M::container_mask) {
-                    if constexpr (M::container_member_count <= 8) {
-                        [&]<std::size_t... K>(std::index_sequence<K...>) XBUFFER_DETAIL_LAMBDA_INLINE {
-                            ((M::template kind<K> != sd_detail::kMemberPlain && ((cm >> K) & 1u)
-                                  ? (void)(d = put_member<K>(d, r)) : (void)0), ...);
-                        }(std::make_index_sequence<M::N>{});
-                    } else {
-                        for (std::uint64_t m = cm; m; m &= m - 1)
-                            M::container_member(unsigned(std::countr_zero(m)), [&]<std::size_t K>() XBUFFER_DETAIL_LAMBDA_INLINE {
-                                d = put_member<K>(d, r);
-                            });
-                    }
-                }
-            }
+            each_container(mask, [&]<std::size_t K>() XBUFFER_DETAIL_LAMBDA_INLINE { d = put_member<K>(d, r); });
             return d;
         }
         /// The members of now that differ from prev (plain bytes compared as
@@ -877,15 +854,19 @@ namespace xbuffer::xsync {
         /// takes them. The end, or nullptr when nothing differs (prev
         /// unchanged).
         XBUFFER_DETAIL_INLINE static char* put_diff(char* d, const T& now, T& prev) noexcept requires plain {
-#if XBUFFER_DETAIL_BIG_ENDIAN
-            return put_diff_be(d, now, prev);
-#endif
             using M = members;
             char* const md = d;
             d += sizeof(typename M::Mask);
             typename M::Mask mask = 0;
+#if XBUFFER_DETAIL_BIG_ENDIAN
+            const WireCopy now_wire(now);
+            WireCopy prev_wire(prev);
+            const char* s = now_wire.bytes;
+            char* o = prev_wire.bytes;
+#else
             const auto* s = reinterpret_cast<const char*>(&now);
             auto* o = reinterpret_cast<char*>(&prev);
+#endif
             [&]<std::size_t... K>(std::index_sequence<K...>) XBUFFER_DETAIL_LAMBDA_INLINE {
                 ((std::memcmp(s + M::template offset<K>, o + M::template offset<K>, M::template size<K>) != 0
                       ? (void)(std::memcpy(d, s + M::template offset<K>, M::template size<K>),
@@ -895,37 +876,34 @@ namespace xbuffer::xsync {
                  ...);
             }(std::make_index_sequence<M::N>{});
             if (!mask) return nullptr;
+#if XBUFFER_DETAIL_BIG_ENDIAN
+            prev_wire.store_plain(prev);
+#endif
             sd_detail::store<typename M::Mask>(md, mask);
             return d;
         }
         /// Sets the members the change body at p names (checked, or the
         /// sender's); returns the body's end.
         XBUFFER_DETAIL_INLINE static const char* apply_change(const char* p, T& r) {
-#if XBUFFER_DETAIL_BIG_ENDIAN
-            return apply_change_be(p, r);
-#endif
             using M = members;
             const std::uint64_t mask = sd_detail::load<typename M::Mask>(p);
             p += sizeof(typename M::Mask);
+#if XBUFFER_DETAIL_BIG_ENDIAN
+            WireCopy wire(r);
+            char* d = wire.bytes;
+#else
             auto* d = reinterpret_cast<char*>(&r);
+#endif
             [&]<std::size_t... G>(std::index_sequence<G...>) XBUFFER_DETAIL_LAMBDA_INLINE {
-                (apply_plain_group<G>(d, p, mask), ...);
+                (each_plain<G>(mask, [&]<std::size_t Bytes>(std::size_t at) XBUFFER_DETAIL_LAMBDA_INLINE {
+                    std::memcpy(d + at, p, Bytes);
+                    p += Bytes;
+                }), ...);
             }(std::make_index_sequence<M::plain_group_count>{});
-            if constexpr (M::container_mask != 0) {
-                if (const std::uint64_t cm = mask & M::container_mask) {
-                    if constexpr (M::container_member_count <= 8) {
-                        [&]<std::size_t... K>(std::index_sequence<K...>) XBUFFER_DETAIL_LAMBDA_INLINE {
-                            ((M::template kind<K> != sd_detail::kMemberPlain && ((cm >> K) & 1u)
-                                  ? (void)(p = apply_member<K>(p, r)) : (void)0), ...);
-                        }(std::make_index_sequence<M::N>{});
-                    } else {
-                        for (std::uint64_t m = cm; m; m &= m - 1)
-                            M::container_member(unsigned(std::countr_zero(m)), [&]<std::size_t K>() XBUFFER_DETAIL_LAMBDA_INLINE {
-                                p = apply_member<K>(p, r);
-                            });
-                    }
-                }
-            }
+#if XBUFFER_DETAIL_BIG_ENDIAN
+            wire.store_plain(r);
+#endif
+            each_container(mask, [&]<std::size_t K>() XBUFFER_DETAIL_LAMBDA_INLINE { p = apply_member<K>(p, r); });
             return p;
         }
         /// Where the change body at p ends, or nullptr when it does not
@@ -984,59 +962,6 @@ namespace xbuffer::xsync {
                 for (const auto& run : sd_detail::Info<T>::runs) std::memcpy(d + run.at, bytes + run.at, run.len);
             }
         };
-        static char* put_change_be(char* d, const T& r, std::uint64_t mask) noexcept {
-            using M = members;
-            if constexpr (in_family) mask = numbered_mask(mask);
-            mask &= M::all;
-            sd_detail::store<typename M::Mask>(d, typename M::Mask(mask));
-            d += sizeof(typename M::Mask);
-            const WireCopy wire(r);
-            const char* s = wire.bytes;
-            [&]<std::size_t... G>(std::index_sequence<G...>) {
-                (put_plain_group<G>(d, s, mask), ...);
-            }(std::make_index_sequence<M::plain_group_count>{});
-            if constexpr (M::container_mask != 0) {
-                for (std::uint64_t m = mask & M::container_mask; m; m &= m - 1)
-                    M::container_member(unsigned(std::countr_zero(m)), [&]<std::size_t K>() { d = put_member<K>(d, r); });
-            }
-            return d;
-        }
-        static const char* apply_change_be(const char* p, T& r) {
-            using M = members;
-            const std::uint64_t mask = sd_detail::load<typename M::Mask>(p);
-            p += sizeof(typename M::Mask);
-            WireCopy wire(r);
-            [&]<std::size_t... G>(std::index_sequence<G...>) {
-                (apply_plain_group<G>(wire.bytes, p, mask), ...);
-            }(std::make_index_sequence<M::plain_group_count>{});
-            wire.store_plain(r);
-            if constexpr (M::container_mask != 0) {
-                for (std::uint64_t m = mask & M::container_mask; m; m &= m - 1)
-                    M::container_member(unsigned(std::countr_zero(m)), [&]<std::size_t K>() { p = apply_member<K>(p, r); });
-            }
-            return p;
-        }
-        static char* put_diff_be(char* d, const T& now, T& prev) noexcept {
-            using M = members;
-            char* const md = d;
-            d += sizeof(typename M::Mask);
-            typename M::Mask mask = 0;
-            const WireCopy n(now);
-            WireCopy o(prev);
-            const char* s = n.bytes;
-            [&]<std::size_t... K>(std::index_sequence<K...>) {
-                ((std::memcmp(s + M::template offset<K>, o.bytes + M::template offset<K>, M::template size<K>) != 0
-                      ? (void)(std::memcpy(d, s + M::template offset<K>, M::template size<K>),
-                               std::memcpy(o.bytes + M::template offset<K>, s + M::template offset<K>, M::template size<K>),
-                               d += M::template size<K>, mask = typename M::Mask(mask | (typename M::Mask(1) << K)))
-                      : (void)0),
-                 ...);
-            }(std::make_index_sequence<M::N>{});
-            if (!mask) return nullptr;
-            o.store_plain(prev);
-            sd_detail::store<typename M::Mask>(md, mask);
-            return d;
-        }
 #endif
 
         // ---- a later version of a family: T's members to the first version's ----
@@ -1152,70 +1077,42 @@ namespace xbuffer::xsync {
             }
             return bytes;
         }
-        template <std::size_t Lo, std::size_t Len>
-        XBUFFER_DETAIL_INLINE static void put_plain_chunk(char*& d, const char* s, std::uint64_t mask) noexcept {
-            using M = members;
-            [&]<std::size_t... Off>(std::index_sequence<Off...>) XBUFFER_DETAIL_LAMBDA_INLINE {
-                ((M::template kind<Lo + Off> == sd_detail::kMemberPlain && ((mask >> (Lo + Off)) & 1u)
-                      ? (void)(std::memcpy(d, s + M::template offset<Lo + Off>, M::template size<Lo + Off>),
-                               d += M::template size<Lo + Off>)
-                      : (void)0), ...);
-            }(std::make_index_sequence<Len>{});
-        }
-        template <std::size_t Lo, std::size_t Len>
-        XBUFFER_DETAIL_INLINE static void apply_plain_chunk(char* d, const char*& p, std::uint64_t mask) noexcept {
-            using M = members;
-            [&]<std::size_t... Off>(std::index_sequence<Off...>) XBUFFER_DETAIL_LAMBDA_INLINE {
-                ((M::template kind<Lo + Off> == sd_detail::kMemberPlain && ((mask >> (Lo + Off)) & 1u)
-                      ? (void)(std::memcpy(d + M::template offset<Lo + Off>, p, M::template size<Lo + Off>),
-                               p += M::template size<Lo + Off>)
-                      : (void)0), ...);
-            }(std::make_index_sequence<Len>{});
-        }
-        template <std::size_t G>
-        XBUFFER_DETAIL_INLINE static void put_plain_group(char*& d, const char* s, std::uint64_t mask) noexcept {
+        // copy.template operator()<Bytes>(offset) for the plain members of
+        // group G that the mask names, in order.
+        template <std::size_t G, class Copy>
+        XBUFFER_DETAIL_INLINE static void each_plain(std::uint64_t mask, Copy copy) noexcept {
             using M = members;
             constexpr std::size_t kLo = M::plain_groups[G].lo;
             constexpr std::size_t kHi = M::plain_groups[G].hi;
-            constexpr std::size_t kCount = M::plain_groups[G].count;
             constexpr std::size_t kElemSz = M::plain_groups[G].elem_sz;
             constexpr std::size_t kBaseOff = M::plain_groups[G].base_off;
-            constexpr std::uint64_t kMask = M::plain_groups[G].mask;
             if constexpr (M::plain_groups[G].uniform_loop) {
                 M::template for_each_uniform_bit<kLo, kHi>(mask, [&](unsigned idx) XBUFFER_DETAIL_LAMBDA_INLINE {
-                    std::memcpy(d, s + kBaseOff + std::size_t(idx) * kElemSz, kElemSz);
-                    d += kElemSz;
+                    copy.template operator()<kElemSz>(kBaseOff + std::size_t(idx) * kElemSz);
                 });
-            } else if constexpr (kCount == 1) {
-                if ((mask >> kLo) & 1u) {
-                    std::memcpy(d, s + M::template offset<kLo>, M::template size<kLo>);
-                    d += M::template size<kLo>;
-                }
-            } else {
-                if (mask & kMask) put_plain_chunk<kLo, kHi - kLo>(d, s, mask);
+            } else if (M::plain_groups[G].count == 1 || (mask & M::plain_groups[G].mask)) {
+                [&]<std::size_t... I>(std::index_sequence<I...>) XBUFFER_DETAIL_LAMBDA_INLINE {
+                    ((M::template kind<kLo + I> == sd_detail::kMemberPlain && ((mask >> (kLo + I)) & 1u)
+                          ? copy.template operator()<M::template size<kLo + I>>(M::template offset<kLo + I>)
+                          : (void)0), ...);
+                }(std::make_index_sequence<kHi - kLo>{});
             }
         }
-        template <std::size_t G>
-        XBUFFER_DETAIL_INLINE static void apply_plain_group(char* d, const char*& p, std::uint64_t mask) noexcept {
+        // f.template operator()<K>() for the container members the mask names, in order.
+        template <class F>
+        XBUFFER_DETAIL_INLINE static void each_container(std::uint64_t mask, F&& f) {
             using M = members;
-            constexpr std::size_t kLo = M::plain_groups[G].lo;
-            constexpr std::size_t kHi = M::plain_groups[G].hi;
-            constexpr std::size_t kCount = M::plain_groups[G].count;
-            constexpr std::size_t kElemSz = M::plain_groups[G].elem_sz;
-            constexpr std::size_t kBaseOff = M::plain_groups[G].base_off;
-            constexpr std::uint64_t kMask = M::plain_groups[G].mask;
-            if constexpr (M::plain_groups[G].uniform_loop) {
-                M::template for_each_uniform_bit<kLo, kHi>(mask, [&](unsigned idx) XBUFFER_DETAIL_LAMBDA_INLINE {
-                    std::memcpy(d + kBaseOff + std::size_t(idx) * kElemSz, p, kElemSz);
-                    p += kElemSz;
-                });
-            } else if constexpr (kCount == 1) {
-                if ((mask >> kLo) & 1u) {
-                    std::memcpy(d + M::template offset<kLo>, p, M::template size<kLo>);
-                    p += M::template size<kLo>;
+            if constexpr (M::container_mask != 0) {
+                if (const std::uint64_t cm = mask & M::container_mask) {
+                    if constexpr (M::container_member_count <= 8) {
+                        [&]<std::size_t... K>(std::index_sequence<K...>) XBUFFER_DETAIL_LAMBDA_INLINE {
+                            ((M::template kind<K> != sd_detail::kMemberPlain && ((cm >> K) & 1u)
+                                  ? f.template operator()<K>() : (void)0), ...);
+                        }(std::make_index_sequence<M::N>{});
+                    } else {
+                        for (std::uint64_t m = cm; m; m &= m - 1) M::container_member(unsigned(std::countr_zero(m)), f);
+                    }
                 }
-            } else {
-                if (mask & kMask) apply_plain_chunk<kLo, kHi - kLo>(d, p, mask);
             }
         }
 

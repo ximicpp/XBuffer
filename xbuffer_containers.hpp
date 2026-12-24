@@ -180,6 +180,10 @@ namespace xbuffer {
             }
         }
 
+        [[noreturn]] XBUFFER_DETAIL_COLD inline void throw_unbound() {
+            XBUFFER_THROW(XException(XErrc::invalid_state, detail::unbound_failure_message));
+        }
+
         [[noreturn]] XBUFFER_DETAIL_COLD inline void throw_rel32_range() {
             XBUFFER_THROW(XException(XErrc::capacity_exceeded, "relative offset exceeds rel32 range"));
         }
@@ -198,6 +202,17 @@ namespace xbuffer {
                 throw_rel32_range();
             }
             field = static_cast<std::int32_t>(delta);
+        }
+
+        // `to` takes the block of `from`, at `delta` from its own head.
+        template <class Head>
+        void take_head(Head& to, Head& from, std::int32_t delta) noexcept {
+            to.data_delta = delta;
+            to.size_ = from.size_;
+            to.capacity_ = from.capacity_;
+            from.data_delta = 0;
+            from.size_ = 0;
+            from.capacity_ = 0;
         }
 
         // set_rel32 within one payload: a payload is below 2^31 bytes, so the
@@ -268,12 +283,9 @@ namespace xbuffer {
         // `data_delta`, published there. Out of line, one copy for all
         // element types; the common outcomes call nothing and keep no
         // frame, the rest take publish_first_block_general.
-        [[noreturn]] XBUFFER_DETAIL_COLD inline void throw_vector_unbound() {
-            XBUFFER_THROW(XException(XErrc::invalid_state, detail::unbound_failure_message));
-        }
         XBUFFER_DETAIL_NOINLINE inline void* publish_first_block_general(std::int32_t& data_delta, std::uint32_t bytes) {
             auto* const segment = reinterpret_cast<XArena*>(detail::OwnerMap::payload_of(&data_delta));
-            if (!segment) [[unlikely]] throw_vector_unbound();
+            if (!segment) [[unlikely]] throw_unbound();
             auto* owner = XBufferCore::owner_from_arena_noexcept(segment);
             void* const block = !owner || bytes > XBufferCore::MAX_PAYLOAD - 8u
                 ? allocate_dynamic_bytes(allocator_ref{segment}, bytes, 8u) // throws the usual error
@@ -1360,15 +1372,7 @@ namespace xbuffer {
                                               const KeyLike& key, KeyFn&& key_fn) {
             if constexpr (std::is_scalar_v<std::remove_cvref_t<decltype(key_fn(*data))>> &&
                           std::is_scalar_v<KeyLike>) {
-                const Elem* base = data;
-                std::uint32_t n = size;
-                while (n > 1) {
-                    const std::uint32_t half = n / 2;
-                    base = ordered_less(key_fn(base[half - 1]), key) ? base + half : base;
-                    n -= half;
-                }
-                return static_cast<std::uint32_t>(base - data) +
-                       static_cast<std::uint32_t>(ordered_less(key_fn(*base), key));
+                return lower_bound_index(data, size, key, key_fn);
             } else {
                 return lower_bound_index(data, size - 1, key, key_fn);
             }
@@ -1797,26 +1801,10 @@ namespace xbuffer {
             }
             if (auto* const shared = reinterpret_cast<XArena*>(detail::OwnerMap::same_payload(this, &other))) {
                 // Both heads lie in one payload (one owner-table read).
-                std::int32_t incoming_delta = 0;
-                fixed_detail::set_rel32(incoming_delta, &data_delta, other.data());
-                const auto incoming_size = other.size_;
-                const auto incoming_capacity = other.capacity_;
-                // Throwing work precedes the ownership commit; release() is
-                // noexcept. Empty destination inline (data_delta == 0:
-                // release() only clears the head); otherwise release() with
-                // the binding just looked up.
-                if (!is_inline() && data_delta == 0) {
-                    size_ = 0;
-                    capacity_ = 0;
-                } else {
-                    release_in(allocator_type{shared});
-                }
-                data_delta = incoming_delta;
-                size_ = incoming_size;
-                capacity_ = incoming_capacity;
-                other.data_delta = 0;
-                other.size_ = 0;
-                other.capacity_ = 0;
+                std::int32_t delta = 0;
+                fixed_detail::set_rel32(delta, &data_delta, other.data());  // may throw: before the release
+                if (!is_inline() && data_delta != 0) release_in(allocator_type{shared});
+                fixed_detail::take_head(*this, other, delta);
                 return *this;
             }
             return (*this = static_cast<const XString&>(other));
@@ -1834,11 +1822,8 @@ namespace xbuffer {
         // One lookup that both checks and returns the binding.
         XBUFFER_DETAIL_INLINE allocator_type bound_binding() const {
             auto* const a = arena();
-            if (!a) [[unlikely]] throw_unbound();
+            if (!a) [[unlikely]] fixed_detail::throw_unbound();
             return {a};
-        }
-        [[noreturn]] XBUFFER_DETAIL_COLD static void throw_unbound() {
-            XBUFFER_THROW(XException(XErrc::invalid_state, detail::unbound_failure_message));
         }
 
         XBUFFER_DETAIL_INLINE XArena* arena() const noexcept {
@@ -2461,25 +2446,12 @@ namespace xbuffer {
             if constexpr (fixed_detail::can_relocate_without_allocation<T>()) {
                 if (auto* const shared = reinterpret_cast<XArena*>(detail::OwnerMap::same_payload(this, &other))) {
                     // Both heads lie in one payload (one owner-table read).
-                    std::int32_t incoming_delta = 0;
-                    fixed_detail::set_rel32(incoming_delta, &data_delta, other.data());
-                    const auto incoming_size = other.size_;
-                    const auto incoming_capacity = other.capacity_;
+                    std::int32_t delta = 0;
+                    fixed_detail::set_rel32(delta, &data_delta, other.data());  // may throw: before the release
                     // Out-of-line elements keep their addresses and bindings (the
                     // caller moves no container into or out of its own elements).
-                    // Empty destination inline, as in XString.
-                    if (data_delta == 0) {
-                        size_ = 0;
-                        capacity_ = 0;
-                    } else {
-                        release_in(allocator_type{shared});
-                    }
-                    data_delta = incoming_delta;
-                    size_ = incoming_size;
-                    capacity_ = incoming_capacity;
-                    other.data_delta = 0;
-                    other.size_ = 0;
-                    other.capacity_ = 0;
+                    if (data_delta != 0) release_in(allocator_type{shared});
+                    fixed_detail::take_head(*this, other, delta);
                     return *this;
                 }
             }
@@ -2506,11 +2478,8 @@ namespace xbuffer {
         // One lookup that both checks and returns the binding.
         XBUFFER_DETAIL_INLINE allocator_type bound_binding() const {
             auto* const a = arena();
-            if (!a) [[unlikely]] throw_unbound();
+            if (!a) [[unlikely]] fixed_detail::throw_unbound();
             return {a};
-        }
-        [[noreturn]] XBUFFER_DETAIL_COLD static void throw_unbound() {
-            XBUFFER_THROW(XException(XErrc::invalid_state, detail::unbound_failure_message));
         }
 
         // Elements without heads never use the binding, so building one does
@@ -4081,27 +4050,14 @@ namespace xbuffer {
         XSet& operator=(XSet&&) = default;
 
         template <typename KeyLike>
-        iterator find(const KeyLike& key) {
-            auto* items = Base::data();
-            const auto& sought = fixed_detail::sought_key<T>(key);
-            auto index = fixed_detail::lower_bound_index(
-                items, Base::size(), sought, [](const T& value) -> const T& { return value; });
-            if (index < Base::size() && fixed_detail::ordered_equal(items[index], sought)) {
-                return items + index;
-            }
-            return Base::end();
-        }
+        iterator find(const KeyLike& key) { return const_cast<T*>(std::as_const(*this).find(key).operator->()); }
 
         template <typename KeyLike>
         const_iterator find(const KeyLike& key) const {
-            auto* items = Base::data();
+            const auto* items = Base::data();
             const auto& sought = fixed_detail::sought_key<T>(key);
-            auto index = fixed_detail::lower_bound_index(
-                items, Base::size(), sought, [](const T& value) -> const T& { return value; });
-            if (index < Base::size() && fixed_detail::ordered_equal(items[index], sought)) {
-                return items + index;
-            }
-            return Base::end();
+            const auto index = fixed_detail::lower_bound_index(items, Base::size(), sought, [](const T& value) -> const T& { return value; });
+            return index < Base::size() && fixed_detail::ordered_equal(items[index], sought) ? items + index : Base::end();
         }
 
         template <typename KeyLike>
@@ -4271,10 +4227,9 @@ namespace xbuffer {
         template <typename KeyLike>
             requires (!std::is_convertible_v<const KeyLike&, const_iterator>)
         XBUFFER_DETAIL_INLINE_CLANG std::uint32_t erase(const KeyLike& key) {
-            auto it = find(key);
+            const auto it = find(key);
             if (it == Base::end()) return 0;
-            auto index = static_cast<std::uint32_t>(it - Base::begin());
-            Base::erase_index(index);
+            Base::erase_index(static_cast<std::uint32_t>(it - Base::begin()));
             return 1;
         }
 
@@ -4322,29 +4277,14 @@ namespace xbuffer {
         XMap& operator=(XMap&&) = default;
 
         template <typename KeyLike>
-        iterator find(const KeyLike& key) {
-            auto* items = value_base::data();
-            const auto& sought = fixed_detail::sought_key<K>(key);
-            auto index = fixed_detail::lower_bound_index(
-                items, value_base::size(), sought,
-                [](const value_type& item) -> const K& { return item.first; });
-            if (index < value_base::size() && fixed_detail::ordered_equal(items[index].first, sought)) {
-                return items + index;
-            }
-            return value_base::end();
-        }
+        iterator find(const KeyLike& key) { return const_cast<value_type*>(std::as_const(*this).find(key).operator->()); }
 
         template <typename KeyLike>
         const_iterator find(const KeyLike& key) const {
-            auto* items = value_base::data();
+            const auto* items = value_base::data();
             const auto& sought = fixed_detail::sought_key<K>(key);
-            auto index = fixed_detail::lower_bound_index(
-                items, value_base::size(), sought,
-                [](const value_type& item) -> const K& { return item.first; });
-            if (index < value_base::size() && fixed_detail::ordered_equal(items[index].first, sought)) {
-                return items + index;
-            }
-            return value_base::end();
+            const auto index = fixed_detail::lower_bound_index(items, value_base::size(), sought, [](const value_type& item) -> const K& { return item.first; });
+            return index < value_base::size() && fixed_detail::ordered_equal(items[index].first, sought) ? items + index : value_base::end();
         }
 
         template <typename KeyLike>

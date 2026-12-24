@@ -139,7 +139,7 @@ struct OwnerMap {
     // Where entry(address) is read from, or null while no table exists; for
     // a prefetch hint only (it is not an atomic access).
     static const std::uint8_t* entry_address(std::uintptr_t address) noexcept;
-    // Relaxed atomic byte access; this header is C++17, without std::atomic_ref.
+    // Relaxed atomic byte access.
     XBUFFER_DETAIL_INLINE static std::uint8_t load(const std::uint8_t& e) noexcept {
 #if defined(__GNUC__) || defined(__clang__)
         return __atomic_load_n(&e, __ATOMIC_RELAXED);

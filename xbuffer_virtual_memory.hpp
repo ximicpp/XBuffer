@@ -57,7 +57,7 @@ XBUFFER_DETAIL_COLD inline bool consume_armed_vm_failure(VmOperation operation) 
 
 // On every load and save path: only the load and the branch are inline.
 XBUFFER_DETAIL_INLINE bool consume_vm_failure(VmOperation operation) noexcept {
-    if (!vm_failure_injection_used.load(std::memory_order_relaxed)) XBUFFER_DETAIL_LIKELY return false;
+    if (!vm_failure_injection_used.load(std::memory_order_relaxed)) [[likely]] return false;
     return consume_armed_vm_failure(operation);
 }
 
@@ -297,27 +297,7 @@ public:
                               "VM input length exceeds maximum capacity");
         }
         XBUFFER_VTRY(owner.reserve_v(0, maximum_capacity, pool, false));
-        if (length == 0) return vok();
-        if (!owner.enable_prefix(length) || consume_vm_failure(VmOperation::Prepare)) {
-            XBUFFER_VFAIL_BAD_ALLOC();
-        }
-        std::size_t cursor = 0;
-        auto clear = [&](std::size_t begin, std::size_t end) {
-            const auto dirty = (std::min)(end, owner.zero_from_);
-            if (begin < dirty) std::memset(owner.base_ + begin, 0, dirty - begin);
-        };
-        for (std::size_t i = 0; i < count; ++i) {
-            std::uint32_t entry[2];
-            std::memcpy(entry, static_cast<const char*>(extents) + i * sizeof(entry), sizeof(entry));
-            clear(cursor, entry[0]);
-            std::memcpy(owner.base_ + entry[0], stored, entry[1]);
-            stored += entry[1];
-            cursor = std::size_t(entry[0]) + entry[1];
-        }
-        clear(cursor, length);
-        owner.logical_bytes_ = length;
-        if (owner.zero_from_ < length) owner.zero_from_ = length;
-        return vok();
+        return length == 0 ? vok() : owner.assign_extents_v(stored, extents, count, length);
     }
 
     // Slot owner: puts an empty owner on a slot of class `cls` with
@@ -359,10 +339,10 @@ public:
     // VirtualMemoryStorage or move. Checks both Reserve and Prepare injection.
     XBUFFER_DETAIL_INLINE bool take_slot_copy(std::size_t cls, std::size_t maximum_capacity, const char* bytes,
                                               std::size_t length, void* host_owner) noexcept {
-        if (consume_vm_failure(VmOperation::Reserve)) XBUFFER_DETAIL_UNLIKELY return false;
+        if (consume_vm_failure(VmOperation::Reserve)) [[unlikely]] return false;
         SlotHeader* slot = SlotSlab::acquire(cls);
-        if (!slot) XBUFFER_DETAIL_UNLIKELY return false;
-        if (consume_vm_failure(VmOperation::Prepare)) XBUFFER_DETAIL_UNLIKELY {
+        if (!slot) [[unlikely]] return false;
+        if (consume_vm_failure(VmOperation::Prepare)) [[unlikely]] {
             SlotSlab::release(slot);
             return false;
         }
@@ -542,7 +522,7 @@ public:
     void set_length(std::size_t length) noexcept { logical_bytes_ = length; }
 
     XBUFFER_DETAIL_INLINE ~VirtualMemoryStorage() {
-        if (is_slot()) XBUFFER_DETAIL_LIKELY {
+        if (is_slot()) [[likely]] {
             auto* slot = SlotHeader::from_payload(base_);
             slot->owner = nullptr;
             slot->dirty_end = zero_from_ < accessible_bytes_ ? zero_from_ : accessible_bytes_;

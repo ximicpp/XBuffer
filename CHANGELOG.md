@@ -21,6 +21,7 @@ What each release changed and what to do when upgrading. Every 2.x release reads
 - Moved: the headers of experimental add-ons are in `experimental/`. Write `#include "experimental/xbuffer_hash_map.hpp"`,
   `"experimental/xbuffer_delta_changes.hpp"` or `"experimental/xbuffer_shared_publisher.hpp"`, in a checkout and in an
   installed package. `xbuffer_csharp.hpp` is in `csharp/`; an installed package has it beside `xbuffer.hpp`, as before.
+- Changed: the storage part alone, `XBuffer::storage`, needs C++20. It was C++17.
 - Removed, low-level: `XBUFFER_USE_CHECK` (ThreadSanitizer finds a buffer that two threads use, and AddressSanitizer builds
   report a reference kept too long); the build error for switches spelled `XOFFSET_*`; `max_capacity(bytes)` of
   `XUntypedBuffer` and its constructors that took it (use `maximum_capacity(bytes)`); `release_reload_scratch()`,

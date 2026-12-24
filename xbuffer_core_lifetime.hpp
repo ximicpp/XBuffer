@@ -185,32 +185,44 @@ template<class T> consteval bool contains_owning_head() {
     } else return false;
 }
 
-// Restarts the inline heads of one T whose containing array or ordinary outer
-// was restarted; the head bytes are kept. Out-of-line children stay live and
-// are not reached.
-template<class T>
-void restart_inline_heads(char* address) noexcept {
-    static_assert(inplace_lifetime_supported<T>());
-    if constexpr (fixed_detail::is_owning_head<T>::value) {
-        static_assert(owning_head_layout<T>());
-        OwningHeadBytes saved;
-        std::memcpy(&saved, address, sizeof(saved));
-        // XString::capacity_ is little-endian on every host
-        if constexpr (host_big_endian && is_fixed_string_v<T>) saved.capacity = byteswap32(saved.capacity);
-        auto* object = ::new (static_cast<void*>(address)) T;
-        object->data_delta=saved.data_delta;
-        object->size_=saved.size; object->capacity_=saved.capacity;
-    } else if constexpr (std::is_array_v<T>) {
-        using E=std::remove_extent_t<T>;
-        for(std::size_t i=0;i<std::extent_v<T>;++i)
-            restart_inline_heads<E>(address+i*sizeof(E));
-    } else if constexpr (std::is_class_v<T>) {
-        static_for<schema::member_count_v<T>>([&](auto index) {
-            using member = schema::member_t<T, decltype(index)::value>;
-            using M=typename member::type;
-            restart_inline_heads<M>(address+member::offset);
-        });
+// fn(part) for each element of an array, each member of a record, whose type
+// contains a head; `value` may be storage whose heads are not live yet.
+template<class T, class Fn>
+void each_head_part(T& value, Fn fn) noexcept {
+    using U = std::remove_cv_t<T>;
+    if constexpr (contains_owning_head<U>()) {
+        if constexpr (std::is_array_v<U>) {
+            for (auto& element : value) fn(element);
+        } else {
+            static_for<schema::member_count_v<U>>([&](auto index) {
+                using member = schema::member_t<U, decltype(index)::value>;
+                if constexpr (contains_owning_head<typename member::type>()) fn(member::get(value));
+            });
+        }
     }
+}
+
+// Restarts the container head at `address`; its bytes are kept and returned.
+template<class T>
+OwningHeadBytes restart_head(char* address) noexcept {
+    static_assert(owning_head_layout<T>());
+    OwningHeadBytes saved;
+    std::memcpy(&saved, address, sizeof(saved));
+    // XString::capacity_ is little-endian on every host
+    if constexpr (host_big_endian && is_fixed_string_v<T>) saved.capacity = byteswap32(saved.capacity);
+    auto* object = ::new (static_cast<void*>(address)) T;
+    object->data_delta = saved.data_delta;
+    object->size_ = saved.size;
+    object->capacity_ = saved.capacity;
+    return saved;
+}
+
+// Restarts the inline heads of a value whose containing array or ordinary
+// outer was restarted. Out-of-line children stay live and are not reached.
+template<class T>
+void restart_inline_heads(T& value) noexcept {
+    if constexpr (fixed_detail::is_owning_head<T>::value) restart_head<T>(reinterpret_cast<char*>(&value));
+    else each_head_part(value, [](auto& part) { restart_inline_heads(part); });
 }
 
 // Caller has established the complete array object at this same address, kept
@@ -220,7 +232,7 @@ template<class T> requires(inplace_lifetime_supported<T>())
 void restart_inline_prefix(T* data, std::size_t live_count) noexcept {
     if constexpr (contains_owning_head<T>())
         for (std::size_t i = 0; i < live_count; ++i)
-            restart_inline_heads<T>(reinterpret_cast<char*>(data + i));
+            restart_inline_heads(data[i]);
 }
 
 // Preconditions are established BEFORE the allocator call at every entry:
@@ -456,15 +468,8 @@ void empty_vacated_slot(T* slot) noexcept {
         slot->data_delta = 0;
         slot->size_ = 0;
         slot->capacity_ = 0;
-    } else if constexpr (std::is_array_v<T>) {
-        for (auto& element : *slot) empty_vacated_slot(&element);
-    } else if constexpr (std::is_class_v<T> && contains_owning_head<T>()) {
-        static_for<schema::member_count_v<T>>([&](auto index) {
-            using member = schema::member_t<T, decltype(index)::value>;
-            using M = typename member::type;
-            if constexpr (contains_owning_head<M>())
-                empty_vacated_slot(&member::get(*slot));
-        });
+    } else {
+        each_head_part(*slot, [](auto& part) { empty_vacated_slot(&part); });
     }
 }
 
@@ -577,28 +582,12 @@ void subtree_measure_value(const T& value, SubtreeExtent& extent) noexcept {
         using E = typename T::value_type;
         const XVectorCore<E>& head = value;
         subtree_measure_elements<E>(head.data(), head.size_, head.capacity_, extent);
-    } else if constexpr (std::is_array_v<T>) {
-        for (const auto& element : value) subtree_measure_value(element, extent);
-    } else if constexpr (std::is_class_v<T> && contains_owning_head<T>()) {
-        static_for<schema::member_count_v<T>>([&](auto index) {
-            using member = schema::member_t<T, decltype(index)::value>;
-            using M = typename member::type;
-            if constexpr (contains_owning_head<M>()) subtree_measure_value<M>(member::get(value), extent);
-        });
+    } else {
+        each_head_part(value, [&](const auto& part) { subtree_measure_value(part, extent); });
     }
 }
 
-// Heads live in one bounded arena, so a rebound delta stays in rel32 range;
-// an impossible overflow ends the program as set_rel32 in a noexcept walk does.
-inline std::int32_t subtree_rel32(const void* origin, const void* target) noexcept {
-    const std::int64_t delta = static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(target)) -
-                               static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(origin));
-    if (delta < (std::numeric_limits<std::int32_t>::min)() ||
-        delta > (std::numeric_limits<std::int32_t>::max)()) [[unlikely]] std::terminate();
-    return static_cast<std::int32_t>(delta);
-}
-
-template<class T> void subtree_fix_value(char* address) noexcept;
+template<class T> void subtree_fix_value(T& value) noexcept;
 
 // The memcpy created the arrays, ordinary outers and scalars of the copy.
 // Restart each live head (nonimplicit lifetime); data_delta moves with its
@@ -608,44 +597,23 @@ template<class E>
 void subtree_fix_elements(char* data, std::uint32_t size) noexcept {
     if constexpr (contains_owning_head<E>() || padding_ranges<E>.size() != 0) {
         for (std::uint32_t i = 0; i < size; ++i) {
-            char* element = data + std::size_t(i) * sizeof(E);
-            if constexpr (contains_owning_head<E>()) subtree_fix_value<E>(element);
-            if constexpr (padding_ranges<E>.size() != 0)
-                scrub_implicit_padding(std::launder(reinterpret_cast<E*>(element)));
+            E& element = *std::launder(reinterpret_cast<E*>(data + std::size_t(i) * sizeof(E)));
+            if constexpr (contains_owning_head<E>()) subtree_fix_value(element);
+            if constexpr (padding_ranges<E>.size() != 0) scrub_implicit_padding(&element);
         }
     }
 }
 
 template<class T>
-void subtree_fix_value(char* address) noexcept {
+void subtree_fix_value(T& value) noexcept {
     if constexpr (fixed_detail::is_owning_head<T>::value) {
-        // Descriptor layout is checked by owning_head_layout<T>().
-        std::int32_t data_delta;
-        std::uint32_t size, capacity;
-        std::memcpy(&data_delta, address, 4);
-        std::memcpy(&size, address + 4, 4);
-        std::memcpy(&capacity, address + 8, 4);
-        if constexpr (host_big_endian && is_fixed_string_v<T>) capacity = byteswap32(capacity);  // little-endian everywhere
-        auto* object = ::new (static_cast<void*>(address)) T;
-        object->data_delta = data_delta;
-        object->size_ = size;
-        object->capacity_ = capacity;
-        if constexpr (!is_fixed_string_v<T>) {
-            if (data_delta != 0 && capacity != 0)
-                subtree_fix_elements<typename T::value_type>(address + data_delta, size);
-        }
-    } else if constexpr (std::is_array_v<T>) {
-        using E = std::remove_extent_t<T>;
-        if constexpr (contains_owning_head<E>())
-            for (std::size_t i = 0; i < std::extent_v<T>; ++i)
-                subtree_fix_value<E>(address + i * sizeof(E));
-    } else if constexpr (std::is_class_v<T> && contains_owning_head<T>()) {
-        static_for<schema::member_count_v<T>>([&](auto index) {
-            using member = schema::member_t<T, decltype(index)::value>;
-            using M = typename member::type;
-            if constexpr (contains_owning_head<M>())
-                subtree_fix_value<M>(address + member::offset);
-        });
+        char* const address = reinterpret_cast<char*>(&value);
+        [[maybe_unused]] const auto head = restart_head<T>(address);
+        if constexpr (!is_fixed_string_v<T>)
+            if (head.data_delta != 0 && head.capacity != 0)
+                subtree_fix_elements<typename T::value_type>(address + head.data_delta, head.size);
+    } else {
+        each_head_part(value, [](auto& part) { subtree_fix_value(part); });
     }
 }
 
@@ -682,58 +650,42 @@ template<class T>
 void subtree_compact_value(char* address, const T& source, char*& cursor) noexcept {
     if constexpr (is_fixed_string_v<T>) {
         const XString& from = source;
-        auto* head = ::new (static_cast<void*>(address)) T;
+        auto* head = ::new (static_cast<void*>(address)) T;  // empty
         const auto view = from.view();
         const auto size = static_cast<std::uint32_t>(view.size());
-        if (size == 0) {
-            head->data_delta = 0;
-            head->size_ = 0;
-            head->capacity_ = 0;
-        } else if (size <= XString::inline_max) {
-            // Inline layout of store_inline: bytes 0..10 characters then
-            // zeros, byte 11 = 0x80 | length.
-            char bytes[12] = {};
-            std::memcpy(bytes, view.data(), size);
-            bytes[11] = static_cast<char>(0x80u | size);
-            std::memcpy(address, bytes, sizeof(bytes));
-        } else {
+        if (size > XString::inline_max) {
             char* block = cursor;
             cursor += fixed_detail::block_bytes_of(size + 1u);
             std::memcpy(block, view.data(), size);
             // A hole a loaded wire brought in may hold any bytes: the
             // terminator is written, not assumed.
             block[size] = '\0';
-            head->data_delta = subtree_rel32(&head->data_delta, block);
+            fixed_detail::set_rel32_in_payload(head->data_delta, &head->data_delta, block);
             head->size_ = size;
             head->capacity_ = size;
+        } else if (size != 0) {
+            // Inline layout of store_inline: bytes 0..10 characters then
+            // zeros, byte 11 = 0x80 | length.
+            char bytes[12] = {};
+            std::memcpy(bytes, view.data(), size);
+            bytes[11] = static_cast<char>(0x80u | size);
+            std::memcpy(address, bytes, sizeof(bytes));
         }
     } else if constexpr (fixed_detail::is_owning_head<T>::value) {
         using E = typename T::value_type;
         const XVectorCore<E>& from = source;
         const auto size = from.size_;
-        auto* head = ::new (static_cast<void*>(address)) T;
-        if (size == 0) {
-            head->data_delta = 0;
-            head->size_ = 0;
-            head->capacity_ = 0;
-        } else {
+        auto* head = ::new (static_cast<void*>(address)) T;  // empty
+        if (size != 0) {
             char* block = subtree_compact_elements<E>(from.data(), size, cursor);
-            head->data_delta = subtree_rel32(&head->data_delta, block);
+            fixed_detail::set_rel32_in_payload(head->data_delta, &head->data_delta, block);
             head->size_ = size;
             head->capacity_ = size;
         }
-    } else if constexpr (std::is_array_v<T>) {
-        using E = std::remove_extent_t<T>;
-        if constexpr (contains_owning_head<E>())
-            for (std::size_t i = 0; i < std::extent_v<T>; ++i)
-                subtree_compact_value<E>(address + i * sizeof(E), source[i], cursor);
-    } else if constexpr (std::is_class_v<T> && contains_owning_head<T>()) {
-        static_for<schema::member_count_v<T>>([&](auto index) {
-            using member = schema::member_t<T, decltype(index)::value>;
-            using M = typename member::type;
-            if constexpr (contains_owning_head<M>())
-                subtree_compact_value<M>(address + member::offset,
-                                         member::get(source), cursor);
+    } else {
+        each_head_part(source, [&](const auto& part) {
+            const auto at = reinterpret_cast<const char*>(&part) - reinterpret_cast<const char*>(&source);
+            subtree_compact_value(address + at, part, cursor);
         });
     }
 }
@@ -761,9 +713,8 @@ char* subtree_compact_elements(const E* source, std::uint32_t size,
 // Returns false, nothing changed, only when the new segment does not fit
 // (XBadAlloc); the caller then copies element-wise, which may still fit in
 // smaller holes. A source tiling one range with bounded spare is copied whole
-// (memcpy plus fix-up, capacities kept), any other compacted. Strong
-// guarantee: past the allocation only an impossible rel32 overflow throws,
-// after retiring the segment. The source is copied before the destination is
+// (memcpy plus fix-up, capacities kept), any other compacted. Nothing
+// throws past the allocation. The source is copied before the destination is
 // published or its old content released, so it may live inside that old
 // content.
 template<class T>
@@ -807,17 +758,10 @@ bool subtree_copy_assign(XVectorCore<T>& dst, const XVectorCore<T>& src) {
         capacity = size;
         if (cursor != fresh + bytes) [[unlikely]] std::terminate();  // measure/compact disagree
     }
-    std::int32_t delta = 0;
-    XBUFFER_TRY {
-        fixed_detail::set_rel32(delta, &dst.data_delta, top);
-    } XBUFFER_CATCH(...) {
-        fixed_detail::retire_dynamic_bytes(alloc, fresh, bytes);
-        XBUFFER_RETHROW;
-    }
     T* old = dst.data();
     const auto old_size = dst.size_;
     const auto old_capacity = dst.capacity_;
-    dst.data_delta = delta;
+    fixed_detail::set_rel32_in_payload(dst.data_delta, &dst.data_delta, top);
     dst.size_ = size;
     dst.capacity_ = capacity;
     subtree_release<T>(alloc, old, old_size, old_capacity);

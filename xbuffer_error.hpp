@@ -1,6 +1,6 @@
 #pragma once
 // Error codes and the non-throwing result types shared by every XBuffer
-// header (the exception switch is in xbuffer_config.hpp). C++17.
+// header (the exception switch is in xbuffer_config.hpp).
 #include "xbuffer_config.hpp"
 
 #include <atomic>
@@ -281,252 +281,128 @@ XBUFFER_DETAIL_COLD inline const char* closed_soft_fail_text() noexcept {
 }
 } // namespace detail
 
-// expected-style result of a try_* entry: a value or an XError. Union storage
-// avoids constructing XError::message (std::string) on the success path
-// (XReceiver::view on MSVC). Value constructors take references so a heavy value
-// like XUntypedBuffer is moved once; forced destructor inlining only for
-// trivially destructible T (XView).
+template <class T>
+class XResult;
+
 namespace detail {
-struct xresult_value_tag {};
 struct xresult_emplace_tag {};
-struct xresult_error_tag {};
 
-template <class T, bool TrivialDtor = std::is_trivially_destructible_v<T>>
-struct XResultStorage {
-    union {
-        T value_;
-        XError error_;
-    };
-    bool has_value_;
-
-    XBUFFER_DETAIL_INLINE explicit XResultStorage(xresult_emplace_tag) noexcept(std::is_nothrow_default_constructible_v<T>)
-        : has_value_(true) {
-        ::new (static_cast<void*>(&value_)) T();
-    }
-    XResultStorage(xresult_value_tag, T&& value) noexcept(std::is_nothrow_move_constructible_v<T>)
-        : has_value_(true) {
-        ::new (static_cast<void*>(&value_)) T(std::move(value));
-    }
-    template <class U = T, std::enable_if_t<std::is_same_v<U, T> && std::is_copy_constructible_v<U>, int> = 0>
-    XResultStorage(xresult_value_tag, const U& value) noexcept(std::is_nothrow_copy_constructible_v<T>)
-        : has_value_(true) {
-        ::new (static_cast<void*>(&value_)) T(value);
-    }
-    XBUFFER_DETAIL_COLD XResultStorage(xresult_error_tag, XError&& error) noexcept : has_value_(false) {
-        ::new (static_cast<void*>(&error_)) XError(std::move(error));
-    }
-    XBUFFER_DETAIL_COLD XResultStorage(xresult_error_tag, const XError& error) : has_value_(false) {
-        ::new (static_cast<void*>(&error_)) XError(error);
-    }
-    XResultStorage(XResultStorage&& other) noexcept(std::is_nothrow_move_constructible_v<T>)
-        : has_value_(other.has_value_) {
-        if (!has_value_) XBUFFER_DETAIL_UNLIKELY {
-            construct_error_move(std::move(other.error_));
-        } else {
-            ::new (static_cast<void*>(&value_)) T(std::move(other.value_));
-        }
-    }
-    XResultStorage(const XResultStorage&) = delete;
-    XResultStorage& operator=(const XResultStorage&) = delete;
-
-    XResultStorage& operator=(XResultStorage&& other) noexcept(std::is_nothrow_move_constructible_v<T>) {
-        if (this == &other) return *this;
-        destroy();
-        has_value_ = other.has_value_;
-        if (!has_value_) XBUFFER_DETAIL_UNLIKELY {
-            construct_error_move(std::move(other.error_));
-        } else {
-            ::new (static_cast<void*>(&value_)) T(std::move(other.value_));
-        }
-        return *this;
-    }
-
-    XBUFFER_DETAIL_COLD void construct_error_move(XError&& error) noexcept {
-        ::new (static_cast<void*>(&error_)) XError(std::move(error));
-    }
-    XBUFFER_DETAIL_COLD void fail_emplace(XError&& error) noexcept {
-        value_.~T();
-        has_value_ = false;
-        ::new (static_cast<void*>(&error_)) XError(std::move(error));
-    }
-    XBUFFER_DETAIL_COLD void destroy_error() noexcept { error_.~XError(); }
-
-    void destroy() noexcept {
-        if (!has_value_) XBUFFER_DETAIL_UNLIKELY {
-            destroy_error();
-        } else {
-            value_.~T();
-        }
-    }
-
-    ~XResultStorage() noexcept { destroy(); }
-};
-
-template <class T>
-struct XResultStorage<T, true> {
-    union {
-        T value_;
-        XError error_;
-    };
-    bool has_value_;
-
-    XBUFFER_DETAIL_INLINE explicit XResultStorage(xresult_emplace_tag) noexcept(std::is_nothrow_default_constructible_v<T>)
-        : has_value_(true) {
-        ::new (static_cast<void*>(&value_)) T();
-    }
-    XBUFFER_DETAIL_INLINE XResultStorage(xresult_value_tag, T&& value) noexcept(std::is_nothrow_move_constructible_v<T>)
-        : has_value_(true) {
-        ::new (static_cast<void*>(&value_)) T(std::move(value));
-    }
-    template <class U = T, std::enable_if_t<std::is_same_v<U, T> && std::is_copy_constructible_v<U>, int> = 0>
-    XBUFFER_DETAIL_INLINE XResultStorage(xresult_value_tag, const U& value) noexcept(std::is_nothrow_copy_constructible_v<T>)
-        : has_value_(true) {
-        ::new (static_cast<void*>(&value_)) T(value);
-    }
-    XBUFFER_DETAIL_COLD XResultStorage(xresult_error_tag, XError&& error) noexcept : has_value_(false) {
-        ::new (static_cast<void*>(&error_)) XError(std::move(error));
-    }
-    XBUFFER_DETAIL_COLD XResultStorage(xresult_error_tag, const XError& error) : has_value_(false) {
-        ::new (static_cast<void*>(&error_)) XError(error);
-    }
-    XBUFFER_DETAIL_INLINE XResultStorage(XResultStorage&& other) noexcept(std::is_nothrow_move_constructible_v<T>)
-        : has_value_(other.has_value_) {
-        if (!has_value_) XBUFFER_DETAIL_UNLIKELY {
-            construct_error_move(std::move(other.error_));
-        } else {
-            ::new (static_cast<void*>(&value_)) T(std::move(other.value_));
-        }
-    }
-    XResultStorage(const XResultStorage&) = delete;
-    XResultStorage& operator=(const XResultStorage&) = delete;
-
-    XResultStorage& operator=(XResultStorage&& other) noexcept(std::is_nothrow_move_constructible_v<T>) {
-        if (this == &other) return *this;
-        destroy();
-        has_value_ = other.has_value_;
-        if (!has_value_) XBUFFER_DETAIL_UNLIKELY {
-            construct_error_move(std::move(other.error_));
-        } else {
-            ::new (static_cast<void*>(&value_)) T(std::move(other.value_));
-        }
-        return *this;
-    }
-
-    XBUFFER_DETAIL_COLD void construct_error_move(XError&& error) noexcept {
-        ::new (static_cast<void*>(&error_)) XError(std::move(error));
-    }
-    XBUFFER_DETAIL_COLD void fail_emplace(XError&& error) noexcept {
-        value_.~T();
-        has_value_ = false;
-        ::new (static_cast<void*>(&error_)) XError(std::move(error));
-    }
-    XBUFFER_DETAIL_COLD void destroy_error() noexcept { error_.~XError(); }
-
-    XBUFFER_DETAIL_INLINE void destroy() noexcept {
-        if (!has_value_) XBUFFER_DETAIL_UNLIKELY destroy_error();
-    }
-
-    XBUFFER_DETAIL_INLINE ~XResultStorage() noexcept { destroy(); }
-};
-
-template <class T, bool Copyable = std::is_copy_constructible_v<T>>
-struct XResultCopyStorage : XResultStorage<T> {
-    using XResultStorage<T>::XResultStorage;
-    XResultCopyStorage(const XResultCopyStorage&) = delete;
-    XResultCopyStorage& operator=(const XResultCopyStorage&) = delete;
-    XResultCopyStorage(XResultCopyStorage&&) = default;
-    XResultCopyStorage& operator=(XResultCopyStorage&&) = default;
-};
-
-template <class T>
-struct XResultCopyStorage<T, true> : XResultStorage<T> {
-    using XResultStorage<T>::XResultStorage;
-    XResultCopyStorage(const XResultCopyStorage& other)
-        : XResultStorage<T>(other.has_value_ ? XResultStorage<T>(xresult_value_tag{}, other.value_)
-                                             : XResultStorage<T>(xresult_error_tag{}, other.error_)) {}
-    XResultCopyStorage(XResultCopyStorage&&) = default;
-    XResultCopyStorage& operator=(const XResultCopyStorage& other) {
-        if (this == &other) return *this;
-        XResultCopyStorage tmp(other);
-        XResultStorage<T>::operator=(std::move(tmp));
-        return *this;
-    }
-    XResultCopyStorage& operator=(XResultCopyStorage&&) = default;
-};
-} // namespace detail
-
-namespace detail {
 // The error an XResult with a value reports.
 XBUFFER_DETAIL_COLD inline const XError& empty_error() noexcept {
     static const XError empty{};
     return empty;
 }
-} // namespace detail
 
-template <class T>
-class XResult;
-
-namespace detail {
 template <class T, class Step>
 XBUFFER_DETAIL_INLINE XResult<T> try_v_emplace(Step&& step);
 } // namespace detail
 
+// expected-style result of a try_* entry: a value or an XError. The union
+// keeps the success path from constructing XError::message (std::string).
 template <class T>
-class XResult : private detail::XResultCopyStorage<T> {
-    using Base = detail::XResultCopyStorage<T>;
+class XResult {
 public:
-    XBUFFER_DETAIL_INLINE XResult(T&& value) noexcept(std::is_nothrow_move_constructible_v<T>)
-        : Base(detail::xresult_value_tag{}, std::move(value)) {}
-    template <class U = T, std::enable_if_t<std::is_same_v<U, T> && std::is_copy_constructible_v<U>, int> = 0>
-    XBUFFER_DETAIL_INLINE XResult(const U& value) noexcept(std::is_nothrow_copy_constructible_v<T>)
-        : Base(detail::xresult_value_tag{}, value) {}
-    XBUFFER_DETAIL_COLD XResult(XError&& error) noexcept
-        : Base(detail::xresult_error_tag{}, std::move(error)) {}
-    XBUFFER_DETAIL_COLD XResult(const XError& error)
-        : Base(detail::xresult_error_tag{}, error) {}
+    XBUFFER_DETAIL_INLINE XResult(T&& value) noexcept(std::is_nothrow_move_constructible_v<T>) : has_value_(true) {
+        ::new (static_cast<void*>(&value_)) T(std::move(value));
+    }
+    XBUFFER_DETAIL_INLINE XResult(const T& value) noexcept(std::is_nothrow_copy_constructible_v<T>)
+        requires std::is_copy_constructible_v<T>
+        : has_value_(true) {
+        ::new (static_cast<void*>(&value_)) T(value);
+    }
+    XBUFFER_DETAIL_COLD XResult(XError&& error) noexcept : has_value_(false) { set_error(std::move(error)); }
+    XBUFFER_DETAIL_COLD XResult(const XError& error) : has_value_(false) {
+        ::new (static_cast<void*>(&error_)) XError(error);
+    }
+    XBUFFER_DETAIL_INLINE explicit XResult(detail::xresult_emplace_tag)
+        noexcept(std::is_nothrow_default_constructible_v<T>) : has_value_(true) {
+        ::new (static_cast<void*>(&value_)) T();
+    }
+    XResult(XResult&& other) noexcept(std::is_nothrow_move_constructible_v<T>) { take(std::move(other)); }
+    XResult(const XResult& other) requires std::is_copy_constructible_v<T> : has_value_(other.has_value_) {
+        if (has_value_) ::new (static_cast<void*>(&value_)) T(other.value_);
+        else ::new (static_cast<void*>(&error_)) XError(other.error_);
+    }
+    XResult& operator=(XResult&& other) noexcept(std::is_nothrow_move_constructible_v<T>) {
+        if (this == &other) return *this;
+        destroy();
+        take(std::move(other));
+        return *this;
+    }
+    XResult& operator=(const XResult& other) requires std::is_copy_constructible_v<T> {
+        if (this != &other) *this = XResult(other);
+        return *this;
+    }
+    ~XResult() noexcept { destroy(); }
 
-    XBUFFER_DETAIL_INLINE explicit XResult(detail::xresult_emplace_tag tag) noexcept(std::is_nothrow_default_constructible_v<T>)
-        : Base(tag) {}
-
-    XBUFFER_DETAIL_INLINE bool has_value() const noexcept { return this->has_value_; }
-    XBUFFER_DETAIL_INLINE explicit operator bool() const noexcept { return this->has_value_; }
-    T& value() & { require_value(); return this->value_; }
-    const T& value() const& { require_value(); return this->value_; }
-    T&& value() && { require_value(); return std::move(this->value_); }
+    XBUFFER_DETAIL_INLINE bool has_value() const noexcept { return has_value_; }
+    XBUFFER_DETAIL_INLINE explicit operator bool() const noexcept { return has_value_; }
+    T& value() & { require_value(); return value_; }
+    const T& value() const& { require_value(); return value_; }
+    T&& value() && { require_value(); return std::move(value_); }
     // Unchecked access, like std::optional and std::expected: only with a
     // value. Builds without NDEBUG (and XBUFFER_HARDENED=1 builds) check it
     // and fail as value() does.
-    XBUFFER_DETAIL_INLINE T& operator*() & noexcept { debug_require(); return this->value_; }
-    XBUFFER_DETAIL_INLINE const T& operator*() const& noexcept { debug_require(); return this->value_; }
-    XBUFFER_DETAIL_INLINE T&& operator*() && noexcept { debug_require(); return std::move(this->value_); }
-    XBUFFER_DETAIL_INLINE T* operator->() noexcept { debug_require(); return &this->value_; }
-    XBUFFER_DETAIL_INLINE const T* operator->() const noexcept { debug_require(); return &this->value_; }
+    XBUFFER_DETAIL_INLINE T& operator*() & noexcept { debug_require(); return value_; }
+    XBUFFER_DETAIL_INLINE const T& operator*() const& noexcept { debug_require(); return value_; }
+    XBUFFER_DETAIL_INLINE T&& operator*() && noexcept { debug_require(); return std::move(value_); }
+    XBUFFER_DETAIL_INLINE T* operator->() noexcept { debug_require(); return &value_; }
+    XBUFFER_DETAIL_INLINE const T* operator->() const noexcept { debug_require(); return &value_; }
     // The error; an empty XError (code ok, no message) when there is a value.
-    const XError& error() const& noexcept { return this->has_value_ ? detail::empty_error() : this->error_; }
-    XError error() && noexcept { return this->has_value_ ? XError{} : std::move(this->error_); }
-    XErrc code() const noexcept { return this->has_value_ ? XErrc::ok : this->error_.code; }
+    const XError& error() const& noexcept { return has_value_ ? detail::empty_error() : error_; }
+    XError error() && noexcept { return has_value_ ? XError{} : std::move(error_); }
+    XErrc code() const noexcept { return has_value_ ? XErrc::ok : error_.code; }
 
 private:
     template <class U, class Step>
     friend XResult<U> detail::try_v_emplace(Step&& step);
-    XBUFFER_DETAIL_COLD void fail_emplace(XError&& error) noexcept { Base::fail_emplace(std::move(error)); }
 
+    XBUFFER_DETAIL_INLINE void take(XResult&& other) noexcept(std::is_nothrow_move_constructible_v<T>) {
+        has_value_ = other.has_value_;
+        if (!has_value_) [[unlikely]] {
+            set_error(std::move(other.error_));
+        } else {
+            ::new (static_cast<void*>(&value_)) T(std::move(other.value_));
+        }
+    }
+    XBUFFER_DETAIL_INLINE void destroy() noexcept {
+        if (!has_value_) [[unlikely]] {
+            destroy_error();
+        } else {
+            value_.~T();
+        }
+    }
+    XBUFFER_DETAIL_COLD void set_error(XError&& error) noexcept {
+        ::new (static_cast<void*>(&error_)) XError(std::move(error));
+    }
+    XBUFFER_DETAIL_COLD void destroy_error() noexcept { error_.~XError(); }
+    XBUFFER_DETAIL_COLD void fail_emplace(XError&& error) noexcept {
+        value_.~T();
+        has_value_ = false;
+        set_error(std::move(error));
+    }
     XBUFFER_DETAIL_COLD void fail_require() const {
 #if XBUFFER_NO_EXCEPTIONS
-        detail::fatal(this->error_.code, this->error_.message.c_str());
+        detail::fatal(error_.code, error_.message.c_str());
 #else
-        throw XException(this->error_.code, this->error_.message);
+        throw XException(error_.code, error_.message);
 #endif
     }
     XBUFFER_DETAIL_INLINE void require_value() const {
-        if (!this->has_value_) XBUFFER_DETAIL_UNLIKELY fail_require();
+        if (!has_value_) [[unlikely]] fail_require();
     }
     XBUFFER_DETAIL_INLINE void debug_require() const noexcept {
 #if !defined(NDEBUG) || XBUFFER_HARDENED
-        if (!this->has_value_) XBUFFER_DETAIL_UNLIKELY detail::fatal(this->error_.code,
-            ("XResult: operator* or -> without a value: " + this->error_.message).c_str());
+        if (!has_value_) [[unlikely]] detail::fatal(error_.code,
+            ("XResult: operator* or -> without a value: " + error_.message).c_str());
 #endif
     }
+
+    union {
+        T value_;
+        XError error_;
+    };
+    bool has_value_;
 };
 
 template <>
@@ -540,7 +416,7 @@ public:
         if (has_error_) ::new (static_cast<void*>(&error_)) XError(other.error_);
     }
     XBUFFER_DETAIL_INLINE XResult(XResult&& other) noexcept : has_error_(other.has_error_) {
-        if (has_error_) XBUFFER_DETAIL_UNLIKELY construct_error_move(std::move(other.error_));
+        if (has_error_) [[unlikely]] construct_error_move(std::move(other.error_));
     }
     XBUFFER_DETAIL_COLD XResult& operator=(const XResult& other) {
         if (this == &other) return *this;
@@ -550,13 +426,13 @@ public:
     }
     XBUFFER_DETAIL_INLINE XResult& operator=(XResult&& other) noexcept {
         if (this == &other) return *this;
-        if (has_error_) XBUFFER_DETAIL_UNLIKELY destroy_error();
+        if (has_error_) [[unlikely]] destroy_error();
         has_error_ = other.has_error_;
-        if (has_error_) XBUFFER_DETAIL_UNLIKELY construct_error_move(std::move(other.error_));
+        if (has_error_) [[unlikely]] construct_error_move(std::move(other.error_));
         return *this;
     }
     XBUFFER_DETAIL_INLINE ~XResult() noexcept {
-        if (has_error_) XBUFFER_DETAIL_UNLIKELY destroy_error();
+        if (has_error_) [[unlikely]] destroy_error();
     }
 
     XBUFFER_DETAIL_INLINE bool has_value() const noexcept { return !has_error_; }
@@ -689,7 +565,7 @@ XBUFFER_DETAIL_COLD inline XError failure_of(const char* entry) {
 template <class Step>
 XBUFFER_DETAIL_INLINE XStatus try_v(Step&& step, const char* entry = nullptr) {
 #if XBUFFER_NO_EXCEPTIONS
-    if (!step()) XBUFFER_DETAIL_UNLIKELY
+    if (!step()) [[unlikely]]
         return entry ? failure_of(entry) : take_pending_error();
     return {};
 #else
@@ -706,7 +582,7 @@ XBUFFER_DETAIL_INLINE XStatus try_v(Step&& step, const char* entry = nullptr) {
 template <class T, class Step>
 XBUFFER_DETAIL_INLINE XResult<T> try_v_into(T& out, Step&& step) {
     XStatus status = try_v(step);
-    if (!status) XBUFFER_DETAIL_UNLIKELY return std::move(status).error();
+    if (!status) [[unlikely]] return std::move(status).error();
     return XResult<T>(std::move(out));
 }
 
@@ -716,7 +592,7 @@ template <class T, class Step>
 XBUFFER_DETAIL_INLINE XResult<T> try_v_emplace(Step&& step) {
     XResult<T> out(xresult_emplace_tag{});
 #if XBUFFER_NO_EXCEPTIONS
-    if (!step(*out)) XBUFFER_DETAIL_UNLIKELY out.fail_emplace(take_pending_error());
+    if (!step(*out)) [[unlikely]] out.fail_emplace(take_pending_error());
 #else
     try {
         step(*out);
@@ -743,7 +619,7 @@ XBUFFER_DETAIL_INLINE XErrc run_fail_soft(F&& f, Fail&& fail = {}) {
         f();
         code = soft.code();
     }
-    if (code != XErrc::ok) XBUFFER_DETAIL_UNLIKELY fail(code, closed_soft_fail_text());
+    if (code != XErrc::ok) [[unlikely]] fail(code, closed_soft_fail_text());
     return code;
 #else
     try {
@@ -777,10 +653,10 @@ XBUFFER_DETAIL_INLINE XErrc run_fail_soft(F&& f, Fail&& fail = {}) {
     return ::xbuffer::detail::record_failure( \
         ::xbuffer::XErrc::host_allocation_failed, std::bad_alloc().what())
 #  define XBUFFER_VTRY(...) \
-    do { if (!(__VA_ARGS__)) XBUFFER_DETAIL_UNLIKELY return false; } while (0)
+    do { if (!(__VA_ARGS__)) [[unlikely]] return false; } while (0)
 // XBUFFER_VTRY in a function that returns `failed` instead of a vstatus.
 #  define XBUFFER_VTRY_OR(failed, ...) \
-    do { if (!(__VA_ARGS__)) XBUFFER_DETAIL_UNLIKELY return failed; } while (0)
+    do { if (!(__VA_ARGS__)) [[unlikely]] return failed; } while (0)
 // A receive-path call from code that cannot return the failure.
 #  define XBUFFER_VREQUIRE(...) \
     do { if (!(__VA_ARGS__)) ::xbuffer::detail::fatal_pending(); } while (0)
