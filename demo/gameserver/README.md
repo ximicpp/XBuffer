@@ -477,9 +477,7 @@ command, each shard's jobs waiting (`gs_node_shard_queue_depth`), longest loop w
 save rounds, saves the owner check refused, stale saves, claims, transfers, reconnects to Redis, the
 incarnation, links to gateways and other nodes, migrations started, handed over, taken over, kept,
 decided by Redis, refused and in progress, draining or not, the configuration table's version per shard,
-results by code, `l_unknown` sent and rolled-back sessions, and the library's slot storage
-(`gs_slot_chunks`, `gs_slot_carved_bytes`, `gs_slot_free_slots`, `gs_slot_free_dirty_bytes`: the
-process keeps its slot chunks and free slots for reuse). For a gateway: sessions, logins, resumes,
+results by code, `l_unknown` sent and rolled-back sessions. For a gateway: sessions, logins, resumes,
 commands in and out, results by code, refused hellos and logins by reason, logins sent again after
 `l_unknown`, the state of each node link and the bytes queued for writing. For both: CPU seconds,
 resident memory, memory mappings and open files.

@@ -16,6 +16,7 @@
 #  include <unistd.h>
 #endif
 #include "raw_root.hpp"   // load_raw, raw_root (tests/support)
+#include "slot_probe.hpp"  // (tests/support)
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
 using namespace xbuffer;
 
@@ -396,9 +397,9 @@ void cross_thread_release() {
         made.clear();
     });
     consumer.join();
-    const auto stats = XBufferCore::slot_storage_stats();
-    need(stats.chunks > 0 && stats.global_free_slots > 0, "consumer thread exit returned its cache");
-    XBufferCore::trim_slot_storage();
+    const auto stats = detail::SlotProbe::read();
+    need(stats.chunks > 0 && stats.free_slots > 0, "consumer thread exit returned its cache");
+    detail::SlotProbe::trim();
     XUntypedBuffer after(30000);
     for (std::size_t i = 48; i < after.get_size(); ++i) need(after.data()[i] == 0, "slot after trim reads zero");
 }
@@ -438,14 +439,14 @@ void trimmed_slots_keep_no_pages() {
                 made.push_back(std::move(b));
             }
         }
-        const auto before = XBufferCore::slot_storage_stats();
-        XBufferCore::trim_slot_storage();
-        const auto trimmed = XBufferCore::slot_storage_stats();
-        need(trimmed.global_free_slots >= before.global_free_slots, "trim keeps every free slot");
+        const auto before = detail::SlotProbe::read();
+        detail::SlotProbe::trim();
+        const auto trimmed = detail::SlotProbe::read();
+        need(trimmed.free_slots >= before.free_slots, "trim keeps every free slot");
 #if defined(__linux__)
         const auto page = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
         if (slot_bytes >= page && dontneed_drops_pages(page)) {
-            need(trimmed.discarded_slots >= before.discarded_slots + slots.size(), "trim gave back every slot");
+            need(trimmed.bare_slots >= before.bare_slots + slots.size(), "trim gave back every slot");
             std::vector<unsigned char> resident(slot_bytes / page);
             for (const char* at : slots) {
                 need(::mincore(const_cast<char*>(at), slot_bytes, resident.data()) == 0, "mincore");
@@ -462,7 +463,7 @@ void trimmed_slots_keep_no_pages() {
             dirty_with_block(b, b.get_size() - 48);
             again.push_back(std::move(b));
         }
-        need(XBufferCore::slot_storage_stats().chunks == trimmed.chunks, "trimmed slots taken before carving");
+        need(detail::SlotProbe::read().chunks == trimmed.chunks, "trimmed slots taken before carving");
     }
 }
 
@@ -474,8 +475,8 @@ void freed_slots_keep_the_budget() {
     constexpr std::size_t budget = detail::SlotGeometry::retain_bytes;
     if (page - 64 > kSlotMax || budget > (std::size_t(64) << 20)) return;
     const std::size_t kept = budget / page, more = kept / 4, cached = 64;  // (a thread's own list: 64 at most)
-    XBufferCore::trim_slot_storage();
-    const auto before = XBufferCore::slot_storage_stats();
+    detail::SlotProbe::trim();
+    detail::SlotProbe live;
     std::vector<const char*> slots;
     {
         std::vector<XUntypedBuffer> made;
@@ -487,10 +488,11 @@ void freed_slots_keep_the_budget() {
             slots.push_back(reinterpret_cast<const char*>(at));
             made.push_back(std::move(b));
         }
+        live = detail::SlotProbe::read();
     }
-    const auto after = XBufferCore::slot_storage_stats();
-    need(after.global_free_dirty_bytes <= budget, "free slots stay within the budget");
-    need(after.discarded_slots >= before.discarded_slots + more - cached, "slots past the budget give their page back");
+    const auto after = detail::SlotProbe::read();
+    need(after.free_dirty <= budget, "free slots stay within the budget");
+    need(after.bare_slots >= live.bare_slots + more - cached, "slots past the budget give their page back");
 #if defined(__linux__)
     if (dontneed_drops_pages(page)) {
         std::size_t resident = 0;
@@ -502,7 +504,7 @@ void freed_slots_keep_the_budget() {
         need(resident <= kept + cached, "free slots keep no more pages than the budget");
     }
 #endif
-    XBufferCore::trim_slot_storage();
+    detail::SlotProbe::trim();
 }
 
 void compaction_onto_slot() {

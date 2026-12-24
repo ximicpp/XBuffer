@@ -198,31 +198,6 @@ void nested_mutation_failure_after_successful_growth() {
     assert(roundtrip.plain_root().rows[1].second == std::string(8192, 'b'));
 }
 
-void reclaim_integration() {
-    auto buffer = XBuffer<PolicyRoot>::create(limit,
-        XUntypedBuffer::maximum_capacity(limit).with_growth(XGrowPolicy::Automatic));
-    auto* root = &buffer.plain_root();
-    root->marker = 99;
-    for (std::uint32_t i = 0; i < 100; ++i) root->values.push_back(i);
-    const auto base = buffer.raw().get_address();
-    const auto epoch = buffer.raw().epoch();
-    const auto wire = buffer.save_verified();
-    buffer.shrink_to_fit(); // saves leave the logical length; trimming is explicit
-    const auto logical = buffer.get_size();
-    const auto before = buffer.accessible_bytes();
-    const auto reclaimed = buffer.reclaim_tail_pages();
-    assert(reclaimed.complete() && reclaimed.inaccessible_bytes > 0);
-    assert(buffer.get_size() == logical && buffer.accessible_bytes() < before);
-    assert(buffer.raw().get_address() == base && buffer.raw().epoch() == epoch);
-    assert(buffer.save_verified() == wire);
-    root->values.reserve(20'000);
-    assert(root->marker == 99 && root->values[99] == 99);
-    assert(buffer.raw().get_address() == base && buffer.raw().epoch() == epoch);
-    assert(buffer.reclaim_tail_pages().complete());
-    XUntypedBuffer empty;
-    assert(empty.reclaim_tail_pages().complete());
-}
-
 void pooled_verified_lifecycle() {
     XBufferPool pool(XBufferPool::Limits{4, 4 * limit, 4 * limit});
     const auto options = XUntypedBuffer::maximum_capacity(limit)
@@ -291,7 +266,6 @@ int main() {
     automatic_growth_and_limits();
     failures_and_ownership();
     nested_mutation_failure_after_successful_growth();
-    reclaim_integration();
     pooled_verified_lifecycle();
     // Last: its 32 KiB-aligned allocation currently trips a V2 library defect
     // (alignment is applied to the payload offset, not the address).

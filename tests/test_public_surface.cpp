@@ -196,10 +196,7 @@ static_assert(!std::is_constructible_v<B, const U&>);
 static_assert(requires(B& b) {
     { b.reserved_bytes() } -> std::convertible_to<std::size_t>;
     { b.accessible_bytes() } -> std::convertible_to<std::size_t>;
-    b.reclaim_tail_pages();
     { b.prefault() } noexcept -> std::same_as<void>;
-    trim_slot_storage();
-    { slot_storage_stats() } -> std::same_as<XSlotStorageStats>;
 });
 
 // ---- The receiver's typed entries -----------------------------------------------------------------
@@ -234,21 +231,14 @@ static_assert(noexcept(std::declval<const xsync::XSyncPublisher&>().interrupted(
 // ---- Compact wires into caller storage (experimental, its own group) ----------------------------
 // A compact wire into a caller's span or at an offset of a caller's string,
 // plain or composing, and their try_ forms; the untyped class names the root.
-static_assert(requires(B& b, U& u, std::string& out, std::span<char> span, SurfaceRoot& r, const SurfaceRoot& s) {
+static_assert(requires(B& b, U& u, std::span<char> span, SurfaceRoot& r, const SurfaceRoot& s) {
     { b.save_compact_into(span) } -> std::same_as<std::size_t>;
     { b.save_compact_into(span, XCompactOptions{}) } -> std::same_as<std::size_t>;
     { b.save_compact_into(span, XCompactOptions{}, xassign(r.id, s.id)) } -> std::same_as<std::size_t>;
     { b.try_save_compact_into(span) } -> std::same_as<XResult<std::size_t>>;
     { b.try_save_compact_into(span, XCompactOptions{}, xassign(r.id, s.id)) } -> std::same_as<XResult<std::size_t>>;
-    { b.save_compact_at(out, std::size_t{}) } -> std::same_as<std::size_t>;
-    { b.save_compact_at(out, std::size_t{}, XCompactOptions{}, xassign(r.id, s.id)) } -> std::same_as<std::size_t>;
-    { b.try_save_compact_at(out, std::size_t{}) } -> std::same_as<XResult<std::size_t>>;
-    { b.try_save_compact_at(out, std::size_t{}, XCompactOptions{}, xassign(r.id, s.id)) }
-        -> std::same_as<XResult<std::size_t>>;
     { u.save_compact_into<SurfaceRoot>(span) } -> std::same_as<std::size_t>;
     { u.try_save_compact_into<SurfaceRoot>(span) } -> std::same_as<XResult<std::size_t>>;
-    { u.save_compact_at<SurfaceRoot>(out, std::size_t{}) } -> std::same_as<std::size_t>;
-    { u.try_save_compact_at<SurfaceRoot>(out, std::size_t{}) } -> std::same_as<XResult<std::size_t>>;
 });
 
 // ---- The maximum (experimental, its own group) --------------------------------------------------

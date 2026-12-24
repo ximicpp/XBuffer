@@ -2,7 +2,7 @@
 // up to 64 free ones, by the rules of the slot storage's thread caches. Checked
 // here: threads that build and destroy buffers of their own, or each other's,
 // take no more blocks than live at once; a thread's free blocks come back when
-// it ends or trims; buffers destroyed after the thread's cache (thread_local
+// it ends; buffers destroyed after the thread's cache (thread_local
 // and static ones) give theirs back too; a buffer that gets no block records
 // host_allocation_failed for whatever needed it (a proxy, a scope) and sends
 // nothing until clear_error(); and an allocation handler may use buffers itself.
@@ -94,7 +94,6 @@ static std::vector<xo::detail::XCtl*> take_all() {
 static std::size_t free_blocks() {
     const auto all = take_all();
     for (auto* const ctl : all) Pool::release(ctl);
-    Pool::trim();
     return all.size();
 }
 
@@ -154,7 +153,6 @@ static void handed_over() {
 }
 
 static void ended_threads() {
-    Pool::trim();
     const auto before = free_blocks();
     const int slabs = g_slabs;
     for (std::uint32_t t = 0; t < 100; ++t)
@@ -166,16 +164,6 @@ static void ended_threads() {
         }).join();
     need(free_blocks() == before + std::size_t(g_slabs - slabs) * kBlocks, "an ended thread gives its blocks back");
     need(g_slabs - slabs <= 1, "threads one after another use the same blocks");
-}
-
-// trim_slot_storage() leaves this thread's free blocks to the others.
-static void trimmed() {
-    { const auto b = unit(1); need(b.ok(), "a buffer"); }
-    xo::trim_slot_storage();
-    std::size_t here = 0, there = 0;
-    std::thread([&] { there = free_blocks(); }).join();
-    here = free_blocks();
-    need(there == here && there >= kBlocks, "trim_slot_storage() gives free blocks to the other threads");
 }
 
 // While one lives, no buffer gets a control block.
@@ -240,8 +228,6 @@ static void need_failed(World& b, xo::XDeltaBaseline& copied, xo::XDeltaBaseline
     check(no_memory(b.try_save_compact()), "try_save_compact");
     char room[4096];
     check(no_memory(b.try_save_compact_into(std::span<char>(room))), "try_save_compact_into a span");
-    out = "ab";
-    check(no_memory(b.try_save_compact_at(out, 2)) && out == "ab", "try_save_compact_at");
     out.clear();
     check(no_memory(b.try_save_delta_into(out, copied)), "a delta of a copy baseline");
     check(no_memory(b.try_save_delta_into(out, touched)), "a delta of a touches baseline");
@@ -401,7 +387,6 @@ int main() {
     own_buffers();
     handed_over();
     ended_threads();
-    trimmed();
     refused_blocks();
     refused_transaction();
     refused_and_moved();

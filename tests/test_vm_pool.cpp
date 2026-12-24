@@ -159,11 +159,10 @@ void test_reuse_and_load_zeroing(std::size_t page) {
         check_bytes(base + input.size(), page * 4 - input.size(), 0,
                     "load regrowth does not expose dirty pooled tail bytes");
         loaded.resize_logical(page + 1);
-        check(loaded.reclaim_tail().complete(), "pooled owner can explicitly reclaim retained pages");
     }
     state = pool.stats();
-    check(state.hits == 2 && state.misses == 1 && state.cached_accessible_bytes == page * 2 - H,
-          "pool accounts for explicit reclamation before return");
+    check(state.hits == 2 && state.misses == 1 && state.cached_accessible_bytes == page * 5 - H,
+          "pool takes the mapping back with its pages");
     pool.clear();
     check(!is_mapped(base), "clear releases cached reservation");
 }

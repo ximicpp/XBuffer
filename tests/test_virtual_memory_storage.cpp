@@ -20,7 +20,6 @@
 
 using xbuffer::detail::VirtualMemoryStorage;
 using xbuffer::detail::VmOperation;
-using xbuffer::detail::VmReclaimStatus;
 using xbuffer::detail::VmStoragePool;
 using xbuffer::detail::checked_vm_round_up;
 using xbuffer::detail::checked_vm_payload_round_up;
@@ -112,29 +111,6 @@ PageAccess query_page_access(const void* pointer) {
 #endif
 }
 
-void check_discarded_pages(char* pointer, std::size_t bytes, std::size_t page) {
-#if defined(_WIN32)
-    for (std::size_t offset = 0; offset < bytes; offset += page) {
-        MEMORY_BASIC_INFORMATION info{};
-        check(::VirtualQuery(pointer + offset, &info, sizeof(info)) != 0 &&
-                  info.State == MEM_RESERVE,
-              "reclaimed Windows pages are reserved without a commitment");
-    }
-#elif defined(__OpenBSD__)
-    (void)pointer; (void)bytes; (void)page;  // OpenBSD has no mincore
-#else
-#  if defined(__APPLE__) || defined(__FreeBSD__)
-    std::vector<char> residency(bytes / page);
-#  else
-    std::vector<unsigned char> residency(bytes / page);
-#  endif
-    check(::mincore(pointer, bytes, residency.data()) == 0,
-          "mincore can query the retained reservation");
-    for (const auto state : residency)
-        check((state & 1) == 0, "discarded tail pages are no longer resident");
-#endif
-}
-
 void test_empty_and_geometry() {
     VirtualMemoryStorage empty;
     check(empty.data() == nullptr && empty.size() == 0 && empty.capacity() == 0,
@@ -219,144 +195,6 @@ void test_shrink_regrow(std::size_t page) {
     }
     check(query_page_access(storage.data() + page * 4) == PageAccess::Inaccessible,
           "never-enabled tail stays inaccessible after repeated shrink/regrow");
-}
-
-void test_tail_reclaim(std::size_t page) {
-    VirtualMemoryStorage empty;
-    check(empty.reclaim_tail().status == VmReclaimStatus::NoOp,
-          "empty reclaim is a successful no-op");
-    VirtualMemoryStorage storage(page * 6, page * 8 + 1);
-    char* const base = storage.data();
-    const auto reservation = storage.reserved_bytes();
-    check(storage.reclaim_tail().status == VmReclaimStatus::NoOp,
-          "reclaim never discards logical pages");
-    for (const auto shortened : {page + 7, page, std::size_t(0)}) {
-        std::memset(storage.data(), 'r', storage.size());
-        const auto enabled = storage.accessible_bytes();
-        storage.resize_logical(shortened);
-        std::size_t retained = 0;
-        check(checked_vm_payload_round_up(shortened, page, retained), "round reclaim boundary");
-        const auto result = storage.reclaim_tail();
-        check(result.status == VmReclaimStatus::Reclaimed && result.complete() &&
-                  result.attempted_bytes == enabled - retained &&
-                  result.discarded_bytes == result.attempted_bytes &&
-                  result.inaccessible_bytes == result.attempted_bytes,
-              "reclaim reports exactly the complete unused pages");
-        check(storage.data() == base && storage.size() == shortened &&
-                  storage.accessible_bytes() == retained &&
-                  storage.reserved_bytes() == reservation && storage.capacity() == page * 8 + 1,
-              "reclaim preserves address, logical bytes, hard cap and reservation");
-        check_bytes(base, shortened, 'r', "reclaim preserves every live byte");
-        if (shortened != retained) {
-            check_bytes(base + shortened, retained - shortened, 'r',
-                        "reclaim does not overwrite unused bytes in the retained partial page");
-        }
-        check(query_page_access(base + retained) == PageAccess::Inaccessible,
-              "OS confirms reclaimed tail has no access");
-        check_discarded_pages(base + retained, enabled - retained, page);
-        check(query_page_access(base + page * 8) == PageAccess::Inaccessible,
-              "never-enabled reservation tail remains mapped and inaccessible");
-        const auto again = storage.reclaim_tail();
-        check(again.status == VmReclaimStatus::NoOp && again.complete() &&
-                  again.attempted_bytes == 0 && again.discarded_bytes == 0 &&
-                  again.inaccessible_bytes == 0,
-              "repeated reclaim is an idempotent no-op");
-        check(storage.grow_to(page * 6), "reclaimed storage can regrow");
-        check(storage.data() == base, "reclaim and regrow retain the original address");
-        check_bytes(base, shortened, 'r', "regrowth preserves the live prefix");
-        check_bytes(base + shortened, page * 6 - shortened, 0,
-                    "regrowth zeroes reclaimed pages and retained partial-page bytes");
-    }
-}
-
-void test_reclaim_failures_and_move(std::size_t page) {
-    constexpr auto H = VirtualMemoryStorage::host_header;
-    clear_vm_failures();
-    VirtualMemoryStorage storage(page * 5, page * 7);
-    char* const base = storage.data();
-    std::memset(base, 's', storage.size());
-    const auto shortened = page + 11;
-    storage.resize_logical(shortened);
-    fail_next_vm_operation(VmOperation::Reclaim);
-    const auto rejected = storage.reclaim_tail();
-    check(rejected.status == VmReclaimStatus::Failed && !rejected.complete() &&
-              rejected.attempted_bytes == page * 4 && rejected.discarded_bytes == 0 &&
-              rejected.inaccessible_bytes == 0,
-          "injected discard failure reports no completed operation");
-    check(storage.size() == shortened && storage.accessible_bytes() == page * 6 - H &&
-              storage.data() == base,
-          "injected discard failure leaves storage extents unchanged");
-    check_bytes(base, page * 5, 's', "injected discard failure preserves all old bytes");
-    check(query_page_access(base + page * 4) == PageAccess::ReadWrite,
-          "failed discard leaves actual page permissions intact");
-
-#if defined(__linux__)
-    fail_next_vm_operation(VmOperation::Protect);
-    const auto partial = storage.reclaim_tail();
-    check(partial.status == VmReclaimStatus::DiscardedButAccessible && !partial.complete() &&
-              partial.discarded_bytes == page * 4 && partial.inaccessible_bytes == 0,
-          "Linux distinguishes completed discard from failed protection");
-    check(storage.accessible_bytes() == page * 6 - H && storage.size() == shortened,
-          "partial reclaim retains the accurate read/write extent");
-    check(query_page_access(base + page * 4) == PageAccess::ReadWrite,
-          "OS confirms partial reclaim retained page permissions");
-    check_discarded_pages(base + page * 2 - H, page * 4, page);
-    check_bytes(base, shortened, 's', "partial reclaim preserves all live bytes");
-#endif
-
-    VirtualMemoryStorage moved(std::move(storage));
-    check(storage.reclaim_tail().status == VmReclaimStatus::NoOp && moved.data() == base &&
-              moved.size() == shortened && moved.accessible_bytes() == page * 6 - H,
-          "move transfers a failed or partially completed reclaim state");
-    check(moved.reclaim_tail().complete() && moved.accessible_bytes() == page * 2 - H,
-          "retry after move completes reclamation of the same range");
-    fail_next_vm_operation(VmOperation::Enable);
-    check(!moved.grow_to(page * 5) && moved.accessible_bytes() == page * 2 - H &&
-              moved.size() == shortened,
-          "failed recommit retains logical and accessible extents");
-    fail_next_vm_operation(VmOperation::Prepare);
-    check(!moved.grow_to(page * 5) && moved.accessible_bytes() == page * 6 - H &&
-              moved.size() == shortened,
-          "failed preparation records recommitted pages without logical publication");
-    check(moved.reclaim_tail().complete() && moved.accessible_bytes() == page * 2 - H,
-          "reclaim can discard pages retained by failed preparation");
-    check(moved.grow_to(page * 5), "regrowth remains possible after reclaim and growth failures");
-    check_bytes(base, shortened, 's', "all retries preserve the live prefix");
-    check_bytes(base + shortened, page * 5 - shortened, 0,
-                "retry zeroes both retained stale bytes and newly recommitted pages");
-
-    fail_next_vm_operation(VmOperation::Reclaim);
-    check(moved.reclaim_tail().status == VmReclaimStatus::NoOp,
-          "no-op reclaim does not consume a pending failure");
-    moved.resize_logical(page);
-    check(moved.reclaim_tail().status == VmReclaimStatus::Failed,
-          "later reclaim consumes the pending failure");
-    check(moved.reclaim_tail().complete(), "one-shot reclaim failure permits retry");
-    clear_vm_failures();
-}
-
-void test_loaded_reclaim_and_transfer(std::size_t page) {
-    constexpr auto H = VirtualMemoryStorage::host_header;
-    const std::string input(page * 4 + 7, 't');
-    auto loaded = VirtualMemoryStorage::from_bytes(input.data(), input.size(), page * 8);
-    char* const base = loaded.data();
-    loaded.resize_logical(page + 3);
-    check(loaded.reclaim_tail().complete() && loaded.accessible_bytes() == page * 2 - H,
-          "fresh copied storage supports explicit reclamation");
-    VirtualMemoryStorage other(17, page * 3);
-    char* const other_base = other.data();
-    swap(loaded, other);
-    check(other.data() == base && other.size() == page + 3 &&
-              other.accessible_bytes() == page * 2 - H && other.capacity() == page * 8,
-          "swap transfers all reclaimed storage geometry");
-    loaded = std::move(other);
-    check(loaded.data() == base && other.data() == nullptr &&
-              query_page_access(other_base) == PageAccess::Unmapped,
-          "move assignment releases replaced mapping and transfers reclaimed storage");
-    check(loaded.grow_to(input.size()), "loaded reclaimed owner remains growable after transfer");
-    check_bytes(base, page + 3, 't', "loaded owner retains live data through reclaim and transfer");
-    check_bytes(base + page + 3, input.size() - page - 3, 0,
-                "loaded owner clears old copied bytes on regrowth");
 }
 
 void test_failure_paths(std::size_t page) {
@@ -496,7 +334,6 @@ void test_full_capacity_from_bytes(std::size_t page) {
                     "fresh partial last page retains anonymous zero fill");
         const auto retained = length / 2;
         storage.resize_logical(retained);
-        check(storage.reclaim_tail().complete(), "full copied owner supports tail reclamation");
         check(storage.grow_to(length) && storage.data() == base,
               "full copied owner can regrow without relocation");
         check(std::memcmp(base, input.data(), retained) == 0,
@@ -665,14 +502,6 @@ void test_g1_zeroing() {
         f.resize_logical(100);
         check(f.grow_to(full.size()) && all_zero(f.data() + 100, full.size() - 100), "G1 full-copy regrow not zero");
     }
-    {
-        VirtualMemoryStorage s(0, max_bytes);
-        check(s.grow_to(max_bytes), "G1 grow failed");
-        std::memset(s.data(), 0x7d, max_bytes);
-        s.resize_logical(small_bytes);
-        check(s.reclaim_tail().complete(), "G1 reclaim failed");
-        check(s.grow_to(max_bytes) && all_zero(s.data() + small_bytes, max_bytes - small_bytes), "G1 regrow after reclaim not zero");
-    }
 }
 
 } // namespace
@@ -687,7 +516,6 @@ VirtualMemoryStorage slot_owner(std::size_t cls, std::size_t maximum_capacity, b
 // payload - 8, and zeroing of a reused slot through its recorded dirty_end.
 void test_slot_owner() {
     using xbuffer::detail::SlotGeometry;
-    using xbuffer::detail::SlotSlab;
     if (!SlotGeometry::enabled) return;
     static_assert(SlotGeometry::class_for(1) == 0, "smallest class");
     static_assert(SlotGeometry::class_for(1024 - 64) == 0 && SlotGeometry::class_for(1024 - 63) == 1,
@@ -707,7 +535,6 @@ void test_slot_owner() {
         check(reinterpret_cast<std::uintptr_t>(slot.data() - 64) % 4096 == 0, "slot aligned to its size");
         check(slot.grow_to(slot.accessible_bytes()), "grow to the slot capacity");
         check(!slot.grow_to(slot.accessible_bytes() + 1), "no growth past the slot");
-        check(slot.reclaim_tail().status == VmReclaimStatus::NoOp, "reclaim is a no-op on a slot");
         int owner = 0;
         slot.set_host_owner(&owner);
         check(*reinterpret_cast<void**>(slot.data() - sizeof(void*)) == &owner, "owner word at payload - 8");
@@ -730,7 +557,6 @@ void test_slot_owner() {
     }, "slot acquisition failure");
     VirtualMemoryStorage moved(std::move(again));
     check(moved.is_slot() && !again.is_slot() && again.data() == nullptr, "move transfers the slot");
-    check(SlotSlab::stats().chunks > 0, "chunks mapped");
 }
 
 int main() {
@@ -740,9 +566,6 @@ int main() {
     test_empty_and_geometry();
     test_growth_and_hard_cap(page);
     test_shrink_regrow(page);
-    test_tail_reclaim(page);
-    test_reclaim_failures_and_move(page);
-    test_loaded_reclaim_and_transfer(page);
     test_failure_paths(page);
     test_overflow_and_input_validation(page);
     test_fresh_from_bytes(page);

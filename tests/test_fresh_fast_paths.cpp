@@ -31,6 +31,7 @@
 #include <vector>
 #include "../xbuffer_receiver.hpp"
 #include "raw_root.hpp"   // load_raw, raw_root (tests/support)
+#include "slot_probe.hpp"  // (tests/support)
 using namespace xbuffer;
 
 struct FpItem {
@@ -304,7 +305,7 @@ void load_failures() {
     std::string bad_bool = wire;
     bad_bool[40 + offsetof(FpRoot, flag)] = char(7);
 
-    const auto carved_before = XUntypedBuffer::slot_storage_stats().carved_bytes;
+    const auto carved_before = detail::SlotProbe::read().carved;
     for (int round = 0; round < 400; ++round) {
         for (Entry entry : kEntries) {
             if (!entry_may_fail(entry)) continue;
@@ -329,7 +330,7 @@ void load_failures() {
         }
     }
     // A leaked slot per failure would carve 400 * 5 * 3 new slots.
-    const auto carved_after = XUntypedBuffer::slot_storage_stats().carved_bytes;
+    const auto carved_after = detail::SlotProbe::read().carved;
     need(carved_after - carved_before <= (std::size_t(1) << 22), "failed fast loads give their slots back");
 
     for (Entry entry : kEntries) {

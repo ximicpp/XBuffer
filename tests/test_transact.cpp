@@ -29,9 +29,9 @@
 // read inside f; a reset or a move of the buffer inside f (the transaction
 // ends, its writes stay); a transaction on another buffer inside f; a
 // relayout at the maximum inside f (no smaller slot until the commit);
-// storage calls inside f (shrink_to_fit, reclaim_tail_pages,
-// set_maximum_capacity, set_growth_policy roll back; save() keeps the
-// length); a storage move inside f; the commit's
+// storage calls inside f (shrink_to_fit, set_maximum_capacity,
+// set_growth_policy roll back; save() keeps the length); a storage move
+// inside f; the commit's
 // touches keep the delta short (touched_only compares the written blocks,
 // a touches delta is no key delta) and a rollback sends nothing; a
 // free-table replacement inside f (whole image saved); removing and replacing
@@ -689,13 +689,13 @@ void case_relayout_refit() {
 }
 
 // Calls on the storage inside f, after a relayout at the maximum lowered
-// the used size: shrink_to_fit, reclaim_tail_pages, set_maximum_capacity
-// and set_growth_policy change nothing, record invalid_state, and the
-// transaction rolls back into storage that is all still there. save()
-// inside f emits the used bytes and keeps the length (the commit works).
+// the used size: shrink_to_fit, set_maximum_capacity and set_growth_policy
+// change nothing, record invalid_state, and the transaction rolls back into
+// storage that is all still there. save() inside f emits the used bytes and
+// keeps the length (the commit works).
 void case_storage_calls_inside() {
     g_op = "storage_calls_inside";
-    for (int which = 0; which < 5; ++which) {
+    for (int which = 0; which < 4; ++which) {
         Buffer b = Buffer::create(4096, XUntypedBuffer::maximum_capacity(std::size_t(1) << 20)
                                             .with_growth(XGrowPolicy::Automatic));
         auto names = b.root().names();
@@ -711,7 +711,6 @@ void case_storage_calls_inside() {
         std::uint32_t used_inside = 0;
         std::size_t size_inside = 0;
         XStatus call;
-        xbuffer::detail::VmReclaimResult reclaimed;
         std::string saved;
         const XStatus st = b.transact([&](XRef<Root> root) {
             (void)root.title().assign(std::string(200000, 'z'));  // past the maximum: relayout once
@@ -719,24 +718,22 @@ void case_storage_calls_inside() {
             size_inside = b.raw().get_size();
             switch (which) {
                 case 0: b.shrink_to_fit(); break;
-                case 1: reclaimed = b.reclaim_tail_pages(); break;
-                case 2: call = b.set_maximum_capacity(maximum * 2); break;
-                case 3: b.set_growth_policy(XGrowPolicy::Relocating); break;
+                case 1: call = b.set_maximum_capacity(maximum * 2); break;
+                case 2: b.set_growth_policy(XGrowPolicy::Relocating); break;
                 default: saved = b.raw().save(); break;
             }
         });
         REQUIRE(used_inside < before.payload.size() && b.raw().get_size() >= size_inside);
         REQUIRE(b.raw().accessible_bytes() >= accessible && b.raw().arena()->used_end <= b.raw().get_size());
         REQUIRE(b.maximum_capacity() == maximum && b.growth_policy() == policy);
-        if (which < 4) {
+        if (which < 3) {
             REQUIRE(!st && st.code() == XErrc::invalid_state && b.ok() && rolled_back(b, before));
             REQUIRE(names.size() == 4u && names[n - 1].copy() == name && b.root().title().size() == 0u);
         } else {
             REQUIRE(st && saved.size() == used_inside);
             REQUIRE(std::memcmp(saved.data(), b.raw().get_address(), used_inside) == 0);
         }
-        if (which == 1) REQUIRE(reclaimed.status == xbuffer::detail::VmReclaimStatus::Failed && reclaimed.discarded_bytes == 0);
-        if (which == 2) REQUIRE(!call && call.code() == XErrc::invalid_state);
+        if (which == 1) REQUIRE(!call && call.code() == XErrc::invalid_state);
     }
 }
 
