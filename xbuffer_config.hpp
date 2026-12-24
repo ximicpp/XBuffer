@@ -1,7 +1,7 @@
 #pragma once
 // Compiler and platform detection, the attribute macros and the build
 // switches with their defaults: every XBuffer header takes them from here.
-// C++17; includes only xbuffer_version.hpp (the version macros).
+// Includes only xbuffer_version.hpp (the version macros).
 #include "xbuffer_version.hpp"
 
 // ---- Platform ---------------------------------------------------------------
@@ -170,17 +170,6 @@
 #define XBUFFER_DETAIL_ASSUME(x) do { if (!(x)) __builtin_unreachable(); } while (0)
 #else
 #define XBUFFER_DETAIL_ASSUME(x) ((void)0)
-#endif
-
-// Branch hints for the C++17 OS layer headers (version, error, slot_storage,
-// virtual_memory, this one). C++17 compilers warn on the C++20 attributes (MSVC
-// C5051, Clang -Wc++20-attribute-extensions), so those headers use these macros.
-#if defined(__cplusplus) && __cplusplus >= 202002L
-#  define XBUFFER_DETAIL_LIKELY [[likely]]
-#  define XBUFFER_DETAIL_UNLIKELY [[unlikely]]
-#else
-#  define XBUFFER_DETAIL_LIKELY
-#  define XBUFFER_DETAIL_UNLIKELY
 #endif
 
 // A loop that usually runs one to three times: no vector code (its prologue

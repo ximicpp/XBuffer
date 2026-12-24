@@ -6,7 +6,7 @@
 | --- | --- |
 | Field-list build, C++20 or C++23 | GCC 13+, Clang 18+, Apple clang 21+, MSVC 19.44+, clang-cl, MinGW-w64 GCC or the Android NDK's Clang; CMake 3.20+; no dependencies |
 | Reflection build, C++26 | GCC 16+ or the P2996 Clang; CMake 3.30+ |
-| OS storage only, `XBuffer::storage` | C++17; CMake 3.13+ |
+| OS storage only, `XBuffer::storage` | The C++20 compilers above; CMake 3.13+ |
 | C# (experimental) | [CSHARP.md](CSHARP.md) |
 
 Hosts are little-endian, 64-bit or [32-bit](#32-bit-hosts), on Linux, Windows, macOS, iOS, Android, FreeBSD or

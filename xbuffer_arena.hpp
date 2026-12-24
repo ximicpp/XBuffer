@@ -2941,7 +2941,7 @@ namespace xbuffer {
         template <typename T>
         const T* find_root_storage() const noexcept {
             const auto* sm = arena();
-            return sm && sm->used_end >= root_at + sizeof(T) ? object_at_offset_const<T>(root_at) : nullptr;
+            return sm && sm->used_end >= root_at + sizeof(T) ? object_at_offset<T>(root_at) : nullptr;
         }
 
         // BindType false: the caller keeps the root key, which already
@@ -4553,25 +4553,14 @@ namespace xbuffer {
         const char* payload_byte_address(size_type offset) const noexcept { return buffer_.data() + offset; }
 
         template <typename T>
-        T* object_at_offset(std::uint64_t offset) noexcept {
+        T* object_at_offset(std::uint64_t offset) const noexcept {
             if (offset == 0 || offset > buffer_.size() ||
                 sizeof(T) > buffer_.size() - offset) {
                 return nullptr;
             }
-            auto* raw = payload_byte_address(static_cast<size_type>(offset));
+            auto* const raw = const_cast<char*>(payload_byte_address(static_cast<size_type>(offset)));
             if (reinterpret_cast<std::uintptr_t>(raw) % alignof(T) != 0) return nullptr;
             return std::launder(reinterpret_cast<T*>(raw));
-        }
-
-        template <typename T>
-        const T* object_at_offset_const(std::uint64_t offset) const noexcept {
-            if (offset == 0 || offset > buffer_.size() ||
-                sizeof(T) > buffer_.size() - offset) {
-                return nullptr;
-            }
-            auto* raw = payload_byte_address(static_cast<size_type>(offset));
-            if (reinterpret_cast<std::uintptr_t>(raw) % alignof(T) != 0) return nullptr;
-            return std::launder(reinterpret_cast<const T*>(raw));
         }
 
         // Inlined into make<T>(): the root is the first block of an empty

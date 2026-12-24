@@ -313,37 +313,45 @@ namespace xbuffer {
                 return free_;
             }
 
+            // Granules [g0, g1), nonempty, as words. The masks are computed where they are used: GCC
+            // keeps an unused one alive otherwise (validation +3%).
+            struct Span {
+                std::size_t g0, g1;
+                std::size_t w0 = g0 / 64u, w1 = (g1 - 1u) / 64u;
+                XBUFFER_DETAIL_INLINE std::uint64_t first() const noexcept { return ~std::uint64_t(0) << (g0 % 64u); }
+                XBUFFER_DETAIL_INLINE std::uint64_t last() const noexcept {
+                    return ~std::uint64_t(0) >> (63u - (g1 - 1u) % 64u);
+                }
+                // For a span in one word.
+                XBUFFER_DETAIL_INLINE std::uint64_t only() const noexcept { return first() & last(); }
+            };
+
             // Single-pass live check + mark for [g0, g1) (nonempty, g1 <= granules()).
             // Returns false without modifying owned_ if any granule is already live.
             XBUFFER_DETAIL_INLINE bool try_mark_live(std::size_t g0, std::size_t g1) noexcept {
-                const auto w0 = g0 / 64u, w1 = (g1 - 1u) / 64u;
-                if (w0 == w1) [[likely]] {
-                    const auto m = (~std::uint64_t(0) << (g0 % 64u)) & (~std::uint64_t(0) >> (63u - (g1 - 1u) % 64u));
-                    if (owned_[w0] & m) [[unlikely]] return false;
-                    owned_[w0] |= m;
+                const Span s{g0, g1};
+                if (s.w0 == s.w1) [[likely]] {
+                    const auto m = s.only();
+                    if (owned_[s.w0] & m) [[unlikely]] return false;
+                    owned_[s.w0] |= m;
                     return true;
                 }
-                if (w1 == w0 + 1u) [[likely]] {
-                    const auto m0 = ~std::uint64_t(0) << (g0 % 64u);
-                    const auto m1 = ~std::uint64_t(0) >> (63u - (g1 - 1u) % 64u);
-                    if ((owned_[w0] & m0) | (owned_[w1] & m1)) [[unlikely]] return false;
-                    owned_[w0] |= m0;
-                    owned_[w1] |= m1;
+                if (s.w1 == s.w0 + 1u) [[likely]] {
+                    const auto m0 = s.first(), m1 = s.last();
+                    if ((owned_[s.w0] & m0) | (owned_[s.w1] & m1)) [[unlikely]] return false;
+                    owned_[s.w0] |= m0;
+                    owned_[s.w1] |= m1;
                     return true;
                 }
                 return try_mark_live_words(g0, g1);
             }
             XBUFFER_DETAIL_NOINLINE bool try_mark_live_words(std::size_t g0, std::size_t g1) noexcept {
-                const auto w0 = g0 / 64u, w1 = (g1 - 1u) / 64u;
-                const auto first = ~std::uint64_t(0) << (g0 % 64u);
-                const auto last = ~std::uint64_t(0) >> (63u - (g1 - 1u) % 64u);
-                if (owned_[w0] & first) return false;
-                for (auto w = w0 + 1u; w < w1; ++w)
+                const Span s{g0, g1};
+                if (owned_[s.w0] & s.first()) return false;
+                for (auto w = s.w0 + 1u; w < s.w1; ++w)
                     if (owned_[w]) return false;
-                if (owned_[w1] & last) return false;
-                owned_[w0] |= first;
-                for (auto w = w0 + 1u; w < w1; ++w) owned_[w] = ~std::uint64_t(0);
-                owned_[w1] |= last;
+                if (owned_[s.w1] & s.last()) return false;
+                fill(owned_, s);
                 return true;
             }
 
@@ -352,74 +360,67 @@ namespace xbuffer {
             // out of line.
             XBUFFER_DETAIL_INLINE unsigned overlap(std::size_t g0, std::size_t g1) noexcept {
                 std::uint64_t* const fbits = ensure_free();
-                const auto w0 = g0 / 64u, w1 = (g1 - 1u) / 64u;
-                if (w0 == w1) [[likely]] {
-                    const auto m = (~std::uint64_t(0) << (g0 % 64u)) & (~std::uint64_t(0) >> (63u - (g1 - 1u) % 64u));
-                    if (owned_[w0] & m) return 1;
-                    return (fbits[w0] & m) ? 2 : 0;
+                const Span s{g0, g1};
+                if (s.w0 == s.w1) [[likely]] {
+                    const auto m = s.only();
+                    if (owned_[s.w0] & m) return 1;
+                    return (fbits[s.w0] & m) ? 2 : 0;
                 }
                 return overlap_words(g0, g1);
             }
             XBUFFER_DETAIL_NOINLINE unsigned overlap_words(std::size_t g0, std::size_t g1) noexcept {
                 std::uint64_t* const fbits = ensure_free();
-                const auto w0 = g0 / 64u, w1 = (g1 - 1u) / 64u;
-                const auto first = ~std::uint64_t(0) << (g0 % 64u);
-                const auto last = ~std::uint64_t(0) >> (63u - (g1 - 1u) % 64u);
-                if (owned_[w0] & first) return 1;
-                std::uint64_t dead = fbits[w0] & first;
-                for (auto w = w0 + 1u; w < w1; ++w) {
+                const Span s{g0, g1};
+                if (owned_[s.w0] & s.first()) return 1;
+                std::uint64_t dead = fbits[s.w0] & s.first();
+                for (auto w = s.w0 + 1u; w < s.w1; ++w) {
                     if (owned_[w]) return 1;
                     dead |= fbits[w];
                 }
-                if (owned_[w1] & last) return 1;
-                dead |= fbits[w1] & last;
+                if (owned_[s.w1] & s.last()) return 1;
+                dead |= fbits[s.w1] & s.last();
                 return dead ? 2 : 0;
             }
 
             XBUFFER_DETAIL_INLINE void mark(bool free, std::size_t g0, std::size_t g1) noexcept {
                 auto* bits = free ? ensure_free() : owned_;
-                const auto w0 = g0 / 64u, w1 = (g1 - 1u) / 64u;
-                if (w0 == w1) [[likely]] {
-                    bits[w0] |= (~std::uint64_t(0) << (g0 % 64u)) & (~std::uint64_t(0) >> (63u - (g1 - 1u) % 64u));
+                const Span s{g0, g1};
+                if (s.w0 == s.w1) [[likely]] {
+                    bits[s.w0] |= s.only();
                     return;
                 }
                 mark_words(bits, g0, g1);
             }
             XBUFFER_DETAIL_NOINLINE static void mark_words(std::uint64_t* bits, std::size_t g0, std::size_t g1) noexcept {
-                const auto w0 = g0 / 64u, w1 = (g1 - 1u) / 64u;
-                const auto first = ~std::uint64_t(0) << (g0 % 64u);
-                const auto last = ~std::uint64_t(0) >> (63u - (g1 - 1u) % 64u);
-                bits[w0] |= first;
-                for (auto w = w0 + 1u; w < w1; ++w) bits[w] = ~std::uint64_t(0);
-                bits[w1] |= last;
+                fill(bits, Span{g0, g1});
+            }
+            static void fill(std::uint64_t* bits, const Span& s) noexcept {
+                bits[s.w0] |= s.first();
+                for (auto w = s.w0 + 1u; w < s.w1; ++w) bits[w] = ~std::uint64_t(0);
+                bits[s.w1] |= s.last();
             }
 
             // Marks [g0, g1) free unless one of its granules is free or live
             // already (false, nothing marked).
             XBUFFER_DETAIL_INLINE bool mark_free_disjoint(std::size_t g0, std::size_t g1) noexcept {
                 std::uint64_t* const fbits = ensure_free();
-                const auto w0 = g0 / 64u, w1 = (g1 - 1u) / 64u;
-                if (w0 == w1) [[likely]] {
-                    const auto m = (~std::uint64_t(0) << (g0 % 64u)) & (~std::uint64_t(0) >> (63u - (g1 - 1u) % 64u));
-                    if ((fbits[w0] | owned_[w0]) & m) [[unlikely]] return false;
-                    fbits[w0] |= m;
+                const Span s{g0, g1};
+                if (s.w0 == s.w1) [[likely]] {
+                    const auto m = s.only();
+                    if ((fbits[s.w0] | owned_[s.w0]) & m) [[unlikely]] return false;
+                    fbits[s.w0] |= m;
                     return true;
                 }
                 return mark_free_words(g0, g1);
             }
-            // mark_free_disjoint over several words: one pass checks, one marks.
             XBUFFER_DETAIL_NOINLINE bool mark_free_words(std::size_t g0, std::size_t g1) noexcept {
                 std::uint64_t* const fbits = ensure_free();
-                const auto w0 = g0 / 64u, w1 = (g1 - 1u) / 64u;
-                const auto first = ~std::uint64_t(0) << (g0 % 64u);
-                const auto last = ~std::uint64_t(0) >> (63u - (g1 - 1u) % 64u);
-                if ((fbits[w0] | owned_[w0]) & first) return false;
-                for (auto w = w0 + 1u; w < w1; ++w)
+                const Span s{g0, g1};
+                if ((fbits[s.w0] | owned_[s.w0]) & s.first()) return false;
+                for (auto w = s.w0 + 1u; w < s.w1; ++w)
                     if (fbits[w] | owned_[w]) return false;
-                if ((fbits[w1] | owned_[w1]) & last) return false;
-                fbits[w0] |= first;
-                for (auto w = w0 + 1u; w < w1; ++w) fbits[w] = ~std::uint64_t(0);
-                fbits[w1] |= last;
+                if ((fbits[s.w1] | owned_[s.w1]) & s.last()) return false;
+                fill(fbits, s);
                 return true;
             }
 
@@ -519,13 +520,12 @@ namespace xbuffer {
                 return vok();
             }
             if (std::uint64_t* const owned = ctx.granules.owned_words()) [[likely]] {
-                const auto g0 = begin / 8u, g1 = (begin + bytes) / 8u;
-                const auto w0 = g0 / 64u, w1 = (g1 - 1u) / 64u;
-                if (w0 == w1) [[likely]] {
-                    const auto m = (~std::uint64_t(0) << (g0 % 64u)) & (~std::uint64_t(0) >> (63u - (g1 - 1u) % 64u));
-                    if (owned[w0] & m) [[unlikely]]
+                const WireGranuleIndex::Span s{begin / 8u, (begin + bytes) / 8u};
+                if (s.w0 == s.w1) [[likely]] {
+                    const auto m = s.only();
+                    if (owned[s.w0] & m) [[unlikely]]
                         return wire_reject("wire validation detected overlapping dynamic ranges");
-                    owned[w0] |= m;
+                    owned[s.w0] |= m;
                     ctx.owned_bytes += bytes;
                     return vok();
                 }
@@ -1875,8 +1875,7 @@ namespace xbuffer {
         // is skipped: it loads as zero, which a free body holds. A save looks
         // for runs only when the header's free_bytes reach one run. Up to
         // wire_free_run_local candidates and wire_free_run_local_runs gaps stay
-        // local (no allocation); more go to the heap and are sorted with one
-        // counting pass. A skipped body costs an extent (a table entry, a split
+        // local (no allocation); more go to the heap. A skipped body costs an extent (a table entry, a split
         // copy); below 1 KiB that costs more than it saves.
         inline constexpr std::uint32_t wire_free_run_min_block = 1024;
         inline constexpr std::uint32_t wire_free_run_min_gap = 4096;
@@ -1957,50 +1956,6 @@ namespace xbuffer {
             std::uint32_t bytes;
         };
 
-        // Sorts holes[first, last) by offset (distinct) by insertion.
-        inline void wire_insertion_sort(WireCandidate* holes, std::size_t first, std::size_t last) noexcept {
-            for (std::size_t i = first + 1u; i < last; ++i) {
-                const auto hole = holes[i];
-                std::size_t j = i;
-                for (; j > first && holes[j - 1u].offset > hole.offset; --j) holes[j] = holes[j - 1u];
-                holes[j] = hole;
-            }
-        }
-
-        // Sorts in[0, count) by offset into a new buffer with one counting
-        // pass. Candidates are disjoint and at least 256 bytes, so about
-        // four buckets per candidate usually leaves one per bucket (more:
-        // insertion sort, or std::sort over 32). Offsets are distinct.
-        inline std::unique_ptr<WireCandidate[]> wire_bucket_sort(const WireCandidate* in, std::size_t count,
-                                                                 std::uint32_t low, std::uint32_t high) {
-            std::size_t limit = 4;
-            while (limit < 4u * count && limit < (std::size_t(1) << 18)) limit <<= 1;
-            unsigned shift = 8;
-            while (((high - low) >> shift) >= limit) ++shift;
-            std::vector<std::uint32_t> bucket_end(std::size_t((high - low) >> shift) + 2u, 0u);
-            bool crowded = false;
-            for (std::size_t i = 0; i < count; ++i)
-                crowded |= ++bucket_end[((in[i].offset - low) >> shift) + 1u] > 1u;
-            for (std::size_t i = 1; i < bucket_end.size(); ++i) bucket_end[i] += bucket_end[i - 1u];
-            std::unique_ptr<WireCandidate[]> sorted(new WireCandidate[count]);
-            for (std::size_t i = 0; i < count; ++i) sorted[bucket_end[(in[i].offset - low) >> shift]++] = in[i];
-            // bucket_end[b] is now where bucket b ends (and bucket b + 1 starts).
-            if (crowded) {
-                std::uint32_t first = 0;
-                for (std::size_t b = 0; b + 1u < bucket_end.size(); ++b) {
-                    const std::uint32_t last = bucket_end[b];
-                    if (last - first > 32u) {
-                        std::sort(sorted.get() + first, sorted.get() + last,
-                                  [](const auto& x, const auto& y) { return x.offset < y.offset; });
-                    } else {
-                        wire_insertion_sort(sorted.get(), first, last);
-                    }
-                    first = last;
-                }
-            }
-            return sorted;
-        }
-
         inline WireGaps wire_free_runs(const XBufferCore& core, std::uint64_t used) {
             WireGaps gaps;
             // A big-endian host emits dense wires only (contrib/portable
@@ -2015,7 +1970,6 @@ namespace xbuffer {
             WireCandidate* store = local.data();
             std::size_t count = 0, capacity = local.size();
             std::uint64_t total = 0;
-            std::uint32_t low = ~std::uint32_t(0), high = 0;
             core.for_each_free_block_at_least(wire_free_run_min_block, [&](XBufferCore::WireHole hole) {
                 if (count == capacity) [[unlikely]] {
                     std::unique_ptr<WireCandidate[]> bigger(new WireCandidate[2u * capacity]);
@@ -2026,26 +1980,22 @@ namespace xbuffer {
                 }
                 store[count++] = {hole.offset, hole.bytes};
                 total += hole.bytes;
-                low = (std::min)(low, hole.offset);
-                high = (std::max)(high, hole.offset);
             });
             if (total < wire_free_run_min_gap) return gaps;
-            if (count <= local.size()) wire_insertion_sort(store, 0, count);
-            else heap = wire_bucket_sort(store, count, low, high);
-            const WireCandidate* const candidates = count <= local.size() ? store : heap.get();
+            std::sort(store, store + count, [](const auto& x, const auto& y) { return x.offset < y.offset; });
             // A run is candidates [first, i) with no space between them.
             std::size_t first = 0;
             std::uint64_t start = 0, end = 0;
             auto close = [&](std::size_t last) {
                 if (end - start < wire_free_run_min_gap) return;
                 for (std::size_t k = first; k < last; ++k) {
-                    const auto block = candidates[k];
+                    const auto block = store[k];
                     gaps.runs.push_back({block.offset + 8u, block.bytes - 8u});
                     gaps.skipped += block.bytes - 8u;
                 }
             };
             for (std::size_t i = 0; i < count; ++i) {
-                const auto hole = candidates[i];
+                const auto hole = store[i];
                 if (hole.offset == end && end != 0) { end += hole.bytes; continue; }
                 close(i);
                 first = i;

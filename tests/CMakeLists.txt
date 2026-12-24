@@ -86,7 +86,7 @@ set(STORAGE_TESTS
 foreach(test_name ${STORAGE_TESTS})
     add_executable(${test_name} ${test_name}.cpp)
     set_target_properties(${test_name} PROPERTIES
-        CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO
+        CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO
         RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin/$<CONFIG>)
     target_link_libraries(${test_name} PRIVATE XBuffer::storage)
     xbuffer_enable_test_assertions(${test_name})
@@ -94,10 +94,10 @@ foreach(test_name ${STORAGE_TESTS})
     set_tests_properties(${test_name} PROPERTIES LABELS "storage")
 endforeach()
 
-# SC-8: the OS layer without exceptions (C++17, every platform).
+# SC-8: the OS layer without exceptions (every platform).
 add_executable(test_vm_storage_noexc test_vm_storage_noexc.cpp test_vm_storage_noexc_tu2.cpp)
 set_target_properties(test_vm_storage_noexc PROPERTIES
-    CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO
+    CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO
     RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin/$<CONFIG>)
 target_link_libraries(test_vm_storage_noexc PRIVATE XBuffer::storage)
 xbuffer_enable_test_assertions(test_vm_storage_noexc)
@@ -105,13 +105,11 @@ xbuffer_disable_exceptions(test_vm_storage_noexc)
 add_test(NAME test_vm_storage_noexc COMMAND test_vm_storage_noexc)
 set_tests_properties(test_vm_storage_noexc PROPERTIES LABELS "storage;no-exceptions")
 
-# Warning guard for the C++17 OS layer: the headers XBuffer::storage ships, as
-# C++17 with warnings as errors (see test_public_headers_warnings below).
-# -Wpedantic makes Clang report C++20 attributes in C++17
-# (-Wc++20-attribute-extensions, MSVC C5051 at /W3).
+# The headers XBuffer::storage ships, with warnings as errors (see
+# test_public_headers_warnings below).
 add_executable(test_storage_headers_warnings test_storage_headers_warnings.cpp)
 set_target_properties(test_storage_headers_warnings PROPERTIES
-    CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO
+    CXX_STANDARD 20 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO
     RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin/$<CONFIG>
     COMPILE_WARNING_AS_ERROR ON)
 target_link_libraries(test_storage_headers_warnings PRIVATE XBuffer::storage)

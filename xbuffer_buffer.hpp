@@ -910,11 +910,8 @@ namespace xbuffer {
         template <typename T>
         XResult<std::string> try_save_verified(XSaveOptions options = {}) {
             std::string out;
-            return detail::try_v_into(out, [&]() -> detail::vstatus {
-                XBUFFER_VTRY(this->refuse_pinned_emit_v("save_verified<T>()", &out));
-                if (this->block_failed()) [[unlikely]] return this->refuse_failed_emit_v_slow(out);
-                return detail::VerifiedPathsAccess::save_into_v<T>(*this, out, options);
-            });
+            if (XStatus saved = try_save_verified_into<T>(out, options); !saved) [[unlikely]] return std::move(saved).error();
+            return out;
         }
 
         // The buffer's own bytes, when they are the wire save_verified<T>(options)
@@ -1058,12 +1055,8 @@ namespace xbuffer {
         template <typename T>
         XResult<std::string> try_save_compact(XCompactOptions options = {}) {
             std::string out;
-            return detail::try_v_into(out, [&]() -> detail::vstatus {
-                XBUFFER_VTRY(refuse_failed_emit_v(out));
-                if (detail::VerifiedPathsAccess::try_save_compact_into<T>(*this, out, options.slack_div)) [[likely]]
-                    return detail::vok();
-                return save_compact_into_checked_v<T>(out, options);
-            });
+            if (XStatus saved = try_save_compact_into<T>(out, options); !saved) [[unlikely]] return std::move(saved).error();
+            return out;
         }
 
         // If a host allocation failure (or an unverified load) left the free

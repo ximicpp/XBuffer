@@ -710,42 +710,14 @@ namespace xbuffer {
             return supported;
 #endif
         }
-        XBUFFER_DELTA_SSSE3 inline char* delta_put_masked_shuffle(char* p, const char* blk, std::uint64_t mask) noexcept {
-            for (std::uint64_t sel = delta_byte_flags(mask); sel != 0; sel &= sel - 1) {
-                const unsigned w = static_cast<unsigned>(std::countr_zero(sel));
-                const unsigned bits = static_cast<unsigned>(mask >> (8 * w)) & 0xFFu;
-                const __m128i v = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(blk + 8 * w));
-                const __m128i idx = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(&delta_shuffle.gather[bits]));
-                _mm_storel_epi64(reinterpret_cast<__m128i*>(p), _mm_shuffle_epi8(v, idx));
-                p += delta_shuffle.count[bits];
-            }
-            return p;
-        }
-        XBUFFER_DELTA_SSSE3 inline const char* delta_get_masked_shuffle(char* blk, const char* src,
-                                                                         std::uint64_t mask) noexcept {
-            for (std::uint64_t sel = delta_byte_flags(mask); sel != 0; sel &= sel - 1) {
-                const unsigned w = static_cast<unsigned>(std::countr_zero(sel));
-                const unsigned bits = static_cast<unsigned>(mask >> (8 * w)) & 0xFFu;
-                char* word = blk + 8 * w;
-                const __m128i pair = _mm_unpacklo_epi64(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(src)),
-                                                        _mm_loadl_epi64(reinterpret_cast<const __m128i*>(word)));
-                const __m128i idx = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(&delta_shuffle.scatter[bits]));
-                _mm_storel_epi64(reinterpret_cast<__m128i*>(word), _mm_shuffle_epi8(pair, idx));
-                src += delta_shuffle.count[bits];
-            }
-            return src;
-        }
-        XBUFFER_DELTA_SSSE3 inline const char* delta_set_masked_shuffle(char* blk, const char* src, std::uint64_t mask,
-                                                                         std::size_t words) noexcept {
-            for (std::size_t w = 0; w < words; ++w) {
-                const unsigned bits = static_cast<unsigned>(mask >> (8 * w)) & 0xFFu;
-                // Bytes outside the mask come from the zero upper half.
-                const __m128i idx = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(&delta_shuffle.scatter[bits]));
-                const __m128i v = _mm_shuffle_epi8(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(src)), idx);
-                _mm_storel_epi64(reinterpret_cast<__m128i*>(blk + 8 * w), v);
-                src += delta_shuffle.count[bits];
-            }
-            return src;
+        // The 8 bytes that `index` picks (0-7: of `low`, 8-15: of `high`, or
+        // zero without it; 0x80: zero), written at out.
+        XBUFFER_DELTA_SSSE3 inline void delta_shuffle_word(char* out, const char* low, const char* high,
+                                                           const std::uint64_t& index) noexcept {
+            __m128i pair = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(low));
+            if (high) pair = _mm_unpacklo_epi64(pair, _mm_loadl_epi64(reinterpret_cast<const __m128i*>(high)));
+            const __m128i idx = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(&index));
+            _mm_storel_epi64(reinterpret_cast<__m128i*>(out), _mm_shuffle_epi8(pair, idx));
         }
         // A block's mask from its selector and the mask bytes at q (8
         // readable), and its bit count; false when a mask byte is zero.
@@ -766,39 +738,12 @@ namespace xbuffer {
             return (zero & sel) == 0;
         }
 #elif defined(XBUFFER_DELTA_SHUFFLE_NEON)
+#define XBUFFER_DELTA_SSSE3
         inline bool delta_shuffle_supported() noexcept { return true; }
-        inline char* delta_put_masked_shuffle(char* p, const char* blk, std::uint64_t mask) noexcept {
-            for (std::uint64_t sel = delta_byte_flags(mask); sel != 0; sel &= sel - 1) {
-                const unsigned w = static_cast<unsigned>(std::countr_zero(sel));
-                const unsigned bits = static_cast<unsigned>(mask >> (8 * w)) & 0xFFu;
-                const uint8x8_t v = vld1_u8(reinterpret_cast<const std::uint8_t*>(blk + 8 * w));
-                const uint8x8_t idx = vcreate_u8(delta_shuffle.gather[bits]);
-                vst1_u8(reinterpret_cast<std::uint8_t*>(p), vtbl1_u8(v, idx));
-                p += delta_shuffle.count[bits];
-            }
-            return p;
-        }
-        inline const char* delta_get_masked_shuffle(char* blk, const char* src, std::uint64_t mask) noexcept {
-            for (std::uint64_t sel = delta_byte_flags(mask); sel != 0; sel &= sel - 1) {
-                const unsigned w = static_cast<unsigned>(std::countr_zero(sel));
-                const unsigned bits = static_cast<unsigned>(mask >> (8 * w)) & 0xFFu;
-                auto* word = reinterpret_cast<std::uint8_t*>(blk + 8 * w);
-                const uint8x16_t pair = vcombine_u8(vld1_u8(reinterpret_cast<const std::uint8_t*>(src)), vld1_u8(word));
-                vst1_u8(word, vqtbl1_u8(pair, vcreate_u8(delta_shuffle.scatter[bits])));
-                src += delta_shuffle.count[bits];
-            }
-            return src;
-        }
-        inline const char* delta_set_masked_shuffle(char* blk, const char* src, std::uint64_t mask,
-                                                    std::size_t words) noexcept {
-            for (std::size_t w = 0; w < words; ++w) {
-                const unsigned bits = static_cast<unsigned>(mask >> (8 * w)) & 0xFFu;
-                const uint8x16_t pair = vcombine_u8(vld1_u8(reinterpret_cast<const std::uint8_t*>(src)), vdup_n_u8(0));
-                vst1_u8(reinterpret_cast<std::uint8_t*>(blk + 8 * w),
-                        vqtbl1_u8(pair, vcreate_u8(delta_shuffle.scatter[bits])));
-                src += delta_shuffle.count[bits];
-            }
-            return src;
+        inline void delta_shuffle_word(char* out, const char* low, const char* high, std::uint64_t index) noexcept {
+            const uint8x8_t upper = high ? vld1_u8(reinterpret_cast<const std::uint8_t*>(high)) : vdup_n_u8(0);
+            const uint8x16_t pair = vcombine_u8(vld1_u8(reinterpret_cast<const std::uint8_t*>(low)), upper);
+            vst1_u8(reinterpret_cast<std::uint8_t*>(out), vqtbl1_u8(pair, vcreate_u8(index)));
         }
         inline bool delta_expand_mask_shuffle(const unsigned char* q, unsigned sel, std::uint64_t& mask,
                                               std::size_t& bits) noexcept {
@@ -811,22 +756,42 @@ namespace xbuffer {
             return (delta_byte_flags(zero) & sel) == 0;
         }
 #else
+#define XBUFFER_DELTA_SSSE3
         inline bool delta_shuffle_supported() noexcept { return false; }
-        inline char* delta_put_masked_shuffle(char* p, const char* blk, std::uint64_t mask) noexcept {
-            return delta_put_masked_plain(p, blk, mask);
-        }
-        inline const char* delta_get_masked_shuffle(char* blk, const char* src, std::uint64_t mask) noexcept {
-            return delta_get_masked_plain(blk, src, mask);
-        }
-        inline const char* delta_set_masked_shuffle(char* blk, const char* src, std::uint64_t mask,
-                                                    std::size_t words) noexcept {
-            std::memset(blk, 0, 8 * words);
-            return delta_get_masked_plain(blk, src, mask);
-        }
+        inline void delta_shuffle_word(char*, const char*, const char*, std::uint64_t) noexcept {}
         inline bool delta_expand_mask_shuffle(const unsigned char*, unsigned, std::uint64_t&, std::size_t&) noexcept {
             return false;
         }
 #endif
+        XBUFFER_DELTA_SSSE3 inline char* delta_put_masked_shuffle(char* p, const char* blk, std::uint64_t mask) noexcept {
+            for (std::uint64_t sel = delta_byte_flags(mask); sel != 0; sel &= sel - 1) {
+                const unsigned w = static_cast<unsigned>(std::countr_zero(sel));
+                const unsigned bits = static_cast<unsigned>(mask >> (8 * w)) & 0xFFu;
+                delta_shuffle_word(p, blk + 8 * w, nullptr, delta_shuffle.gather[bits]);
+                p += delta_shuffle.count[bits];
+            }
+            return p;
+        }
+        XBUFFER_DELTA_SSSE3 inline const char* delta_get_masked_shuffle(char* blk, const char* src,
+                                                                         std::uint64_t mask) noexcept {
+            for (std::uint64_t sel = delta_byte_flags(mask); sel != 0; sel &= sel - 1) {
+                const unsigned w = static_cast<unsigned>(std::countr_zero(sel));
+                const unsigned bits = static_cast<unsigned>(mask >> (8 * w)) & 0xFFu;
+                delta_shuffle_word(blk + 8 * w, src, blk + 8 * w, delta_shuffle.scatter[bits]);
+                src += delta_shuffle.count[bits];
+            }
+            return src;
+        }
+        // Bytes outside the mask become zero.
+        XBUFFER_DELTA_SSSE3 inline const char* delta_set_masked_shuffle(char* blk, const char* src, std::uint64_t mask,
+                                                                         std::size_t words) noexcept {
+            for (std::size_t w = 0; w < words; ++w) {
+                const unsigned bits = static_cast<unsigned>(mask >> (8 * w)) & 0xFFu;
+                delta_shuffle_word(blk + 8 * w, src, nullptr, delta_shuffle.scatter[bits]);
+                src += delta_shuffle.count[bits];
+            }
+            return src;
+        }
 
         // Writes block bytes of `mask` from blk; returns the end. The output
         // has 8 bytes of room past the bytes written.

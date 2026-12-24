@@ -161,7 +161,7 @@ function(xbuffer_require_reflection)
             "Full-library reflection compile/link probe failed. Use a P2996 Clang "
             "toolchain with matching libc++, configure the C++20 "
             "build (-DXBUFFER_CXX_STANDARD=20), or configure -DXBUFFER_STORAGE_ONLY=ON "
-            "for the independent C++17 OS layer.\n"
+            "for the independent OS layer.\n"
             "See ${PROJECT_BINARY_DIR}/compile-checks/reflection.log\n${output}")
     endif()
     set_property(GLOBAL APPEND PROPERTY XBUFFER_CONFIGURE_CHECKS reflection_compile_link)
