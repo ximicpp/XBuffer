@@ -835,22 +835,6 @@ namespace xbuffer {
             }
         };
 
-        // prefault() fallback: an atomic "or 0" on one byte per page of [p, p + n). The 0 comes from a
-        // volatile: Clang turns "or" with a constant 0 into a load, which maps no writable page.
-        inline volatile unsigned char touch_operand = 0;
-        inline void touch_pages(char* p, std::size_t n) noexcept {
-            if (p == nullptr || n == 0) return;
-            const std::size_t page = SlotSlab::page_size();
-            const unsigned char zero = touch_operand;
-            const auto a = reinterpret_cast<std::uintptr_t>(p);
-            std::size_t off = 0;
-            while (off < n) {
-                std::atomic_ref<unsigned char>(*reinterpret_cast<unsigned char*>(p + off))
-                    .fetch_or(zero, std::memory_order_relaxed);
-                off = ((a + off) & ~std::uintptr_t(page - 1)) + page - a;
-            }
-        }
-
         // A proxy transaction's undo log (XUntypedBuffer::transact). Each 64-byte block of the image
         // as it was at the start is saved once, before its first write; the blocks with a bit are the
         // commit's write set. The header and the in-band free directory, which the allocator rewrites
@@ -1212,15 +1196,6 @@ namespace xbuffer {
             return packed_.growth_policy == XGrowPolicy::Relocating && !buffer_.is_slot() &&
                    buffer_.reservation_limit() < buffer_.maximum_capacity();
         }
-        // Makes every page of the current storage (not the limit) resident and writable, no byte
-        // changed: madvise(MADV_POPULATE_WRITE) on Linux, else an atomic "or 0" per page.
-        XBUFFER_DETAIL_COLD void prefault() noexcept {
-            release_held();
-            if (split()) return;  // every page its blocks lie on was written
-            if (!detail::populate_write_pages(buffer_.data(), buffer_.size()))
-                detail::touch_pages(buffer_.data(), buffer_.size());
-        }
-
         static size_type default_capacity(size_type size) {
             if (size > MAX_PAYLOAD)
                 XBUFFER_THROW(XBadAlloc(XErrc::capacity_exceeded, detail::payload_limit_message));

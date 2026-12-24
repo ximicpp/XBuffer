@@ -7,7 +7,7 @@
 //  - the same seven without the use: the kept address is poisoned in the scope,
 //    nothing of the payload is after it, and the content is right;
 //  - no false report and no refusal: what reads the image as a whole inside a
-//    scope (bytes, copies, saves, a clone, a borrow, a delta), prefault(), a
+//    scope (bytes, copies, saves, a clone, a borrow, a delta), a
 //    reset, a reload and a move of the buffer there, and small maxima, whose
 //    blocks have to be used again;
 //  - random scopes on small and large buffers against a std model, with whole
@@ -227,8 +227,6 @@ void whole_reads() {
             churn(w, ++k);
             auto copy = b.clone();
             loads(copy.save_verified(), "clone() in a scope");
-            churn(w, ++k);
-            b.raw().prefault();
         });
         finish(b, ok, "whole reads");
     }

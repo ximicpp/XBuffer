@@ -489,8 +489,6 @@ if (XStatus r = rx.apply_delta(held, d, cursor); !r) ask_for_key_delta();
 - A delta that does not fit the copy's version (loss, a restart) returns `delta_base_mismatch` and changes
   nothing; the sender calls `base.reset()` and sends a key delta.
 - `XDeltaChanges` (experimental) tells the receiver which elements changed.
-- `stop_delta_tracking()` (experimental) ends the bookkeeping of a buffer that will send no more
-  `touched_only` deltas.
 - Clients that each see a part of a shared world use shared deltas: the server encodes each changed entity
   once per tick and every client that sees it gets the same bytes.
 
@@ -702,14 +700,13 @@ They may change or go in any 2.x release. Headers in `experimental/` are not par
 | Viewport publisher, the sender of shared deltas | `experimental/xbuffer_shared_publisher.hpp`: [SHARED_DELTA.md](SHARED_DELTA.md) |
 | Which elements a delta changed | `XDeltaChanges`: [DELTA_SYNC.md](DELTA_SYNC.md#8-which-elements-changed) |
 | Transactions, `XHashMap` | Sections 3.7 and 3.8 |
-| Limits and tracking | `set_maximum_capacity` (section 3.4), `stop_delta_tracking` (section 4.3) |
+| A limit changed later | `set_maximum_capacity` (section 3.4) |
 | C# | [CSHARP.md](CSHARP.md) |
 | Storage tuning, composing, compact wires into caller storage | Below |
 
 **Storage tuning.** Buffers with `Automatic` growth and a large limit map memory one by one; an
 `XBufferPool`, given with `maximum_capacity(n).with_pool(pool)`, reuses those mappings between messages of
-the same limit. `prefault()` makes the pages of the current storage resident before a latency-critical
-period. `reserved_bytes()` and `accessible_bytes()` report what a buffer holds.
+the same limit. `reserved_bytes()` and `accessible_bytes()` report what a buffer holds.
 
 **Composing a message from existing state.** The parts are read where they are, and the draft is not
 changed:

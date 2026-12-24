@@ -801,25 +801,6 @@ inline bool discard_retired_pages(void* p, std::size_t n) noexcept {
 #endif
 }
 
-// Makes the pages resident and writable without changing a byte (Linux 5.14+). False where
-// unavailable.
-#if defined(__linux__) && !defined(MADV_POPULATE_WRITE)
-#define MADV_POPULATE_WRITE 23
-#endif
-inline bool populate_write_pages(void* p, std::size_t n) noexcept {
-#if defined(__linux__)
-    if (p == nullptr || n == 0) return false;
-    const std::size_t page = SlotSlab::page_size();
-    const auto a = reinterpret_cast<std::uintptr_t>(p);
-    const auto lo = a & ~std::uintptr_t(page - 1);
-    const auto hi = (a + n + page - 1) & ~std::uintptr_t(page - 1);
-    return ::madvise(reinterpret_cast<void*>(lo), hi - lo, MADV_POPULATE_WRITE) == 0;
-#else
-    (void)p; (void)n;
-    return false;
-#endif
-}
-
 // The part of a split buffer in a window (XBufferCore::open_window): host header, then payload.
 struct SplitWindow {
     static constexpr std::size_t header_bytes = SlotGeometry::header_bytes;

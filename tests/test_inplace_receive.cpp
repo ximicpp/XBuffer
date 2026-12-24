@@ -596,10 +596,10 @@ void between() {
                     case 15: { xo::XDeltaCursor cursor; need(!rx.apply_delta(b, key.substr(0, key.size() - 8 * (r() % 6)  - 1), cursor) && !b.has_root(), what); open = b.get_size() == 0; break; }
                     case 16: { auto root = b.root(); need(!root.valid(), what); root.x() = 4; break; }
                     case 17: (void)b.relayout(); need(!b.relayout_advised(), what); break;
-                    case 19: b.prefault(); b.prefetch_for_update(); break;
+                    case 19: b.prefetch_for_update(); break;
                     case 20: b.set_growth_policy(XGrowPolicy::Automatic); open = b.raw().data() == at; break;
                     case 21: (void)b.raw().get_free_memory(); (void)b.raw().free_region_count(); (void)b.raw().stats(); break;
-                    case 22: b.stop_delta_tracking(); b.raw().touch(space->data(), 8); break;
+                    case 22: b.raw().touch(space->data(), 8); break;
                     case 23: need(b.raw().reserve_in_place(100) == XErrc::invalid_state && b.raw().make_room(100) == XErrc::invalid_state, what); break;
                     case 24: { need(bool(rx.prepare(b, 500)), what); need(!rx.commit(b, 501), what); break; }
                     default: break;  // dropped as it is
