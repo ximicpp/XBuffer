@@ -7,7 +7,7 @@ extension: the wire stays little-endian; a big-endian host keeps its images in h
 converts at the boundary with `xbuffer_portable.hpp`, which also gives it delta sync, shared deltas
 and the publisher. Build with `XBUFFER_PORTABLE=1`.
 
-**A big-endian host in a deployment** ([DEPLOYMENT.md section 3.1](../../docs/DEPLOYMENT.md#31-a-big-endian-host-in-the-deployment)):
+**A big-endian host in a deployment** ([BUILD_AND_PLATFORMS.md](../../docs/BUILD_AND_PLATFORMS.md#big-endian-hosts)):
 
 - It interoperates: it sends and receives the same little-endian wires, image deltas, key deltas and
   shared delta messages as every other host, byte for byte for the same edits (a raw
@@ -55,7 +55,7 @@ without the feature a big-endian triplet fails to build the port at the same che
 | big-endian | host order | no: one reversal per send and per receive | yes, with this header first (below) | `s390x-c++20` (qemu-s390x) column |
 
 The `s390x-c++20` column of `tools/local_validate.sh` runs the full CTest and reads the corpus the
-little-endian reference build writes through this header ([CLIENT_TARGETS.md](../../docs/CLIENT_TARGETS.md)):
+little-endian reference build writes through this header ([BUILD_AND_PLATFORMS.md](../../docs/BUILD_AND_PLATFORMS.md)):
 every wire is accepted and saves back to the same bytes, and the edits are the same bytes as the
 reference's.
 

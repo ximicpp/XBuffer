@@ -280,7 +280,7 @@ inside the rect, hp, behavior, name length, unique ids) and acknowledges.
 It then rebuilds the edit with `save_compact` (slack 0) and forwards it to
 the other clients of the same schema version that write back (with
 `MAPDEMO_CLIENT2`, the second client), which verify it again
-(INTERFACES.md section 4; the rules in `docs/DEPLOYMENT.md` 4.3). The
+(INTERFACES.md section 4; the rules in `docs/DEPLOYMENT.md` 4.2). The
 summary matches every edit A logged with its sender's row and every
 forward with A's rebuild, by digest. The evil run sends three bad
 write-backs (truncated, a wrong digest, a unit outside its rect); A refuses
@@ -346,7 +346,7 @@ digests with A's.
 
 A release that changes a root type: copy the released types into
 `include/mapdemo/schema_v2.hpp` (namespace `mapdemo_v2`, with their field lists and
-`XBUFFER_PIN_SCHEMA` lines from `schema_pin<T>()`, docs/SCHEMA_PINS.md), then add
+`XBUFFER_PIN_SCHEMA` lines from `schema_pin<T>()`, docs/SCHEMA_EVOLUTION.md section 7), then add
 the new fields in the reserved bytes of `schema.hpp`, declare
 `XBUFFER_SCHEMA_FAMILY(mapdemo::ViewSnapshot, mapdemo_v2::ViewSnapshot)`
 and add an `include_v2/` client. The checks at the end of `schema.hpp` fail the

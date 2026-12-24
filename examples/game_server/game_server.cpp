@@ -1,5 +1,5 @@
 // A game server built on XBuffer, in one process
-// (docs/GAME_SERVER_ARCHITECTURE.md).
+// (docs/DEPLOYMENT.md section 7).
 //
 // The services of an SLG / MMO back end run here as objects in one program,
 // so the example needs no network and runs under CTest. Every message

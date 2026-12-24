@@ -7,7 +7,7 @@ project that links zstd 1.5.x. Nothing in it throws, so it builds with
 
 ## When to use it
 
-`docs/DEPLOYMENT.md` section 6.1 has the full choice. In short:
+`docs/DEPLOYMENT.md` section 6 has the full choice. In short:
 
 | Message | Use |
 | --- | --- |

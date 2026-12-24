@@ -42,8 +42,7 @@
 
 // The arena: XBufferCore (payload, allocator, free blocks, growth,
 // relocation) and the allocator handle XArenaAllocatorBase. Part of
-// xbuffer.hpp. Memory model and reuse: docs/USER_GUIDE.md,
-// docs/BUFFER_REUSE.md.
+// xbuffer.hpp. Memory model and reuse: docs/USER_GUIDE.md.
 
 // ---- begin xbuffer_config.hpp ----
 // Compiler and platform detection, the attribute macros and the build
@@ -18473,8 +18472,8 @@ namespace xbuffer {
 
 // A wire type's ABI signature and schema hash, the implicit-padding check,
 // schema pins (K7), and the reflection-based construction and transfer of
-// records. Part of xbuffer.hpp; include that header. Pins:
-// docs/SCHEMA_PINS.md; hash and evolution: docs/SCHEMA_EVOLUTION.md.
+// records. Part of xbuffer.hpp; include that header. Pins,
+// hash and evolution: docs/SCHEMA_EVOLUTION.md.
 
 
 namespace xbuffer {
@@ -33993,7 +33992,7 @@ namespace xbuffer {
 // schema_hash covers no member names, so this digest tells apart versions that
 // only swap or rename same-typed fields. It travels in the handshake only,
 // never in a wire header. The signature text (docs/SCHEMA_EVOLUTION.md
-// section 4) is part of the handshake compatibility promise.
+// section 8) is part of the handshake compatibility promise.
 
 
 #include <array>
@@ -38821,7 +38820,7 @@ namespace xbuffer::xsync {
 #ifndef XBUFFER_FIXED_MESSAGE_HPP
 #define XBUFFER_FIXED_MESSAGE_HPP
 
-// Fixed messages (docs/FIXED_MESSAGE.md): admitted records with no arena
+// Fixed messages (docs/USER_GUIDE.md section 4.5): admitted records with no arena
 // container and no implicit padding, sent as their own sizeof(T) bytes
 // once the schema handshake has bound the type. A batch is an 8-byte header
 // {count, tag} and count records; the tag is 32 bits of the type's wire
@@ -38853,7 +38852,7 @@ namespace xbuffer::xsync {
     static_assert(::xbuffer::detail::fixed_msg::big_endian_refused<__VA_ARGS__>,                              \
                   "XBuffer: fixed messages are a record's host-order bytes with nothing "                     \
                   "to convert them by, so a big-endian host can neither send nor read one; send an XBuffer "  \
-                  "image instead (contrib/portable converts it; docs/FIXED_MESSAGE.md)")
+                  "image instead (contrib/portable converts it; docs/USER_GUIDE.md section 4.5)")
 #else
 #  define XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(...) static_assert(true)
 #endif

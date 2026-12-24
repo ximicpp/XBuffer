@@ -1,7 +1,7 @@
 # Game server demo
 
 A multi-process SLG / MMO back end built on XBuffer. It shows how the patterns in
-[docs/GAME_SERVER_ARCHITECTURE.md](../../docs/GAME_SERVER_ARCHITECTURE.md) look with real TCP links, several
+[docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md) section 7 look with real TCP links, several
 logic nodes, Redis as the store, and a load generator that measures them:
 
 ```

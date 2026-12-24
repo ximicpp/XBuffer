@@ -56,7 +56,7 @@ XBUFFER_RECORD(td::v2::ShardState, seq, quotes, books, orders, shard)
 XBUFFER_REGISTER_SCHEMA_NAME(td::v2::ShardState, "trading.ShardState")
 XBUFFER_SCHEMA_FAMILY(td::v2::ShardState, trading::ShardState)
 
-// The layout pin (schema_pin<T>, docs/SCHEMA_PINS.md), as for version 1.
+// The layout pin (schema_pin<T>, docs/SCHEMA_EVOLUTION.md section 7), as for version 1.
 XBUFFER_PIN_SCHEMA(td::v2::ShardState, "record[s:56,a:8]{@0:u64,@8:xvector[s:12,a:4]{data:rel32,size:u32,capacity:u32}<record[s:88,a:8]{@0:array[8]<char>,@8:u64,@16:i64,@24:u64,@32:i64,@40:u64,@48:i64,@56:u64,@64:u32,@68:u32,@72:u64,@80:spare[8]}>,@20:xvector[s:12,a:4]{data:rel32,size:u32,capacity:u32}<record[s:44,a:4]{@0:u32,@4:i32,@8:xvector[s:12,a:4]{data:rel32,size:u32,capacity:u32}<record[s:32,a:8]{@0:i64,@8:u64,@16:u32,@20:i32,@24:i32,@28:u32}>,@20:xvector[s:12,a:4]{data:rel32,size:u32,capacity:u32}<record[s:32,a:8]{@0:i64,@8:u64,@16:u32,@20:i32,@24:i32,@28:u32}>,@32:xvector[s:12,a:4]{data:rel32,size:u32,capacity:u32}<record[s:40,a:8]{@0:record[s:32,a:8]{@0:u64,@8:i64,@16:u32,@20:u32,@24:u8char,@25:array[7]<u8char>},@32:i32,@36:i32}>}>,@32:xidindex[h:fib64]record[s:20,a:4]{@0:xvector[s:12,a:4]{data:rel32,size:u32,capacity:u32}<u32>,@12:u32,@16:u32},@52:u32}");
 
 static_assert(sizeof(td::v2::Quote) == sizeof(trading::Quote));

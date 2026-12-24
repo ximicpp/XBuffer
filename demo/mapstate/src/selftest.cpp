@@ -885,7 +885,7 @@ void test_schema_versions() {
 // leave the hidden bytes behind, but whether it does depends on the
 // image, and A must not rely on it.
 // A buffer loaded without headroom refuses to grow (XBadAlloc); a client
-// built without exceptions would stop there instead (DEPLOYMENT.md 4.3).
+// built without exceptions would stop there instead (docs/USER_GUIDE.md section 6.1).
 void test_writeback() {
     Expect ex;
     XB bb = XB::load_verified<UnitStateBatch>(batch_wire(2000), cap_batch());

@@ -100,7 +100,7 @@ feed, byte for byte: the digests and every result below stand.
 | `include/hft/pretouch.hpp` | timing `XBuffer<T>::prefault()` before the open (L6) and the process's usage counters |
 | `run.sh` | build everything and run every case (`--time`, `--lat`, `--ir`, `--replica`, `--ckpt`, `--ring`, `--l6`) |
 | `tools/itch_extract.cpp`, `tools/summarize.py` | the window cutter; the tables and the digest check |
-| `scorecard.sh`, `tools/scorecard.py` | the trading scorecard: the cases its cells read, then the card ([docs/PERFORMANCE.md](../../docs/PERFORMANCE.md) section 5) |
+| `scorecard.sh`, `tools/scorecard.py` | the trading scorecard: the cases its cells read, then the card ([docs/PERFORMANCE.md](../../docs/PERFORMANCE.md) section 4) |
 | `v6_bench.cpp`, `include/hft/v6_*.hpp` | trading plan V6, a million option contracts: a synthetic OPRA-shaped stream (`v6_gen.hpp`), the quote table and order books of one shard (`v6_model.hpp`), the cases (`v6_cases.hpp`) |
 | `v6.sh`, `tools/v6_summarize.py` | build V6 and run its cases (`--time`, `--clone`, `--ir`); the tables and the digest check |
 
@@ -509,7 +509,7 @@ structs at one update per packet, 1.030 at the feed's packets and 1.003 at 48
 (headroom 0.8%, 2.0% and 4.7% to the 1.05x line), against 1.075, 1.060 and
 1.005 in the two rounds below. Every other cell's instruction counts are those
 of the two rounds, and the 7 checks pass. The reading is in
-[docs/PERFORMANCE.md](../../docs/PERFORMANCE.md) section 5.
+[docs/PERFORMANCE.md](../../docs/PERFORMANCE.md) section 4.
 
 | Cell | Judged on | XBuffer | Rival | Ratio | Verdict | Time ratio (report) |
 |---|---|---:|---:|---:|---|---:|
@@ -557,7 +557,7 @@ Round trip p99, fixed over raw: 0.184x.
 
 `scorecard.sh` on the window above, twice on each host. The cells, their lines
 and the reading of both rounds are in
-[docs/PERFORMANCE.md](../../docs/PERFORMANCE.md) section 5; the tables below
+[docs/PERFORMANCE.md](../../docs/PERFORMANCE.md) section 4; the tables below
 are the cards. Round 2 ran the bench code of `d2033a6` on both hosts: on the
 cloud VM with `--ir` (valgrind 3.22), pinned to one CPU; on the M4 times only,
 after 3 quiet minutes (load 1.75, display asleep). Round 1 ran the same cases

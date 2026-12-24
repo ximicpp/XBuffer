@@ -24,10 +24,9 @@ from pathlib import Path
 
 OLD_NAME = re.compile(r"XOffsetDatastructure|xoffsetdatastructure|XOFFSET|XOffset|xoffset|(?<![A-Z0-9])X_OFFSET_")
 
-HISTORY_PREFIXES = ("external/", "bench/cppcon2024/results/", "docs/validation/")
+HISTORY_PREFIXES = ("external/", "bench/cppcon2024/results/")
 HISTORY_FILES = {
     "CHANGELOG.md",
-    "docs/ARCHIVED_EVIDENCE.md",
     "bench/perf/ledger_archive.json",
     "tools/perf_gate/scorecard_v3.6.0.json",
     # the rename tool, its tests and this check spell the old names on purpose

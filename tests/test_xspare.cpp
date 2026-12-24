@@ -1,5 +1,5 @@
 // XSpare<N> (reserved bytes of a later version, docs/SCHEMA_EVOLUTION.md
-// section 9): its own wire signature token (so XSpare<8> and
+// section 2): its own wire signature token (so XSpare<8> and
 // std::uint8_t[8] are different layouts), size N, alignment 1, zero by
 // default, admitted, no implicit padding, an ordinary record; every check
 // treats its bytes as opaque: a wire whose spare bytes are not zero (a newer

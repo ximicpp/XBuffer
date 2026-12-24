@@ -1,5 +1,5 @@
 // libFuzzer target for the add-only type evolution (docs/SCHEMA_EVOLUTION.md
-// section 9): the in-place pair. Three versions of one family read the same
+// section 1): the in-place pair. Three versions of one family read the same
 // bytes, so every input is given to each of them and they must agree. The
 // first input byte picks the mode, the rest is its input:
 //

@@ -13,7 +13,7 @@
 //   - One XBUFFER_PIN_SCHEMA per root type: every compiler that builds this
 //     header checks the layout against the pinned text, so a client toolchain
 //     that would lay a type out differently fails to compile instead of
-//     having its wires rejected at run time (docs/SCHEMA_PINS.md). The text
+//     having its wires rejected at run time (docs/SCHEMA_EVOLUTION.md section 7). The text
 //     comes from schema_pin<T>("name"); regenerate it when a type changes.
 //   - An XSpare<N> member last in every record, from the first release on:
 //     N zero bytes a later version can take new fields from, so programs of

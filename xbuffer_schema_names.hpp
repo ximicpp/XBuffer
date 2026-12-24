@@ -5,7 +5,7 @@
 // schema_hash covers no member names, so this digest tells apart versions that
 // only swap or rename same-typed fields. It travels in the handshake only,
 // never in a wire header. The signature text (docs/SCHEMA_EVOLUTION.md
-// section 4) is part of the handshake compatibility promise.
+// section 8) is part of the handshake compatibility promise.
 
 #include "xbuffer.hpp"
 

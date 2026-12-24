@@ -17,7 +17,7 @@ on the include path:
 | `xbuffer_shm_publish.hpp` | `XShmPublisher`, `XShmReader`: one writer process, readers on the same machine | below |
 
 Fixed-size messages, a third header here in 2.1, are part of the library since 2.2.0: include
-`xbuffer_fixed_message.hpp` ([FIXED_MESSAGE.md](../../docs/FIXED_MESSAGE.md)).
+`xbuffer_fixed_message.hpp` ([USER_GUIDE.md](../../docs/USER_GUIDE.md) section 4.5).
 `contrib/trading/xbuffer_fixed_message.hpp` forwards to it.
 
 Their tests stay with the library's (`tests/test_id_index.cpp`, `tests/test_shm_publish.cpp`,

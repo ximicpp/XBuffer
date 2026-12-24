@@ -11,7 +11,7 @@ namespace mapdemo {
 // Reuse: each process keeps its buffers and refills them in place
 //        (reload_verified / reset + save_verified_into) and hands network
 //        payload strings back for the next frame. Same validator, same
-//        rejection set, byte-identical wires (BUFFER_REUSE.md).
+//        rejection set, byte-identical wires (docs/USER_GUIDE.md section 4).
 enum class BufferMode { Fresh, Reuse };
 
 inline constexpr BufferMode kDefaultBufferMode = BufferMode::Reuse;

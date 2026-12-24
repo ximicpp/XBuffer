@@ -7,7 +7,7 @@ C++ structs, strings, vectors and maps live in one buffer that uses relative off
 uses and changes them directly. No serialization, no IDL. For C++ programs that share the same
 types and pass state between processes and machines: server to server, and between Linux servers and
 Windows, macOS, iOS and Android clients. Receivers validate bytes they do not trust before using them.
-Not sure it fits? See [when to use XBuffer, and when not](docs/CHOOSING.md).
+Not sure it fits? See [Does it fit?](docs/GETTING_STARTED.md#1-does-it-fit)
 
 ```cpp
 struct Unit { std::uint32_t id; std::int32_t hp; XString name; XSpare<8> spare{}; }; // spare: optional future fields
@@ -52,17 +52,13 @@ Single default XBuffer layout (`save_compact()` / `slack_div = 8`; exact-reserve
 (`Flat-3KB → Rich-3KB`), XBuffer scales only with bytes (`124 → 165 ns`), while `zpp::bits`
 widens to **12x–39x** and `FlatBuffers` to **46x–57x**.
 
-**Across other workloads** ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)):
-- **Classic CppCon 2024 flat `Character` (~3 KB)**: **121 ns** vs `775–18,840 ns` (`6.4x–156x`);
-  full check **386 ns** (`2.0x` `zpp::bits`) / **508 ns** fresh (`4.3x`); read/write **310 ns**
-  (tuned `123 ns`, `cista raw` `122 ns`).
-- **Read-only zero-copy `view` (`Rich-12KB`)**: **249 ns** trusted / **1,591 ns** bounds-checked
-  vs `10,017–43,395 ns` (`Cap'n Proto`, `cista`, `FlatBuffers`).
-- **SLG server scorecard & memory**: **17 wins, 2 ties, 0 losses** across 19 cells (deltas,
-  shared viewports, uplink); lowest single-process RSS (**538 MiB**, `0.92x` Protobuf).
-- **Size, churn & tradeoffs**: trusted wins from **68 B to 729 KB** and after **100k random
-  edits**; only full validation below `78 B` is narrowly slower (`1.07x` at `68 B`), and
-  uncompressed wire is `1.1–1.45x` `zpp::bits` (`1.00–1.12x` after zstd-3).
+**Other workloads:**
+
+- **Flat `Character` of the CppCon 2024 talk (~3 KB)**: **121 ns** against 775 to 18,840 ns; with the full check 386 ns.
+- **Read-only `view` (~12 KB)**: **249 ns** trusted, 1,591 ns with the bounds check, against 10,017 to 43,395 ns.
+- **Strategy game server**: 17 wins, 2 ties and 0 losses in 19 cells, with the least memory (538 MiB, 0.92x Protobuf).
+- **Limits**: the full check of messages below 78 bytes is slightly slower (1.07x at 68 bytes), and the wire is 1.1 to
+  1.45 times that of zpp::bits (1.00 to 1.12 after zstd).
 
 ## Use it
 
@@ -87,20 +83,22 @@ find_package(XBuffer CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE XBuffer::xbuffer)
 ```
 
-The vcpkg registry has **2.1.1**; this page and the documents describe 2.5.0. Most of the examples here need
-newer interfaces, and 2.1.1 has defects that 2.2.0 fixed, among them writes that lose a value without an
-error ([CHANGELOG.md](CHANGELOG.md)). Use the archive above for the current version.
+The vcpkg registry has **2.1.1**; this page describes 2.5.0, and later versions fixed defects of 2.1.1
+([CHANGELOG.md](CHANGELOG.md)). Use the archive above for the current version.
 
-C++20 / C++23 uses only the C++ standard library (`XBUFFER_RECORD` per struct). For C++26
-reflection (GCC 16+ or P2996 Clang, no `XBUFFER_RECORD` required), use the release archive
-([xbuffer-2.5.0.tar.gz](https://github.com/ximicpp/XBuffer/releases/download/v2.5.0/xbuffer-2.5.0.tar.gz),
-which bundles pinned dependencies) with `XBUFFER_CXX_STANDARD=26`.
+C++20 and C++23 builds need only the standard library and one `XBUFFER_RECORD` line per struct. C++26 reflection builds need no
+such line: use GCC 16+ or the P2996 Clang, `XBUFFER_CXX_STANDARD=26` and the release archive
+[xbuffer-2.5.0.tar.gz](https://github.com/ximicpp/XBuffer/releases/download/v2.5.0/xbuffer-2.5.0.tar.gz).
 
-Next: [GETTING_STARTED.md](docs/GETTING_STARTED.md) · [CHOOSING.md](docs/CHOOSING.md) ·
-[HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) · [USER_GUIDE.md](docs/USER_GUIDE.md) ·
-[BUILD_AND_PLATFORMS.md](docs/BUILD_AND_PLATFORMS.md) · [DEPLOYMENT.md](docs/DEPLOYMENT.md) ·
-[PERFORMANCE.md](docs/PERFORMANCE.md) · [CSHARP.md](docs/CSHARP.md) (.NET, experimental) ·
-[CHANGELOG.md](CHANGELOG.md)
+## Documents
+
+- **Use it:** [getting started](docs/GETTING_STARTED.md) · [user guide](docs/USER_GUIDE.md) ·
+  [schema evolution](docs/SCHEMA_EVOLUTION.md) · [delta sync](docs/DELTA_SYNC.md) · [shared deltas](docs/SHARED_DELTA.md) ·
+  [C#](docs/CSHARP.md) (experimental)
+- **Run it:** [build and platforms](docs/BUILD_AND_PLATFORMS.md) · [deployment](docs/DEPLOYMENT.md) ·
+  [threat model](docs/V2_THREAT_MODEL.md) · [trading](docs/TRADING.md)
+- **Reference:** [performance](docs/PERFORMANCE.md) · [wire format](docs/WIRE_FORMAT.md) · [changelog](CHANGELOG.md) ·
+  [contributing](CONTRIBUTING.md)
 
 License: [LICENSE](LICENSE).
 

@@ -227,7 +227,7 @@ mapdemo_selftest [--csv-dir DIR]
   - `reuse`: each role keeps its buffers and refills them in place
     (`reload_verified`, `reset`, `save_verified_into`); network payload strings
     go back to their `Conn` for the next frame. Same validator and rejection
-    set as `fresh`, byte-identical wires (`BUFFER_REUSE.md`). The modes may be
+    set as `fresh`, byte-identical wires (`docs/USER_GUIDE.md` section 4). The modes may be
     mixed across processes; the wire does not say which one produced it.
 
 - Start order B, A, client; connections retry for 5 s.

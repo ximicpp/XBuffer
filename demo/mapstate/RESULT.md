@@ -142,7 +142,7 @@ Observations (cloud, smoke):
   on a fresh mapping), and B's save drops from 630 to 122 us because the
   output string keeps its capacity.
 - One cost goes the other way. `reset<ViewSnapshot>()` zeroes the bytes the
-  previous snapshot used (BUFFER_REUSE.md: no old bytes in new content). In
+  previous snapshot used (no old bytes in new content). In
   the 10000-unit tier the empty request always follows a full-scene one
   (401 KB), so it takes about 46 us to build in `reuse` against 19 us in
   `fresh`. The requests after it are cheap again.

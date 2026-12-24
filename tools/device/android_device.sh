@@ -1,5 +1,5 @@
 #!/bin/bash
-# Android phone test of one checkout (docs/DEVICE_TESTING.md). Runs on a macOS or Linux
+# Android phone test of one checkout (docs/RELEASING.md section 8). Runs on a macOS or Linux
 # host with the phone on USB (adb), not timed:
 #   1. library: full CTest of the C++20 field-list build (Android NDK, arm64-v8a) on the
 #      phone, plus the cross-compiler wire corpus: the reference wires written by the
@@ -148,7 +148,7 @@ cmd_setup() {
     local c missing=""
     for c in python3 unzip tar docker ninja git; do command -v $c > /dev/null || missing="$missing $c"; done
     cmake_ok || missing="$missing cmake>=3.30"
-    [ -z "$missing" ] || die "missing on this host:$missing (docs/DEVICE_TESTING.md, step 1)"
+    [ -z "$missing" ] || die "missing on this host:$missing"
     docker info > /dev/null 2>&1 || die "docker is installed but not running (macOS: colima start --cpu 4 --memory 6, or start Docker Desktop)"
     find_adb || { log "downloading Android platform-tools into $SDK"; sdk_download platform-tools || die "platform-tools download failed"; find_adb || die "no adb"; }
     find_ndk || { log "downloading Android NDK $NDK_REV into $SDK/ndk (about 1 GB)"; sdk_download ndk || die "NDK download failed"; find_ndk || die "no NDK"; }

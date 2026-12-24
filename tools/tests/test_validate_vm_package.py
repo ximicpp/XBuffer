@@ -37,10 +37,8 @@ class PackageAuditTests(unittest.TestCase):
         self.prefix = self.root / "prefix"
         self.source.mkdir()
         (self.source / "cmake").mkdir()
-        (self.source / "docs").mkdir()
         write_version(self.source, "0.1.0-alpha.1")
         (self.source / "CHANGELOG.md").write_text("alpha release notes\n", encoding="utf-8", newline="\n")
-        (self.source / "docs/ALPHA_COMPATIBILITY.md").write_text("no cross-release compatibility promise\n", encoding="utf-8", newline="\n")
         self.project = Path(__file__).resolve().parents[2]
         for name in ("XBufferVersion.cmake", "XBufferConfigVersion.cmake.in",
                      "XBufferConfig.cmake.in"):
@@ -64,7 +62,6 @@ class PackageAuditTests(unittest.TestCase):
                  "share/XBuffer/licenses/LICENSE": "test license",
                  "share/XBuffer/VERSION": (self.source / "XBUFFER_VERSION").read_text(encoding="utf-8"),
                  "share/XBuffer/CHANGELOG.md": (self.source / "CHANGELOG.md").read_text(encoding="utf-8"),
-                 "share/XBuffer/ALPHA_COMPATIBILITY.md": (self.source / "docs/ALPHA_COMPATIBILITY.md").read_text(encoding="utf-8"),
                  "lib/cmake/XBuffer/XBufferConfig.cmake": config,
                  "lib/cmake/XBuffer/XBufferConfigVersion.cmake":
                      MODULE.render_version_config(
@@ -81,11 +78,11 @@ class PackageAuditTests(unittest.TestCase):
 
     def test_complete_storage_package(self):
         audit = self.audit()
-        self.assertEqual(audit["file_count"], 12)
+        self.assertEqual(audit["file_count"], 11)
         self.assertEqual(audit["version"], self.version)
 
     def test_required_release_metadata_is_exact(self):
-        for name in ("VERSION", "CHANGELOG.md", "ALPHA_COMPATIBILITY.md"):
+        for name in ("VERSION", "CHANGELOG.md"):
             with self.subTest(name=name):
                 path = self.prefix / "share/XBuffer" / name
                 original = path.read_bytes()

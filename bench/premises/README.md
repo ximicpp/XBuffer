@@ -69,4 +69,4 @@ with 48 KiB L1d and 2 MiB L2 per core, 2026-11-25:
 The raw output of every process is in the project files, `release-4.3.0/gap-fix/premises/`.
 
 Earlier: the first run of the bench (library v4.1.0, 2026-11-17, before `automatic` emission was the
-default) is archived; see [ARCHIVED_EVIDENCE.md](../../docs/ARCHIVED_EVIDENCE.md).
+default) is archived; see [ARCHIVED_EVIDENCE.md](https://github.com/ximicpp/XBuffer/blob/v2.5.0/docs/ARCHIVED_EVIDENCE.md).
