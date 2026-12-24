@@ -1,7 +1,10 @@
 # Performance numbers (2.0.0)
 
 Current published numbers, how they were measured, and their limits. Ratios are XBuffer ÷ rival:
-**below 1 means XBuffer is faster**. Compression is never timed; sizes are after zstd level 3. Older
+**below 1 means XBuffer is faster**. Compression is never timed; sizes are after zstd level 3.
+
+Names that begin with `internal-` are builds from before the first public release, 2.0.0; internal-4.3.0 is the
+last of them. They only say which build a number was measured on ([RELEASING.md](RELEASING.md) section 1). Older
 per-release tables (internal-3.0.0 to internal-3.6.0) are in the Git history of this file. The tables were measured on
 internal-4.3.0; in the benchmark programs 2.0.0-preview.1 changes machine code only in growth paths that can report a
 capacity error, and instruction counts stay within 0.1% of internal-4.3.0 per run and 0.5% per stage

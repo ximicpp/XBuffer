@@ -22,10 +22,12 @@ using the same C++ type definitions:
 
 ## 2. Run the examples first
 
-Configure a C++20 build from a checkout of this repository (a C++26 reflection build works as well)
-and build the examples:
+Clone the release without its history (about 5 MB to download; the full history is about 460 MB),
+configure a C++20 build (a C++26 reflection build works as well) and build the examples:
 
 ```sh
+git clone --depth 1 --branch v2.5.0 https://github.com/ximicpp/XBuffer.git
+cd XBuffer
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DXBUFFER_CXX_STANDARD=20
 cmake --build build --config Release --target helloworld server_to_client client_uplink server_to_server inplace_receive save_file
 ./build/bin/Release/helloworld
