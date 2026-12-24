@@ -50,23 +50,12 @@ void need(bool ok, const char* message) { if (!ok) throw std::runtime_error(mess
 std::size_t oracle_operations{}, priority_cases{}, derived_cases{}, storage_cases{},
     typed_rejections{}, failpoints{}, cursor_operations{};
 
-// Bitmaps above the inline size are one host block of exactly this size; no
-// other allocation of an armed registration (an error's message) is as large.
-std::size_t bitmap_bytes(std::size_t extent) { return 2 * ((extent / 8 + 63) / 64) * 8; }
-struct HostWords {
-    std::size_t extent, blocks{};
-    template <class F> void operator()(F&& f, long fail_after = -1) {
-        struct Count {
-            HostWords& host;
-            ~Count() {
-                for (std::size_t i = 0; i < fail_new::attempts; ++i)
-                    host.blocks += fail_new::requests[i] == bitmap_bytes(host.extent);
-            }
-        } count{*this};
-        fail_new::Arm arm(fail_after);
-        f();
-    }
-};
+// The host blocks the last armed registration asked for that are the size of the
+// bitmaps; no other allocation of one (an error's message) is as large.
+std::size_t bitmap_blocks(std::size_t extent) {
+    const auto end = fail_new::requests.begin() + std::ptrdiff_t(std::min(fail_new::attempts, fail_new::requests.size()));
+    return std::size_t(std::count(fail_new::requests.begin(), end, 2 * ((extent / 8 + 63) / 64) * 8));
+}
 
 struct State {
     std::uint64_t owned{}, free{};
@@ -119,7 +108,7 @@ void pairwise_oracle() {
                                wd::WireGranuleIndex::inline_extent + 8, std::size_t{70001}}) {
         std::vector<std::uint64_t> storage(extent / 8 + 2);
         const char* base = reinterpret_cast<const char*>(storage.data());
-        HostWords host{extent};
+        std::size_t blocks = 0;
         const auto outside = fail_new::live();
         {
             wd::WireValidationContext ctx{.base = base, .end = base + extent,
@@ -144,11 +133,12 @@ void pairwise_oracle() {
                 }
                 const auto before = save(ctx);
                 bool rejected = false;
-                try { host([&] { reg(f, base + b, n, ctx); }); }
+                try { fail_new::Arm arm(-1); reg(f, base + b, n, ctx); }
                 catch (const xo::XException& e) {
                     need(expected && std::string_view(e.what()) == expected, "oracle error category or order differs");
                     rejected = true;
                 }
+                blocks += bitmap_blocks(extent);
                 need(rejected == (expected != nullptr), "oracle acceptance differs");
                 if (rejected) need(save(ctx) == before, "rejection changed index state");
                 else if (n) (f ? free : owned).emplace_back(b, b + n);
@@ -167,7 +157,7 @@ void pairwise_oracle() {
                     }
                 ++oracle_operations;
             }
-            need(host.blocks == (extent > wd::WireGranuleIndex::inline_extent + 7 ? 1u : 0u),
+            need(blocks == (extent > wd::WireGranuleIndex::inline_extent + 7 ? 1u : 0u),
                  "bitmap storage is not inline up to 32 KiB and one host block above");
         }
         need(fail_new::live() == outside, "validation words not freed");
@@ -295,24 +285,23 @@ void storage() {
     const char* base = reinterpret_cast<const char*>(storage.data());
     {
         wd::WireValidationContext ctx{.base = base, .end = base + 256};
-        HostWords host{256};
-        host([&] { reg(false, base + 8, 8, ctx); reg(true, base + 32, 8, ctx); });
+        { fail_new::Arm arm(-1); reg(false, base + 8, 8, ctx); reg(true, base + 32, 8, ctx); }
         need(fail_new::attempts == 0, "a payload up to 32 KiB took host words");
     }
     for (bool fail : {false, true}) {
         const auto outside = fail_new::live();
         {
-            HostWords host{70000};
             wd::WireValidationContext ctx{.base = base, .end = base + 70000};
             bool caught = false;
-            try { host([&] { reg(false, base + 64, 8, ctx); }, fail ? 0 : -1); }
+            try { fail_new::Arm arm(fail ? 0 : -1); reg(false, base + 64, 8, ctx); }
             catch (const std::bad_alloc&) { caught = true; }
             need(caught == fail, "allocation failure not propagated as std::bad_alloc");
             if (fail) {
                 need(!ctx.granules.prepared() && ctx.owned_bytes == 0, "allocation failure committed partial state");
-                host([&] { reg(false, base + 64, 8, ctx); });
+                fail_new::Arm arm(-1);
+                reg(false, base + 64, 8, ctx);
             }
-            need(host.blocks == (fail ? 2u : 1u) && fail_new::attempts == 1, "host block is not two bitmaps of the payload");
+            need(bitmap_blocks(70000) == 1 && fail_new::attempts == 1, "host block is not two bitmaps of the payload");
             need(ctx.granules.member(false, 8) && !ctx.granules.member(false, 9), "registration after failure");
         }
         need(fail_new::live() == outside, "validation words not freed");
@@ -353,17 +342,16 @@ void hole_table() {
         {{{h, 8}, {60000, 9992}, {304, 8}}, nullptr, 1},
     };
     for (const auto& c : cases) {
-        HostWords host{extent};
         const auto outside = fail_new::live();
         {
             wd::WireValidationContext ctx{.base = base, .end = base + extent};
             reg(false, base, header, ctx);
             bool caught = false;
             std::string what;
-            try { host([&] { wd::register_wire_holes(c.holes.data(), c.holes.size(), ctx); }); }
+            try { fail_new::Arm arm(-1); wd::register_wire_holes(c.holes.data(), c.holes.size(), ctx); }
             catch (const xo::XException& e) { caught = true; what = e.what(); }
             need(c.expected ? caught && what == c.expected : !caught, "hole table error differs");
-            need(host.blocks == c.allocations, "hole table took host words before its first entry passed");
+            need(bitmap_blocks(extent) == c.allocations, "hole table took host words before its first entry passed");
             if (!c.expected) {
                 std::uint64_t holes = 0;
                 for (const auto& hole : c.holes) holes += hole.bytes;

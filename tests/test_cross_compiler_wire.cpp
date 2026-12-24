@@ -43,7 +43,7 @@
 // grows, moves and frees blocks), every delta with the digest. The reader
 // applies the writer's deltas (<case>.delta-<stream>-<k>) in order to an empty
 // replica, whose image must equal the writer's after that delta (.image), and
-// makes the same deltas itself.
+// makes the same deltas itself (not in an AddressSanitizer build).
 //
 // A second root holds optional values (XOptional of scalars, a string, a
 // record and a vector, and vectors of records and of optionals), present and
@@ -680,11 +680,12 @@ std::filesystem::path delta_path(const std::filesystem::path& dir, const Case& c
 
 // A delta run against the writer's (or this host's own): the deltas applied
 // give its images, and a run made here gives its deltas and images.
-void check_delta_run(const Case& c, const std::string& wire, const DeltaRun& expected) {
+void check_delta_run(const Case& c, const std::string& wire, const DeltaRun& expected, bool own_deltas = true) {
     const std::string name = c.name;
     const auto images = applied(c, expected.deltas);
     for (std::size_t i = 0; i < images.size(); ++i)
         require_same(name + " replica image after delta " + std::to_string(i), images[i], expected.images[i]);
+    if (!own_deltas) return;
     const auto mine = delta_run(c, wire);
     for (std::size_t i = 0; i < mine.deltas.size(); ++i) {
         require_same(name + " delta " + std::to_string(i), mine.deltas[i], expected.deltas[i]);
@@ -823,7 +824,13 @@ int main(int argc, char** argv) {
                 run.deltas.push_back(read_file(delta_path(dir, c, i, false)));
                 run.images.push_back(read_file(delta_path(dir, c, i, true)));
             }
+            // An AddressSanitizer build holds retired blocks until edit() ends (USER_GUIDE 3.3),
+            // so its own edits place later blocks elsewhere.
+#if defined(XBUFFER_DETAIL_SLOT_ASAN)
+            check_delta_run(c, wire, run, false);
+#else
             check_delta_run(c, wire, run);
+#endif
             std::cout << c.name << ": image, re-save, edits and deltas byte-identical on a " << order << "-endian host\n";
         }
         const auto hello = read_file(dir / "hello.xwire");
