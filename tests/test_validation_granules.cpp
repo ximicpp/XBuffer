@@ -72,15 +72,22 @@ bool dead_at(const wd::WireValidationContext& c, std::size_t g) {
     return c.granules.prepared() && c.granules.member(true, g);
 }
 State save(const wd::WireValidationContext& c) {
-    State s{c.owned_bytes, c.free_bytes, {}, {}};
-    for (std::size_t g = 0; g < c.extent() / 8; ++g) {
-        s.live.push_back(char(live_at(c, g)));
-        s.dead.push_back(char(dead_at(c, g)));
+    const auto n = c.extent() / 8;
+    State s{c.owned_bytes, c.free_bytes, std::vector<char>(n), std::vector<char>(n)};
+    char *live = s.live.data(), *dead = s.dead.data();
+    for (std::size_t g = 0; g < n; ++g) {
+        live[g] = char(live_at(c, g));
+        dead[g] = char(dead_at(c, g));
     }
     return s;
 }
 
 using Ranges = std::vector<std::pair<std::size_t, std::size_t>>;
+std::vector<char> granules(const Ranges& ranges, std::size_t extent) {
+    std::vector<char> marked(extent / 8);
+    for (auto [l, h] : ranges) std::fill(marked.begin() + std::ptrdiff_t(l / 8), marked.begin() + std::ptrdiff_t(h / 8), char(1));
+    return marked;
+}
 bool owned_is_prefix(const Ranges& owned, std::size_t prefix) {
     std::size_t total = 0;
     for (auto [l, h] : owned) { if (h > prefix) return false; total += h - l; }
@@ -150,11 +157,11 @@ void pairwise_oracle() {
                 for (auto [l, h] : owned) ob += h - l;
                 for (auto [l, h] : free) fb += h - l;
                 need(ctx.owned_bytes == ob && ctx.free_bytes == fb, "coverage byte counts differ");
-                if (i % 97 == 0 || (cursor && i < 450))
-                    for (std::size_t g = 0; g < extent / 8; ++g) {
-                        need(live_at(ctx, g) == hits(owned, g * 8, g * 8 + 8), "live bitmap differs");
-                        need(dead_at(ctx, g) == hits(free, g * 8, g * 8 + 8), "free bitmap differs");
-                    }
+                if (i % 97 == 0 || (cursor && i < 450)) {
+                    const auto now = save(ctx);
+                    need(now.live == granules(owned, extent), "live bitmap differs");
+                    need(now.dead == granules(free, extent), "free bitmap differs");
+                }
                 ++oracle_operations;
             }
             need(blocks == (extent > wd::WireGranuleIndex::inline_extent + 7 ? 1u : 0u),

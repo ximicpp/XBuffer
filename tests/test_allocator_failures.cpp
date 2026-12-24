@@ -1,14 +1,11 @@
-#include <algorithm>
 // Real global-new failures, armed only around the allocator operation under test.
-#include <array>
 #include <cstdlib>
-#include <new>
 #include <iostream>
-#include <cstring>
-#include "allocator_model_support.hpp"
+#include <new>
+#include <stdexcept>
+#include <vector>
 #include "../xbuffer.hpp"
 using namespace xbuffer;
-using allocator_model::require;
 namespace { thread_local long fail_after=-1; thread_local bool watch=false; thread_local std::size_t attempts=0,hits=0; }
 void* operator new(std::size_t n) {
     if(watch) { ++attempts; if(fail_after==0) {fail_after=-1;++hits;throw std::bad_alloc();} if(fail_after>0)--fail_after; }
@@ -23,6 +20,7 @@ struct AllocatorFailureRoot {XVector<std::uint32_t> values;};
 XBUFFER_RECORD_DERIVED(AllocatorFailureRoot, (), values)
 XBUFFER_REGISTER_SCHEMA_NAME(AllocatorFailureRoot,"test.AllocatorFailureRoot")
 namespace {
+void require(bool ok, const char* why) { if (!ok) throw std::runtime_error(why); }
 using Holes=std::vector<XBufferCore::WireHole>;
 Holes holes_of(const XBufferCore& b) { Holes out; b.for_each_free_block([&](XBufferCore::WireHole h){out.push_back(h);}); return out; }
 bool same(const Holes& a,const Holes& c) {

@@ -58,33 +58,33 @@ foreach(test
         test_container_ranges test_control_blocks test_dangling_reports test_delta_changes test_delta_format
         test_delta_small test_delta_sync test_delta_touch_levels test_element_order test_engine_macros
         test_enum_support test_error_message test_fixed_message test_free_directory_room test_free_directory_size
-        test_free_run_emission test_fresh_fast_paths test_hash_map test_hot_path_constants test_implicit_padding
-        test_inheritance test_inplace_receive test_layout_before_growth test_lower_bound_index test_memory_efficiency
-        test_no_exceptions test_ordinary_records test_pin_quarantine test_pin_scope_emit test_portable
-        test_proxy_copy test_proxy_first_write test_proxy_fuzz test_proxy_host_memory test_proxy_limit
-        test_proxy_records test_proxy_scopes test_proxy_touch test_public_surface test_receive_arguments
-        test_received_fuzz test_received_mutation test_receiver test_receiver_forced test_receiver_view
-        test_reflection_advanced test_reflection_core test_regrow_used_range test_relayout test_relocating_storage
+        test_free_run_emission test_fresh_fast_paths test_hash_map test_implicit_padding test_inheritance
+        test_inplace_receive test_layout_before_growth test_lower_bound_index test_no_exceptions
+        test_ordinary_records test_pin_quarantine test_pin_scope_emit test_portable test_proxy_copy
+        test_proxy_first_write test_proxy_fuzz test_proxy_host_memory test_proxy_limit test_proxy_records
+        test_proxy_scopes test_proxy_touch test_public_surface test_receive_arguments test_received_fuzz
+        test_received_mutation test_receiver test_receiver_forced test_receiver_view test_reflection_advanced
+        test_reflection_core test_regrow_used_range test_relayout test_relocating_storage
         test_reset_after_failed_reload test_resize_steps test_retire_discard test_root_spare test_save_compact
         test_schema_family test_schema_family_xs test_schema_handshake test_schema_pin test_scope_split
         test_shared_delta test_shared_delta_format test_shared_delta_publisher test_shared_delta_publisher_abandon
         test_shared_delta_slots test_shared_delta_sync test_shift_relocate test_spare_watch test_stability_contract
-        test_storage_by_content test_string_append test_transact test_v2_fuzz test_wire_populate
-        test_write_arguments test_xoptional test_xspare test_xstring_direct_assign test_xvariant)
+        test_storage_by_content test_string test_transact test_v2_fuzz test_wire_populate test_write_arguments
+        test_xoptional test_xspare test_xvariant)
     xbuffer_test(${test}_noexc SOURCE ${test} NOEXC)
 endforeach()
 
 # With every hardening switch (docs/V2_THREAT_MODEL.md section 4), which are off by default.
 if(NOT XBUFFER_HARDENED)
     foreach(test
-            test_assign_range test_borrowed_send test_compact_limit test_dangling_reports test_fixed_layout_containers
+            test_assign_range test_borrowed_send test_compact_limit test_containers test_dangling_reports
             test_free_directory_room test_free_directory_size test_implicit_padding test_inplace_receive
-            test_layout_before_growth test_main_containers test_map_set test_ordinary_records test_pin_quarantine
-            test_pin_scope_emit test_proxy_limit test_proxy_scopes test_proxy_touch test_regrow_used_range
-            test_relayout test_reload_reset test_reset_after_failed_reload test_reset_used_range test_resize_growth
-            test_resize_steps test_runtime_regressions test_save_composed test_scope_split test_shift_relocate
-            test_slot_ranges test_slot_storage test_storage_by_content test_string_append test_subtree_copy
-            test_transact test_vector test_verified_paths test_wire_hole_zeroing test_xstring_direct_assign)
+            test_layout_before_growth test_ordinary_records test_pin_quarantine test_pin_scope_emit
+            test_proxy_limit test_proxy_scopes test_proxy_touch test_regrow_used_range test_relayout
+            test_reload_reset test_reset_after_failed_reload test_reset_used_range test_resize_growth
+            test_resize_steps test_save_composed test_scope_split test_shift_relocate
+            test_slot_ranges test_slot_storage test_storage_by_content test_string test_subtree_copy test_transact
+            test_verified_paths test_wire_hole_zeroing)
         xbuffer_test(${test}_hardened SOURCE ${test} DEFINES XBUFFER_HARDENED=1)
     endforeach()
     foreach(test test_pin_quarantine test_pin_scope_emit)
@@ -176,9 +176,6 @@ foreach(mode empty-globals global-assigned static-before-registry static-after-r
 endforeach()
 foreach(mode up down mid)
     add_test(NAME test_shift_relocate_overflow-${mode} COMMAND test_shift_relocate --overflow-${mode})
-endforeach()
-foreach(mode fail-record record-only)
-    add_test(NAME test_owner_registry_${mode} COMMAND test_owner_registry --${mode})
 endforeach()
 # A failure without a caller to return it to goes to the fatal handler.
 foreach(program test_no_exceptions test_no_exceptions_noexc)

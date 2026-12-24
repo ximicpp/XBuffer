@@ -7,6 +7,7 @@
 #include <iostream>
 #include <string>
 #include <utility>
+#include <vector>
 
 using namespace xbuffer;
 
@@ -34,6 +35,48 @@ template <class F> void bad_alloc(F&& operation) {
     bool threw = false;
     try { operation(); } catch (const XBadAlloc&) { threw = true; }
     assert(threw);
+}
+
+// What a buffer reserves: the maximum when its address has to stay, a slot of its size when it may move.
+void reservations() {
+    constexpr auto maximum = XBufferCore::DEFAULT_MAXIMUM_CAPACITY;
+    static_assert(maximum == (sizeof(void*) == 8 ? 64ULL : 16ULL) * 1024 * 1024);
+    const auto pinned = XUntypedBuffer::maximum_capacity(maximum).with_storage(XStorage::Pinned);
+    for (const std::size_t bytes : {std::size_t(4096), std::size_t(1) << 20}) {
+        XUntypedBuffer b = bytes > XBufferCore::SLOT_MAX ? XUntypedBuffer(bytes) : XUntypedBuffer(bytes, pinned);
+        assert(b.storage_kind() == XStorageKind::Vm && b.get_size() == bytes && b.get_buffer().size() == bytes);
+        assert(b.maximum_capacity() == maximum && b.reserved_capacity() == maximum && b.reserved_bytes() >= maximum);
+        assert(b.accessible_bytes() >= bytes && b.accessible_bytes() < b.reserved_bytes());
+        const auto base = b.get_address();
+        const auto epoch = b.epoch();
+        assert(b.grow(1 << 20) && b.get_address() == base && b.epoch() == epoch);
+    }
+    XUntypedBuffer large(maximum + 4096);
+    assert(large.get_size() == maximum + 4096 && large.maximum_capacity() == maximum + 4096);
+    assert(large.reserved_capacity() == maximum + 4096);
+
+    const auto limited = XUntypedBuffer::maximum_capacity(65536);
+    std::vector<XUntypedBuffer> many;
+    for (int i = 0; i < 10000; ++i) {
+        const auto& b = many.emplace_back(4096, limited);
+        assert(b.maximum_capacity() == 65536 && b.get_size() == 4096 && b.accessible_bytes() >= 4096);
+        // The 64-byte slot header and 4 KiB: the slots of 8 KiB.
+        if (XBufferCore::SLOT_MAX != 0) {
+            assert(b.storage_kind() == XStorageKind::MovableSlot && b.reserved_bytes() == 8192);
+            assert(b.accessible_bytes() == 8192 - 64);
+        }
+    }
+
+    // A maximum is hard: growth beyond it is refused and changes nothing.
+    auto& b = many[0];
+    b.make<PolicyRoot>()->marker = 99;
+    assert(b.grow(65536 - b.get_size()) && b.get_size() == 65536);
+    const auto base = b.get_address();
+    const auto epoch = b.epoch();
+    assert(!b.grow(1) && !b.grow(65536) && b.grow(0));
+    assert(b.get_size() == 65536 && b.get_address() == base && b.epoch() == epoch);
+    assert(b.root<PolicyRoot>().marker == 99);
+    bad_alloc([] { XUntypedBuffer smaller_than_its_size(4096, XUntypedBuffer::maximum_capacity(1024)); });
 }
 
 void automatic_growth_and_limits() {
@@ -263,12 +306,11 @@ void pooled_verified_lifecycle() {
 } // namespace
 
 int main() {
+    reservations();
     automatic_growth_and_limits();
     failures_and_ownership();
     nested_mutation_failure_after_successful_growth();
     pooled_verified_lifecycle();
-    // Last: its 32 KiB-aligned allocation currently trips a V2 library defect
-    // (alignment is applied to the payload offset, not the address).
     automatic_reuses_before_growing();
     std::cout << "Storage policies passed\n";
 }

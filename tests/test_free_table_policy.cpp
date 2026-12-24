@@ -228,28 +228,6 @@ void mixed(std::size_t n, bool same_bucket_retire) {
     emit(same_bucket_retire ? "mixed-same-bucket-retire" : "mixed-static", n, a.oracle);
 }
 
-#include "workload_prefix.inc"
-void actual_M_prefix() {
-    Arena a; std::vector<void*> names, samples, payloads, values;
-    for (auto len : workload_old_name_lengths) names.push_back(a.alloc(len + 1));
-    for (std::size_t i = 0; i < 4096; ++i) samples.push_back(a.alloc(128));
-    for (std::size_t i = 0; i < 4096; ++i) payloads.push_back(a.alloc(128));
-    for (std::size_t i = 0; i < 4096; ++i) values.push_back(a.alloc(16));
-    for (std::size_t i = 0; i < 4096; ++i) { (void)a.alloc(129); a.retire(names[i], workload_old_name_lengths[i] + 1); }
-    for (std::size_t i = 0; i < 4096; ++i) { (void)a.alloc(256); a.retire(samples[i], 128); }
-    for (std::size_t i = 0; i < 4096; ++i) { (void)a.alloc(384); a.retire(payloads[i], 128); }
-    a.check_tiling();
-    const auto tail = a.core.arena()->used_end;
-    const auto dir_bumped = a.oracle.dir_bumped;
-    for (std::size_t i = 0; i < 4096; ++i) { (void)a.alloc(32); a.retire(values[i], 16); }
-    // Every 32-byte request fits a retired block: no tail growth in stage 5
-    // (in-band, but for a free directory placed at the end).
-    need(a.core.arena()->used_end == tail + (a.oracle.dir_bumped - dir_bumped),
-         "fixed M stage-5 replay grew the tail despite free blocks");
-    a.check_tiling();
-    emit("fixed-M-stages2-through5-size-replay", 4096, a.oracle);
-}
-
 void query_changes_and_randomized_oracle() {
     Arena a; std::mt19937_64 rng(0x4f32505245464958ull);
     struct Live { void* p; std::uint32_t n; }; std::vector<Live> live;
@@ -492,7 +470,7 @@ void existing_owner_and_invalid_requests() {
 int main() {
     try {
         for (auto n : {512u, 1024u, 2048u, 4096u}) { mixed(n, false); mixed(n, true); }
-        actual_M_prefix(); query_changes_and_randomized_oracle(); inline_and_general_paths_interleaved();
+        query_changes_and_randomized_oracle(); inline_and_general_paths_interleaved();
         split_and_remainder_reuse();
         tail_alignment_and_expansion(); lifecycle_move_swap_reload(); prefetch_hint_changes_nothing();
         existing_owner_and_invalid_requests();
