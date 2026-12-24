@@ -10,11 +10,7 @@
 //      on the input and on the ack the program wrote: never throws.
 //
 // The handshake is both ends' code, so the client build (C++20 field lists)
-// runs it too. Built like fuzz_wire_schemas.cpp: as the fuzzer, with
-// XBUFFER_FUZZ_SEED_MAIN as fuzz_schema_handshake_seeds, and with
-// replay_main.cpp as fuzz_schema_handshake_replay (any compiler). It took over
-// the handshake mode of the former fuzz_schema_evolution (removed on 2026-12-08
-// with the stored-data evolution).
+// runs it too.
 #include "v2_fuzz_core.hpp"
 #include "../../xbuffer_handshake.hpp"
 #include "../schema_family/player_versions.hpp"
@@ -89,15 +85,7 @@ extern "C" int XBufferFuzzWriteSeeds(const char* dir) {
     return 0;
 }
 
-#ifdef XBUFFER_FUZZ_SEED_MAIN
-int main(int argc, char** argv) {
-    if (argc != 2) { std::cerr << "usage: fuzz_schema_handshake_seeds <dir>\n"; return 2; }
-    return XBufferFuzzWriteSeeds(argv[1]);
-}
-#else
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
-    inject_crash_drill(data, size);
     run_one(data, size);
     return 0;
 }
-#endif

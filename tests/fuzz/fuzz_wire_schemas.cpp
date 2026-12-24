@@ -10,10 +10,6 @@
 // validation and verified receive must agree; if it is not, typed load must
 // reject. An accepted wire must re-save byte-identically, and after an edit
 // must re-save to a wire that loads again and re-saves identically.
-//
-// Built three times: as the fuzzer; with XBUFFER_FUZZ_SEED_MAIN as
-// fuzz_wire_schemas_seeds, which writes a seed corpus; and without libFuzzer,
-// linked with replay_main.cpp, as fuzz_wire_schemas_replay (any compiler).
 #include "v2_fuzz_core.hpp"
 
 #include <array>
@@ -253,7 +249,6 @@ template <class Root>
 void check(const std::string& w, std::mt19937_64& rng) {
     std::string terr;
     auto typed = typed_load<Root>(w, &terr);
-    outcome_add("T", bool(typed), terr);
     if (!framing_valid<Root>(w)) {
         if (typed) fail("typed load accepted a wire with invalid framing");
         return;
@@ -313,16 +308,8 @@ extern "C" int XBufferFuzzWriteSeeds(const char* dir) {
     return 0;
 }
 
-#ifdef XBUFFER_FUZZ_SEED_MAIN
-int main(int argc, char** argv) {
-    if (argc != 2) { std::cerr << "usage: fuzz_wire_schemas_seeds <dir>\n"; return 2; }
-    return XBufferFuzzWriteSeeds(argv[1]);
-}
-#else
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
-    inject_crash_drill(data, size);
-    outcome_begin(data, size);
-    if (size == 0) { outcome_end(); return 0; }
+    if (size == 0) return 0;
     const std::string wire(reinterpret_cast<const char*>(data) + 1, size - 1);
     std::uint64_t h = 0xcbf29ce484222325ull;
     for (std::size_t i = 0; i < size; ++i) h = (h ^ data[i]) * 0x100000001b3ull;
@@ -334,7 +321,5 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     case 3: check<ms::Opt>(wire, rng); break;
     default: check<ms::Var>(wire, rng); break;
     }
-    outcome_end();
     return 0;
 }
-#endif

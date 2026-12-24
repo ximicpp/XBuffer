@@ -7,7 +7,7 @@
 // round no message may contain a token the object does not hold. The build
 // picks the sends:
 //   - by default save_compact only (string, span, at an offset, composed). The
-//     other sends do not compile (tests/client_visible/send_fail.cpp). An
+//     other sends do not compile (tests/refused/client_visible.cpp). An
 //     unmarked type with the same content shows that the search finds the old
 //     tokens which the image holds, and that relayout() removes them;
 //   - with XBUFFER_SCRUB=1 (test_client_visible_scrub) also save_verified,

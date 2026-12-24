@@ -9,6 +9,8 @@ What each release changed and what to do when upgrading. Every 2.x release reads
 - The documentation is much shorter: one document per subject, and no internal records. Links into removed pages find them
   under the tag `v2.5.0`.
 - A C++26 build from a Git checkout needs no submodule: Boost is gone, and TypeLayout is only used by one test.
+- CMake: configure is faster, and `XBUFFER_CXX_STANDARD=26` without reflection stops with one message. The build of the
+  storage part alone is gone (`XBUFFER_STORAGE_ONLY`, `XBuffer::storage`): use the headers of the whole library.
 - Removed, all under the tag `v2.5.0`: the single header; `contrib/trading` (`XIdIndex`, publication through shared memory;
   `xbuffer_fixed_message.hpp` stays at the repository root), `contrib/zstd_dict`, the trading and map demos, and the
   single-process game server example. `demo/gameserver` shows the game server design.

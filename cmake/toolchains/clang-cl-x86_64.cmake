@@ -1,17 +1,11 @@
-# Windows x64 cross build on Linux with clang-cl + lld-link against the MSVC
-# toolset (STL, vcruntime) and the Windows SDK: the same headers and libraries a
-# Visual Studio clang-cl build uses. The static CRT (/MT) is linked, so CTest
-# runs the programs through wine without any MSVC runtime DLL.
+# Windows x64 on Linux with clang-cl and lld-link, and the headers and libraries of MSVC and the Windows SDK, as a
+# Visual Studio build with clang-cl has them. C++20 or C++23.
 #
 #   cmake -S . -B build/clang-cl -G Ninja -DXBUFFER_CXX_STANDARD=20 \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/clang-cl-x86_64.cmake
 #
-# $XBUFFER_MSVC_ROOT (default /opt/msvc) holds VC/Tools/MSVC/<version> and
-# Windows Kits/10, the layout of a Visual Studio installation; the newest
-# version of each is used. On a case-sensitive file system the tree needs
-# lowercase aliases of its mixed-case headers and libraries (xwin splat makes
-# them). clang-cl, lld-link, llvm-lib, llvm-rc and llvm-mt are searched with
-# the version suffixes Debian and Ubuntu use.
+# $XBUFFER_MSVC_ROOT (default /opt/msvc) is as in msvc-wine-x86_64.cmake. A case-sensitive file system also needs
+# lowercase names for its headers and libraries (tools/msvc-wine/case_links.py).
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR AMD64)
 set(CMAKE_SYSTEM_VERSION 10.0)
@@ -32,13 +26,8 @@ list(GET XBUFFER_WINSDK_VERSIONS 0 XBUFFER_WINSDK_INCLUDE)
 get_filename_component(XBUFFER_WINSDK_VERSION "${XBUFFER_WINSDK_INCLUDE}" NAME)
 set(XBUFFER_WINSDK_LIB "${XBUFFER_MSVC_ROOT}/Windows Kits/10/Lib/${XBUFFER_WINSDK_VERSION}")
 
-set(XBUFFER_LLVM_SUFFIXES "" -21 -20 -19)
 macro(xbuffer_find_llvm var name)
-    set(names)
-    foreach(suffix IN LISTS XBUFFER_LLVM_SUFFIXES)
-        list(APPEND names ${name}${suffix})
-    endforeach()
-    find_program(${var} NAMES ${names} REQUIRED)
+    find_program(${var} NAMES ${name} ${name}-21 ${name}-20 ${name}-19 REQUIRED)
 endmacro()
 xbuffer_find_llvm(XBUFFER_CLANG_CL clang-cl)
 xbuffer_find_llvm(XBUFFER_LLD_LINK lld-link)
@@ -72,19 +61,8 @@ set(CMAKE_EXE_LINKER_FLAGS_INIT "${XBUFFER_MSVC_LINK_FLAGS}")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "${XBUFFER_MSVC_LINK_FLAGS}")
 set(CMAKE_MODULE_LINKER_FLAGS_INIT "${XBUFFER_MSVC_LINK_FLAGS}")
 
-# Static CRT and STL (/MT): see msvc-flags.cmake.
-set(CMAKE_USER_MAKE_RULES_OVERRIDE "${CMAKE_CURRENT_LIST_DIR}/msvc-flags.cmake")
-
+# Microsoft's C and C++ libraries go into the program: wine's own DLLs must not stand in for them.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(CMAKE_USER_MAKE_RULES_OVERRIDE "${CMAKE_CURRENT_LIST_DIR}/msvc-z7.cmake")
 set(CMAKE_FIND_ROOT_PATH "${XBUFFER_MSVC_ROOT}")
-set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
-set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
-set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
-set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
-# The 64-bit loader first (Debian and Ubuntu keep it out of PATH): it runs the
-# program in its own process. With wine32 installed, `wine` is the 32-bit one,
-# which starts a 64-bit program as another process and exits with 0 when the
-# kernel kills that (no memory): CTest then counts the test as passed.
-find_program(XBUFFER_WINE NAMES wine64 wine HINTS /usr/lib/wine)
-if(XBUFFER_WINE)
-    set(CMAKE_CROSSCOMPILING_EMULATOR "${XBUFFER_WINE}")
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/common.cmake")

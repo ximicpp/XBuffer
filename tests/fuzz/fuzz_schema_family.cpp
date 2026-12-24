@@ -20,10 +20,7 @@
 //      append an alternative (an earlier one holds the index as opaque
 //      bytes) and one taken from spare bytes in v2.
 //
-// Field lists, so the client build (C++20) runs it too. Built like
-// fuzz_wire_schemas.cpp: as the fuzzer, with XBUFFER_FUZZ_SEED_MAIN as
-// fuzz_schema_family_seeds, and with replay_main.cpp as
-// fuzz_schema_family_replay (any compiler).
+// Field lists, so the client build (C++20) runs it too.
 #include "v2_fuzz_core.hpp"
 #include "../../xbuffer_shared_delta.hpp"
 #include "../schema_family/player_versions.hpp"
@@ -142,9 +139,6 @@ void wires(const std::string& w) {
     auto l1 = typed_load<V1>(w, &e1);
     auto l2 = typed_load<V2>(w, &e2);
     auto l3 = typed_load<V3>(w, &e3);
-    outcome_add("1", bool(l1), e1);
-    outcome_add("2", bool(l2), e2);
-    outcome_add("3", bool(l3), e3);
     if ((l3 && !l2) || (l2 && !l1)) fail("full check: a later version accepts a wire an earlier one rejects");
     const xo::XStatus a1 = admit<V1>(w), a2 = admit<V2>(w), a3 = admit<V3>(w);
     if ((a3 && !a2) || (a2 && !a1)) fail("admit: a later version accepts a wire an earlier one rejects");
@@ -201,9 +195,6 @@ void bodies(const std::string& body) {
     const char* c1 = check.template operator()<U1>();
     const char* c2 = check.template operator()<U2>();
     const char* c3 = check.template operator()<U3>();
-    outcome_add("1", c1 != nullptr, "rejected");
-    outcome_add("2", c2 != nullptr, "rejected");
-    outcome_add("3", c3 != nullptr, "rejected");
     if ((c3 && !c2) || (c2 && !c1)) fail("a later version accepts a body an earlier one rejects");
     if ((c2 && c2 != c1) || (c3 && c3 != c1)) fail("two versions end the same body at different places");
     if (!c1) return;
@@ -366,16 +357,8 @@ extern "C" int XBufferFuzzWriteSeeds(const char* dir) {
     return 0;
 }
 
-#ifdef XBUFFER_FUZZ_SEED_MAIN
-int main(int argc, char** argv) {
-    if (argc != 2) { std::cerr << "usage: fuzz_schema_family_seeds <dir>\n"; return 2; }
-    return XBufferFuzzWriteSeeds(argv[1]);
-}
-#else
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
-    inject_crash_drill(data, size);
-    outcome_begin(data, size);
-    if (size == 0) { outcome_end(); return 0; }
+    if (size == 0) return 0;
     const std::string rest(reinterpret_cast<const char*>(data) + 1, size - 1);
     switch (data[0] % 4) {
     case 0: wires<P1, P2, P3>(rest); break;
@@ -383,7 +366,5 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     case 2: bodies<false>(rest); break;
     default: wires<R1, R2, R3>(rest); break;
     }
-    outcome_end();
     return 0;
 }
-#endif

@@ -48,18 +48,6 @@ using namespace sdm;
 }
 void need(bool ok, const char* what) { if (!ok) fail(what); }
 
-// Drill builds only (CMake -DXBUFFER_FUZZ_INJECT_CRASH=ON): an input starting
-// with XBUFFER-INJECT crashes the harness.
-void inject_crash_drill([[maybe_unused]] const std::uint8_t* data, [[maybe_unused]] std::size_t size) {
-#ifdef XBUFFER_FUZZ_INJECT_CRASH
-    constexpr char marker[] = "XBUFFER-INJECT";
-    if (size >= sizeof(marker) - 1 && std::memcmp(data, marker, sizeof(marker) - 1) == 0) {
-        std::cerr << "XBUFFER_FUZZ_INJECT_CRASH: injected crash (drill input)\n";
-        std::abort();
-    }
-#endif
-}
-
 // Input reader: bytes past the end read as 0.
 struct In {
     const std::uint8_t* p;
@@ -188,7 +176,6 @@ void run_stream(World& w, In& in) {
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
-    inject_crash_drill(data, size);
     if (size < 2) return 0;
     In in{data, size};
     const std::uint8_t mode = in.u8() & 3;

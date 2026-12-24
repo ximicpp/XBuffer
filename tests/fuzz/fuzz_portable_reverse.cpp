@@ -11,10 +11,6 @@
 //   - when the conversion gives this host's order, the core's full check
 //     (XBuffer<T>::try_load) runs on the result, and an accepted image
 //     re-saves densely to the same bytes.
-//
-// Built as the fuzzer and, linked with replay_main.cpp, as
-// fuzz_portable_reverse_replay (any compiler; --write-seeds writes the seed
-// corpus: real images of each schema in both orders).
 #include "../../contrib/portable/xbuffer_portable.hpp"  // first: it includes the library
 
 #include <array>

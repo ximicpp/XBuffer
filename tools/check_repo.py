@@ -11,7 +11,7 @@ usage: check_repo.py      (the `meta` step of tools/local_validate.sh)
   builds see the same code.
 - The examples stay on the public interface: they never name XUntypedBuffer or
   XBufferCore and never call raw().
-- csharp/XBuffer/Native.cs names the version in XBUFFER_VERSION (CMake checks
+- csharp/XBuffer/Native.cs names the version in XBUFFER_VERSION (test_version checks
   xbuffer_version.hpp).
 - Every relative link of a Markdown file leads to a tracked file or directory.
 """

@@ -1,8 +1,5 @@
-# Linux s390x (IBM Z, 64-bit big-endian) cross build on Linux with the
-# distribution's GCC (g++-s390x-linux-gnu), static, CTest through
-# qemu-s390x. A big-endian host builds with XBUFFER_PORTABLE (contrib/portable/README.md),
-# which this file turns on: images stay in host order and contrib/portable converts
-# at the boundary. The field-list build only (XBUFFER_CXX_STANDARD=20 or 23).
+# Big-endian Linux (IBM Z, 64-bit) with the distribution's GCC (g++-s390x-linux-gnu), C++20 or C++23. The programs are
+# static, and CTest runs them through qemu-s390x. Messages are read and written through contrib/portable.
 #
 #   cmake -S . -B build/s390x -G Ninja -DXBUFFER_CXX_STANDARD=20 \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-s390x.cmake
@@ -16,8 +13,5 @@ if(XBUFFER_QEMU_S390X)
     set(CMAKE_CROSSCOMPILING_EMULATOR "${XBUFFER_QEMU_S390X}")
 endif()
 set(CMAKE_FIND_ROOT_PATH /usr/s390x-linux-gnu)
-set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
-set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
-set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
-set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
-set(XBUFFER_PORTABLE ON CACHE BOOL "Accept big-endian hosts (XBUFFER_PORTABLE=1, contrib/portable/README.md)")
+set(XBUFFER_PORTABLE ON CACHE BOOL "Accept a big-endian host (contrib/portable/README.md)")
+include("${CMAKE_CURRENT_LIST_DIR}/common.cmake")
