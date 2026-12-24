@@ -1386,7 +1386,3 @@ if(NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_CXX_FLAGS MATCHES "fsanitize" AND
         endif()
     endforeach()
 endif()
-
-# Test host builds (XBUFFER_TEST_HOST): every program above, the Apple configuration
-# checks included, also becomes a test host module.
-xbuffer_test_host_modules()

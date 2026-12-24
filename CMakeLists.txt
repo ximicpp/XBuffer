@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.13)
 # project(), so the check needs no compiler.
 foreach(xbuffer_setting STORAGE_ONLY BUILD_TESTS BUILD_TOOLS BUILD_EXAMPLES
         BUILD_GAMESERVER_DEMO INSTALL BUILD_FUZZERS FUZZ_INJECT_CRASH
-        STRESS_RELOCATE HARDENED CXX_STANDARD SCHEMA_BACKEND TEST_HOST PHONE_PROGRAMS
+        STRESS_RELOCATE HARDENED CXX_STANDARD SCHEMA_BACKEND
         ANDROID_QEMU IOS_SIM_DEVICE FUZZER_LINK_LIBS)
     if(DEFINED XOFFSET_${xbuffer_setting})
         message(FATAL_ERROR "XOFFSET_${xbuffer_setting} is the old name of XBUFFER_${xbuffer_setting}: "
@@ -100,11 +100,6 @@ if(MSVC)
 endif()
 include(cmake/XBufferBuildChecks.cmake)
 include(cmake/XBufferTestInventory.cmake)
-include(cmake/XBufferTestHost.cmake)
-if(XBUFFER_TEST_HOST)
-    # the hosted program libraries link the programs' static libraries (demo)
-    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-endif()
 find_package(Threads REQUIRED)
 
 add_library(xbuffer_storage INTERFACE)
@@ -206,9 +201,6 @@ if(XBUFFER_BUILD_TESTS)
     if(NOT XBUFFER_STORAGE_ONLY)
         add_subdirectory(csharp/tests)
     endif()
-endif()
-if((XBUFFER_TEST_HOST OR XBUFFER_PHONE_PROGRAMS) AND NOT XBUFFER_STORAGE_ONLY)
-    add_subdirectory(tools/test_host)
 endif()
 if(XBUFFER_INSTALL)
     include(cmake/XBufferInstall.cmake)

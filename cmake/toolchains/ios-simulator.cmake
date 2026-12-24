@@ -5,9 +5,7 @@
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/ios-simulator.cmake
 #
 # CTest runs each program with `xcrun simctl spawn`, on the simulator device named by
-# XBUFFER_IOS_SIM_DEVICE (a UDID, or "booted" for the one already booted). With
-# -DXBUFFER_TEST_HOST=ON it runs them the way a phone does instead: inside the test
-# host app (tools/test_host), through xo_host_run.py --backend sim.
+# XBUFFER_IOS_SIM_DEVICE (a UDID, or "booted" for the one already booted).
 # Below iOS 17, XBUFFER_USE_PMR automatically falls back to header-only XMemoryResource.
 set(CMAKE_SYSTEM_NAME iOS)
 set(CMAKE_OSX_SYSROOT iphonesimulator)
@@ -21,11 +19,6 @@ endif()
 # Plain executables, not app bundles, so simctl spawn can run them.
 set(CMAKE_MACOSX_BUNDLE OFF)
 set(XBUFFER_IOS_SIM_DEVICE booted CACHE STRING "Simulator device for CTest (UDID or booted)")
-list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES XBUFFER_IOS_SIM_DEVICE XBUFFER_TEST_HOST)
-if(XBUFFER_TEST_HOST)
-    find_program(XBUFFER_PYTHON3 python3 REQUIRED)
-    set(CMAKE_CROSSCOMPILING_EMULATOR "${XBUFFER_PYTHON3};${CMAKE_CURRENT_LIST_DIR}/../../tools/test_host/xo_host_run.py;--backend;sim;--device;${XBUFFER_IOS_SIM_DEVICE}")
-else()
-    find_program(XBUFFER_XCRUN xcrun REQUIRED)
-    set(CMAKE_CROSSCOMPILING_EMULATOR "${XBUFFER_XCRUN};simctl;spawn;${XBUFFER_IOS_SIM_DEVICE}")
-endif()
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES XBUFFER_IOS_SIM_DEVICE)
+find_program(XBUFFER_XCRUN xcrun REQUIRED)
+set(CMAKE_CROSSCOMPILING_EMULATOR "${XBUFFER_XCRUN};simctl;spawn;${XBUFFER_IOS_SIM_DEVICE}")
