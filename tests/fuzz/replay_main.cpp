@@ -1,8 +1,5 @@
-// Replays saved inputs through a libFuzzer harness without libFuzzer: linked
-// with fuzz_v2_wire.cpp or fuzz_wire_schemas.cpp, it builds with any compiler
-// that builds the library (fuzz_v2_wire_replay, fuzz_wire_schemas_replay). CTest
-// runs it over tests/fuzz/regressions/<target>/ in every CI job; the nightly
-// fuzz run uses it to replay the libFuzzer corpus on GCC 16.
+// Runs stored inputs through a fuzz harness without libFuzzer, with any compiler
+// (CMakeLists.txt here: fuzz_<target>_replay).
 //
 // usage: <target>_replay <file|dir>...   each file, and each regular file
 //                                        directly in a dir (sorted, dot files

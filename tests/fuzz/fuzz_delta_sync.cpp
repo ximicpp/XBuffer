@@ -615,7 +615,6 @@ void run(std::uint8_t mode, std::uint8_t seed, In& in) {
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
-    inject_crash_drill(data, size);
     if (size < 2) return 0;
     In in{data, size};
     const std::uint8_t sel = in.u8();

@@ -1,4 +1,12 @@
 // Unit 1: builds a buffer and saves it.
+#ifdef XBUFFER_TEST_OTHER_VERSION
+// As if built against another prerelease of the same version. Only for this test: a program cannot set the version.
+#  include "../../xbuffer_version.hpp"
+#  undef XBUFFER_DETAIL_VERSION_PRERELEASE_CODE
+#  define XBUFFER_DETAIL_VERSION_PRERELEASE_CODE 9000001
+#  undef XBUFFER_VERSION_STRING
+#  define XBUFFER_VERSION_STRING "0.0.0-other.version"
+#endif
 #include "shared.hpp"
 
 using namespace xbuffer;

@@ -17,9 +17,9 @@ This needs only a C++20 compiler ([docs/BUILD_AND_PLATFORMS.md](docs/BUILD_AND_P
 
 ## Tests
 
-- Register a test in the right list in `tests/CMakeLists.txt`. If it has no `try` or `catch` of its own, add it to
-  `NO_EXCEPTIONS_TESTS` too: it is then also built without exceptions.
-- A test has a `main()` that returns 0 or 1.
+- Every `tests/test_*.cpp` is a program whose `main()` returns 0 or 1. If it has no `try` or `catch` of its own, add its
+  name to the list "Without exceptions" in `tests/CMakeLists.txt`.
+- What must not compile is a case in `tests/refused/`, with its error in `tests/CMakeLists.txt`.
 - Changes to the wire format, the schema or receive code need tests with malformed input, and a fuzz run
   ([docs/RELEASING.md](docs/RELEASING.md) section 3.1).
 

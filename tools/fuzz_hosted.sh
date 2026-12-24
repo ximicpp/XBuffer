@@ -55,13 +55,9 @@ BUILD=${BUILD:-$ROOT/build/fuzz-hosted}
 ARTS=$OUT/artifacts WORK=$OUT/work SEEDS=$OUT/seeds
 rm -rf "$ARTS" "$WORK" "$SEEDS" "$OUT/merged" && mkdir -p "$ARTS" "$WORK" "$SEEDS" "$OUT/merged" || exit 2
 
-# The program that writes the target's seeds, and its arguments before the directory.
-case "$T" in
-  v2_wire) SEEDER=test_v2_fuzz SEED_ARGS=--write-corpus ;;
-  wire_schemas|schema_family|schema_handshake) SEEDER=fuzz_${T}_seeds SEED_ARGS='' ;;
-  delta_wire_path) SEEDER=fuzz_delta_sync_replay SEED_ARGS=--write-seeds ;;
-  *) SEEDER=fuzz_${T}_replay SEED_ARGS=--write-seeds ;;
-esac
+# The program that writes the target's seeds.
+SEEDER=fuzz_${T}_replay
+[ "$T" = delta_wire_path ] && SEEDER=fuzz_delta_sync_replay
 
 GENERATOR=()
 command -v ninja > /dev/null 2>&1 && GENERATOR=(-G Ninja)
@@ -79,8 +75,7 @@ SYMBOLIZER=$(command -v llvm-symbolizer-18 || command -v llvm-symbolizer || true
 SAN=halt_on_error=1${SYMBOLIZER:+:external_symbolizer_path=$SYMBOLIZER}
 export ASAN_OPTIONS=detect_leaks=1:$SAN UBSAN_OPTIONS=print_stacktrace=1:$SAN
 
-# shellcheck disable=SC2086
-"$BIN/$SEEDER" $SEED_ARGS "$SEEDS" > "$OUT/seeds.log" 2>&1 ||
+"$BIN/$SEEDER" --write-seeds "$SEEDS" > "$OUT/seeds.log" 2>&1 ||
   { echo "== $T: writing the seeds failed, see seeds.log"; tail -n 20 "$OUT/seeds.log"; exit 2; }
 INPUTS=("$CORPUS" "$SEEDS")
 [ -d "$ROOT/tests/fuzz/regressions/$T" ] && INPUTS+=("$ROOT/tests/fuzz/regressions/$T")

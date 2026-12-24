@@ -6,7 +6,6 @@
 | --- | --- |
 | Field-list build, C++20 or C++23 | GCC 13+, Clang 18+, Apple clang 21+, MSVC 19.44+, clang-cl, MinGW-w64 GCC or the Android NDK's Clang; CMake 3.20+; no dependencies |
 | Reflection build, C++26 | GCC 16+ or the P2996 Clang; CMake 3.30+ |
-| OS storage only, `XBuffer::storage` | The C++20 compilers above; CMake 3.13+ |
 | C# (experimental) | [CSHARP.md](CSHARP.md) |
 
 Hosts are little-endian, 64-bit or [32-bit](#32-bit-hosts), on Linux, Windows, macOS, iOS, Android, FreeBSD or
@@ -43,7 +42,6 @@ target_link_libraries(my_app PRIVATE XBuffer::xbuffer)
 ```
 
 A prerelease accepts only `find_package(XBuffer CONFIG REQUIRED)`; compare `XBuffer_VERSION` with `STREQUAL`.
-For the storage part alone, set `XBUFFER_STORAGE_ONLY=ON` and link `XBuffer::storage`.
 
 A C++26 build is the same with a compiler that has reflection: `-DCMAKE_CXX_COMPILER=/path/to/gcc16-or-p2996`.
 

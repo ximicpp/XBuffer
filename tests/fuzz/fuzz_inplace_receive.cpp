@@ -138,7 +138,6 @@ void check(const std::uint8_t* data, std::size_t size) {
     abandon(rx, in_place, wire, action);
     const auto a = receive<xo::XCheck::full>(rx, in_place, wire, wire.size() + extra);
     const auto b = rx.reload<xo::XCheck::full>(reloaded, wire);
-    outcome_add("P", bool(a), a ? std::string() : std::string(xo::to_string(a.error().code)));
     const bool too_large = wire.size() + extra > cap.value;
     if (!too_large) {
         if (bool(a) != bool(b)) fail("commit() and reload() disagree");
@@ -200,11 +199,8 @@ void write_seed(const std::string& path, std::uint8_t first, std::uint8_t second
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
-    inject_crash_drill(data, size);
     if (size < 2) return 0;
-    outcome_begin(data, size);
     check(data, size);
-    outcome_end();
     return 0;
 }
 

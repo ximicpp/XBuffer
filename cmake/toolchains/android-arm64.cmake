@@ -1,15 +1,13 @@
-# Android arm64-v8a with the NDK's Clang and libc++. NDK Clang has no P2996
-# reflection, so this target builds with XBUFFER_CXX_STANDARD=20 or 23.
+# Android arm64-v8a with the NDK's Clang and libc++, C++20 or C++23.
 #
 #   cmake -S . -B build/android -G Ninja -DXBUFFER_CXX_STANDARD=20 \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/android-arm64.cmake -DANDROID_NDK=<ndk>
 #
-# ANDROID_NDK (cache or environment, also ANDROID_NDK_ROOT / ANDROID_NDK_HOME) is the
-# NDK root. libc++ is linked statically into each program.
+# ANDROID_NDK (cache or environment, also ANDROID_NDK_ROOT and ANDROID_NDK_HOME) is the root of an NDK, r26 or newer.
+# libc++ is part of each program.
 #
-# XBUFFER_ANDROID_QEMU=ON links the programs fully static and runs CTest through
-# qemu-aarch64 user mode, so the suite runs on a Linux host without a device or an
-# emulator. Bionic's dynamic loader is then not exercised.
+# XBUFFER_ANDROID_QEMU=ON makes the programs static, and CTest runs them through qemu on a Linux host: no device and
+# no emulator, but Android's dynamic loader is not tested.
 if(NOT ANDROID_NDK)
     foreach(var ANDROID_NDK ANDROID_NDK_ROOT ANDROID_NDK_HOME)
         if(DEFINED ENV{${var}} AND NOT "$ENV{${var}}" STREQUAL "")
@@ -22,28 +20,32 @@ if(NOT ANDROID_NDK OR NOT EXISTS "${ANDROID_NDK}/build/cmake/android.toolchain.c
     message(FATAL_ERROR "Set ANDROID_NDK to the root of an Android NDK (r26 or newer)")
 endif()
 set(ANDROID_NDK "${ANDROID_NDK}" CACHE PATH "Android NDK root")
-set(ANDROID_ABI arm64-v8a)
+if(NOT ANDROID_ABI)   # android-armv7.cmake has set it
+    set(ANDROID_ABI arm64-v8a)
+endif()
 # API 28 (Android 9): the tests' failure-injection allocators call aligned_alloc.
 if(NOT ANDROID_PLATFORM)
     set(ANDROID_PLATFORM android-28)
 endif()
 set(ANDROID_STL c++_static)
-option(XBUFFER_ANDROID_QEMU "Run CTest through qemu-aarch64 user mode (static programs)" OFF)
-# try_compile() rereads this file in a fresh project.
+option(XBUFFER_ANDROID_QEMU "Static programs, which CTest runs through qemu" OFF)
+# try_compile() reads this file again in a new project.
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES ANDROID_NDK ANDROID_PLATFORM XBUFFER_ANDROID_QEMU)
 
 if(XBUFFER_ANDROID_QEMU)
     # Set before the NDK file: it creates this cache entry empty, then prepends its own flags.
     set(CMAKE_EXE_LINKER_FLAGS "-static" CACHE STRING "Flags used by the linker.")
-    # A static program cannot use the shared native library of the C# version.
-    set(XBUFFER_CORE_LIBRARY STATIC CACHE STRING "SHARED or STATIC")
+    set(XBUFFER_CORE_LIBRARY STATIC CACHE STRING "SHARED or STATIC")   # a static program loads no shared library
 endif()
 include("${ANDROID_NDK}/build/cmake/android.toolchain.cmake")
-# Programs (ninja, qemu) run on the host: without this, the Ninja generator
-# could miss a ninja outside the NDK's find root.
+# ninja and qemu are programs of the host, not of the NDK.
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 
 if(XBUFFER_ANDROID_QEMU)
-    find_program(XBUFFER_QEMU_AARCH64 NAMES qemu-aarch64-static qemu-aarch64 REQUIRED)
-    set(CMAKE_CROSSCOMPILING_EMULATOR "${XBUFFER_QEMU_AARCH64}")
+    if(ANDROID_ABI STREQUAL "armeabi-v7a")
+        find_program(XBUFFER_QEMU_PROGRAM NAMES qemu-arm-static qemu-arm REQUIRED)
+    else()
+        find_program(XBUFFER_QEMU_PROGRAM NAMES qemu-aarch64-static qemu-aarch64 REQUIRED)
+    endif()
+    set(CMAKE_CROSSCOMPILING_EMULATOR "${XBUFFER_QEMU_PROGRAM}")
 endif()

@@ -1,188 +1,102 @@
-cmake_minimum_required(VERSION 3.13)
-# Renamed to XBuffer in 2.0.0 (CHANGELOG "Renamed to XBuffer"): an option or cache setting
-# given under its old name XOFFSET_* would be ignored, so it stops the configure. Before
-# project(), so the check needs no compiler.
-foreach(xbuffer_setting STORAGE_ONLY BUILD_TESTS BUILD_TOOLS BUILD_EXAMPLES
-        BUILD_GAMESERVER_DEMO INSTALL BUILD_FUZZERS FUZZ_INJECT_CRASH
-        HARDENED CXX_STANDARD SCHEMA_BACKEND
-        ANDROID_QEMU IOS_SIM_DEVICE FUZZER_LINK_LIBS)
-    if(DEFINED XOFFSET_${xbuffer_setting})
-        message(FATAL_ERROR "XOFFSET_${xbuffer_setting} is the old name of XBUFFER_${xbuffer_setting}: "
-            "the library is XBuffer since 2.0.0; set XBUFFER_${xbuffer_setting} instead")
-    endif()
-endforeach()
-include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/XBufferVersion.cmake")
+cmake_minimum_required(VERSION 3.20)
+include(cmake/XBufferVersion.cmake)
 project(XBuffer VERSION ${XBUFFER_VERSION_NUMERIC} LANGUAGES CXX)
 
-# A dependency should contribute interface targets, not its developer programs.
+# In another project only the library itself, unless it asks for more.
 set(XBUFFER_TOP_LEVEL OFF)
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
     set(XBUFFER_TOP_LEVEL ON)
 endif()
-option(XBUFFER_STORAGE_ONLY "Configure only the independent OS layer" OFF)
-option(XBUFFER_BUILD_TESTS "Build and register XBuffer tests" ${XBUFFER_TOP_LEVEL})
-option(XBUFFER_BUILD_TOOLS "Build XBuffer signature and benchmark tools" ${XBUFFER_TOP_LEVEL})
-option(XBUFFER_BUILD_EXAMPLES "Build XBuffer examples" ${XBUFFER_TOP_LEVEL})
-option(XBUFFER_BUILD_GAMESERVER_DEMO "Build the multi-process game server demo (demo/gameserver: servers on Linux and macOS, the client also on Windows)" OFF)
-option(XBUFFER_INSTALL "Generate XBuffer install/export rules" ${XBUFFER_TOP_LEVEL})
-option(XBUFFER_BUILD_FUZZERS "Build libFuzzer targets (needs clang -fsanitize=fuzzer)" OFF)
-option(XBUFFER_FUZZ_INJECT_CRASH "Fuzz drill builds only: inputs starting with XBUFFER-INJECT crash the fuzz harnesses" OFF)
-# Layout stress mode (test builds only): every write that needs longer storage
-# lays the content out first when there is any free block, not only when they
-# are half of the used bytes (XBufferCore::layout_pays).
-option(XBUFFER_STRESS_LAYOUT "Test builds only: lay the content out at every growth that finds a free block" OFF)
-# Hardening (docs/V2_THREAT_MODEL.md section 4): zero vacated, freed and padding
-# bytes, keep blocks retired inside edit()/read() unused until the scope ends,
-# re-check the sender's own state per save. Off by default (speed first); ON
-# defines XBUFFER_HARDENED=1 for every target that links XBuffer::xbuffer.
-option(XBUFFER_HARDENED "Turn on every hardening switch (XBUFFER_HARDENED=1)" OFF)
-# Only the zeroing part of it, for a program that sends to clients
-# (docs/DEPLOYMENT.md section 4.1): types marked XBUFFER_CLIENT_VISIBLE ask for it.
-option(XBUFFER_SCRUB "Zero removed content, earlier content and padding (XBUFFER_SCRUB=1)" OFF)
-# Big-endian hosts (contrib/portable/README.md): ON defines
-# XBUFFER_PORTABLE=1 for every target that links XBuffer::xbuffer (and the
-# configure probes). Changes nothing on a little-endian host; 32-bit
-# little-endian hosts build without it.
-option(XBUFFER_PORTABLE "Accept big-endian hosts (XBUFFER_PORTABLE=1, contrib/portable/README.md)" OFF)
-# 26: P2996 reflection describes every record (no boilerplate). 20 and 23: one
-# XBUFFER_RECORD line per record; no <meta>, no -freflection, no TypeLayout.
-# Not given on the first configure: 26 when the toolchain has C++26 reflection,
-# else 20 with a note (cmake/XBufferDefaultStandard.cmake), so a plain
-# `cmake -S . -B build` works with any supported compiler.
-set(xbuffer_default_cxx_standard 26)
-if(NOT DEFINED XBUFFER_CXX_STANDARD AND NOT XBUFFER_STORAGE_ONLY)
-    include(cmake/XBufferDefaultStandard.cmake)
-    xbuffer_default_cxx_standard(xbuffer_default_cxx_standard)
-endif()
-set(XBUFFER_CXX_STANDARD ${xbuffer_default_cxx_standard} CACHE STRING "C++ standard of the full library targets: 20, 23 or 26")
-set_property(CACHE XBUFFER_CXX_STANDARD PROPERTY STRINGS 20 23 26)
-# describe: XBUFFER_RECORD field lists under every standard, also C++26 (the
-# same-compiler control M26D); auto: reflection whenever the compiler has it.
-set(XBUFFER_SCHEMA_BACKEND auto CACHE STRING "Schema backend of the full library: auto or describe")
-set_property(CACHE XBUFFER_SCHEMA_BACKEND PROPERTY STRINGS auto describe)
+option(XBUFFER_BUILD_TESTS "Build the tests" ${XBUFFER_TOP_LEVEL})
+option(XBUFFER_BUILD_TOOLS "Build the programs of tools/ and bench/" ${XBUFFER_TOP_LEVEL})
+option(XBUFFER_BUILD_EXAMPLES "Build the examples" ${XBUFFER_TOP_LEVEL})
+option(XBUFFER_BUILD_GAMESERVER_DEMO "Build demo/gameserver: the servers on Linux and macOS, the client also on Windows" OFF)
+option(XBUFFER_BUILD_FUZZERS "Build the libFuzzer programs of tests/fuzz (needs a Clang with -fsanitize=fuzzer)" OFF)
+option(XBUFFER_INSTALL "Generate the install rules" ${XBUFFER_TOP_LEVEL})
 
-if(XBUFFER_BUILD_TESTS)
-    enable_testing()
+# Settings of the library (xbuffer_config.hpp), for every target that links XBuffer::xbuffer.
+option(XBUFFER_HARDENED "Every hardening switch (docs/V2_THREAT_MODEL.md section 4)" OFF)
+option(XBUFFER_SCRUB "Zero removed content, earlier content and padding (docs/DEPLOYMENT.md section 4.1)" OFF)
+option(XBUFFER_PORTABLE "Accept a big-endian host (contrib/portable/README.md)" OFF)
+# For tests of the library.
+option(XBUFFER_STRESS_LAYOUT "Lay the content out at every growth that finds a free block" OFF)
+
+include(cmake/XBufferToolchain.cmake)
+if(NOT DEFINED XBUFFER_CXX_STANDARD)
+    xbuffer_why_no_reflection(reason)
+    if(reason)
+        message(STATUS "${reason}")
+        set(XBUFFER_CXX_STANDARD 20)
+    else()
+        set(XBUFFER_CXX_STANDARD 26)
+    endif()
 endif()
-# MinGW: libstdc++ as a DLL keeps its own operator new, so its internal
-# allocations bypass a test's replacement operator new. Link
-# the runtime statically so replacements see every allocation (project-local;
-# not part of the exported interface).
-if(MINGW AND XBUFFER_TOP_LEVEL)
-    add_link_options(-static)
+set(XBUFFER_CXX_STANDARD ${XBUFFER_CXX_STANDARD} CACHE STRING
+    "20 or 23: one XBUFFER_RECORD line for each record; 26: reflection. The same bytes")
+set_property(CACHE XBUFFER_CXX_STANDARD PROPERTY STRINGS 20 23 26)
+set(XBUFFER_SCHEMA_BACKEND auto CACHE STRING "auto, or describe: the XBUFFER_RECORD lines in a C++26 build too")
+set_property(CACHE XBUFFER_SCHEMA_BACKEND PROPERTY STRINGS auto describe)
+xbuffer_check_toolchain()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET AND NOT XBUFFER_CXX_STANDARD STREQUAL "26"
+   AND XBUFFER_TOP_LEVEL)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Oldest macOS" FORCE)
 endif()
-# MSVC and clang-cl: exception handling (/EHsc) and the release configurations'
-# NDEBUG per target instead of in CMAKE_CXX_FLAGS[_<CONFIG>], so
-# xbuffer_disable_exceptions() (/EHs-c-) and xbuffer_enable_test_assertions()
-# (/UNDEBUG) do not draw cl's D9025 "overriding '/EHsc' with '/EHs-c-'".
+
+find_package(Threads REQUIRED)
+add_library(xbuffer_common INTERFACE)
+add_library(XBuffer::xbuffer ALIAS xbuffer_common)
+set_target_properties(xbuffer_common PROPERTIES EXPORT_NAME xbuffer)
+xbuffer_configure_interface(xbuffer_common)
+
+# ---------------------------------------------------------------- the project's own programs
+
+function(configure_xbuffer_target target)
+    target_link_libraries(${target} PRIVATE xbuffer_common)
+    set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin/$<CONFIG>)
+endfunction()
+
 if(MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
+    # /EHsc and NDEBUG by target, not in CMAKE_CXX_FLAGS: cl warns when /EHs-c- or /UNDEBUG overrides them.
     string(REGEX REPLACE "(^| )/EHsc( |$)" " " CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
     add_compile_options("$<$<NOT:$<BOOL:$<TARGET_PROPERTY:XBUFFER_NO_EXCEPTIONS>>>:/EHsc>")
     foreach(config RELEASE RELWITHDEBINFO MINSIZEREL)
         string(REGEX REPLACE "(^| )[/-]DNDEBUG( |$)" " " CMAKE_CXX_FLAGS_${config} "${CMAKE_CXX_FLAGS_${config}}")
     endforeach()
-    add_compile_definitions("$<$<AND:$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>,$<NOT:$<BOOL:$<TARGET_PROPERTY:XBUFFER_TEST_ASSERTIONS>>>>:NDEBUG>")
+    add_compile_definitions(
+        "$<$<AND:$<NOT:$<CONFIG:Debug>>,$<NOT:$<BOOL:$<TARGET_PROPERTY:XBUFFER_TEST_ASSERTIONS>>>>:NDEBUG>")
 endif()
-# MSVC reads sources in the system code page unless told otherwise; the tests
-# and tools are UTF-8 (a non-ASCII literal broke the build on code page 936,
-# 3.2.0-rc.1 on Windows). Project-local: the public headers are ASCII and the
-# exported interface does not impose a source charset on consumers.
 if(MSVC)
     add_compile_options(/utf-8)
 endif()
-include(cmake/XBufferBuildChecks.cmake)
-include(cmake/XBufferTestInventory.cmake)
-find_package(Threads REQUIRED)
-
-add_library(xbuffer_storage INTERFACE)
-add_library(XBuffer::storage ALIAS xbuffer_storage)
-set_target_properties(xbuffer_storage PROPERTIES EXPORT_NAME storage)
-target_compile_features(xbuffer_storage INTERFACE cxx_std_20)
-target_link_libraries(xbuffer_storage INTERFACE Threads::Threads)
-target_include_directories(xbuffer_storage INTERFACE
-    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>)
-
-# This branch precedes compiler-family checks, reflection flags and dependencies.
-if(NOT XBUFFER_STORAGE_ONLY)
-    xbuffer_check_full_toolchain()
-    get_filename_component(CLANG_BIN_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
-    get_filename_component(CLANG_INSTALL_DIR "${CLANG_BIN_DIR}" DIRECTORY)
-
-    # Build-tree convenience only. Installed consumers locate their toolchain
-    # explicitly; these directories are never exported.
-    # Default to macOS 12.0 if unset so projects can target older macOS releases.
-    # The C++26 build keeps the compiler's default (P2996 Clang ships its own libc++).
-    # Top level only: an embedding project (FetchContent, add_subdirectory) keeps its
-    # own deployment target.
-    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET
-       AND NOT XBUFFER_CXX_STANDARD STREQUAL "26" AND XBUFFER_TOP_LEVEL)
-        set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS deployment version" FORCE)
-    endif()
-    add_library(xbuffer_common INTERFACE)
-    add_library(XBuffer::xbuffer ALIAS xbuffer_common)
-    set_target_properties(xbuffer_common PROPERTIES EXPORT_NAME xbuffer)
-    xbuffer_configure_full_interface(xbuffer_common)
-    if(XBUFFER_STRESS_LAYOUT)
-        target_compile_definitions(xbuffer_common INTERFACE XBUFFER_STRESS_LAYOUT=1)
-    endif()
-    if(XBUFFER_HARDENED)
-        target_compile_definitions(xbuffer_common INTERFACE XBUFFER_HARDENED=1)
-    endif()
-    if(XBUFFER_SCRUB)
-        target_compile_definitions(xbuffer_common INTERFACE XBUFFER_SCRUB=1)
-    endif()
-
-    # An imported interface transfers the real settings to try_compile().
-    add_library(xbuffer_probe_settings INTERFACE IMPORTED)
-    xbuffer_configure_full_interface(xbuffer_probe_settings)
-    if(MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
-        # try_compile() projects do not get this directory's /EHsc (see above).
-        set_property(TARGET xbuffer_probe_settings APPEND PROPERTY INTERFACE_COMPILE_OPTIONS /EHsc)
-    endif()
-    if(XBUFFER_CXX_STANDARD STREQUAL "26")
-        xbuffer_require_reflection()
-    else()
-        xbuffer_require_field_lists()
-    endif()
-
-    # TypeLayout generates the type signatures of tools/sigs and checks the
-    # admission rules (test_admission_typelayout). Nothing else needs it.
-    if(XBUFFER_CXX_STANDARD STREQUAL "26" AND NOT XBUFFER_SCHEMA_BACKEND STREQUAL "describe")
-        if(EXISTS "${PROJECT_SOURCE_DIR}/external/typelayout/include")
-            add_library(typelayout INTERFACE)
-            target_include_directories(typelayout SYSTEM INTERFACE "${PROJECT_SOURCE_DIR}/external/typelayout/include")
-        else()
-            message(STATUS "No signature tools and no test_admission_typelayout: they need "
-                "git submodule update --init external/typelayout")
-        endif()
-    endif()
-
-    function(configure_xbuffer_target target_name)
-        target_link_libraries(${target_name} PRIVATE xbuffer_common)
-        set_target_properties(${target_name} PROPERTIES
-            RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin/$<CONFIG>)
-    endfunction()
-
-    if(XBUFFER_BUILD_EXAMPLES)
-        add_subdirectory(examples)
-    endif()
-    if(XBUFFER_BUILD_TOOLS)
-        add_subdirectory(tools)
-    endif()
-    if(XBUFFER_BUILD_GAMESERVER_DEMO)
-        add_subdirectory(demo/gameserver)
-    endif()
-else()
-    message(STATUS "Configuring standalone OS storage layer")
+if(MINGW AND XBUFFER_TOP_LEVEL)
+    # The operator new of a program does not replace that of the libstdc++ DLL: tests count allocations.
+    add_link_options(-static)
 endif()
 
-include(cmake/XBufferFourPathHeaders.cmake)
-
-if(XBUFFER_BUILD_TESTS)
-    add_subdirectory(tests)
-    if(NOT XBUFFER_STORAGE_ONLY)
-        add_subdirectory(csharp/tests)
+# TypeLayout writes the type signatures of tools/sigs and checks the admission rules (test_admission_typelayout).
+if(XBUFFER_CXX_STANDARD STREQUAL "26" AND NOT XBUFFER_SCHEMA_BACKEND STREQUAL "describe")
+    if(EXISTS "${PROJECT_SOURCE_DIR}/external/typelayout/include")
+        add_library(typelayout INTERFACE)
+        target_include_directories(typelayout SYSTEM INTERFACE "${PROJECT_SOURCE_DIR}/external/typelayout/include")
+    else()
+        message(STATUS "No signature tools and no test_admission_typelayout: they need "
+            "git submodule update --init external/typelayout")
     endif()
+endif()
+if(XBUFFER_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+    add_subdirectory(csharp/tests)
+endif()
+if(XBUFFER_BUILD_EXAMPLES)
+    add_subdirectory(examples)
+endif()
+if(XBUFFER_BUILD_TOOLS)
+    add_subdirectory(tools)
+endif()
+if(XBUFFER_BUILD_GAMESERVER_DEMO)
+    add_subdirectory(demo/gameserver)
 endif()
 if(XBUFFER_INSTALL)
     include(cmake/XBufferInstall.cmake)

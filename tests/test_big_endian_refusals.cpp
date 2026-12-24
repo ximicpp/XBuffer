@@ -1,7 +1,7 @@
 // The entries of delta sync and the publisher that are not templates behave
 // the same on every host (a big-endian one included, XBUFFER_PORTABLE=1):
 // they never depend on whether contrib/portable is included (the template
-// entries refuse without it there: tests/big_endian/refusal_fail.cpp).
+// entries refuse without it there: tests/refused/big_endian.cpp).
 // key_delta_into and try_key_delta_into of an empty baseline report
 // invalid_state, touch(p, bytes) changes no byte, and
 // XSyncPublisher::begin_tick starts a tick.

@@ -5,7 +5,6 @@
 //
 // usage: test_v2_fuzz [cases] [seed]
 //        test_v2_fuzz --replay <seed> <case>   (rerun one case of a run alone)
-//        test_v2_fuzz --write-corpus <dir>     (seed corpus for fuzz_v2_wire)
 //
 // The golden pool and the page boundary wires depend on the seed only. Each
 // case draws from its own stream case_rng(seed, case), so a failing case
@@ -164,10 +163,6 @@ void count(Counts& c, Outcome o) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 3 && std::string_view(argv[1]) == "--write-corpus") {
-        std::cout << "test_v2_fuzz: wrote " << write_v2_seed_corpus(argv[2]) << " seed wires to " << argv[2] << "\n";
-        return 0;
-    }
     if (argc == 4 && std::string_view(argv[1]) == "--replay") {
         const std::uint64_t seed = std::stoull(argv[2]);
         const auto in = make_inputs(seed);
