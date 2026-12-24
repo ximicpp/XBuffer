@@ -81,7 +81,6 @@ its caller. The mark explains a result and exempts nothing.
 It needs GCC 16 or the P2996 Clang, valgrind and Python 3:
 
 ```sh
-git submodule update --init external/typelayout
 git clone https://github.com/USCiLab/cereal.git /tmp/cereal && git -C /tmp/cereal checkout ebef1e92
 W=build/perf-gate
 python3 tools/perf_gate/perf_gate.py prepare --work $W --base origin/main --head HEAD

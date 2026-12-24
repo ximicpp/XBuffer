@@ -17,50 +17,33 @@
 // must write the same bytes as the writer would.
 //
 // usage:
-//   test_cross_compiler_wire                  write and read in memory, also
-//                                             through contrib/portable (the
-//                                             wire in little-endian and back)
-//   test_cross_compiler_wire --write <dir>    write <dir>/<case>.xwire and the
-//                                             two edited wires of each case
-//   test_cross_compiler_wire --read <dir>     load each case from <dir>, then
-//                                             require it to equal this build's
-//                                             wire byte for byte; edit the
-//                                             loaded wire and require both
-//                                             results to equal <dir>'s
-//   test_cross_compiler_wire --mutate-ref <ref> <out>
-//                                             load each case from <ref>, edit
-//                                             it and write the two edited
-//                                             wires to <out> (diff with <ref>)
-//   test_cross_compiler_wire --write-portable <dir>
-//                                             --write, plus each case's dense
-//                                             image in both byte orders
-//                                             (<case>.image-le, .image-be: the
-//                                             wire reversed by
-//                                             contrib/portable) and a schema
-//                                             hello and this build's ack to it
-//   test_cross_compiler_wire --portable <dir>
-//                                             through contrib/portable (any
-//                                             host, the point being a
-//                                             big-endian one): load each case
-//                                             of <dir>, require the image in
-//                                             memory to equal <dir>'s image in
-//                                             this host's order, the re-save to
-//                                             equal the wire and the edits to
-//                                             equal <dir>'s (a sparse wire as
-//                                             its dense image: a big-endian
-//                                             host sends dense); the hello and
-//                                             ack must be byte-identical
+//   test_cross_compiler_wire                write and read in memory, also
+//                                           through contrib/portable (the wire
+//                                           in little-endian and back)
+//   test_cross_compiler_wire --write <dir>  the reference, on a little-endian
+//                                           host: each case's wire, its two
+//                                           edited wires, its dense image in
+//                                           both byte orders (.image-le, -be),
+//                                           its delta streams, a schema hello
+//                                           and this build's ack to it
+//   test_cross_compiler_wire --read <dir>   load each case of the reference,
+//                                           directly (little-endian hosts) and
+//                                           through contrib/portable, and
+//                                           require the image in memory, the
+//                                           re-save, the edits, the deltas and
+//                                           the handshake to equal it byte for
+//                                           byte. A big-endian host sends
+//                                           dense, so there a sparse wire is
+//                                           compared as its dense image.
 //
 // Each case also has two delta streams from its wire, loaded through
 // contrib/portable: "cmp", deltas found by comparing (block frames), and
 // "touch", a touched_only baseline (run frames, the root touched whole after
 // each edit). Each is a key delta, then the fixed edits twice (the second
-// grows, moves and frees blocks), every delta with the digest.
-// --write-portable also writes each delta (<case>.delta-<stream>-<k>) and
-// the sender's dense image after it, little-endian (.image); --portable
-// applies the writer's deltas in order to an empty replica, whose image must
-// then equal the writer's, little-endian, byte for byte, and makes the same
-// deltas itself, which must equal the writer's byte for byte.
+// grows, moves and frees blocks), every delta with the digest. The reader
+// applies the writer's deltas (<case>.delta-<stream>-<k>) in order to an empty
+// replica, whose image must equal the writer's after that delta (.image), and
+// makes the same deltas itself.
 //
 // A second root holds optional values (XOptional of scalars, a string, a
 // record and a vector, and vectors of records and of optionals), present and
@@ -798,33 +781,8 @@ std::string ack_to(const std::string& hello) {
 int main(int argc, char** argv) {
     const auto all = cases();
     if (argc == 3 && std::string_view(argv[1]) == "--write") {
-        const std::filesystem::path dir = argv[2];
-        std::filesystem::create_directories(dir);
-        for (const auto& c : all) {
-            const auto wire = c.make();
-            const auto e = edited(c, wire);
-            write_file(dir / (std::string(c.name) + ".xwire"), wire);
-            write_file(edit_path(dir, c, false), e.verified);
-            write_file(edit_path(dir, c, true), e.compact);
-            std::cout << c.name << " " << wire.size() << " bytes, edited " << e.verified.size()
-                      << " / compact " << e.compact.size() << " bytes\n";
-        }
-        return 0;
-    }
-    if (argc == 3 && std::string_view(argv[1]) == "--read") {
-        const std::filesystem::path dir = argv[2];
-        for (const auto& c : all) {
-            const auto wire = read_file(dir / (std::string(c.name) + ".xwire"));
-            check_wire(c, wire, c.make());
-            check_edited(c, edited(c, wire),
-                         {read_file(edit_path(dir, c, false)), read_file(edit_path(dir, c, true))});
-            std::cout << c.name << " accepted and byte-identical, edits byte-identical\n";
-        }
-        return 0;
-    }
-    if (argc == 3 && std::string_view(argv[1]) == "--write-portable") {
         if constexpr (std::endian::native != std::endian::little)
-            fail("--write-portable writes the little-endian reference: run it on a little-endian host");
+            fail("--write writes the little-endian reference: run it on a little-endian host");
         const std::filesystem::path dir = argv[2];
         std::filesystem::create_directories(dir);
         for (const auto& c : all) {
@@ -848,22 +806,25 @@ int main(int argc, char** argv) {
                   << "\n";
         return 0;
     }
-    if (argc == 3 && std::string_view(argv[1]) == "--portable") {
+    if (argc == 3 && std::string_view(argv[1]) == "--read") {
         const std::filesystem::path dir = argv[2];
         const char* order = std::endian::native == std::endian::big ? "big" : "little";
         for (const auto& c : all) {
             const std::string name = c.name;
             const auto wire = read_file(dir / (name + ".xwire"));
-            check_portable(c, wire, read_file(image_path(dir, c, std::endian::native)),
-                           {read_file(edit_path(dir, c, false)), read_file(edit_path(dir, c, true))});
+            const Edited edits{read_file(edit_path(dir, c, false)), read_file(edit_path(dir, c, true))};
+            if constexpr (std::endian::native == std::endian::little) {
+                check_wire(c, wire, c.make());
+                check_edited(c, edited(c, wire), edits);
+            }
+            check_portable(c, wire, read_file(image_path(dir, c, std::endian::native)), edits);
             DeltaRun run;
             for (std::size_t i = 0; i < std::size(kDeltaStreams) * kDeltaSteps; ++i) {
                 run.deltas.push_back(read_file(delta_path(dir, c, i, false)));
                 run.images.push_back(read_file(delta_path(dir, c, i, true)));
             }
             check_delta_run(c, wire, run);
-            std::cout << c.name << " loaded through contrib/portable on a " << order
-                      << "-endian host: image, re-save, edits, deltas applied and made byte-identical\n";
+            std::cout << c.name << ": image, re-save, edits and deltas byte-identical on a " << order << "-endian host\n";
         }
         const auto hello = read_file(dir / "hello.xwire");
         require_same("hello", hello_of_corpus(), hello);
@@ -874,21 +835,7 @@ int main(int argc, char** argv) {
         std::cout << "handshake: hello and ack byte-identical, the writer's ack accepted\n";
         return 0;
     }
-    if (argc == 4 && std::string_view(argv[1]) == "--mutate-ref") {
-        const std::filesystem::path ref = argv[2], out = argv[3];
-        std::filesystem::create_directories(out);
-        for (const auto& c : all) {
-            const auto e = edited(c, read_file(ref / (std::string(c.name) + ".xwire")));
-            write_file(edit_path(out, c, false), e.verified);
-            write_file(edit_path(out, c, true), e.compact);
-            std::cout << c.name << " edited " << e.verified.size() << " / compact " << e.compact.size()
-                      << " bytes\n";
-        }
-        return 0;
-    }
-    if (argc != 1)
-        fail("usage: test_cross_compiler_wire [--write <dir> | --read <dir> | --mutate-ref <ref> <out> |"
-             " --write-portable <dir> | --portable <dir>]");
+    if (argc != 1) fail("usage: test_cross_compiler_wire [--write <dir> | --read <dir>]");
     int sparse_seen = 0;
     for (const auto& c : all) {
         const auto wire = c.make();

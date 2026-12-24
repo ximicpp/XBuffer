@@ -1,9 +1,9 @@
 // Configure-time probe of the C++20/C++23 builds: the full library compiles and
-// links with records described by XBUFFER_RECORD, without reflection or TypeLayout.
+// links with records described by XBUFFER_RECORD, without reflection.
 #include "xbuffer.hpp"
 
-#if defined(__cpp_impl_reflection) || defined(BOOST_TYPELAYOUT_HPP_INCLUDED)
-#error "the C++20/C++23 build must not use P2996 reflection or TypeLayout"
+#ifdef __cpp_impl_reflection
+#error "the C++20/C++23 build must not use P2996 reflection"
 #endif
 
 struct FieldListProbe {

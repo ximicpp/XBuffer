@@ -2,10 +2,7 @@
 # One libFuzzer target with a stock Clang that carries the libFuzzer runtime
 # (Ubuntu: clang-18 and libclang-rt-18-dev): the C++20 field-list build with
 # ASan+UBSan. This is what .github/workflows/nightly-fuzz.yml runs for each
-# target on GitHub's hosted runners; it needs no submodule, no Docker image
-# and no P2996 toolchain. tools/fuzz_libfuzzer.sh is the long form (P2996
-# Clang, both backends, findings reports) and tools/fuzz_prerelease.sh the
-# release round.
+# target on GitHub's hosted runners.
 #
 #   tools/fuzz_hosted.sh TARGET --seconds N --corpus DIR --out DIR
 #                        [--cxx clang++-18] [--build DIR] [-j N]
@@ -24,7 +21,6 @@
 set -uo pipefail
 
 KNOWN='v2_wire wire_schemas delta_sync shared_delta schema_family schema_handshake id_index portable_reverse inplace_receive delta_wire_path'
-# The limits of tools/fuzz_libfuzzer.sh: fuzzing, merging and replay.
 FUZZ_FLAGS='-max_len=262144 -rss_limit_mb=2048 -timeout=30'
 
 usage() {

@@ -472,7 +472,7 @@ void empty_vacated_slot(T* slot) noexcept {
 // before its lifetime ends, so the optimizer may drop those stores (GCC's
 // lifetime DSE does, depending on inlining) and saved spare bytes would
 // differ between builds (test_cross_compiler_wire,
-// tools/no_exceptions_differential.sh). XVectorCore empties them again with
+// tools/validation_differential.sh). XVectorCore empties them again with
 // empty_vacated_slot after the lifetime ended (pop_back, scrub). Decided
 // without inplace_lifetime_supported, whose answer for a record holding a
 // vector of itself is still open when that vector is instantiated.

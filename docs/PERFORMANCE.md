@@ -80,7 +80,7 @@ check of 2.1.0 gave 18 wins and 1 tie):
 | Client receives | The same: 0.369, 0.782, 0.658, 0.913 and 0.715, 0.744 and 0.596 |
 | Server receives orders, bounds check | 0.842 |
 
-`tools/perf_gate/repro_scorecard.sh` repeats it ([RELEASING.md](RELEASING.md) section 2b).
+`tools/perf_gate/repro_scorecard.sh` repeats it ([RELEASING.md](RELEASING.md) section 2a).
 
 **Memory**: the whole run as one process takes 538 MiB, 0.92 times the most frugal rival (Protocol Buffers), with page
 tables at 0.42% of that.

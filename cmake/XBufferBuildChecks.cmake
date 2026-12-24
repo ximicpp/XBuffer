@@ -87,8 +87,7 @@ function(xbuffer_configure_full_interface target_name)
         target_compile_definitions(${target_name} INTERFACE XBUFFER_PORTABLE=1)
     endif()
     if(NOT XBUFFER_CXX_STANDARD STREQUAL "26")
-        # No reflection flags, no <meta> and no TypeLayout include path: a
-        # header that still reaches for either fails to compile here.
+        # No reflection flags: a header that reaches for <meta> fails to compile here.
         target_compile_features(${target_name} INTERFACE cxx_std_${XBUFFER_CXX_STANDARD})
         if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
             # __VA_OPT__ in XBUFFER_RECORD needs the conforming preprocessor.
@@ -104,10 +103,6 @@ function(xbuffer_configure_full_interface target_name)
             target_compile_options(${target_name} INTERFACE
                 "$<BUILD_INTERFACE:-std=c++${XBUFFER_CXX_STANDARD}>")
         endif()
-        foreach(include_dir IN LISTS BOOST_INCLUDE_DIRS)
-            target_include_directories(${target_name} SYSTEM INTERFACE
-                "$<BUILD_INTERFACE:${include_dir}>")
-        endforeach()
         target_include_directories(${target_name} INTERFACE "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>")
         return()
     endif()
@@ -120,10 +115,6 @@ function(xbuffer_configure_full_interface target_name)
             -std=c++26 -freflection -fexpansion-statements -stdlib=libc++)
         target_link_options(${target_name} INTERFACE -stdlib=libc++)
     endif()
-    foreach(include_dir IN LISTS BOOST_INCLUDE_DIRS TYPELAYOUT_INCLUDE_DIRS)
-        target_include_directories(${target_name} SYSTEM INTERFACE
-            "$<BUILD_INTERFACE:${include_dir}>")
-    endforeach()
     # SDK-based Clang installations do not necessarily keep libc++ here.
     # Let the actual compile/link probe report unsupported reflection flags.
     if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND IS_DIRECTORY "${CLANG_INSTALL_DIR}/include/c++/v1")
@@ -172,7 +163,7 @@ function(xbuffer_require_reflection)
     if(NOT compiles)
         message(FATAL_ERROR
             "Full-library reflection compile/link probe failed. Use a P2996 Clang "
-            "toolchain with matching libc++, Boost and TypeLayout, configure the C++20 "
+            "toolchain with matching libc++, configure the C++20 "
             "build (-DXBUFFER_CXX_STANDARD=20), or configure -DXBUFFER_STORAGE_ONLY=ON "
             "for the independent C++17 OS layer.\n"
             "See ${PROJECT_BINARY_DIR}/compile-checks/reflection.log\n${output}")
@@ -187,7 +178,7 @@ function(xbuffer_require_field_lists)
     if(NOT compiles)
         message(FATAL_ERROR
             "Full-library C++${XBUFFER_CXX_STANDARD} compile/link probe failed: the headers "
-            "must build without reflection, <meta> or TypeLayout, with records described "
+            "must build without reflection or <meta>, with records described "
             "by XBUFFER_RECORD.\n"
             "See ${PROJECT_BINARY_DIR}/compile-checks/field_lists.log\n${output}")
     endif()

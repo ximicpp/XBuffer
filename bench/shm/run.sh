@@ -36,7 +36,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 mkdir -p "$OUT"
-BOOST=$(grep -o 'external/boost/libs/[^|]*' cmake/XBufferDependencyLock.cmake | sort -u | sed 's/^/-isystem /')
 SYSROOT="" RT="-lrt -lpthread"
 if [ "$(uname)" = Darwin ]; then SYSROOT="-isysroot $(xcrun --show-sdk-path)"; RT=""; fi
 TRIPLE_RPATH=""
@@ -46,7 +45,7 @@ done
 build() {
   local src=$1; shift
   "$P2996_ROOT/bin/clang++" -O2 -DNDEBUG "$@" -std=c++26 -freflection -fexpansion-statements -stdlib=libc++ $SYSROOT \
-    -I. -Itests/support $BOOST "$src" -L"$P2996_ROOT/lib" -Wl,-rpath,"$P2996_ROOT/lib" $TRIPLE_RPATH $RT
+    -I. -Itests/support "$src" -L"$P2996_ROOT/lib" -Wl,-rpath,"$P2996_ROOT/lib" $TRIPLE_RPATH $RT
 }
 build bench/shm/shm_stress.cpp -o "$OUT/shm_stress"
 

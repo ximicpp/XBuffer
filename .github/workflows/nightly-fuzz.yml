@@ -8,10 +8,6 @@ name: Fuzz on hosted runners
 # until GitHub evicts it; a run without one starts from the seeds. A job fails
 # when it has a finding; the inputs are in its `fuzz-<target>` artifact.
 #
-# The release round is tools/fuzz_prerelease.sh (docs/RELEASING.md): it also
-# fuzzes the C++26 reflection build and runs the GCC 16 differential, which
-# these runners cannot.
-#
 #   manual        workflow_dispatch with `seconds` (default 600 per target)
 #   pull request  120 s per target, only when a pull request changes this
 #                 file, tools/fuzz_hosted.sh or tests/fuzz; reads the cached

@@ -156,38 +156,10 @@ def sha256_file(p):
 # ---------------------------------------------------------------- prepare
 
 def export_tree(repo: Path, sha: str, dest: Path):
-    """Library tree of `sha` (git archive) plus its pinned TypeLayout headers."""
     dest.mkdir(parents=True)
     archive = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", sha],
                              check=True, capture_output=True).stdout
     subprocess.run(["tar", "-x", "-C", str(dest)], input=archive, check=True)
-    tl = sh(["git", "-C", str(repo), "ls-tree", sha, "external/typelayout"]).split()
-    if len(tl) < 3 or tl[1] != "commit":
-        raise SystemExit(f"{sha}: external/typelayout is not a submodule")
-    tl_sha = tl[2]
-    sub = repo / "external/typelayout"
-    if not (sub / ".git").exists():
-        raise SystemExit("external/typelayout is not checked out; run git submodule update --init external/typelayout")
-    have = subprocess.run(["git", "-C", str(sub), "cat-file", "-e", tl_sha + "^{commit}"], capture_output=True).returncode == 0
-    if not have:
-        subprocess.run(["git", "-C", str(sub), "fetch", "--depth", "1", "origin", tl_sha], check=True, capture_output=True)
-    archive = subprocess.run(["git", "-C", str(sub), "archive", "--format=tar", tl_sha],
-                             check=True, capture_output=True).stdout
-    (dest / "external/typelayout").mkdir(parents=True, exist_ok=True)
-    subprocess.run(["tar", "-x", "-C", str(dest / "external/typelayout")], input=archive, check=True)
-    rename_old_tree(dest)
-    return tl_sha
-
-
-RENAME_TOOL = Path(__file__).resolve().parents[1] / "rename" / "rename_to_xbuffer.py"
-
-
-def rename_old_tree(dest: Path):
-    """A tree from before the 2.0.0 rename (it has xoffsetdatastructure.hpp) gets the same
-    scripted rename (tools/rename/README.md), so that the head's benchmark sources build
-    against it. The rename changes no machine code."""
-    if (dest / "xoffsetdatastructure.hpp").is_file() and not (dest / "xbuffer.hpp").exists():
-        subprocess.run([sys.executable, str(RENAME_TOOL), "--export", str(dest), "--quiet"], check=True)
 
 
 def cmd_prepare(a):
@@ -208,8 +180,8 @@ def cmd_prepare(a):
         dest = work / "src" / short(sha)
         if dest.exists():
             shutil.rmtree(dest)
-        tl = export_tree(repo, sha, dest)
-        trees[sha] = {"path": str(dest), "typelayout": tl,
+        export_tree(repo, sha, dest)
+        trees[sha] = {"path": str(dest),
                       "subject": sh(["git", "-C", str(repo), "log", "-1", "--format=%s", sha]).strip()}
         log(f"exported {short(sha)} ({', '.join(r for r, s in roles.items() if s == sha)})")
     bench_root = Path(a.bench_root).resolve() if a.bench_root else Path(trees[head]["path"])
@@ -250,7 +222,7 @@ def compiler_profile(name, cxx, std="26"):
 def bench_cmds(prof, lib: Path, bench: Path, slg_dir, formal_dir, cereal, outdir: Path, extra):
     """Compile commands of slg_bench and sc_xbuffer of `bench` against library tree `lib`."""
     cxx = shlex.split(prof["cxx"])
-    common = ["-O3", "-DNDEBUG", f"-I{lib}", "-isystem", f"{lib}/external/typelayout/include"] + extra
+    common = ["-O3", "-DNDEBUG", f"-I{lib}"] + extra
     slg = bench / slg_dir
     formal = bench / formal_dir
     return {
@@ -269,8 +241,7 @@ def reloc_build_cmd(prof, lib: Path, reloc: Path, outdir: Path, extra):
     """Compile command of reloc_bench of `reloc` against library tree `lib`, or None when the tree has none."""
     if not (reloc / "reloc_bench.cpp").is_file():
         return None
-    return shlex.split(prof["cxx"]) + prof["std"] + ["-O3", "-DNDEBUG", f"-I{lib}", "-isystem",
-                                                     f"{lib}/external/typelayout/include"] + extra + [
+    return shlex.split(prof["cxx"]) + prof["std"] + ["-O3", "-DNDEBUG", f"-I{lib}"] + extra + [
         "-DRELOC_IR_COUNT=1", f"{reloc}/reloc_bench.cpp", "-o", str(outdir / "reloc_bench")] + prof["link"]
 
 
@@ -281,8 +252,7 @@ def row_build_cmd(kind, prof, lib: Path, bench: Path, outdir: Path, extra):
     src = bench / rel
     if not src.is_file():
         return None
-    return shlex.split(prof["cxx"]) + prof["std"] + ["-O3", "-DNDEBUG", f"-I{lib}", "-isystem",
-                                                     f"{lib}/external/typelayout/include"] + extra + [
+    return shlex.split(prof["cxx"]) + prof["std"] + ["-O3", "-DNDEBUG", f"-I{lib}"] + extra + [
         f"-I{bench}/{SLG_DIR}/include", f"-D{count_macro}=1", str(src), "-o", str(outdir / f"{kind}_ir")] + prof["link"]
 
 

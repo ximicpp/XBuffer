@@ -8,6 +8,7 @@ What each release changed and what to do when upgrading. Every 2.x release reads
 
 - The documentation is much shorter: one document per subject, and no internal records. Links into removed pages find them
   under the tag `v2.5.0`.
+- A C++26 build from a Git checkout needs no submodule: Boost is gone, and TypeLayout is only used by one test.
 - Clearer compile errors for a record that contains itself, and for `buffer.root() = local` with a record that was made
   outside a buffer.
 - C#: the exception for `XError.CapacityExceeded` says to pass a larger `maximumCapacity`.

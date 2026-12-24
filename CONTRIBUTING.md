@@ -11,7 +11,8 @@ ctest --test-dir build -C Release --output-on-failure      # one test: -R test_b
 ```
 
 This needs only a C++20 compiler ([docs/BUILD_AND_PLATFORMS.md](docs/BUILD_AND_PLATFORMS.md)). The C++26 reflection build
-(`-DXBUFFER_CXX_STANDARD=26`) needs GCC 16 or the P2996 Clang, CMake 3.30 and the submodules.
+(`-DXBUFFER_CXX_STANDARD=26`) needs GCC 16 or the P2996 Clang and CMake 3.30;
+`git submodule update --init external/typelayout` adds the test that compares its layout rules with TypeLayout.
 `tools/local_validate.sh` runs what a change needs before it is merged ([docs/PERF_GATE.md](docs/PERF_GATE.md)).
 
 ## Tests

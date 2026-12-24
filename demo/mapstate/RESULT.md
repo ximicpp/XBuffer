@@ -256,8 +256,8 @@ they were: the first did not run the demo (`adb reverse tcp:48024` failed,
 the port lay in the phone's ephemeral range; the device script now starts at
 17800), the second failed only the replay (the Windows adb wrapper dropped the
 trailing `/.` and the corpus landed one directory too deep). Phone timings are
-one functional run, not device performance. Record and evidence index:
-`docs/validation/2026-10-28-rc1-platform/README.md`.
+one functional run, not device performance. Record:
+[2026-10-28-rc1-platform](https://github.com/ximicpp/XBuffer/tree/v2.5.0/docs/validation/2026-10-28-rc1-platform).
 
 Clients without exceptions (10-28): every client build also makes
 `mapdemo_client_noexc` from the same sources (`-fno-exceptions`; MSVC and

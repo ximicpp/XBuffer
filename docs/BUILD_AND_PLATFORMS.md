@@ -5,7 +5,7 @@
 | Use | Requirements |
 | --- | --- |
 | Field-list build, C++20 or C++23 | GCC 13+, Clang 18+, Apple clang 21+, MSVC 19.44+, clang-cl, MinGW-w64 GCC or the Android NDK's Clang; CMake 3.20+; no dependencies |
-| Reflection build, C++26 | GCC 16+ or the P2996 Clang; CMake 3.30+; the bundled Boost and TypeLayout headers |
+| Reflection build, C++26 | GCC 16+ or the P2996 Clang; CMake 3.30+ |
 | OS storage only, `XBuffer::storage` | C++17; CMake 3.13+ |
 | C# (experimental) | [CSHARP.md](CSHARP.md) |
 
@@ -22,7 +22,7 @@ C++20 otherwise.
 ```cmake
 include(FetchContent)
 FetchContent_Declare(xbuffer
-    URL https://github.com/ximicpp/XBuffer/archive/refs/tags/v2.5.0.tar.gz)   # not GIT_REPOSITORY: it fetches 2 GB of submodules
+    URL https://github.com/ximicpp/XBuffer/archive/refs/tags/v2.5.0.tar.gz)
 set(XBUFFER_CXX_STANDARD 20 CACHE STRING "" FORCE)
 FetchContent_MakeAvailable(xbuffer)
 target_link_libraries(my_app PRIVATE XBuffer::xbuffer)
@@ -45,13 +45,7 @@ target_link_libraries(my_app PRIVATE XBuffer::xbuffer)
 A prerelease accepts only `find_package(XBuffer CONFIG REQUIRED)`; compare `XBuffer_VERSION` with `STREQUAL`.
 For the storage part alone, set `XBUFFER_STORAGE_ONLY=ON` and link `XBuffer::storage`.
 
-A C++26 build from a Git checkout needs the pinned submodules (the release's `xbuffer-2.5.0.tar.gz` has them):
-
-```sh
-git -c core.autocrlf=false -c core.eol=lf submodule update --init -- external/boost external/typelayout
-git -c core.autocrlf=false -c core.eol=lf -C external/boost submodule update --init -- libs/container libs/core libs/config libs/throw_exception libs/static_assert libs/container_hash libs/type_traits libs/winapi libs/intrusive libs/predef
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=/path/to/gcc16-or-p2996
-```
+A C++26 build is the same with a compiler that has reflection: `-DCMAKE_CXX_COMPILER=/path/to/gcc16-or-p2996`.
 
 ## Without CMake
 
@@ -115,6 +109,6 @@ Checked by hand: an Android 11 phone and an iPhone 15 Pro Max (2026-11-24); Linu
 LoongArch64 and i386, and arm64 kernels with 16 and 64 KiB pages (2026-12-09). Not checked: Android with 16 KB
 pages on a device, consoles, a build inside an Unreal project.
 
-[`tools/native_targets.sh`](../tools/native_targets.sh) runs the same check for one target, also from the source
-archive: `host --std 26 --build DIR` writes the reference corpus, and `<target> --std 20 --build DIR --ref
-CORPUS` compares a client with it. The phones are in [RELEASING.md](RELEASING.md#8-phones).
+[`tools/native_targets.sh`](../tools/native_targets.sh) runs the same check for one target:
+`host --std 26 --write-ref CORPUS` writes the reference corpus, and `<target> --std 20 --ref CORPUS` compares a
+client with it. The phones are in [RELEASING.md](RELEASING.md#8-phones).

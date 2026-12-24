@@ -1,233 +1,63 @@
 #!/usr/bin/env bash
-# Builds and checks one native client target (K8): full CTest plus the cross-compiler
-# wire corpus against a reference written by the Linux x86-64 server build. Writes
-# <build>/NATIVE_RESULT.md saying what actually ran.
+# Builds the library's tests for one target, runs them all with CTest and checks the wire corpus of
+# tests/test_cross_compiler_wire.cpp.
 #
-#   tools/native_targets.sh TARGET [--std 20|23|26] [--build DIR] [--ref DIR] [--portable-ref DIR] [-j N]
-#                           [--] [cmake args]
+#   tools/native_targets.sh TARGET [--std 20|23|26] [--build DIR] [--ref DIR | --write-ref DIR] [-j N] [CMake arguments]
 #
-# TARGET (toolchain files in cmake/toolchains/):
-#   macos          host Apple clang, system libc++ (deployment target: the CMake default, 12.0 for C++20/23)
-#   ios-sim        Xcode iOS simulator SDK; CTest through `xcrun simctl spawn`
-#                  (boot a device first; -DXBUFFER_IOS_SIM_DEVICE=<udid> picks one)
-#   android-arm64  NDK Clang + static libc++ ($ANDROID_NDK); CTest through qemu-aarch64
-#                  by default; an ADB wrapper can run the programs on an emulator or device
-#   android-armv7  the same for 32-bit armeabi-v7a; CTest through qemu-arm
-#   mingw-x64      MinGW-w64 GCC on Linux; CTest through wine
-#   mingw-i686     32-bit MinGW-w64 GCC on Linux; CTest through wine
-#                  (its prefix needs the 32-bit DLLs: wine32:i386)
-#   linux-armhf    32-bit ARMv7 GCC (g++-arm-linux-gnueabihf), static;
-#                  CTest through qemu-arm
-#   linux-s390x    64-bit big-endian IBM Z GCC (g++-s390x-linux-gnu, XBUFFER_PORTABLE), static;
-#                  CTest through qemu-s390x
-#   msvc-x64       MSVC (cl, link) under wine, static CRT ($XBUFFER_MSVC_ROOT); CTest through wine
-#   msvc-x86       the same for 32-bit Windows x86 (the x86 compiler and libraries, linked
-#                  large-address-aware); CTest through wine (32-bit: wine32:i386)
-#   clang-cl-x64   clang-cl + lld-link with the MSVC STL and Windows SDK; CTest through wine
-#   freebsd-x86_64 LLVM Clang + lld against a FreeBSD sysroot ($XBUFFER_FREEBSD_SYSROOT, default
-#                  /opt/freebsd15-sysroot); CTest through $XBUFFER_FREEBSD_RUNNER (tools/freebsd_vm.py
-#                  run: a FreeBSD virtual machine), else the programs are built only
-#   host           the host compiler, no toolchain file (e.g. writing the reference)
+# TARGET       host: the host's compiler; otherwise a file of cmake/toolchains/ without .cmake. Its first
+#              lines name the tools it needs and how CTest runs the programs (wine, qemu, a simulator).
+# --ref        a corpus that another build wrote: this build must load it, and write and edit the same
+#              cases to the same bytes
+# --write-ref  write the corpus of this build; on a little-endian host
 #
-# --ref DIR: corpus from `test_cross_compiler_wire --write` on the reference build
-# (Linux x86-64, GCC 16, C++26 reflection). This build must accept every reference wire
-# (--read) and write the same bytes (diff -r). Without --ref only the corpus is written.
-# --portable-ref DIR: corpus from `test_cross_compiler_wire --write-portable` on a little-endian
-# build. Each wire must load through contrib/portable as the reference's image and the re-save
-# and the edits must be the reference's bytes (--portable). A big-endian target (linux-s390x)
-# keeps its images in host order, so it writes no corpus and checks only this one.
-# Requires Bash, CMake/CTest 3.21+, Ninja, Python 3.10+ and the target toolchain and runner.
-# Parallelism: the build uses -j N (default: every online processor). CTest uses -j N when it
-# is given; otherwise CTEST_PARALLEL_LEVEL when the environment sets it; otherwise the default.
-# Exit status: 0 when every step that ran passed.
-set -uo pipefail
-# Runs under macOS bash 3.2 too: no empty-array expansions under set -u.
+# Default: C++20, build/native-TARGET-c++STD, all cores. The logs stay in the build directory.
+# Runs under the bash 3.2 of macOS too (an empty array needs ${a[@]+"${a[@]}"}).
+set -euo pipefail
 
+usage() { awk 'NR > 1 { if (!/^#/) exit; print }' "$0" >&2; exit 2; }
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-TARGET=${1:-}
-if [[ "$TARGET" == "--help" || "$TARGET" == "-h" ]]; then
-    sed -n '2,/^set -/p' "$0" | sed '$d'
-    exit 0
-fi
-[[ -n "$TARGET" ]] || { echo "usage: $0 TARGET [options] (see --help)" >&2; exit 2; }
+TARGET=${1:-}; [[ -n $TARGET && $TARGET != -* ]] || usage
 shift
-STD=20
-BUILD=""
-REF=""
-PORTABLE_REF=""
-JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
-JOBS_GIVEN=0
-EXTRA=()
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --std|--build|--ref|--portable-ref|-j)
-            [[ -n "${2:-}" ]] || { echo "$1 requires an argument" >&2; exit 2; } ;;
-    esac
-    case "$1" in
+STD=20 BUILD='' REF='' WRITE='' JOBS=$(getconf _NPROCESSORS_ONLN) ARGS=()
+while (( $# )); do
+    case $1 in
         --std) STD=$2; shift 2 ;;
         --build) BUILD=$2; shift 2 ;;
-        --ref) REF=$(cd "$2" && pwd -P) || exit 2; shift 2 ;;
-        --portable-ref) PORTABLE_REF=$(cd "$2" && pwd -P) || exit 2; shift 2 ;;
-        -j) JOBS=$2; JOBS_GIVEN=1; shift 2 ;;
-        --) shift; EXTRA+=("$@"); break ;;
-        *) EXTRA+=("$1"); shift ;;
+        --ref) REF=$(cd "$2" && pwd); shift 2 ;;
+        --write-ref) mkdir -p "$2"; WRITE=$(cd "$2" && pwd); shift 2 ;;
+        -j) JOBS=$2; shift 2 ;;
+        *) ARGS+=("$1"); shift ;;
     esac
 done
-BUILD=${BUILD:-$REPO/build/native-$TARGET-c++$STD}
-TC=$REPO/cmake/toolchains
-ARGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DXBUFFER_CXX_STANDARD="$STD")
-case "$TARGET" in
-    macos) ;;
-    ios-sim) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/ios-simulator.cmake") ;;
-    android-arm64) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/android-arm64.cmake" -DXBUFFER_ANDROID_QEMU=ON) ;;
-    android-armv7) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/android-armv7.cmake" -DXBUFFER_ANDROID_QEMU=ON) ;;
-    mingw-x64) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/mingw-w64-x86_64.cmake") ;;
-    mingw-i686) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/mingw-w64-i686.cmake") ;;
-    linux-armhf) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/linux-armhf.cmake") ;;
-    linux-s390x) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/linux-s390x.cmake") ;;
-    msvc-x64) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/msvc-wine-x86_64.cmake") ;;
-    msvc-x86) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/msvc-wine-x86.cmake") ;;
-    clang-cl-x64) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/clang-cl-x86_64.cmake") ;;
-    freebsd-x86_64) ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$TC/freebsd-x86_64.cmake") ;;
+case $TARGET in
     host) ;;
-    *) echo "unknown target: $TARGET" >&2; exit 2 ;;
+    android-*) ARGS+=(-DXBUFFER_ANDROID_QEMU=ON) ;;
+    # wine 9.0 aborts at startup when TMPDIR is set (Ubuntu 24.04).
+    mingw-*|msvc-*|clang-cl-*) unset TMPDIR; export WINEDEBUG=${WINEDEBUG:-fixme-all} ;;
 esac
-# Ubuntu 24.04's wine 9.0 aborts at startup ("free(): invalid pointer") whenever TMPDIR
-# is set, even to /tmp (cloud containers set TMPDIR=/tmp; first seen 2026-11-18). Every wine
-# run below (the MSVC tools, CTest's emulator) inherits this shell's environment.
-# (WINEDEBUG as Debian's `wine` script sets it: the 64-bit targets call the loader itself.)
-case "$TARGET" in
-    mingw-x64|mingw-i686|msvc-x64|msvc-x86|clang-cl-x64) unset TMPDIR; export WINEDEBUG=${WINEDEBUG:-fixme-all} ;;
-esac
-mkdir -p "$BUILD" || exit 2
-BUILD=$(cd "$BUILD" && pwd -P) || exit 2
-CORPUS=$BUILD/corpus
-if [[ -n "$REF" && ( "$REF" == "$CORPUS" || "$REF" == "$CORPUS/"* || "$CORPUS" == "$REF/"* ) ]]; then
-    echo "reference corpus and output corpus must be separate directories" >&2
-    exit 2
+if [[ $TARGET != host ]]; then
+    toolchain=$REPO/cmake/toolchains/$TARGET.cmake
+    [[ -f $toolchain ]] || { echo "no $toolchain" >&2; exit 2; }
+    ARGS+=("-DCMAKE_TOOLCHAIN_FILE=$toolchain")
 fi
-LOG=$BUILD/native-logs
-mkdir -p "$LOG" || exit 2
-R=$BUILD/NATIVE_RESULT.md
-STATUS=0
-rows=()
-step() {  # step NAME LOGFILE CMD...: run, record one result row
-    local name=$1 log=$2; shift 2
-    if "$@" > "$log" 2>&1; then
-        rows+=("| $name | passed | \`${log#$BUILD/}\` |")
-    else
-        rows+=("| $name | **failed** (rc $?) | \`${log#$BUILD/}\` |")
-        STATUS=1
-    fi
+if command -v ninja > /dev/null; then ARGS+=(-G Ninja); fi
+BUILD=${BUILD:-$REPO/build/native-$TARGET-c++$STD}
+mkdir -p "$BUILD"
+BUILD=$(cd "$BUILD" && pwd)
+
+step() {   # NAME COMMAND...: its output goes to NAME.log
+    local name=$1; shift
+    "$@" > "$BUILD/$name.log" 2>&1 || { tail -n 60 "$BUILD/$name.log"; echo "$TARGET: $name failed, see $BUILD/$name.log"; exit 1; }
 }
-
-step configure "$LOG/configure.log" cmake -S "$REPO" -B "$BUILD" "${ARGS[@]}" ${EXTRA[@]+"${EXTRA[@]}"}
-if [[ $STATUS -eq 0 ]]; then
-    step build "$LOG/build.log" cmake --build "$BUILD" --parallel "$JOBS"
+step configure cmake -S "$REPO" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release "-DXBUFFER_CXX_STANDARD=$STD" ${ARGS[@]+"${ARGS[@]}"}
+step build cmake --build "$BUILD" --parallel "$JOBS"
+step ctest ctest --test-dir "$BUILD" --no-tests=error --output-on-failure --timeout 1800 --parallel "$JOBS"
+corpus=''
+if [[ -n $REF$WRITE ]]; then
+    # The command as CTest runs it, with its emulator.
+    wire=$(ctest --test-dir "$BUILD" --show-only=json-v1 | python3 -c 'import json, shlex, sys
+print(*(shlex.join(t["command"]) for t in json.load(sys.stdin)["tests"] if t["name"] == "test_cross_compiler_wire"))')
+    if [[ -n $REF ]]; then eval "step corpus $wire --read '$REF'"; corpus=', the corpus of the reference build loads and is the same bytes here'; fi
+    if [[ -n $WRITE ]]; then eval "step write-corpus $wire --write '$WRITE'"; corpus="$corpus, corpus written"; fi
 fi
-BUILT=$STATUS
-RUNS=1
-if [[ "$TARGET" == freebsd-x86_64 && -z "${XBUFFER_FREEBSD_RUNNER:-}" ]]; then
-    rows+=("| ctest, corpus | not run: no XBUFFER_FREEBSD_RUNNER (tools/freebsd_vm.py) | |")
-    RUNS=0
-fi
-if [[ $STATUS -eq 0 && $RUNS -eq 1 ]]; then
-    step "CTest inventory" "$LOG/ctest-registered.json" ctest --test-dir "$BUILD" --show-only=json-v1
-    CTEST_JOBS=$JOBS
-    [[ $JOBS_GIVEN -eq 0 && -n "${CTEST_PARALLEL_LEVEL:-}" ]] && CTEST_JOBS=$CTEST_PARALLEL_LEVEL
-    step ctest "$LOG/ctest.log" env "CTEST_PARALLEL_LEVEL=$CTEST_JOBS" \
-        ctest --test-dir "$BUILD" --no-tests=error --output-on-failure --timeout 1800 --output-junit "$LOG/ctest.xml"
-    summary=$(grep -E 'tests passed|tests failed' "$LOG/ctest.log" | tail -1)
-    [[ -n "$summary" ]] && rows+=("| ctest summary | $summary | |")
-fi
-
-# Use CTest's argv and working directory, including any emulator arguments.
-# Its human-readable -N -V output is not shell input.
-wire() {
-    python3 - "$LOG/ctest-registered.json" "$@" <<'PY'
-import json
-from pathlib import Path
-from shlex import join
-import subprocess
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as stream:
-    tests = json.load(stream)["tests"]
-matches = [test for test in tests if test["name"] == "test_cross_compiler_wire"]
-if len(matches) != 1 or not matches[0].get("command"):
-    sys.exit("CTest did not register a command for test_cross_compiler_wire")
-
-test = matches[0]
-command = test["command"]
-args = sys.argv[2:]
-if not args:
-    for index, argument in enumerate(command):
-        if Path(argument).name in ("test_cross_compiler_wire", "test_cross_compiler_wire.exe"):
-            print(join(command[:index]) or "native")
-            break
-    else:
-        sys.exit("CTest's wire command does not contain the wire executable")
-else:
-    workdir = next((p["value"] for p in test["properties"] if p["name"] == "WORKING_DIRECTORY"), None)
-    result = subprocess.run(command + args, cwd=workdir)
-    sys.exit(result.returncode if result.returncode >= 0 else 128 - result.returncode)
-PY
-}
-write_wire() {
-    rm -rf "$CORPUS" && wire --write "$CORPUS"
-}
-# The corpus is checked whenever the build passed, also after a failed CTest.
-EMU=""
-if [[ $BUILT -eq 0 && $RUNS -eq 1 ]]; then
-    if EMU=$(wire 2>"$LOG/corpus-command.log"); then
-        if [[ "$TARGET" == linux-s390x ]]; then
-            rows+=("| corpus write / read / diff | not run: a big-endian host's images are in host order (--portable below) | |")
-        else
-            step "corpus write" "$LOG/corpus-write.log" write_wire
-            if [[ -n "$REF" ]]; then
-                step "corpus read (reference wires accepted, same bytes)" "$LOG/corpus-read.log" wire --read "$REF"
-                step "corpus diff -r against reference" "$LOG/corpus-diff.log" diff -r "$REF" "$CORPUS"
-            else
-                rows+=("| corpus read / diff | not run: no --ref | |")
-            fi
-        fi
-        if [[ -n "$PORTABLE_REF" ]]; then
-            step "portable corpus read (contrib/portable: same images, re-saves and edits)" \
-                "$LOG/corpus-portable.log" wire --portable "$PORTABLE_REF"
-        elif [[ "$TARGET" == linux-s390x ]]; then
-            rows+=("| portable corpus read | **failed**: a big-endian target needs --portable-ref | |")
-            STATUS=1
-        fi
-    else
-        rows+=("| corpus | **failed**: CTest wire command unavailable | \`native-logs/corpus-command.log\` |")
-        STATUS=1
-    fi
-fi
-
-CXX=$(sed -n 's/^set(CMAKE_CXX_COMPILER "\(.*\)")$/\1/p' "$BUILD"/CMakeFiles/*/CMakeCXXCompiler.cmake 2>/dev/null | head -1)
-{
-    echo "# Native target $TARGET, C++$STD"
-    echo
-    if [[ -e "$REPO/.git" ]] && REV=$(git -C "$REPO" rev-parse HEAD 2>/dev/null); then
-        git -C "$REPO" diff --quiet || REV="$REV (dirty)"
-    elif [[ -s "$REPO/.xo-commit" ]]; then
-        REV="$(tr -d ' \r\n' < "$REPO/.xo-commit") (exported source tree, from .xo-commit)"
-    elif [[ -f "$REPO/SOURCE_MANIFEST.json" && -f "$REPO/XBUFFER_VERSION" ]]; then
-        REV="source archive $(cat "$REPO/XBUFFER_VERSION")"
-    else
-        REV="source tree without .git (exported)"
-    fi
-    echo "- $(date -u +%Y-%m-%dT%H:%M:%SZ), $REV"
-    echo "- compiler: \`$CXX\` — $("${CXX:-false}" --version 2>/dev/null | head -1)"
-    echo "- machine: $(uname -srm)"
-    echo "- CTest wire runner: ${EMU:-unavailable}"
-    echo "- extra CMake arguments: ${EXTRA[*]+${EXTRA[*]}}"
-    [[ -n "$REF" ]] && echo "- reference corpus: \`$REF\` ($(ls "$REF" | wc -l) files)"
-    [[ -n "$PORTABLE_REF" ]] && echo "- portable reference corpus: \`$PORTABLE_REF\` ($(ls "$PORTABLE_REF" | wc -l) files)"
-    echo
-    echo "| step | result | log |"
-    echo "| --- | --- | --- |"
-    printf '%s\n' "${rows[@]}"
-} > "$R"
-cat "$R"
-exit $STATUS
+echo "$TARGET C++$STD: $(grep -E '^[0-9]+% tests passed' "$BUILD/ctest.log")$corpus"

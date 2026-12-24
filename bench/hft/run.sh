@@ -95,14 +95,13 @@ if [ "$L6_ONLY" = 0 ]; then
   [ -f "$OUT/gen/hft_sbe/Snapshot.h" ] || { echo "no SBE code in $OUT/gen (set SBE_JAR, needs java)" >&2; exit 1; }
 fi
 
-BOOST=$(grep -o 'external/boost/libs/[^|]*' cmake/XBufferDependencyLock.cmake | sort -u | sed 's/^/-isystem /')
 SYSROOT=""
 [ "$(uname)" = Darwin ] && SYSROOT="-isysroot $(xcrun --show-sdk-path)"
 build() {  # build OUTPUT [flags...]
   local out=$1; shift
   "$P2996_ROOT/bin/clang++" -O2 -DNDEBUG -std=c++26 -freflection -fexpansion-statements -stdlib=libc++ $SYSROOT "$@" \
     -I. -Ibench/hft/include -I"$OUT/gen" -isystem "$CISTA_INCLUDE" -isystem "$ZPP_BITS_INCLUDE" \
-    -isystem "$FLATBUFFERS_ROOT/include" $BOOST $ZSTD_CFLAGS bench/hft/hft_bench.cpp -o "$out" \
+    -isystem "$FLATBUFFERS_ROOT/include" $ZSTD_CFLAGS bench/hft/hft_bench.cpp -o "$out" \
     -L"$P2996_ROOT/lib" -Wl,-rpath,"$P2996_ROOT/lib" $TRIPLE_RPATH $ZSTD_LIBS
 }
 # zstd, when it links (only for byte counts, never timed).
