@@ -147,9 +147,12 @@ namespace XBufferNet {
         public struct Enumerator {
             readonly XCtl* c;
             // The run: the element of this step and those up to `last`, which
-            // lie side by side at version `v`.
+            // lie side by side at version `v`. `last` is one more when other
+            // elements follow the run.
             uint at, last, v;
-            // The elements after the run, as they lay when the loop began.
+            // The elements after the run, as they lay when the loop began. Only
+            // Renewed reads these: a field that MoveNext reads takes a register
+            // through the whole loop (on arm64 two more made it 25% slower).
             uint rest;
             readonly uint end, began;
             [MethodImpl(XT.Inline)]
@@ -164,8 +167,8 @@ namespace XBufferNet {
             public V Current { [MethodImpl(XT.Inline)] get => default(V).At(c, at, v); }
             [MethodImpl(XT.Inline)]
             public bool MoveNext() {
-                if (c->version != v || at == last) {
-                    if (at == last && rest == end) return false;
+                if (c->version != v || last - at <= 1) {
+                    if (at == last) return false;
                     this = Renewed(this);
                 }
                 at += (uint)default(V).Stride;
@@ -175,6 +178,7 @@ namespace XBufferNet {
             // The next run, as it lies now.
             [MethodImpl(MethodImplOptions.NoInlining)]
             static Enumerator Renewed(Enumerator e) {
+                if (e.rest != e.end) --e.last;
                 uint left = e.last - e.at, stride = (uint)default(V).Stride;
                 e.rest -= left;     // with what is left of the run before
                 uint run = left == 0 ? 0 : Follow(ref e, e.at + stride, e.v, left);
@@ -187,6 +191,7 @@ namespace XBufferNet {
                     e.at = e.rest - stride;
                 }
                 e.rest += run;
+                if (e.rest != e.end) ++e.last;
                 return e;
             }
             // How much of `bytes` from `offset` on at `version` is a run now; 0: the first element is gone.
