@@ -5,10 +5,6 @@
 // connection, binding the types through the schema handshake, the same
 // records as elements of an ordinary XBuffer root, and the bytes themselves
 // (the batch header, a pinned tag, one tag for an add-only family).
-#include "../contrib/trading/xbuffer_fixed_message.hpp"   // the path before 2.2.0
-#ifndef XBUFFER_FIXED_MESSAGE_HPP
-#  error "contrib/trading/xbuffer_fixed_message.hpp does not include the library's header"
-#endif
 #include "../xbuffer_fixed_message.hpp"
 #include "../xbuffer_handshake.hpp"
 

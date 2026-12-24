@@ -22,7 +22,7 @@
 #define GS_CLIENT_CORE_HPP
 
 #include "gs/auth.hpp"
-#include "gs/game.hpp"  // the schema (examples/game_server), the protocol
+#include "gs/game.hpp"  // the schema, the protocol
 #include "gs/wire.hpp"
 #include "xbuffer_handshake.hpp"
 #include "xbuffer_receiver.hpp"

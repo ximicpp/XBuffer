@@ -407,7 +407,7 @@ in.read([](const Profile& r) { print(r.name.view()); });
   leaves it out. Use it for:
   - **data that came from a client**, never `load` followed by `save_verified`, which passes on whatever the
     client wrote into holes ([DEPLOYMENT.md](DEPLOYMENT.md#42-forwarding-client-uplink-data-rebuild-with-save_compact));
-  - **state with nested containers**, such as the levels of an order book: `save_verified` does not count
+  - **state with nested containers**: `save_verified` does not count
     their spare capacity when it chooses.
 - **Mark every type that clients receive** with `XBUFFER_CLIENT_VISIBLE(T)` beside its declaration. By default
   a wire can carry bytes of removed elements and of earlier messages; a send of a marked type that could do

@@ -639,7 +639,6 @@ public:
         // object or its pointer). The root moves only when the view is reloaded,
         // so snap_recv, the only epoch change point, refreshes it; U*.apply then
         // starts at the root instead of looking it up in the arena on every delta.
-        // -DSLG_RP_CHECK checks every use against root<ViewSnapshot>() (off by default).
         std::vector<xm::ViewSnapshot*> held_roots;
         void setup(int clients, int units, int marches) {
             es.emplace(XUntypedBuffer::create<xm::ViewSnapshot>(kViewInitial, build_cap()));
@@ -667,12 +666,6 @@ public:
         }
         xm::ViewSnapshot& held(int c, int k) {
             const std::size_t i = std::size_t(c) + std::size_t(k);
-#ifdef SLG_RP_CHECK
-            if (held_roots[i] != &held_views[i]->template root<xm::ViewSnapshot>()) {
-                std::fprintf(stderr, "SLG_RP_CHECK: held root of view %zu is stale\n", i);
-                std::abort();
-            }
-#endif
             return *held_roots[i];
         }
         template <class Fill> std::size_t delta_encode(Fill&& fill) {
@@ -959,85 +952,14 @@ public:
         // free slots past them; per entity, the client's slot in the tracker
         // every format shares. Client: its own view buffer, indexed by slot
         // (no id index); d_recv checks the whole message, then applies it.
-#ifdef SLG_D3_HANDWRITTEN
-        // A shared body of this tick and the key body of this tick (ticks fit 32 bits).
-        struct D3Ent { int32_t tick = -1, ktick = -1; uint32_t off = 0, len = 0, koff = 0, klen = 0; };
-        // Units (d_unit): dirty flags of tick ptick (now) and of earlier ticks
-        // no delivery used (old); rtick, the tick d_unit last ran.
-        // hold: connections whose view holds the unit (enters sent minus leaves).
-        struct D3UEnt : D3Ent { uint64_t now = 0, old = 0; int32_t ptick = -1, rtick = -1, hold = 0; };
-        // Marches and tiles keep the image every holder has next to the entry:
-        // one cache line per entity.
-        struct alignas(64) D3MEnt : D3Ent { xm::ViewMarch prev{}; };
-        struct D3TEnt : D3Ent { xm::Tile prev{}; };
-        // The server gives each client's records their slots (the client
-        // indexes its view by them, no id index). A slot that leaves is free
-        // from the next message on (an entry appears at most once in a
-        // message); an entering record takes the last freed slot, else a new
-        // one.
-        // Free slots below 256 are bytes in the connection's two cache lines
-        // (the lines d_send reads for the version anyway; at scale M a client
-        // has at most 36 unit and 48 march slots free); the rest go to the
-        // connection's cold spill list.
-        static constexpr unsigned kD3UFree = 48, kD3MFree = 64;
-        // Per connection, hot: the message version and both tables' free slots.
-        struct alignas(128) D3Conn {
-            uint32_t version = 0;
-            uint32_t uused = 0, mused = 0;     // slots given out so far
-            uint8_t un = 0, mn = 0;            // uf[0, un) / mf[0, mn) free, the last taken first
-            uint8_t uspill = 0, mspill = 0;    // the spill list is not empty
-            uint8_t uf[kD3UFree]{}, mf[kD3MFree]{};
-        };
-        static_assert(sizeof(D3Conn) == 128);
-        // Per connection, cold: the stream (key messages only) and the spill lists.
-        struct D3Cold { uint64_t stream = 0; std::vector<int32_t> us, ms; };
-        // Takes slots with its counters in registers (the message stores may
-        // alias the connection): construct, take() per entering record, then done().
-        struct D3Taker {
-            const uint8_t* const f; uint8_t& n_at; uint32_t& used_at; uint8_t& spill_at; std::vector<int32_t>& sp;
-            uint32_t n, used; bool spill;
-            D3Taker(const uint8_t* fr, uint8_t& n0, uint32_t& u, uint8_t& s, std::vector<int32_t>& v)
-                : f(fr), n_at(n0), used_at(u), spill_at(s), sp(v), n(n0), used(u), spill(s != 0) {}
-            [[gnu::always_inline]] int32_t take() {
-                if (n) return int32_t(f[--n]);
-                if (spill) [[unlikely]] return from_spill();
-                return int32_t(used++);
-            }
-            XBUFFER_DETAIL_NOINLINE int32_t from_spill() noexcept {
-                const int32_t v = sp.back();
-                sp.pop_back();
-                spill = !sp.empty();
-                return v;
-            }
-            void done() noexcept { n_at = uint8_t(n); used_at = used; spill_at = uint8_t(spill); }
-        };
-        static D3Taker d_utaker(D3Conn& k, D3Cold& kc) { return {k.uf, k.un, k.uused, k.uspill, kc.us}; }
-        static D3Taker d_mtaker(D3Conn& k, D3Cold& kc) { return {k.mf, k.mn, k.mused, k.mspill, kc.ms}; }
-        // Gives back the k slots at x.
-        template <unsigned Cap>
-        [[gnu::always_inline]] static void d_give(uint8_t* f, uint8_t& n_at, uint8_t& spill, std::vector<int32_t>& sp, const int32_t* x, std::size_t k) {
-            uint32_t n = n_at;
-            for (std::size_t i = 0; i < k; ++i) {
-                const uint32_t v = uint32_t(x[i]);
-                if (n < Cap && v < 256) f[n++] = uint8_t(v);
-                else [[unlikely]] { d_spill(sp, x[i]); spill = 1; }
-            }
-            n_at = uint8_t(n);
-        }
-        XBUFFER_DETAIL_NOINLINE static void d_spill(std::vector<int32_t>& sp, int32_t v) { sp.push_back(v); }
-#else
-        // The library publisher (xbuffer_shared_publisher.hpp, 4.0 W2 step 3;
-        // -DSLG_D3_HANDWRITTEN builds the hand-written baseline above, which
-        // sends the same bytes). Per connection, hot: the message version and
-        // the client's free unit and march slots (one-byte stacks of 48 and
-        // 64, the hand-written D3Conn's layout); cold: the stream and the
-        // slots past them.
+        // Per connection, hot: the message version and the client's free unit
+        // and march slots (one-byte stacks of 48 and 64); cold: the stream and
+        // the slots past them.
         static constexpr unsigned kD3UFree = 48, kD3MFree = 64;
         using D3Conn = xbuffer::xsync::XSyncConn<xbuffer::xsync::XSyncFreeSlots<1, kD3UFree>,
                                                                xbuffer::xsync::XSyncFreeSlots<2, kD3MFree>>;
         using D3Cold = D3Conn::cold_type;
         static_assert(sizeof(D3Conn) == 128 && alignof(D3Conn) == 128, "the hot part stays two cache lines");
-#endif
         // A client: its view (units and marches at the slots the server gave
         // them, no id index), its cursor, and for the full check which slots
         // it holds.
@@ -1060,11 +982,6 @@ public:
         // translation unit (every format, every case) reaches GCC's
         // inline-unit-growth limit, past which whether they inline depends on
         // unrelated code.
-// D3 send: prefetch the next connection's D3Conn at the end of a message (on by
-// default since susu's decision 2026-11-14; -DSLG_D3_NEXT_PF=0 turns it off).
-#ifndef SLG_D3_NEXT_PF
-#define SLG_D3_NEXT_PF 1
-#endif
 #define SLG_D3_HOT [[gnu::always_inline]]
 #define SLG_D3_FLAT [[gnu::always_inline, gnu::flatten]]
         template <bool Full>
@@ -1137,17 +1054,6 @@ public:
         static constexpr std::size_t kD3MarchBody = 48;
         static_assert(4 + RD<xm::ViewMarch>::diff_room <= kD3MarchBody);
         std::optional<XUntypedBuffer> dstore;   // every unit as its holders have it (the shared image)
-#ifdef SLG_D3_HANDWRITTEN
-        std::vector<D3UEnt> due;
-        std::vector<D3TEnt> dte;
-        // Marches by id in a ring of a power-of-two size (slot id & (size - 1);
-        // march ids only grow, so an id-indexed array would grow forever): a
-        // slot whose march has left the world is reused, a live one makes the
-        // ring double.
-        std::vector<D3MEnt> dme;
-        xbuffer::xsync::XSyncOut darena, dmsg;   // this tick's bodies; the message being built
-        int64_t dtick = -1;   // the world's tick (entries keep it as int32_t)
-#else
         // Units: dirty bits from the world, images in dstore by world index.
         // Marches: a ring by id, images inline (one line each). Tiles: by tile
         // id, images inline.
@@ -1155,14 +1061,13 @@ public:
         using D3Units = xbuffer::xsync::XSyncDirtyTable<1, xm::ViewUnit, kD3OpBody, kD3KeyOp>;
         using D3Marches = xbuffer::xsync::XSyncImageTable<2, xm::ViewMarch, xbuffer::xsync::XSyncRing<&xm::ViewMarch::id>, true, 64>;
         using D3Tiles = xbuffer::xsync::XSyncImageTable<3, xm::Tile, xbuffer::xsync::XSyncDense, false>;
-        static_assert(D3Units::entry_size == 56 && D3Marches::entry_size == 64 && D3Tiles::entry_size == 48, "the hand-written entries' sizes");
+        static_assert(D3Units::entry_size == 56 && D3Marches::entry_size == 64 && D3Tiles::entry_size == 48);
         xbuffer::xsync::XSyncPublisher dpub;
         D3Units dunits;
         D3Marches dmarches;
         D3Tiles dtiles;
         xbuffer::xsync::XSyncOut dmsg;   // the message being built
         std::vector<int32_t> dktiles;                 // a key message's tiles
-#endif
         int32_t ducap = 0, dmcap = 0;   // view capacity, as NP's (n_setup)
         std::vector<D3Conn> dconn;
         std::vector<D3Cold> dcold;
@@ -1190,17 +1095,10 @@ public:
             auto& s = dstore->template root<xm::ViewSnapshot>();
             s.units.resize(std::size_t(vs.units));
             for (int32_t i = 0; i < vs.units; ++i) copy_unit(s.units[std::size_t(i)], w.unit(i));
-#ifdef SLG_D3_HANDWRITTEN
-            dte.assign(std::size_t(kTiles) * kTiles, {});
-            for (int32_t t = 0; t < kTiles * kTiles; ++t) copy_vtile(dte[std::size_t(t)].prev, w, t % kTiles, t / kTiles);
-            due.assign(std::size_t(vs.units), {});
-            dme.assign(std::bit_ceil(std::size_t(vs.marches) * 4 + 64), {});
-#else
             // Tile images fill on first use (the key messages).
             dtiles.resize(std::size_t(kTiles) * kTiles);
             dunits.resize(std::size_t(vs.units));
             dmarches.resize(std::size_t(vs.marches) * 4 + 64);
-#endif
             dnext = 0;
             for (int32_t j = 0; j < w.march_count(); ++j) dnext = std::max(dnext, w.march(j).id + 1);
             dconn.assign(std::size_t(vs.clients), {});
@@ -1210,15 +1108,9 @@ public:
             dcli.resize(views);
             dclt.clear();
             dclt.resize(views);
-#ifdef SLG_D3_HANDWRITTEN
-            dtick = w.tick_no();
-            darena.clear();
-            darena.reserve(4096);
-#else
             dpub = {};
             dpub.begin_tick(uint32_t(w.tick_no()));
             dpub.reserve(4096);
-#endif
         }
         // The client's view: its rect, reserved slots, the tiles under it
         // (zero until its key message fills them). Untimed, as n_view.
@@ -1244,18 +1136,6 @@ public:
 
         // Server memory (--mode mem, MEM.D*): per connection, and the image,
         // entries and arenas every connection shares.
-#ifdef SLG_D3_HANDWRITTEN
-        std::size_t d_conn_bytes() const {
-            std::size_t spill = 0;
-            for (const D3Cold& k : dcold) spill += (k.us.capacity() + k.ms.capacity()) * sizeof(int32_t);
-            return sizeof(D3Conn) + sizeof(D3Cold) + (dcold.empty() ? 0 : spill / dcold.size());
-        }
-        std::size_t d_shared_bytes() const {
-            if (!dstore) return 0;
-            return dstore->get_size() + due.capacity() * sizeof(D3UEnt) + dte.capacity() * sizeof(D3TEnt) + dme.capacity() * sizeof(D3MEnt) +
-                   darena.capacity() + dmsg.capacity();
-        }
-#else
         std::size_t d_conn_bytes() const {
             std::size_t spill = 0;
             for (const D3Cold& k : dcold) spill += k.bytes();
@@ -1265,408 +1145,8 @@ public:
             if (!dstore) return 0;
             return dstore->get_size() + dunits.bytes() + dtiles.bytes() + dmarches.bytes() + dpub.bytes() + dmsg.capacity();
         }
-#endif
 
 
-#ifdef SLG_D3_HANDWRITTEN
-        // Once per tick: the dirty flags of every unit the world changed are
-        // noted, and every changed unit some connection holds is copied,
-        // compared and encoded (each once, for all its holders). A unit no
-        // one holds waits for its first use (a key: an entering view), so a
-        // small server whose viewports cover a fraction of the world does not
-        // encode changes no one receives.
-        void d_publish(const MapWorld& w) {
-            dtick = w.tick_no();
-            darena.clear();
-            const auto& cu = w.changed_units();
-            // Three passes, so the cache misses of different units overlap:
-            // the entries, then the images of held units, then the encoding.
-            for (int32_t i : cu) SLG_PREFETCH(&due[std::size_t(i)]);
-            auto& units = dstore->template root<xm::ViewSnapshot>().units;
-            for (int32_t i : cu) {
-                D3UEnt& e = due[std::size_t(i)];
-                if (e.ptick != dtick) { e.old |= e.now; e.now = 0; e.ptick = int32_t(dtick); }
-                e.now |= w.dirty(i);
-                if (e.hold > 0) {
-                    const char* r = reinterpret_cast<const char*>(&units[std::size_t(i)]);
-                    for (std::size_t o = 0; o < sizeof(xm::ViewUnit); o += 64) SLG_PREFETCH(r + o);
-                }
-            }
-            for (int32_t i : cu) if (due[std::size_t(i)].hold > 0) d_unit(w, i);
-            // Tiles whose owner changed: their entries are fetched now (one
-            // line each, all at once); they are encoded on first use.
-            for (int32_t t : w.changed_tiles()) SLG_PREFETCH(&dte[std::size_t(t)]);
-            // The same for the marches that started this tick (the world
-            // appends them: the ids from dnext on, at the end).
-            for (int32_t j = w.march_count() - 1; j >= 0 && w.march(j).id >= dnext; --j)
-                SLG_PREFETCH(&dme[std::size_t(w.march(j).id) & (dme.size() - 1)]);
-            if (const int32_t n = w.march_count()) dnext = std::max(dnext, w.march(n - 1).id + 1);
-        }
-        int32_t dnext = 0;   // the lowest march id d_publish has not seen
-        // Unit i on its first use in the tick: the members changed since the
-        // store last saw it are copied in from the world. Changes of earlier
-        // ticks that no delivery used (old) had no holder, so none holds the
-        // unit now except through a key of this tick: the image takes them
-        // and no change op goes out. Otherwise this tick's change is compared
-        // with the image, over the changed members only, and encoded: the
-        // same body as comparing whole records. Returns the entry; e.tick ==
-        // dtick when the unit has a change body this tick.
-        D3UEnt& d_unit(const MapWorld& w, int32_t i) {
-            D3UEnt& e = due[std::size_t(i)];
-            if (e.rtick == dtick) return e;
-            return d_unit_fill(w, i);
-        }
-        // The first use in the tick, out of line: a delivery's loop stays
-        // small (it runs between other work that evicts the I-cache).
-        XBUFFER_DETAIL_NOINLINE D3UEnt& d_unit_fill(const MapWorld& w, int32_t i) {
-            D3UEnt& e = due[std::size_t(i)];
-            e.rtick = dtick;
-            const uint64_t now = e.ptick == dtick ? e.now : 0;
-            const uint64_t old = e.old | (e.ptick == dtick ? 0 : e.now);
-            const uint64_t m = now | old;
-            e.now = e.old = 0;
-            if (!m) return e;
-            auto& d = dstore->template root<xm::ViewSnapshot>().units[std::size_t(i)];
-            const WorldUnit& u = w.unit(i);
-            const auto set = [&](xm::ViewUnit& r) {
-#define SLG_X(f) if (m & SLG_D(f)) r.f = u.f;
-                SLG_VUNIT_SCALARS(SLG_X)
-#undef SLG_X
-                if (m & SLG_D(name)) set_str(r.name, u.name);
-                if (m & SLG_D(alliance_tag)) set_str(r.alliance_tag, u.alliance_tag);
-                if (m & SLG_D(owner_name)) set_str(r.owner_name, u.owner_name);
-                if (m & SLG_D(commander)) copy_uhero(r.commander, u.commander);
-                if (m & SLG_D(heroes)) copy_list(r.heroes, u.heroes, [](auto& a, const auto& x) { copy_uhero(a, x); });
-                if (m & SLG_D(troops)) copy_list(r.troops, u.troops, [](auto& a, const auto& x) { a.type = x.type; a.count = x.count; a.wounded = x.wounded; });
-                if (m & SLG_D(buffs)) copy_list(r.buffs, u.buffs, [](auto& a, const auto& x) { a.id = x.id; a.stacks = x.stacks; a.expire_ms = x.expire_ms; });
-            };
-            if (old) { set(d); return e; }   // no holder: the image catches up, nothing is sent
-            // This tick's change, compared over the changed members only (the
-            // rest of the image is unchanged): the body a whole-record
-            // comparison with last tick's image writes.
-            // The change body straight from the dirty flags (a dirty flag's
-            // bit is its member's): no compare.
-            set(d);
-            e.off = uint32_t(darena.size());
-            e.len = uint32_t(xbuffer::xsync::put_change_op(darena, uint32_t(u.id), d, now));
-            e.tick = dtick;
-            return e;
-        }
-        // A march's body for this tick (compared with the image every holder
-        // has, on first use in the tick) and its key body.
-        D3MEnt& d_march(const MapWorld& w, int32_t i) {
-            const WorldMarch& m = w.march(i);
-            D3MEnt& e = dme[std::size_t(m.id) & (dme.size() - 1)];
-            if (e.prev.id == m.id && e.tick == dtick) return e;
-            return d_march_fill(w, i);
-        }
-        XBUFFER_DETAIL_NOINLINE D3MEnt& d_march_fill(const MapWorld& w, int32_t i) {
-            const WorldMarch& m = w.march(i);
-            D3MEnt* e = &dme[std::size_t(m.id) & (dme.size() - 1)];
-            if (e->prev.id != m.id) {
-                if (e->prev.id != 0 && e->prev.id >= d_min_live(w)) e = &d_march_grow(w, m.id);
-                else *e = D3MEnt{};
-            }
-            if (e->tick != dtick) {
-                xm::ViewMarch img;
-                copy_vmarch(img, m);
-                if (e->prev.id == 0) { e->prev = img; e->len = 0; }
-                else d_diff(*e, uint32_t(m.id), img, e->prev);
-                e->tick = int32_t(dtick);
-            }
-            return *e;
-        }
-        // The lowest id of a march in the world this tick (found on the first
-        // slot taken in the tick): a march with a lower id has left it.
-        int32_t d_min_live(const MapWorld& w) {
-            if (dmin_tick != dtick) {
-                dmin_tick = dtick;
-                dmin_live = std::numeric_limits<int32_t>::max();
-                for (int32_t j = 0; j < w.march_count(); ++j) dmin_live = std::min(dmin_live, w.march(j).id);
-            }
-            return dmin_live;
-        }
-        int32_t dmin_live = 0;
-        int64_t dmin_tick = -1;
-        // A live march holds id's slot: double the ring until every live march
-        // has a slot of its own. Returns id's (empty) entry.
-        XBUFFER_DETAIL_NOINLINE D3MEnt& d_march_grow(const MapWorld& w, int32_t id) {
-            for (std::size_t n = dme.size() * 2;; n *= 2) {
-                std::vector<D3MEnt> r(n);
-                bool ok = true;
-                for (const D3MEnt& e : dme) {
-                    if (e.prev.id == 0 || e.prev.id < d_min_live(w)) continue;
-                    D3MEnt& to = r[std::size_t(e.prev.id) & (n - 1)];
-                    if (to.prev.id != 0) { ok = false; break; }
-                    to = e;
-                }
-                if (!ok || r[std::size_t(id) & (n - 1)].prev.id != 0) continue;
-                dme.swap(r);
-                return dme[std::size_t(id) & (n - 1)];
-            }
-        }
-        D3TEnt& d_tile(const MapWorld& w, int32_t t) {
-            D3TEnt& e = dte[std::size_t(t)];
-            if (e.tick != dtick) d_tile_fill(w, t);
-            return e;
-        }
-        XBUFFER_DETAIL_NOINLINE void d_tile_fill(const MapWorld& w, int32_t t) {
-            D3TEnt& e = dte[std::size_t(t)];
-            {
-                xm::Tile img;
-                copy_vtile(img, w, t % kTiles, t / kTiles);
-                d_diff(e, uint32_t(t), img, e.prev);
-                e.tick = int32_t(dtick);
-            }
-        }
-        XBUFFER_DETAIL_NOINLINE void d_unit_key(const MapWorld& w, int32_t i) {
-            D3UEnt& e = d_unit(w, i);
-            if (e.ktick == dtick) return;
-            const xm::ViewUnit& r = dstore->template root<xm::ViewSnapshot>().units[std::size_t(i)];
-            e.koff = uint32_t(darena.size());
-            e.klen = uint32_t(xbuffer::xsync::put_whole_op(darena, uint32_t(w.unit(i).id), r));
-            e.ktick = int32_t(dtick);
-        }
-        // A plain record's change against the image every holder has (the
-        // members that differ; the image takes them).
-        template <class R> void d_diff(D3Ent& e, uint32_t id, const R& now, R& prev) {
-            e.off = uint32_t(darena.size());
-            e.len = uint32_t(xbuffer::xsync::put_diff_op(darena, id, now, prev));
-        }
-        using D3Writer = xbuffer::xsync::XSyncWriter;
-        static constexpr auto kEnter = xbuffer::xsync::enter, kChange = xbuffer::xsync::change;
-        // The key message of client c's first pull (untimed): every unit,
-        // march and tile in its view.
-        void d_key(int c, const MapWorld& w, const DeltaPlan& p) {
-            D3Conn& k = dconn[std::size_t(c)];
-            D3Cold& kc = dcold[std::size_t(c)];
-            k = D3Conn{};
-            kc.us.clear();
-            kc.ms.clear();
-            kc.stream = 0x5d3000000ull + uint64_t(c);
-            D3Writer m(dmsg, xm::D3Root{0, w.tick_no()}, ++k.version, kc.stream);
-            m.begin(kTUnit, kEnter);
-            auto tu = d_utaker(k, kc);
-            for (std::size_t q = 0; q < p.units.size(); ++q) {
-                const int32_t i = p.units[q]; d_unit_key(w, i); D3UEnt& e = due[std::size_t(i)]; ++e.hold;
-                const int32_t s = tu.take(); *p.uref[q] = s;
-                m.op(darena.data() + e.koff, e.klen, uint32_t(s));
-            }
-            tu.done();
-            m.end();
-            m.begin(kTMarch, kEnter);
-            auto tm = d_mtaker(k, kc);
-            for (std::size_t q = 0; q < p.marches.size(); ++q) {
-                D3MEnt& e = d_march(w, p.marches[q]);
-                const int32_t s = tm.take(); *p.mref[q] = s;
-                m.whole(uint32_t(s), e.prev);
-            }
-            tm.done();
-            m.end();
-            m.begin(kTTile, kEnter);
-            const TileSpan sp = dcli[std::size_t(c)].span;
-            for (int32_t ty = sp.ty0; ty < sp.ty0 + sp.rows; ++ty)
-                for (int32_t tx = sp.tx0; tx < sp.tx0 + sp.cols; ++tx) {
-                    const int32_t t = ty * kTiles + tx;
-                    m.whole(uint32_t(t), dte[std::size_t(t)].prev);
-                }
-            m.end();
-            m.finish();
-        }
-        // One delivery: leaves, the changes of units, marches and tiles, then
-        // the units and marches entering the view, each a copy of the
-        // entity's body of this tick, written by hand in the XS 2.0 format
-        // (the baseline the library publisher of 4.0 W2 step 3 takes over).
-        // A D3 message has 2 to 4 ops on average, so the path is kept short:
-        // the tracker gives the changed and entering records as separate
-        // lists, the message's room is taken once, sections are written with
-        // local cursors, slots are taken and given through locals, and each
-        // list's entries are prefetched before its loop.
-        static constexpr std::size_t kD3HeadRoom = 128;
-        // Room per entering unit: a whole body up to kD3KeyBody bytes plus slack.
-        static constexpr std::size_t kD3KeyBody = 992, kD3KeyRoom = kD3KeyBody + xbuffer::xsync::kSyncSlack;
-        static constexpr std::size_t kD3MarchRoom = kD3MarchBody + xbuffer::xsync::kSyncSlack;
-        static constexpr std::size_t kD3MarchWholeRoom = 4 + sizeof(xm::ViewMarch) + 16 + xbuffer::xsync::kSyncSlack;
-        static constexpr std::size_t kD3TileRoom = 4 + RD<xm::Tile>::diff_room + xbuffer::xsync::kSyncSlack;
-        struct D3QS { char* q; char* sec; };
-        // Out of line: room for n more bytes at q (an op larger than its share).
-        XBUFFER_DETAIL_NOINLINE D3QS d_room(char* q, char* sec, std::size_t n) {
-            char* const old = dmsg.data();
-            dmsg.commit(std::size_t(q - old) - dmsg.size());
-            dmsg.tail(n);
-            return {dmsg.data() + (q - old), dmsg.data() + (sec - old)};
-        }
-        XBUFFER_DETAIL_NOINLINE static int32_t d_unspill(std::vector<int32_t>& sp) noexcept { const int32_t v = sp.back(); sp.pop_back(); return v; }
-        template <unsigned Cap>
-        XBUFFER_DETAIL_NOINLINE static void d_give_slow(uint8_t* f, uint8_t& n_at, uint8_t& spill, std::vector<int32_t>& sp, const int32_t* x, std::size_t k) {
-            d_give<Cap>(f, n_at, spill, sp, x, k);
-        }
-        [[noreturn]] XBUFFER_DETAIL_NOINLINE static void d_too_many() { throw std::length_error("d3: more than 2^24 - 1 ops in one section"); }
-        static constexpr uint32_t d_code(unsigned table, xbuffer::xsync::XSyncKind kind) noexcept { return uint32_t(table << 2 | unsigned(kind)); }
-        std::size_t d_send(int c, const MapWorld& w, const DeltaPlan& p, int64_t id) {
-            namespace xs = xbuffer::xsync;
-            using xs::sd_detail::store;
-            D3Conn& k = dconn[std::size_t(c)];
-            __builtin_prefetch(&k, 1);
-            __builtin_prefetch(reinterpret_cast<const char*>(&k) + 64, 1);
-            const int32_t* const rs = p.rslot.data();
-            const int32_t* const rms = p.rmslot.data();
-            const std::size_t nrs = p.rslot.size(), nrm = p.rmslot.size(), nuc = p.uci.size(), nue = p.uei.size(),
-                              nmc = p.mci.size(), nme = p.mei.size(), nt = p.tiles.size();
-            if ((nrs | nrm | nuc | nue | nmc | nme | nt) > xs::kSyncSectionMax) [[unlikely]] d_too_many();
-            // One capacity check: every op of the message has its room.
-            dmsg.clear();
-            char* const b = dmsg.tail(kD3HeadRoom + 4 * (nrs + nrm) + nuc * kD3OpRoom + nue * kD3KeyRoom + nmc * kD3MarchRoom + nme * kD3MarchWholeRoom + nt * kD3TileRoom);
-            b[0] = 'X'; b[1] = 'S'; b[2] = char(xs::kFormat); b[3] = 0;
-            char* q = RD<xm::D3Root>::put_whole(b + xs::kSyncHead, xm::D3Root{id, w.tick_no()});
-            char* sec = q;
-            if (nrs) {
-                store<std::uint32_t>(q, uint32_t(nrs) << 8 | d_code(kTUnit, xs::leave));
-#pragma GCC novector
-                for (std::size_t i = 0; i < nrs; ++i) store<std::uint32_t>(q + 4 + 4 * i, uint32_t(rs[i]));
-                q += 4 + 4 * nrs;
-                const int32_t* const rid = p.removed.data();
-#pragma GCC novector
-                for (std::size_t i = 0; i < nrs; ++i) --due[std::size_t(rid[i] - 1)].hold;   // unit id = index + 1
-            }
-            if (nrm) {
-                store<std::uint32_t>(q, uint32_t(nrm) << 8 | d_code(kTMarch, xs::leave));
-#pragma GCC novector
-                for (std::size_t i = 0; i < nrm; ++i) store<std::uint32_t>(q + 4 + 4 * i, uint32_t(rms[i]));
-                q += 4 + 4 * nrm;
-            }
-            if (nuc) {
-                const int32_t* const ui = p.uci.data();
-                const int32_t* const us = p.ucs.data();
-                // The whole list is in hand: its entries are fetched first, so their misses overlap.
-                { const D3UEnt* const du = due.data();
-#pragma GCC novector
-                  for (std::size_t r = 0; r < nuc; ++r) __builtin_prefetch(&du[std::size_t(ui[r])]); }
-                sec = q; q += 4;
-                uint32_t n = 0;
-                for (std::size_t r = 0; r < nuc; ++r) {
-                    if (const D3Ent& e = d_unit(w, ui[r]); e.tick == dtick) {
-                        if (e.len > kD3OpBody) [[unlikely]] { const D3QS x = d_room(q, sec, (nuc - r) * kD3OpRoom + e.len + nue * kD3KeyRoom + nmc * kD3MarchRoom + nme * kD3MarchWholeRoom + nt * kD3TileRoom + kD3HeadRoom); q = x.q; sec = x.sec; }
-                        xs::sd_detail::copy_body(q, darena.data() + e.off, e.len);
-                        store<std::uint32_t>(q, uint32_t(us[r]));
-                        q += e.len; ++n;
-                    }
-                }
-                store<std::uint32_t>(sec, n << 8 | d_code(kTUnit, xs::change));
-                q = n ? q : sec;
-            }
-            const WorldMarch* const wm = nmc | nme ? &w.march(0) : nullptr;
-            const int32_t t32 = int32_t(dtick);
-            if (nmc) {
-                const int32_t* const mi = p.mci.data();
-                const int32_t* const ms = p.mcs.data();
-                D3MEnt* dm = dme.data();
-                std::size_t mk = dme.size() - 1;
-                sec = q; q += 4;
-                uint32_t n = 0;
-                for (std::size_t r = 0; r < nmc; ++r) {
-                    const int32_t i = mi[r];
-                    const int32_t mid = wm[i].id;
-                    D3MEnt* e = &dm[std::size_t(mid) & mk];
-                    if (e->prev.id != mid || e->tick != t32) [[unlikely]] { e = &d_march_fill(w, i); dm = dme.data(); mk = dme.size() - 1; }
-                    std::memcpy(q, darena.data() + e->off, kD3MarchBody);
-                    store<std::uint32_t>(q, uint32_t(ms[r]));
-                    q += e->len; n += e->len != 0;
-                }
-                store<std::uint32_t>(sec, n << 8 | d_code(kTMarch, xs::change));
-                q = n ? q : sec;
-            }
-            if (nt) {
-                const int32_t* const ti = p.tiles.data();
-                sec = q; q += 4;
-                uint32_t n = 0;
-                for (std::size_t r = 0; r < nt; ++r) {
-                    const D3Ent& e = d_tile(w, ti[r]);
-                    if (e.len) { xs::sd_detail::copy_body(q, darena.data() + e.off, e.len); q += e.len; ++n; }
-                }
-                store<std::uint32_t>(sec, n << 8 | d_code(kTTile, xs::change));
-                q = n ? q : sec;
-            }
-            if (nue) {
-                const int32_t* const ui = p.uei.data();
-                int32_t* const* const ur = p.uer.data();
-                { const D3UEnt* const du = due.data();
-#pragma GCC novector
-                  for (std::size_t r = 0; r < nue; ++r) __builtin_prefetch(&du[std::size_t(ui[r])], 1); }
-                uint32_t fn = k.un, used = k.uused;
-                sec = q; q += 4;
-                for (std::size_t r = 0; r < nue; ++r) {
-                    const int32_t i = ui[r];
-                    d_unit_key(w, i); D3UEnt& e = due[std::size_t(i)]; ++e.hold;
-                    if (e.klen > kD3KeyBody) [[unlikely]] { const D3QS x = d_room(q, sec, (nue - r) * kD3KeyRoom + e.klen + nme * kD3MarchWholeRoom + kD3HeadRoom); q = x.q; sec = x.sec; }
-                    int32_t s;
-                    if (fn) s = int32_t(k.uf[--fn]);
-                    else if (k.uspill) [[unlikely]] { auto& sp = dcold[std::size_t(c)].us; s = d_unspill(sp); k.uspill = uint8_t(!sp.empty()); }
-                    else s = int32_t(used++);
-                    *ur[r] = s;
-                    xs::sd_detail::copy_body(q, darena.data() + e.koff, e.klen);
-                    store<std::uint32_t>(q, uint32_t(s));
-                    q += e.klen;
-                }
-                k.un = uint8_t(fn); k.uused = used;
-                store<std::uint32_t>(sec, uint32_t(nue) << 8 | d_code(kTUnit, xs::enter));
-            }
-            if (nme) {
-                const int32_t* const mi = p.mei.data();
-                int32_t* const* const mr = p.mer.data();
-                D3MEnt* dm = dme.data();
-                std::size_t mk = dme.size() - 1;
-                uint32_t fn = k.mn, used = k.mused;
-                store<std::uint32_t>(q, uint32_t(nme) << 8 | d_code(kTMarch, xs::enter));
-                q += 4;
-                for (std::size_t r = 0; r < nme; ++r) {
-                    const int32_t i = mi[r];
-                    const int32_t mid = wm[i].id;
-                    D3MEnt* e = &dm[std::size_t(mid) & mk];
-                    if (e->prev.id != mid || e->tick != t32) [[unlikely]] { e = &d_march_fill(w, i); dm = dme.data(); mk = dme.size() - 1; }
-                    int32_t s;
-                    if (fn) s = int32_t(k.mf[--fn]);
-                    else if (k.mspill) [[unlikely]] { auto& sp = dcold[std::size_t(c)].ms; s = d_unspill(sp); k.mspill = uint8_t(!sp.empty()); }
-                    else s = int32_t(used++);
-                    *mr[r] = s;
-                    store<std::uint32_t>(q, uint32_t(s));
-                    q = RD<xm::ViewMarch>::put_whole(q + 4, e->prev);
-                }
-                k.mn = uint8_t(fn); k.mused = used;
-            }
-            // The slots that left are free from the next message on (an entry
-            // appears at most once in a message).
-            if (nrs) {
-                const uint32_t n = k.un;
-                if (n + nrs <= kD3UFree && k.uused <= 256) [[likely]] {
-#pragma GCC novector
-                    for (std::size_t i = 0; i < nrs; ++i) k.uf[n + i] = uint8_t(rs[i]);
-                    k.un = uint8_t(n + nrs);
-                } else d_give_slow<kD3UFree>(k.uf, k.un, k.uspill, dcold[std::size_t(c)].us, rs, nrs);
-            }
-            if (nrm) {
-                const uint32_t n = k.mn;
-                if (n + nrm <= kD3MFree && k.mused <= 256) [[likely]] {
-#pragma GCC novector
-                    for (std::size_t i = 0; i < nrm; ++i) k.mf[n + i] = uint8_t(rms[i]);
-                    k.mn = uint8_t(n + nrm);
-                } else d_give_slow<kD3MFree>(k.mf, k.mn, k.mspill, dcold[std::size_t(c)].ms, rms, nrm);
-            }
-#if SLG_D3_NEXT_PF
-            // The connection served next (the server's loop goes through them
-            // in order): its two lines arrive while the caller plans its
-            // delta. The instructions are timed; the wait they save falls in
-            // the gap between two messages (susu 2026-11-14: accepted, stated
-            // in README and MANIFEST).
-            __builtin_prefetch(&k + 1, 1);
-            __builtin_prefetch(reinterpret_cast<const char*>(&k + 1) + 64, 1);
-#endif
-            char* const b1 = dmsg.data();
-            store<std::uint32_t>(b1 + 4, ++k.version);
-            dmsg.commit(std::size_t(q - b1) - dmsg.size());
-            return dmsg.size();
-        }
-#else
         // The world as the three tables' source (one light view, which the
         // library passes to its slow paths by value): a unit's dirty bits,
         // image (in dstore) and members; a march's id and record; a tile's
@@ -1745,17 +1225,13 @@ public:
             dunits.enters(m, src, p.uei, [ur](std::size_t r, uint32_t s) { *ur[r] = int32_t(s); });
             dmarches.enters(m, src, p.mei, [mr](std::size_t r, uint32_t s) { *mr[r] = int32_t(s); });
             const std::size_t n = m.finish();
-#if SLG_D3_NEXT_PF
             // The connection served next (the server's loop goes through them
             // in order): its two lines arrive while the caller plans its
             // delta. The instructions are timed; the wait they save falls in
-            // the gap between two messages (susu 2026-11-14: accepted, stated
-            // in README and MANIFEST).
+            // the gap between two messages.
             D3Conn::prefetch(&k + 1);
-#endif
             return n;
         }
-#endif
         // Trust tier (susu 2026-11-04: server -> client over a trusted
         // transport): XReceiver<from_server>::apply_sync with its default
         // check, admit (head, stream and version, every section's table and

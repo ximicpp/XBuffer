@@ -298,10 +298,8 @@ set(REFLECTION_TESTS
     test_delta_small
     test_delta_touch_levels
     test_delta_changes
-    test_id_index
     test_portable
     test_prefault
-    test_stop_delta_tracking
     test_delta_format
     test_delta_capacity
     test_shared_delta
@@ -765,10 +763,8 @@ set(NO_EXCEPTIONS_TESTS
     test_delta_small
     test_delta_touch_levels
     test_delta_changes
-    test_id_index
     test_portable
     test_prefault
-    test_stop_delta_tracking
     test_relayout
     test_layout_before_growth
     test_resize_steps
@@ -837,28 +833,6 @@ if(TARGET test_error_message_noexc)
 endif()
 if(TARGET test_control_blocks_noexc)
     target_link_libraries(test_control_blocks_noexc PRIVATE Threads::Threads)
-endif()
-# Shared memory publication (contrib/trading/xbuffer_shm_publish.hpp): Linux and macOS only
-# (POSIX shared memory, fork). A writer and readers in processes and in
-# threads; the thread case is the one the tsan step checks.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    foreach(variant "" "_noexc")
-        set(shm_test test_shm_publish${variant})
-        add_executable(${shm_test} test_shm_publish.cpp)
-        configure_xbuffer_target(${shm_test})
-        xbuffer_enable_test_assertions(${shm_test})
-        target_link_libraries(${shm_test} PRIVATE Threads::Threads)
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            target_link_libraries(${shm_test} PRIVATE rt)
-        endif()
-        add_test(NAME ${shm_test} COMMAND ${shm_test})
-        if(variant STREQUAL "_noexc")
-            xbuffer_disable_exceptions(${shm_test})
-            set_tests_properties(${shm_test} PROPERTIES LABELS "reflection;no-exceptions")
-        else()
-            set_tests_properties(${shm_test} PROPERTIES LABELS "reflection")
-        endif()
-    endforeach()
 endif()
 # Hardening switches (docs/V2_THREAT_MODEL.md 4.1) are off by default. The tests
 # of what the switches guarantee (zeroed spare capacity and padding, the pin
@@ -1037,7 +1011,7 @@ set_tests_properties(test_no_exceptions_noexc_fatal_default PROPERTIES
 #                                 inputs kept by fix PRs (see its README.md)
 #   fuzz_<target>_replay_corpus   replays the harness's own seed corpus, written
 #                                 by fuzz_<target>_replay_seeds
-set(XBUFFER_REPLAY_TARGETS v2_wire wire_schemas delta_sync shared_delta schema_family schema_handshake id_index
+set(XBUFFER_REPLAY_TARGETS v2_wire wire_schemas delta_sync shared_delta schema_family schema_handshake
     portable_reverse inplace_receive)
 foreach(fuzz_target ${XBUFFER_REPLAY_TARGETS})
     set(replay fuzz_${fuzz_target}_replay)

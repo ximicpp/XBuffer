@@ -5,7 +5,7 @@ is faster. Compression is never timed; "zstd" sizes are after zstd level 3.
 
 ## 1. A realistic character
 
-[`bench/cppcon2024`](../bench/cppcon2024/README.md) (`complexity_bench.cpp`): `RichCharacter`, about 12 KB, 4 levels deep,
+[`bench/cppcon2024`](../bench/README.md#cppcon2024) (`complexity_bench.cpp`): `RichCharacter`, about 12 KB, 4 levels deep,
 373 strings and containers, 16 different shapes. Cloud Xeon (Skylake, 2.19 GHz), GCC 16.2 `-O3`, one core, medians of 9
 processes in random library order. Times in ns:
 
@@ -68,7 +68,7 @@ FlatBuffers, Protocol Buffers and cereal
 
 ## 3. Strategy game server
 
-[`bench/slg`](../bench/slg): login state, deltas per client, a shared map, client orders and players that move between
+[`bench/slg`](../bench/README.md#slg): login state, deltas per client, a shared map, client orders and players that move between
 servers. XBuffer on its trusted links against the strongest of zpp::bits and unchecked cista per cell; a win is below
 0.95, a loss above 1.05. **19 cells: 17 wins, 2 ties, 0 losses** (internal build 4.3.0, the last before 2.0.0; the release
 check of 2.1.0 gave 18 wins and 1 tie):
@@ -88,24 +88,9 @@ tables at 0.42% of that.
 **Phone**: on an iPhone 15 Pro Max four cells of the same benchmark against FlatBuffers gave 0.305, 0.179, 0.252 and
 0.858 (2026-10, an internal build).
 
-## 4. Trading scorecard
+## 4. Limits of these numbers
 
-[`bench/hft`](../bench/hft/README.md): ten minutes of the Nasdaq ITCH feed of 2019-01-30, the 64 busiest books in one
-shard, in the layout of [TRADING.md](TRADING.md). Judged on instruction counts on a cloud VM:
-
-| Cell | Against | Instructions | Line |
-| --- | --- | ---: | --- |
-| State update | A hand-written pool in plain memory | 1.227x | 1.25x |
-| Late join: snapshot until ready | The strongest library | 0.277x | 0.95x |
-| Replica replays the stream | The hand-written pool | 1.242x | 1.25x |
-| Checkpoint: save and checked load | The strongest library | 0.102x | 0.95x |
-| Fixed-size messages, 1 to 48 per packet | Raw structs with a type tag | 1.003x to 1.042x | 1.05x |
-
-A reader in shared memory reaches its first field in about 40 ns.
-
-## 5. Limits of these numbers
-
-- Two game workloads and one trading workload, with one adapter per rival. Another workload or adapter changes them.
+- Two game workloads, with one adapter per rival. Another workload or adapter changes them.
 - Times come from cloud machines that are not quiet, and ns differ between CPUs. Compare within one table only.
 - `bench/slg` and section 2 reuse buffers with warm caches. Nothing here models a working set of many gigabytes.
 - They were measured from 2026-10 to 2026-12 on builds up to 2.1.0. Every release since is compared with the one

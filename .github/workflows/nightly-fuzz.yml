@@ -49,7 +49,6 @@ jobs:
           - shared_delta
           - schema_family
           - schema_handshake
-          - id_index
           - portable_reverse
           - inplace_receive
           - delta_wire_path

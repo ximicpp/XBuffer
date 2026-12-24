@@ -51,8 +51,7 @@ A C++26 build is the same with a compiler that has reflection: `-DCMAKE_CXX_COMP
 
 The library is header-only. An engine's own build needs:
 
-- the repository root, or an install's `include/`, on the include path, and C++20 or C++23. There is also a
-  [single header](../single_include/xbuffer_single.hpp);
+- the repository root, or an install's `include/`, on the include path, and C++20 or C++23;
 - with MSVC `/Zc:preprocessor /Zc:__cplusplus /permissive-`, with clang-cl `/Zc:__cplusplus /permissive-`;
 - the same `XBUFFER_*` settings in every translation unit of one executable, and one version of the headers;
 - no RTTI and no exceptions ([user guide 6.1](USER_GUIDE.md#61-builds-without-exceptions)).

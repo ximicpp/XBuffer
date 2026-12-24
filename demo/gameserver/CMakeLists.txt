@@ -12,7 +12,7 @@
 #               POSIX or Winsock; gs_client_noexc builds it without exceptions
 #               (-fno-exceptions, MSVC /EHs-c-)
 #
-# The schema is examples/game_server/game_schema.hpp.
+# The schema is include/gs/game_schema.hpp.
 
 # The client and the client core's unit tests: they compile auth.cpp and a
 # transport themselves instead of linking gs_common, so the no-exception
@@ -27,7 +27,7 @@ function(gs_client_targets suffix)
     add_executable(gs_client${suffix} src/client.cpp src/auth.cpp ${transport})
     add_executable(gs_client_tests${suffix} tests/client_tests.cpp src/auth.cpp)
     foreach(t gs_client${suffix} gs_client_tests${suffix})
-        target_include_directories(${t} PRIVATE include "${PROJECT_SOURCE_DIR}/examples")
+        target_include_directories(${t} PRIVATE include)
         target_link_libraries(${t} PRIVATE xbuffer_common)
         if(WIN32)
             target_link_libraries(${t} PRIVATE ws2_32)
@@ -55,7 +55,7 @@ gs_client_targets("")
 gs_client_targets(_noexc)
 
 add_library(gs_common STATIC src/net.cpp src/redis.cpp src/store.cpp src/admin.cpp src/auth.cpp)
-target_include_directories(gs_common PUBLIC include "${PROJECT_SOURCE_DIR}/examples")
+target_include_directories(gs_common PUBLIC include)
 target_link_libraries(gs_common PUBLIC xbuffer_common)
 
 foreach(program logic gateway bot)

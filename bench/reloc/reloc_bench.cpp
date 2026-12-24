@@ -17,7 +17,7 @@
 // own untimed setup. bench/reloc/tools/analyze.py turns the JSONL into the
 // geometric mean and the Bonferroni one-sided 95% upper bound per comparison.
 //
-// RELOC_IR_COUNT=1 builds the instruction-count variant (see README.md).
+// RELOC_IR_COUNT=1 builds the instruction-count variant.
 
 #include <algorithm>
 #include <chrono>

@@ -2226,7 +2226,7 @@ public:
     // Validate the cached index against the live size before using it.
     // Reload only on a mismatch so the next index can stay in a register.
     // On MSVC a shared fallback puts a jump over the slow path on every
-    // successful push (see bench/varlen/G12.md).
+    // successful push.
     XBUFFER_DETAIL_INLINE bool push_back(E value) noexcept requires plain {
         T* v;
         if (!head_.write_find(Base::a, Base::path, v)) [[unlikely]]

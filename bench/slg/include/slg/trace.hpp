@@ -1,5 +1,5 @@
 // SLG prototype: deterministic synthetic world.
-// Sizes are assumptions for a mid-size SLG server (see README, "Data model"),
+// Sizes are assumptions for a mid-size SLG server,
 // not measurements from a real game. Replace them with anonymised real
 // distributions when available.
 #pragma once
