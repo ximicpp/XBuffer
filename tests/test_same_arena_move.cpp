@@ -118,15 +118,6 @@ XBUFFER_RECORD_DERIVED(MoveRecord, (), id, name, values, labels)
 XBUFFER_RECORD_DERIVED(MoveRoot, (), left, right, a, b, records)
 XBUFFER_REGISTER_SCHEMA_NAME(MoveRoot, "test.O3.same-arena-move.v1")
 
-// A finite local tree exercises public-container ancestor/descendant assignment.
-// It is deliberately NOT registered/loaded as a V1 recursive wire schema.
-struct LocalNode { std::uint32_t id; XVector<LocalNode> children; };
-namespace xbuffer {
-template <> struct is_byte_copy_safe<LocalNode> : std::true_type {};
-}
-struct LocalTree { XVector<LocalNode> nodes; };
-XBUFFER_RECORD_DERIVED(LocalNode, (), id, children)
-XBUFFER_RECORD_DERIVED(LocalTree, (), nodes)
 
 namespace {
 std::size_t cases = 0, fast_new_attempts = 0, retire_new_attempts = 0, retire_new_hits = 0;
@@ -308,73 +299,10 @@ void nested_compaction_and_rebuild() {
     r.records.resize(2); verified_roundtrip(buffer); ++cases;
 }
 
-void parent_child_alias_guards() {
-    {
-        auto buffer = XUntypedBuffer::create<LocalTree>(1024u * 1024u, policy());
-        auto& r = buffer.root<LocalTree>(); r.nodes.resize(2);
-        r.nodes[0].id = 7; r.nodes[0].children.resize(1); r.nodes[0].children[0].id = 91;
-        r.nodes[1].id = 8;
-        auto* inner = r.nodes[0].children.data();
-        r.nodes = std::move(r.nodes[0].children);
-        require(r.nodes.size() == 1 && r.nodes[0].id == 91 && r.nodes.data() != inner,
-            "ancestor destination failed copy-before-retire fallback");
-    }
-    {
-        auto buffer = XUntypedBuffer::create<LocalTree>(1024u * 1024u, policy());
-        auto& r = buffer.root<LocalTree>(); r.nodes.resize(2);
-        r.nodes[0].id = 7; r.nodes[0].children.resize(1); r.nodes[0].children[0].id = 91;
-        r.nodes[1].id = 8;
-        auto* outer = r.nodes.data(); auto& child = r.nodes[0].children;
-        child = std::move(r.nodes);
-        require(r.nodes.data() == outer && r.nodes.size() == 2 && child.data() != outer && child.size() == 2,
-            "descendant destination stole its own owning allocation");
-        require(child[0].id == 7 && child[0].children.size() == 1 && child[0].children[0].id == 91 && child[1].id == 8,
-            "descendant fallback failed finite deep copy");
-    }
-    ++cases;
-}
-
-// MV: the inline leaf owns evaluation, the reused source binding and the
-// split release/set_rel32 paths must be result-identical to the generic code.
-template <typename Head>
-void owns_equivalence_for(const Head& head, const unsigned char* lo, const unsigned char* hi) {
-    for (const unsigned char* p = lo; p <= hi; ++p) {
-        const bool generic = fixed_detail::move_assignment_owns_address(head, p);
-        const bool fast = fixed_detail::move_assignment_owns_address_fast(head, p);
-        require(generic == fast, "inline leaf owns differs from generic owns");
-    }
-}
-void leaf_owns_and_binding_reuse() {
+void binding_reuse() {
     auto buffer = make_buffer(); auto& r = buffer.root<MoveRoot>();
-    // Exhaustive containment around storage edges: string (capacity+1 bytes),
-    // u32 vector (capacity*4 bytes), empty, zero-capacity-with-storage and
-    // a non-leaf vector (generic path through the wrapper).
-    r.left.assign("edge-string-payload"); r.a.resize(9, 3u); r.records.resize(2); fill(r.records[0], 1);
-    auto window = [](const void* data, std::size_t n) {
-        auto* p = static_cast<const unsigned char*>(data);
-        return std::pair{p - 24, p + n + 24};
-    };
-    { auto [lo, hi] = window(r.left.data(), r.left.capacity() + 1u); owns_equivalence_for(r.left, lo, hi); }
-    { auto [lo, hi] = window(r.a.data(), r.a.capacity() * 4u); owns_equivalence_for(r.a, lo, hi); }
-    { auto [lo, hi] = window(r.records.data(), r.records.capacity() * sizeof(MoveRecord));
-      owns_equivalence_for(r.records, lo, hi); }
-    { auto [lo, hi] = window(r.records[0].labels[0].data(), 32); owns_equivalence_for(r.records, lo, hi); }
-    owns_equivalence_for(r.right, reinterpret_cast<const unsigned char*>(&r), reinterpret_cast<const unsigned char*>(&r) + 64);
-    r.b.reserve(8); r.b.clear();
-    { auto [lo, hi] = window(r.b.data(), 32); owns_equivalence_for(r.b, lo, hi); }
-    // Alias guard on a leaf vector: a destination head placed inside the
-    // source's own element storage must still take the copy fallback.
-    r.b.resize(8, 0x11111111u); auto* storage = r.b.data();
-    auto* inner = std::construct_at(reinterpret_cast<XVectorCore<std::uint32_t>*>(storage + 4), r.b.binding());
-    *inner = std::move(r.b);
-    require(r.b.data() == storage && r.b.size() == 8 && inner->data() != storage && inner->size() == 8,
-        "leaf descendant destination stole its own owning allocation");
-    std::destroy_at(inner);
-    // (V1 case "two distinct allocator states in one arena" retired: V2 has no
-    // allocator state; distinct allocators are distinct arenas, covered by
-    // cross_arena_and_provenance.)
     // Same allocator: transfer, live destination retires through the out-of-line path.
-    r.b.resize(0); r.a.assign_range(std::span<const std::uint32_t>(std::array<std::uint32_t,3>{1,2,3}));
+    r.a.assign_range(std::span<const std::uint32_t>(std::array<std::uint32_t,3>{1,2,3}));
     r.b.resize(5, 9u); auto* values = r.b.data();
     r.a = std::move(r.b);
     require(r.a.data() == values && r.a.size() == 5 && r.b.data() == nullptr, "same-state transfer");
@@ -463,9 +391,9 @@ int main() {
         static_assert(!std::is_move_constructible_v<XVectorCore<std::uint32_t>>);
         static_assert(sizeof(XString) == 12 && sizeof(XVectorCore<std::uint32_t>) == 12);
         same_arena_and_self(); empty_capacity_transfer(); cross_arena_and_provenance();
-        reconstructed_heads_bound(); nested_compaction_and_rebuild(); parent_child_alias_guards();
+        reconstructed_heads_bound(); nested_compaction_and_rebuild();
         reloaded_moves(); retire_metadata_failure(); cross_arena_failure_guarantees();
-        leaf_owns_and_binding_reuse();
+        binding_reuse();
         std::cout << "{\"status\":\"passed\",\"cases\":" << cases
                   << ",\"small_fast_new_attempts\":" << fast_new_attempts
                   << ",\"retire_new_attempts\":" << retire_new_attempts

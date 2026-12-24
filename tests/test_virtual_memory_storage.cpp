@@ -677,6 +677,12 @@ void test_g1_zeroing() {
 
 } // namespace
 
+VirtualMemoryStorage slot_owner(std::size_t cls, std::size_t maximum_capacity, bool movable) {
+    VirtualMemoryStorage owner;
+    XBUFFER_VREQUIRE(VirtualMemoryStorage::for_slot_v(owner, cls, maximum_capacity, movable));
+    return owner;
+}
+
 // R1 slot backend: geometry, growth inside the slot, the owner word at
 // payload - 8, and zeroing of a reused slot through its recorded dirty_end.
 void test_slot_owner() {
@@ -686,17 +692,15 @@ void test_slot_owner() {
     static_assert(SlotGeometry::class_for(1) == 0, "smallest class");
     static_assert(SlotGeometry::class_for(1024 - 64) == 0 && SlotGeometry::class_for(1024 - 63) == 1,
                   "payload capacity is 2^k - 64");
-    static_assert(SlotGeometry::class_for(SlotGeometry::max_payload) == SlotGeometry::auto_classes - 1, "SLOT_MAX");
+    static_assert(SlotGeometry::class_for(SlotGeometry::max_payload) < SlotGeometry::classes, "SLOT_MAX");
     static_assert(SlotGeometry::class_for(SlotGeometry::max_payload + 1) == SlotGeometry::classes, "beyond");
     // The slab also holds the relocating classes (a 1 MiB slot by default).
-    static_assert(SlotGeometry::slab_class_for(SlotGeometry::slab_max_payload) == SlotGeometry::classes - 1, "slab max");
-    static_assert(SlotGeometry::slab_class_for(SlotGeometry::slab_max_payload + 1) == SlotGeometry::classes, "beyond slab");
     static_assert(SlotGeometry::slab_max_payload >= SlotGeometry::relocating_payload, "relocating slot");
 
     const auto cls = SlotGeometry::class_for(3000);
     const void* first = nullptr;
     {
-        auto slot = VirtualMemoryStorage::for_slot(cls, 1u << 20, true);
+        auto slot = slot_owner(cls, 1u << 20, true);
         check(slot.is_slot() && slot.movable(), "slot owner kind");
         check(slot.reserved_bytes() == 4096 && slot.accessible_bytes() == 4096 - 64, "4 KiB class");
         check(reinterpret_cast<std::uintptr_t>(slot.data()) % 64 == 0, "payload 64-byte aligned");
@@ -711,18 +715,18 @@ void test_slot_owner() {
         slot.resize_logical(100);
         first = slot.data();
     }
-    auto again = VirtualMemoryStorage::for_slot(cls, 4000, false);
+    auto again = slot_owner(cls, 4000, false);
     check(again.data() == first, "this thread's cache returns the slot just freed");
     check(again.host_owner() == nullptr, "a reused slot has no owner");
     check(again.grow_to(again.maximum_capacity()), "regrow the reused slot");
     check_bytes(again.data(), again.size(), '\0', "a reused slot exposes only zero bytes");
 
     expect_exception<std::invalid_argument>([&] {
-        (void)VirtualMemoryStorage::for_slot(cls, 1u << 20, false);
+        (void)slot_owner(cls, 1u << 20, false);
     }, "a pinned slot must hold its maximum");
     fail_next_vm_operation(VmOperation::Reserve);
     expect_exception<std::bad_alloc>([&] {
-        (void)VirtualMemoryStorage::for_slot(cls, 4000, false);
+        (void)slot_owner(cls, 4000, false);
     }, "slot acquisition failure");
     VirtualMemoryStorage moved(std::move(again));
     check(moved.is_slot() && !again.is_slot() && again.data() == nullptr, "move transfers the slot");

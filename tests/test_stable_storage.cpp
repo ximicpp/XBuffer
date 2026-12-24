@@ -242,17 +242,6 @@ void page_boundaries_and_capacity() {
     require_rejection([&] {
         XUntypedBuffer invalid(std::numeric_limits<std::size_t>::max());
     });
-
-    // The historical max_capacity parameter remains a reservation hint. It
-    // does not pin: a small hinted buffer starts on a movable slot (R1).
-    XUntypedBuffer hinted(512, XUntypedBuffer::max_capacity(512));
-    assert(hinted.reserved_capacity() >= XUntypedBuffer::DEFAULT_MAXIMUM_CAPACITY);
-    assert(hinted.reserved_capacity() >= 512);
-    const auto* hinted_base = hinted.get_address();
-    const auto hinted_epoch = hinted.epoch();
-    assert(hinted.grow(std::min(page * 2, hinted.reserved_capacity() - hinted.get_size())));
-    assert(hinted.address_stable() ? hinted.get_address() == hinted_base
-                                   : hinted.epoch() != hinted_epoch);
 }
 
 void actual_addresses_honor_large_alignment() {

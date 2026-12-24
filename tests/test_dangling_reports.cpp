@@ -123,11 +123,7 @@ Buffer world() {
     return b;
 }
 
-#if defined(XBUFFER_STRESS_SPLIT)
-constexpr int kPatterns = 6;  // (the last one's block grows past what a scope holds in the first window)
-#else
 constexpr int kPatterns = 7;
-#endif
 void pattern(int which, bool use) {
     Kept kept{use};
     const std::string what = "pattern " + std::to_string(which);

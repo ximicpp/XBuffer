@@ -316,19 +316,10 @@ public:
         return vok();
     }
 
-    // Sparse load: `stored` holds the concatenated extents; extent i is {u32
+    // Sparse load into an empty owner: `stored` holds the concatenated extents; extent i is {u32
     // offset, u32 bytes} at extents + 8*i (unaligned), ascending, validated by
     // the caller to tile [0, length) with gaps, which read as zero ([0, first
     // offset) included).
-    static VirtualMemoryStorage from_extents(const char* stored, const void* extents,
-                                             std::size_t count, std::size_t length,
-                                             std::size_t maximum_capacity,
-                                             const VmStoragePool& pool = {}) {
-        VirtualMemoryStorage owner;
-        XBUFFER_VREQUIRE(from_extents_v(owner, stored, extents, count, length, maximum_capacity, pool));
-        return owner;
-    }
-    // from_extents into an empty owner.
     static vstatus from_extents_v(VirtualMemoryStorage& owner, const char* stored, const void* extents,
                                   std::size_t count, std::size_t length,
                                   std::size_t maximum_capacity,
@@ -361,17 +352,11 @@ public:
         return vok();
     }
 
-    // Slot owner: an empty owner on a slot of class `cls` with
+    // Slot owner: puts an empty owner on a slot of class `cls` with
     // accessible_bytes() capacity; maximum_capacity may exceed it only for a
     // movable owner (growth past the slot is the caller's relocation). No OS
     // step, so it never fails to grow inside the slot except by failure
     // injection.
-    static VirtualMemoryStorage for_slot(std::size_t cls, std::size_t maximum_capacity, bool movable) {
-        VirtualMemoryStorage owner;
-        XBUFFER_VREQUIRE(for_slot_v(owner, cls, maximum_capacity, movable));
-        return owner;
-    }
-    // for_slot into an empty owner.
     static vstatus for_slot_v(VirtualMemoryStorage& owner, std::size_t cls, std::size_t maximum_capacity,
                               bool movable) {
         if (cls >= SlotGeometry::classes)
@@ -500,13 +485,9 @@ public:
         return vok();
     }
 
-    // assign_bytes for a length that the accessible prefix already holds
-    // (can_assign_in_place): no permission change, so the only failure left
-    // is the injected Prepare failure, reported as false with nothing changed.
-    bool can_assign_in_place(std::size_t length) const noexcept {
-        return base_ != nullptr && length != 0 && length <= accessible_bytes_ && length <= maximum_capacity_;
-    }
-    // can_assign_in_place for a length known not to be 0: without storage
+    // assign_bytes for a length (not 0) that the accessible prefix already
+    // holds: no permission change, so the only failure left is the injected
+    // Prepare failure, reported as false with nothing changed. Without storage
     // the accessible prefix is 0.
     bool holds_in_place(std::size_t length) const noexcept {
         return length <= accessible_bytes_ && length <= maximum_capacity_;
@@ -527,12 +508,8 @@ public:
         return true;
     }
 
-    // In-place form of from_extents (same extent contract). Gap bytes are
+    // In-place form of from_extents_v (same extent contract). Gap bytes are
     // cleared wherever the old content may have left them dirty.
-    void assign_extents(const char* stored, const void* extents, std::size_t count,
-                        std::size_t length) {
-        XBUFFER_VREQUIRE(assign_extents_v(stored, extents, count, length));
-    }
     vstatus assign_extents_v(const char* stored, const void* extents, std::size_t count,
                              std::size_t length) {
         if (length > maximum_capacity_) {

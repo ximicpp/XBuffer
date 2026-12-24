@@ -541,8 +541,7 @@ bool test_profile_midgame() {
     auto s_before = xbuf.stats();
     std::cout << "  Before shrink: buf=" << s_before.total_size 
               << "  used=" << s_before.used_size 
-              << "  usage=" << std::fixed << std::setprecision(1) 
-              << s_before.usage_percent() << "%\n";
+              << "\n";
 
     xbuf.shrink_to_fit();
     auto s = xbuf.stats();
@@ -600,8 +599,7 @@ bool test_profile_endgame() {
     auto s_before = xbuf.stats();
     std::cout << "  Before shrink: buf=" << s_before.total_size 
               << "  used=" << s_before.used_size
-              << "  usage=" << std::fixed << std::setprecision(1) 
-              << s_before.usage_percent() << "%\n";
+              << "\n";
 
     xbuf.shrink_to_fit();
     auto s = xbuf.stats();

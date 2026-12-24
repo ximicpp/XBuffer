@@ -52,7 +52,6 @@ bool test_memory_compaction() {
     std::cout << "\n  Total size: " << stats_before.total_size << " bytes\n";
     std::cout << "  Used:       " << stats_before.used_size << " bytes\n";
     std::cout << "  Free:       " << stats_before.free_size << " bytes\n";
-    std::cout << "  Efficiency: " << stats_before.usage_percent() << "%\n";
     std::cout << "[OK]\n";
     
     // Test 3: Perform automatic compaction (C++26 reflection-based)
@@ -67,7 +66,6 @@ bool test_memory_compaction() {
     std::cout << "\n  Total size: " << stats_after.total_size << " bytes\n";
     std::cout << "  Used:       " << stats_after.used_size << " bytes\n";
     std::cout << "  Free:       " << stats_after.free_size << " bytes\n";
-    std::cout << "  Efficiency: " << stats_after.usage_percent() << "%\n";
     
     // Verify size reduction
     assert(stats_after.total_size < stats_before.total_size);

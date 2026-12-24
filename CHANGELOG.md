@@ -15,6 +15,12 @@ What each release changed and what to do when upgrading. Every 2.x release reads
 - Clearer compile errors for a record that contains itself, and for `buffer.root() = local` with a record that was made
   outside a buffer.
 - C#: the exception for `XError.CapacityExceeded` says to pass a larger `maximumCapacity`.
+- Removed, low-level: `XBUFFER_USE_CHECK` (ThreadSanitizer finds a buffer that two threads use, and AddressSanitizer builds
+  report a reference kept too long); the build error for switches spelled `XOFFSET_*`; `max_capacity(bytes)` of
+  `XUntypedBuffer` and its constructors that took it (use `maximum_capacity(bytes)`); `release_reload_scratch()`,
+  `MemoryStats::usage_percent()`, `replace_free_blocks()`, `try_expand()` of the arena, `XAllocator`,
+  `schema_name_signature<T>()`, the owner lookup and layout statistics, `XBUFFER_STRESS_RELOCATE` and
+  `XBUFFER_STRESS_SPLIT`.
 
 ## 2.5.0
 

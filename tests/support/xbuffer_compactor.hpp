@@ -172,7 +172,7 @@ namespace xbuffer {
                     migrate_member(elem, slot, old_xbuf, new_xbuf);
                     if (detail::soft_fail_failed()) return;
                 }
-            } else if constexpr (detail::MapLikeContainer<ContainerType>) {
+            } else if constexpr (requires { typename ContainerType::mapped_type; }) {
                 for (const auto& [key, value] : old_container) {
                     auto new_key = migrate_element(key, old_xbuf, new_xbuf);
                     auto new_value = migrate_element(value, old_xbuf, new_xbuf);
@@ -184,7 +184,7 @@ namespace xbuffer {
                 for (const auto& elem : old_container) {
                     auto migrated_elem = migrate_element(elem, old_xbuf, new_xbuf);
                     if (detail::soft_fail_failed()) return;
-                    if constexpr (detail::SetLikeContainer<ContainerType>) {
+                    if constexpr (requires { typename ContainerType::key_type; }) {
                         new_container.emplace(std::move(migrated_elem));
                     } else {
                         new_container.emplace_back(std::move(migrated_elem));

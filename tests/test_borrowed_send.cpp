@@ -5,12 +5,8 @@
 //     at that moment; a refusal has one of the documented reasons;
 //   - every operation allowed while an XBorrowedWire exists leaves the
 //     borrowed bytes, and their address, as they are;
-//   - the states that refuse a borrow, and what the scratch forms do then;
-//   - with XBUFFER_USE_CHECK=1 every operation outside that list stops the
-//     program, with a message that names it; so do a write through a plain
-//     reference (when the XBorrowedWire ends) and a scope that ends first.
-// Also built as test_borrowed_send_on (the check on in every build), without
-// exceptions and with XBUFFER_HARDENED=1. No try/catch outside
+//   - the states that refuse a borrow, and what the scratch forms do then.
+// Also built without exceptions and with XBUFFER_HARDENED=1. No try/catch outside
 // XBUFFER_NO_EXCEPTIONS tests.
 #include <array>
 #include <cstdint>
@@ -32,25 +28,6 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
-
-#if defined(__SANITIZE_THREAD__)
-#  define XB_TEST_TSAN 1
-#elif defined(__has_feature)
-#  if __has_feature(thread_sanitizer)
-#    define XB_TEST_TSAN 1
-#  endif
-#endif
-#ifndef XB_TEST_TSAN
-#  define XB_TEST_TSAN 0
-#endif
-#if XBUFFER_USE_CHECK && !XB_TEST_TSAN && (defined(__unix__) || defined(__APPLE__))
-#  define XB_TEST_DEATH 1
-#  include <csignal>
-#  include <sys/wait.h>
-#  include <unistd.h>
-#else
-#  define XB_TEST_DEATH 0
-#endif
 
 using namespace xbuffer;
 
@@ -95,12 +72,8 @@ XBUFFER_REGISTER_SCHEMA_NAME(Flat, "test.borrowed_send.Flat")
     } while (0)
 
 // The type: a pointer and a length, made only by a buffer.
-#if XBUFFER_USE_CHECK
-static_assert(std::is_nothrow_copy_constructible_v<XBorrowedWire> && std::is_nothrow_move_constructible_v<XBorrowedWire>);
-#else
 static_assert(sizeof(XBorrowedWire) == sizeof(const char*) + sizeof(std::size_t));
 static_assert(std::is_trivially_copyable_v<XBorrowedWire> && std::is_trivially_destructible_v<XBorrowedWire>);
-#endif
 static_assert(std::is_nothrow_default_constructible_v<XBorrowedWire>);
 static_assert(!std::is_constructible_v<XBorrowedWire, const char*, std::size_t>);
 static_assert(std::is_convertible_v<const XBorrowedWire&, std::string_view>);
@@ -317,8 +290,7 @@ Buf sample(XGrowPolicy growth = XGrowPolicy::Automatic) {
 }
 
 // Everything allowed while an XBorrowedWire exists: the borrowed bytes stay,
-// at their address. `relocating` buffers too (read() must not move them, also
-// not under XBUFFER_STRESS_RELOCATE).
+// at their address. `relocating` buffers too (read() must not move them).
 bool allowed_operations() {
     long operations = 0;
     for (const Storage& storage : storages()) {
@@ -585,275 +557,10 @@ bool uses() {
     return true;
 }
 
-#if XB_TEST_DEATH
-// One operation the rule forbids while a wire of `b` exists. The child process
-// must stop with XErrc::borrowed and `message`.
-struct Violation {
-    const char* name;
-    const char* message;
-    std::function<void(Buf&, std::string& scratch)> run;
-};
-
-[[noreturn]] void run_violation(const Violation& v) {
-    Buf b = sample();
-    std::string scratch;
-    v.run(b, scratch);
-    std::fprintf(stderr, "no report\n");  // the check missed it
-    std::fflush(stderr);
-    std::_Exit(3);
-}
-
-bool expect_report(const Violation& v) {
-    int pipe_fd[2];
-    if (pipe(pipe_fd) != 0) return false;
-    std::fflush(nullptr);
-    const pid_t pid = fork();
-    if (pid == 0) {
-        dup2(pipe_fd[1], 2);
-        close(pipe_fd[0]);
-        close(pipe_fd[1]);
-        run_violation(v);
-    }
-    close(pipe_fd[1]);
-    std::string err;
-    char chunk[512];
-    for (ssize_t n; (n = read(pipe_fd[0], chunk, sizeof chunk)) > 0;) err.append(chunk, static_cast<std::size_t>(n));
-    close(pipe_fd[0]);
-    int status = 0;
-    waitpid(pid, &status, 0);
-    const bool aborted = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
-    const bool code = err.find(std::string("(") + to_string(XErrc::borrowed) + "): XBUFFER_USE_CHECK: " + v.message) !=
-                      std::string::npos;
-    if (!aborted || !code) {
-        std::fprintf(stderr, "FAIL violation '%s': aborted=%d stderr=[%s]\n", v.name, int(aborted), err.c_str());
-        return false;
-    }
-    return true;
-}
-
-bool violations() {
-    using Rx = XReceiver<XLink::from_server>;
-    using Str = std::string;
-    static constexpr const char* kExists = " while an XBorrowedWire of the buffer exists";
-    static const Str allocation = Str("an allocation (a container or string that grows)") + kExists;
-    // Named at the call.
-    static const Str edit = Str("edit()") + kExists, build = Str("build()") + kExists, batch = Str("a proxy batch") + kExists,
-                     proxy = Str("a proxy write that allocates") + kExists, reset = Str("reset()") + kExists,
-                     grow = Str("grow()") + kExists, shrink = Str("shrink_to_fit()") + kExists,
-                     policy = Str("set_growth_policy()") + kExists, relayout = Str("relayout()") + kExists,
-                     reload = Str("a reload") + kExists,
-                     prepare = Str("prepare()") + kExists, delta = Str("applying a delta") + kExists,
-                     clone = Str("clone_into() as its destination") + kExists, touch = Str("touch()") + kExists,
-                     touch_set = Str("touch_set()") + kExists, stop = Str("stop_delta_tracking()") + kExists,
-                     clear = Str("clear_error()") + kExists, prefault = Str("prefault()") + kExists,
-                     reclaim = Str("reclaim_tail_pages()") + kExists, move = Str("a move of the buffer") + kExists,
-                     transact = Str("transact()") + kExists, swap_text = Str("a swap of the buffer") + kExists, gone = Str("the buffer's destruction") + kExists;
-    static constexpr const char* kChanged = "the borrowed content changed while its XBorrowedWire existed";
-    std::vector<Violation> cases = {
-        {"edit", edit.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.edit([](Unit&) {}); }},
-        {"edit with room", edit.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.edit([](Unit&) {}, 64); }},
-        {"edit inside read", edit.c_str(),
-         [](Buf& b, Str& s) {
-             auto w = b.borrow_wire(s);
-             b.raw().read<Unit>([&](const Unit&) { (void)b.edit([](Unit&) {}); });
-         }},
-        {"edit, a copy of the wire left", edit.c_str(),
-         [](Buf& b, Str& s) {
-             std::optional<XBorrowedWire> w = b.borrow_wire(s);
-             const XBorrowedWire copy = *w;
-             w.reset();
-             (void)b.edit([](Unit&) {});
-         }},
-        {"edit, the wire moved elsewhere", edit.c_str(),
-         [](Buf& b, Str& s) {
-             std::vector<XBorrowedWire> queue;
-             {
-                 XBorrowedWire w = b.borrow_wire(s);
-                 queue.push_back(std::move(w));
-             }
-             (void)b.edit([](Unit&) {});
-         }},
-        {"build", build.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.raw().build<Unit>([](Unit&) {}); }},
-        {"transact", transact.c_str(),
-         [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.raw().transact<Unit>([](auto&) { return false; }); }},
-        {"transact ends first", "a transact() ended while an XBorrowedWire made inside it still exists",
-         [](Buf& b, Str& s) {
-             std::optional<XBorrowedWire> w;
-             (void)b.raw().transact<Unit>([&](auto&) { w = b.borrow_wire(s); });
-         }},
-        {"proxy batch", batch.c_str(),
-         [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.root().items().batch([](XVector<Item>&) {}); }},
-        {"proxy push_back", allocation.c_str(),   // in place: there is room
-         [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.root().items()[0].values().push_back(1); }},
-        {"proxy push_back that grows the buffer", proxy.c_str(),
-         [](Buf& b, Str& s) {
-             b.shrink_to_fit();
-             auto w = b.borrow_wire(s);
-             (void)b.root().items()[0].values().reserve(5000);
-         }},
-        {"plain push_back", allocation.c_str(),
-         [](Buf& b, Str& s) { auto w = b.borrow_wire(s); b.plain_root().items[0].values.push_back(1); }},
-        {"plain string, its first block", allocation.c_str(),
-         [](Buf& b, Str& s) { auto w = b.borrow_wire(s); b.plain_root().note = "a text that no longer fits in the head"; }},
-        {"reset", reset.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.reset(); }},
-        {"grow", grow.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.grow(64); }},
-        {"shrink_to_fit", shrink.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); b.shrink_to_fit(); }},
-        {"set_growth_policy", policy.c_str(),
-         [](Buf& b, Str& s) { auto w = b.borrow_wire(s); b.set_growth_policy(XGrowPolicy::Explicit); }},
-        {"relayout", relayout.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.relayout(); }},
-        {"reload", reload.c_str(),
-         [](Buf& b, Str& s) { Rx rx(maximum_capacity(1u << 20)); const Str in = b.save_verified(); auto w = b.borrow_wire(s); (void)rx.reload(b, in); }},
-        {"reload, full check", reload.c_str(),
-         [](Buf& b, Str& s) { Rx rx(maximum_capacity(1u << 20)); const Str in = b.save_verified(); auto w = b.borrow_wire(s); (void)rx.reload<XCheck::full>(b, in); }},
-        {"reload of a wire that would be refused", reload.c_str(),
-         [](Buf& b, Str& s) { Rx rx(maximum_capacity(1u << 20)); auto w = b.borrow_wire(s); (void)rx.reload(b, Str("not a wire")); }},
-        {"prepare", prepare.c_str(),
-         [](Buf& b, Str& s) { Rx rx(maximum_capacity(1u << 20)); auto w = b.borrow_wire(s); (void)rx.prepare(b, 64); }},
-        {"prepare of more than the storage holds", prepare.c_str(),
-         [](Buf& b, Str& s) { Rx rx(maximum_capacity(1u << 20)); auto w = b.borrow_wire(s); (void)rx.prepare(b, 100000); }},
-        {"clone_into as the destination", clone.c_str(),
-         [](Buf& b, Str& s) { Buf other = sample(); auto w = b.borrow_wire(s); other.clone_into(b); }},
-        {"try_clone_into as the destination", clone.c_str(),
-         [](Buf& b, Str& s) { Buf other = sample(); auto w = b.borrow_wire(s); (void)other.try_clone_into(b); }},
-        {"touch a value", touch.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); b.touch(b.plain_root().x); }},
-        {"touch bytes", touch.c_str(),
-         [](Buf& b, Str& s) { auto w = b.borrow_wire(s); b.touch(static_cast<const void*>(&b.plain_root().x), 4); }},
-        {"touch_set", touch_set.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.touch_set(b.plain_root().x, 8); }},
-        {"stop_delta_tracking", stop.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); b.stop_delta_tracking(); }},
-        {"clear_error", clear.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); b.clear_error(); }},
-        {"prefault", prefault.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); b.prefault(); }},
-        {"reclaim_tail_pages", reclaim.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); (void)b.reclaim_tail_pages(); }},
-        {"move construction", move.c_str(), [](Buf& b, Str& s) { auto w = b.borrow_wire(s); Buf other = std::move(b); }},
-        {"move assignment, from it", move.c_str(),
-         [](Buf& b, Str& s) { Buf other; auto w = b.borrow_wire(s); other = std::move(b); }},
-        {"move assignment, over it", move.c_str(),
-         [](Buf& b, Str& s) { Buf other = sample(); auto w = b.borrow_wire(s); b = std::move(other); }},
-        {"swap", swap_text.c_str(), [](Buf& b, Str& s) { Buf other; auto w = b.borrow_wire(s); b.swap(other); }},
-        {"swap, the other side", swap_text.c_str(), [](Buf& b, Str& s) { Buf other; auto w = b.borrow_wire(s); other.swap(b); }},
-        {"destruction", gone.c_str(),
-         [](Buf&, Str& s) { std::optional<XBorrowedWire> w; { Buf inner = sample(); w = inner.borrow_wire(s); } }},
-        // Found when the wire ends.
-        {"plain write", kChanged, [](Buf& b, Str& s) { auto w = b.borrow_wire(s); b.plain_root().x = 99; }},
-        {"plain write, a saved wire", kChanged,
-         [](Buf& b, Str& s) {
-             b.raw().inband_lose();
-             auto w = b.borrow_wire(s);
-             if (w.data() != s.data()) return;
-             b.plain_root().x = 99;
-         }},
-        {"proxy write in place", kChanged, [](Buf& b, Str& s) { auto w = b.borrow_wire(s); b.root().x() = 99; }},
-        {"plain pop_back", kChanged, [](Buf& b, Str& s) { auto w = b.borrow_wire(s); b.plain_root().items.pop_back(); }},
-        {"a write, then the wire assigned over", kChanged,
-         [](Buf& b, Str& s) { auto w = b.borrow_wire(s); b.root().y() = 5; w = XBorrowedWire{}; }},
-    };
-#if !XBUFFER_DETAIL_BIG_ENDIAN
-    // The optional form gives nothing on a big-endian host.
-    cases.push_back({"edit, a wire of the optional form", edit.c_str(), [](Buf& b, Str&) {
-                         auto w = b.borrow_wire({XWireEmission::dense});
-                         (void)b.edit([](Unit&) {});
-                     }});
-    cases.push_back({"plain write, a wire of the optional form", kChanged, [](Buf& b, Str&) {
-                         auto w = b.borrow_wire({XWireEmission::dense});
-                         b.plain_root().items[2].values[3] = 99;
-                     }});
-    cases.push_back({"a delta", delta.c_str(), [](Buf& b, Str& s) {
-                         Rx rx(maximum_capacity(1u << 20));
-                         Buf source = sample();
-                         XDeltaBaseline base;
-                         const Str key = source.save_delta(base);
-                         XDeltaCursor cursor;
-                         auto w = b.borrow_wire(s);
-                         (void)rx.apply_delta(b, key, cursor);
-                     }});
-#endif
-    if constexpr (!detail::pin_quarantine) {
-        // Made inside a scope.
-        cases.push_back({"an allocation in the scope", allocation.c_str(), [](Buf& b, Str& s) {
-                             (void)b.edit([&](Unit& u) { auto w = b.borrow_wire(s); u.items[0].values.push_back(1); });
-                         }});
-        cases.push_back({"a write in the scope", kChanged, [](Buf& b, Str& s) {
-                             (void)b.edit([&](Unit& u) { auto w = b.borrow_wire(s); u.x = 31; });
-                         }});
-        // In a scope that split the buffer: a block in the window.
-        cases.push_back({"a write in a split scope", kChanged, [](Buf&, Str& s) {
-                             Buf b = Buf::create(1024);
-                             (void)b.edit([&](Unit& u) {
-                                 auto& values = u.items.emplace_back().values;
-                                 values.resize(5000);
-                                 if (!b.raw().split()) return;
-                                 auto w = b.borrow_wire(s);
-                                 values[4321] = 1;
-                             });
-                         }});
-        // A read() scope is no change, but a proxy may split the buffer in it.
-        cases.push_back({"a split read() scope ends first",
-                         "a scope that grew past its slot ended while an XBorrowedWire made inside it still exists",
-                         [](Buf&, Str& s) {
-                             Buf b = Buf::create(1024);
-                             std::optional<XBorrowedWire> w;
-                             (void)b.read([&](const Unit&) {
-                                 (void)b.root().items().emplace_back().values().resize(5000);
-                                 if (b.raw().split()) w = b.borrow_wire(s);
-                             });
-                         }});
-        cases.push_back({"an edit() scope ends first",
-                         "an edit() scope ended while an XBorrowedWire made inside it still exists", [](Buf& b, Str& s) {
-                             std::optional<XBorrowedWire> w;
-                             (void)b.edit([&](Unit&) { w = b.borrow_wire(s); });
-                         }});
-        cases.push_back({"an edit() scope on a block ends first",
-                         "an edit() scope ended while an XBorrowedWire made inside it still exists", [](Buf& b, Str& s) {
-                             const auto root = b.root();  // the scope is counted on its block
-                             std::optional<XBorrowedWire> w;
-                             if (root.valid()) (void)b.edit([&](Unit&) { w = b.borrow_wire(s); });
-                         }});
-        cases.push_back({"a build() scope ends first",
-                         "a build() scope ended while an XBorrowedWire made inside it still exists", [](Buf& b, Str& s) {
-                             std::optional<XBorrowedWire> w;
-                             (void)b.raw().build<Unit>([&](Unit&) { w = b.borrow_wire(s); });
-                         }});
-        cases.push_back({"a batch ends first",
-                         "a proxy batch ended while an XBorrowedWire made inside it still exists", [](Buf& b, Str& s) {
-                             std::optional<XBorrowedWire> w;
-                             (void)b.root().items().batch([&](XVector<Item>&) { w = b.borrow_wire(s); });
-                         }});
-#if !XBUFFER_NO_EXCEPTIONS
-        cases.push_back({"an exception ends the transact() first",
-                         "a transact() ended while an XBorrowedWire made inside it still exists", [](Buf& b, Str& s) {
-                             std::optional<XBorrowedWire> w;
-                             (void)b.raw().transact<Unit>([&](auto&) {
-                                 w = b.borrow_wire(s);
-                                 throw XException(XErrc::invalid_argument, "leaves the transaction");
-                             });
-                         }});
-        cases.push_back({"an exception ends the edit() scope first",
-                         "an edit() scope ended while an XBorrowedWire made inside it still exists", [](Buf& b, Str& s) {
-                             std::optional<XBorrowedWire> w;
-                             (void)b.edit([&](Unit&) {
-                                 w = b.borrow_wire(s);
-                                 throw XException(XErrc::invalid_argument, "leaves the scope");
-                             });
-                         }});
-#endif
-    }
-    for (const Violation& v : cases)
-        if (!expect_report(v)) return false;
-    std::printf("  violations: %zu cases stopped, each with its message\n", cases.size());
-    return true;
-}
-#endif
 }  // namespace
 
 int main() {
-    std::printf("test_borrowed_send (XBUFFER_USE_CHECK=%d%s%s)\n", XBUFFER_USE_CHECK,
-                detail::pin_quarantine ? ", pin quarantine" : "", XB_TEST_TSAN ? ", ThreadSanitizer" : "");
     bool ok = true;
-#if XB_TEST_DEATH
-    // First, while this process has no other thread (fork).
-    ok = violations() && ok;
-#elif XBUFFER_USE_CHECK
-    std::printf("  violations: not run (%s)\n", XB_TEST_TSAN ? "ThreadSanitizer" : "no fork on this host");
-#endif
     ok = refusals() && ok;
     ok = shapes() && ok;
     ok = allowed_operations() && ok;

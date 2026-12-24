@@ -1,7 +1,5 @@
-// One thread per buffer (USER_GUIDE 3.6): the control block's compare-and-swap
-// publication and the XBUFFER_USE_CHECK debug check.
-//
-// Every build:
+// One thread per buffer (USER_GUIDE 3.6): what stays legal across threads, and
+// the control block's compare-and-swap publication.
 //   - first proxies: two threads take root() of a freshly loaded buffer at
 //     the same moment, then the buffer is destroyed. Both proxies must name
 //     the one control block the buffer retires, so both are stale afterwards
@@ -9,7 +7,7 @@
 //     stay valid() on freed memory). ThreadSanitizer must report nothing.
 //   - hand-over: a buffer moves between threads, synchronized, with no
 //     operation running: proxies, scopes, deltas, touches, proxy growth, a
-//     move and the destruction on the other thread. Legal with the check on.
+//     move and the destruction on the other thread.
 //   - nesting: one thread nests a read() scope, a proxy batch, touches and
 //     proxies inside an edit() scope, and moves, destroys or replaces the
 //     buffer inside its own batch; afterwards another thread may take the
@@ -19,16 +17,6 @@
 //     the buffer handed to a writer between rounds; const reads nest in each
 //     other and in an edit(), and may save. ThreadSanitizer must report
 //     nothing.
-// With XBUFFER_USE_CHECK=1, on POSIX hosts outside ThreadSanitizer (the
-// overlapping uses are data races it reports by itself): one thread waits
-// inside an operation while a second thread starts another on the same
-// buffer; the second must stop the program (fatal handler, abort) with the
-// check's message. Each case runs in a child process; a start barrier makes
-// the two uses overlap in time. A const read also stops every change of its
-// buffer on its own thread.
-//
-// Built as test_thread_check (the configured setting: on in Debug test
-// builds) and test_thread_check_on (XBUFFER_USE_CHECK=1).
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -45,25 +33,6 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
-
-#if defined(__SANITIZE_THREAD__)
-#  define XB_TEST_TSAN 1
-#elif defined(__has_feature)
-#  if __has_feature(thread_sanitizer)
-#    define XB_TEST_TSAN 1
-#  endif
-#endif
-#ifndef XB_TEST_TSAN
-#  define XB_TEST_TSAN 0
-#endif
-#if XBUFFER_USE_CHECK && !XB_TEST_TSAN && (defined(__unix__) || defined(__APPLE__))
-#  define XB_TEST_DEATH 1
-#  include <csignal>
-#  include <sys/wait.h>
-#  include <unistd.h>
-#else
-#  define XB_TEST_DEATH 0
-#endif
 
 using namespace xbuffer;
 
@@ -117,7 +86,7 @@ void on_other_thread(F&& work) {
 }
 
 bool first_proxies(const std::string& wire) {
-    constexpr int kRounds = XB_TEST_TSAN ? 100 : 400;
+    constexpr int kRounds = 400;
     int stale_misses = 0, split = 0;
     for (int round = 0; round < kRounds; ++round) {
         XRef<Player> got[2];
@@ -303,169 +272,11 @@ bool const_reads(const std::string& wire) {
     return true;
 }
 
-#if XB_TEST_DEATH
-// One thread enters an operation on `w` (enter calls `inside` once it is in)
-// and waits; then `second` runs on another thread. The child process must
-// abort with the check's message.
-// `second` gets a root proxy made before `first` started.
-struct Overlap {
-    const char* name;
-    std::function<void(Buf&, const std::function<void()>&)> first;
-    std::function<void(Buf&, XRef<Player>&)> second;
-    const char* message = "another thread is using";
-};
-
-void spin_forever() {
-    for (;;) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-}
-
-[[noreturn]] void run_overlap(const Overlap& o, const std::string& wire) {
-    auto w = Buf::load(wire, maximum_capacity(kLimit).with_growth(XGrowPolicy::Automatic));
-    XRef<Player> root = w.root();
-    std::atomic<bool> in{false};
-    if (!o.second) {
-        // One thread: `first` makes both uses.
-        o.first(w, [] {});
-        std::fprintf(stderr, "no report\n");
-        std::_Exit(3);
-    }
-    std::thread holder([&] { o.first(w, [&] { in.store(true); spin_forever(); }); });
-    while (!in.load()) std::this_thread::yield();
-    o.second(w, root);
-    // Not stopped: the check missed the overlap.
-    std::fprintf(stderr, "no report\n");
-    std::_Exit(3);
-}
-
-bool expect_report(const Overlap& o, const std::string& wire) {
-    int pipe_fd[2];
-    if (pipe(pipe_fd) != 0) return false;
-    std::fflush(nullptr);
-    const pid_t pid = fork();
-    if (pid == 0) {
-        dup2(pipe_fd[1], 2);
-        close(pipe_fd[0]);
-        close(pipe_fd[1]);
-        run_overlap(o, wire);
-    }
-    close(pipe_fd[1]);
-    std::string err;
-    char chunk[512];
-    for (ssize_t n; (n = read(pipe_fd[0], chunk, sizeof chunk)) > 0;) err.append(chunk, static_cast<std::size_t>(n));
-    close(pipe_fd[0]);
-    int status = 0;
-    waitpid(pid, &status, 0);
-    const bool aborted = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
-    const bool message = err.find("XBUFFER_USE_CHECK: ") != std::string::npos &&
-                         err.find(o.message) != std::string::npos;
-    if (!aborted || !message) {
-        std::fprintf(stderr, "FAIL overlap '%s': aborted=%d stderr=[%s]\n", o.name, int(aborted), err.c_str());
-        return false;
-    }
-    return true;
-}
-
-bool overlaps(const std::string& wire) {
-    using Inside = std::function<void()>;
-    const auto in_read = [](Buf& w, const Inside& inside) { (void)w.read([&](const Player&) { inside(); return 0; }); };
-    const auto in_edit = [](Buf& w, const Inside& inside) { (void)w.edit([&](Player&) { inside(); }); };
-    // run_overlap made a proxy (and so the block) first: these scopes are
-    // counted on it. A bare scope opens on a buffer without a block.
-    const auto in_bare_read = [](Buf& w, const Inside& inside) {
-        Buf fresh = Buf::load(w.save_verified(), maximum_capacity(kLimit));
-        w = std::move(fresh);
-        (void)w.read([&](const Player&) { inside(); return 0; });
-    };
-    const auto in_batch = [](Buf& w, const Inside& inside) {
-        (void)w.root().items().batch([&](XVector<std::int32_t>&) { inside(); });
-    };
-    const auto in_transact = [](Buf& w, const Inside& inside) {
-        (void)w.transact([&](XRef<Player>&) { inside(); });
-    };
-    const auto in_const_read = [](Buf& w, const Inside& inside) { std::as_const(w).read([&](const Player&) { inside(); }); };
-    const auto in_own = [](auto change) {
-        return [change](Buf& w, const Inside&) { std::as_const(w).read([&](const Player&) { change(w); }); };
-    };
-    const auto read = [](Buf& w, XRef<Player>&) { (void)w.read([](const Player& p) { return p.id; }); };
-    const auto edit = [](Buf& w, XRef<Player>&) { (void)w.edit([](Player& p) { p.level = 1; }); };
-    const auto const_read = [](Buf& w, XRef<Player>&) { (void)std::as_const(w).read([](const Player& p) { return p.id; }); };
-    constexpr const char* kConst = "while a read() through a const XBuffer runs on it";
-    const std::vector<Overlap> cases = {
-        // The probes' cases: two read() scopes (counted on a block, and bare).
-        {"read during read", in_read, read},
-        {"read during a bare read", in_bare_read, read},
-        {"edit during read", in_read, edit},
-        {"root() during edit", in_edit, [](Buf& w, XRef<Player>&) { (void)w.root(); }},
-        {"read during a proxy batch", in_batch, read},
-        {"read during transact", in_transact, read},
-        {"save_delta_into during edit", in_edit,
-         [](Buf& w, XRef<Player>&) {
-             XDeltaBaseline b;
-             std::string d;
-             (void)w.save_delta_into(d, b);
-         }},
-        {"touch during read", in_read, [](Buf& w, XRef<Player>&) { w.touch(w.plain_root().level); }},
-        {"save_verified during edit", in_edit, [](Buf& w, XRef<Player>&) { (void)w.save_verified(); }},
-        {"save_compact during read", in_read, [](Buf& w, XRef<Player>&) { (void)w.save_compact(); }},
-        {"allocating proxy write during read", in_read,
-         [](Buf&, XRef<Player>& root) {
-             auto items = root.items();
-             for (int i = 0; i < 100000; ++i) (void)items.push_back(i);
-         }},
-        {"move during read", in_read, [](Buf& w, XRef<Player>&) { Buf other = std::move(w); }},
-        // A const read runs beside other const reads only.
-        {"const read during edit", in_edit, const_read},
-        {"const read during read", in_read, const_read},
-        {"const read during a proxy batch", in_batch, const_read},
-        {"read during a const read", in_const_read, read},
-        {"save_verified during a const read", in_const_read, [](Buf& w, XRef<Player>&) { (void)w.save_verified(); }},
-        {"root() during a const read", in_const_read, [](Buf& w, XRef<Player>&) { (void)w.root(); }},
-        {"edit during a const read", in_const_read, edit, kConst},
-        {"transact during a const read", in_const_read,
-         [](Buf& w, XRef<Player>&) { (void)w.transact([](XRef<Player>&) {}); }},
-        {"proxy growth during a const read", in_const_read,
-         [](Buf&, XRef<Player>& root) { for (int i = 0; i < 100000; ++i) (void)root.items().push_back(i); }},
-        // On the reading thread too.
-        {"edit in a const read", in_own([](Buf& w) { (void)w.edit([](Player&) {}); }), {}, kConst},
-        {"transact in a const read", in_own([](Buf& w) { (void)w.transact([](XRef<Player>&) {}); }), {}, kConst},
-        {"plain growth in a const read", in_own([](Buf& w) { w.plain_root().items.push_back(1); }), {}, kConst},
-        {"proxy growth in a const read", in_own([](Buf& w) { (void)w.root().items().push_back(1); }), {}, kConst},
-        {"reload in a const read",
-         in_own([](Buf& w) {
-             const std::string in = w.save_verified();
-             (void)XReceiver<XLink::from_server>(maximum_capacity(kLimit)).reload(w, in);
-         }), {}, kConst},
-        {"reload_verified in a const read",
-         in_own([](Buf& w) { const std::string in = w.save_verified(); w.raw().reload_verified<Player>(in); }), {}, kConst},
-        {"reset in a const read", in_own([](Buf& w) { (void)w.reset(); }), {}, kConst},
-        {"touch in a const read", in_own([](Buf& w) { w.touch(w.plain_root().level); }), {}, kConst},
-        {"move in a const read", in_own([](Buf& w) { Buf other = std::move(w); }), {}, kConst},
-        {"destruction in a const read",
-         [](Buf& w, const Inside&) {
-             auto gone = std::make_unique<Buf>(std::move(w));
-             const Buf& c = *gone;
-             c.read([&](const Player&) { gone.reset(); });
-         }, {}, kConst},
-    };
-    for (const auto& o : cases)
-        if (!expect_report(o, wire)) return false;
-    std::printf("  overlaps: %zu cases reported\n", cases.size());
-    return true;
-}
-#endif
 } // namespace
 
 int main() {
     const std::string wire = make_wire();
     bool ok = true;
-    std::printf("test_thread_check (XBUFFER_USE_CHECK=%d%s)\n", XBUFFER_USE_CHECK,
-                XB_TEST_TSAN ? ", ThreadSanitizer" : "");
-#if XB_TEST_DEATH
-    // First, while this process has no other thread (fork).
-    ok = overlaps(wire) && ok;
-#elif XBUFFER_USE_CHECK
-    std::printf("  overlaps: not run (%s)\n", XB_TEST_TSAN ? "ThreadSanitizer" : "no fork on this host");
-#endif
     ok = first_proxies(wire) && ok;
     ok = hand_over(wire) && ok;
     ok = nesting(wire) && ok;

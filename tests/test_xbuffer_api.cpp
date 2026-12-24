@@ -109,8 +109,7 @@ bool test_stats() {
     assert(s.used_size + s.free_size == s.total_size);
     std::cout << "  total=" << s.total_size
               << " used=" << s.used_size
-              << " free=" << s.free_size
-              << " (" << s.usage_percent() << "%) ... [OK]\n";
+              << " free=" << s.free_size << " ... [OK]\n";
 
     return true;
 }
@@ -189,7 +188,7 @@ bool test_explicit_grow_retry_contract() {
     std::cout << "\n[TEST] explicit grow() retry contract\n";
     std::cout << std::string(50, '-') << "\n";
 
-    XUntypedBuffer xbuf(512, XUntypedBuffer::max_capacity(512));
+    XUntypedBuffer xbuf(512);
     auto* obj = xbuf.make<TestData>();
     obj->id = 7;
     obj->name = "RetryTest";

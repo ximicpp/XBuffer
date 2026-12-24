@@ -31,7 +31,8 @@ int main() {
     const std::string bytes(3000, 'x');
     {
         // A slot owner (the destructor's slot branch).
-        auto slot = VirtualMemoryStorage::for_slot(SlotGeometry::class_for(bytes.size()), 1u << 20, true);
+        VirtualMemoryStorage slot;
+        XBUFFER_VREQUIRE(VirtualMemoryStorage::for_slot_v(slot, SlotGeometry::class_for(bytes.size()), 1u << 20, true));
         need(slot.is_slot(), "slot owner");
         need(slot.grow_to(bytes.size()), "grow inside the slot");
         std::memcpy(slot.data(), bytes.data(), bytes.size());

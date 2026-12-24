@@ -111,48 +111,16 @@ namespace xbuffer {
             }
         }
 
-        // The functions below build the signature in a local std::string and use it
-        // there; none of them returns one by value. Clang 18.1.0 with libstdc++ 13.2
+        // Builds the signature in a local std::string and uses it there instead of
+        // returning one by value. Clang 18.1.0 with libstdc++ 13.2
         // rejects moving a short (SSO) std::string out of a constant evaluation
         // ("construction of subobject of member '_M_local_buf' of union with active
         // member '_M_allocated_capacity'"), which made schema_name_digest_v fail there.
-        template <typename T>
-        consteval std::string name_signature() {
-            std::string out;
-            append_signature<T>(out);
-            return out;
-        }
-
-        template <typename T>
-        consteval std::size_t name_signature_size() {
-            std::string out;
-            append_signature<T>(out);
-            return out.size();
-        }
-
-        template <typename T, std::size_t N>
-        consteval std::array<char, N + 1> name_signature_text() {
-            std::string out;
-            append_signature<T>(out);
-            std::array<char, N + 1> text{};
-            for (std::size_t i = 0; i < N && i < out.size(); ++i) text[i] = out[i];
-            return text;
-        }
-
         template <typename T>
         consteval std::uint64_t name_digest() {
             std::string out;
             append_signature<T>(out);
             return fnv1a(out);
-        }
-
-        template <typename A, typename B>
-        consteval bool same_names() {
-            std::string a;
-            append_signature<A>(a);
-            std::string b;
-            append_signature<B>(b);
-            return a == b;
         }
     } // namespace detail::schema_names
 
@@ -189,14 +157,6 @@ namespace xbuffer {
         for (const std::uint64_t d : schema_family_digests_v<T>)
             if (d == digest) return true;
         return false;
-    }
-
-    // The name signature as text (diagnostics, the schema lock file).
-    template <typename T>
-    std::string schema_name_signature() {
-        constexpr std::size_t n = detail::schema_names::name_signature_size<T>();
-        static constexpr auto text = detail::schema_names::name_signature_text<T, n>();
-        return std::string(text.data(), n);
     }
 } // namespace xbuffer
 

@@ -662,11 +662,9 @@ void subtree_release(fixed_detail::allocator_ref alloc, T* old, std::uint32_t si
     if (extent.contiguous()) {
         fixed_detail::retire_dynamic_bytes(alloc, reinterpret_cast<void*>(extent.lo),
                                            static_cast<std::uint32_t>(extent.sum));
-        XBUFFER_DETAIL_SUBTREE_COUNT(whole_retires, 1);
     } else {
         fixed_detail::destroy_n(old, size);
         fixed_detail::retire_dynamic_bytes(alloc, old, static_cast<std::uint32_t>(capacity * sizeof(T)));
-        XBUFFER_DETAIL_SUBTREE_COUNT(piecewise_retires, 1);
     }
 }
 
@@ -776,13 +774,8 @@ bool subtree_copy_assign(XVectorCore<T>& dst, const XVectorCore<T>& src) {
     SubtreeExtent extent;
     subtree_measure_elements<T>(src.data(), src.size_, src.capacity_, extent);
     bool whole = extent.contiguous();
-    if (!whole) {
-        XBUFFER_DETAIL_SUBTREE_COUNT(whole_skipped_layout, 1);
-    } else if (extent.sum - extent.exact > (std::max<std::uint64_t>)(64u, extent.sum / 4u)) {
-        // Spare bytes a whole copy would carry beyond the compacted shape.
-        whole = false;
-        XBUFFER_DETAIL_SUBTREE_COUNT(whole_skipped_slack, 1);
-    }
+    // Not whole when it would carry many spare bytes beyond the compacted shape.
+    if (whole && extent.sum - extent.exact > (std::max<std::uint64_t>)(64u, extent.sum / 4u)) whole = false;
     const auto total = whole ? extent.sum : extent.exact;
     if (total > XBufferCore::MAX_PAYLOAD) return false;
     const auto bytes = static_cast<std::uint32_t>(total);
@@ -792,14 +785,12 @@ bool subtree_copy_assign(XVectorCore<T>& dst, const XVectorCore<T>& src) {
 #if XBUFFER_NO_EXCEPTIONS
     // Nothing to catch: the room is asked for first.
     if (XBufferCore::owner_from_arena(arena).reserve_block_in_place(bytes, 8) != XErrc::ok) {
-        XBUFFER_DETAIL_SUBTREE_COUNT(fallback_alloc, 1);
         return false;
     }
 #endif
     XBUFFER_TRY {
         fresh = static_cast<char*>(fixed_detail::allocate_dynamic_bytes(alloc, bytes, 8));
     } XBUFFER_CATCH(const XBadAlloc&) {
-        XBUFFER_DETAIL_SUBTREE_COUNT(fallback_alloc, 1);
         return false;
     }
     char* top;
@@ -810,13 +801,11 @@ bool subtree_copy_assign(XVectorCore<T>& dst, const XVectorCore<T>& src) {
         top = fresh + (reinterpret_cast<const char*>(src.data()) - first);
         capacity = src.capacity_;
         subtree_fix_elements<T>(top, size);
-        XBUFFER_DETAIL_SUBTREE_COUNT(whole_hits, 1);
     } else {
         char* cursor = fresh;
         top = subtree_compact_elements<T>(src.data(), size, cursor);
         capacity = size;
         if (cursor != fresh + bytes) [[unlikely]] std::terminate();  // measure/compact disagree
-        XBUFFER_DETAIL_SUBTREE_COUNT(compact_hits, 1);
     }
     std::int32_t delta = 0;
     XBUFFER_TRY {
@@ -832,7 +821,6 @@ bool subtree_copy_assign(XVectorCore<T>& dst, const XVectorCore<T>& src) {
     dst.size_ = size;
     dst.capacity_ = capacity;
     subtree_release<T>(alloc, old, old_size, old_capacity);
-    XBUFFER_DETAIL_SUBTREE_COUNT(bytes, bytes);
     return true;
 }
 

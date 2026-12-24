@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.13)
 # project(), so the check needs no compiler.
 foreach(xbuffer_setting STORAGE_ONLY BUILD_TESTS BUILD_TOOLS BUILD_EXAMPLES
         BUILD_GAMESERVER_DEMO INSTALL BUILD_FUZZERS FUZZ_INJECT_CRASH
-        STRESS_RELOCATE HARDENED CXX_STANDARD SCHEMA_BACKEND
+        HARDENED CXX_STANDARD SCHEMA_BACKEND
         ANDROID_QEMU IOS_SIM_DEVICE FUZZER_LINK_LIBS)
     if(DEFINED XOFFSET_${xbuffer_setting})
         message(FATAL_ERROR "XOFFSET_${xbuffer_setting} is the old name of XBUFFER_${xbuffer_setting}: "
@@ -27,14 +27,6 @@ option(XBUFFER_BUILD_GAMESERVER_DEMO "Build the multi-process game server demo (
 option(XBUFFER_INSTALL "Generate XBuffer install/export rules" ${XBUFFER_TOP_LEVEL})
 option(XBUFFER_BUILD_FUZZERS "Build libFuzzer targets (needs clang -fsanitize=fuzzer)" OFF)
 option(XBUFFER_FUZZ_INJECT_CRASH "Fuzz drill builds only: inputs starting with XBUFFER-INJECT crash the fuzz harnesses" OFF)
-# Growth policy stress mode (test builds only): every pin scope's end moves a
-# Relocating payload and makes the old storage inaccessible; containers always
-# regrow into fresh blocks and retired blocks are poisoned.
-option(XBUFFER_STRESS_RELOCATE "Test builds only: force moves at pin scope exit, poison retired storage" OFF)
-# Split stress mode (test builds only): every pin scope on a movable slot that
-# takes a block past the used end grows into a window, whatever room the slot
-# has left (XBufferCore::open_window).
-option(XBUFFER_STRESS_SPLIT "Test builds only: split a buffer at each pin scope's first growth" OFF)
 # Layout stress mode (test builds only): every write that needs longer storage
 # lays the content out first when there is any free block, not only when they
 # are half of the used bytes (XBufferCore::layout_pays).
@@ -134,12 +126,6 @@ if(NOT XBUFFER_STORAGE_ONLY)
     add_library(XBuffer::xbuffer ALIAS xbuffer_common)
     set_target_properties(xbuffer_common PROPERTIES EXPORT_NAME xbuffer)
     xbuffer_configure_full_interface(xbuffer_common)
-    if(XBUFFER_STRESS_RELOCATE)
-        target_compile_definitions(xbuffer_common INTERFACE XBUFFER_STRESS_RELOCATE=1)
-    endif()
-    if(XBUFFER_STRESS_SPLIT)
-        target_compile_definitions(xbuffer_common INTERFACE XBUFFER_STRESS_SPLIT=1)
-    endif()
     if(XBUFFER_STRESS_LAYOUT)
         target_compile_definitions(xbuffer_common INTERFACE XBUFFER_STRESS_LAYOUT=1)
     endif()

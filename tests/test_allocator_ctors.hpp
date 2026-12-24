@@ -10,6 +10,8 @@
 #define XBUFFER_TEST_ALLOCATOR_CTORS XBUFFER_SCHEMA_REFLECTION
 #endif
 
+using XAllocator = xbuffer::XArenaAllocator<char>;
+
 // v.emplace_back(alloc) where the element has an allocator constructor, and
 // v.emplace_back() where it is an aggregate.
 template <class Vector, class Alloc>

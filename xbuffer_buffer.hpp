@@ -208,10 +208,9 @@ namespace xbuffer {
     // string when they had to be saved there. A pointer and a length, usable as
     // a std::string_view or a std::span<const std::byte>; it owns nothing.
     // While an XBorrowedWire exists, neither the buffer it came from nor that
-    // string may change (USER_GUIDE 4.6 lists what is allowed), and what was
-    // taken from it (a pointer, a view) is valid only as long. A release build
-    // checks nothing; with XBUFFER_USE_CHECK a change stops the program. After
-    // a move only the target holds the wire.
+    // string may change (USER_GUIDE 4.6 lists what is allowed; nothing checks
+    // it), and what was taken from it (a pointer, a view) is valid only as
+    // long. After a move only the target holds the wire.
     class XBorrowedWire {
     public:
         XBorrowedWire() noexcept = default;
@@ -225,20 +224,10 @@ namespace xbuffer {
 
     private:
         friend class XUntypedBuffer;
-        XBUFFER_DETAIL_INLINE XBorrowedWire([[maybe_unused]] const XBufferCore& owner, const char* data,
-                                            std::size_t size) noexcept
-            : data_(data), size_(size)
-#if XBUFFER_USE_CHECK
-            , hold_(owner.borrow_hold())
-#endif
-        {}
+        XBUFFER_DETAIL_INLINE XBorrowedWire(const char* data, std::size_t size) noexcept : data_(data), size_(size) {}
 
         const char* data_ = nullptr;
         std::size_t size_ = 0;
-#if XBUFFER_USE_CHECK
-        // The borrow, counted on the buffer (a copy counts too).
-        detail::BorrowHold hold_;
-#endif
     };
 
     class XUntypedBuffer : public XBufferCore {
@@ -254,12 +243,6 @@ namespace xbuffer {
             flags_.typed_root_access_allowed = false;
         }
 
-        XUntypedBuffer(const char* data, std::size_t size, std::size_t max_reserved)
-            : XBufferCore(data, size, max_reserved)
-        {
-            flags_.typed_root_access_allowed = false;
-        }
-
         XUntypedBuffer(const char* data, std::size_t size, MaximumCapacity cap)
             : XBufferCore(data, size, cap) {
             flags_.typed_root_access_allowed = false;
@@ -269,13 +252,6 @@ namespace xbuffer {
             : XBufferCore(wire, size, cap) {
             flags_.typed_root_access_allowed = false;
         }
-
-        /// Legacy minimum reservation hint. Use maximum_capacity() for a hard limit.
-        struct MaxCapacity { std::size_t value; };
-        static MaxCapacity max_capacity(std::size_t bytes) { return {bytes}; }
-
-        XUntypedBuffer(std::size_t size, MaxCapacity cap)
-            : XBufferCore(size, cap.value) {}
 
         XUntypedBuffer(std::size_t size, MaximumCapacity cap)
             : XBufferCore(size, cap) {}
@@ -411,7 +387,6 @@ namespace xbuffer {
             }
             XBUFFER_DETAIL_NOINLINE static bool close_counted(XBufferCore* core, detail::XCtl* ctl) noexcept {
                 const bool ok = core->ok();
-                XBUFFER_DETAIL_THREAD_LEAVE(*core);
                 XBufferCore::pin_exit(ctl);
                 return ok;
             }
@@ -545,8 +520,6 @@ namespace xbuffer {
             using R = std::invoke_result_t<F&, XRef<T>&>;
             static_assert(std::is_void_v<R> || std::is_same_v<R, bool>,
                           "transact(f): f must return void or bool (false rolls back)");
-            XBUFFER_DETAIL_THREAD_HOLD(*this, "transact()");
-            XBUFFER_DETAIL_CHANGE(*this, "transact()");
             detail::TxLog* log = nullptr;
             XRef<T> root;
             if (XStatus refused = tx_enter<T>(log, root); !refused) [[unlikely]] return refused;
@@ -584,7 +557,7 @@ namespace xbuffer {
                 return detail::failure(XErrc::invalid_state, "transact(): a replica follows deltas; write on the sender");
             root.rebind(ref<T>());
             if (this->ctl_refused()) [[unlikely]] {
-                this->drop_error();  // (nothing is lost: the caller has the failure)
+                this->clear_error();  // (nothing is lost: the caller has the failure)
                 return detail::failure(XErrc::host_allocation_failed, "transact(): no memory for the control block");
             }
             if (!root) return detail::failure(XErrc::no_root, "transact(): no verified root object of type T");
@@ -602,7 +575,6 @@ namespace xbuffer {
         }
         // transact's end after f returned: commit, or roll back.
         XBUFFER_DETAIL_NOINLINE XStatus tx_leave(detail::TxLog& log, bool keep) {
-            XBUFFER_DETAIL_SCOPE_END(*this, "a transact()");
             if (this->tx_log() != &log) {
                 tx_free(&log);
                 return detail::failure(XErrc::invalid_state,
@@ -626,7 +598,6 @@ namespace xbuffer {
         }
         // f threw: roll back (when the transaction is still this buffer's).
         XBUFFER_DETAIL_COLD void tx_unwind(detail::TxLog& log) noexcept {
-            XBUFFER_DETAIL_SCOPE_END(*this, "a transact()");
             if (this->tx_log() == &log) this->tx_rollback();
             tx_free(&log);
         }
@@ -659,7 +630,6 @@ namespace xbuffer {
             static_assert(std::is_void_v<R>,
                 "edit(f): f must return void (a value made inside may point into the payload; "
                 "use read(f) to compute a value)");
-            XBUFFER_DETAIL_CHANGE(*this, "edit()");
             // Fast entry: no growth asked, the root key is T's and nothing
             // has to happen first (edit_quiet: no block, no open scope, a
             // payload that stays put). The scope is bare.
@@ -675,7 +645,6 @@ namespace xbuffer {
             PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
             detail::run_fail_soft([&] { f(*entry.root); },
                                   [&](XErrc code, const char* text) { record_error(code, text); });
-            XBUFFER_DETAIL_SCOPE_END(*this, "an edit() scope");
             return scope.close();
 #else
             try {
@@ -683,7 +652,6 @@ namespace xbuffer {
             } catch (...) {
                 return edit_catch_and_close(entry.ctl);
             }
-            XBUFFER_DETAIL_SCOPE_END(*this, "an edit() scope");
             if (entry.ctl == nullptr) [[likely]] return this->pin_close_bare();
             return PinScope::close_counted(this, entry.ctl);
 #endif
@@ -692,7 +660,6 @@ namespace xbuffer {
     private:
 #if !XBUFFER_NO_EXCEPTIONS
         XBUFFER_DETAIL_COLD bool edit_catch_and_close(detail::XCtl* ctl) {
-            XBUFFER_DETAIL_SCOPE_END(*this, "an edit() scope");
             try {
                 throw;
             } catch (const XException& e) {
@@ -749,7 +716,6 @@ namespace xbuffer {
             static_assert(std::is_void_v<R>,
                 "build(f): f must return void (a value made inside may point into the payload; "
                 "use read(f) to compute a value)");
-            XBUFFER_DETAIL_CHANGE(*this, "build()");
             // Each message of a stream: the root key is T's and a bare scope
             // may open (no block, so no end of lineage either).
             ScopeEntry<T> entry;
@@ -763,7 +729,6 @@ namespace xbuffer {
             PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
             detail::run_fail_soft([&] { f(*entry.root); },
                                   [&](XErrc code, const char* text) { record_error(code, text); });
-            XBUFFER_DETAIL_SCOPE_END(*this, "a build() scope");
             if (scope.close()) [[likely]] return true;
             return build_again<T>(f);
         }
@@ -825,7 +790,6 @@ namespace xbuffer {
                 PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
                 detail::run_fail_soft([&] { f(*entry.root); },
                                       [&](XErrc code, const char* text) { record_error(code, text); });
-                XBUFFER_DETAIL_SCOPE_END(*this, "a build() scope");
                 if (scope.close()) return true;
             }
             return false;
@@ -870,7 +834,6 @@ namespace xbuffer {
             static_assert(!proxy_detail::escapes<std::remove_cv_t<R>>::value && !std::is_reference_v<R>,
                 "read(f): f may not return a pointer, reference, string_view or span "
                 "(it would point into the payload after the read)");
-            XBUFFER_DETAIL_READ_HOLD(*this);
             return static_cast<R>(f(const_cast<XUntypedBuffer*>(this)->template root_as<T, Typed>()));  // also for void
         }
 
@@ -970,7 +933,6 @@ namespace xbuffer {
             static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
                 "borrow_wire<T>() requires an admitted fixed-schema wire type.");
             XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
-            XBUFFER_DETAIL_THREAD_USE(*this, "borrow_wire()");
             if constexpr (detail::host_big_endian) {
                 (void)options;
                 return std::nullopt;
@@ -987,7 +949,7 @@ namespace xbuffer {
                 if ((this->send_flags_clear() && arena->free_bytes < detail::wire_auto_compact_min_free &&
                      used < detail::wire_spare_scan_min) ||
                     detail::VerifiedPathsAccess::image_is_wire<T>(*this, options.emission)) [[likely]]
-                    return XBorrowedWire(*this, image, used);
+                    return XBorrowedWire(image, used);
                 return std::nullopt;
             }
         }
@@ -999,7 +961,7 @@ namespace xbuffer {
         [[nodiscard]] XBorrowedWire borrow_wire(std::string& scratch, XSaveOptions options = {}) {
             if (auto wire = borrow_wire<T>(options)) [[likely]] return std::move(*wire);
             save_verified_into<T>(scratch, options);
-            return XBorrowedWire(*this, scratch.data(), scratch.size());
+            return XBorrowedWire(scratch.data(), scratch.size());
         }
 
         /// Non-throwing borrow_wire(scratch) (safe in -fno-exceptions builds).
@@ -1007,7 +969,7 @@ namespace xbuffer {
         [[nodiscard]] XResult<XBorrowedWire> try_borrow_wire(std::string& scratch, XSaveOptions options = {}) {
             if (auto wire = borrow_wire<T>(options)) [[likely]] return XResult<XBorrowedWire>(std::move(*wire));
             if (XStatus saved = try_save_verified_into<T>(scratch, options); !saved) [[unlikely]] return std::move(saved).error();
-            return XResult<XBorrowedWire>(XBorrowedWire(*this, scratch.data(), scratch.size()));
+            return XResult<XBorrowedWire>(XBorrowedWire(scratch.data(), scratch.size()));
         }
 
         // Compacted wire by direct traversal: preorder blocks, strings of at
@@ -1017,7 +979,6 @@ namespace xbuffer {
         // receiver accepts it.
         template <typename T>
         XBUFFER_DETAIL_INLINE void save_compact_into(std::string& out, XCompactOptions options = {}) {
-            XBUFFER_DETAIL_THREAD_USE(*this, "save_compact()");
             if (refuse_failed_emit(out)) return;
             if (detail::VerifiedPathsAccess::try_save_compact_into<T>(*this, out, options.slack_div)) [[likely]]
                 return;
@@ -1027,7 +988,6 @@ namespace xbuffer {
         /// Non-throwing save_compact_into (safe in -fno-exceptions builds).
         template <typename T>
         XStatus try_save_compact_into(std::string& out, XCompactOptions options = {}) {
-            XBUFFER_DETAIL_THREAD_USE(*this, "save_compact()");
             return detail::try_v([&]() -> detail::vstatus {
                 XBUFFER_VTRY(refuse_failed_emit_v(out));
                 if (detail::VerifiedPathsAccess::try_save_compact_into<T>(*this, out, options.slack_div)) [[likely]]
@@ -1130,7 +1090,6 @@ namespace xbuffer {
         /// Non-throwing save_compact (safe in -fno-exceptions builds).
         template <typename T>
         XResult<std::string> try_save_compact(XCompactOptions options = {}) {
-            XBUFFER_DETAIL_THREAD_USE(*this, "save_compact()");
             std::string out;
             return detail::try_v_into(out, [&]() -> detail::vstatus {
                 XBUFFER_VTRY(refuse_failed_emit_v(out));
@@ -1243,8 +1202,7 @@ namespace xbuffer {
         /// (root<T>() throws) until a successful reload_verified or
         /// reset<T>(). Committed pages are kept (reclaim_tail_pages()).
         /// Validation scratch for payloads above 32 KiB stays with this
-        /// buffer (or release_reload_scratch()), so a reload loop does not
-        /// allocate per message; a non-null `upstream` gives it instead, one
+        /// buffer, so a reload loop does not allocate per message; a non-null `upstream` gives it instead, one
         /// block per call.
         template <typename T>
         void reload_verified(XByteView data, XMemoryResource* upstream = nullptr) {
@@ -1257,11 +1215,6 @@ namespace xbuffer {
         template <typename T>
         XStatus try_reload_verified(XByteView data, XMemoryResource* upstream = nullptr) {
             return detail::try_v([&] { return reload_into<T>(data, upstream); });
-        }
-
-        /// Returns the retained reload scratch words to the host allocator.
-        void release_reload_scratch() noexcept {
-            if (reload_scratch_) reload_scratch_->release();
         }
 
     private:
@@ -1396,7 +1349,6 @@ namespace xbuffer {
         template <typename T, typename... Fresh>
         XBUFFER_DETAIL_INLINE detail::vstatus reload_into(std::span<const std::byte> data,
                                                           XMemoryResource* upstream, const Fresh&... fresh) {
-            XBUFFER_DETAIL_CHANGE(*this, "a reload");
             constexpr const char* who = "reload_verified<T>()";
             const std::size_t size = data.size_bytes();
             if (admit_image<T>(data) && size <= small_reload_max && detail::small_reload_fast_path &&
@@ -1618,7 +1570,6 @@ namespace xbuffer {
         /// like reload_verified.
         template <typename T>
         XBUFFER_DETAIL_INLINE T& reset() {
-            XBUFFER_DETAIL_CHANGE(*this, "reset()");
             // The same root type again (each message of a stream): the root
             // key and the fingerprint already are what make<T>() would write.
             if (this->template root_is<T>()) [[likely]] return reset_same_root<T, true>();
@@ -1763,7 +1714,6 @@ namespace xbuffer {
                 this->record_error(XErrc::invalid_state);
                 return XError{XErrc::invalid_state, "relayout<T>(): a transaction is open (it rolls back)"};
             }
-            XBUFFER_DETAIL_CHANGE(*this, "relayout()");
             if (!this->ok()) [[unlikely]]
                 return XError{this->error(), "relayout<T>(): the buffer has a recorded failure (see clear_error())"};
             if (this->pinned())
@@ -1973,7 +1923,6 @@ namespace xbuffer {
         // 40, inline in the caller. Everything else takes the general path.
         template <typename T>
         XBUFFER_DETAIL_INLINE detail::vstatus reload_admit_v(std::span<const std::byte> data, const MaximumCapacity& fresh) {
-            XBUFFER_DETAIL_CHANGE(*this, "a reload");
             const std::size_t size = data.size_bytes();
             if (admit_image<T>(data) && this->can_reload_image_in_place(size)) [[likely]] {
                 if (!this->reload_image_in_place(reinterpret_cast<const char*>(data.data()), size)) [[unlikely]]
@@ -2040,7 +1989,6 @@ namespace xbuffer {
         template <bool Raise>
         XBUFFER_DETAIL_INLINE detail::vstatus prepare_v(std::size_t bytes, const MaximumCapacity& fresh,
                                                         std::span<std::byte>& out) {
-            XBUFFER_DETAIL_CHANGE(*this, "prepare()");
             if (!this->can_open_overwrite_in_place(bytes)) [[unlikely]] return prepare_general(bytes, fresh, Raise, out);
             if (!this->open_overwrite_in_place(bytes)) [[unlikely]] return reload_storage_failed();
             out = {reinterpret_cast<std::byte*>(this->data()), bytes};
@@ -2239,10 +2187,9 @@ namespace xbuffer {
     // XUntypedBuffer adds two pointers to XBufferCore and nothing else (new flags go
     // into XBufferCore's padding), so vectors and optionals of it keep their size.
     // Itanium puts the pointers in the 64-byte aligned core's tail padding; MSVC
-    // takes one more 64-byte unit. XBUFFER_USE_CHECK's member may take one more line.
+    // takes one more 64-byte unit.
     static_assert(alignof(XBufferCore) == 64 &&
-                      (sizeof(void*) != 8 || sizeof(XBufferCore) == 256 ||
-                       (detail::use_check && sizeof(XBufferCore) == 320)),
+                      (sizeof(void*) != 8 || sizeof(XBufferCore) == 256),
                   "XBufferCore: four 64-byte lines");
     static_assert(sizeof(XUntypedBuffer) == sizeof(XBufferCore) || sizeof(XUntypedBuffer) == sizeof(XBufferCore) + 64,
                   "XUntypedBuffer grew: put the new field into XBufferCore's padding");

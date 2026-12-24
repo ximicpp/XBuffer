@@ -156,14 +156,10 @@ void replace_table(Buffer& b, bool reversed) {
     std::vector<XBufferCore::WireHole> regions;
     b.raw().for_each_free_region([&](XBufferCore::WireHole h) { regions.push_back(h); });
     if (reversed) std::reverse(regions.begin(), regions.end());
-#if XBUFFER_NO_EXCEPTIONS
-    (void)b.raw().replace_free_blocks_v(regions);
-#else
-    try {
-        b.raw().replace_free_blocks(regions);
-    } catch (const XException&) {
+    XBUFFER_TRY {
+        (void)b.raw().replace_free_blocks_v(regions);
+    } XBUFFER_CATCH(...) {
     }
-#endif
 }
 
 // ---- random steps ---------------------------------------------------------------
@@ -254,15 +250,6 @@ void fuzz(const Kind& k, std::uint64_t seed, int steps) {
                         twin_live = false;
                         continue;
                     }
-#if defined(XBUFFER_STRESS_SPLIT)
-                    // Stress mode split the twin at the batch's first growth
-                    // (the transaction does not split): its blocks may lie
-                    // elsewhere from here on.
-                    if (std::string_view(g_op) == "batch") {
-                        twin_live = false;
-                        continue;
-                    }
-#endif
                     ++compared;
                     if (!same_image(twin, s.src)) {
 #if defined(XBUFFER_DETAIL_SLOT_ASAN)

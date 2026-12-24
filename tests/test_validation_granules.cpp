@@ -304,7 +304,6 @@ void storage() {
         wd::WireValidationContext ctx{.base = base, .end = base + 256};
         need(ctx.upstream == xo::default_memory_resource(), "context captured the default memory resource");
         reg(false, base + 8, 8, ctx); reg(true, base + 32, 8, ctx);
-        need(ctx.granules.upstream_words() == 0, "small payload took host words");
     }
     for (bool fail : {false, true}) {
         Resource upstream;
@@ -319,8 +318,7 @@ void storage() {
                 reg(false, base + 64, 8, ctx);
             }
             const auto words = (70000 / 8 + 63) / 64;
-            need(upstream.allocations == 1 && upstream.requested == 2 * words * 8 &&
-                 ctx.granules.upstream_words() == 2 * words, "upstream block is not two bitmaps of the payload");
+            need(upstream.allocations == 1 && upstream.requested == 2 * words * 8, "upstream block is not two bitmaps of the payload");
             need(ctx.granules.member(false, 8) && !ctx.granules.member(false, 9), "registration after failure");
         }
         upstream.balanced();
@@ -335,10 +333,9 @@ void storage() {
             // Stale bits from an earlier, larger payload must not survive.
             reg(false, base + 48, extent / 8 * 8 - 48, ctx);
             need(ctx.owned_bytes == extent / 8 * 8 - 48, "retained words were not cleared");
-            need(upstream.allocations == 0 && ctx.granules.upstream_words() == 0, "retained words used the upstream");
+            need(upstream.allocations == 0, "retained words used the upstream");
             if (extent == 50000) need(fail_new::live() == before, "retained words grew for a smaller payload");
         }
-        need(retained.capacity() == 2 * ((70000 / 8 + 63) / 64), "retained words did not grow to the largest payload");
         ++storage_cases;
     }
 }
@@ -556,7 +553,6 @@ void typed_new_failures() {
             // The cursor path needs no bitmap words, even with none retained.
             auto reloader = xo::XUntypedBuffer::create<BigRoot>(4096, xo::XUntypedBuffer::maximum_capacity(1u << 22));
             reloader.reload_verified<BigRoot>(wire);
-            reloader.release_reload_scratch();
             { fail_new::Arm arm(-1); reloader.reload_verified<BigRoot>(wire); }
             need(fail_new::attempts == 0, "cursor path reload of a large preorder wire allocated host memory");
             need(reloader.save_verified<BigRoot>() == copy, "cursor path reload differs");
@@ -566,12 +562,12 @@ void typed_new_failures() {
             reloader.reload_verified<BigRoot>(wire);
             { fail_new::Arm arm(-1); reloader.reload_verified<BigRoot>(wire); reloader.reload_verified<BigRoot>(wire); }
             need(fail_new::attempts == 0, "reload of a large hole-free wire allocated host memory");
-            reloader.release_reload_scratch();
-            { fail_new::Arm arm(0); bool caught = false;
-              try { reloader.reload_verified<BigRoot>(wire); } catch (const std::bad_alloc&) { caught = true; }
-              need(caught, "released reload scratch was not reallocated"); }
-            reloader.reload_verified<BigRoot>(wire);
-            need(reloader.save_verified<BigRoot>() == copy, "reload after scratch failure differs");
+            auto failing = xo::XUntypedBuffer::create<BigRoot>(4096, xo::XUntypedBuffer::maximum_capacity(1u << 22));
+            { fail_new::Arm arm(1); bool caught = false;  // (0: the scratch object, 1: its words)
+              try { failing.reload_verified<BigRoot>(wire); } catch (const std::bad_alloc&) { caught = true; }
+              need(caught, "the first reload took no scratch words"); }
+            failing.reload_verified<BigRoot>(wire);
+            need(failing.save_verified<BigRoot>() == copy, "reload after scratch failure differs");
         }
     }
 }

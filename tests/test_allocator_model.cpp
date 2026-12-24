@@ -109,7 +109,7 @@ void trace(std::uint64_t seed,std::size_t operations,bool automatic) {
                 const auto off=std::uint64_t(static_cast<char*>(item.ptr)-b.data());
                 const bool tail=off+extent(item.bytes)==used_before;
                 const bool fits=off+extent(new_size)<=b.get_size();
-                const bool expanded=b.arena()->try_expand(item.ptr,item.bytes,new_size);
+                const bool expanded=b.try_expand_block(item.ptr,extent(item.bytes),extent(new_size))!=nullptr;
                 // V2: only the tail block grows in place; there is no header slack.
                 if(!tail) require(!expanded,"non-tail block expanded in place");
                 else if(fits) require(expanded,"tail block within capacity failed to expand");

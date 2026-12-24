@@ -152,14 +152,6 @@ bool test_payload_limit() {
             assert(rejected);
             if (!rejected) return false;
         }
-        bool legacy = false;
-        try {
-            XUntypedBuffer b(4096, XUntypedBuffer::max_capacity(bytes));
-        } catch (const XException& e) {
-            legacy = e.code() == XErrc::capacity_exceeded;
-        }
-        assert(legacy);
-        if (!legacy) return false;
         std::cout << "  " << (bytes >> 20) << " MiB rejected at create ... [OK]\n";
     }
     // Automatic growth reserves the whole maximum up front. A 32-bit host may

@@ -12,25 +12,6 @@ namespace xbuffer {
     namespace detail {
         template <class T, class... Heads> consteval bool heads_described();  // xbuffer_buffer.hpp
 
-        // Container concepts (the tests' XCompactor oracle dispatches on them).
-        template<typename T>
-        concept SetLikeContainer = requires(T t) {
-            { t.begin() } -> std::input_or_output_iterator;
-            { t.end() } -> std::input_or_output_iterator;
-            typename T::value_type;
-            typename T::key_type;
-            { t.emplace(std::move(std::declval<typename T::value_type>())) };
-        } && !requires { typename T::mapped_type; };
-
-        template<typename T>
-        concept MapLikeContainer = requires(T t) {
-            { t.begin() } -> std::input_or_output_iterator;
-            { t.end() } -> std::input_or_output_iterator;
-            typename T::key_type;
-            typename T::mapped_type;
-            { t.emplace(std::move(std::declval<typename T::key_type>()),
-                         std::move(std::declval<typename T::mapped_type>())) };
-        };
         // Forward declarations (resolved at instantiation time).
         template <typename T, typename Alloc>
         void reflect_init_all(void* raw, Alloc alloc);
@@ -96,7 +77,6 @@ namespace xbuffer {
     using XArena = XBufferCore::arena_header;
     template <typename T>
     using XArenaAllocator = XArenaAllocatorBase<T, XArena>;
-    using XAllocator = XArenaAllocator<char>;
 
     // Constraint: Elem has allocator_type AND Arg is not Elem itself.
     template <typename Elem, typename Arg>
@@ -154,43 +134,6 @@ namespace xbuffer {
                 XBUFFER_THROW(XException(XErrc::invalid_state, what));
             }
         };
-
-        inline bool move_assignment_contains(const void* storage, std::size_t bytes,
-                                             const void* address) noexcept {
-            if (!storage || bytes == 0) return false;
-            const auto first = reinterpret_cast<std::uintptr_t>(storage);
-            const auto candidate = reinterpret_cast<std::uintptr_t>(address);
-            return candidate >= first && candidate - first < bytes;
-        }
-
-        inline bool move_assignment_head_in_arena(const void* head, std::size_t bytes,
-                                                  const XArena* arena) noexcept {
-            if (!arena) return false;
-            const auto first = reinterpret_cast<std::uintptr_t>(arena);
-            const auto candidate = reinterpret_cast<std::uintptr_t>(head);
-            return candidate >= first && candidate - first <= arena->used_end &&
-                bytes <= arena->used_end - (candidate - first);
-        }
-
-        template <typename T>
-        bool move_assignment_owns_address(const T& value, const void* address) noexcept;
-        // Result-identical to move_assignment_owns_address; leaf heads are
-        // evaluated inline at the move-assignment call site.
-        template <typename T>
-        XBUFFER_DETAIL_INLINE bool move_assignment_owns_address_fast(
-            const T& value, const void* address) noexcept;
-
-        template <typename T>
-        XBUFFER_DETAIL_INLINE bool move_assignment_disjoint(const T& a, const T& b) noexcept {
-#if XBUFFER_MOVE_OWNERSHIP_CHECKS
-            return !move_assignment_owns_address_fast(a, &b) &&
-                   !move_assignment_owns_address_fast(b, &a);
-#else
-            (void)a;
-            (void)b;
-            return true;
-#endif
-        }
 
         template <typename T> consteval bool stable_erase_supported();
         template <typename T> consteval bool default_construct_reads_binding();
@@ -562,9 +505,6 @@ namespace xbuffer {
         // place. No credit for free blocks (they may not fit the request).
         inline std::size_t block_growth_bytes(const XBufferCore& owner, const void* data,
                                               std::uint32_t old, std::uint32_t fresh) noexcept {
-#if defined(XBUFFER_STRESS_RELOCATE)
-            if (owner.growth_policy() == XGrowPolicy::Relocating) return fresh;
-#endif
             const auto* arena = owner.arena();
             const auto end = data ? reinterpret_cast<std::uintptr_t>(data) -
                 reinterpret_cast<std::uintptr_t>(arena) + old : 0;
@@ -685,11 +625,7 @@ namespace xbuffer {
             const auto left = static_cast<std::uint32_t>(rest - extra) & ~7u;
             const auto end = data ? reinterpret_cast<std::uintptr_t>(data) -
                 reinterpret_cast<std::uintptr_t>(owner.arena()) + old : 0;
-#if defined(XBUFFER_STRESS_RELOCATE)
-            const bool tail = end == used && owner.growth_policy() != XGrowPolicy::Relocating;
-#else
             const bool tail = end == used;
-#endif
             // `extra` too: a window opened for it would leave the block behind.
             const auto in_place = [&](std::uint32_t more) {
                 return tail && more <= left &&
@@ -1861,29 +1797,27 @@ namespace xbuffer {
             }
             if (auto* const shared = reinterpret_cast<XArena*>(detail::OwnerMap::same_payload(this, &other))) {
                 // Both heads lie in one payload (one owner-table read).
-                if (fixed_detail::move_assignment_disjoint(*this, other)) {
-                    std::int32_t incoming_delta = 0;
-                    fixed_detail::set_rel32(incoming_delta, &data_delta, other.data());
-                    const auto incoming_size = other.size_;
-                    const auto incoming_capacity = other.capacity_;
-                    // Throwing work precedes the ownership commit; release() is
-                    // noexcept. Empty destination inline (data_delta == 0:
-                    // release() only clears the head); otherwise release() with
-                    // the binding just looked up.
-                    if (!is_inline() && data_delta == 0) {
-                        size_ = 0;
-                        capacity_ = 0;
-                    } else {
-                        release_in(allocator_type{shared});
-                    }
-                    data_delta = incoming_delta;
-                    size_ = incoming_size;
-                    capacity_ = incoming_capacity;
-                    other.data_delta = 0;
-                    other.size_ = 0;
-                    other.capacity_ = 0;
-                    return *this;
+                std::int32_t incoming_delta = 0;
+                fixed_detail::set_rel32(incoming_delta, &data_delta, other.data());
+                const auto incoming_size = other.size_;
+                const auto incoming_capacity = other.capacity_;
+                // Throwing work precedes the ownership commit; release() is
+                // noexcept. Empty destination inline (data_delta == 0:
+                // release() only clears the head); otherwise release() with
+                // the binding just looked up.
+                if (!is_inline() && data_delta == 0) {
+                    size_ = 0;
+                    capacity_ = 0;
+                } else {
+                    release_in(allocator_type{shared});
                 }
+                data_delta = incoming_delta;
+                size_ = incoming_size;
+                capacity_ = incoming_capacity;
+                other.data_delta = 0;
+                other.size_ = 0;
+                other.capacity_ = 0;
+                return *this;
             }
             return (*this = static_cast<const XString&>(other));
         }
@@ -2472,8 +2406,7 @@ namespace xbuffer {
                 // padding pass of assign_trivial_copy, inline. Regrowth,
                 // binding and an empty source take the general path.
                 const size_type count = other.size_;
-                if (this != &other && count != 0 && count <= capacity_ &&
-                    detail::subtree_copy_enabled()) [[likely]] {
+                if (this != &other && count != 0 && count <= capacity_) [[likely]] {
                     T* items = fixed_detail::resolve_rel32_live<T>(&data_delta, data_delta);
                     [[maybe_unused]] const size_type old_size = size_;
                     std::memmove(static_cast<void*>(items), other.data(), std::size_t(count) * sizeof(T));
@@ -2483,7 +2416,6 @@ namespace xbuffer {
                         if (old_size > count)
                             std::memset(static_cast<void*>(items + count), 0, std::size_t(old_size - count) * sizeof(T));
                     for (size_type i = 0; i < count; ++i) detail::scrub_implicit_padding(items + i);
-                    XBUFFER_DETAIL_SUBTREE_COUNT(pod_hits, 1);
                     return *this;
                 }
                 return assign_general_out_of_line(other);
@@ -2507,17 +2439,13 @@ namespace xbuffer {
             // only to regrow); any other admitted subtree goes into one
             // fresh segment (rebuild() checks the binding).
             if constexpr (detail::subtree_copy_supported<T>()) {
-                if (detail::subtree_copy_enabled()) {
-                    if constexpr (std::is_trivially_copyable_v<T>) {
-                        assign_trivial_copy(other);
-                        return *this;
-                    } else {
-                        // Unbound, it falls through to rebuild(), which throws.
-                        if (detail::subtree_copy_assign(*this, other)) return *this;
-                    }
+                if constexpr (std::is_trivially_copyable_v<T>) {
+                    assign_trivial_copy(other);
+                    return *this;
+                } else {
+                    // Unbound, it falls through to rebuild(), which throws.
+                    if (detail::subtree_copy_assign(*this, other)) return *this;
                 }
-            } else {
-                XBUFFER_DETAIL_SUBTREE_COUNT(fallback_type, 1);
             }
             const auto alloc = element_binding();
             rebuild(other.size_, std::max(capacity_, other.size_), [&](T* dst, size_type i) {
@@ -2533,28 +2461,26 @@ namespace xbuffer {
             if constexpr (fixed_detail::can_relocate_without_allocation<T>()) {
                 if (auto* const shared = reinterpret_cast<XArena*>(detail::OwnerMap::same_payload(this, &other))) {
                     // Both heads lie in one payload (one owner-table read).
-                    if (fixed_detail::move_assignment_disjoint(*this, other)) {
-                        std::int32_t incoming_delta = 0;
-                        fixed_detail::set_rel32(incoming_delta, &data_delta, other.data());
-                        const auto incoming_size = other.size_;
-                        const auto incoming_capacity = other.capacity_;
-                        // Out-of-line elements keep their addresses and bindings;
-                        // ancestor/descendant ownership is excluded. Empty
-                        // destination inline, as in XString.
-                        if (data_delta == 0) {
-                            size_ = 0;
-                            capacity_ = 0;
-                        } else {
-                            release_in(allocator_type{shared});
-                        }
-                        data_delta = incoming_delta;
-                        size_ = incoming_size;
-                        capacity_ = incoming_capacity;
-                        other.data_delta = 0;
-                        other.size_ = 0;
-                        other.capacity_ = 0;
-                        return *this;
+                    std::int32_t incoming_delta = 0;
+                    fixed_detail::set_rel32(incoming_delta, &data_delta, other.data());
+                    const auto incoming_size = other.size_;
+                    const auto incoming_capacity = other.capacity_;
+                    // Out-of-line elements keep their addresses and bindings (the
+                    // caller moves no container into or out of its own elements).
+                    // Empty destination inline, as in XString.
+                    if (data_delta == 0) {
+                        size_ = 0;
+                        capacity_ = 0;
+                    } else {
+                        release_in(allocator_type{shared});
                     }
+                    data_delta = incoming_delta;
+                    size_ = incoming_size;
+                    capacity_ = incoming_capacity;
+                    other.data_delta = 0;
+                    other.size_ = 0;
+                    other.capacity_ = 0;
+                    return *this;
                 }
             }
             return copy_assign_out_of_line(other);
@@ -4056,16 +3982,12 @@ namespace xbuffer {
             if (other.size_ == 0) return;
             XBUFFER_SOFT_PREFLIGHT(this, 0, );   // as assign_general
             if constexpr (detail::subtree_copy_supported<T>()) {
-                if (detail::subtree_copy_enabled()) {
-                    if constexpr (std::is_trivially_copyable_v<T>) {
-                        assign_trivial_copy(other);
-                        return;
-                    } else if (detail::subtree_copy_assign(*this, other)) {
-                        return;
-                    }
+                if constexpr (std::is_trivially_copyable_v<T>) {
+                    assign_trivial_copy(other);
+                    return;
+                } else if (detail::subtree_copy_assign(*this, other)) {
+                    return;
                 }
-            } else {
-                XBUFFER_DETAIL_SUBTREE_COUNT(fallback_type, 1);
             }
             const auto alloc = element_binding();
             reserve(other.size_);
@@ -4096,7 +4018,6 @@ namespace xbuffer {
             assign_range(std::span<const T>(other.data(), other.size_));
             auto* items = data();
             for (size_type i = 0; i < size_; ++i) detail::scrub_implicit_padding(items + i);
-            XBUFFER_DETAIL_SUBTREE_COUNT(pod_hits, 1);
         }
 
         XBUFFER_DETAIL_NOINLINE void release_live() noexcept {

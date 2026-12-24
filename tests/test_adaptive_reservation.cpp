@@ -67,21 +67,6 @@ bool test_default_reservation() {
 bool test_capacity_policies() {
     std::cout << "\n[TEST] Legacy hints and explicit maximum capacity\n";
     constexpr auto small_limit = 64ULL * 1024;
-    constexpr auto large_hint = 256ULL * 1024 * 1024;
-
-    // A legacy hint is not a maximum: the default maximum applies, so a
-    // small initial size starts on a movable slot and grow() may move it.
-    XUntypedBuffer legacy_small(4096, XUntypedBuffer::max_capacity(small_limit));
-    assert(legacy_small.maximum_capacity() == XBufferCore::DEFAULT_MAXIMUM_CAPACITY);
-    const auto legacy_epoch = legacy_small.epoch();
-    assert(legacy_small.grow(2 * small_limit - legacy_small.get_size()));
-    assert(legacy_small.get_size() > small_limit);
-    assert(legacy_small.address_stable() || legacy_small.epoch() != legacy_epoch);
-
-    XUntypedBuffer legacy_large(4096, XUntypedBuffer::max_capacity(large_hint));
-    assert(legacy_large.maximum_capacity() == large_hint);
-    assert(legacy_large.reserved_capacity() == large_hint);
-    assert(legacy_large.accessible_bytes() < legacy_large.reserved_bytes());
 
     XUntypedBuffer limited(4096, XUntypedBuffer::maximum_capacity(small_limit));
     assert(limited.maximum_capacity() == small_limit);
@@ -231,8 +216,6 @@ bool test_typed_buffer_capacity() {
     assert(&limited.plain_root() == data);
     assert(limited.plain_root().id == 123);
 
-    XBuffer<SmallData> legacy{XUntypedBuffer(4096, XUntypedBuffer::max_capacity(limit))};
-    assert(legacy.maximum_capacity() == XBufferCore::DEFAULT_MAXIMUM_CAPACITY);
     XBuffer<SmallData> ordinary{XUntypedBuffer(4096)};
     assert(ordinary.maximum_capacity() == XBufferCore::DEFAULT_MAXIMUM_CAPACITY);
     ordinary.raw().make<SmallData>()->id = 456;

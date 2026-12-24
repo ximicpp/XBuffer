@@ -257,7 +257,7 @@ void inside_a_scope() {
         Sender s{b, 1, 3, std::string(n, 'x')};
         need(b.ok() && b.read([&](const Root& r) {
             s.all(what + " in read()");
-            {   // While a borrowed wire exists (XBUFFER_USE_CHECK looks at both).
+            {   // While a borrowed wire exists.
                 std::string scratch;
                 auto wire = b.try_borrow_wire(scratch);
                 need(bool(wire), what + ": borrowed in read()");

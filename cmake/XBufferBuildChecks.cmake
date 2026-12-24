@@ -4,10 +4,6 @@ function(xbuffer_enable_test_assertions target_name)
     # MSVC-style NDEBUG comes from the directory's compile definitions only for
     # targets without this property (top-level CMakeLists.txt).
     set_target_properties(${target_name} PROPERTIES XBUFFER_TEST_ASSERTIONS ON)
-    # Debug test builds also check one thread per buffer (XBUFFER_USE_CHECK,
-    # USER_GUIDE 3.6). Every unit of the target gets it, so they agree
-    # (xbuffer_config.hpp, "Configuration check").
-    target_compile_definitions(${target_name} PRIVATE $<$<CONFIG:Debug>:XBUFFER_USE_CHECK=1>)
     if(MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
         target_compile_options(${target_name} PRIVATE /UNDEBUG)
     else()
