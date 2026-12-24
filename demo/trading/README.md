@@ -247,8 +247,7 @@ status 0 when all of them pass:
 
 Logs and statistics are in the output directory (`<node>.<run>.log`, `.stats`, `checkpoints/`,
 `feed.log`). CTest's `trading_demo` (label `demo`) runs it with `PHASE_S=3`, `CHECKPOINT_MS=2000` and
-`PORT_BASE=7480`, about 35 seconds; `tools/local_validate.sh` runs it as its `trading` step (daily and
-release tiers).
+`PORT_BASE=7480`, about 35 seconds; `tools/local_validate.sh` runs it as its `trading` step.
 
 The processes run with their own options too: `td_gateway --port --feed-log --seed --open-orders
 --messages --period-us --retain --stats`, `td_state --name --role --replicate --port --peer --gateway

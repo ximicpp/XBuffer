@@ -349,8 +349,6 @@ bool test_pod_only_struct() {
     return true;
 }
 
-// test_many_fields removed: covered by test_field_limit_fix.cpp
-
 // A root that holds a vector of ContainerOnly
 struct ContainerOnlyRoot {
     XVector<ContainerOnly> items;

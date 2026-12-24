@@ -58,7 +58,7 @@ function(xbuffer_default_cxx_standard result_variable)
         "so the full library builds as C++20 with one XBUFFER_RECORD line per record "
         "(the client build; same wire bytes as a C++26 build).\n"
         "For the C++26 reflection build, use a new build directory with CMake 3.30+ and "
-        "GCC 16+ or the P2996 Clang (toolchains/README.md) and pass -DXBUFFER_CXX_STANDARD=26. "
+        "GCC 16+ or a P2996 Clang and pass -DXBUFFER_CXX_STANDARD=26. "
         "Pass -DXBUFFER_CXX_STANDARD=20 to skip this check.")
     message("${note}")
     set(${result_variable} 20 PARENT_SCOPE)

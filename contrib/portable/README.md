@@ -140,8 +140,7 @@ The conversions are inside the calls; there is nothing to convert by hand. What 
   bytes are converted as they are written or applied (an `XVariant`'s held alternative included). The
   cost is a copy and a reversal per changed record.
 
-The tests: `tests/test_portable.cpp` (the conversion on every host), the `--portable` mode of
-`tests/test_cross_compiler_wire.cpp` (the corpus that x86-64 writes, read, edited and written on
+The tests: `tests/test_portable.cpp` (the conversion on every host), `tests/test_cross_compiler_wire.cpp` (the corpus that x86-64 writes, read, edited and written on
 s390x; delta streams that x86-64 writes give s390x the same replica images, and s390x writes the
 same delta bytes) and the fuzz target `tests/fuzz/fuzz_portable_reverse.cpp`. The s390x column runs
 the whole delta and shared delta suite, the format tests that pin their bytes included, and every

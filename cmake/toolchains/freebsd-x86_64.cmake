@@ -2,7 +2,7 @@
 # sysroot (the base system's headers and libraries: unpack ./usr/include, ./usr/lib
 # and ./lib of a release's base.txz). Clang and libc++ as in the FreeBSD base system.
 # CTest runs the programs through XBUFFER_FREEBSD_RUNNER when it is set (for example
-# tools/freebsd_vm.sh run: a FreeBSD virtual machine that mounts the build tree at
+# tools/freebsd_vm.py run: a FreeBSD virtual machine that mounts the build tree at
 # the same path); without it the programs are built only.
 #
 #   cmake -S . -B build/freebsd -G Ninja -DXBUFFER_CXX_STANDARD=20 \

@@ -23,7 +23,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 mkdir -p "$OUT"
-BOOST=$(grep -o 'external/boost/libs/[^|]*' cmake/XBufferDependencyLock.cmake | sort -u | sed 's/^/-isystem /')
 SYSROOT=""
 [ "$(uname)" = Darwin ] && SYSROOT="-isysroot $(xcrun --show-sdk-path)"
 TRIPLE_RPATH=""
@@ -32,7 +31,7 @@ for T in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
 done
 build() {
   "$P2996_ROOT/bin/clang++" -O2 -DNDEBUG "$@" -std=c++26 -freflection -fexpansion-statements -stdlib=libc++ $SYSROOT \
-    -I. $BOOST bench/delta/touch_scan_bench.cpp -L"$P2996_ROOT/lib" -Wl,-rpath,"$P2996_ROOT/lib" $TRIPLE_RPATH
+    -I. bench/delta/touch_scan_bench.cpp -L"$P2996_ROOT/lib" -Wl,-rpath,"$P2996_ROOT/lib" $TRIPLE_RPATH
 }
 build -o "$OUT/touch_scan"
 [ "$IR" = 1 ] && build -DTOUCH_SCAN_IR -o "$OUT/touch_scan_ir"

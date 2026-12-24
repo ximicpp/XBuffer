@@ -40,7 +40,6 @@
 #   XO_FB_GENERATED  directory with an slg_generated.h from flatc 25.12.19 (e.g. the Mac's
 #                  run_phone_mac.sh fb): used instead of building flatc
 #   XO_STATIC=1    fully static programs (cloud dry run with a qemu adb stand-in only)
-#   XO_CMAKE_TOOL  a CMake root from tools/prepare_vm_cmake.py for the container (instead of downloading)
 #   XO_PORT_BASE   first demo port (default 17800; the demo uses base+0..49, +100..149, +200..249
 #                  on this host and, through adb reverse, on the phone). Keep it below 32768:
 #                  Android's ephemeral ports (32768-60999, some vendors 37000-50000) are taken by
@@ -69,7 +68,6 @@ PORTS="$PB-$((PB + 49)) $((PB + 100))-$((PB + 149)) $((PB + 200))-$((PB + 249))"
 SKIP=" ${XO_SKIP:-} "
 case "$(uname -s)" in Darwin) HOSTOS=macosx; JOBS=${XO_JOBS:-$(sysctl -n hw.ncpu)} ;; *) HOSTOS=linux; JOBS=${XO_JOBS:-$(nproc)} ;; esac
 FB_TAG=v25.12.19; FB_COMMIT=7e163021e59cca4f8e1e35a7c828b5c6b7915953   # flatc for bench/slg, as on the Mac runs
-BOOST_LIBS="assert config container container_hash core intrusive move predef static_assert throw_exception type_traits winapi"
 
 utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 log() { echo "== $(utc) $*"; }
@@ -176,22 +174,16 @@ srv_start() {  # the server container: $W mounted at the same path, ports publis
     docker run -d --name "$RT" $user -e HOME=$W/home $pub -v "$W:$W" "$img" sleep infinity > /dev/null || die "container $RT did not start"
     vm "touch $W/.mount-probe" && [ -f "$W/.mount-probe" ] || die "the container cannot write $W (docker must share this directory: Docker Desktop / colima share the home directory)"
 }
-srv_cmake() {  # CMake for the container; XO_CMAKE_TOOL: one prepared with prepare_vm_cmake.py (offline hosts)
-    [ -n "${XO_CMAKE_TOOL:-}" ] && [ ! -x "$W/cmake-tool/root/bin/cmake" ] && { rm -rf "$W/cmake-tool"; cp -R "$XO_CMAKE_TOOL" "$W/cmake-tool"; }
-    [ -x "$W/cmake-tool/root/bin/cmake" ] || vm "rm -rf $W/cmake-tool; cd $W/src && python3 tools/prepare_vm_cmake.py --platform linux-\$(uname -m) --out $W/cmake-tool" > "$W/logs/srv_cmake.log" 2>&1 \
+srv_cmake() {  # CMake for the container: the gcc:16 image has none
+    [ -x "$W/cmake-tool/bin/cmake" ] || vm "mkdir -p $W/cmake-tool && curl -fsSL https://github.com/Kitware/CMake/releases/download/v4.2.3/cmake-4.2.3-linux-\$(uname -m).tar.gz | tar -xz --strip-components=1 -C $W/cmake-tool" > "$W/logs/srv_cmake.log" 2>&1 \
         || die "CMake for the container failed ($W/logs/srv_cmake.log)"
 }
 cmd_build() {
     find_ndk || die "no NDK: run setup first (or set ANDROID_NDK)"
     mkdir -p "$W"; local L=$W/logs; mkdir -p "$L"
-    log "build 1/4: source of $SHA7 with the header-only submodules -> $W/src"
-    git -C "$REPO" submodule update --init --depth 1 external/typelayout external/boost > "$L/submodules.log" 2>&1 || die "git submodule update failed ($L/submodules.log)"
-    local l
-    for l in $BOOST_LIBS; do
-        [ -e "$REPO/external/boost/libs/$l/include" ] || git -C "$REPO/external/boost" submodule update --init --depth 1 "libs/$l" >> "$L/submodules.log" 2>&1 || die "boost $l: git submodule update failed"
-    done
+    log "build 1/4: source of $SHA7 -> $W/src"
     rm -rf "$W/src"; mkdir -p "$W/src"
-    ( cd "$REPO" && tar -cf - --exclude=./.git --exclude=./build --exclude='./external/*/.git' --exclude='./external/boost/libs/*/.git' . ) | tar -xf - -C "$W/src" || die "copy of the source failed"
+    ( cd "$REPO" && tar -cf - --exclude=./.git --exclude=./build --exclude='./external/*/.git' . ) | tar -xf - -C "$W/src" || die "copy of the source failed"
     printf '%s\n' "$SHA" > "$W/src/.xo-commit"
     curl -fsSL -o "$W/zstd-1.5.7.tar.gz" https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz 2>/dev/null \
         || python3 -c "import sys,urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz "$W/zstd-1.5.7.tar.gz" \
@@ -213,7 +205,7 @@ cmd_build() {
             echo "slg_generated.h given by XO_FB_GENERATED (not built here)" > "$W/fb/flatc_version.txt"
         else
             srv_start; srv_cmake
-            vm "export PATH=$W/cmake-tool/root/bin:\$PATH; rm -rf $W/fb;
+            vm "export PATH=$W/cmake-tool/bin:\$PATH; rm -rf $W/fb;
                 { [ -x $W/flatc-build/flatc ] || { cmake -S $W/flatbuffers -B $W/flatc-build -DCMAKE_BUILD_TYPE=Release -DFLATBUFFERS_BUILD_TESTS=OFF \
                       -DFLATBUFFERS_BUILD_FLATLIB=OFF -DFLATBUFFERS_BUILD_FLATHASH=OFF && cmake --build $W/flatc-build -j $JOBS --target flatc; }; } \
                 && $W/flatc-build/flatc --cpp -o $W/fb $W/src/bench/slg/schema/slg.fbs && $W/flatc-build/flatc --version > $W/fb/flatc_version.txt" \
@@ -240,7 +232,7 @@ cmd_build() {
 
     log "build 4/4: Linux servers A/B and the reference corpus (GCC 16, C++26 reflection) in docker -> $W/srv"
     srv_start; srv_cmake
-    vm "export PATH=$W/cmake-tool/root/bin:\$PATH; rm -rf $W/srv $W/ref-corpus;
+    vm "export PATH=$W/cmake-tool/bin:\$PATH; rm -rf $W/srv $W/ref-corpus;
         cmake -S $W/src -B $W/srv -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++ -DMAPDEMO_ZSTD_URL=$W/zstd-1.5.7.tar.gz \
             -DXBUFFER_BUILD_DEMOS=ON -DXBUFFER_BUILD_TOOLS=OFF -DXBUFFER_BUILD_EXAMPLES=OFF \
         && cmake --build $W/srv -j $JOBS --target mapdemo_a mapdemo_b mapdemo_selftest test_cross_compiler_wire \

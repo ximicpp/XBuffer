@@ -18,7 +18,9 @@
 #include <array>
 #include <cstdint>
 #include <iostream>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace xo = xbuffer;
 
@@ -56,6 +58,9 @@ namespace admission_cases {
     struct Base1 { std::int32_t x; };
     struct Base2 { int* q; };
     struct MultiDerived : Base1, Base2 { std::int32_t z; };
+    struct WithStdString { std::string name; std::int32_t id; };
+    struct WithStdVector { std::vector<std::int32_t> data; };
+    struct PlatformScalars { long l; unsigned long ul; wchar_t w; };
     struct Deep { Arrays arrays; HasUnion u; WithEmpty e; Bits bits; };
 } // namespace admission_cases
 
@@ -123,15 +128,19 @@ int main() {
     same<HasPointerUnion>("HasPointerUnion"); same<Arrays>("Arrays"); same<PointerArray>("PointerArray");
     same<Owning>("Owning"); same<OwningNested>("OwningNested");
     same<StdTypes>("StdTypes"); same<UserDestructor>("UserDestructor"); same<Private>("Private");
+    same<WithStdString>("WithStdString"); same<WithStdVector>("WithStdVector"); same<PlatformScalars>("PlatformScalars");
     same<MultiDerived>("MultiDerived"); same<Deep>("Deep"); same<const Plain>("const Plain");
 
     same<xo::XString>("XString");
     container<xo::XVector<std::int32_t>, std::int32_t>("XVector<i32>");
     container<xo::XVector<Owning>, Owning>("XVector<Owning>");
     container<xo::XVector<WithPointer>, WithPointer>("XVector<WithPointer>");
+    container<xo::XVector<xo::XVector<WithPointer>>, xo::XVector<WithPointer>>("XVector<XVector<WithPointer>>");
+    container<xo::XVector<Poly>, Poly>("XVector<Poly>");
     container<xo::XSet<std::int32_t>, std::int32_t>("XSet<i32>");
     container<xo::XMap<xo::XString, Plain>, xo::XString, Plain>("XMap<XString, Plain>");
     container<xo::XMap<std::int32_t, WithPointer>, std::int32_t, WithPointer>("XMap<i32, WithPointer>");
+    container<xo::XMap<WithPointer, std::int32_t>, WithPointer, std::int32_t>("XMap<WithPointer, i32>");
 
     same<slg::xm::Buff>("slg Buff"); same<slg::xm::Hero>("slg Hero"); same<slg::xm::Army>("slg Army");
     same<slg::xm::City>("slg City"); same<slg::xm::PlayerState>("slg PlayerState");

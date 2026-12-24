@@ -6,6 +6,7 @@
 # toolchain files set (CMP0126).
 cmake_minimum_required(VERSION 3.20...3.30)
 project(xbuffer_core LANGUAGES CXX)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)     # there are none, and not every Clang comes with clang-scan-deps
 
 set(library SHARED)
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
@@ -21,7 +22,6 @@ else()
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     get_filename_component(root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
     target_include_directories(xbuffer_headers INTERFACE "${root}")
-    target_include_directories(xbuffer_headers SYSTEM INTERFACE "${root}/external/typelayout/include")
     target_compile_features(xbuffer_headers INTERFACE cxx_std_20)
     find_package(Threads REQUIRED)
     target_link_libraries(xbuffer_headers INTERFACE Threads::Threads)

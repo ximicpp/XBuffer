@@ -42,7 +42,6 @@ done
 [ "$TIME$IR$CLONE" = 000 ] && TIME=1
 mkdir -p "$OUT"
 
-BOOST=$(grep -o 'external/boost/libs/[^|]*' cmake/XBufferDependencyLock.cmake | sort -u | sed 's/^/-isystem /')
 SYSROOT=""
 [ "$(uname)" = Darwin ] && SYSROOT="-isysroot $(xcrun --show-sdk-path)"
 ZI="" ZL=""
@@ -59,7 +58,7 @@ done
 build() {  # build OUTPUT [flags...]
   local out=$1; shift
   "$P2996_ROOT/bin/clang++" -O2 -DNDEBUG -std=c++26 -freflection -fexpansion-statements -stdlib=libc++ $SYSROOT "$@" \
-    -I. -Ibench/hft/include -isystem "$ZPP_BITS_INCLUDE" $BOOST $ZSTD_CFLAGS bench/hft/v6_bench.cpp -o "$out" \
+    -I. -Ibench/hft/include -isystem "$ZPP_BITS_INCLUDE" $ZSTD_CFLAGS bench/hft/v6_bench.cpp -o "$out" \
     -L"$P2996_ROOT/lib" -Wl,-rpath,"$P2996_ROOT/lib" $TRIPLE_RPATH $ZSTD_LIBS
 }
 build "$OUT/v6_bench"

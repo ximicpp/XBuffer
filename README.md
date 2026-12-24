@@ -87,8 +87,7 @@ The vcpkg registry has **2.1.1**; this page describes 2.5.0, and later versions 
 ([CHANGELOG.md](CHANGELOG.md)). Use the archive above for the current version.
 
 C++20 and C++23 builds need only the standard library and one `XBUFFER_RECORD` line per struct. C++26 reflection builds need no
-such line: use GCC 16+ or the P2996 Clang, `XBUFFER_CXX_STANDARD=26` and the release archive
-[xbuffer-2.5.0.tar.gz](https://github.com/ximicpp/XBuffer/releases/download/v2.5.0/xbuffer-2.5.0.tar.gz).
+such line: use GCC 16+ or the P2996 Clang and `XBUFFER_CXX_STANDARD=26`.
 
 ## Documents
 

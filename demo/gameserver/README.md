@@ -670,7 +670,7 @@ Only what the four guarantees need is in; these are out, on purpose:
 | View and alliance broadcast | A new feature for a next round; it would show shared baselines ([SHARED_DELTA.md](../../docs/SHARED_DELTA.md)) |
 | Saves as a delta log | The first follow-up to consider: a save round would write each entity's deltas instead of its image |
 | Client link compression, game timers, GM tools, billing | Unrelated to the four guarantees |
-| The fault scenarios in the `pr` tier of `tools/local_validate.sh` | They take minutes; the `gameserver` step runs them in the daily and release tiers |
+| The fault scenarios in the default steps of `tools/local_validate.sh` | They take minutes; the `gameserver` step runs them |
 
 Also outside the demo: the login service (the gateway checks tickets signed with a shared secret; here
 the bots and `gs_client` sign their own), scenes and AOI (see shared deltas and

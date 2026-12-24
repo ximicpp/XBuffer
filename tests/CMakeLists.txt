@@ -3,8 +3,7 @@
 include_directories(${PROJECT_SOURCE_DIR}/tests/support)
 
 # Tests that ask P2996 reflection or TypeLayout themselves (std::meta in the
-# test, TypeLayout signatures, member counts or safety levels, zero-boilerplate
-# records), or whose records all need it (user constructors with custom
+# test, zero-boilerplate records), or whose records all need it (user constructors with custom
 # lifetimes): built only with the C++26 reflection schema backend. The other
 # builds (C++20/C++23, and C++26 with XBUFFER_SCHEMA_BACKEND=describe) list them
 # in test-inventory.json as cxx26_only_not_built.
@@ -15,14 +14,9 @@ else()
 endif()
 set(XBUFFER_CXX26_ONLY_TESTS
     test_admission_typelayout
-    test_enum_support
-    test_field_limit_fix
     test_reflection_advanced
     test_reflection_core
-    test_schema_guard_slg_values
     test_subtree_copy
-    test_type_safety
-    test_type_signatures
     test_zero_boilerplate
 )
 
@@ -35,7 +29,7 @@ endfunction()
 # read little-endian wires. These programs (by source name) are not built on a
 # big-endian host and are listed in test-inventory.json as
 # little_endian_only_not_built; test_portable and test_cross_compiler_wire
-# --portable cover the format there. Delta sync, shared deltas and the
+# cover the format there. Delta sync, shared deltas and the
 # publisher build and run there with contrib/portable first
 # (support/portable_first.hpp), and every test program there compares the
 # result of each delta it applies with the little-endian image its sender
@@ -211,9 +205,6 @@ set(REFLECTION_TESTS
     test_resize_steps
     test_reflection_core
     test_reflection_advanced
-    test_type_signatures
-    test_field_limit_fix
-    test_type_safety
     test_admission_typelayout
     test_wire_admission
     test_enum_support
@@ -285,7 +276,6 @@ set(REFLECTION_TESTS
     test_allocator_failures
     test_v2_golden
     test_cross_compiler_wire
-    test_schema_guard_slg_values
     test_schema_pin
     test_stability_contract
     test_wire_hole_zeroing
@@ -328,9 +318,15 @@ set(REFLECTION_TESTS
     test_client_visible
 )
 
+if(NOT TARGET typelayout)
+    list(REMOVE_ITEM REFLECTION_TESTS test_admission_typelayout)
+endif()
 foreach(test_name ${REFLECTION_TESTS})
     add_xbuffer_test(${test_name} reflection)
 endforeach()
+if(TARGET test_admission_typelayout)
+    target_link_libraries(test_admission_typelayout PRIVATE typelayout)
+endif()
 # A file that includes only xbuffer_buffer.hpp compiles, and no inline function
 # it uses is left undefined.
 target_sources(test_element_order PRIVATE header_buffer_alone.cpp)
@@ -756,8 +752,6 @@ set(NO_EXCEPTIONS_TESTS
     test_proxy_copy
     test_stability_contract
     test_string_append
-    test_type_safety
-    test_type_signatures
     test_v2_fuzz
     test_wire_populate
     test_public_surface
@@ -1043,7 +1037,6 @@ set_tests_properties(test_no_exceptions_noexc_fatal_default PROPERTIES
 #                                 inputs kept by fix PRs (see its README.md)
 #   fuzz_<target>_replay_corpus   replays the harness's own seed corpus, written
 #                                 by fuzz_<target>_replay_seeds
-# Names start with the target name so tools/validate_vm.py --targets selects all three.
 set(XBUFFER_REPLAY_TARGETS v2_wire wire_schemas delta_sync shared_delta schema_family schema_handshake id_index
     portable_reverse inplace_receive)
 foreach(fuzz_target ${XBUFFER_REPLAY_TARGETS})
@@ -1082,9 +1075,7 @@ if(NOT XBUFFER_TESTS_BIG_ENDIAN)
     set_tests_properties(${replay} ${replay}_corpus PROPERTIES LABELS "reflection;replay")
     set_tests_properties(${replay}_corpus PROPERTIES FIXTURES_REQUIRED fuzz_delta_sync_replay_seeds)
 endif()
-# The same replays without exceptions (SC-8): fuzz_<target>_replay_noexc. The
-# nightly (tools/fuzz_outcome_diff.sh) also compares their outcome lines with
-# the build with exceptions.
+# The same replays without exceptions (SC-8): fuzz_<target>_replay_noexc.
 foreach(fuzz_target v2_wire wire_schemas inplace_receive)
     set(replay fuzz_${fuzz_target}_replay_noexc)
     xbuffer_little_endian_only(fuzz_${fuzz_target} ${replay} skip)

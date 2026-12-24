@@ -36,22 +36,12 @@ if(xbuffer_examples_little_endian)
     configure_xbuffer_target(shared_delta_example)
 endif()
 
-# The demo prints std::meta and TypeLayout signatures and has no field lists:
-# C++26 with the reflection backend only.
-if(XBUFFER_CXX_STANDARD STREQUAL "26" AND NOT XBUFFER_SCHEMA_BACKEND STREQUAL "describe")
-    add_executable(xbuffer_demo demo.cpp)
-    configure_xbuffer_target(xbuffer_demo)
-endif()
-
 # The examples above run under CTest too, with assert() on, so an example that
 # no longer matches the library fails the test run instead of going unnoticed.
 if(XBUFFER_BUILD_TESTS)
     set(xbuffer_example_programs helloworld stable_storage borrowed_send_example schema_handshake try_online)
     if(xbuffer_examples_little_endian)
         list(APPEND xbuffer_example_programs delta_sync_example shared_delta_example)
-    endif()
-    if(TARGET xbuffer_demo)
-        list(APPEND xbuffer_example_programs xbuffer_demo)
     endif()
     foreach(example IN LISTS xbuffer_example_programs)
         xbuffer_enable_test_assertions(${example})

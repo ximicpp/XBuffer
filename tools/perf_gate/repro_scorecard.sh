@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One command from a git ref to the SLG scorecard (4.0 W4, docs/RELEASING.md section 2b).
+# One command from a git ref to the SLG scorecard (4.0 W4, docs/RELEASING.md section 2a).
 #
 # usage: tools/perf_gate/repro_scorecard.sh <ref> <outdir> [batches] [cycles]
 #   e.g. tools/perf_gate/repro_scorecard.sh internal-3.6.0 /tmp/sc-3.6.0
@@ -34,8 +34,8 @@
 #                     (4.0 W1); skipped for a ref whose bench lacks them
 #     ZSTD=1          also build with SLG_WITH_COMPRESSION=1 and run ZBATCHES (default 1)
 #                     batch(es) of it for zstd-3 bytes; 0 skips it (bytes then raw)
-#     BASELINE=FILE   scorecard.json to diff against (tools/perf_gate/scorecard_v3.6.0.json
-#                     is the internal-3.6.0 reproduction this script was accepted on)
+#     BASELINE=FILE   scorecard.json to diff against (one that an earlier run
+#                     wrote)
 #     REPO=DIR        git repository to read <ref> from (default: this checkout)
 #     JOBS=N          make -j for zstd/lz4 (default 4)
 #     XPORT=1         also run one SLG_XPORT=1 process per format and batch (tag x, raw/x_*)
@@ -44,7 +44,7 @@
 #     EXTRA_CXXFLAGS="..."  appended to CXXFLAGS for both binaries (every format alike) and
 #                     recorded in env.json (toolchain.extra_cxxflags) and SCORECARD.md; used by
 #                     the D3 at-the-line re-judge, e.g. EXTRA_CXXFLAGS=-falign-functions=32
-#                     (docs/RELEASING.md section 2c)
+#                     (docs/RELEASING.md section 2b)
 set -euo pipefail
 
 REF=${1:?usage: repro_scorecard.sh <ref> <outdir> [batches] [cycles]}

@@ -24,9 +24,6 @@ class XBufferConan(ConanFile):
     settings = "os", "arch", "compiler", "build_type"
     no_copy_source = True
 
-    # The C++20 field-list path (XBUFFER_RECORD per struct), which needs only the standard
-    # library. The C++26 reflection path needs P2996 compilers and pinned Boost/TypeLayout
-    # headers and is not packaged here.
     @property
     def _min_cppstd(self):
         return 20
@@ -58,11 +55,8 @@ class XBufferConan(ConanFile):
             raise ConanInvalidConfiguration(f"{self.ref} supports little-endian hosts only")
         if str(self.settings.os) in ("Emscripten", "baremetal"):
             raise ConanInvalidConfiguration(f"{self.ref} needs a host with virtual memory")
-        if str(self.settings.os) == "FreeBSD" and Version(self.version) < "2.2.0":
-            # The storage layer has the BSD paths since 2.2.0.
-            raise ConanInvalidConfiguration(f"{self.ref} does not support FreeBSD; use 2.2.0 or newer")
         if str(self.settings.os) == "OpenBSD":
-            # OpenBSD builds since 2.2.0, but its tests have not run there.
+            # The library compiles there, but its tests have not run.
             raise ConanInvalidConfiguration(f"{self.ref} is not tested on OpenBSD")
         if str(self.settings.arch) == "x86" and str(self.settings.os) in ("Linux", "Android"):
             # The i386 System V ABI aligns 8-byte scalars to 4; the layout needs 8, which takes

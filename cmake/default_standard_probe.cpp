@@ -1,6 +1,5 @@
 // Configure-time probe (cmake/XBufferDefaultStandard.cmake): does this
-// toolchain have C++26 reflection? Standard headers only, so it answers
-// before the dependencies are checked.
+// toolchain have C++26 reflection?
 #include <meta>
 
 struct DefaultStandardProbe {

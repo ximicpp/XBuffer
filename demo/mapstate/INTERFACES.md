@@ -103,7 +103,7 @@ needs it to run), then `rules_impl.hpp`, `metrics.cpp`, `checks.cpp`, `selftest.
 ## 2. Build
 
 - Cloud: GCC 16 docker (`mirror.gcr.io/library/gcc:16`, start `dockerd` by hand,
-  pinned CMake from `tools/prepare_vm_cmake.py`); configure the repo with
+  CMake 4.2.3); configure the repo with
   `-DXBUFFER_BUILD_DEMOS=ON -DXBUFFER_BUILD_TESTS=OFF -DXBUFFER_BUILD_TOOLS=OFF -DXBUFFER_BUILD_EXAMPLES=OFF`.
   Binaries land in `<build>/bin/<Config>/` and must run inside the container.
 - Mac: clang-p2996 d77eff1, same options, plus `-DCMAKE_PREFIX_PATH=<raylib 5.5 prefix>`

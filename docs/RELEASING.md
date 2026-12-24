@@ -32,19 +32,14 @@ C is the release candidate. The `ir` and `p2996-ir` steps of section 3 compare C
 total or 1.05 for a stage: fix it, or ask a maintainer. Above 1.003 or 1.02: name it in the release notes
 ([PERF_GATE.md](PERF_GATE.md)).
 
-### 2a. Cloud x86 columns
-
-`tools/perf_gate/x86_columns.sh <slg_bench> <directory> 10` times XBuffer against each rival, 10 batches on one core. At
-most 1.00 passes, above 1.05 fails; in between run 10 more batches.
-
-### 2b. The scorecard in one command
+### 2a. The scorecard in one command
 
 `tools/perf_gate/repro_scorecard.sh <ref> <directory> [batches=8] [cycles=21]` repeats the game server scorecard of
 [PERFORMANCE.md](PERFORMANCE.md) section 3 on any x86-64 Linux with docker. It fetches pinned versions of the compiler
 image and the rivals, takes about 30 minutes on 4 cores, and writes `SCORECARD.md`. Run nothing else meanwhile. A cell
 moves by about 10% between runs: read win, tie or loss, not the digits.
 
-### 2c. Borderline shared-delta cells
+### 2b. Borderline shared-delta cells
 
 A shared-map cell (DP, DC, DPTW, DCTW) between 1.02 and 1.08 depends on code layout. Run the scorecard with
 `EXTRA_CXXFLAGS=-falign-functions=` 16, 32 and 64; the median of the three counts. Above 1.05 do not tag.

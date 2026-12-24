@@ -38,8 +38,7 @@ releases out there send. Every revision of `compat_corpus.cpp` must still read t
 
 - CTest `test_compat_corpus` (every build that runs the little-endian tests): the working tree writes
   its corpus twice (the same bytes) and reads it, then reads every frozen corpus, which CMake embeds.
-- `tools/compat_corpus.sh` (the `compat` step of `tools/local_validate.sh`, in the pr, daily and release
-  tiers; under a minute on 4 cores): builds this file against the working tree and against the tag of
+- `tools/compat_corpus.sh` (the `compat` step of `tools/local_validate.sh`; under a minute on 4 cores): builds this file against the working tree and against the tag of
   every frozen corpus (`git fetch origin --tags` first), checks that each release still writes its
   frozen corpus byte for byte, and lets every build read every corpus: the working tree reads what each
   release wrote and each release reads what the working tree writes. Writes `REPORT.md` in

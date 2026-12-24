@@ -50,8 +50,7 @@
 // C++17; includes only xbuffer_version.hpp (the version macros).
 // ---- begin xbuffer_version.hpp ----
 // The library version as macros: the value of the XBUFFER_VERSION file of this
-// tree, which stays the only source of truth. CMake configure, the meta step
-// of tools/local_validate.sh and tools/prepare_release.py refuse a tree whose
+// tree, which stays the only source of truth. CMake configure refuses a tree whose
 // header disagrees with the file; a release commit changes both together
 // (docs/RELEASING.md). C++17 and C; includes nothing.
 //
@@ -28614,7 +28613,7 @@ void empty_vacated_slot(T* slot) noexcept {
 // before its lifetime ends, so the optimizer may drop those stores (GCC's
 // lifetime DSE does, depending on inlining) and saved spare bytes would
 // differ between builds (test_cross_compiler_wire,
-// tools/no_exceptions_differential.sh). XVectorCore empties them again with
+// tools/validation_differential.sh). XVectorCore empties them again with
 // empty_vacated_slot after the lifetime ended (pop_back, scrub). Decided
 // without inplace_lifetime_supported, whose answer for a record holding a
 // vector of itself is still open when that vector is instantiated.

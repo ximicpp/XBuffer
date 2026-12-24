@@ -7,9 +7,8 @@
 #   cmake -S . -B build/mingw -G Ninja [-DXBUFFER_CXX_STANDARD=20] \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x86_64.cmake
 #
-# The compiler is searched in $XBUFFER_MINGW_ROOT/bin, then /opt/mingw-gcc16/bin
-# (the toolchain tools/build_mingw_toolchain.sh builds), then PATH. Debian and
-# Ubuntu name their posix-thread compiler with a -posix suffix; the win32-thread
+# The compiler is searched in $XBUFFER_MINGW_ROOT/bin, then /opt/mingw-gcc16/bin,
+# then PATH. Debian and Ubuntu name their posix-thread compiler with a -posix suffix; the win32-thread
 # one lacks std::thread. Distribution MinGW GCC older than 16 has no reflection.
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR AMD64)

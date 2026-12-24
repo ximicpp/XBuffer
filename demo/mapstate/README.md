@@ -76,9 +76,9 @@ C++20, C++23 and C++26 builds can run the servers, clients, self-test and the co
 **Linux, GCC 16 (Docker; the project's local validation)**
 
 ```bash
-git submodule update --init --recursive        # or the boost libs listed in the design notes
-python3 tools/prepare_vm_cmake.py --platform linux-x86_64 --out build/cmake-tool
-docker run --rm -v "$PWD:/w" -w /w -e PATH=/w/build/cmake-tool/root/bin:/usr/local/bin:/usr/bin:/bin \
+mkdir -p build/cmake && curl -L https://github.com/Kitware/CMake/releases/download/v4.2.3/cmake-4.2.3-linux-x86_64.tar.gz |
+  tar -xz --strip-components=1 -C build/cmake
+docker run --rm -v "$PWD:/w" -w /w -e PATH=/w/build/cmake/bin:/usr/local/bin:/usr/bin:/bin \
   gcc@sha256:27470de79376e1033091a1f2cbfa805a10d790dcbd980389a07c4d6dc3606240 bash -c '
     cmake -S . -B build/mapdemo -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++ \
           -DXBUFFER_BUILD_DEMOS=ON -DXBUFFER_BUILD_TESTS=OFF -DXBUFFER_BUILD_TOOLS=OFF -DXBUFFER_BUILD_EXAMPLES=OFF &&

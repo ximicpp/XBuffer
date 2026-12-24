@@ -137,8 +137,6 @@ if(NOT XBUFFER_STORAGE_ONLY)
        AND NOT XBUFFER_CXX_STANDARD STREQUAL "26" AND XBUFFER_TOP_LEVEL)
         set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS deployment version" FORCE)
     endif()
-    include(cmake/XBufferDependencies.cmake)
-    xbuffer_validate_dependencies()
     add_library(xbuffer_common INTERFACE)
     add_library(XBuffer::xbuffer ALIAS xbuffer_common)
     set_target_properties(xbuffer_common PROPERTIES EXPORT_NAME xbuffer)
@@ -170,6 +168,18 @@ if(NOT XBUFFER_STORAGE_ONLY)
         xbuffer_require_reflection()
     else()
         xbuffer_require_field_lists()
+    endif()
+
+    # TypeLayout generates the type signatures of tools/sigs and checks the
+    # admission rules (test_admission_typelayout). Nothing else needs it.
+    if(XBUFFER_CXX_STANDARD STREQUAL "26" AND NOT XBUFFER_SCHEMA_BACKEND STREQUAL "describe")
+        if(EXISTS "${PROJECT_SOURCE_DIR}/external/typelayout/include")
+            add_library(typelayout INTERFACE)
+            target_include_directories(typelayout SYSTEM INTERFACE "${PROJECT_SOURCE_DIR}/external/typelayout/include")
+        else()
+            message(STATUS "No signature tools and no test_admission_typelayout: they need "
+                "git submodule update --init external/typelayout")
+        endif()
     endif()
 
     function(configure_xbuffer_target target_name)

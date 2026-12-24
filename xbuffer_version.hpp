@@ -1,6 +1,5 @@
 // The library version as macros: the value of the XBUFFER_VERSION file of this
-// tree, which stays the only source of truth. CMake configure, the meta step
-// of tools/local_validate.sh and tools/prepare_release.py refuse a tree whose
+// tree, which stays the only source of truth. CMake configure refuses a tree whose
 // header disagrees with the file; a release commit changes both together
 // (docs/RELEASING.md). C++17 and C; includes nothing.
 //
