@@ -334,9 +334,8 @@ void save_delta_and_compact_entries(const std::string& good) {
             need(!sc_bad && sc_bad.code() == XErrc::invalid_argument && bad_composed.empty(),
                  "composed bad target rejected cleanly: " + describe(sc_bad.error()));
 
-            // Span and offset forms (experimental): the same bytes; a short
-            // span stays untouched; the offset form keeps the bytes before
-            // the offset in every failure and leaves no partial wire.
+            // The span form (experimental): the same bytes; a short span
+            // stays untouched.
             if (c1) {
                 std::string packet(c1->size() + 4, 'P');
                 auto short_span = buf->try_save_compact_into(std::span<char>(packet).first(c1->size() - 1));
@@ -345,21 +344,6 @@ void save_delta_and_compact_entries(const std::string& good) {
                 auto full_span = buf->try_save_compact_into(std::span<char>(packet).subspan(2));
                 need(full_span && *full_span == c1->size() && packet.compare(2, c1->size(), *c1) == 0 &&
                      packet.starts_with("PP"), "span form writes the compact wire");
-                std::string framed("ab", 2);
-                auto at = buf->try_save_compact_at(framed, 2);
-                need(at && *at == c1->size() && framed == "ab" + *c1, "try_save_compact_at appends the wire");
-                auto replaced = buf->try_save_compact_at(framed, 1, XCompactOptions{},
-                                                         xassign(buf->plain_root().id, override_id));
-                need(replaced && framed.size() == 1 + *replaced && framed[0] == 'a' &&
-                     framed.compare(1, std::string::npos, composed) == 0,
-                     "composed try_save_compact_at replaces the suffix");
-                framed = "abc";
-                auto past = buf->try_save_compact_at(framed, 4);
-                need(!past && past.code() == XErrc::invalid_argument && framed == "abc",
-                     "offset past the end leaves the output untouched");
-                auto bad_at = buf->try_save_compact_at(framed, 1, XCompactOptions{}, xassign(foreign_target, override_id));
-                need(!bad_at && bad_at.code() == XErrc::invalid_argument && framed == "a",
-                     "bad target cuts the output to the offset: " + describe(bad_at.error()));
             }
 
             // Wrong schema type rejection on try_save_verified / try_save_compact / try_save_delta.
@@ -465,10 +449,6 @@ void save_delta_and_compact_entries(const std::string& good) {
             auto failed_span = tight->try_save_compact_into(span);
             need(!failed_span && failed_span.code() == tight->error() && std::string_view(packet, 4) == "keep",
                  "sticky error retains the transport packet");
-            out = "keep";
-            auto failed_at = tight->try_save_compact_at(out, 2);
-            need(!failed_at && failed_at.code() == tight->error() && out == "ke",
-                 "sticky error cuts a framed output to its offset");
             out = "keep";
             auto sd = tight->try_save_delta_into(out, b);
             need(!sd && sd.code() == tight->error() && out.empty(),

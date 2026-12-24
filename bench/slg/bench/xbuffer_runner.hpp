@@ -22,6 +22,7 @@
 #include "slg/login.hpp"
 #include "slg/view.hpp"
 #include "slg/uplink.hpp"
+#include "xbuffer_uplink_frame.hpp"
 #include "xbuffer_receiver.hpp"
 #include "xbuffer_shared_delta.hpp"
 #include "xbuffer_shared_publisher.hpp"
@@ -476,8 +477,7 @@ public:
         // and the order's scalars and troops are copied into it (bytes are
         // those of the compact save; tests/uplink_order_paths_test.cpp).
         std::optional<XUntypedBuffer> ur;
-        xbuffer::detail::FlatRecordWriter<xm::March, 7, xm::Troop,
-            xbuffer::detail::FlatRecordFraming::sized_slots> ul_writer;
+        PreparedFrameWriter<xm::March, xm::MarchOrderPrefix, 7, xm::Troop> ul_writer;
         std::size_t up_encode_input(const OrderInput& in) {
             static_assert(xbuffer::schema::member_t<xm::March, 7>::offset == offsetof(xm::March, troops));
             const auto prepare = [&](xm::MarchOrderPrefix& order) noexcept -> std::size_t {
@@ -490,7 +490,7 @@ public:
             const auto generate = [troops](std::size_t i) noexcept {
                 return xm::Troop{troops[i].type, troops[i].count, troops[i].wounded};
             };
-            return ul_writer.template write<xm::MarchOrderPrefix>(prepare, generate);
+            return ul_writer.write(prepare, generate);
         }
         static xbuffer::XReceiver<xbuffer::XLink::from_client>& uplink_rx() {
             static xbuffer::XReceiver<xbuffer::XLink::from_client> rx(

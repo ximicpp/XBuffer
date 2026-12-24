@@ -5,6 +5,7 @@
 // threads keep idle go back before a scope is refused; and a buffer whose scope
 // is refused for want of addresses has the room the next time.
 #include "xbuffer.hpp"
+#include "slot_probe.hpp"  // (tests/support)
 
 #include <atomic>
 #include <condition_variable>
@@ -45,7 +46,6 @@ namespace {
 using sw::World;
 using Buffer = xo::XBuffer<World>;
 using xo::detail::SlotRanges;
-using xo::detail::SlotSlab;
 
 void need(bool ok, const char* what, const char* detail = "") {
     if (ok) return;
@@ -159,7 +159,7 @@ int scopes_without_windows() {
 
 void refused_scopes_get_room() {
     auto first = Buffer::create(4096);  // so that there is a range
-    xo::XBufferCore::trim_slot_storage();  // (and no window this thread keeps)
+    xo::detail::SplitWindows::reclaim();   // (and no window this thread keeps)
     std::vector<char*> taken;
     while (char* const w = SlotRanges::take_window(first.raw().data(), SlotRanges::unit)) taken.push_back(w);
     const int refused = scopes_without_windows();
@@ -199,7 +199,7 @@ int main() {
     refused_scopes_get_room();
     auto first = Buffer::create(4096);  // so that there is a range
     int at_once = 0;
-    const auto stats = SlotSlab::stats();
+    const auto stats = xo::detail::SlotProbe::read();
     // (32-bit hosts and iOS have smaller ranges.)
     if (stats.ranges != 0 && SlotRanges::range_bytes >> 30 == 2 && stats.range_bytes >= SlotRanges::range_bytes) {
         at_once = nested(0);

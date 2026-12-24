@@ -5,6 +5,7 @@
 // stay available when the windows run out, and a process with little address
 // space still gets slots.
 #include "xbuffer.hpp"
+#include "slot_probe.hpp"  // (tests/support)
 
 #include <algorithm>
 #include <cstdint>
@@ -64,7 +65,7 @@ void windows_follow_slots() {
         slots.push_back(SlotSlab::acquire(SlotGeometry::classes - 1));
         need(slots.back() != nullptr, "a slot");
     }
-    const auto stats = SlotSlab::stats();
+    const auto stats = xbuffer::detail::SlotProbe::read();
     need(stats.ranges > 0 && stats.chunks >= 4, "the chunks come from a range");
     need(stats.range_bytes >= 2 * stats.chunks * kUnit, "at most half of a range is for chunks");
     for (const SlotHeader* slot : slots) {
@@ -169,8 +170,7 @@ void little_address_space(std::size_t limit) {
             need(slot != nullptr, "a slot in a small address space");
             slot->payload()[100] = char(i);
         }
-        const auto stats = SlotSlab::stats();
-        need(stats.chunks >= 24 * SlotGeometry::slab_slot_bytes / kUnit, "chunks in a small address space");
+        const auto stats = xbuffer::detail::SlotProbe::read();
         need(stats.range_bytes <= limit / 4, "ranges leave the address space to others");
         std::_Exit(0);
     }

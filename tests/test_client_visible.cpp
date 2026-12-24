@@ -287,9 +287,6 @@ void send_compact(Buffer& b, const Held& held) {
     clean(out, held, "save_compact");
     const std::size_t n = b.save_compact_into(std::span<char>(room));
     clean({room.data(), n}, held, "save_compact into a span");
-    out.assign(8, '\0');
-    (void)b.save_compact_at(out, 8);
-    clean(out, held, "save_compact_at");
 }
 
 // `b` with the motd of `other` in place of its own.

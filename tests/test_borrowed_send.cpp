@@ -337,8 +337,6 @@ bool allowed_operations() {
                      (void)b.try_save_compact();
                      (void)b.try_save_compact_into(out);
                      (void)b.try_save_compact_into(std::span<char>(span_out));
-                     out.resize(16);
-                     (void)b.save_compact_at(out, 16);
                  }},
                 {"save_delta (key)", [&] {
                      XDeltaBaseline fresh;

@@ -1325,9 +1325,6 @@ sc_soak() {
             t=$(( ($(now_ms) - t0) / 1000 ))
             for i in 0 1; do
                 echo "$t node$i $(metric "$(node_admin $i)" process_resident_memory_bytes)"
-                # The library's slot storage: bytes handed out as slots, dirty bytes of the free ones.
-                echo "$t node$i.slot_carved $(metric "$(node_admin $i)" gs_slot_carved_bytes)"
-                echo "$t node$i.slot_free_dirty $(metric "$(node_admin $i)" gs_slot_free_dirty_bytes)"
             done
             echo "$t gw1 $(metric "$(gw_admin 1)" process_resident_memory_bytes)"
             echo "$t redis $("$REDIS_CLI" -p "$RP" info memory 2>/dev/null | tr -d '\r' | awk -F: '/^used_memory_rss:/ {print $2}')"
@@ -1394,7 +1391,7 @@ sc_soak() {
     check_bots
     note "faults: ${counts[0]} node kills, ${counts[1]} node restarts (SIGTERM), ${counts[2]} redis kills, ${counts[3]} migration rounds; $(json "$SC_DIR/bots.json" resumes) session resumes"
     local role growth
-    for role in node0 node1 gw1 redis node0.slot_carved node1.slot_carved; do
+    for role in node0 node1 gw1 redis; do
         growth=$(python3 -c 'import statistics, sys
 role, ref, end = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 pts = []
@@ -1412,8 +1409,6 @@ else:
         read -r pct from to <<< "$growth"
         if [[ $role == redis ]]; then
             note "redis RSS $from -> $to MiB ($pct%) from minute 5 to the end"
-        elif [[ $role == *.slot_carved ]]; then
-            note "${role%.*} slot storage handed out $from -> $to MiB from minute 5 to the end"
         else
             check "$role RSS grows less than 5% from minute 5 to the end" \
                 "$([[ $pct != NA ]] && lt "$pct" 5 && echo 1 || echo 0)" "$from -> $to MiB, $pct%"

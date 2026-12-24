@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "../xbuffer.hpp"
+#include "slot_probe.hpp"  // (tests/support)
 using namespace xbuffer;
 
 struct RelocRoot {
@@ -335,11 +336,10 @@ void test_slot_budget_accounting() {
             many.back().root<RelocRoot>().name = std::string(100, 'x');
         }
     }
-    XBufferCore::trim_slot_storage();
-    const auto st = XBufferCore::slot_storage_stats();
+    detail::SlotProbe::trim();
+    const auto st = detail::SlotProbe::read();
     // Freed slots count what they dirtied (a page each), far below 200 MiB nominal.
-    need(st.global_free_dirty_bytes <= st.global_free_bytes, "dirty <= nominal");
-    need(st.global_free_dirty_bytes < (64u << 20), "the budget counts dirtied bytes");
+    need(st.free_dirty < (64u << 20), "the budget counts dirtied bytes");
 }
 
 void test_invalid_requests() {

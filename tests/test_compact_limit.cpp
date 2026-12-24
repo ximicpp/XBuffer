@@ -111,12 +111,6 @@ void every_form(Buffer& b, const std::string& want, const std::string& where) {
     packet.assign(packet.size(), 'P');
     need(b.save_compact_into(std::span<char>(packet)) == want.size() && packet.compare(0, want.size(), want) == 0 &&
              packet.find_first_not_of('P', want.size()) == std::string::npos, where + ": roomy span");
-
-    for (const std::size_t room : {std::size_t(0), want.size() * 2}) {
-        std::string frame = "head";
-        frame.reserve(room);
-        need(b.save_compact_at(frame, 4) == want.size() && frame == "head" + want, where + ": save_compact_at");
-    }
 }
 
 // Content from half of the maximum to nearly all of it.
@@ -192,9 +186,6 @@ void composed(std::size_t maximum, std::size_t bytes) {
         need(to.save_compact_into(std::span<char>(packet), options,
                                   xo::xassign(to.plain_root().large, source.plain_root().large)) == out.size() &&
                  packet == out, where + ": span");
-        std::string frame = "head";
-        need(to.save_compact_at(frame, 4, options, xo::xassign(to.plain_root().large, source.plain_root().large)) ==
-                     out.size() && frame == "head" + out, where + ": save_compact_at");
         return out;
     };
     const auto tight = compose(free, kTight);

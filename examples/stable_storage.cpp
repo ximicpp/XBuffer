@@ -56,8 +56,6 @@ int main() {
         for (int i = 0; i < 20'000; ++i) values.push_back(i);
         assert(&automatic.plain_root() == address);
         const auto wire = automatic.save_verified();
-        const auto reclaimed = automatic.reclaim_tail_pages();
-        assert(reclaimed.complete());
         auto copy = XBuffer<StableExample>::load(wire, options);
         assert(copy.root().values().back().get() == 19'999);
     }

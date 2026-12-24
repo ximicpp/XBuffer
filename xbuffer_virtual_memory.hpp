@@ -34,33 +34,22 @@ namespace detail {
 // Deterministic, thread-local, one-shot failure injection. Enable is consumed
 // only when additional pages are required; Prepare precedes logical publication.
 // Reserve also models taking a slot (slot storage has no other OS step).
-enum class VmOperation : std::uint8_t { Reserve, Enable, Prepare, Reclaim, Protect };
+enum class VmOperation : unsigned { Reserve = 1, Enable = 2, Prepare = 4 };
 
 inline thread_local unsigned vm_pending_failures = 0;
 // Set once any thread arms a failure: until then consume_vm_failure reads no
 // thread-local storage (a call through the TLV descriptor on Apple targets).
 inline std::atomic<bool> vm_failure_injection_used{false};
 
-inline unsigned vm_operation_bit(VmOperation operation) noexcept {
-    switch (operation) {
-        case VmOperation::Reserve: return 1u;
-        case VmOperation::Enable: return 2u;
-        case VmOperation::Prepare: return 4u;
-        case VmOperation::Reclaim: return 8u;
-        case VmOperation::Protect: return 16u;
-    }
-    return 0;
-}
-
 inline void fail_next_vm_operation(VmOperation operation) noexcept {
     vm_failure_injection_used.store(true, std::memory_order_relaxed);
-    vm_pending_failures |= vm_operation_bit(operation);
+    vm_pending_failures |= static_cast<unsigned>(operation);
 }
 
 inline void clear_vm_failures() noexcept { vm_pending_failures = 0; }
 
 XBUFFER_DETAIL_COLD inline bool consume_armed_vm_failure(VmOperation operation) noexcept {
-    const unsigned bit = vm_operation_bit(operation);
+    const auto bit = static_cast<unsigned>(operation);
     const bool fail = (vm_pending_failures & bit) != 0;
     vm_pending_failures &= ~bit;
     return fail;
@@ -94,27 +83,6 @@ inline bool checked_vm_payload_round_up(std::size_t bytes, std::size_t page,
     payload = region - header;
     return true;
 }
-
-enum class VmReclaimStatus : std::uint8_t {
-    NoOp,
-    Reclaimed,
-    DiscardedButAccessible,
-    Failed
-};
-
-// Byte counts describe completed OS operations, not an RSS measurement. A
-// failed operation may still have discarded some unused pages. Live bytes,
-// logical size, and the reservation are preserved in every result.
-struct VmReclaimResult {
-    VmReclaimStatus status{VmReclaimStatus::NoOp};
-    std::size_t attempted_bytes{0};
-    std::size_t discarded_bytes{0};
-    std::size_t inaccessible_bytes{0};
-
-    bool complete() const noexcept {
-        return status == VmReclaimStatus::NoOp || status == VmReclaimStatus::Reclaimed;
-    }
-};
 
 class VirtualMemoryStorage;
 
@@ -679,52 +647,6 @@ public:
         } else if (!grow_to(new_logical_bytes)) {
             XBUFFER_THROW(std::bad_alloc());
         }
-    }
-
-    // Discards only whole pages past the logical end; the partial last page
-    // stays accessible and regrowth zeroes every newly exposed byte. No caller
-    // may map, unmap or protect an owned address.
-    VmReclaimResult reclaim_tail() noexcept {
-        if (!base_ || accessible_bytes_ == 0 || is_slot()) return {};
-        std::size_t retained = 0;
-        if (!checked_vm_payload_round_up(logical_bytes_, page_size_, retained) ||
-            retained > accessible_bytes_) return {VmReclaimStatus::Failed};
-        const auto bytes = accessible_bytes_ - retained;
-        if (bytes == 0) return {};
-        VmReclaimResult result{VmReclaimStatus::Failed, bytes, 0, 0};
-        if (consume_vm_failure(VmOperation::Reclaim)) return result;
-        char* const tail = base_ + retained;
-#if defined(_WIN32)
-        if (!::VirtualFree(tail, bytes, MEM_DECOMMIT)) return result;
-#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
-        // Darwin's fixed anonymous replacement is atomic with respect to the
-        // old mapping (XNU kern_mman.c, MAP_FIXED/VM_FLAGS_OVERWRITE). It creates
-        // fresh backing while keeping ownership of the address range. Never
-        // unmap first: another thread could claim the resulting address hole.
-        // FreeBSD (vm_map_fixed) and OpenBSD (UVM_FLAG_UNMAP) also replace
-        // under the map lock; there MADV_DONTNEED keeps the pages' content,
-        // so it could not give the zero-filled pages counted on below.
-        void* replacement = ::mmap(tail, bytes, PROT_NONE,
-            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-        if (replacement == MAP_FAILED) return result;
-#else
-        // Discard before protection: if protection fails, accessible_bytes_
-        // stays exact and the same range remains eligible for a later retry.
-        if (::madvise(tail, bytes, MADV_DONTNEED) != 0) return result;
-        result.discarded_bytes = bytes;
-        if (consume_vm_failure(VmOperation::Protect) ||
-            ::mprotect(tail, bytes, PROT_NONE) != 0) {
-            result.status = VmReclaimStatus::DiscardedButAccessible;
-            return result;
-        }
-#endif
-        accessible_bytes_ = retained;
-        // Decommitted/replaced pages return zero-filled when enabled again.
-        if (zero_from_ > retained) zero_from_ = retained;
-        result.status = VmReclaimStatus::Reclaimed;
-        result.discarded_bytes = bytes;
-        result.inaccessible_bytes = bytes;
-        return result;
     }
 
     void swap(VirtualMemoryStorage& other) noexcept {

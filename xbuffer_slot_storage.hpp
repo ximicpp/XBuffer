@@ -366,11 +366,6 @@ public:
     // The smallest range worth reserving: two chunks and two units of windows.
     static constexpr std::size_t min_range_bytes = 4 * unit;
 
-    struct Stats {
-        std::size_t ranges{0};
-        std::size_t reserved_bytes{0};
-    };
-
     // One chunk: `unit` bytes at a multiple of `unit`, zero and writable.
     static char* take_chunk() noexcept {
         auto& state = global();
@@ -435,18 +430,8 @@ public:
 #endif
     }
 
-    static Stats stats() noexcept {
-        auto& state = global();
-        std::lock_guard<std::mutex> lock(state.mutex);
-        Stats result;
-        for (const Range* range = state.newest; range; range = range->older) {
-            ++result.ranges;
-            result.reserved_bytes += range->units * unit;
-        }
-        return result;
-    }
-
 private:
+    friend struct SlotProbe;  // tests/support/slot_probe.hpp
     static constexpr std::size_t max_low_units = (std::size_t(256) << 20) / unit;
     static constexpr std::size_t max_window_units =
         range_bytes / unit / 2 < max_low_units ? range_bytes / unit / 2 : range_bytes / unit - max_low_units;
@@ -568,18 +553,6 @@ private:
 #endif
 };
 
-struct SlotStorageStats {
-    std::size_t chunks{0};              // mapped 4 MiB chunks (address space)
-    std::size_t carved_bytes{0};        // bytes of chunks handed out as slots so far
-    std::size_t global_free_slots{0};   // free slots in the global lists
-    std::size_t global_free_bytes{0};   // nominal (slot sizes)
-    std::size_t global_free_dirty_bytes{0}; // memory they keep, in whole pages (slots under a page: dirtied bytes);
-                                            // what the retention budget counts
-    std::uint64_t discarded_slots{0};   // slots whose tail pages were discarded
-    std::size_t ranges{0};              // address ranges the chunks come from
-    std::size_t range_bytes{0};         // their size (address space; at most half of it for chunks)
-};
-
 class SlotSlab {
 public:
     static constexpr std::size_t classes = SlotGeometry::classes;
@@ -631,31 +604,6 @@ public:
         }
     }
 
-    // Gives back the pages of every free slot (this thread's cache is
-    // flushed first). Live slots and other threads' caches are untouched.
-    static void trim() noexcept {
-        if (cache_available()) thread_cache().flush();
-        auto& state = global();
-        std::lock_guard<std::mutex> lock(state.mutex);
-        for (std::size_t cls = 0; cls < classes; ++cls) shed(state, cls, state.count[cls]);
-    }
-
-    static SlotStorageStats stats() noexcept {
-        auto& state = global();
-        std::lock_guard<std::mutex> lock(state.mutex);
-        SlotStorageStats result = state.stats;
-        result.global_free_dirty_bytes = state.free_dirty;
-        const auto ranges = SlotRanges::stats();
-        result.ranges = ranges.ranges;
-        result.range_bytes = ranges.reserved_bytes;
-        for (std::size_t cls = 0; cls < classes; ++cls) {
-            const auto free = state.count[cls] + state.bare[cls].count;
-            result.global_free_slots += free;
-            result.global_free_bytes += free * SlotGeometry::slot_bytes(cls);
-        }
-        return result;
-    }
-
     static std::size_t page_size() noexcept {
         static const std::size_t page = [] {
 #if defined(_WIN32)
@@ -671,6 +619,7 @@ public:
     }
 
 private:
+    friend struct SlotProbe;
     // Free slots whose every page, header included, was given back: the
     // list lives here, as the slots' own bytes are gone, with the dirty_end
     // each had (0 on Linux, where the pages read back as zero; elsewhere the
@@ -694,7 +643,6 @@ private:
         char* carve[classes ? classes : 1] = {};
         char* carve_end[classes ? classes : 1] = {};
         std::size_t free_dirty = 0; // sum of `accounted` over the global lists
-        SlotStorageStats stats;
     };
 
     struct ThreadCache {
@@ -782,7 +730,6 @@ private:
             slot->owner = nullptr;
             return slot;
         }
-        const auto bytes = SlotGeometry::slot_bytes(cls);
         if (state.carve[cls] == state.carve_end[cls]) {
             if (!OwnerMap::ready()) return nullptr;
             char* chunk = SlotRanges::take_chunk();
@@ -792,11 +739,9 @@ private:
                 OwnerMap::slot_bit | (SlotGeometry::min_shift + cls)));
             state.carve[cls] = chunk;
             state.carve_end[cls] = chunk + SlotGeometry::chunk_bytes;
-            ++state.stats.chunks;
         }
         auto* slot = reinterpret_cast<SlotHeader*>(state.carve[cls]);
-        state.carve[cls] += bytes;
-        state.stats.carved_bytes += bytes;
+        state.carve[cls] += SlotGeometry::slot_bytes(cls);
         // Fresh anonymous pages: the whole slot reads as zero.
         slot->next = nullptr;
         slot->dirty_end = 0;
@@ -828,9 +773,9 @@ private:
     }
 
     // Gives back the pages of the first `n` slots of class cls's list (those
-    // just given back, or all of them for trim()). A slot of at least a page
-    // moves to the bare list with every page discarded; a smaller one, or one
-    // the bare list has no room for, stays listed and keeps its header page.
+    // just given back). A slot of at least a page moves to the bare list with
+    // every page discarded; a smaller one, or one the bare list has no room
+    // for, stays listed and keeps its header page.
     static void shed(State& state, std::size_t cls, std::size_t n) noexcept {
         const bool whole = SlotGeometry::slot_bytes(cls) >= page_size();
         SlotHeader** link = &state.free[cls];
@@ -871,7 +816,6 @@ private:
         *link = next;
         --state.count[cls];
         state.free_dirty -= accounted;
-        ++state.stats.discarded_slots;
         return true;
     }
 
@@ -899,7 +843,6 @@ private:
             state.free_dirty -= slot->accounted - page;
             slot->accounted = static_cast<std::uint32_t>(page);
         }
-        ++state.stats.discarded_slots;
     }
 
     static void poison([[maybe_unused]] SlotHeader* slot) noexcept {
@@ -1060,10 +1003,6 @@ public:
         release(window);
     }
 
-    // The windows this thread keeps go back to the system.
-    static void clear() noexcept {
-        if (available()) local().drop();
-    }
     // The windows every thread keeps go back. False: there were none.
     static bool reclaim() noexcept {
         auto& all = registry();

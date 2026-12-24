@@ -887,14 +887,9 @@ namespace detail {
         }
     }
 
-    // Wire header of a canonical image of `used` bytes: no free block, no
-    // extents.
-    template <class T>
-    XWireHeader compact_wire_header(std::size_t used) noexcept {
-        return make_wire_header<T>(used);
-    }
-    // The same header written at `out`: a constant copied, then used_bytes
-    // (a header built on the stack would be read back across smaller stores).
+    // Wire header of a canonical image of `used` bytes (no free block, no
+    // extents) at `out`: a constant copied, then used_bytes (a header built on
+    // the stack would be read back across smaller stores).
     template <class T>
     XBUFFER_DETAIL_INLINE void write_compact_wire_header(char* out, std::size_t used) noexcept {
         static constexpr XWireHeader proto = make_wire_header<T>(0);
@@ -1165,189 +1160,6 @@ namespace detail {
         slack_div = 0;
         return plain;
     }
-
-
-    template <class Root, std::size_t Member, std::size_t... I>
-    consteval bool flat_projection_members(std::index_sequence<I...>) {
-        return ((!compact_has_heads<typename schema::member_t<Root, I>::type>() || I == Member) && ...);
-    }
-
-    template <class Root, class Prefix, std::size_t... I>
-    consteval bool flat_prefix_matches(std::index_sequence<I...>) {
-        return ((std::is_same_v<schema::member_type_t<Root, I>, schema::member_type_t<Prefix, I>> &&
-                 schema::member_t<Root, I>::offset == schema::member_t<Prefix, I>::offset) && ...);
-    }
-
-    // Owns the output so a stable-layout wire can retain its framing across
-    // messages. The record and generated values are copied into its payload.
-    enum class FlatRecordFraming { retained, sized_slots = 2 };
-
-    template <class Root, std::size_t Member, class Element, FlatRecordFraming Framing = FlatRecordFraming::retained>
-    class FlatRecordWriter {
-        using Field = schema::member_t<Root, Member>;
-        static_assert(is_wire_admitted_v<Root> && compact_direct_supported<Root>());
-        static_assert(std::is_same_v<typename Field::type, XVector<Element>>);
-        static_assert(std::is_trivially_copyable_v<Element> && !compact_has_heads<Element>());
-        static_assert(flat_projection_members<Root, Member>(
-            std::make_index_sequence<schema::member_count_v<Root>>{}));
-        XBUFFER_DETAIL_CHECK_SENT_COMPACT(Root);
-        static constexpr auto root_bytes = compact_root_end<Root>() - XWIRE_PAYLOAD_BEGIN;
-        static constexpr auto max_bytes = (XBufferCore::MAX_PAYLOAD - compact_root_end<Root>()) & ~std::size_t(7u);
-        static constexpr auto after_field = Field::offset + sizeof(typename Field::type);
-        static constexpr std::align_val_t wire_alignment{64};
-        struct Delete {
-            void operator()(char* wire) const noexcept { ::operator delete(wire, wire_alignment); }
-        };
-        std::unique_ptr<char, Delete> wire_;
-        std::size_t wire_size_ = 0;
-        std::uint32_t capacity_ = 0;
-        std::uint32_t size_ = 0;
-        struct NoSlots {};
-        // A slot keeps the V2 header and vector head for one troop count.
-        // Larger records reuse a dynamically sized compact buffer.
-        struct Slots {
-            std::array<std::unique_ptr<char, Delete>, 5> wires;
-            const char* current = nullptr;
-        };
-        XBUFFER_DETAIL_NO_UNIQUE_ADDRESS std::conditional_t<Framing == FlatRecordFraming::sized_slots, Slots, NoSlots> slots_;
-
-        static constexpr std::size_t payload_extent(std::size_t count) noexcept {
-            return (count * sizeof(Element) + 7u) & ~std::size_t(7u);
-        }
-        static constexpr std::size_t wire_bytes(std::size_t count) noexcept {
-            return sizeof(XWireHeader) + root_bytes + payload_extent(count);
-        }
-        static constexpr auto nonempty_delta = static_cast<std::int32_t>(root_bytes - Field::offset);
-
-        static std::span<const std::byte> sized_wire(const char* data) noexcept {
-            if (!data) return {};
-            std::uint32_t used;
-            std::memcpy(&used, data + offsetof(XWireHeader, used_bytes), sizeof(used));
-            return {reinterpret_cast<const std::byte*>(data), sizeof(XWireHeader) + used - XWIRE_PAYLOAD_BEGIN};
-        }
-
-        XBUFFER_DETAIL_NOINLINE static char* open_slot(
-                std::unique_ptr<char, Delete>& slot, std::size_t count) {
-            const auto used = XWIRE_PAYLOAD_BEGIN + root_bytes + payload_extent(count);
-            std::unique_ptr<char, Delete> data(static_cast<char*>(::operator new(wire_bytes(count), wire_alignment)));
-            std::memset(data.get(), 0, wire_bytes(count));
-            const auto head = compact_wire_header<Root>(used);
-            std::memcpy(data.get(), &head, sizeof(head));
-            const auto size = static_cast<std::uint32_t>(count);
-            write_container_head(data.get() + sizeof(XWireHeader), Field::offset,
-                                 size == 0 ? 0 : nonempty_delta, size, size);
-            slot = std::move(data);
-            return slot.get();
-        }
-
-        XBUFFER_DETAIL_NOINLINE void resize_wire(std::size_t count) {
-            if (count > max_bytes / sizeof(Element))
-                XBUFFER_THROW(XException(XErrc::capacity_exceeded, "flat projection exceeds the wire limit"));
-            const auto extent = (count * sizeof(Element) + 7u) & ~std::size_t(7u);
-            const auto bytes = sizeof(XWireHeader) + root_bytes + extent;
-            std::unique_ptr<char, Delete> next(static_cast<char*>(::operator new(bytes, wire_alignment)));
-            std::memset(next.get(), 0, bytes);
-            const auto head = compact_wire_header<Root>(XWIRE_PAYLOAD_BEGIN + root_bytes + extent);
-            std::memcpy(next.get(), &head, sizeof(head));
-            wire_ = std::move(next);
-            if constexpr (Framing == FlatRecordFraming::retained) {
-                wire_size_ = bytes;
-                capacity_ = static_cast<std::uint32_t>(count);
-            } else {
-                // Adding one reserves zero for the unallocated state.
-                capacity_ = static_cast<std::uint32_t>(count + 1);
-            }
-        }
-
-    public:
-        FlatRecordWriter() = default;
-        FlatRecordWriter(const FlatRecordWriter&) = delete;
-        FlatRecordWriter& operator=(const FlatRecordWriter&) = delete;
-
-        std::span<const std::byte> wire() const noexcept {
-            if constexpr (Framing == FlatRecordFraming::sized_slots)
-                return sized_wire(slots_.current);
-            else
-                return {reinterpret_cast<const std::byte*>(wire_.get()), wire_size_};
-        }
-
-        template <class Prefix = Root, class Prepare, class Generate>
-            requires std::is_invocable_r_v<std::size_t, Prepare&, Prefix&> &&
-                     std::is_nothrow_invocable_r_v<Element, Generate&, std::size_t>
-        XBUFFER_DETAIL_INLINE std::size_t write(Prepare prepare, Generate generate) {
-            // A plain prefix can prepare the scalar fields without constructing
-            // the vector whose head is emitted separately below.
-            if constexpr (!std::is_same_v<Prefix, Root>) {
-                static_assert(std::is_standard_layout_v<Prefix> && std::is_trivially_copyable_v<Prefix>);
-                static_assert(Member + 1 == schema::member_count_v<Root> && after_field == sizeof(Root));
-                static_assert(schema::member_count_v<Prefix> == Member && sizeof(Prefix) >= Field::offset);
-                static_assert(flat_prefix_matches<Root, Prefix>(std::make_index_sequence<Member>{}));
-            }
-            Prefix root{};
-            const auto count = std::size_t(prepare(root));
-            char* output;
-            if constexpr (Framing == FlatRecordFraming::retained) {
-                if (count > capacity_ || !wire_) [[unlikely]] resize_wire(count);
-                output = wire_.get();
-            } else {
-                if (count < slots_.wires.size()) [[likely]] {
-                    auto& slot = slots_.wires[count];
-                    output = slot ? slot.get() : open_slot(slot, count);
-                } else {
-                    if (count >= capacity_) [[unlikely]] resize_wire(count);
-                    output = wire_.get();
-                }
-            }
-            char* body = output + sizeof(XWireHeader);
-            if constexpr (!std::is_same_v<Prefix, Root>) {
-                [&]<std::size_t... I>(std::index_sequence<I...>) XBUFFER_DETAIL_LAMBDA_INLINE {
-                    ((std::memcpy(body + schema::member_t<Prefix, I>::offset,
-                                  &schema::member_t<Prefix, I>::get(root),
-                                  sizeof(typename schema::member_t<Prefix, I>::type))), ...);
-                }(std::make_index_sequence<schema::member_count_v<Prefix>>{});
-            } else {
-                const auto* source = reinterpret_cast<const char*>(&root);
-                std::memcpy(body, source, Field::offset);
-                if constexpr (after_field < sizeof(Root))
-                    std::memcpy(body + after_field, source + after_field, sizeof(Root) - after_field);
-            }
-            zero_padding_bytes<Root>(body);
-            if constexpr (root_bytes != sizeof(Root))
-                std::memset(body + sizeof(Root), 0, root_bytes - sizeof(Root));
-            const auto size = static_cast<std::uint32_t>(count);
-            if constexpr (Framing == FlatRecordFraming::retained) {
-                const auto delta = capacity_ == 0 ? 0 : nonempty_delta;
-                write_container_head(body, Field::offset, delta, size, capacity_);
-            } else if (count >= slots_.wires.size()) {
-                write_container_head(body, Field::offset, nonempty_delta, size, size);
-            }
-            char* data = body + root_bytes;
-            for (std::size_t i = 0; i < count; ++i) {
-                char* slot_dst = data + i * sizeof(Element);
-                ::new (static_cast<void*>(slot_dst)) Element(generate(i));
-                zero_padding_bytes<Element>(slot_dst);
-            }
-            if constexpr (Framing == FlatRecordFraming::retained) {
-                if (size_ > size) {
-                    char* unused = data + count * sizeof(Element);
-                    const auto removed = size_ - size;
-                    if (removed == 1) std::memset(unused, 0, sizeof(Element));
-                    else if (removed == 2) std::memset(unused, 0, 2 * sizeof(Element));
-                    else std::memset(unused, 0, removed * sizeof(Element));
-                }
-                size_ = size;
-                return wire_size_;
-            } else {
-                if constexpr (sizeof(Element) % 8 != 0)
-                    std::memset(data + count * sizeof(Element), 0, payload_extent(count) - count * sizeof(Element));
-                const auto used = static_cast<std::uint32_t>(XWIRE_PAYLOAD_BEGIN + root_bytes + payload_extent(count));
-                if (count >= slots_.wires.size())
-                    std::memcpy(output + offsetof(XWireHeader, used_bytes), &used, sizeof(used));
-                slots_.current = output;
-                return wire_bytes(count);
-            }
-        }
-    };
 
     // save_compact_into's path for a reused output: a root key of T and an
     // output whose storage holds the wire. Plain: the wire is never longer
@@ -1662,10 +1474,9 @@ namespace detail {
     }
 
     // ---- Compact wires into caller storage: save_compact_into(std::span<char>)
-    // and save_compact_at (experimental), and the composing save_compact_into of
-    // self-check builds. Unlike the string forms they check every input against
-    // the output: the draft, each assignment, its source and every block below
-    // it.
+    // (experimental). It and the composing save_compact_into of self-check
+    // builds check every input against the output: the draft, each
+    // assignment, its source and every block below it.
 
     // Whether a block the compact writer reads below `src` meets the n
     // bytes at p: a heap string's n + 1 bytes and a vector's live bytes,
@@ -1772,28 +1583,23 @@ namespace detail {
     // hold) against the draft (its object of `object_bytes` and its
     // storage) and the assignments. Before anything is written: a refusal
     // leaves out untouched.
-    template<bool At, class... M>
+    template<class... M>
     vstatus VerifiedPathsAccess::compact_output_disjoint_v(const XBufferCore& source, std::size_t object_bytes,
                                                            const std::string& out, const XAssign<M>&... assigns) {
         if (out.capacity() == (std::numeric_limits<std::size_t>::max)())
             XBUFFER_VFAIL_STD(std::length_error, XErrc::length_error,
-                              At ? "save_compact_at: output capacity overflows alias range"
-                                 : "save_compact_into: output capacity overflows alias range");
+                              "save_compact_into: output capacity overflows alias range");
         const void* chars = out.data();
         const std::size_t room = out.capacity() + 1;
         const auto meets = [&](const void* p, std::size_t n) {
             return verified_paths_intersect(&out, sizeof(out), p, n) || verified_paths_intersect(chars, room, p, n);
         };
         if (meets(&source, object_bytes) || meets(source.get_address(), source.raw_size()))
-            XBUFFER_VFAIL(XException, XErrc::invalid_state,
-                          At ? "save_compact_at: output aliases source storage"
-                             : "save_compact_into: output aliases source storage");
+            XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_compact_into: output aliases source storage");
         if constexpr (sizeof...(M) != 0) {
             if (compact_assignments_meet(&out, sizeof(out), assigns...) ||
                 compact_assignments_meet(chars, room, assigns...))
-                XBUFFER_VFAIL(XException, XErrc::invalid_state,
-                              At ? "save_compact_at: output aliases an assignment"
-                                 : "save_compact_into: output aliases an assignment");
+                XBUFFER_VFAIL(XException, XErrc::invalid_state, "save_compact_into: output aliases an assignment");
         }
         return vok();
     }
@@ -1845,94 +1651,6 @@ namespace detail {
         return vok();
     }
 
-    // Writes at `offset` of out (the caller cuts it back on failure).
-    // First into the storage out has, without allocating; on a miss the
-    // wire is captured (stack, or a malloc block of its measured size, no
-    // host callback) before out grows, so an allocation callback cannot
-    // change what is sent.
-    template<bool At, class T, class... M>
-    vstatus VerifiedPathsAccess::save_compact_at_v(XBufferCore& source, std::string& out, std::size_t offset,
-                                                   XCompactOptions options, const XAssign<M>&... assigns) {
-        static_assert(member_types_explained_v<T> && is_wire_admitted_v<T>,
-            "XBuffer: T cannot be sent or received: it is not an admitted wire type. The other errors "
-            "of this build say why (a member type, a base class, the layout, or a missing field list).");
-        XBUFFER_DETAIL_CHECK_SENT_COMPACT(T);
-        static_assert(compact_direct_supported<T>(),
-            "save_compact<T>(): every stored type must be at most 8-byte aligned");
-        static_assert(sizeof(XWireHeader) == XWIRE_PAYLOAD_BEGIN);
-        XBUFFER_VTRY(compact_image_v<T>(source));
-        const T& root = *find_root<T>(source);
-        const ComposeSet<M...> set{std::tuple<const XAssign<M>&...>(assigns...)};
-        XBUFFER_VTRY(compact_assignments_v(root, set, assigns...));
-        auto slack = options.slack_div;
-        const std::size_t maximum = source.maximum_capacity();
-        std::size_t measured = 0;
-        std::size_t tried = 0;   // the room of a first write the wire missed: the wire is longer
-#if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
-        if (const auto limit = compact_wire_limit(out.capacity() - offset); limit >= compact_root_end<T>()) {
-            std::size_t written = 0;
-            out.resize_and_overwrite(out.capacity(), [&](char* destination, std::size_t) noexcept {
-                written = compact_emit(destination + offset, limit, root, slack, set, maximum);
-                return offset + written;
-            });
-            if (written != 0) return vok();
-            tried = limit;
-        }
-#else
-        // resize() writes every character it adds: first the characters out
-        // has past offset, then, measured, as many as the wire needs.
-        if (const auto limit = compact_wire_limit(out.size() - offset); limit >= compact_root_end<T>()) {
-            const auto written = compact_emit(out.data() + offset, limit, root, slack, set, maximum);
-            if (written != 0) {
-                out.resize(offset + written);
-                return vok();
-            }
-        }
-        measured = compact_measure(root, slack, set, maximum);
-        if (measured != 0 && measured <= out.capacity() - offset) {
-            out.resize(offset + measured);
-            if (compact_emit(out.data() + offset, measured, root, slack, set, maximum) == measured) return vok();
-            XBUFFER_VFAIL(XException, XErrc::invalid_state,
-                          At ? "save_compact_at: source changed while it was written"
-                             : "save_compact_into: source changed while it was written");
-        }
-#endif
-        char stack_wire[2048];
-        const char* wire = stack_wire;
-        const bool may_fit = measured != 0 ? measured <= sizeof(stack_wire) : tried < sizeof(stack_wire);
-        std::size_t size = may_fit ? compact_emit(stack_wire, sizeof(stack_wire), root, slack, set, maximum) : 0;
-        std::unique_ptr<char, decltype(&std::free)> heap(nullptr, &std::free);
-        if (size == 0) {
-            if (measured == 0) measured = compact_measure(root, slack, set, maximum);
-            if (measured == 0)
-                XBUFFER_VFAIL(XException, XErrc::capacity_exceeded,
-                              At ? "save_compact_at: compact payload exceeds the wire limit"
-                                 : "save_compact_into: composed payload exceeds the wire limit");
-            if (measured > out.max_size() - offset)
-                XBUFFER_VFAIL_STD(std::length_error, XErrc::length_error,
-                                  At ? "save_compact_at: output size exceeds string limit"
-                                     : "save_compact_into: output size exceeds string limit");
-            heap.reset(static_cast<char*>(std::malloc(measured)));
-            if (!heap) XBUFFER_VFAIL_BAD_ALLOC();
-            size = compact_emit(heap.get(), measured, root, slack, set, maximum);
-            if (size != measured)
-                XBUFFER_VFAIL(XException, XErrc::invalid_state,
-                              At ? "save_compact_at: source changed while it was written"
-                                 : "save_compact_into: source changed while it was written");
-            wire = heap.get();
-        }
-        if (size > out.max_size() - offset)
-            XBUFFER_VFAIL_STD(std::length_error, XErrc::length_error,
-                              At ? "save_compact_at: output size exceeds string limit"
-                                 : "save_compact_into: output size exceeds string limit");
-        // The only allocation and host callback: the wire is already taken.
-        // Headroom, so the next wire of about this size fits without one.
-        const auto total = offset + size;
-        out.resize(offset);
-        out.reserve(total + (std::min)(size / 8, out.max_size() - total));
-        out.append(wire, size);
-        return vok();
-    }
 }
 
 } // namespace xbuffer

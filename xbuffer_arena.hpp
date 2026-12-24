@@ -230,9 +230,6 @@ namespace xbuffer {
     // that makes room for the free directory, the end of a pin scope that grew
     // past the slot); Vm and PinnedSlot move only under the Relocating policy.
     enum class XStorageKind { Vm, PinnedSlot, MovableSlot };
-    using XSlotStorageStats = detail::SlotStorageStats;
-
-
 
 
     namespace fixed_detail {
@@ -387,10 +384,6 @@ namespace xbuffer {
                 ctl->link = cache.head;
                 cache.head = ctl;
                 if (++cache.count > batch) [[unlikely]] cache.keep(batch / 2u);
-            }
-            // This thread's free blocks go to the global list.
-            static void trim() noexcept {
-                if (cache_available()) thread_cache().keep(0);
             }
 
         private:
@@ -1339,24 +1332,6 @@ namespace xbuffer {
         bool moves_at_edit() const noexcept {
             return packed_.growth_policy == XGrowPolicy::Relocating && !buffer_.is_slot() &&
                    buffer_.reservation_limit() < buffer_.maximum_capacity();
-        }
-        // Discards the pages of free slots (see xbuffer_slot_storage.hpp);
-        // this thread's free control blocks go to the other threads.
-        static void trim_slot_storage() noexcept {
-            detail::SplitWindows::clear();
-            detail::SlotSlab::trim();
-            detail::XCtlPool::trim();
-        }
-        static XSlotStorageStats slot_storage_stats() noexcept { return detail::SlotSlab::stats(); }
-        // Inside a transaction: Failed, nothing reclaimed, invalid_state
-        // recorded (it rolls back; its rollback writes the old image there).
-        detail::VmReclaimResult reclaim_tail_pages() noexcept {
-            if (tx_) [[unlikely]] {
-                record_error(XErrc::invalid_state);
-                return {detail::VmReclaimStatus::Failed};
-            }
-            if (split()) return {detail::VmReclaimStatus::NoOp};
-            return buffer_.reclaim_tail();
         }
         // Makes every page of the current storage (not the limit) resident
         // and writable, no byte changed: madvise(MADV_POPULATE_WRITE) on
@@ -5078,7 +5053,7 @@ namespace xbuffer {
             return detail::vok();
         }
         // Whether `size` received bytes lie within an open receive. The
-        // storage may have shrunk since (reclaim_tail_pages).
+        // storage may have shrunk since (set_growth_policy).
         XBUFFER_DETAIL_INLINE bool overwrite_open(size_type size) const noexcept {
             return buffer_.empty() && buffer_.data() != nullptr && size <= packed_.reset_dirty_end &&
                    size <= buffer_.accessible_bytes();
@@ -5190,8 +5165,8 @@ namespace xbuffer {
                 XBUFFER_THROW(XBadAlloc());
             }
             // A clone is src byte for byte past used_end too: clear what
-            // the old content left there. Up to the logical length: past it
-            // growth clears, and reclaim_tail_pages may have taken the pages.
+            // the old content left there, up to the logical length: past it
+            // growth clears.
             if (dirty > used) [[unlikely]] {
                 std::memset(buffer_.data() + used, 0, std::min(dirty, logical) - used);
                 forget_reset_dirt();

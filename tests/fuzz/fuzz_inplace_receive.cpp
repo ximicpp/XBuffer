@@ -88,7 +88,7 @@ void abandon(Peer& rx, Buffer& dst, const std::string& wire, unsigned action) {
     if (dst.has_root()) fail("a root before commit()");
     switch (action) {
         case 1: if (dst.try_save_verified() || dst.try_clone()) fail("received bytes were sent before commit()"); break;
-        case 2: dst.shrink_to_fit(); (void)dst.reclaim_tail_pages(); break;
+        case 2: dst.shrink_to_fit(); break;
         case 3: { Buffer moved(std::move(dst)); dst = std::move(moved); break; }
         case 4: if (dst.edit([](fz::Root&) { fail("edit() ran before commit()"); })) fail("edit() before commit()"); break;
         case 5: dst.reset(); if (!dst.has_root()) fail("reset() of a waiting buffer"); break;
