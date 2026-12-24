@@ -1,22 +1,11 @@
 #ifndef XBUFFER_FIXED_MESSAGE_HPP
 #define XBUFFER_FIXED_MESSAGE_HPP
 
-// Fixed messages (docs/USER_GUIDE.md section 4.5): admitted records with no arena
-// container and no implicit padding, sent as their own sizeof(T) bytes
-// once the schema handshake has bound the type. A batch is an 8-byte header
-// {count, tag} and count records; the tag is 32 bits of the type's wire
-// fingerprint. A view checks the size, the alignment, the batch tag and every
-// bool byte: with no offsets there is nothing else to bound. It reads in
-// place (std::launder), so the bytes must come from an operation that
-// implicitly creates objects (memcpy, a socket read into a byte buffer, the
-// write functions here). Nothing here throws or allocates. xbuffer.hpp does
-// not include this header; include it by itself. It is part of the stable
-// interface (docs/USER_GUIDE.md section 8), and so are the bytes: every release
-// of one major version writes the same batch header and tag. Little-endian
-// hosts only: a big-endian host (XBUFFER_PORTABLE=1, contrib/portable) keeps
-// records in host order and a fixed message is those bytes with nothing to
-// convert them by, so every entry that writes or reads one refuses there at
-// compile time; it sends XBuffer images instead.
+// Fixed messages (docs/USER_GUIDE.md section 4.5): records without arena containers or implicit
+// padding, sent as their own sizeof(T) bytes. Stable, bytes included. xbuffer.hpp does not
+// include this header. A view reads in place, so the bytes must come from an operation that
+// implicitly creates objects (memcpy, a socket read into a byte buffer, the functions here).
+// Little-endian hosts only: a big-endian host refuses at compile time.
 
 #include "xbuffer.hpp"
 
@@ -40,7 +29,6 @@
 #endif
 
 namespace xbuffer {
-
     namespace detail::fixed_msg {
         // Dependent on the record type, so only an entry that is used refuses.
         template <class...> inline constexpr bool big_endian_refused = false;
@@ -53,7 +41,6 @@ namespace xbuffer {
             return (no_arena_container<typename schema::member_t<C, I>::type>() && ...);
         }
 
-        // Only asked of admitted types: every class reached is described.
         template <class T>
         consteval bool no_arena_container() {
             using C = std::remove_cv_t<T>;
@@ -80,9 +67,7 @@ namespace xbuffer {
             else return !has_implicit_padding_v<C>;
         }
 
-        // The values whose byte patterns can be invalid: bool, as the wire
-        // validator checks it. bool_bits ORs the byte of every bool in v,
-        // without a branch; the values are valid when it is 0 or 1.
+        // ORs the byte of every bool in v, without a branch: the values are valid when it is 0 or 1.
         template <class T>
         inline unsigned bool_bits(const T& v) noexcept {
             using C = std::remove_cv_t<T>;
@@ -122,7 +107,6 @@ namespace xbuffer {
     template <class T>
     concept fixed_message = is_fixed_message_v<T>;
 
-    // The tag a batch of T carries (never 0).
     template <fixed_message T>
     inline constexpr std::uint32_t fixed_message_tag_v = detail::fixed_msg::tag<std::remove_cv_t<T>>();
 
@@ -150,8 +134,7 @@ namespace xbuffer {
         explicit operator bool() const noexcept { return status == XFixedMessageStatus::ok; }
     };
 
-    // A batch built in place: the records to fill and the bytes to send
-    // (0 when the output was too small or misaligned).
+    // `bytes` is 0 when the output was too small or misaligned.
     template <class T>
     struct XFixedBatchSlot {
         std::span<T> records;
@@ -159,12 +142,7 @@ namespace xbuffer {
         explicit operator bool() const noexcept { return bytes != 0; }
     };
 
-    // ---- send -----------------------------------------------------------------
-
-    // The bytes of a batch of `count` records. Computed in 64 bits: count may
-    // come from received bytes, and on a 32-bit host count * sizeof(T) could wrap
-    // to the size of a short batch. A batch larger than that host's address space
-    // gives the largest size_t, which no span holds.
+    // In 64 bits: on a 32-bit host a received count could wrap to the size of a short batch.
     template <fixed_message T>
     constexpr std::size_t fixed_batch_bytes(std::uint32_t count) noexcept {
         const std::uint64_t bytes = sizeof(XFixedBatchHeader) + std::uint64_t(count) * sizeof(T);
@@ -175,8 +153,7 @@ namespace xbuffer {
         return static_cast<std::size_t>(bytes);
     }
 
-    // Copies `value` to the start of `out`; returns sizeof(T), or 0 when `out`
-    // is smaller.
+    // Returns sizeof(T), or 0 when `out` is smaller.
     template <fixed_message T>
     inline std::size_t write_fixed_message(std::span<std::byte> out, const T& value) noexcept {
         XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(T);
@@ -185,32 +162,26 @@ namespace xbuffer {
         return sizeof(T);
     }
 
-    // Writes the header of a batch of `count` records at the start of `out`
-    // and returns the records to fill where they will be sent. `out` must be
-    // aligned for T and hold fixed_batch_bytes<T>(count). The records' bytes
-    // are whatever `out` held: fill every one before sending.
+    // The header of a batch and the records to fill in place: they hold whatever `out` held, so
+    // fill every one before sending. `out` must be aligned for T.
     template <fixed_message T>
     inline XFixedBatchSlot<T> place_fixed_batch(std::span<std::byte> out, std::uint32_t count) noexcept {
         XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(T);
         const std::size_t bytes = fixed_batch_bytes<T>(count);
-        // Too small and misaligned in one branch.
         const bool too_small = out.size() < bytes;
         const bool misaligned = !detail::fixed_msg::aligned_for(out.data(), alignof(T));
         if (too_small | misaligned) [[unlikely]] return {};
         const XFixedBatchHeader h{count, fixed_message_tag_v<T>};
         std::memcpy(out.data(), &h, sizeof h);
         std::byte* first = out.data() + sizeof(XFixedBatchHeader);
-        // The nonallocating allocation function implicitly creates the array
-        // (as XUntypedBuffer starts container storage). An empty batch gets
-        // no array, by a select rather than a branch: its empty span points
-        // where records would start (both arms are that address).
+        // The nonallocating allocation function implicitly creates the array.
         T* const at = reinterpret_cast<T*>(first);
         T* records = count != 0 ? *static_cast<T(*)[]>(::operator new(std::size_t(count) * sizeof(T), first)) : at;
         return {std::span<T>(records, count), bytes};
     }
 
-    // Writes a batch of `values`; returns the bytes written, or 0 when `out`
-    // is too small or misaligned or `values` holds more than 2^32 - 1 records.
+    // Returns the bytes written, or 0 when `out` is too small or misaligned or `values` has more
+    // than 2^32 - 1 records.
     template <fixed_message T>
     inline std::size_t write_fixed_batch(std::span<std::byte> out, std::span<const T> values) noexcept {
         XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(T);
@@ -221,9 +192,7 @@ namespace xbuffer {
         return slot.bytes;
     }
 
-    // ---- receive (read in place) ----------------------------------------------
-
-    // The record `in` holds: exactly sizeof(T) bytes, aligned for T.
+    // Exactly sizeof(T) bytes, aligned for T.
     template <fixed_message T>
     inline XFixedMessageView<T> view_fixed_message(std::span<const std::byte> in) noexcept {
         XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(T);
@@ -235,10 +204,9 @@ namespace xbuffer {
         return {p, XFixedMessageStatus::ok};
     }
 
-    // The tag of the batch `in` holds, or 0 when it is shorter than a batch
-    // header.
+    // 0 when `in` is shorter than a batch header.
 #if XBUFFER_DETAIL_BIG_ENDIAN
-    // A template there, so that only a call refuses.
+    // A template, so that only a call refuses.
     template <class Refused = void>
     std::uint32_t peek_fixed_batch_tag(std::span<const std::byte>) noexcept {
         XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(Refused);
@@ -254,10 +222,7 @@ namespace xbuffer {
 #endif
 
     namespace detail::fixed_msg {
-        // Why the one check of view_fixed_batch failed for `in`, which holds
-        // a batch header: misaligned, then wrong_tag, then wrong_size, the
-        // order of checks made one by one. Off the fast path, which passes
-        // only `in` (the header is read again here).
+        // Why the one check of view_fixed_batch failed, in the order misaligned, wrong_tag, wrong_size.
         template <class T>
         XBUFFER_DETAIL_COLD XFixedMessageStatus batch_failure(std::span<const std::byte> in) noexcept {
             if (!aligned_for(in.data(), alignof(T))) return XFixedMessageStatus::misaligned;
@@ -268,24 +233,18 @@ namespace xbuffer {
         }
     } // namespace detail::fixed_msg
 
-    // The records of the batch `in` holds: aligned for T, T's tag, exactly
-    // fixed_batch_bytes<T>(count) bytes. A failure's status is the first of
-    // wrong_size (shorter than a header), misaligned, wrong_tag, wrong_size
-    // (the count), invalid_value.
+    // `in`: aligned for T, T's tag, exactly fixed_batch_bytes<T>(count) bytes.
     template <fixed_message T>
     inline XFixedBatchView<T> view_fixed_batch(std::span<const std::byte> in) noexcept {
         XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(T);
         if (in.size() < sizeof(XFixedBatchHeader)) [[unlikely]] return {{}, XFixedMessageStatus::wrong_size};
         XFixedBatchHeader h;
         std::memcpy(&h, in.data(), sizeof h);
-        // The tag, the size and the alignment in one branch.
         const bool tag_ok = h.tag == fixed_message_tag_v<T>;
         const bool size_ok = in.size() == fixed_batch_bytes<T>(h.count);
         const bool aligned = detail::fixed_msg::aligned_for(in.data(), alignof(T));
         if (!(tag_ok & size_ok & aligned)) [[unlikely]] return {{}, detail::fixed_msg::batch_failure<T>(in)};
-        // An empty batch has no records to launder, by a select rather than a
-        // branch: its empty span points where records would start (both arms
-        // are that address).
+        // A select rather than a branch: an empty batch has no records to launder.
         const auto* at = reinterpret_cast<const T*>(in.data() + sizeof(XFixedBatchHeader));
         const T* first = h.count != 0 ? std::launder(at) : at;
         const std::span<const T> records(first, h.count);
@@ -296,7 +255,6 @@ namespace xbuffer {
         }
         return {records, XFixedMessageStatus::ok};
     }
-
 } // namespace xbuffer
 
 #endif // XBUFFER_FIXED_MESSAGE_HPP

@@ -1,9 +1,8 @@
 #ifndef XBUFFER_DELTA_CHANGES_HPP
 #define XBUFFER_DELTA_CHANGES_HPP
 
-// XDeltaChanges (experimental; not included by xbuffer.hpp): which elements
-// and fields the delta a receiver just applied changed, read from the delta's
-// own bytes (docs/DELTA_SYNC.md section 8).
+// XDeltaChanges (experimental; not included by xbuffer.hpp): which elements and fields the
+// delta a receiver just applied changed (docs/DELTA_SYNC.md section 8).
 
 #include "../xbuffer.hpp"
 
@@ -19,8 +18,7 @@
 
 namespace xbuffer {
     namespace detail {
-        // n zeros of a trivial type; false when there is no memory. One moved
-        // from is empty.
+        // n zeros of a trivial type; false when there is no memory.
         template <typename V>
         class DeltaRoom {
         public:
@@ -47,17 +45,15 @@ namespace xbuffer {
             std::size_t size_ = 0;
         };
 
-        // A mark per image byte: the delta wrote it, or what lies there now
-        // was elsewhere or nowhere before the delta. Offsets are image offsets.
+        // A mark per image byte: the delta wrote it, or what lies there now was elsewhere or
+        // nowhere before the delta.
         class DeltaMarks {
         public:
             enum class Taken : std::uint8_t { refused, key, parts };
 
-            // Marks what `delta` writes, when it is the one that made version
-            // `version` of `stream`, an image of `used` bytes. A key delta
-            // writes everything: no marks. The checks are DeltaAccess::parse's:
-            // nothing outside the delta is read, nothing outside the image is
-            // marked. Refused: no marks.
+            // Marks what `delta` writes, when it made version `version` of `stream`, an image of
+            // `used` bytes. The checks are DeltaAccess::parse's: nothing outside the delta is read,
+            // nothing outside the image is marked.
             XBUFFER_DETAIL_NOINLINE Taken take(std::span<const std::byte> delta, std::uint64_t stream,
                                                std::uint32_t version, std::size_t used) noexcept {
                 clear();
@@ -105,17 +101,16 @@ namespace xbuffer {
                 }
             }
 
-            // No marks, of no image.
             void reset() noexcept {
                 clear();
                 used_ = 0;
             }
-            // Those of an image of `used` bytes that did not change. False: no memory.
+            // Those of an image that did not change. False: no memory.
             bool start(std::size_t used) noexcept {
                 clear();
                 return cover(used);
             }
-            // The marks of `other` too. False: no memory, and nothing was added.
+            // False: no memory, and nothing was added.
             bool add(const DeltaMarks& other) noexcept {
                 if (other.used_ > masks_.size() * delta_block) {
                     DeltaMarks larger;
@@ -128,7 +123,6 @@ namespace xbuffer {
                 return true;
             }
 
-            // The bytes [at, at + bytes) lie in the image.
             bool holds(std::size_t at, std::size_t bytes) const noexcept {
                 return masks_.size() != 0 && bytes <= used_ && at <= used_ - bytes;
             }
@@ -142,8 +136,7 @@ namespace xbuffer {
                 for (std::size_t b = first + 1u; b < last; ++b) add(b, ~std::uint64_t(0));
                 add(last, to);
             }
-            // Bytes [0, end) of the image, `before` as they were (with room to a
-            // whole block): the marks of those that did not change go.
+            // Unmarks the bytes of [0, end) that are as in `before` (with room to a whole block).
             void keep_changed(const char* before, const char* now, std::size_t end) noexcept {
                 for_each_block(end, [&](std::size_t b, std::size_t bytes) {
                     const std::size_t at = b * delta_block;
@@ -156,14 +149,13 @@ namespace xbuffer {
                     if (mask == 0) blocks_.data()[b / 64u] &= ~(std::uint64_t(1) << (b % 64u));
                 });
             }
-            // The marked blocks of [0, end), copied.
             void copy_marked(char* to, const char* now, std::size_t end) const noexcept {
                 for_each_block(end, [&](std::size_t b, std::size_t bytes) {
                     std::memcpy(to + b * delta_block, now + b * delta_block, bytes);
                 });
             }
 
-            // The first marked byte in [at, end), or end. (In the image.)
+            // The first marked byte in [at, end), or end.
             XBUFFER_DETAIL_INLINE std::size_t next(std::size_t at, std::size_t end) const noexcept {
                 if (at >= end) return end;
                 const std::size_t b = at / delta_block;
@@ -173,15 +165,14 @@ namespace xbuffer {
                 }
                 return next_block(b + 1u, end);
             }
-            // Whether one of [at, at + bytes), at least one byte, is marked.
+            // bytes > 0.
             XBUFFER_DETAIL_INLINE bool any(std::size_t at, std::size_t bytes) const noexcept {
                 return next(at, at + bytes) != at + bytes;
             }
             const std::uint64_t* masks() const noexcept { return masks_.data(); }
             std::size_t used() const noexcept { return used_; }
-            // f(i) for each of n elements of Size bytes from `first` on that
-            // has a marked byte, ascending. f may mark more of element i, and
-            // bytes that are in none of the elements.
+            // f(i) for each of n elements of Size bytes from `first` on that has a marked byte,
+            // ascending. f may mark more of element i, and bytes outside the elements.
             template <std::size_t Size, typename F>
             XBUFFER_DETAIL_INLINE void each(std::size_t first, std::size_t n, F&& f) const {
                 if (n == 0) return;
@@ -197,8 +188,8 @@ namespace xbuffer {
                         std::uint64_t mask = masks_.data()[b];
                         if (b == begin_block) mask &= ~std::uint64_t(0) << (first % delta_block);
                         if (b == last_block) mask &= ~std::uint64_t(0) >> (63u - (end - 1u) % delta_block);
-                        // Nothing here waits for the block before (but a
-                        // branch, on `told`): the loop's speed rests on it.
+                        // Nothing here waits for the block before but a branch, on `told`: the loop's
+                        // speed rests on it.
                         while (mask != 0) {
                             const std::size_t i = (at + unsigned(std::countr_zero(mask)) - first) / Size;
                             const std::size_t past = first + (i + 1u) * Size;
@@ -238,7 +229,6 @@ namespace xbuffer {
                 masks_.data()[b] |= mask;
                 blocks_.data()[b / 64u] |= std::uint64_t(1) << (b % 64u);
             }
-            // Room for an image of `used` bytes. (No marks now.)
             bool cover(std::size_t used) noexcept {
                 if (used > masks_.size() * delta_block) {
                     const std::size_t words = (used + used / 4u) / 4096u + 1u;
@@ -250,8 +240,8 @@ namespace xbuffer {
                 used_ = used;
                 return true;
             }
-            // A big-endian host marks the whole 8-byte words of what the delta
-            // wrote: the little-endian bytes it names lie elsewhere in them.
+            // A big-endian host marks the whole 8-byte words of what the delta wrote: the
+            // little-endian bytes it names lie elsewhere in them.
             bool take_runs(const unsigned char* q, const unsigned char* end) noexcept {
                 std::uint64_t at = XDELTA_IMAGE_BEGIN;
                 while (q != end) {
@@ -317,8 +307,7 @@ namespace xbuffer {
         template <typename T>
         inline constexpr bool is_delta_container_v = is_fixed_vector_v<T> || is_fixed_flat_set_v<T> || is_fixed_flat_map_v<T>;
 
-        // Whether Of<U>::value for a T itself or for a U in its own bytes (not
-        // in the blocks its containers own).
+        // Whether Of<U>::value for T or for a U in its own bytes (not in the blocks its containers own).
         template <typename T, template <typename> class Of>
         consteval bool delta_holds() {
             using U = std::remove_cv_t<T>;
@@ -340,28 +329,22 @@ namespace xbuffer {
         // T owns blocks outside its own bytes.
         template <typename T>
         inline constexpr bool delta_owns_v = delta_holds<T, is_delta_owner>();
-        // T holds values that may be new though none of their bytes changed:
-        // the elements of a container, what an XOptional or an XVariant holds.
+        // T holds values that may be new though none of their bytes changed: the elements of a
+        // container, what an XOptional or an XVariant holds.
         template <typename T>
         struct is_delta_holder
             : std::bool_constant<is_delta_container_v<T> || is_xoptional_v<T> || is_xvariant_v<T>> {};
         template <typename T>
         inline constexpr bool delta_holds_v = delta_holds<T, is_delta_holder>();
 
-        // Adds the marks a delta's bytes do not give, so that the marks of an
-        // object's own bytes then answer for all it reaches.
-        //
-        // Down: a container that is in another block than before, and an
-        // element past the old size, may find there the very bytes they have
-        // now (left by an earlier content), and then the delta does not carry
-        // them; the same for a value in an XOptional that had none, or in an
-        // XVariant that held another type. All of these are marked with every
-        // block they own. The walk starts at the root and follows what stayed
-        // in place: there the marks of a head's own bytes say whether it
-        // changed.
-        // Up: a string or a container with a mark in a block it owns gets one
-        // in its head (after the head was looked at), which lies in the block
-        // of the element that holds it, and so on up to the root.
+        // Adds the marks a delta's bytes do not give, so that the marks of an object's own bytes
+        // then answer for all it reaches.
+        // Down: a container in another block than before, an element past the old size, or a value
+        // in an XOptional that had none or an XVariant that held another type may find there the
+        // very bytes it has now, and then the delta does not carry them. All of these are marked
+        // with every block they own.
+        // Up: a container with a mark in a block it owns gets one in its head, and so on up to the
+        // root.
         struct DeltaMarkWalk {
             DeltaMarks& marks;
             const char* image;
@@ -382,8 +365,7 @@ namespace xbuffer {
             template <typename E>
             const E* data(const XVectorCore<E>& v) const noexcept { return delta_heap_data<E>(v.data_delta); }
 
-            // `value` is where it was before the delta. True when a block it
-            // owns has a mark now.
+            // `value` is where it was before the delta. True when a block it owns has a mark now.
             template <typename T>
             bool walk(const T& value) const noexcept {
                 if constexpr (!delta_owns_v<T> && !delta_holds_v<T>) {
@@ -423,16 +405,15 @@ namespace xbuffer {
                     return any;
                 }
             }
-            // Not 0 where within() is true, and nearly always 0 where it is
-            // false, in a quarter of the instructions: the marks of the whole
-            // 64-byte blocks that value's blocks lie in, or'ed.
+            // Not 0 where within() is true, and nearly always 0 where it is false, in a quarter of
+            // the instructions: the marks of the whole 64-byte blocks that value's blocks lie in.
             struct Glance {
                 const std::uint64_t* masks;
                 const char* image;
                 const DeltaMarks& marks;
 
                 XBUFFER_DETAIL_INLINE std::uint64_t block(const char* p, std::size_t bytes) const noexcept {
-                    // (No bytes: a look at a neighbor.)
+                    // No bytes: a look at a neighbor.
                     const std::size_t at = static_cast<std::size_t>(p - image);
                     const std::size_t first = at / delta_block, last = (at + bytes - 1u) / delta_block;
                     if (last - first > 1u) [[unlikely]] return large(at, bytes);
@@ -536,7 +517,6 @@ namespace xbuffer {
                 return n;
             }
 
-            // Marks a value and every block it owns.
             template <typename T>
             bool mark(const T& value) const noexcept {
                 marks.mark(offset(&value), sizeof(T));
@@ -555,7 +535,7 @@ namespace xbuffer {
             template <typename T>
             void mark_owned(const T& value) const noexcept {
                 if constexpr (!delta_owns_v<T> || is_fixed_string_v<T>) {
-                    // (A string is asked for as a whole: its head is marked.)
+                    // A string is asked for as a whole: its head is marked.
                 } else if constexpr (is_delta_container_v<T>) {
                     mark_elements(static_cast<const XVectorCore<typename T::value_type>&>(value), 0);
                 } else {
@@ -563,8 +543,8 @@ namespace xbuffer {
                 }
             }
 
-            // Whether a mark lies outside the root object and the blocks that
-            // it owns itself. (Not looked at to the end: true.)
+            // Whether a mark lies outside the root object and the blocks it owns itself. (Not looked
+            // at to the end: true.)
             template <typename T>
             bool marked_below(const T& object) const noexcept {
                 std::size_t at = root_end;
@@ -576,8 +556,8 @@ namespace xbuffer {
                 }
                 return true;
             }
-            // The end of the block with image byte `at`, when a string or a
-            // container in value's own bytes owns it; or 0.
+            // The end of the block with image byte `at`, when a container in value's own bytes owns
+            // it; or 0.
             template <typename T>
             std::size_t block_end(const T& value, std::size_t at) const noexcept {
                 std::size_t end = 0;
@@ -600,7 +580,6 @@ namespace xbuffer {
                 return at >= first && at < end ? end : 0u;
             }
 
-            // f(part) for the elements of an array, the bases and members of a record.
             template <typename T, typename F>
             XBUFFER_DETAIL_INLINE static void parts(F&& f, const T& value) noexcept {
                 if constexpr (std::is_array_v<T>)
@@ -614,14 +593,12 @@ namespace xbuffer {
             }
         };
 
-        // What XDeltaChanges keeps, without the types: the marks of the last
-        // delta read, and the root object's bytes at the version it made.
+        // What XDeltaChanges keeps, without the types: the marks of the last delta read, and the
+        // root object's bytes at the version it made.
         class DeltaChanges {
         public:
-            // The delta that made cursor's version of an image of `used` bytes
-            // whose root object ends at root_end. True: `known` says whether
-            // the marks say what changed; then they lack those of
-            // DeltaMarkWalk, and kept() has to follow it.
+            // The delta that made cursor's version. True: `known` says whether the marks say what
+            // changed; then they lack those of DeltaMarkWalk, and kept() has to follow it.
             bool take(const char* image, std::size_t used, std::size_t root_end, std::span<const std::byte> delta,
                       const XDeltaCursor& cursor, bool& known) noexcept {
                 known = false;
@@ -689,9 +666,8 @@ namespace xbuffer {
         };
     } // namespace detail
 
-    /// Which elements and fields a delta changed (experimental,
-    /// docs/DELTA_SYNC.md section 8). Keep one beside each XDeltaCursor, read
-    /// every delta right after it was applied, then ask:
+    /// Which elements and fields a delta changed (experimental, docs/DELTA_SYNC.md section 8).
+    /// Keep one beside each XDeltaCursor, read every delta right after it was applied, then ask:
     ///
     ///     if (rx.apply_delta(held, delta, cursor)) {
     ///         changed.read(held, delta, cursor);
@@ -701,17 +677,13 @@ namespace xbuffer {
     ///         });
     ///     }
     ///
-    /// Whatever has another value than at the last read() is reported. More
-    /// may be: elements that an erase or insert before them moved, and what a
-    /// sender with XDeltaRecord::touches or whole_blocks sent unchanged. What
-    /// was removed is not reported: compare size() with what you keep.
-    /// The answers are about references into `held`, until its next delta.
+    /// Whatever has another value than at the last read() is reported. More may be, such as
+    /// elements that an erase before them moved. What was removed is not reported. The answers
+    /// are about references into `held`, until its next delta.
     class XDeltaChanges {
     public:
-        /// Reads what `delta` changed, the delta `cursor` applied last to
-        /// `held`. False when it is not that delta, is damaged, or there is no
-        /// memory; everything() is then true, so an ignored result misses
-        /// nothing.
+        /// `delta` is the one `cursor` applied last to `held`. False when it is not, is damaged, or
+        /// there is no memory; everything() is then true, so an ignored result misses nothing.
         template <typename T>
         bool read(const XBuffer<T>& held, XByteView delta, const XDeltaCursor& cursor) noexcept {
             XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
@@ -728,15 +700,12 @@ namespace xbuffer {
             return true;
         }
 
-        /// Nothing more exact is known than that anything may have changed,
-        /// and each() and touches() report all: after a key delta, after the
-        /// first read() and one that skipped a version, after a read() that
-        /// returned false, and before any.
+        /// Anything may have changed, and each() and touches() report all: after a key delta, the
+        /// first read(), one that skipped a version or returned false, and before any.
         bool everything() const noexcept { return state_.everything(); }
 
-        /// f(i) for each element of an XVector, XSet or XMap that is new or
-        /// has another value, by position, ascending. The strings and
-        /// containers an element owns are part of it.
+        /// f(i) for each element of an XVector, XSet or XMap that is new or has another value,
+        /// ascending. The strings and containers an element owns are part of it.
         template <typename C, typename F>
         void each(const C& container, F&& f) const {
             static_assert(detail::is_delta_container_v<C>,
@@ -757,9 +726,7 @@ namespace xbuffer {
             }
         }
 
-        /// Whether `value`, a field, an element or a container of the buffer
-        /// with all it owns, is new or has another value. A container also
-        /// when its size changed.
+        /// Whether `value`, a part of the buffer with all it owns, is new or has another value.
         template <typename T>
         bool touches(const T& value) const noexcept {
             static_assert(detail::is_wire_admitted_impl<T>::value,

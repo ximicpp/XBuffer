@@ -1,14 +1,11 @@
 #ifndef XBUFFER_SHARED_PUBLISHER_HPP
 #define XBUFFER_SHARED_PUBLISHER_HPP
 
-// The server side of shared deltas: XSyncPublisher (tick and body store),
-// XSyncDirtyTable and XSyncImageTable, per-connection state (XSyncConn hot,
-// XSyncConnCold cold) and XSyncMessage (one message for one connection). Each
-// entity's body is written once per tick and copied into every message
-// carrying it; a keyed table sends each client the slot the server gave it.
-// Usage and the four contracts (checked under XBUFFER_SYNC_CHECKS):
-// docs/SHARED_DELTA.md. Clients do not need this header. One thread per
-// publisher.
+// The server side of shared deltas: XSyncPublisher (tick and body store), XSyncDirtyTable and
+// XSyncImageTable, per-connection state (XSyncConn hot, XSyncConnCold cold) and XSyncMessage (one
+// message for one connection). Each entity's body is written once per tick and copied into every message
+// carrying it. Usage and the four contracts (checked under XBUFFER_SYNC_CHECKS): docs/SHARED_DELTA.md.
+// One thread per publisher.
 
 #include "../xbuffer_shared_delta.hpp"
 
@@ -24,9 +21,7 @@
 #include <utility>
 #include <vector>
 
-
 namespace xbuffer::xsync {
-
     /// A tick no entry has seen.
     inline constexpr std::uint32_t kSyncNever = 0xFFFFFFFFu;
 
@@ -42,9 +37,8 @@ namespace xbuffer::xsync {
         [[noreturn]] XBUFFER_DETAIL_COLD inline void sync_too_many() {
             XBUFFER_THROW(std::length_error("xsync: more than 2^24 - 1 ops in one section"));
         }
-        // An entity's two bodies of this tick in the publisher's store: a
-        // change body (tick, off, len) and an enter body (ktick, koff, klen).
-        // A body counts only when its tick is the publisher's.
+        // An entity's change body (tick, off, len) and enter body (ktick, koff, klen) in the publisher's store. A
+        // body counts only when its tick is the publisher's.
         struct EntryHead {
             std::uint32_t tick = kSyncNever, ktick = kSyncNever;
             std::uint32_t off = 0, len = 0, koff = 0, klen = 0;
@@ -52,24 +46,21 @@ namespace xbuffer::xsync {
         constexpr std::uint32_t section(std::size_t n, unsigned table, XSyncKind kind) noexcept {
             return std::uint32_t(n) << 8 | std::uint32_t(table << 2 | unsigned(kind));
         }
-        // How slow paths take the application's Src: by value when it fits in
-        // registers (2 pointers on SysV/ARM64, 1 on Windows x64), else by
-        // reference, avoiding stack copies and XMM spills in hot dispatchers.
+        // How slow paths take the application's Src: by value when it fits in registers (2 pointers on SysV/ARM64, 1
+        // on Windows x64), else by reference.
         template <class S, class B = std::remove_cvref_t<S>>
 #if defined(_WIN64) && defined(_MSC_VER) && !defined(__clang__)
         using src_arg = std::conditional_t<std::is_trivially_copyable_v<B> && sizeof(B) <= sizeof(void*), B, std::remove_reference_t<S>&>;
 #else
         using src_arg = std::conditional_t<std::is_trivially_copyable_v<B> && sizeof(B) <= 2 * sizeof(void*), B, std::remove_reference_t<S>&>;
 #endif
-        // A message's bytes up to q kept and n more writable past them:
-        // returns where q is now (end is out.data() + out.capacity()).
-        // Returning a single pointer avoids a 16-byte hidden-return stack temp on Win64.
+        // A message's bytes up to q kept and n more writable past them: returns where q is now. One pointer:
+        // Win64 returns two through memory.
         XBUFFER_DETAIL_COLD inline char* grow_message(XSyncOut& out, char* q, std::size_t n) {
             out.commit(std::size_t(q - out.data()) - out.size());
             return out.tail(n);
         }
-        // Small compile-time-indexed uint32_t storage without an array member for N <= 4,
-        // so MSVC can SROA XSyncMessage and does not emit /GS stack cookies for it.
+        // No array member for N <= 4: MSVC then keeps XSyncMessage in registers and emits no stack cookies.
         template <std::size_t N> struct SmallU32 {
             std::array<std::uint32_t, N> v{};
             template <std::size_t J> XBUFFER_DETAIL_INLINE std::uint32_t& at() noexcept { return v[J]; }
@@ -112,14 +103,11 @@ namespace xbuffer::xsync {
         }
     } // namespace sd_detail
 
-    // ---- publisher -----------------------------------------------------------------
-
-    /// The tick (32 bits, strictly increasing; not kSyncNever) and the store of
-    /// this tick's bodies. Entries record where their bodies are by offset, so
-    /// the store may grow while a tick is being dispatched.
+    /// The tick (32 bits, strictly increasing; not kSyncNever) and the store of this tick's bodies. Entries
+    /// record offsets, so the store may grow while a tick is being dispatched.
     class XSyncPublisher {
     public:
-        /// Starts a tick: the store empties and tables may publish again.
+        /// The store empties and tables may publish again.
         void begin_tick(std::uint32_t tick) {
             if (phase_ == Phase::publishing || phase_ == Phase::interrupted) [[unlikely]]
                 sd_detail::sync_fail("xsync: finish the interrupted publication before starting a tick");
@@ -132,14 +120,9 @@ namespace xbuffer::xsync {
         std::uint32_t tick() const noexcept { return tick_; }
         /// Whether a message of this tick has been started (no publish after that).
         bool dispatching() const noexcept { return phase_ == Phase::dispatching; }
-        /// Experimental: whether a table's publication is interrupted: its
-        /// publish threw reading the source or writing a body, and it must be
-        /// retried or abandoned before anything else of the tick. false after
-        /// a publish that threw while copying its range: the table took
-        /// nothing, the source is unread and the publisher is ready; pass the
-        /// range again, this tick or later. It describes the publication, not
-        /// the call: a retry that threw may not have taken its range (see
-        /// publish).
+        /// Experimental: a table's publish threw reading the source or writing a body, and must be retried or
+        /// abandoned before anything else of the tick. False after a publish that threw while copying its range: the
+        /// table took nothing; pass the range again, this tick or later.
         bool interrupted() const noexcept { return phase_ == Phase::interrupted; }
         const XSyncOut& bodies() const noexcept { return bodies_; }
         std::size_t bytes() const noexcept { return bodies_.capacity(); }
@@ -157,15 +140,14 @@ namespace xbuffer::xsync {
                 sd_detail::sync_fail("xsync: finish publishing before starting a message");
             }
         }
-        // A source read or body allocation can throw halfway through publish.
-        // The same table may retry. An incomplete snapshot cannot be dispatched.
+        // A source read or body allocation can throw halfway through publish. The same table may retry; an
+        // incomplete snapshot cannot be dispatched.
         class Publication {
         public:
             Publication(XSyncPublisher& pub, std::vector<std::uint32_t>& batch) : pub_(pub), batch_(batch) {
                 if (pub.phase_ == Phase::no_tick) [[unlikely]] sd_detail::sync_fail("xsync: call begin_tick before publishing");
                 if (pub.phase_ == Phase::dispatching) [[unlikely]] sd_detail::sync_fail("xsync: publish after the tick's first message");
-                // A retained nonempty batch keeps its allocation, including
-                // when the caller moves the table between attempts.
+                // A retained nonempty batch keeps its allocation, also when the caller moves the table between attempts.
                 const auto* retained = batch.empty() ? nullptr : batch.data();
                 if (pub.phase_ == Phase::publishing || pub.pending_batch_ != retained) [[unlikely]]
                     sd_detail::sync_fail("xsync: finish the current table's publication first");
@@ -189,12 +171,8 @@ namespace xbuffer::xsync {
         Phase phase_ = Phase::no_tick;
     };
 
-    // ---- connections ---------------------------------------------------------------
-
-    /// The free slots of table K in a connection's hot part: a stack of Hot
-    /// one-byte slots, last freed first. Slots that do not fit (stack full, slot
-    /// past 255) spill to the cold part; taking a slot never fails. Hot is
-    /// tuning, not a limit.
+    /// The free slots of table K in a connection's hot part: a stack of Hot one-byte slots, last freed first.
+    /// Slots that do not fit spill to the cold part. Hot is tuning, not a limit.
     template <unsigned K, std::size_t Hot> struct XSyncFreeSlots {
         static_assert(K >= 1 && K < kSyncTables, "xsync: tables 1 to 63");
         static_assert(Hot >= 1 && Hot <= 255, "xsync: a hot stack has 1 to 255 slots");
@@ -204,10 +182,7 @@ namespace xbuffer::xsync {
 
     template <class... F> struct XSyncConnCold;
 
-    /// A connection's hot part: the message version and each enter/leave
-    /// table's free-slot stack. Messages touch it at construction
-    /// (prefetch), enters and finish(). Aligned to its size (64 or
-    /// 128 bytes).
+    /// A connection's hot part: the message version and each enter/leave table's free-slot stack.
     template <class... F>
     struct alignas(sd_detail::conn_bytes<F...>() <= 64 ? 64 : 128) XSyncConn {
         static constexpr std::size_t keyed = sizeof...(F);
@@ -220,7 +195,6 @@ namespace xbuffer::xsync {
             for (std::size_t j = 0; j < keyed; ++j) { a[j] = s; s += hot[j]; }
             return a;
         }();
-        /// Which stack table K uses.
         template <unsigned K> static constexpr std::size_t index = [] {
             for (std::size_t j = 0; j < keyed; ++j) if (table[j] == K) return j;
             return keyed;
@@ -232,9 +206,8 @@ namespace xbuffer::xsync {
         std::array<std::uint8_t, keyed> spill{};   // the cold spill list is not empty
         std::array<std::uint8_t, (std::size_t(0) + ... + F::hot)> stack{};   // stack j at at[j], hot[j] places
 
-        /// Fetches c's lines (writing). Safe for any address, one past the end
-        /// of an array of connections included: call it after finish() for the
-        /// connection served next.
+        /// Fetches c's lines (writing). Safe for any address, one past the end of an array included: call it after
+        /// finish() for the connection served next.
         XBUFFER_DETAIL_INLINE static void prefetch(const XSyncConn* c) noexcept {
             const char* const p = reinterpret_cast<const char*>(c);
             [p]<std::size_t... I>(std::index_sequence<I...>) XBUFFER_DETAIL_LAMBDA_INLINE {
@@ -255,8 +228,8 @@ namespace xbuffer::xsync {
         }
     };
 
-    /// A connection's cold part: the stream (key messages only) and the spill
-    /// lists; with XBUFFER_SYNC_CHECKS, which entry holds each slot.
+    /// A connection's cold part: the stream (key messages only) and the spill lists; with XBUFFER_SYNC_CHECKS,
+    /// which entry holds each slot.
     template <class... F> struct XSyncConnCold {
         std::uint64_t stream = 0;
         std::array<std::vector<std::int32_t>, sizeof...(F)> spill;
@@ -281,12 +254,8 @@ namespace xbuffer::xsync {
         std::size_t bytes() const noexcept { return 0; }
     };
 
-    // ---- message ---------------------------------------------------------------------
-
-    /// One message for one connection, built in out: head and root at
-    /// construction, the sections, then finish(). Members are forced inline
-    /// and its address never leaves the caller, so its cursor stays in
-    /// registers.
+    /// One message for one connection, built in out: head and root at construction, the sections, then finish().
+    /// Its address never leaves the caller, so its cursor stays in registers.
     template <class Conn>
     class XSyncMessage {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Conn);
@@ -302,9 +271,8 @@ namespace xbuffer::xsync {
             Conn::prefetch(&conn);
             start(root, 0, nullptr);
         }
-        /// A key message of stream: every slot is free again. Release the units
-        /// it held first (contract 3). The version goes on: started again at 1,
-        /// a delta after a lost key could be the next one of what the client
+        /// A key message of stream: every slot is free again. Release the units it held first (contract 3). The
+        /// version goes on: started again at 1, a delta after a lost key could be the next one of what the client
         /// still holds.
         template <class Root>
         XSyncMessage(XSyncPublisher& pub, Conn& conn, cold_type& cold, XSyncOut& out, const Root& root, std::uint64_t stream)
@@ -326,8 +294,7 @@ namespace xbuffer::xsync {
         XSyncMessage(const XSyncMessage&) = delete;
         XSyncMessage& operator=(const XSyncMessage&) = delete;
 
-        /// Ends the message: the slots that left are free from the next
-        /// message on, the version goes up and is written. Returns the length.
+        /// Ends the message: the slots that left are free from the next message on. Returns the length.
         XBUFFER_DETAIL_INLINE std::size_t finish() {
 #if XBUFFER_SYNC_CHECKS
             check_tick();
@@ -375,7 +342,6 @@ namespace xbuffer::xsync {
             }
 #endif
         }
-        // Room for n more bytes at q_.
         XBUFFER_DETAIL_INLINE void room(std::size_t n) {
             if (std::size_t(end_ - q_) < n) [[unlikely]] {
                 q_ = sd_detail::grow_message(*out_, q_, n);
@@ -396,8 +362,8 @@ namespace xbuffer::xsync {
         }
         XBUFFER_DETAIL_INLINE const char* bodies() const noexcept { return pub_->bodies_.data(); }
 
-        // Taking slots of stack J: the counters in locals while a section
-        // writes (its stores may alias the connection), written back by done().
+        // The counters in locals while a section writes (its stores may alias the connection), written back by
+        // done().
         template <std::size_t J> struct Taker {
             Conn& c;
             cold_type& k;
@@ -417,8 +383,7 @@ namespace xbuffer::xsync {
             c.spill[J] = std::uint8_t(!sp.empty());
             return std::uint32_t(v);
         }
-        // Gives back the k slots of stack J at p (u32 each, the leave
-        // section's ops), one by one: what does not fit the stack spills.
+        // Gives back the k slots of stack J at p (u32 each), one by one: what does not fit the stack spills.
         template <std::size_t J> XBUFFER_DETAIL_COLD static void give_slow(Conn& c, cold_type& cold, const char* p, std::size_t k) {
             std::uint32_t n = c.n[J];
             for (std::size_t i = 0; i < k; ++i) {
@@ -436,8 +401,8 @@ namespace xbuffer::xsync {
             for (std::uint32_t i = 0; i < k; ++i) cold_->owner[J][sd_detail::load<std::uint32_t>(p + 4 * i)] = 0;
 #endif
             const std::uint32_t n = c.n[J];
-            // In size_t: a 32-bit n + k could wrap, and the compiler then
-            // cannot prove that the loop stays inside stack J.
+            // In size_t: with a 32-bit n + k that could wrap the compiler cannot prove that the loop stays
+            // inside stack J.
             if (std::size_t(n) + k <= Conn::hot[J] && c.used[J] <= 256) [[likely]] {
                 std::uint8_t* dst = c.stack.data() + Conn::at[J] + n;
                 std::size_t i = 0;
@@ -453,8 +418,7 @@ namespace xbuffer::xsync {
         void check_tick() const {
             if (tick_ != pub_->tick_) sd_detail::sync_fail("xsync: a message used across ticks");
         }
-        // Slot s of stack J named in this message: not twice, and held by
-        // entry + 1 (want 0: any holder).
+        // Slot s of stack J named in this message: not twice, and held by entry + 1 (want 0: any holder).
         template <std::size_t J> void check_slot(std::uint32_t s, std::uint64_t want) {
             auto& own = cold_->owner[J];
             auto& mk = cold_->mark[J];
@@ -491,15 +455,13 @@ namespace xbuffer::xsync {
 #endif
     };
 
-    // ---- dirty table -----------------------------------------------------------------
-
     namespace sd_detail {
         struct PublishedIndices {
             std::vector<std::uint32_t> ids;
             std::uint32_t tick = kSyncNever;
 
-            // Reserve before consuming dirty flags. Each distinct held entity can
-            // append at most once, including across retries and multiple batches.
+            // Reserved before consuming dirty flags: each distinct held entity can append at most once, also across
+            // retries and batches.
             void prepare(std::uint32_t next, std::size_t batch, std::size_t entities) {
                 if (tick != next) { ids.clear(); tick = next; }
                 const auto needed = ids.size() + std::min(batch, entities - ids.size());
@@ -509,20 +471,15 @@ namespace xbuffer::xsync {
         };
     }
 
-    /// Entities with enters and leaves whose changes the application marks per member (a dirty bit per member of
-    /// T, declaration order). The images (what every holder has) are the application's, given by Src. One entry
-    /// per index: two bodies, unused dirty bits, and the number of connections holding the entity.
-    ///
-    /// Src:
+    /// Entities with enters and leaves whose changes the application marks per member (a dirty bit per member of T,
+    /// declaration order). The images (what every holder has) are the application's, given by Src:
     ///   std::uint64_t dirty(std::uint32_t i);              this tick's dirty bits of entity i
     ///   T& image(std::uint32_t i);                         its image
     ///   void load(std::uint32_t i, T& image, std::uint64_t mask);   copies the members in mask in
     ///   (optional) T* images();                            the images as one array (publish prefetches them)
-    ///
     /// ChangeOp tunes the inline change-body copy; EnterOp is the room an enter section reserves per op before
-    /// growing. Per entity and tick the first use (publish for held entities, else the first enter) takes the
-    /// dirty bits. Earlier bits nobody took mean nobody held it: the image catches up, no body is written.
-    /// Otherwise this tick's members are loaded and one change body is written for every holder.
+    /// growing. Per entity and tick the first use (publish for held entities, else the first enter) takes the dirty
+    /// bits. Earlier bits nobody took mean nobody held it: the image catches up, no body is written.
     template <unsigned K, class T, std::size_t ChangeOp = 256, std::size_t EnterOp = 1024>
     class XSyncDirtyTable {
         template <unsigned, class, std::size_t, std::size_t> friend class XSyncTrackedDirtyTable;
@@ -532,22 +489,21 @@ namespace xbuffer::xsync {
 
     public:
         struct Entry {
-            // Hot group 1 (changes): 16 bytes contiguous to minimize cache-line splits.
+            // Hot, changes: 16 bytes contiguous.
             std::uint32_t tick = kSyncNever, off = 0, len = 0, rtick = kSyncNever;
-            // Hot group 2 (enters / leaves): 16 bytes contiguous.
+            // Hot, enters and leaves: 16 bytes contiguous.
             std::uint32_t ktick = kSyncNever, koff = 0, klen = 0;
             std::int32_t hold = 0;                   // connections holding the entity
-            // Cold group (publish / fill only).
+            // Cold (publish / fill only).
             std::uint64_t now = 0, old = 0;          // bits of tick ptick; bits of earlier ticks no first use took
             std::uint32_t ptick = kSyncNever;        // the tick of now (its bits taken from the source)
-            // kOwed: an abandoned publication left now and old owed to
-            // holders; kLast: the entity's own work threw, so the next publish
-            // does it last; kThrew: it threw in this batch (kListing, kListed:
-            // being listed by abandon_publication).
+            // kOwed: an abandoned publication left now and old owed to holders; kLast: the entity's own work threw, so
+            // the next publish does it last; kThrew: it threw in this batch (kListing, kListed: being listed by
+            // abandon_publication).
             std::uint8_t owed = 0;
 #if XBUFFER_SYNC_CHECKS
-            // h0 excludes identified departures before delivery. A slot is counted once in sent.
-            // left is the number of releases for which the caller supplied only the entity ID.
+            // h0 excludes identified departures before delivery; left counts the releases by entity only; a slot is
+            // counted once in sent.
             std::uint32_t h0 = 0, left = 0, sent = 0;
 #endif
         };
@@ -558,11 +514,8 @@ namespace xbuffer::xsync {
 #endif
         static constexpr unsigned table = K;
 
-        /// Start over: n entries, all new (nobody holds anything). Only while
-        /// no connection holds an entity (a checks build reports invalid_state
-        /// otherwise): the holders would be forgotten and get no further
-        /// change. To add entities, call grow. Entities carried by an abandoned
-        /// publication are dropped with the rest.
+        /// Start over: n entries, all new. Only while no connection holds an entity (a checks build reports
+        /// invalid_state otherwise). To add entities, call grow.
         void resize(std::size_t n) {
             if (!pending_.empty()) sd_detail::sync_fail("xsync: finish publishing before resizing the dirty table");
 #if XBUFFER_SYNC_CHECKS
@@ -574,9 +527,8 @@ namespace xbuffer::xsync {
             carried_lone_ = 0;
             change_tick_ = kSyncNever;
         }
-        /// At least n entries: new ones after those there, which keep their
-        /// holders, bodies and dirty bits. For entities added at any time of a
-        /// tick, except while a publication is unfinished.
+        /// At least n entries; those there keep their holders, bodies and dirty bits. Not while a publication is
+        /// unfinished.
         void grow(std::size_t n) {
             if (!pending_.empty()) sd_detail::sync_fail("xsync: finish publishing before growing the dirty table");
             if (n > e_.size()) e_.resize(n);
@@ -587,36 +539,19 @@ namespace xbuffer::xsync {
         }
         std::int32_t holders(std::uint32_t i) const noexcept { return e_[i].hold; }
 
-        /// Once per tick, before its first message (contract 1): takes the
-        /// dirty bits of every index in changed and loads and encodes each held
-        /// changed entity once for all holders, in three passes so misses
-        /// overlap. If it throws, pub.interrupted() says which case. true: a
-        /// source read or body allocation threw; call publish again (pending
-        /// indices first) or abandon_publication(pub). false: copying the range
-        /// threw (bad_alloc or the range's own iteration); nothing was taken,
-        /// the publisher is ready, pass the range again, this tick or later. A
-        /// call with no publication pending took its range when it returns, or
-        /// throws with interrupted() true. A retry took its range when it
-        /// returns; after a retry that threw it is not known, so pass the range
-        /// again with the table's next call (the next retry, or the next
-        /// publish after abandon_publication). Keep a range until publish
-        /// returns; passing it again is always allowed.
+        /// Once per tick, before its first message (contract 1): takes the dirty bits of every index in changed and
+        /// encodes each held changed entity once for all holders. If it throws, pub.interrupted() says which case. true:
+        /// a source read or body allocation threw; call publish again (pending indices first) or
+        /// abandon_publication(pub). false: copying the range threw and nothing was taken; pass the range again, this
+        /// tick or later. Keep a range until publish returns; passing it again is always allowed.
         template <class Range, class Src> void publish(XSyncPublisher& pub, const Range& changed, Src&& src) {
             publish_batch(pub, changed, src, nullptr);
         }
 
-        /// After this table's publish threw (interrupted() true) and is not
-        /// to be retried this tick: entities already captured keep their
-        /// bodies and go out this tick; every other entity of the batch is
-        /// carried, its taken dirty bits owed to its holders, and the next
-        /// publish sends it unlisted. That publish takes the carried entities
-        /// whose own work did not throw, then its range, then one by one the
-        /// entities whose work threw (each once), so a failing entity delays
-        /// no other. A carried entity leaves the list once its bits are taken
-        /// and nobody holds it. The publisher is ready again. Returns the
-        /// carried indices (the one that threw last), valid until the next
-        /// publish or resize. After a publish that threw copying its range
-        /// (interrupted() false) there is nothing to abandon: invalid_state.
+        /// After this table's publish threw (interrupted() true) and is not to be retried this tick: entities already
+        /// captured go out this tick; every other one of the batch is carried, its dirty bits owed to its holders, and
+        /// the next publish sends it unlisted, those whose own work threw last. Returns the carried indices, valid until
+        /// the next publish or resize. With nothing to abandon: invalid_state.
         std::span<const std::uint32_t> abandon_publication(XSyncPublisher& pub) {
             if (pub.phase_ != XSyncPublisher::Phase::interrupted || pending_.empty() || pub.pending_batch_ != pending_.data())
                 sd_detail::sync_fail("xsync: abandon_publication needs this table's interrupted publication");
@@ -625,15 +560,14 @@ namespace xbuffer::xsync {
             const std::uint32_t tick = pub.tick_;
             Entry* const es = e_.data();
             const std::size_t n = pending_.size(), head = n - lone_;
-            // Carried: not captured, and held or with its dirty bits still in
-            // the source; the entity that threw last in any case.
+            // Carried: not captured, and held or with its dirty bits still in the source; the entity that threw last in
+            // any case.
             for (const auto i : pending_) {
                 Entry& e = es[std::size_t(i)];
                 if (e.rtick != tick && (e.hold > 0 || e.ptick != tick || i == threw_)) e.owed |= kListing;
             }
-            // In batch order, once each: those whose work did not throw, then
-            // those whose work threw on an earlier attempt or publication, then
-            // the one that threw last.
+            // In batch order, once each: those whose work did not throw, then those whose work threw earlier, then the
+            // one that threw last.
             const auto list = [&](std::uint32_t i, std::uint8_t mark) {
                 carried_.push_back(i);
                 es[std::size_t(i)].owed = std::uint8_t(kOwed | kListed | mark);
@@ -659,9 +593,8 @@ namespace xbuffer::xsync {
             return carried_;
         }
 
-        /// A leave section: the slots the client keeps the entities at index
-        /// in (one per index); each entity has one holder fewer. The slots are
-        /// free from the next message on.
+        /// A leave section: the slots the client keeps the entities at index in. The slots are free from the next
+        /// message on.
         template <class Msg>
         XBUFFER_DETAIL_INLINE void leaves(Msg& m, std::span<const std::int32_t> index, std::span<const std::int32_t> slot) {
             constexpr std::size_t J = Msg::conn_type::template index<K>;
@@ -713,8 +646,7 @@ namespace xbuffer::xsync {
             }
         }
 
-        /// Copy this tick's published bodies for the entities the connection
-        /// keeps. Their images and dirty masks were captured before dispatch.
+        /// Copies this tick's published bodies for the entities the connection keeps.
         template <class Msg>
         XBUFFER_DETAIL_INLINE void changes(Msg& m, std::span<const std::int32_t> index, std::span<const std::int32_t> slot) {
             const std::size_t n = index.size();
@@ -766,18 +698,15 @@ namespace xbuffer::xsync {
             m.q_ = count ? q : sec;
         }
 
-        /// The form of earlier releases: the source is not used (the bodies
-        /// were written by publish). Deprecated; call changes(m, index, slot).
+        /// Deprecated: the source is not used.
         template <class Msg, class Src>
         [[deprecated("xsync: a dirty table's changes() takes no source; call changes(m, index, slot)")]]
         XBUFFER_DETAIL_INLINE void changes(Msg& m, Src&&, std::span<const std::int32_t> index, std::span<const std::int32_t> slot) {
             changes(m, index, slot);
         }
 
-        /// An enter section: each entity at index enters the client's view
-        /// with its whole body (written once per tick) at a free slot; out(r,
-        /// slot) gets the r-th one's slot (store it with the record, contract
-        /// 4). Each entity gains a holder.
+        /// An enter section: each entity at index enters the client's view with its whole body at a free slot;
+        /// out(r, slot) gets the r-th one's slot (store it with the record, contract 4).
         template <class Msg, class Src, class Out>
         XBUFFER_DETAIL_INLINE void enters(Msg& m, Src&& src, std::span<const std::int32_t> index, Out&& out) {
             constexpr std::size_t J = Msg::conn_type::template index<K>;
@@ -831,8 +760,8 @@ namespace xbuffer::xsync {
             m.q_ = q;
         }
 
-        /// Drop one slot when its connection closes or starts a new stream.
-        /// In checks builds the slot identifies which holder received the last change.
+        /// Drops one slot when its connection closes or starts a new stream. In checks builds the slot identifies
+        /// which holder received the last change.
         template <class... F>
         void release([[maybe_unused]] const XSyncPublisher& pub, [[maybe_unused]] XSyncConnCold<F...>& cold,
                      std::uint32_t i, [[maybe_unused]] std::uint32_t slot) {
@@ -849,7 +778,7 @@ namespace xbuffer::xsync {
             --e_[i].hold;
         }
 
-        /// Release by entity only. With several holders the caller's slot is unknown.
+        /// By entity only: with several holders the caller's slot is unknown.
         void release(std::uint32_t i) {
 #if XBUFFER_SYNC_CHECKS
             if (i >= e_.size() || e_[i].hold <= 0) sd_detail::sync_fail("xsync: release of an entity nobody holds");
@@ -860,8 +789,8 @@ namespace xbuffer::xsync {
         }
 
 #if XBUFFER_SYNC_CHECKS
-        /// Checks contract 2 over every entry whose change body is of tick:
-        /// each holder got it (call at the end of a tick, after its messages).
+        /// Checks contract 2 over every entry whose change body is of tick: each holder got it (call at the end of a
+        /// tick, after its messages).
         void verify_delivered(const XSyncPublisher& pub) const {
             for (const Entry& e : e_) if (e.tick == pub.tick_) check_sent(e);
         }
@@ -891,8 +820,8 @@ namespace xbuffer::xsync {
             seen_tick_ = pub.tick_;
 #endif
             if (pub.pending_batch_) [[unlikely]] publish_pending(pub, src, capture);
-            // Take a stable copy before sampling the source. A caller can drain
-            // its change queue, and a retry can supply an empty or a new range.
+            // A stable copy before sampling the source: a caller can drain its change queue, and a retry can supply
+            // another range.
             if (!carried_.empty()) [[unlikely]] {
                 stage_carried(changed);
             } else if constexpr (requires {
@@ -910,8 +839,8 @@ namespace xbuffer::xsync {
             }
         }
 
-        // The next batch after an abandon: carried entities whose work did
-        // not throw, the range without those whose work threw, then those.
+        // The next batch after an abandon: carried entities whose work did not throw, the range without those whose
+        // work threw, then those.
         template <class Range> XBUFFER_DETAIL_COLD void stage_carried(const Range& changed) {
             const std::size_t first = carried_.size() - carried_lone_;
             pending_.assign(carried_.begin(), carried_.begin() + std::ptrdiff_t(first));
@@ -923,9 +852,8 @@ namespace xbuffer::xsync {
             carried_lone_ = 0;
         }
 
-        // Entries that completed on an earlier attempt keep their body. The
-        // remaining entries keep their dirty bits and retry from the same tick,
-        // in the same order. The last lone_ entries go one by one at the end.
+        // Entries that completed on an earlier attempt keep their body; the others retry in the same order. The last
+        // lone_ entries go one by one at the end.
         template <class Src, class Capture> void publish_pending(XSyncPublisher& pub, Src& src, Capture capture) {
             const std::uint32_t tick = pub.tick_;
             Entry* const es = e_.data();
@@ -939,7 +867,7 @@ namespace xbuffer::xsync {
                 if constexpr (requires { src.images(); }) return images + i;
                 else return &src.image(i);
             };
-            // Takes the dirty bits of entity i; true when its body is due.
+            // True when its body is due.
             const auto take = [&](Entry& e, std::uint32_t i) XBUFFER_DETAIL_LAMBDA_INLINE {
                 const std::uint64_t bits = src.dirty(i);
                 // ptick == tick: this tick's bits are taken (abandon_publication reads it).
@@ -1004,9 +932,8 @@ namespace xbuffer::xsync {
             if (m) {
                 T& img = src.image(i);
                 src.load(i, img, m);
-                // Earlier unheld changes only need to catch the image up; bits
-                // an abandoned publication owes the holders go out with this
-                // tick's.
+                // Earlier unheld changes only need to catch the image up; bits an abandoned publication owes the holders
+                // go out with this tick's.
                 if (!old || ((e.owed & kOwed) && e.hold > 0)) {
                     const auto off = std::uint32_t(pub.bodies_.size());
                     const auto len = std::uint32_t(put_change_op(pub.bodies_, i, img, m));
@@ -1022,9 +949,8 @@ namespace xbuffer::xsync {
             e.owed &= std::uint8_t(~kOwed);   // kLast stays while the entity is in a batch's last part
             e.rtick = tick;
         }
-        // The first use if not yet, then the enter body of this tick. An entity
-        // whose bits are owed to its holders enters with its image as they
-        // have it; the owed change body reaches the new holder with the rest.
+        // The first use if not yet, then the enter body of this tick. An entity whose bits are owed to its holders
+        // enters with its image as they have it; the owed change body reaches the new holder with the rest.
         template <class Src> XBUFFER_DETAIL_NOINLINE void key(Entry& e, std::uint32_t i, XSyncPublisher& pub, Src src) {
             if (e.rtick != pub.tick_ && !((e.owed & kOwed) && e.hold > 0)) fill<Src>(e, i, pub, src);
             e.koff = std::uint32_t(pub.bodies_.size());
@@ -1068,9 +994,8 @@ namespace xbuffer::xsync {
             this->publish_batch(pub, changed, src, &published_);
         }
 
-        /// Distinct held entities with an encoded change for this tick, in publication order.
-        /// Read after publish, before the next publish, resize or tick. An interrupted
-        /// publication must be resumed before the list can be observed.
+        /// Distinct held entities with an encoded change for this tick, in publication order. Read after publish,
+        /// before the next publish, resize or tick.
         std::span<const std::uint32_t> published_changes(const XSyncPublisher& pub) const {
             pub.require_message();
             if (!this->pending_.empty()) sd_detail::sync_fail("xsync: finish the table's publication before reading its changes");
@@ -1079,14 +1004,10 @@ namespace xbuffer::xsync {
         }
     };
 
-    // ---- image tables ------------------------------------------------------------------
-
     /// Entries by id, the id the index (0 to size - 1).
     struct XSyncDense {};
-    /// Entries in a power-of-two ring at id & (size - 1), for ids that only
-    /// grow; the image's member Id says which id an entry holds. A live
-    /// entity in an id's place doubles the ring; a holder below
-    /// Src::min_live() has left and its place is reused.
+    /// Entries in a power-of-two ring at id & (size - 1), for ids that only grow; the image's member Id says which id
+    /// an entry holds. A live entity in an id's place doubles the ring; a holder below Src::min_live() has left.
     template <auto Id> struct XSyncRing {};
 
     namespace sd_detail {
@@ -1098,16 +1019,11 @@ namespace xbuffer::xsync {
         constexpr std::size_t round16(std::size_t n) noexcept { return (n + 15) & ~std::size_t(15); }
     } // namespace sd_detail
 
-    /// Plain records (no containers) compared whole: every holder's image sits
-    /// in the entry, and the tick's first use compares it with the record Src
-    /// loads and writes the differing members. An unused entity keeps its old
-    /// image and the next use catches up in one comparison (so every holder
-    /// must get every body: contract 2). Keyed (enters and leaves, slots from
-    /// the connection) or not (a fixed table; ops carry the id). Index is
-    /// XSyncDense (the ref is the id) or XSyncRing<&T::id> (growing, nearby
-    /// ids); Align is the entry's alignment (64: one cache line). Src provides
-    /// load(ref, record); for a ring, id(ref) and min_live() (asked at most
-    /// once per tick).
+    /// Plain records (no containers) compared whole: every holder's image sits in the entry, and the tick's first
+    /// use compares it with the record Src loads and writes the differing members (so every holder must get every
+    /// body: contract 2). Keyed (enters and leaves, slots from the connection) or not (a fixed table; ops carry the
+    /// id). Index is XSyncDense or XSyncRing<&T::id>; Align is the entry's alignment (64: one cache line). Src
+    /// provides load(ref, record); for a ring, id(ref) and min_live().
     template <unsigned K, class T, class Index, bool Keyed, std::size_t Align = alignof(T)>
     class XSyncImageTable {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
@@ -1124,22 +1040,19 @@ namespace xbuffer::xsync {
         static constexpr std::size_t entry_size = sizeof(Entry);
         static constexpr unsigned table = K;
 
-        /// Start over with room for n entries (rounded up for a ring). Only
-        /// while no connection holds an entity: with its image gone, the
+        /// Start over with room for n entries. Only while no connection holds an entity: with its image gone, the
         /// entity's next change reaches nobody.
         void resize(std::size_t n) {
             if constexpr (kRing) n = std::bit_ceil(std::max<std::size_t>(n, 1));
             e_.assign(n, Entry{});
             ml_tick_ = kSyncNever;
         }
-        /// At least n entries: new ones after those there, which keep their
-        /// images and bodies. For ids added at any time (a ring grows itself).
+        /// At least n entries; those there keep their images and bodies. (A ring grows itself.)
         void grow(std::size_t n) requires (!kRing) {
             if (n > e_.size()) e_.resize(n);
         }
         std::size_t capacity() const noexcept { return e_.size(); }
         std::size_t bytes() const noexcept { return e_.capacity() * sizeof(Entry); }
-        /// The entity's first lookup is fetched now.
         void prefetch(std::uint32_t id) const noexcept {
             if constexpr (kRing) XBUFFER_DETAIL_PREFETCH_WITH_MSVC(&e_[id & (e_.size() - 1)], 1);
             else XBUFFER_DETAIL_PREFETCH_WITH_MSVC(&e_[id], 1);
@@ -1168,8 +1081,8 @@ namespace xbuffer::xsync {
             m.q_ = q + 4 + 4 * n;
         }
 
-        /// A change section (keyed): for each ref the client holds (at slot),
-        /// the members that changed since its image, if any.
+        /// A change section (keyed): for each ref the client holds (at slot), the members that changed since its
+        /// image, if any.
         template <class Msg, class Src>
         XBUFFER_DETAIL_INLINE void changes(Msg& m, Src&& src, std::span<const std::int32_t> ref, std::span<const std::int32_t> slot) requires Keyed {
             const std::size_t n = ref.size();
@@ -1192,10 +1105,8 @@ namespace xbuffer::xsync {
             Entry* es = e_.data();
             std::size_t mk = e_.size() - 1;
             std::uint32_t k = 0;
-            // These sections keep few values live (bodies read per op, no list
-            // prefetch): they inline into the caller's send, and one more live
-            // value moves the caller's pointers to the stack (GCC: about 13 more
-            // loads and stores per message, peace delta).
+            // These sections keep few values live: they inline into the caller's send, and one more live value moves
+            // the caller's pointers to the stack (GCC: about 13 more loads and stores per message).
             for (std::size_t r = 0; r < n; ++r) {
                 const std::uint32_t rr = std::uint32_t(rf[r]);
                 Entry* e = find(es, mk, rr, tick, *m.pub_, src);
@@ -1207,8 +1118,7 @@ namespace xbuffer::xsync {
             sd_detail::store<std::uint32_t>(sec, sd_detail::section(k, K, XSyncKind::change));
             m.q_ = k ? q : sec;
         }
-        /// A change section (fixed tables): for each id, the members that
-        /// changed since its image, if any.
+        /// A change section (fixed tables).
         template <class Msg, class Src>
         XBUFFER_DETAIL_INLINE void changes(Msg& m, Src&& src, std::span<const std::int32_t> id) requires (!Keyed) {
             const std::size_t n = id.size();
@@ -1234,8 +1144,8 @@ namespace xbuffer::xsync {
             m.q_ = k ? q : sec;
         }
 
-        /// An enter section (keyed): each ref enters with its whole record at a
-        /// free slot; out(r, slot) gets the slot of the r-th (contract 4).
+        /// An enter section (keyed): each ref enters with its whole record at a free slot; out(r, slot) gets the slot of
+        /// the r-th (contract 4).
         template <class Msg, class Src, class Out>
         XBUFFER_DETAIL_INLINE void enters(Msg& m, Src&& src, std::span<const std::int32_t> ref, Out&& out) requires Keyed {
             constexpr std::size_t J = Msg::conn_type::template index<K>;
@@ -1269,8 +1179,7 @@ namespace xbuffer::xsync {
             take.done();
             m.q_ = q;
         }
-        /// An enter section (fixed tables, key messages): each id with its
-        /// whole record.
+        /// An enter section (fixed tables, key messages).
         template <class Msg, class Src>
         XBUFFER_DETAIL_INLINE void enters(Msg& m, Src&& src, std::span<const std::int32_t> id) requires (!Keyed) {
             const std::size_t n = id.size();
@@ -1306,7 +1215,6 @@ namespace xbuffer::xsync {
             if constexpr (kRing) return std::uint32_t(src.id(ref));
             else return ref;
         }
-        // The entry of ref, used this tick: the hot test inline, the rest not.
         template <class Src>
         XBUFFER_DETAIL_INLINE Entry* find(Entry*& es, std::size_t& mk, std::uint32_t ref, std::uint32_t tick, XSyncPublisher& pub, Src& src) {
             if constexpr (kRing) {
@@ -1324,8 +1232,8 @@ namespace xbuffer::xsync {
                 return e;
             }
         }
-        // The tick's first use of id (ref, for Src): a new entry takes the
-        // record as its image (no body); a known one writes what differs.
+        // The tick's first use of id: a new entry takes the record as its image (no body); a known one writes what
+        // differs.
         template <class Src> XBUFFER_DETAIL_NOINLINE Entry& fill(std::uint32_t ref, std::uint32_t id, XSyncPublisher& pub, Src src) {
             Entry* e;
             if constexpr (kRing) {
@@ -1358,8 +1266,8 @@ namespace xbuffer::xsync {
             if (ml_tick_ != pub.tick_) { ml_tick_ = pub.tick_; ml_ = decltype(ml_)(src.min_live()); }
             return ml_;
         }
-        // A live entity holds id's place: the ring doubles until every live
-        // entry has a place of its own. Returns id's (new) entry.
+        // A live entity holds id's place: the ring doubles until every live entry has a place of its own. Returns id's
+        // (new) entry.
         template <class Src> Entry& grow_ring(std::uint32_t id, XSyncPublisher& pub, Src& src) requires kRing {
             for (std::size_t n = e_.size() * 2;; n *= 2) {
                 std::vector<Entry> r(n);
@@ -1380,7 +1288,6 @@ namespace xbuffer::xsync {
         std::uint32_t ml_tick_ = kSyncNever;
         std::conditional_t<kRing, std::int64_t, std::uint32_t> ml_ = 0;
     };
-
 } // namespace xbuffer::xsync
 
 #endif

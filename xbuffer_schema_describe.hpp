@@ -1,23 +1,14 @@
 #ifndef XBUFFER_SCHEMA_DESCRIBE_HPP
 #define XBUFFER_SCHEMA_DESCRIBE_HPP
 
-// XBUFFER_RECORD's __VA_ARGS__ walk needs the conforming preprocessor; MSVC's
-// traditional one passes the list as one argument (the CMake targets add
-// /Zc:preprocessor themselves).
 #if defined(_MSC_VER) && !defined(__clang__) && (!defined(_MSVC_TRADITIONAL) || _MSVC_TRADITIONAL)
 #error "XBuffer field lists need MSVC's conforming preprocessor: compile with /Zc:preprocessor"
 #endif
 
-// Field-list backend of the schema field interface (xbuffer_schema.hpp) and the
-// macros that write the lists: XBUFFER_RECORD(T, m1, ...) and
-// XBUFFER_RECORD_DERIVED(T, (Base1, ...), m1, ...). Rules, the compile-time
-// completeness proof and the ordinary promise: docs/USER_GUIDE.md section 2.1.
-// XBUFFER_RECORD also declares T ordinary (SHIFT path, stable erase, raw
-// receive); XBUFFER_RECORD_DERIVED does not, so an XVector of such a record
-// moves elements one at a time (an order book: about 1,000 instructions per
-// inserted price level). Under C++26 reflection stays the backend and checks a
-// written list against it; XBUFFER_SCHEMA_BACKEND_DESCRIBE=1 forces this backend
-// there.
+// Field-list backend of xbuffer_schema.hpp and the macros that write the lists (rules:
+// docs/USER_GUIDE.md section 2.1). XBUFFER_RECORD also declares T ordinary (shift path, stable
+// erase, raw receive); XBUFFER_RECORD_DERIVED does not, so an XVector of it moves elements one
+// at a time. Under C++26 reflection a written list is checked against it.
 
 #include <array>
 #include <cstddef>
@@ -35,21 +26,18 @@
 #include <vector>
 
 namespace xbuffer::schema {
-    // description<T>: specialized by XBUFFER_RECORD, XBUFFER_RECORD_DERIVED and
-    // for the library's own types.
+    // Specialized by the macros and for the library's own types.
     template <class T>
     struct description {
         static constexpr bool described = false;
         static constexpr bool ordinary = false;
     };
 
-    // fields<T>: one nested struct per member of a described T (field_<name>),
-    // written by the macros below.
+    // One nested struct field_<name> per member, written by the macros.
     template <class T> struct fields;
 
     namespace describe_detail {
-        // Member types a new user often writes that cannot be in an arena,
-        // named in XBUFFER_RECORD's first error with what to use instead.
+        // Types that cannot be in an arena, named in the first error with what to use instead.
         enum class member_hint { none, pointer, string, sequence, map, optional, variant };
         template <class M> struct member_hint_of {
             static constexpr member_hint value =
@@ -121,14 +109,12 @@ namespace xbuffer::schema {
             template <std::size_t I> using member = type_at<I, F...>;
         };
 
-        // ---- completeness proof ---------------------------------------------
         // Converts to any non-array type; only in unevaluated requires-expressions.
         struct any_init {
             template <class U> operator U() const noexcept;
         };
 
-        // Initializer-clauses one member takes in T{...}: a C array is filled by
-        // brace elision (any_init cannot become an array), anything else takes one.
+        // Initializer-clauses one member takes in T{...}: brace elision fills a C array.
         template <class M> consteval std::size_t init_clauses() {
             if constexpr (std::is_array_v<M>) return std::extent_v<M> * init_clauses<std::remove_extent_t<M>>();
             else return 1;
@@ -146,10 +132,7 @@ namespace xbuffer::schema {
             }(std::make_index_sequence<D::member_count>{});
         }
 
-        // One readable error per member of a type that cannot be in an
-        // arena (the instantiation context names it). Checked where a type
-        // enters an arena or the wire (explain_member_types), not by
-        // XBUFFER_RECORD.
+        // Checked where a type enters an arena or the wire, not by XBUFFER_RECORD.
         template <class Field, member_hint H>
         struct member_type_check {
             static_assert(H != member_hint::pointer,
@@ -194,7 +177,7 @@ namespace xbuffer::schema {
             }(std::make_index_sequence<D::member_count>{});
         }
 
-        // Exact coverage: T{any x E} is valid and T{any x (E + 1)} is not.
+        // T{any x E} is valid and T{any x (E + 1)} is not.
         template <class T>
         consteval bool covers_all_members() {
             if constexpr (!std::is_aggregate_v<T>) return false;
@@ -213,21 +196,14 @@ namespace xbuffer::schema {
 } // namespace xbuffer::schema
 
 namespace xbuffer {
-    // Named field accessors of a record proxy (xbuffer_proxy.hpp):
-    // XBUFFER_RECORD and XBUFFER_RECORD_DERIVED specialize it with one member
-    // function per field, so `u.hp()` is `u.field<&T::hp>()`. Self is the
-    // record proxy, Next the rest of the chain (base accessors, then the
-    // proxy's state); each level derives from Next, so a nearer name hides a
-    // farther one. Works on MSVC and without exceptions.
+    // The named accessors of a record proxy: `u.hp()` is `u.field<&T::hp>()`. Each level derives
+    // from Next, so a nearer name hides a farther one.
     template <class T, class Self, class Next>
     struct XRecordAccess;
 } // namespace xbuffer
 
-// ---- macros ------------------------------------------------------------------
-
-// Applies macro(T, x) to each x, each result preceded by a comma. A field
-// list holds at most 256 members: Clang stops at its fold-expression nesting
-// limit of 256 (GCC expands up to 342). USER_GUIDE section 5.1.
+// Applies macro(T, x) to each x, each result preceded by a comma. At most 256 members: Clang's
+// fold-expression nesting limit.
 #define XBUFFER_SCHEMA_DETAIL_PARENS ()
 #define XBUFFER_SCHEMA_DETAIL_EXPAND(...) XBUFFER_SCHEMA_DETAIL_EXPAND4(XBUFFER_SCHEMA_DETAIL_EXPAND4(XBUFFER_SCHEMA_DETAIL_EXPAND4(XBUFFER_SCHEMA_DETAIL_EXPAND4(__VA_ARGS__))))
 #define XBUFFER_SCHEMA_DETAIL_EXPAND4(...) XBUFFER_SCHEMA_DETAIL_EXPAND3(XBUFFER_SCHEMA_DETAIL_EXPAND3(XBUFFER_SCHEMA_DETAIL_EXPAND3(XBUFFER_SCHEMA_DETAIL_EXPAND3(__VA_ARGS__))))
@@ -251,9 +227,7 @@ namespace xbuffer {
 
 #if defined(__GNUC__) || defined(__clang__)
 #define XBUFFER_SCHEMA_DETAIL_OFFSETOF(T, m) __builtin_offsetof(T, m)
-// offsetof in a record with members in both a base and the derived class is
-// conditionally-supported; GCC, Clang and MSVC support it without virtual
-// bases (an aggregate has none).
+// offsetof in a record with a base: conditionally supported, fine without virtual bases.
 #define XBUFFER_SCHEMA_DETAIL_OFFSETOF_BEGIN                                   \
     _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Winvalid-offsetof\"")
 #define XBUFFER_SCHEMA_DETAIL_OFFSETOF_END _Pragma("GCC diagnostic pop")
@@ -263,14 +237,10 @@ namespace xbuffer {
 #define XBUFFER_SCHEMA_DETAIL_OFFSETOF_END
 #endif
 
-// The member's name after macro expansion (std::array's member is named
-// through a macro).
+// After macro expansion: std::array's member is named through a macro.
 #define XBUFFER_SCHEMA_DETAIL_STR(m) #m
 
-// One described member of class C: its type (from &C::m, so a misspelt name
-// does not compile), offsetof, and access by name. obj.m is the access
-// reflection's obj.[:m:] is; a member pointer (obj.*p) does not always
-// optimize the same (GCC 16).
+// obj.m, not obj.*p: GCC 16 does not always optimize a member pointer the same.
 #define XBUFFER_SCHEMA_DETAIL_NAMED_FIELD(C, m)                                \
     struct field_##m {                                                         \
         using class_type = typename ::xbuffer::schema::describe_detail:: \
@@ -286,7 +256,6 @@ namespace xbuffer {
         }                                                                      \
     };
 
-// The named accessor of member m: a proxy of it (see XRecordAccess).
 #define XBUFFER_SCHEMA_DETAIL_ACCESSOR(C, m)                                  \
     XBUFFER_DETAIL_INLINE auto m() const noexcept {                            \
         return static_cast<const XBufferSelf_&>(*this).template field<&C::m>(); \
@@ -329,9 +298,7 @@ namespace xbuffer {
         macro "(" #T ", ...): the list does not name every non-static data "   \
         "member of " #T ", or " #T " has a base class (XBUFFER_RECORD_DERIVED)");
 
-// XBUFFER_SCHEMA_DETAIL_REFLECTION_CHECK is defined by the active backend,
-// XBUFFER_CHECK_GLOBAL_NAMESPACE_ and XBUFFER_SCHEMA_DETAIL_ORDINARY (the
-// ordinary-record declaration) by xbuffer_registration.hpp.
+// REFLECTION_CHECK comes from the active backend, ORDINARY from xbuffer_registration.hpp.
 #define XBUFFER_RECORD(T, ...)                                                 \
     XBUFFER_CHECK_GLOBAL_NAMESPACE_("XBUFFER_RECORD")                          \
     XBUFFER_SCHEMA_DETAIL_DESCRIPTION(T, true, (), __VA_ARGS__)                \
@@ -346,15 +313,11 @@ namespace xbuffer {
     XBUFFER_SCHEMA_DETAIL_REFLECTION_CHECK("XBUFFER_RECORD_DERIVED", T)
 
 #if !XBUFFER_SCHEMA_REFLECTION
-// ---- the interface, answered from the field lists ------------------------------
 namespace xbuffer::schema {
     template <class T>
     inline constexpr bool is_described_v = description<std::remove_cv_t<T>>::described;
 
-    // XBUFFER_RECORD takes aggregate classes only (an aggregate is never
-    // polymorphic). Without reflection nothing is known about the members of
-    // the rest, so the walks answer "not admitted" for them instead of asking
-    // for a field list that cannot be written.
+    // Without a field list nothing is known about the members of a union or a non-aggregate class.
     template <class T>
     inline constexpr bool is_undescribable_v =
         (std::is_union_v<std::remove_cv_t<T>> ||
@@ -366,9 +329,8 @@ namespace xbuffer::schema {
         struct of {
             using type = description<T>;
         };
-        // Not a record: a std type or a pointer, also as a container's element
-        // (XVector<std::string>), is told what to use instead. <set> is not
-        // included for it; a set is a class with a key_type and no mapped_type.
+        // A std type or a pointer is told what to use instead. <set> is not included for it: a set has
+        // a key_type and no mapped_type.
         template <class T>
         struct of<T, false> : member_type_check<T, member_hint_v<T>> {
             static constexpr bool is_set = !std::is_aggregate_v<T> && requires { typename T::key_type; } &&
@@ -398,14 +360,11 @@ namespace xbuffer::schema {
     template <class T, std::size_t I>
     using base_t = typename describe_detail::of_t<T>::template base<I>;
 
-    // An aggregate has no virtual base.
     template <class T, std::size_t I>
     inline constexpr bool base_is_virtual_v = false;
 
     namespace describe_detail {
-        // Is every base and member of T trivial for Trait? Then T's implicit
-        // special member would be trivial too, and a nontrivial one is
-        // user-provided.
+        // Then T's implicit special member would be trivial too, and a nontrivial one is user-provided.
         template <template <class> class Trait, class T, std::size_t... I>
         consteval bool bases_trivial(std::index_sequence<I...>) {
             return (Trait<typename of_t<T>::template base<I>>::value && ...);
@@ -422,12 +381,8 @@ namespace xbuffer::schema {
         }
     } // namespace describe_detail
 
-    // Without reflection these are promises, checked where traits can tell.
-    // Asked only for a record declared ordinary, which promises no
-    // user-provided destructor and no user-declared special member. A
-    // user-provided destructor or assignment is caught when every base and
-    // member is trivial for it, and stays a promise when one is not (an
-    // XString, say).
+    // Asked only for a record declared ordinary, which promises no user-provided destructor and no
+    // user-declared special member. Checked when every base and member is trivial for it.
     template <class T>
     consteval bool implicit_lifetime_aggregate() {
         if constexpr (!std::is_aggregate_v<T> || !is_described_v<T>) return false;

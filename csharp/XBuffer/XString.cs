@@ -39,8 +39,7 @@ namespace XBufferNet {
         public override string ToString() => Encoding.UTF8.GetString(Utf8);
     }
 
-    // A C# string as UTF-8, on the caller's stack when it is short, else in
-    // a pooled array.
+    // A C# string as UTF-8, on the caller's stack when it is short, else in a pooled array.
     internal ref struct XUtf8 {
         internal const int OnStack = 384;
         byte[] rented;

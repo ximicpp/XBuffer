@@ -1,10 +1,8 @@
 #ifndef XBUFFER_HPP
 #define XBUFFER_HPP
 
-// XBuffer: records that live in one relocatable arena and go on the wire
-// as they are. This header includes the whole library in dependency order;
-// include it rather than one of its parts. Start with docs/GETTING_STARTED.md;
-// the API is in docs/USER_GUIDE.md.
+// XBuffer: records that live in one relocatable arena and go on the wire as they are.
+// Include this header, not one of its parts. API: docs/USER_GUIDE.md.
 
 #include "xbuffer_arena.hpp"
 #include "xbuffer_containers.hpp"

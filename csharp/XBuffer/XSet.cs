@@ -45,7 +45,7 @@ namespace XBufferNet {
             return found;
         }
         public void Clear() => XCtl.Clear(c, Type, XCtl.Offset(c, o, v));
-        // As that of a vector: by position, it looks at the set again at each step.
+        // By position: it looks at the set again at each step.
         public XVector<K>.Enumerator GetEnumerator() => new XVector<K>(c, o, v).GetEnumerator();
     }
 

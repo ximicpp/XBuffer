@@ -1,16 +1,10 @@
 #ifndef XBUFFER_HANDSHAKE_HPP
 #define XBUFFER_HANDSHAKE_HPP
 
-// Schema handshake (both ends; no evolution code). Usage, verdicts and
-// release rules: docs/SCHEMA_EVOLUTION.md.
-//
-// XSchemaHello and XSchemaHelloAck are ordinary wire 3.0 payloads of fixed
-// library types, checked by the same validator as every message; their schema
-// names ("xoffset.hello", "xoffset.hello.ack") never change. The library does
-// not frame them. Two programs talk when they work in one generation of each
-// root type: the same version, or versions of one add-only family
-// (XBUFFER_SCHEMA_FAMILY), which share one fingerprint. A peer of another
-// generation is refused; nothing converts messages per peer.
+// Schema handshake (usage, verdicts and release rules: docs/SCHEMA_EVOLUTION.md). The hello and
+// its ack are ordinary wires of fixed library types, whose schema names never change. Two
+// programs talk when they work in the same version of each root type or in versions of one
+// add-only family.
 
 #include "xbuffer.hpp"
 #include "xbuffer_schema_names.hpp"
@@ -24,9 +18,6 @@
 #include <vector>
 
 namespace xbuffer {
-
-    // ---- header peek ------------------------------------------------------
-
     struct XWireFingerprint {
         std::uint64_t root_type_id = 0;
         std::uint64_t schema_hash = 0;
@@ -44,14 +35,11 @@ namespace xbuffer {
         explicit operator bool() const noexcept { return status == XPeekStatus::ok; }
     };
 
-    // Reads only the wire header (the checks read_wire_header makes, in the same
-    // order, without throwing) to pick which version's load_verified to run;
-    // that load still verifies the whole wire.
+    // Reads only the wire header, to pick which version's load_verified to run.
     inline XWirePeek peek_wire_fingerprint(const void* data, std::size_t size) noexcept {
         XWirePeek out;
         const auto* b = static_cast<const unsigned char*>(data);
         if constexpr (detail::host_big_endian) {
-            // A host-order image (read_wire_header's checks on the u64 magic).
             if (size < sizeof(XWireHeader)) { out.status = size < 8 ? XPeekStatus::bad_magic : XPeekStatus::truncated; return out; }
             XWireHeader header;
             std::memcpy(&header, data, sizeof(header));
@@ -84,11 +72,8 @@ namespace xbuffer {
         return peek_wire_fingerprint(wire.data(), wire.size());
     }
 
-    // ---- handshake messages -------------------------------------------------
-
     inline constexpr std::uint32_t XSCHEMA_HELLO_WIRE_FORMAT =
         (std::uint32_t(XWIRE_FORMAT_MAJOR) << 8) | XWIRE_FORMAT_MINOR;   // 0x0300
-    // Receive limits of a handshake message.
     inline constexpr std::size_t XSCHEMA_HELLO_MAX_BYTES = 64 * 1024;
     inline constexpr std::size_t XSCHEMA_HELLO_MAX_ENTRIES = 1024;
     inline constexpr std::size_t XSCHEMA_HELLO_MAX_LABEL = 256;
@@ -96,19 +81,19 @@ namespace xbuffer {
     enum class XSchemaRole : std::uint32_t { client = 0, server = 1 };
     enum class XSchemaEntryKind : std::uint32_t { working = 0, known = 1 };
 
-    struct XSchemaEntry {                   // 32 bytes
+    struct XSchemaEntry {
         std::uint64_t root_type_id;
         std::uint64_t schema_hash;
         std::uint64_t name_digest;
-        std::uint32_t kind;                 // XSchemaEntryKind
-        std::uint32_t reserved;             // 0
+        std::uint32_t kind;
+        std::uint32_t reserved;
     };
 
     struct XSchemaHello {
-        std::uint32_t wire_format;          // XSCHEMA_HELLO_WIRE_FORMAT
-        std::uint32_t role;                 // XSchemaRole
+        std::uint32_t wire_format;
+        std::uint32_t role;
         XVector<XSchemaEntry> entries;
-        XString label;                      // for logs only, e.g. "ios-1.12.0"
+        XString label;
     };
 
     enum class XSchemaVerdict : std::uint32_t {
@@ -118,11 +103,11 @@ namespace xbuffer {
         reject_names = 3,     // same fingerprint, field names of no version of the family
     };
 
-    struct XSchemaAckEntry {                // 24 bytes
+    struct XSchemaAckEntry {
         std::uint64_t root_type_id;
         std::uint64_t schema_hash;          // the hello's working version
-        std::uint32_t verdict;              // XSchemaVerdict
-        std::uint32_t reserved;             // 0
+        std::uint32_t verdict;
+        std::uint32_t reserved;
     };
 
     struct XSchemaHelloAck {
@@ -139,7 +124,6 @@ XBUFFER_RECORD(xbuffer::XSchemaAckEntry, root_type_id, schema_hash, verdict, res
 XBUFFER_RECORD(xbuffer::XSchemaHelloAck, wire_format, role, entries, label)
 
 namespace xbuffer {
-
     inline const char* to_string(XSchemaVerdict v) noexcept {
         switch (v) {
             case XSchemaVerdict::same: return "same";
@@ -160,9 +144,6 @@ namespace xbuffer {
                 static_cast<std::uint32_t>(kind), 0};
     }
 
-    // ---- client side --------------------------------------------------------
-
-    // Hello listing the working version of each root type.
     template <typename... Roots>
     std::string make_schema_hello(std::string_view label, XSchemaRole role = XSchemaRole::client);
 
@@ -197,8 +178,7 @@ namespace xbuffer {
             return XUntypedBuffer::maximum_capacity(XSCHEMA_HELLO_MAX_BYTES);
         }
 
-        // Loads a handshake message; false (and `error`) when it is not one.
-        // Never throws.
+        // False (and `error`) when it is not a handshake message.
         template <typename Message>
         bool load(const void* data, std::size_t size, XBuffer<Message>& out, std::string& error) noexcept {
             if (size > XSCHEMA_HELLO_MAX_BYTES) {
@@ -225,8 +205,6 @@ namespace xbuffer {
         }
     } // namespace detail::handshake
 
-    // ---- accepting side ------------------------------------------------------
-
     struct XSchemaPeerEntry {
         std::uint64_t root_type_id = 0;
         std::uint64_t schema_hash = 0;      // the peer's working version
@@ -240,7 +218,6 @@ namespace xbuffer {
         std::string label;
         std::vector<XSchemaPeerEntry> entries;  // one per working entry of the hello
 
-        // Valid, and every root type the peer works in is same.
         bool accepted() const noexcept {
             if (!valid) return false;
             for (const auto& e : entries)
@@ -255,9 +232,7 @@ namespace xbuffer {
     };
 
     namespace detail::handshake {
-        // Verifies a hello, decides each working entry with
-        // decide(entry, hello) -> XSchemaVerdict, and writes the ack. A hello
-        // that is not valid leaves `ack_out` empty.
+        // Writes the ack, `ack_out` stays empty for an invalid hello.
         template <typename Decide>
         XSchemaHelloResult accept(const void* data, std::size_t size, std::string& ack_out,
                                   std::string_view label, Decide&& decide) {
@@ -287,8 +262,6 @@ namespace xbuffer {
             return result;
         }
 
-        // Does the hello list `digest` for the root type and fingerprint of e
-        // (the peer's own family: its working entry and its known entries)?
         inline bool hello_lists(const XSchemaHello& hello, const XSchemaEntry& e, std::uint64_t digest) noexcept {
             for (const XSchemaEntry& k : hello.entries)
                 if (k.root_type_id == e.root_type_id && k.schema_hash == e.schema_hash && k.name_digest == digest)
@@ -296,18 +269,13 @@ namespace xbuffer {
             return false;
         }
 
-        // The peer's working version of T's fingerprint has T's field names
-        // or another family version's: an earlier one (its digest is in T's
-        // family) or a later one (its hello lists T's digest). Two versions
-        // adding other fields to one version, or the same layout under other
-        // names, are not.
+        // The peer's field names are those of a version of T's family: an earlier one, or a later one
+        // whose hello lists T's digest.
         template <typename T>
         bool family_names_match(const XSchemaEntry& e, const XSchemaHello& hello) noexcept {
             return schema_family_has_digest<T>(e.name_digest) || hello_lists(hello, e, schema_name_digest_v<T>);
         }
 
-        // Only the exact version or another version of its add-only family
-        // (one fingerprint) is accepted.
         template <typename T>
         XSchemaVerdict decide_exact(const XSchemaEntry& e, const XSchemaHello& hello) noexcept {
             if (e.schema_hash != wire_schema_hash_v<T>()) return XSchemaVerdict::reject_unknown;
@@ -315,11 +283,8 @@ namespace xbuffer {
         }
     } // namespace detail::handshake
 
-    // Accepting side: a root the peer works in is `same` when its fingerprint
-    // and field-name digest equal ours or it works in another version of the
-    // root's family; otherwise rejected (the peer shows its update prompt).
-    // Writes the ack into `ack_out` (empty for an invalid hello). Throws only
-    // std::bad_alloc.
+    // A root is `same` when the peer works in our version or another one of its family, else
+    // rejected. `ack_out` is empty for an invalid hello.
     template <typename... Roots>
     XSchemaHelloResult accept_schema_hello(const void* data, std::size_t size, std::string& ack_out,
                                            std::string_view label = {}) {
@@ -349,10 +314,7 @@ namespace xbuffer {
             h.wire_format = XSCHEMA_HELLO_WIRE_FORMAT;
             h.role = static_cast<std::uint32_t>(role);
             h.entries.reserve((schema_family_digests_v<Roots>.size() + ... + 0));
-            // The working version of each root, then the earlier versions of
-            // its add-only family as known entries (the same fingerprint,
-            // their field-name digests): a peer of an earlier version finds
-            // its own digest there.
+            // Earlier versions of the family go in as known entries, so that such a peer finds its digest.
             auto add = [&]<typename R>() {
                 h.entries.push_back(schema_entry<R>());
                 constexpr auto& family = schema_family_digests_v<R>;
@@ -365,9 +327,7 @@ namespace xbuffer {
         });
     }
 
-    // Reads the peer's ack to make_schema_hello<Roots...>(): ok when every root
-    // is same (an old ack's convert is a rejection). Throws only
-    // std::bad_alloc.
+    // Reads the peer's ack to make_schema_hello<Roots...>().
     template <typename... Roots>
     XSchemaAckResult read_schema_ack(const void* data, std::size_t size) {
         XSchemaAckResult r;
@@ -409,14 +369,12 @@ namespace xbuffer {
     XSchemaAckResult read_schema_ack(std::span<const std::byte> ack) {
         return read_schema_ack<Roots...>(ack.data(), ack.size());
     }
-
 } // namespace xbuffer
 
 XBUFFER_REGISTER_SCHEMA_NAME(xbuffer::XSchemaHello, "xoffset.hello")
 XBUFFER_REGISTER_SCHEMA_NAME(xbuffer::XSchemaHelloAck, "xoffset.hello.ack")
 
-// The handshake never changes; a different layout would be a new message
-// with a new schema name.
+// The handshake never changes: another layout would need a new schema name.
 XBUFFER_PIN_SCHEMA(xbuffer::XSchemaHello, "record[s:32,a:4]{@0:u32,@4:u32,@8:xvector[s:12,a:4]{data:rel32,size:u32,capacity:u32}<record[s:32,a:8]{@0:u64,@8:u64,@16:u64,@24:u32,@28:u32}>,@20:xstring[s:12,a:4]{data:rel32,size:u32,capacity:u32}{inline:10}}");
 XBUFFER_PIN_SCHEMA(xbuffer::XSchemaHelloAck, "record[s:32,a:4]{@0:u32,@4:u32,@8:xvector[s:12,a:4]{data:rel32,size:u32,capacity:u32}<record[s:24,a:8]{@0:u64,@8:u64,@16:u32,@20:u32}>,@20:xstring[s:12,a:4]{data:rel32,size:u32,capacity:u32}{inline:10}}");
 static_assert(xbuffer::schema_name_digest_v<xbuffer::XSchemaHello> == 0x310402c4ba072bceull,

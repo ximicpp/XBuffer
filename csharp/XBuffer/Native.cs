@@ -1,8 +1,7 @@
 using System.Runtime.InteropServices;
 
 namespace XBufferNet {
-    // The C interface of the native core (csharp/native/xbuffer_core.h says
-    // what each function does).
+    // The C interface of the native core (csharp/native/xbuffer_core.h says what each function does).
     internal static unsafe class Native {
         const string Library = "xbuffer_core";
         const CallingConvention Call = CallingConvention.Winapi;  // XC_CALL
@@ -10,8 +9,8 @@ namespace XBufferNet {
         // XC_INTERFACE of that file, and the release both sides come from.
         const uint Interface = 3, Version = 2 << 16 | 5 << 8 | 0;
 
-        // Throws when the loaded library belongs to another version of this
-        // package, such as one left beside the program.
+        // Throws when the loaded library belongs to another version of this package, such as one left
+        // beside the program.
         internal static XTypeRef Checked(XTypeRef root) {
             ulong core = xc_abi();
             if (core != ((ulong)Interface << 32 | Version))
@@ -58,8 +57,7 @@ namespace XBufferNet {
         [DllImport(Library, CallingConvention = Call)]
         internal static extern byte* xc_save_delta(XCtl* c, void* b, int digest, uint* bytes);
 
-        // Those that return an offset return uint.MaxValue when they failed,
-        // with the reason in XCtl.error.
+        // Those that return an offset return uint.MaxValue when they failed, with the reason in XCtl.error.
         [DllImport(Library, CallingConvention = Call)]
         internal static extern uint xc_follow(XCtl* c, uint offset, uint version);
         [DllImport(Library, CallingConvention = Call)]

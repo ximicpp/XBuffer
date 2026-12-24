@@ -1,8 +1,6 @@
 #pragma once
-// Object lifetime inside the arena: the domain of types whose lifetime the
-// library restarts in place (implicit-lifetime ordinary records, scalars,
-// arrays, container heads), and the helpers that begin arrays, restart inline
-// heads after a move, and shift or copy element runs.
+// Object lifetime inside the arena: the types whose lifetime the library restarts in place, and
+// the helpers that begin arrays, restart heads after a move, and shift or copy element runs.
 #include "xbuffer.hpp"
 #include <cassert>
 #include <cstring>
@@ -12,12 +10,8 @@
 #include <type_traits>
 #include <utility>
 
-
 namespace xbuffer {
-
-// P2996 has no portable query for [[no_unique_address]]. This is a source-level
-// opt-in contract, NOT inferred from physical nonoverlap alone. It promises all
-// reflected members are ordinary, non-potentially-overlapping subobjects.
+// A promise, not derived from the layout: no portable query sees [[no_unique_address]].
 template<class T> struct wire_record_layout {
     static constexpr bool ordinary_members = false;
 };
@@ -36,13 +30,10 @@ template<class T> struct wire_record_layout<XOptional<T>> {
 template<class... Ts> struct wire_record_layout<XVariant<Ts...>> {
     static constexpr bool ordinary_members = true;
 };
-
 } // namespace xbuffer
 
 namespace xbuffer::detail {
-
-// Container head: {data_delta, size, capacity}, 12 bytes, 4-aligned. The
-// data rel32 (and an inline string's bytes) start at the head's address.
+// A container head. The data rel32 (and an inline string's bytes) start at its address.
 struct OwningHeadBytes {
     std::int32_t data_delta;
     std::uint32_t size, capacity;
@@ -55,10 +46,8 @@ static_assert(offsetof(OwningHeadBytes, capacity) == 8);
 template<class T> consteval bool implicit_lifetime_record() {
     if constexpr (std::is_const_v<T> || std::is_volatile_v<T>) return false;
     if constexpr (fixed_detail::std_implicit_lifetime<T>()) return true;
-    // Independent [class.prop] branch, needed by the fixed SDK whose trait can
-    // return false for an aggregate with an implicit nontrivial destructor. No
-    // std specialization or constructor call; the ordinary source attestation
-    // stays necessary and a user-provided destructor is rejected.
+    // The trait can be false for an aggregate with an implicit nontrivial destructor; a user-provided
+    // one is rejected.
     if constexpr (std::is_class_v<T> && std::is_aggregate_v<T> &&
                   wire_record_layout<T>::ordinary_members) {
         return schema::implicit_lifetime_aggregate<T>();
@@ -66,8 +55,7 @@ template<class T> consteval bool implicit_lifetime_record() {
 }
 
 template<class T> consteval bool owning_head_layout() {
-    // The recognition traits use is_base_of. A user-derived head with a
-    // noexcept default constructor is not thereby a no-callback library head.
+    // is_owning_head uses is_base_of; a user-derived head is not a library head.
     return fixed_detail::is_owning_head<T>::value &&
         sizeof(T) == 12 && alignof(T) == 4 &&
         std::is_standard_layout_v<T> &&
@@ -76,8 +64,7 @@ template<class T> consteval bool owning_head_layout() {
         offsetof(T, capacity_) == 8;
 }
 
-// Keys of an ordered set or map in the domain: integers, enums ordered by the
-// built-in < (no user operator< or operator<=>, bool excluded), and strings.
+// Integers, enums ordered by the built-in < and strings.
 template<class Key> consteval bool builtin_key_order() {
     if constexpr (std::is_integral_v<Key>) return true;
     else if constexpr (std::is_enum_v<Key>) {
@@ -87,12 +74,11 @@ template<class Key> consteval bool builtin_key_order() {
             } &&
             !requires(const Key& a, const Key& b) { operator<(a, b); } &&
             !requires(const Key& a, const Key& b) { operator<=>(a, b); };
-        // Explicit function-call syntax considers ADL functions, never builtin
-        // operators. The expression check also rejects ambiguous/invalid comparison.
+        // Function-call syntax finds ADL functions, never builtin operators.
     } else return std::is_same_v<Key, XString>;
 }
 
-// Every pair of members in one evaluation, not one instantiation per pair.
+// In one evaluation, not one instantiation per pair.
 template<class T, std::size_t... Is>
 consteval bool member_ranges_disjoint(std::index_sequence<Is...>) {
     if constexpr ((schema::member_t<T, Is>::is_bit_field || ...)) return false;
@@ -120,11 +106,8 @@ template<class T, std::size_t I> consteval bool inplace_lifetime_member() {
     }
 }
 
-// The library may begin and restart the lifetime of T in place: scalars,
-// non-bool enums, arrays, container heads with the descriptor layout over such
-// elements (ordered keys by builtin_key_order), and aggregate implicit-lifetime
-// standard-layout records without bases or user special members that declare
-// wire_record_layout ordinary members, recursively.
+// Scalars, non-bool enums, arrays, container heads over such elements, and implicit-lifetime
+// standard-layout records that declare ordinary members, recursively.
 template<class T> consteval bool inplace_lifetime_supported() {
     if constexpr (std::is_const_v<T> || std::is_volatile_v<T> ||
                   std::is_reference_v<T> || std::is_pointer_v<T> ||
@@ -165,15 +148,13 @@ template<class T> consteval bool inplace_lifetime_supported() {
 }
 
 template<class T> consteval bool contains_owning_head();
-// Per member, as a function template: a lambda nested in the pack expansion
-// crashes Clang 18, and consteval calls from a lambda need P2564 (C++23).
+// Per member, as a function template: a lambda in the pack expansion crashes Clang 18.
 template<class T, std::size_t I>
 consteval bool contains_owning_head_member() {
     return contains_owning_head<typename schema::member_t<T, I>::type>();
 }
 
-// T holds a container head inline (itself, an array element or a member,
-// recursively): its lifetime is not implicit and is restarted head by head.
+// Then its lifetime is not implicit and is restarted head by head.
 template<class T> consteval bool contains_owning_head() {
     if constexpr (fixed_detail::is_owning_head<T>::value) return true;
     else if constexpr (std::is_array_v<T>)
@@ -185,8 +166,8 @@ template<class T> consteval bool contains_owning_head() {
     } else return false;
 }
 
-// fn(part) for each element of an array, each member of a record, whose type
-// contains a head; `value` may be storage whose heads are not live yet.
+// fn(part) for each element or member whose type contains a head; `value` may be storage whose
+// heads are not live yet.
 template<class T, class Fn>
 void each_head_part(T& value, Fn fn) noexcept {
     using U = std::remove_cv_t<T>;
@@ -202,13 +183,13 @@ void each_head_part(T& value, Fn fn) noexcept {
     }
 }
 
-// Restarts the container head at `address`; its bytes are kept and returned.
+// Its bytes are kept and returned.
 template<class T>
 OwningHeadBytes restart_head(char* address) noexcept {
     static_assert(owning_head_layout<T>());
     OwningHeadBytes saved;
     std::memcpy(&saved, address, sizeof(saved));
-    // XString::capacity_ is little-endian on every host
+    // XString::capacity_ is little-endian on every host.
     if constexpr (host_big_endian && is_fixed_string_v<T>) saved.capacity = byteswap32(saved.capacity);
     auto* object = ::new (static_cast<void*>(address)) T;
     object->data_delta = saved.data_delta;
@@ -217,17 +198,13 @@ OwningHeadBytes restart_head(char* address) noexcept {
     return saved;
 }
 
-// Restarts the inline heads of a value whose containing array or ordinary
-// outer was restarted. Out-of-line children stay live and are not reached.
+// Of a value whose containing array or outer was restarted; out-of-line children stay live.
 template<class T>
 void restart_inline_heads(T& value) noexcept {
     if constexpr (fixed_detail::is_owning_head<T>::value) restart_head<T>(reinterpret_cast<char*>(&value));
     else each_head_part(value, [](auto& part) { restart_inline_heads(part); });
 }
 
-// Caller has established the complete array object at this same address, kept
-// its representation, and completed every potentially throwing preparation.
-// Only INLINE heads are restarted; still-live out-of-line children are untouched.
 template<class T> requires(inplace_lifetime_supported<T>())
 void restart_inline_prefix(T* data, std::size_t live_count) noexcept {
     if constexpr (contains_owning_head<T>())
@@ -235,19 +212,14 @@ void restart_inline_prefix(T* data, std::size_t live_count) noexcept {
             restart_inline_heads(data[i]);
 }
 
-// Preconditions are established BEFORE the allocator call at every entry:
-// nonzero count, the multiplication fits the checked byte count, alignment and
-// storage extent. No allocator, callback, value initialization, dirty-spare
-// typed read or retirement here.
+// The caller has checked count, size, alignment and storage extent.
 template<class T>
 T* begin_dynamic_array(void* storage, std::size_t capacity) noexcept {
     if (capacity == 0) return nullptr;
     assert(storage && capacity <= (std::numeric_limits<std::size_t>::max)() / sizeof(T));
     assert(reinterpret_cast<std::uintptr_t>(storage) % alignof(T) == 0);
-    // A nonallocating allocation-function call implicitly creates the
-    // ARRAY, even of a nonimplicit-lifetime element; the unknown-bound
-    // array conversion keeps that provenance instead of assuming void*
-    // names a live T.
+    // The nonallocating allocation function implicitly creates the array, even of a
+    // nonimplicit-lifetime element.
     auto* first = *static_cast<T(*)[]>(::operator new(capacity * sizeof(T), storage));
     (void)(first + capacity); // require the whole capacity, including spare slots
     return first;
@@ -261,18 +233,14 @@ T* rebuild_dynamic_array(void* storage, std::size_t capacity,
            capacity <= (std::numeric_limits<std::size_t>::max)() / sizeof(T));
     assert(reinterpret_cast<std::uintptr_t>(storage) % alignof(T) == 0);
     if constexpr (inplace_lifetime_supported<T>()) {
-        // memmove's temporary character copy preserves the live representation
-        // around implicit object creation. This is NOT start_lifetime_as_array:
-        // no bit_cast-style determination of dirty spare bool/enum values.
+        // memmove preserves the live representation around implicit object creation; no bit_cast-style
+        // determination of dirty spare bool or enum values.
         auto* first = *static_cast<T(*)[]>(std::memmove(storage, storage, capacity * sizeof(T)));
         (void)(first + capacity);
-        // Only the old LIVE prefix's inline nonimplicit heads are restarted.
-        // Out-of-line objects remain live and are not reconstructed/scanned.
         if constexpr (!std::is_scalar_v<T>)
             restart_inline_prefix<T>(first, live_size);
         return first;
     } else {
-        // Types outside the domain keep the storage address as it is.
         return static_cast<T*>(storage);
     }
 }
@@ -288,9 +256,7 @@ consteval bool ordinary_outer_lifetime_supported() {
 template<class T>
 T* begin_fresh_ordinary_outer(void* zeroed) noexcept {
     if constexpr (ordinary_outer_lifetime_supported<T>()) {
-        // The original caller already zeroed this whole fresh/dead slot.
-        // A supported implicit ordinary T is actually created before forming
-        // member addresses. Nonimplicit heads still use the original walk.
+        // The caller zeroed the whole slot. A supported T is created before forming member addresses.
         return static_cast<T*>(::operator new(sizeof(T), zeroed));
     } else return static_cast<T*>(zeroed);
 }
@@ -299,20 +265,14 @@ template<class T>
 T* begin_relocated_ordinary_outer(T* destination, const T& source) noexcept {
     if constexpr (ordinary_outer_lifetime_supported<T>()) {
         void* storage = destination;
-        // Disjoint live source -> dead slot, only sizeof(T) INLINE bytes.
-        // The following original walk rebases heads and empties source owns.
+        // Only the inline bytes; the caller rebases the heads.
         return static_cast<T*>(std::memcpy(storage, &source, sizeof(T)));
     } else return destination;
 }
 
-// SHIFT: XVectorCore erase/insert move a run of live elements by one slot.
-// The caller memmoves it (implicit object creation of ordinary outers and
-// scalars); only the moved run's INLINE heads are restarted, each
-// self-relative delta rebased by the displacement. Out-of-line payloads stay
-// and are not scanned.
+// Shift: erase and insert memmove a run of elements by one slot; only the run's inline heads are
+// restarted, each delta rebased by the displacement.
 template<class T> consteval bool shift_rebase_domain();
-// Per member, as a function template: a lambda nested in the pack expansion
-// crashes Clang 18, and consteval calls from a lambda need P2564 (C++23).
 template<class T, std::size_t I>
 consteval bool shift_rebase_domain_member() {
     using member = schema::member_t<T, I>;
@@ -342,12 +302,9 @@ consteval bool shift_relocate_supported() {
     else return ordinary_outer_lifetime_supported<T>() && shift_rebase_domain<T>();
 }
 
-// Heads live in one bounded arena, so a rebased delta stays in rel32 range; an
-// impossible overflow ends the program as set_rel32 does in a noexcept relocation. A
-// null delta stays null, otherwise the exact sum, with no branch on null; one run
-// shares one shift. Clang vectorizes the run when the overflow test compares against
-// fixed bounds, collected and checked once after the run (wrapped sums are never
-// used); GCC and MSVC keep scalar code, where a checked add per delta is shorter.
+// Heads live in one bounded arena, so an overflow is impossible and ends the program. Clang
+// vectorizes the run when the test compares against fixed bounds, checked once after the run;
+// with GCC and MSVC a checked add per delta is shorter.
 #if defined(__clang__)
 #define XBUFFER_DETAIL_SHIFT_RUN_BOUNDS 1
 #else
@@ -372,7 +329,6 @@ struct ShiftRun {
 
 inline std::int32_t shift_rel32(std::int32_t delta, ShiftRun& run) noexcept {
 #if XBUFFER_DETAIL_SHIFT_RUN_BOUNDS
-    // 0 lies in [low, high] for every shift.
     run.overflow |= (delta < run.low) | (delta > run.high);
     const std::uint32_t step = delta != 0 ? static_cast<std::uint32_t>(run.shift) : 0u;
     return static_cast<std::int32_t>(static_cast<std::uint32_t>(delta) + step);
@@ -395,13 +351,10 @@ template<class T, std::size_t... I>
 XBUFFER_DETAIL_INLINE void shift_rebase_members(char* address, ShiftRun& run,
                                                     std::index_sequence<I...>) noexcept;
 
-// `shift` = old address - new address, so each delta grows by it. Forced
-// inline down to the heads: one moved element is a few loads and stores.
+// `shift` = old address - new address.
 template<class T>
 XBUFFER_DETAIL_INLINE void shift_rebase_inline_value(char* address, ShiftRun& run) noexcept {
     if constexpr (fixed_detail::is_owning_head<T>::value) {
-        // Descriptor layout {data_delta, size_, capacity_} is checked by
-        // owning_head_layout<T>() in shift_rebase_domain.
         std::int32_t data_delta;
         std::uint32_t size, capacity;
         std::memcpy(&data_delta, address, 4);
@@ -410,9 +363,8 @@ XBUFFER_DETAIL_INLINE void shift_rebase_inline_value(char* address, ShiftRun& ru
         if constexpr (host_big_endian && is_fixed_string_v<T>) capacity = byteswap32(capacity);  // little-endian everywhere
         bool inline_bytes = false;
         if constexpr (is_fixed_string_v<T>) inline_bytes = (capacity & XString::inline_flag) != 0;
-        // The checked sum comes first: with no call between the new head and
-        // its three stores, the default member initializers' zero stores are dead.
-        // Inline string bytes are characters, not a delta: kept as they are.
+        // The sum first: with no call between the new head and its stores, the default member
+        // initializers' stores are dead. Inline string bytes are not a delta.
         const std::int32_t moved_data = inline_bytes ? data_delta : shift_rel32(data_delta, run);
         auto* object = ::new (static_cast<void*>(address)) T;
         object->data_delta = moved_data;
@@ -442,8 +394,7 @@ XBUFFER_DETAIL_INLINE void shift_rebase_members(char* address, ShiftRun& run,
     (shift_rebase_member<T, I>(address, run), ...);
 }
 
-// Forced inline where the run vectorizes: a one-element insert or erase then
-// shifts by a constant.
+// A one-element insert or erase then shifts by a constant.
 template<class T>
 #if XBUFFER_DETAIL_SHIFT_RUN_BOUNDS
 XBUFFER_DETAIL_INLINE
@@ -458,10 +409,8 @@ void shift_rebase_moved(T* first, std::size_t count, std::int32_t shift) noexcep
 #endif
 }
 
-// The live slot a shift left behind still names the moved payloads. Empty its
-// inline heads exactly as a relocated-from source is emptied (binding kept),
-// so the caller's destroy_at releases nothing and spare bytes match the
-// per-element path.
+// The slot a shift left behind still names the moved payloads: emptied, so that the caller's
+// destroy_at releases nothing.
 template<class T>
 void empty_vacated_slot(T* slot) noexcept {
     if constexpr (fixed_detail::is_owning_head<T>::value) {
@@ -473,14 +422,9 @@ void empty_vacated_slot(T* slot) noexcept {
     }
 }
 
-// A destroyed element's heads release their blocks and empty themselves
-// before its lifetime ends, so the optimizer may drop those stores (GCC's
-// lifetime DSE does, depending on inlining) and saved spare bytes would
-// differ between builds (test_cross_compiler_wire,
-// tools/validation_differential.sh). XVectorCore empties them again with
-// empty_vacated_slot after the lifetime ended (pop_back, scrub). Decided
-// without inplace_lifetime_supported, whose answer for a record holding a
-// vector of itself is still open when that vector is instantiated.
+// A destroyed element's heads empty themselves, but the optimizer may drop those stores, and
+// saved spare bytes would differ between builds: XVectorCore empties them again. Not decided
+// with inplace_lifetime_supported, still open for a record holding a vector of itself.
 template<class T>
 consteval bool settles_vacated_heads() {
     if constexpr (std::is_trivially_destructible_v<T>) return false;
@@ -491,15 +435,10 @@ consteval bool settles_vacated_heads() {
     else return false;
 }
 
-
-// Subtree copy: copy assignment of a container copies its source subtree (its
-// block plus every block its live elements reach) into one fresh segment: one
-// memcpy plus a fix-up walk when the source tiles one range, else a
-// compacting preorder walk. Domain: SHIFT extended into elements (plain
-// heads, scalars, arrays, ordinary records, alignment <= 8).
+// Subtree copy: copy assignment of a container copies its block and every block its elements
+// reach into one fresh segment: one memcpy plus a fix-up when the source tiles one range, else a
+// compacting preorder walk.
 template<class T> consteval bool subtree_copy_domain();
-// Per member, as a function template: a lambda nested in the pack expansion
-// crashes Clang 18, and consteval calls from a lambda need P2564 (C++23).
 template<class T, std::size_t I>
 consteval bool subtree_copy_domain_member() {
     using member = schema::member_t<T, I>;
@@ -526,8 +465,6 @@ consteval bool subtree_copy_domain() {
     } else return false;
 }
 
-// T is a container element type. A trivially copyable T takes the range copy
-// (assign_range plus padding zeroing); others need the subtree domain.
 template<class T>
 consteval bool subtree_copy_supported() {
     if constexpr (std::is_trivially_copyable_v<T>)
@@ -536,8 +473,7 @@ consteval bool subtree_copy_supported() {
     else return subtree_copy_domain<T>();
 }
 
-// Blocks of one subtree. Live blocks of a valid arena are disjoint, so
-// hi - lo == sum exactly when they tile [lo, hi) with no hole or foreign block.
+// Live blocks are disjoint, so hi - lo == sum exactly when they tile [lo, hi).
 struct SubtreeExtent {
     std::uintptr_t lo = (std::numeric_limits<std::uintptr_t>::max)();
     std::uintptr_t hi = 0;
@@ -551,7 +487,7 @@ struct SubtreeExtent {
         sum += bytes;
     }
     bool contiguous() const noexcept {
-        // Every block offset is 8-aligned, so the copy keeps each alignment.
+        // 8-aligned like every block, so the copy keeps each alignment.
         return sum != 0 && hi - lo == sum && (lo & 7u) == 0 &&
                sum <= XBufferCore::MAX_PAYLOAD;
     }
@@ -589,10 +525,7 @@ void subtree_measure_value(const T& value, SubtreeExtent& extent) noexcept {
 
 template<class T> void subtree_fix_value(T& value) noexcept;
 
-// The memcpy created the arrays, ordinary outers and scalars of the copy.
-// Restart each live head (nonimplicit lifetime); data_delta moves with its
-// block and is kept, and the head belongs to the destination by its address.
-// Live elements get the M6 padding zeroing of the element-wise path.
+// The memcpy created everything but the heads. data_delta moves with its block and is kept.
 template<class E>
 void subtree_fix_elements(char* data, std::uint32_t size) noexcept {
     if constexpr (contains_owning_head<E>() || padding_ranges<E>.size() != 0) {
@@ -617,10 +550,7 @@ void subtree_fix_value(T& value) noexcept {
     }
 }
 
-// Releases replaced content. A contiguous old subtree is retired as one range
-// (one hole the next same-shape copy reuses, so a reuse loop alternates two
-// ranges instead of growing); its objects end as their storage is reused and
-// their destructors would only retire the same blocks. Otherwise block by block.
+// A contiguous old subtree is retired as one range, which the next copy of that shape reuses.
 template<class T>
 void subtree_release(fixed_detail::allocator_ref alloc, T* old, std::uint32_t size,
                      std::uint32_t capacity) noexcept {
@@ -636,12 +566,8 @@ void subtree_release(fixed_detail::allocator_ref alloc, T* old, std::uint32_t si
     }
 }
 
-// COMPACT: copies the source subtree in preorder into one fresh
-// SubtreeExtent::exact segment: live prefixes only (capacity = size), short
-// strings inline, empty containers without a block, no holes. Tails are not
-// cleared (a fresh tail or a hole zeroed on retirement, M3), but a loaded
-// wire's hole or a tail left by a reset without XBUFFER_SCRUB_RESET may hold
-// other bytes, so string terminators are written.
+// Copies live prefixes only (capacity = size), short strings inline, empty containers without a
+// block.
 template<class E>
 char* subtree_compact_elements(const E* source, std::uint32_t size,
                                char*& cursor) noexcept;
@@ -657,15 +583,13 @@ void subtree_compact_value(char* address, const T& source, char*& cursor) noexce
             char* block = cursor;
             cursor += fixed_detail::block_bytes_of(size + 1u);
             std::memcpy(block, view.data(), size);
-            // A hole a loaded wire brought in may hold any bytes: the
-            // terminator is written, not assumed.
+            // The hole may hold any bytes: the terminator is written, not assumed.
             block[size] = '\0';
             fixed_detail::set_rel32_in_payload(head->data_delta, &head->data_delta, block);
             head->size_ = size;
             head->capacity_ = size;
         } else if (size != 0) {
-            // Inline layout of store_inline: bytes 0..10 characters then
-            // zeros, byte 11 = 0x80 | length.
+            // store_inline's layout.
             char bytes[12] = {};
             std::memcpy(bytes, view.data(), size);
             bytes[11] = static_cast<char>(0x80u | size);
@@ -690,8 +614,7 @@ void subtree_compact_value(char* address, const T& source, char*& cursor) noexce
     }
 }
 
-// The memcpy of the live prefix creates the array, ordinary outers and
-// scalars; heads are then restarted and pointed at their compacted children.
+// The memcpy creates everything but the heads.
 template<class E>
 char* subtree_compact_elements(const E* source, std::uint32_t size,
                                char*& cursor) noexcept {
@@ -710,13 +633,9 @@ char* subtree_compact_elements(const E* source, std::uint32_t size,
     return block;
 }
 
-// Returns false, nothing changed, only when the new segment does not fit
-// (XBadAlloc); the caller then copies element-wise, which may still fit in
-// smaller holes. A source tiling one range with bounded spare is copied whole
-// (memcpy plus fix-up, capacities kept), any other compacted. Nothing
-// throws past the allocation. The source is copied before the destination is
-// published or its old content released, so it may live inside that old
-// content.
+// False, nothing changed, only when the new segment does not fit; the caller then copies
+// element-wise, which may still fit in smaller holes. The source may live inside the
+// destination's old content: it is copied before that is released.
 template<class T>
 bool subtree_copy_assign(XVectorCore<T>& dst, const XVectorCore<T>& src) {
     static_assert(subtree_copy_supported<T>() && !std::is_trivially_copyable_v<T>);
@@ -725,7 +644,7 @@ bool subtree_copy_assign(XVectorCore<T>& dst, const XVectorCore<T>& src) {
     SubtreeExtent extent;
     subtree_measure_elements<T>(src.data(), src.size_, src.capacity_, extent);
     bool whole = extent.contiguous();
-    // Not whole when it would carry many spare bytes beyond the compacted shape.
+    // Not whole with many spare bytes.
     if (whole && extent.sum - extent.exact > (std::max<std::uint64_t>)(64u, extent.sum / 4u)) whole = false;
     const auto total = whole ? extent.sum : extent.exact;
     if (total > XBufferCore::MAX_PAYLOAD) return false;
@@ -734,7 +653,6 @@ bool subtree_copy_assign(XVectorCore<T>& dst, const XVectorCore<T>& src) {
     const auto size = src.size_;
     char* fresh = nullptr;
 #if XBUFFER_NO_EXCEPTIONS
-    // Nothing to catch: the room is asked for first.
     if (XBufferCore::owner_from_arena(arena).reserve_block_in_place(bytes, 8) != XErrc::ok) {
         return false;
     }
@@ -767,6 +685,4 @@ bool subtree_copy_assign(XVectorCore<T>& dst, const XVectorCore<T>& src) {
     subtree_release<T>(alloc, old, old_size, old_capacity);
     return true;
 }
-
 } // namespace xbuffer::detail
-

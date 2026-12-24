@@ -4,13 +4,11 @@ using System.Reflection;
 
 namespace XBufferNet {
     // The checks of development builds. While Enabled is true:
-    //   - every message and delta gets the full check, whatever its link, so a
-    //     trusted sender does not raise the maximum capacity;
-    //   - what is about to be sent gets it too: damage done through a Span
-    //     that the buffer had outgrown is found here, not at the receiver;
+    //   - every message and delta gets the full check, whatever its link, so a trusted sender
+    //     does not raise the maximum capacity;
+    //   - what is about to be sent gets it too: damage done through an outgrown Span is found here;
     //   - an XBuffer or XDeltaBaseline that was never disposed is reported.
-    // On in programs whose own assembly is a debug build. Set it before the
-    // first buffer.
+    // On in programs whose own assembly is a debug build. Set it before the first buffer.
     public static class XChecks {
         public static bool Enabled { get; set; } = Default();
 
@@ -23,8 +21,7 @@ namespace XBufferNet {
         }
     }
 
-    // Held by an owner of native memory. It frees nothing: views of the owner
-    // may still be in use.
+    // Held by an owner of native memory. It frees nothing: views of the owner may still be in use.
     internal sealed class XLeak {
         readonly string owner;
         XLeak(string owner) { this.owner = owner; }

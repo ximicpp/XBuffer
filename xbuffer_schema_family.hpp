@@ -1,16 +1,9 @@
 #ifndef XBUFFER_SCHEMA_FAMILY_HPP
 #define XBUFFER_SCHEMA_FAMILY_HPP
 
-// Add-only type evolution (docs/SCHEMA_EVOLUTION.md sections 1 and 3): a
-// later version only adds fields in bytes the previous one reserved with
-// XSpare<N>, so the versions share image bytes and the first version's
-// fingerprint. XBUFFER_SCHEMA_FAMILY(New, Prev) checks at compile time: same
-// sizeof; every non-spare field of Prev in New under its name and offset with
-// a related type (recursively; an XSpare<N> element may become a plain N-byte
-// type); every other field of New plain and inside Prev's spare; no spare
-// byte becomes padding; an XVariant keeps sizes and only appends
-// alternatives. The relation asks only the schema field interface, so it is
-// the same under reflection and field lists.
+// Add-only type evolution (docs/SCHEMA_EVOLUTION.md sections 1 and 3): a later version only
+// adds fields in bytes the previous one reserved with XSpare<N>, so the versions share image
+// bytes and the first version's fingerprint.
 
 #include "xbuffer_schema_hash.hpp"
 #include "xbuffer_registration.hpp"
@@ -25,7 +18,6 @@
 
 namespace xbuffer {
     namespace detail::family {
-        // What breaks the relation; one diagnostic each.
         enum class Error : std::uint8_t {
             none,
             not_a_record,          // New or Prev is not a record
@@ -91,7 +83,6 @@ namespace xbuffer {
             return found;
         }
 
-        // No container anywhere inside.
         template <typename T>
         consteval bool plain() {
             using U = std::remove_cv_t<T>;
@@ -106,10 +97,7 @@ namespace xbuffer {
             } else return false;
         }
 
-        // Marks every non-padding leaf byte of a plain type T at `base`.
-        // Internal or tail padding inside a nested record or array taken from
-        // XSpare bytes stays unmarked so spare_to_padding rejects it (and
-        // xsync Whole<T> keeps the same plain-byte layout across the family).
+        // Padding inside a nested type stays unmarked, so spare_to_padding rejects it.
         template <typename T>
         constexpr void mark_plain_bytes(std::size_t base, std::vector<char>& taken) {
             using U = std::remove_cv_t<T>;
@@ -136,10 +124,8 @@ namespace xbuffer {
             return npos;
         }
 
-        // The first error found and where (a path of field names). This and
-        // the two text helpers below are templates, so a program that
-        // declares no family instantiates none of their string code: the
-        // header changes no generated code of such a program.
+        // The first error and where. Templates, so that a program without families instantiates no
+        // string code.
         template <typename S = std::string>
         struct WalkT {
             Error error = Error::none;
@@ -185,8 +171,7 @@ namespace xbuffer {
             return std::is_same_v<std::remove_cv_t<P>, std::remove_cv_t<N>> || w.fail(Error::type_changed, at);
         }
 
-        // Elements and mapped types: the same size; a spare element may
-        // become any plain type with no internal or tail padding.
+        // A spare element may become any plain type of its size without padding.
         template <typename P, typename N>
         constexpr bool element_related(Walk& w, const std::string& at) {
             if constexpr (sizeof(P) != sizeof(N)) return w.fail(Error::size_changed, at);
@@ -219,8 +204,7 @@ namespace xbuffer {
             }
         }
 
-        // Field I of N that Prev does not have (or a spare member of N):
-        // plain, inside spare bytes of P no other new field took.
+        // Field I of N, new in it: plain, inside spare bytes no other new field took.
         template <typename P, typename N, std::size_t I>
         constexpr bool added(Walk& w, const std::string& at, std::vector<char>& spare, std::vector<char>& taken) {
             using F = field_t<N, I>;
@@ -239,7 +223,6 @@ namespace xbuffer {
             return true;
         }
 
-        // The alternatives of an XVariant without its reserves.
         template <typename... Ts>
         struct alternative_list {};
         template <typename L, typename... Ts>
@@ -260,8 +243,7 @@ namespace xbuffer {
         template <typename V>
         using alternatives_t = typename alternatives_of<typename V::alternatives>::type;
 
-        // Prev's alternatives a prefix of New's, each pair related; any other
-        // change (removed, reordered, replaced) is variant_changed.
+        // Any other change than an append is variant_changed.
         template <typename PL, typename NL>
         struct alternatives_prefix;
         template <typename... Ns>
@@ -285,8 +267,6 @@ namespace xbuffer {
             }
         };
 
-        // Previous and next XVariant: same size, alignment and storage size;
-        // the previous alternatives a prefix of the next ones, pairwise related.
         template <typename P, typename N>
         constexpr bool variant_related(Walk& w, const std::string& at) {
             if constexpr (sizeof(P) != sizeof(N) || alignof(P) != alignof(N) || P::storage_size != N::storage_size) {
@@ -376,8 +356,7 @@ namespace xbuffer {
         template <typename P, typename N>
         inline constexpr Error error_v = walk<P, N>().error;
 
-        // "XBUFFER_SCHEMA_FAMILY: <what> (at <field path>)", for a static_assert
-        // that takes a computed message (C++26).
+        // The text of a computed static_assert message (C++26).
         template <std::size_t Size>
         struct Message {
             char text[Size]{};
@@ -408,19 +387,14 @@ namespace xbuffer {
         }
     } // namespace detail::family
 
-    // New is an add-only successor of Prev: the same image bytes mean the same
-    // under both (the rules at the top of this header).
     template <typename New, typename Prev>
     inline constexpr bool schema_family_successor_v =
         detail::family::error_v<Prev, New> == detail::family::Error::none;
 } // namespace xbuffer
 
-// XBUFFER_SCHEMA_FAMILY(New, Prev): New is the next version of Prev, adding
-// fields only from Prev's XSpare bytes; New's fingerprint becomes the first
-// version's. One line at global scope after the field lists and schema names,
-// before New is used, on every type whose fingerprint travels (roots) and every
-// shared-delta record type. The previous type tree stays in the code (a pinned
-// snapshot header, docs/SCHEMA_EVOLUTION.md section 7).
+// New is the next version of Prev. At global scope after the field lists and schema names,
+// before New is used, for every root type and shared-delta record type. Prev stays in the code
+// (docs/SCHEMA_EVOLUTION.md section 7).
 #define XBUFFER_SCHEMA_FAMILY(New, Prev)                                       \
     XBUFFER_CHECK_GLOBAL_NAMESPACE_("XBUFFER_SCHEMA_FAMILY")                   \
     static_assert(!::std::is_same_v<New, Prev>,                                \
@@ -435,10 +409,7 @@ namespace xbuffer {
 #define XBUFFER_SCHEMA_FAMILY_DETAIL_IS(New, Prev, e) \
     (XBUFFER_SCHEMA_FAMILY_DETAIL_ERROR(New, Prev) != ::xbuffer::detail::family::Error::e)
 
-// The diagnostic names the field where static_assert takes a computed message
-// (C++26); otherwise one static_assert per rule names the rule. Clang offers
-// computed messages in C++20 too, but warns (-Wc++26-extensions) in every
-// translation unit that declares a family, so they are used only from C++26.
+// Computed messages only from C++26: Clang warns about them in C++20.
 #if defined(__cpp_static_assert) && __cpp_static_assert >= 202306L && __cplusplus > 202302L
 #define XBUFFER_SCHEMA_FAMILY_DETAIL_CHECK(New, Prev)                          \
     static_assert(XBUFFER_SCHEMA_FAMILY_DETAIL_ERROR(New, Prev) ==             \

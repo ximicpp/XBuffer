@@ -1,15 +1,12 @@
 #ifndef XBUFFER_CSHARP_HPP
 #define XBUFFER_CSHARP_HPP
 
-// Writes the C# code of message types (csharp/README.md). For a small program
-// of the build, not for the game; xbuffer.hpp does not include it:
+// Writes the C# code of message types (csharp/README.md). For a small program of the build, not for
+// the game; xbuffer.hpp does not include it:
 //
 //   int main(int, char** argv) {
 //       return xbuffer::csharp::generate<WorldView, PlayerState>(argv[1]);
 //   }
-//
-// The C++ types stay the only source: the output is the same text with every
-// compiler, so it can be committed and compared.
 
 #include "xbuffer.hpp"
 #include "xbuffer_schema_names.hpp"
@@ -29,16 +26,16 @@
 #include <utility>
 #include <vector>
 
-// The C# name of a record, enum or variant; without it, the last part of the
-// C++ name. Global scope. Use an alias for a type name containing commas.
+// The C# name of a record, enum or variant; without it, the last part of the C++ name. Global scope.
+// Use an alias for a type name containing commas.
 #define XBUFFER_CSHARP_NAME(Type, literal)                                     \
     XBUFFER_CHECK_GLOBAL_NAMESPACE_("XBUFFER_CSHARP_NAME")                     \
     template <> struct xbuffer::csharp::name<Type> {                           \
         static constexpr std::string_view value = literal;                     \
     };
 
-// The enumerators of an enum, by name. Needed when a value lies outside
-// -128..127 (0..255 when unsigned), which is what generate() finds by itself.
+// The enumerators of an enum, by name. Needed when a value lies outside -128..127 (0..255 when
+// unsigned), which is what generate() finds by itself.
 #define XBUFFER_CSHARP_ENUM(Type, ...)                                         \
     XBUFFER_CHECK_GLOBAL_NAMESPACE_("XBUFFER_CSHARP_ENUM")                     \
     template <> struct xbuffer::csharp::enumerators<Type> {                    \
@@ -70,7 +67,6 @@ namespace xbuffer::csharp {
             std::string start = {};     // where a default member initializer starts it, unless at 0
         };
 
-        // A C++ type as the writer sees it.
         struct Type {
             Kind kind = Kind::unknown;
             std::string cpp;            // the C++ name in this compiler's spelling: for messages only
@@ -86,7 +82,6 @@ namespace xbuffer::csharp {
             std::size_t at = 0;         // where the value of a map entry or the index of a variant lies
             std::vector<Member> members;    // of a record; the alternatives of a variant
             std::vector<std::pair<std::string, std::string>> values;    // of an enum
-            // A root.
             std::string schema_name;
             std::uint64_t schema_hash = 0, type_id = 0;
             std::vector<std::uint64_t> digests;
@@ -98,8 +93,6 @@ namespace xbuffer::csharp {
             bool value_array = false;   // an array inside a value: gets a struct of its own
             std::string given, name;    // the C# name
         };
-
-        // ---- from C++ types to the model ----
 
         // Clang: "... [T = int]"; GCC: "... [with T = int; std::string_view = ...]".
         constexpr std::size_t argument_end(std::string_view text, std::size_t from) {
@@ -143,7 +136,7 @@ namespace xbuffer::csharp {
             return spelling;
         }
 
-        // The name of the enumerator with value V, empty when there is none.
+        // Empty when there is none.
         template <typename E, E V>
         constexpr std::string_view enumerator() {
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -320,13 +313,11 @@ namespace xbuffer::csharp {
             }
         };
 
-        // ---- from the model to C# ----
-
         class Writer {
         public:
             Writer(const std::vector<Type*>& types, std::string_view name_space) : types_(types), name_space_(name_space) {}
 
-            // The C# text; empty when there are problems.
+            // Empty when there are problems.
             std::string text() {
                 for (Type* t : types_) resolve(*t);
                 for (Type* t : types_) examine(*t);
@@ -384,7 +375,7 @@ namespace xbuffer::csharp {
                     "ushort", "using", "virtual", "void", "volatile", "while"};
                 return keywords.count(name) ? "@" + name : name;
             }
-            // A type's C# name as part of another name: XOptional<int> is XOptional_int.
+            // XOptional<int> is XOptional_int.
             static std::string part(const std::string& name) {
                 std::string s;
                 for (const char c : name) {
@@ -393,8 +384,6 @@ namespace xbuffer::csharp {
                 }
                 return s;
             }
-
-            // ---- names, and which types C# reads in place ----
 
             void resolve(Type& t) {
                 if (t.resolved) return;
@@ -449,8 +438,6 @@ namespace xbuffer::csharp {
                 if (t.kind == Kind::array) t.value_array = true;
             }
 
-            // ---- what has no C# counterpart ----
-
             void examine(const Type& t) {
                 if (t.kind == Kind::record) {
                     for (const Member& m : t.members) {
@@ -473,7 +460,6 @@ namespace xbuffer::csharp {
                 }
             }
 
-            // t as the type of a member, and the types inside it.
             void examine_use(const std::string& where, const Type& t) {
                 if (t.problem) problem(where, std::string(t.problem) + " (" + t.cpp + ")");
                 if (t.key) {
@@ -502,9 +488,7 @@ namespace xbuffer::csharp {
 
             void problem(const std::string& where, const std::string& what) { problems.push_back(where + ": " + what); }
 
-            // ---- the parts of the file ----
-
-            // `head`, the items separated by commas, `tail`; long lists are wrapped.
+            // Long lists are wrapped.
             void list(int depth, const std::string& head, const std::vector<std::string>& items, const std::string& tail) {
                 std::string text = head;
                 int at = depth;
@@ -570,7 +554,6 @@ namespace xbuffer::csharp {
                 line(1, "}");
             }
 
-            // The name of an alternative in Is... and As...
             static std::string alternative(const Type& t) {
                 std::string s = part(t.name);
                 if (t.kind == Kind::scalar) s[0] = static_cast<char>(s[0] - 'a' + 'A');
@@ -655,8 +638,6 @@ namespace xbuffer::csharp {
                 }
             }
 
-            // ---- type tables ----
-
             static std::string table_name(const Type& t) { return "__" + part(t.name); }
 
             static std::string scalar_table(std::string_view scalar) {
@@ -712,8 +693,7 @@ namespace xbuffer::csharp {
             }
         };
 
-        // Leaves a file that already has this text alone, so that a build does
-        // not see it change.
+        // Leaves a file that already has this text alone, so that a build does not see it change.
         inline int save(const char* path, const std::string& text) {
             {
                 std::ifstream old(path, std::ios::binary);
@@ -738,9 +718,8 @@ namespace xbuffer::csharp {
         }
     } // namespace gen
 
-    // Writes one C# file with the types of these messages and every type they
-    // use. Returns main's exit code: 0, or 1 after printing to stderr why
-    // there is no file.
+    // Writes one C# file with the types of these messages and every type they use. Returns main's exit code:
+    // 0, or 1 after printing to stderr why there is no file.
     template <typename... Roots>
     int generate(const char* path, const Options& options = {}) {
         static_assert(sizeof...(Roots) != 0, "generate<Roots...>: name the message types");

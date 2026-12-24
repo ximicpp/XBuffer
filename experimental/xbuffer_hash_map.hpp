@@ -1,11 +1,9 @@
 #ifndef XBUFFER_HASH_MAP_HPP
 #define XBUFFER_HASH_MAP_HPP
 
-// XHashMap<K, V> (experimental; not included by xbuffer.hpp): a map whose
-// inserts and erases cost the same at any size, where XMap moves the entries
-// after the key. Not in key order. It is a record of two vectors, so checks,
-// compact saves, deltas, clones and the schema hash take the paths of any
-// record. Rules: docs/USER_GUIDE.md section 3.8.
+// XHashMap<K, V> (experimental; not included by xbuffer.hpp): a map whose inserts and erases
+// cost the same at any size, where XMap moves the entries after the key. Not in key order. It
+// is a record of two vectors, so every path treats it as a record. docs/USER_GUIDE.md section 3.8.
 
 #include "../xbuffer.hpp"
 
@@ -34,10 +32,9 @@ namespace xbuffer {
         static constexpr std::uint32_t scan_limit = 8;
 
         XVector<value_type> entries_;   // in insertion order, but an erase moves the last one into the hole
-        // Open addressing, linear probing, no tombstones; a slot holds a
-        // position + 1, 0 is empty. A power of two long, at most 3/4 full. Any
-        // bytes are safe: a position is compared with the entry count, a probe
-        // ends after one turn, another length uses its power of two below.
+        // Open addressing, linear probing, no tombstones; a slot holds a position + 1, 0 is empty. A
+        // power of two long, at most 3/4 full. Any bytes are safe: a position is compared with the
+        // entry count, a probe ends after one turn, another length uses its power of two below.
         XVector<std::uint32_t> index_;
 
         XHashMap() = default;
@@ -45,7 +42,6 @@ namespace xbuffer {
         XHashMap(XHashMap&&) = delete;       // cannot leave its buffer: read it there (const auto&) or copy it into std types; order with XVector::sort(), swap(); add with emplace_back()
         XHashMap& operator=(const XHashMap& other) { return assign(other); }
         XHashMap& operator=(XHashMap&& other) { return assign(std::move(other)); }
-
         size_type size() const noexcept { return entries_.size(); }
         bool empty() const noexcept { return entries_.empty(); }
         iterator begin() noexcept { return entries_.data(); }
@@ -59,7 +55,6 @@ namespace xbuffer {
         const_iterator find(key_arg key) const noexcept { return const_cast<XHashMap*>(this)->find(key); }
         bool contains(key_arg key) const noexcept { return locate(key).position != none; }
         size_type count(key_arg key) const noexcept { return contains(key) ? 1u : 0u; }
-        // The value of a key that is there, or XException (out_of_range).
         V& at(key_arg key) {
             const std::uint32_t at = locate(key).position;
             if (at != none) [[likely]] return entries_.data()[at].second;
@@ -71,8 +66,7 @@ namespace xbuffer {
         }
         const V& at(key_arg key) const { return const_cast<XHashMap*>(this)->at(key); }
 
-        // Insertions: one that fails leaves the map as it was, and the
-        // arguments may lie in this map.
+        // An insertion that fails leaves the map as it was; the arguments may lie in this map.
         template <class... Args>
         std::pair<iterator, bool> try_emplace(key_arg key, Args&&... args) {
             const Spot s = locate(key);
@@ -107,8 +101,8 @@ namespace xbuffer {
             remove(s);
             return 1;
         }
-        // Returns the same position: the last entry moved there, so a loop
-        // `it = map.erase(it)` visits every entry.
+        // Returns the same position: the last entry moved there, so a loop `it = map.erase(it)`
+        // visits every entry.
         iterator erase(const_iterator pos) {
             const auto at = static_cast<std::uint32_t>(pos - const_iterator(begin()));
             if (at < size()) remove({at, slot_of(at)});
@@ -126,10 +120,9 @@ namespace xbuffer {
             entries_.reserve(n);
             touched([&](XBufferCore& core) { touch_block(core, entries_); });
         }
-        // Makes the index again from the entries, no longer than they need:
-        // for content from an untrusted sender, whose index no check reads (a
-        // wrong one hides keys). False: a key is there twice (find gives the
-        // first). No room is a failure as in an insertion, and false.
+        // Makes the index again from the entries: for content from an untrusted sender, whose index no
+        // check reads (a wrong one hides keys). False: a key is there twice (find gives the first), or
+        // no room, a failure as in an insertion.
         bool rebuild() {
             index_.clear();
             touched([](XBufferCore&) {});
@@ -139,8 +132,8 @@ namespace xbuffer {
             return true;
         }
 
-        // The hash, part of the wire content: an integer without its sign
-        // extension, a string's length and zero-padded little-endian words.
+        // Part of the wire content: an integer without its sign extension, a string's length and
+        // zero-padded little-endian words.
         static std::uint64_t hash(key_arg key) noexcept {
             constexpr std::uint64_t multiplier = 0x9e3779b97f4a7c15ull;
             if constexpr (text) {
@@ -168,14 +161,12 @@ namespace xbuffer {
         static constexpr std::uint32_t none = 0xFFFFFFFFu;
         static constexpr std::size_t no_slot = ~std::size_t(0);
 
-        // Where a key is or goes. No slot: no index, or one (any bytes)
-        // without an empty slot.
+        // Where a key is or goes. No slot: no index, or one (any bytes) without an empty slot.
         struct Spot {
             std::uint32_t position;
             std::size_t slot;
         };
-        // XVector's append and replacement that build the element in place: a
-        // failure leaves the vector as it was, arguments may lie in it.
+        // XVector's append and replacement that build the element in place.
         struct Entries : XVectorCore<value_type> {
             using Core = XVectorCore<value_type>;
             template <class Build>
@@ -193,12 +184,11 @@ namespace xbuffer {
             const std::uint32_t slots = std::bit_floor(std::uint32_t(index_.size()));
             return slots < 2 ? scan_limit : slots - slots / 4;
         }
-        // For 2^b to 2^(b+1) - 1 slots 64 - b: a hash's own slot is its top b
-        // bits, hash >> shift, and the mask is ~0 >> shift.
+        // For 2^b to 2^(b+1) - 1 slots 64 - b: a hash's own slot is hash >> shift, the mask ~0 >> shift.
         unsigned shift() const noexcept { return unsigned(std::countl_zero(std::uint64_t(index_.size()))) + 1u; }
         std::size_t mask() const noexcept { return std::size_t(~std::uint64_t(0) >> shift()); }
-        // The first slot from the hash's own that stops the probe, or no_slot
-        // after one turn. (Two slots or more.)
+        // The first slot from the hash's own that stops the probe, or no_slot after one turn. (Two
+        // slots or more.)
         template <class Stop>
         XBUFFER_DETAIL_INLINE std::size_t probe(std::uint64_t h, Stop stop) const noexcept {
             const std::uint32_t* const t = index_.data();
@@ -227,16 +217,14 @@ namespace xbuffer {
                                            [&](std::uint32_t p) { return p == 0 || p == position + 1u; });
             return slot == no_slot || index_.data()[slot] == 0 ? no_slot : slot;
         }
-        // The slots of a new index for n entries: enough for those that are
-        // there (the index of a received map may be too short for them), and
-        // never fewer than now. More than 2^31 is as impossible as 2^31.
+        // Enough for the entries that are there (the index of a received map may be too short), and
+        // never fewer than now.
         std::size_t slots_for(std::uint32_t n) const noexcept {
             const std::uint64_t entries = (std::max)(n, std::uint32_t(size()));
             const std::uint64_t least = (std::max)(std::bit_floor(std::uint32_t(index_.size())), 16u);
             return std::size_t(std::clamp(std::bit_ceil((entries * 4u + 2u) / 3u), least, std::uint64_t(1) << 31));
         }
-        // An index for n entries, made from the entries. False: no room,
-        // nothing changed.
+        // False: no room, nothing changed.
         XBUFFER_DETAIL_NOINLINE bool rehash(std::uint32_t n) {
             const std::size_t slots = slots_for(n);
             index_.resize(slots);
@@ -250,8 +238,8 @@ namespace xbuffer {
             touched([&](XBufferCore& core) { touch_block(core, index_); });
             return true;
         }
-        // Empties a slot. Each later one of its run moves back, unless that
-        // is before its hash's own. Returns the slot left empty.
+        // Each later slot of its run moves back, unless that is before its hash's own. Returns the slot
+        // left empty.
         std::size_t unlink(std::size_t hole) noexcept {
             std::uint32_t* const t = index_.data();
             const value_type* const e = entries_.data();
@@ -268,8 +256,7 @@ namespace xbuffer {
             return hole;
         }
 
-        // A whole map. The index goes first and comes back last: a failure in
-        // between hides no entry.
+        // The index goes first and comes back last: a failure in between hides no entry.
         template <class From>
         XHashMap& assign(From&& other) {
             if (this == &other) return *this;
@@ -346,8 +333,7 @@ namespace xbuffer {
             });
         }
 
-        // Marks for deltas with touched_only (docs/DELTA_SYNC.md section 1):
-        // the heads and what `write` marks, when the buffer keeps a touch log.
+        // Marks for deltas with touched_only: the heads and what `write` marks.
         template <class Write>
         XBUFFER_DETAIL_INLINE void touched(Write write) const noexcept {
             if (XBufferCore* const core = Touch::touch_owner(this)) [[unlikely]] {
@@ -359,8 +345,8 @@ namespace xbuffer {
         static void touch_block(XBufferCore& core, const XVector<E>& v) noexcept {
             if (v.capacity() != 0) Touch::touch_owned(core, v.data(), std::size_t(v.capacity()) * sizeof(E));
         }
-        // When op fails it may have written bytes that nobody marks: the next
-        // delta then compares everything.
+        // When op fails it may have written bytes that nobody marks: the next delta then compares
+        // everything.
         template <class Op>
         void tracked(Op op) {
             const auto lost = [this] { if (auto* const core = Touch::touch_owner(this)) Touch::proxy_touch_lost(*core); };
@@ -372,8 +358,8 @@ namespace xbuffer {
     };
 
     namespace proxy_detail {
-        // The value of `key` in the XHashMap at `parent` (+ `sub` bytes into
-        // the entry). The position is a hint, as in KeyPath.
+        // The value of `key` in the XHashMap at `parent` (+ `sub` bytes into the entry). The position is
+        // a hint, as in KeyPath.
         template <class Parent, class Map>
         struct HashPath {
             Parent parent;
@@ -398,8 +384,7 @@ namespace xbuffer {
         };
     } // namespace proxy_detail
 
-    // The proxy, with the names of XMap's (docs/USER_GUIDE.md section 3.5), but
-    // no get(key, fallback).
+    // The proxy, with the names of XMap's (docs/USER_GUIDE.md section 3.5), but no get(key, fallback).
     template <class K, class V, class Path>
     class XRef<XHashMap<K, V>, Path, proxy_detail::Kind::record> : public proxy_detail::RefBase<XHashMap<K, V>, Path> {
         using T = XHashMap<K, V>;
@@ -425,12 +410,12 @@ namespace xbuffer {
         }
         bool empty() const noexcept { return size() == 0; }
         bool contains(key_arg key) const noexcept { return position_of(key) != T::none; }
-        // The value of `key`, or an empty proxy.
+        // An empty proxy when the key is absent.
         mapped_ref find(key_arg key) const noexcept {
             const std::uint32_t at = position_of(key);
             return at == T::none ? mapped_ref() : value_ref(proxy_detail::kept_key<K>(key), at);
         }
-        // Both true when inserted.
+        // True when inserted.
         template <class... Args>
         bool try_emplace(key_arg key, Args&&... args) noexcept {
             return write<false>(key, std::forward<Args>(args)...).second;
@@ -439,7 +424,7 @@ namespace xbuffer {
         bool insert_or_assign(key_arg key, Value&& value) noexcept {
             return write<true>(key, std::forward<Value>(value)).second;
         }
-        // The value of `key`, inserted value-initialized when absent.
+        // Inserted value-initialized when absent.
         mapped_ref operator[](key_arg key) noexcept {
             LookupKey k = proxy_detail::kept_key<K>(key);   // it may lie in this map, whose entries move
             const std::uint32_t at = proxy_detail::key_failed(k) ? 0u : write<false>(proxy_detail::key_value(k)).first;
@@ -461,7 +446,6 @@ namespace xbuffer {
             proxy_detail::save_elements(Base::a, &m->index_, 0, m->index_.size(), false);
             m->clear();
         }
-        // Room for n entries (one regrow).
         bool reserve(std::uint32_t n) noexcept {
             const T* const m = Base::get_ptr();
             const Growth growth = m ? save_growth(*m, {T::none, T::no_slot}, n) : Growth();
@@ -469,7 +453,6 @@ namespace xbuffer {
                 if (T* const w = reinterpret_cast<T*>(Base::path.resolve(base))) w->reserve(n);
             }, [&] { return room_at_maximum(growth); });
         }
-        // Entry i below size(), in the order of the entries.
         struct EntryRef {
             XRef<Entry, proxy_detail::IndexPath<Path, XVector<Entry>>> entry;
             auto key() const noexcept { return entry.template member_at<K>(proxy_detail::member_offset(&Entry::first)); }
@@ -491,9 +474,8 @@ namespace xbuffer {
             if (at == T::none || proxy_detail::key_failed(key)) return mapped_ref();
             return mapped_ref(Base::a, ValuePath{Base::path, std::move(key), at, proxy_detail::member_offset(&Entry::second)});
         }
-        // An insertion, or with Assign also an assignment: saved for a
-        // rollback, room made, then the operation itself. Returns where the key
-        // is now (none: a failure) and whether it was inserted.
+        // An insertion, or with Assign also an assignment. Returns where the key is now (none: a failure)
+        // and whether it was inserted.
         template <bool Assign, class... Args>
         std::pair<std::uint32_t, bool> write(key_arg key, Args&&... args) noexcept {
             const T* const m = Base::get_ptr();
@@ -518,14 +500,12 @@ namespace xbuffer {
             return {inserted ? std::uint32_t(growth.n) - 1u : spot.position, inserted};
         }
 
-        // An operation that makes n entries, and the bytes it allocates: for
-        // the entries, and besides them.
+        // An operation that makes n entries, and the bytes it allocates: for the entries, and besides them.
         struct Growth {
             std::size_t n = 0, entries = 0, other = 0;
         };
-        // When the maximum refuses them: the room it needs at least, as for
-        // XMap (Anchor::room_at_maximum). The entries grow there, before the
-        // map's own operation, so what that writes is marked here.
+        // When the maximum refuses them: the room it needs at least, as for XMap. The entries grow there,
+        // before the map's own operation, so what that writes is marked here.
         XErrc room_at_maximum(const Growth& growth) noexcept {
             const T* m = Base::get_ptr();
             const Entry* const before = m ? m->entries_.data() : nullptr;
@@ -535,8 +515,7 @@ namespace xbuffer {
             if (m) m->touched([&](XBufferCore& core) { if (m->entries_.data() != before) T::touch_block(core, m->entries_); });
             return room;
         }
-        // Before a map grows to n entries: saved for a rollback (the allocator
-        // saves the blocks it takes and frees).
+        // Before a map grows to n entries: saved for a rollback.
         Growth save_growth(const T& m, Spot spot, std::uint32_t n) const noexcept {
             const std::size_t now = m.entries_.capacity();
             const bool moves = n > now, rehashes = n > m.limit() || (spot.slot == T::no_slot && m.index_.size() >= 2);

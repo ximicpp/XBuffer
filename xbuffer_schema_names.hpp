@@ -1,11 +1,9 @@
 #ifndef XBUFFER_SCHEMA_NAMES_HPP
 #define XBUFFER_SCHEMA_NAMES_HPP
 
-// Field-name fingerprint of a wire type (schema evolution, handshake):
-// schema_hash covers no member names, so this digest tells apart versions that
-// only swap or rename same-typed fields. It travels in the handshake only,
-// never in a wire header. The signature text (docs/SCHEMA_EVOLUTION.md
-// section 8) is part of the handshake compatibility promise.
+// Digest of a type's field names, which schema_hash leaves out: it tells apart versions that
+// only swap or rename same-typed fields. It travels in the handshake only. Its text
+// (docs/SCHEMA_EVOLUTION.md section 8) is part of the compatibility promise.
 
 #include "xbuffer.hpp"
 
@@ -76,8 +74,7 @@ namespace xbuffer {
                 append_signature<std::remove_extent_t<U>>(out);
                 out += ']';
             } else if constexpr (is_std_array<U>::value) {
-                // Like a built-in array: the member's name is the standard
-                // library's (__elems_, _M_elems, _Elems), not the schema's.
+                // The member's name is the standard library's, so it stays out.
                 out += '[';
                 append_signature<typename U::value_type>(out);
                 out += ']';
@@ -92,13 +89,9 @@ namespace xbuffer {
                 append_signature<typename U::value_type>(out);
                 out += '>';
             } else if constexpr (is_xoptional_v<U>) {
-                // '?' and the value's names; the library's own member names
-                // (head_, value_) never appear.
                 out += '?';
                 append_signature<typename U::value_type>(out);
             } else if constexpr (is_xvariant_v<U>) {
-                // The alternatives' names in '(' a | b ')'; reserves and the
-                // library's member name (bytes_) never appear.
                 out += '(';
                 append_alternatives(out, static_cast<typename U::alternatives*>(nullptr));
                 out += ')';
@@ -111,11 +104,7 @@ namespace xbuffer {
             }
         }
 
-        // Builds the signature in a local std::string and uses it there instead of
-        // returning one by value. Clang 18.1.0 with libstdc++ 13.2
-        // rejects moving a short (SSO) std::string out of a constant evaluation
-        // ("construction of subobject of member '_M_local_buf' of union with active
-        // member '_M_allocated_capacity'"), which made schema_name_digest_v fail there.
+        // The std::string stays local: Clang 18 rejects moving a short one out of a constant evaluation.
         template <typename T>
         consteval std::uint64_t name_digest() {
             std::string out;
@@ -124,7 +113,6 @@ namespace xbuffer {
         }
     } // namespace detail::schema_names
 
-    // fnv1a of the name signature above.
     template <typename T>
     inline constexpr std::uint64_t schema_name_digest_v = detail::schema_names::name_digest<T>();
 
@@ -142,8 +130,7 @@ namespace xbuffer {
         }
     } // namespace detail::schema_names
 
-    // The field-name digests of T's family (XBUFFER_SCHEMA_FAMILY), from the
-    // first version to T; {schema_name_digest_v<T>} when T declares none.
+    // The digests of T's family, from the first version to T.
     template <typename T>
     inline constexpr auto schema_family_digests_v = [] {
         std::array<std::uint64_t, detail::schema_names::family_length<std::remove_cv_t<T>>()> out{};
@@ -151,7 +138,6 @@ namespace xbuffer {
         return out;
     }();
 
-    // Is digest the field-name digest of T or of an earlier version of its family?
     template <typename T>
     constexpr bool schema_family_has_digest(std::uint64_t digest) noexcept {
         for (const std::uint64_t d : schema_family_digests_v<T>)

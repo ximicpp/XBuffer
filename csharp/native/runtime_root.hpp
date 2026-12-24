@@ -1,18 +1,15 @@
 #ifndef XBUFFER_RUNTIME_ROOT_HPP
 #define XBUFFER_RUNTIME_ROOT_HPP
 
-// A buffer whose message type is known only at run time: the core of the C#
-// library (csharp/native), which holds no message type. RuntimeType says what
-// the library reads from T at compile time elsewhere; the receive, save,
-// delta and relayout code is the same (detail::RuntimeRoot stands for T).
-// Internal: no compatibility promise.
+// A buffer whose message type is known only at run time: the core of the C# library (csharp/native).
+// RuntimeType says what the library reads from T at compile time elsewhere; the rest of the code is the same
+// (detail::RuntimeRoot stands for T). Internal: no compatibility promise.
 
 #include "../../xbuffer_receiver.hpp"
 
 namespace xbuffer::detail {
-
-// A root type at run time. `shape` is the walks' own description of it. Every
-// type is little-endian, at most 8-byte aligned and admitted as a wire type.
+// `shape` is the walks' own description of the type. Every type is little-endian, at most 8-byte aligned and
+// admitted as a wire type.
 struct RuntimeType {
     std::uint64_t schema_hash;
     std::uint64_t root_type_id;
@@ -27,13 +24,11 @@ struct RuntimeType {
     // The two walks of a relayout at the maximum (GrowthOps).
     void (*measure_growth)(XBufferCore&, GrowthMeasure&) noexcept;
     void (*write_growth)(XBufferCore&, GrowthWriter&) noexcept;
-    // A relayout replaced the image by what the last of these walks, or of
-    // compact.write, wrote. Null: nobody asks.
+    // A relayout replaced the image by what the last of these walks, or of compact.write, wrote. Null: nobody asks.
     void (*relaid)(XBufferCore&) noexcept = nullptr;
 };
 
-// The buffer of a RuntimeType. Its address is its identity to the templates,
-// so it is neither moved nor swapped.
+// Its address is its identity to the templates: neither moved nor swapped.
 class RuntimeBuffer : public XUntypedBuffer {
 public:
     RuntimeBuffer(const RuntimeType& type, MaximumCapacity cap) noexcept
@@ -51,7 +46,7 @@ public:
     char* image() noexcept { return this->data(); }
     std::uint32_t used() const noexcept { return this->arena() ? this->arena()->used_end : 0u; }
 
-    // XBuffer<T>::create and reset: an empty root of zero bytes.
+    // An empty root of zero bytes.
     vstatus reset() {
         if (this->data() == nullptr)
             XBUFFER_VTRY(this->create_receiver_storage((std::min)(initial_bytes, std::size_t(cap_.value)), cap_));
@@ -76,8 +71,7 @@ public:
         return vok();
     }
 
-    // XReceiver's reload, prepare, commit and apply_delta. Admit: on a trusted
-    // link, where a maximum the sender outgrew is raised; else the full check.
+    // Admit: on a trusted link, where a maximum the sender outgrew is raised; else the full check.
     template <bool Admit>
     XStatus reload(std::span<const std::byte> wire) {
         return XReceiver<XLink::from_server>(cap_)
@@ -99,8 +93,7 @@ public:
             .template apply_delta<RuntimeRoot, Admit ? XCheck::admit : XCheck::full>(*this, delta, cursor);
     }
 
-    // XBuffer<T>::borrow_wire(scratch): the image itself when it is the wire,
-    // else the wire saved into `scratch`.
+    // The image itself when it is the wire, else the wire saved into `scratch`.
     XResult<std::span<const char>> save(std::string& scratch, XWireEmission emission = XWireEmission::automatic) {
         std::span<const char> wire;
         return try_v_into(wire, [&]() -> vstatus {
@@ -127,10 +120,8 @@ public:
         return status;
     }
 
-    // Whether the image holds a verified root and its free blocks and graph
-    // pass the full check now (XCheck::full's walk, in place). Nothing in the
-    // image is trusted, the free blocks' links neither: a caller that writes
-    // through old pointers finds out here.
+    // XCheck::full's walk, in place. Nothing in the image is trusted, the free blocks' links neither: a caller that
+    // writes through old pointers finds out here.
     vstatus verify_image() {
         const RuntimeRoot* root = has_root() ? find_root<RuntimeRoot>(*this) : nullptr;
         if (!root) XBUFFER_VFAIL(XException, XErrc::no_root, "verify_image(): the buffer holds no root");
@@ -153,9 +144,8 @@ private:
         if (this->arena()->free_bytes >= wire_free_run_min_gap) return false;
         return emission != XWireEmission::automatic || !VerifiedPathsAccess::auto_compact(*this, ops_, true);
     }
-    // The content's epoch tells whether the image was replaced, whatever came
-    // of the room asked for after it. So the storage gets longer, which may
-    // move it to a new epoch too, at the end of the walk that wrote the image.
+    // The content's epoch tells whether the image was replaced, whatever came of the room asked for after it. So the
+    // storage gets longer, which may move it to a new epoch too, at the end of the walk that wrote the image.
     static XErrc relayout_root_of(XBufferCore& core, const GrowthRequest& request) noexcept {
         auto& self = static_cast<RuntimeBuffer&>(core);
         self.written_ = 0;
@@ -194,7 +184,6 @@ inline std::uint32_t runtime_root_bytes(const XBufferCore& core) noexcept { retu
 inline vstatus runtime_root_validate(XBufferCore& core, WireValidationContext& ctx) {
     return runtime_type(core).validate(core, static_cast<const char*>(core.get_address()) + XBufferCore::root_at, ctx);
 }
-
 } // namespace xbuffer::detail
 
 inline const xbuffer::XBufferCore::RootKey* xbuffer::XBufferCore::runtime_root_key() const noexcept {

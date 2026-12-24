@@ -1,5 +1,5 @@
-// The native library under the C# version: what xbuffer_core.h declares, for
-// every message type. No exception leaves a function here.
+// The native library under the C# version: what xbuffer_core.h declares, for every message type. No exception
+// leaves a function here.
 
 #include "containers.hpp"
 
@@ -20,7 +20,6 @@ struct XBase {
 };
 
 namespace {
-
 // The layouts that C# declares too (XTypeTable.cs, XControl.cs).
 constexpr std::size_t pointer = sizeof(void*);
 static_assert(offsetof(XType, order) == 12 && offsetof(XType, headCount) == 24 &&
@@ -74,8 +73,8 @@ XErrc code_of(const Result& result) noexcept {
     return result ? XErrc::ok : result.error().code;
 }
 
-// What C# reads, as a call leaves it. A failure recorded in the buffer is
-// reported once, by the call it happened in.
+// What C# reads, as a call leaves it. A failure recorded in the buffer is reported once, by the call it
+// happened in.
 XErrc finish(XCtl* c, XErrc code) noexcept {
     Core& core = core_of(c);
     c->image = reinterpret_cast<std::uint8_t*>(core.image());
@@ -93,7 +92,6 @@ std::uint32_t received(XCtl* c, XErrc code) noexcept {
 }
 std::uint32_t changed(XCtl* c, XErrc code) noexcept { return finish(c, code) == XErrc::ok ? 0u : XC_FAILED; }
 
-// The bytes of the image that are in use.
 std::size_t used_of(const Core& core) noexcept {
     const auto* const arena = core.arena();
     return arena ? static_cast<std::size_t>(arena->used_end) : 0u;
@@ -102,17 +100,13 @@ std::size_t used_of(const Core& core) noexcept {
 std::span<const std::byte> bytes_of(const void* data, std::uint32_t bytes) noexcept {
     return {static_cast<const std::byte*>(data), bytes};
 }
-
 } // namespace
 
 extern "C" {
-
 std::uint64_t XC_CALL xc_abi(void) {
     return std::uint64_t(XC_INTERFACE) << 32 | std::uint32_t(XBUFFER_VERSION_MAJOR) << 16 |
            std::uint32_t(XBUFFER_VERSION_MINOR) << 8 | std::uint32_t(XBUFFER_VERSION_PATCH);
 }
-
-// ---- buffers ---------------------------------------------------------------
 
 XCtl* XC_CALL xc_new(const XType* root, std::uint64_t schemaHash, std::uint64_t rootTypeId, std::uint32_t maximumCapacity) {
     XCtl* c = spares().take();
@@ -239,8 +233,6 @@ const void* XC_CALL xc_save_delta(XCtl* c, XBase* b, std::int32_t digest, std::u
     return finish(c, code) == XErrc::ok ? b->delta.data() : nullptr;
 }
 
-// ---- content ---------------------------------------------------------------
-
 std::uint32_t XC_CALL xc_follow(XCtl* c, std::uint32_t offset, std::uint32_t version) {
     return c->core ? core_of(c).moves.follow({offset, 1}, version, c->rootEnd).offset : XC_FAILED;
 }
@@ -289,5 +281,4 @@ std::uint32_t XC_CALL xc_set_text(XCtl* c, std::uint32_t head, const void* text,
     const bool done = string.assign(std::string_view(static_cast<const char*>(text), length));
     return changed(c, done ? XErrc::ok : core.error());
 }
-
 } // extern "C"

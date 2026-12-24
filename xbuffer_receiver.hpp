@@ -1,64 +1,45 @@
 #ifndef XBUFFER_RECEIVER_HPP
 #define XBUFFER_RECEIVER_HPP
 
-// XReceiver: receives wires and deltas with the check its link type calls
-// for (docs/USER_GUIDE.md section 4, docs/V2_THREAT_MODEL.md). server_peer
-// and from_server default to XCheck::admit; from_client checks what a client
-// sends (bounds for a view, full for a mutable result) and admit does not
-// compile there unless XBUFFER_CHECK_UPLINK=0. A client connection built as
-// server_peer is not caught by the types. XBUFFER_FORCE_FULL_CHECK=1
-// (default without NDEBUG and under sanitizers) runs the full check wherever
-// admit was chosen. Admit runs the full check's parse and copy and skips the
-// graph walk and free-block check.
+// XReceiver: receives wires and deltas with the check its link type calls for
+// (docs/USER_GUIDE.md section 4, docs/V2_THREAT_MODEL.md). A client connection built as
+// server_peer is not caught by the types. XBUFFER_FORCE_FULL_CHECK=1 (default without NDEBUG
+// and under sanitizers) runs the full check wherever admit was chosen.
 
 #include "xbuffer.hpp"
 #include "xbuffer_shared_delta.hpp"
 
 namespace xbuffer {
-
 enum class XLink : std::uint8_t { server_peer, from_server, from_client };
 enum class XCheck : std::uint8_t {
-    // The wire framing only: magic, header size, root type id and schema hash,
-    // used_bytes within the maximum, the extent table and length, the root inside
-    // the image; no graph walk, free blocks taken as they are. A delta: its
-    // framing, stream and version, every run or block inside [32, used), the root
-    // inside. For a sender that is our own code over a protected transport with the
-    // same schema. The result is mutable.
+    // The wire framing only, no graph walk: for a sender that is our own code over a protected
+    // transport. For a delta its framing, stream and version, and every run or block inside
+    // [32, used).
     admit,
-    // Read-only: admit's framing, then one walk from the root over every head
-    // it reaches: each block inside the used payload and aligned, size <=
-    // capacity, heap strings end in NUL, inline strings at most 10 bytes,
-    // bools 0 or 1, walked bytes at most the payload (blocks may overlap).
-    // Not checked: overlap, coverage, key order, padding. The result is an
-    // XView.
+    // Read-only: the framing, then one walk that keeps every const access inside the payload. Not
+    // checked: overlap, coverage, key order, padding.
     bounds,
-    // load_verified / reload_verified: every check.
+    // Every check, as load_verified.
     full
 };
 
-/// The check a receiver for link L applies to a mutable result when none is named.
 template <XLink L>
 inline constexpr XCheck default_mutable_check =
     XBUFFER_CHECK_UPLINK && L == XLink::from_client ? XCheck::full : XCheck::admit;
 
-/// The check a receiver for link L applies to a view when none is named.
 template <XLink L>
 inline constexpr XCheck default_view_check =
     XBUFFER_CHECK_UPLINK && L == XLink::from_client ? XCheck::bounds : XCheck::admit;
 
-/// A read-only view of a wire's root in the wire's own bytes (XReceiver::view):
-/// nothing copied, only const access compiles; to change data, reload() it into a
-/// buffer (the full check on from_client). The bytes must stay alive and unchanged
-/// while it is used.
+/// A read-only view of a wire's root in the wire's own bytes, which must stay alive and
+/// unchanged. To change data, reload() it into a buffer.
 template <typename T>
 class XView {
 public:
     const T& root() const noexcept { return *root_; }
     const T& operator*() const noexcept { return *root_; }
     const T* operator->() const noexcept { return root_; }
-    /// The wire the view reads.
     std::span<const std::byte> wire() const noexcept { return wire_; }
-    /// The check tier it passed (XCheck::admit or XCheck::bounds).
     XCheck tier() const noexcept { return check_; }
 
 private:
@@ -75,8 +56,7 @@ namespace detail {
     inline constexpr bool force_full_check = XBUFFER_FORCE_FULL_CHECK != 0;
 
     struct ReceiverAccess {
-        // `cap`: the receiver's MaximumCapacity, for a destination without
-        // storage (XReceiver::reload).
+        // `cap`: for a destination without storage.
         template <typename T>
         static vstatus reload_full(XUntypedBuffer& dst, std::span<const std::byte> wire,
                                    const XUntypedBuffer::MaximumCapacity& cap) {
@@ -105,18 +85,14 @@ namespace detail {
         static vstatus load_admit(XUntypedBuffer& dst, std::span<const std::byte> wire, XUntypedBuffer::MaximumCapacity cap) {
             return dst.template load_admit_v<T>(wire, cap);
         }
-        // A trusted receiver's answer to capacity_exceeded: what the sender
-        // sent (`needed` used bytes) gets room. dst with storage takes a
-        // larger maximum (XBufferCore::raise_maximum_for), a dst without
-        // storage, or a new buffer, a larger `cap`. False: nothing to raise
-        // (the refusal stands).
+        // What a trusted sender sent gets room: a larger maximum for dst, or a larger `cap` when it has
+        // no storage. False: nothing to raise, the refusal stands.
         static bool raise_for(XUntypedBuffer& dst, std::size_t needed, XUntypedBuffer::MaximumCapacity& cap) noexcept {
             if (needed == 0 || needed > XBufferCore::MAX_PAYLOAD) return false;
             if (static_cast<XBufferCore&>(dst).data() != nullptr) return dst.raise_maximum_for(needed) == XErrc::ok;
             return XUntypedBuffer::raise_cap(needed, cap);
         }
-        // A raise whose second call failed: the maximum `own` again, where
-        // the content still fits it (a buffer without storage has none).
+        // The maximum `own` again, where the content still fits it.
         static void restore_maximum(XUntypedBuffer& dst, std::size_t own) noexcept {
             if (own != 0 && static_cast<XBufferCore&>(dst).data() != nullptr && dst.maximum_capacity() > own)
                 (void)dst.maximum_to(own);
@@ -127,11 +103,9 @@ namespace detail {
     };
 
     // ---- XCheck::bounds (views of client uplinks) -------------------------
-    // One walk from the root over the heads it reaches, in the wire's bytes; addresses are image offsets
-    // from `base`, held as an integer. Every block a head names must lie in [40, used) and be aligned;
-    // nothing is read before it is checked. Blocks may overlap (a view only reads), so walked element
-    // bytes count against `budget` (the payload size): a small wire cannot make the walk revisit one
-    // block many times.
+    // One walk from the root, in the wire's bytes; addresses are image offsets from `base`. Nothing
+    // is read before it is checked. Blocks may overlap, so walked bytes count against `budget`: a
+    // small wire cannot make the walk revisit one block many times.
     struct BoundsWalk {
         std::uintptr_t base;
         std::uint64_t used;
@@ -143,7 +117,7 @@ namespace detail {
             return false;
         }
 
-        // The block of `bytes` at head-relative `delta` (head at &delta).
+        // Head-relative `delta`, head at &delta.
         template <std::size_t Align>
         XBUFFER_DETAIL_INLINE bool block(const std::int32_t& delta, std::uint64_t bytes, const char*& out) noexcept {
             const std::uint64_t head = reinterpret_cast<std::uintptr_t>(&delta) - base;
@@ -165,7 +139,6 @@ namespace detail {
 
     XBUFFER_DETAIL_INLINE bool bounds_string(const XString& value, BoundsWalk& walk) noexcept {
         if (value.is_inline()) [[likely]] {
-            // Bytes past the length are not read; the length must stay in the head.
             if (((value.capacity_ >> 24) & 0x7fu) > XString::inline_max) [[unlikely]]
                 return walk.fail("inline string length exceeds 10");
             return true;
@@ -174,7 +147,7 @@ namespace detail {
         if (value.data_delta == 0) return value.size_ == 0 || walk.fail("empty string with a size");
         const char* data;
         if (!walk.block<8>(value.data_delta, std::uint64_t(value.capacity_) + 1u, data)) [[unlikely]] return false;
-        // c_str() stops at the terminator inside the block.
+        // c_str() stops inside the block.
         return data[value.size_] == '\0' || walk.fail("string missing terminator");
     }
 
@@ -225,8 +198,7 @@ namespace detail {
             return bounds_string(value, walk);
         } else if constexpr (is_fixed_vector_v<CleanT> || is_fixed_flat_set_v<CleanT> ||
                              is_fixed_flat_map_v<CleanT>) {
-            // Sets and maps: their key order is not checked; a lookup in a
-            // misordered one stays inside [0, size) and may miss.
+            // Key order is not checked: a lookup in a misordered set stays inside [0, size) and may miss.
             return bounds_vector(static_cast<const XVectorCore<typename CleanT::value_type>&>(value), walk);
         } else if constexpr (std::is_class_v<CleanT> && wire_value_needs_validation_v<CleanT>) {
             return bounds_record(value, walk, std::make_index_sequence<schema::base_count_v<CleanT>>{},
@@ -236,15 +208,13 @@ namespace detail {
         }
     }
 
-    // The header words of a wire for T that do not depend on the image:
-    // the magic and header size, then the fingerprint.
+    // Magic and header size, then the fingerprint.
     template <typename T>
     constexpr std::array<std::uint64_t, 3> view_wire_image() noexcept {
         return {XBufferCore::image_magic, wire_schema_hash<T>(), wire_root_type_id<T>()};
     }
 
-    // The framing a view needs, as a status with the error the full check
-    // would give for the same header (only reached when the fast test fails).
+    // The error the full check would give for the same header.
     template <typename T>
     vstatus view_framing_error(std::span<const std::byte> wire, std::size_t cap, const char* who) {
         XWireHeader header;
@@ -267,31 +237,15 @@ class XReceiver {
 public:
     static constexpr XLink link = L;
 
-    /// `cap` describes every buffer this receiver gives storage to: load(),
-    /// and reload() or a key delta into a destination without storage,
-    /// which get its limit, growth policy, pool and storage kind. A
-    /// destination with storage has its own maximum. A wire or delta above
-    /// the maximum is refused (capacity_exceeded) from a client
-    /// (XLink::from_client), and with XCheck::full on any link (also an admit
-    /// that XBUFFER_FORCE_FULL_CHECK turns into one): there the maximum is a
-    /// guard. On the trusted links (server_peer, from_server)
-    /// with XCheck::admit, their default, the sender's content is taken
-    /// whatever its size, up to the format limit: the maximum it outgrew
-    /// (the destination's, or this receiver's for new storage) is raised to
-    /// the larger of what it needs and twice its value, and the call runs
-    /// once more. Only the value changes; storage is chosen by content, as
-    /// for a buffer created with that maximum. When the second call fails
-    /// too, the destination's maximum is put back.
+    /// `cap` describes every buffer this receiver gives storage to; a destination with storage has
+    /// its own maximum. From a client, and with XCheck::full on any link, a wire or delta above the
+    /// maximum is refused (capacity_exceeded). On a trusted link with admit the maximum is raised
+    /// instead, to the larger of what is needed and twice its value.
     explicit XReceiver(MaximumCapacity cap) noexcept : cap_(cap) {}
-
     MaximumCapacity maximum_capacity() const noexcept { return cap_; }
 
-    /// Loads `wire` into `dst`, reusing its mapping (low level, like
-    /// reload_verified<T>): on success dst holds the sender's payload with
-    /// typed root access; on failure it is empty without it. References into
-    /// dst are invalidated. Dense wires allocate nothing per message once
-    /// dst's free table has its size. A dst without storage is loaded as
-    /// load() would; one with storage keeps its own maximum.
+    /// Loads `wire` into `dst`, reusing its storage. On failure dst is empty. References into dst are
+    /// invalidated.
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XStatus reload(XUntypedBuffer& dst, XByteView wire) {
         check_mutable<C>();
@@ -304,30 +258,21 @@ public:
         }
     }
 
-    /// The same for a typed buffer: rx.reload(buffer, wire), rx.reload<XCheck::full>(buffer, wire).
     template <XCheck C = default_mutable_check<L>, typename T>
     [[nodiscard]] XStatus reload(XBuffer<T>& dst, XByteView wire) {
         return reload<T, C>(dst.raw(), wire);
     }
 
-    /// Receive in place, a reload() without its copy: prepare() gives `bytes`
-    /// bytes of dst's own storage (aligned to 8) to write the wire into, in as
-    /// many parts as it arrives; commit() checks what is there and makes it
-    /// dst's content.
+    /// Receive in place, a reload() without its copy: prepare() gives `bytes` bytes of dst's own
+    /// storage to write the wire into, in as many parts as it arrives; commit() checks what is there.
     ///
     ///     auto room = rx.prepare(dst, size);     // size from your framing
     ///     // write the wire to room->data(): recv(), a ring, an async read
     ///     if (!rx.commit(dst, size)) ...         // the reload() result
     ///
-    /// prepare() drops the old content and clears nothing: until commit()
-    /// dst has no root, and references and proxies into it are invalid. A dst
-    /// without storage gets this receiver's capacity, as in reload(). To drop
-    /// a receive that will not finish, do nothing: prepare() or reload() into
-    /// dst again, or reset() it. Errors: capacity_exceeded or out_of_storage
-    /// (dst is empty, as after a failed reload), borrowed inside an edit(),
-    /// read() or build() of dst (dst is unchanged). `C`: the check commit()
-    /// will run. Where reload<C>() raises a maximum the sender outgrew, so do
-    /// both calls; what prepare() raised stays raised.
+    /// Until commit() dst has no root. To drop a receive, prepare(), reload() or reset() dst.
+    /// `C`: the check commit() will run. Errors leave dst empty, except `borrowed` inside an edit(),
+    /// read() or build() of dst, which leaves it unchanged.
     template <XCheck C = default_mutable_check<L>, typename T>
     [[nodiscard]] XResult<std::span<std::byte>> prepare(XBuffer<T>& dst, std::size_t bytes) {
         check_mutable<C>();
@@ -337,11 +282,8 @@ public:
         });
     }
 
-    /// The first `bytes` bytes written since prepare(dst, n), n >= bytes, are
-    /// the wire: the checks, codes and result of reload<C>(dst, wire). They
-    /// are checked where they lie, so every write to them (an async read, a
-    /// DMA) must have ended before this call. A dense wire is not copied; one
-    /// with an extent table, or malformed, is copied once and reloaded.
+    /// The first `bytes` bytes written since prepare() are the wire. They are checked where they
+    /// lie, so every write to them (an async read, a DMA) must have ended before this call.
     /// invalid_state without such a prepare(), dst unchanged.
     template <XCheck C = default_mutable_check<L>, typename T>
     [[nodiscard]] XStatus commit(XBuffer<T>& dst, std::size_t bytes) {
@@ -352,29 +294,20 @@ public:
         }, "XReceiver::commit<T>()");
     }
 
-    /// A new buffer holding `wire` (at most maximum_capacity()), with the
-    /// check C. Maps fresh memory every call: use reload() on a hot path.
+    /// A new buffer. Maps fresh memory every call: use reload() on a hot path.
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XResult<XBuffer<T>> load(XByteView wire) {
         return load_as<XBuffer<T>, T, C>(wire);
     }
 
-    /// load() as a low-level XUntypedBuffer (like load_verified<T>).
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XResult<XUntypedBuffer> load_untyped(XByteView wire) {
         return load_as<XUntypedBuffer, T, C>(wire);
     }
 
-    /// Applies `delta` to `dst`, the replica `cursor` follows, like
-    /// apply_delta_verified<T> (docs/DELTA_SYNC.md): a key delta replaces the
-    /// content, others patch in place. With admit (default on server_peer and
-    /// from_server) the framing is checked as for full (format, stream and
-    /// version against the cursor, root type and fingerprint, every run or block
-    /// inside [32, used)) plus the root inside the payload; the bytes are the
-    /// sender's. With full every delta costs a check of the whole payload. On
-    /// failure dst keeps its content (a failed key delta leaves it empty). A key delta into a dst without storage creates it
-    /// with this receiver's capacity (above it: capacity_exceeded, nothing
-    /// changed); a dst with storage keeps its own maximum.
+    /// Applies `delta` to `dst`, the replica `cursor` follows (docs/DELTA_SYNC.md). On failure dst
+    /// keeps its content; a failed key delta leaves it empty. With full every delta costs a check of
+    /// the whole payload.
     template <typename T, XCheck C = default_mutable_check<L>>
     [[nodiscard]] XStatus apply_delta(XUntypedBuffer& dst, XByteView delta, XDeltaCursor& cursor) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
@@ -388,24 +321,16 @@ public:
         }
     }
 
-    /// The same for a typed buffer: rx.apply_delta(buffer, delta, cursor).
     template <XCheck C = default_mutable_check<L>, typename T>
     [[nodiscard]] XStatus apply_delta(XBuffer<T>& dst, XByteView delta, XDeltaCursor& cursor) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
         return apply_delta<T, C>(dst.raw(), delta, cursor);
     }
 
-    /// Applies the shared delta `msg` (XS 2.0) to the records `target` keeps
-    /// for the stream `cursor` follows. The Target contract and apply rules:
-    /// docs/SHARED_DELTA.md ("The target", section 3). admit (default)
-    /// checks the head, stream and version, every section's table and kind
-    /// and every op's id; bodies are the sender's, and a message rejected
-    /// after the head may be partly applied (the cursor is then empty). full
-    /// checks every body and id before anything applies, so a rejected
-    /// message changes nothing and the records' buffer stays one
-    /// load_verified<T> accepts.
-    /// A target writes plain references: when its records lie in an XBuffer,
-    /// call apply_sync inside that buffer's edit(), where it can grow.
+    /// Applies the shared delta `msg` to the records `target` keeps for the stream `cursor` follows
+    /// (docs/SHARED_DELTA.md section 3). With admit a message rejected after the head may be partly
+    /// applied (the cursor is then empty); with full a rejected message changes nothing. When the
+    /// target's records lie in an XBuffer, call this inside its edit(), where it can grow.
     template <XCheck C = default_mutable_check<L>, class Target>
     [[nodiscard]] XStatus apply_sync(XByteView msg, xsync::XSyncCursor& cursor, Target& target) {
         XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Target);
@@ -413,15 +338,9 @@ public:
         return sync_apply<C>(msg, Access::state(cursor), target, Access::scratch(cursor));
     }
 
-    /// A read-only view of `wire`'s root in its own bytes (XView<T>). XCheck::bounds (default on
-    /// from_client unless XBUFFER_CHECK_UPLINK=0) walks the containers once so no const access
-    /// reads outside the payload; XCheck::admit (default otherwise) checks that the root lies in
-    /// the payload. Either way the framing is checked as for reload (magic, header size, root
-    /// type and fingerprint, used_bytes within maximum_capacity() and equal to the length). The
-    /// wire must be dense, without an extent table (the default emission is dense unless it
-    /// skips free runs of 4 KiB or more; XWireEmission::dense always is), 8-byte aligned, and
-    /// outlive the view. With XBUFFER_FORCE_FULL_CHECK the full check also runs on a copy and
-    /// what it rejects is rejected.
+    /// A read-only view of `wire`'s root in its own bytes. The wire must be dense (as
+    /// XWireEmission::dense always writes it), 8-byte aligned, and outlive the view. With
+    /// XBUFFER_FORCE_FULL_CHECK the full check also runs, on a copy.
     template <typename T, XCheck C = default_view_check<L>>
     [[nodiscard]] XBUFFER_DETAIL_INLINE XResult<XView<T>> view(std::span<const std::byte> wire) const {
         check_view<C>();
@@ -432,27 +351,22 @@ public:
         if (wire.size_bytes() < head) [[unlikely]] return framing_error<T>(wire, who);
         const std::byte* const raw = wire.data();
         const std::uint64_t used = wire.size_bytes();
-        // A view copies nothing, so each line's first read falls in the
-        // caller's loops, one miss after another. A small wire (a few
-        // lines) has all its lines requested here, so the misses overlap
-        // each other and the checks; larger wires are left to the hardware
-        // prefetcher.
+        // A view's first reads would miss one after another in the caller's loops: a small wire has all
+        // its lines requested here.
         if (used <= view_prefetch_bytes) {
-            // Every line after the first (the header read below loads it).
             const auto first = reinterpret_cast<std::uintptr_t>(raw) & ~std::uintptr_t(63);
             const auto last = reinterpret_cast<std::uintptr_t>(raw) + used - 1;
             for (auto line = first + 64; line <= last; line += 64)
                 XBUFFER_DETAIL_PREFETCH_WITH_MSVC(reinterpret_cast<const void*>(line), 0);
         }
-        // Scalar loads avoid a local array on the stack (which triggers MSVC /GS cookies).
+        // Not a local array, which triggers MSVC /GS cookies.
         std::uint64_t w0, w1, w2, w3;
         std::memcpy(&w0, raw, 8);
         std::memcpy(&w1, raw + 8, 8);
         std::memcpy(&w2, raw + 16, 8);
         std::memcpy(&w3, raw + 24, 8);
-        // Words 0..2: magic and header size, fingerprint; word 3: used_bytes
-        // and extent_count (0: dense), the wire's size with nothing else.
-        // (Big-endian: used_bytes is the high half of the host-order word.)
+        // Word 3: used_bytes and extent_count (0: dense). On a big-endian host used_bytes is the high
+        // half.
         const std::uint64_t used_word =
             detail::host_big_endian ? detail::word_of(static_cast<std::uint32_t>(used), 0) : used;
         const std::uint64_t diff = (w0 ^ image[0]) | (w1 ^ image[1]) | (w2 ^ image[2]) | (w3 ^ used_word);
@@ -460,7 +374,6 @@ public:
             return framing_error<T>(wire, who);
         if ((reinterpret_cast<std::uintptr_t>(raw) & 7u) != 0) [[unlikely]]
             return view_error(XErrc::invalid_argument, who, "the wire must start on an 8-byte boundary");
-        // The wire is the image: offset 0 is its first byte.
         const auto base = reinterpret_cast<std::uintptr_t>(raw);
         constexpr std::uint64_t root = XWIRE_PAYLOAD_BEGIN;
         if (sizeof(T) > used - root) [[unlikely]]
@@ -486,8 +399,7 @@ public:
     }
 
 private:
-    // Trusted links with the admit check: a maximum the sender outgrew is
-    // raised, not a guard.
+    // A maximum the sender outgrew is raised, not a guard.
     template <XCheck C>
     static constexpr bool raises = L != XLink::from_client && C == XCheck::admit && !detail::force_full_check;
 
@@ -500,9 +412,8 @@ private:
             return detail::try_v([&] { return detail::ReceiverAccess::reload_admit<T>(dst, wire, cap); });
         }
     }
-    // load() and load_untyped(): the buffer is made in the returned object, no
-    // move on the way out. (`loaded` is one object at the function's scope for
-    // that: GCC before 14 moves a local of an inner block.)
+    // Made in the returned object, no move on the way out: one object at the function's scope,
+    // because GCC before 14 moves a local of an inner block.
     template <typename Buffer, typename T, XCheck C>
     XResult<Buffer> load_as(std::span<const std::byte> wire) {
         check_mutable<C>();
@@ -533,10 +444,8 @@ private:
             return detail::try_v([&] { return detail::DeltaAccess::apply<T, true>(dst, delta, cursor, cap); });
         }
     }
-    // Trusted links, after a failed call (`result`): when it was refused for
-    // the maximum and that maximum can be raised, the call once more, whose
-    // result replaces `result`; otherwise `result` stays. Out of line, so the
-    // calls above keep the shape (and inlining) of a call without raising.
+    // When `result` was refused for the maximum and that can be raised, the call once more. Out of
+    // line, so that the calls above inline as before.
     template <typename T, XCheck C>
     XBUFFER_DETAIL_COLD void reload_raised(XUntypedBuffer& dst, std::span<const std::byte> wire, XStatus& result) {
         if (result.error().code != XErrc::capacity_exceeded) return;
@@ -553,8 +462,7 @@ private:
         if (!detail::ReceiverAccess::raise_cap(detail::wire_raise_to(wire), cap)) return;
         result = load_with<Buffer, T, C>(wire, cap);
     }
-    // (The delta comes back from the cursor, which a refusal for the
-    // maximum gives it: the caller keeps no copy of it across the call.)
+    // The delta comes back from the cursor: the caller keeps no copy across the call.
     template <typename T, XCheck C>
     XBUFFER_DETAIL_COLD void apply_raised(XUntypedBuffer& dst, XDeltaCursor& cursor, XStatus& result) {
         const auto refused = detail::DeltaAccess::take_refused(cursor);
@@ -566,7 +474,6 @@ private:
         if (!result) detail::ReceiverAccess::restore_maximum(dst, own);
     }
 
-    // The largest wire view() prefetches whole (16 lines).
     static constexpr std::size_t view_prefetch_bytes = 1024;
 
     XBUFFER_DETAIL_COLD static XError view_error(XErrc code, const char* who, const char* detail) {
@@ -600,8 +507,6 @@ private:
                       "use XCheck::full");
     }
 
-    // apply_sync on a cursor's state and scratch. A cursor is not bound to
-    // its target: the target may be at another address for each message.
     template <XCheck C, class Target>
     XStatus sync_apply(std::span<const std::byte> msg, xsync::sd_detail::SyncStreamState& state, Target& target,
                        xsync::sd_detail::SyncScratch& scratch) {
@@ -621,7 +526,6 @@ private:
 
     MaximumCapacity cap_;
 };
-
 } // namespace xbuffer
 
 #endif

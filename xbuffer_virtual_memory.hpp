@@ -17,7 +17,6 @@
 #include <vector>
 
 #if defined(_WIN32)
-// <windows.h> comes from xbuffer_config.hpp.
 #elif defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
 #  include <sys/mman.h>
 #  include <unistd.h>
@@ -30,15 +29,11 @@
 
 namespace xbuffer {
 namespace detail {
-
-// Deterministic, thread-local, one-shot failure injection. Enable is consumed
-// only when additional pages are required; Prepare precedes logical publication.
-// Reserve also models taking a slot (slot storage has no other OS step).
+// Test hook: one-shot failure injection per thread. Reserve also covers taking a slot.
 enum class VmOperation : unsigned { Reserve = 1, Enable = 2, Prepare = 4 };
 
 inline thread_local unsigned vm_pending_failures = 0;
-// Set once any thread arms a failure: until then consume_vm_failure reads no
-// thread-local storage (a call through the TLV descriptor on Apple targets).
+// Until a thread arms a failure, consume_vm_failure reads no thread-local storage.
 inline std::atomic<bool> vm_failure_injection_used{false};
 
 inline void fail_next_vm_operation(VmOperation operation) noexcept {
@@ -55,7 +50,6 @@ XBUFFER_DETAIL_COLD inline bool consume_armed_vm_failure(VmOperation operation) 
     return fail;
 }
 
-// On every load and save path: only the load and the branch are inline.
 XBUFFER_DETAIL_INLINE bool consume_vm_failure(VmOperation operation) noexcept {
     if (!vm_failure_injection_used.load(std::memory_order_relaxed)) [[likely]] return false;
     return consume_armed_vm_failure(operation);
@@ -71,9 +65,7 @@ inline bool checked_vm_round_up(std::size_t bytes, std::size_t alignment,
     return true;
 }
 
-// A VM region starts with the 64-byte host header (SlotGeometry::header_bytes),
-// and the payload follows it. Payload bytes that whole pages from the region
-// start cover once `bytes` of payload are: round_up(64 + bytes, page) - 64.
+// Payload bytes in the whole pages that hold `bytes` of them: round_up(64 + bytes, page) - 64.
 inline bool checked_vm_payload_round_up(std::size_t bytes, std::size_t page,
                                         std::size_t& payload) noexcept {
     constexpr std::size_t header = SlotGeometry::header_bytes;
@@ -86,9 +78,7 @@ inline bool checked_vm_payload_round_up(std::size_t bytes, std::size_t page,
 
 class VirtualMemoryStorage;
 
-// An empty handle does not allocate. An explicitly constructed pool owns a
-// bounded shared cache; live storage keeps that state alive independently of
-// the caller's handle. Budgets apply only to idle mappings, never live owners.
+// A bounded cache of idle mappings; live storage keeps its state alive without the handle.
 class VmStoragePool {
 public:
     struct Limits {
@@ -116,16 +106,12 @@ private:
     friend class VirtualMemoryStorage;
 };
 
-// OS storage. A region starts with a 64-byte host header laid out as a slot's
-// (SlotHeader); its last word names the owner (host_owner) and the payload follows on
-// the same page. The header is never copied, emitted or exposed by data()/size().
-// Accessible means read/write page permissions, not residency or fault-free future
-// allocation.
+// OS storage. A region starts with a 64-byte host header laid out as a slot's (SlotHeader),
+// which is never sent; the payload follows it. Accessible means page permissions, not
+// residency.
 class VirtualMemoryStorage {
 public:
-    // Bytes before every payload: the host header. A VM owner's accessible
-    // and reserved bytes count from the payload, so they are whole pages
-    // minus this header.
+    // Accessible and reserved bytes count from the payload: whole pages minus this header.
     static constexpr std::size_t host_header = SlotGeometry::header_bytes;
     VirtualMemoryStorage() noexcept = default;
 
@@ -137,17 +123,12 @@ public:
         : VirtualMemoryStorage(logical_bytes, maximum_capacity, pool, false) {}
 
 private:
-    // Only a fresh copied load exposing the entire reservation can combine
-    // reservation and page enabling. Pooled owners retain their normal path.
     VirtualMemoryStorage(std::size_t logical_bytes, std::size_t maximum_capacity,
                          const VmStoragePool& pool, bool full_copy) {
         XBUFFER_VREQUIRE(reserve_v(logical_bytes, maximum_capacity, pool, full_copy));
     }
 
-    // The constructor's work on an empty owner. *_v functions report failure
-    // as detail::vstatus (throw with exceptions, else return false with the
-    // failure recorded). A failed reserve_v leaves an owner its destructor
-    // releases.
+    // *_v functions return a vstatus. A failed reserve_v leaves an owner its destructor releases.
     vstatus reserve_v(std::size_t logical_bytes, std::size_t maximum_capacity,
                       const VmStoragePool& pool, [[maybe_unused]] bool full_copy) {
         if (logical_bytes > maximum_capacity) {
@@ -168,19 +149,13 @@ private:
         }
         maximum_capacity_ = maximum_capacity;
         if (reserved == 0) return vok();
-        // This failure models acquisition, including a cache hit. It is checked
-        // before removing an idle owner, so a rejected acquisition keeps the cache.
+        // Before an idle owner is taken, so that a rejected call keeps the cache.
         if (consume_vm_failure(VmOperation::Reserve)) XBUFFER_VFAIL_BAD_ALLOC();
         pool_ = pool;
         if (!acquire_from_pool()) {
-            // Owner lookup: the region starts at a 2^k boundary, k = max(22,
-            // ceil(log2 maximum)), and the mapping covers whole 4 MiB
-            // granules, so OwnerMap finds the payload (64 bytes past the
-            // boundary, as for a slot) from any payload byte and no other
-            // mapping shares a granule. A maximum of exactly 2^k (the 64 MiB
-            // default) keeps 2^k: page rounding takes one granule past it,
-            // mapped with the same entry, and no payload byte reaches past
-            // region + 64 + 2^k.
+            // OwnerMap finds the payload from any address in it: the region starts at a 2^k boundary,
+            // k = max(22, ceil(log2 maximum)), and covers whole 4 MiB granules, shared with no other
+            // mapping.
             const std::size_t region_bytes = reserved + host_header;
             const std::size_t span =
                 (region_bytes + OwnerMap::granule_bytes - 1) & ~(OwnerMap::granule_bytes - 1);
@@ -191,11 +166,8 @@ private:
             if (shift >= OwnerMap::address_bits || !OwnerMap::ready()) XBUFFER_VFAIL_BAD_ALLOC();
             const std::size_t align = std::size_t(1) << shift;
             if (span > (std::numeric_limits<std::size_t>::max)() - align) XBUFFER_VFAIL_BAD_ALLOC();
-            // Enabling the header page (or, for a full copy, every page) is
-            // this owner's first Enable.
             if (consume_vm_failure(VmOperation::Enable)) XBUFFER_VFAIL_BAD_ALLOC();
 #if defined(_WIN32)
-            // Only commit the first page (host header and start of payload).
             auto* region = static_cast<char*>(reserve_aligned_windows(span, align, MEM_RESERVE, PAGE_NOACCESS));
             if (!region) XBUFFER_VFAIL_BAD_ALLOC();
             if (!OwnerMap::reachable(region, span) ||
@@ -206,7 +178,6 @@ private:
             base_ = region + host_header;
             accessible_bytes_ = page_size_ - host_header;
 #else
-            // Over-map PROT_NONE, then trim both ends.
             const std::size_t total = span + align;
             void* raw = ::mmap(nullptr, total, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             if (raw == MAP_FAILED) XBUFFER_VFAIL_BAD_ALLOC();
@@ -216,7 +187,6 @@ private:
             if (start + total != aligned + span)
                 ::munmap(reinterpret_cast<void*>(aligned + span), start + total - (aligned + span));
             char* region = reinterpret_cast<char*>(aligned);
-            // The first page is always read/write: it holds the host header.
             const std::size_t enabled = full_copy ? region_bytes : page_size_;
             if (!OwnerMap::reachable(region, span) ||
                 ::mprotect(region, enabled, PROT_READ | PROT_WRITE) != 0) {
@@ -240,14 +210,11 @@ private:
     }
 
 public:
-    // The public constructor into an empty owner.
     static vstatus create_v(VirtualMemoryStorage& owner, std::size_t logical_bytes,
                             std::size_t maximum_capacity, const VmStoragePool& pool = {}) {
         return owner.reserve_v(logical_bytes, maximum_capacity, pool, false);
     }
 
-    // Internal fresh-owner load path. A complete copy initializes every logical
-    // byte; normal growth (including reused pages after shrink) still zeroes.
     static VirtualMemoryStorage from_bytes(const char* bytes, std::size_t length,
                                            std::size_t maximum_capacity) {
         return from_bytes(bytes, length, maximum_capacity, VmStoragePool{});
@@ -261,7 +228,6 @@ public:
         XBUFFER_VREQUIRE(from_bytes_v(owner, bytes, length, maximum_capacity, pool, at));
         return owner;
     }
-    // from_bytes into an empty owner.
     static vstatus from_bytes_v(VirtualMemoryStorage& owner, const char* bytes, std::size_t length,
                                 std::size_t maximum_capacity,
                                 const VmStoragePool& pool, std::size_t at = 0) {
@@ -284,10 +250,8 @@ public:
         return vok();
     }
 
-    // Sparse load into an empty owner: `stored` holds the concatenated extents; extent i is {u32
-    // offset, u32 bytes} at extents + 8*i (unaligned), ascending, validated by
-    // the caller to tile [0, length) with gaps, which read as zero ([0, first
-    // offset) included).
+    // Extent i is {u32 offset, u32 bytes} at extents + 8*i (unaligned); the caller has checked that
+    // they ascend within [0, length). Gaps read as zero.
     static vstatus from_extents_v(VirtualMemoryStorage& owner, const char* stored, const void* extents,
                                   std::size_t count, std::size_t length,
                                   std::size_t maximum_capacity,
@@ -300,11 +264,7 @@ public:
         return length == 0 ? vok() : owner.assign_extents_v(stored, extents, count, length);
     }
 
-    // Slot owner: puts an empty owner on a slot of class `cls` with
-    // accessible_bytes() capacity; maximum_capacity may exceed it only for a
-    // movable owner (growth past the slot is the caller's relocation). No OS
-    // step, so it never fails to grow inside the slot except by failure
-    // injection.
+    // maximum_capacity may exceed the slot only for a movable owner.
     static vstatus for_slot_v(VirtualMemoryStorage& owner, std::size_t cls, std::size_t maximum_capacity,
                               bool movable) {
         if (cls >= SlotGeometry::classes)
@@ -315,8 +275,7 @@ public:
         if (!owner.take_slot(cls, maximum_capacity, movable)) XBUFFER_VFAIL_BAD_ALLOC();
         return vok();
     }
-    // for_slot_v without reporting: false (nothing changed) when no slot of
-    // class `cls` is available. The owner must be empty; the class valid.
+    // False, nothing changed, when no slot is available. The owner must be empty.
     bool take_slot(std::size_t cls, std::size_t maximum_capacity, bool movable) noexcept {
         if (consume_vm_failure(VmOperation::Reserve)) return false;
         SlotHeader* slot = SlotSlab::acquire(cls);
@@ -334,9 +293,7 @@ public:
         return true;
     }
 
-    // Fresh dense load directly into a slot of class `cls` on an empty owner:
-    // combines take_slot + assign_bytes + owner publication without a temporary
-    // VirtualMemoryStorage or move. Checks both Reserve and Prepare injection.
+    // take_slot and assign_bytes in one step, on an empty owner.
     XBUFFER_DETAIL_INLINE bool take_slot_copy(std::size_t cls, std::size_t maximum_capacity, const char* bytes,
                                               std::size_t length, void* host_owner) noexcept {
         if (consume_vm_failure(VmOperation::Reserve)) [[unlikely]] return false;
@@ -362,26 +319,20 @@ public:
         return true;
     }
 
-    // The largest logical length this owner reaches without moving: a
-    // slot's payload, or a VM owner's reservation (at most the maximum).
+    // The largest length this owner reaches without moving.
     std::size_t reservation_limit() const noexcept {
         const std::size_t limit = is_slot() ? accessible_bytes_ : reserved_bytes_;
         return limit < maximum_capacity_ ? limit : maximum_capacity_;
     }
-    // A relocating buffer's VM owner: its maximum becomes `maximum`, above
-    // its reservation. Growth stops at the reservation (reservation_limit);
-    // past it the buffer moves. Only for an owner without a pool.
+    // Growth stops at the reservation; past it the buffer moves. Only without a pool.
     void raise_maximum(std::size_t maximum) noexcept {
         if (!is_slot() && !pool_.enabled() && maximum > maximum_capacity_) maximum_capacity_ = maximum;
     }
-    // XBufferCore::set_maximum_capacity: the maximum becomes `maximum` (at
-    // least the logical length; an owner without a pool).
+    // At least the logical length; only without a pool.
     void set_maximum(std::size_t maximum) noexcept { maximum_capacity_ = maximum; }
 
-    // A slot whose buffer is split (XBufferCore::open_window) counts its
-    // length and maximum from this base into the buffer's last window, past
-    // every accessible byte of the slot: nothing here grows or fits any more.
-    // The three values it had come back with the same call.
+    // A split buffer (XBufferCore::open_window) counts length and maximum from this base into its
+    // last window: nothing here grows or fits any more. The same call swaps the values back.
     struct Extent {
         std::size_t logical_bytes, maximum_capacity, zero_from;
     };
@@ -392,9 +343,6 @@ public:
         zero_from_ = extent.zero_from;
     }
 
-    // An empty owner takes a split buffer's window with `length` bytes of
-    // content as its storage: a reservation of the window's size. The maximum
-    // may lie above that; the buffer moves on its way there.
     void adopt_window(SplitWindow& window, std::size_t length, std::size_t maximum_capacity) noexcept {
         base_ = window.payload();
         logical_bytes_ = zero_from_ = length;
@@ -408,10 +356,8 @@ public:
         window = SplitWindow{};
     }
 
-    // In-place reload: `length` bytes replace the content, keeping the
-    // reservation, accessible pages and payload address. Old bytes past
-    // `length` stay below zero_from_, so later growth zeroes them. A
-    // failure leaves the old bytes and length. `at` as in from_bytes.
+    // Old bytes past `length` stay below zero_from_, so later growth zeroes them. A failure leaves
+    // the old bytes and length.
     void assign_bytes(const char* bytes, std::size_t length, std::size_t at = 0) {
         XBUFFER_VREQUIRE(assign_bytes_v(bytes, length, at));
     }
@@ -433,10 +379,7 @@ public:
         return vok();
     }
 
-    // assign_bytes for a length (not 0) that the accessible prefix already
-    // holds: no permission change, so the only failure left is the injected
-    // Prepare failure, reported as false with nothing changed. Without storage
-    // the accessible prefix is 0.
+    // The accessible prefix holds `length`: only an injected failure is left.
     bool holds_in_place(std::size_t length) const noexcept {
         return length <= accessible_bytes_ && length <= maximum_capacity_;
     }
@@ -448,16 +391,14 @@ public:
         return true;
     }
 
-    // assign_in_place of the first `length` bytes (length <= size()), the
-    // logical length kept (a clone into a buffer of the same size).
+    // The logical length stays.
     bool overwrite_in_place(const char* bytes, std::size_t length) noexcept {
         if (consume_vm_failure(VmOperation::Prepare)) return false;
         std::memcpy(base_, bytes, length);
         return true;
     }
 
-    // In-place form of from_extents_v (same extent contract). Gap bytes are
-    // cleared wherever the old content may have left them dirty.
+    // from_extents_v in place.
     vstatus assign_extents_v(const char* stored, const void* extents, std::size_t count,
                              std::size_t length) {
         if (length > maximum_capacity_) {
@@ -487,11 +428,8 @@ public:
         return vok();
     }
 
-    // In-place direct receive: [0, length) becomes the content for a writer
-    // that overwrites it, keeping the reservation and address; nothing is
-    // cleared. Returns the previous zero_from_ (bytes from there are zero),
-    // so a writer skipping ranges clears only below it. A failure leaves the
-    // old bytes and length.
+    // [0, length) for a writer that overwrites it. Bytes from `clean_from` on are zero, the others
+    // are not cleared.
     vstatus expose_for_overwrite_v(std::size_t length, std::size_t& clean_from) {
         if (length > maximum_capacity_) {
             XBUFFER_VFAIL_STD(std::invalid_argument, XErrc::invalid_argument,
@@ -506,13 +444,8 @@ public:
         return vok();
     }
 
-    // A receive its caller writes in place (XBufferCore::open_overwrite):
-    // while the bytes arrive the logical length is 0, so nothing reads them,
-    // and zero_from_ covers them, so growth clears them. open_in_place: for a
-    // length the accessible prefix already holds (holds_in_place); the
-    // storage itself is not touched. False: an injected Prepare failure,
-    // nothing changed. set_length: the logical length alone, at most what was
-    // opened (0 takes the bytes back).
+    // A receive written in place: the logical length is 0 while the bytes arrive, so nothing reads
+    // them, and zero_from_ covers them, so growth clears them.
     bool open_in_place(std::size_t length) noexcept {
         if (consume_vm_failure(VmOperation::Prepare)) return false;
         logical_bytes_ = 0;
@@ -545,7 +478,6 @@ public:
         return *this;
     }
 
-    // Host-only owner slot in the page preceding the payload (null if none).
     void* host_owner() const noexcept {
         return base_ ? *reinterpret_cast<void* const*>(base_ - sizeof(void*)) : nullptr;
     }
@@ -558,23 +490,17 @@ public:
     std::size_t logical_bytes() const noexcept { return logical_bytes_; }
     std::size_t capacity() const noexcept { return maximum_capacity_; }
     std::size_t maximum_capacity() const noexcept { return maximum_capacity_; }
-    // The pool this storage was acquired through (empty when none).
     const VmStoragePool& pool() const noexcept { return pool_; }
     std::size_t reserved_bytes() const noexcept { return reserved_bytes_; }
-    // Bytes at or beyond this offset have not been exposed since the OS
-    // supplied them; growth below it zeroes what it exposes.
+    // Bytes from here on are zero.
     std::size_t zero_from() const noexcept { return zero_from_; }
-    // For a caller that knows every byte in [from, zero_from_) is zero: lowers
-    // the watermark (never below the logical length), so later growth does
-    // not clear those bytes again.
+    // The caller knows that every byte in [from, zero_from_) is zero.
     void note_zero_from(std::size_t from) noexcept {
         if (from < logical_bytes_) from = logical_bytes_;
         if (from < zero_from_) zero_from_ = from;
     }
-    // Only as the owner's last step before release: every reserved byte from
-    // `from` is zero. The slot or pooled mapping hands its next owner that
-    // watermark, so it clears only [0, from). The one place zero_from_ may
-    // drop below logical_bytes_.
+    // Only as the last step before release: every reserved byte from `from` is zero. The one place
+    // where zero_from_ may drop below logical_bytes_.
     void note_clean_tail_for_release(std::size_t from) noexcept {
         if (from < zero_from_) zero_from_ = from;
     }
@@ -582,11 +508,8 @@ public:
     std::size_t page_size() const noexcept { return page_size_; }
     bool is_slot() const noexcept { return slot_class_ != no_slot; }
     std::size_t slot_class() const noexcept { return slot_class_; }
-    // A movable slot owner may be replaced by a larger owner at explicit points.
     bool movable() const noexcept { return placement_ == Placement::Movable; }
-    // A VM reservation asked for by name (XStorage::Pinned): plain
-    // references are kept into it, so its content is not relayouted
-    // implicitly either (XBufferCore::relayout_for_growth).
+    // Asked for by name (XStorage::Pinned): plain references are kept into it.
     bool pinned() const noexcept { return placement_ == Placement::Pinned; }
     void pin() noexcept { placement_ = Placement::Pinned; }
     void unpin() noexcept {
@@ -595,18 +518,13 @@ public:
     std::size_t reservation_granularity() const noexcept { return reservation_granularity_; }
     bool empty() const noexcept { return logical_bytes_ == 0; }
 
-    // A failed growth retains all old bytes and the old logical length. Pages
-    // enabled before a Prepare failure remain accurately recorded, but are not
-    // published to the upper allocator. Only newly exposed bytes are zeroed.
+    // A failed growth keeps the old bytes and length. Only newly exposed bytes are zeroed.
     bool grow_to(std::size_t new_logical_bytes) noexcept {
         if (new_logical_bytes < logical_bytes_ ||
             new_logical_bytes > maximum_capacity_) return false;
         if (new_logical_bytes == logical_bytes_) return true;
         if (!enable_prefix(new_logical_bytes)) return false;
         if (consume_vm_failure(VmOperation::Prepare)) return false;
-        // Bytes at or beyond zero_from_ have never been exposed since the OS
-        // supplied them (fresh anonymous/committed or replaced pages) and are
-        // therefore already zero; only previously exposed bytes are cleared.
         const std::size_t dirty_end = (std::min)(new_logical_bytes,
             (std::max)(zero_from_, logical_bytes_));
         if (dirty_end > logical_bytes_)
@@ -616,8 +534,7 @@ public:
         return true;
     }
 
-    // Logical shrink keeps the reservation and page permissions. Regrowth
-    // zeroes the newly exposed range even when it lies in previously used pages.
+    // Regrowth zeroes the range again.
     void resize_logical(std::size_t new_logical_bytes) {
         if (new_logical_bytes > maximum_capacity_) {
             XBUFFER_THROW(std::length_error("VM length exceeds maximum capacity"));
@@ -657,10 +574,8 @@ private:
 
     bool acquire_from_pool() noexcept;
     void release() noexcept;
-    // Publish permissions separately from logical bytes. Both initialization
-    // paths keep an accurate accessible extent if preparation later fails.
+    // The accessible extent stays right when a later step fails.
     bool enable_prefix(std::size_t new_logical_bytes) noexcept {
-        // A slot is read/write in full from the start.
         if (is_slot()) return new_logical_bytes <= accessible_bytes_;
         std::size_t new_accessible_bytes = 0;
         if (!checked_vm_payload_round_up(new_logical_bytes, page_size_, new_accessible_bytes) ||
@@ -673,10 +588,7 @@ private:
                                              MEM_COMMIT, PAGE_READWRITE);
             if (!committed) return false;
 #else
-            // This owner keeps a read/write prefix and one PROT_NONE tail, so
-            // enabling the prefix crosses no VMAs with different attributes.
-            // External changes to this reservation are unsupported; mprotect
-            // over several VMAs need not roll back on a later failure.
+            // One read/write prefix and one PROT_NONE tail: mprotect crosses no other mapping.
             if (::mprotect(base_ + accessible_bytes_, extra,
                            PROT_READ | PROT_WRITE) != 0) return false;
 #endif
@@ -706,7 +618,6 @@ private:
     void release_slot() noexcept {
         auto* slot = SlotHeader::from_payload(base_);
         slot->owner = nullptr;
-        // zero_from_ >= logical_bytes_: everything from it on is still zero.
         slot->dirty_end = zero_from_ < accessible_bytes_ ? zero_from_ : accessible_bytes_;
         SlotSlab::release(slot);
         base_ = nullptr;
@@ -719,8 +630,7 @@ private:
 
     void release_mapping() noexcept {
         if (base_) {
-            // No head of this payload is live; clear its granules before the
-            // range can be mapped again.
+            // Before the range can be mapped again.
             char* const region = base_ - host_header;
             OwnerMap::set(region, mapped_bytes_, 0);
             if (window_) {
@@ -741,26 +651,20 @@ private:
         placement_ = Placement::Fixed;
     }
 
-    // data() and size() first: every access reads them together, and an
-    // owner that embeds this storage keeps its own hot fields next to them.
+    // First: every access reads them together.
     char* base_{nullptr};
     std::size_t logical_bytes_{0};
     std::size_t reserved_bytes_{0};
-    // Mapped payload span: reserved_bytes_ rounded up to whole owner-map
-    // granules (4 MiB). 0 for a slot owner.
+    // 0 for a slot owner.
     std::size_t mapped_bytes_{0};
     std::size_t maximum_capacity_{0};
     std::size_t accessible_bytes_{0};
-    // Lowest offset from which every reserved byte is known to be OS-zero.
-    // Invariant: zero_from_ >= logical_bytes_ while the mapping is owned
-    // (note_clean_tail_for_release lowers it only on the way to release).
+    // Every reserved byte from here on is zero. zero_from_ >= logical_bytes_ while owned.
     std::size_t zero_from_{0};
     std::size_t page_size_{0};
     std::size_t reservation_granularity_{0};
     static constexpr std::uint8_t no_slot = 0xff;
     std::uint8_t slot_class_{no_slot};
-    // Fixed: a VM reservation or slot that is not replaced by itself;
-    // Movable and Pinned: see movable() and pinned().
     enum class Placement : std::uint8_t { Fixed, Movable, Pinned };
     Placement placement_{Placement::Fixed};
     bool window_{false};  // see adopt_window()
@@ -769,7 +673,7 @@ private:
 
 struct VmStoragePool::State {
     explicit State(Limits value) : limits(value) {
-        // Returning owners never grow this vector or allocate a control block.
+        // Returning owners never allocate.
         cached.reserve(limits.max_cached_blocks);
     }
     Limits limits;
@@ -790,8 +694,7 @@ inline VmStoragePool::Stats VmStoragePool::stats() const noexcept {
 inline void VmStoragePool::clear() const noexcept {
     if (!state_) return;
     std::lock_guard<std::mutex> lock(state_->mutex);
-    // Cached owners have no pool handle, so destruction releases their mappings
-    // without recursive locking. vector::clear retains the preallocated slots.
+    // Without a pool handle, so that destruction does not lock again.
     state_->cached.clear();
     state_->statistics.cached_blocks = 0;
     state_->statistics.cached_reserved_bytes = 0;
@@ -818,8 +721,7 @@ inline bool VirtualMemoryStorage::acquire_from_pool() noexcept {
 }
 
 inline void VirtualMemoryStorage::release() noexcept {
-    // Keep the state alive until its mutex is released, even when this is the
-    // final external reference. Idle owners never retain their pool's state.
+    // Alive until its mutex is released, even with the last reference.
     auto state = std::move(pool_.state_);
     if (is_slot()) {
         release_slot();
@@ -845,6 +747,5 @@ inline void VirtualMemoryStorage::release() noexcept {
     }
     release_mapping();
 }
-
 } // namespace detail
 } // namespace xbuffer

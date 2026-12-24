@@ -2,9 +2,8 @@ using System;
 using System.Runtime.InteropServices;
 
 namespace XBufferNet {
-    // C++ bool as an element or a field of a struct: one byte. A byte other
-    // than 0 and 1 would be an undefined C# bool, so the byte has its own type;
-    // it converts to and from bool.
+    // C++ bool as an element or a field of a struct. A byte other than 0 and 1 would be an undefined C# bool, so
+    // the byte has its own type; it converts to and from bool.
     public readonly struct XBool : IEquatable<XBool>, IComparable<XBool> {
         readonly byte value;
         XBool(bool b) { value = b ? (byte)1 : (byte)0; }
@@ -17,9 +16,8 @@ namespace XBufferNet {
         public override string ToString() => value != 0 ? "True" : "False";
     }
 
-    // XOptional<T> of a value without containers. It is a value itself: read
-    // it, change the copy, assign it back; a T converts to it, and
-    // default(XOptional<T>) is the absent one.
+    // XOptional<T> of a value without containers. It is a value itself: read it, change the copy, assign it back;
+    // a T converts to it, and default(XOptional<T>) is the absent one.
     [StructLayout(LayoutKind.Sequential)]
     public readonly struct XOptional<T> where T : unmanaged {
         readonly byte state;    // any value but 1 reads as absent

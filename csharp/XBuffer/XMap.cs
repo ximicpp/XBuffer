@@ -2,12 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
-// XMap: an array of entries sorted by key. A map is read and written by key,
-// or by index in key order; `foreach (var (key, value) in map)` visits it.
+// XMap: an array of entries sorted by key. A map is read and written by key, or by index in key
+// order; `foreach (var (key, value) in map)` visits it.
 namespace XBufferNet {
     // Number or enum keys, values without containers.
     public readonly unsafe struct XMap<K, T> : IXView<XMap<K, T>>, IXList, IXMapLayout where K : unmanaged where T : unmanaged {
-        // The C++ entry {key, value}.
         struct Entry {
             public K key;
             public T value;
@@ -77,7 +76,6 @@ namespace XBufferNet {
 
     // Number or enum keys, values with strings or containers.
     public readonly unsafe struct XMapOf<K, V> : IXView<XMapOf<K, V>>, IXList, IXMapLayout where K : unmanaged where V : struct, IXView<V> {
-        // The C++ entry {key, value}.
         static int Skip { [MethodImpl(XT.Inline)] get => XSorted.Up(sizeof(K), default(V).Align); }
         static int EntrySize {
             [MethodImpl(XT.Inline)]
@@ -146,7 +144,6 @@ namespace XBufferNet {
 
     // String keys, values without containers.
     public readonly unsafe struct XStringMap<T> : IXView<XStringMap<T>>, IXList, IXMapLayout where T : unmanaged {
-        // The C++ entry {key, value}.
         struct Entry {
             public XHead key;
             public T value;
@@ -239,7 +236,6 @@ namespace XBufferNet {
 
     // String keys, values with strings or containers.
     public readonly unsafe struct XStringMapOf<V> : IXView<XStringMapOf<V>>, IXList, IXMapLayout where V : struct, IXView<V> {
-        // The C++ entry {key, value}.
         static int Skip { [MethodImpl(XT.Inline)] get => XSorted.Up(sizeof(XHead), default(V).Align); }
         static int EntrySize {
             [MethodImpl(XT.Inline)]

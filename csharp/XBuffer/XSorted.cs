@@ -2,8 +2,8 @@ using System;
 using System.Runtime.CompilerServices;
 
 namespace XBufferNet {
-    // The binary search of sets and maps. The order is C++'s: numbers and
-    // enums by value, strings by bytes.
+    // The binary search of sets and maps. The order is C++'s: numbers and enums by value, strings by
+    // bytes.
     internal static unsafe class XSorted {
         interface ILess<K> { bool Less(K a, K b); }
         struct I8 : ILess<sbyte> { [MethodImpl(XT.Inline)] public bool Less(sbyte a, sbyte b) => a < b; }
@@ -17,9 +17,8 @@ namespace XBufferNet {
         struct F32 : ILess<float> { [MethodImpl(XT.Inline)] public bool Less(float a, float b) => a < b; }
         struct F64 : ILess<double> { [MethodImpl(XT.Inline)] public bool Less(double a, double b) => a < b; }
 
-        // The index of the first element whose key is not below `key`, and
-        // whether it has that key. The keys start the elements, which are
-        // `stride` bytes apart.
+        // The index of the first element whose key is not below `key`. The keys start the elements, which
+        // are `stride` bytes apart.
         internal static uint Find<K>(XHead* head, int stride, K key, out bool found) where K : unmanaged {
             switch (XKey<K>.Order) {
                 case XScalar.I8: return Find<sbyte, I8>(head, stride, *(sbyte*)&key, out found);
@@ -71,8 +70,7 @@ namespace XBufferNet {
             return low;
         }
 
-        // The offset of the element with this key; made, with the rest of it
-        // zero, when there is none.
+        // The offset of the element with this key; made, with the rest of it zero, when there is none.
         internal static uint Make<K>(XCtl* c, XType* type, uint head, int stride, K key, out bool made) where K : unmanaged {
             var h = (XHead*)(c->image + head);
             uint i = Find(h, stride, key, out bool found);

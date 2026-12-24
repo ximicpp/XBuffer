@@ -4,8 +4,8 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 namespace XBufferNet {
-    // XVector<T> of numbers, enums and plain structs. Elements are read by
-    // value; Set writes one, Span reads and writes many at once.
+    // XVector<T> of numbers, enums and plain structs. Elements are read by value; Set writes one, Span reads and
+    // writes many at once.
     public readonly unsafe struct XVector<T> : IXView<XVector<T>>, IXList where T : unmanaged {
         static class Table {
             internal static readonly XTypeRef Type = XT.Vector(XT.Element<T>());
@@ -23,7 +23,7 @@ namespace XBufferNet {
 
         public int Count { [MethodImpl(XT.Inline)] get => (int)XCtl.Head(c, o, v)->size; }
 
-        // The elements in the buffer: valid until the buffer changes.
+        // Valid until the buffer changes.
         public Span<T> Span {
             [MethodImpl(XT.Inline)]
             get {
@@ -56,8 +56,8 @@ namespace XBufferNet {
                 AddGrown(value);
                 return;
             }
-            // With room in the block the core would do the same: zeros first,
-            // because the assignment may leave padding as it is.
+            // With room in the block the core would do the same: zeros first, because the assignment may leave
+            // padding as it is.
             T* at = (T*)((byte*)h + h->delta) + count;
             new Span<byte>(at, sizeof(T)).Clear();
             *at = value;
@@ -101,8 +101,8 @@ namespace XBufferNet {
         }
     }
 
-    // XVector<T> of strings, containers, and records that hold them. Elements
-    // are views; Add and Insert return the new element, empty.
+    // XVector<T> of strings, containers, and records that hold them. Elements are views; Add and Insert return the
+    // new element, empty.
     public readonly unsafe struct XVectorOf<V> : IXView<XVectorOf<V>>, IXList where V : struct, IXView<V> {
         static class Table {
             internal static readonly XTypeRef Type = XT.Vector(default(V).Type);
@@ -142,17 +142,15 @@ namespace XBufferNet {
 
         public Enumerator GetEnumerator() => new Enumerator(c, XCtl.Offset(c, o, v));
 
-        // Visits the elements that were there when the loop began, wherever
-        // they have moved to; Current throws for one that was removed since.
+        // Visits the elements that were there when the loop began, wherever they have moved to; Current throws for one
+        // that was removed since.
         public struct Enumerator {
             readonly XCtl* c;
-            // The run: the element of this step and those up to `last`, which
-            // lie side by side at version `v`. `last` is one more when other
-            // elements follow the run.
+            // The run: the element of this step and those up to `last`, which lie side by side at version `v`. `last` is
+            // one more when other elements follow the run.
             uint at, last, v;
-            // The elements after the run, as they lay when the loop began. Only
-            // Renewed reads these: a field that MoveNext reads takes a register
-            // through the whole loop (on arm64 two more made it 25% slower).
+            // The elements after the run, as they lay when the loop began. Only Renewed reads these: a field that
+            // MoveNext reads takes a register through the whole loop.
             uint rest;
             readonly uint end, began;
             [MethodImpl(XT.Inline)]
@@ -175,7 +173,6 @@ namespace XBufferNet {
                 return true;
             }
 
-            // The next run, as it lies now.
             [MethodImpl(MethodImplOptions.NoInlining)]
             static Enumerator Renewed(Enumerator e) {
                 if (e.rest != e.end) --e.last;
@@ -219,7 +216,7 @@ namespace XBufferNet {
             this.length = length;
         }
         public int Length => length;
-        // The elements in the buffer: valid until the buffer changes.
+        // Valid until the buffer changes.
         public Span<T> Span { [MethodImpl(XT.Inline)] get => new Span<T>(XCtl.At(c, o, v), length); }
         public T this[int index] {
             [MethodImpl(XT.Inline)]
