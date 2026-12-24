@@ -96,8 +96,7 @@ Record padding is still copied, so put `XBUFFER_REQUIRE_NO_PADDING(ChatMsg)` on 
 | A client | What it needs, instead of the 64 MiB default |
 
 - **iOS** gives a process about 3.4 GiB of address space, which is about 50 VM-backed buffers of 64 MiB. Use
-  limits sized to the data, small buffers (they sit in slots), an `XBufferPool` or `relocating(max)`. Call
-  `trim_slot_storage()` when the app goes to the background.
+  limits sized to the data, small buffers (they sit in slots), an `XBufferPool` or `relocating(max)`.
 - **Linux** allows about 32,700 VM-backed buffers per process (`vm.max_map_count`). Buffers on slots do not
   count.
 - **Hot state of one thread belongs in one buffer**, such as all order books of a shard: many hot buffers
@@ -111,8 +110,8 @@ movable slot moves when a proxy operation, the end of an `edit()`, `grow()` or a
 the slot has: to a slot of about twice the size, and above 256 KiB to VM storage, where it stays.
 
 - **Slots** come from ranges of address space (2 GiB each; 128 MiB on iOS, 64 MiB on 32-bit hosts), which count
-  as virtual size, not as memory. Freed slots stay in the process: up to `XBUFFER_SLOT_RETAIN_BYTES` (64 MiB)
-  keep their pages, `trim_slot_storage()` gives them back, `slot_storage_stats()` reports them.
+  as virtual size, not as memory. Freed slots stay in the process, and up to 64 MiB of them
+  (`XBUFFER_SLOT_RETAIN_BYTES`) keep their pages.
 - **Growth inside a scope** past the slot uses windows of that range. Very many scopes that grow far at the
   same moment can run out of them: the operation is refused with `borrowed`, and the scope works when it is run
   again.

@@ -69,8 +69,7 @@ Windows also between `AllowWindowsPlatformTypes.h` and `HideWindowsPlatformTypes
 
 ## Notes per platform
 
-- **macOS and iOS**: below macOS 14 / iOS 17 the system library has no `std::pmr`; the library then uses its own
-  `XMemoryResource` (`XBUFFER_USE_PMR=0`, set automatically). Checked from macOS 12 and iOS 15 on.
+- **macOS and iOS**: checked from macOS 12 and iOS 15 on.
 - **MSVC**: do not use `[[no_unique_address]]` in shared types; MSVC ignores it.
 - **MinGW GCC**: per-thread caches are off (`XBUFFER_THREAD_CACHES=0`). A MinGW module meets an MSVC program only
   through a C interface.

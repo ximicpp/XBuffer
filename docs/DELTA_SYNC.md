@@ -55,7 +55,7 @@ larger than the span is not written; the baseline keeps it for the next call.
 | `whole_blocks` | Send changed 64-byte blocks whole: larger, faster to apply |
 
 `save_delta_into` returns `XDeltaStats` (`key`, `empty`, `blocks`, `changed_bytes`, `compared_bytes`,
-`delta_bytes`). `XDeltaCursor::last_check()` says what was checked for the last delta.
+`delta_bytes`).
 
 ### Touched changes only
 
@@ -135,16 +135,7 @@ and `digest_mismatch`. A block or run out of bounds is `invalid_extent_table`.
 ## 3. What the receiver checks
 
 **Full check.** The result must pass exactly what `XBuffer<T>::load` checks of the same image, with the same
-errors. A key delta is verified whole. For later deltas the receiver keeps a map of the bytes that the check
-reads, so most deltas need little work (`last_check()`):
-
-| | When |
-| --- | --- |
-| `none` | The delta wrote only values that no check reads: numbers, map values, characters |
-| `in_place` | It wrote bools, string or container heads, keys or free blocks: those are checked one by one |
-| `full` | Anything else, or an in-place check failed: the whole image is verified |
-
-A copy that was moved, reloaded, grown or edited since the last delta gets the next one verified in full.
+errors. Plan for the cost of one full check of the buffer per delta.
 
 **Trusted links.** `server_peer` and `from_server` use `admit` by default: the framing, the stream and version, the
 fingerprint of a key delta, and that every byte written and the root lie inside the image. What the bytes mean
@@ -186,8 +177,7 @@ about 120 instructions.
 ## 7. Cost
 
 - **Sender**: a comparison of the image, or of the touched blocks, with the baseline.
-- **Receiver**: the bytes written, then the check of section 3. The full check keeps a map of 29 bytes per
-  64 bytes of image. Working memory is shared by all cursors, or baselines, of a thread;
+- **Receiver**: the bytes written, then the check of section 3. Working memory is shared by all cursors, or baselines, of a thread;
   `XDeltaCursor::release_scratch()` and `XDeltaBaseline::release()` free it.
 - **Size**: in the viewport model of `tests/test_delta_sync.cpp` (120 units; per tick 30% move, 5% lose hp, 2 leave
   and 2 enter) a delta is about 260 bytes, a `save_compact` 5,946.

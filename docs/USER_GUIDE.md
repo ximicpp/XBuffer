@@ -340,10 +340,7 @@ when the hand-over synchronizes. Different buffers can be used on different thre
 
 To send one state to many connections, save it once and share the bytes.
 
-**Checking the rule in test builds.** `XBUFFER_USE_CHECK=1`, set in every unit, stops the program with a
-message when two threads overlap on one buffer, and when a borrowed wire's buffer changes (section 4.6). It
-does not see everything; run ThreadSanitizer too. It costs time and changes the buffer's layout, so release
-builds leave it off.
+Run your tests with ThreadSanitizer to find a buffer that two threads use.
 
 ### 3.7 Several changes as one: `transact()` (experimental)
 
@@ -461,7 +458,7 @@ if (auto v = up.view<Order>(wire)) {                // bounds tier: read-only in
 **Reuse buffers.** A receiver keeps one buffer per connection and reloads it; a sender keeps one buffer and
 one string, and calls `reset()` before each message. `reset()` does not zero the previous message: when
 messages go to different clients, build with `XBUFFER_SCRUB=1` or send with `save_compact_into`. The pages
-of one large message stay with the buffer until `reclaim_tail_pages()` or its end.
+of one large message stay with the buffer until its end.
 
 ### 4.1 Copies in one process: `clone()` / `clone_into()`
 
@@ -558,8 +555,7 @@ space, among others), they are saved into `scratch`. `borrow_wire()` without a s
 **While an `XBorrowedWire` exists, neither the buffer nor `scratch` may change.** Allowed are reads, the
 `save_*` and `borrow_wire` calls, `clone()` and queries. Everything else ends the borrow first: `edit()`,
 writes, `touch()`, `reset`, `relayout`, a reload, moving or destroying the buffer. With an asynchronous
-send, keep it until the completion arrives. Breaking the rule is undefined behavior;
-`XBUFFER_USE_CHECK=1` finds most cases in tests.
+send, keep it until the completion arrives. Breaking the rule is undefined behavior.
 
 ### 4.7 Receive in place: `XReceiver::prepare()` / `commit()`
 
@@ -713,8 +709,7 @@ They may change or go in any 2.x release.
 **Storage tuning.** Buffers with `Automatic` growth and a large limit map memory one by one; an
 `XBufferPool`, given with `maximum_capacity(n).with_pool(pool)`, reuses those mappings between messages of
 the same limit. `prefault()` makes the pages of the current storage resident before a latency-critical
-period. `trim_slot_storage()`, `slot_storage_stats()`, `reserved_bytes()`, `accessible_bytes()` and
-`reclaim_tail_pages()` report and give back memory.
+period. `reserved_bytes()` and `accessible_bytes()` report what a buffer holds.
 
 **Composing a message from existing state.** The parts are read where they are, and the draft is not
 changed:
@@ -729,7 +724,6 @@ source has its target's type and may live in any buffer.
 
 **Compact wires into caller storage.** `save_compact_into(std::span<char>, options, ...)` writes into a packet
 and returns the wire's length; a wire longer than the span leaves it unchanged, so compare the two.
-`save_compact_at(queue, offset, options, ...)` writes behind the bytes a string already holds.
 
 ## 10. Low-level interface
 
