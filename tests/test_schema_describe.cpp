@@ -7,7 +7,7 @@
 //     and round-trip through save_verified/load_verified.
 
 #include "xbuffer.hpp"
-#include "xbuffer_hash_map.hpp"
+#include "experimental/xbuffer_hash_map.hpp"
 #include "schema_describe/dump_cases.hpp"
 
 #include <array>

@@ -19,11 +19,10 @@ set(XBUFFER_FULL_OWN_HEADERS
     xbuffer_delta.hpp
     xbuffer_receiver.hpp
     xbuffer_shared_delta.hpp
-    xbuffer_shared_publisher.hpp
     xbuffer_proxy.hpp
     xbuffer_fixed_message.hpp
-    xbuffer_hash_map.hpp
-    xbuffer_delta_changes.hpp
-    xbuffer_csharp.hpp
-    xbuffer_runtime_root.hpp
+    experimental/xbuffer_shared_publisher.hpp
+    experimental/xbuffer_hash_map.hpp
+    experimental/xbuffer_delta_changes.hpp
+    csharp/xbuffer_csharp.hpp
 )

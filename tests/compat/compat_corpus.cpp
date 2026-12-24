@@ -60,8 +60,11 @@
 #else   // 2.1.0 and 2.1.1 keep it here
 #  include "contrib/trading/xbuffer_fixed_message.hpp"
 #endif
-#if __has_include("xbuffer_hash_map.hpp")
-#  include "xbuffer_hash_map.hpp"
+#if __has_include("experimental/xbuffer_hash_map.hpp")
+#  include "experimental/xbuffer_hash_map.hpp"
+#  define COMPAT_HASH_MAP 1
+#elif __has_include(<xbuffer_hash_map.hpp>)   // 2.3.0 to 2.5.0
+#  include <xbuffer_hash_map.hpp>
 #  define COMPAT_HASH_MAP 1
 #else
 #  define COMPAT_HASH_MAP 0

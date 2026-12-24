@@ -5,7 +5,7 @@
 // key_delta_into and try_key_delta_into of an empty baseline report
 // invalid_state, touch(p, bytes) and stop_delta_tracking change no byte, and
 // XSyncPublisher::begin_tick starts a tick.
-#include "../xbuffer_shared_publisher.hpp"
+#include "../experimental/xbuffer_shared_publisher.hpp"
 
 #include <cstdint>
 #include <cstdio>

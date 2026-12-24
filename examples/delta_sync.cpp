@@ -24,7 +24,7 @@
 // XBUFFER_SCRUB=1 (examples/CMakeLists.txt): a delta copies changed bytes, and
 // without the switch some of them are data the server removed
 // (docs/DEPLOYMENT.md section 4.1).
-#include "../xbuffer_delta_changes.hpp"
+#include "../experimental/xbuffer_delta_changes.hpp"
 #include "../xbuffer_receiver.hpp"
 
 #include <cstdint>

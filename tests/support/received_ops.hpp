@@ -11,7 +11,7 @@
 // its used ones, so an operation has only the room it asked for.
 
 #include "xbuffer.hpp"
-#include "xbuffer_hash_map.hpp"
+#include "experimental/xbuffer_hash_map.hpp"
 #include "xbuffer_receiver.hpp"
 
 #include <algorithm>

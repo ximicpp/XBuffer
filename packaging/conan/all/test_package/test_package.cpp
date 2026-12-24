@@ -7,7 +7,11 @@
 #endif
 #include <xbuffer.hpp>
 #include <xbuffer_fixed_message.hpp>
+#if __has_include(<experimental/xbuffer_hash_map.hpp>)
+#include <experimental/xbuffer_hash_map.hpp>
+#else  // up to 2.5.0
 #include <xbuffer_hash_map.hpp>
+#endif
 
 #include <cstddef>
 #include <cstdint>

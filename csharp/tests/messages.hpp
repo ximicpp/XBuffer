@@ -5,7 +5,7 @@
 // which holds every kind of field that C# can read.
 
 #include "../../examples/game_protocol.hpp"
-#include "../../xbuffer_csharp.hpp"
+#include "../xbuffer_csharp.hpp"
 #include "../../xbuffer_schema_family.hpp"
 
 #include <array>

@@ -32,7 +32,7 @@
 #define XBUFFER_FORCE_FULL_CHECK 0
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer_receiver.hpp"
-#include "xbuffer_shared_publisher.hpp"
+#include "experimental/xbuffer_shared_publisher.hpp"
 #if !XBUFFER_NO_EXCEPTIONS
 #include "validation_global_new_failure.hpp"
 #include <new>

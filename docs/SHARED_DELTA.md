@@ -6,8 +6,8 @@ bytes. The client keeps its own layout and finds the record by the id in the mes
 
 Use [delta sync](DELTA_SYNC.md) instead for a player's own state and for servers that keep a replica.
 
-Headers: `xbuffer_shared_publisher.hpp` (the server side) and `xbuffer_shared_delta.hpp` (records and messages);
-the client calls `XReceiver::apply_sync`. The complete program is
+Headers: `experimental/xbuffer_shared_publisher.hpp` (the server side) and `xbuffer_shared_delta.hpp` (records and
+messages); the client calls `XReceiver::apply_sync`. The complete program is
 [`examples/shared_delta.cpp`](../examples/shared_delta.cpp).
 
 ## 1. Use
@@ -18,7 +18,7 @@ The program keeps its world and says, per connection and tick, which entities le
 keeps the encoded bodies and, per connection, the version and the client's free slots.
 
 ```cpp
-#include "xbuffer_shared_publisher.hpp"
+#include "experimental/xbuffer_shared_publisher.hpp"
 namespace xs = xbuffer::xsync;
 
 using Conn = xs::XSyncConn<xs::XSyncFreeSlots<kUnit, 48>, xs::XSyncFreeSlots<kMarch, 64>>;

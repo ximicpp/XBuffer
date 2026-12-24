@@ -73,6 +73,10 @@ class XBufferConan(ConanFile):
         copy(self, "LICENSE", self.source_folder, os.path.join(self.package_folder, "licenses"))
         copy(self, "xbuffer*.hpp", self.source_folder, os.path.join(self.package_folder, "include"),
              keep_path=False, excludes=("*/*",))
+        copy(self, "xbuffer_csharp.hpp", os.path.join(self.source_folder, "csharp"),
+             os.path.join(self.package_folder, "include"))
+        copy(self, "*.hpp", os.path.join(self.source_folder, "experimental"),
+             os.path.join(self.package_folder, "include", "experimental"))
 
     def package_info(self):
         self.cpp_info.bindirs = []

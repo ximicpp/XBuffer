@@ -1087,7 +1087,7 @@ namespace xbuffer {
         }
 
         // The walk below the root of a buffer whose root type is known only at
-        // run time (xbuffer_runtime_root.hpp).
+        // run time (csharp/native/runtime_root.hpp).
         vstatus runtime_root_validate(XBufferCore& xbuf, WireValidationContext& ctx);
 
         // The graph walk of an image loaded with its in-band free state: the

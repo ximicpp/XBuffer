@@ -13,7 +13,7 @@
 // next one is rejected with delta_base_mismatch, B asks for a key message and
 // is back in step one tick later.
 #include "../xbuffer_receiver.hpp"
-#include "../xbuffer_shared_publisher.hpp"
+#include "../experimental/xbuffer_shared_publisher.hpp"
 
 #include <cstdint>
 #include <cstdio>

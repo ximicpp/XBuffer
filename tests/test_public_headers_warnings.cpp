@@ -31,16 +31,16 @@
 #include "../xbuffer_receiver.hpp"
 #include "../xbuffer_handshake.hpp"
 #include "../xbuffer_fixed_message.hpp"
-#include "../xbuffer_hash_map.hpp"
-#include "../xbuffer_delta_changes.hpp"
-#include "../xbuffer_csharp.hpp"
+#include "../experimental/xbuffer_hash_map.hpp"
+#include "../experimental/xbuffer_delta_changes.hpp"
+#include "../csharp/xbuffer_csharp.hpp"
 #if !XBUFFER_DETAIL_BIG_ENDIAN  // the core of the C# library: little-endian hosts only (docs/CSHARP.md)
-#  include "../xbuffer_runtime_root.hpp"
+#  include "../csharp/native/runtime_root.hpp"
 #endif
 #include "../xbuffer_fixed_string.hpp"
 #include "../xbuffer_delta.hpp"
 #include "../xbuffer_shared_delta.hpp"
-#include "../xbuffer_shared_publisher.hpp"
+#include "../experimental/xbuffer_shared_publisher.hpp"
 #include "../xbuffer_proxy.hpp"
 #include "../xbuffer_schema_names.hpp"
 

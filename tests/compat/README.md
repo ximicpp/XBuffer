@@ -15,7 +15,7 @@ holds, for fixed inputs:
 | `s.*` | Shared deltas (XS 2.0): a key message and three deltas with enter, change, leave and diff sections |
 | `f.*` | An add-only family (`XSpare`, `XBUFFER_SCHEMA_FAMILY`): whole wires of both versions, a delta stream and shared deltas from the newer version, and the handshake hello and ack of both versions |
 | `m.*` | Fixed messages: one record, a batch, and a batch of each version of an add-only family; written since this file's 2.2.0 revision, so the corpora frozen before it have none |
-| `h.*` | Hash maps (`XHashMap`, experimental): a compact wire and a delta stream; written and read by releases that have `xbuffer_hash_map.hpp` (2.3.0 on), skipped by earlier ones. The type is experimental: when its format changes, the entries of the old format may be dropped |
+| `h.*` | Hash maps (`XHashMap`, experimental): a compact wire and a delta stream; written and read by releases that have it (2.3.0 on), skipped by earlier ones. The type is experimental: when its format changes, the entries of the old format may be dropped |
 
 Each entry carries the digest of its content (every field, read through the public API) and, for wires
 and image deltas, the hash of the image it loads as. A reader takes each entry every way the stable

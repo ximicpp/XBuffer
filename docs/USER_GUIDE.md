@@ -372,7 +372,7 @@ raise the limit with `set_maximum_capacity()` and run it again.
 
 ### 3.8 Large maps that change often: `XHashMap` (experimental)
 
-`XHashMap<K, V>` (`xbuffer_hash_map.hpp`, which `xbuffer.hpp` does not include) adds an index: an insert or
+`XHashMap<K, V>` (`experimental/xbuffer_hash_map.hpp`, which `xbuffer.hpp` does not include) adds an index: an insert or
 erase costs the same at any size, and a delta carries only the entries that changed. Use it for about a
 thousand entries or more that come and go; use `XMap` for key order, ranges, small maps and maps that are
 only read. With 10,000 entries a batch of changes is 6 times as fast as with `XMap` for full states and 12
@@ -695,11 +695,11 @@ handshake functions, the fixed-size messages, the version macros, and `XBuffer<T
 
 ## 9. Add-ons (experimental)
 
-They may change or go in any 2.x release.
+They may change or go in any 2.x release. Headers in `experimental/` are not part of `xbuffer.hpp`.
 
 | Add-on | Interface |
 | --- | --- |
-| Viewport publisher, the sender of shared deltas | `xbuffer_shared_publisher.hpp`: [SHARED_DELTA.md](SHARED_DELTA.md) |
+| Viewport publisher, the sender of shared deltas | `experimental/xbuffer_shared_publisher.hpp`: [SHARED_DELTA.md](SHARED_DELTA.md) |
 | Which elements a delta changed | `XDeltaChanges`: [DELTA_SYNC.md](DELTA_SYNC.md#8-which-elements-changed) |
 | Transactions, `XHashMap` | Sections 3.7 and 3.8 |
 | Limits and tracking | `set_maximum_capacity` (section 3.4), `stop_delta_tracking` (section 4.3) |

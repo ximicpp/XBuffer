@@ -241,7 +241,7 @@ namespace xbuffer {
 
     namespace detail {
         // The root type of a buffer whose message type is known only at run
-        // time (xbuffer_runtime_root.hpp). The receive, save and delta
+        // time (csharp/native/runtime_root.hpp). The receive, save and delta
         // templates take it as T; what they read from T they then read from
         // the buffer, a RuntimeBuffer (root_schema_hash<T>(core) and the like,
         // xbuffer_schema_hash.hpp). Never constructed: it names the root's
@@ -2977,7 +2977,7 @@ namespace xbuffer {
         }
 
         // T's key in this buffer: a buffer whose root type is known only at
-        // run time holds its own (xbuffer_runtime_root.hpp).
+        // run time holds its own (csharp/native/runtime_root.hpp).
         template <typename T>
         const RootKey* root_key_here() const noexcept {
             if constexpr (detail::runtime_root_v<T>) return runtime_root_key();

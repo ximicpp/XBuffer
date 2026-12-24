@@ -7,7 +7,7 @@
 // compares the files, or writes them again.
 #include "committed.hpp"
 #include "messages.hpp"
-#include "../../xbuffer_hash_map.hpp"
+#include "../../experimental/xbuffer_hash_map.hpp"
 
 #include <cstring>
 

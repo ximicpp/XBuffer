@@ -7,7 +7,7 @@
 // delta and relayout code is the same (detail::RuntimeRoot stands for T).
 // Internal: no compatibility promise.
 
-#include "xbuffer_receiver.hpp"
+#include "../../xbuffer_receiver.hpp"
 
 namespace xbuffer::detail {
 

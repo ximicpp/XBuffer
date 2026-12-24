@@ -8,7 +8,7 @@
 // the template itself.
 
 #include "moves.hpp"
-#include "../../xbuffer_runtime_root.hpp"
+#include "runtime_root.hpp"
 
 #if XBUFFER_DETAIL_BIG_ENDIAN
 #error "XBuffer: the C# version has no big-endian build"

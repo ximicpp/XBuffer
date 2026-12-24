@@ -21,8 +21,8 @@
 // own: also built as test_delta_changes_noexc.
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer.hpp"
-#include "../xbuffer_delta_changes.hpp"
-#include "../xbuffer_hash_map.hpp"
+#include "../experimental/xbuffer_delta_changes.hpp"
+#include "../experimental/xbuffer_hash_map.hpp"
 #include "../xbuffer_receiver.hpp"
 
 #include <algorithm>
