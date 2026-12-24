@@ -95,7 +95,10 @@ esac
 # Ubuntu 24.04's wine 9.0 aborts at startup ("free(): invalid pointer") whenever TMPDIR
 # is set, even to /tmp (cloud containers set TMPDIR=/tmp; first seen 2026-11-18). Every wine
 # run below (the MSVC tools, CTest's emulator) inherits this shell's environment.
-case "$TARGET" in mingw-x64|mingw-i686|msvc-x64|msvc-x86|clang-cl-x64) unset TMPDIR ;; esac
+# (WINEDEBUG as Debian's `wine` script sets it: the 64-bit targets call the loader itself.)
+case "$TARGET" in
+    mingw-x64|mingw-i686|msvc-x64|msvc-x86|clang-cl-x64) unset TMPDIR; export WINEDEBUG=${WINEDEBUG:-fixme-all} ;;
+esac
 mkdir -p "$BUILD" || exit 2
 BUILD=$(cd "$BUILD" && pwd -P) || exit 2
 CORPUS=$BUILD/corpus

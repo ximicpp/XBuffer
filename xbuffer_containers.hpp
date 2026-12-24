@@ -962,51 +962,6 @@ namespace xbuffer {
                 std::destroy_n(ptr, count);
             }
         }
-
-        // An aggregate element whose destructor is the implicit one only
-        // destroys its subobjects, so its heads may be released first.
-        template <typename T>
-        consteval bool release_walk_supported() {
-            if constexpr (!std::is_class_v<T> || !std::is_aggregate_v<T> ||
-                          std::is_trivially_destructible_v<T>) {
-                return false;
-            } else {
-                return schema::implicit_lifetime_aggregate<T>();
-            }
-        }
-
-        // Owner lookup rule 5 (WIRE_FORMAT section 2): a container destroying its
-        // elements passes its binding down, so nested heads retire their blocks
-        // without a lookup each.
-        template <typename Alloc, typename T>
-        void release_in(const Alloc& alloc, T& value) noexcept {
-            if constexpr (requires { value.release_in(alloc); }) {
-                value.release_in(alloc);
-            } else if constexpr (std::is_array_v<T>) {
-                for (auto& item : value) release_in(alloc, item);
-            } else if constexpr (release_walk_supported<T>()) {
-                detail::for_each_reflected_subobject<T>([&](auto index) {
-                    using Base = schema::base_t<T, decltype(index)::value>;
-                    release_in(alloc, static_cast<Base&>(value));
-                }, [&](auto index) {
-                    using member = schema::member_t<T, decltype(index)::value>;
-                    if constexpr (!std::is_reference_v<typename member::type> &&
-                                  !member::is_bit_field) {
-                        release_in(alloc, member::get(value));
-                    }
-                });
-            }
-        }
-
-        template <typename Alloc, typename T>
-        void destroy_n_in(const Alloc& alloc, T* ptr, std::uint32_t count) noexcept {
-            if constexpr (!std::is_trivially_destructible_v<T>) {
-                for (std::uint32_t i = 0; i < count; ++i) {
-                    release_in(alloc, ptr[i]);
-                    std::destroy_at(ptr + i);
-                }
-            }
-        }
 #if defined(__linux__)
 
         // A shift erase moves the tail down one element (overlapping memmove, destination below
@@ -2369,7 +2324,7 @@ namespace xbuffer {
             release_live();
         }
 
-        // release() with the binding its container already looked up.
+        // release() with a binding already looked up.
         void release_in(allocator_type alloc) noexcept {
             if (is_inline()) {
                 reset_head();
@@ -2706,18 +2661,18 @@ namespace xbuffer {
             const auto old_size = size_;
             if (old_size == 0) return;
             if constexpr (!std::is_trivially_destructible_v<T>)
-                fixed_detail::destroy_n_in(binding(), data(), old_size);
+                fixed_detail::destroy_n(data(), old_size);
             size_ = 0;
             note_cleared(old_size);
             scrub(0, old_size);
         }
 
-        // Destroys the elements from count on with one binding lookup (rule 5).
+        // Destroys the elements from count on.
         void truncate(size_type count) noexcept {
             const auto old_size = size_;
             if (count >= old_size) return;
             if constexpr (!std::is_trivially_destructible_v<T>)
-                fixed_detail::destroy_n_in(binding(), data() + count, old_size - count);
+                fixed_detail::destroy_n(data() + count, old_size - count);
             size_ = count;
             note_shrunk(old_size, count);
             scrub(count, old_size);
@@ -4152,8 +4107,10 @@ namespace xbuffer {
             if (data_delta != 0) [[unlikely]] release_live();
         }
 
-        // release() with the binding its container already looked up; the
-        // elements reuse it (rule 5).
+        // release() with a binding already looked up. (The elements' own heads
+        // look theirs up: passing it down to them took a second pass over
+        // every element, which cost more for short strings than it saved for
+        // long ones.)
         void release_in(allocator_type alloc) noexcept {
             T* old_data = data();
             size_type old_size = size_;
@@ -4164,7 +4121,7 @@ namespace xbuffer {
             capacity_ = 0;
 
             if (old_data && alloc.segment) {
-                fixed_detail::destroy_n_in(alloc, old_data, old_size);
+                fixed_detail::destroy_n(old_data, old_size);
                 fixed_detail::retire_dynamic_bytes(
                     alloc, old_data, static_cast<std::uint32_t>(old_cap * sizeof(T)));
             }

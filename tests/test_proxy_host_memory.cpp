@@ -60,6 +60,7 @@ void* operator new(std::size_t bytes) {
     throw std::bad_alloc();
 #endif
 }
+void* operator new[](std::size_t bytes) { return ::operator new(bytes); }
 void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
     return refuse() ? nullptr : std::malloc(bytes ? bytes : 1);
 }
@@ -86,6 +87,7 @@ struct Root {
     xo::XVector<Item> records;
     xo::XVector<std::int32_t> nums;
     xo::XVector<std::int32_t> more_nums;
+    xo::XVector<bool> flags;
     xo::XSet<xo::XString> names;
     xo::XSet<std::int32_t> ids;
     xo::XMap<xo::XString, std::int32_t> by_name;
@@ -98,7 +100,7 @@ struct Root {
 } // namespace host_memory_test
 
 XBUFFER_RECORD(host_memory_test::Item, id, name)
-XBUFFER_RECORD(host_memory_test::Root, a, b, list, records, nums, more_nums, names, ids, by_name, texts, items, scores,
+XBUFFER_RECORD(host_memory_test::Root, a, b, list, records, nums, more_nums, flags, names, ids, by_name, texts, items, scores,
                more_scores, hashed)
 XBUFFER_REGISTER_SCHEMA_NAME(host_memory_test::Root, "test.proxy_host_memory.Root")
 
@@ -133,6 +135,7 @@ Buffer filled() {
         r.more_scores().try_emplace(i, 2 * i);
     }
     r.nums().push_back(5);
+    r.flags() = {true, false, true, true, false};
     r.ids().insert(3);
     r.scores().try_emplace(50, 1);
     r.names().insert(kThere);
@@ -183,6 +186,14 @@ const Case kCases[] = {
     {"vector.append(its own elements)", [](Ref r) {
         const auto& own = *static_cast<const Ref&>(r).more_nums().get_ptr();
         (void)r.more_nums().append(std::span<const std::int32_t>(own.data(), own.size()));
+    }},
+    {"vector<bool>.assign(values of its own)", [](Ref r) {
+        const auto& own = *static_cast<const Ref&>(r).flags().get_ptr();
+        (void)r.flags().assign(std::span<const bool>(own.data() + 1, 3));
+    }},
+    {"vector<bool>.append(its own values)", [](Ref r) {
+        const auto& own = *static_cast<const Ref&>(r).flags().get_ptr();
+        (void)r.flags().append(std::span<const bool>(own.data(), own.size()));
     }},
     {"set.insert(elements of a vector)", [](Ref r) {
         const auto& own = *static_cast<const Ref&>(r).more_nums().get_ptr();

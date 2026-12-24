@@ -33,7 +33,11 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
-find_program(XBUFFER_WINE NAMES wine wine64)
+# The 64-bit loader first (Debian and Ubuntu keep it out of PATH): it runs the
+# program in its own process. With wine32 installed, `wine` is the 32-bit one,
+# which starts a 64-bit program as another process and exits with 0 when the
+# kernel kills that (no memory): CTest then counts the test as passed.
+find_program(XBUFFER_WINE NAMES wine64 wine HINTS /usr/lib/wine)
 if(XBUFFER_WINE)
     set(CMAKE_CROSSCOMPILING_EMULATOR "${XBUFFER_WINE}")
 endif()
