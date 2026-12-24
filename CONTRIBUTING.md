@@ -7,7 +7,7 @@ Open a pull request into `main`. For a security problem follow [SECURITY.md](SEC
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DXBUFFER_CXX_STANDARD=20
 cmake --build build --config Release --parallel
-ctest --test-dir build -C Release --output-on-failure      # one test: -R test_basic_types
+ctest --test-dir build -C Release --output-on-failure      # one test: -R test_containers
 ```
 
 This needs only a C++20 compiler ([docs/BUILD_AND_PLATFORMS.md](docs/BUILD_AND_PLATFORMS.md)). The C++26 reflection build
