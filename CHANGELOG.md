@@ -15,6 +15,9 @@ What each release changed and what to do when upgrading. Every 2.x release reads
 - Clearer compile errors for a record that contains itself, and for `buffer.root() = local` with a record that was made
   outside a buffer.
 - C#: the exception for `XError.CapacityExceeded` says to pass a larger `maximumCapacity`.
+- Changed: a delta checked in full (`XReceiver<XLink::from_client>`, `XCheck::full`, `apply_delta_verified`) costs a full
+  check of the buffer, about 1 µs for 12 KB and 87 µs for 1.6 MB. It checked only what the delta changed before. Trusted
+  links are unchanged. `XDeltaCursor::last_check()` answers `XDeltaCheck::full` for it, no longer `none` or `in_place`.
 - Removed, low-level: `XBUFFER_USE_CHECK` (ThreadSanitizer finds a buffer that two threads use, and AddressSanitizer builds
   report a reference kept too long); the build error for switches spelled `XOFFSET_*`; `max_capacity(bytes)` of
   `XUntypedBuffer` and its constructors that took it (use `maximum_capacity(bytes)`); `release_reload_scratch()`,

@@ -371,9 +371,8 @@ public:
     /// from_server) the framing is checked as for full (format, stream and
     /// version against the cursor, root type and fingerprint, every run or block
     /// inside [32, used)) plus the root inside the payload; the bytes are the
-    /// sender's. No map of checked bytes is kept, so a later full apply verifies
-    /// the whole payload once. On failure dst keeps its content (a failed key
-    /// delta leaves it empty). A key delta into a dst without storage creates it
+    /// sender's. With full every delta costs a check of the whole payload. On
+    /// failure dst keeps its content (a failed key delta leaves it empty). A key delta into a dst without storage creates it
     /// with this receiver's capacity (above it: capacity_exceeded, nothing
     /// changed); a dst with storage keeps its own maximum.
     template <typename T, XCheck C = default_mutable_check<L>>

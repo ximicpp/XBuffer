@@ -4,11 +4,7 @@
 // server feeds with bytes from the network.
 //
 // Every apply goes through apply_checked(), which requires:
-//   - try_ and throwing entries agree (outcome, code, message, payload). The
-//     throwing entry runs on a clone of the replica, which carries no map of
-//     checked bytes, so it is verified in full: this is the differential of
-//     the receiver's none / in_place fast paths against whole verification.
-//   - the receiver's map of checked bytes equals one built afresh;
+//   - try_ and throwing entries (on a clone) agree: outcome, code, message, payload;
 //   - a rejected delta leaves the replica (payload, free blocks, contents) and the
 //     cursor exactly as they were (a key delta rejected after its header
 //     checks may instead leave the replica empty and the cursor cleared);
@@ -160,13 +156,13 @@ std::string dump_of(xo::XBuffer<Root>& b) { return has_state(b) ? dump(b.plain_r
 // XBUFFER_FUZZ_STATS=1: at exit, applies by outcome and receiver check
 // (key, none, in_place, full), to see that a corpus reaches the fast paths.
 struct Stats {
-    std::size_t rejected = 0, accepted[4] = {}, admitted = 0, admit_rejected = 0;
+    std::size_t rejected = 0, accepted[2] = {}, admitted = 0, admit_rejected = 0;
     ~Stats() {
         const char* e = std::getenv("XBUFFER_FUZZ_STATS");
         if (!e || !*e) return;
-        std::fprintf(stderr, "fuzz_delta_sync: rejected %zu, accepted key %zu none %zu in_place %zu full %zu; "
+        std::fprintf(stderr, "fuzz_delta_sync: rejected %zu, accepted key %zu full %zu; "
                      "admit accepted %zu rejected %zu\n",
-                     rejected, accepted[0], accepted[1], accepted[2], accepted[3], admitted, admit_rejected);
+                     rejected, accepted[0], accepted[1], admitted, admit_rejected);
     }
 } g_stats;
 
@@ -221,21 +217,16 @@ xo::XStatus apply_checked(xo::XBuffer<Root>& rep, const std::string& d, xo::XDel
 #endif
 
     auto r = rep.raw().template try_apply_delta_verified<Root>(d, cur);
-    if (r) ++g_stats.accepted[std::size_t(cur.last_check()) & 3];
+    if (r) ++g_stats.accepted[cur.last_check() == xo::XDeltaCheck::full];
     else ++g_stats.rejected;
     if (!r) need(r.code() != xo::XErrc::ok && !r.error().message.empty(), where + ": rejected without a code and message");
-    {
-        const char* what = "";
-        need(xo::detail::DeltaAccess::checks_agree<Root>(cur, rep.raw(), what),
-             where + ": receiver map differs from a fresh one: " + what);
-    }
     need(bool(thrown) != bool(r), where + ": try_apply_delta_verified " +
          (r ? std::string("accepted") : "rejected (" + r.error().message + ")") +
          " where apply_delta_verified (full verification) " +
          (thrown ? "threw (" + thrown->message + ")" : std::string("accepted")));
     if (thrown) {
         need(thrown->code == r.code() && thrown->message == r.error().message,
-             where + ": fast path and full verification report different errors: " + r.error().message + " / " +
+             where + ": the two entries report different errors: " + r.error().message + " / " +
              thrown->message);
     } else {
         need(payload_of(*twin) == payload_of(rep), where + ": full verification produced a different payload");

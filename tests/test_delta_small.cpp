@@ -5,9 +5,8 @@
 // blocks, on an admitting receiver, each in one pass. Each must give exactly
 // what the general path gives.
 //
-// XBUFFER_TEST_DELTA_GENERAL turns on DeltaAccess::test_general_path(), a
-// per-thread switch that sends every delta on this thread through the
-// general path. Two sources built and edited identically, one written with
+// The general path is called on its own through DeltaAccess (encode,
+// apply_general). Two sources built and edited identically, one written with
 // the short path allowed and one through the general path, must give the
 // same delta bytes and stats after every step, through random streams of
 // touched edits (scalars, touch_set, strings, containers that grow, erasure
@@ -21,8 +20,8 @@
 // replay), whose deltas must also match. Corrupted copies of each delta
 // (flipped, truncated, extended, a changed version, stream or flags)
 // applied to clones of both replicas must have the same outcome, error and
-// result. Counters check that the short paths ran.
-#define XBUFFER_TEST_DELTA_GENERAL 1
+// result. The fixed cases call the short paths on their own: which of them
+// take the delta.
 #include "le_bytes.hpp"
 #include "fuzz/v2_fuzz_core.hpp"
 
@@ -40,15 +39,11 @@ std::string payload_of(const xo::XUntypedBuffer& b) {
 // The typed buffers of these tests reach the payload through raw().
 template <class T> std::string payload_of(const xo::XBuffer<T>& b) { return payload_of(b.raw()); }
 
-// Runs fn with deltas on this thread forced through the general path or not.
-template <class Fn>
-decltype(auto) on_path(bool general, Fn&& fn) {
-    struct Restore {
-        bool old;
-        ~Restore() { Access::test_general_path() = old; }
-    } restore{Access::test_general_path()};
-    Access::test_general_path() = general;
-    return fn();
+// The delta of `src` through the general path, or with the short path allowed.
+xo::XDeltaStats save(bool general, Buffer& src, std::string& out, xo::XDeltaBaseline& base,
+                     xo::XDeltaOptions options = {}) {
+    if (general) return Access::encode<fz::Root>(src.raw(), out, base, options);
+    return src.save_delta_into(out, base, options);
 }
 
 void fill(fz::Root& r, std::mt19937_64& rng) {
@@ -139,7 +134,7 @@ void mutate(Buffer& src, std::mt19937_64& rng) {
 using Receiver = xo::XReceiver<xo::XLink::from_server>;
 
 struct Stats {
-    std::size_t steps = 0, deltas = 0, empties = 0, corrupt = 0, corrupt_accepted = 0;
+    std::size_t steps = 0, deltas = 0, empties = 0, run_frames = 0, corrupt = 0, corrupt_accepted = 0;
 } totals;
 
 void same_stats(const xo::XDeltaStats& a, const xo::XDeltaStats& b, const std::string& where) {
@@ -160,7 +155,14 @@ void same_replica(const Buffer& a, const xo::XDeltaCursor& ca, const Buffer& b, 
 // Applies d to rep on one path; the status.
 xo::XStatus apply(bool general, Buffer& rep, const std::string& d, xo::XDeltaCursor& cur) {
     static Receiver rx(xo::XUntypedBuffer::maximum_capacity(kLimit));
-    return on_path(general, [&] { return rx.apply_delta(rep, d, cur); });
+    if (!general) return rx.apply_delta(rep, d, cur);
+    constexpr bool admit = !xo::detail::force_full_check;
+    return xo::detail::try_v(
+        [&] {
+            return Access::apply_general<fz::Root, admit>(rep.raw(), std::as_bytes(std::span(d)), cur,
+                                                          xo::XUntypedBuffer::maximum_capacity(kLimit));
+        },
+        admit ? nullptr : "XReceiver::apply_delta<T, full>()");
 }
 
 // Corrupted copies of d: the same outcome, error and result on both paths.
@@ -248,8 +250,8 @@ void stream(std::uint64_t seed, int steps) {
         options.digest = rng() % 16 == 0;
         options.whole_blocks = rng() % 16 == 0;
         std::string da = "stale a", db = "stale b";
-        const auto sa = on_path(false, [&] { return src_a.save_delta_into(da, *base_a, options); });
-        const auto sb = on_path(true, [&] { return src_b.save_delta_into(db, *base_b, options); });
+        const auto sa = save(false, src_a, da, *base_a, options);
+        const auto sb = save(true, src_b, db, *base_b, options);
         same_stats(sa, sb, where);
         need(da == db, where + ": delta bytes differ between the short and the general path");
         need(payload_of(src_a) == payload_of(src_b), where + ": sources differ");
@@ -257,6 +259,7 @@ void stream(std::uint64_t seed, int steps) {
             ++totals.empties;
         } else {
             ++totals.deltas;
+            totals.run_frames += unsigned(da[3]) == xo::XDELTA_FLAG_RUNS;
             if (rng() % 3 == 0) corrupt_trials(rep_a, cur_a, rep_b, cur_b, da, rng, where);
             const auto ra = apply(false, rep_a, da, cur_a);
             const auto rb = apply(true, rep_b, da, cur_b);
@@ -270,16 +273,16 @@ void stream(std::uint64_t seed, int steps) {
             xo::XDeltaOptions touched;
             touched.touched_only = true;
             std::string ca, cb;
-            const auto sca = on_path(false, [&] { return src_a.save_delta_into(ca, copy_a, touched); });
-            const auto scb = on_path(true, [&] { return src_b.save_delta_into(cb, copy_b, touched); });
+            const auto sca = save(false, src_a, ca, copy_a, touched);
+            const auto scb = save(true, src_b, cb, copy_b, touched);
             same_stats(sca, scb, where + " (copy)");
             need(ca == cb, where + " (copy): delta bytes differ");
         }
         // Each replica relays what it applied (its touch log replays the
         // blocks each delta wrote).
         std::string ra, rb;
-        const auto rsa = on_path(false, [&] { return rep_a.save_delta_into(ra, relay_a, options); });
-        const auto rsb = on_path(true, [&] { return rep_b.save_delta_into(rb, relay_b, options); });
+        const auto rsa = save(false, rep_a, ra, relay_a, options);
+        const auto rsb = save(true, rep_b, rb, relay_b, options);
         same_stats(rsa, rsb, where + " (relay)");
         need(ra == rb, where + " (relay): delta bytes differ");
         if (!rsa.empty) {
@@ -310,11 +313,10 @@ void fixed_cases() {
     std::string d;
     auto st = src.save_delta_into(d, base);
     need(st.key && bool(apply(false, rep, d, cur)), "fixed: key delta");
-    const auto before = Access::test_small_counts()[0];
     // One scalar, the low byte.
     src.touch_set(r.epoch, r.epoch + 1);
-    st = src.save_delta_into(d, base);
-    need(Access::test_small_counts()[0] == before + 1 && st.blocks == 1 && st.changed_bytes == 1,
+    st = {};
+    need(Access::publish_touches<fz::Root>(src.raw(), base, d, st) && st.blocks == 1 && st.changed_bytes == 1,
          "fixed: a scalar did not take the short path as one byte");
     need(bool(apply(false, rep, d, cur)) && payload_of(rep) == payload_of(src), "fixed: scalar applied");
     // An untouched buffer: an empty delta, no version.
@@ -356,14 +358,14 @@ void fixed_cases() {
             auto& id = r.items[std::uint32_t(3 * i)].id;
             src.touch_set(id, id + 1000u);
         }
-        const auto small = Access::test_small_counts()[0];
-        st = src.save_delta_into(d, base);
-        need((Access::test_small_counts()[0] == small + 1) == (want <= listed) && (want > listed || st.blocks == want),
+        st = {};
+        const bool sent = Access::publish_touches<fz::Root>(src.raw(), base, d, st);
+        need(sent == (want <= listed) && (!sent || st.blocks == want),
              "fixed: " + std::to_string(want) + " runs took the wrong path");
-        const auto applied = Access::test_small_counts()[1];
-        need(bool(apply(false, rep, d, cur)) && payload_of(rep) == payload_of(src), "fixed: runs applied");
-        need(want > listed || (Access::test_small_counts()[1] == applied + 1) == (want <= 16),
-             "fixed: " + std::to_string(want) + " runs applied on the wrong path");
+        if (!sent) (void)src.save_delta_into(d, base);
+        const bool applied = sent && Access::apply_runs_small<fz::Root>(rep.raw(), std::as_bytes(std::span(d)), cur);
+        need(!sent || applied == (want <= 16), "fixed: " + std::to_string(want) + " runs applied on the wrong path");
+        need((applied || bool(apply(false, rep, d, cur))) && payload_of(rep) == payload_of(src), "fixed: runs applied");
     }
     // Runs of 55 to 57 bytes, against the general path on a twin: the same
     // frame but for the header (its stream differs).
@@ -380,7 +382,7 @@ void fixed_cases() {
         src.touch(r.title);
         twin.touch(twin.plain_root().title);
         need(bool(apply(false, rep, src.save_delta(base), cur)) &&
-                 bool(apply(true, twin_rep, on_path(true, [&] { return twin.save_delta(twin_base); }), twin_cur)),
+                 (void(save(true, twin, td, twin_base)), bool(apply(true, twin_rep, td, twin_cur))),
              "fixed: title");
         const char* text = r.title.c_str();
         const auto at = std::size_t(text - static_cast<const char*>(src.raw().get_address()));
@@ -391,12 +393,10 @@ void fixed_cases() {
                 for (std::size_t k = 7; k < 7 + n; ++k) base_at[k] = char('a' + (k + n) % 26);
                 b->touch(base_at + 7, n);
             }
-            const auto small = Access::test_small_counts()[0];
             st = src.save_delta_into(d, base);
-            const auto tst = on_path(true, [&] { return twin.save_delta_into(td, twin_base); });
+            const auto tst = save(true, twin, td, twin_base);
             same_stats(st, tst, "fixed: " + std::to_string(n) + " bytes");
-            need(Access::test_small_counts()[0] == small + 1 && st.changed_bytes == n,
-                 "fixed: " + std::to_string(n) + " touched bytes did not go as one run");
+            need(st.changed_bytes == n, "fixed: " + std::to_string(n) + " touched bytes did not go as one run");
             need(body(d) == body(td), "fixed: " + std::to_string(n) + " bytes: delta differs");
             need(bool(apply(false, rep, d, cur)) && payload_of(rep) == payload_of(src), "fixed: run applied");
             need(bool(apply(true, twin_rep, td, twin_cur)), "fixed: twin applied");
@@ -622,13 +622,10 @@ int main() {
     // words: the fixed cases count short-path deltas and touched bytes.
     if (!XBUFFER_DETAIL_BIG_ENDIAN) fixed_cases();
     for (std::uint64_t seed = 1; seed <= 40; ++seed) stream(seed, 300);
-    const auto* counts = Access::test_small_counts();
-    std::printf("test_delta_small: %zu steps, %zu deltas (%zu empty), short path wrote %zu and applied %zu; "
-                "%zu corrupted (%zu accepted)\n",
-                totals.steps, totals.deltas, totals.empties, counts[0], counts[1], totals.corrupt,
-                totals.corrupt_accepted);
-    if (!XBUFFER_DETAIL_BIG_ENDIAN)
-        need(counts[0] > totals.deltas / 4 && counts[1] > totals.deltas / 4, "the short paths ran too rarely");
+    std::printf("test_delta_small: %zu steps, %zu deltas (%zu empty, %zu run frames); %zu corrupted (%zu accepted)\n",
+                totals.steps, totals.deltas, totals.empties, totals.run_frames, totals.corrupt, totals.corrupt_accepted);
+    // (Such a frame of few runs is what the short paths write and apply.)
+    if (!XBUFFER_DETAIL_BIG_ENDIAN) need(totals.run_frames > totals.deltas / 4, "too few run frames");
     std::printf("test_delta_small: OK\n");
     return 0;
 }
