@@ -42,7 +42,11 @@ namespace XBufferNet {
     // capacity), or a set-up mistake. Receiving returns an XError instead.
     public sealed class XBufferException : Exception {
         public XError Error { get; }
-        public XBufferException(XError error) : base("XBuffer: " + error) { Error = error; }
+        public XBufferException(XError error) : base("XBuffer: " + error + Hint(error)) { Error = error; }
         public XBufferException(string message) : base(message) { Error = XError.Unspecified; }
+
+        static string Hint(XError error) => error != XError.CapacityExceeded ? "" :
+            ": this needs more than the maximum capacity of the buffer; pass a larger maximumCapacity when you " +
+            "make the buffer, or remove something first";
     }
 }

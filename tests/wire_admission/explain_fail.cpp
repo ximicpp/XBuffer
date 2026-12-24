@@ -5,6 +5,7 @@
 #include "../../xbuffer.hpp"
 
 #include <cstdint>
+#include <string>
 
 using namespace xbuffer;
 
@@ -21,12 +22,21 @@ struct Shape { std::int32_t id; };
 XBUFFER_RECORD(Shape, id)
 struct Mesh : Shape { std::int32_t points; };
 XBUFFER_RECORD_DERIVED(Mesh, (Shape), points)
+#elif defined(WIRE_FAIL_RECURSIVE) || defined(WIRE_FAIL_RECURSIVE_LOAD)  // a record in it holds itself
+struct Part { std::int32_t id; XVector<Part> parts; };
+XBUFFER_RECORD(Part, id, parts)
+struct Mesh { std::int32_t id; XMap<std::int32_t, Part> parts; };
+XBUFFER_RECORD(Mesh, id, parts)
 #else
 #error "define one WIRE_FAIL_<CASE>"
 #endif
 XBUFFER_REGISTER_SCHEMA_NAME(Mesh, "test.wire_admission.Mesh")
 
 int main() {
+#if defined(WIRE_FAIL_RECURSIVE_LOAD)   // received only
+    return XBuffer<Mesh>::try_load(std::string(64, '\0')).has_value() ? 0 : 1;
+#else
     auto buffer = XBuffer<Mesh>::create(4096);
     return static_cast<int>(buffer.save_verified().size());
+#endif
 }

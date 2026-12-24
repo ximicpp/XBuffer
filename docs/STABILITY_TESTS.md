@@ -1,10 +1,9 @@
 # Stability promises and the automated tests behind them (K0–K11)
 
 K0–K11 are V2's stable API scope (see [USER_GUIDE.md](USER_GUIDE.md)). This table maps each promise to the
-tests that fail in CI when it breaks. Test names are CTest names; "CI job" means a job in
-`.github/workflows/ci.yml` (disabled since 2026-10-23; these checks are run by the local validation
-`tools/local_validate.sh`, and `.github/workflows/checks.yml` runs the C++20 CTest on GitHub). When
-changing the behavior of any promise, the matching tests must fail first.
+tests that fail when it breaks. Test names are CTest names; a "step" is one of the local validation
+`tools/local_validate.sh`, which runs them all. `.github/workflows/checks.yml` runs the C++20 CTest on
+GitHub. When changing the behavior of any promise, the matching tests must fail first.
 
 There are two builds: the server's C++26 reflection build and the client's C++20/C++23 field-list build
 (`XBUFFER_RECORD`). Tests marked "reflection build only" do not compile in the field-list build
@@ -35,7 +34,7 @@ There are two builds: the server's C++26 reflection build and the client's C++20
 | | | `test_borrowed_send` (also `_on` with `XBUFFER_USE_CHECK=1`, `_noexc`, `_hardened`) | `borrow_wire`: after random edits on every kind of storage the borrowed bytes equal what `save_verified` writes with each emission, and every operation allowed while they are borrowed leaves them unchanged; in the checked build every other operation stops the program with a message that names it |
 | K4 | Receive checks come in three tiers; the full tier's structural validation rejects truncation, out-of-range offsets, overlap, incomplete tiling, invalid values and schema mismatches (the trusted and bounds tier interfaces were added in 3.4, with their tests) | `test_wire_validation`, `test_validation_granules` | Malicious offsets, container headers, free directories and payload metadata are rejected before dereferencing |
 | | | `test_v2_fuzz` | An independent spec oracle agrees with every full-check receive path (`XBuffer<T>::load`, and the low-level `load_verified` and `reload_verified`, also on movable slots) on accepting/rejecting mutated wires |
-| | | `fuzz_v2_wire_replay`, `fuzz_wire_schemas_replay` (with `_corpus`; no-exception versions `_replay_noexc`) | The two libFuzzer harnesses compiled without libFuzzer, replaying the crash inputs in `tests/fuzz/regressions/` and their own seed corpora; every ci.yml job (P2996 Clang, GCC 16, two sanitizers, arm64, Windows) includes them; while Actions is off, the full CTest and the daily long run (GCC 16 ASan+UBSan) run them |
+| | | `fuzz_v2_wire_replay`, `fuzz_wire_schemas_replay` (with `_corpus`; no-exception versions `_replay_noexc`) | The two libFuzzer harnesses compiled without libFuzzer, replaying the crash inputs in `tests/fuzz/regressions/` and their own seed corpora; every full CTest runs them, the sanitizer builds included |
 | | | `test_reload_reset` | A reload into a reused buffer equals a fresh load, payload and free table included, and leaves every byte past `used_end` zero |
 | | | `test_inplace_receive` (also `_forced`, `_noexc`, `_hardened`, `_uplink_unchecked`), `receiver_from_client_commit_admit_fail`, `fuzz_inplace_receive` | `XReceiver::prepare()` / `commit()` against `reload()` into an equal buffer, on every kind of storage and check: the same verdict, code, bytes and free blocks for valid, corrupted, short and sparse wires, also after the same later edits; nothing reads the received bytes before `commit()`; `commit()` without an open receive changes nothing; a client's data is never committed with `XCheck::admit` |
 | | | `test_reset_after_failed_reload` | After a failed reload or key delta, `reset()` gives an empty root under every growth policy, and the buffer takes changes and reloads again |
@@ -43,8 +42,8 @@ There are two builds: the server's C++26 reflection build and the client's C++20
 | | | `test_free_table_policy` (`lifecycle_move_swap_reload`) | Free blocks survive move, swap and reload byte for byte, and allocation decisions after reloading equal the original buffer's |
 | K6 | Schema fingerprints must match exactly, otherwise rejected | `test_schema_envelope`, `test_wire_admission` | Mismatched schema hash, root type id, magic or endianness mark is rejected; V1 wires are explicitly rejected |
 | K7 | Object representation is the same across compilers and platforms; once a user schema's signature is pinned, a mismatch fails the build | `check_compat`, `check_signature_regeneration`, `check_signature_matrix` | The signatures of 3 test types on 4 target platforms match the baseline |
-| | | `test_cross_compiler_wire` + CI job `cross-compiler-wire` | The 5 corpus wires written by P2996 Clang and GCC 16 are byte-identical and pass the full check on each other |
-| | | CI job `gcc16` | GCC 16 runs the full CTest |
+| | | `test_cross_compiler_wire` + step `wire-matrix` | The 5 corpus wires written by P2996 Clang and GCC 16 are byte-identical and pass the full check on each other |
+| | | Step `gcc` | GCC 16 runs the full CTest |
 | | | `test_schema_pin`, `schema_pin_mismatch` | After a user schema's signature is pinned with `XBUFFER_PIN_SCHEMA`, compilation passes when the layout matches the pinned value; otherwise the build fails with an error containing `XBuffer schema pin mismatch (K7)`. Both builds run them, so the build also fails on the clients' native compilers (NDK Clang, MSVC, clang-cl, MinGW GCC) |
 
 ## K8 (core promise, since 2026-11-04)

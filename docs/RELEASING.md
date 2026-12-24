@@ -2,7 +2,7 @@
 
 Releases and prereleases are cut from `main`. GitHub runs public checks on every pull request and every
 push to `main` (`.github/workflows/checks.yml`: the C++20 build and the full CTest with GCC 13, Clang 18,
-MSVC and Apple clang); they are part of the evidence for a merge and a release, and the rest comes from
+MSVC and Apple clang, and with Clang 18 under ASan and UBSan); they are part of the evidence for a merge and a release, and the rest comes from
 running the local validation scripts in this repository ([PERF_GATE.md](PERF_GATE.md), section 3 below). Tags are created and pushed by a repository
 maintainer after validation and the release PR pass (pushing tags from automated runners is disabled).
 

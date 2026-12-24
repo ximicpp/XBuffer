@@ -164,6 +164,12 @@ internal static class Views {
 
         using var small = XBuffer<Kitchen>.Create(8192);
         Test.Throws<XBufferException>(() => small.Root.title.Set(new string('x', 9000)), "the maximum capacity");
+        try {
+            small.Root.title.Set(new string('x', 9000));
+        } catch (XBufferException e) {
+            Test.Require(e.Error == XError.CapacityExceeded && e.Message.StartsWith("XBuffer: CapacityExceeded: ") &&
+                         e.Message.Contains("maximumCapacity"), "what to do about the maximum capacity");
+        }
         small.Root.title.Set("still usable");
         Test.Require(small.Verify() == XError.Ok && small.Root.title.ToString() == "still usable", "after a refusal");
         Test.Throws<XBufferException>(() => new XBuffer<Kitchen>(XLink.FromClient, 8192).Prepare(9000), "the maximum capacity");

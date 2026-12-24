@@ -1522,6 +1522,10 @@ public:
         (void)set(value);
         return *this;
     }
+    // A record with strings or containers has them in a buffer only. GCC and
+    // Clang quote the deleted line in their error.
+    template <std::same_as<T> R> requires (!std::is_trivially_copyable_v<R>)
+    XRef& operator=(const R&) = delete;  // a record with strings or containers lives in a buffer: write its fields (u.name() = "x"), or build it in an XBuffer and copy it with u.set(other.root())
     // A copy of a record of plain values.
     T get() const noexcept requires std::is_trivially_copyable_v<T> {
         if (const T* p = Base::get_ptr()) return *p;

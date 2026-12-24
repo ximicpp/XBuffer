@@ -2404,12 +2404,14 @@ namespace xbuffer {
 
         // ---- Create -------------------------------------------------------
         static XBuffer create(std::size_t reserve_bytes = 4096) {
+            static_assert(detail::not_recursive_v<T>, "T cannot be the root of an XBuffer");
             XBuffer xbuf(construct_tag{}, reserve_bytes);
             (void)xbuf.XUntypedBuffer::template make<T>();
             return xbuf;
         }
 
         static XBuffer create(std::size_t initial_bytes, MaximumCapacity cap) {
+            static_assert(detail::not_recursive_v<T>, "T cannot be the root of an XBuffer");
             XBuffer xbuf(construct_tag{}, initial_bytes, cap);
             (void)xbuf.XUntypedBuffer::template make<T>();
             return xbuf;
@@ -2417,12 +2419,14 @@ namespace xbuffer {
 
         /// Non-throwing buffer creation (safe in -fno-exceptions builds).
         static XResult<XBuffer> try_create(std::size_t reserve_bytes = 4096) {
+            static_assert(detail::not_recursive_v<T>, "T cannot be the root of an XBuffer");
             auto created = XUntypedBuffer::try_create<T>(reserve_bytes);
             if (!created) return std::move(created).error();
             return XResult<XBuffer>(XBuffer(std::move(*created)));
         }
 
         static XResult<XBuffer> try_create(std::size_t initial_bytes, MaximumCapacity cap) {
+            static_assert(detail::not_recursive_v<T>, "T cannot be the root of an XBuffer");
             auto created = XUntypedBuffer::try_create<T>(initial_bytes, cap);
             if (!created) return std::move(created).error();
             return XResult<XBuffer>(XBuffer(std::move(*created)));

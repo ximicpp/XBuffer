@@ -3,19 +3,19 @@ name: Checks
 # Public checks on GitHub's standard hosted runners: the C++20 field-list build
 # and the full CTest with four native compilers, GCC 13, Clang 18, MSVC (the
 # Visual Studio 2026 toolset, newer than the 19.44 floor the wine column
-# covers) and Apple clang 21. One job per compiler, on every pull request into
-# main and every push to main, unless only Markdown files changed. Other
-# branches: workflow_dispatch.
+# covers) and Apple clang 21, and once more with Clang 18 under
+# AddressSanitizer and UndefinedBehaviorSanitizer. One job each, on every pull request into main
+# and every push to main, unless only Markdown files changed. Other branches:
+# workflow_dispatch.
 #
 # These jobs do not decide merges or releases. tools/local_validate.sh does
 # (docs/PERF_GATE.md, docs/RELEASING.md): it also runs what these runners do
-# not have, the GCC 16 and P2996 reflection builds, the instruction-count
-# gates, the sanitizer builds and the cross-built client columns.
+# not have, the GCC 16 and P2996 reflection builds (with the sanitizers too),
+# the instruction-count gates and the cross-built client columns.
 #
 # Runner images are named by version, not `-latest`. GitHub still updates the
 # compilers inside an image (windows-2025 carries Visual Studio 2026 now); the
-# Configure step of each job prints the compiler it used. The older workflow
-# files in this directory stay disabled.
+# Configure step of each job prints the compiler it used.
 
 on:
   pull_request:
@@ -61,6 +61,15 @@ jobs:
             os: macos-26
             compiler: clang++
             jobs: 3
+          # The clang18-c++20-asan column of tools/local_validate.sh.
+          - name: Clang 18, ASan and UBSan
+            os: ubuntu-24.04
+            compiler: clang++-18
+            jobs: 4
+            type: Debug
+            flags: >-
+              "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+              "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -80,18 +89,22 @@ jobs:
 
       # The runner has lldb; with gdb, CTest also compares what gdb prints
       # (contrib/debugger). cdb is part of the Windows SDK.
-      - name: Install gdb
+      # libclang-rt-18-dev has the sanitizer runtimes of Clang 18.
+      - name: Install gdb and the sanitizer runtimes
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -yq gdb
+        run: sudo apt-get update -q && sudo apt-get install -yq gdb libclang-rt-18-dev
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DXBUFFER_CXX_STANDARD=20
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type || 'Release' }} -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DXBUFFER_CXX_STANDARD=20 ${{ matrix.flags }}
 
       - name: Build
         run: cmake --build build --parallel ${{ matrix.jobs }}
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure --no-tests=error --parallel ${{ matrix.jobs }} --timeout 900
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build --output-on-failure --no-tests=error --parallel ${{ matrix.jobs }} --timeout ${{ matrix.type == 'Debug' && 1800 || 900 }}
 
   csharp:
     name: C#, ${{ matrix.os }}

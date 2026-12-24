@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Nightly libFuzzer on a Linux x86-64 host, without GitHub Actions or Docker
-# (H4, v1.1 O5). Runs the libfuzzer job of .github/workflows/fuzz.yml natively
+# (H4, v1.1 O5). Runs natively
 # with the P2996 toolchain (clang-p2996 with compiler-rt, which carries the
 # libFuzzer runtime) for each target in turn:
 #
@@ -34,7 +34,7 @@ set -uo pipefail
 
 P2996_ROOT=${P2996_ROOT:-/opt/p2996-toolchain}
 P2996_TARBALL=${P2996_TARBALL:-/mnt/project-files/toolchains/p2996-d77eff1-linux-x86_64.tar.xz}
-# Same limits as fuzz.yml: fuzzing, merging, replay and minimization.
+# Limits for fuzzing, merging, replay and minimization.
 FUZZ_FLAGS='-max_len=262144 -rss_limit_mb=2048 -timeout=30'
 MODE_FLAGS='-fork=4 -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1 -use_value_profile=1'
 
@@ -128,8 +128,7 @@ if [ ! -x build/cmake-tool/root/bin/cmake ]; then
 fi
 CMAKE=build/cmake-tool/root/bin/cmake
 
-# Fuzzers and tools/fuzz_findings.py run through this wrapper (the native
-# counterpart of fuzz.yml's build/xo-docker). The build maps the checkout to
+# Fuzzers and tools/fuzz_findings.py run through this wrapper. The build maps the checkout to
 # /workspace in debug info, so stack frames and signatures match the Docker
 # jobs.
 SYMBOLIZER=$(command -v llvm-symbolizer || true)

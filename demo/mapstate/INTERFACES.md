@@ -86,7 +86,7 @@ stream are unchanged.
 | Common library | `include/mapdemo/rules_impl.hpp`, `src/net.cpp`, `src/metrics.cpp`, `src/checks.cpp` (+ optional `include/mapdemo/checks_impl.hpp`), `src/codec.cpp`, `src/selftest.cpp` |
 | Servers | `src/server_a.cpp`, `src/server_b.cpp` (+ optional `src/server_*.hpp`) |
 | Client | `src/client_main.cpp`, `src/client_core.cpp`, `src/client_core.hpp`, `src/client_offline.cpp`, `src/client_gui.cpp` |
-| Integration | `CMakeLists.txt`, top-level `CMakeLists.txt` hook, `README.md`, `tools/*`, `.github/workflows/*` demo job, `RESULT.md`, Mac step files, `dict/*.xozd`, `include/mapdemo/schema_v1.hpp`, `include_v1/` |
+| Integration | `CMakeLists.txt`, top-level `CMakeLists.txt` hook, `README.md`, `tools/*`, `RESULT.md`, Mac step files, `dict/*.xozd`, `include/mapdemo/schema_v1.hpp`, `include_v1/` |
 
 Frozen headers (`schema.hpp`, `std_model.hpp`, `rules.hpp`, `net.hpp`,
 `handshake.hpp`, `metrics.hpp`, `checks.hpp`, `codec.hpp`, `result.hpp`) change only with a note to every demo thread

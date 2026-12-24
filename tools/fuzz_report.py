@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Nightly fuzz reporting (H4).
 
-`report` runs after a nightly or manual fuzz run, on GitHub Actions
-(.github/workflows/fuzz.yml) or on any Docker host (tools/fuzz_nightly.sh).
+`report` runs after a nightly or manual fuzz run, on any host
+that runs tools/fuzz_nightly.sh or tools/fuzz_libfuzzer.sh.
 It reads every findings.json under --findings-dir, files one issue per crash
 signature (comment on an open one, reopen a closed one as a regression,
 otherwise create one), pushes the reproducer to a `fuzz-crash/<signature>`
@@ -236,7 +236,7 @@ def reproduce_lines(ctx, finding):
         f'gh run download {ctx.run_id} --repo {ctx.repo} -n {finding["artifact"]} -D fuzz-repro-artifact',
         f'mkdir -p fuzz-repro && cp "$(find fuzz-repro-artifact -name {name} | head -n 1)" fuzz-repro/',
         f'git checkout {ctx.sha}',
-        '# build build/fuzz, build/fuzz-resource and build/xo-docker as in .github/workflows/fuzz.yml, then:',
+        '# build build/fuzz, build/fuzz-resource and build/xo-docker as in .github/workflows/fuzz.yml of v2.5.0, then:',
         f'build/xo-docker {command}',
         f'# without libFuzzer, on any compiler: fuzz_{finding["target"]}_replay fuzz-repro/{name}',
     ]
