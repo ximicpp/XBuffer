@@ -320,6 +320,10 @@ int main() {
 #if !XBUFFER_NO_EXCEPTIONS
     std::set_terminate([] { ended(); });
 #endif
+    // A thread's first transaction registers the end of its log with the C
+    // library. Android's takes the memory for that from the program's own
+    // `new` when linked statically, and ends the program without it.
+    (void)filled().transact([](Ref) {});
     refused_writes();
     allocations_by_key_length();
     copies();
