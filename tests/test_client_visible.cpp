@@ -18,7 +18,7 @@
 //   test_client_visible [objects]     (default 400, 40 rounds each)
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer_receiver.hpp"
-#include "../xbuffer_hash_map.hpp"
+#include "../experimental/xbuffer_hash_map.hpp"
 #include "support/le_bytes.hpp"
 
 #include <array>

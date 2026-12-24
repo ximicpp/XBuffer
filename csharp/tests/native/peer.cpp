@@ -4,7 +4,7 @@
 #define XBUFFER_SCRUB_PADDING 1     // C# never leaves anything in padding
 #define XBUFFER_FORCE_FULL_CHECK 0
 #include "../messages.hpp"
-#include "../../../xbuffer_delta_changes.hpp"
+#include "../../../experimental/xbuffer_delta_changes.hpp"
 #include "../../../xbuffer_receiver.hpp"
 
 #include <bit>

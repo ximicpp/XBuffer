@@ -28,7 +28,7 @@
 //
 // Built with and without exceptions. Usage: [steps] (default 12000 per part).
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
-#include "../xbuffer_hash_map.hpp"
+#include "../experimental/xbuffer_hash_map.hpp"
 #include "../xbuffer_receiver.hpp"
 
 #include <algorithm>

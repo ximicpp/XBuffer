@@ -31,7 +31,7 @@ Your C++ headers stay the only definition of the messages. A small program write
 
 ```cpp
 #include "messages.hpp"        // your types, with their XBUFFER_RECORD lines
-#include "xbuffer_csharp.hpp"
+#include "xbuffer_csharp.hpp"  // csharp/ in a checkout, beside xbuffer.hpp when installed
 
 int main(int, char** argv) {
     return xbuffer::csharp::generate<WorldView, PlayerState>(argv[1], {.name_space = "Game"});

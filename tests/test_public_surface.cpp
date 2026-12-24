@@ -24,7 +24,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer.hpp"
 #include "../xbuffer_receiver.hpp"
-#include "../xbuffer_shared_publisher.hpp"
+#include "../experimental/xbuffer_shared_publisher.hpp"
 
 using namespace xbuffer;
 

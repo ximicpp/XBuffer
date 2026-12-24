@@ -5,7 +5,7 @@
 // is the positive control: whole images still compile. Every family
 // compiles on a little-endian host.
 #include "../../xbuffer_receiver.hpp"
-#include "../../xbuffer_shared_publisher.hpp"
+#include "../../experimental/xbuffer_shared_publisher.hpp"
 
 #include <cstdint>
 #include <string>

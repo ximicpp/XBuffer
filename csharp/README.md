@@ -4,7 +4,7 @@ The guide for users is [docs/CSHARP.md](../docs/CSHARP.md). This page is for wor
 
 | Part | Where |
 | --- | --- |
-| The generator of the C# message types | [`xbuffer_csharp.hpp`](../xbuffer_csharp.hpp) |
+| The generator of the C# message types | [`xbuffer_csharp.hpp`](xbuffer_csharp.hpp) |
 | The C# library, NuGet package `XBuffer` (netstandard2.1, C# 9) | [`XBuffer`](XBuffer) |
 | The native core: allocates, checks, moves, makes deltas, for all message types | [`native`](native) |
 | An example | [`examples/world`](examples/world) |

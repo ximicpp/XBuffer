@@ -7,8 +7,8 @@
 #ifdef XBUFFER_CONSUMER_FULL
 #include <xbuffer.hpp>
 #include <xbuffer_fixed_message.hpp>   // installed with the library, included by itself
-#include <xbuffer_hash_map.hpp>        // the same
-#include <xbuffer_delta_changes.hpp>   // the same
+#include <experimental/xbuffer_hash_map.hpp>
+#include <experimental/xbuffer_delta_changes.hpp>
 using namespace xbuffer;
 struct ConsumerRoot {
     std::uint64_t marker;

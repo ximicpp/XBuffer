@@ -6,8 +6,9 @@ usage: check_repo.py      (the `meta` step of tools/local_validate.sh)
 - Tracked text files are English: no Chinese, Japanese or Korean characters,
   which compilers and terminals with another code page garble. Test data that
   needs such bytes writes them as escapes.
-- Of the headers in the repository root only xbuffer_schema_reflect.hpp uses
-  reflection (std::meta, ^^), so the field-list builds see the same code.
+- Of the headers in the repository root and in experimental/ only
+  xbuffer_schema_reflect.hpp uses reflection (std::meta, ^^), so the field-list
+  builds see the same code.
 - The examples stay on the public interface: they never name XUntypedBuffer or
   XBufferCore and never call raw().
 - csharp/XBuffer/Native.cs names the version in XBUFFER_VERSION (CMake checks
@@ -59,7 +60,8 @@ def main():
         if text is None:
             continue
         report(name, text.split("\n"), CJK, "not English")
-        if name.endswith(".hpp") and "/" not in name and name != "xbuffer_schema_reflect.hpp":
+        if (name.endswith(".hpp") and posixpath.dirname(name) in ("", "experimental") and
+                name != "xbuffer_schema_reflect.hpp"):
             report(name, code_lines(text), REFLECTION, "reflection outside xbuffer_schema_reflect.hpp")
         if name.startswith("examples/") and name.endswith((".cpp", ".hpp")):
             report(name, text.split("\n"), LOW_LEVEL, "an example below the public interface")

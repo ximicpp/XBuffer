@@ -1,7 +1,8 @@
 # The native library (../../native) against XBuffer<T> and with the messages
-# of earlier releases; and the C++ side of the C# tests.
+# of earlier releases; a buffer whose message type is known only at run time;
+# and the C++ side of the C# tests.
 get_filename_component(root "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
-foreach(name test_native_core test_native_corpus)
+foreach(name test_native_core test_native_corpus test_runtime_root)
     add_executable(${name} ${name}.cpp)
     if(COMMAND configure_xbuffer_target)
         configure_xbuffer_target(${name})
@@ -19,10 +20,11 @@ if(MSVC)
 endif()
 file(GLOB corpora CONFIGURE_DEPENDS ${root}/tests/compat/corpus/*.xcorpus)
 add_test(NAME test_native_core COMMAND test_native_core)
+add_test(NAME test_runtime_root COMMAND test_runtime_root)
 add_test(NAME test_native_corpus COMMAND test_native_corpus ${corpora})
 add_test(NAME test_csharp_corpus_types
     COMMAND test_native_corpus --csharp ${CMAKE_CURRENT_SOURCE_DIR}/../Messages/Corpus.g.cs)
-set_tests_properties(test_native_core test_native_corpus test_csharp_corpus_types PROPERTIES LABELS "csharp")
+set_tests_properties(test_native_core test_native_corpus test_csharp_corpus_types test_runtime_root PROPERTIES LABELS "csharp")
 
 # Both libraries of the C# tests (../Tests.csproj) side by side in
 # <build>/csharp/tests/lib:

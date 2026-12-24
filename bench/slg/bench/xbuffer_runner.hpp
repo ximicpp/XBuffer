@@ -25,7 +25,11 @@
 #include "xbuffer_uplink_frame.hpp"
 #include "xbuffer_receiver.hpp"
 #include "xbuffer_shared_delta.hpp"
-#include "xbuffer_shared_publisher.hpp"
+#if __has_include("experimental/xbuffer_shared_publisher.hpp")
+#  include "experimental/xbuffer_shared_publisher.hpp"
+#else   // up to 2.5.0
+#  include <xbuffer_shared_publisher.hpp>
+#endif
 
 namespace slg::xm {
 // The scalar head of March, for the prepared uplink frame (LoginOps below).

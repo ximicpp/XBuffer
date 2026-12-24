@@ -189,7 +189,7 @@ about 120 instructions.
 instead of comparing 1,000. It has its own header:
 
 ```cpp
-#include "xbuffer_delta_changes.hpp"
+#include "experimental/xbuffer_delta_changes.hpp"
 
 XDeltaChanges changes;                               // one beside each XDeltaCursor
 if (rx.apply_delta(held, d, cursor)) {

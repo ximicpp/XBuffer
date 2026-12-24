@@ -19,7 +19,7 @@
 #undef NDEBUG
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
-#include "xbuffer_hash_map.hpp"
+#include "experimental/xbuffer_hash_map.hpp"
 
 #include <cstdint>
 #include <cstdio>

@@ -5,7 +5,7 @@
 // and fields the delta a receiver just applied changed, read from the delta's
 // own bytes (docs/DELTA_SYNC.md section 8).
 
-#include "xbuffer.hpp"
+#include "../xbuffer.hpp"
 
 #include <algorithm>
 #include <bit>

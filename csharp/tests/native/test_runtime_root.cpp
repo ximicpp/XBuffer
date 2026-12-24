@@ -1,4 +1,4 @@
-// A buffer whose root type is known only at run time (xbuffer_runtime_root.hpp)
+// A buffer whose root type is known only at run time (runtime_root.hpp)
 // against XBuffer<T>: its RuntimeType here holds T's own walks, so every
 // difference is the run-time path's.
 //   - the same random proxy writes, at a small maximum too (relayouts for
@@ -17,8 +17,7 @@
 #include <string>
 #include <utility>
 #include <vector>
-#include "xbuffer.hpp"
-#include "xbuffer_runtime_root.hpp"
+#include "../../native/runtime_root.hpp"
 
 using namespace xbuffer;
 

@@ -6,7 +6,7 @@
 // (csharp/tests/native compares the answers); here they add up over deltas.
 
 #include "walks.hpp"
-#include "../../xbuffer_delta_changes.hpp"
+#include "../../experimental/xbuffer_delta_changes.hpp"
 
 namespace xbuffer::csharp {
 

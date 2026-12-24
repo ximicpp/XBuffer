@@ -10,7 +10,7 @@
 // docs/SHARED_DELTA.md. Clients do not need this header. One thread per
 // publisher.
 
-#include "xbuffer_shared_delta.hpp"
+#include "../xbuffer_shared_delta.hpp"
 
 #include <algorithm>
 #include <array>

@@ -393,7 +393,7 @@ namespace xbuffer {
         };
 
         // T's fingerprint for the buffer `core`: constants, or for a root type
-        // known only at run time the buffer's (xbuffer_runtime_root.hpp).
+        // known only at run time the buffer's (csharp/native/runtime_root.hpp).
         template <typename T>
         XBUFFER_DETAIL_INLINE std::uint64_t root_schema_hash([[maybe_unused]] const XBufferCore& core) noexcept {
             if constexpr (runtime_root_v<T>) return runtime_schema_hash(core);

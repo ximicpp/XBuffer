@@ -7,7 +7,7 @@
 // compact saves, deltas, clones and the schema hash take the paths of any
 // record. Rules: docs/USER_GUIDE.md section 3.8.
 
-#include "xbuffer.hpp"
+#include "../xbuffer.hpp"
 
 #include <algorithm>
 #include <bit>

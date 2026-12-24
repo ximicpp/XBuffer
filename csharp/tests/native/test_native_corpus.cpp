@@ -10,7 +10,7 @@
 #undef main
 #include "receive.hpp"
 #include "../committed.hpp"
-#include "../../../xbuffer_csharp.hpp"
+#include "../../xbuffer_csharp.hpp"
 
 using namespace edits;
 
