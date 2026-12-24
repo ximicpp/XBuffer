@@ -13,7 +13,8 @@ usage: check_repo.py      (the `meta` step of tools/local_validate.sh)
   XBufferCore and never call raw().
 - csharp/XBuffer/Native.cs names the version in XBUFFER_VERSION (test_version checks
   xbuffer_version.hpp).
-- Every relative link of a Markdown file leads to a tracked file or directory.
+- Every relative link of a Markdown file leads to a tracked file or directory,
+  and to a heading that is there.
 """
 import posixpath
 import re
@@ -44,6 +45,16 @@ def code_lines(text):
     return [re.sub(r'"(?:\\.|[^"\\])*"', '""', line).split("//", 1)[0] for line in text.split("\n")]
 
 
+def anchors(text):
+    """The names GitHub gives to the headings of a Markdown file."""
+    names = {}
+    for heading in re.findall(r"^#+ +(.*?) *$", re.sub(r"```.*?```", "", text, flags=re.S), re.M):
+        heading = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", heading).lower()
+        name = re.sub(r"[^\w\- ]", "", heading).replace(" ", "-")
+        names[name] = names.get(name, -1) + 1
+        yield f"{name}-{names[name]}" if names[name] else name
+
+
 def main():
     files = dict(tracked())
     known = set(files)
@@ -67,12 +78,14 @@ def main():
             report(name, text.split("\n"), LOW_LEVEL, "an example below the public interface")
         if name.endswith(".md"):
             for link in LINK.finditer(re.sub(r"```.*?```", "", text, flags=re.S)):
-                target = (link[1] or link[2]).split("#", 1)[0]
-                if not target or re.match(r"[a-z]+:", target):
+                target, _, anchor = (link[1] or link[2]).partition("#")
+                if re.match(r"[a-z]+:", target):
                     continue
-                target = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(name), target)) if target else name
                 if target not in known and target != ".":
                     problems.append(f"{name}: no {target}")
+                elif anchor and target.endswith(".md") and anchor not in anchors(files[target]):
+                    problems.append(f"{name}: no #{anchor} in {target}")
 
     major, minor, patch = files["XBUFFER_VERSION"].strip().split("-")[0].split(".")
     expected = f"Version = {major} << 16 | {minor} << 8 | {patch};"
