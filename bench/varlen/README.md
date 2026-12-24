@@ -187,6 +187,6 @@ to JSON and per-case medians to CSV. The paired change is the median of
   logical grows, epoch changes, used bytes, final logical size and reserved bytes.
   These append-only traces stay below the maximum, so epoch changes are storage moves.
 
-See [the guide](../../docs/USER_GUIDE.md#growing-strings-and-nested-records) for the
+See [the guide](../../docs/USER_GUIDE.md#31-container-operations) for the
 usage pattern and [the boundary tests](../../tests/test_proxy_limit.cpp) for exact
 fits, rollback and replica checks.

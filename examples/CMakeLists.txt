@@ -101,7 +101,7 @@ if(xbuffer_examples_little_endian)
 endif()
 
 # A game server in one process: gateway, logic shards on their own threads,
-# storage and clients (docs/GAME_SERVER_ARCHITECTURE.md).
+# storage and clients (docs/DEPLOYMENT.md section 7).
 if(xbuffer_examples_little_endian)
     add_executable(game_server game_server/game_server.cpp)
     configure_xbuffer_target(game_server)

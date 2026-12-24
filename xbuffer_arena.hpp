@@ -3,8 +3,7 @@
 
 // The arena: XBufferCore (payload, allocator, free blocks, growth,
 // relocation) and the allocator handle XArenaAllocatorBase. Part of
-// xbuffer.hpp. Memory model and reuse: docs/USER_GUIDE.md,
-// docs/BUFFER_REUSE.md.
+// xbuffer.hpp. Memory model and reuse: docs/USER_GUIDE.md.
 
 #include "xbuffer_config.hpp"
 #include "xbuffer_schema.hpp"

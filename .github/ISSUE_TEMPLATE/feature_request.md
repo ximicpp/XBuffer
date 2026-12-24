@@ -1,19 +1,10 @@
 ---
 name: Feature request
-about: Suggest an improvement, platform support addition, or API enhancement
+about: An improvement or another platform
 title: "[feature] "
 labels: enhancement
 ---
 
-## Problem Statement
+**What are you trying to do, and what is in the way?**
 
-Describe the use case, workload, or pain point you are trying to solve.
-
-## Proposed Design
-
-Explain the proposed API, wire behavior, or build/platform change. Note any constraints (such as
-no-exceptions support, C++20/23 field-list compatibility, or hot-path performance impact).
-
-## Alternatives Considered
-
-Describe any workarounds or alternative designs you considered.
+**What would you like, and what do you do now instead?**

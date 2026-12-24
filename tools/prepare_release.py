@@ -103,13 +103,8 @@ ROOT_FILES = ("CMakeLists.txt", "README.md", "XBUFFER_VERSION", "CHANGELOG.md", 
 # Every current document, and the reports outside docs/ that they link to; check_markdown_link_closure
 # fails the archive when a shipped Markdown file links to a file that is not in it.
 DOC_FILES = tuple("docs/" + name + ".md" for name in (
-    "ALPHA_COMPATIBILITY", "ARCHIVED_EVIDENCE", "BUFFER_REUSE", "BUILD_AND_PLATFORMS", "CHOOSING", "CLIENT_TARGETS",
-    "CSHARP",
-    "DELTA_SYNC", "DEPLOYMENT", "DEVICE_TESTING", "FIXED_MESSAGE", "GAME_SERVER_ARCHITECTURE", "GETTING_STARTED",
-    "HOW_IT_WORKS", "PACKAGING",
-    "PERFORMANCE", "PERF_GATE", "RELEASING", "ROADMAP", "SCHEMA_EVOLUTION", "SCHEMA_PINS", "SHARED_DELTA",
-    "STABILITY_TESTS", "TRADING", "USER_GUIDE", "V2_THREAT_MODEL", "VALIDATION_RUNNER", "WIRE_FORMAT")) + (
-    "docs/validation/2026-10-28-rc1-platform/README.md",
+    "BUILD_AND_PLATFORMS", "CSHARP", "DELTA_SYNC", "DEPLOYMENT", "GETTING_STARTED", "PERFORMANCE", "PERF_GATE",
+    "RELEASING", "SCHEMA_EVOLUTION", "SHARED_DELTA", "TRADING", "USER_GUIDE", "V2_THREAT_MODEL", "WIRE_FORMAT")) + (
     "bench/cppcon2024/README.md",
     "bench/cppcon2024/results/2026-11-17-first-block/before.md",
     "bench/cppcon2024/results/2026-11-17-first-block/summary.md",
@@ -594,8 +589,7 @@ def install_required(component, with_deps=True):
     base = {"include/xbuffer_virtual_memory.hpp", "include/xbuffer_slot_storage.hpp", "include/xbuffer_error.hpp",
             "include/xbuffer_config.hpp", "include/" + VERSION_HEADER,
             "share/XBuffer/licenses/LICENSE",
-            "share/XBuffer/VERSION", "share/XBuffer/CHANGELOG.md",
-            "share/XBuffer/ALPHA_COMPATIBILITY.md"}
+            "share/XBuffer/VERSION", "share/XBuffer/CHANGELOG.md"}
     base.update("lib/cmake/XBuffer/" + name for name in (
         "XBufferConfig.cmake", "XBufferConfigVersion.cmake", "XBufferTargets.cmake"))
     if component == "full":

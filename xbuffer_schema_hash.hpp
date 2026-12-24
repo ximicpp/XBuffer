@@ -3,8 +3,8 @@
 
 // A wire type's ABI signature and schema hash, the implicit-padding check,
 // schema pins (K7), and the reflection-based construction and transfer of
-// records. Part of xbuffer.hpp; include that header. Pins:
-// docs/SCHEMA_PINS.md; hash and evolution: docs/SCHEMA_EVOLUTION.md.
+// records. Part of xbuffer.hpp; include that header. Pins,
+// hash and evolution: docs/SCHEMA_EVOLUTION.md.
 
 #include "xbuffer_wire.hpp"
 

@@ -212,11 +212,11 @@ class ReleaseArchiveTests(unittest.TestCase):
     def test_markdown_links_resolve_inside_the_archive(self):
         self.write("docs/USER_GUIDE.md", (
             "[top](#start) [web](https://example.com/a.md) [mail](mailto:a@example.com)\n"
-            "[file](PACKAGING.md#section) [titled](../README.md \"README\") [dir](../examples/)\n"
+            "[file](RELEASING.md#section) [titled](../README.md \"README\") [dir](../examples/)\n"
             "```md\n[inside a fence](not-shipped.md)\n```\n").encode())
         _, archive = self.create()
         self.assertTrue(archive.exists())
-        for target in ("../../outside.md", "../demo/absent/", "PACKAGING.md/extra"):
+        for target in ("../../outside.md", "../demo/absent/", "RELEASING.md/extra"):
             self.write("docs/USER_GUIDE.md", ("[x](" + target + ")\n").encode())
             with self.subTest(target=target), self.assertRaisesRegex(ValueError, "link target missing"):
                 A.create(self.source, self.root / "never-created")
@@ -278,12 +278,12 @@ class ReleaseArchiveTests(unittest.TestCase):
         self.assertIn("docs/USER_GUIDE.md -> absent.md", json.loads(out.getvalue())["errors"][0])
 
     def test_game_server_demo_ships_its_readme_and_not_its_sources(self):
-        self.assertIn("docs/GAME_SERVER_ARCHITECTURE.md", A.DOC_FILES)
+        self.assertIn("docs/DEPLOYMENT.md", A.DOC_FILES)
         self.assertIn("demo/gameserver/README.md", A.DOC_FILES)
         self.assertIn("demo/gameserver", A.UNDISTRIBUTED_SUBDIRECTORIES)
         self.write("CMakeLists.txt", b"if(XBUFFER_BUILD_GAMESERVER_DEMO)\n  add_subdirectory(demo/gameserver)\nendif()\n")
-        self.write("docs/GAME_SERVER_ARCHITECTURE.md", b"[demo](../demo/gameserver/README.md)\n")
-        self.write("demo/gameserver/README.md", b"[doc](../../docs/GAME_SERVER_ARCHITECTURE.md)\n")
+        self.write("docs/DEPLOYMENT.md", b"[demo](../demo/gameserver/README.md)\n")
+        self.write("demo/gameserver/README.md", b"[doc](../../docs/DEPLOYMENT.md)\n")
         self.write("demo/gameserver/src/gateway.cpp", b"int main() {}\n")
         _, archive = self.create()
         _, payload, _ = A.read_archive(archive)

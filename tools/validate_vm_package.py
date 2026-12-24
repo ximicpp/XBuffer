@@ -26,8 +26,7 @@ DEPENDENCY_ROOTS = ["external/typelayout/include"] + [
 DEPENDENCY_LICENSES = ["external/boost/LICENSE_1_0.txt", "external/typelayout/LICENSE",
                        "external/typelayout/LICENSE_1_0.txt"]
 # Source path -> installed name under share/XBuffer.
-RELEASE_FILES = {"XBUFFER_VERSION": "VERSION", "CHANGELOG.md": "CHANGELOG.md",
-                 "docs/ALPHA_COMPATIBILITY.md": "ALPHA_COMPATIBILITY.md"}
+RELEASE_FILES = {"XBUFFER_VERSION": "VERSION", "CHANGELOG.md": "CHANGELOG.md"}
 VERSION_PATTERN = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta|preview|rc)\.(0|[1-9][0-9]*))?")
 
 
@@ -238,11 +237,6 @@ def main(argv=None):
             if (source / directory).is_dir():
                 shutil.copytree(source / directory, snapshot / directory,
                                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        # Only the required release document belongs in this source closure;
-        # historical research/measurement archives are not package inputs.
-        release_doc = snapshot / "docs/ALPHA_COMPATIBILITY.md"
-        release_doc.parent.mkdir(exist_ok=True)
-        shutil.copy2(source / "docs/ALPHA_COMPATIBILITY.md", release_doc)
         record["version"] = read_version(snapshot)
         if args.suite == "full":
             for directory in DEPENDENCY_ROOTS:

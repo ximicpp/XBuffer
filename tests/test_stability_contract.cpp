@@ -1,4 +1,5 @@
-// Stable-contract checks that no other test states directly (docs/STABILITY_TESTS.md).
+// Stable-contract checks that no other test states directly
+// (docs/USER_GUIDE.md section 8).
 //   K3: save_verified() output is a copy the caller owns. Mutating, growing,
 //       reloading or destroying the source afterwards never changes it.
 //   K5: a received buffer gets the sender's free space through the hole

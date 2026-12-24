@@ -51,7 +51,6 @@ EXCLUDED_PREFIXES = (
 )
 EXCLUDED_FILES = {
     "CHANGELOG.md",                              # released entries stay as published
-    "docs/ARCHIVED_EVIDENCE.md",                 # history
     "bench/perf/ledger_archive.json",            # history
     "tools/perf_gate/scorecard_v3.6.0.json",     # history
     "SOURCE_MANIFEST.json",                      # regenerated: tools/prepare_release.py create

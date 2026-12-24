@@ -16,7 +16,7 @@ function(xbuffer_enable_test_assertions target_name)
 endfunction()
 
 # Oldest compilers the C++20/C++23 builds accept: the oldest version of each
-# that has run the full CTest and the wire corpus (docs/CLIENT_TARGETS.md).
+# that has run the full CTest and the wire corpus (docs/BUILD_AND_PLATFORMS.md).
 # Lower a floor only after a validation run on that version.
 set(XBUFFER_FIELD_LIST_MIN_GNU 13)
 set(XBUFFER_FIELD_LIST_MIN_CLANG 18)

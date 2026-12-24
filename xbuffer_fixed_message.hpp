@@ -1,7 +1,7 @@
 #ifndef XBUFFER_FIXED_MESSAGE_HPP
 #define XBUFFER_FIXED_MESSAGE_HPP
 
-// Fixed messages (docs/FIXED_MESSAGE.md): admitted records with no arena
+// Fixed messages (docs/USER_GUIDE.md section 4.5): admitted records with no arena
 // container and no implicit padding, sent as their own sizeof(T) bytes
 // once the schema handshake has bound the type. A batch is an 8-byte header
 // {count, tag} and count records; the tag is 32 bits of the type's wire
@@ -34,7 +34,7 @@
     static_assert(::xbuffer::detail::fixed_msg::big_endian_refused<__VA_ARGS__>,                              \
                   "XBuffer: fixed messages are a record's host-order bytes with nothing "                     \
                   "to convert them by, so a big-endian host can neither send nor read one; send an XBuffer "  \
-                  "image instead (contrib/portable converts it; docs/FIXED_MESSAGE.md)")
+                  "image instead (contrib/portable converts it; docs/USER_GUIDE.md section 4.5)")
 #else
 #  define XBUFFER_DETAIL_FIXED_MESSAGE_LITTLE_ENDIAN(...) static_assert(true)
 #endif

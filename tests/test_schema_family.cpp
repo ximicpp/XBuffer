@@ -1,5 +1,5 @@
 // Add-only type evolution (xbuffer_schema_family.hpp, docs/SCHEMA_EVOLUTION.md
-// section 9) over three versions of one type tree
+// section 1) over three versions of one type tree
 // (schema_family/player_versions.hpp): v2 adds fields from v1's spare bytes
 // and gives v1's kept list its record type, v3 adds more from v2's.
 //   - compile time: the relation holds for v1 -> v2 -> v3 (and v1 -> v3), one
