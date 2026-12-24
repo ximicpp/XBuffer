@@ -317,7 +317,7 @@ void policy_switches() {
     std::printf("  policy switches ok\n");
 }
 
-// The sender outgrows the receiver's maximum: trusted links follow it.
+// The sender outgrows the receiver's maximum: trusted links follow it, in deltas and whole messages.
 template <xo::XLink L>
 void receiver_follows(const char* name) {
     constexpr bool trusted = L != xo::XLink::from_client;
@@ -332,7 +332,6 @@ void receiver_follows(const char* name) {
         xo::XDeltaBaseline base;
         xo::XDeltaCursor cursor;
         std::string d;
-        int failed = 0;
         std::uint32_t k = 0;
         (void)snd.reset();
         for (int round = 0; round < 30; ++round) {
@@ -342,26 +341,14 @@ void receiver_follows(const char* name) {
                     p.items.back().id = static_cast<std::int32_t>(k);
                     p.items.back().note = str(16, 'r');
                 }), "sender edit");
-            snd.save_delta_into(d, base);
-            const std::string before = image_of(held);
-            xo::XStatus st;
-            if constexpr (trusted) st = rx.apply_delta(held, d, cursor);
-            else st = rx.template apply_delta<xo::XCheck::full>(held, d, cursor);
-            if (!st) {
-                ++failed;
-                need(st.error().code == xo::XErrc::capacity_exceeded || st.error().code == xo::XErrc::delta_base_mismatch,
-                     std::string(name) + ": unexpected " + xo::to_string(st.error().code));
-                need(image_of(held) == before, std::string(name) + ": a refused delta changed the receiver");
-            } else {
+            if constexpr (trusted) {
+                snd.save_delta_into(d, base);
+                const xo::XStatus st = rx.apply_delta(held, d, cursor);
+                need(bool(st), std::string(name) + ": trusted receiver refused round " + std::to_string(round));
                 need(image_of(held) == image_of(snd), std::string(name) + ": receiver differs");
             }
         }
-        if (trusted) {
-            need(failed == 0, std::string(name) + ": trusted receiver refused " + std::to_string(failed) + " rounds");
-            need(held.maximum_capacity() >= used_of(snd), "raised maximum");
-        } else {
-            need(failed > 0, std::string(name) + ": the client link must keep its maximum");
-        }
+        if (trusted) need(held.maximum_capacity() >= used_of(snd), "raised maximum");
         // A key wire above the maximum into a buffer with storage, one
         // without, and load().
         std::string wire;
@@ -393,8 +380,7 @@ void receiver_follows(const char* name) {
             auto l = rx.template load<Player, xo::XCheck::full>(wire);
             need(!l && l.error().code == xo::XErrc::capacity_exceeded, std::string(name) + ": client load refused");
         }
-        std::printf("  receiver %-11s storage %d: failed rounds %d, maximum %zu\n", name, storage, failed,
-                    held.maximum_capacity());
+        std::printf("  receiver %-11s storage %d: maximum %zu\n", name, storage, held.maximum_capacity());
     }
 }
 

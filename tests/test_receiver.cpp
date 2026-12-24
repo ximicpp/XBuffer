@@ -676,10 +676,7 @@ void delta_admit_skips_graph() {
     std::string next = {'X', 'D', char(0x20), char(0)};
     next += xbuffer_test::le_bytes(stream);
     next += varint(cur.version() + 1) + varint(0);
-    XReceiver<XLink::from_client> client(cap());
-    auto st = client.apply_delta<RxRoot, XCheck::full>(dst, next, cur);
-    need(!st && st.code() != XErrc::delta_base_mismatch, "client uplink (full) accepted the payload");
-    st = peer.apply_delta<RxRoot, XCheck::full>(dst, next, cur);
+    const auto st = peer.apply_delta<RxRoot, XCheck::full>(dst, next, cur);
     need(!st && st.code() != XErrc::delta_base_mismatch, "full after a bad admitted delta accepted the payload");
     need(cur.version() == 2, "a rejected full apply moved the cursor");
 }

@@ -376,7 +376,6 @@ std::string directory_delta(const XUntypedBuffer& rep, const XDeltaCursor& cur, 
 }
 
 void deltas() {
-    XReceiver<XLink::from_client> client(cap());
     XReceiver<XLink::server_peer> peer(cap());
     // Key delta: a sender that admitted the one-entry wire (a trusted link)
     // sends it whole.
@@ -388,13 +387,13 @@ void deltas() {
             const std::string key = sender->save_delta<FdRoot>(base);
             auto rep = XUntypedBuffer::create<FdRoot>(4096, cap());
             XDeltaCursor cur;
-            auto st = client.apply_delta<FdRoot, XCheck::full>(rep, key, cur);
+            auto st = peer.apply_delta<FdRoot, XCheck::full>(rep, key, cur);
             need(!st && invalid_free_blocks(st.error()), "key delta with a one-entry directory refused");
             need(!rep.has_root<FdRoot>() && cur.empty(), "a refused key delta left a root or a cursor");
             // The two-entry sender's key delta applies.
             auto sender2 = peer.load_untyped<FdRoot>(directory_at_end(2));
             XDeltaBaseline base2(12);
-            need(bool(sender2) && bool(client.apply_delta<FdRoot, XCheck::full>(rep, sender2->save_delta<FdRoot>(base2), cur)),
+            need(bool(sender2) && bool(peer.apply_delta<FdRoot, XCheck::full>(rep, sender2->save_delta<FdRoot>(base2), cur)),
                  "key delta with a two-entry directory");
         }
     }
@@ -409,13 +408,13 @@ void deltas() {
     XDeltaBaseline base(13);
     auto rep = XUntypedBuffer::create<FdRoot>(4096, cap());
     XDeltaCursor cur;
-    need(bool(client.apply_delta<FdRoot, XCheck::full>(rep, src.save_delta<FdRoot>(base), cur)), "replica key delta");
+    need(bool(peer.apply_delta<FdRoot, XCheck::full>(rep, src.save_delta<FdRoot>(base), cur)), "replica key delta");
     src.root<FdRoot>().seq = 9;
-    need(bool(client.apply_delta<FdRoot, XCheck::full>(rep, src.save_delta<FdRoot>(base), cur)), "replica delta");
+    need(bool(peer.apply_delta<FdRoot, XCheck::full>(rep, src.save_delta<FdRoot>(base), cur)), "replica delta");
     {
         const std::string before = payload_of(rep);
         const auto version = cur.version();
-        auto st = client.apply_delta<FdRoot, XCheck::full>(rep, directory_delta(rep, cur, 1), cur);
+        auto st = peer.apply_delta<FdRoot, XCheck::full>(rep, directory_delta(rep, cur, 1), cur);
         need(!st && invalid_free_blocks(st.error()), "a delta leaving a one-entry directory refused");
         need(payload_of(rep) == before && cur.version() == version && rep.has_root<FdRoot>(),
              "a refused delta changed the replica or the cursor");
@@ -426,7 +425,7 @@ void deltas() {
         auto clone = rep.clone();
         XDeltaCursor copy = cur;
         const std::string before = payload_of(clone);
-        auto st = client.apply_delta<FdRoot, XCheck::full>(clone, directory_delta(clone, copy, 1), copy);
+        auto st = peer.apply_delta<FdRoot, XCheck::full>(clone, directory_delta(clone, copy, 1), copy);
         need(!st && invalid_free_blocks(st.error()), "whole check: a delta leaving a one-entry directory refused");
         need(payload_of(clone) == before && copy.version() == cur.version(),
              "whole check: a refused delta changed the replica or the cursor");
@@ -434,7 +433,7 @@ void deltas() {
     {
         // A two-entry directory the same way is accepted, and the replica
         // then allocates and retires.
-        auto st = client.apply_delta<FdRoot, XCheck::full>(rep, directory_delta(rep, cur, 2), cur);
+        auto st = peer.apply_delta<FdRoot, XCheck::full>(rep, directory_delta(rep, cur, 2), cur);
         need(bool(st), "a delta leaving a two-entry directory");
         need(rep.free_table_complete(), "the replica's free table after the two-entry delta");
         XBuffer<FdRoot> typed(std::move(rep));
@@ -443,7 +442,7 @@ void deltas() {
         e.name = "abc";
         e.inventory = {100, 101, 102, 103};
         exercise(typed, e, "replica");
-        auto again = client.load<FdRoot, XCheck::full>(typed.save_verified());
+        auto again = peer.load<FdRoot, XCheck::full>(typed.save_verified());
         need(bool(again) && holds(*again, e), "the replica's saved result passes the full check");
     }
 }
@@ -584,6 +583,7 @@ std::string nonzero_bodies(unsigned char fill) {
     sizes.push_back(2048);  // three adjacent ones form a free run of 6 KiB
     const std::string wire = with_free_blocks(src.save_compact(), sizes, 3, fill);
     XReceiver<XLink::from_client> client(cap());
+    XReceiver<XLink::server_peer> peer(cap());
     auto loaded = client.load<NzRoot, XCheck::full>(wire);
     need(bool(loaded), what + ": the full check accepts the wire");
     if (!loaded) return {};
@@ -599,14 +599,14 @@ std::string nonzero_bodies(unsigned char fill) {
         opt.digest = true;
         opt.touched_only = touched;
         XBuffer<NzRoot> rep(XUntypedBuffer(4096, cap()));
-        need(bool(client.apply_delta<XCheck::full>(rep, s.save_delta(base, opt), cur)), what + ": key delta");
+        need(bool(peer.apply_delta<XCheck::full>(rep, s.save_delta(base, opt), cur)), what + ": key delta");
         need(image_of(rep) == image_of(s), what + ": replica image after the key delta");
         need(s.edit([&](NzRoot& m) {
                  nested_edits(m);
                  if (touched) s.touch(m);
              }),
              what + ": edits");
-        auto st = client.apply_delta<XCheck::full>(rep, s.save_delta(base, opt), cur);
+        auto st = peer.apply_delta<XCheck::full>(rep, s.save_delta(base, opt), cur);
         need(bool(st), what + ": delta after the edits" + (st ? "" : ": " + st.error().message));
         need(image_of(rep) == image_of(s), what + ": replica image after the delta");
         need(values_of(rep) == values_of(s), what + ": replica values");

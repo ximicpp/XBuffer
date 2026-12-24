@@ -50,7 +50,7 @@ internal static class Differential {
             // The receivers of the other side's deltas.
             using var cppReplica = new Peer();
             using var relay = new Peer();
-            using var replica = new XBuffer<Kitchen>(seed % 2 == 0 ? XLink.FromServer : XLink.FromClient);
+            using var replica = new XBuffer<Kitchen>(XLink.FromServer);
             using var baseline = new XDeltaBaseline();
             var held = new Held();
             for (int step = 0; step < steps; ++step) {
@@ -110,6 +110,7 @@ internal static class Differential {
         int refused = 0;
         using var cpp = new Peer();
         using var mine = new XBuffer<Kitchen>(XLink.FromClient);
+        using var replica = Checked();
         for (int round = 0; round < rounds;) {
             using var source = new Peer();
             for (int step = 0; step < 200; ++step) source.Edit(r.Next(70), r.Next(1000), r.Next(24), r.Next(100000), Text(r));
@@ -126,15 +127,26 @@ internal static class Differential {
                 else if (n % 16 == 0) Test.Require(Ops.Digest(mine.Root) == cpp.Digest, "C# reads other values than C++");
                 if (n % 4 != 0) continue;
                 Test.Doing = "damaged delta " + round;
-                Test.Require(mine.ApplyDelta(key) == cpp.Apply(key), "the key delta");
+                Test.Require(replica.ApplyDelta(key) == cpp.Apply(key), "the key delta");
                 bad = Damage(r, n % 8 == 0 ? key : delta);
-                a = mine.ApplyDelta(bad);
+                a = replica.ApplyDelta(bad);
                 b = cpp.Apply(bad);
                 Test.Require(a == b, "C++ says " + b + ", C# " + a);
             }
         }
         Test.Require(refused > rounds / 8 && refused < rounds, "the damage is too large or too small");
         Console.WriteLine("ok  " + rounds + " damaged messages, " + refused + " refused, and " + rounds / 4 + " damaged deltas");
+    }
+
+    // Deltas come from a server; a development build checks all of them.
+    static XBuffer<Kitchen> Checked() {
+        bool before = XChecks.Enabled;
+        XChecks.Enabled = true;
+        try {
+            return new XBuffer<Kitchen>(XLink.FromServer);
+        } finally {
+            XChecks.Enabled = before;
+        }
     }
 
     static byte[] damaged = new byte[0];

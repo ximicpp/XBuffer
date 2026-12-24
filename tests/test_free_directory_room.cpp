@@ -164,7 +164,7 @@ struct Sender {
     std::uint64_t first;
     int count;
     std::string pad;
-    xo::XReceiver<xo::XLink::from_client> rx{xo::maximum_capacity(std::size_t(1) << 20)};
+    xo::XReceiver<xo::XLink::from_server> rx{xo::maximum_capacity(std::size_t(1) << 20)};
     // Who follows by deltas, one per kind of baseline.
     struct Follower {
         xo::XDeltaBaseline base;
@@ -187,7 +187,7 @@ struct Sender {
         auto sent = b.try_save_delta_into(d, base);
         need(bool(sent), what + ": delta: " + (sent ? "" : sent.error().message));
         // (Empty: nothing changed since the last one.)
-        need(d.empty() || bool(rx.apply_delta(held, d, cursor)), what + ": delta not applied");
+        need(d.empty() || bool(rx.apply_delta<xo::XCheck::full>(held, d, cursor)), what + ": delta not applied");
         arrived(held, what + ", delta");
         // A receiver of the image has the same bytes.
         auto wire = b.try_save_verified(xo::XSaveOptions{xo::XWireEmission::dense});

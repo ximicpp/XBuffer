@@ -438,7 +438,7 @@ if (auto v = up.view<Order>(wire)) {                // bounds tier: read-only in
 | --- | --- | --- | --- |
 | Trusted (`XCheck::admit`) | Server to server, server to client | The wire header (fingerprint, limit) and the image bounds | Read, change, send again |
 | Bounds (`XCheck::bounds`) | `view` of client data | Also every container: inside the message, aligned, size not above capacity | Read-only |
-| Full (`XCheck::full`) | Every other receive of client data; `load`, `try_load` | Also that live and free blocks exactly tile the used bytes, key order, valid values | Read, change, send again |
+| Full (`XCheck::full`) | Every other receive of client data, which is a whole message; `load`, `try_load` | Also that live and free blocks exactly tile the used bytes, key order, valid values | Read, change, send again |
 
 - **No tier checks content.** A well-formed message with changed field values is accepted: check values
   against your own rules.
@@ -446,6 +446,8 @@ if (auto v = up.view<Order>(wire)) {                // bounds tier: read-only in
   sanitizer builds run the full check instead (`XBUFFER_FORCE_FULL_CHECK=1` does so in a release build).
   `XBUFFER_CHECK_UPLINK=0` gives client links the trusted tier too: never on a server that faces outside
   clients.
+- **Deltas come from a server.** `apply_delta` and `apply_sync` do not compile on `from_client`: a client sends
+  whole messages, such as an order to carry out.
 - **`view` needs** a dense wire (always so under 4 KiB) that starts on an 8-byte boundary, and bytes that stay
   unchanged while it is used.
 - **A failed `reload`** leaves the buffer empty, without a root. To keep the old content on a failure, use

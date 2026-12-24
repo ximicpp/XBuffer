@@ -61,7 +61,7 @@ internal static class Corpora {
     }
 
     static int Deltas<R>(string file, Func<R, ulong> digest, string content, List<Entry> chain) where R : struct, IXView<R>, IXRoot {
-        foreach (var link in new[] { XLink.FromServer, XLink.FromClient }) {
+        foreach (var link in new[] { XLink.FromServer, XLink.ServerPeer }) {
             using var replica = new XBuffer<R>(link);
             foreach (var e in chain) {
                 Test.Doing = file + ", " + e.Name;

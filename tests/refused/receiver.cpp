@@ -1,4 +1,4 @@
-// Must not compile: unchecked data and shared deltas from a client, and a write through a view.
+// Must not compile: unchecked data and deltas from a client, and a write through a view.
 #undef XBUFFER_CHECK_UPLINK
 #define XBUFFER_CHECK_UPLINK 1   // the default, also in a build that turns it off
 #include "../support/portable_first.hpp"   // contrib/portable first on a big-endian host
@@ -34,6 +34,9 @@ int main() {
     return room && rx.commit<XCheck::admit>(buffer, 100) ? 0 : 1;
 #elif defined(CASE_view_admit)
     return rx.view<Root, XCheck::admit>(wire) ? 0 : 1;
+#elif defined(CASE_delta)
+    XDeltaCursor cursor;
+    return rx.apply_delta(buffer, wire, cursor) ? 0 : 1;
 #elif defined(CASE_sync)
     xsync::XSyncCursor cursor;
     Target target;

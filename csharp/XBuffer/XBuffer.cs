@@ -18,13 +18,15 @@ namespace XBufferNet {
         static int DefaultMaximum => IntPtr.Size == 8 ? 64 << 20 : 16 << 20;
 
         XCtl* control;
-        readonly bool full;
+        readonly bool full, takesDeltas;
         readonly XLeak leak;
 
         // It has no Root before the first message. A sender that is a server raises the maximum
         // when it has outgrown it; for a client it is a limit. 0: 64 MiB, or 16 MiB in a 32-bit
         // process.
-        public XBuffer(XLink link, int maximumCapacity = 0) : this(link == XLink.FromClient, maximumCapacity) { }
+        public XBuffer(XLink link, int maximumCapacity = 0) : this(link == XLink.FromClient, maximumCapacity) {
+            takesDeltas = link != XLink.FromClient;
+        }
 
         // An empty message. What it may receive later gets the full check.
         public static XBuffer<R> Create(int maximumCapacity = 0) {
@@ -98,8 +100,10 @@ namespace XBufferNet {
 
         // The next of the deltas one sender makes with one XDeltaBaseline. A refused one changes
         // nothing, except that a key delta leaves no Root; after XError.DeltaBaseMismatch ask the
-        // sender for a new stream. Views of the root's own fields stay valid, others end.
+        // sender for a new stream. Views of the root's own fields stay valid, others end. Deltas come
+        // from a server: a buffer for XLink.FromClient, or of Create, throws.
         public XError ApplyDelta(ReadOnlySpan<byte> delta) {
+            if (!takesDeltas) throw new InvalidOperationException("XBuffer: only a buffer made with XLink.ServerPeer or XLink.FromServer takes deltas");
             fixed (byte* d = delta) return (XError)Native.xc_apply(Live, d, (uint)delta.Length, Full);
         }
 

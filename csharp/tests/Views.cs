@@ -202,6 +202,10 @@ internal static class Views {
         Test.Require(server.Load(bad) == XError.Ok, "from a server: the header is checked");
         using var strict = new XBuffer<Kitchen>(XLink.FromClient);
         Test.Require(strict.Load(bad) == XError.InvalidPayload, "from a client: all is checked");
+
+        // Deltas come from a server.
+        Test.Throws<InvalidOperationException>(() => strict.ApplyDelta(default), "a delta of a client");
+        Test.Throws<InvalidOperationException>(() => source.ApplyDelta(default), "a delta into a message made here");
     }
 
     static void Checks() {
