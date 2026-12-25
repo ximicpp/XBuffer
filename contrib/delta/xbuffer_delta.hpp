@@ -2,6 +2,12 @@
 // Delta sync: send only what changed to a receiver that holds a copy (docs/DELTA_SYNC.md). The
 // sender keeps one XDeltaBaseline per receiver, the receiver an XDeltaCursor; a baseline's first
 // delta is a key delta against zeros.
+//
+//     save_delta_into(world, out, baseline);     // sender
+//     apply_delta(rx, replica, out, cursor);     // receiver
+
+#include "../../xbuffer.hpp"
+#include "../../xbuffer_receiver.hpp"
 
 #include <algorithm>
 #include <tuple>
@@ -782,11 +788,6 @@ namespace xbuffer {
             return x != 0 ? x : 1;
         }
 
-        template <typename T>
-        const T* delta_heap_data(const std::int32_t& delta) noexcept {
-            return reinterpret_cast<const T*>(reinterpret_cast<const char*>(&delta) + delta);
-        }
-
         // One delta per thread at a time, so the thread's baselines share one.
         struct DeltaSendScratch {
             DeltaBlockBuffer blocks;
@@ -843,6 +844,24 @@ namespace xbuffer {
         constexpr DeltaThreadScratch* delta_thread_scratch() noexcept { return nullptr; }
 #endif
     } // namespace detail
+
+    struct alignas(4) XDeltaOptions {
+        // Carry the digest of the resulting payload; the receiver rolls back a mismatch, which also
+        // catches a replica changed locally. One hash pass over the payload on each side.
+        bool digest = false;
+        // Compare only what this buffer's touch() marks changed, plus bytes past the baseline's used
+        // size: a change without a touch is not sent. The first such delta of a baseline, and any after
+        // the content was replaced, compares everything.
+        bool touched_only = false;
+    };
+    struct XDeltaStats {
+        bool key = false;                 // a key delta: the receiver starts from an empty payload
+        bool empty = false;               // nothing changed: no delta written, version not advanced
+        std::uint32_t blocks = 0;  // 64-byte payload blocks sent, or a run frame's runs
+        std::uint64_t changed_bytes = 0;  // payload bytes carried in them
+        std::uint64_t compared_bytes = 0; // payload bytes compared against the baseline
+        std::size_t delta_bytes = 0;      // size of the delta written (0 when empty)
+    };
 
     enum class XDeltaRecord : std::uint8_t {
         /// A copy of the payload: a delta carries exactly the bytes that differ from it.
@@ -1236,7 +1255,7 @@ namespace xbuffer {
                 std::string& delta = b.pending_;
                 if (delta.empty()) {
                     XDeltaStats stats{};
-                    XBUFFER_VTRY(xbuf.template save_delta_into_general_v<T>(delta, b, options, stats));
+                    XBUFFER_VTRY(save_general_v<T>(xbuf, delta, b, options, stats));
                     b.pending_stats_ = stats;
                     if (delta.empty()) {
                         out_size = 0;
@@ -1265,7 +1284,7 @@ namespace xbuffer {
                 const XDeltaOptions options{(word & 1u) != 0, (word & 2u) != 0};
                 std::string& delta = b.pending_;
                 if (delta.empty()) {
-                    b.pending_stats_ = xbuf.template save_delta_into<T>(delta, b, options);
+                    b.pending_stats_ = save<T>(xbuf, delta, b, options);
                     if (delta.empty()) return 0;
                 } else if (xbuf.emit_failed()) [[unlikely]] {
                     std::string unused_output;
@@ -1605,6 +1624,100 @@ namespace xbuffer {
                 return stats;
             }
 
+            // ---- sender: entries --------------------------------------------
+            template <typename T>
+            static constexpr void check_sent() noexcept {
+                XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
+                static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
+                              "save_delta<T>() requires an admitted fixed-schema wire type.");
+                XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
+            }
+            template <typename T>
+            XBUFFER_DETAIL_INLINE static XDeltaStats save(XUntypedBuffer& xbuf, std::string& out, XDeltaBaseline& b,
+                                                          XDeltaOptions options) {
+                xbuf.refuse_pinned_emit("save_delta<T>()", &out);
+                // The token holds only for this content and a root of T that passed the general checks when the
+                // baseline paired; a recorded failure drops it.
+                if (!options.digest) [[likely]] {
+                    if (XDeltaStats stats; publish_touches<T>(xbuf, b, out, stats)) [[likely]] return stats;
+                }
+                return save_general<T>(xbuf, out, b, options);
+            }
+            template <typename T>
+            static vstatus save_v(XUntypedBuffer& xbuf, std::string& out, XDeltaBaseline& b, XDeltaOptions options,
+                                  XDeltaStats& stats) {
+                XBUFFER_VTRY(xbuf.refuse_pinned_emit_v("save_delta<T>()", &out));
+                if (!options.digest) [[likely]] {
+                    if (publish_touches<T>(xbuf, b, out, stats)) [[likely]] return vok();
+                }
+                return save_general_v<T>(xbuf, out, b, options, stats);
+            }
+            // The general path refuses after a recorded failure.
+            template <typename T>
+            XBUFFER_DETAIL_INLINE static std::size_t save_span(XUntypedBuffer& xbuf, std::span<char> out,
+                                                               XDeltaBaseline& b, XDeltaOptions options) {
+                xbuf.refuse_pinned_emit("save_delta<T>()");
+                std::size_t n = 0;
+                if (!options.digest && publish_touches<T>(xbuf, b, out.data(), out.size(), n)) [[likely]] return n;
+                return save_into_span<T>(xbuf, out, b, options_word(options));
+            }
+            template <typename T>
+            static vstatus save_span_v(XUntypedBuffer& xbuf, std::span<char> out, XDeltaBaseline& b,
+                                       XDeltaOptions options, std::size_t& n) {
+                XBUFFER_VTRY(xbuf.refuse_pinned_emit_v("save_delta<T>()"));
+                if (!options.digest && publish_touches<T>(xbuf, b, out.data(), out.size(), n)) [[likely]] return vok();
+                return save_into_span_v<T>(xbuf, out, b, options_word(options), n);
+            }
+            template <typename T>
+            XBUFFER_DETAIL_NOINLINE static vstatus save_general_v(XUntypedBuffer& xbuf, std::string& out, XDeltaBaseline& b,
+                                                                  XDeltaOptions options, XDeltaStats& out_stats) {
+                XBUFFER_VTRY(xbuf.refuse_failed_emit_v(out));
+                if (has_pending(b)) [[unlikely]] {
+                    out_stats = take_pending(b, out);
+                    return vok();
+                }
+                XBufferCore::WholeImage whole(xbuf);
+                XBUFFER_VTRY(whole.status());
+                if (xbuf.incomplete_in_scope()) [[unlikely]]
+                    XBUFFER_VTRY(VerifiedPathsAccess::complete_in_scope_v(xbuf, whole, root_ops_of<T>(xbuf)));
+                T* root_ptr;
+                if (xbuf.template root_is<T>()) [[likely]] {
+                    root_ptr = image_root<T>(xbuf);
+                } else {
+                    XBUFFER_VTRY(xbuf.require_typed_root_access_v(
+                        "save_delta<T>(): unverified payload cannot be relabeled as verified"));
+                    XBUFFER_VTRY(xbuf.template require_schema_match_v<T>(
+                        "save_delta<T>(): schema mismatch for requested root type"));
+                    root_ptr = find_root<T>(xbuf);
+                    if (!root_ptr)
+                        XBUFFER_VFAIL(XException, XErrc::no_root, "save_delta<T>(): no root object of requested type");
+                }
+                XBUFFER_VTRY(xbuf.ensure_hole_table_v(*root_ptr));
+                return encode_v<T>(xbuf, out, b, options, out_stats);
+            }
+            template <typename T>
+            XBUFFER_DETAIL_NOINLINE static XDeltaStats save_general(XUntypedBuffer& xbuf, std::string& out,
+                                                                    XDeltaBaseline& b, XDeltaOptions options) {
+                if (xbuf.refuse_failed_emit(out)) return XDeltaStats{};
+                if (has_pending(b)) [[unlikely]] return take_pending(b, out);
+                XBufferCore::WholeImage whole(xbuf);
+                XBUFFER_VREQUIRE(whole.status());
+                if (xbuf.incomplete_in_scope()) [[unlikely]]
+                    XBUFFER_VREQUIRE(VerifiedPathsAccess::complete_in_scope_v(xbuf, whole, root_ops_of<T>(xbuf)));
+                T* root_ptr;
+                if (xbuf.template root_is<T>()) [[likely]] {
+                    root_ptr = image_root<T>(xbuf);
+                } else {
+                    xbuf.require_typed_root_access("save_delta<T>(): unverified payload cannot be relabeled as verified");
+                    xbuf.template require_schema_match<T>("save_delta<T>(): schema mismatch for requested root type");
+                    root_ptr = find_root<T>(xbuf);
+                    if (!root_ptr)
+                        XBUFFER_THROW(XException(XErrc::no_root, "save_delta<T>(): no root object of requested type"));
+                }
+                xbuf.ensure_hole_table(*root_ptr);
+                return encode<T>(xbuf, out, b, options);
+            }
+
             static bool touches_known(const XBufferCore& core, const XDeltaBaseline& b) noexcept {
                 const DeltaTouchLog* log = core.touch_log_.get();
                 return log && !log->lost && log->epoch == core.epoch() && b.touch_log_ == log->id &&
@@ -1635,154 +1748,6 @@ namespace xbuffer {
                     core.sync_hooks();
                 }
                 return log.get();
-            }
-            // Cut at used: bytes past a receiver's used size go anyway. A touch outside the payload cannot be
-            // recorded, so the next delta compares everything.
-            XBUFFER_DETAIL_INLINE static void touch_range(XBufferCore& core, DeltaTouchLog& log, const void* p,
-                                                          std::size_t bytes) noexcept {
-                const auto* sm = core.arena();
-                if (sm == nullptr) [[unlikely]] return log.lose();
-                const std::uint64_t at = std::uint64_t(static_cast<const char*>(p) - reinterpret_cast<const char*>(sm));
-                const std::uint64_t used = sm->used_end;
-                if (at - payload_begin < used - payload_begin && bytes <= used - at) [[likely]] {
-                    if (bytes != 0) log.add(static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(bytes));
-                    return;
-                }
-                touch_range_cut(core, log, at, bytes);
-            }
-            XBUFFER_DETAIL_NOINLINE static void touch_range_cut(XBufferCore& core, DeltaTouchLog& log, std::uint64_t at,
-                                                                std::size_t bytes) noexcept {
-                const std::uint64_t used = core.arena()->used_end, size = core.raw_size();
-                if (bytes == 0) return;
-                if (at < payload_begin || at > size || bytes > size - at) return log.lose();
-                if (at < used) log.add(static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(used - at));
-            }
-            static void touch(XUntypedBuffer& xbuf, const void* p, std::size_t bytes) noexcept {
-                XBufferCore& core = xbuf;
-                if (DeltaTouchLog* log = core.touch_log_.get()) touch_range(core, *log, p, bytes);
-            }
-            // The buffer holding p when it keeps a touch log, else null. Null in a transaction too: its
-            // commit touches what it wrote.
-            XBUFFER_DETAIL_INLINE static XBufferCore* touch_owner(const void* p) noexcept {
-                char* const payload = OwnerMap::payload_of(p);
-                if (payload == nullptr) [[unlikely]] return nullptr;
-                XBufferCore* const core = XBufferCore::owner_from_arena_noexcept(payload);
-                return core != nullptr && core->touch_log_ && core->tx_log() == nullptr ? core : nullptr;
-            }
-            // A write through a proxy: its bytes, and the blocks a written value owns.
-            static void proxy_touch(XBufferCore& core, const void* p, std::size_t bytes) noexcept {
-                if (DeltaTouchLog* log = core.touch_log_.get()) touch_range(core, *log, p, bytes);
-            }
-            template <typename T>
-            static void proxy_touch_reached(XBufferCore& core, const T& value) noexcept {
-                if (DeltaTouchLog* log = core.touch_log_.get()) touch_reached(core, *log, value);
-            }
-            static void proxy_touch_lost(XBufferCore& core) noexcept {
-                if (DeltaTouchLog* log = core.touch_log_.get()) log->lose();
-            }
-            // Every block value's strings and containers own, saved before a write that may rewrite them.
-            template <typename T>
-            static void save_reached(const char* base, TxLog& tx, const T& value) noexcept {
-                using CleanT = std::remove_cv_t<T>;
-                const auto save = [&](const void* p, std::size_t bytes) noexcept {
-                    tx.save(base, reinterpret_cast<std::uintptr_t>(p) - reinterpret_cast<std::uintptr_t>(base), bytes);
-                };
-                if constexpr (!wire_value_needs_validation_v<CleanT>) {
-                    (void)save;
-                    (void)value;
-                } else if constexpr (std::is_array_v<CleanT>) {
-                    for (const auto& elem : value) save_reached(base, tx, elem);
-                } else if constexpr (is_fixed_string_v<CleanT>) {
-                    const auto& str = static_cast<const XString&>(value);
-                    if (!str.is_inline() && str.capacity_ != 0)
-                        save(delta_heap_data<char>(str.data_delta), XBufferCore::arena_header::block_size(str.capacity_ + 1u));
-                } else if constexpr (is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
-                                     is_fixed_vector_v<CleanT>) {
-                    using Elem = typename CleanT::value_type;
-                    const auto& v = static_cast<const XVectorCore<Elem>&>(value);
-                    if (v.capacity_ == 0) return;
-                    const Elem* data = delta_heap_data<Elem>(v.data_delta);
-                    save(data, XBufferCore::arena_header::block_size(
-                                   static_cast<std::uint32_t>(std::size_t(v.capacity_) * sizeof(Elem))));
-                    if constexpr (wire_value_needs_validation_v<Elem>)
-                        for (std::uint32_t i = 0; i < v.size_; ++i) save_reached(base, tx, data[i]);
-                } else if constexpr (std::is_class_v<CleanT>) {
-                    for_each_member<CleanT>([&](auto index) {
-                        using member = schema::member_t<CleanT, decltype(index)::value>;
-                        save_reached(base, tx, member::get(value));
-                    });
-                }
-            }
-            static void touch_owned(XBufferCore& core, const void* p, std::size_t bytes) noexcept {
-                touch_range(core, *core.touch_log_, p, bytes);
-            }
-            template <typename T>
-            static void touch_owned_value(XBufferCore& core, const T& value) noexcept {
-                touch_range(core, *core.touch_log_, &value, sizeof(T));
-                touch_reached(core, *core.touch_log_, value);
-            }
-            // A changed scalar at p: x is old xor new (nonzero, little endian); the bytes from the first
-            // changed to the last are touched.
-            XBUFFER_DETAIL_INLINE static void touch_changed(XUntypedBuffer& xbuf, const void* p, std::uint64_t x) noexcept {
-                XBufferCore& core = xbuf;
-                DeltaTouchLog* const log = core.touch_log_.get();
-                if (log == nullptr) return;
-                const unsigned lo = static_cast<unsigned>(std::countr_zero(x)) >> 3;
-                const unsigned bytes = ((71u - static_cast<unsigned>(std::countl_zero(x))) >> 3) - lo;
-                const char* const first = static_cast<const char*>(p) + lo;
-                if (core.raw_size() >= sizeof(XBufferCore::arena_header)) [[likely]] {
-                    const char* const image = core.data();
-                    const std::uint64_t at = std::uint64_t(first - image);
-                    const std::uint64_t used = used_of(image);
-                    if (at - payload_begin < used - payload_begin && bytes <= used - at) [[likely]]
-                        return log->add(static_cast<std::uint32_t>(at), bytes);
-                }
-                touch_range_out(core, *log, first, bytes);
-            }
-            XBUFFER_DETAIL_NOINLINE static void touch_range_out(XBufferCore& core, DeltaTouchLog& log, const void* p,
-                                                                std::size_t bytes) noexcept {
-                touch_range(core, log, p, bytes);
-            }
-            template <typename T>
-            static void touch_value(XUntypedBuffer& xbuf, const T& value) noexcept {
-                XBufferCore& core = xbuf;
-                DeltaTouchLog* const log = core.touch_log_.get();
-                if (log == nullptr) return;
-                touch_range(core, *log, &value, sizeof(T));
-                touch_reached(core, *log, value);
-            }
-            template <typename T>
-            static void touch_reached(XBufferCore& core, DeltaTouchLog& log, const T& value) noexcept {
-                using CleanT = std::remove_cv_t<T>;
-                if constexpr (!wire_value_needs_validation_v<CleanT>) {
-                    (void)core;
-                    (void)log;
-                    (void)value;
-                } else if constexpr (std::is_array_v<CleanT>) {
-                    for (const auto& elem : value) touch_reached(core, log, elem);
-                } else if constexpr (is_fixed_string_v<CleanT>) {
-                    const auto& str = static_cast<const XString&>(value);
-                    // The whole block: a reused one may have its old bytes zeroed in the slack.
-                    if (!str.is_inline() && str.capacity_ != 0)
-                        touch_range(core, log, delta_heap_data<char>(str.data_delta),
-                                    XBufferCore::arena_header::block_size(str.capacity_ + 1u));
-                } else if constexpr (is_fixed_flat_set_v<CleanT> || is_fixed_flat_map_v<CleanT> ||
-                                     is_fixed_vector_v<CleanT>) {
-                    using Elem = typename CleanT::value_type;
-                    const auto& v = static_cast<const XVectorCore<Elem>&>(value);
-                    if (v.capacity_ == 0) return;
-                    const Elem* data = delta_heap_data<Elem>(v.data_delta);
-                    touch_range(core, log, data,
-                                XBufferCore::arena_header::block_size(
-                                    static_cast<std::uint32_t>(std::size_t(v.capacity_) * sizeof(Elem))));
-                    if constexpr (wire_value_needs_validation_v<Elem>)
-                        for (std::uint32_t i = 0; i < v.size_; ++i) touch_reached(core, log, data[i]);
-                } else if constexpr (std::is_class_v<CleanT>) {
-                    for_each_member<CleanT>([&](auto index) {
-                        using member = schema::member_t<CleanT, decltype(index)::value>;
-                        touch_reached(core, log, member::get(value));
-                    });
-                }
             }
             // The baseline holds the buffer as of the log's current period. A touches baseline pairing alone
             // gets the short path token.
@@ -2645,12 +2610,39 @@ namespace xbuffer {
                 return true;
             }
 
+            // ---- receiver: entry --------------------------------------------
+            template <typename T, XLink L>
+            static XStatus receive(const XReceiver<L>& rx, XUntypedBuffer& dst, std::span<const std::byte> delta,
+                                   XDeltaCursor& cursor) {
+                XStatus status = receive_within<T>(dst, delta, cursor, rx.cap_);
+                if (!status) [[unlikely]] receive_raised<T>(rx, dst, cursor, status);
+                return status;
+            }
+            template <typename T>
+            static XStatus receive_within(XUntypedBuffer& dst, std::span<const std::byte> delta, XDeltaCursor& cursor,
+                                          const XUntypedBuffer::MaximumCapacity& cap) {
+                return try_v([&] { return apply<T>(dst, delta, cursor, cap); });
+            }
+            // A delta refused for the maximum raises it (XReceiver) and applies once more. Out of line. The delta
+            // comes back from the cursor: the caller keeps no copy across the call.
+            template <typename T, XLink L>
+            XBUFFER_DETAIL_COLD static void receive_raised(const XReceiver<L>& rx, XUntypedBuffer& dst,
+                                                           XDeltaCursor& cursor, XStatus& result) {
+                const auto refused = take_refused(cursor);
+                if (result.error().code != XErrc::capacity_exceeded || refused.used == 0) return;
+                XUntypedBuffer::MaximumCapacity cap = rx.cap_;
+                const std::size_t own = dst.maximum_capacity();
+                if (!ReceiverAccess::raise_for(dst, refused.used, cap)) return;
+                result = receive_within<T>(dst, refused.delta, cursor, cap);
+                if (!result) ReceiverAccess::restore_maximum(dst, own);
+            }
+
             // `fresh`: an XReceiver's capacity, for a key delta into a buffer without storage.
             template <typename T, typename... Fresh>
             static vstatus apply(XUntypedBuffer& xbuf, std::span<const std::byte> data, XDeltaCursor& cursor,
                                  const Fresh&... fresh) {
                 static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(),
-                              "XReceiver::apply_delta<T>() requires an admitted fixed-schema wire type.");
+                              "apply_delta<T>() requires an admitted fixed-schema wire type.");
                 if constexpr (!XBUFFER_DETAIL_BIG_ENDIAN) {
 #if defined(XBUFFER_TEST_DELTA_WIRE_PATH)
                     if (!test_wire_path())
@@ -2690,7 +2682,7 @@ namespace xbuffer {
             template <typename T>
             XBUFFER_DETAIL_NOINLINE static vstatus apply_general(XUntypedBuffer& xbuf, std::span<const std::byte> data,
                                                                  XDeltaCursor& cursor) {
-                constexpr const char* who = "XReceiver::apply_delta<T>()";
+                constexpr const char* who = "apply_delta<T>()";
                 XBufferCore& core = xbuf;
                 XBUFFER_DETAIL_PREFETCH_WITH_MSVC(&cursor, 1);
                 // A non-key delta patches a root of T that this cursor's key delta produced.
@@ -2749,85 +2741,6 @@ namespace xbuffer {
         };
     } // namespace detail
 
-    namespace detail {
-        // Big-endian hosts widen a touch to the 8-byte words it meets.
-        inline void proxy_touch(XBufferCore& core, const void* p, std::size_t bytes) noexcept {
-            if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
-                if (bytes == 0) return;
-                const auto at = reinterpret_cast<std::uintptr_t>(p);
-                const std::uintptr_t first = at & ~std::uintptr_t(7);
-                const std::uintptr_t last = (at + bytes + 7u) & ~std::uintptr_t(7);
-                DeltaAccess::proxy_touch(core, reinterpret_cast<const void*>(first), static_cast<std::size_t>(last - first));
-            } else {
-                DeltaAccess::proxy_touch(core, p, bytes);
-            }
-        }
-        template <typename T>
-        void proxy_touch_reached(XBufferCore& core, const T& value) noexcept {
-            DeltaAccess::proxy_touch_reached(core, value);
-        }
-        inline void proxy_touch_lost(XBufferCore& core) noexcept { DeltaAccess::proxy_touch_lost(core); }
-        template <typename T>
-        void tx_save_reached(XBufferCore& core, const T& value) noexcept {
-            if (TxLog* tx = core.tx_log())
-                DeltaAccess::save_reached(reinterpret_cast<const char*>(core.arena()), *tx, value);
-        }
-    } // namespace detail
-
-    namespace proxy_detail {
-        inline void touch(const Anchor& a, const void* p, std::size_t bytes) noexcept {
-            if (XBufferCore* core = touching(a)) detail::proxy_touch(*core, p, bytes);
-        }
-        inline void touches_lost(const Anchor& a) noexcept {
-            if (XBufferCore* core = touching(a)) detail::proxy_touch_lost(*core);
-        }
-    } // namespace proxy_detail
-
-    template <typename T>
-    void XUntypedBuffer::touch(const T& value) noexcept {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
-        static_assert(!std::is_pointer_v<T>, "touch(value) marks the object itself; use touch(p, bytes) for raw bytes");
-        detail::DeltaAccess::touch_value(*this, value);
-    }
-    inline void XUntypedBuffer::touch(const void* p, std::size_t bytes) noexcept {
-        if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
-            // A delta's bytes are little-endian, a scalar's changed bytes sit elsewhere in memory here: the
-            // touch widens to the words it meets.
-            if (bytes == 0) return;
-            const auto at = reinterpret_cast<std::uintptr_t>(p);
-            const std::uintptr_t first = at & ~std::uintptr_t(7);
-            const std::uintptr_t last = (at + bytes + 7u) & ~std::uintptr_t(7);
-            detail::DeltaAccess::touch(*this, reinterpret_cast<const void*>(first), static_cast<std::size_t>(last - first));
-        } else {
-            detail::DeltaAccess::touch(*this, p, bytes);
-        }
-    }
-    template <typename T, typename V>
-    XBUFFER_DETAIL_INLINE bool XUntypedBuffer::touch_set(T& field, const V& value) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T, V);
-        if (field == value) return false;
-        if constexpr (std::is_trivially_copyable_v<T> && !std::is_class_v<T> && !std::is_array_v<T> &&
-                      sizeof(T) <= 8) {
-            // Only the bytes that changed.
-            std::uint64_t before = 0, after = 0;
-            std::memcpy(&before, &field, sizeof(T));
-            field = value;
-            std::memcpy(&after, &field, sizeof(T));
-            // A NaN may change none.
-            if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
-                // Shifted down: byte k of the xor is byte k of the little-endian value.
-                if (before != after) [[likely]]
-                    detail::DeltaAccess::touch_changed(*this, &field, (before ^ after) >> (64u - 8u * sizeof(T)));
-            } else {
-                if (before != after) [[likely]] detail::DeltaAccess::touch_changed(*this, &field, before ^ after);
-            }
-        } else {
-            field = value;
-            touch(field);
-        }
-        return true;
-    }
-
     inline void XDeltaBaseline::key_delta_into(std::string& out, XDeltaOptions options) const {
         detail::DeltaAccess::key_delta_into(*this, out, options);
     }
@@ -2836,133 +2749,98 @@ namespace xbuffer {
         return detail::try_v([&] { return detail::DeltaAccess::key_delta_into_v(*this, out, options); });
     }
 
+    // Writes a delta that turns the state `baseline` records (what one receiver holds) into the buffer's current
+    // state, and advances `baseline`. An empty baseline gives a key delta, which applies to any buffer. When nothing
+    // changed `out` is empty and the version does not advance. Name T for an XUntypedBuffer.
     template <typename T>
-    XBUFFER_DETAIL_INLINE XDeltaStats XUntypedBuffer::save_delta_into(std::string& out, XDeltaBaseline& baseline,
-                                                               XDeltaOptions options) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
-        static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
-        XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
-        refuse_pinned_emit("save_delta<T>()", &out);
-        // The token holds only for this content and a root of T that passed the general checks when the
-        // baseline paired; a recorded failure drops it.
-        if (!options.digest) [[likely]] {
-            if (XDeltaStats stats; detail::DeltaAccess::publish_touches<T>(*this, baseline, out, stats)) [[likely]]
-                return stats;
-        }
-        return save_delta_into_general<T>(out, baseline, options);
+    XBUFFER_DETAIL_INLINE XDeltaStats save_delta_into(XUntypedBuffer& xbuf, std::string& out, XDeltaBaseline& baseline,
+                                                      XDeltaOptions options = {}) {
+        detail::DeltaAccess::check_sent<T>();
+        return detail::DeltaAccess::save<T>(xbuf, out, baseline, options);
     }
-
+    /// Into caller memory: returns the delta's size (0: nothing changed). A delta larger than `out` is not written:
+    /// its size is returned, `baseline` keeps it and the next save_delta_into writes it first.
     template <typename T>
-    XBUFFER_DETAIL_NOINLINE detail::vstatus XUntypedBuffer::save_delta_into_general_v(
-        std::string& out, XDeltaBaseline& baseline, XDeltaOptions options, XDeltaStats& out_stats) {
-        XBUFFER_VTRY(refuse_failed_emit_v(out));
-        if (detail::DeltaAccess::has_pending(baseline)) [[unlikely]] {
-            out_stats = detail::DeltaAccess::take_pending(baseline, out);
-            return detail::vok();
-        }
-        XBufferCore::WholeImage whole(*this);
-        XBUFFER_VTRY(whole.status());
-        if (this->incomplete_in_scope()) [[unlikely]]
-            XBUFFER_VTRY(detail::VerifiedPathsAccess::complete_in_scope_v(*this, whole, detail::root_ops_of<T>(*this)));
-        T* root_ptr;
-        if (this->template root_is<T>()) [[likely]] {
-            root_ptr = detail::image_root<T>(*this);
-        } else {
-            XBUFFER_VTRY(require_typed_root_access_v("save_delta<T>(): unverified payload cannot be relabeled as verified"));
-            XBUFFER_VTRY(require_schema_match_v<T>("save_delta<T>(): schema mismatch for requested root type"));
-            root_ptr = detail::find_root<T>(*this);
-            if (!root_ptr)
-                XBUFFER_VFAIL(XException, XErrc::no_root, "save_delta<T>(): no root object of requested type");
-        }
-        XBUFFER_VTRY(ensure_hole_table_v(*root_ptr));
-        return detail::DeltaAccess::encode_v<T>(*this, out, baseline, options, out_stats);
+    XBUFFER_DETAIL_INLINE std::size_t save_delta_into(XUntypedBuffer& xbuf, std::span<char> out,
+                                                      XDeltaBaseline& baseline, XDeltaOptions options = {}) {
+        detail::DeltaAccess::check_sent<T>();
+        return detail::DeltaAccess::save_span<T>(xbuf, out, baseline, options);
     }
-
     template <typename T>
-    XBUFFER_DETAIL_NOINLINE XDeltaStats XUntypedBuffer::save_delta_into_general(std::string& out, XDeltaBaseline& baseline,
-                                                                         XDeltaOptions options) {
-        if (refuse_failed_emit(out)) return XDeltaStats{};
-        if (detail::DeltaAccess::has_pending(baseline)) [[unlikely]] return detail::DeltaAccess::take_pending(baseline, out);
-        XBufferCore::WholeImage whole(*this);
-        XBUFFER_VREQUIRE(whole.status());
-        if (this->incomplete_in_scope()) [[unlikely]]
-            XBUFFER_VREQUIRE(detail::VerifiedPathsAccess::complete_in_scope_v(*this, whole, detail::root_ops_of<T>(*this)));
-        T* root_ptr;
-        if (this->template root_is<T>()) [[likely]] {
-            root_ptr = detail::image_root<T>(*this);
-        } else {
-            require_typed_root_access("save_delta<T>(): unverified payload cannot be relabeled as verified");
-            require_schema_match<T>("save_delta<T>(): schema mismatch for requested root type");
-            root_ptr = detail::find_root<T>(*this);
-            if (!root_ptr) XBUFFER_THROW(XException(XErrc::no_root, "save_delta<T>(): no root object of requested type"));
-        }
-        ensure_hole_table(*root_ptr);
-        return detail::DeltaAccess::encode<T>(*this, out, baseline, options);
-    }
-
-    template <typename T>
-    XResult<XDeltaStats> XUntypedBuffer::try_save_delta_into(std::string& out, XDeltaBaseline& baseline,
-                                                      XDeltaOptions options) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
-        static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
-        XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
-        XDeltaStats stats{};
-        return detail::try_v_into(stats, [&]() -> detail::vstatus {
-            XBUFFER_VTRY(refuse_pinned_emit_v("save_delta<T>()", &out));
-            if (!options.digest) [[likely]] {
-                if (detail::DeltaAccess::publish_touches<T>(*this, baseline, out, stats)) [[likely]]
-                    return detail::vok();
-            }
-            return save_delta_into_general_v<T>(out, baseline, options, stats);
-        });
-    }
-
-    template <typename T>
-    XBUFFER_DETAIL_INLINE std::size_t XUntypedBuffer::save_delta_into(std::span<char> out, XDeltaBaseline& baseline,
-                                                               XDeltaOptions options) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
-        static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
-        XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
-        // The general path refuses after a recorded failure.
-        refuse_pinned_emit("save_delta<T>()");
-        std::size_t n = 0;
-        if (!options.digest &&
-            detail::DeltaAccess::publish_touches<T>(*this, baseline, out.data(), out.size(), n)) [[likely]]
-            return n;
-        return detail::DeltaAccess::save_into_span<T>(*this, out, baseline, detail::DeltaAccess::options_word(options));
-    }
-
-    template <typename T>
-    XResult<std::size_t> XUntypedBuffer::try_save_delta_into(std::span<char> out, XDeltaBaseline& baseline,
-                                                      XDeltaOptions options) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
-        static_assert(::xbuffer::detail::explain_wire_admission<std::remove_cvref_t<T>>(), "save_delta<T>() requires an admitted fixed-schema wire type.");
-        XBUFFER_DETAIL_CHECK_SENT_IMAGE(T);
-        std::size_t n = 0;
-        return detail::try_v_into(n, [&]() -> detail::vstatus {
-            XBUFFER_VTRY(refuse_pinned_emit_v("save_delta<T>()"));
-            if (!options.digest &&
-                detail::DeltaAccess::publish_touches<T>(*this, baseline, out.data(), out.size(), n)) [[likely]]
-                return detail::vok();
-            return detail::DeltaAccess::save_into_span_v<T>(
-                *this, out, baseline, detail::DeltaAccess::options_word(options), n);
-        });
-    }
-
-    template <typename T>
-    std::string XUntypedBuffer::save_delta(XDeltaBaseline& baseline, XDeltaOptions options) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
+    std::string save_delta(XUntypedBuffer& xbuf, XDeltaBaseline& baseline, XDeltaOptions options = {}) {
         std::string out;
-        (void)save_delta_into<T>(out, baseline, options);
+        (void)save_delta_into<T>(xbuf, out, baseline, options);
         return out;
     }
-
     template <typename T>
-    XResult<std::string> XUntypedBuffer::try_save_delta(XDeltaBaseline& baseline, XDeltaOptions options) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
+    XResult<XDeltaStats> try_save_delta_into(XUntypedBuffer& xbuf, std::string& out, XDeltaBaseline& baseline,
+                                             XDeltaOptions options = {}) {
+        detail::DeltaAccess::check_sent<T>();
+        XDeltaStats stats{};
+        return detail::try_v_into(stats, [&] {
+            return detail::DeltaAccess::save_v<T>(xbuf, out, baseline, options, stats);
+        });
+    }
+    template <typename T>
+    XResult<std::size_t> try_save_delta_into(XUntypedBuffer& xbuf, std::span<char> out, XDeltaBaseline& baseline,
+                                             XDeltaOptions options = {}) {
+        detail::DeltaAccess::check_sent<T>();
+        std::size_t n = 0;
+        return detail::try_v_into(n, [&] {
+            return detail::DeltaAccess::save_span_v<T>(xbuf, out, baseline, options, n);
+        });
+    }
+    template <typename T>
+    XResult<std::string> try_save_delta(XUntypedBuffer& xbuf, XDeltaBaseline& baseline, XDeltaOptions options = {}) {
         std::string out;
-        auto stats = try_save_delta_into<T>(out, baseline, options);
+        auto stats = try_save_delta_into<T>(xbuf, out, baseline, options);
         if (!stats) return std::move(stats).error();
         return XResult<std::string>(std::move(out));
+    }
+
+    template <typename T>
+    XBUFFER_DETAIL_INLINE XDeltaStats save_delta_into(XBuffer<T>& xbuf, std::string& out, XDeltaBaseline& baseline,
+                                                      XDeltaOptions options = {}) {
+        return save_delta_into<T>(xbuf.raw(), out, baseline, options);
+    }
+    template <typename T>
+    XBUFFER_DETAIL_INLINE std::size_t save_delta_into(XBuffer<T>& xbuf, std::span<char> out, XDeltaBaseline& baseline,
+                                                      XDeltaOptions options = {}) {
+        return save_delta_into<T>(xbuf.raw(), out, baseline, options);
+    }
+    template <typename T>
+    std::string save_delta(XBuffer<T>& xbuf, XDeltaBaseline& baseline, XDeltaOptions options = {}) {
+        return save_delta<T>(xbuf.raw(), baseline, options);
+    }
+    template <typename T>
+    XResult<XDeltaStats> try_save_delta_into(XBuffer<T>& xbuf, std::string& out, XDeltaBaseline& baseline,
+                                             XDeltaOptions options = {}) {
+        return try_save_delta_into<T>(xbuf.raw(), out, baseline, options);
+    }
+    template <typename T>
+    XResult<std::size_t> try_save_delta_into(XBuffer<T>& xbuf, std::span<char> out, XDeltaBaseline& baseline,
+                                             XDeltaOptions options = {}) {
+        return try_save_delta_into<T>(xbuf.raw(), out, baseline, options);
+    }
+    template <typename T>
+    XResult<std::string> try_save_delta(XBuffer<T>& xbuf, XDeltaBaseline& baseline, XDeltaOptions options = {}) {
+        return try_save_delta<T>(xbuf.raw(), baseline, options);
+    }
+
+    /// Applies `delta` to `dst`, the replica `cursor` follows. Checked: its framing, stream and version, and that
+    /// every run or block lies inside [32, used), not what the bytes say. On failure dst keeps its content; a failed
+    /// key delta leaves it empty. Name T for an XUntypedBuffer.
+    template <typename T, XLink L>
+    [[nodiscard]] XStatus apply_delta(const XReceiver<L>& rx, XUntypedBuffer& dst, XByteView delta,
+                                      XDeltaCursor& cursor) {
+        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(T);
+        static_assert(L != XLink::from_client,
+                      "apply_delta: deltas go from a server to its clients and between servers; a client sends whole "
+                      "messages (XLink::from_client)");
+        return detail::DeltaAccess::receive<T>(rx, dst, delta, cursor);
+    }
+    template <typename T, XLink L>
+    [[nodiscard]] XStatus apply_delta(const XReceiver<L>& rx, XBuffer<T>& dst, XByteView delta, XDeltaCursor& cursor) {
+        return apply_delta<T>(rx, dst.raw(), delta, cursor);
     }
 } // namespace xbuffer

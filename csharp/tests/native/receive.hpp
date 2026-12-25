@@ -5,6 +5,7 @@
 // and the same content or none.
 
 #include "edits.hpp"
+#include "../../../contrib/delta/xbuffer_delta.hpp"
 
 namespace edits {
 
@@ -54,7 +55,7 @@ template <class T>
 std::uint32_t apply(Both<T>& to, const std::string& mine, const std::string& theirs, XDeltaCursor& cursor) {
     XReceiver<XLink::from_server> rx(maximum_capacity(large));
     doing("a delta", std::uint32_t(mine.size()));
-    const std::uint32_t verdict = code(rx.apply_delta(to.cpp, mine, cursor));
+    const std::uint32_t verdict = code(xbuffer::apply_delta(rx, to.cpp, mine, cursor));
     check_received(to, verdict, xc_apply(to.c, theirs.data(), std::uint32_t(theirs.size())));
     return verdict;
 }

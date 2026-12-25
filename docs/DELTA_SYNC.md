@@ -2,7 +2,7 @@
 
 A receiver that already holds a copy of a buffer gets only the bytes that changed. A delta carries raw image
 bytes at image offsets, nothing is encoded per field, and after it applies, the receiver's image equals the
-sender's byte for byte. The header is `xbuffer_delta.hpp`, part of `xbuffer.hpp`.
+sender's byte for byte. It has its own header, which `xbuffer.hpp` does not include.
 
 For views of a shared world, keep one view buffer and one baseline per client.
 
@@ -11,12 +11,14 @@ For views of a shared world, keep one view buffer and one baseline per client.
 The sender keeps one `XDeltaBaseline` per receiver, or per group of receivers that always get the same deltas:
 
 ```cpp
+#include "contrib/delta/xbuffer_delta.hpp"
+
 XDeltaBaseline base;                     // what this client holds: nothing yet
 std::string d;
-buf.save_delta_into(d, base);            // the first call writes a key delta: the full state
+save_delta_into(buf, d, base);           // the first call writes a key delta: the full state
 send(d);
 buf.root().units()[i].hp() -= 3;
-if (buf.save_delta_into(d, base); !d.empty()) send(d);   // only what changed
+if (save_delta_into(buf, d, base); !d.empty()) send(d);   // only what changed
 base.reset();                            // the client lost its state: the next delta is a key delta
 ```
 
@@ -26,14 +28,14 @@ The receiver keeps one `XDeltaCursor` per copy:
 XReceiver<XLink::from_server> rx(maximum_capacity(1 << 20));
 XBuffer<View> view;                      // empty until the first key delta
 XDeltaCursor cursor;                     // which state `view` holds
-if (XStatus r = rx.apply_delta(view, d, cursor); !r) {
+if (XStatus r = apply_delta(rx, view, d, cursor); !r) {
     ask_sender_for_key_delta();          // r.code(), r.error().message say why
 }
 view.read([](const View& v) { use(v); });
 ```
 
-`apply_delta` does not throw. It checks the framing, not what the bytes mean (section 3). On `from_client` it does
-not compile: a client sends whole messages.
+`apply_delta` does not throw. It checks the framing, not what the bytes mean (section 3). With a `from_client`
+receiver it does not compile: a client sends whole messages.
 
 A receiver that joins a group later starts from the group's recorded state:
 
@@ -43,8 +45,10 @@ block_base.key_delta_into(k);            // needs a baseline that has written a 
 send_to_new_subscriber(k);               // then the same deltas as everyone else
 ```
 
-`save_delta_into(std::span<char>, baseline, options)` writes into your memory and returns the size. A delta
-larger than the span is not written; the baseline keeps it for the next call.
+`save_delta_into(buf, std::span<char>, baseline, options)` writes into your memory and returns the size. A delta
+larger than the span is not written; the baseline keeps it for the next call. `save_delta(buf, baseline, options)`
+returns a new string. `try_save_delta_into` and `try_save_delta` report a failure as an `XResult` instead of throwing.
+For an `XUntypedBuffer` name the type: `save_delta_into<View>(untyped, d, base)`.
 
 ### Options
 
@@ -70,7 +74,7 @@ const bool ok = buf.edit([&](Player& p) {
 });
 XDeltaOptions o;
 o.touched_only = true;
-buf.save_delta_into(d, base, o);
+save_delta_into(buf, d, base, o);
 ```
 
 - **Touch everything you change, after you change it.** A change that is not touched is not sent. While
@@ -188,7 +192,7 @@ instead of comparing 1,000. It has its own header:
 #include "experimental/xbuffer_delta_changes.hpp"
 
 XDeltaChanges changes;                               // one beside each XDeltaCursor
-if (rx.apply_delta(held, d, cursor)) {
+if (apply_delta(rx, held, d, cursor)) {
     (void)changes.read(held, d, cursor);             // every delta, right after it was applied
     held.read([&](const View& v) {
         if (v.units.size() < shown.size()) remove_from(v.units.size());

@@ -24,6 +24,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 
 #include <algorithm>
 #include <array>
@@ -555,7 +556,7 @@ void between() {
     need(mutate(src, r, 12), "fixture");
     const std::string good = dense(src);
     xo::XDeltaBaseline sender;
-    const std::string key = *src.try_save_delta(sender);
+    const std::string key = *xo::try_save_delta(src, sender);
     for (const auto& store : stores()) {
         Peer rx(store.cap);
         for (int act = 0; act < 26; ++act) {
@@ -591,9 +592,9 @@ void between() {
                     case 10: { Buffer to = Buffer::create(1024, store.cap); swap(b, to); need(to.get_size() == 0 && b.has_root(), what); swap(b, to); break; }
                     case 11: b.reset(); need(b.has_root() && b.ok(), what); open = false; break;
                     case 12: need(bool(rx.reload(b, good)) && dense(b) == good, what); open = false; break;
-                    case 13: { xo::XDeltaBaseline base; need(!b.try_save_delta(base), what); break; }
-                    case 14: { xo::XDeltaCursor cursor; need(bool(rx.apply_delta(b, key, cursor)) && compact(b) == compact(src), what); open = false; break; }
-                    case 15: { xo::XDeltaCursor cursor; need(!rx.apply_delta(b, key.substr(0, key.size() - 8 * (r() % 6)  - 1), cursor) && !b.has_root(), what); open = b.get_size() == 0; break; }
+                    case 13: { xo::XDeltaBaseline base; need(!xo::try_save_delta(b, base), what); break; }
+                    case 14: { xo::XDeltaCursor cursor; need(bool(xo::apply_delta(rx, b, key, cursor)) && compact(b) == compact(src), what); open = false; break; }
+                    case 15: { xo::XDeltaCursor cursor; need(!xo::apply_delta(rx, b, key.substr(0, key.size() - 8 * (r() % 6)  - 1), cursor) && !b.has_root(), what); open = b.get_size() == 0; break; }
                     case 16: { auto root = b.root(); need(!root.valid(), what); root.x() = 4; break; }
                     case 17: (void)b.relayout(); need(!b.relayout_advised(), what); break;
                     case 20: b.set_growth_policy(XGrowPolicy::Automatic); open = b.raw().data() == at; break;

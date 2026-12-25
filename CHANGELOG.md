@@ -19,11 +19,11 @@ This will be 3.0.0: the entries marked **Incompatible** change the stable interf
 - Clearer compile errors for a record that contains itself, and for `buffer.root() = local` with a record that was made
   outside a buffer.
 - C#: the exception for `XError.CapacityExceeded` says to pass a larger `maximumCapacity`.
-- **Incompatible: `XReceiver<XLink::from_client>::apply_delta` does not compile any more.** A client sends whole messages,
+- **Incompatible: `apply_delta` does not compile with an `XReceiver<XLink::from_client>` any more.** A client sends whole messages,
   and the server receives them with `view`, `reload` or `load`. In C#, `ApplyDelta` throws in a buffer made with
   `XLink.FromClient` or `Create()`.
-- **Incompatible: the full check of deltas is gone.** `XReceiver::apply_delta` takes no `XCheck` any more, on every link
-  and in every build: write `rx.apply_delta(view, d, cursor)`. It checks the framing, the stream and version and the bounds,
+- **Incompatible: the full check of deltas is gone.** `apply_delta` takes no `XCheck` any more, on every link
+  and in every build: write `apply_delta(rx, view, d, cursor)`. It checks the framing, the stream and version and the bounds,
   as the default always did on links from a server. `XBUFFER_FORCE_FULL_CHECK` and `XChecks.Enabled` in C# check whole
   messages only: while developing, save with `digest = true`, which finds a change that was not touched. Also gone:
   `apply_delta_verified`, `try_apply_delta_verified`, `XDeltaCheck` and `XDeltaCursor::last_check()`.
@@ -39,6 +39,12 @@ This will be 3.0.0: the entries marked **Incompatible** change the stable interf
 - **Incompatible: `a = b` does not compile for a named proxy `a` of a record or container.** Since 2.3 it gave a warning and
   made `a` name another object. Write `a.rebind(b)` for that (`emplace(b)` for a proxy in a
   `std::optional`), or `a.set(b)` to copy the data.
+- **Incompatible: deltas have their own header, and its calls are functions.** Write
+  `#include "contrib/delta/xbuffer_delta.hpp"`, in a checkout and in an installed package, and put the buffer or the
+  receiver first: `save_delta_into(world, out, baseline)` for `world.save_delta_into(out, baseline)`,
+  `apply_delta(rx, held, delta, cursor)` for `rx.apply_delta(held, delta, cursor)`; the same for `save_delta` and the `try_`
+  forms, and `save_delta_into<T>(untyped, out, baseline)` for an `XUntypedBuffer`. `touch` and `touch_set` stay members of
+  the buffer, `XDeltaBaseline` and `XDeltaCursor` are the same. The bytes are the same.
 - **Incompatible: the handshake header moved.** Write `#include "contrib/handshake/xbuffer_handshake.hpp"`, in a checkout and
   in an installed package. The functions and messages are the same.
 - **Incompatible: small parts without a use are gone.** Write instead:

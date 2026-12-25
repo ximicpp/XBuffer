@@ -349,7 +349,7 @@ struct Stream {
         std::string delta;
         xo::XDeltaOptions options;
         options.touched_only = touched_only;
-        const auto stats = b.raw().try_save_delta_into<Doc>(delta, baseline, options);
+        const auto stats = xo::try_save_delta_into<Doc>(b.raw(), delta, baseline, options);
         if (!stats) fail(std::string(where) + ": save_delta: " + stats.error().message);
         compared += stats->compared_bytes;
         image += b.raw().bytes().size();
@@ -469,7 +469,7 @@ xo::XErrc replace(xo::XBuffer<Doc>& b, xo::XBuffer<Doc>& from, unsigned how) {
         xo::XDeltaBaseline baseline;
         xo::XDeltaCursor cursor;
         std::string key;
-        check(static_cast<bool>(from.raw().try_save_delta_into<Doc>(key, baseline)), "a key delta");
+        check(static_cast<bool>(xo::try_save_delta_into<Doc>(from.raw(), key, baseline)), "a key delta");
         const auto applied = xbuffer_test::apply_checked(b, xo::XByteView(key), cursor);
         return applied ? xo::XErrc::ok : applied.error().code;
     }

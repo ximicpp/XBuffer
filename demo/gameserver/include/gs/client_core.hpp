@@ -6,7 +6,7 @@
 // of the player and the city (key delta at login, small deltas after), and
 // the commands in flight with their sequence numbers (protocol.hpp, rules
 // 1-5). It uses only the library's entries that report failures as XStatus
-// / XResult (try_create, try_save_verified_into, XReceiver::apply_delta, the
+// / XResult (try_create, try_save_verified_into, apply_delta, the
 // handshake functions) and edit(), which fails softly without exceptions, so
 // it builds with -fno-exceptions and MSVC /EHs-c- (the Windows gs_client).
 //
@@ -26,6 +26,7 @@
 #include "gs/wire.hpp"
 #include "contrib/handshake/xbuffer_handshake.hpp"
 #include "xbuffer_receiver.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -464,7 +465,7 @@ inline bool ClientSession::on_frame(std::uint8_t type, std::string_view body, st
             const bool key = flags & delta_key;
             ++counters_->downlinks;
             if (resyncing_[std::uint8_t(stream)] && !key) return true;  // waiting for the key delta
-            const XStatus s = is_player ? apply_player(delta_) : rx_.apply_delta(*city_, delta_, city_cursor_);
+            const XStatus s = is_player ? apply_player(delta_) : xbuffer::apply_delta(rx_, *city_, delta_, city_cursor_);
             if (!s) {  // out of step: ask for key deltas, keep the connection
                 ++counters_->apply_failures;
                 if (s.code() == XErrc::digest_mismatch) ++counters_->digest_mismatches;
@@ -568,7 +569,7 @@ private:
     bool ack_ok(std::string_view ack) const override {
         return bool(read_schema_ack<PlayerT, game::City, game::Command>(ack));
     }
-    XStatus apply_player(const std::string& delta) override { return rx_.apply_delta(*player_, delta, player_cursor_); }
+    XStatus apply_player(const std::string& delta) override { return xbuffer::apply_delta(rx_, *player_, delta, player_cursor_); }
 
     std::optional<XBuffer<PlayerT>> player_;
 };

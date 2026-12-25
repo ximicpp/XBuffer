@@ -5,7 +5,7 @@
 // RuntimeType says what the library reads from T at compile time elsewhere; the rest of the code is the same
 // (detail::RuntimeRoot stands for T). Internal: no compatibility promise.
 
-#include "../../xbuffer_receiver.hpp"
+#include "../../contrib/delta/xbuffer_delta.hpp"
 
 namespace xbuffer::detail {
 // `shape` is the walks' own description of the type. Every type is little-endian, at most 8-byte aligned and
@@ -88,7 +88,7 @@ public:
                      "XReceiver::commit<T>()");
     }
     XStatus apply_delta(std::span<const std::byte> delta, XDeltaCursor& cursor) {
-        return XReceiver<XLink::from_server>(cap_).template apply_delta<RuntimeRoot>(*this, delta, cursor);
+        return ::xbuffer::apply_delta<RuntimeRoot>(XReceiver<XLink::from_server>(cap_), *this, delta, cursor);
     }
 
     // The image itself when it is the wire, else the wire saved into `scratch`.
@@ -108,7 +108,7 @@ public:
     }
 
     XResult<XDeltaStats> save_delta(std::string& out, XDeltaBaseline& baseline, XDeltaOptions options = {}) {
-        return this->template try_save_delta_into<RuntimeRoot>(out, baseline, options);
+        return ::xbuffer::try_save_delta_into<RuntimeRoot>(*this, out, baseline, options);
     }
 
     XStatus relayout() {

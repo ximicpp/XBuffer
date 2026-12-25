@@ -54,6 +54,20 @@
 #  include "xbuffer_handshake.hpp"
 #endif
 #include "xbuffer_receiver.hpp"
+#if __has_include("contrib/delta/xbuffer_delta.hpp")
+#  include "contrib/delta/xbuffer_delta.hpp"
+#else   // up to 2.5: member functions
+namespace xbuffer {
+template <class T, class... Options>
+void save_delta_into(XBuffer<T>& b, std::string& out, XDeltaBaseline& base, const Options&... options) {
+    b.save_delta_into(out, base, options...);
+}
+template <XLink L, class T>
+XStatus apply_delta(XReceiver<L>& rx, XBuffer<T>& b, const std::string& delta, XDeltaCursor& cursor) {
+    return rx.apply_delta(b, delta, cursor);
+}
+} // namespace xbuffer
+#endif
 #if __has_include("xbuffer_fixed_message.hpp")
 #  include "xbuffer_fixed_message.hpp"
 #else   // 2.1.0 and 2.1.1 keep it here
@@ -774,7 +788,7 @@ void write_deltas(Corpus& c) {
         for (int k = 0; k < kDeltaSteps; ++k) {
             delta_step(snd, k);
             std::string d;
-            (void)snd.save_delta_into(d, base, s.options);
+            (void)save_delta_into(snd, d, base, s.options);
             Entry& e = c.add(entry_name(s.name, k), std::move(d));
             e.meta["content"] = digest(snd.plain_root());
             e.meta["image"] = hash_bytes(dense_image(snd));
@@ -796,7 +810,7 @@ void read_chain(Report& r, const std::vector<const Entry*>& chain) {
     xo::XDeltaCursor cursor;
     for (const Entry* e : chain) {
         r.entry = e->name;
-        const xo::XStatus st = rx.apply_delta(replica, e->bytes, cursor);
+        const xo::XStatus st = apply_delta(rx, replica, e->bytes, cursor);
         r.status(st, "apply_delta");
         if (!st || !replica.has_root()) continue;
         r.same(digest(replica.plain_root()), e->at("content"), "apply_delta: content");
@@ -919,8 +933,8 @@ void write_family(Corpus& c) {
     for (int k = 0; k < 3; ++k) {
         family_step(snd, k);
         std::string d;
-        (void)snd.save_delta_into(d, base);
-        if (xo::XStatus st = rx.apply_delta(v1, d, cursor); !st)
+        (void)save_delta_into(snd, d, base);
+        if (xo::XStatus st = apply_delta(rx, v1, d, cursor); !st)
             throw std::runtime_error("family delta: the writer's own version-1 replica refused it: " +
                                      st.error().message);
         Entry& e = c.add("f.d." + std::to_string(k), std::move(d));
@@ -956,8 +970,8 @@ void read_family_delta(Report& r, const Corpus& c) {
             break;
         }
         r.entry = e->name;
-        r.status(rx.apply_delta(own, e->bytes, own_cursor), "version 2 apply_delta");
-        r.status(rx.apply_delta(other, e->bytes, other_cursor), "version 1 apply_delta");
+        r.status(apply_delta(rx, own, e->bytes, own_cursor), "version 2 apply_delta");
+        r.status(apply_delta(rx, other, e->bytes, other_cursor), "version 1 apply_delta");
         if (own.has_root()) {
             r.same(digest(own.plain_root()), e->at("content"), "version 2 apply_delta: content");
             r.same(hash_bytes(dense_image(own)), e->at("image"), "version 2 apply_delta: image");
@@ -1168,7 +1182,7 @@ void write_hash(Corpus& c) {
     for (int k = 0; k < kHashSteps; ++k) {
         hash_step(snd.plain_root(), k);
         std::string d;
-        (void)snd.save_delta_into(d, base);
+        (void)save_delta_into(snd, d, base);
         c.add(entry_name("h.d", k), std::move(d)).meta["content"] = digest(snd.plain_root());
     }
     Entry& e = c.add("h.wire", snd.save_compact());
@@ -1198,7 +1212,7 @@ void read_hash(Report& r, const Corpus& c) {
         const Entry* e = c.find(entry_name("h.d", k));
         if (!e) continue;
         r.entry = e->name;
-        const xo::XStatus st = rx.apply_delta(replica, e->bytes, cursor);
+        const xo::XStatus st = apply_delta(rx, replica, e->bytes, cursor);
         r.status(st, "apply_delta");
         if (st) r.same(digest(replica.plain_root()), e->at("content"), "content");
     }

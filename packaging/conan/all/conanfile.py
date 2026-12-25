@@ -77,8 +77,9 @@ class XBufferConan(ConanFile):
              os.path.join(self.package_folder, "include"))
         copy(self, "*.hpp", os.path.join(self.source_folder, "experimental"),
              os.path.join(self.package_folder, "include", "experimental"))
-        copy(self, "*.hpp", os.path.join(self.source_folder, "contrib", "handshake"),
-             os.path.join(self.package_folder, "include", "contrib", "handshake"))
+        for part in ("delta", "handshake"):
+            copy(self, "*.hpp", os.path.join(self.source_folder, "contrib", part),
+                 os.path.join(self.package_folder, "include", "contrib", part))
 
     def package_info(self):
         self.cpp_info.bindirs = []

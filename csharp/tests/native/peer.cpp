@@ -6,6 +6,7 @@
 #include "../messages.hpp"
 #include "../../../experimental/xbuffer_delta_changes.hpp"
 #include "../../../xbuffer_receiver.hpp"
+#include "../../../contrib/delta/xbuffer_delta.hpp"
 
 #include <bit>
 #include <cstring>
@@ -362,12 +363,12 @@ PEER_API const char* PEER_CALL peer_delta(Peer* p, std::int32_t digest, std::int
     XDeltaOptions options;
     options.digest = digest != 0;
     p->delta.clear();
-    const auto saved = p->buffer.try_save_delta_into(p->delta, p->baseline, options);
+    const auto saved = try_save_delta_into(p->buffer, p->delta, p->baseline, options);
     *bytes = saved ? std::int32_t(p->delta.size()) : -code(saved);
     return p->delta.data();
 }
 PEER_API std::int32_t PEER_CALL peer_apply(Peer* p, const char* delta, std::int32_t bytes) {
-    return code(p->receiver.apply_delta(p->buffer, std::string_view(delta, std::size_t(bytes)), p->cursor));
+    return code(apply_delta(p->receiver, p->buffer, std::string_view(delta, std::size_t(bytes)), p->cursor));
 }
 // What the delta that was applied last changed.
 PEER_API const char* PEER_CALL peer_changes(Peer* p, const char* delta, std::int32_t bytes) {

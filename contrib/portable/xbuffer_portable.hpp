@@ -41,12 +41,12 @@
 // them. What it lets through is checked again by the core receive that
 // follows, on host-order bytes.
 //
-// Delta sync takes its conversions from this header too
+// Delta sync (contrib/delta) takes its conversions from this header too
 // (xbuffer::detail::portable_codec, at the end): a delta's bytes are
 // little-endian on every host, and a big-endian host converts an image
 // before it computes or applies a delta. So on a big-endian host this header
-// comes before any XBuffer header (it includes the library itself); the
-// core refuses those calls at compile time without it. A big-endian
+// comes before any XBuffer header (it includes the library itself);
+// contrib/delta refuses its calls at compile time without it. A big-endian
 // sender's full-image emission is dense or compact.
 
 #if !defined(XBUFFER_DETAIL_PORTABLE_CODEC)
@@ -654,8 +654,8 @@ namespace xbuffer::portable {
 
 namespace xbuffer::detail {
 
-    // The conversions delta sync makes on a big-endian host (declared by the
-    // core, xbuffer_delta.hpp): a whole image of T to little-endian and back
+    // The conversions delta sync makes on a big-endian host (declared by
+    // contrib/delta): a whole image of T to little-endian and back
     // (the image checked as portable::to_host checks a wire).
     template <class T>
     struct portable_codec {

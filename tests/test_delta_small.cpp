@@ -1,4 +1,4 @@
-// Small deltas (xbuffer_delta.hpp): publish_touches writes the delta of an
+// Small deltas (contrib/delta): publish_touches writes the delta of an
 // XDeltaRecord::touches baseline whose touch log lists every run since its
 // last delta, apply_runs_small applies a run frame with no other flag and at
 // most 16 runs, and apply_small a block frame with no flags and at most 8
@@ -24,6 +24,7 @@
 // take the delta.
 #include "le_bytes.hpp"
 #include "fuzz/v2_fuzz_core.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 
 namespace {
 using Access = xo::detail::DeltaAccess;
@@ -43,7 +44,7 @@ template <class T> std::string payload_of(const xo::XBuffer<T>& b) { return payl
 xo::XDeltaStats save(bool general, Buffer& src, std::string& out, xo::XDeltaBaseline& base,
                      xo::XDeltaOptions options = {}) {
     if (general) return Access::encode<fz::Root>(src.raw(), out, base, options);
-    return src.save_delta_into(out, base, options);
+    return xbuffer::save_delta_into(src, out, base, options);
 }
 
 void fill(fz::Root& r, std::mt19937_64& rng) {
@@ -155,11 +156,13 @@ void same_replica(const Buffer& a, const xo::XDeltaCursor& ca, const Buffer& b, 
 // Applies d to rep on one path; the status.
 xo::XStatus apply(bool general, Buffer& rep, const std::string& d, xo::XDeltaCursor& cur) {
     static Receiver rx(xo::XUntypedBuffer::maximum_capacity(kLimit));
-    if (!general) return rx.apply_delta(rep, d, cur);
-    return xo::detail::try_v([&] {
+    if (!general) return xbuffer::apply_delta(rx, rep, d, cur);
+    xo::XStatus status = xo::detail::try_v([&] {
         return Access::apply_general<fz::Root>(rep.raw(), std::as_bytes(std::span(d)), cur,
                                                xo::XUntypedBuffer::maximum_capacity(kLimit));
     });
+    if (!status) Access::receive_raised<fz::Root>(rx, rep.raw(), cur, status);  // as apply_delta does
+    return status;
 }
 
 // Corrupted copies of d: the same outcome, error and result on both paths.
@@ -307,7 +310,7 @@ void fixed_cases() {
     Buffer rep{xo::XUntypedBuffer(4096, cap)};
     xo::XDeltaCursor cur;
     std::string d;
-    auto st = src.save_delta_into(d, base);
+    auto st = xbuffer::save_delta_into(src, d, base);
     need(st.key && bool(apply(false, rep, d, cur)), "fixed: key delta");
     // One scalar, the low byte.
     src.touch_set(r.epoch, r.epoch + 1);
@@ -317,7 +320,7 @@ void fixed_cases() {
     need(bool(apply(false, rep, d, cur)) && payload_of(rep) == payload_of(src), "fixed: scalar applied");
     // An untouched buffer: an empty delta, no version.
     const auto version = base.version();
-    st = src.save_delta_into(d, base);
+    st = xbuffer::save_delta_into(src, d, base);
     need(st.empty && d.empty() && base.version() == version, "fixed: an untouched buffer sent a delta");
     // A recorded failure drops the short path's token: the string overload
     // refuses (an empty delta, or XException) like the span overload, and
@@ -328,18 +331,18 @@ void fixed_cases() {
 #if XBUFFER_NO_EXCEPTIONS
     // save_delta_into would call the fatal handler; the XResult entry
     // reports the failure.
-    const auto tried = src.try_save_delta_into(d, base);
+    const auto tried = xbuffer::try_save_delta_into(src, d, base);
     refused = !tried && tried.code() == xo::XErrc::out_of_storage && d.empty();
 #else
     try {
-        (void)src.save_delta_into(d, base);
+        (void)xbuffer::save_delta_into(src, d, base);
     } catch (const xo::XException& e) {
         refused = e.code() == xo::XErrc::out_of_storage && d.empty();
     }
 #endif
     need(refused, "fixed: a failed buffer sent a delta through the string overload");
     src.clear_error();
-    st = src.save_delta_into(d, base);
+    st = xbuffer::save_delta_into(src, d, base);
     need(!d.empty() && bool(apply(false, rep, d, cur)) && payload_of(rep) == payload_of(src),
          "fixed: the delta after clear_error()");
     // Up to the touch log's 25 runs: the sender's short path, 26: the
@@ -358,7 +361,7 @@ void fixed_cases() {
         const bool sent = Access::publish_touches<fz::Root>(src.raw(), base, d, st);
         need(sent == (want <= listed) && (!sent || st.blocks == want),
              "fixed: " + std::to_string(want) + " runs took the wrong path");
-        if (!sent) (void)src.save_delta_into(d, base);
+        if (!sent) (void)xbuffer::save_delta_into(src, d, base);
         const bool applied = sent && Access::apply_runs_small<fz::Root>(rep.raw(), std::as_bytes(std::span(d)), cur);
         need(!sent || applied == (want <= 16), "fixed: " + std::to_string(want) + " runs applied on the wrong path");
         need((applied || bool(apply(false, rep, d, cur))) && payload_of(rep) == payload_of(src), "fixed: runs applied");
@@ -371,13 +374,13 @@ void fixed_cases() {
         xo::XDeltaBaseline twin_base(xo::XDeltaRecord::touches, 99);
         xo::XDeltaCursor twin_cur;
         std::string td;
-        need(bool(apply(true, twin_rep, twin.save_delta(twin_base), twin_cur)), "fixed: twin key delta");
+        need(bool(apply(true, twin_rep, xbuffer::save_delta(twin, twin_base), twin_cur)), "fixed: twin key delta");
         const auto body = [](const std::string& x) { return x.substr(xo::XDELTA_RUN_HEADER); };
         r.title = std::string(200, 'x');
         twin.plain_root().title = std::string(200, 'x');
         src.touch(r.title);
         twin.touch(twin.plain_root().title);
-        need(bool(apply(false, rep, src.save_delta(base), cur)) &&
+        need(bool(apply(false, rep, xbuffer::save_delta(src, base), cur)) &&
                  (void(save(true, twin, td, twin_base)), bool(apply(true, twin_rep, td, twin_cur))),
              "fixed: title");
         const char* text = r.title.c_str();
@@ -389,7 +392,7 @@ void fixed_cases() {
                 for (std::size_t k = 7; k < 7 + n; ++k) base_at[k] = char('a' + (k + n) % 26);
                 b->touch(base_at + 7, n);
             }
-            st = src.save_delta_into(d, base);
+            st = xbuffer::save_delta_into(src, d, base);
             const auto tst = save(true, twin, td, twin_base);
             same_stats(st, tst, "fixed: " + std::to_string(n) + " bytes");
             need(st.changed_bytes == n, "fixed: " + std::to_string(n) + " touched bytes did not go as one run");
@@ -401,7 +404,7 @@ void fixed_cases() {
     // A long stream (versions past 127 and 16383).
     for (int i = 0; i < 17000; ++i) {
         src.touch_set(r.epoch, r.epoch + 1);
-        const auto s1 = src.save_delta_into(d, base);
+        const auto s1 = xbuffer::save_delta_into(src, d, base);
         need(!s1.empty, "fixed: a version step sent nothing");
         need(bool(apply(false, rep, d, cur)), "fixed: version " + std::to_string(base.version()) + " rejected");
     }
@@ -421,7 +424,7 @@ void crafted_cases() {
     xo::XDeltaBaseline base(xo::XDeltaRecord::touches, 1234);
     Buffer rep{xo::XUntypedBuffer(4096, cap)};
     xo::XDeltaCursor cur;
-    need(bool(apply(false, rep, src.save_delta(base), cur)), "crafted: key delta");
+    need(bool(apply(false, rep, xbuffer::save_delta(src, base), cur)), "crafted: key delta");
     const std::size_t used = payload_of(rep).size();
     const std::size_t last = (used - 1) / 64;
     std::size_t cases = 0;
@@ -576,7 +579,7 @@ void pending_span_failure() {
     auto source = Buffer::create(4096, cap);
     source.plain_root().epoch = 99;
     xo::XDeltaBaseline baseline(xo::XDeltaRecord::touches, 91);
-    const auto required = source.save_delta_into(std::span<char>{}, baseline);
+    const auto required = xbuffer::save_delta_into(source, std::span<char>{}, baseline);
     need(required > 0, "pending span: expected a queued key delta");
     const auto version = baseline.version();
     const std::string sentinel(required, '!');
@@ -584,14 +587,14 @@ void pending_span_failure() {
     std::span<char> destination(delta.data(), delta.size());
 
     source.raw().record_error(xo::XErrc::out_of_storage);
-    const auto tried = source.try_save_delta_into(destination, baseline);
+    const auto tried = xbuffer::try_save_delta_into(source, destination, baseline);
     need(!tried && tried.code() == xo::XErrc::out_of_storage,
          "pending span: the try overload must report the recorded failure");
     need(delta == sentinel, "pending span: the try overload wrote to the destination");
 #if !XBUFFER_NO_EXCEPTIONS
     bool refused = false;
     try {
-        (void)source.save_delta_into(destination, baseline);
+        (void)xbuffer::save_delta_into(source, destination, baseline);
     } catch (const xo::XException& error) {
         refused = error.code() == xo::XErrc::out_of_storage;
     }
@@ -601,7 +604,7 @@ void pending_span_failure() {
     need(baseline.version() == version, "pending span: refusal changed the baseline version");
 
     source.clear_error();
-    need(source.save_delta_into(destination, baseline) == required, "pending span: the queued delta was lost");
+    need(xbuffer::save_delta_into(source, destination, baseline) == required, "pending span: the queued delta was lost");
     need(baseline.version() == version, "pending span: retry advanced the baseline version again");
     Buffer replica{xo::XUntypedBuffer(4096, cap)};
     xo::XDeltaCursor cursor;

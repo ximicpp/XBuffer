@@ -16,6 +16,7 @@
 // Built with and without exceptions; nothing here throws.
 #include "../xbuffer.hpp"
 #include "../xbuffer_receiver.hpp"
+#include "../contrib/delta/xbuffer_delta.hpp"
 
 #include <cassert>
 #include <cstdint>
@@ -92,11 +93,11 @@ int main() {
     XReceiver<XLink::from_server> rx(maximum_capacity(kClientMax));
     std::string delta;
     auto send = [&] {
-        const auto sent = player.try_save_delta_into(delta, baseline);
+        const auto sent = try_save_delta_into(player, delta, baseline);
         assert(sent);
         (void)sent;
         if (delta.empty()) return std::size_t{0};
-        const XStatus applied = rx.apply_delta(client, delta, cursor);
+        const XStatus applied = apply_delta(rx, client, delta, cursor);
         assert(applied);
         (void)applied;
         return delta.size();

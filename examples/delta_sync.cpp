@@ -24,8 +24,8 @@
 // XBUFFER_SCRUB=1 (examples/CMakeLists.txt): a delta copies changed bytes, and
 // without the switch some of them are data the server removed
 // (docs/DEPLOYMENT.md section 4.1).
+#include "../contrib/delta/xbuffer_delta.hpp"
 #include "../experimental/xbuffer_delta_changes.hpp"
-#include "../xbuffer_receiver.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -103,7 +103,7 @@ int main() {
             std::printf("tick %d: %s\n", tick, world.error_message());
             world.clear_error();  // the change is left out; the world goes on
         }
-        const XDeltaStats stats = world.save_delta_into(delta, client_base);
+        const XDeltaStats stats = save_delta_into(world, delta, client_base);
         if (stats.empty) continue;  // nothing changed: nothing to send
         if (tick == 4) {
             std::printf("tick %d: delta of %zu bytes lost on the way\n", tick, delta.size());
@@ -111,12 +111,12 @@ int main() {
         }
 
         // Client: apply; on rejection ask for a key delta.
-        const XStatus r = rx.apply_delta(held, delta, cursor);
+        const XStatus r = apply_delta(rx, held, delta, cursor);
         if (!r) {
             std::printf("tick %d: delta rejected (%s); asking for a key delta\n", tick, r.error().message.c_str());
             client_base.reset();  // server: the next delta for this client is a key delta
-            world.save_delta_into(delta, client_base);
-            if (!rx.apply_delta(held, delta, cursor)) return 1;
+            save_delta_into(world, delta, client_base);
+            if (!apply_delta(rx, held, delta, cursor)) return 1;
             std::printf("tick %d: key delta of %zu bytes applied\n", tick, delta.size());
             refresh(delta);
             continue;

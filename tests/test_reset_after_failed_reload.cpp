@@ -16,6 +16,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 
 #include <array>
 #include <cstdint>
@@ -142,13 +143,13 @@ void after_a_rejected_key_delta(const Store& store) {
     auto src = Buffer::create(4096, store.cap);
     fill(src, 7, 100);
     xo::XDeltaBaseline base;
-    std::string key = src.save_delta(base);
+    std::string key = xo::save_delta(src, base);
     key.resize(key.size() - 8);
     xo::XReceiver<xo::XLink::from_server> rx(store.cap);
     auto dst = Buffer::create(4096, store.cap);
     fill(dst, 3, 50);
     xo::XDeltaCursor cursor;
-    need(!rx.apply_delta(dst, key, cursor), std::string(store.name) + ": a cut key delta was accepted");
+    need(!xo::apply_delta(rx, dst, key, cursor), std::string(store.name) + ": a cut key delta was accepted");
     if (!dst.has_root()) works_again(std::string(store.name) + ", key delta", dst, store.cap);
 }
 

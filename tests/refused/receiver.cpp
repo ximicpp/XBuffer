@@ -3,6 +3,7 @@
 #define XBUFFER_CHECK_UPLINK 1   // the default, also in a build that turns it off
 #include "../support/portable_first.hpp"   // contrib/portable first on a big-endian host
 #include "xbuffer_receiver.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 
 using namespace xbuffer;
 
@@ -26,7 +27,7 @@ int main() {
     return rx.view<Root, XCheck::admit>(wire) ? 0 : 1;
 #elif defined(CASE_delta)
     XDeltaCursor cursor;
-    return rx.apply_delta(buffer, wire, cursor) ? 0 : 1;
+    return apply_delta(rx, buffer, wire, cursor) ? 0 : 1;
 #elif defined(CASE_view_write)
     // GCC and Clang quote this line, MSVC names its const errors (C2662, C3490, C3892).
     auto v = rx.view<Root>(wire);

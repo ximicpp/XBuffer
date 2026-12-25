@@ -136,12 +136,12 @@ void sender_writes_frozen_bytes() {
     r.c = 9;
     XDeltaBaseline base(kStream);
     std::string d;
-    src.save_delta_into<FrozenRoot>(d, base);
+    save_delta_into<FrozenRoot>(src, d, base);
     if (d != key_delta()) std::fprintf(stderr, "key delta written: %s\n           frozen: %s\n", hex(d).c_str(),
                                        hex(key_delta()).c_str());
     need(d == key_delta(), "sender: key delta bytes changed");
     r.b = 8;
-    src.save_delta_into<FrozenRoot>(d, base);
+    save_delta_into<FrozenRoot>(src, d, base);
     // A scan delta of few changed blocks goes as a run frame: the same bytes
     // as the touches baseline's below (b's one changed byte).
     if (d != run_delta()) std::fprintf(stderr, "delta written: %s\n       frozen: %s\n", hex(d).c_str(),
@@ -150,7 +150,7 @@ void sender_writes_frozen_bytes() {
     r.a = 0x11223344a0b0c0d0ull;
     XDeltaOptions digest;
     digest.digest = true;
-    src.save_delta_into<FrozenRoot>(d, base, digest);
+    save_delta_into<FrozenRoot>(src, d, base, digest);
     need(d == digest_delta(digest_after()), "sender: digest delta bytes changed");
 
     // The same changes, touched, from a touches baseline: run frames.
@@ -160,16 +160,16 @@ void sender_writes_frozen_bytes() {
     t.b = 7;
     t.c = 9;
     XDeltaBaseline touches(XDeltaRecord::touches, kStream);
-    tsrc.save_delta_into<FrozenRoot>(d, touches);
+    save_delta_into<FrozenRoot>(tsrc, d, touches);
     need(d == key_delta(), "sender: touches key delta bytes changed");
     tsrc.touch_set(t.b, 8u);
-    tsrc.save_delta_into<FrozenRoot>(d, touches);
+    save_delta_into<FrozenRoot>(tsrc, d, touches);
     if (d != run_delta()) std::fprintf(stderr, "run delta written: %s\n           frozen: %s\n", hex(d).c_str(),
                                        hex(run_delta()).c_str());
     need(d == run_delta(), "sender: run delta bytes changed");
     need(d.size() == 19, "sender: a one-byte run delta is a 16-byte header and a 3-byte run");
     tsrc.touch_set(t.a, 0x11223344a0b0c0d0ull);
-    tsrc.save_delta_into<FrozenRoot>(d, touches, digest);
+    save_delta_into<FrozenRoot>(tsrc, d, touches, digest);
     need(d == run_digest_delta(digest_after()), "sender: run digest delta bytes changed");
 }
 
@@ -210,7 +210,7 @@ int main() {
         [](XUntypedBuffer& b, const std::string& d, XDeltaCursor& c) {
             return xbuffer_test::apply_checked<FrozenRoot>(b, d, c).has_value();
         },
-        "XReceiver::apply_delta");
+        "apply_delta");
     if (failures) {
         std::fprintf(stderr, "test_delta_format: %d failure(s)\n", failures);
         return 1;

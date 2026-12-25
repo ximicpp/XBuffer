@@ -230,11 +230,11 @@ int main() {
     XDeltaBaseline base;
     XDeltaCursor cursor;
     XDeltaChanges changes;
-    world.save_delta_into(wire, base);
-    expect(rx.apply_delta(held, wire, cursor) && changes.read(held, wire, cursor) && changes.everything(), "key delta");
+    save_delta_into(world, wire, base);
+    expect(apply_delta(rx, held, wire, cursor) && changes.read(held, wire, cursor) && changes.everything(), "key delta");
     unit.hp() = 90;
-    world.save_delta_into(wire, base);
-    expect(rx.apply_delta(held, wire, cursor) && changes.read(held, wire, cursor), "small delta");
+    save_delta_into(world, wire, base);
+    expect(apply_delta(rx, held, wire, cursor) && changes.read(held, wire, cursor), "small delta");
     held.read([&](const World& w) {
         expect(changes.touches(w.units[0].hp) && !changes.touches(w.units[0].name) && !changes.touches(w.tick),
                "what the delta changed");

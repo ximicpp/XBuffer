@@ -23,6 +23,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer.hpp"
 #include "../xbuffer_receiver.hpp"
+#include "../contrib/delta/xbuffer_delta.hpp"
 
 using namespace xbuffer;
 
@@ -151,12 +152,12 @@ static_assert(requires(const std::string& wire) {
 
 // ---- Deltas ------------------------------------------------------------------------------------
 static_assert(requires(B& b, std::string& out, std::span<char> span, XDeltaBaseline& base, SurfaceRoot& r) {
-    { b.save_delta_into(out, base) } -> std::same_as<XDeltaStats>;
-    { b.save_delta_into(span, base) } -> std::same_as<std::size_t>;
-    { b.save_delta(base) } -> std::same_as<std::string>;
-    { b.try_save_delta_into(out, base) } -> std::same_as<XResult<XDeltaStats>>;
-    { b.try_save_delta_into(span, base) } -> std::same_as<XResult<std::size_t>>;
-    { b.try_save_delta(base) } -> std::same_as<XResult<std::string>>;
+    { save_delta_into(b, out, base) } -> std::same_as<XDeltaStats>;
+    { save_delta_into(b, span, base) } -> std::same_as<std::size_t>;
+    { save_delta(b, base) } -> std::same_as<std::string>;
+    { try_save_delta_into(b, out, base) } -> std::same_as<XResult<XDeltaStats>>;
+    { try_save_delta_into(b, span, base) } -> std::same_as<XResult<std::size_t>>;
+    { try_save_delta(b, base) } -> std::same_as<XResult<std::string>>;
     b.touch(r.id);
     b.touch(static_cast<const void*>(&r.id), sizeof r.id);
     { b.touch_set(r.id, 7) } -> std::same_as<bool>;
@@ -195,7 +196,7 @@ static_assert(requires(Rx& rx, B& b, const std::string& wire, XDeltaCursor& curs
     { rx.prepare(b, std::size_t{}) } -> std::same_as<XResult<std::span<std::byte>>>;
     { rx.commit(b, std::size_t{}) } -> std::same_as<XStatus>;
     { rx.template commit<XCheck::full>(b, std::size_t{}) } -> std::same_as<XStatus>;
-    { rx.apply_delta(b, wire, cursor) } -> std::same_as<XStatus>;
+    { apply_delta(rx, b, wire, cursor) } -> std::same_as<XStatus>;
     { rx.template load_untyped<SurfaceRoot>(wire) } -> std::same_as<XResult<U>>;
 });
 

@@ -86,8 +86,8 @@ void case_move_keeps_log() {
         XDeltaOptions touched;
         touched.touched_only = true;
         std::string dt, dw;
-        const auto st = s.src.save_delta_into(dt, s.tb, touched);
-        const auto sw = s.src.save_delta_into(dw, s.wb);
+        const auto st = xbuffer::save_delta_into(s.src, dt, s.tb, touched);
+        const auto sw = xbuffer::save_delta_into(s.src, dw, s.wb);
         REQUIRE(dt == dw && !st.empty && !st.key);
         if (!(st.compared_bytes * 8 < sw.compared_bytes))
             std::fprintf(stderr, "  after the move: touched_only compared %llu, whole %llu\n",
@@ -95,7 +95,7 @@ void case_move_keeps_log() {
         REQUIRE(st.compared_bytes * 8 < sw.compared_bytes);
         REQUIRE(bool(xbuffer_test::apply_checked(s.rt, dt, s.tcur)) && same_image(s.src, s.rt));
         std::string dx;
-        const auto sx = s.src.save_delta_into(dx, s.xb);
+        const auto sx = xbuffer::save_delta_into(s.src, dx, s.xb);
         REQUIRE(!sx.empty && !sx.key);
         REQUIRE(bool(xbuffer_test::apply_checked(s.rx, dx, s.xcur)) && same_image(s.src, s.rx));
     }

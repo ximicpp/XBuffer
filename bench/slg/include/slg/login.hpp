@@ -12,8 +12,8 @@
 // SD (dirty-module save): the storage process gets only the modules that change
 // often (all armies and items) as a PlayerPatch instead of the whole player.
 //
-// XBuffer native (xbuffer_delta.hpp): LK.* login as a key delta, LN.* self
-// deltas with save_delta_into / XReceiver::apply_delta (one baseline per
+// XBuffer native (contrib/delta): LK.* login as a key delta, LN.* self
+// deltas with save_delta_into / apply_delta (one baseline per
 // online client); SN.* saves to storage as a delta against what storage holds.
 // Every native receiver's state is checked equal to the application-level one.
 // After each round of LN deltas the server's players are relayouted where

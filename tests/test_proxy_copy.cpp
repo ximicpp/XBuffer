@@ -8,6 +8,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 
 #include <array>
 #include <cstdint>
@@ -540,7 +541,7 @@ void absent_optionals() {
             b.root().hero().note().reset();
             xo::XDeltaBaseline base;
             std::string delta;
-            if (way == tracked) check(bool(b.try_save_delta_into(delta, base)), name + ": the first delta");
+            if (way == tracked) check(bool(xo::try_save_delta_into(b, delta, base)), name + ": the first delta");
             const std::string before = *b.try_save_verified();
             if (way == transaction) {
                 const auto done = b.transact([&, &write = write](auto root) {
@@ -659,7 +660,7 @@ void content_after_a_proxy() {
              xo::XDeltaCursor cursor;
              xo::XDeltaBaseline base;
              std::string key;
-             return src.try_save_delta_into(key, base) && peer.apply_delta(b, key, cursor);
+             return xo::try_save_delta_into(src, key, base) && xo::apply_delta(peer, b, key, cursor);
          }},
         {"clone_into", [&](Buffer& b) { return bool(src.try_clone_into(b)); }},
     };

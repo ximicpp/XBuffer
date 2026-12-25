@@ -29,7 +29,7 @@ The bounds check guarantees that no const access leaves the wire, that a walk is
 `bool` is 0 or 1. Values may still be garbage: blocks can overlap, keys can be out of order. The trusted check
 (`XCheck::admit`) is **not** an entry point for untrusted input. It does not compile on `from_client`, unless
 the program is built with `XBUFFER_CHECK_UPLINK=0`. Neither is `apply_delta`, which has only that check; it
-never compiles on `from_client`.
+never compiles with a `from_client` receiver.
 
 ## 3. Threats
 

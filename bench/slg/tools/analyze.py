@@ -92,7 +92,7 @@ def main():
             scen["UL"] = "client uplink (march orders, server receive: bounds tier / each rival's own checks)"
         for r, name in (("P", "peace"), ("C", "combat"), ("S", "stress")):
             scen["U" + r] = f"static viewport delta ({name})"
-        # XBuffer's own delta sync (xbuffer_delta.hpp): N* deltas per static
+        # XBuffer's own delta sync (contrib/delta): N* deltas per static
         # client, compared with each baseline's U*.
         if any(m.startswith("N") and m[2:3] == "." for f in formats for m in ns[f]):
             for r, name in (("P", "peace"), ("C", "combat"), ("S", "stress")):

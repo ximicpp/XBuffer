@@ -15,6 +15,7 @@
 #define XBUFFER_FORCE_FULL_CHECK 0
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer_receiver.hpp"
+#include "../contrib/delta/xbuffer_delta.hpp"
 
 #include <algorithm>
 #include <array>
@@ -100,8 +101,8 @@ constexpr bool taken = requires(const Trusted& view_of, Trusted& rx, XBuffer<Arg
     rx.load_untyped<ArgRoot>(arg);
     rx.reload(dst, arg);
     rx.reload<ArgRoot>(dst.raw(), arg);
-    rx.apply_delta(dst, arg, cursor);
-    rx.apply_delta<ArgRoot>(dst.raw(), arg, cursor);
+    apply_delta(rx, dst, arg, cursor);
+    apply_delta<ArgRoot>(rx, dst.raw(), arg, cursor);
     XBuffer<ArgRoot>::load(arg);
     XBuffer<ArgRoot>::try_load(arg);
 };
@@ -139,12 +140,12 @@ void accepts(const char* name, const Arg& wire, const Arg& delta, const std::str
 
     XDeltaCursor cursor;
     XBuffer<ArgRoot> replica;
-    need(bool(rx.apply_delta(replica, key, cursor)), say("the key delta before apply_delta"));
-    need(rx.apply_delta(replica, delta, cursor) && holds(replica, 8), say("apply_delta"));
+    need(bool(apply_delta(rx, replica, key, cursor)), say("the key delta before apply_delta"));
+    need(apply_delta(rx, replica, delta, cursor) && holds(replica, 8), say("apply_delta"));
     XDeltaCursor raw_cursor;
     XBuffer<ArgRoot> raw;
-    need(bool(rx.template apply_delta<ArgRoot>(raw.raw(), key, raw_cursor)), say("the key delta of a raw buffer"));
-    need(rx.template apply_delta<ArgRoot>(raw.raw(), delta, raw_cursor) && holds(raw, 8),
+    need(bool(apply_delta<ArgRoot>(rx, raw.raw(), key, raw_cursor)), say("the key delta of a raw buffer"));
+    need(apply_delta<ArgRoot>(rx, raw.raw(), delta, raw_cursor) && holds(raw, 8),
          say("apply_delta of a raw buffer"));
 }
 
@@ -163,10 +164,10 @@ struct Packet {  // a fixed receive buffer
 void arguments() {
     auto source = make(7);
     XDeltaBaseline baseline;
-    const std::string key = source.save_delta(baseline);
+    const std::string key = save_delta(source, baseline);
     const std::string wire = source.save_verified(XSaveOptions{XWireEmission::dense});  // a view needs a dense wire
     need(source.edit([](ArgRoot& r) { r.n = 8; }), "edit()");
-    const std::string delta = source.save_delta(baseline);
+    const std::string delta = save_delta(source, baseline);
 
     accepts("std::string", wire, delta, key);
     accepts("std::string_view", std::string_view(wire), std::string_view(delta), key);
@@ -266,10 +267,10 @@ void names(Receiver rx, const std::string& wire) {
 void failure_names() {
     auto source = make(7);
     XDeltaBaseline baseline;
-    const std::string key = source.save_delta(baseline);
+    const std::string key = save_delta(source, baseline);
     const std::string wire = source.save_verified();
     need(source.edit([](ArgRoot& r) { r.n = 8; }), "edit()");
-    const std::string next = source.save_delta(baseline);
+    const std::string next = save_delta(source, baseline);
     names<XCheck::admit>(Trusted(maximum_capacity(kMax)), wire);
     names<XCheck::full>(Trusted(maximum_capacity(kMax)), wire);
     names<XCheck::full>(Uplink(maximum_capacity(kMax)), wire);
@@ -277,12 +278,12 @@ void failure_names() {
     Trusted rx(maximum_capacity(kMax));
     XDeltaCursor cursor;
     XBuffer<ArgRoot> replica;
-    const char* const apply = "XReceiver::apply_delta<T>";
-    fails(rx.apply_delta(replica, wire, cursor), XErrc::bad_magic, apply, "a wire as a delta");
-    fails(rx.apply_delta(replica, next, cursor), XErrc::delta_base_mismatch, apply, "a delta first");
-    need(bool(rx.apply_delta(replica, key, cursor)), "the key delta");
-    need(bool(rx.apply_delta(replica, next, cursor)), "the next delta");
-    fails(rx.apply_delta(replica, next, cursor), XErrc::delta_base_mismatch, apply, "a delta twice");
+    const char* const apply = "apply_delta<T>";
+    fails(apply_delta(rx, replica, wire, cursor), XErrc::bad_magic, apply, "a wire as a delta");
+    fails(apply_delta(rx, replica, next, cursor), XErrc::delta_base_mismatch, apply, "a delta first");
+    need(bool(apply_delta(rx, replica, key, cursor)), "the key delta");
+    need(bool(apply_delta(rx, replica, next, cursor)), "the next delta");
+    fails(apply_delta(rx, replica, next, cursor), XErrc::delta_base_mismatch, apply, "a delta twice");
 
     // A wire above the maximum, where the maximum is a guard: the text says
     // what to pass, under a name both interfaces have.
@@ -341,10 +342,10 @@ void another_kind(Receiver rx, const std::string& wire, const std::string& delta
 
     if constexpr (Receiver::link != XLink::from_client) {
         XDeltaCursor cursor;
-        says(rx.apply_delta(dst, wire, cursor), XErrc::bad_magic, "this is a whole message, use reload or load", "a whole message as a delta");
-        says(rx.apply_delta(dst, none, cursor), XErrc::bad_magic, "the input is empty", "nothing as a delta");
-        ends(rx.apply_delta(dst, unknown, cursor), "text as a delta");
-        ends(rx.apply_delta(dst, std::string("X"), cursor), "one byte as a delta");
+        says(apply_delta(rx, dst, wire, cursor), XErrc::bad_magic, "this is a whole message, use reload or load", "a whole message as a delta");
+        says(apply_delta(rx, dst, none, cursor), XErrc::bad_magic, "the input is empty", "nothing as a delta");
+        ends(apply_delta(rx, dst, unknown, cursor), "text as a delta");
+        ends(apply_delta(rx, dst, std::string("X"), cursor), "one byte as a delta");
     }
 }
 
@@ -356,7 +357,7 @@ void names_the_right_function() {
     // A save is in host order; what travels is little-endian, as a delta is.
     need(bool(xbuffer::portable::to_wire<ArgRoot>(wire)), "a whole message", "to_wire");
 #endif
-    const std::string delta = source.save_delta(baseline);
+    const std::string delta = save_delta(source, baseline);
     another_kind<XCheck::admit>(Trusted(maximum_capacity(kMax)), wire, delta);
     another_kind<XCheck::full>(Trusted(maximum_capacity(kMax)), wire, delta);
     another_kind<XCheck::full>(Uplink(maximum_capacity(kMax)), wire, delta);

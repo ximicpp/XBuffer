@@ -152,7 +152,7 @@ struct Stream {
         if (!src.ok()) src.clear_error();
         settle_free_table();
         std::string dx = "stale";
-        const auto sx = src.save_delta_into(dx, xb);
+        const auto sx = save_delta_into(src, dx, xb);
         REQUIRE(src.ok());
         if (!sx.empty) {
             ++totals.touches_deltas;
@@ -168,8 +168,8 @@ struct Stream {
         XDeltaOptions touched;
         touched.touched_only = true;
         std::string dt = "stale", dw = "stale";
-        const auto st = src.save_delta_into(dt, tb, touched);
-        const auto sw = src.save_delta_into(dw, wb, whole);
+        const auto st = save_delta_into(src, dt, tb, touched);
+        const auto sw = save_delta_into(src, dw, wb, whole);
         REQUIRE(dt == dw && st.empty == sw.empty && st.key == sw.key && st.blocks == sw.blocks);
         REQUIRE(st.compared_bytes <= sw.compared_bytes);
         totals.compared_touched += st.compared_bytes;

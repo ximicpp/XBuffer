@@ -9,6 +9,7 @@
 #define XBUFFER_SCRUB 0
 #endif
 #include "xbuffer.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 
 #include <cstdint>
 #include <span>
@@ -51,11 +52,11 @@ int main() {
     return view.borrow_wire().has_value();
 #elif defined(CASE_delta)
     XDeltaBaseline sent;
-    view.save_delta_into(out, sent);
+    save_delta_into(view, out, sent);
 #elif defined(CASE_delta_span)
     XDeltaBaseline sent;
     char room[4096];
-    return static_cast<int>(view.save_delta_into(std::span<char>(room), sent));
+    return static_cast<int>(save_delta_into(view, std::span<char>(room), sent));
 #else   // RECORD, RECORD_SCRUBBED, ENTRY: these stop save_compact too
     view.save_compact_into(out);
 #endif

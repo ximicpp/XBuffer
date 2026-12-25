@@ -121,7 +121,7 @@ bool hand_over(const std::string& wire) {
     std::string delta;
     bool ok = true;
     auto send_delta = [&] {
-        (void)w.save_delta_into(delta, baseline);
+        (void)save_delta_into(w, delta, baseline);
         if (!delta.empty() && !xbuffer_test::apply_checked(replica, delta, cursor)) ok = false;
     };
     send_delta();   // the key delta, on this thread

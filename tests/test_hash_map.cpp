@@ -30,6 +30,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../experimental/xbuffer_hash_map.hpp"
 #include "../xbuffer_receiver.hpp"
+#include "../contrib/delta/xbuffer_delta.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -326,9 +327,9 @@ struct Follower {
         options.digest = true;
         // (At the maximum the free directory may have no room; a relayout
         // leaves nothing to list.)
-        if (!b.try_save_delta_into(delta, base, options) &&
-            !(b.relayout() && b.try_save_delta_into(delta, base, options))) return false;
-        return delta.empty() || rx.apply_delta(replica, delta, cursor);
+        if (!xo::try_save_delta_into(b, delta, base, options) &&
+            !(b.relayout() && xo::try_save_delta_into(b, delta, base, options))) return false;
+        return delta.empty() || xo::apply_delta(rx, replica, delta, cursor);
     }
 };
 

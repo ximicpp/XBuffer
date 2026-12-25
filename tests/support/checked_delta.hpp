@@ -1,7 +1,7 @@
 #pragma once
 // A delta, received as every link receives it, then the full check of the image it leaves: what a
 // sender's deltas add up to must be a message that load() accepts.
-#include "../../xbuffer_receiver.hpp"
+#include "../../contrib/delta/xbuffer_delta.hpp"
 
 namespace xbuffer_test {
 template <class T>
@@ -16,7 +16,7 @@ template <class T>
 xbuffer::XStatus apply_checked(xbuffer::XUntypedBuffer& held, xbuffer::XByteView delta, xbuffer::XDeltaCursor& cursor) {
     using namespace xbuffer;
     XReceiver<XLink::from_server> rx(maximum_capacity(XUntypedBuffer::DEFAULT_MAXIMUM_CAPACITY));
-    if (XStatus status = rx.template apply_delta<T>(held, delta, cursor); !status) return status;
+    if (XStatus status = apply_delta<T>(rx, held, delta, cursor); !status) return status;
     return verify_image<T>(held);
 }
 template <class T>

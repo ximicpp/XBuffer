@@ -310,7 +310,7 @@ void not_there() {
     xo::XDeltaCursor cursor;
     for (int i = 0; i < 2; ++i) {
         sender.root().tick() = i;
-        const auto delta = sender.try_save_delta(baseline);
+        const auto delta = xo::try_save_delta(sender, baseline);
         need(delta && xbuffer_test::apply_checked(replica, xo::XByteView(*delta), cursor).has_value(),
              "replica: a delta");
     }
@@ -500,8 +500,8 @@ void streams() {
             for (int k = 0; k < 6000; ++k) {
                 churn.step(b, m, how, k);
                 if (k % 10 != 9) continue;
-                need(b.try_save_delta_into(delta, baseline).has_value(), "stream: send");
-                need(delta.empty() || rx.apply_delta(replica, delta, cursor).has_value(), "stream: apply");
+                need(xo::try_save_delta_into(b, delta, baseline).has_value(), "stream: send");
+                need(delta.empty() || xo::apply_delta(rx, replica, delta, cursor).has_value(), "stream: apply");
                 need(model_of(replica.plain_root()) == m, "stream: content");
             }
             same(b, m, "stream: the sender");

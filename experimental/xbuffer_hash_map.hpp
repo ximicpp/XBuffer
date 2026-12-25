@@ -157,7 +157,7 @@ namespace xbuffer {
 
     private:
         template <class, class, proxy_detail::Kind> friend class XRef;
-        using Touch = detail::DeltaAccess;
+        using Touch = detail::TouchAccess;
         static constexpr std::uint32_t none = 0xFFFFFFFFu;
         static constexpr std::size_t no_slot = ~std::size_t(0);
 
@@ -349,7 +349,7 @@ namespace xbuffer {
         // everything.
         template <class Op>
         void tracked(Op op) {
-            const auto lost = [this] { if (auto* const core = Touch::touch_owner(this)) Touch::proxy_touch_lost(*core); };
+            const auto lost = [this] { if (auto* const core = Touch::touch_owner(this)) Touch::touch_lost(*core); };
             XBUFFER_TRY { op(); } XBUFFER_CATCH(...) { lost(); XBUFFER_RETHROW; }
 #if XBUFFER_NO_EXCEPTIONS
             if (detail::soft_fail_failed()) [[unlikely]] lost();

@@ -20,6 +20,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "experimental/xbuffer_hash_map.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -212,7 +213,7 @@ bool run(const Case& c, Run how, long refused, const std::string& made) {
     Buffer b = filled();
     xo::XDeltaBaseline baseline{xo::XDeltaRecord::touches};
     if (how == Run::tracked)
-        for (int i = 0; i < 2; ++i) check(b.raw().try_save_delta<Root>(baseline).has_value(), "the first deltas");
+        for (int i = 0; i < 2; ++i) check(xo::try_save_delta<Root>(b.raw(), baseline).has_value(), "the first deltas");
     const std::string before = content(b);
     g_refused = false;
     g_refuse = refused;

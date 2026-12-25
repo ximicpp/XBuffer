@@ -1,4 +1,4 @@
-// Delta sync (xbuffer_delta.hpp, docs/DELTA_SYNC.md).
+// Delta sync (contrib/delta, docs/DELTA_SYNC.md).
 //
 // Random streams over the fuzz model (inline/heap strings, nested vectors,
 // set, map, holes from erasure, growth, a sender reset that shrinks the
@@ -125,7 +125,7 @@ void corrupt_trials(Buffer& rep, const xo::XDeltaCursor& cur, const std::string&
         if (bad == d) continue;
         auto saved = rep.clone();
         auto tc = cur;
-        auto r = rx.apply_delta(rep, bad, tc);
+        auto r = xbuffer::apply_delta(rx, rep, bad, tc);
         if (!r) {
             need(payload_of(rep) == before && holes_of(rep) == before_holes,
                  where + ": a rejected delta changed the replica (" + r.error().message + ")");
@@ -220,7 +220,7 @@ void random_stream(std::uint64_t seed, int steps) {
         xo::XDeltaOptions options;
         options.digest = rng() % 2;
         std::string d = "stale bytes from an earlier delta";
-        const auto stats = src.save_delta_into(d, base, options);
+        const auto stats = xbuffer::save_delta_into(src, d, base, options);
         need(stats.delta_bytes == d.size(), where + ": stats disagree with the delta size");
         if (stats.empty) {
             need(d.empty() && !stats.key, where + ": an empty delta wrote bytes");
@@ -286,7 +286,7 @@ std::string delta_header(std::uint64_t stream, std::uint32_t version, std::uint3
 
 std::string delta_of(Buffer& src, xo::XDeltaBaseline& base, xo::XDeltaOptions options = {}) {
     std::string d;
-    (void)src.save_delta_into(d, base, options);
+    (void)xbuffer::save_delta_into(src, d, base, options);
     return d;
 }
 
@@ -318,7 +318,7 @@ void fixed_cases() {
         need(bool(apply_entry(rep, key, cur)), "key delta into a default buffer rejected");
         same_state(src.plain_root(), src, rep, "default buffer");
         std::string d = "x";
-        const auto stats = src.save_delta_into(d, base);
+        const auto stats = xbuffer::save_delta_into(src, d, base);
         need(stats.empty && d.empty() && base.version() == 1, "unchanged buffer gave a delta");
         src.plain_root().epoch += 1;
         const auto small = delta_of(src, base);
@@ -447,7 +447,7 @@ void view_sizes() {
     ViewBuffer client{xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kLimit))};
     xo::XDeltaCursor cur;
     std::string d;
-    (void)server.save_delta_into(d, base);
+    (void)xbuffer::save_delta_into(server, d, base);
     need(bool(apply_entry(client, d, cur)), "view key delta rejected");
     const std::size_t key_bytes = d.size();
     std::uint64_t delta_sum = 0, full_sum = 0, compact_sum = 0, blocks = 0;
@@ -467,7 +467,7 @@ void view_sizes() {
             if (v.live >= 120) break;
             if (u.state == 0) { enter(u); ++v.live; }
         }
-        const auto stats = server.save_delta_into(d, base);
+        const auto stats = xbuffer::save_delta_into(server, d, base);
         delta_sum += d.size();
         blocks += stats.blocks;
         full_sum += server.save_verified().size();
@@ -917,8 +917,8 @@ void touched_stream(std::uint64_t seed, int steps) {
         xo::XDeltaOptions touched = whole;
         touched.touched_only = true;
         std::string dt = "stale", dw = "stale";
-        const auto st = src.save_delta_into(dt, tb, touched);
-        const auto sw = src.save_delta_into(dw, wb, whole);
+        const auto st = xbuffer::save_delta_into(src, dt, tb, touched);
+        const auto sw = xbuffer::save_delta_into(src, dw, wb, whole);
         need(dt == dw && st.empty == sw.empty && st.key == sw.key && st.blocks == sw.blocks,
              where + ": a touched_only delta differs from the whole comparison");
         need(st.compared_bytes <= sw.compared_bytes, where + ": touched_only compared more");
@@ -927,7 +927,7 @@ void touched_stream(std::uint64_t seed, int steps) {
         touch_totals.compared_whole += sw.compared_bytes;
         if (rng() % 3 == 0) {
             std::string d2 = "stale";
-            if (!src.save_delta_into(d2, tb2, touched).empty) {
+            if (!xbuffer::save_delta_into(src, d2, tb2, touched).empty) {
                 auto r2 = apply_entry(rep2, d2, cur2);
                 need(bool(r2), where + ": second receiver's delta rejected: " + (r2 ? std::string() : r2.error().message));
                 same_state(src.plain_root(), src, rep2, where + " (second receiver)");
@@ -941,8 +941,8 @@ void touched_stream(std::uint64_t seed, int steps) {
         same_state(src.plain_root(), src, rep, where);
         // The relay forwards.
         std::string rt = "stale", rw = "stale";
-        const auto rst = rep.save_delta_into(rt, rtb, touched);
-        const auto rsw = rep.save_delta_into(rw, rwb, whole);
+        const auto rst = xbuffer::save_delta_into(rep, rt, rtb, touched);
+        const auto rsw = xbuffer::save_delta_into(rep, rw, rwb, whole);
         need(rt == rw && rst.empty == rsw.empty, where + ": a relayed touched_only delta differs from the whole comparison");
         need(rst.compared_bytes <= rsw.compared_bytes, where + ": the relay compared more");
         if (rst.empty) continue;
@@ -995,7 +995,7 @@ void touches_stream(std::uint64_t seed, int steps) {
         xo::XDeltaOptions options;
         options.digest = rng() % 2;
         std::string d = "stale";
-        const auto st = src.save_delta_into(d, xb, options);
+        const auto st = xbuffer::save_delta_into(src, d, xb, options);
         need(xb.recorded_bytes() == 0 && xb.record() == xo::XDeltaRecord::touches, where + ": a touches baseline kept a copy");
         need(st.key || st.compared_bytes == 0, where + ": a touches delta compared bytes");
         if (st.empty) {
@@ -1014,7 +1014,7 @@ void touches_stream(std::uint64_t seed, int steps) {
             xo::XDeltaOptions touched;
             touched.touched_only = true;
             std::string dc = "stale";
-            const auto sc = src.save_delta_into(dc, cb, touched);
+            const auto sc = xbuffer::save_delta_into(src, dc, cb, touched);
             if (!sc.empty) {
                 touches_totals.copy_bytes += dc.size();
                 auto r = apply_entry(crep, dc, ccur);
@@ -1024,7 +1024,7 @@ void touches_stream(std::uint64_t seed, int steps) {
         }
         // The relay forwards.
         std::string rd = "stale";
-        const auto rst = rep.save_delta_into(rd, rb, options);
+        const auto rst = xbuffer::save_delta_into(rep, rd, rb, options);
         if (rst.empty) {
             need(payload_of(rep) == payload_of(down) || down_cur.empty(), where + ": empty relayed delta although it changed");
             continue;
@@ -1049,18 +1049,18 @@ void touches_fixed_case() {
     Buffer rep{xo::XUntypedBuffer(4096, cap)};
     xo::XDeltaCursor cur;
     std::string d;
-    auto st = src.save_delta_into(d, xb);
+    auto st = xbuffer::save_delta_into(src, d, xb);
     need(st.key && xb.recorded_bytes() == 0 && !xb.empty(), "touches: first delta is not a key delta");
     need(bool(apply_entry(rep, d, cur)), "touches: key delta");
     // A touched scalar that did not change still goes (its 8 bytes).
     src.touch(src.plain_root().epoch);
-    st = src.save_delta_into(d, xb);
+    st = xbuffer::save_delta_into(src, d, xb);
     need(!st.empty && st.blocks == 1 && st.changed_bytes == sizeof(src.plain_root().epoch) && st.compared_bytes == 0,
          "touches: an unchanged touched scalar did not go as its bytes");
     need(bool(apply_entry(rep, d, cur)), "touches: scalar delta");
     same_state(src.plain_root(), src, rep, "touches: scalar");
     // Nothing touched: nothing sent.
-    st = src.save_delta_into(d, xb);
+    st = xbuffer::save_delta_into(src, d, xb);
     need(st.empty, "touches: an untouched buffer sent a delta");
     // touch_set: only the bytes that changed go; an equal value touches nothing.
     {
@@ -1068,11 +1068,11 @@ void touches_fixed_case() {
         const std::uint64_t low = (e & ~std::uint64_t(0xFF)) | ((e + 1) & 0xFF);
         need(src.touch_set(e, low), "touches: touch_set did not assign");
         need(!src.touch_set(e, low), "touches: touch_set assigned an equal value");
-        st = src.save_delta_into(d, xb);
+        st = xbuffer::save_delta_into(src, d, xb);
         need(!st.empty && st.blocks == 1 && st.changed_bytes == 1, "touches: touch_set of the low byte did not go as 1 byte");
         need(bool(apply_entry(rep, d, cur)), "touches: touch_set delta");
         same_state(src.plain_root(), src, rep, "touches: touch_set");
-        st = src.save_delta_into(d, xb);
+        st = xbuffer::save_delta_into(src, d, xb);
         need(st.empty, "touches: an equal touch_set sent a delta");
     }
     // An untouched change is not sent; the digest catches it.
@@ -1081,19 +1081,19 @@ void touches_fixed_case() {
     src.touch(src.plain_root().items[0].id);
     xo::XDeltaOptions digest;
     digest.digest = true;
-    st = src.save_delta_into(d, xb, digest);
+    st = xbuffer::save_delta_into(src, d, xb, digest);
     need(!st.empty && st.changed_bytes == sizeof(src.plain_root().items[0].id), "touches: the touched id did not go alone");
     auto res = apply_entry(rep, d, cur);
     need(!res && res.code() == xo::XErrc::digest_mismatch, "touches: the digest did not catch an untouched change");
     xb.reset();
-    need(bool(apply_entry(rep, src.save_delta(xb), cur)) && src.save_delta_into(d, xb).empty,
+    need(bool(apply_entry(rep, xbuffer::save_delta(src, xb), cur)) && xbuffer::save_delta_into(src, d, xb).empty,
          "touches: resync key delta");
     same_state(src.plain_root(), src, rep, "touches: resync");
     // Growth: the bytes past the receiver's used size go where nonzero.
     auto& vals = src.plain_root().items[1].vals;
     for (int i = 0; i < 3000; ++i) vals.push_back(std::uint16_t(i + 1));
     src.touch(vals);
-    st = src.save_delta_into(d, xb);
+    st = xbuffer::save_delta_into(src, d, xb);
     need(!st.empty, "touches: no delta for growth");
     need(bool(apply_entry(rep, d, cur)), "touches: growth delta");
     same_state(src.plain_root(), src, rep, "touches: growth");
@@ -1117,7 +1117,7 @@ void touches_fixed_case() {
     for (std::size_t i = 0; i < vals.size(); i += 40) src.touch(vals[i]);
     vals[0] = std::uint16_t(vals[0] + 1);
     src.touch(vals[0]);  // a block touched twice in the overflowed period
-    st = src.save_delta_into(d, xb);
+    st = xbuffer::save_delta_into(src, d, xb);
     const auto first = whole_runs(0, 40);
     need((vals.size() + 39) / 40 > xo::detail::DeltaTouchLog::run_capacity && st.blocks == first.first &&
              st.changed_bytes == first.second,
@@ -1127,7 +1127,7 @@ void touches_fixed_case() {
     // The next period overflows again: its own blocks, not the last period's.
     for (std::size_t i = 16; i < vals.size(); i += 64) vals[i] = std::uint16_t(vals[i] + 1);
     for (std::size_t i = 16; i < vals.size(); i += 64) src.touch(vals[i]);
-    st = src.save_delta_into(d, xb);
+    st = xbuffer::save_delta_into(src, d, xb);
     const auto second = whole_runs(16, 64);
     need(st.blocks == second.first && st.changed_bytes == second.second,
          "touches: a second overflowed period sent other blocks");
@@ -1136,7 +1136,7 @@ void touches_fixed_case() {
     // Back within the list: only the touched bytes again.
     vals[5] = 7;
     src.touch(vals[5]);
-    st = src.save_delta_into(d, xb);
+    st = xbuffer::save_delta_into(src, d, xb);
     need(st.blocks == 1 && st.changed_bytes == sizeof(std::uint16_t), "touches: the list was not used again");
     need(bool(apply_entry(rep, d, cur)), "touches: delta after overflow");
     // More runs than the list holds, each less than a block past the one
@@ -1144,7 +1144,7 @@ void touches_fixed_case() {
     // with the bytes between) and the period stays listed: 1 + 15 runs.
     for (std::size_t i = 100; i < 100 + 4 * 40; i += 4) vals[i] = std::uint16_t(vals[i] + 1);
     for (std::size_t i = 100; i < 100 + 4 * 40; i += 4) src.touch(vals[i]);
-    st = src.save_delta_into(d, xb);
+    st = xbuffer::save_delta_into(src, d, xb);
     need(st.blocks == 16 && st.changed_bytes == 8 * 24 + 2 + 15 * 2, "touches: close runs were not joined");
     need(bool(apply_entry(rep, d, cur)), "touches: joined delta");
     same_state(src.plain_root(), src, rep, "touches: joined");
@@ -1152,7 +1152,7 @@ void touches_fixed_case() {
     // touches: the free blocks' links and the directory go with it).
     src.plain_root().items.erase(src.plain_root().items.begin() + 1);
     src.touch(src.plain_root().items);
-    st = src.save_delta_into(d, xb);
+    st = xbuffer::save_delta_into(src, d, xb);
     need(!st.empty, "touches: erasing an item sent nothing");
     need(bool(apply_entry(rep, d, cur)), "touches: erase delta");
     same_state(src.plain_root(), src, rep, "touches: erase");
@@ -1176,7 +1176,7 @@ void touched_fixed_case() {
     // delta paired it); a touched change then compares its block only.
     src.plain_root().epoch += 1;
     src.touch(src.plain_root().epoch);
-    auto st = src.save_delta_into(d, base, touched);
+    auto st = xbuffer::save_delta_into(src, d, base, touched);
     // Its block: 64 bytes, or the 32 a delta writes of block 0.
     const auto epoch_at = std::size_t(reinterpret_cast<const char*>(&src.plain_root().epoch) -
                                       static_cast<const char*>(src.raw().get_address()));
@@ -1186,7 +1186,7 @@ void touched_fixed_case() {
     need(bool(apply_entry(rep, d, cur)), "touched: scalar delta");
     same_state(src.plain_root(), src, rep, "touched: scalar");
     // Nothing touched: nothing compared, nothing sent.
-    st = src.save_delta_into(d, base, touched);
+    st = xbuffer::save_delta_into(src, d, base, touched);
     need(st.empty && st.compared_bytes == 0, "touched: an untouched buffer compared bytes");
     {
         // A copy of the baseline left behind while the original goes on:
@@ -1197,9 +1197,9 @@ void touched_fixed_case() {
         for (int i = 0; i < 2; ++i) {
             src.plain_root().epoch += 1;
             src.touch(src.plain_root().epoch);
-            need(bool(apply_entry(rep, src.save_delta(base, touched), cur)), "touched: delta ahead of a copy");
+            need(bool(apply_entry(rep, xbuffer::save_delta(src, base, touched), cur)), "touched: delta ahead of a copy");
         }
-        auto sb = src.save_delta_into(d, behind, touched);
+        auto sb = xbuffer::save_delta_into(src, d, behind, touched);
         need(sb.compared_bytes == whole, "touched: a baseline left behind did not compare everything");
         need(bool(apply_entry(rep_behind, d, cur_behind)), "touched: delta of a baseline left behind");
         same_state(src.plain_root(), src, rep_behind, "touched: baseline left behind");
@@ -1207,23 +1207,23 @@ void touched_fixed_case() {
         // still compares only what was touched since its own last delta.
         src.plain_root().epoch += 1;
         src.touch(src.plain_root().epoch);
-        st = src.save_delta_into(d, base, touched);
+        st = xbuffer::save_delta_into(src, d, base, touched);
         need(st.compared_bytes == epoch_block, "touched: the original compared more once the log was shared");
         need(bool(apply_entry(rep, d, cur)), "touched: delta after sharing");
-        sb = src.save_delta_into(d, behind, touched);
+        sb = xbuffer::save_delta_into(src, d, behind, touched);
         need(sb.compared_bytes == epoch_block, "touched: the second baseline compared more than its touches");
         need(bool(apply_entry(rep_behind, d, cur_behind)), "touched: second baseline's delta");
         same_state(src.plain_root(), src, rep_behind, "touched: second baseline");
     }
     // A change not touched is not sent; with a digest the receiver finds out.
     src.plain_root().epoch += 1;
-    st = src.save_delta_into(d, base, touched);
+    st = xbuffer::save_delta_into(src, d, base, touched);
     need(st.empty, "touched: an untouched change was sent");
     src.plain_root().items[0].id += 1;
     src.touch(src.plain_root().items[0].id);
     xo::XDeltaOptions digest = touched;
     digest.digest = true;
-    st = src.save_delta_into(d, base, digest);
+    st = xbuffer::save_delta_into(src, d, base, digest);
     need(!st.empty, "touched: no delta for a touched change");
     auto res = apply_entry(rep, d, cur);
     need(!res && res.code() == xo::XErrc::digest_mismatch, "touched: the digest did not catch an untouched change");
@@ -1234,7 +1234,7 @@ void touched_fixed_case() {
     std::uint64_t elsewhere = 0;
     src.touch(elsewhere);
     src.plain_root().epoch += 1;
-    st = src.save_delta_into(d, base, touched);
+    st = xbuffer::save_delta_into(src, d, base, touched);
     need(!st.empty && st.compared_bytes == whole, "touched: a foreign touch did not compare everything");
     need(bool(apply_entry(rep, d, cur)), "touched: delta after a foreign touch");
     same_state(src.plain_root(), src, rep, "touched: foreign touch");
@@ -1243,7 +1243,7 @@ void touched_fixed_case() {
     src.raw().reload_verified<fz::Root>(copy);
     src.plain_root().epoch += 1;
     src.touch(src.plain_root().epoch);
-    st = src.save_delta_into(d, base, touched);
+    st = xbuffer::save_delta_into(src, d, base, touched);
     need(!st.empty && st.compared_bytes == payload_of(src).size() - xo::XDELTA_IMAGE_BEGIN,
          "touched: a reloaded buffer did not compare everything");
     need(bool(apply_entry(rep, d, cur)), "touched: delta after reload");
@@ -1253,7 +1253,7 @@ void touched_fixed_case() {
     auto& vals = src.plain_root().items[1].vals;
     for (int i = 0; i < 40; ++i) vals.push_back(std::uint16_t(i));
     src.touch(vals);
-    st = src.save_delta_into(d, base, touched);
+    st = xbuffer::save_delta_into(src, d, base, touched);
     need(!st.empty && st.compared_bytes < payload_of(src).size() - xo::XDELTA_IMAGE_BEGIN,
          "touched: a moved container compared everything");
     need(bool(apply_entry(rep, d, cur)), "touched: moved container");
@@ -1278,13 +1278,13 @@ void touched_growth_case() {
         xo::XBuffer<dz::View> rep{xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kLimit))};
         xo::XDeltaCursor cur;
         std::string d;
-        (void)src.save_delta_into(d, base, touched);
+        (void)xbuffer::save_delta_into(src, d, base, touched);
         need(bool(apply_entry(rep, d, cur)), where + ": key delta");
         auto& name = src.plain_root().slots[0].name;
         name = "a name too long to stay inline";  // a new block at the end
         need(holes_of(src).empty(), where + ": holes after the change");
         src.touch(&name, sizeof(name));  // the head only
-        const auto st = src.save_delta_into(d, base, touched);
+        const auto st = xbuffer::save_delta_into(src, d, base, touched);
         need(!st.empty, where + ": no delta");
         auto r = apply_entry(rep, d, cur);
         need(bool(r), where + ": delta rejected: " + (r ? std::string() : r.error().message));
@@ -1320,14 +1320,14 @@ void touched_hole_move_case() {
         std::string dt, dw, dx;
         const auto send = [&](const char* step) {
             const std::string at = where + ", " + step;
-            const auto st = src.save_delta_into(dt, tb, touched);
-            const auto sw = src.save_delta_into(dw, wb);
+            const auto st = xbuffer::save_delta_into(src, dt, tb, touched);
+            const auto sw = xbuffer::save_delta_into(src, dw, wb);
             need(dt == dw && st.empty == sw.empty, at + ": the touched_only delta differs from the whole comparison");
             if (!st.empty) {
                 auto r = apply_entry(rt, dt, ct);
                 need(bool(r), at + ": touched_only delta rejected: " + (r ? std::string() : r.error().message));
             }
-            const auto sx = src.save_delta_into(dx, xb);
+            const auto sx = xbuffer::save_delta_into(src, dx, xb);
             if (!sx.empty) {
                 auto r = apply_entry(rx, dx, cx);
                 need(bool(r), at + ": touches delta rejected: " + (r ? std::string() : r.error().message));
@@ -1414,7 +1414,7 @@ void thread_scratch_case() {
                     if (rng() % 16 == 0) u.name = rng() % 2 ? "short" : "a name that does not fit inline";
                 }
                 for (int r = 0; r < replicas; ++r) {
-                    (void)src.save_delta_into(d, bases[std::size_t(r)]);
+                    (void)xbuffer::save_delta_into(src, d, bases[std::size_t(r)]);
                     if (d.empty()) continue;
                     auto res = xbuffer_test::apply_checked(*reps[std::size_t(r)], d, curs[std::size_t(r)]);
                     if (!res) {
@@ -1429,7 +1429,7 @@ void thread_scratch_case() {
             }
             LateApply& l = late[std::size_t(t)];
             xo::XDeltaBaseline fresh;
-            (void)src.save_delta_into(l.key, fresh);
+            (void)xbuffer::save_delta_into(src, l.key, fresh);
             l.expect = payload_of(src);
             l.rep = std::make_unique<xo::XBuffer<dz::View>>(xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kLimit)));
 #if XBUFFER_THREAD_CACHES
@@ -1452,7 +1452,7 @@ void wrong_type_case() {
     view.plain_root().tick = 1;
     xo::XDeltaBaseline vbase;
     std::string vkey;
-    (void)view.save_delta_into(vkey, vbase);
+    (void)xbuffer::save_delta_into(view, vkey, vbase);
     Buffer rep{xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kLimit))};
     xo::XDeltaCursor cur;
     auto r = apply_entry(rep, vkey, cur);

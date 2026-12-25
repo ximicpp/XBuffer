@@ -32,8 +32,8 @@ with the XBuffer source root on the include path:
 #include "contrib/portable/xbuffer_portable.hpp"
 ```
 
-On a big-endian host this header comes before any XBuffer header in every translation unit that uses
-delta sync (it includes the library itself). If an XBuffer header
+On a big-endian host this header comes before `contrib/delta/xbuffer_delta.hpp` and any other XBuffer header in every
+translation unit that uses delta sync (it includes the library itself). If an XBuffer header
 came first, the header stops the build with `#error`; without the header, those calls fail to compile
 with a message that names this page.
 

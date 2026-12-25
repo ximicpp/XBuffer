@@ -154,7 +154,7 @@ loader threads)
 
 **`gs_bot`** (one event loop thread)
 
-- N clients, each with a replica of its player and city (`XReceiver<from_server>::apply_delta`). Each
+- N clients, each with a replica of its player and city (`apply_delta` with an `XReceiver<from_server>`). Each
   picks a command its replica says the rules accept (collect, upgrade the farm when it has the gold,
   rename, join a random alliance once) and keeps one command in flight at the target rate
   (`--window N`: up to N, sent at the rate without waiting for answers; the extra ones are always
@@ -188,7 +188,7 @@ loader threads)
   duplicate, ran with its answer unseen (settled by `last_seq` at a resume or a key delta), rolled back,
   refused, timed out). Its owner feeds it the bytes the
   gateway sent and writes out the bytes it queued. It uses only the library's entries that report
-  failures as values (`try_create`, `try_save_verified_into`, `XReceiver::apply_delta`, the handshake
+  failures as values (`try_create`, `try_save_verified_into`, `apply_delta`, the handshake
   functions) and `edit()`, so it builds with `-fno-exceptions` and with MSVC `/EHs-c-`, the way game
   engines build. `ClientCore<game::Player>` is the current release; `ClientCore<game_v1::Player>` is
   the previous one, which keeps the bytes of `vip_level` spare and applies the current release's deltas

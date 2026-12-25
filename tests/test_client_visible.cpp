@@ -19,6 +19,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer_receiver.hpp"
 #include "../experimental/xbuffer_hash_map.hpp"
+#include "../contrib/delta/xbuffer_delta.hpp"
 #include "support/le_bytes.hpp"
 
 #include <array>
@@ -313,9 +314,9 @@ void send_image(Buffer& b, const Held& held, XDeltaBaseline& link, XDeltaBaselin
         const XBorrowedWire wire = b.borrow_wire(out);
         clean({reinterpret_cast<const char*>(wire.data()), wire.size()}, held, "borrow_wire");
     }
-    b.save_delta_into(out, link);
+    save_delta_into(b, out, link);
     clean(out, held, "save_delta");
-    const std::size_t n = b.save_delta_into(std::span<char>(room), span_link);
+    const std::size_t n = save_delta_into(b, std::span<char>(room), span_link);
     clean({room.data(), n}, held, "save_delta into a span");
 }
 

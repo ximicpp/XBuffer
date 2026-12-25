@@ -1270,32 +1270,6 @@ namespace xbuffer {
         friend class detail::RuntimeBuffer;
 
     public:
-        // Delta sync (xbuffer_delta.hpp, docs/DELTA_SYNC.md). Writes a delta that turns the state
-        // `baseline` records (what one receiver holds) into this buffer's current state, and
-        // advances `baseline`. An empty baseline gives a key delta, which applies to any buffer.
-        // When nothing changed `out` is empty and the version does not advance.
-        template <typename T>
-        XDeltaStats save_delta_into(std::string& out, XDeltaBaseline& baseline, XDeltaOptions options = {});
-        /// Into caller memory: returns the delta's size (0: nothing changed). A delta larger than
-        /// `out` is not written: its size is returned, `baseline` keeps it and the next
-        /// save_delta_into writes it first.
-        template <typename T>
-        std::size_t save_delta_into(std::span<char> out, XDeltaBaseline& baseline, XDeltaOptions options = {});
-        template <typename T>
-        std::string save_delta(XDeltaBaseline& baseline, XDeltaOptions options = {});
-        template <typename T>
-        XResult<XDeltaStats> try_save_delta_into(std::string& out, XDeltaBaseline& baseline, XDeltaOptions options = {});
-        template <typename T>
-        XResult<std::size_t> try_save_delta_into(std::span<char> out, XDeltaBaseline& baseline, XDeltaOptions options = {});
-        template <typename T>
-        XResult<std::string> try_save_delta(XDeltaBaseline& baseline, XDeltaOptions options = {});
-    private:
-        template <typename T>
-        XDeltaStats save_delta_into_general(std::string& out, XDeltaBaseline& baseline, XDeltaOptions options);
-        template <typename T>
-        detail::vstatus save_delta_into_general_v(std::string& out, XDeltaBaseline& baseline, XDeltaOptions options,
-                                                  XDeltaStats& out_stats);
-    public:
         /// For touched_only deltas: `value` (an object in this payload) and everything it reaches
         /// may have changed. Call it after the change: a container that moved is marked where it is
         /// now.
@@ -1308,8 +1282,6 @@ namespace xbuffer {
         template <typename T, typename V>
         bool touch_set(T& field, const V& value);
 
-    private:
-    public:
         /// Empties this buffer and constructs a fresh root of T, reusing the mapping and owner
         /// registration. A size below T's root grows to hold it, whatever the growth policy.
         /// Invalidates references like reload_verified.
@@ -2130,29 +2102,6 @@ namespace xbuffer {
             });
         }
 
-        // Deltas (docs/DELTA_SYNC.md).
-        XBUFFER_DETAIL_INLINE XDeltaStats save_delta_into(std::string& out, XDeltaBaseline& baseline,
-                                                          XDeltaOptions options = {}) {
-            return XUntypedBuffer::save_delta_into<T>(out, baseline, options);
-        }
-        XBUFFER_DETAIL_INLINE std::size_t save_delta_into(std::span<char> out, XDeltaBaseline& baseline,
-                                                          XDeltaOptions options = {}) {
-            return XUntypedBuffer::save_delta_into<T>(out, baseline, options);
-        }
-        std::string save_delta(XDeltaBaseline& baseline, XDeltaOptions options = {}) {
-            return XUntypedBuffer::save_delta<T>(baseline, options);
-        }
-        XResult<XDeltaStats> try_save_delta_into(std::string& out, XDeltaBaseline& baseline,
-                                                 XDeltaOptions options = {}) {
-            return XUntypedBuffer::try_save_delta_into<T>(out, baseline, options);
-        }
-        XResult<std::size_t> try_save_delta_into(std::span<char> out, XDeltaBaseline& baseline,
-                                                 XDeltaOptions options = {}) {
-            return XUntypedBuffer::try_save_delta_into<T>(out, baseline, options);
-        }
-        XResult<std::string> try_save_delta(XDeltaBaseline& baseline, XDeltaOptions options = {}) {
-            return XUntypedBuffer::try_save_delta<T>(baseline, options);
-        }
         using XUntypedBuffer::touch;
         using XUntypedBuffer::touch_set;
 
