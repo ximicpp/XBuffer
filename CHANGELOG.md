@@ -34,6 +34,11 @@ This will be 3.0.0: the entries marked **Incompatible** change the stable interf
 - **Incompatible: `XVariant` and `XVariantSpare` are gone.** Use one `XOptional<T>` field per alternative. 3.0 cannot read
   stored messages of a root with an `XVariant`: load them with 2.5, move the values to a type with `XOptional` fields, and
   save that. All other messages stay readable.
+- **Incompatible: a record cannot have a base class.** Before, one was allowed in a buffer that was never sent. Make the base
+  a member. `XBUFFER_RECORD_DERIVED(T, (), ...)` still describes a record with a destructor or copy operation of its own.
+- **Incompatible: `a = b` does not compile for a named proxy `a` of a record or container.** Since 2.3 it gave a warning and
+  made `a` name another object. Write `a.rebind(b)` for that (`emplace(b)` for a proxy in a
+  `std::optional`), or `a.set(b)` to copy the data.
 - Moved: the headers of experimental add-ons are in `experimental/`. Write `#include "experimental/xbuffer_hash_map.hpp"` or
   `"experimental/xbuffer_delta_changes.hpp"`, in a checkout and in an installed package. `xbuffer_csharp.hpp` is in `csharp/`; an installed package has it beside `xbuffer.hpp`, as before.
 - Changed: the storage part alone, `XBuffer::storage`, needs C++20. It was C++17.

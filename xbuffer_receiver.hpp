@@ -168,16 +168,14 @@ namespace detail {
         return true;
     }
 
-    template <typename T, std::size_t... Bs, std::size_t... Ms>
-    XBUFFER_DETAIL_INLINE bool bounds_record(const T& value, BoundsWalk& walk, std::index_sequence<Bs...>,
-                                             std::index_sequence<Ms...>) noexcept {
+    template <typename T, std::size_t... Ms>
+    XBUFFER_DETAIL_INLINE bool bounds_record(const T& value, BoundsWalk& walk, std::index_sequence<Ms...>) noexcept {
         auto member = [&]<std::size_t N>(std::integral_constant<std::size_t, N>) XBUFFER_DETAIL_LAMBDA_INLINE {
             using M = schema::member_t<T, N>;
             if constexpr (wire_value_needs_validation_v<typename M::type>) return bounds_value(M::get(value), walk);
             else return true;
         };
-        return (bounds_value(static_cast<const schema::base_t<T, Bs>&>(value), walk) && ...) &&
-               (member(std::integral_constant<std::size_t, Ms>{}) && ...);
+        return (member(std::integral_constant<std::size_t, Ms>{}) && ...);
     }
 
     template <typename T>
@@ -199,8 +197,7 @@ namespace detail {
             // Key order is not checked: a lookup in a misordered set stays inside [0, size) and may miss.
             return bounds_vector(static_cast<const XVectorCore<typename CleanT::value_type>&>(value), walk);
         } else if constexpr (std::is_class_v<CleanT> && wire_value_needs_validation_v<CleanT>) {
-            return bounds_record(value, walk, std::make_index_sequence<schema::base_count_v<CleanT>>{},
-                                 std::make_index_sequence<schema::member_count_v<CleanT>>{});
+            return bounds_record(value, walk, std::make_index_sequence<schema::member_count_v<CleanT>>{});
         } else {
             return true;
         }

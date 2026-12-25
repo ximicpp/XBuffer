@@ -40,10 +40,6 @@ namespace sd {
         xo::XSet<std::int32_t> tags;
     };
 
-    // In-arena only (the v1 wire has no bases).
-    struct Entity { std::int64_t id{}; };
-    struct Player : Entity { std::int32_t level{}; xo::XVector<std::int32_t> items; };
-
     // Not an ordinary record: a user-declared copy assignment.
     struct Counted {
         std::int32_t value{};
@@ -54,8 +50,6 @@ namespace sd {
 XBUFFER_RECORD(sd::Vec3, x, y, z)
 XBUFFER_RECORD(sd::Item, id, kind, legacy, slots, grid, pos, name)
 XBUFFER_RECORD(sd::Bag, owner, items, labels, tags)
-XBUFFER_RECORD(sd::Entity, id)
-XBUFFER_RECORD_DERIVED(sd::Player, (sd::Entity), level, items)
 XBUFFER_RECORD_DERIVED(sd::Counted, (), value)
 
 // The wire signatures reflection computes (P2996 and GCC 16); the field lists
@@ -81,17 +75,13 @@ namespace schema = xo::schema;
 static_assert(schema::member_count_v<sd::Item> == 7);
 static_assert(schema::member_t<sd::Item, 3>::offset == offsetof(sd::Item, slots));
 static_assert(std::is_same_v<schema::member_type_t<sd::Item, 4>, double[2][3]>);
-static_assert(schema::base_count_v<sd::Player> == 1);
-static_assert(std::is_same_v<schema::base_t<sd::Player, 0>, sd::Entity>);
-static_assert(schema::member_count_v<sd::Player> == 2);
+static_assert(schema::base_count_v<sd::Item> == 0);
 static_assert(schema::base_count_v<xo::XVector<int>> == 1);
 static_assert(schema::member_count_v<xo::XVectorCore<int>> == 3);
 static_assert(xo::wire_record_layout<sd::Item>::ordinary_members);
 static_assert(xo::StableEraseOrdinaryMembers<sd::Bag>::value);
-static_assert(!xo::wire_record_layout<sd::Player>::ordinary_members);
 static_assert(!xo::wire_record_layout<sd::Counted>::ordinary_members);
 static_assert(xo::is_byte_copy_safe_v<sd::Bag>);
-static_assert(xo::is_byte_copy_safe_v<sd::Player>);
 
 // Types no field list can describe (a union or a non-aggregate class) are
 // opaque without reflection: not admitted, never walked. Reflection sees the
@@ -112,7 +102,7 @@ template <class T>
 concept StableErasable = requires(xo::XVector<T>& v) { v.stable_erase_if([](const T&) { return false; }); };
 static_assert(!xo::is_byte_copy_safe_v<std::string>);
 static_assert(!xo::is_byte_copy_safe_v<sd::Polymorphic>);
-static_assert(!xo::is_byte_copy_safe_v<sdc::DerivedNamed>);
+static_assert(!xo::is_byte_copy_safe_v<sdc::Named>);
 static_assert(!xo::is_byte_copy_safe_v<sdc::CaseRoot>);
 static_assert(!StableErasable<std::string>);
 static_assert(!xo::detail::inplace_lifetime_supported<std::string>());
@@ -194,13 +184,6 @@ int main() {
           "item fields");
     check(std::string_view(back.items[0].name) == "shield of seven", "item name");
     check(back.labels.size() == 1 && back.tags.size() == 1, "map and set");
-
-    auto arena = xo::XUntypedBuffer::create<sd::Player>(1024);
-    auto& player = arena.root<sd::Player>();
-    player.id = 5;
-    player.level = 3;
-    player.items.push_back(11);
-    check(player.id == 5 && player.level == 3 && player.items[0] == 11, "derived record");
 
     std::cout << "test_schema_describe (" << (XBUFFER_SCHEMA_REFLECTION ? "reflection" : "field lists")
               << "): " << (failures ? "FAILED" : "passed") << "\n";

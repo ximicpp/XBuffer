@@ -216,14 +216,6 @@ namespace xbuffer {
         }
         
         template<typename T, std::size_t N>
-        static void migrate_base_at(const T& old_obj, T& new_obj,
-                                    XBufferCore& old_xbuf, XBufferCore& new_xbuf) {
-            using BaseType = schema::base_t<T, N>;
-            migrate_members(static_cast<const BaseType&>(old_obj),
-                            static_cast<BaseType&>(new_obj), old_xbuf, new_xbuf);
-        }
-
-        template<typename T, std::size_t N>
         static void migrate_member_at(const T& old_obj, T& new_obj,
                                       XBufferCore& old_xbuf, XBufferCore& new_xbuf) {
             using member = schema::member_t<T, N>;
@@ -235,15 +227,9 @@ namespace xbuffer {
         template<typename T>
         static void migrate_members(const T& old_obj, T& new_obj,
                                    XBufferCore& old_xbuf, XBufferCore& new_xbuf) {
-            detail::for_each_reflected_subobject<T>(
-                [&](auto index) {
-                    migrate_base_at<T, decltype(index)::value>(
-                        old_obj, new_obj, old_xbuf, new_xbuf);
-                },
-                [&](auto index) {
-                    migrate_member_at<T, decltype(index)::value>(
-                        old_obj, new_obj, old_xbuf, new_xbuf);
-                });
+            detail::for_each_member<T>([&](auto index) {
+                migrate_member_at<T, decltype(index)::value>(old_obj, new_obj, old_xbuf, new_xbuf);
+            });
         }
     };
 }

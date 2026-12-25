@@ -33,6 +33,19 @@ XBUFFER_RECORD(Unit, a, b)
 #elif defined(CASE_promise)       // C++26: reflection sees that the record is not an ordinary one
 namespace sdf { struct Neg { std::int32_t a{}; ~Neg() {} }; }
 XBUFFER_RECORD(sdf::Neg, a)
+#elif defined(CASE_base)          // its field list names the base
+namespace sdf { struct Entity { std::int32_t id{}; }; struct Neg : Entity { std::int32_t a{}; }; }
+XBUFFER_RECORD(sdf::Entity, id)
+XBUFFER_RECORD_DERIVED(sdf::Neg, (sdf::Entity), a)
+#elif defined(CASE_base_unnamed)  // its field list does not
+namespace sdf { struct Entity { std::int32_t id{}; }; struct Neg : Entity { std::int32_t a{}; }; }
+XBUFFER_RECORD(sdf::Neg, a)
+#elif defined(CASE_base_reflected) || defined(CASE_base_nested)   // C++26: no field list
+namespace sdf {
+struct Entity { std::int32_t id{}; };
+struct Unit : Entity { std::int32_t a{}; };
+struct Root { XVector<Unit> units; };
+}
 #elif defined(CASE_pointer)
 namespace sdf { struct Root { std::int64_t id{}; Root* next{}; }; }
 XBUFFER_RECORD(sdf::Root, id, next)
@@ -65,7 +78,9 @@ int main() {
 #elif defined(CASE_std_set)
     auto buffer = XBuffer<sdf::Root>::create(1024);
     (void)buffer.edit([](sdf::Root& r) { r.tags.emplace_back(); });
-#elif defined(CASE_pointer) || defined(CASE_std_string)
+#elif defined(CASE_base_reflected)
+    return XBuffer<sdf::Unit>::create(1024).ok() ? 0 : 1;
+#elif defined(CASE_base_nested) || defined(CASE_pointer) || defined(CASE_std_string)
     auto buffer = XBuffer<sdf::Root>::create(1024);
     return buffer.ok() ? 0 : 1;
 #endif

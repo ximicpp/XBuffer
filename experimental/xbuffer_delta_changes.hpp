@@ -318,10 +318,9 @@ namespace xbuffer {
             } else if constexpr (!std::is_class_v<U> || is_fixed_string_v<U> || is_delta_container_v<U>) {
                 return false;
             } else {
-                return []<std::size_t... Bs, std::size_t... Ms>(std::index_sequence<Bs...>, std::index_sequence<Ms...>) {
-                    return (delta_holds<schema::base_t<U, Bs>, Of>() || ...) ||
-                           (delta_holds<typename schema::member_t<U, Ms>::type, Of>() || ...);
-                }(std::make_index_sequence<schema::base_count_v<U>>{}, std::make_index_sequence<schema::member_count_v<U>>{});
+                return []<std::size_t... Ms>(std::index_sequence<Ms...>) {
+                    return (delta_holds<typename schema::member_t<U, Ms>::type, Of>() || ...);
+                }(std::make_index_sequence<schema::member_count_v<U>>{});
             }
         }
         template <typename T>
@@ -439,15 +438,12 @@ namespace xbuffer {
                         for (const auto& element : value) all |= (*this)(element);
                         return all;
                     } else {
-                        return parts(value, std::make_index_sequence<schema::base_count_v<T>>{},
-                                     std::make_index_sequence<schema::member_count_v<T>>{});
+                        return parts(value, std::make_index_sequence<schema::member_count_v<T>>{});
                     }
                 }
-                template <typename T, std::size_t... Bs, std::size_t... Ms>
-                XBUFFER_DETAIL_INLINE std::uint64_t parts(const T& value, std::index_sequence<Bs...>,
-                                                          std::index_sequence<Ms...>) const noexcept {
-                    return (std::uint64_t(0) | ... | (*this)(static_cast<const schema::base_t<T, Bs>&>(value))) |
-                           (std::uint64_t(0) | ... | (*this)(schema::member_t<T, Ms>::get(value)));
+                template <typename T, std::size_t... Ms>
+                XBUFFER_DETAIL_INLINE std::uint64_t parts(const T& value, std::index_sequence<Ms...>) const noexcept {
+                    return (std::uint64_t(0) | ... | (*this)(schema::member_t<T, Ms>::get(value)));
                 }
             };
             template <typename T>
@@ -580,11 +576,9 @@ namespace xbuffer {
                 if constexpr (std::is_array_v<T>)
                     for (const auto& element : value) f(element);
                 else
-                    [&]<std::size_t... Bs, std::size_t... Ms>(std::index_sequence<Bs...>, std::index_sequence<Ms...>) {
-                        (f(static_cast<const schema::base_t<T, Bs>&>(value)), ...);
+                    [&]<std::size_t... Ms>(std::index_sequence<Ms...>) {
                         (f(schema::member_t<T, Ms>::get(value)), ...);
-                    }(std::make_index_sequence<schema::base_count_v<T>>{},
-                      std::make_index_sequence<schema::member_count_v<T>>{});
+                    }(std::make_index_sequence<schema::member_count_v<T>>{});
             }
         };
 

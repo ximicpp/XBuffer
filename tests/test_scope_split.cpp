@@ -942,7 +942,7 @@ void split_without_block() {
     std::optional<decltype(b.root())> kept;
     check(b.edit([&](Doc& d) {
         outgrow(d, m, 3000);
-        kept = b.root();
+        kept.emplace(b.root());
         d.tick = m.tick = 77;
     }), "a scope with a proxy");
     check(next_block() != free, "the proxy has no control block");

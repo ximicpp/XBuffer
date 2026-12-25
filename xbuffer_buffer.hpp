@@ -1895,11 +1895,9 @@ namespace xbuffer {
             } else if constexpr (std::is_class_v<CleanT>) {
                 if constexpr (schema::is_undescribable_v<CleanT> || !schema::is_described_v<CleanT>) return false;
                 else
-                    return []<std::size_t... Bs, std::size_t... Ms>(std::index_sequence<Bs...>, std::index_sequence<Ms...>) {
-                        return (heads_described<schema::base_t<CleanT, Bs>, Heads...>() && ...) &&
-                               (heads_described<typename schema::member_t<CleanT, Ms>::type, Heads...>() && ...);
-                    }(std::make_index_sequence<schema::base_count_v<CleanT>>{},
-                      std::make_index_sequence<schema::member_count_v<CleanT>>{});
+                    return []<std::size_t... Ms>(std::index_sequence<Ms...>) {
+                        return (heads_described<typename schema::member_t<CleanT, Ms>::type, Heads...>() && ...);
+                    }(std::make_index_sequence<schema::member_count_v<CleanT>>{});
             } else {
                 return true;
             }
@@ -1914,11 +1912,9 @@ namespace xbuffer {
             } else if constexpr (std::is_array_v<CleanT>) {
                 return holds_heads<std::remove_extent_t<CleanT>>();
             } else if constexpr (std::is_class_v<CleanT>) {
-                return []<std::size_t... Bs, std::size_t... Ms>(std::index_sequence<Bs...>, std::index_sequence<Ms...>) {
-                    return (holds_heads<schema::base_t<CleanT, Bs>>() || ...) ||
-                           (holds_heads<typename schema::member_t<CleanT, Ms>::type>() || ...);
-                }(std::make_index_sequence<schema::base_count_v<CleanT>>{},
-                  std::make_index_sequence<schema::member_count_v<CleanT>>{});
+                return []<std::size_t... Ms>(std::index_sequence<Ms...>) {
+                    return (holds_heads<typename schema::member_t<CleanT, Ms>::type>() || ...);
+                }(std::make_index_sequence<schema::member_count_v<CleanT>>{});
             } else {
                 return false;
             }
@@ -1943,15 +1939,10 @@ namespace xbuffer {
             } else if constexpr (std::is_array_v<CleanT>) {
                 for (const auto& elem : value) merge_heads(elem, copy);
             } else {
-                for_each_reflected_subobject<CleanT>(
-                    [&](auto index) {
-                        using Base = schema::base_t<CleanT, decltype(index)::value>;
-                        if constexpr (holds_heads<Base>()) merge_heads(static_cast<const Base&>(value), copy);
-                    },
-                    [&](auto index) {
-                        using member = schema::member_t<CleanT, decltype(index)::value>;
-                        if constexpr (holds_heads<typename member::type>()) merge_heads(member::get(value), copy);
-                    });
+                for_each_member<CleanT>([&](auto index) {
+                    using member = schema::member_t<CleanT, decltype(index)::value>;
+                    if constexpr (holds_heads<typename member::type>()) merge_heads(member::get(value), copy);
+                });
             }
         }
         template <class T>

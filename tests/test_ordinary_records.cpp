@@ -64,19 +64,15 @@ namespace orec_checks {
 struct Empty {};
 struct Overlap { [[no_unique_address]] Empty e; std::int64_t x{}; };
 struct Disjoint { Empty e; std::int64_t x{}; };
-struct Base { std::int32_t a{}; };
-struct Derived : Base { std::int32_t b{}; };
 struct Bits { std::uint32_t a : 4; std::uint32_t b : 28; };
 } // namespace orec_checks
 XBUFFER_RECORD_DERIVED(orec_checks::Disjoint, (), e, x)
-XBUFFER_RECORD_DERIVED(orec_checks::Derived, (orec_checks::Base), b)
 static_assert(xo::detail::ordinary_record_members_disjoint<orec::Hero>());
 static_assert(xo::detail::ordinary_record_members_disjoint<orec_checks::Disjoint>());
 #if XBUFFER_SCHEMA_REFLECTION // overlapping ([[no_unique_address]]) members: no field list possible
 static_assert(!xo::detail::ordinary_record_members_disjoint<orec_checks::Overlap>());
 #endif
 static_assert(xo::detail::ordinary_record_has_no_bases<orec::Hero>());
-static_assert(!xo::detail::ordinary_record_has_no_bases<orec_checks::Derived>());
 static_assert(xo::detail::ordinary_record_has_no_bit_fields<orec::Hero>());
 #if XBUFFER_SCHEMA_REFLECTION // a bit-field cannot be listed in a field list
 static_assert(!xo::detail::ordinary_record_has_no_bit_fields<orec_checks::Bits>());

@@ -207,11 +207,7 @@ namespace xbuffer {
         template <typename T>
         consteval auto wire_record_signature() {
             using U = std::remove_cv_t<T>;
-            static_assert(schema::base_count_v<U> == 0,
-                "XBuffer wire schema: a wire type (a root with XBUFFER_REGISTER_SCHEMA_NAME and every "
-                "record it contains) cannot have base classes, because compilers lay out base classes "
-                "differently. Make the base a member instead; base classes are fine in local buffers "
-                "(no schema name).");
+            static_assert(schema::base_count_v<U> == 0, "XBuffer wire schema: " XBUFFER_DETAIL_NO_BASES);
             if constexpr (schema::base_count_v<U> == 0) require_natural_layout<U>();
             constexpr std::size_t field_count = schema::member_count_v<U>;
             return ft::join(ft::FixedString{"record[s:"}, ft::to_fixed_string<sizeof(U)>(),
@@ -353,28 +349,21 @@ namespace xbuffer {
 
         template <typename T>
         void destroy_reflected_prefix(void* raw, std::size_t built) noexcept {
-            constexpr auto base_count = schema::base_count_v<T>;
             constexpr auto member_count = schema::member_count_v<T>;
             auto* obj = reinterpret_cast<T*>(raw);
             static_for<member_count>([&](auto index) {
                 constexpr auto i = member_count - 1 - decltype(index)::value;
                 using member = schema::member_t<T, i>;
-                if (base_count + i < built) std::destroy_at(&(member::get(*obj)));
-            });
-            static_for<base_count>([&](auto index) {
-                constexpr auto i = base_count - 1 - decltype(index)::value;
-                using Base = schema::base_t<T, i>;
-                if (i < built) std::destroy_at(static_cast<Base*>(obj));
+                if (i < built) std::destroy_at(&(member::get(*obj)));
             });
         }
 
         template <typename T, typename Alloc>
         consteval bool reflect_default_init_nothrow();
 
-        template <typename T, typename Alloc, std::size_t... B, std::size_t... M>
-        consteval bool reflect_default_init_nothrow_parts(std::index_sequence<B...>, std::index_sequence<M...>) {
-            return (true && ... && reflect_default_init_nothrow<schema::base_t<T, B>, Alloc>()) &&
-                   (true && ... && reflect_default_init_nothrow<typename schema::member_t<T, M>::type, Alloc>());
+        template <typename T, typename Alloc, std::size_t... M>
+        consteval bool reflect_default_init_nothrow_parts(std::index_sequence<M...>) {
+            return (true && ... && reflect_default_init_nothrow<typename schema::member_t<T, M>::type, Alloc>());
         }
 
         template <typename T, typename Alloc>
@@ -386,7 +375,6 @@ namespace xbuffer {
                 return noexcept(U(std::declval<const Alloc&>()));
             } else if constexpr (!std::is_trivially_copyable_v<U> && std::is_class_v<U>) {
                 return reflect_default_init_nothrow_parts<U, Alloc>(
-                    std::make_index_sequence<schema::base_count_v<U>>{},
                     std::make_index_sequence<schema::member_count_v<U>>{});
             } else {
                 return std::is_nothrow_default_constructible_v<U>;
@@ -400,32 +388,16 @@ namespace xbuffer {
             fixed_detail::default_construct(&(member::get(obj)), alloc);
         }
 
-        template <typename T, std::size_t N, typename Alloc>
-        XBUFFER_DETAIL_INLINE void reflect_init_base_nth(void* raw, Alloc alloc) {
-            using BaseType = schema::base_t<T, N>;
-            T* obj = reinterpret_cast<T*>(raw);
-            reflect_init_all_impl<BaseType>(static_cast<void*>(static_cast<BaseType*>(obj)), alloc);
-        }
-
         template <typename T, typename Alloc>
         void reflect_init_all_impl(void* raw, Alloc alloc) {
             if constexpr (reflect_default_init_nothrow<T, Alloc>()) {
-                for_each_reflected_subobject<T>(
-                [&](auto index) XBUFFER_DETAIL_LAMBDA_INLINE {
-                    reflect_init_base_nth<T, decltype(index)::value>(raw, alloc);
-                },
-                [&](auto index) XBUFFER_DETAIL_LAMBDA_INLINE {
+                for_each_member<T>([&](auto index) XBUFFER_DETAIL_LAMBDA_INLINE {
                     reflect_init_nth<T, decltype(index)::value>(raw, alloc);
                 });
             } else {
                 std::size_t built = 0;
                 XBUFFER_TRY {
-                    for_each_reflected_subobject<T>(
-                    [&](auto index) {
-                        reflect_init_base_nth<T, decltype(index)::value>(raw, alloc);
-                        ++built;
-                    },
-                    [&](auto index) {
+                    for_each_member<T>([&](auto index) {
                         reflect_init_nth<T, decltype(index)::value>(raw, alloc);
                         ++built;
                     });
@@ -440,11 +412,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE void reflect_init_all_small(void* raw, Alloc alloc) noexcept {
             std::memset(raw, 0, sizeof(T));
             raw = static_cast<void*>(begin_fresh_ordinary_outer<T>(raw));
-            for_each_reflected_subobject<T>(
-            [&](auto index) XBUFFER_DETAIL_LAMBDA_INLINE {
-                reflect_init_base_nth<T, decltype(index)::value>(raw, alloc);
-            },
-            [&](auto index) XBUFFER_DETAIL_LAMBDA_INLINE {
+            for_each_member<T>([&](auto index) XBUFFER_DETAIL_LAMBDA_INLINE {
                 reflect_init_nth<T, decltype(index)::value>(raw, alloc);
             });
         }
@@ -477,32 +445,11 @@ namespace xbuffer {
             fixed_detail::transfer_construct(&(member::get(d)), member::get(src), alloc);
         }
 
-        template <typename T, std::size_t N, typename Src, typename Alloc>
-        void reflect_transfer_base_nth(void* dst, Src&& src, Alloc alloc) {
-            using BaseType = schema::base_t<T, N>;
-            T* dst_obj = reinterpret_cast<T*>(dst);
-            BaseType* dst_base = static_cast<BaseType*>(dst_obj);
-            if constexpr (std::is_lvalue_reference_v<Src&&>) {
-                reflect_transfer_init_all_impl<BaseType>(
-                    static_cast<void*>(dst_base),
-                    static_cast<const BaseType&>(src), alloc);
-            } else {
-                reflect_transfer_init_all_impl<BaseType>(
-                    static_cast<void*>(dst_base),
-                    static_cast<BaseType&&>(std::move(src)), alloc);
-            }
-        }
-
         template <typename T, typename Src, typename Alloc>
         void reflect_transfer_init_all_impl(void* dst, Src&& src, Alloc alloc) {
             std::size_t built = 0;
             XBUFFER_TRY {
-                for_each_reflected_subobject<T>(
-                [&](auto index) {
-                    reflect_transfer_base_nth<T, decltype(index)::value>(dst, std::forward<Src>(src), alloc);
-                    ++built;
-                },
-                [&](auto index) {
+                for_each_member<T>([&](auto index) {
                     reflect_transfer_init_nth<T, decltype(index)::value>(dst, std::forward<Src>(src), alloc);
                     ++built;
                 });

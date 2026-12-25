@@ -26,29 +26,9 @@ namespace xbuffer {
             }
         }
 
-        template <typename T, typename BaseFn, typename MemberFn>
-        void for_each_reflected_subobject(BaseFn&& on_base, MemberFn&& on_member) {
-            static_for<schema::base_count_v<T>>([&](auto index) {
-                on_base(index);
-            });
-            static_for<schema::member_count_v<T>>([&](auto index) {
-                on_member(index);
-            });
-        }
-
-        // Without exceptions the walk stops at the first callback that returns false.
-        template <typename T, typename BaseFn, typename MemberFn>
-        vstatus for_each_reflected_subobject_v(BaseFn&& on_base, MemberFn&& on_member) {
-#if XBUFFER_NO_EXCEPTIONS
-            const bool bases = [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-                return (bool(on_base(std::integral_constant<std::size_t, Is>{})) && ...);
-            }(std::make_index_sequence<schema::base_count_v<T>>{});
-            return bases && [&]<std::size_t... Is>(std::index_sequence<Is...>) {
-                return (bool(on_member(std::integral_constant<std::size_t, Is>{})) && ...);
-            }(std::make_index_sequence<schema::member_count_v<T>>{});
-#else
-            for_each_reflected_subobject<T>(on_base, on_member);
-#endif
+        template <typename T, typename Fn>
+        void for_each_member(Fn&& fn) {
+            static_for<schema::member_count_v<T>>(std::forward<Fn>(fn));
         }
 
         template <typename T>
@@ -365,10 +345,6 @@ namespace xbuffer {
         std::size_t deep_member_bytes(const T& value, std::index_sequence<I...>) noexcept {
             return (std::size_t(0) + ... + deep_bytes<Tight>(schema::member_t<T, I>::get(value)));
         }
-        template <bool Tight, class T, std::size_t... I>
-        std::size_t deep_base_bytes(const T& value, std::index_sequence<I...>) noexcept {
-            return (std::size_t(0) + ... + deep_bytes<Tight>(static_cast<const schema::base_t<T, I>&>(value)));
-        }
         template <bool Tight, class T>
         std::size_t deep_bytes(const T& value) noexcept {
             using U = std::remove_cvref_t<T>;
@@ -394,8 +370,7 @@ namespace xbuffer {
                 for (const auto& e : value) bytes += deep_bytes<true>(e);
                 return bytes;
             } else if constexpr (std::is_class_v<U> && schema::is_described_v<U>) {
-                return deep_base_bytes<Tight>(value, std::make_index_sequence<schema::base_count_v<U>>{}) +
-                       deep_member_bytes<Tight>(value, std::make_index_sequence<schema::member_count_v<U>>{});
+                return deep_member_bytes<Tight>(value, std::make_index_sequence<schema::member_count_v<U>>{});
             } else {
                 return 0;
             }

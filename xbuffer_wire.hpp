@@ -807,8 +807,7 @@ namespace xbuffer {
             if constexpr (std::is_class_v<CleanT> && !std::is_array_v<CleanT> && !is_fixed_string_v<CleanT> &&
                           !is_fixed_flat_set_v<CleanT> && !is_fixed_flat_map_v<CleanT> &&
                           !is_fixed_vector_v<CleanT> && wire_value_needs_validation_v<CleanT>)
-                return validate_record(value, ctx, std::make_index_sequence<schema::base_count_v<CleanT>>{},
-                                       std::make_index_sequence<schema::member_count_v<CleanT>>{});
+                return validate_record(value, ctx, std::make_index_sequence<schema::member_count_v<CleanT>>{});
             else
 #endif
                 return validate_wire_value(value, ctx);
@@ -879,12 +878,6 @@ namespace xbuffer {
         }
 
         template <typename T, std::size_t N>
-        XBUFFER_DETAIL_INLINE vstatus validate_base_at(const T& value, WireValidationContext& ctx) {
-            using BaseType = schema::base_t<T, N>;
-            return validate_wire_value(static_cast<const BaseType&>(value), ctx);
-        }
-
-        template <typename T, std::size_t N>
         XBUFFER_DETAIL_INLINE vstatus validate_member_at(const T& value, WireValidationContext& ctx) {
             using member = schema::member_t<T, N>;
             using Member = typename member::type;
@@ -894,15 +887,13 @@ namespace xbuffer {
                 return vok();
         }
 
-        template <typename T, std::size_t... Bs, std::size_t... Ms>
+        template <typename T, std::size_t... Ms>
         XBUFFER_DETAIL_INLINE vstatus validate_record(const T& value, WireValidationContext& ctx,
-                                                      std::index_sequence<Bs...>, std::index_sequence<Ms...>) {
+                                                      std::index_sequence<Ms...>) {
 #if XBUFFER_NO_EXCEPTIONS
-            if (!(validate_base_at<T, Bs>(value, ctx) && ...)) return false;
             if (!(validate_member_at<T, Ms>(value, ctx) && ...)) return false;
             return vok();
 #else
-            (validate_base_at<T, Bs>(value, ctx), ...);
             (validate_member_at<T, Ms>(value, ctx), ...);
 #endif
         }
@@ -944,9 +935,7 @@ namespace xbuffer {
                 return validate_wire_value(
                     static_cast<const XVectorCore<typename CleanT::value_type>&>(value), ctx);
             } else if constexpr (std::is_class_v<CleanT> && wire_value_needs_validation_v<CleanT>) {
-                return validate_record(value, ctx,
-                                       std::make_index_sequence<schema::base_count_v<CleanT>>{},
-                                       std::make_index_sequence<schema::member_count_v<CleanT>>{});
+                return validate_record(value, ctx, std::make_index_sequence<schema::member_count_v<CleanT>>{});
             }
             return vok();
         }
@@ -1056,10 +1045,9 @@ namespace xbuffer {
         template <typename K, typename V> struct is_owning_head<XMap<K, V>> : std::true_type {};
 
         // Whether default_construct<T> passes its allocator to anything that reads it.
-        template <typename T, std::size_t... B, std::size_t... M>
-        consteval bool default_construct_reads_binding_parts(std::index_sequence<B...>, std::index_sequence<M...>) {
-            return (false || ... || default_construct_reads_binding<schema::base_t<T, B>>()) ||
-                   (false || ... || default_construct_reads_binding<typename schema::member_t<T, M>::type>());
+        template <typename T, std::size_t... M>
+        consteval bool default_construct_reads_binding_parts(std::index_sequence<M...>) {
+            return (false || ... || default_construct_reads_binding<typename schema::member_t<T, M>::type>());
         }
         template <typename T>
         consteval bool default_construct_reads_binding() {
@@ -1071,9 +1059,7 @@ namespace xbuffer {
             } else if constexpr (requires(const allocator_ref& value) { U(value); }) {
                 return true;
             } else if constexpr (!std::is_trivially_copyable_v<U> && std::is_class_v<U>) {
-                return default_construct_reads_binding_parts<U>(
-                    std::make_index_sequence<schema::base_count_v<U>>{},
-                    std::make_index_sequence<schema::member_count_v<U>>{});
+                return default_construct_reads_binding_parts<U>(std::make_index_sequence<schema::member_count_v<U>>{});
             } else {
                 return false;
             }
@@ -1089,25 +1075,15 @@ namespace xbuffer {
             }
         }
 
-        template <typename T, std::size_t I>
-        consteval bool base_can_relocate() {
-            using Base = schema::base_t<T, I>;
-            return can_relocate_without_allocation<Base>();
-        }
-
         template <typename T>
         consteval bool can_relocate_without_allocation() {
             if constexpr (std::is_const_v<T> || !std::is_nothrow_destructible_v<T>) return false;
             else if constexpr (std::is_array_v<T>) return can_relocate_without_allocation<std::remove_extent_t<T>>();
             else if constexpr (std::is_trivially_copyable_v<T> || is_owning_head<T>::value) return true;
             else if constexpr (std::is_class_v<T> && is_byte_copy_safe_v<T>) {
-                constexpr auto bases = schema::base_count_v<T>;
-                constexpr auto members = schema::member_count_v<T>;
                 return []<std::size_t... I>(std::index_sequence<I...>) {
-                    return (base_can_relocate<T, I>() && ...);
-                }(std::make_index_sequence<bases>{}) && []<std::size_t... I>(std::index_sequence<I...>) {
                     return (member_can_relocate<T, I>() && ...);
-                }(std::make_index_sequence<members>{});
+                }(std::make_index_sequence<schema::member_count_v<T>>{});
             } else return false;
         }
 
@@ -1132,10 +1108,7 @@ namespace xbuffer {
                 src.capacity_ = 0;
             } else {
                 dst = detail::begin_relocated_ordinary_outer<T>(dst, src);
-                detail::for_each_reflected_subobject<T>([&](auto index) {
-                    using Base = schema::base_t<T, decltype(index)::value>;
-                    relocate_construct(static_cast<Base*>(dst), static_cast<Base&>(src));
-                }, [&](auto index) {
+                detail::for_each_member<T>([&](auto index) {
                     using member = schema::member_t<T, decltype(index)::value>;
                     relocate_construct(&(member::get(*dst)), member::get(src));
                 });
@@ -1261,8 +1234,7 @@ namespace xbuffer {
                 for (std::size_t i = 0; i < std::extent_v<T>; ++i)
                     stable_erase_rebase_subobjects(&(*destination)[i], source[i]);
             } else if constexpr (!std::is_trivially_copyable_v<T> && std::is_class_v<T>) {
-                static_assert(schema::base_count_v<T> == 0);
-                detail::for_each_reflected_subobject<T>([&](auto) {}, [&](auto index) {
+                detail::for_each_member<T>([&](auto index) {
                     using member = schema::member_t<T, decltype(index)::value>;
                     stable_erase_rebase_subobjects(&(member::get(*destination)), member::get(source));
                 });
@@ -1855,14 +1827,20 @@ namespace xbuffer {
                                               explain_seen<Seen..., T>>::value) && ...);
             }
         };
+        template <typename T>
+        consteval bool has_base_class() {
+            if constexpr (std::is_class_v<T> && schema::is_described_v<T>) return schema::base_count_v<T> != 0;
+            else return false;
+        }
         // Partial specialization, not an if constexpr chain: MSVC 19.44 instantiates discarded branches.
-        enum class explain_step { done, array, record };
+        enum class explain_step { done, array, base, record };
         template <typename T, typename... Seen>
         inline constexpr explain_step explain_step_v =
             ((std::is_same_v<T, Seen> || ...) ||
              schema::describe_detail::member_hint_v<T> != schema::describe_detail::member_hint::none)
                 ? explain_step::done   // on the path, or reported at the member that holds it
             : std::is_array_v<T> ? explain_step::array
+            : has_base_class<T>() ? explain_step::base
             : (std::is_class_v<T> && std::is_aggregate_v<T> && schema::is_described_v<T> &&
                !std::is_base_of_v<XString, T>)
                 ? explain_step::record
@@ -1874,6 +1852,12 @@ namespace xbuffer {
         template <typename T, typename... Seen>
         struct explain_member_types_step<explain_step::array, T, explain_seen<Seen...>>
             : explain_member_types<std::remove_cv_t<std::remove_all_extents_t<T>>, explain_seen<Seen...>> {};
+        template <typename T, typename SeenList>
+        struct explain_member_types_step<explain_step::base, T, SeenList> {
+            static_assert(!has_base_class<T>(), "XBuffer: " XBUFFER_DETAIL_NO_BASES
+                " (T in the instantiation context; the base class may be private)");
+            static constexpr bool value = false;
+        };
         template <typename T, typename... Seen>
         struct explain_member_types_step<explain_step::record, T, explain_seen<Seen...>> {
             static constexpr bool value = explain_member_types_of<T, explain_seen<Seen...>>::walk(
@@ -2016,9 +2000,7 @@ namespace xbuffer {
                     return false;
                 } else if constexpr (schema::base_count_v<U> != 0) {
                     static_assert(wire_explain_false<U>,
-                        "XBuffer wire type: a wire record has no base classes (ABIs lay out derived "
-                        "classes differently). Make the base a named member; a local root that is never "
-                        "sent may derive (XBUFFER_RECORD_DERIVED).");
+                        "XBuffer wire type: " XBUFFER_DETAIL_NO_BASES ".");
                     return false;
                 } else if constexpr (!explain_wire_members<U>(std::make_index_sequence<schema::member_count_v<U>>{})) {
                     return false;
