@@ -27,9 +27,12 @@ This will be 3.0.0: the entries marked **Incompatible** change the stable interf
   as the default always did on links from a server. `XBUFFER_FORCE_FULL_CHECK` and `XChecks.Enabled` in C# check whole
   messages only: while developing, save with `digest = true`, which finds a change that was not touched. Also gone:
   `apply_delta_verified`, `try_apply_delta_verified`, `XDeltaCheck` and `XDeltaCursor::last_check()`.
-- Moved: the headers of experimental add-ons are in `experimental/`. Write `#include "experimental/xbuffer_hash_map.hpp"`,
-  `"experimental/xbuffer_delta_changes.hpp"` or `"experimental/xbuffer_shared_publisher.hpp"`, in a checkout and in an
-  installed package. `xbuffer_csharp.hpp` is in `csharp/`; an installed package has it beside `xbuffer.hpp`, as before.
+- **Incompatible: shared deltas (XS 2.0) are gone**: `xbuffer_shared_delta.hpp`, `XReceiver::apply_sync`,
+  `XBUFFER_SYNC_CHECKS` and the experimental publisher. Keep one view buffer per client and send its delta
+  (`save_delta_into`, [DELTA_SYNC.md](docs/DELTA_SYNC.md)), or send change messages of your own. A 3.0 receiver refuses a
+  shared delta with `bad_magic`.
+- Moved: the headers of experimental add-ons are in `experimental/`. Write `#include "experimental/xbuffer_hash_map.hpp"` or
+  `"experimental/xbuffer_delta_changes.hpp"`, in a checkout and in an installed package. `xbuffer_csharp.hpp` is in `csharp/`; an installed package has it beside `xbuffer.hpp`, as before.
 - Changed: the storage part alone, `XBuffer::storage`, needs C++20. It was C++17.
 - Removed, low-level: `XBUFFER_USE_CHECK` (ThreadSanitizer finds a buffer that two threads use, and AddressSanitizer builds
   report a reference kept too long); the build error for switches spelled `XOFFSET_*`; `max_capacity(bytes)` of

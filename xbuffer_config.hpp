@@ -223,14 +223,6 @@
 #  endif
 #endif
 
-// On without NDEBUG: the shared publisher's consistency checks, and a cursor used by two applies.
-#if !defined(XBUFFER_SYNC_CHECKS)
-#  if defined(NDEBUG)
-#    define XBUFFER_SYNC_CHECKS 0
-#  else
-#    define XBUFFER_SYNC_CHECKS 1
-#  endif
-#endif
 // XReceiver: every admit runs the full check instead (a delta has none, apply_delta).
 #ifndef XBUFFER_FORCE_FULL_CHECK
 #  if !defined(NDEBUG) || defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)

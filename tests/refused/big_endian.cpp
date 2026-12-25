@@ -1,28 +1,15 @@
-// Big-endian hosts (XBUFFER_PORTABLE=1): every family of delta sync, shared
-// deltas and the publisher must fail at the little-endian-only static
-// assertion (XBUFFER_DETAIL_REFUSE_BIG_ENDIAN, xbuffer_delta.hpp).
+// Big-endian hosts (XBUFFER_PORTABLE=1): delta sync must fail at the little-endian-only
+// static assertion (XBUFFER_DETAIL_REFUSE_BIG_ENDIAN, xbuffer_delta.hpp).
 // CASE_whole_image must build: whole images work there.
 #include "xbuffer_receiver.hpp"
-#include "experimental/xbuffer_shared_publisher.hpp"
 
 #include <cstdint>
 #include <string>
-#include <tuple>
 
 namespace refusal {
 struct Unit {
     std::uint32_t id{};
     std::int32_t hp{};
-};
-// A shared-delta target with one record (table 0, the root).
-struct Target {
-    using tables = std::tuple<Unit>;
-    template <unsigned K> static constexpr bool keyed = false;
-    Unit root;
-    template <unsigned K> std::int64_t find(std::uint32_t id) { return id == 0 ? 0 : -1; }
-    template <unsigned K> Unit& record(std::int64_t) { return root; }
-    template <unsigned K> std::int64_t enter(std::uint32_t) { return -1; }
-    template <unsigned K> void leave(std::uint32_t, std::int64_t) {}
 };
 } // namespace refusal
 XBUFFER_RECORD(refusal::Unit, id, hp)
@@ -30,7 +17,6 @@ XBUFFER_REGISTER_SCHEMA_NAME(refusal::Unit, "test.portable_big_endian_refusal.un
 
 int main() {
     namespace xb = xbuffer;
-    namespace xs = xbuffer::xsync;
 #if defined(CASE_delta)
     // Delta sync, sender side.
     auto buffer = xb::XBuffer<refusal::Unit>::create();
@@ -42,20 +28,6 @@ int main() {
     xb::XUntypedBuffer replica;
     xb::XDeltaCursor cursor;
     return rx.apply_delta<refusal::Unit>(replica, std::string(), cursor) ? 0 : 1;
-#elif defined(CASE_shared_delta)
-    // Shared deltas, record bodies.
-    xs::XSyncOut out;
-    return int(xs::put_whole_op(out, 1, refusal::Unit{}));
-#elif defined(CASE_shared_delta_apply)
-    // Shared deltas, receiver side.
-    xb::XReceiver<xb::XLink::from_server> rx(xb::XUntypedBuffer::maximum_capacity(std::size_t(1) << 20));
-    xs::XSyncCursor cursor;
-    refusal::Target target;
-    return rx.apply_sync(std::string_view(), cursor, target) ? 0 : 1;
-#elif defined(CASE_publisher)
-    // Publisher tables.
-    xs::XSyncDirtyTable<1, refusal::Unit> table;
-    return int(table.size());
 #else
     // Positive control: a whole image saves and loads.
     auto buffer = xb::XBuffer<refusal::Unit>::create();

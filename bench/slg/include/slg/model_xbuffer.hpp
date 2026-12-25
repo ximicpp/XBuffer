@@ -102,10 +102,6 @@ struct alignas(8) ViewSnapshot {
     XVector<Tile> tiles;
 };
 
-// D3 prototype: the view root's per-delivery fields (request_id, tick), sent
-// as one record-relative body.
-struct alignas(8) D3Root { int64_t request_id{}; int64_t tick{}; };
-
 // Scenario U (view.hpp).
 struct alignas(8) ViewDelta {
     int64_t request_id{}; int64_t tick{};
@@ -147,7 +143,6 @@ XBUFFER_RECORD(slg::xm::UnitHero, id, level, star, skin)
 XBUFFER_RECORD(slg::xm::ViewUnit, id, kind, owner, alliance, x, y, hp, max_hp, state, level, faction, flags, speed, attack, defense, morale, load, icon, skin, banner, title, vip, rank, slots, power, state_end, shield_end, cooldown_end, last_update, kills, in_battle, shielded, hidden, name, alliance_tag, owner_name, commander, heroes, troops, buffs)
 XBUFFER_RECORD(slg::xm::ViewMarch, id, owner, x0, y0, x1, y1, t0, t1)
 XBUFFER_RECORD(slg::xm::ViewSnapshot, request_id, tick, x0, y0, x1, y1, units, marches, tiles)
-XBUFFER_RECORD(slg::xm::D3Root, request_id, tick)
 XBUFFER_RECORD(slg::xm::ViewDelta, request_id, tick, x0, y0, x1, y1, upserts, removed, marches, removed_marches, tiles)
 XBUFFER_RECORD(slg::xm::PlayerPatch, player_id, seq, army_index, armies, items, city_changed, city)
 #elif defined(XBUFFER_ORDINARY_RECORDS)

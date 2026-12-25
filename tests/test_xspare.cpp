@@ -4,13 +4,12 @@
 // default, admitted, no implicit padding, an ordinary record; every check
 // treats its bytes as opaque: a wire whose spare bytes are not zero (a newer
 // peer keeps fields there) passes admit and the full check and keeps those
-// bytes through compact, relayout-free resends and edits elsewhere; a shared
-// delta carries a spare member as plain bytes. Records use field lists, so
-// this runs in every build; no try/catch: also built as test_xspare_noexc.
+// bytes through compact, relayout-free resends and edits elsewhere. Records
+// use field lists, so this runs in every build; no try/catch: also built as
+// test_xspare_noexc.
 #define XBUFFER_FORCE_FULL_CHECK 0
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer_receiver.hpp"
-#include "../xbuffer_shared_delta.hpp"
 #include "zero_run_wire.hpp"
 
 #include <cstdint>
@@ -21,7 +20,6 @@
 #include <type_traits>
 
 using namespace xbuffer;
-namespace xs = xbuffer::xsync;
 
 namespace {
 int failures = 0;
@@ -80,14 +78,6 @@ static_assert(std::string_view(wire_abi_signature<sp::Spare>()) == "record[s:12,
 static_assert(std::string_view(wire_abi_signature<sp::Bytes>()) == "record[s:12,a:4]{@0:i32,@4:array[8]<u8char>}");
 static_assert(wire_schema_hash_v<sp::Bytes>() != wire_schema_hash_v<sp::Spare>());
 XBUFFER_PIN_SCHEMA(sp::Item, "record[s:8,a:4]{@0:i32,@4:bool,@5:u8char,@6:spare[2]}");
-
-// A shared delta sees a spare member as one plain member.
-static_assert(xs::sd_detail::Members<sp::Item>::kind<3> == xs::sd_detail::kMemberPlain);
-static_assert(xs::sd_detail::Members<sp::Item>::size<3> == 2);
-#if !XBUFFER_DETAIL_BIG_ENDIAN
-static_assert(xs::XRecordBody<sp::Item>::whole_body::flat);
-#endif
-static_assert(xs::sd_detail::Info<sp::Root>::plain_bytes == 8 + 4 + 4 + 12);
 
 namespace {
 
@@ -189,38 +179,11 @@ void opaque_on_every_tier() {
     }
 }
 
-// A shared delta: the whole body carries spare bytes, a change body names a
-// spare member as one plain member of its sizeof bytes.
-void shared_delta_bodies() {
-    sp::Item a;
-    a.id = 5;
-    a.on = true;
-    a.kind = 2;
-    fill(a.spare, 3);
-    char body[64];
-    char* end = xs::XRecordBody<sp::Item>::put_whole(body, a);
-    CHECK(end - body == 8);
-    CHECK(xs::XRecordBody<sp::Item>::check_whole(body, end) == end);
-    sp::Item b;
-    CHECK(xs::XRecordBody<sp::Item>::apply_whole(body, b) == end);
-    CHECK(std::memcmp(&a, &b, sizeof a) == 0);
-
-    sp::Item c;
-    const std::uint64_t mask = xs::XRecordBody<sp::Item>::changed(a, c);
-    CHECK(mask == 0b1111);
-    end = xs::XRecordBody<sp::Item>::put_change(body, a, std::uint64_t(1) << 3);
-    CHECK(end - body == 1 + 2);
-    CHECK(xs::XRecordBody<sp::Item>::check_change(body, end) == end);
-    CHECK(xs::XRecordBody<sp::Item>::apply_change(body, c) == end);
-    CHECK(filled(c.spare, 3) && c.id == 0 && !c.on);
-}
-
 } // namespace
 
 int main() {
     defaults();
     opaque_on_every_tier();
-    shared_delta_bodies();
     if (failures) {
         std::fprintf(stderr, "test_xspare: %d failure(s)\n", failures);
         return 1;

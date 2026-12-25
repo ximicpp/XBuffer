@@ -4,13 +4,13 @@ XBuffer's own platform is little-endian, 64-bit or 32-bit: Linux, Windows, macOS
 x86-64, arm64, ARMv7 and x86 ([32-bit hosts](../../docs/BUILD_AND_PLATFORMS.md#32-bit-hosts) need no
 switch). This page covers the big-endian hosts (IBM Z s390x, POWER ppc64 big-endian), an opt-in
 extension: the wire stays little-endian; a big-endian host keeps its images in host order and
-converts at the boundary with `xbuffer_portable.hpp`, which also gives it delta sync, shared deltas
-and the publisher. Build with `XBUFFER_PORTABLE=1`.
+converts at the boundary with `xbuffer_portable.hpp`, which also gives it delta sync.
+Build with `XBUFFER_PORTABLE=1`.
 
 **A big-endian host in a deployment** ([BUILD_AND_PLATFORMS.md](../../docs/BUILD_AND_PLATFORMS.md#big-endian-hosts)):
 
-- It interoperates: it sends and receives the same little-endian wires, image deltas, key deltas and
-  shared delta messages as every other host, byte for byte for the same edits (a raw
+- It interoperates: it sends and receives the same little-endian wires, image deltas and key deltas
+  as every other host, byte for byte for the same edits (a raw
   `touch(p, bytes)` can make a big-endian image delta a few bytes longer, and `free_runs` emission is
   sent dense; both give the same image).
 - Nothing changes for the little-endian hosts: the same code, bytes and speed.
@@ -33,7 +33,7 @@ with the XBuffer source root on the include path:
 ```
 
 On a big-endian host this header comes before any XBuffer header in every translation unit that uses
-delta sync, shared deltas or the publisher (it includes the library itself). If an XBuffer header
+delta sync (it includes the library itself). If an XBuffer header
 came first, the header stops the build with `#error`; without the header, those calls fail to compile
 with a message that names this page.
 
@@ -49,7 +49,7 @@ without the feature a big-endian triplet fails to build the port at the same che
 
 ## Support
 
-| Host | Image in memory | Zero-copy | Delta sync, shared deltas | Checked by |
+| Host | Image in memory | Zero-copy | Delta sync | Checked by |
 | --- | --- | --- | --- | --- |
 | little-endian, 64-bit or 32-bit | the wire | yes | yes | every validation tier; 32-bit: [32-bit hosts](../../docs/BUILD_AND_PLATFORMS.md#32-bit-hosts) |
 | big-endian | host order | no: one reversal per send and per receive | yes, with this header first (below) | `s390x-c++20` (qemu-s390x) column |
@@ -114,12 +114,11 @@ Limits of big-endian hosts:
 - A receive costs a copy and a walk of the image more than on a little-endian host, a send a walk.
 - `to_host` takes dense wires; `try_load` also takes sparse ones (it densifies them first).
 
-## Delta sync, shared deltas and the publisher on big-endian hosts
+## Delta sync on big-endian hosts
 
 With this header first, a big-endian host has the same calls as a little-endian one
-([DELTA_SYNC.md](../../docs/DELTA_SYNC.md), [SHARED_DELTA.md](../../docs/SHARED_DELTA.md)), and they
-write and read the same bytes: image deltas, key deltas and shared delta messages are little-endian,
-and for the same edits a big-endian sender's delta is the little-endian sender's delta byte for byte
+([DELTA_SYNC.md](../../docs/DELTA_SYNC.md)), and they write and read the same bytes: image deltas and
+key deltas are little-endian, and for the same edits a big-endian sender's delta is the little-endian sender's delta byte for byte
 (except after `touch(p, bytes)`, below).
 The conversions are inside the calls; there is nothing to convert by hand. What differs:
 
@@ -134,14 +133,11 @@ The conversions are inside the calls; there is nothing to convert by hand. What 
 - `touch(p, bytes)` widens to the 8-byte words it meets (a scalar's changed bytes sit elsewhere in its
   little-endian form), so its delta may carry a few more bytes; `touch_set` and `touch(value)` touch
   what a little-endian host touches.
-- Shared deltas and the publisher: the framing is read and written little-endian, and each record's
-  bytes are converted as they are written or applied (an `XVariant`'s held alternative included). The
-  cost is a copy and a reversal per changed record.
 
 The tests: `tests/test_portable.cpp` (the conversion on every host), `tests/test_cross_compiler_wire.cpp` (the corpus that x86-64 writes, read, edited and written on
 s390x; delta streams that x86-64 writes give s390x the same replica images, and s390x writes the
 same delta bytes) and the fuzz target `tests/fuzz/fuzz_portable_reverse.cpp`. The s390x column runs
-the whole delta and shared delta suite, the format tests that pin their bytes included. The fuzz target
+the whole delta suite, the format tests that pin their bytes included. The fuzz target
 `tests/fuzz/fuzz_delta_sync.cpp` built as `fuzz_delta_wire_path` runs the big-endian receive path on a
 little-endian host next to the usual one and requires the same verdict, error, payload and cursor (the
 conversions do nothing there; `fuzz_portable_reverse` fuzzes them).

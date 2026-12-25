@@ -588,5 +588,5 @@ What the numbers say:
 
 TLS (terminated at the load balancer, see [Operations](#operations)), the login service (the gateway checks
 tickets signed with a shared secret; the bots sign their own), cold storage and Redis availability, moving a
-dead node's players to other nodes on its own, alliance migration, scenes and AOI
-([SHARED_DELTA.md](../../docs/SHARED_DELTA.md)), and a balancer in front of several gateways.
+dead node's players to other nodes on its own, alliance migration, scenes and AOI,
+and a balancer in front of several gateways.

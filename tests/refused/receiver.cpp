@@ -10,18 +10,8 @@ struct Root {
     std::uint32_t x{};
     XVector<std::uint32_t> values;
 };
-struct Record { std::uint32_t x{}; };
 XBUFFER_RECORD(Root, x, values)
-XBUFFER_RECORD(Record, x)
 XBUFFER_REGISTER_SCHEMA_NAME(Root, "test.refused.receiver")
-
-struct Target {
-    using tables = std::tuple<Record>;
-    template <unsigned K> static constexpr bool keyed = false;
-    Record rec;
-    template <unsigned K> std::int64_t find(std::uint32_t id) { return id == 0 ? 0 : -1; }
-    template <unsigned K> Record& record(std::int64_t) { return rec; }
-};
 
 int main() {
     XReceiver<XLink::from_client> rx(maximum_capacity(4096));
@@ -37,10 +27,6 @@ int main() {
 #elif defined(CASE_delta)
     XDeltaCursor cursor;
     return rx.apply_delta(buffer, wire, cursor) ? 0 : 1;
-#elif defined(CASE_sync)
-    xsync::XSyncCursor cursor;
-    Target target;
-    return rx.apply_sync<XCheck::full>(std::string_view("XS"), cursor, target) ? 0 : 1;
 #elif defined(CASE_view_write)
     // GCC and Clang quote this line, MSVC names its const errors (C2662, C3490, C3892).
     auto v = rx.view<Root>(wire);

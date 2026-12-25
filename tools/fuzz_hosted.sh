@@ -20,7 +20,7 @@
 # fuzzer that did not finish; 2 bad arguments or a failed build.
 set -uo pipefail
 
-KNOWN='v2_wire wire_schemas delta_sync shared_delta schema_family schema_handshake portable_reverse inplace_receive delta_wire_path'
+KNOWN='v2_wire wire_schemas delta_sync schema_family schema_handshake portable_reverse inplace_receive delta_wire_path'
 FUZZ_FLAGS='-max_len=262144 -rss_limit_mb=2048 -timeout=30'
 
 usage() {

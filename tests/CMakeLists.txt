@@ -66,11 +66,9 @@ foreach(test
         test_received_mutation test_receiver test_receiver_forced test_receiver_view test_reflection_advanced
         test_reflection_core test_regrow_used_range test_relayout test_relocating_storage
         test_reset_after_failed_reload test_resize_steps test_retire_discard test_root_spare test_save_compact
-        test_schema_family test_schema_family_xs test_schema_handshake test_schema_pin test_scope_split
-        test_shared_delta test_shared_delta_format test_shared_delta_publisher test_shared_delta_publisher_abandon
-        test_shared_delta_slots test_shared_delta_sync test_shift_relocate test_spare_watch test_stability_contract
-        test_storage_by_content test_string test_transact test_v2_fuzz test_wire_populate test_write_arguments
-        test_xoptional test_xspare test_xvariant)
+        test_schema_family test_schema_handshake test_schema_pin test_scope_split test_shift_relocate
+        test_spare_watch test_stability_contract test_storage_by_content test_string test_transact test_v2_fuzz
+        test_wire_populate test_write_arguments test_xoptional test_xspare test_xvariant)
     xbuffer_test(${test}_noexc SOURCE ${test} NOEXC)
 endforeach()
 
@@ -127,8 +125,8 @@ target_compile_definitions(test_version PRIVATE
     "XBUFFER_TEST_CMAKE_VERSION_PATCH=${XBUFFER_VERSION_PATCH}"
     "XBUFFER_TEST_CMAKE_VERSION_PRERELEASE=\"${XBUFFER_VERSION_PRERELEASE}\"")
 
-# Warnings as errors: every public header with the warnings that strict projects turn on; two warnings that only
-# these tests bring out; and a schema pin below C++26, where a static_assert has no computed text.
+# Warnings as errors: every public header with the warnings that strict projects turn on; a warning that only
+# test_stable_erase_if brings out; and a schema pin below C++26, where a static_assert has no computed text.
 # (COMPILE_WARNING_AS_ERROR needs CMake 3.24; `cmake --compile-no-warning-as-error` turns it off.)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     target_compile_options(test_public_headers_warnings PRIVATE /W3)
@@ -137,9 +135,7 @@ elseif(NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
         -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast)
 endif()
 set_target_properties(test_public_headers_warnings PROPERTIES COMPILE_WARNING_AS_ERROR ON)
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    set_target_properties(test_shared_delta_publisher PROPERTIES COMPILE_WARNING_AS_ERROR ON)
-elseif(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
+if(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
     target_compile_options(test_stable_erase_if PRIVATE -Werror=nontrivial-memcall)
     if(NOT reflection)
         target_compile_options(test_schema_pin PRIVATE -Werror=c++26-extensions)
@@ -317,18 +313,14 @@ xbuffer_refuses(receiver
     "commit_admit|data from a client is never admitted unchecked"
     "view_admit|view it with XCheck::bounds"
     "view_write|VIEW_WRITE_MARKER|C2662|C3490|C3892"
-    "delta|a client sends whole messages"
-    "sync|a client's uplink is not read as one")
+    "delta|a client sends whole messages")
 # Deltas need contrib/portable on a big-endian host, fixed messages have no big-endian form.
 if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
     set(needs_portable "static(_assert| assertion) failed[^\n]*need[^\n]*contrib/portable")
     xbuffer_refuses(big_endian
         "whole_image|"
         "delta|${needs_portable}"
-        "delta_apply|${needs_portable}"
-        "shared_delta|${needs_portable}"
-        "shared_delta_apply|${needs_portable}"
-        "publisher|${needs_portable}")
+        "delta_apply|${needs_portable}")
     set(no_fixed "static(_assert| assertion) failed[^\n]*fixed messages[^\n]*big-endian host")
     xbuffer_refuses(big_endian_fixed
         "header|"

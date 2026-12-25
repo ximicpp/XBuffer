@@ -69,18 +69,15 @@ and 4 ticks per cycle:
 | `UP`, `UC`, `US` | Clients stand still and get what changed in their view: peace, combat, stress |
 | `UL` | Clients send orders to the server |
 | `N*`, `NB`, `LK`, `LN`, `SN` | The same as `U*`, `EB`, `L`, `LD` and `SD` with XBuffer's own deltas (`save_delta_into`) |
-| `D*` | The same as `U*` with one encoding shared by all clients (`xbuffer_shared_delta.hpp`), against the same scheme written with zpp::bits |
 
 `send` encodes, `recv` receives with the format's checks and reads, `apply` puts a change into the client's view, `diff`
-and `pub` make a delta. A `W` before the dot is one client with a warm cache, a `Z` is zstd of what was sent, a `T` in `D*`
-the receive without the full check. The formats `xbuffer_trusted`, `cista_unchecked` and `flatbuffers_noverify` leave the
+makes a delta. A `W` before the dot is one client with a warm cache, a `Z` is zstd of what was sent. The formats `xbuffer_trusted`, `cista_unchecked` and `flatbuffers_noverify` leave the
 checks out and are the ones judged, because the links between servers and from server to client are trusted.
 
 | Variable | Effect |
 | --- | --- |
 | `SLG_REUSE=1` | Every format keeps its buffers and objects between messages |
 | `SLG_NATIVE_OFF=1`, `SLG_NB_OFF=1`, `SLG_UL_OFF=1` | Without XBuffer's deltas, without `NB`, without `UL`. Rows of XBuffer that are compared with a rival come from a process without XBuffer's deltas |
-| `SLG_D3=1`, `=2` | Only the `D*` cases, or those and `N*` |
 | `SLG_XPORT=1` | Adds a copy to and from a transport buffer (`tools/perf_gate/xport_columns.py`) |
 | `SLG_XBUFFER_CAP_MIB=16` | Smaller address space per buffer, for valgrind |
 

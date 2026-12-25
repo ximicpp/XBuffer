@@ -393,8 +393,7 @@ namespace xbuffer {
 } // namespace xbuffer
 
 // New is the next version of Prev. At global scope after the field lists and schema names,
-// before New is used, for every root type and shared-delta record type. Prev stays in the code
-// (docs/SCHEMA_EVOLUTION.md section 7).
+// before New is used, for every root type. Prev stays in the code (docs/SCHEMA_EVOLUTION.md section 7).
 #define XBUFFER_SCHEMA_FAMILY(New, Prev)                                       \
     XBUFFER_CHECK_GLOBAL_NAMESPACE_("XBUFFER_SCHEMA_FAMILY")                   \
     static_assert(!::std::is_same_v<New, Prev>,                                \

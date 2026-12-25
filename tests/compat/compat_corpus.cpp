@@ -9,16 +9,13 @@
 //        only), save_compact with the default slack and with slack 0;
 //   d.*  image delta streams, a key delta and four deltas each: by compare,
 //        touched_only, a touches baseline (run frames), with the digest, with
-//        whole blocks; and a late joiner's key delta (key_delta_into);
-//   s.*  shared deltas (XS 2.0): a key message and three deltas with enter,
-//        change, leave and diff sections, ops written in place and copied from
-//        a body store;
+//        whole blocks (written by the 2.x releases, read by all); and a late
+//        joiner's key delta (key_delta_into);
 //   f.*  an add-only family (XSpare, XBUFFER_SCHEMA_FAMILY): whole wires of both
-//        versions, a delta stream and shared deltas from the newer version, and
-//        the handshake hello and ack of both versions;
+//        versions, a delta stream from the newer version, and the handshake
+//        hello and ack of both versions;
 //   m.*  fixed messages: one record, a batch, and a batch of each version of an
-//        add-only family (from 2.2.0's revision of this file on, so the corpora
-//        frozen before it have none);
+//        add-only family;
 //   h.*  a root with hash maps (XHashMap, xbuffer_hash_map.hpp): a compact wire
 //        and a delta stream. Written and read by releases that have the header
 //        (2.3.0 on); earlier ones skip these entries.
@@ -27,8 +24,7 @@
 // wires and image deltas, the hash of the image the entry loads as (its dense
 // save). A reader takes each entry every way the stable API offers (load with
 // the full check; XReceiver reload admit and full; the bounds-tier view of a
-// dense wire; apply_delta; apply_sync admit and full; the other
-// version of the family) and requires the writer's digest and image. It also
+// dense wire; apply_delta; the other version of the family) and requires the writer's digest and image. It also
 // edits each whole wire and requires the writer's digest after the same edit.
 //
 // The corpora in tests/compat/corpus are frozen: they are read by whatever
@@ -54,7 +50,6 @@
 #include "xbuffer.hpp"
 #include "xbuffer_handshake.hpp"
 #include "xbuffer_receiver.hpp"
-#include "xbuffer_shared_delta.hpp"
 #if __has_include("xbuffer_fixed_message.hpp")
 #  include "xbuffer_fixed_message.hpp"
 #else   // 2.1.0 and 2.1.1 keep it here
@@ -85,12 +80,10 @@
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <utility>
 #include <vector>
 
 namespace xo = xbuffer;
-namespace xs = xbuffer::xsync;
 
 // ---- types ------------------------------------------------------------------
 // No implicit padding anywhere (checked below), so every byte of a wire is a
@@ -119,11 +112,6 @@ struct Unit {
     xo::XString tag;
     std::uint32_t flags{};
 };
-struct Pair {
-    std::int32_t a{};
-    std::int32_t b{};
-};
-using Choice = xo::XVariant<Pair, std::int64_t, Kind>;
 struct World {
     std::uint64_t seed{};
     std::int8_t i8{};
@@ -148,37 +136,8 @@ struct World {
     xo::XVector<std::uint64_t> big;
     xo::XOptional<xo::XString> motd;
     xo::XOptional<std::int32_t> level;
-    Choice choice;
 };
 } // namespace cc
-
-// Shared deltas: the root record (table 0), a keyed record with containers
-// (table 1) and a fixed table of plain records (table 2).
-namespace ccs {
-struct Head {
-    std::int64_t tick{};
-    std::uint32_t seq{};
-    std::uint32_t flags{};
-};
-struct Item {
-    std::uint32_t hp{};
-    bool on{};
-    std::uint8_t level{};
-    std::int16_t pos{};
-    xo::XString name;
-    xo::XVector<std::uint16_t> marks;
-};
-struct Tile {
-    std::int32_t owner{};
-    std::uint32_t flags{};
-    std::int64_t stamp{};
-};
-struct View {
-    Head head;
-    xo::XVector<Item> recs;
-    xo::XVector<Tile> tiles;
-};
-} // namespace ccs
 
 // Fixed messages: every scalar width, an array, an enum and bools.
 namespace ccm {
@@ -216,11 +175,6 @@ struct Player {
     xo::XVector<Hero> heroes;
     xo::XSpare<16> spare{};
 };
-struct Party {
-    ccs::Head head;
-    xo::XVector<Hero> recs;
-    xo::XVector<ccs::Tile> tiles;
-};
 } // namespace fam1
 namespace fam2 {
 struct Move {
@@ -245,39 +199,24 @@ struct Player {
     std::int64_t vip{};
     xo::XSpare<8> spare{};
 };
-struct Party {
-    ccs::Head head;
-    xo::XVector<Hero> recs;
-    xo::XVector<ccs::Tile> tiles;
-};
 } // namespace fam2
 
 XBUFFER_RECORD(cc::Vec3, x, y, z)
 XBUFFER_RECORD(cc::Item, id, equipped, kind, count, weight, name, stats)
 XBUFFER_RECORD(cc::Unit, hp, pos, slots, tag, flags)
-XBUFFER_RECORD(cc::Pair, a, b)
 XBUFFER_RECORD(cc::World, seed, i8, u8, i16, i32, u32, f32, i64, f64, flag, kind, u16, title, code, units, items,
-               by_id, tags, counters, names, big, motd, level, choice)
-XBUFFER_RECORD(ccs::Head, tick, seq, flags)
-XBUFFER_RECORD(ccs::Item, hp, on, level, pos, name, marks)
-XBUFFER_RECORD(ccs::Tile, owner, flags, stamp)
-XBUFFER_RECORD(ccs::View, head, recs, tiles)
+               by_id, tags, counters, names, big, motd, level)
 XBUFFER_RECORD(ccm::Tick, seq, price, qty, ratio, levels, kind, firm)
 XBUFFER_RECORD(fam1::Move, unit, x, y, spare)
 XBUFFER_RECORD(fam2::Move, unit, x, y, rank)
 XBUFFER_RECORD(fam1::Hero, id, level, name, spare)
 XBUFFER_RECORD(fam1::Player, uid, gold, gems, nick, heroes, spare)
-XBUFFER_RECORD(fam1::Party, head, recs, tiles)
 XBUFFER_RECORD(fam2::Hero, id, level, name, star, spare)
 XBUFFER_RECORD(fam2::Player, uid, gold, gems, nick, heroes, vip, spare)
-XBUFFER_RECORD(fam2::Party, head, recs, tiles)
 
 XBUFFER_REGISTER_SCHEMA_NAME(cc::World, "compat.world")
-XBUFFER_REGISTER_SCHEMA_NAME(ccs::View, "compat.xs.view")
 XBUFFER_REGISTER_SCHEMA_NAME(fam1::Player, "compat.family.player")
 XBUFFER_REGISTER_SCHEMA_NAME(fam2::Player, "compat.family.player")
-XBUFFER_REGISTER_SCHEMA_NAME(fam1::Party, "compat.family.party1")
-XBUFFER_REGISTER_SCHEMA_NAME(fam2::Party, "compat.family.party2")
 XBUFFER_REGISTER_SCHEMA_NAME(ccm::Tick, "compat.fixed.tick")
 XBUFFER_REGISTER_SCHEMA_NAME(fam1::Move, "compat.family.move")
 XBUFFER_REGISTER_SCHEMA_NAME(fam2::Move, "compat.family.move")
@@ -300,9 +239,7 @@ XBUFFER_SCHEMA_FAMILY(fam2::Hero, fam1::Hero)
 XBUFFER_SCHEMA_FAMILY(fam2::Move, fam1::Move)
 
 static_assert(!xo::has_implicit_padding_v<cc::World>);
-static_assert(!xo::has_implicit_padding_v<ccs::View>);
 static_assert(!xo::has_implicit_padding_v<fam1::Player> && !xo::has_implicit_padding_v<fam2::Player>);
-static_assert(!xo::has_implicit_padding_v<fam1::Party> && !xo::has_implicit_padding_v<fam2::Party>);
 
 namespace {
 
@@ -409,7 +346,6 @@ std::uint64_t digest(const cc::World& w) {
     if (w.motd.has_value()) f.s(w.motd->view());
     f.u(w.level.has_value());
     if (w.level.has_value()) f.u(std::uint64_t(std::int64_t(*w.level)));
-    f.u(w.choice.index()).bytes(w.choice.bytes_, sizeof w.choice.bytes_);
     return f.h;
 }
 
@@ -436,13 +372,6 @@ std::uint64_t digest(const fam2::Player& p) {
     f.u(std::uint64_t(p.vip));
     return f.h;
 }
-
-void add(Fnv& f, const ccs::Item& it) {
-    f.u(it.hp).u(it.on).u(it.level).u(std::uint64_t(std::int64_t(it.pos))).s(it.name.view());
-    add_u16s(f, it.marks);
-}
-void add(Fnv& f, const ccs::Head& h) { f.u(std::uint64_t(h.tick)).u(h.seq).u(h.flags); }
-void add(Fnv& f, const ccs::Tile& t) { f.u(std::uint64_t(std::int64_t(t.owner))).u(t.flags).u(std::uint64_t(t.stamp)); }
 
 // ---- the corpus file ------------------------------------------------------------
 // XBUFFER-COMPAT-CORPUS 1
@@ -642,7 +571,6 @@ void fill(cc::World& w, Rng& in) {
     for (int i = 0; i < 64; ++i) w.big.push_back(in.next());
     w.motd = in.text(12, 30);
     w.level = std::int32_t(in.below(1000));
-    w.choice.emplace<cc::Pair>(std::int32_t(in.next()), std::int32_t(-7));
 }
 
 xo::XBuffer<cc::World> make_world() {
@@ -671,7 +599,7 @@ void churn(cc::World& w) {
 }
 
 // The fixed edits of a received wire: scalars, inserts and erases in every
-// container, an inline string made long, a reset optional, another alternative.
+// container, an inline string made long, a reset optional.
 void edit(cc::World& w) {
     Rng in{0x5eed00ed5eed00edull};
     w.seed ^= 0x00ff00ff00ff00ffull;
@@ -696,7 +624,6 @@ void edit(cc::World& w) {
     if (w.motd.has_value()) w.motd.reset();
     else w.motd = std::string("a message of the day from the receiver");
     w.level = std::int32_t(5);
-    w.choice.emplace<std::int64_t>(std::int64_t(-9));
 }
 
 void put_wire(Corpus& c, const char* name, std::string wire) {
@@ -773,12 +700,21 @@ struct Stream {
     xo::XDeltaOptions options;
     std::uint64_t id;
 };
+// Only the 2.x releases can send whole blocks; every receiver takes them.
+template <class Options>
+concept SendsWholeBlocks = requires(Options o) { o.whole_blocks = true; };
+template <class Options = xo::XDeltaOptions>
+Options whole_blocks() {
+    Options o;
+    if constexpr (SendsWholeBlocks<Options>) o.whole_blocks = true;
+    return o;
+}
 const std::array<Stream, 5> kStreams{{
     {"d.cmp", xo::XDeltaRecord::copy, {}, 0x0101010101010101ull},
     {"d.touch", xo::XDeltaRecord::copy, xo::XDeltaOptions{.touched_only = true}, 0x0202020202020202ull},
     {"d.touches", xo::XDeltaRecord::touches, {}, 0x0303030303030303ull},
     {"d.digest", xo::XDeltaRecord::copy, xo::XDeltaOptions{.digest = true}, 0x0404040404040404ull},
-    {"d.whole", xo::XDeltaRecord::copy, xo::XDeltaOptions{.whole_blocks = true}, 0x0505050505050505ull},
+    {"d.whole", xo::XDeltaRecord::copy, whole_blocks(), 0x0505050505050505ull},
 }};
 constexpr int kDeltaSteps = 5;   // the key delta, then steps 1 to 4
 
@@ -811,15 +747,13 @@ void delta_step(xo::XBuffer<cc::World>& b, int k) {
         w.names.clear();
         b.touch(w.names);
         break;
-    case 4:   // growth past the used size, an optional, another alternative
+    case 4:   // growth past the used size, an optional
         for (int i = 0; i < 300; ++i) w.big.push_back(in.next());
         b.touch(w.big);
         w.motd.reset();
         b.touch(w.motd);
         w.level = std::int32_t(77);
         b.touch(w.level);
-        w.choice.emplace<cc::Kind>(cc::Kind::staff);
-        b.touch(w.choice);
         break;
     default:
         break;
@@ -830,6 +764,7 @@ std::string entry_name(const char* stream, int k) { return std::string(stream) +
 
 void write_deltas(Corpus& c) {
     for (const Stream& s : kStreams) {
+        if (s.name == std::string_view("d.whole") && !SendsWholeBlocks<xo::XDeltaOptions>) continue;
         auto snd = make_world();
         xo::XDeltaBaseline base(s.record, s.id);
         for (int k = 0; k < kDeltaSteps; ++k) {
@@ -839,8 +774,7 @@ void write_deltas(Corpus& c) {
             Entry& e = c.add(entry_name(s.name, k), std::move(d));
             e.meta["content"] = digest(snd.plain_root());
             e.meta["image"] = hash_bytes(dense_image(snd));
-            if (k == 2 && s.record == xo::XDeltaRecord::copy && s.options.digest == false &&
-                s.options.touched_only == false && s.options.whole_blocks == false) {
+            if (k == 2 && s.name == std::string_view("d.cmp")) {
                 // A late joiner of d.cmp: the key delta at version 3, then d.cmp.3 and d.cmp.4.
                 std::string key;
                 base.key_delta_into(key);
@@ -880,339 +814,6 @@ void read_deltas(Report& r, const Corpus& c) {
     const Entry* d3 = c.find("d.cmp.3");
     const Entry* d4 = c.find("d.cmp.4");
     if (join && d3 && d4) read_chain(r, {join, d3, d4});
-}
-
-// ---- shared deltas (s.*, f.s.*) ---------------------------------------------------------
-
-enum : unsigned { kHead = 0, kRec = 1, kTile = 2 };
-constexpr std::size_t kTiles = 4;
-constexpr std::uint64_t kXsStream = 0x0123456789abcdefull;
-
-// The client: records keyed by id in slots of its view, a fixed table of tiles.
-template <class View, class Rec>
-struct Client {
-    using tables = std::tuple<ccs::Head, Rec, ccs::Tile>;
-    template <unsigned K> static constexpr bool keyed = K == kRec;
-    xo::XBuffer<View> buf = make<View>();
-    std::map<std::uint32_t, std::int64_t> idx;   // id -> slot
-    std::vector<std::int64_t> free;
-
-    Client() { buf.plain_root().tiles.resize(kTiles); }
-    View& v() { return buf.plain_root(); }
-    template <unsigned K> std::int64_t find(std::uint32_t id) {
-        if constexpr (K == kHead) return id == 0 ? 0 : -1;
-        else if constexpr (K == kTile) return id < kTiles ? std::int64_t(id) : -1;
-        else {
-            const auto it = idx.find(id);
-            return it == idx.end() ? -1 : it->second;
-        }
-    }
-    template <unsigned K> auto& record(std::int64_t h) {
-        if constexpr (K == kHead) return v().head;
-        else if constexpr (K == kTile) return v().tiles[std::size_t(h)];
-        else return v().recs[std::size_t(h)];
-    }
-    template <unsigned K> std::int64_t enter(std::uint32_t id) {
-        std::int64_t slot;
-        if (!free.empty()) {
-            slot = free.back();
-            free.pop_back();
-        } else {
-            slot = std::int64_t(v().recs.size());
-            v().recs.resize(v().recs.size() + 1);
-        }
-        idx[id] = slot;
-        return slot;
-    }
-    template <unsigned K> void leave(std::uint32_t id, std::int64_t h) {
-        xs::XRecordBody<Rec>::clear(v().recs[std::size_t(h)]);
-        idx.erase(id);
-        free.push_back(h);
-    }
-    void clear_keyed() {
-        for (const auto& [id, slot] : idx) {
-            xs::XRecordBody<Rec>::clear(v().recs[std::size_t(slot)]);
-            free.push_back(slot);
-        }
-        idx.clear();
-    }
-    std::uint64_t digest() {
-        Fnv f;
-        add(f, v().head);
-        f.u(idx.size());
-        for (const auto& [id, slot] : idx) {
-            f.u(id);
-            add(f, v().recs[std::size_t(slot)]);
-        }
-        for (const auto& t : v().tiles) add(f, t);
-        return f.h;
-    }
-};
-
-template <class View, class Rec, xo::XCheck C>
-xo::XStatus apply_sync(Client<View, Rec>& t, xs::XSyncCursor& cursor, std::string_view msg) {
-    xo::XReceiver<xo::XLink::from_server> rx(cap());
-    if (xs::is_key(msg)) t.clear_keyed();
-    if constexpr (C == xo::XCheck::full) return rx.template apply_sync<xo::XCheck::full>(msg, cursor, t);
-    else return rx.apply_sync(msg, cursor, t);
-}
-
-void set_rec(ccs::Item& it, Rng& in, int i) {
-    it.hp = std::uint32_t(in.below(1000));
-    it.on = in.below(2) == 1;
-    it.level = std::uint8_t(in.next());
-    it.pos = std::int16_t(in.next());
-    it.name = in.text(i % 2 ? 0 : 12, i % 2 ? 10 : 24);
-    const std::size_t n = std::size_t(in.below(5));
-    for (std::size_t k = 0; k < n; ++k) it.marks.push_back(std::uint16_t(in.next()));
-}
-void change_a(ccs::Item& it) {
-    it.hp = 90;
-    it.name = std::string_view("abc");
-}
-void change_b(ccs::Item& it) {
-    it.marks.push_back(0x7777);
-    it.on = !it.on;
-}
-void set_rec(fam2::Hero& h, Rng& in, int i) {
-    h.id = std::int32_t(in.next());
-    h.level = std::int32_t(in.below(100));
-    h.name = in.text(i % 2 ? 0 : 12, i % 2 ? 10 : 24);
-    h.star = std::int32_t(in.below(6));
-}
-void change_a(fam2::Hero& h) {
-    h.level += 1;
-    h.star = 5;   // a field of version 2: in version 1's spare
-}
-void change_b(fam2::Hero& h) { h.name = std::string_view("a name long enough for a heap block"); }
-
-// The server side of one connection, by hand (docs/SHARED_DELTA.md "Sender by
-// hand"): `now` holds each record's current value, `was` what the client holds.
-template <class View, class Rec>
-struct Server {
-    xo::XBuffer<View> now = make<View>(), was = make<View>();
-    std::map<std::uint32_t, std::size_t> at;   // id -> index in now / was
-    xs::XSyncOut msg, store, scratch;
-    ccs::Head head{};
-
-    Server() {
-        now.plain_root().tiles.resize(kTiles);
-        was.plain_root().tiles.resize(kTiles);
-    }
-    Rec& cur(std::uint32_t id) { return now.plain_root().recs[at.at(id)]; }
-    Rec& held(std::uint32_t id) { return was.plain_root().recs[at.at(id)]; }
-    void spawn(std::uint32_t id, Rng& in, int i) {
-        at[id] = now.plain_root().recs.size();
-        set_rec(now.plain_root().recs.emplace_back(), in, i);
-        was.plain_root().recs.emplace_back();
-    }
-    // The client holds `id` as now: was takes the whole body.
-    void sent_whole(std::uint32_t id) {
-        scratch.clear();
-        const std::size_t n = xs::put_whole_op(scratch, 0, cur(id));
-        (void)n;
-        xs::XRecordBody<Rec>::apply_whole(scratch.data() + 4, held(id));
-    }
-    void sent_change(std::uint32_t id, std::uint64_t mask) {
-        scratch.clear();
-        (void)xs::put_change_op(scratch, 0, cur(id), mask);
-        xs::XRecordBody<Rec>::apply_change(scratch.data() + 4, held(id));
-    }
-    std::uint64_t mask(std::uint32_t id) { return xs::XRecordBody<Rec>::changed(cur(id), held(id)); }
-    ccs::Tile& tile(std::size_t i) { return now.plain_root().tiles[i]; }
-    ccs::Tile& tile_held(std::size_t i) { return was.plain_root().tiles[i]; }
-};
-
-// Four messages: a key, then deltas with leave, change, enter and diff
-// sections, ops encoded in place and copied from a body store under another
-// id, and a message of the head alone.
-template <class View, class Rec>
-std::vector<std::string> xs_messages() {
-    Server<View, Rec> s;
-    Rng in{0x5a5a000000000001ull};
-    s.spawn(7, in, 0);
-    s.spawn(300, in, 1);
-    s.spawn(12, in, 2);
-    s.spawn(9, in, 3);
-    for (std::size_t i = 0; i < kTiles; ++i) {
-        s.tile(i).owner = std::int32_t(in.below(64));
-        s.tile(i).flags = std::uint32_t(in.next());
-        s.tile(i).stamp = std::int64_t(in.next());
-    }
-    std::vector<std::string> out;
-    // 0: key, version 1: records 7, 300 (through the store, written under id
-    // 0) and 12; every tile.
-    s.head = {1, 10, 0};
-    {
-        xs::XSyncWriter m(s.msg, s.head, 1, kXsStream);
-        m.begin(kRec, xs::enter);
-        m.whole(7, s.cur(7));
-        s.store.clear();
-        const std::size_t n = xs::put_whole_op(s.store, 0, s.cur(300));
-        m.op(s.store.data(), n, 300);
-        m.whole(12, s.cur(12));
-        m.end();
-        m.begin(kTile, xs::enter);
-        for (std::uint32_t i = 0; i < kTiles; ++i) m.whole(i, s.tile(i));
-        m.end();
-        m.finish();
-        for (const std::uint32_t id : {7u, 300u, 12u}) s.sent_whole(id);
-        for (std::size_t i = 0; i < kTiles; ++i) s.tile_held(i) = s.tile(i);
-    }
-    out.emplace_back(s.msg.view());
-    // 1, version 2: 300 leaves, 7 changes, 9 enters, tile 1 differs.
-    s.head = {2, 11, 1};
-    {
-        change_a(s.cur(7));
-        s.tile(1).owner += 1;
-        xs::XSyncWriter m(s.msg, s.head, 2);
-        const std::uint32_t gone = 300;
-        m.leaves(kRec, &gone, 1);
-        m.begin(kRec, xs::change);
-        const std::uint64_t mask = s.mask(7);
-        (void)m.change(7, s.cur(7), mask);
-        m.end();
-        m.begin(kRec, xs::enter);
-        m.whole(9, s.cur(9));
-        m.end();
-        m.begin(kTile, xs::change);
-        (void)m.diff(1, s.tile(1), s.tile_held(1));
-        m.end();
-        m.finish();
-        s.sent_change(7, mask);
-        s.sent_whole(9);
-    }
-    out.emplace_back(s.msg.view());
-    // 2, version 3: 12 changes (a body store op), 300 enters again (a store
-    // op under another id), tile 2 differs (a store op), 9 leaves.
-    s.head = {3, 12, 2};
-    {
-        change_b(s.cur(12));
-        change_a(s.cur(300));
-        s.tile(2).stamp = -5;
-        s.tile(2).flags ^= 0xff;
-        s.store.clear();
-        const std::uint64_t mask = s.mask(12);
-        const std::size_t c_at = s.store.size();
-        const std::size_t c_len = xs::put_change_op(s.store, 12, s.cur(12), mask);
-        const std::size_t w_at = s.store.size();
-        const std::size_t w_len = xs::put_whole_op(s.store, 0, s.cur(300));
-        const std::size_t t_at = s.store.size();
-        const std::size_t t_len = xs::put_diff_op(s.store, 2, s.tile(2), s.tile_held(2));
-        xs::XSyncWriter m(s.msg, s.head, 3);
-        m.begin(kRec, xs::change);
-        m.op(s.store.data() + c_at, c_len);
-        m.end();
-        m.begin(kRec, xs::enter);
-        m.op(s.store.data() + w_at, w_len, 300);
-        m.end();
-        m.begin(kTile, xs::change);
-        m.op(s.store.data() + t_at, t_len);
-        m.end();
-        const std::uint32_t gone = 9;
-        m.leaves(kRec, &gone, 1);
-        m.finish();
-        s.sent_change(12, mask);
-        s.sent_whole(300);
-    }
-    out.emplace_back(s.msg.view());
-    // 3, version 4: the head alone.
-    s.head = {4, 13, 3};
-    {
-        xs::XSyncWriter m(s.msg, s.head, 4);
-        m.finish();
-    }
-    out.emplace_back(s.msg.view());
-    return out;
-}
-
-// Applies the messages in order on a client and returns its digest after each.
-template <class View, class Rec, xo::XCheck C>
-std::vector<std::uint64_t> xs_digests(const std::vector<std::string>& msgs, std::string& error) {
-    Client<View, Rec> t;
-    xs::XSyncCursor cursor;
-    std::vector<std::uint64_t> out;
-    for (const auto& m : msgs) {
-        const xo::XStatus st = apply_sync<View, Rec, C>(t, cursor, m);
-        if (!st) {
-            error = st.error().message;
-            return out;
-        }
-        out.push_back(t.digest());
-    }
-    return out;
-}
-
-template <class View, class Rec>
-void put_xs(Corpus& c, const char* prefix, const std::vector<std::string>& msgs, const char* key,
-            const std::vector<std::uint64_t>& digests, bool first) {
-    for (std::size_t k = 0; k < msgs.size(); ++k) {
-        const std::string name = std::string(prefix) + "." + std::to_string(k);
-        Entry* e = nullptr;
-        if (first) e = &c.add(name, msgs[k]);
-        else
-            for (auto& x : c.entries)
-                if (x.name == name) e = &x;
-        e->meta[key] = k < digests.size() ? digests[k] : 0;
-    }
-}
-
-void write_shared(Corpus& c) {
-    std::string error;
-    {
-        const auto msgs = xs_messages<ccs::View, ccs::Item>();
-        const auto d = xs_digests<ccs::View, ccs::Item, xo::XCheck::full>(msgs, error);
-        put_xs<ccs::View, ccs::Item>(c, "s", msgs, "content", d, true);
-    }
-    {
-        // From a server of version 2; clients of both versions.
-        const auto msgs = xs_messages<fam2::Party, fam2::Hero>();
-        const auto d2 = xs_digests<fam2::Party, fam2::Hero, xo::XCheck::full>(msgs, error);
-        const auto d1 = xs_digests<fam1::Party, fam1::Hero, xo::XCheck::full>(msgs, error);
-        put_xs<fam2::Party, fam2::Hero>(c, "f.s", msgs, "content", d2, true);
-        put_xs<fam2::Party, fam2::Hero>(c, "f.s", msgs, "other", d1, false);
-    }
-    if (!error.empty()) throw std::runtime_error("shared deltas: the writer's own client refused a message: " + error);
-}
-
-template <class View, class Rec, xo::XCheck C>
-void read_xs_chain(Report& r, const std::vector<const Entry*>& chain, const char* key, const std::string& how) {
-    Client<View, Rec> t;
-    xs::XSyncCursor cursor;
-    for (const Entry* e : chain) {
-        r.entry = e->name;
-        const xo::XStatus st = apply_sync<View, Rec, C>(t, cursor, e->bytes);
-        r.status(st, "apply_sync " + how);
-        if (!st) return;
-        r.same(t.digest(), e->at(key), how + ": content");
-    }
-}
-
-std::vector<const Entry*> xs_chain(const Corpus& c, const char* prefix) {
-    std::vector<const Entry*> chain;
-    for (int k = 0;; ++k) {
-        const Entry* e = c.find(std::string(prefix) + "." + std::to_string(k));
-        if (!e) break;
-        chain.push_back(e);
-    }
-    return chain;
-}
-
-void read_shared(Report& r, const Corpus& c) {
-    if (const auto chain = xs_chain(c, "s"); !chain.empty()) {
-        r.entry = "s";
-        r.expect(chain.size() == 4, "shared delta stream is complete");
-        read_xs_chain<ccs::View, ccs::Item, xo::XCheck::admit>(r, chain, "content", "admit");
-        read_xs_chain<ccs::View, ccs::Item, xo::XCheck::full>(r, chain, "content", "full");
-    }
-    if (const auto chain = xs_chain(c, "f.s"); !chain.empty()) {
-        r.entry = "f.s";
-        r.expect(chain.size() == 4, "family shared delta stream is complete");
-        read_xs_chain<fam2::Party, fam2::Hero, xo::XCheck::admit>(r, chain, "content", "version 2 admit");
-        read_xs_chain<fam2::Party, fam2::Hero, xo::XCheck::full>(r, chain, "content", "version 2 full");
-        read_xs_chain<fam1::Party, fam1::Hero, xo::XCheck::admit>(r, chain, "other", "version 1 admit");
-        read_xs_chain<fam1::Party, fam1::Hero, xo::XCheck::full>(r, chain, "other", "version 1 full");
-    }
 }
 
 // ---- the family (f.*) ----------------------------------------------------------------
@@ -1607,7 +1208,6 @@ Corpus write_corpus() {
     c.version = XBUFFER_VERSION_STRING;
     write_wires(c);
     write_deltas(c);
-    write_shared(c);
     write_family(c);
     write_fixed(c);
 #if COMPAT_HASH_MAP
@@ -1626,8 +1226,6 @@ bool known_entry(const std::string& n) {
     for (const Stream& s : kStreams)
         for (int k = 0; k < kDeltaSteps; ++k)
             if (n == entry_name(s.name, k)) return true;
-    for (int k = 0; k < 4; ++k)
-        if (n == "s." + std::to_string(k) || n == "f.s." + std::to_string(k)) return true;
     for (int k = 0; k < 3; ++k)
         if (n == "f.d." + std::to_string(k)) return true;
     for (int k = 0; k < kHashSteps; ++k)
@@ -1645,8 +1243,7 @@ int read_corpus(const Corpus& c, const std::string& label) {
     }
     // The entries every writer from 2.0.0 on writes.
     for (const char* need : {"w.auto", "w.dense", "w.free_runs", "w.auto_churned", "w.compact", "w.compact0",
-                             "d.cmp.0", "d.join", "s.0", "f.v1.wire", "f.v2.wire", "f.d.0", "f.s.0",
-                             "f.hello.v1", "f.ack.v2"}) {
+                             "d.cmp.0", "d.join", "f.v1.wire", "f.v2.wire", "f.d.0", "f.hello.v1", "f.ack.v2"}) {
         r.entry = need;
         r.expect(c.find(need) != nullptr, "missing");
     }
@@ -1657,7 +1254,6 @@ int read_corpus(const Corpus& c, const std::string& label) {
             read_wire(r, e);
         }
         read_deltas(r, c);
-        read_shared(r, c);
         read_family(r, c);
         read_fixed(r, c);
 #if COMPAT_HASH_MAP

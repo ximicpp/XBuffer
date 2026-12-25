@@ -10,19 +10,13 @@
 //      on the admit tier (XReceiver<server_peer>). A wire two versions accept
 //      re-saves to the same bytes from both, and an edit by the earliest one
 //      (a plain field) reaches the others with every other byte kept.
-//   1  a shared delta change body of a unit record in three versions: the
-//      same rule for check_change, the same end, and applied on equal
-//      records the same whole bodies after.
-//   2  a shared delta whole body of the same record: the same as 1 for
-//      check_whole and apply_whole.
-//   3  a whole wire of a root holding units of the three versions: the
-//      same rules as 0. The unit has a one-of value whose later versions
-//      append an alternative (an earlier one holds the index as opaque
-//      bytes) and one taken from spare bytes in v2.
+//   1  a whole wire of a root holding units of the three versions: the same
+//      rules. The unit has a one-of value whose later versions append an
+//      alternative (an earlier one holds the index as opaque bytes) and one
+//      taken from spare bytes in v2.
 //
 // Field lists, so the client build (C++20) runs it too.
 #include "v2_fuzz_core.hpp"
-#include "../../xbuffer_shared_delta.hpp"
 #include "../schema_family/player_versions.hpp"
 
 #include <filesystem>
@@ -107,8 +101,6 @@ xo::XUntypedBuffer::MaximumCapacity grow_cap() {
     return xo::XUntypedBuffer::maximum_capacity(kLimit).with_growth(xo::XGrowPolicy::Automatic);
 }
 
-// ---- modes 0 and 3: whole wires ----------------------------------------------------
-
 template <class P>
 xo::XStatus admit(const std::string& w) {
     static xo::XReceiver<xo::XLink::server_peer> rx(xo::XUntypedBuffer::maximum_capacity(kLimit));
@@ -121,7 +113,7 @@ xo::XStatus admit(const std::string& w) {
 }
 
 // An edit of fields all three versions know: the same in each, so it gives
-// the same bytes in each. In mode 3 it also writes a one-of value only when
+// the same bytes in each. In mode 1 it also writes a one-of value only when
 // it holds the first alternative (a later one is unknown to v1).
 void bump(P1& p) { p.gold += 1; }
 void bump(P2& p) { p.gold += 1; }
@@ -164,65 +156,6 @@ void wires(const std::string& w) {
         if (!r3) fail("v3 rejects the wire v1 wrote after an edit of a wire v3 accepted");
         if (l3->save_verified(image) != e || r3->save_verified(image) != e) fail("v1's edit lost bytes of v3");
     }
-}
-
-// ---- modes 1 and 2: shared delta bodies --------------------------------------------
-
-// Three units, one per version, in one buffer (containers need one).
-struct Units {
-    xo::XUntypedBuffer buf = xo::XUntypedBuffer::create<ff::v3::Units>(std::size_t(1) << 16, grow_cap());
-    Units() { buf.root<ff::v3::Units>().units.resize(3); }
-    template <class U> U& at(std::size_t i) { return reinterpret_cast<U&>(buf.root<ff::v3::Units>().units[i]); }
-};
-
-template <class U>
-std::string whole_of(const U& u) {
-    std::string out(xbuffer::xsync::XRecordBody<U>::whole_room(u) + 64, '\0');
-    char* e = xbuffer::xsync::XRecordBody<U>::put_whole(out.data(), u);
-    out.resize(std::size_t(e - out.data()));
-    return out;
-}
-
-template <bool Change>
-void bodies(const std::string& body) {
-    namespace xsd = xbuffer::xsync;
-    const char* b = body.data();
-    const char* end = b + body.size();
-    auto check = [&]<class U>() {
-        if constexpr (Change) return xsd::XRecordBody<U>::check_change(b, end);
-        else return xsd::XRecordBody<U>::check_whole(b, end);
-    };
-    const char* c1 = check.template operator()<U1>();
-    const char* c2 = check.template operator()<U2>();
-    const char* c3 = check.template operator()<U3>();
-    if ((c3 && !c2) || (c2 && !c1)) fail("a later version accepts a body an earlier one rejects");
-    if ((c2 && c2 != c1) || (c3 && c3 != c1)) fail("two versions end the same body at different places");
-    if (!c1) return;
-    // Applied on equal records (a seed record per version, the same bytes),
-    // the versions that accept the body hold the same bytes after.
-    Units s;
-    U1& u1 = s.at<U1>(0);
-    U2& u2 = s.at<U2>(1);
-    U3& u3 = s.at<U3>(2);
-    u3.hp = 7;
-    u3.on = true;
-    u3.team = 2;
-    u3.name = std::string_view("seed-unit");
-    u3.marks.push_back(5);
-    u3.speed = 1.5f;
-    u3.act = 2.5f;
-    u3.pick = std::int16_t(-3);
-    const std::string seed = whole_of(u3);
-    xsd::XRecordBody<U1>::apply_whole(seed.data(), u1);
-    xsd::XRecordBody<U2>::apply_whole(seed.data(), u2);
-    auto apply = [&]<class U>(U& u) {
-        if constexpr (Change) return xsd::XRecordBody<U>::apply_change(b, u);
-        else return xsd::XRecordBody<U>::apply_whole(b, u);
-    };
-    if (apply(u1) != c1) fail("v1 applies a body to another end than its check");
-    const std::string w1 = whole_of(u1);
-    if (c2 && (apply(u2) != c2 || whole_of(u2) != w1)) fail("v1 and v2 hold different bytes after the same body");
-    if (c3 && (apply(u3) != c3 || whole_of(u3) != w1)) fail("v1 and v3 hold different bytes after the same body");
 }
 
 // ---- seeds -----------------------------------------------------------------------------
@@ -309,10 +242,8 @@ void write(const std::string& dir, int i, char tag, const std::string& bytes) {
         fail("cannot write " + path);
 }
 
-// 48 seeds: wires of each version (of both roots), change and whole bodies
-// of each version.
+// 24 seeds: wires of each version, of both roots.
 int write_family_seeds(const std::string& dir) {
-    namespace xsd = xbuffer::xsync;
     std::filesystem::create_directories(dir);
     std::mt19937_64 rng(20261124);
     int n = 0;
@@ -324,29 +255,7 @@ int write_family_seeds(const std::string& dir) {
     for (int i = 0; i < 12; ++i) {
         const std::string w = i % 3 == 0 ? seed_wire<R1>(rng) : i % 3 == 1 ? seed_wire<R2>(rng) : seed_wire<R3>(rng);
         wires<R1, R2, R3>(w);
-        write(dir, n++, 3, w);
-    }
-    Units s;
-    U3& now = s.at<U3>(0);
-    U3& prev = s.at<U3>(1);
-    for (int i = 0; i < 12; ++i) {
-        now.hp = std::uint32_t(rng());
-        now.elite = rng() % 2;
-        now.team = std::uint8_t(rng());
-        now.name = random_text(rng, 20);
-        if (rng() % 2) now.marks.push_back(std::uint16_t(rng()));
-        now.speed = float(rng() % 100);
-        set_act(now.act, rng);
-        set_pick(now.pick, rng);
-        const std::uint64_t mask = xsd::XRecordBody<U3>::changed(now, prev);
-        std::string change(xsd::XRecordBody<U3>::change_room(now, mask) + 8, '\0');
-        change.resize(std::size_t(xsd::XRecordBody<U3>::put_change(change.data(), now, mask) - change.data()));
-        bodies<true>(change);
-        write(dir, n++, 1, change);
-        const std::string whole = whole_of(now);
-        bodies<false>(whole);
-        write(dir, n++, 2, whole);
-        xsd::XRecordBody<U3>::apply_whole(whole.data(), prev);
+        write(dir, n++, 1, w);
     }
     return n;
 }
@@ -360,11 +269,7 @@ extern "C" int XBufferFuzzWriteSeeds(const char* dir) {
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     if (size == 0) return 0;
     const std::string rest(reinterpret_cast<const char*>(data) + 1, size - 1);
-    switch (data[0] % 4) {
-    case 0: wires<P1, P2, P3>(rest); break;
-    case 1: bodies<true>(rest); break;
-    case 2: bodies<false>(rest); break;
-    default: wires<R1, R2, R3>(rest); break;
-    }
+    if (data[0] % 2 == 0) wires<P1, P2, P3>(rest);
+    else wires<R1, R2, R3>(rest);
     return 0;
 }

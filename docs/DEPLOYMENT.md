@@ -125,7 +125,7 @@ the slot has: to a slot of about twice the size, and above 256 KiB to VM storage
   `XCompactOptions{.slack_div = 0}` is the smallest. State with nested containers goes out with
   `save_compact_into`, since `save_verified` does not count their spare capacity: 13.5 MB instead of 20.9 MB in
   one measurement.
-- When the peer already holds a copy, send deltas ([DELTA_SYNC.md](DELTA_SYNC.md), [SHARED_DELTA.md](SHARED_DELTA.md)).
+- When the peer already holds a copy, send deltas ([DELTA_SYNC.md](DELTA_SYNC.md)).
 
 **Compression** happens outside the library, usually on client links only: zstd level 3 for messages of a KB and more
 (321 KB to 123 KB for a game scene); for small ones a zstd dictionary (197 bytes to 56 in one measurement) or batches;
@@ -154,4 +154,5 @@ lz4 when CPU is tight. Limit the decompressed length, then run the normal receiv
 - **Requests across entities** are messages with ids between shards; each step changes only its own entities.
 - **Storage** keeps the saved bytes with a checksum beside them, and reads them back with the full check. Call
   `relayout()` before saving when `relayout_advised()`.
-- **A shared map** belongs to a scene service that sends each client its viewport with shared deltas.
+- **A shared map** belongs to a scene service that keeps one view buffer per client and sends its deltas, or
+  sends change messages of your own.

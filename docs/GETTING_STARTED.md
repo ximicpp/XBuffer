@@ -32,7 +32,6 @@ cmake --build build --config Release --target helloworld server_to_client client
 | --- | --- | --- | --- |
 | Whole state: join, reconnect | `XReceiver<XLink::from_server>::reload` | Trusted | [`server_to_client.cpp`](../examples/server_to_client.cpp) |
 | Changes to state the client holds | `apply_delta` | Trusted | [`delta_sync.cpp`](../examples/delta_sync.cpp) |
-| Each client's view of a shared world | `apply_sync` | Trusted | [`shared_delta.cpp`](../examples/shared_delta.cpp) |
 | Client commands | `XReceiver<XLink::from_client>::view` | Bounds, read only | [`client_uplink.cpp`](../examples/client_uplink.cpp) |
 | Client data that is kept or forwarded | `XReceiver<XLink::from_client>::reload` | Full | [`client_uplink.cpp`](../examples/client_uplink.cpp) |
 | State that moves between servers | `XReceiver<XLink::server_peer>::reload` | Trusted | [`server_to_server.cpp`](../examples/server_to_server.cpp) |
@@ -100,8 +99,7 @@ if (XStatus s = rx.reload(held, wire); !s) ask_for_whole_state();
 held.read([](const WorldView& v) { draw(v); });
 ```
 
-Once the client has a copy, send only what changed: `save_delta_into` and `apply_delta` ([DELTA_SYNC.md](DELTA_SYNC.md)),
-or shared deltas for the view of a map ([SHARED_DELTA.md](SHARED_DELTA.md)).
+Once the client has a copy, send only what changed: `save_delta_into` and `apply_delta` ([DELTA_SYNC.md](DELTA_SYNC.md)).
 
 ## 5. Client to server
 

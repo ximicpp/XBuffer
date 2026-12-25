@@ -46,7 +46,6 @@ jobs:
           - v2_wire
           - wire_schemas
           - delta_sync
-          - shared_delta
           - schema_family
           - schema_handshake
           - portable_reverse

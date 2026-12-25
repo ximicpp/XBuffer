@@ -2,9 +2,8 @@
 // Compile time only (C++20 requires-expressions):
 //   - every member of the public list exists on XBuffer<T>, with the documented
 //     result types;
-//   - the storage-tuning group, the viewport publisher additions, the
-//     compact wires into caller storage and set_maximum_capacity (all
-//     experimental) exist as their own groups;
+//   - the storage-tuning group, the compact wires into caller storage and
+//     set_maximum_capacity (all experimental) exist as their own groups;
 //   - low-level names of XUntypedBuffer / XBufferCore are not reachable on
 //     XBuffer<T> (each is checked on XUntypedBuffer too, so a misspelt name
 //     cannot pass as "absent");
@@ -24,7 +23,6 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer.hpp"
 #include "../xbuffer_receiver.hpp"
-#include "../experimental/xbuffer_shared_publisher.hpp"
 
 using namespace xbuffer;
 
@@ -35,12 +33,6 @@ struct SurfaceRoot {
 };
 XBUFFER_RECORD(SurfaceRoot, id, name, values)
 XBUFFER_REGISTER_SCHEMA_NAME(SurfaceRoot, "test.SurfaceRoot")
-
-struct SurfaceEntity {
-    std::int32_t id{};
-    std::int32_t x{};
-};
-XBUFFER_RECORD(SurfaceEntity, id, x)
 
 namespace {
 
@@ -208,23 +200,6 @@ static_assert(requires(Rx& rx, B& b, const std::string& wire, XDeltaCursor& curs
     { rx.apply_delta(b, wire, cursor) } -> std::same_as<XStatus>;
     { rx.template load_untyped<SurfaceRoot>(wire) } -> std::same_as<XResult<U>>;
 });
-
-// ---- Viewport publisher additions (experimental, its own group) ----------------------------------
-// The tracked dirty table, the fixed-table connection, the slot-aware
-// release, and a publication's retry or abandon.
-using Dirty = xsync::XSyncDirtyTable<3, SurfaceEntity>;
-using Tracked = xsync::XSyncTrackedDirtyTable<4, SurfaceEntity>;
-static_assert(sizeof(xsync::XSyncConn<>) == sizeof(std::uint32_t) &&
-              sizeof(xsync::XSyncConn<>::cold_type) == sizeof(std::uint64_t));
-using DirtyConn = xsync::XSyncConn<xsync::XSyncFreeSlots<3, 4>>;
-static_assert(requires(Dirty& dirty, Tracked& tracked, xsync::XSyncPublisher& pub, DirtyConn::cold_type& cold) {
-    dirty.release(pub, cold, std::uint32_t{}, std::uint32_t{});
-    { dirty.abandon_publication(pub) } -> std::same_as<std::span<const std::uint32_t>>;
-    { tracked.abandon_publication(pub) } -> std::same_as<std::span<const std::uint32_t>>;
-    { tracked.published_changes(pub) } -> std::same_as<std::span<const std::uint32_t>>;
-    { std::as_const(pub).interrupted() } -> std::same_as<bool>;
-});
-static_assert(noexcept(std::declval<const xsync::XSyncPublisher&>().interrupted()));
 
 // ---- Compact wires into caller storage (experimental, its own group) ----------------------------
 // A compact wire into a caller's span or at an offset of a caller's string,

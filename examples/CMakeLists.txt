@@ -1,9 +1,9 @@
 # Every example runs under CTest too, the second list also without exceptions, as many game clients build.
-set(examples helloworld stable_storage borrowed_send schema_handshake delta_sync shared_delta)
+set(examples helloworld stable_storage borrowed_send schema_handshake delta_sync)
 set(examples_noexc server_to_client client_uplink server_to_server inplace_receive save_file transact)
 if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
     # There deltas need contrib/portable; the examples include the library alone.
-    list(REMOVE_ITEM examples delta_sync shared_delta)
+    list(REMOVE_ITEM examples delta_sync)
     list(REMOVE_ITEM examples_noexc transact)
 endif()
 foreach(example IN LISTS examples examples_noexc)

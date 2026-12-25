@@ -1,26 +1,16 @@
 #!/usr/bin/env python3
-"""SLG scorecard from bench/slg JSONL: 20 main cells, XBuffer ÷ the strongest rival.
+"""SLG scorecard from bench/slg JSONL: 15 main cells, XBuffer ÷ the strongest rival.
 
 usage: scorecard.py RAW_DIR [--bytes-dir DIR] [--xo xbuffer_trusted]
-                    [--rivals zpp_bits,cista_unchecked] [--shared-rivals zpp_bits,zpp_bits_dirty]
-                    [--main-tag head] [--d3-tag d3]
+                    [--rivals zpp_bits,cista_unchecked] [--main-tag head]
                     [--env env.json] [--baseline scorecard.json] [--json OUT]
 
 RAW_DIR holds one JSONL per process, <tag>_<format>_<batch>.jsonl
-(tools/perf_gate/repro_scorecard.sh writes them so):
-  <main-tag>  every format, SLG_NATIVE_OFF=1 (application-level rows)
-  <d3-tag>    SLG_D3=1 with native on (the shared-delta D* rows): XBuffer, and the
-              rivals that have a shared encoding (--shared-rivals: zpp_bits, and the
-              diagnostic format zpp_bits_dirty, whose U rows are zpp_bits')
+(tools/perf_gate/repro_scorecard.sh writes them so), run with SLG_NATIVE_OFF=1.
 Every process of one batch runs the same seed, so cycle c of batch b carries the
 same messages in every format. A cell's ratio is taken per (batch, cycle >= 1)
 on the per-cycle sum of the cell's keys, averaged in log space within a batch;
-the point estimate is the geometric mean over batches. The D cells pair
-XBuffer's D* rows (d3 processes) with every approach a rival has (susu, 4.0
-plan: scored against the rival's strongest approach): each rival's per-client
-U* rows (main processes), and each shared-encoding rival's own D* rows (its d3
-processes, the same keys as XBuffer's; column "<format> shared"). A run without
-a rival's d3 processes (an older tree) scores the D cells against U* only.
+the point estimate is the geometric mean over batches.
 
 Per cell the scorecard names the strongest rival (the one XBuffer is slowest
 against) and classes the ratio: win < 0.95, tie 0.95-1.05, loss > 1.05.
@@ -43,48 +33,40 @@ B_KEYS = ["B.out_encode", "B.in_decode", "B.install"]
 S_KEYS = ["S.save_encode", "S.store_recv", "S.load_recv", "S.load_install"]
 SD_KEYS = ["SD.save_encode", "SD.store_recv"]
 
-# (group, name, label, xo tag kind, xo keys, rival keys, kind). kind: main | report.
+# (group, name, label, keys, kind). kind: main | report.
 CELLS = [
-    ("server to server", "A", "battle request and result", "main", A_KEYS, A_KEYS, "main"),
-    ("server to server", "B", "server migration", "main", B_KEYS, B_KEYS, "main"),
-    ("server to server", "S", "save and load", "main", S_KEYS, S_KEYS, "main"),
-    ("server to server", "SD", "delta save", "main", SD_KEYS, SD_KEYS, "main"),
-    ("server send", "L.send", "login full state", "main", ["L.send"], ["L.send"], "main"),
-    ("server send", "EB.send", "browse full state", "main", ["EB.send"], ["EB.send"], "main"),
-    ("server send", "LD.send", "own delta", "main", ["LD.send"], ["LD.send"], "main"),
-    ("server send", "UP.send", "view delta, peace", "main", ["UP.send"], ["UP.send"], "main"),
-    ("server send", "UC.send", "view delta, conflict", "main", ["UC.send"], ["UC.send"], "main"),
-    ("server send", "DP", "shared delta, peace: publish + send ÷ rival UP.send or its shared encoding DP", "d3", ["DP.pub", "DP.send"], ["UP.send"], "main"),
-    ("server send", "DC", "shared delta, conflict: publish + send ÷ rival UC.send or its shared encoding DC", "d3", ["DC.pub", "DC.send"], ["UC.send"], "main"),
-    ("client receive", "L.recv", "login full state", "main", ["L.recv"], ["L.recv"], "main"),
-    ("client receive", "EBW.recv", "browse full state (warm view)", "main", ["EBW.recv"], ["EBW.recv"], "main"),
-    ("client receive", "LDW.recv", "own delta (warm view)", "main", ["LDW.recv"], ["LDW.recv"], "main"),
-    ("client receive", "UPW.recv", "view delta, peace (warm view)", "main", ["UPW.recv"], ["UPW.recv"], "main"),
-    ("client receive", "UCW.recv", "view delta, conflict (warm view)", "main", ["UCW.recv"], ["UCW.recv"], "main"),
-    ("client receive", "DPTW.recv", "shared delta, peace ÷ rival UPW.recv or its shared encoding DPTW", "d3", ["DPTW.recv"], ["UPW.recv"], "main"),
-    ("client receive", "DCTW.recv", "shared delta, conflict ÷ rival UCW.recv or its shared encoding DCTW", "d3", ["DCTW.recv"], ["UCW.recv"], "main"),
-    ("uplink", "UL.recv", "server receives orders (bounds check)", "main", ["UL.recv"], ["UL.recv"], "main"),
-    ("uplink", "UL.send", "client sends orders (report only)", "main", ["UL.send"], ["UL.send"], "report"),
-    # Report-only rows outside the 20 cells.
-    ("report only", "US.send", "view delta, siege", "main", ["US.send"], ["US.send"], "report"),
-    ("report only", "DS", "shared delta, siege: publish + send ÷ rival US.send or its shared encoding DS", "d3", ["DS.pub", "DS.send"], ["US.send"], "report"),
-    ("report only", "USW.recv", "view delta, siege (warm view)", "main", ["USW.recv"], ["USW.recv"], "report"),
-    ("report only", "DSTW.recv", "shared delta, siege ÷ rival USW.recv or its shared encoding DSTW", "d3", ["DSTW.recv"], ["USW.recv"], "report"),
-    ("report only", "EB.recv", "browse full state (cold)", "main", ["EB.recv"], ["EB.recv"], "report"),
-    ("report only", "LD recv+apply", "own delta (cold)", "main", ["LD.recv", "LD.apply"], ["LD.recv", "LD.apply"], "report"),
-    ("report only", "UP recv+apply", "view delta, peace (cold)", "main", ["UP.recv", "UP.apply"], ["UP.recv", "UP.apply"], "report"),
-    ("report only", "UC recv+apply", "view delta, conflict (cold)", "main", ["UC.recv", "UC.apply"], ["UC.recv", "UC.apply"], "report"),
+    ("server to server", "A", "battle request and result", A_KEYS, "main"),
+    ("server to server", "B", "server migration", B_KEYS, "main"),
+    ("server to server", "S", "save and load", S_KEYS, "main"),
+    ("server to server", "SD", "delta save", SD_KEYS, "main"),
+    ("server send", "L.send", "login full state", ["L.send"], "main"),
+    ("server send", "EB.send", "browse full state", ["EB.send"], "main"),
+    ("server send", "LD.send", "own delta", ["LD.send"], "main"),
+    ("server send", "UP.send", "view delta, peace", ["UP.send"], "main"),
+    ("server send", "UC.send", "view delta, conflict", ["UC.send"], "main"),
+    ("client receive", "L.recv", "login full state", ["L.recv"], "main"),
+    ("client receive", "EBW.recv", "browse full state (warm view)", ["EBW.recv"], "main"),
+    ("client receive", "LDW.recv", "own delta (warm view)", ["LDW.recv"], "main"),
+    ("client receive", "UPW.recv", "view delta, peace (warm view)", ["UPW.recv"], "main"),
+    ("client receive", "UCW.recv", "view delta, conflict (warm view)", ["UCW.recv"], "main"),
+    ("uplink", "UL.recv", "server receives orders (bounds check)", ["UL.recv"], "main"),
+    ("uplink", "UL.send", "client sends orders (report only)", ["UL.send"], "report"),
+    # Report-only rows outside the 15 cells.
+    ("report only", "US.send", "view delta, siege", ["US.send"], "report"),
+    ("report only", "USW.recv", "view delta, siege (warm view)", ["USW.recv"], "report"),
+    ("report only", "EB.recv", "browse full state (cold)", ["EB.recv"], "report"),
+    ("report only", "LD recv+apply", "own delta (cold)", ["LD.recv", "LD.apply"], "report"),
+    ("report only", "UP recv+apply", "view delta, peace (cold)", ["UP.recv", "UP.apply"], "report"),
+    ("report only", "UC recv+apply", "view delta, conflict (cold)", ["UC.recv", "UC.apply"], "report"),
 ]
-BYTE_ROWS = [  # (label, xo tag kind, xo key, rival key)
-    ("A request", "main", "A.req", "A.req"), ("A result", "main", "A.res", "A.res"),
-    ("B migration", "main", "B.out", "B.out"), ("S save", "main", "S.player", "S.player"),
-    ("SD delta save", "main", "SD.modules", "SD.modules"),
-    ("L login", "main", "L.player{z}", "L.player{z}"), ("EB browse", "main", "EB.window{z}", "EB.window{z}"),
-    ("LD own delta", "main", "LD.patch{z}", "LD.patch{z}"),
-    ("UP view peace", "main", "UP.delta{z}", "UP.delta{z}"), ("UC view conflict", "main", "UC.delta{z}", "UC.delta{z}"),
-    ("DP shared peace ÷ rival UP", "d3", "DP.delta{z}", "UP.delta{z}"),
-    ("DC shared conflict ÷ rival UC", "d3", "DC.delta{z}", "UC.delta{z}"),
-    ("UL uplink orders", "main", "UL.order{z}", "UL.order{z}"),
+BYTE_ROWS = [  # (label, key)
+    ("A request", "A.req"), ("A result", "A.res"),
+    ("B migration", "B.out"), ("S save", "S.player"),
+    ("SD delta save", "SD.modules"),
+    ("L login", "L.player{z}"), ("EB browse", "EB.window{z}"),
+    ("LD own delta", "LD.patch{z}"),
+    ("UP view peace", "UP.delta{z}"), ("UC view conflict", "UC.delta{z}"),
+    ("UL uplink orders", "UL.order{z}"),
 ]
 # One-sided 95% Student t quantiles by degrees of freedom (>= 30: normal).
 T95 = {1: 6.314, 2: 2.920, 3: 2.353, 4: 2.132, 5: 2.015, 6: 1.943, 7: 1.895, 8: 1.860,
@@ -168,62 +150,36 @@ def classify(gm):
 CLASS_LABEL = {"win": "win", "tie": "tie", "loss": "loss"}
 
 
-def shared_col(r):
-    """Column name of rival r's shared-encoding approach (its D* rows)."""
-    return f"{r} shared"
-
-
-def evaluate(raw, xo_name, rivals, main_tag, d3_tag, shared_rivals=()):
-    xo = {"main": load(raw, main_tag, xo_name), "d3": load(raw, d3_tag, xo_name)}
+def evaluate(raw, xo_name, rivals, main_tag):
+    xo = load(raw, main_tag, xo_name)
     rv = {r: load(raw, main_tag, r) for r in rivals}
-    sv = {r: load(raw, d3_tag, r) for r in shared_rivals}
-    sv = {r: v for r, v in sv.items() if v}
     rows = []
-    for group, name, label, xkind, xkeys, rkeys, kind in CELLS:
-        per = {}
-        for r in rivals:
-            res = ratio(xo[xkind], xkeys, rv[r], rkeys) if xo[xkind] and rv[r] else None
-            if res:
-                per[r] = res
-        if xkind == "d3":
-            # The rival's shared encoding: its own D* rows, the same keys as XBuffer's.
-            for r, run in sv.items():
-                res = ratio(xo["d3"], xkeys, run, xkeys) if xo["d3"] else None
-                if res:
-                    per[shared_col(r)] = res
+    for group, name, label, keys, kind in CELLS:
+        per = {r: res for r in rivals if xo and rv[r] and (res := ratio(xo, keys, rv[r], keys))}
         best = max(per, key=lambda r: per[r]["gm"]) if per else None
         cls = classify(per[best]["gm"]) if best else "missing"
         rows.append({"group": group, "cell": name, "label": label, "kind": kind,
                      "rivals": per, "best": best, "class": cls})
-    batches = {"xbuffer": len(xo["main"]), "xbuffer_d3": len(xo["d3"])}
-    batches.update({r: len(rv[r]) for r in rivals})
-    batches.update({shared_col(r): len(v) for r, v in sv.items()})
-    return rows, batches
+    return rows, {"xbuffer": len(xo), **{r: len(rv[r]) for r in rivals}}
 
 
-def byte_rows(directory, xo_name, rivals, main_tag, d3_tag, zstd, shared_rivals=()):
+def byte_rows(directory, xo_name, rivals, main_tag, zstd):
     if not directory:
         return []
-    z = "_zstd" if zstd else ""
-    xo = {"main": load(directory, main_tag, xo_name), "d3": load(directory, d3_tag, xo_name)}
+    xo = load(directory, main_tag, xo_name)
     rv = {r: load(directory, main_tag, r) for r in rivals}
-    sv = {r: load(directory, d3_tag, r) for r in shared_rivals}
 
     def med(run, key):
         xs = [v for b in run for v in run[b][1].get(key, {}).values()]
         return statistics.median(xs) if xs else None
 
     out = []
-    for label, xkind, xkey, rkey in BYTE_ROWS:
+    for label, key in BYTE_ROWS:
         # Class-1 messages are not compressed by the bench; their sizes stay raw.
-        xk, rk = xkey.replace("{z}", z), rkey.replace("{z}", z)
-        x = med(xo[xkind], xk)
-        if x is None:
-            continue
-        vals = {r: med(rv[r], rk) for r in rivals}
-        if xkind == "d3":
-            vals.update({shared_col(r): med(v, xk) for r, v in sv.items() if v and med(v, xk) is not None})
-        out.append({"label": label, "xo_key": xk, "rival_key": rk, "xo": x, "rivals": vals})
+        key = key.replace("{z}", "_zstd" if zstd else "")
+        x = med(xo, key)
+        if x is not None:
+            out.append({"label": label, "key": key, "xo": x, "rivals": {r: med(rv[r], key) for r in rivals}})
     return out
 
 
@@ -235,8 +191,6 @@ def fmt_ratio(res):
 
 def render(rows, batches, rivals, brows, zstd, env, baseline):
     out = []
-    # Shared-encoding columns (D cells only) after the rivals' own.
-    rivals = list(rivals) + sorted({c for r in rows for c in r["rivals"] if c not in rivals})
     main = [r for r in rows if r["kind"] == "main"]
     counts = {c: sum(1 for r in main if r["class"] == c) for c in ("win", "tie", "loss", "missing")}
     out.append("# SLG scorecard\n")
@@ -256,7 +210,6 @@ def render(rows, batches, rivals, brows, zstd, env, baseline):
                    f"seed {run.get('seed', '?')}, one process per format per batch, formats interleaved")
     out.append(f"- Batches: " + ", ".join(f"{k} {v}" for k, v in batches.items()))
     out.append(f"- Ratio = xbuffer_trusted ÷ the strongest rival (the one XBuffer is slowest against), geometric mean over batches; brackets are the batch min–max. "
-               f"Rivals of the D cells include their shared-encoding approach (the \"shared\" columns, 4.0 W1). "
                f"Win < {WIN:.2f}, tie {WIN:.2f}–{LOSS:.2f}, loss > {LOSS:.2f}.\n")
     out.append(f"**Main cells {len(main)}: win {counts['win']}, tie {counts['tie']}, loss {counts['loss']}"
                + (f", missing {counts['missing']}" if counts['missing'] else "") + ".** UL.send is report only and not counted.\n")
@@ -291,7 +244,7 @@ def render(rows, batches, rivals, brows, zstd, env, baseline):
         out.append("| --- | --- | ---: | " + " | ".join("---:" for _ in rivals) + " | " + " | ".join("---:" for _ in rivals) + " |")
         for b in brows:
             vals = [b["rivals"].get(r) for r in rivals]
-            out.append(f"| {b['label']} | `{b['xo_key']}` | {b['xo']:.0f} | "
+            out.append(f"| {b['label']} | `{b['key']}` | {b['xo']:.0f} | "
                        + " | ".join(f"{v:.0f}" if v else "" for v in vals) + " | "
                        + " | ".join(f"{b['xo'] / v:.2f}" if v else "" for v in vals) + " |")
     return "\n".join(out) + "\n"
@@ -303,19 +256,15 @@ def main(argv=None):
     ap.add_argument("--bytes-dir", help="run of the SLG_WITH_COMPRESSION=1 build (zstd-3 bytes)")
     ap.add_argument("--xo", default="xbuffer_trusted")
     ap.add_argument("--rivals", default="zpp_bits,cista_unchecked")
-    ap.add_argument("--shared-rivals", default="zpp_bits,zpp_bits_dirty",
-                    help="formats whose d3-tag D* rows are a rival's shared encoding (absent ones are skipped)")
     ap.add_argument("--main-tag", default="head")
-    ap.add_argument("--d3-tag", default="d3")
     ap.add_argument("--env", help="env.json written by repro_scorecard.sh")
     ap.add_argument("--baseline", help="scorecard.json (or a {cells:[{cell,gm}]} file) to diff against")
     ap.add_argument("--json")
     a = ap.parse_args(argv)
     rivals = [r for r in a.rivals.split(",") if r]
-    shared = [r for r in a.shared_rivals.split(",") if r]
-    rows, batches = evaluate(a.raw, a.xo, rivals, a.main_tag, a.d3_tag, shared)
+    rows, batches = evaluate(a.raw, a.xo, rivals, a.main_tag)
     zstd = bool(a.bytes_dir)
-    brows = byte_rows(a.bytes_dir or a.raw, a.xo, rivals, a.main_tag, a.d3_tag, zstd, shared)
+    brows = byte_rows(a.bytes_dir or a.raw, a.xo, rivals, a.main_tag, zstd)
     env = baseline = None
     if a.env:
         with open(a.env) as f:

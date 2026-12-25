@@ -2,8 +2,7 @@
 //
 // The whole-state path: what a client gets when it joins or after a
 // reconnect. Once the client holds a copy, the server sends only what
-// changed: examples/delta_sync.cpp for a state the client owns,
-// examples/shared_delta.cpp for a viewport onto a shared world.
+// changed (examples/delta_sync.cpp).
 //
 // Best practices shown here:
 //   connect - the schema handshake is the first frame each way; a client of
