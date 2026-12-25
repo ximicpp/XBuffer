@@ -1,7 +1,8 @@
 // Big-endian hosts (XBUFFER_PORTABLE=1): delta sync must fail at the little-endian-only
-// static assertion (XBUFFER_DETAIL_REFUSE_BIG_ENDIAN, xbuffer_delta.hpp).
+// static assertion (XBUFFER_DETAIL_REFUSE_BIG_ENDIAN, contrib/delta).
 // CASE_whole_image must build: whole images work there.
 #include "xbuffer_receiver.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 
 #include <cstdint>
 #include <string>
@@ -21,13 +22,13 @@ int main() {
     // Delta sync, sender side.
     auto buffer = xb::XBuffer<refusal::Unit>::create();
     xb::XDeltaBaseline baseline;
-    return int(buffer.save_delta(baseline).size());
+    return int(xb::save_delta(buffer, baseline).size());
 #elif defined(CASE_delta_apply)
     // Delta sync, receiver side.
     xb::XReceiver<xb::XLink::from_server> rx(xb::XUntypedBuffer::maximum_capacity(std::size_t(1) << 20));
     xb::XUntypedBuffer replica;
     xb::XDeltaCursor cursor;
-    return rx.apply_delta<refusal::Unit>(replica, std::string(), cursor) ? 0 : 1;
+    return xb::apply_delta<refusal::Unit>(rx, replica, std::string(), cursor) ? 0 : 1;
 #else
     // Positive control: a whole image saves and loads.
     auto buffer = xb::XBuffer<refusal::Unit>::create();

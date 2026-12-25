@@ -172,7 +172,7 @@ struct Replica {
     // (`full`: `from` is at its maximum and has no room for the directory of
     // its free blocks. A delta patches the image, so there is none.)
     bool take(Buffer& from, bool& full) {
-        const auto delta = from.raw().try_save_delta<Root>(baseline);
+        const auto delta = xo::try_save_delta<Root>(from.raw(), baseline);
         full = !delta && delta.error().code == xo::XErrc::capacity_exceeded;
         // (Empty: nothing was touched.)
         return delta && (delta->empty() ||

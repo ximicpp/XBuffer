@@ -455,8 +455,8 @@ void full_strings() {
     auto replica = Buffer::create(4096, limit);
     const auto sync = [&] {
         std::string d, ref;
-        (void)b.save_delta_into(d, touched, options);
-        (void)b.save_delta_into(ref, full);
+        (void)save_delta_into(b, d, touched, options);
+        (void)save_delta_into(b, ref, full);
         need(!d.empty() && d == ref && xbuffer_test::apply_checked(replica, d, cursor).has_value() &&
                  image_of(replica) == image_of(b), "full: touched delta");
     };
@@ -689,8 +689,8 @@ void reserved_writes() {
     xo::XDeltaBaseline touched(31), whole(31);
     std::string dt, dw;
     const auto sync = [&] {
-        (void)b.save_delta_into(dt, touched, options);
-        (void)b.save_delta_into(dw, whole);
+        (void)save_delta_into(b, dt, touched, options);
+        (void)save_delta_into(b, dw, whole);
         need(!dt.empty() && dt == dw, "reserved: touch log differs from full delta");
     };
     sync();
@@ -1214,8 +1214,8 @@ void tail_delta() {
     options.touched_only = true;
     const auto sync = [&] {
         std::string dt, dw;
-        (void)b.save_delta_into(dt, touched, options);
-        (void)b.save_delta_into(dw, whole);
+        (void)save_delta_into(b, dt, touched, options);
+        (void)save_delta_into(b, dw, whole);
         need(!dt.empty() && dt == dw, "tail: touch log differs from whole comparison");
         need(xbuffer_test::apply_checked(replica, dt, cursor).has_value() &&
                  image_of(replica) == image_of(b), "tail: replica");
@@ -1271,7 +1271,7 @@ void refusals() {
         std::string d;
         for (int tick = 0; tick < 3; ++tick) {  // a key delta, then small ones
             s.root().gold() = tick;
-            (void)s.save_delta_into(d, base);
+            (void)save_delta_into(s, d, base);
             const xo::XStatus applied = xbuffer_test::apply_checked(rx, d, cursor);
             need(applied.has_value(), "replica: apply failed: " + applied.error().message);
             need(image_of(rx) == image_of(s), "replica: differs from its sender");

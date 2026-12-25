@@ -392,7 +392,7 @@ DeltaRun delta_run_as(const std::string& wire) {
                     if (touched) b.touch(r);
                 }))
                 fail(std::string("delta stream ") + name + ": edit failed");
-            out.deltas.push_back(b.save_delta(base, opt));
+            out.deltas.push_back(xo::save_delta(b, base, opt));
             std::string image = b.save_verified(kDense);
             to_wire_or_fail<R>(image);
             out.images.push_back(std::move(image));

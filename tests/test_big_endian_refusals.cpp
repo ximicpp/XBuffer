@@ -5,6 +5,7 @@
 // try_key_delta_into of an empty baseline report invalid_state, and
 // touch(p, bytes) changes no byte.
 #include "../xbuffer.hpp"
+#include "../contrib/delta/xbuffer_delta.hpp"
 
 #include <cstdint>
 #include <cstdio>

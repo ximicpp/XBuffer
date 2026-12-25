@@ -380,8 +380,8 @@ void deltas_pair() {
             edit_common(a.plain_root(), round);
             edit_common(b.plain_root(), round);
         }
-        (void)a.save_delta_into(da, ba);
-        (void)b.save_delta_into(db, bb);
+        (void)save_delta_into(a, da, ba);
+        (void)save_delta_into(b, db, bb);
         CHECK(da == db);
         CHECK(bool(xbuffer_test::apply_checked(rx_b, da, ca)));
         CHECK(bool(xbuffer_test::apply_checked(rx_a, db, cb)));

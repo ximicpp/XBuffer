@@ -99,7 +99,8 @@ if (XStatus s = rx.reload(held, wire); !s) ask_for_whole_state();
 held.read([](const WorldView& v) { draw(v); });
 ```
 
-Once the client has a copy, send only what changed: `save_delta_into` and `apply_delta` ([DELTA_SYNC.md](DELTA_SYNC.md)).
+Once the client has a copy, send only what changed: `save_delta_into` and `apply_delta` of `contrib/delta/xbuffer_delta.hpp`
+([DELTA_SYNC.md](DELTA_SYNC.md)).
 
 ## 5. Client to server
 

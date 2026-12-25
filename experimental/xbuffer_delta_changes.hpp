@@ -4,7 +4,7 @@
 // XDeltaChanges (experimental; not included by xbuffer.hpp): which elements and fields the
 // delta a receiver just applied changed (docs/DELTA_SYNC.md section 8).
 
-#include "../xbuffer.hpp"
+#include "../contrib/delta/xbuffer_delta.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -658,7 +658,7 @@ namespace xbuffer {
     /// Which elements and fields a delta changed (experimental, docs/DELTA_SYNC.md section 8).
     /// Keep one beside each XDeltaCursor, read every delta right after it was applied, then ask:
     ///
-    ///     if (rx.apply_delta(held, delta, cursor)) {
+    ///     if (apply_delta(rx, held, delta, cursor)) {
     ///         changed.read(held, delta, cursor);
     ///         held.read([&](const View& v) {
     ///             changed.each(v.units, [&](std::size_t i) { refresh(i, v.units[i]); });

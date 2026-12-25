@@ -23,6 +23,7 @@
 #include "slg/login.hpp"
 #include "slg/view.hpp"
 #include "slg/uplink.hpp"
+#include "slg/xbuffer_delta_calls.hpp"
 #include "xbuffer_uplink_frame.hpp"
 #include "xbuffer_receiver.hpp"
 
@@ -144,7 +145,7 @@ template <class M> class XBufferRunnerT final : public Runner {
     static xbuffer::XStatus apply_delta_wire(xbuffer::XUntypedBuffer& b, const W& w, xbuffer::XDeltaCursor& c) {
         using namespace xbuffer;
         static XReceiver<L> rx(XUntypedBuffer::maximum_capacity(XUntypedBuffer::DEFAULT_MAXIMUM_CAPACITY));
-        return rx.template apply_delta<T>(b, w, c);
+        return apply_delta<T>(rx, b, w, c);
     }
     static constexpr auto kPeer = xbuffer::XLink::server_peer;
     static constexpr auto kClient = xbuffer::XLink::from_server;
@@ -572,7 +573,7 @@ public:
         std::string nd;
         std::size_t n_login_key(int p) {
             nb[std::size_t(p)].reset();
-            srv[std::size_t(p)].template save_delta_into<PlayerState>(nd, nb[std::size_t(p)]);
+            xbuffer::save_delta_into<PlayerState>(srv[std::size_t(p)], nd, nb[std::size_t(p)]);
             return nd.size();
         }
         void n_login_recv(int p) {
@@ -581,7 +582,7 @@ public:
             const xbuffer::XStatus r = apply_delta_wire<PlayerState, kClient>(*h, nd, nc[std::size_t(p)]);
             if (!r) throw std::runtime_error("native login rejected: " + std::string(r.error().message));
         }
-        std::size_t n_diff(int p) { srv[std::size_t(p)].template save_delta_into<PlayerState>(nd, nb[std::size_t(p)]); return nd.size(); }
+        std::size_t n_diff(int p) { xbuffer::save_delta_into<PlayerState>(srv[std::size_t(p)], nd, nb[std::size_t(p)]); return nd.size(); }
         // The edit's dirty marks as touches; the delta compares only what was touched
         // (SLG_NO_TOUCH=1: compare everything, as before).
         static bool touch_on() { static const bool on = std::getenv("SLG_NO_TOUCH") == nullptr; return on; }
@@ -591,7 +592,7 @@ public:
             auto& b = srv[std::size_t(p)];
             xbuffer::XDeltaOptions o;
             o.touched_only = true;
-            b.template save_delta_into<PlayerState>(nd, nb[std::size_t(p)], o);
+            xbuffer::save_delta_into<PlayerState>(b, nd, nb[std::size_t(p)], o);
             return nd.size();
         }
         void n_recv(int p) {
@@ -643,7 +644,7 @@ public:
         std::unordered_map<int, xbuffer::XDeltaCursor> nc;
         std::unordered_map<int, XUntypedBuffer> nh;
         std::string nd;
-        std::size_t n_store_diff(int p) { r->players_[std::size_t(p)].template save_delta_into<PlayerState>(nd, nb[p]); return nd.size(); }
+        std::size_t n_store_diff(int p) { xbuffer::save_delta_into<PlayerState>(r->players_[std::size_t(p)], nd, nb[p]); return nd.size(); }
         void n_store_recv(int p) {
             if (nd.empty()) return;
             auto it = nh.find(p);
@@ -946,7 +947,7 @@ public:
             auto& n = nb[std::size_t(c)];
             xbuffer::XDeltaOptions o;
             o.touched_only = true;
-            n.buf->template save_delta_into<xm::ViewSnapshot>(ndelta, n.base, o);
+            xbuffer::save_delta_into<xm::ViewSnapshot>(*n.buf, ndelta, n.base, o);
             return ndelta.size();
         }
         std::size_t n_key(int c) {

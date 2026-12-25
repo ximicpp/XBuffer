@@ -16,6 +16,7 @@
 #include <vector>
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer_receiver.hpp"
+#include "../contrib/delta/xbuffer_delta.hpp"
 #include "support/le_bytes.hpp"
 #include "zero_run_wire.hpp"
 using namespace xbuffer;
@@ -451,22 +452,22 @@ void delta_rejects() {
     XReceiver<XLink::server_peer> rx(cap());
     auto src = make_source(41, 400);
     XDeltaBaseline base(77);
-    const std::string key = src.save_delta<RxRoot>(base);
+    const std::string key = save_delta<RxRoot>(src, base);
     src.root<RxRoot>().seq ^= 1;
-    const std::string d1 = src.save_delta<RxRoot>(base);
+    const std::string d1 = save_delta<RxRoot>(src, base);
     src.root<RxRoot>().values.push_back(5);
-    const std::string d2 = src.save_delta<RxRoot>(base);
+    const std::string d2 = save_delta<RxRoot>(src, base);
     auto dst = XUntypedBuffer::create<RxRoot>(4096, cap());
     XDeltaCursor cur;
 
-    auto st = rx.apply_delta<RxRoot>(dst, d1, cur);
+    auto st = apply_delta<RxRoot>(rx, dst, d1, cur);
     need(!st && st.code() == XErrc::delta_base_mismatch, "admit applied a delta before its key delta");
     auto other = XUntypedBuffer::create<RxOther>(4096, cap());
     other.root<RxOther>().x = 5;
     XDeltaBaseline other_base(78);
-    st = rx.apply_delta<RxRoot>(dst, other.save_delta<RxOther>(other_base), cur);
+    st = apply_delta<RxRoot>(rx, dst, save_delta<RxOther>(other, other_base), cur);
     need(!st && st.code() == XErrc::root_type_mismatch, "admit took another root type's key delta");
-    need(rx.apply_delta<RxRoot>(dst, key, cur).has_value(), "admit key delta");
+    need(apply_delta<RxRoot>(rx, dst, key, cur).has_value(), "admit key delta");
 
     const std::vector<std::byte> held(reinterpret_cast<const std::byte*>(dst.data()),
                                       reinterpret_cast<const std::byte*>(dst.data()) + used(dst));
@@ -476,15 +477,15 @@ void delta_rejects() {
     };
     std::string bad = d1;
     bad[0] ^= 1;
-    st = rx.apply_delta<RxRoot>(dst, bad, cur);
+    st = apply_delta<RxRoot>(rx, dst, bad, cur);
     need(!st && st.code() == XErrc::bad_magic, "bad magic");
     unchanged("bad magic changed the replica");
-    st = rx.apply_delta<RxRoot>(dst, d1.substr(0, 10), cur);
+    st = apply_delta<RxRoot>(rx, dst, d1.substr(0, 10), cur);
     need(!st && st.code() == XErrc::truncated, "truncated delta");
-    st = rx.apply_delta<RxRoot>(dst, d2, cur);
+    st = apply_delta<RxRoot>(rx, dst, d2, cur);
     need(!st && st.code() == XErrc::delta_base_mismatch, "admit skipped a version");
     unchanged("a skipped version changed the replica");
-    st = rx.apply_delta<RxRoot>(dst, d1 + std::string(1, '\0'), cur);
+    st = apply_delta<RxRoot>(rx, dst, d1 + std::string(1, '\0'), cur);
     need(!st && st.code() == XErrc::size_mismatch, "trailing bytes");
 
     // Hand-made deltas on the replica's stream and version: a block past the
@@ -495,17 +496,17 @@ void delta_rejects() {
         h += xbuffer_test::le_bytes(stream);
         return h + varint(cur.version() + 1);
     };
-    st = rx.apply_delta<RxRoot>(dst, header(0) + varint(1) + varint(std::uint32_t(used(dst) / 64 + 4)) +
+    st = apply_delta<RxRoot>(rx, dst, header(0) + varint(1) + varint(std::uint32_t(used(dst) / 64 + 4)) +
                                          std::string(1, '\0') + std::string(64, 'x'), cur);
     need(!st && st.code() == XErrc::invalid_extent_table, "block past used");
     unchanged("a block past used changed the replica");
     // The root is at 40: an image of 40 bytes has none, and one of 48 bytes
     // cannot hold the root object. (EXTENT: the used size in words past
     // the header.)
-    st = rx.apply_delta<RxRoot>(dst, header(8) + varint(0) + varint(0), cur);
+    st = apply_delta<RxRoot>(rx, dst, header(8) + varint(0) + varint(0), cur);
     need(!st && st.code() == XErrc::root_offset_out_of_bounds, "image without a root");
     unchanged("an image without a root changed the replica");
-    st = rx.apply_delta<RxRoot>(dst, header(8) + varint(1) + varint(0), cur);
+    st = apply_delta<RxRoot>(rx, dst, header(8) + varint(1) + varint(0), cur);
     need(!st && st.code() == XErrc::root_mismatch, "root object past used");
     unchanged("a root past used changed the replica");
 
@@ -516,16 +517,16 @@ void delta_rejects() {
     XDeltaBaseline fresh(79);
     auto twin = XUntypedBuffer::create<RxRoot>(4096, cap());
     XDeltaCursor tc;
-    need(rx.apply_delta<RxRoot>(twin, src.save_delta<RxRoot>(fresh), tc).has_value(), "twin key");
+    need(apply_delta<RxRoot>(rx, twin, save_delta<RxRoot>(src, fresh), tc).has_value(), "twin key");
     twin.root<RxRoot>().title = "changed here";
     src.root<RxRoot>().flag = !src.root<RxRoot>().flag;
-    st = rx.apply_delta<RxRoot>(twin, src.save_delta<RxRoot>(fresh, digest), tc);
+    st = apply_delta<RxRoot>(rx, twin, save_delta<RxRoot>(src, fresh, digest), tc);
     need(!st && st.code() == XErrc::digest_mismatch, "admit missed a digest mismatch");
     need(std::string(twin.root<RxRoot>().title.c_str()) == "changed here", "digest mismatch was not rolled back");
     need(tc.version() == 1, "digest mismatch moved the cursor");
 
     // After the rejections the next delta still applies.
-    need(rx.apply_delta<RxRoot>(dst, d1, cur).has_value() && rx.apply_delta<RxRoot>(dst, d2, cur).has_value(),
+    need(apply_delta<RxRoot>(rx, dst, d1, cur).has_value() && apply_delta<RxRoot>(rx, dst, d2, cur).has_value(),
          "admit after rejections");
 }
 
@@ -539,7 +540,7 @@ void delta_skips_graph() {
     XReceiver<XLink::server_peer> peer(cap());
     auto dst = XUntypedBuffer::create<RxRoot>(4096, cap());
     XDeltaCursor cur;
-    need(peer.apply_delta<RxRoot>(dst, src.save_delta<RxRoot>(base), cur).has_value(), "key");
+    need(apply_delta<RxRoot>(peer, dst, save_delta<RxRoot>(src, base), cur).has_value(), "key");
     // One block that rewrites the vector head's rel32 (bytes inside the root).
     const auto head = std::size_t(reinterpret_cast<const char*>(&src.root<RxRoot>().values) - src.data());
     const std::size_t block = head / 64, at = head % 64;
@@ -557,7 +558,7 @@ void delta_skips_graph() {
         }
     d += char(sel) + masks;
     d += xbuffer_test::le_bytes(std::int32_t(0x40000000));
-    const auto admitted = peer.apply_delta<RxRoot>(dst, d, cur);
+    const auto admitted = apply_delta<RxRoot>(peer, dst, d, cur);
     if (XBUFFER_DETAIL_BIG_ENDIAN) {
         // A big-endian replica converts the patched image back to host order,
         // which follows every head and checks its range: admit refuses it there
@@ -679,19 +680,19 @@ void key_delta_into_empty_uses_receiver_limit() {
     auto large_src = make_large_source();
     XDeltaBaseline small_base(5), large_base(6);
     std::string small_key, large_key;
-    need(small_src.save_delta_into<RxRoot>(small_key, small_base).key, "a first delta is a key delta");
-    need(large_src.save_delta_into<RxRoot>(large_key, large_base).key, "a first delta is a key delta (large)");
+    need(save_delta_into<RxRoot>(small_src, small_key, small_base).key, "a first delta is a key delta");
+    need(save_delta_into<RxRoot>(large_src, large_key, large_base).key, "a first delta is a key delta (large)");
     each_empty_destination([&](XBuffer<RxRoot>& dst) {
         XBuffer<RxRoot> big;
         XDeltaCursor big_cursor, cursor;
-        need(rx.apply_delta(big, large_key, big_cursor).has_value() && big.maximum_capacity() > kSmallMax &&
+        need(apply_delta(rx, big, large_key, big_cursor).has_value() && big.maximum_capacity() > kSmallMax &&
                  payload_equal(big.raw(), large_src),
              "key delta above the receiver's limit");
-        need(rx.apply_delta(dst, small_key, cursor).has_value(), "key delta within the receiver's limit");
+        need(apply_delta(rx, dst, small_key, cursor).has_value(), "key delta within the receiver's limit");
         need(dst.maximum_capacity() == kSmallMax, "key delta storage has the receiver's limit");
         need(dst.has_root() && payload_equal(dst.raw(), small_src), "key delta payload");
         XDeltaCursor other;
-        need(rx.apply_delta(dst, large_key, other).has_value() && dst.maximum_capacity() > kSmallMax &&
+        need(apply_delta(rx, dst, large_key, other).has_value() && dst.maximum_capacity() > kSmallMax &&
                  payload_equal(dst.raw(), large_src),
              "its own limit is raised for the large key delta");
     });
@@ -736,7 +737,7 @@ void failed_receive_keeps_own_growth_policy() {
     const auto large_wire = large_src.save_verified<RxRoot>();
     XDeltaBaseline small_base(7);
     std::string small_key;
-    need(small_src.save_delta_into<RxRoot>(small_key, small_base).key, "a first delta is a key delta");
+    need(save_delta_into<RxRoot>(small_src, small_key, small_base).key, "a first delta is a key delta");
     for (const XGrowPolicy own : {XGrowPolicy::InPlace, XGrowPolicy::Explicit, XGrowPolicy::Automatic}) {
         XBuffer<RxRoot> dst;
         dst.set_growth_policy(own);
@@ -748,7 +749,7 @@ void failed_receive_keeps_own_growth_policy() {
             need(as_before(), "a refused reload keeps the buffer's own growth policy");
         }
         XDeltaCursor cursor;
-        need(!impossible.apply_delta(dst, small_key, cursor).has_value(), "key delta: storage that cannot be made");
+        need(!apply_delta(impossible, dst, small_key, cursor).has_value(), "key delta: storage that cannot be made");
         need(as_before() && cursor.version() == 0, "key delta: no storage, the buffer's own growth policy");
         // Accepted: the receiver's policy, as its load gives.
         need(reload_with<C>(rx, dst, small_wire).has_value() && dst.growth_policy() == XGrowPolicy::InPlace,

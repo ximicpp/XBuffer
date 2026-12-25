@@ -265,10 +265,10 @@ void streams(double k, int ticks, int every) {
                  "nested proxy after relayout");
         }
         for (auto& x : st) {
-            const auto stats = s.save_delta_into(d, x.base, x.options);
+            const auto stats = xo::save_delta_into(s, d, x.base, x.options);
             if (d.empty()) continue;
             x.keys += stats.key;
-            const xo::XStatus r = x.admit ? receiver.apply_delta(x.rx, d, x.cursor)
+            const xo::XStatus r = x.admit ? xo::apply_delta(receiver, x.rx, d, x.cursor)
                                           : xbuffer_test::apply_checked(x.rx, d, x.cursor);
             need(r.has_value(), std::string(x.name) + ": apply rejected at tick " + std::to_string(t) + ": " +
                                     r.error().message);

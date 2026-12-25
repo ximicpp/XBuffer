@@ -24,6 +24,7 @@
 #  include "xbuffer_handshake.hpp"
 #endif
 #include "slg/model_xbuffer.hpp"
+#include "slg/xbuffer_delta_calls.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -233,8 +234,8 @@ template <class R>
     XDeltaCursor cursor;
     XUntypedBuffer replica(std::size_t(64) << 10, cap());
     std::string d;
-    f.state.save_delta_into(d, base);
-    if (!rx.apply_delta<R>(replica, d, cursor)) die("key delta");
+    save_delta_into(f.state, d, base);
+    if (!apply_delta<R>(rx, replica, d, cursor)) die("key delta");
     V2& root = f.state.plain_root();
     int ok = 0;
     for (int i = 0; i <= n; ++i) {   // the first tick is the warm-up
@@ -242,11 +243,11 @@ template <class R>
         h.level += 1;
         f.state.touch(h.level);
         if (i == 0) {
-            f.state.save_delta_into(d, base);
-            if (!rx.apply_delta<R>(replica, d, cursor)) die("delta");
+            save_delta_into(f.state, d, base);
+            if (!apply_delta<R>(rx, replica, d, cursor)) die("delta");
             continue;
         }
-        IR_COLLECT((f.state.save_delta_into(d, base), ok += bool(rx.apply_delta<R>(replica, d, cursor))));
+        IR_COLLECT((save_delta_into(f.state, d, base), ok += bool(apply_delta<R>(rx, replica, d, cursor))));
     }
     return ok == n ? 0 : 1;
 }
@@ -276,16 +277,16 @@ void check() {
     XDeltaCursor c1, c2;
     XUntypedBuffer r1(4096, cap()), r2(4096, cap());
     std::string d;
-    f.state.save_delta_into(d, base);
-    if (!rx.apply_delta<V1>(r1, d, c1) || !rx.apply_delta<V2>(r2, d, c2)) die("key delta");
+    save_delta_into(f.state, d, base);
+    if (!apply_delta<V1>(rx, r1, d, c1) || !apply_delta<V2>(rx, r2, d, c2)) die("key delta");
     V2& root = f.state.plain_root();
     for (int i = 0; i < 5; ++i) {
         root.heroes[std::size_t(i)].level += 1;
         f.state.touch(root.heroes[std::size_t(i)].level);
         root.heroes[0].awaken += 1;
         f.state.touch(root.heroes[0].awaken);
-        f.state.save_delta_into(d, base);
-        if (!rx.apply_delta<V1>(r1, d, c1) || !rx.apply_delta<V2>(r2, d, c2)) die("delta");
+        save_delta_into(f.state, d, base);
+        if (!apply_delta<V1>(rx, r1, d, c1) || !apply_delta<V2>(rx, r2, d, c2)) die("delta");
     }
     std::string s, x1, x2;
     f.state.save_verified_into(s);

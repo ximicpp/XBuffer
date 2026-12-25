@@ -28,6 +28,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 
 using namespace xbuffer;
 
@@ -297,7 +298,7 @@ bool allowed_operations() {
             for (int i = 0; i < 1 + churn * 12; ++i)
                 if (!b.edit([&](Unit& u) { random_edit(u, rng, 12); }, 16384)) b.clear_error();
             XDeltaBaseline warm;
-            (void)b.save_delta(warm);  // the key delta: its next delta is incremental
+            (void)save_delta(b, warm);  // the key delta: its next delta is incremental
             Buf dst = Buf::create(1024, storage.cap);
             std::string out, scratch;
             std::vector<char> span_out(1u << 20);
@@ -337,11 +338,11 @@ bool allowed_operations() {
                  }},
                 {"save_delta (key)", [&] {
                      XDeltaBaseline fresh;
-                     (void)b.save_delta(fresh);
+                     (void)save_delta(b, fresh);
                  }},
                 {"save_delta (incremental)", [&] {
-                     (void)b.save_delta_into(out, warm);
-                     (void)b.try_save_delta(warm);
+                     (void)save_delta_into(b, out, warm);
+                     (void)try_save_delta(b, warm);
                  }},
                 {"borrow_wire", [&] {
                      std::string more;

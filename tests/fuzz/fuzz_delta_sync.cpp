@@ -1,5 +1,5 @@
-// libFuzzer target for the delta sync receiver (xbuffer_delta.hpp, docs/DELTA_SYNC.md):
-// XReceiver<from_server>::apply_delta on a replica that holds a state. Its parse and patch stay in
+// libFuzzer target for the delta sync receiver (contrib/delta, docs/DELTA_SYNC.md):
+// apply_delta on a replica that holds a state. Its parse and patch stay in
 // bounds on any input (ASan), although no link takes deltas from a peer it does not trust.
 //
 // Every apply goes through apply_checked(), which requires:
@@ -175,7 +175,7 @@ xo::XStatus apply_checked(xo::XBuffer<Root>& rep, const std::string& d, xo::XDel
     };
 
     static xo::XReceiver<xo::XLink::from_server> rx(xo::XUntypedBuffer::maximum_capacity(kLimit));
-    const xo::XStatus r = rx.apply_delta(rep, d, cur);
+    const xo::XStatus r = xbuffer::apply_delta(rx, rep, d, cur);
     if (!r) rejected(where + ": ", r, rep, cur);
 
 #if defined(XBUFFER_TEST_DELTA_WIRE_PATH)
@@ -184,7 +184,7 @@ xo::XStatus apply_checked(xo::XBuffer<Root>& rep, const std::string& d, xo::XDel
         auto wire = copy_of(saved);
         auto wire_cur = before_cur;
         xo::detail::DeltaAccess::test_wire_path() = true;
-        const xo::XStatus w = rx.apply_delta(wire, d, wire_cur);
+        const xo::XStatus w = xbuffer::apply_delta(rx, wire, d, wire_cur);
         xo::detail::DeltaAccess::test_wire_path() = false;
         need(bool(w) == bool(r), path + (w ? std::string("accepted") : "rejected (" + w.error().message + ")") +
              " where the usual path " + (r ? std::string("accepted") : "rejected (" + r.error().message + ")"));
@@ -351,7 +351,7 @@ struct Fixture {
         for (unsigned step = 0; step <= warm; ++step) {
             if (step) mutate(src.plain_root(), rng, unsigned(rng()));
             std::string d;
-            const auto stats = src.save_delta_into(d, base);
+            const auto stats = xbuffer::save_delta_into(src, d, base);
             if (stats.empty) continue;
             auto r = xbuffer_test::apply_checked(rep, d, cur);
             if (!r) fail("delta: fixture delta rejected: " + r.error().message);
@@ -457,7 +457,7 @@ void run_stream(std::uint8_t seed, In& in) {
         xo::XDeltaOptions o;
         o.digest = op & 0x20;
         std::string d;
-        const auto stats = f.src.save_delta_into(d, f.base, o);
+        const auto stats = xbuffer::save_delta_into(f.src, d, f.base, o);
         if (stats.empty) {
             need(payload_of(f.src) == payload_of(f.rep), where + ": empty delta although the payload changed");
             continue;
@@ -568,7 +568,7 @@ extern "C" int XBufferFuzzWriteSeeds(const char* dir) {
                 xo::XDeltaOptions o;
                 o.digest = seed & 1;
                 std::string d;
-                (void)f.src.save_delta_into(d, f.base, o);
+                (void)xbuffer::save_delta_into(f.src, d, f.base, o);
                 if (d.empty()) return;
                 // Mode 2 rebuilds the fixture with warm = in.u8() % 3: the
                 // byte 1 (warm 1) matches the fixture above.

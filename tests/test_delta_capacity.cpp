@@ -15,6 +15,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 
 namespace xo = xbuffer;
 
@@ -112,7 +113,7 @@ void fill(dc::Root& r, int n) {
 
 xo::XStatus apply(Buffer& rep, const std::string& d, xo::XDeltaCursor& cur) {
     static xo::XReceiver<xo::XLink::from_server> rx(xo::XUntypedBuffer::maximum_capacity(kReplicaCap));
-    return rx.apply_delta(rep, d, cur);
+    return xo::apply_delta(rx, rep, d, cur);
 }
 
 void raised(const std::string& where, Buffer& rep, xo::XDeltaCursor& cur, const std::string& d, std::size_t used) {
@@ -144,7 +145,7 @@ void run(const std::string& name, bool runs) {
     fill(src.plain_root(), 20);
     xo::XDeltaBaseline base(runs ? xo::XDeltaRecord::touches : xo::XDeltaRecord::copy);
     std::string key, d;
-    (void)src.save_delta_into(key, base);
+    (void)xo::save_delta_into(src, key, base);
     {
         Buffer rep{xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kReplicaCap))};
         xo::XDeltaCursor cur;
@@ -157,7 +158,7 @@ void run(const std::string& name, bool runs) {
     src.plain_root().items[3].vals.push_back(7);
     src.touch(src.plain_root().epoch);
     src.touch(src.plain_root().items[3].vals);
-    (void)src.save_delta_into(d, base);
+    (void)xo::save_delta_into(src, d, base);
     need((std::uint8_t(d[3]) & kFlagRuns) == (runs ? kFlagRuns : 0), name + ": unexpected frame");
     for (std::size_t used : {kHuge, kReplicaCap + 4096, std::size_t(0x7ffffff8)}) {
         const std::string where = name + " delta used " + std::to_string(used);
@@ -180,10 +181,10 @@ int failed_allocations(int items, int longer, int added) {
     for (int i = 0; i < items; ++i) all.emplace_back().name = "short";
     xo::XDeltaBaseline base(xo::XDeltaRecord::copy);
     std::string key, d;
-    (void)src.save_delta_into(key, base);
+    (void)xo::save_delta_into(src, key, base);
     for (int i = 0; i < longer; ++i) all[std::uint32_t(i)].name = "a name that no longer fits inline";
     fill(src.plain_root(), added);
-    (void)src.save_delta_into(d, base);
+    (void)xo::save_delta_into(src, d, base);
     const std::string want = src.save_compact();
     const auto bytes_of = [](Buffer& b) {
         return std::string(reinterpret_cast<const char*>(b.raw().get_buffer().data()), b.raw().get_buffer().size());

@@ -21,6 +21,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer.hpp"
 #include "../xbuffer_receiver.hpp"
+#include "../contrib/delta/xbuffer_delta.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -185,7 +186,7 @@ void stream_case(std::uint64_t seed, int mode, int periods) {
     std::string da, dw, ds;
     const auto apply = [&](xo::XBuffer<LvPool>& rep, xo::XDeltaCursor& cur, const std::string& d, const std::string& at) {
         if (d.empty()) return;
-        const xo::XStatus r = rx.apply_delta(rep, d, cur);
+        const xo::XStatus r = xo::apply_delta(rx, rep, d, cur);
         need(bool(r), at + ": delta rejected: " + (r ? std::string() : r.error().message));
     };
     std::mt19937_64 ea(seed), ew(seed), pick(seed ^ 0x9e3779b97f4a7c15ull);
@@ -223,9 +224,9 @@ void stream_case(std::uint64_t seed, int mode, int periods) {
              name + ": edit");
     };
     const auto send = [&](const std::string& at) {
-        const auto sa = a.save_delta_into(da, ab, touched);
+        const auto sa = xo::save_delta_into(a, da, ab, touched);
         if (!touches) {
-            const auto sw = w.save_delta_into(dw, wb);
+            const auto sw = xo::save_delta_into(w, dw, wb);
             need(da == dw && sa.empty == sw.empty && sa.key == sw.key && sa.blocks == sw.blocks,
                  at + ": the touched_only delta differs from the whole comparison");
         }
@@ -235,7 +236,7 @@ void stream_case(std::uint64_t seed, int mode, int periods) {
     };
     send(name + " key");
     if (shared) {
-        a.save_delta_into(ds, sb, touched);
+        xo::save_delta_into(a, ds, sb, touched);
         apply(rs, cs, ds, name + " second key");
     }
     const std::size_t counts[] = {0, 3, 24, 30, 200, 1500, 4000};
@@ -249,7 +250,7 @@ void stream_case(std::uint64_t seed, int mode, int periods) {
         totals.many += count > Log::run_capacity;
         send(at);
         if (shared && pick() % 3 == 0) {
-            a.save_delta_into(ds, sb, touched);
+            xo::save_delta_into(a, ds, sb, touched);
             apply(rs, cs, ds, at + " (second)");
             need(payload_of(rs) == payload_of(a), at + ": the second replica differs");
             ++totals.second;

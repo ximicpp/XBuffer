@@ -28,6 +28,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer.hpp"
 #include "../xbuffer_receiver.hpp"
+#include "../contrib/delta/xbuffer_delta.hpp"
 #include "../contrib/handshake/xbuffer_handshake.hpp"
 #include "../xbuffer_fixed_message.hpp"
 #include "../experimental/xbuffer_hash_map.hpp"
@@ -37,7 +38,6 @@
 #  include "../csharp/native/runtime_root.hpp"
 #endif
 #include "../xbuffer_fixed_string.hpp"
-#include "../xbuffer_delta.hpp"
 #include "../xbuffer_proxy.hpp"
 #include "../xbuffer_schema_names.hpp"
 
@@ -139,18 +139,18 @@ int main() {
     XDeltaBaseline baseline;
     XDeltaCursor cursor;
     std::string delta;
-    (void)buffer.save_delta_into(delta, baseline);
+    (void)save_delta_into(buffer, delta, baseline);
     auto replica = XBuffer<Root>::create(4096, cap);
-    need(static_cast<bool>(peer.apply_delta(replica, delta, cursor)), "key delta");
+    need(static_cast<bool>(apply_delta(peer, replica, delta, cursor)), "key delta");
     root.level() = 4;
-    (void)buffer.save_delta_into(delta, baseline);
-    need(static_cast<bool>(peer.apply_delta(replica, delta, cursor)), "small delta");
+    (void)save_delta_into(buffer, delta, baseline);
+    need(static_cast<bool>(apply_delta(peer, replica, delta, cursor)), "small delta");
     need(replica.read([](const Root& r) { return r.level == 4; }), "replica follows");
     XDeltaChanges changes;
     need(changes.read(replica, delta, cursor) && changes.everything(), "the first delta read");
     root.level() = 3;
-    (void)buffer.save_delta_into(delta, baseline);
-    need(peer.apply_delta(replica, delta, cursor) && changes.read(replica, delta, cursor), "delta read");
+    (void)save_delta_into(buffer, delta, baseline);
+    need(apply_delta(peer, replica, delta, cursor) && changes.read(replica, delta, cursor), "delta read");
     need(replica.read([&](const Root& r) {
         std::size_t items = 0;
         changes.each(r.items, [&](std::size_t) { ++items; });

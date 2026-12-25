@@ -224,50 +224,50 @@ std::span<char> fresh_span() {
 }
 
 const DeltaEntry kDeltaEntries[] = {
-    {"XUntypedBuffer::save_delta", [](Buf& b, XDeltaBaseline& base, std::string& d) {
-        return thrown_code([&] { d.clear(); d = b.raw().save_delta<Player>(base); });
+    {"save_delta<T>", [](Buf& b, XDeltaBaseline& base, std::string& d) {
+        return thrown_code([&] { d.clear(); d = save_delta<Player>(b.raw(), base); });
     }, true},
-    {"XUntypedBuffer::save_delta_into(string)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
-        return thrown_code([&] { (void)b.raw().save_delta_into<Player>(d, base); });
+    {"save_delta_into<T>(string)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
+        return thrown_code([&] { (void)save_delta_into<Player>(b.raw(), d, base); });
     }, true},
-    {"XUntypedBuffer::save_delta_into(span)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
+    {"save_delta_into<T>(span)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
         std::size_t n = 0;
-        const XErrc code = thrown_code([&] { n = b.raw().save_delta_into<Player>(fresh_span(), base); });
+        const XErrc code = thrown_code([&] { n = save_delta_into<Player>(b.raw(), fresh_span(), base); });
         return span_result(code, n, d);
     }, true},
-    {"XUntypedBuffer::try_save_delta", [](Buf& b, XDeltaBaseline& base, std::string& d) {
-        auto r = b.raw().try_save_delta<Player>(base);
+    {"try_save_delta<T>", [](Buf& b, XDeltaBaseline& base, std::string& d) {
+        auto r = try_save_delta<Player>(b.raw(), base);
         d = r ? *r : std::string();
         return result_code(r);
     }, false},
-    {"XUntypedBuffer::try_save_delta_into(string)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
-        return result_code(b.raw().try_save_delta_into<Player>(d, base));
+    {"try_save_delta_into<T>(string)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
+        return result_code(try_save_delta_into<Player>(b.raw(), d, base));
     }, false},
-    {"XUntypedBuffer::try_save_delta_into(span)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
-        auto r = b.raw().try_save_delta_into<Player>(fresh_span(), base);
+    {"try_save_delta_into<T>(span)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
+        auto r = try_save_delta_into<Player>(b.raw(), fresh_span(), base);
         return span_result(result_code(r), r ? *r : 0, d);
     }, false},
-    {"XBuffer::save_delta", [](Buf& b, XDeltaBaseline& base, std::string& d) {
-        return thrown_code([&] { d.clear(); d = b.save_delta(base); });
+    {"save_delta", [](Buf& b, XDeltaBaseline& base, std::string& d) {
+        return thrown_code([&] { d.clear(); d = save_delta(b, base); });
     }, true},
-    {"XBuffer::save_delta_into(string)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
-        return thrown_code([&] { (void)b.save_delta_into(d, base); });
+    {"save_delta_into(string)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
+        return thrown_code([&] { (void)save_delta_into(b, d, base); });
     }, true},
-    {"XBuffer::save_delta_into(span)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
+    {"save_delta_into(span)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
         std::size_t n = 0;
-        const XErrc code = thrown_code([&] { n = b.save_delta_into(fresh_span(), base); });
+        const XErrc code = thrown_code([&] { n = save_delta_into(b, fresh_span(), base); });
         return span_result(code, n, d);
     }, true},
-    {"XBuffer::try_save_delta", [](Buf& b, XDeltaBaseline& base, std::string& d) {
-        auto r = b.try_save_delta(base);
+    {"try_save_delta", [](Buf& b, XDeltaBaseline& base, std::string& d) {
+        auto r = try_save_delta(b, base);
         d = r ? *r : std::string();
         return result_code(r);
     }, false},
-    {"XBuffer::try_save_delta_into(string)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
-        return result_code(b.try_save_delta_into(d, base));
+    {"try_save_delta_into(string)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
+        return result_code(try_save_delta_into(b, d, base));
     }, false},
-    {"XBuffer::try_save_delta_into(span)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
-        auto r = b.try_save_delta_into(fresh_span(), base);
+    {"try_save_delta_into(span)", [](Buf& b, XDeltaBaseline& base, std::string& d) {
+        auto r = try_save_delta_into(b, fresh_span(), base);
         return span_result(result_code(r), r ? *r : 0, d);
     }, false},
 };

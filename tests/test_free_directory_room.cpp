@@ -143,14 +143,14 @@ void trimmed_clone() {
     xo::XDeltaBaseline base;
     xo::XDeltaCursor cursor;
     std::string d;
-    need(bool(b.try_save_delta_into(d, base)), "first delta");
-    need(bool(rx.apply_delta(held, d, cursor)) && image_of(held) == image_of(b), "first delta applied");
+    need(bool(xo::try_save_delta_into(b, d, base)), "first delta");
+    need(bool(xo::apply_delta(rx, held, d, cursor)) && image_of(held) == image_of(b), "first delta applied");
 
     need(b.root().rows().erase(0) && !complete(b), "a small free in a full slot is not recorded");
-    auto stats = b.try_save_delta_into(d, base);
+    auto stats = xo::try_save_delta_into(b, d, base);
     need(bool(stats), std::string("delta after a lost free refused: ") + (stats ? "" : stats.error().message));
     need(complete(b) && rows_are(b, 1, 39) && b.root().pad().copy() == pad, "delta send: state or content");
-    need(bool(rx.apply_delta(held, d, cursor)), "delta after a lost free not applied");
+    need(bool(xo::apply_delta(rx, held, d, cursor)), "delta after a lost free not applied");
     need(image_of(held) == image_of(b), "receiver differs after the delta");
     auto wire = b.try_save_verified();
     need(bool(wire), "image after the delta");
@@ -184,7 +184,7 @@ struct Sender {
     void delta_to(Follower& follower, const std::string& what) {
         auto& [base, held, cursor] = follower;
         std::string d;
-        auto sent = b.try_save_delta_into(d, base);
+        auto sent = xo::try_save_delta_into(b, d, base);
         need(bool(sent), what + ": delta: " + (sent ? "" : sent.error().message));
         // (Empty: nothing changed since the last one.)
         need(d.empty() || bool(xbuffer_test::apply_checked(held, d, cursor)), what + ": delta not applied");
@@ -364,7 +364,7 @@ void at_the_maximum() {
         every_send("in a scope at the maximum");
         xo::XDeltaBaseline base;
         std::string d;
-        const auto refused = b.try_save_delta_into(d, base);
+        const auto refused = xo::try_save_delta_into(b, d, base);
         need(!refused && refused.error().code == xo::XErrc::capacity_exceeded, "a delta in a scope at the maximum");
     });
     need(b.ok() && image_of(b) == before && !complete(b), "a scope at the maximum");
@@ -376,14 +376,14 @@ void at_the_maximum() {
         xo::XDeltaBaseline base;
         std::string d;
         if (!complete(*c)) {
-            const auto refused = c->try_save_delta_into(d, base);
+            const auto refused = xo::try_save_delta_into(*c, d, base);
             need(!refused && refused.error().code == xo::XErrc::capacity_exceeded, "a delta without room");
         }
-        need(bool(c->relayout()) && complete(*c) && bool(c->try_save_delta_into(d, base)), "a delta after relayout()");
+        need(bool(c->relayout()) && complete(*c) && bool(xo::try_save_delta_into(*c, d, base)), "a delta after relayout()");
         xo::XReceiver<xo::XLink::from_server> rx(xo::maximum_capacity(maximum));
         Buffer held = Buffer::create(256, xo::maximum_capacity(maximum));
         xo::XDeltaCursor cursor;
-        need(bool(rx.apply_delta(held, d, cursor)) && rest_alike(held), "the delta after relayout() applied");
+        need(bool(xo::apply_delta(rx, held, d, cursor)) && rest_alike(held), "the delta after relayout() applied");
     }
     // Row 0's block (48 bytes) holds the directory once freed.
     need(r.rows().erase(0), "free a larger block");

@@ -518,7 +518,7 @@ void stream(std::uint64_t seed, Send how, bool digest, bool exact) {
                 else change_in_place(b, w, r, !exact || i == 0);
             }
         }), where + ": " + b.error_message());
-        const xo::XDeltaStats stats = b.save_delta_into(delta, base, options);
+        const xo::XDeltaStats stats = xo::save_delta_into(b, delta, base, options);
         need(b.ok(), where + ": " + b.error_message());
         if (stats.empty) {
             need(delta.empty(), where + ": an empty delta with bytes");
@@ -529,7 +529,7 @@ void stream(std::uint64_t seed, Send how, bool digest, bool exact) {
             base.reset();
             continue;
         }
-        need(rx.apply_delta(held, delta, cursor).has_value(), where + ": apply");
+        need(xo::apply_delta(rx, held, delta, cursor).has_value(), where + ": apply");
         const World& now = held.plain_root();
         bool other_known = other_follows && !stats.key;
         if (r() % 4 == 0) {
@@ -574,8 +574,8 @@ struct Link {
     template <class F>
     const T& pass(F&& change) {
         need(sent.edit(change), "link: edit");
-        sent.save_delta_into(delta, base);
-        need(!delta.empty() && rx.apply_delta(held, delta, cursor).has_value(), "link: apply");
+        xo::save_delta_into(sent, delta, base);
+        need(!delta.empty() && xo::apply_delta(rx, held, delta, cursor).has_value(), "link: apply");
         return held.plain_root();
     }
 };

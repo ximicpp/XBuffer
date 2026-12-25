@@ -80,6 +80,7 @@
 #include "gs/store.hpp"
 #include "contrib/handshake/xbuffer_handshake.hpp"
 #include "xbuffer_receiver.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 
 #include <atomic>
 #include <cerrno>
@@ -1157,7 +1158,7 @@ std::size_t Shard::write_downlink(Conn& c, std::uint64_t player_id, std::uint32_
     for (;;) {
         const std::size_t at = loop_.begin_frame(c, kDownlinkHead + room);
         if (at == Loop::npos) return Loop::npos;
-        auto made = buffer.try_save_delta_into(std::span<char>(c.out.data() + at + kDownlinkHead, room), base,
+        auto made = xbuffer::try_save_delta_into(buffer, std::span<char>(c.out.data() + at + kDownlinkHead, room), base,
                                                delta_options_);
         if (!made || *made == 0) {
             loop_.cancel_frame(c);

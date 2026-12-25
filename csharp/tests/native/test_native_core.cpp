@@ -119,7 +119,7 @@ static void run(std::uint32_t seed, std::uint32_t maximum, int steps) {
         }
         if (rng() % 2 == 0) {
             const bool digest = rng() % 2 != 0;
-            const auto saved = from.cpp.try_save_delta_into(cpp_delta, cpp_base, {digest});
+            const auto saved = xbuffer::try_save_delta_into(from.cpp, cpp_delta, cpp_base, {digest});
             std::uint32_t bytes = 0;
             const void* const theirs = xc_save_delta(from.c, base, digest, &bytes);
             CHECK(bool(saved) == (theirs != nullptr) && (saved || code(saved) == from.c->error));
@@ -154,9 +154,9 @@ static int run_damaged(std::uint32_t seed, int rounds) {
     for (int i = 0; i < 400; ++i) change(from, from.cpp.root(), rng);
     std::string wire, key, delta;
     XDeltaBaseline base;
-    CHECK(from.cpp.try_save_delta_into(key, base));
+    CHECK(xbuffer::try_save_delta_into(from.cpp, key, base));
     for (int i = 0; i < 6; ++i) change(from, from.cpp.root(), rng);
-    CHECK(from.cpp.try_save_delta_into(delta, base));
+    CHECK(xbuffer::try_save_delta_into(from.cpp, delta, base));
     from.cpp.save_verified_into(wire, {XWireEmission::dense});
     const auto damage = [&](std::string bytes) {
         for (std::uint32_t n = 1 + rng() % 3; n != 0; --n) {
@@ -220,7 +220,7 @@ static void run_changes() {
     const auto pass = [&](auto&& change) {
         CHECK(from.edit(change));
         std::string delta;
-        CHECK(from.try_save_delta_into(delta, base));
+        CHECK(xbuffer::try_save_delta_into(from, delta, base));
         CHECK(apply(to, delta, delta, cursor) == 0);
         CHECK(mine.read(to.cpp, delta, cursor));
     };
@@ -269,7 +269,7 @@ static void run_changes() {
     CHECK(xc_open(to.c, &type, nodes, 0) != XC_FAILED && xc_remove(to.c, &type, nodes, 0) == 0);
     CHECK(from.edit([](Tree& t) { ++t.tick; }));
     std::string delta;
-    CHECK(from.try_save_delta_into(delta, base));
+    CHECK(xbuffer::try_save_delta_into(from, delta, base));
     CHECK(xc_apply(to.c, delta.data(), std::uint32_t(delta.size())) == 0);
     std::uint32_t end = 0;
     CHECK(xc_changed(to.c, nodes, sizeof t->nodes, 1, 0, &end) == 0);

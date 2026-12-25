@@ -25,11 +25,11 @@ Start with [GETTING_STARTED.md](GETTING_STARTED.md). Running it between servers 
 | Read | `b.read([](const World& w) { return ...; })`; from several threads, through a `const XBuffer<World>&` | 3.6 |
 | **Send** the whole object | `b.save_verified_into(out)` | 4 |
 | Send data that came from a client, or state with nested containers | `b.save_compact_into(out)`; for an archive add `XCompactOptions{.slack_div = 0}`, the smallest wire | 4 |
-| Send again to a peer that has the last version | `b.save_delta_into(out, baseline)`, one `XDeltaBaseline` per stream | 4.3 |
+| Send again to a peer that has the last version | `save_delta_into(b, out, baseline)`, one `XDeltaBaseline` per stream | 4.3 |
 | Send at once from the buffer's own memory | `b.borrow_wire(scratch)`; do not change `b` until the send is over | 4.6 |
 | **Receive** a request from a client, read only | `XReceiver<XLink::from_client> up(limit);` `up.view<Order>(wire)`; the client sends with `save_verified_into(out, XSaveOptions{XWireEmission::dense})` | 4 |
 | Receive an object you keep and change | `rx.reload(held, wire)`, into the same `held` each time | 4 |
-| Receive changes | `rx.apply_delta(held, delta, cursor)`; when it fails, ask for the whole object | 4.3 |
+| Receive changes | `apply_delta(rx, held, delta, cursor)`; when it fails, ask for the whole object | 4.3 |
 | Learn which elements a delta changed | `changes.read(held, delta, cursor)`, then `changes.each(v.units, f)` (experimental) | 4.3 |
 | Let the socket write into the buffer | `rx.prepare(held, size)`, `recv`, `rx.commit(held, size)` | 4.7 |
 | Load one file | `XBuffer<World>::load(bytes, limit)` | 4 |
@@ -423,7 +423,7 @@ if (auto v = up.view<Order>(wire)) {                // bounds tier: read-only in
   sanitizer builds run the full check instead (`XBUFFER_FORCE_FULL_CHECK=1` does so in a release build).
   `XBUFFER_CHECK_UPLINK=0` gives client links the trusted tier too: never on a server that faces outside
   clients.
-- **Deltas come from a server.** `apply_delta` does not compile on `from_client`: a client sends whole messages,
+- **Deltas come from a server.** `apply_delta` does not compile with a `from_client` receiver: a client sends whole messages,
   such as an order to carry out. It takes no `XCheck`: every delta has the trusted tier.
 - **`view` needs** a dense wire (always so under 4 KiB) that starts on an 8-byte boundary, and bytes that stay
   unchanged while it is used.
@@ -455,11 +455,13 @@ thread updates at a high rate belong in one buffer
 ### 4.3 Delta sync: send only the changed bytes
 
 ```cpp
+#include "contrib/delta/xbuffer_delta.hpp"
+
 XDeltaBaseline base;                                   // sender: one per receiver; the first delta is a key delta
-if (world.save_delta_into(d, base); !d.empty()) send(d);
+if (save_delta_into(world, d, base); !d.empty()) send(d);
 
 XDeltaCursor cursor;                                   // receiver: one per held buffer
-if (XStatus r = rx.apply_delta(held, d, cursor); !r) ask_for_key_delta();
+if (XStatus r = apply_delta(rx, held, d, cursor); !r) ask_for_key_delta();
 ```
 
 - After an apply the receiver's payload is byte-identical to the sender's. The copy is read-only; changes
@@ -642,15 +644,15 @@ versions is never promised.
 | K6 | Schema fingerprints must match exactly |
 | K7 | The same object representation on every verified compiler and platform |
 | K8 | Clients build as C++20 with their native compilers and use the same wire as servers |
-| K9 | Whole-state deltas (format 2.0) |
+| K9 | Whole-state deltas (format 2.0, `contrib/delta`) |
 | K10 | Versions of one add-only family interoperate without conversion; other generations are refused at connect time (`contrib/handshake`) |
 | K11 | Records without containers are sent as their own bytes and read in place |
 
 **The stable interface**: the containers, `XOptional`, the `XRef` proxies and field accessors, the
 record, schema-name and pin macros, `XReceiver`, `XView`, `XCheck`, `XStatus`, `XResult`, `XErrc`, the
 exceptions, `maximum_capacity`, `relocating`, `XGrowPolicy`, `XSaveOptions`, `XCompactOptions`,
-`XBorrowedWire`, `XDeltaBaseline`, `XDeltaCursor`, `XSpare`, `XBUFFER_SCHEMA_FAMILY`, the
-handshake functions, the fixed-size messages, the version macros, and `XBuffer<T>` with these members:
+`XBorrowedWire`, `XSpare`, `XBUFFER_SCHEMA_FAMILY`, `XDeltaBaseline`, `XDeltaCursor`, the
+delta functions, the handshake functions, the fixed-size messages, the version macros, and `XBuffer<T>` with these members:
 
 | Group | Members |
 | --- | --- |
@@ -660,7 +662,7 @@ handshake functions, the fixed-size messages, the version macros, and `XBuffer<T
 | Errors | `ok`, `error`, `error_message`, `clear_error` |
 | Send | `save_verified`, `save_verified_into`, `save_compact`, `save_compact_into`, `borrow_wire`, and their `try_` forms |
 | Receive | static `load`, `try_load` |
-| Deltas | `save_delta`, `save_delta_into`, their `try_` forms, `touch`, `touch_set` |
+| Mark changes for a delta | `touch`, `touch_set` |
 | Copies, layout | `clone`, `clone_into`, `try_clone`, `try_clone_into`, `relayout`, `relayout_advised` |
 
 `xbuffer_version.hpp` has `XBUFFER_VERSION_MAJOR`, `_MINOR`, `_PATCH`, `_PRERELEASE`, `_STRING` and
@@ -672,6 +674,7 @@ handshake functions, the fixed-size messages, the version macros, and `XBuffer<T
 
 | Add-on | Header |
 | --- | --- |
+| Deltas: `save_delta`, `save_delta_into`, their `try_` forms, `apply_delta` | `contrib/delta/xbuffer_delta.hpp`: [DELTA_SYNC.md](DELTA_SYNC.md) |
 | The schema handshake | `contrib/handshake/xbuffer_handshake.hpp`: [SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md#2-the-first-release-reserve-and-handshake) |
 
 Experimental, may change or go in any release:

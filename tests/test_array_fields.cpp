@@ -12,7 +12,7 @@
 // No try/catch: also built as test_array_fields_noexc.
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
-#include "xbuffer_delta.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 #include "xbuffer_receiver.hpp"
 #include "support/checked_delta.hpp"
 
@@ -322,7 +322,7 @@ void random_writes(unsigned seed) {
                 break;
             }
             default: {
-                const auto saved = b.try_save_delta_into(bytes, baseline, xo::XDeltaOptions{});
+                const auto saved = xo::try_save_delta_into(b, bytes, baseline, xo::XDeltaOptions{});
                 REQUIRE(bool(saved));
                 if (bytes.empty()) break;
                 REQUIRE(xbuffer_test::apply_checked(replica, bytes, cursor) && replica.read([&](const State& s) { return same(s, m); }));

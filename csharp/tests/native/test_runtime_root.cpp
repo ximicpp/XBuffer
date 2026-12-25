@@ -200,7 +200,7 @@ static void run_pair(std::uint32_t seed, std::size_t cap, int steps) {
             runtime_base.reset();
         }
         if (rng() % 2 == 0) {
-            const auto a = from.typed.try_save_delta_into(typed_delta, typed_base);
+            const auto a = try_save_delta_into(from.typed, typed_delta, typed_base);
             const auto b = from.runtime->save_delta(runtime_delta, runtime_base);
             CHECK(verdict(a) == verdict(b));
             CHECK(from.same());
@@ -212,7 +212,7 @@ static void run_pair(std::uint32_t seed, std::size_t cap, int steps) {
                 std::memcpy(same.data() + 4, typed_delta.data() + 4, 8);
                 CHECK(same == typed_delta);
                 XReceiver<XLink::from_server> rx(maximum_capacity(maximum));
-                CHECK(rx.apply_delta(to.typed, runtime_delta, typed_cursor));
+                CHECK(apply_delta(rx, to.typed, runtime_delta, typed_cursor));
                 CHECK(to.runtime->apply_delta(bytes_of(typed_delta), runtime_cursor));
                 CHECK(to.same());
                 CHECK(detail::try_v([&] { return to.runtime->verify_image(); }));
@@ -234,9 +234,9 @@ static void run_damaged(std::uint32_t seed, int rounds) {
     }
     XDeltaBaseline base;
     std::string key, delta;
-    CHECK(from.typed.try_save_delta_into(key, base));
+    CHECK(try_save_delta_into(from.typed, key, base));
     for (int i = 0; i < 4; ++i) edit(from.typed.root(), rng());
-    CHECK(from.typed.try_save_delta_into(delta, base));
+    CHECK(try_save_delta_into(from.typed, delta, base));
     from.typed.save_verified_into(wire, {XWireEmission::dense});
     const auto damage = [&](std::string bytes) {
         for (std::uint32_t n = 1 + rng() % 3; n != 0; --n) bytes[rng() % bytes.size()] = char(rng());
@@ -250,12 +250,12 @@ static void run_damaged(std::uint32_t seed, int rounds) {
         receive_both<false>(to, damage(wire));
         XDeltaCursor a, b;
         const std::string bad_key = damage(key);
-        CHECK(verdict(rx.apply_delta(to.typed, bad_key, a)) == verdict(to.runtime->apply_delta(bytes_of(bad_key), b)));
+        CHECK(verdict(apply_delta(rx, to.typed, bad_key, a)) == verdict(to.runtime->apply_delta(bytes_of(bad_key), b)));
         CHECK(to.same());
-        CHECK(rx.apply_delta(to.typed, key, a));
+        CHECK(apply_delta(rx, to.typed, key, a));
         CHECK(to.runtime->apply_delta(bytes_of(key), b));
         const std::string bad = damage(delta);
-        const Verdict typed = verdict(rx.apply_delta(to.typed, bad, a));
+        const Verdict typed = verdict(apply_delta(rx, to.typed, bad, a));
         CHECK(typed == verdict(to.runtime->apply_delta(bytes_of(bad), b)));
         CHECK(to.same());
         refused += typed.code != XErrc::ok;

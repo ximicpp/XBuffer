@@ -1,7 +1,7 @@
 #ifndef XBUFFER_WIRE_HPP
 #define XBUFFER_WIRE_HPP
 
-// The wire: header and extent table, emission forms, save and delta options, and validation of
+// The wire: header and extent table, emission forms, save options, and validation of
 // a received wire against its type. Format: docs/WIRE_FORMAT.md; guarantees:
 // docs/V2_THREAT_MODEL.md.
 
@@ -1328,27 +1328,6 @@ namespace xbuffer {
         std::uint32_t slack_div = 8;
     };
 
-    // Delta sync: xbuffer_delta.hpp, docs/DELTA_SYNC.md.
-    class XDeltaBaseline;
-    class XDeltaCursor;
-    struct alignas(4) XDeltaOptions {
-        // Carry the digest of the resulting payload; the receiver rolls back a mismatch, which also
-        // catches a replica changed locally. One hash pass over the payload on each side.
-        bool digest = false;
-        // Compare only what this buffer's touch() marks changed, plus bytes past the baseline's used
-        // size: a change without a touch is not sent. The first such delta of a baseline, and any after
-        // the content was replaced, compares everything.
-        bool touched_only = false;
-    };
-    struct XDeltaStats {
-        bool key = false;                 // a key delta: the receiver starts from an empty payload
-        bool empty = false;               // nothing changed: no delta written, version not advanced
-        std::uint32_t blocks = 0;  // 64-byte payload blocks sent, or a run frame's runs
-        std::uint64_t changed_bytes = 0;  // payload bytes carried in them
-        std::uint64_t compared_bytes = 0; // payload bytes compared against the baseline
-        std::size_t delta_bytes = 0;      // size of the delta written (0 when empty)
-    };
-
     // One assignment of save_compact_into(out, options, xassign(target, source)...): the wire is
     // written as if `*target = *source` had been done. target: a member subobject of the root, not
     // inside a container; source: a valid value (one with container heads lives in an XBuffer).
@@ -1381,7 +1360,7 @@ namespace xbuffer {
             const auto* b = static_cast<const unsigned char*>(data);
             const bool delta = size >= 2 && b[0] == 'X' && b[1] == 'D';
             XBUFFER_VFAIL(XException, XErrc::bad_magic, std::string(who) + ": not an XBuffer wire (bad magic)" +
-                          (size == 0 ? ": the input is empty" : delta ? ": this is a delta, use apply_delta" : ""));
+                          (size == 0 ? ": the input is empty" : delta ? ": this is a delta, use apply_delta (contrib/delta)" : ""));
         }
 
         // The version is told apart first, so an older wire gets a message naming it. V1 and V2.0 wires

@@ -23,6 +23,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -342,8 +343,8 @@ void receiver_follows(const char* name) {
                     p.items.back().note = str(16, 'r');
                 }), "sender edit");
             if constexpr (trusted) {
-                snd.save_delta_into(d, base);
-                const xo::XStatus st = rx.apply_delta(held, d, cursor);
+                xo::save_delta_into(snd, d, base);
+                const xo::XStatus st = xo::apply_delta(rx, held, d, cursor);
                 need(bool(st), std::string(name) + ": trusted receiver refused round " + std::to_string(round));
                 need(image_of(held) == image_of(snd), std::string(name) + ": receiver differs");
             }

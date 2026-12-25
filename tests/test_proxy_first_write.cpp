@@ -18,7 +18,7 @@
 // No try/catch: also built as test_proxy_first_write_noexc.
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
-#include "xbuffer_delta.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 #include "experimental/xbuffer_hash_map.hpp"
 #include "support/checked_delta.hpp"
 
@@ -227,7 +227,7 @@ void states(int entries, int i) {
                 auto p = W::proxy(b.root());
                 REQUIRE(W::write(p, i) && b.ok());
             }
-            const auto stats = b.save_delta_into(delta, baseline, touched);
+            const auto stats = xo::save_delta_into(b, delta, baseline, touched);
             REQUIRE(b.ok() && stats.key == (round == 0));
             REQUIRE(stats.empty || bool(xbuffer_test::apply_checked(replica, delta, cursor)));
         }

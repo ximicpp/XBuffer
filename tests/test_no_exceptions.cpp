@@ -360,12 +360,12 @@ void save_delta_and_compact_entries(const std::string& good) {
             auto empty_key = base.try_key_delta();
             need(!empty_key && empty_key.code() == XErrc::invalid_state,
                  "empty baseline try_key_delta: " + describe(empty_key.error()));
-            auto wrong_delta = buf->raw().try_save_delta<NoExcOther>(base);
+            auto wrong_delta = try_save_delta<NoExcOther>(buf->raw(), base);
             need(!wrong_delta && wrong_delta.code() == XErrc::schema_mismatch,
                  "try_save_delta wrong type: " + describe(wrong_delta.error()));
 
             std::string delta1;
-            auto ds1 = buf->try_save_delta_into(delta1, base);
+            auto ds1 = try_save_delta_into(*buf, delta1, base);
             need(bool(ds1) && ds1->key && !delta1.empty(), "try_save_delta_into key delta");
 
             auto late_key = base.try_key_delta();
@@ -379,7 +379,7 @@ void save_delta_and_compact_entries(const std::string& good) {
                 need(holds(*rx, 7, 300), "rx holds initial state");
                 need(buf->edit([](NoExcRoot& r) { r.id = 123; }), "edit()");
                 std::vector<char> span_buf(4096);
-                auto dn = buf->try_save_delta_into(std::span<char>(span_buf), base);
+                auto dn = try_save_delta_into(*buf, std::span<char>(span_buf), base);
                 need(bool(dn) && *dn > 0 && *dn <= span_buf.size(), "try_save_delta_into(span) incremental");
                 if (dn) {
                     need(bool(xbuffer_test::apply_checked(*rx,
@@ -431,7 +431,7 @@ void save_delta_and_compact_entries(const std::string& good) {
         need(!raw_span && raw_span.code() == XErrc::no_root && std::string_view(packet, 4) == "keep",
              "unverified compact packet");
         XDeltaBaseline b;
-        auto s3 = unverified.try_save_delta<NoExcRoot>(b);
+        auto s3 = try_save_delta<NoExcRoot>(unverified, b);
         need(!s3 && s3.code() == XErrc::no_root, "unverified try_save_delta: " + describe(s3.error()));
 
         auto tight = XBuffer<NoExcRoot>::try_create(256, XUntypedBuffer::maximum_capacity(512));
@@ -451,7 +451,7 @@ void save_delta_and_compact_entries(const std::string& good) {
             need(!failed_span && failed_span.code() == tight->error() && std::string_view(packet, 4) == "keep",
                  "sticky error retains the transport packet");
             out = "keep";
-            auto sd = tight->try_save_delta_into(out, b);
+            auto sd = try_save_delta_into(*tight, out, b);
             need(!sd && sd.code() == tight->error() && out.empty(),
                  "sticky-error try_save_delta_into: " + describe(sd.error()));
         }

@@ -87,7 +87,7 @@ struct FakeServer {
     template <typename T>
     std::string downlink(XBuffer<T>& b, XDeltaBaseline& base, Stream s, std::uint8_t flags, std::uint32_t seq) {
         std::string delta;
-        auto made = b.try_save_delta_into(delta, base);
+        auto made = xbuffer::try_save_delta_into(b, delta, base);
         CHECK(bool(made));
         if (!made || made->empty) return {};
         if (made->key) flags |= delta_key;
@@ -275,7 +275,7 @@ void test_session() {
     // A delta that does not follow the replica: the core asks for key deltas.
     std::string skipped;
     s.add_gold(5);
-    (void)s.player->try_save_delta_into(skipped, s.player_base);  // never sent
+    (void)xbuffer::try_save_delta_into(*s.player, skipped, s.player_base);  // never sent
     s.add_gold(5);
     CHECK(c.receive(s.player_delta(), now));
     out = frames_of(c);
@@ -320,9 +320,9 @@ void test_key_settles() {
     CHECK(c.receive(FakeServer::result(2, Result::retry_later), now));
     s.add_gold(10);
     std::string lost;
-    (void)s.player->try_save_delta_into(lost, s.player_base);  // seq 1's ack: never arrives
+    (void)xbuffer::try_save_delta_into(*s.player, lost, s.player_base);  // seq 1's ack: never arrives
     s.add_gold(10);
-    (void)s.player->try_save_delta_into(lost, s.player_base);  // seq 3's ack: never arrives
+    (void)xbuffer::try_save_delta_into(*s.player, lost, s.player_base);  // seq 3's ack: never arrives
     CHECK(done.empty() && c.in_flight_count() == 4);
     CHECK(c.receive(s.key_deltas(3), now + 100));  // the new owner's keys, last_seq 3
     CHECK(done.size() == 2 && done[0].tag == 31 && done[1].tag == 33);
@@ -344,7 +344,7 @@ void test_key_settles() {
     c.send_command(wire, now, 37);  // 7
     frames_of(c);
     s.add_gold(1);
-    (void)s.player->try_save_delta_into(lost, s.player_base);  // seq 6's ack: never arrives
+    (void)xbuffer::try_save_delta_into(*s.player, lost, s.player_base);  // seq 6's ack: never arrives
     s.add_gold(1);
     s.player_base.reset();
     CHECK(c.receive(s.player_delta(delta_ack, 7), now + 400));

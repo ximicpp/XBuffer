@@ -497,7 +497,7 @@ void case_refused_inside() {
                 case 3: nested = s.src.transact([](XRef<Root> x) { x.counter() += 100; }); break;
                 default: {
                     std::string out;
-                    const auto d = s.src.try_save_delta_into(out, s.xb);
+                    const auto d = xbuffer::try_save_delta_into(s.src, out, s.xb);
                     delta = d ? XErrc::ok : d.error().code;
                     seen = s.src.read([](const Root& x) { return x.counter; });
                     break;
@@ -783,11 +783,11 @@ void case_touches() {
     XDeltaOptions touched;
     touched.touched_only = true;
     std::string dt, dw, dx;
-    const auto sx = s.src.save_delta_into(dx, s.xb);
+    const auto sx = xbuffer::save_delta_into(s.src, dx, s.xb);
     REQUIRE(!sx.empty && !sx.key);
     REQUIRE(bool(xbuffer_test::apply_checked(s.rx, dx, s.xcur)) && same_image(s.src, s.rx));
-    const auto st1 = s.src.save_delta_into(dt, s.tb, touched);
-    const auto sw = s.src.save_delta_into(dw, s.wb);
+    const auto st1 = xbuffer::save_delta_into(s.src, dt, s.tb, touched);
+    const auto sw = xbuffer::save_delta_into(s.src, dw, s.wb);
     REQUIRE(dt == dw && !st1.empty);
     if (!(st1.compared_bytes * 16 < sw.compared_bytes))
         std::fprintf(stderr, "  touches: touched_only compared %llu, whole %llu\n",
@@ -803,10 +803,10 @@ void case_touches() {
     });
     REQUIRE(!st);
     std::string ex, et;
-    REQUIRE(s.src.save_delta_into(ex, s.xb).empty && ex.empty());
-    REQUIRE(s.src.save_delta_into(et, s.tb, touched).empty);
+    REQUIRE(xbuffer::save_delta_into(s.src, ex, s.xb).empty && ex.empty());
+    REQUIRE(xbuffer::save_delta_into(s.src, et, s.tb, touched).empty);
     std::string ew;
-    REQUIRE(s.src.save_delta_into(ew, s.wb).empty);
+    REQUIRE(xbuffer::save_delta_into(s.src, ew, s.wb).empty);
 }
 
 // A free-table replacement inside f (the path that recomputes a lost free
@@ -952,10 +952,10 @@ void case_nested() {
             XDeltaBaseline base(XDeltaRecord::touches, 1);
             XDeltaCursor cursor;
             std::string delta;
-            (void)src.save_delta_into(delta, base);
+            (void)xbuffer::save_delta_into(src, delta, base);
             REQUIRE(bool(xbuffer_test::apply_checked(dst, delta, cursor)));
             REQUIRE(bool(src.transact([&](Ref r) { op.run(r, node); })) && bytes_of(src) != before);
-            (void)src.save_delta_into(delta, base);
+            (void)xbuffer::save_delta_into(src, delta, base);
             REQUIRE(bool(xbuffer_test::apply_checked(dst, delta, cursor)));
             REQUIRE(bytes_of(dst) == bytes_of(src));
         }

@@ -468,14 +468,14 @@ std::string nonzero_bodies(unsigned char fill) {
         opt.digest = true;
         opt.touched_only = touched;
         XBuffer<NzRoot> rep(XUntypedBuffer(4096, cap()));
-        need(bool(xbuffer_test::apply_checked(rep, s.save_delta(base, opt), cur)), what + ": key delta");
+        need(bool(xbuffer_test::apply_checked(rep, save_delta(s, base, opt), cur)), what + ": key delta");
         need(image_of(rep) == image_of(s), what + ": replica image after the key delta");
         need(s.edit([&](NzRoot& m) {
                  nested_edits(m);
                  if (touched) s.touch(m);
              }),
              what + ": edits");
-        auto st = xbuffer_test::apply_checked(rep, s.save_delta(base, opt), cur);
+        auto st = xbuffer_test::apply_checked(rep, save_delta(s, base, opt), cur);
         need(bool(st), what + ": delta after the edits" + (st ? "" : ": " + st.error().message));
         need(image_of(rep) == image_of(s), what + ": replica image after the delta");
         need(values_of(rep) == values_of(s), what + ": replica values");

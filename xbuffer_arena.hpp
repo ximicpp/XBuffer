@@ -100,7 +100,8 @@ namespace xbuffer {
         template<class T> consteval bool subtree_copy_supported();
         template<class T> bool subtree_copy_assign(XVectorCore<T>&, const XVectorCore<T>&);
         struct VerifiedPathsAccess;
-        struct DeltaAccess;
+        struct DeltaAccess;  // contrib/delta
+        struct TouchAccess;
         struct ReceiverAccess;
         // Registration is the only registry operation allowed to allocate.
         inline thread_local bool pending_registry_failure = false;
@@ -434,7 +435,7 @@ namespace xbuffer {
             }
         };
 
-        // A delta sender's touch marks (read by xbuffer_delta.hpp). A buffer keeps one once a delta
+        // A delta sender's touch marks (read by contrib/delta). A buffer keeps one once a delta
         // from it paired with a baseline; each delta ends a period. The current period's ranges are
         // runs in touch order, up to run_capacity. Stamps per 64-byte block (the period of its last
         // touch) are kept only when two baselines pair or the period overflows the list. Three levels
@@ -4764,6 +4765,7 @@ namespace xbuffer {
     private:
         friend struct detail::VerifiedPathsAccess;
         friend struct detail::DeltaAccess;
+        friend struct detail::TouchAccess;
         friend struct fixed_detail::StableEraseOwnerWitness;
         // The owner is 64-byte aligned and its first line holds what the per-message paths touch: flags, epoch, root key
         // and the storage's base and size. Keep this declaration order.

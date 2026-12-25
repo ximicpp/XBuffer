@@ -11,7 +11,7 @@
 
 namespace xbuffer {
 namespace detail {
-    // Defined in xbuffer_delta.hpp: a proxy wrote [p, p + bytes) of core's payload, or a
+    // Defined in xbuffer_touch.hpp: a proxy wrote [p, p + bytes) of core's payload, or a
     // value whose strings and containers own blocks it wrote.
     inline void proxy_touch(XBufferCore& core, const void* p, std::size_t bytes) noexcept;
     template <typename T>
@@ -277,7 +277,7 @@ namespace proxy_detail {
     XBUFFER_DETAIL_INLINE XBufferCore* touching(const Anchor& a) noexcept {
         return (a.ctl->hooks & detail::XCtl::hook_touch) ? a.ctl->core : nullptr;
     }
-    // Defined in xbuffer_delta.hpp, like the detail functions it calls.
+    // Defined in xbuffer_touch.hpp, like the detail functions it calls.
     inline void touch(const Anchor& a, const void* p, std::size_t bytes) noexcept;
     // The blocks value's strings and containers own (not value's own bytes).
     template <class V>
@@ -292,7 +292,7 @@ namespace proxy_detail {
         }
     }
     // A hooked operation failed after it may have written: the next delta compares
-    // everything. Defined in xbuffer_delta.hpp.
+    // everything. Defined in xbuffer_touch.hpp.
     inline void touches_lost(const Anchor& a) noexcept;
     // The undo log of a transaction on the anchor's buffer (XUntypedBuffer::transact),
     // or null. While one runs the touch bit is off: its commit touches the write set.

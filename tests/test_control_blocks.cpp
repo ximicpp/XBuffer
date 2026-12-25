@@ -9,6 +9,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
+#include "contrib/delta/xbuffer_delta.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -229,12 +230,12 @@ static void need_failed(World& b, xo::XDeltaBaseline& copied, xo::XDeltaBaseline
     char room[4096];
     check(no_memory(b.try_save_compact_into(std::span<char>(room))), "try_save_compact_into a span");
     out.clear();
-    check(no_memory(b.try_save_delta_into(out, copied)), "a delta of a copy baseline");
-    check(no_memory(b.try_save_delta_into(out, touched)), "a delta of a touches baseline");
+    check(no_memory(xo::try_save_delta_into(b, out, copied)), "a delta of a copy baseline");
+    check(no_memory(xo::try_save_delta_into(b, out, touched)), "a delta of a touches baseline");
 #if !XBUFFER_NO_EXCEPTIONS
     check(throws_no_memory([&] { b.save_verified_into(out); }) && throws_no_memory([&] { (void)b.save_verified(); }) &&
               throws_no_memory([&] { (void)b.borrow_wire(out); }) && throws_no_memory([&] { b.save_compact_into(out); }) &&
-              throws_no_memory([&] { b.save_delta_into(out, touched); }),
+              throws_no_memory([&] { xo::save_delta_into(b, out, touched); }),
           "the throwing entries");
 #endif
     bool ran = false;
@@ -253,8 +254,8 @@ static void refused(const char* where, Lose&& lose) {
         const std::string before = image_of(b);
         xo::XDeltaBaseline copied, touched(xo::XDeltaRecord::touches);
         std::string out;
-        b.save_delta_into(out, copied);
-        b.save_delta_into(out, touched);
+        xo::save_delta_into(b, out, copied);
+        xo::save_delta_into(b, out, touched);
         std::optional<NoBlocks> none(std::in_place);
         lose(b);
         need(image_of(b) == before, "a write without a control block changes nothing");
@@ -279,7 +280,7 @@ static void refused(const char* where, Lose&& lose) {
         const auto again = World::try_load(b.save_verified());
         need(again.has_value() && again->plain_root().units[1].name == "another name that does not fit inline" &&
                  again->plain_root().units[2].id == 9 && again->plain_root().units[0].id == 8, "and sends");
-        need(bool(b.try_save_delta_into(out, copied)) && !out.empty() && bool(b.try_save_delta_into(out, touched)) && !out.empty(),
+        need(bool(xo::try_save_delta_into(b, out, copied)) && !out.empty() && bool(xo::try_save_delta_into(b, out, touched)) && !out.empty(),
              "and its deltas");
     }
 }
