@@ -20,7 +20,8 @@
 // comparisons (the log is kept across growth moves). Fixed cases: a proxy
 // made before the log existed touches; a growth move keeps the log (the next
 // touched_only delta compares less than a whole comparison); batch touches
-// the whole object. No try/catch: also built as test_proxy_touch_noexc.
+// the whole object; leftovers in a block's padding reach the replica when the
+// block grows in place. No try/catch: also built as test_proxy_touch_noexc.
 //
 //   test_proxy_touch [steps] [first-seed]     (default 700 steps per storage kind)
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
@@ -119,6 +120,49 @@ void case_batch() {
     REQUIRE(s.rx.root().players()[2].level().get() == 42);
 }
 
+// A block of an odd number of int32 ends in four bytes of padding, which may hold anything. Growing
+// in place makes them an element that nobody wrote. A big-endian host converts elements and not
+// padding, so their bytes in a delta change; on every host the replica stays the same.
+template <typename Grow>
+void grow_over_padding(const char* op, bool digest, Grow grow) {
+    g_kind = "fixed";
+    g_op = op;
+    Stream s(Buffer::create(4096, XUntypedBuffer::maximum_capacity(std::size_t(1) << 22).with_growth(XGrowPolicy::Automatic)), 13);
+    auto ints = s.src.root().ints();
+    REQUIRE(ints.reserve(143) && ints.push_back(1));
+    const auto* const data = s.src.plain_root().ints.data();
+    const std::int32_t leftover = 0x01020304;
+    std::memcpy(const_cast<std::int32_t*>(data) + 143, &leftover, 4);
+    s.sync();  // key deltas
+    REQUIRE(s.src.root().counter().set(1));
+    s.sync();
+    grow(s.src);
+    const auto& grown = s.src.plain_root().ints;
+    REQUIRE(grown.data() == data && grown.capacity() >= 300 && grown.size() == 1);
+    if (digest) {
+        XDeltaOptions o;
+        o.digest = true;
+        std::string d;
+        const auto stats = save_delta_into(s.src, d, s.xb, o);
+        REQUIRE(!stats.empty && !stats.key);
+        REQUIRE(bool(xbuffer_test::apply_checked(s.rx, d, s.xcur)));
+    }
+    s.sync();
+}
+void case_grow_over_padding() {
+    for (const bool digest : {false, true}) {
+        grow_over_padding("grow_over_padding", digest, [](Buffer& b) { (void)b.root().ints().reserve(300); });
+        grow_over_padding("grow_over_padding, transact", digest, [](Buffer& b) {
+            (void)b.transact([](XRef<Root> r) { (void)r.ints().reserve(300); });
+        });
+        grow_over_padding("grow_over_padding, head touched", digest, [](Buffer& b) {
+            Root& r = b.plain_root();
+            r.ints.reserve(300);
+            b.raw().touch(&r.ints, sizeof(r.ints));
+        });
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -127,6 +171,7 @@ int main(int argc, char** argv) {
     case_proxy_before_log();
     case_move_keeps_log();
     case_batch();
+    case_grow_over_padding();
     std::uint64_t seed = first;
     for (const Kind& k : kKinds) {
         if (g_failures) break;
