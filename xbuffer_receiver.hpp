@@ -7,7 +7,6 @@
 // and under sanitizers) runs the full check wherever admit was chosen.
 
 #include "xbuffer.hpp"
-#include "xbuffer_shared_delta.hpp"
 
 namespace xbuffer {
 enum class XLink : std::uint8_t { server_peer, from_server, from_client };
@@ -323,17 +322,6 @@ public:
         return apply_delta<T>(dst.raw(), delta, cursor);
     }
 
-    /// Applies the shared delta `msg` to the records `target` keeps for the stream `cursor` follows
-    /// (docs/SHARED_DELTA.md section 3). With admit a message rejected after the head may be partly
-    /// applied (the cursor is then empty); with full a rejected message changes nothing. When the
-    /// target's records lie in an XBuffer, call this inside its edit(), where it can grow.
-    template <XCheck C = default_mutable_check<L>, class Target>
-    [[nodiscard]] XStatus apply_sync(XByteView msg, xsync::XSyncCursor& cursor, Target& target) {
-        XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(Target);
-        using Access = xsync::sd_detail::SyncAccess;
-        return sync_apply<C>(msg, Access::state(cursor), target, Access::scratch(cursor));
-    }
-
     /// A read-only view of `wire`'s root in its own bytes. The wire must be dense (as
     /// XWireEmission::dense always writes it), 8-byte aligned, and outlive the view. With
     /// XBUFFER_FORCE_FULL_CHECK the full check also runs, on a copy.
@@ -496,23 +484,6 @@ private:
         static_assert(!(XBUFFER_CHECK_UPLINK && L == XLink::from_client && C == XCheck::admit),
                       "XReceiver<XLink::from_client>: data from a client is never admitted unchecked; "
                       "use XCheck::full");
-    }
-
-    template <XCheck C, class Target>
-    XStatus sync_apply(std::span<const std::byte> msg, xsync::sd_detail::SyncStreamState& state, Target& target,
-                       xsync::sd_detail::SyncScratch& scratch) {
-        static_assert(L != XLink::from_client,
-                      "XReceiver<XLink::from_client>::apply_sync: shared deltas go from a server to its clients "
-                      "and between servers; a client's uplink is not read as one");
-        check_mutable<C>();
-        const char* const p = reinterpret_cast<const char*>(msg.data());
-        const char* const end = p + msg.size();
-        return detail::try_v([&] {
-            if constexpr (C == XCheck::full || detail::force_full_check)
-                return xsync::sd_detail::SyncAccess::full(p, end, state, target, scratch);
-            else
-                return xsync::sd_detail::SyncAccess::admit(p, end, state, target);
-        });
     }
 
     MaximumCapacity cap_;

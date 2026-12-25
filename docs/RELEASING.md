@@ -39,11 +39,6 @@ total or 1.05 for a stage: fix it, or ask a maintainer. Above 1.003 or 1.02: nam
 image and the rivals, takes about 30 minutes on 4 cores, and writes `SCORECARD.md`. Run nothing else meanwhile. A cell
 moves by about 10% between runs: read win, tie or loss, not the digits.
 
-### 2b. Borderline shared-delta cells
-
-A shared-map cell (DP, DC, DPTW, DCTW) between 1.02 and 1.08 depends on code layout. Run the scorecard with
-`EXTRA_CXXFLAGS=-falign-functions=` 16, 32 and 64; the median of the three counts. Above 1.05 do not tag.
-
 ## 3. Before a release: correctness
 
 ```sh

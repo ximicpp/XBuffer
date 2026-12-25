@@ -11,18 +11,17 @@ holds, for fixed inputs:
 | Entries | What |
 | --- | --- |
 | `w.*` | Whole wires of one root in every send form: automatic (a fresh buffer and one after many edits), dense, `free_runs` (a sparse wire), `zero_runs` (2.0.0 only; later receivers still accept it), `save_compact` with the default slack and with slack 0 |
-| `d.*` | Image delta streams, a key delta and four deltas each: by compare, `touched_only`, a touches baseline, with the digest, with whole blocks; and a late joiner's key delta (`key_delta_into`) |
-| `s.*` | Shared deltas (XS 2.0): a key message and three deltas with enter, change, leave and diff sections |
-| `f.*` | An add-only family (`XSpare`, `XBUFFER_SCHEMA_FAMILY`): whole wires of both versions, a delta stream and shared deltas from the newer version, and the handshake hello and ack of both versions |
-| `m.*` | Fixed messages: one record, a batch, and a batch of each version of an add-only family; written since this file's 2.2.0 revision, so the corpora frozen before it have none |
+| `d.*` | Image delta streams, a key delta and four deltas each: by compare, `touched_only`, a touches baseline, with the digest, with whole blocks (written by the 2.x releases); and a late joiner's key delta (`key_delta_into`) |
+| `f.*` | An add-only family (`XSpare`, `XBUFFER_SCHEMA_FAMILY`): whole wires of both versions, a delta stream from the newer version, and the handshake hello and ack of both versions |
+| `m.*` | Fixed messages: one record, a batch, and a batch of each version of an add-only family |
 | `h.*` | Hash maps (`XHashMap`, experimental): a compact wire and a delta stream; written and read by releases that have it (2.3.0 on), skipped by earlier ones. The type is experimental: when its format changes, the entries of the old format may be dropped |
 
 Each entry carries the digest of its content (every field, read through the public API) and, for wires
 and image deltas, the hash of the image it loads as. A reader takes each entry every way the stable
 API offers (full-check load, `XReceiver` reload admit and full, the bounds-tier view of a dense wire,
-`apply_delta`, `apply_sync` admit and full, the other version of the family, the views of a fixed message),
-requires the writer's digest and image, and edits each whole wire and saves it again. An entry that a
-reader cannot read, or reads differently, is a defect to fix before the next release.
+`apply_delta`, the other version of the family, the views of a fixed message), requires the writer's
+digest and image, and edits each whole wire and saves it again. An entry that a reader cannot read, or
+reads differently, is a defect to fix before the next release.
 
 ## The frozen corpora
 
@@ -31,8 +30,12 @@ releases out there send. Every revision of `compat_corpus.cpp` must still read t
 
 - never change what an existing case writes or how its digest is formed; add new cases under new
   names;
-- use only interfaces that 2.0.0 has, and guard anything newer with `XBUFFER_VERSION_AT_LEAST`, so
-  that every release still builds the file.
+- use only interfaces that 2.0.0 has, and guard anything newer or since moved with
+  `XBUFFER_VERSION_AT_LEAST` or `__has_include`, so that every release still builds the file.
+
+3.0 broke the first rule once: it no longer has `XVariant` and shared deltas, which the root of `w.*`
+and `d.*` and the entries `s.*` used. The eight corpora of 2.x were written again without them, each by
+its own release; the files before that are in the tag `v2.5.0`.
 
 ## Running it
 

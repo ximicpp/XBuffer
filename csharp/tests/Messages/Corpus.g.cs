@@ -31,7 +31,6 @@ namespace Corpus {
         public XVector<ulong> big { [MethodImpl(XT.Inline)] get => new XVector<ulong>(__c, __o + 140, __v); }
         public XOptionalOf<XString> motd { [MethodImpl(XT.Inline)] get => new XOptionalOf<XString>(__c, __o + 152, __v); }
         public XOptional<int> level { [MethodImpl(XT.Inline)] get => *(XOptional<int>*)(__p + 168); [MethodImpl(XT.Inline)] set => *(XOptional<int>*)(__p + 168) = value; }
-        public World_choice choice { [MethodImpl(XT.Inline)] get => *(World_choice*)(__p + 176); [MethodImpl(XT.Inline)] set => *(World_choice*)(__p + 176) = value; }
         readonly XCtl* __c;
         readonly uint __o, __v;
         byte* __p { [MethodImpl(XT.Inline)] get => XCtl.At(__c, __o, __v); }
@@ -39,14 +38,14 @@ namespace Corpus {
         public World(XCtl* c, uint offset, uint version) { __c = c; __o = offset; __v = version; }
         [MethodImpl(XT.Inline)]
         World IXView<World>.At(XCtl* c, uint offset, uint version) => new World(c, offset, version);
-        int IXView<World>.Stride { [MethodImpl(XT.Inline)] get => 192; }
+        int IXView<World>.Stride { [MethodImpl(XT.Inline)] get => 176; }
         int IXView<World>.Align { [MethodImpl(XT.Inline)] get => 8; }
         XTypeRef IXView<World>.Type => __Types.__World;
         string IXRoot.SchemaName => "compat.world";
-        ulong IXRoot.SchemaHash => 0xaa70e1802017bfee;
+        ulong IXRoot.SchemaHash => 0x7589a8a8d1c425c6;
         ulong IXRoot.TypeId => 0x1c51c4be1f147689;
         ReadOnlySpan<ulong> IXRoot.NameDigests => __digests;
-        static readonly ulong[] __digests = { 0xe66e62a55cd1c084 };
+        static readonly ulong[] __digests = { 0x5c8562cab1cae80b };
     }
     public enum Kind : byte {
         none = 0,
@@ -95,46 +94,6 @@ namespace Corpus {
         int IXView<Item>.Align { [MethodImpl(XT.Inline)] get => 8; }
         XTypeRef IXView<Item>.Type => __Types.__Item;
     }
-    // One of the values below, or empty.
-    [StructLayout(LayoutKind.Explicit, Size = 16)]
-    public unsafe struct World_choice {
-        [FieldOffset(0)] readonly long __align;
-        [FieldOffset(0)] fixed byte __bytes[8];
-        [FieldOffset(0)] Pair __a1;
-        [FieldOffset(0)] long __a2;
-        [FieldOffset(0)] Kind __a3;
-        [FieldOffset(8)] byte __index;
-        // 0: empty; above 3: a value that only newer code knows.
-        public int Index => __index;
-        public bool IsPair => __index == 1;
-        public Pair AsPair { get { XT.CheckAlternative(__index, 1); return __a1; } }
-        public static implicit operator World_choice(Pair value) {
-            var v = default(World_choice);
-            v.__a1 = value;
-            v.__index = 1;
-            return v;
-        }
-        public bool IsLong => __index == 2;
-        public long AsLong { get { XT.CheckAlternative(__index, 2); return __a2; } }
-        public static implicit operator World_choice(long value) {
-            var v = default(World_choice);
-            v.__a2 = value;
-            v.__index = 2;
-            return v;
-        }
-        public bool IsKind => __index == 3;
-        public Kind AsKind { get { XT.CheckAlternative(__index, 3); return __a3; } }
-        public static implicit operator World_choice(Kind value) {
-            var v = default(World_choice);
-            v.__a3 = value;
-            v.__index = 3;
-            return v;
-        }
-    }
-    public unsafe struct Pair {
-        public int a;
-        public int b;
-    }
     public readonly unsafe struct Player : IXView<Player>, IXRoot {
         public ulong uid { [MethodImpl(XT.Inline)] get => *(ulong*)(__p + 0); [MethodImpl(XT.Inline)] set => *(ulong*)(__p + 0) = value; }
         public int gold { [MethodImpl(XT.Inline)] get => *(int*)(__p + 8); [MethodImpl(XT.Inline)] set => *(int*)(__p + 8) = value; }
@@ -180,14 +139,11 @@ namespace Corpus {
         internal static readonly XTypeRef __Unit = XT.Record(48, 8, (8, __Vec3), (32, XT.String));
         internal static readonly XTypeRef __Item = XT.Record(40, 8, (4, XT.Bool), (16, XT.String),
             (28, XT.Vector(XT.U16)));
-        internal static readonly XTypeRef __Pair = XT.Plain<Pair>(8, 4);
-        internal static readonly XTypeRef __World_choice = XT.Plain<World_choice>(16, 8);
-        internal static readonly XTypeRef __World = XT.Record(192, 8, (40, XT.Bool), (44, XT.String),
+        internal static readonly XTypeRef __World = XT.Record(176, 8, (40, XT.Bool), (44, XT.String),
             (56, XT.String), (68, XT.Vector(__Unit)), (80, XT.Vector(__Item)),
             (92, XT.Map<XMapOf<long, Item>>(XT.I64, __Item, 48, 8)), (104, XT.Set(XT.U32)),
             (116, XT.Map<XStringMap<uint>>(XT.String, XT.U32, 16, 12)), (128, XT.Vector(XT.String)),
-            (140, XT.Vector(XT.U64)), (152, XT.Optional(16, 4, XT.String)), (168, XT.Plain<XOptional<int>>(8, 4)),
-            (176, __World_choice));
+            (140, XT.Vector(XT.U64)), (152, XT.Optional(16, 4, XT.String)), (168, XT.Plain<XOptional<int>>(8, 4)));
         internal static readonly XTypeRef __Hero = XT.Record(28, 4, (8, XT.String));
         internal static readonly XTypeRef __Player = XT.Record(56, 8, (16, XT.String), (28, XT.Vector(__Hero)));
     }

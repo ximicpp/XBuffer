@@ -1435,12 +1435,8 @@ namespace xbuffer {
         XBUFFER_VNORETURN XBUFFER_DETAIL_COLD inline vstatus reject_not_a_wire(const void* data, std::size_t size, const char* who) {
             const auto* b = static_cast<const unsigned char*>(data);
             const bool delta = size >= 2 && b[0] == 'X' && b[1] == 'D';
-            const bool shared = size >= 2 && b[0] == 'X' && b[1] == 'S';
             XBUFFER_VFAIL(XException, XErrc::bad_magic, std::string(who) + ": not an XBuffer wire (bad magic)" +
-                          (size == 0 ? ": the input is empty"
-                           : delta   ? ": this is a delta, use apply_delta"
-                           : shared  ? ": this is a shared delta, use apply_sync"
-                                     : ""));
+                          (size == 0 ? ": the input is empty" : delta ? ": this is a delta, use apply_delta" : ""));
         }
 
         // The version is told apart first, so an older wire gets a message naming it. V1 and V2.0 wires

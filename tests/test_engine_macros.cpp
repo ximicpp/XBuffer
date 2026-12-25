@@ -165,8 +165,6 @@
 #  include "../csharp/native/runtime_root.hpp"
 #endif
 #include "../xbuffer_receiver.hpp"
-#include "../xbuffer_shared_delta.hpp"
-#include "../experimental/xbuffer_shared_publisher.hpp"
 
 using namespace xbuffer;
 

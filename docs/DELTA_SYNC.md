@@ -4,7 +4,7 @@ A receiver that already holds a copy of a buffer gets only the bytes that change
 bytes at image offsets, nothing is encoded per field, and after it applies, the receiver's image equals the
 sender's byte for byte. The header is `xbuffer_delta.hpp`, part of `xbuffer.hpp`.
 
-For views of a shared world, where many clients see the same entities, use [shared deltas](SHARED_DELTA.md).
+For views of a shared world, keep one view buffer and one baseline per client.
 
 ## 1. Use
 

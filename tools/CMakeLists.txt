@@ -56,5 +56,5 @@ function(xbuffer_describe_dump name header roots)
     xbuffer_tool_test(${name} ${name} --check "${PROJECT_SOURCE_DIR}/${header}")
 endfunction()
 xbuffer_describe_dump(describe_dump_slg bench/slg/include/slg/model_xbuffer.hpp
-    "slg::xm::PlayerState, slg::xm::BattleMsg, slg::xm::ShardState, slg::xm::ViewSnapshot, slg::xm::D3Root, slg::xm::ViewDelta, slg::xm::PlayerPatch")
+    "slg::xm::PlayerState, slg::xm::BattleMsg, slg::xm::ShardState, slg::xm::ViewSnapshot, slg::xm::ViewDelta, slg::xm::PlayerPatch")
 xbuffer_describe_dump(describe_dump_cases tests/schema_describe/dump_cases.hpp "sdc::CaseRoot, sdc::Overlap")

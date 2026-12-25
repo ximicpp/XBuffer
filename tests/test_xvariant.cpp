@@ -14,7 +14,7 @@
 //     alternative holding an XOptional, an XVariant inside an XVariant);
 //   - every path over values that hold variants: full-tier round trip,
 //     bounds-tier view, admit, SHIFT insert and erase, delta sync,
-//     save_compact, clone, relayout, a fixed message, a shared-delta body;
+//     save_compact, clone, relayout, a fixed message;
 //   - an index this program does not know: accepted on every tier, opaque,
 //     relayed unchanged (the add-only family below appends an alternative);
 //   - the add-only family: an alternative appended into room reserved with
@@ -26,7 +26,6 @@
 #include "../xbuffer_receiver.hpp"
 #include "../xbuffer_fixed_message.hpp"
 #include "../xbuffer_schema_names.hpp"
-#include "../xbuffer_shared_delta.hpp"
 #include "support/le_bytes.hpp"
 
 #include <array>
@@ -38,7 +37,6 @@
 #include <type_traits>
 
 using namespace xbuffer;
-namespace xs = xbuffer::xsync;
 
 namespace {
 int failures = 0;
@@ -394,7 +392,7 @@ void delta_compact_clone_relayout() {
     CHECK(XBuffer<World>::try_load(w.save_verified(), cap()).has_value());
 }
 
-void fixed_message_and_shared_delta() {
+void as_fixed_message() {
 #if !XBUFFER_DETAIL_BIG_ENDIAN  // fixed messages refuse big-endian hosts at compile time
     xvar::Tick t{};
     t.id = 1;
@@ -411,30 +409,6 @@ void fixed_message_and_shared_delta() {
     CHECK(u.record != nullptr);
     if (u.record) CHECK(u.record->ev.unknown());
 #endif
-
-    // A shared-delta record body: the variant is one plain member.
-    xvar::Tick a{};
-    a.id = 5;
-    a.ev.emplace<Heal>(4);
-    char body[128];
-    char* end = xs::XRecordBody<xvar::Tick>::put_whole(body, a);
-    CHECK(xs::XRecordBody<xvar::Tick>::check_whole(body, end) == end);
-    {
-        // Little-endian on every host, the held alternative's value too.
-        const auto at = [&](const void* f) { return body + (static_cast<const char*>(f) - reinterpret_cast<const char*>(&a)); };
-        CHECK(std::string(at(&a.id), 4) == xbuffer_test::le_bytes(std::uint32_t(5)));
-        CHECK(std::string(at(a.ev.get_if<Heal>()), 8) == xbuffer_test::le_bytes(std::int64_t(4)));
-    }
-    xvar::Tick b{};
-    CHECK(xs::XRecordBody<xvar::Tick>::apply_whole(body, b) == end);
-    CHECK(std::memcmp(&a, &b, sizeof a) == 0 && b.ev.get_if<Heal>()->amount == 4);
-    xvar::Tick c{};
-    const std::uint64_t mask = xs::XRecordBody<xvar::Tick>::changed(a, c);
-    CHECK(mask == 0b101);   // id, ev
-    end = xs::XRecordBody<xvar::Tick>::put_change(body, a, std::uint64_t(1) << 2);
-    CHECK(xs::XRecordBody<xvar::Tick>::check_change(body, end) == end);
-    CHECK(xs::XRecordBody<xvar::Tick>::apply_change(body, c) == end);
-    CHECK(c.ev.get_if<Heal>() && c.ev.get_if<Heal>()->amount == 4 && c.id == 0);
 }
 
 // A newer writer appends an alternative (Buff) into the room the older
@@ -542,7 +516,7 @@ int main() {
     round_trip_and_tiers();
     shift_paths();
     delta_compact_clone_relayout();
-    fixed_message_and_shared_delta();
+    as_fixed_message();
     family();
     proxies();
     if (failures) {

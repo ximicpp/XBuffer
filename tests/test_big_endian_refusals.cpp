@@ -1,11 +1,10 @@
-// The entries of delta sync and the publisher that are not templates behave
-// the same on every host (a big-endian one included, XBUFFER_PORTABLE=1):
-// they never depend on whether contrib/portable is included (the template
-// entries refuse without it there: tests/refused/big_endian.cpp).
-// key_delta_into and try_key_delta_into of an empty baseline report
-// invalid_state, touch(p, bytes) changes no byte, and
-// XSyncPublisher::begin_tick starts a tick.
-#include "../experimental/xbuffer_shared_publisher.hpp"
+// The entries of delta sync that are not templates behave the same on every
+// host (a big-endian one included, XBUFFER_PORTABLE=1): they never depend on
+// whether contrib/portable is included (the template entries refuse without
+// it there: tests/refused/big_endian.cpp). key_delta_into and
+// try_key_delta_into of an empty baseline report invalid_state, and
+// touch(p, bytes) changes no byte.
+#include "../xbuffer.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -51,15 +50,6 @@ int main() {
         threw = e.code() == XErrc::invalid_state;
     }
     need(threw, "key_delta_into of an empty baseline");
-
-    xsync::XSyncPublisher publisher;
-    bool refused = false;
-    try {
-        publisher.begin_tick(1);
-    } catch (const XException&) {
-        refused = true;
-    }
-    need(!refused && publisher.tick() == 1, "begin_tick: a first tick");
 #endif
     if (failures) {
         std::fprintf(stderr, "test_big_endian_refusals: %d failure(s)\n", failures);

@@ -118,5 +118,4 @@ plain field is no view: compare its value.
 - `XChecks.Enabled`, on in debug builds, checks every message fully and reports buffers that were not disposed. Do not
   measure with it.
 
-C# has no transactions, `XHashMap`, shared deltas, fixed-size messages or handshake: send C# clients ordinary messages
-or deltas.
+C# has no transactions, `XHashMap`, fixed-size messages or handshake: send C# clients ordinary messages or deltas.

@@ -246,7 +246,7 @@ void random_stream(std::uint64_t seed, int steps) {
         need(cur.version() == base.version() && cur.stream() == base.stream(), where + ": cursor does not follow");
         if (joined) {
             auto lr = apply_entry(late, d, late_cur);
-            need(bool(lr), where + ": late receiver rejected a shared delta: " + (lr ? std::string() : lr.error().message));
+            need(bool(lr), where + ": late receiver rejected a delta: " + (lr ? std::string() : lr.error().message));
             same_state(src.plain_root(), src, late, where + " (late receiver)");
         } else if (rng() % 5 == 0) {
             const auto version = base.version();

@@ -7,14 +7,13 @@
 //     what they saved; deltas of both record kinds bring a replica along;
 //   - elements with such arrays sorted, swapped, reversed, rotated and erased;
 //   - a corrupted string inside an array is refused by the full check;
-//   - two versions of a type, and the bodies a shared delta sends for a record;
+//   - two versions of a type;
 //   - with reflection, the same type without a field list.
 // No try/catch: also built as test_array_fields_noexc.
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "xbuffer.hpp"
 #include "xbuffer_delta.hpp"
 #include "xbuffer_receiver.hpp"
-#include "xbuffer_shared_delta.hpp"
 #include "support/checked_delta.hpp"
 
 #include <algorithm>
@@ -448,40 +447,6 @@ void versions() {
     REQUIRE(back && back->read([](const Unit& u) { return u.names[0] == "new" && u.names[1] == kLong; }));
 }
 
-void shared_delta_bodies() {
-    using Body = xo::xsync::XRecordBody<Row>;
-    auto b = xo::XBuffer<Rows>::create(1024);
-    REQUIRE(b.edit([](Rows& r) {
-        r.rows.resize(4);   // now, before, a receiver's, and an empty one
-        for (std::uint32_t i = 0; i < 2; ++i) {
-            r.rows[i].id = 7;
-            r.rows[i].names[1] = kLong;
-            r.rows[i].labels[0] = "label";
-            r.rows[i].kids[1].v.push_back(3);
-        }
-    }));
-    REQUIRE(b.edit([](Rows& r) {
-        Row &now = r.rows[0], &before = r.rows[1], &receiver = r.rows[2];
-        char body[1024];
-        REQUIRE(Body::whole_room(before) <= sizeof body && Body::same(now, before) && Body::changed(now, before) == 0);
-        const char* end = Body::put_whole(body, before);
-        REQUIRE(Body::check_whole(body, end) == end && Body::apply_whole(body, receiver) == end && Body::same(receiver, before));
-
-        now.names[1] = "shorter";
-        now.names[2] = kLong;
-        now.kids[0].s = kLong;
-        now.kids[1].v.push_back(9);
-        now.labels[1] = kLong;
-        now.hp[3] = 5;
-        const std::uint64_t mask = Body::changed(now, before);
-        REQUIRE(mask != 0 && !Body::same(now, before) && Body::change_room(now, mask) <= sizeof body);
-        end = Body::put_change(body, now, mask);
-        REQUIRE(Body::check_change(body, end) == end && Body::apply_change(body, receiver) == end && Body::same(receiver, now));
-        Body::clear(receiver);
-        REQUIRE(Body::same(receiver, r.rows[3]));
-    }));
-}
-
 #if XBUFFER_SCHEMA_REFLECTION
 void unlisted() {
     using array_fields::Kid;
@@ -502,7 +467,6 @@ int main() {
     for (unsigned seed = 0; seed < 100; ++seed) moved_elements(seed);
     corrupted();
     versions();
-    shared_delta_bodies();
 #if XBUFFER_SCHEMA_REFLECTION
     unlisted();
 #endif

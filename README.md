@@ -56,7 +56,7 @@ widens to **12x–39x** and `FlatBuffers` to **46x–57x**.
 
 - **Flat `Character` of the CppCon 2024 talk (~3 KB)**: **121 ns** against 775 to 18,840 ns; with the full check 386 ns.
 - **Read-only `view` (~12 KB)**: **249 ns** trusted, 1,591 ns with the bounds check, against 10,017 to 43,395 ns.
-- **Strategy game server**: 17 wins, 2 ties and 0 losses in 19 cells, with the least memory (538 MiB, 0.92x Protobuf).
+- **Strategy game server**: a win in all 15 cells, with the least memory (538 MiB, 0.92x Protobuf).
 - **Limits**: the full check of messages below 78 bytes is slightly slower (1.07x at 68 bytes), and the wire is 1.1 to
   1.45 times that of zpp::bits (1.00 to 1.12 after zstd).
 
@@ -90,8 +90,7 @@ such line: use GCC 16+ or the P2996 Clang and `XBUFFER_CXX_STANDARD=26`.
 ## Documents
 
 - **Use it:** [getting started](docs/GETTING_STARTED.md) · [user guide](docs/USER_GUIDE.md) ·
-  [schema evolution](docs/SCHEMA_EVOLUTION.md) · [delta sync](docs/DELTA_SYNC.md) · [shared deltas](docs/SHARED_DELTA.md) ·
-  [C#](docs/CSHARP.md) (experimental)
+  [schema evolution](docs/SCHEMA_EVOLUTION.md) · [delta sync](docs/DELTA_SYNC.md) · [C#](docs/CSHARP.md) (experimental)
 - **Run it:** [build and platforms](docs/BUILD_AND_PLATFORMS.md) · [deployment](docs/DEPLOYMENT.md) ·
   [threat model](docs/V2_THREAT_MODEL.md)
 - **Reference:** [performance](docs/PERFORMANCE.md) · [wire format](docs/WIRE_FORMAT.md) · [changelog](CHANGELOG.md) ·

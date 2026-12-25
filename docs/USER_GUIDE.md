@@ -446,8 +446,8 @@ if (auto v = up.view<Order>(wire)) {                // bounds tier: read-only in
   sanitizer builds run the full check instead (`XBUFFER_FORCE_FULL_CHECK=1` does so in a release build).
   `XBUFFER_CHECK_UPLINK=0` gives client links the trusted tier too: never on a server that faces outside
   clients.
-- **Deltas come from a server.** `apply_delta` and `apply_sync` do not compile on `from_client`: a client sends
-  whole messages, such as an order to carry out. `apply_delta` takes no `XCheck`: every delta has the trusted tier.
+- **Deltas come from a server.** `apply_delta` does not compile on `from_client`: a client sends whole messages,
+  such as an order to carry out. It takes no `XCheck`: every delta has the trusted tier.
 - **`view` needs** a dense wire (always so under 4 KiB) that starts on an 8-byte boundary, and bytes that stay
   unchanged while it is used.
 - **A failed `reload`** leaves the buffer empty, without a root. To keep the old content on a failure, use
@@ -491,11 +491,8 @@ if (XStatus r = rx.apply_delta(held, d, cursor); !r) ask_for_key_delta();
 - A delta that does not fit the copy's version (loss, a restart) returns `delta_base_mismatch` and changes
   nothing; the sender calls `base.reset()` and sends a key delta.
 - `XDeltaChanges` (experimental) tells the receiver which elements changed.
-- Clients that each see a part of a shared world use shared deltas: the server encodes each changed entity
-  once per tick and every client that sees it gets the same bytes.
 
-Details: [DELTA_SYNC.md](DELTA_SYNC.md), [SHARED_DELTA.md](SHARED_DELTA.md); programs:
-[`delta_sync.cpp`](../examples/delta_sync.cpp), [`shared_delta.cpp`](../examples/shared_delta.cpp).
+Details: [DELTA_SYNC.md](DELTA_SYNC.md); program: [`delta_sync.cpp`](../examples/delta_sync.cpp).
 
 ### 4.4 `relayout()`
 
@@ -669,14 +666,14 @@ versions is never promised.
 | K6 | Schema fingerprints must match exactly |
 | K7 | The same object representation on every verified compiler and platform |
 | K8 | Clients build as C++20 with their native compilers and use the same wire as servers |
-| K9 | Whole-state deltas (format 2.0) and shared deltas (XS 2.0) |
+| K9 | Whole-state deltas (format 2.0) |
 | K10 | Versions of one add-only family interoperate without conversion; other generations are refused at connect time |
 | K11 | Records without containers are sent as their own bytes and read in place |
 
 **The stable interface**: the containers, `XOptional`, `XVariant`, the `XRef` proxies and field accessors, the
 record, schema-name and pin macros, `XReceiver`, `XView`, `XCheck`, `XStatus`, `XResult`, `XErrc`, the
 exceptions, `maximum_capacity`, `relocating`, `XGrowPolicy`, `XSaveOptions`, `XCompactOptions`,
-`XBorrowedWire`, `XDeltaBaseline`, `XDeltaCursor`, `apply_sync`, `XSpare`, `XBUFFER_SCHEMA_FAMILY`, the
+`XBorrowedWire`, `XDeltaBaseline`, `XDeltaCursor`, `XSpare`, `XBUFFER_SCHEMA_FAMILY`, the
 handshake functions, the fixed-size messages, the version macros, and `XBuffer<T>` with these members:
 
 | Group | Members |
@@ -699,7 +696,6 @@ They may change or go in any 2.x release. Headers in `experimental/` are not par
 
 | Add-on | Interface |
 | --- | --- |
-| Viewport publisher, the sender of shared deltas | `experimental/xbuffer_shared_publisher.hpp`: [SHARED_DELTA.md](SHARED_DELTA.md) |
 | Which elements a delta changed | `XDeltaChanges`: [DELTA_SYNC.md](DELTA_SYNC.md#8-which-elements-changed) |
 | Transactions, `XHashMap` | Sections 3.7 and 3.8 |
 | A limit changed later | `set_maximum_capacity` (section 3.4) |

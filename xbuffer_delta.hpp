@@ -45,9 +45,8 @@ namespace xbuffer {
 #if XBUFFER_DETAIL_BIG_ENDIAN && !defined(XBUFFER_DETAIL_PORTABLE_CODEC)
 #  define XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(...)                                                        \
     static_assert(::xbuffer::detail::delta_host_refused<__VA_ARGS__>,                                \
-                  "XBuffer: on a big-endian host, delta sync, shared deltas and the publisher need "  \
-                  "contrib/portable/xbuffer_portable.hpp, included before any XBuffer header "        \
-                  "(contrib/portable/README.md)")
+                  "XBuffer: on a big-endian host, delta sync needs contrib/portable/xbuffer_portable.hpp, " \
+                  "included before any XBuffer header (contrib/portable/README.md)")
 #else
 #  define XBUFFER_DETAIL_REFUSE_BIG_ENDIAN(...) static_assert(true)
 #endif
@@ -1967,12 +1966,8 @@ namespace xbuffer {
 
             XBUFFER_VNORETURN XBUFFER_DETAIL_COLD static vstatus reject_not_a_delta(const unsigned char* p, std::size_t n, const char* who) {
                 const bool wire = n >= 2 && p[0] == 'X' && p[1] == 'O';
-                const bool shared = n >= 2 && p[0] == 'X' && p[1] == 'S';
                 XBUFFER_VFAIL(XException, XErrc::bad_magic, std::string(who) + ": not an XBuffer delta (bad magic)" +
-                              (n == 0   ? ": the input is empty"
-                               : wire   ? ": this is a whole message, use reload or load"
-                               : shared ? ": this is a shared delta, use apply_sync"
-                                        : ""));
+                              (n == 0 ? ": the input is empty" : wire ? ": this is a whole message, use reload or load" : ""));
             }
 
             // Nothing is written to the buffer. room: readable bytes past data's end. old_used: the

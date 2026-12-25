@@ -73,8 +73,6 @@ xbuffer_replay(schema_handshake)
 xbuffer_fuzzer(schema_handshake 8192)
 xbuffer_replay(portable_reverse)
 xbuffer_fuzzer(portable_reverse 65536)
-xbuffer_replay(shared_delta)
-xbuffer_fuzzer(shared_delta 4096)
 xbuffer_replay(delta_sync)
 xbuffer_fuzzer(delta_sync 65536)
 # Every delta takes the receive path of a big-endian host too, which must end as the usual one does.

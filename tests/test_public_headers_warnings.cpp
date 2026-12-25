@@ -3,14 +3,13 @@
 // list, a schema pin and a schema family, and calls the common entry points
 // (create, edit, save_verified, load, save_delta_into, apply_delta, clone,
 // save_compact, the schema handshake, stable_erase_if on a record with an
-// XString, the shared publisher with apply_sync, a shared memory publication
-// where there is one), and writes, loads and reads
-// optional and one-of values through proxies. tests/CMakeLists.txt
-// compiles it with -Wall -Wextra -Wshadow -Wconversion -Wsign-conversion
-// -Wold-style-cast on GCC and Clang and /W3 on MSVC, warnings as errors, so a
-// header change that makes every user translation unit warn
-// (-Wclass-memaccess, -Wc++26-extensions, -Wnontrivial-memcall,
-// -Wstringop-overflow, ...) fails the build instead of reaching users.
+// XString), and writes, loads and reads optional and one-of values through
+// proxies. tests/CMakeLists.txt compiles it with -Wall -Wextra -Wshadow
+// -Wconversion -Wsign-conversion -Wold-style-cast on GCC and Clang and /W3 on
+// MSVC, warnings as errors, so a header change that makes every user
+// translation unit warn (-Wclass-memaccess, -Wc++26-extensions,
+// -Wnontrivial-memcall, -Wstringop-overflow, ...) fails the build instead of
+// reaching users.
 // test_storage_headers_warnings.cpp does the same for the C++17 OS layer.
 #if defined(_WIN32)
 // Match a host that includes the full Windows SDK before the library.
@@ -39,8 +38,6 @@
 #endif
 #include "../xbuffer_fixed_string.hpp"
 #include "../xbuffer_delta.hpp"
-#include "../xbuffer_shared_delta.hpp"
-#include "../experimental/xbuffer_shared_publisher.hpp"
 #include "../xbuffer_proxy.hpp"
 #include "../xbuffer_schema_names.hpp"
 
@@ -90,20 +87,6 @@ struct Index {
     XHashMap<std::uint32_t, Hero> by_id;
     XHashMap<XString, std::uint32_t> by_name;
 };
-// The shared publisher: table 0 is the head, table 1 the units, at slots the
-// server gives each connection.
-struct Head {
-    std::uint64_t tick;
-};
-struct Unit {
-    std::uint32_t id;
-    std::int32_t hp;
-    XString name;
-};
-struct View {
-    Head head;
-    XVector<Unit> units;
-};
 }  // namespace warn_guard
 
 XBUFFER_RECORD(warn_guard::Hit, amount, source, crit)
@@ -120,10 +103,6 @@ XBUFFER_RECORD(warn_guard::Roster, heroes)
 XBUFFER_REGISTER_SCHEMA_NAME(warn_guard::Roster, "warn_guard.Roster")
 XBUFFER_RECORD(warn_guard::Index, by_id, by_name)
 XBUFFER_REGISTER_SCHEMA_NAME(warn_guard::Index, "warn_guard.Index")
-XBUFFER_RECORD(warn_guard::Head, tick)
-XBUFFER_RECORD(warn_guard::Unit, id, hp, name)
-XBUFFER_RECORD(warn_guard::View, head, units)
-XBUFFER_REGISTER_SCHEMA_NAME(warn_guard::View, "warn_guard.View")
 XBUFFER_PIN_SCHEMA(warn_guard::Root, "record[s:64,a:8]{@0:u64,@8:xstring[s:12,a:4]{data:rel32,size:u32,capacity:u32}{inline:10},@20:xvector[s:12,a:4]{data:rel32,size:u32,capacity:u32}<record[s:16,a:4]{@0:u32,@4:i32,@8:spare[8]}>,@32:xflatmap[s:12,a:4]{data:rel32,size:u32,capacity:u32}<u32,i64>,@44:i32,@48:spare[12]}");
 
 namespace {
@@ -133,127 +112,6 @@ void need(bool ok, const char* what) {
         std::fprintf(stderr, "FAIL: %s\n", what);
         ++failures;
     }
-}
-
-namespace xs = xbuffer::xsync;
-enum : unsigned { kHead = 0, kUnit = 1 };
-using GuardConn = xs::XSyncConn<xs::XSyncFreeSlots<kUnit, 4>>;
-using GuardUnits = xs::XSyncDirtyTable<kUnit, warn_guard::Unit>;
-
-// The server's world as the unit table's source: the world, the images and
-// this tick's dirty members (bit i: member i).
-struct UnitSource {
-    XUntypedBuffer* world;
-    XUntypedBuffer* images;
-    const std::vector<std::uint64_t>* bits;
-    std::uint64_t dirty(std::uint32_t i) const { return (*bits)[i]; }
-    warn_guard::Unit& image(std::uint32_t i) const { return images->root<warn_guard::View>().units[i]; }
-    void load(std::uint32_t i, warn_guard::Unit& r, std::uint64_t m) const {
-        const warn_guard::Unit& u = world->root<warn_guard::View>().units[i];
-        if (m & 1) r.id = u.id;
-        if (m & 2) r.hp = u.hp;
-        if (m & 4) r.name = std::string_view(u.name);
-    }
-};
-
-// The client's view: the head, and units at the slots the server gave them.
-struct UnitTarget {
-    using tables = std::tuple<warn_guard::Head, warn_guard::Unit>;
-    template <unsigned K> static constexpr bool keyed = K == kUnit;
-    XUntypedBuffer* view;
-    std::vector<bool> held;
-    warn_guard::View& v() { return view->root<warn_guard::View>(); }
-    template <unsigned K> std::int64_t find(std::uint32_t id) {
-        if constexpr (K == kHead) return id == 0 ? 0 : -1;
-        else return id < held.size() && held[id] ? std::int64_t(id) : -1;
-    }
-    template <unsigned K> auto& record(std::int64_t h) {
-        if constexpr (K == kHead) return v().head;
-        else return v().units[std::uint32_t(h)];
-    }
-    template <unsigned K> std::int64_t enter(std::uint32_t slot) {
-        if (slot >= v().units.size()) {
-            v().units.resize(slot + 1u);
-            held.resize(std::size_t(slot) + 1);
-        }
-        held[slot] = true;
-        return std::int64_t(slot);
-    }
-    template <unsigned K> void leave(std::uint32_t slot, std::int64_t h) {
-        xs::XRecordBody<warn_guard::Unit>::clear(v().units[std::uint32_t(h)]);
-        held[slot] = false;
-    }
-};
-
-// A key message enters three units; the next message has a leave (its slot
-// goes back to the connection's free slots), changes and an enter.
-void shared_publisher() {
-    using warn_guard::View;
-    const auto cap = XUntypedBuffer::maximum_capacity(1u << 20).with_growth(XGrowPolicy::Automatic);
-    auto world = XUntypedBuffer::create<View>(4096, cap);
-    auto images = XUntypedBuffer::create<View>(4096, cap);
-    std::vector<std::uint64_t> bits;
-    const char* names[] = {"scout", "archer", "a knight with a long name", "mage"};
-    for (std::uint32_t i = 0; i < 4; ++i) {
-        auto& u = world.root<View>().units.emplace_back();
-        u.id = 10 + i;
-        u.hp = 100;
-        u.name = names[i];
-        images.root<View>().units.emplace_back();
-        bits.push_back(7);
-    }
-    xs::XSyncPublisher pub;
-    GuardUnits units;
-    units.resize(4);
-    xs::XSyncOut out;
-    GuardConn conn{};
-    GuardConn::cold_type cold;
-    const UnitSource source{&world, &images, &bits};
-    auto client = XUntypedBuffer::create<View>(4096, cap);
-    UnitTarget target{&client, {}};
-    xs::XSyncCursor cursor;
-    XReceiver<XLink::from_server> rx(XUntypedBuffer::maximum_capacity(1u << 20));
-    std::vector<std::int32_t> slot(4, -1);
-    auto publish = [&](std::uint64_t tick) {
-        world.root<View>().head.tick = tick;
-        pub.begin_tick(std::uint32_t(tick));
-        std::vector<std::int32_t> changed;
-        for (std::size_t i = 0; i < bits.size(); ++i)
-            if (bits[i]) changed.push_back(std::int32_t(i));
-        units.publish(pub, changed, source);
-        bits.assign(bits.size(), 0);
-    };
-
-    publish(1);
-    {
-        const std::vector<std::int32_t> enter{0, 1, 2};
-        xs::XSyncMessage<GuardConn> m(pub, conn, cold, out, world.root<View>().head, 0x5eedu);
-        units.enters(m, source, enter, [&](std::size_t r, std::uint32_t s) { slot[std::size_t(enter[r])] = std::int32_t(s); });
-        m.finish();
-    }
-    need(static_cast<bool>(rx.apply_sync(out.view(), cursor, target)), "key message");
-
-    world.root<View>().units[1].hp = 90;
-    bits[1] = 2;
-    publish(2);
-    {
-        const std::vector<std::int32_t> gone{0}, gone_slot{slot[0]};
-        const std::vector<std::int32_t> stay{1, 2}, stay_slot{slot[1], slot[2]}, enter{3};
-        xs::XSyncMessage<GuardConn> m(pub, conn, cold, out, world.root<View>().head);
-        units.leaves(m, gone, gone_slot);
-        units.changes(m, stay, stay_slot);
-        units.enters(m, source, enter, [&](std::size_t r, std::uint32_t s) { slot[std::size_t(enter[r])] = std::int32_t(s); });
-        m.finish();
-    }
-    need(static_cast<bool>(rx.apply_sync(out.view(), cursor, target)), "delta message");
-    const View& w = world.root<View>();
-    View& v = target.v();
-    need(v.head.tick == 2, "client head");
-    for (std::uint32_t i = 1; i < 4; ++i)
-        need(target.held[std::size_t(slot[i])] &&
-                 xs::XRecordBody<warn_guard::Unit>::same(v.units[std::uint32_t(slot[i])], w.units[i]),
-             "client units");
-    need(!target.held[std::size_t(slot[0])], "the unit that left is gone");
 }
 }  // namespace
 
@@ -329,8 +187,6 @@ int main() {
                  std::string_view(heroes[1].name) == "a hero whose name is out of line",
              "stable_erase_if keeps the order and the payloads");
     }
-
-    shared_publisher();
 
     using warn_guard::Extras;
     auto extras = XBuffer<Extras>::create(4096, cap);

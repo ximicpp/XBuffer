@@ -21,15 +21,15 @@ Untrusted bytes enter only through these, in every build (with and without refle
 
 - `XBuffer<T>::load` / `try_load` and every call of `XReceiver<XLink::from_client>`: the full check, or the
   bounds check for `view`;
-- the same calls, and `apply_sync`, with `XCheck::full` or `XCheck::bounds` on any other link;
+- the same calls with `XCheck::full` or `XCheck::bounds` on any other link;
 - the handshake, `accept_schema_hello` and `read_schema_ack` (at most 64 KiB);
 - the fixed-size messages, `view_fixed_message`, `view_fixed_batch` and `peek_fixed_batch_tag`.
 
 The bounds check guarantees that no const access leaves the wire, that a walk is linear in its size and that a
 `bool` is 0 or 1. Values may still be garbage: blocks can overlap, keys can be out of order. The trusted check
 (`XCheck::admit`) is **not** an entry point for untrusted input. It does not compile on `from_client`, unless
-the program is built with `XBUFFER_CHECK_UPLINK=0`. Neither is `apply_delta`, which has only that check; it and
-`apply_sync` never compile on `from_client`.
+the program is built with `XBUFFER_CHECK_UPLINK=0`. Neither is `apply_delta`, which has only that check; it
+never compiles on `from_client`.
 
 ## 3. Threats
 
@@ -95,8 +95,8 @@ All are off by default. Set them the same way in every unit of a program. `XBUFF
 **Without it any client can make the server read or write out of bounds with one crafted message.** Turn it
 off only when every client is your own code over a protected link.
 
-`XBUFFER_FORCE_FULL_CHECK` runs the full check of whole messages and shared deltas on trusted links too; it is
-on in builds without `NDEBUG` and under sanitizers.
+`XBUFFER_FORCE_FULL_CHECK` runs the full check of whole messages on trusted links too; it is on in builds
+without `NDEBUG` and under sanitizers.
 
 ## 5. Fuzzing
 
@@ -109,7 +109,6 @@ UBSan, and a release ships only without findings ([RELEASING.md](RELEASING.md)).
 | `load`, `reload` (full), `view` (bounds), `reload` (trusted, against the full check) | `fuzz_v2_wire`, `fuzz_wire_schemas`; `test_v2_fuzz` compares with an independent checker |
 | `prepare` / `commit` | `fuzz_inplace_receive` |
 | `apply_delta`, whose parse and patch stay in bounds on any bytes | `fuzz_delta_sync`; on big-endian hosts `fuzz_delta_wire_path` |
-| `apply_sync` | `fuzz_shared_delta` |
 | Versions of one add-only family | `fuzz_schema_family` |
 | The handshake | `fuzz_schema_handshake` |
 | `contrib/portable` | `fuzz_portable_reverse` |

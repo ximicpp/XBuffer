@@ -68,16 +68,15 @@ FlatBuffers, Protocol Buffers and cereal
 
 ## 3. Strategy game server
 
-[`bench/slg`](../bench/README.md#slg): login state, deltas per client, a shared map, client orders and players that move between
-servers. XBuffer on its trusted links against the strongest of zpp::bits and unchecked cista per cell; a win is below
-0.95, a loss above 1.05. **19 cells: 17 wins, 2 ties, 0 losses** (internal build 4.3.0, the last before 2.0.0; the release
-check of 2.1.0 gave 18 wins and 1 tie):
+[`bench/slg`](../bench/README.md#slg): login state, deltas per client, client orders and players that move between servers. XBuffer on its trusted links against the strongest of zpp::bits and unchecked cista per cell; a win is below
+0.95, a loss above 1.05. **15 cells: 15 wins, 0 ties, 0 losses** (internal build 4.3.0, the last before 2.0.0; the release
+check of 2.1.0 gave 15 wins too):
 
 | Group | Ratios |
 | --- | --- |
 | Server to server | Battle 0.396, player migration 0.272, save 0.251, save of changes 0.270 |
-| Server sends | Login 0.353, map browsing 0.607, own changes 0.504, view changes 0.752 (peace) and 0.477 (battle), shared deltas 1.001 (tie) and 0.965 (tie) |
-| Client receives | The same: 0.369, 0.782, 0.658, 0.913 and 0.715, 0.744 and 0.596 |
+| Server sends | Login 0.353, map browsing 0.607, own changes 0.504, view changes 0.752 (peace) and 0.477 (battle) |
+| Client receives | The same: 0.369, 0.782, 0.658, 0.913 and 0.715 |
 | Server receives orders, bounds check | 0.842 |
 
 `tools/perf_gate/repro_scorecard.sh` repeats it ([RELEASING.md](RELEASING.md) section 2a).

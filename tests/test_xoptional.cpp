@@ -9,8 +9,7 @@
 //   - every path over values that hold optionals: full-tier round trip,
 //     bounds-tier view, admit, a state byte of 2..255 (accepted, absent), a
 //     corrupted bool or container inside the value (rejected), SHIFT insert and
-//     erase, delta sync, save_compact, clone, relayout, a fixed message, a
-//     shared-delta record body;
+//     erase, delta sync, save_compact, clone, relayout, a fixed message;
 //   - the add-only family: an XOptional of a plain type taken from XSpare;
 //   - proxies.
 // Records use field lists, so this runs in every build; no try/catch: also
@@ -19,8 +18,6 @@
 #include "../xbuffer_receiver.hpp"
 #include "../xbuffer_fixed_message.hpp"
 #include "../xbuffer_schema_names.hpp"
-#include "../xbuffer_shared_delta.hpp"
-#include "support/le_bytes.hpp"
 
 #include <array>
 #include <cstdint>
@@ -31,7 +28,6 @@
 #include <type_traits>
 
 using namespace xbuffer;
-namespace xs = xbuffer::xsync;
 
 namespace {
 int failures = 0;
@@ -371,8 +367,8 @@ void reset_delta_compact_clone_relayout() {
     CHECK(XBuffer<World>::try_load(w.save_verified(), cap()).has_value());
 }
 
-void fixed_message_and_shared_delta() {
 #if !XBUFFER_DETAIL_BIG_ENDIAN  // fixed messages refuse big-endian hosts at compile time
+void as_fixed_message() {
     xopt::Tick t{};
     t.id = 1;
     t.seq = 2;
@@ -382,33 +378,8 @@ void fixed_message_and_shared_delta() {
     auto v = view_fixed_message<xopt::Tick>(std::span<const std::byte>(bytes, sizeof(xopt::Tick)));
     CHECK(v.record != nullptr);
     if (v.record) CHECK(v.record->hp && *v.record->hp == 30 && !v.record->stat);
-#endif
-
-    // A shared-delta record body: the optionals are plain members.
-    xopt::Tick a{};
-    a.id = 5;
-    a.hp = 4;
-    a.stat = Stat{7, 8};
-    char body[128];
-    char* end = xs::XRecordBody<xopt::Tick>::put_whole(body, a);
-    CHECK(xs::XRecordBody<xopt::Tick>::check_whole(body, end) == end);
-    {
-        // Little-endian on every host, the optionals' values too.
-        const auto at = [&](const void* f) { return body + (static_cast<const char*>(f) - reinterpret_cast<const char*>(&a)); };
-        CHECK(std::string(at(&*a.hp), 4) == xbuffer_test::le_bytes(std::int32_t(4)));
-        CHECK(std::string(at(&a.stat->mp), 4) == xbuffer_test::le_bytes(std::int32_t(8)));
-    }
-    xopt::Tick b{};
-    CHECK(xs::XRecordBody<xopt::Tick>::apply_whole(body, b) == end);
-    CHECK(std::memcmp(&a, &b, sizeof a) == 0 && b.stat->mp == 8);
-    xopt::Tick c{};
-    const std::uint64_t mask = xs::XRecordBody<xopt::Tick>::changed(a, c);
-    CHECK(mask == 0b1101);   // id, hp, stat
-    end = xs::XRecordBody<xopt::Tick>::put_change(body, a, std::uint64_t(1) << 2);
-    CHECK(xs::XRecordBody<xopt::Tick>::check_change(body, end) == end);
-    CHECK(xs::XRecordBody<xopt::Tick>::apply_change(body, c) == end);
-    CHECK(c.hp && *c.hp == 4 && c.id == 0 && !c.stat);
 }
+#endif
 
 void family() {
     auto a = XBuffer<xopt::v1::Root>::create(4096, cap());
@@ -498,7 +469,9 @@ int main() {
     round_trip_and_tiers();
     shift_paths();
     reset_delta_compact_clone_relayout();
-    fixed_message_and_shared_delta();
+#if !XBUFFER_DETAIL_BIG_ENDIAN
+    as_fixed_message();
+#endif
     family();
     proxies();
     if (failures) {

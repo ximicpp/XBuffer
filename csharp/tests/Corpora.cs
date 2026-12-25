@@ -129,11 +129,6 @@ internal static class Corpora {
         if (w.motd.HasValue) f.S(w.motd.Value.Utf8);
         f.U(w.level.HasValue);
         if (w.level.HasValue) f.U(w.level.Value);
-        // The variant as it lies there: eight bytes, the index, zeros.
-        f.U(w.choice.Index);
-        long held = w.choice.IsPair ? (uint)w.choice.AsPair.a | (long)w.choice.AsPair.b << 32 :
-                    w.choice.IsLong ? w.choice.AsLong : w.choice.IsKind ? (long)w.choice.AsKind : 0;
-        f.U(held).U(w.choice.Index);
         return f.Hash;
     }
     static ulong Digest(Player p) {
@@ -195,6 +190,5 @@ internal static class Corpora {
         if (w.motd.HasValue) w.motd.Reset();
         else w.motd.Emplace().Set("a message of the day from the receiver");
         w.level = 5;
-        w.choice = -9L;
     }
 }

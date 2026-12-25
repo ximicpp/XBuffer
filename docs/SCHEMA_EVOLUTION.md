@@ -70,7 +70,7 @@ XBUFFER_SCHEMA_FAMILY(game::Player, game_v1::Player)
 
 - Each version names the one before it, and every released version stays in the chain: dropping one changes the
   fingerprint. The check covers nested records and container elements.
-- Declare it on root types and on every record that a shared delta sends as an entity.
+- Declare it on root types.
 - A version that breaks the rule does not compile, and the message names the rule and the field.
 - An `XOptional<T>` without containers can be taken from spare bytes, and so can an `XVariant`: zero bytes
   read as absent and empty.
@@ -80,9 +80,7 @@ XBUFFER_SCHEMA_FAMILY(game::Player, game_v1::Player)
 ## 4. What follows from the declaration
 
 The fingerprint of every version is that of the family's first version, and image headers, delta key frames
-and the handshake carry it. In shared deltas, a spare region and the fields later taken from it are one member
-on the wire; every mask a program passes or gets counts the members of its own type. The declaration costs
-nothing at run time.
+and the handshake carry it. The declaration costs nothing at run time.
 
 ## 5. What the rule cannot check
 
