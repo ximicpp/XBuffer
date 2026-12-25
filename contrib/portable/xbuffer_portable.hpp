@@ -23,14 +23,12 @@
 // and leaves everything else alone: the header's fields, the free directory
 // and the link word of each free block, then the root walked by its type
 // (scalars and enums, the heads of strings and containers, the elements of
-// containers, the alternative an XVariant holds, an XOptional's value
-// whatever its state). A container's capacity slack is reversed as elements
+// containers, an XOptional's value whatever its state). A container's capacity slack is reversed as elements
 // too, because erase and pop_back leave the old elements' bytes there: its
 // scalars and heads, without following the heads (their blocks belong to
 // live elements or were freed). Bytes are never reversed: characters,
-// std::byte, one-byte scalars, XSpare and XVariantSpare room, an XVariant
-// whose index this program does not know (a later version's), padding and
-// the bodies of free blocks. An XString's capacity word is little-endian on
+// std::byte, one-byte scalars, XSpare room, padding and the bodies of free
+// blocks. An XString's capacity word is little-endian on
 // every host (the core stores it so), so an inline string's 12 bytes are the
 // same everywhere and are never touched.
 //
@@ -85,8 +83,6 @@ namespace xbuffer::portable {
         using xbuffer::detail::is_fixed_string_v;
         using xbuffer::detail::is_fixed_vector_v;
         using xbuffer::detail::is_spare_v;
-        using xbuffer::detail::is_xvariant_spare_v;
-        using xbuffer::detail::is_xvariant_v;
 
         inline constexpr std::uint16_t bswap16(std::uint16_t v) noexcept {
             return static_cast<std::uint16_t>((v >> 8) | (v << 8));
@@ -148,16 +144,6 @@ namespace xbuffer::portable {
             return (needs_reverse<schema::member_type_t<T, I>>() || ...);
         }
 
-        template <class A>
-        consteval bool alternative_needs_reverse() {
-            if constexpr (is_xvariant_spare_v<A>) return false;
-            else return needs_reverse<A>();
-        }
-        template <class... As>
-        consteval bool alternatives_need_reverse(variant_detail::list<As...>*) {
-            return (alternative_needs_reverse<As>() || ...);
-        }
-
         // True when the bytes of a T hold a multi-byte value or a head.
         template <class T>
         consteval bool needs_reverse() {
@@ -173,8 +159,6 @@ namespace xbuffer::portable {
                 return true;
             } else if constexpr (is_spare_v<C>) {
                 return false;
-            } else if constexpr (is_xvariant_v<C>) {
-                return alternatives_need_reverse(static_cast<typename C::alternatives*>(nullptr));
             } else if constexpr (std::is_class_v<C>) {
                 return members_need_reverse<C>(std::make_index_sequence<schema::member_count_v<C>>{});
             } else {
@@ -292,24 +276,6 @@ namespace xbuffer::portable {
             return true;
         }
 
-        // The alternative an XVariant holds (index byte at storage_size, 1 +
-        // its position among the alternatives, reserves not counted); an
-        // empty or unknown index leaves the bytes as they are.
-        template <class V, bool Follow, class... As>
-        bool reverse_variant(ReverseWalk& w, std::uint32_t at, variant_detail::list<As...>*) {
-            const auto index = std::to_integer<std::uint8_t>(w.base[at + V::storage_size]);
-            std::size_t position = 0;
-            bool ok = true;
-            auto visit = [&]<class A>(A*) {
-                if constexpr (!is_xvariant_spare_v<A>) {
-                    ++position;
-                    if (position == index) ok = reverse_value<A, Follow>(w, at);
-                }
-            };
-            (visit(static_cast<As*>(nullptr)), ...);
-            return ok;
-        }
-
         template <class T, bool Follow>
         bool reverse_value(ReverseWalk& w, std::uint32_t at) {
             using C = std::remove_cv_t<T>;
@@ -327,8 +293,6 @@ namespace xbuffer::portable {
                 return reverse_string(w, at);
             } else if constexpr (is_fixed_flat_map_v<C> || is_fixed_flat_set_v<C> || is_fixed_vector_v<C>) {
                 return reverse_vector<typename C::value_type, Follow>(w, at);
-            } else if constexpr (is_xvariant_v<C>) {
-                return reverse_variant<C, Follow>(w, at, static_cast<typename C::alternatives*>(nullptr));
             } else {
                 return reverse_members<C, Follow>(w, at, std::make_index_sequence<schema::member_count_v<C>>{});
             }

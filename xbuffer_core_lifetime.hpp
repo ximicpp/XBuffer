@@ -27,9 +27,6 @@ template<class E, std::size_t N> struct wire_record_layout<std::array<E, N>> {
 template<class T> struct wire_record_layout<XOptional<T>> {
     static constexpr bool ordinary_members = true;
 };
-template<class... Ts> struct wire_record_layout<XVariant<Ts...>> {
-    static constexpr bool ordinary_members = true;
-};
 } // namespace xbuffer
 
 namespace xbuffer::detail {

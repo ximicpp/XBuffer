@@ -11,9 +11,7 @@
 //      re-saves to the same bytes from both, and an edit by the earliest one
 //      (a plain field) reaches the others with every other byte kept.
 //   1  a whole wire of a root holding units of the three versions: the same
-//      rules. The unit has a one-of value whose later versions append an
-//      alternative (an earlier one holds the index as opaque bytes) and one
-//      taken from spare bytes in v2.
+//      rules.
 //
 // Field lists, so the client build (C++20) runs it too.
 #include "v2_fuzz_core.hpp"
@@ -31,8 +29,6 @@ struct Unit {
     xo::XString name;
     xo::XVector<std::uint16_t> marks;
     xo::XSpare<8> spare{};
-    xo::XVariant<std::uint16_t, xo::XVariantSpare<4, 4>> act{};
-    xo::XSpare<8> extra{};
 };
 struct Units { std::uint64_t tick{}; xo::XVector<Unit> units; };
 } // namespace v1
@@ -47,9 +43,6 @@ struct Unit {
     xo::XVector<std::uint16_t> marks;
     std::uint32_t shield{};
     xo::XSpare<4> spare{};
-    xo::XVariant<std::uint16_t, std::int32_t> act{};
-    xo::XVariant<std::uint8_t, std::uint16_t> pick{};
-    xo::XSpare<4> extra{};
 };
 struct Units { std::uint64_t tick{}; xo::XVector<Unit> units; };
 } // namespace v2
@@ -64,16 +57,13 @@ struct Unit {
     xo::XVector<std::uint16_t> marks;
     std::uint32_t shield{};
     float speed{};
-    xo::XVariant<std::uint16_t, std::int32_t, float> act{};
-    xo::XVariant<std::uint8_t, std::uint16_t, std::int16_t> pick{};
-    xo::XSpare<4> extra{};
 };
 struct Units { std::uint64_t tick{}; xo::XVector<Unit> units; };
 } // namespace v3
 } // namespace ff
-XBUFFER_RECORD(ff::v1::Unit, hp, on, kind, more, name, marks, spare, act, extra)
-XBUFFER_RECORD(ff::v2::Unit, hp, on, kind, team, elite, name, marks, shield, spare, act, pick, extra)
-XBUFFER_RECORD(ff::v3::Unit, hp, on, kind, team, elite, name, marks, shield, speed, act, pick, extra)
+XBUFFER_RECORD(ff::v1::Unit, hp, on, kind, more, name, marks, spare)
+XBUFFER_RECORD(ff::v2::Unit, hp, on, kind, team, elite, name, marks, shield, spare)
+XBUFFER_RECORD(ff::v3::Unit, hp, on, kind, team, elite, name, marks, shield, speed)
 XBUFFER_RECORD(ff::v1::Units, tick, units)
 XBUFFER_RECORD(ff::v2::Units, tick, units)
 XBUFFER_RECORD(ff::v3::Units, tick, units)
@@ -113,16 +103,14 @@ xo::XStatus admit(const std::string& w) {
 }
 
 // An edit of fields all three versions know: the same in each, so it gives
-// the same bytes in each. In mode 1 it also writes a one-of value only when
-// it holds the first alternative (a later one is unknown to v1).
+// the same bytes in each.
 void bump(P1& p) { p.gold += 1; }
 void bump(P2& p) { p.gold += 1; }
 void bump(P3& p) { p.gold += 1; }
 template <class R>
 void bump(R& r) {
     r.tick += 1;
-    if (r.units.empty()) return;
-    if (auto* a = r.units[0].act.template get_if<std::uint16_t>()) *a = std::uint16_t(*a + 1);
+    if (!r.units.empty()) r.units[0].hp += 1;
 }
 
 template <class V1, class V2, class V3>
@@ -180,26 +168,6 @@ void fill(P& p, std::mt19937_64& rng) {
     }
 }
 
-// A one-of value of any version: empty, or an alternative that version has.
-template <class V>
-void set_act(V& v, std::mt19937_64& rng) {
-    switch (rng() % 4) {
-    case 0: v.reset(); break;
-    case 1: v = std::uint16_t(rng()); break;
-    case 2: if constexpr (V::alternative_count >= 2) v = std::int32_t(rng()); break;
-    default: if constexpr (V::alternative_count >= 3) v = float(rng() % 100); break;
-    }
-}
-template <class V>
-void set_pick(V& v, std::mt19937_64& rng) {
-    switch (rng() % 4) {
-    case 0: v.reset(); break;
-    case 1: v = std::uint8_t(rng()); break;
-    case 2: v = std::uint16_t(rng()); break;
-    default: if constexpr (V::alternative_count >= 3) v = std::int16_t(rng()); break;
-    }
-}
-
 template <class U>
 void fill_unit(U& u, std::mt19937_64& rng) {
     u.hp = std::uint32_t(rng());
@@ -207,12 +175,10 @@ void fill_unit(U& u, std::mt19937_64& rng) {
     u.kind = std::uint8_t(rng());
     u.name = random_text(rng, 16);
     for (int k = int(rng() % 3); k > 0; --k) u.marks.push_back(std::uint16_t(rng()));
-    set_act(u.act, rng);
-    if constexpr (requires { u.pick; }) {
+    if constexpr (requires { u.shield; }) {
         u.team = std::uint8_t(rng());
         u.elite = rng() % 2;
         u.shield = std::uint32_t(rng());
-        set_pick(u.pick, rng);
     }
     if constexpr (requires { u.speed; }) u.speed = float(rng() % 100);
 }

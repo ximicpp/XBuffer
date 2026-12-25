@@ -19,11 +19,7 @@ namespace kitchen {
     enum Old : std::int16_t { old_a = 3, old_b = 4 };
 
     struct Pos { float x; float y; };
-    struct Damage { std::int32_t amount; std::int32_t source; };
-    struct Heal { std::int32_t amount; };
     struct alignas(8) Mark { std::uint16_t kind; std::uint8_t is; };    // `is`: a C# keyword; padding inside
-
-    using Event = XVariant<Damage, Heal, Mode, std::int64_t>;
 
     // Without containers: C# values.
     struct Item {
@@ -37,7 +33,6 @@ namespace kitchen {
         XOptional<std::int32_t> price;
         XOptional<Mode> last;
         Mark mark;
-        Event event;
         std::array<bool, 2> seen;
         XSpare<8> spare{};
     };
@@ -70,8 +65,6 @@ namespace kitchen {
         XOptional<Pos> maybe_pos;
         XOptional<XString> maybe_name;
         XOptional<Hero> maybe_hero;
-        Event event;
-        XVariant<Pos, XVariantSpare<24>> shape;
         XVector<std::int32_t> scores;
         XVector<double> doubles;
         XVector<char> letters;
@@ -79,7 +72,6 @@ namespace kitchen {
         XVector<Mode> modes;
         XVector<Item> items;
         XVector<XOptional<std::int32_t>> maybes;
-        XVector<Event> events;
         XVector<std::array<std::int32_t, 3>> triples;
         XVector<XString> lines;
         XVector<XVector<std::int32_t>> grid;
@@ -114,15 +106,12 @@ namespace kitchen {
 }
 
 XBUFFER_RECORD(kitchen::Pos, x, y)
-XBUFFER_RECORD(kitchen::Damage, amount, source)
-XBUFFER_RECORD(kitchen::Heal, amount)
 XBUFFER_RECORD(kitchen::Mark, kind, is)
-XBUFFER_RECORD(kitchen::Item, id, count, locked, star, rolls, path, table, price, last, mark, event, seen, spare)
+XBUFFER_RECORD(kitchen::Item, id, count, locked, star, rolls, path, table, price, last, mark, seen, spare)
 XBUFFER_RECORD(kitchen::Hero, id, alive, name, bag, power, marks, spare)
 XBUFFER_RECORD(kitchen::Kitchen, i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, flag, letter, raw, mode, level,
     region, old, pos, item, mark, hero, title, quad, path, tags, switches, maybe, maybe_pos, maybe_name,
-    maybe_hero, event, shape, scores, doubles, letters, bits, modes, items, maybes, events, triples, lines, grid,
-    heroes, ids, mode_set, small, ports, ledger, guids, points, words, quests, weights, by_price, by_level, by_id,
+    maybe_hero, scores, doubles, letters, bits, modes, items, maybes, triples, lines, grid, heroes, ids, mode_set, small, ports, ledger, guids, points, words, quests, weights, by_price, by_level, by_id,
     groups, stats, totals, by_name, aliases, spare)
 XBUFFER_RECORD(kitchen::Profile1, id, name, spare)
 XBUFFER_RECORD(kitchen::Profile2, id, name, rank, vip, spare)
@@ -133,7 +122,6 @@ XBUFFER_REGISTER_SCHEMA_NAME(kitchen::Profile2, "kitchen.Profile")
 XBUFFER_REGISTER_SCHEMA_NAME(kitchen::Tick, "kitchen.Tick")
 XBUFFER_SCHEMA_FAMILY(kitchen::Profile2, kitchen::Profile1)
 
-XBUFFER_CSHARP_NAME(kitchen::Event, "Event")
 XBUFFER_CSHARP_NAME(kitchen::Profile2, "Profile")
 XBUFFER_CSHARP_ENUM(kitchen::Region, none, east, west)
 

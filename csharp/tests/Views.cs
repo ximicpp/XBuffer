@@ -157,8 +157,6 @@ internal static class Views {
         Test.Throws<InvalidOperationException>(() => _ = nobody.id, "the view of nothing");
         Test.Throws<ArgumentException>(() => k.by_price.Set(float.NaN, 1), "NaN as a key");
         Test.Require(!k.by_price.ContainsKey(float.NaN) && k.by_price.Count == 0, "NaN as a key");
-        k.@event = new Heal { amount = 3 };
-        Test.Throws<InvalidOperationException>(() => _ = k.@event.AsDamage, "another alternative");
         Test.Throws<InvalidOperationException>(() => _ = k.maybe.Value, "no value");
         Test.Throws<ArgumentNullException>(() => k.title.Set((string)null), "no string");
 

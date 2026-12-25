@@ -69,7 +69,7 @@ struct Doc {
     Titles titles;
     xo::XVector<xo::XVector<xo::XString>> deep;
     xo::XOptional<xo::XVector<std::int32_t>> extra;
-    xo::XVariant<std::int32_t, Stat> last;
+    xo::XOptional<Stat> last;
     xo::XSpare<16> spare;
 };
 // A root without a schema name, for local use only.
@@ -130,7 +130,7 @@ struct Model {
     std::array<std::string, 3> titles;
     std::vector<std::vector<std::string>> deep;
     std::optional<std::vector<std::int32_t>> extra;
-    std::int32_t last = -1;  // Stat::value, or -1: the int alternative
+    std::int32_t last = -1;  // Stat::value, or -1: empty
     bool operator==(const Model&) const = default;
 };
 
@@ -151,7 +151,7 @@ Model model_of(const Doc& d) {
         for (const auto& s : row) m.deep.back().emplace_back(s.view());
     }
     if (d.extra.has_value()) m.extra = std::vector<std::int32_t>(d.extra->begin(), d.extra->end());
-    if (const auto* stat = d.last.get_if<sp::Stat>()) m.last = stat->value;
+    if (d.last.has_value()) m.last = d.last->value;
     return m;
 }
 
@@ -320,10 +320,10 @@ void change(Doc& d, Model& m, Rng& r, bool big) {
     default:
         if (r() % 2 == 0) {
             m.last = static_cast<std::int32_t>(r() % 1000);
-            d.last.emplace<sp::Stat>(sp::Stat{1, m.last});
+            d.last = sp::Stat{1, m.last};
         } else {
             m.last = -1;
-            d.last.emplace<std::int32_t>(5);
+            d.last.reset();
         }
         break;
     }

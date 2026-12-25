@@ -80,19 +80,6 @@ def optional(val, _):
     return '', ('value', value.GetLoadAddress(), value.GetType())
 
 
-def variant(val, type_):
-    types, storage = [], 1   # storage: XVariant::storage_size, where the index is
-    for t in (argument(type_, i) for i in range(type_.GetNumberOfTemplateArguments())):
-        spare = short(t) == 'XVariantSpare'   # XVariantSpare<N, A>
-        size = int(bare(t).GetName().split('<')[1].split(',')[0].rstrip('UL')) if spare else t.GetByteSize()
-        storage = max(storage, size)
-        types += [] if spare else [t]
-    index = member(val, 'bytes_').GetChildAtIndex(storage).GetValueAsUnsigned(0)
-    if not 0 < index <= len(types):
-        return 'empty' if index == 0 else 'unknown alternative %d' % index, None
-    return types[index - 1].GetName(), ('value', member(val, 'bytes_').GetLoadAddress(), types[index - 1])
-
-
 def buffer(val, type_):
     base, root = number(val, 'buffer_', 'base_'), argument(type_, 0)
     if not root.IsValid():   # lldb 18 does not read this argument from GCC's debug information
@@ -132,7 +119,7 @@ def proxy(val, type_):
     return (where, None) if isinstance(where, str) else ('', ('to', where, argument(type_, 0)))
 
 
-SHOW = {'XVector': container, 'XSet': container, 'XMap': container, 'XOptional': optional, 'XVariant': variant,
+SHOW = {'XVector': container, 'XSet': container, 'XMap': container, 'XOptional': optional,
         'XBuffer': buffer, 'XRef': proxy}
 
 
@@ -172,7 +159,7 @@ class Children:
 
 
 def __lldb_init_module(debugger, _):
-    names = '-x "^xbuffer::X(Vector|Set|Map|Optional|Variant|Buffer|Ref)<.+>$"'
+    names = '-x "^xbuffer::X(Vector|Set|Map|Optional|Buffer|Ref)<.+>$"'
     for command in ('summary add -w xbuffer -F %s.string xbuffer::XString' % __name__,
                     'summary add -w xbuffer -e -F %s.summary %s' % (__name__, names),
                     'synthetic add -w xbuffer -l %s.Children %s' % (__name__, names), 'category enable xbuffer'):

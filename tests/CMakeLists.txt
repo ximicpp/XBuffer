@@ -68,7 +68,7 @@ foreach(test
         test_reset_after_failed_reload test_resize_steps test_retire_discard test_root_spare test_save_compact
         test_schema_family test_schema_handshake test_schema_pin test_scope_split test_shift_relocate
         test_spare_watch test_stability_contract test_storage_by_content test_string test_transact test_v2_fuzz
-        test_wire_populate test_write_arguments test_xoptional test_xspare test_xvariant)
+        test_wire_populate test_write_arguments test_xoptional test_xspare)
     xbuffer_test(${test}_noexc SOURCE ${test} NOEXC)
 endforeach()
 
@@ -272,17 +272,6 @@ xbuffer_refuses(xoptional
     "value|XOptionalState"
     "elision|XOptionalState"
     "array|T is a built-in array")
-xbuffer_refuses(xvariant
-    "bool|an XVariant alternative must be a type every byte pattern of which is valid"
-    "record_bool|an XVariant alternative must be a type every byte pattern of which is valid"
-    "container|owns no block"
-    "duplicate|an alternative is listed twice"
-    "init|std::byte")
-xbuffer_refuses(xvariant_family
-    "reorder|XVariant alternatives can only be appended"
-    "remove|XVariant alternatives can only be appended"
-    "replace|XVariant alternatives can only be appended"
-    "storage|XVariant alternatives can only be appended")
 xbuffer_refuses(schema_family
     "padding|a new field is not inside the previous version's XSpare bytes"
     "removed|a field of the previous version is missing"
@@ -306,7 +295,6 @@ xbuffer_refuses(client_visible
     "record|a record in this type has implicit padding"
     "record_scrubbed|a record in this type has implicit padding"
     "record_image|a record in this type has implicit padding"
-    "alternative|a record in this type has implicit padding"
     "entry|a map entry in this type has implicit padding")
 xbuffer_refuses(receiver
     "admit|data from a client is never admitted unchecked"

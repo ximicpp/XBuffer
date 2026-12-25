@@ -58,9 +58,6 @@ namespace {
             } else if constexpr (detail::is_xoptional_v<T>) {
                 u(v.has_value());
                 if (v.has_value()) add(*v);
-            } else if constexpr (detail::is_xvariant_v<T>) {
-                u(v.index());
-                v.visit([this](const auto& held) { if constexpr (requires { add(held); }) add(held); });
             } else if constexpr (detail::is_fixed_flat_map_v<T>) {
                 u(v.size());
                 for (const auto& [key, value] : v) add(key), add(value);
@@ -103,7 +100,7 @@ namespace {
             if (k.maybe_name) value(*k.maybe_name);
             if (k.maybe_hero) hero(*k.maybe_hero);
             list(k.scores), list(k.doubles), list(k.letters), list(k.bits), list(k.modes), list(k.items), list(k.maybes);
-            list(k.events), list(k.triples), list(k.lines), list(k.grid), list(k.heroes);
+            list(k.triples), list(k.lines), list(k.grid), list(k.heroes);
             for (const auto& line : k.lines) value(line);
             for (const auto& row : k.grid) list(row);
             for (const auto& h : k.heroes) hero(h);
@@ -120,22 +117,6 @@ namespace {
     Mode mode_of(int v) { return v % 3 == 0 ? Mode::run : v % 3 == 1 ? Mode::attack : Mode::dead; }
     Level level_of(int v) { return v % 3 == 0 ? Level::low : v % 3 == 1 ? Level::zero : Level::high; }
     Pos pos_of(int v) { return {float(v) * 0.5f, float(-v)}; }
-    // `event`: a variant, or the proxy of one.
-    template <class E>
-    void set_event(E&& event, int v) {
-        switch (v % 5) {
-            case 0: event.reset(); break;
-            case 1: event.template emplace<Damage>(v, -v); break;
-            case 2: event.template emplace<Heal>(v); break;
-            case 3: event.template emplace<Mode>(mode_of(v)); break;
-            default: event.template emplace<std::int64_t>(std::int64_t(v) * -1000003); break;
-        }
-    }
-    Event event_of(int v) {
-        Event event{};
-        set_event(event, v);
-        return event;
-    }
     Item item_of(int v) {
         Item item;
         std::memset(static_cast<void*>(&item), 0, sizeof item);     // its padding too
@@ -150,7 +131,6 @@ namespace {
         if (v % 4 == 0) item.last = mode_of(v);
         item.mark.kind = std::uint16_t(v);
         item.mark.is = std::uint8_t(v % 99);
-        item.event = event_of(v);
         item.seen[1] = v % 5 == 0;
         return item;
     }
@@ -196,7 +176,7 @@ namespace {
                 k.old() = v % 2 ? old_a : old_b, k.pos() = pos_of(v);
                 break;
             case 2: put(k.item(), item_of(v)); break;
-            case 3: put(k.mark(), item_of(v).mark), set_event(k.event(), v); break;
+            case 3: put(k.mark(), item_of(v).mark); break;
             case 4: k.title() = t; break;
             case 5: k.tags()[std::size_t(i % 2)] = t; break;
             case 6: k.quad()[std::size_t(i % 4)] = v, k.path()[std::size_t(j % 2)] = pos_of(v), k.switches()[std::size_t(j % 3)] = v % 2 != 0; break;
@@ -213,8 +193,7 @@ namespace {
                 k.maybe_hero().emplace();
                 fill(k.maybe_hero().value());
                 break;
-            case 11: k.maybe_hero().reset(); break;
-            case 12: if (v % 4) k.shape().emplace<Pos>(pos_of(v)); else k.shape().reset(); break;
+            case 11: case 12: k.maybe_hero().reset(); break;
             case 13: fill(k.hero()); break;
             case 14: k.scores().push_back(v); break;
             case 15: {
@@ -245,15 +224,14 @@ namespace {
             }
             case 26: if (some(k.items())) k.items().erase(at(k.items())); break;
             case 27: if (some(k.items())) put(k.items()[at(k.items())], item_of(v)); break;
-            case 28: {
+            case 28: case 29: {
                 XOptional<std::int32_t> maybe;
                 if (v % 2) maybe = v;
                 k.maybes().push_back(maybe);
                 break;
             }
-            case 29: k.events().push_back(event_of(v)); break;
             case 30: k.triples().emplace_back() = std::array<std::int32_t, 3>{v, j, -v}; break;
-            case 31: if (some(k.events())) k.events().erase(at(k.events())); break;
+            case 31: if (some(k.maybes())) k.maybes().erase(at(k.maybes())); break;
             case 32: case 33:
                 k.lines().emplace_back();
                 if (ok()) k.lines()[k.lines().size() - 1] = t;

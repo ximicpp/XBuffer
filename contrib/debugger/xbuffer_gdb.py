@@ -93,22 +93,6 @@ def optional(val, _):
     return Shown('XOptional', [('value', val['value_'])]) if present else Shown('XOptional, absent')
 
 
-def variant(val, type_):
-    types, storage = [], 1   # storage: XVariant::storage_size, where the index is
-    for i in range(255 + 1):
-        try:
-            t = type_.template_argument(i).strip_typedefs()
-        except (RuntimeError, gdb.error):   # past the last one
-            break
-        spare = short(t) == 'XVariantSpare'
-        storage = max(storage, int(t.template_argument(0)) if spare else t.sizeof)
-        types += [] if spare else [t]
-    index = int(val['bytes_'][storage])
-    if not 0 < index <= len(types):
-        return Shown('XVariant, empty' if index == 0 else 'XVariant, unknown alternative %d' % index)
-    return Shown('XVariant, %s' % types[index - 1], [('value', at(int(val['bytes_'].address), types[index - 1]))])
-
-
 def buffer(val, type_):
     base, root = int(val['buffer_']['base_']), type_.template_argument(0)
     if base == 0:
@@ -163,6 +147,6 @@ def printer(show):
 
 printers = gdb.printing.RegexpCollectionPrettyPrinter('xbuffer')
 for name, show in (('String', string), ('(Vector|Set|Map)<.*>', container), ('Optional<.*>', optional),
-                   ('Variant<.*>', variant), ('Buffer<.*>', buffer), ('Ref<.*>', proxy)):
+                   ('Buffer<.*>', buffer), ('Ref<.*>', proxy)):
     printers.add_printer(show.__name__, '^xbuffer::X%s$' % name, printer(show))
 gdb.printing.register_pretty_printer(None, printers, replace=True)

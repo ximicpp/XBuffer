@@ -43,11 +43,6 @@ the distance from the head to its block.
 present; any other value reads as absent. The other state bytes are 0. An absent optional holds a valid T, so
 zero bytes are an absent optional.
 
-**One-of values.** `XVariant<Ts...>` is S bytes of storage, one index byte, then zeros up to a multiple of A: S and
-A are the largest size and alignment of the alternatives and of the `XVariantSpare<N, A>` reserves. Index 0 is
-empty, i + 1 the i-th alternative; reserves take no index. An index above the known alternatives is one a later
-version added. Zero bytes are an empty variant.
-
 **Owner by address.** A head does not name its image. The library finds the image from the head's address, through a
 table with one byte per 4 MiB of address space, and only to allocate, grow or free a block. A head outside every
 image, such as a temporary on the stack, holds empty and inline values only.

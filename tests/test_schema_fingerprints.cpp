@@ -71,9 +71,6 @@ XBUFFER_RECORD(fp::Holes, a, b, c, d, e)
     X(OptionalScalar, 0xa085411f642c7d83ull, XOptional<std::int64_t>)                               \
     X(OptionalRecord, 0xf2c7e65fd1e2f100ull, XOptional<fp::Named>)                                  \
     X(OptionalVector, 0xbdd2453d8d5b1d77ull, XOptional<XVector<fp::Point>>)                         \
-    X(Variant, 0x174749983e583ac2ull, XVariant<fp::Point, std::int64_t, fp::Small>)                 \
-    X(VariantSpare, 0xc516fd8af2f551bcull, XVariant<std::uint16_t, XVariantSpare<16, 8>>)           \
-    X(VariantOptional, 0x6e6caf04275303deull, XOptional<XVariant<std::int32_t, std::array<float, 2>>>)\
     X(Spare, 0xcdb8573f95a3fdafull, XSpare<12>)
 
 #define FIELD_ROOT(name, number, ...) namespace fp { struct R_##name { __VA_ARGS__ v; }; }
@@ -97,12 +94,11 @@ struct Mixed {
     XMap<XString, Point> places;
     XSet<std::uint64_t> seen;
     XOptional<XString> note;
-    XVariant<Point, Wide> last;
 };
 struct Hero1 { std::int32_t hp; XSpare<12> spare; };
 struct Hero2 { std::int32_t hp; std::int32_t mp; XSpare<8> spare; };
 } // namespace fp
-XBUFFER_RECORD(fp::Mixed, id, kind, flags, count, speed, title, units, places, seen, note, last)
+XBUFFER_RECORD(fp::Mixed, id, kind, flags, count, speed, title, units, places, seen, note)
 XBUFFER_RECORD(fp::Hero1, hp, spare)
 XBUFFER_RECORD(fp::Hero2, hp, mp, spare)
 XBUFFER_REGISTER_SCHEMA_NAME(fp::Mixed, "test.fingerprint.Mixed")
@@ -115,7 +111,7 @@ struct Row {
     const char* name;
     std::uint64_t recorded, computed;
 };
-constexpr std::uint64_t mixed = 0x70935aec7128abdeull, hero = 0xfe2e20f9a50b04cfull;
+constexpr std::uint64_t mixed = 0x24266fe2cfedb263ull, hero = 0xfe2e20f9a50b04cfull;
 #define FIELD_ROW(name, number, ...) Row{#name, number, wire_schema_hash_v<fp::R_##name>()},
 const Row rows[] = {
     FIELD_KINDS(FIELD_ROW)

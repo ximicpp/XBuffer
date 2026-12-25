@@ -127,8 +127,6 @@ namespace XBufferNet {
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void Key() => throw new KeyNotFoundException("XBuffer: no such key; ask TryGetValue or ContainsKey first");
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static void Alternative() => throw new InvalidOperationException("XBuffer: this one-of value holds another type; ask Is... first");
-        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void Disposed() => throw new ObjectDisposedException("XBuffer", "XBuffer: the buffer is disposed");
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void NoRoot() => throw new InvalidOperationException("XBuffer: the buffer holds no message; receive one, or call Reset for an empty one");

@@ -17,10 +17,9 @@ $2 = XBuffer, ok, 5752 bytes = {root = {id = 1, name = "a name that is long enou
 ```
 
 - **Shown:** the text of an `XString`; the elements of an `XVector`, `XSet` and `XMap`; the value an
-  `XOptional` or `XVariant` holds; the root of an `XBuffer<T>`, with `ok` or its error; what a proxy
-  (`XRef`) names now, or that it is stale. A proxy found by key shows `by key`. The natvis file
-  follows a proxy to the root and to a field of the root only, and an `XVariant` up to its fourth
-  alternative; the others show their members.
+  `XOptional` holds; the root of an `XBuffer<T>`, with `ok` or its error; what a proxy (`XRef`) names
+  now, or that it is stale. A proxy found by key shows `by key`. The natvis file follows a proxy to the
+  root and to a field of the root only; the others show their members.
 - **Damaged content:** the size, the capacity and the offset are checked before anything is read
   through them (`corrupt: ...`), and a debugger never lists more elements than its own limit
   (`set print elements` in gdb, `target.max-children-count` in lldb).

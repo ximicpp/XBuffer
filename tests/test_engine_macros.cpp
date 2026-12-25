@@ -175,7 +175,6 @@ struct Unit {
     std::int32_t hp;
     XString name;
     XOptional<std::int32_t> shield;
-    XVariant<std::int32_t, float> buff;
 };
 
 struct World {
@@ -186,7 +185,7 @@ struct World {
 
 } // namespace engine_macros
 
-XBUFFER_RECORD(engine_macros::Unit, id, hp, name, shield, buff)
+XBUFFER_RECORD(engine_macros::Unit, id, hp, name, shield)
 XBUFFER_RECORD(engine_macros::World, tick, units, scores)
 XBUFFER_REGISTER_SCHEMA_NAME(engine_macros::World, "test.engine_macros.World")
 
@@ -211,7 +210,6 @@ int main() {
     unit.hp() = 100;
     unit.name() = "engine client";
     unit.shield() = 5;
-    unit.buff().emplace<float>(1.5f);
     world.root().tick() = 3;
     world.root().scores()[7u] = 90;
     expect(world.ok(), "build the state through proxies");
@@ -226,9 +224,7 @@ int main() {
         expect(w.tick == 3 && w.units.size() == 1 && w.units[0].name.view() == "engine client",
                "received state");
         expect(w.scores.contains(7u) && w.scores.at(7u) == 90, "received hash map");
-        expect(w.units[0].shield && *w.units[0].shield == 5 && w.units[0].buff.get_if<float>() &&
-                   *w.units[0].buff.get_if<float>() == 1.5f,
-               "received optional and one-of values");
+        expect(w.units[0].shield && *w.units[0].shield == 5, "received optional value");
     });
 
     XDeltaBaseline base;

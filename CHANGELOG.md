@@ -31,6 +31,9 @@ This will be 3.0.0: the entries marked **Incompatible** change the stable interf
   `XBUFFER_SYNC_CHECKS` and the experimental publisher. Keep one view buffer per client and send its delta
   (`save_delta_into`, [DELTA_SYNC.md](docs/DELTA_SYNC.md)), or send change messages of your own. A 3.0 receiver refuses a
   shared delta with `bad_magic`.
+- **Incompatible: `XVariant` and `XVariantSpare` are gone.** Use one `XOptional<T>` field per alternative. 3.0 cannot read
+  stored messages of a root with an `XVariant`: load them with 2.5, move the values to a type with `XOptional` fields, and
+  save that. All other messages stay readable.
 - Moved: the headers of experimental add-ons are in `experimental/`. Write `#include "experimental/xbuffer_hash_map.hpp"` or
   `"experimental/xbuffer_delta_changes.hpp"`, in a checkout and in an installed package. `xbuffer_csharp.hpp` is in `csharp/`; an installed package has it beside `xbuffer.hpp`, as before.
 - Changed: the storage part alone, `XBuffer::storage`, needs C++20. It was C++17.

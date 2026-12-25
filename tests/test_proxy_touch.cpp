@@ -5,7 +5,7 @@
 // changed: the bytes it wrote, a container's head, the elements it wrote or
 // shifted, a block that replaced the old one, the blocks a fresh non-plain
 // element reaches. Random proxy operations of every kind (scalars,
-// optionals, variants, strings, plain and non-plain vectors, sets and maps,
+// optionals, strings, plain and non-plain vectors, sets and maps,
 // element and keyed proxies, batch scopes) run on buffers of several
 // storage kinds: relocating from 4 KiB, a movable slot, a pinned VM range, a
 // tight maximum in a pinned slot and in a slot by content (failures, relayout

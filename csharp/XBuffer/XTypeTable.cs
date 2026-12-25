@@ -146,10 +146,6 @@ namespace XBufferNet {
         public static void CheckIndex(int index, int length) {
             if ((uint)index >= (uint)length) XThrow.Index();
         }
-        [MethodImpl(Inline)]
-        public static void CheckAlternative(int held, int asked) {
-            if (held != asked) XThrow.Alternative();
-        }
 
         static void CheckLayout<T>(int size, int align) where T : unmanaged {
             CheckSize(typeof(T), sizeof(T), size);

@@ -315,7 +315,7 @@ namespace xbuffer {
                 return true;
             } else if constexpr (std::is_array_v<U>) {
                 return delta_holds<std::remove_extent_t<U>, Of>();
-            } else if constexpr (!std::is_class_v<U> || is_fixed_string_v<U> || is_delta_container_v<U> || is_xvariant_v<U>) {
+            } else if constexpr (!std::is_class_v<U> || is_fixed_string_v<U> || is_delta_container_v<U>) {
                 return false;
             } else {
                 return []<std::size_t... Bs, std::size_t... Ms>(std::index_sequence<Bs...>, std::index_sequence<Ms...>) {
@@ -330,19 +330,18 @@ namespace xbuffer {
         template <typename T>
         inline constexpr bool delta_owns_v = delta_holds<T, is_delta_owner>();
         // T holds values that may be new though none of their bytes changed: the elements of a
-        // container, what an XOptional or an XVariant holds.
+        // container, what an XOptional holds.
         template <typename T>
         struct is_delta_holder
-            : std::bool_constant<is_delta_container_v<T> || is_xoptional_v<T> || is_xvariant_v<T>> {};
+            : std::bool_constant<is_delta_container_v<T> || is_xoptional_v<T>> {};
         template <typename T>
         inline constexpr bool delta_holds_v = delta_holds<T, is_delta_holder>();
 
         // Adds the marks a delta's bytes do not give, so that the marks of an object's own bytes
         // then answer for all it reaches.
         // Down: a container in another block than before, an element past the old size, or a value
-        // in an XOptional that had none or an XVariant that held another type may find there the
-        // very bytes it has now, and then the delta does not carry them. All of these are marked
-        // with every block they own.
+        // in an XOptional that had none may find there the very bytes it has now, and then the
+        // delta does not carry them. All of these are marked with every block they own.
         // Up: a container with a mark in a block it owns gets one in its head, and so on up to the
         // root.
         struct DeltaMarkWalk {
@@ -377,10 +376,6 @@ namespace xbuffer {
                 } else if constexpr (is_xoptional_v<T>) {
                     if (marks.any(offset(value.head_), 1)) return mark(value);
                     return walk(value.value_);
-                } else if constexpr (is_xvariant_v<T>) {
-                    if (marks.any(offset(value.bytes_ + T::storage_size), 1)) return mark(value);
-                    (void)value.visit([&](const auto& held) { (void)walk(held); });
-                    return false;
                 } else {
                     bool any = false;
                     parts([&](const auto& part) { any |= walk(part); }, value);

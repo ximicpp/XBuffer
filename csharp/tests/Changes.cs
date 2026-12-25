@@ -87,7 +87,6 @@ internal static class Changes {
         List(k.modes);
         List(k.items);
         List(k.maybes);
-        List(k.events);
         List(k.triples);
         List(k.lines);
         List(k.grid);

@@ -2,13 +2,12 @@
 //
 // Random streams over a model with every kind of field a delta can change:
 // inline and heap strings, vectors in vectors (three deep), a set, maps with
-// containers in keys and values, optionals and variants, fixed arrays of
-// vectors. The sender compares with a copy, compares what was touched, or
+// containers in keys and values, optionals, fixed arrays of vectors. The sender compares with a copy, compares what was touched, or
 // sends what was touched; with and without digest and whole_blocks; it
 // relayouts, grows, swaps and moves containers, removes and adds again what
 // was there, and resets its baseline. The receiver now and then skips a
 // read() or loses a delta. After every read() each node of the held object
-// (element, field, container, the value in an optional or a variant) is
+// (element, field, container, the value in an optional) is
 // compared with a copy made at the last read(): what has another value, or
 // was not there, must be reported by touches() and, for an element, by
 // each(). `exact` streams change values in place only and compare with a
@@ -70,7 +69,7 @@ struct Unit {
     std::int32_t hp{};
     xo::XString name;
     xo::XOptional<std::int64_t> target;
-    xo::XVariant<std::int64_t, Pos, std::uint32_t> order;
+    xo::XOptional<Pos> order;
     xo::XOptional<xo::XString> title;
     xo::XVector<Item> items;
 };
@@ -83,7 +82,7 @@ struct World {
     xo::XMap<std::uint32_t, xo::XVector<xo::XString>> notes;
     xo::XVector<xo::XVector<xo::XVector<std::uint32_t>>> deep;
     xo::XOptional<Item> chosen;
-    xo::XVariant<std::int64_t, xo::XOptional<std::uint32_t>, Pos> mode;
+    xo::XOptional<Pos> mode;
     std::array<xo::XVector<std::uint32_t>, 3> lanes;
     xo::XString motto;
 };
@@ -152,9 +151,6 @@ void dump(const T& v, std::string& out) {
     } else if constexpr (xo::detail::is_xoptional_v<T>) {
         out += v.has_value() ? "+" : "-";
         if (v.has_value()) dump(*v, out);
-    } else if constexpr (xo::detail::is_xvariant_v<T>) {
-        out += "#" + std::to_string(int(v.index()));
-        (void)v.visit([&](const auto& held) { dump(held, out); });
     } else if constexpr (std::is_class_v<T> || std::is_array_v<T>) {
         parts(v, [&](const auto& part, const std::string&) { dump(part, out); });
     } else {
@@ -178,8 +174,6 @@ void nodes(const T& v, const std::string& path, F& f) {
         for (const auto& e : v) nodes(e, path + "[" + std::to_string(i++) + "]", f);
     } else if constexpr (xo::detail::is_xoptional_v<T>) {
         if (v.has_value()) nodes(*v, path + "?", f);
-    } else if constexpr (xo::detail::is_xvariant_v<T>) {
-        (void)v.visit([&](const auto& held) { nodes(held, path + "#" + std::to_string(int(v.index())), f); });
     } else if constexpr (std::is_class_v<T> || std::is_array_v<T>) {
         parts(v, [&](const auto& part, const std::string& name) { nodes(part, path + name, f); });
     }
@@ -253,28 +247,15 @@ void fill(Unit& u, std::uint64_t seed) {
     u.hp = std::int32_t(seed % 5);
     u.name = text(seed / 2);
     if (seed % 2) u.target.emplace(std::int64_t(seed % 3));
-    if (seed % 3) u.order = std::int64_t(seed % 2);
+    if (seed % 3) u.order = Pos{std::int32_t(seed % 2), 0};
     if (seed % 4 == 1) u.title.emplace(text(seed));
     for (std::uint64_t i = 0; i < seed % 3; ++i) fill(u.items.emplace_back(), seed + i);
 }
 
-// The value of a variant: small numbers, so that a change of the type often
-// leaves the bytes.
-template <class V>
-void set_variant(V& v, Rng& r) {
-    switch (r() % 3) {
-    case 0: v = std::int64_t(r() % 3); break;
-    case 1: v = Pos{std::int32_t(r() % 3), 0}; break;
-    default: v = std::uint32_t(r() % 3); break;
-    }
-}
-void set_mode(World& w, Rng& r) {
-    switch (r() % 4) {
-    case 0: w.mode = std::int64_t(r() % 3); break;
-    case 1: w.mode = Pos{std::int32_t(r() % 3), 0}; break;
-    case 2: w.mode = xo::XOptional<std::uint32_t>{}; break;
-    default: w.mode = xo::XOptional<std::uint32_t>::of(std::uint32_t(r() % 2)); break;
-    }
+// Small numbers, so that a change often leaves some of the bytes.
+void set_pos(xo::XOptional<Pos>& p, Rng& r) {
+    if (r() % 3) p = Pos{std::int32_t(r() % 3), 0};
+    else p.reset();
 }
 
 // Changes of values where they are, at the root also of sizes (within the
@@ -286,14 +267,14 @@ void change_in_place(xo::XBuffer<World>& b, World& w, Rng& r, bool strings) {
     switch (r() % (strings ? 15 : 10)) {
     case 0: b.touch_set(w.tick, w.tick + 1); break;
     case 1: if (u) b.touch_set(u->hp, std::int32_t(r() % 5)); break;
-    case 2: set_mode(w, r); b.touch(w.mode); break;
+    case 2: set_pos(w.mode, r); b.touch(w.mode); break;
     case 3:
         if (!u) break;
         if (r() % 2) u->target.reset();
         else u->target.emplace(std::int64_t(r() % 2));
         b.touch(u->target);
         break;
-    case 4: if (u) { set_variant(u->order, r); b.touch(u->order); } break;
+    case 4: if (u) { set_pos(u->order, r); b.touch(u->order); } break;
     case 5:
         for (auto& a : w.deep)
             for (auto& c : a)

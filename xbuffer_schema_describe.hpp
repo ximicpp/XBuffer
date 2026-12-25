@@ -152,7 +152,7 @@ namespace xbuffer::schema {
                 "std::optional; use xbuffer::XOptional<T>");
             static_assert(H != member_hint::variant,
                 "XBuffer: a member (fields<Record>::field_<member> above) or a container's element is a "
-                "std::variant; use xbuffer::XVariant<...>");
+                "std::variant; use one xbuffer::XOptional<T> per alternative");
             static constexpr bool value = H == member_hint::none;
         };
 
