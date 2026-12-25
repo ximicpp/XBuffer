@@ -288,6 +288,12 @@ namespace xbuffer {
                 new_bytes > XBufferCore::MAX_PAYLOAD - 8u) return nullptr;
             // Without an owner the fresh block's allocation reports it.
             auto* const owner = XBufferCore::owner_from_arena_noexcept(arena);
+            if constexpr (XBUFFER_DETAIL_BIG_ENDIAN) {
+                void* const block = owner
+                    ? owner->try_expand_block(ptr, block_bytes_of(old_bytes), block_bytes_of(new_bytes), head) : nullptr;
+                if (block && alignment > 1) owner->touch_padding(block, old_bytes, block_bytes_of(old_bytes));
+                return block;
+            }
             return owner ? owner->try_expand_block(ptr, block_bytes_of(old_bytes), block_bytes_of(new_bytes), head)
                          : nullptr;
         }

@@ -2819,6 +2819,19 @@ namespace xbuffer {
             return ptr;
         }
 
+        // Big-endian hosts: bytes [from, to) of `block` were padding and are elements now that it has grown in place.
+        // contrib/portable reverses elements and not padding, so leftovers there change their little-endian form,
+        // which is what a delta carries, although nothing wrote them. Zeros are the same either way.
+        void touch_padding(const void* block, std::uint32_t from, std::uint32_t to) noexcept {
+            const char* const base = buffer_.data();
+            const char* const at = static_cast<const char*>(block);
+            while (from != to && at[from] == 0) ++from;
+            if (from == to) return;
+            const auto offset = static_cast<std::uint32_t>(at - base) + from;
+            if (tx_) tx_->save(base, offset, to - from);
+            else if (touch_log_) touch_log_->add(offset, to - from);
+        }
+
         // ptr/bytes is one live block, or a run of adjacent live blocks released together (subtree retirement).
         // Hold false: not held in the scope either.
         template <bool Hold = true>

@@ -10,9 +10,10 @@ Build with `XBUFFER_PORTABLE=1`.
 **A big-endian host in a deployment** ([BUILD_AND_PLATFORMS.md](../../docs/BUILD_AND_PLATFORMS.md#big-endian-hosts)):
 
 - It interoperates: it sends and receives the same little-endian wires, image deltas and key deltas
-  as every other host, byte for byte for the same edits (a raw
-  `touch(p, bytes)` can make a big-endian image delta a few bytes longer, and `free_runs` emission is
-  sent dense; both give the same image).
+  as every other host. For the same edits every value, size and offset is the same, and so is a compact
+  wire byte for byte. In a dense wire or a delta, unused capacity and padding can hold other leftovers
+  than on a little-endian host; a raw `touch(p, bytes)` can make a big-endian image delta a few bytes
+  longer, and `free_runs` emission is sent dense.
 - Nothing changes for the little-endian hosts: the same code, bytes and speed.
 - The cost stays on the big-endian host: no zero-copy, one conversion per send and per receive. A
   trusted receive or send of a 1 MiB game state takes about 5 times as long as on a little-endian host
@@ -116,8 +117,9 @@ Limits of big-endian hosts:
 
 With this header first, a big-endian host has the same calls as a little-endian one
 ([DELTA_SYNC.md](../../docs/DELTA_SYNC.md)), and they write and read the same bytes: image deltas and
-key deltas are little-endian, and for the same edits a big-endian sender's delta is the little-endian sender's delta byte for byte
-(except after `touch(p, bytes)`, below).
+key deltas are little-endian, and for the same edits a big-endian sender's delta is the little-endian sender's delta
+(except after `touch(p, bytes)`, below, and for leftovers in unused capacity and padding). The replica is the
+sender's image byte for byte, leftovers included.
 The conversions are inside the calls; there is nothing to convert by hand. What differs:
 
 - Image delta, sender: the baseline keeps a little-endian copy of the image, so each delta copies and
@@ -128,6 +130,8 @@ The conversions are inside the calls; there is nothing to convert by hand. What 
   little-endian one. Each delta costs a copy and two walks of the image. The walk back to host order
   checks every range it follows, so a result whose heads point outside the image is refused there,
   which a little-endian host does not look at.
+- A block that grows in place turns its padding into elements, which are converted where padding is not. The
+  library touches leftovers there itself.
 - `touch(p, bytes)` widens to the 8-byte words it meets (a scalar's changed bytes sit elsewhere in its
   little-endian form), so its delta may carry a few more bytes; `touch_set` and `touch(value)` touch
   what a little-endian host touches.

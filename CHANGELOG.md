@@ -57,6 +57,9 @@ This will be 3.0.0: the entries marked **Incompatible** change the stable interf
 - Moved: the headers of experimental add-ons are in `experimental/`. Write `#include "experimental/xbuffer_hash_map.hpp"` or
   `"experimental/xbuffer_delta_changes.hpp"`, in a checkout and in an installed package. `xbuffer_csharp.hpp` is in `csharp/`; an installed package has it beside `xbuffer.hpp`, as before.
 - Changed: the storage part alone, `XBuffer::storage`, needs C++20. It was C++17.
+- Fixed on a big-endian sender: a delta of a baseline with `XDeltaRecord::touches` missed leftover bytes in the padding of a
+  container that then grew in place. The replica differed from the sender there, in unused capacity only, and with
+  `digest = true` it refused a good delta.
 - Removed, low-level: `XBUFFER_USE_CHECK` (ThreadSanitizer finds a buffer that two threads use, and AddressSanitizer builds
   report a reference kept too long); the build error for switches spelled `XOFFSET_*`; `max_capacity(bytes)` of
   `XUntypedBuffer` and its constructors that took it (use `maximum_capacity(bytes)`); `release_reload_scratch()`,
