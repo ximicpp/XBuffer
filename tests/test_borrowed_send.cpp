@@ -32,7 +32,6 @@
 using namespace xbuffer;
 
 struct Hit { std::int32_t amount{}; std::int32_t source{}; };
-struct Heal { std::int32_t amount{}; };
 struct Item {
     std::uint32_t id{};
     XOptional<std::int32_t> charge;
@@ -47,7 +46,7 @@ struct Unit {
     XMap<std::uint32_t, Item> by_id;
     XString note;
     XOptional<XString> nick;
-    XVariant<Hit, Heal> last;
+    XOptional<Hit> last;
     XSpare<20> spare{};
 };
 // No container in the root object: automatic emission reads no spare there.
@@ -56,7 +55,6 @@ struct Flat {
     std::array<std::int64_t, 3000> cells{};
 };
 XBUFFER_RECORD(Hit, amount, source)
-XBUFFER_RECORD(Heal, amount)
 XBUFFER_RECORD(Item, id, charge, name, values)
 XBUFFER_RECORD(Unit, id, x, y, items, by_id, note, nick, last, spare)
 XBUFFER_RECORD(Flat, a, cells)
@@ -150,7 +148,6 @@ void random_edit(Unit& u, std::mt19937& rng, int ops) {
                 break;
             case 10:
                 if (rng() % 2) u.last = Hit{std::int32_t(rng() % 100), std::int32_t(rng() % 9)};
-                else if (rng() % 2) u.last = Heal{std::int32_t(rng() % 100)};
                 else u.last.reset();
                 break;
             case 11:
@@ -284,7 +281,7 @@ Buf sample(XGrowPolicy growth = XGrowPolicy::Automatic) {
         }
         u.by_id[3].id = 9;
         u.note = "short";
-        u.last = Heal{4};
+        u.last = Hit{4, 0};
     });
     return b;
 }

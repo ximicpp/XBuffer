@@ -41,16 +41,6 @@
     <DisplayString>{value_}</DisplayString>
     <Expand><ExpandedItem Condition="(int)head_[0] == 1">value_</ExpandedItem></Expand>
   </Type>
-  <Type Name="xbuffer::XVariant&lt;*&gt;">
-    <DisplayString Condition="(int)bytes_[storage_size] == 0">empty</DisplayString>
-    <DisplayString>alternative {(int)bytes_[storage_size]}</DisplayString>
-    <Expand>
-      <Item Name="value" Optional="true" Condition="(int)bytes_[storage_size] == 1">*($T1*)this</Item>
-      <Item Name="value" Optional="true" Condition="(int)bytes_[storage_size] == 2">*($T2*)this</Item>
-      <Item Name="value" Optional="true" Condition="(int)bytes_[storage_size] == 3">*($T3*)this</Item>
-      <Item Name="value" Optional="true" Condition="(int)bytes_[storage_size] == 4">*($T4*)this</Item>
-    </Expand>
-  </Type>
   <Type Name="xbuffer::XBuffer&lt;*&gt;">
     <DisplayString Condition="buffer_.base_ == 0">no storage</DisplayString>
     <DisplayString Condition="ctl_ != 0 &amp;&amp; (int)ctl_-&gt;sticky != 0">error {ctl_-&gt;sticky,en}</DisplayString>

@@ -15,7 +15,6 @@ struct Extra {
     XSet<std::int32_t> set;
     XMap<XString, XVector<std::int32_t>> by_name;
     XOptional<XString> present, absent;
-    XVariant<std::int32_t, double, XVariantSpare<16>> held, empty;
     XString inline_text, long_text, no_text;
     XVector<std::int32_t> many;
     std::int32_t array[3]{};
@@ -28,7 +27,7 @@ struct World {
     Extra extra;
 };
 XBUFFER_RECORD(Item, id, name)
-XBUFFER_RECORD(Extra, set, by_name, present, absent, held, empty, inline_text, long_text, no_text, many, array)
+XBUFFER_RECORD(Extra, set, by_name, present, absent, inline_text, long_text, no_text, many, array)
 XBUFFER_RECORD(World, id, name, items, units, extra)
 
 #if defined(_MSC_VER)
@@ -57,7 +56,6 @@ int main() {
         e.by_name["two"].push_back(21);
         e.by_name["two"].push_back(22);
         e.present = "here";
-        e.held = 2.5;
         e.inline_text = "ten bytes!";
         e.long_text = std::string(1000, 'x');
         for (int i = 0; i < 1000; ++i) e.many.push_back(i);

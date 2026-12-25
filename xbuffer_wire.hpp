@@ -68,15 +68,6 @@ namespace xbuffer {
         concept has_signature_tag = requires { T::xbuffer_signature_tag; };
 
         template <typename T>
-        struct is_xvariant : std::false_type {};
-        template <typename... Ts>
-        struct is_xvariant<XVariant<Ts...>> : std::true_type {};
-        template <typename T>
-        inline constexpr bool is_xvariant_v = is_xvariant<std::remove_cv_t<T>>::value;
-        template <typename T>
-        inline constexpr bool is_xvariant_spare_v = variant_detail::is_reserve<std::remove_cv_t<T>>::value;
-
-        template <typename T>
         struct is_wire_admitted_impl;
 
         // Checked where its description was written (xbuffer_csharp.hpp).
@@ -150,18 +141,6 @@ namespace xbuffer {
         template <typename E>
         inline constexpr bool is_empty_std_array_v<std::array<E, 0>> = true;
 
-        // A function template, not a lambda: MSVC instantiates discarded branches of a non-generic one.
-        // An alternative must be valid for every byte pattern, so that no walk needs the index.
-        template <typename A>
-        consteval bool xvariant_alternative_admitted() {
-            if constexpr (is_xvariant_spare_v<A>) return true;
-            else return is_wire_admitted_impl<A>::value && !wire_value_needs_validation<A>::value;
-        }
-        template <typename... As>
-        consteval bool xvariant_alternatives_admitted(variant_detail::list<As...>*) {
-            return (xvariant_alternative_admitted<As>() && ...);
-        }
-
         template <typename CleanT>
         consteval bool compute_wire_admitted() {
             if constexpr (!is_byte_copy_safe_v<CleanT>) {
@@ -191,9 +170,6 @@ namespace xbuffer {
                     is_wire_admitted_impl<typename CleanT::value_type>::value;
             } else if constexpr (is_empty_std_array_v<CleanT>) {
                 return false;
-            } else if constexpr (is_xvariant_v<CleanT>) {
-                return xvariant_alternatives_admitted(static_cast<typename CleanT::alternatives*>(nullptr)) &&
-                    reflected_members_wire_admitted<CleanT>() && natural_record_layout<CleanT>();
             } else if constexpr (std::is_class_v<CleanT>) {
                 if constexpr (alignof(CleanT) > 8 || !std::is_standard_layout_v<CleanT> ||
                               std::is_polymorphic_v<CleanT> || schema::base_count_v<CleanT> != 0) {
@@ -1178,7 +1154,6 @@ namespace xbuffer {
     template<class E, std::size_t N> struct StableEraseOrdinaryMembers<std::array<E, N>> : std::true_type {};
     template<class T> struct StableEraseOrdinaryMembers<XOptional<T>> : std::true_type {};
     template<class K, class V> struct StableEraseOrdinaryMembers<XKeyValue<K, V>> : std::true_type {};
-    template<class... Ts> struct StableEraseOrdinaryMembers<XVariant<Ts...>> : std::true_type {};
 
     // Catches a [[no_unique_address]] member that shares storage, not one that merely could.
     namespace detail {
@@ -1918,10 +1893,6 @@ namespace xbuffer {
             static constexpr bool value = explain_member_types<K, explain_seen<Seen...>>::value &&
                                           explain_member_types<V, explain_seen<Seen...>>::value;
         };
-        template <typename... Ts, typename... Seen>
-        struct explain_member_types<XVariant<Ts...>, explain_seen<Seen...>> {
-            static constexpr bool value = (explain_member_types<std::remove_cv_t<Ts>, explain_seen<Seen...>>::value && ...);
-        };
         // Checked before any other property of T, so that a std or pointer member is the first error.
         template <typename T>
         inline constexpr bool member_types_explained_v = explain_member_types<std::remove_cv_t<T>, explain_seen<>>::value;
@@ -1974,26 +1945,6 @@ namespace xbuffer {
         template <typename T, std::size_t... I>
         consteval bool explain_wire_members(std::index_sequence<I...>) {
             return (explain_wire_admission<schema::member_type_t<T, I>>() && ...);
-        }
-
-        template <typename A>
-        consteval bool explain_xvariant_alternative() {
-            if constexpr (is_xvariant_spare_v<A>) {
-                return true;
-            } else if constexpr (!is_wire_admitted_impl<A>::value) {
-                return explain_wire_admission<A>();
-            } else {
-                static_assert(!wire_value_needs_validation<A>::value,
-                    "XBuffer wire type: an XVariant alternative must be a type every byte pattern of "
-                    "which is valid and that owns no block: no XString, XVector, XSet, XMap or bool at "
-                    "any depth. Use std::uint8_t or an enum instead of bool, and a record of XOptional "
-                    "fields for values with containers.");
-                return !wire_value_needs_validation<A>::value;
-            }
-        }
-        template <typename... As>
-        consteval bool explain_xvariant_alternatives(variant_detail::list<As...>*) {
-            return (explain_xvariant_alternative<As>() && ...);
         }
 
         // True for an admitted wire type, else a static_assert naming the first rule of
@@ -2050,8 +2001,6 @@ namespace xbuffer {
                     "XBuffer wire type: std::array<T, 0> is not a wire type (standard libraries give it "
                     "different sizes). Remove the member.");
                 return false;
-            } else if constexpr (is_xvariant_v<U>) {
-                return explain_xvariant_alternatives(static_cast<typename U::alternatives*>(nullptr));
             } else if constexpr (std::is_class_v<U>) {
                 if constexpr (std::is_polymorphic_v<U>) {
                     static_assert(wire_explain_false<U>,

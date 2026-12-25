@@ -1,7 +1,7 @@
 // libFuzzer target for contrib/portable's byte-order conversion
-// (contrib/portable/README.md). The first input byte picks one of six
+// (contrib/portable/README.md). The first input byte picks one of five
 // schemas (fixed arrays and enums, nested maps, nested vectors, optional
-// values, one-of values, the handshake hello) and, in bit 7, the byte order
+// values, the handshake hello) and, in bit 7, the byte order
 // the rest is in: 0 a little-endian wire, 1 a big-endian host's image. The
 // rest goes through reverse_image as untrusted bytes:
 //
@@ -13,7 +13,6 @@
 //     re-saves densely to the same bytes.
 #include "../../contrib/portable/xbuffer_portable.hpp"  // first: it includes the library
 
-#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -68,21 +67,6 @@ struct Opt {
     xo::XVector<xo::XOptional<std::int32_t>> marks;
     xo::XOptional<xo::XVector<std::uint16_t>> list;
 };
-struct Hit {
-    std::int32_t amount{};
-    std::uint16_t source{};
-    Color color{};
-    std::uint8_t crit{};
-};
-using Event = xo::XVariant<Hit, std::int64_t, Color, std::array<std::uint16_t, 3>, xo::XVariantSpare<16, 8>>;
-struct Var {
-    Event ev;
-    xo::XVector<Event> log;
-    xo::XVariant<std::uint8_t, double> small;
-    xo::XOptional<xo::XVariant<std::int32_t, Cell>> last;
-    xo::XSpare<4> spare;
-    std::uint64_t tail{};
-};
 } // namespace pr
 XBUFFER_RECORD(pr::Cell, color, reserved, value)
 XBUFFER_RECORD(pr::Fixed, arr, cells, rank, grid, marks, blob)
@@ -90,18 +74,15 @@ XBUFFER_RECORD(pr::Inner, name, tags, score)
 XBUFFER_RECORD(pr::Maps, index, by_id)
 XBUFFER_RECORD(pr::Deep, cube, text, flag, ratio)
 XBUFFER_RECORD(pr::Opt, level, flag, name, inner, marks, list)
-XBUFFER_RECORD(pr::Hit, amount, source, color, crit)
-XBUFFER_RECORD(pr::Var, ev, log, small, last, spare, tail)
 XBUFFER_REGISTER_SCHEMA_NAME(pr::Fixed, "fuzz.portable.fixed")
 XBUFFER_REGISTER_SCHEMA_NAME(pr::Maps, "fuzz.portable.maps")
 XBUFFER_REGISTER_SCHEMA_NAME(pr::Deep, "fuzz.portable.deep")
 XBUFFER_REGISTER_SCHEMA_NAME(pr::Opt, "fuzz.portable.optional")
-XBUFFER_REGISTER_SCHEMA_NAME(pr::Var, "fuzz.portable.variant")
 
 namespace {
 using Bytes = std::vector<std::byte>;
 constexpr std::size_t kLimit = std::size_t(1) << 22;
-constexpr std::size_t kSchemas = 6;
+constexpr std::size_t kSchemas = 5;
 
 [[noreturn]] void fail(const char* what) {
     std::fprintf(stderr, "fuzz_portable_reverse FAILED: %s\n", what);
@@ -183,33 +164,6 @@ void edit(pr::Opt& r, std::mt19937_64& rng) {
         for (int i = int(rng() % 6); i > 0; --i) list.push_back(std::uint16_t(rng()));
     }
 }
-void set(pr::Event& e, std::mt19937_64& rng) {
-    switch (rng() % 5) {
-    case 0: e.reset(); break;
-    case 1: e = pr::Hit{std::int32_t(rng()), std::uint16_t(rng()), pr::Color(rng() % 3), std::uint8_t(rng() % 2)}; break;
-    case 2: e = std::int64_t(rng()); break;
-    case 3: e = pr::Color(rng() % 3); break;
-    default: {
-        auto& a = e.emplace<std::array<std::uint16_t, 3>>();
-        for (auto& x : a) x = std::uint16_t(rng());
-        break;
-    }
-    }
-}
-void edit(pr::Var& r, std::mt19937_64& rng) {
-    set(r.ev, rng);
-    if (!r.log.empty() && rng() % 3 == 0) r.log.pop_back();
-    set(r.log.emplace_back(), rng);
-    if (rng() % 2) r.small = std::uint8_t(rng()); else r.small = double(rng() % 1000) / 7.0;
-    if (rng() % 4 == 0) {
-        r.last.reset();
-    } else {
-        auto& last = r.last.has_value() ? *r.last : r.last.emplace();
-        if (rng() % 2) last = std::int32_t(rng());
-        else last = pr::Cell{pr::Color(rng() % 3), {}, std::int32_t(rng())};
-    }
-    r.tail = rng();
-}
 
 template <class T>
 Bytes image(std::mt19937_64& rng) {
@@ -222,7 +176,7 @@ Bytes image(std::mt19937_64& rng) {
     return out;
 }
 Bytes hello(std::mt19937_64& rng) {
-    const std::string h = portable::make_schema_hello<pr::Fixed, pr::Maps, pr::Var>(text(rng, 40), xo::XSchemaRole::client);
+    const std::string h = portable::make_schema_hello<pr::Fixed, pr::Maps, pr::Opt>(text(rng, 40), xo::XSchemaRole::client);
     Bytes out(h.size());
     std::memcpy(out.data(), h.data(), h.size());
     return out;
@@ -234,7 +188,6 @@ void run(std::size_t schema, const Bytes& input, std::endian from) {
     case 1: check<pr::Maps>(input, from); break;
     case 2: check<pr::Deep>(input, from); break;
     case 3: check<pr::Opt>(input, from); break;
-    case 4: check<pr::Var>(input, from); break;
     default: check<xo::XSchemaHello>(input, from); break;
     }
 }
@@ -245,7 +198,7 @@ Bytes to_big(Bytes wire) {
     return wire;
 }
 
-// Seeds: 10 images of each schema, as a little-endian wire and as a
+// Seeds: 12 images of each schema, as a little-endian wire and as a
 // big-endian image. Returns the number written.
 int write_seeds(const std::string& dir) {
     std::filesystem::create_directories(dir);
@@ -259,7 +212,6 @@ int write_seeds(const std::string& dir) {
         case 1: le = image<pr::Maps>(rng); be = to_big<pr::Maps>(le); break;
         case 2: le = image<pr::Deep>(rng); be = to_big<pr::Deep>(le); break;
         case 3: le = image<pr::Opt>(rng); be = to_big<pr::Opt>(le); break;
-        case 4: le = image<pr::Var>(rng); be = to_big<pr::Var>(le); break;
         default: le = hello(rng); be = to_big<xo::XSchemaHello>(le); break;
         }
         for (int order = 0; order < 2; ++order) {

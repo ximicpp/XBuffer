@@ -123,10 +123,6 @@ template <class T, std::size_t... I>
 void any_members(char* at, Rng& rng, std::index_sequence<I...>) {
     (any_value(*reinterpret_cast<typename schema::member_t<T, I>::type*>(at + schema::member_t<T, I>::offset), rng), ...);
 }
-template <class First, class... Rest>
-void any_alternative(XVariant<First, Rest...>& value, Rng& rng) {
-    any_value(value.template emplace<First>(), rng);
-}
 template <class T>
 void any_value(T& value, Rng& rng) {
     if constexpr (std::is_same_v<T, bool>) value = rng() % 2 != 0;
@@ -136,9 +132,6 @@ void any_value(T& value, Rng& rng) {
     else if constexpr (detail::is_xoptional_v<T>) {
         if (rng() % 2) any_value(value.emplace(), rng);
         else value.reset();
-    } else if constexpr (detail::is_xvariant_v<T>) {
-        if (rng() % 4 == 0) value.reset();
-        else any_alternative(value, rng);
     } else if constexpr (!detail::is_spare_v<T>) {
         any_members<T>(reinterpret_cast<char*>(&value), rng, std::make_index_sequence<schema::member_count_v<T>>{});
     }

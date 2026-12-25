@@ -44,14 +44,13 @@ constexpr bool scrubbed =
 namespace visible {
 using Token = std::uint64_t;
 struct Hit { Token by{}; Token amount{}; };
-struct Buff { Token id{}; };
 struct Unit {
     Token id{};
     XString name;
     XVector<Token> items;
     XOptional<XString> title;
     XOptional<Token> rank;
-    XVariant<Hit, Buff> last;
+    XOptional<Hit> last;
     std::array<Token, 2> pos{};
 };
 // A map's value: with XString alone the entry would have 4 bytes of padding,
@@ -77,7 +76,6 @@ struct Received {                        // marked, padded: this program does no
 };
 } // namespace visible
 XBUFFER_RECORD(visible::Hit, by, amount)
-XBUFFER_RECORD(visible::Buff, id)
 XBUFFER_RECORD(visible::Unit, id, name, items, title, rank, last, pos)
 XBUFFER_RECORD(visible::Label, text, spare)
 XBUFFER_RECORD(visible::Content, tick, units, scores, names, seen, by_id, motd, spare)
@@ -145,8 +143,7 @@ struct Held {
             for (Token t : u.items) add(t);
             if (u.title) add(*u.title);
             if (u.rank) add(*u.rank);
-            if (const auto* hit = u.last.get_if<visible::Hit>()) add(hit->by), add(hit->amount);
-            if (const auto* buff = u.last.get_if<visible::Buff>()) add(buff->id);
+            if (u.last) add(u.last->by), add(u.last->amount);
             for (Token t : u.pos) add(t);
         }
         for (const auto& [key, value] : c.scores) add(key), add(value);
@@ -218,8 +215,7 @@ void change(Content& c) {
         case 18: if (unit) unit->title.reset(); break;
         case 19: if (unit) unit->rank = token(); break;
         case 20: if (unit) unit->rank.reset(); break;
-        case 21: if (unit) unit->last = visible::Hit{token(), token()}; break;
-        case 22: if (unit) unit->last = visible::Buff{token()}; break;
+        case 21: case 22: if (unit) unit->last = visible::Hit{token(), token()}; break;
         case 23: if (unit) unit->last.reset(); break;
         case 24: c.scores[token()] = token(); break;
         case 25: if (!c.scores.empty()) c.scores.erase(c.scores.begin()->first); break;
@@ -248,7 +244,7 @@ void change_by_proxy(Ref c) {
         case 6: if (n) units[below(n)].items().clear(); break;
         case 7: if (n) units[below(n)].title().emplace() = text(1 + below(4)); break;
         case 8: if (n) units[below(n)].title().reset(); break;
-        case 9: if (n) units[below(n)].last().template emplace<visible::Buff>(token()); break;
+        case 9: if (n) units[below(n)].last().emplace().by() = token(); break;
         case 10: string_ref(c.names()[token()]) = text(1 + below(4)); break;
         case 11: c.scores()[token()] = token(); break;
         case 12: c.motd() = text(below(12)); break;

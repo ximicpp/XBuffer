@@ -3,7 +3,7 @@
 // list, a schema pin and a schema family, and calls the common entry points
 // (create, edit, save_verified, load, save_delta_into, apply_delta, clone,
 // save_compact, the schema handshake, stable_erase_if on a record with an
-// XString), and writes, loads and reads optional and one-of values through
+// XString), and writes, loads and reads optional values through
 // proxies. tests/CMakeLists.txt compiles it with -Wall -Wextra -Wshadow
 // -Wconversion -Wsign-conversion -Wold-style-cast on GCC and Clang and /W3 on
 // MSVC, warnings as errors, so a header change that makes every user
@@ -66,12 +66,9 @@ struct Root {
     std::int32_t level;
     XSpare<12> spare{};
 };
-struct Hit { std::int32_t amount; std::uint16_t source; std::uint16_t crit; };
 struct Extras {
     XOptional<std::int32_t> bonus;
     XOptional<XString> title;
-    XVariant<Hit, std::int64_t, XVariantSpare<16>> event;
-    XVector<XVariant<std::int16_t, float>> marks;
 };
 // stable_erase_if moves records that are not trivially copyable (an XString
 // member) with a raw copy of their inline bytes (XBUFFER_RECORD declares the
@@ -89,8 +86,7 @@ struct Index {
 };
 }  // namespace warn_guard
 
-XBUFFER_RECORD(warn_guard::Hit, amount, source, crit)
-XBUFFER_RECORD(warn_guard::Extras, bonus, title, event, marks)
+XBUFFER_RECORD(warn_guard::Extras, bonus, title)
 XBUFFER_REGISTER_SCHEMA_NAME(warn_guard::Extras, "warn_guard.Extras")
 XBUFFER_RECORD(warn_guard::Item, id, count, spare)
 XBUFFER_RECORD(warn_guard::RootV1, id, name, items, stats, spare)
@@ -193,17 +189,10 @@ int main() {
     auto x = extras.root();
     x.bonus() = 5;
     x.title().emplace() = "a title longer than an inline string";
-    x.event().emplace<warn_guard::Hit>(10, std::uint16_t{2}, std::uint16_t{1});
-    need(extras.edit([](Extras& e) {
-        e.marks.emplace_back() = 2.5f;
-        e.marks.emplace_back().emplace<std::int16_t>(std::int16_t{-3});
-    }), "edit optional and one-of values");
     auto extras_back = XBuffer<Extras>::load(extras.save_verified(), cap);
     need(extras_back.read([](const Extras& e) {
-        std::int64_t sum = 0;
-        for (const auto& m : e.marks) m.visit([&](const auto& v) { sum += static_cast<std::int64_t>(v); });
-        return e.bonus.value_or(0) == 5 && e.title && e.event.holds<warn_guard::Hit>() && sum == -1;
-    }), "load optional and one-of values");
+        return e.bonus.value_or(0) == 5 && e.title;
+    }), "load optional values");
 
     using warn_guard::Index;
     auto index = XBuffer<Index>::create(4096, cap);

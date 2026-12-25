@@ -219,33 +219,6 @@ namespace xbuffer {
                             wire_record_fields<U>(std::make_index_sequence<field_count>{}), ft::FixedString{"}"});
         }
 
-        // Reserves are not listed: they show through s, a and n.
-        template <typename... As>
-        struct xvariant_alternatives_signature;
-        template <>
-        struct xvariant_alternatives_signature<> {
-            template <bool First>
-            static consteval auto text() { return ft::FixedString{""}; }
-        };
-        template <typename A, typename... Rest>
-        struct xvariant_alternatives_signature<A, Rest...> {
-            template <bool First>
-            static consteval auto text() {
-                if constexpr (is_xvariant_spare_v<A>) {
-                    return xvariant_alternatives_signature<Rest...>::template text<First>();
-                } else if constexpr (First) {
-                    return wire_abi_signature<A>() + xvariant_alternatives_signature<Rest...>::template text<false>();
-                } else {
-                    return ft::FixedString{"|"} + wire_abi_signature<A>() +
-                           xvariant_alternatives_signature<Rest...>::template text<false>();
-                }
-            }
-        };
-        template <typename... As>
-        consteval auto xvariant_signature_of(variant_detail::list<As...>*) {
-            return xvariant_alternatives_signature<As...>::template text<true>();
-        }
-
         template <typename T>
         consteval auto compute_wire_abi_signature() {
             using U = std::remove_cv_t<T>;
@@ -266,16 +239,6 @@ namespace xbuffer {
                 return ft::FixedString{"spare["} +
                        ft::to_fixed_string<sizeof(U)>() +
                        ft::FixedString{"]"};
-            } else if constexpr (is_xvariant_v<U>) {
-                return ft::FixedString{"xvariant[s:"} +
-                       ft::to_fixed_string<sizeof(U)>() +
-                       ft::FixedString{",a:"} +
-                       ft::to_fixed_string<alignof(U)>() +
-                       ft::FixedString{",n:"} +
-                       ft::to_fixed_string<U::storage_size>() +
-                       ft::FixedString{"]<"} +
-                       xvariant_signature_of(static_cast<typename U::alternatives*>(nullptr)) +
-                       ft::FixedString{">"};
             } else if constexpr (is_xoptional_v<U>) {
                 return ft::FixedString{"xoptional[s:"} +
                        ft::to_fixed_string<sizeof(U)>() +
@@ -657,8 +620,7 @@ namespace xbuffer {
     }
 
     // Implicit padding is copied into the arena, and from there into every wire (threat model T5).
-    // `Caller`: only the padding the library cannot zero: without a map entry's own, with that of
-    // an XVariant's alternatives.
+    // `Caller`: only the padding the library cannot zero: without a map entry's own.
     namespace detail {
         template <typename T, bool Caller = false>
         consteval bool has_implicit_padding();
@@ -679,16 +641,6 @@ namespace xbuffer {
             return padded || (own && covered != sizeof(U));
         }
 
-        template <typename T>
-        consteval bool alternative_has_implicit_padding() {
-            if constexpr (is_xvariant_spare_v<T>) return false;
-            else return has_implicit_padding<T, true>();
-        }
-        template <typename... Ts>
-        consteval bool alternatives_have_implicit_padding(variant_detail::list<Ts...>*) {
-            return (alternative_has_implicit_padding<Ts>() || ...);
-        }
-
         template <typename T, bool Caller>
         consteval bool has_implicit_padding() {
             using U = std::remove_cv_t<T>;
@@ -700,8 +652,6 @@ namespace xbuffer {
                 return has_implicit_padding<typename U::value_type, Caller>();
             } else if constexpr (is_xkeyvalue_v<U>) {
                 return record_has_implicit_padding<U, Caller>(std::make_index_sequence<2>{});
-            } else if constexpr (Caller && is_xvariant_v<U>) {
-                return alternatives_have_implicit_padding(static_cast<typename U::alternatives*>(nullptr));
             } else if constexpr (std::is_class_v<U>) {
                 static_assert(schema::base_count_v<U> == 0,
                     "has_implicit_padding_v does not support base classes");

@@ -28,8 +28,6 @@ struct View {
 #if defined(CASE_record) || defined(CASE_record_scrubbed) || \
     defined(CASE_record_image)
     XVector<Hit> hits;
-#elif defined(CASE_alternative)
-    XVector<XVariant<Hit, std::uint32_t>> hits;
 #elif defined(CASE_entry)
     XMap<std::uint32_t, std::uint64_t> hits;                    // 4 bytes between key and value
 #else
@@ -58,7 +56,7 @@ int main() {
     XDeltaBaseline sent;
     char room[4096];
     return static_cast<int>(view.save_delta_into(std::span<char>(room), sent));
-#else   // RECORD, RECORD_SCRUBBED, ALTERNATIVE, ENTRY: these stop save_compact too
+#else   // RECORD, RECORD_SCRUBBED, ENTRY: these stop save_compact too
     view.save_compact_into(out);
 #endif
     return static_cast<int>(out.size());

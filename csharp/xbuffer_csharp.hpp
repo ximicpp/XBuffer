@@ -26,7 +26,7 @@
 #include <utility>
 #include <vector>
 
-// The C# name of a record, enum or variant; without it, the last part of the C++ name. Global scope.
+// The C# name of a record or enum; without it, the last part of the C++ name. Global scope.
 // Use an alias for a type name containing commas.
 #define XBUFFER_CSHARP_NAME(Type, literal)                                     \
     XBUFFER_CHECK_GLOBAL_NAMESPACE_("XBUFFER_CSHARP_NAME")                     \
@@ -57,7 +57,7 @@ namespace xbuffer::csharp {
     namespace gen {
         namespace xd = ::xbuffer::detail;
 
-        enum class Kind { scalar, boolean, enumeration, string, vector, set, map, optional, variant, array, spare, record, unknown };
+        enum class Kind { scalar, boolean, enumeration, string, vector, set, map, optional, array, spare, record, unknown };
 
         struct Type;
         struct Member {
@@ -79,8 +79,8 @@ namespace xbuffer::csharp {
             Type* key = nullptr;
             Type* element = nullptr;    // or a map's value
             std::size_t count = 0;      // array: the length; map: the size of an entry
-            std::size_t at = 0;         // where the value of a map entry or the index of a variant lies
-            std::vector<Member> members;    // of a record; the alternatives of a variant
+            std::size_t at = 0;         // where the value of a map entry lies
+            std::vector<Member> members;    // of a record
             std::vector<std::pair<std::string, std::string>> values;    // of an enum
             std::string schema_name;
             std::uint64_t schema_hash = 0, type_id = 0;
@@ -210,10 +210,6 @@ namespace xbuffer::csharp {
                 } else if constexpr (xd::is_xoptional_v<T>) {
                     t.kind = Kind::optional;
                     t.element = add<typename T::value_type>();
-                } else if constexpr (xd::is_xvariant_v<T>) {
-                    t.kind = Kind::variant;
-                    t.at = T::storage_size;
-                    add_alternatives(t, static_cast<typename T::alternatives*>(nullptr));
                 } else if constexpr (xd::is_fixed_string_v<T>) {
                     t.kind = Kind::string;
                 } else if constexpr (xd::is_fixed_flat_map_v<T>) {
@@ -267,15 +263,6 @@ namespace xbuffer::csharp {
                         m.start = std::to_string(+value);
                     }
                 }
-            }
-
-            template <typename... As>
-            void add_alternatives(Type& t, variant_detail::list<As...>*) {
-                (add_alternative<As>(t), ...);
-            }
-            template <typename A>
-            void add_alternative(Type& t) {
-                if constexpr (!xd::is_xvariant_spare_v<A>) t.members.push_back({"", 0, add<A>()});
             }
 
             template <typename E>
@@ -333,7 +320,6 @@ namespace xbuffer::csharp {
                 line(0, "namespace " + std::string(name_space_) + " {");
                 for (Type* t : types_) {
                     if (t->kind == Kind::enumeration) write_enum(*t);
-                    else if (t->kind == Kind::variant) write_variant(*t);
                     else if (t->kind == Kind::array && t->value_array) write_array(*t);
                     else if (t->kind == Kind::record && t->view) write_view(*t);
                     else if (t->kind == Kind::record) write_struct(*t);
@@ -392,14 +378,9 @@ namespace xbuffer::csharp {
                 if (t.element) resolve(*t.element);
                 t.view = !t.schema_name.empty();
                 t.has_bool = t.kind == Kind::boolean || (t.element && t.element->has_bool);
-                const bool own_name = t.kind == Kind::record || t.kind == Kind::enumeration || t.kind == Kind::variant;
+                const bool own_name = t.kind == Kind::record || t.kind == Kind::enumeration;
                 if (own_name && t.name.empty()) t.name = escaped(t.given.empty() ? std::string(last_part(t.cpp)) : t.given);
                 for (Member& m : t.members) {
-                    // A variant is named after the first member that holds one.
-                    Type* inner = m.type;
-                    while (inner->element) inner = inner->element;
-                    if (inner->kind == Kind::variant && !inner->resolved && inner->given.empty())
-                        inner->name = part(t.name) + "_" + m.name;
                     resolve(*m.type);
                     if (t.kind == Kind::record) t.view |= m.type->view;
                     t.has_bool |= m.type->has_bool;
@@ -449,7 +430,7 @@ namespace xbuffer::csharp {
                         if (own == "XT" || own == "XCtl") problem(where, "the generated code needs this name for itself");
                     }
                 }
-                const bool declared = t.kind == Kind::record || t.kind == Kind::enumeration || t.kind == Kind::variant;
+                const bool declared = t.kind == Kind::record || t.kind == Kind::enumeration;
                 if (declared && !identifier(part(t.name))) {
                     problem(t.cpp, "C# needs a name for this type: add XBUFFER_CSHARP_NAME(type, \"Name\")");
                 } else if (declared || t.value_array) {
@@ -473,15 +454,6 @@ namespace xbuffer::csharp {
                     if (t.element->kind == Kind::array && t.element->view)
                         problem(where, "an array of strings or containers inside another container is not available in C#; "
                                        "put the array into a record");
-                }
-                if (t.kind == Kind::variant) {
-                    std::set<std::string> seen;
-                    for (const Member& m : t.members) {
-                        examine_use(where, *m.type);
-                        if (m.type->view) problem(where, "a root type cannot be an alternative of a variant in C# (" + m.type->cpp + ")");
-                        if (!seen.insert(alternative(*m.type)).second)
-                            problem(where, "two alternatives of this variant are the same type in C#, " + m.type->name);
-                    }
                 }
             }
             std::map<std::string, const Type*> names_;
@@ -551,38 +523,6 @@ namespace xbuffer::csharp {
                 line(3, "get" + check + "fixed (" + e + "* e = " + first + ") return e[index]; }");
                 line(3, "set" + check + "fixed (" + e + "* e = " + first + ") e[index] = value; }");
                 line(2, "}");
-                line(1, "}");
-            }
-
-            static std::string alternative(const Type& t) {
-                std::string s = part(t.name);
-                if (t.kind == Kind::scalar) s[0] = static_cast<char>(s[0] - 'a' + 'A');
-                return s;
-            }
-
-            void write_variant(const Type& t) {
-                line(1, "// One of the values below, or empty.");
-                line(1, "[StructLayout(LayoutKind.Explicit, Size = " + number(t.size) + ")]");
-                line(1, "public unsafe struct " + t.name + " {");
-                line(2, aligner(t.align));
-                line(2, "[FieldOffset(0)] fixed byte __bytes[" + number(t.at) + "];");
-                for (std::size_t i = 0; i < t.members.size(); ++i)
-                    line(2, "[FieldOffset(0)] " + t.members[i].type->name + " __a" + number(i + 1) + ";");
-                line(2, "[FieldOffset(" + number(t.at) + ")] byte __index;");
-                line(2, "// 0: empty; above " + number(t.members.size()) + ": a value that only newer code knows.");
-                line(2, "public int Index => __index;");
-                for (std::size_t i = 0; i < t.members.size(); ++i) {
-                    const std::string& type = t.members[i].type->name;
-                    const std::string n = number(i + 1), as = alternative(*t.members[i].type);
-                    line(2, "public bool Is" + as + " => __index == " + n + ";");
-                    line(2, "public " + type + " As" + as + " { get { XT.CheckAlternative(__index, " + n + "); return __a" + n + "; } }");
-                    line(2, "public static implicit operator " + t.name + "(" + type + " value) {");
-                    line(3, "var v = default(" + t.name + ");");
-                    line(3, "v.__a" + n + " = value;");
-                    line(3, "v.__index = " + n + ";");
-                    line(3, "return v;");
-                    line(2, "}");
-                }
                 line(1, "}");
             }
 
@@ -662,8 +602,7 @@ namespace xbuffer::csharp {
                     case Kind::array:
                         if (!t.value_array) return "XT.Array(" + table(*t.element) + ", " + number(t.count) + ")";
                         [[fallthrough]];
-                    case Kind::record:
-                    case Kind::variant: return table_name(t);
+                    case Kind::record: return table_name(t);
                     default: return t.plain_char ? "XT.Char" : scalar_table(t.scalar);
                 }
             }
@@ -681,7 +620,7 @@ namespace xbuffer::csharp {
                 if (t.key) write_table(*t.key);
                 if (t.element) write_table(*t.element);
                 for (Member& m : t.members) write_table(*m.type);
-                if (t.kind != Kind::record && t.kind != Kind::variant && !(t.kind == Kind::array && t.value_array)) return;
+                if (t.kind != Kind::record && !(t.kind == Kind::array && t.value_array)) return;
                 std::vector<std::string> items{number(t.size), number(t.align)};
                 if (t.kind == Kind::array && t.has_bool)
                     items.push_back("(0, XT.Array(" + table(*t.element) + ", " + number(t.count) + "))");

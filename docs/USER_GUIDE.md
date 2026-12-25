@@ -55,9 +55,9 @@ XBUFFER_REGISTER_SCHEMA_NAME(Profile, "example.Profile")      // a unique, stabl
 ```
 
 Members may be scalars, enums, the containers `XString`, `XVector`, `XSet`, `XMap`, `XOptional`
-(section 2.4), `XVariant` (section 2.5), records that follow the same rules, and fixed-size arrays of any
-of these. Raw pointers, references, `union`, virtual functions and `std::string` / `std::vector` do not
-compile.
+(section 2.4), records that follow the same rules, and fixed-size arrays of any of these. Raw pointers,
+references, `union`, virtual functions and `std::string` / `std::vector` do not compile. For a value of one of
+several types, use one `XOptional` per type.
 
 ### 2.1 Field lists: `XBUFFER_RECORD`
 
@@ -120,28 +120,6 @@ u.nick.reset();                     // absent; frees the string's block. Also: =
   `out_of_range`; `value_or(x)` needs a trivially copyable `T` (or `XString`).
 - The proxy has `has_value()`, `value()`, `emplace()`, `set(v)`, `= v`, `reset()` and `= std::nullopt`.
 - An optional without containers can be taken from `XSpare` bytes: zero bytes are an absent one.
-
-### 2.5 One-of values: `XVariant<Ts...>`
-
-```cpp
-struct Event {
-    std::uint64_t              seq{};
-    XVariant<Damage, Heal>     what;       // storage of the largest alternative, then the index
-};
-e.what = Heal{25};
-e.what.emplace<Damage>(40, 7);
-if (auto* d = e.what.get_if<Damage>()) total += d->amount;
-e.what.visit([&](auto& v) { /* the alternative held */ });
-e.what.reset();                            // empty
-```
-
-- An alternative is a type every byte pattern of which is valid and that owns no block: scalars, enums,
-  arrays and records of those. `bool` and containers do not compile; use a `std::uint8_t` flag, or a
-  record of `XOptional` fields for values with containers. At most 255 alternatives, all distinct.
-- No receive check looks at it. An index from a later version reads as `unknown()`: `holds`, `get_if` and
-  `visit` miss, and a relay passes the bytes on. Give code that switches on the alternatives a branch for it.
-- `XVariantSpare<N>` in the list reserves storage for alternatives that a later version appends
-  ([SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md)).
 
 ## 3. Building and modifying
 
@@ -670,7 +648,7 @@ versions is never promised.
 | K10 | Versions of one add-only family interoperate without conversion; other generations are refused at connect time |
 | K11 | Records without containers are sent as their own bytes and read in place |
 
-**The stable interface**: the containers, `XOptional`, `XVariant`, the `XRef` proxies and field accessors, the
+**The stable interface**: the containers, `XOptional`, the `XRef` proxies and field accessors, the
 record, schema-name and pin macros, `XReceiver`, `XView`, `XCheck`, `XStatus`, `XResult`, `XErrc`, the
 exceptions, `maximum_capacity`, `relocating`, `XGrowPolicy`, `XSaveOptions`, `XCompactOptions`,
 `XBorrowedWire`, `XDeltaBaseline`, `XDeltaCursor`, `XSpare`, `XBUFFER_SCHEMA_FAMILY`, the

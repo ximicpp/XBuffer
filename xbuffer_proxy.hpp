@@ -764,21 +764,6 @@ namespace proxy_detail {
         ArrayPath copy() const noexcept { return {parent.copy(), index, sub}; }
     };
 
-    // The alternative A of the variant at `parent` (+ `sub` bytes into it), while A is held.
-    template <class Parent, class Variant, class A>
-    struct HeldPath {
-        Parent parent;
-        std::size_t sub = 0;
-        template <bool Read = false>
-        XBUFFER_DETAIL_INLINE char* resolve(char* base) const noexcept {
-            char* const at = parent.template resolve<Read>(base);
-            if (!at || !reinterpret_cast<const Variant*>(at)->template holds<A>()) [[unlikely]] return nullptr;
-            return at + sub;
-        }
-        HeldPath plus(std::uint32_t bytes) const noexcept { return {parent, sub + bytes}; }
-        XBUFFER_DETAIL_INLINE HeldPath copy() const noexcept { return {parent.copy(), sub}; }
-    };
-
     // The value of the optional at `parent` (+ `sub` bytes into it): for a read always, for
     // a write while it is present.
     template <class Parent, class Optional>
@@ -797,7 +782,7 @@ namespace proxy_detail {
         XBUFFER_DETAIL_INLINE PresentPath copy() const noexcept { return {parent.copy(), sub}; }
     };
 
-    enum class Kind { value, record, string, vector, set, map, array, optional, variant };
+    enum class Kind { value, record, string, vector, set, map, array, optional };
 
     template <class E> std::true_type is_vec_test(const XVectorCore<E>*);
     std::false_type is_vec_test(...);
@@ -816,7 +801,6 @@ namespace proxy_detail {
         else if constexpr (decltype(is_set_test(static_cast<T*>(nullptr)))::value) return Kind::set;
         else if constexpr (decltype(is_vec_test(static_cast<T*>(nullptr)))::value) return Kind::vector;
         else if constexpr (detail::is_xoptional_v<T>) return Kind::optional;
-        else if constexpr (detail::is_xvariant_v<T>) return Kind::variant;
         else if constexpr (decltype(is_std_array_test(static_cast<T*>(nullptr)))::value) return Kind::array;
         else if constexpr (std::is_class_v<T> && schema::is_described_v<T>) return Kind::record;
         else if constexpr (std::is_array_v<T> && std::extent_v<T> != 0) return Kind::array;
@@ -1492,59 +1476,6 @@ public:
         if (T* p = Base::get_ptr()) [[likely]] {
             const bool hooked = proxy_detail::hooked(Base::a);
             if (hooked) [[unlikely]] proxy_detail::save_value(Base::a, *p);
-            p->reset();
-            if (hooked) [[unlikely]] proxy_detail::touch(Base::a, p, sizeof(T));
-        } else {
-            Base::a.miss();
-        }
-    }
-};
-
-// None of these allocates or moves the buffer.
-template <class T, class Path>
-class XRef<T, Path, proxy_detail::Kind::variant> : public proxy_detail::RefBase<T, Path> {
-    using Base = proxy_detail::RefBase<T, Path>;
-
-public:
-    using value_type = T;
-    template <class A>
-    using alternative_ref = XRef<A, proxy_detail::HeldPath<Path, T, A>>;
-    using Base::Base;
-    XBUFFER_PROXY_ASSIGN
-
-    // 0 when empty or when the proxy names nothing.
-    std::uint8_t index() const noexcept {
-        const T* p = Base::get_ptr();
-        return p ? p->index() : std::uint8_t{0};
-    }
-    bool empty() const noexcept { return index() == 0; }
-    template <class A>
-    bool holds() const noexcept {
-        const T* p = Base::get_ptr();
-        return p && p->template holds<A>();
-    }
-    // While A is not held (checked on each access) it names nothing: reads give A{}'s
-    // values, a write records out_of_range.
-    template <class A>
-    alternative_ref<A> get() const noexcept {
-        return alternative_ref<A>(Base::a, {Base::path, 0});
-    }
-    template <class A, class... Args>
-    alternative_ref<A> emplace(Args&&... args) noexcept {
-        if (T* p = Base::get_ptr()) [[likely]] {
-            const bool hooked = proxy_detail::hooked(Base::a);
-            if (hooked) [[unlikely]] proxy_detail::save(Base::a, p, sizeof(T));
-            p->template emplace<A>(std::forward<Args>(args)...);
-            if (hooked) [[unlikely]] proxy_detail::touch(Base::a, p, sizeof(T));
-        } else {
-            Base::a.miss();
-        }
-        return get<A>();
-    }
-    void reset() noexcept {
-        if (T* p = Base::get_ptr()) [[likely]] {
-            const bool hooked = proxy_detail::hooked(Base::a);
-            if (hooked) [[unlikely]] proxy_detail::save(Base::a, p, sizeof(T));
             p->reset();
             if (hooked) [[unlikely]] proxy_detail::touch(Base::a, p, sizeof(T));
         } else {

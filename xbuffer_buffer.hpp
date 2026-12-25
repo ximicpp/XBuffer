@@ -1885,7 +1885,7 @@ namespace xbuffer {
             using CleanT = std::remove_cv_t<T>;
             if constexpr (std::is_array_v<CleanT>) {
                 return heads_described<std::remove_extent_t<CleanT>, Heads...>();
-            } else if constexpr (is_fixed_string_v<CleanT> || is_xvariant_v<CleanT>) {
+            } else if constexpr (is_fixed_string_v<CleanT>) {
                 return true;
             } else if constexpr (fixed_detail::is_owning_head<CleanT>::value) {
                 if constexpr ((std::is_same_v<CleanT, Heads> || ...)) return false;
@@ -1907,7 +1907,7 @@ namespace xbuffer {
         template <class T>
         consteval bool holds_heads() {
             using CleanT = std::remove_cv_t<T>;
-            if constexpr (!wire_value_needs_validation_v<CleanT> || is_xvariant_v<CleanT>) {
+            if constexpr (!wire_value_needs_validation_v<CleanT>) {
                 return false;
             } else if constexpr (fixed_detail::is_owning_head<CleanT>::value) {
                 return true;

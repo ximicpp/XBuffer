@@ -25,9 +25,6 @@ struct Hit {
     std::int32_t dmg{0};
     std::int32_t src{0};
 };
-struct Heal {
-    std::int64_t hp{0};
-};
 struct Player {
     std::int32_t id{0};
     std::int32_t level{0};
@@ -35,7 +32,7 @@ struct Player {
     XVector<std::int32_t> items;
     XOptional<std::int32_t> rank;
     XOptional<XString> tag;
-    XVariant<Hit, Heal> last;
+    XOptional<Hit> last;
 };
 struct Root {
     XVector<std::int32_t> ints;
@@ -50,18 +47,16 @@ struct Root {
     XString title;
     std::int64_t counter{0};
     XOptional<std::int64_t> best;
-    XVariant<Hit, Heal> ev;
+    XOptional<Hit> ev;
 };
 } // namespace ptouch
 XBUFFER_RECORD(ptouch::Item, id, qty)
 XBUFFER_RECORD(ptouch::Hit, dmg, src)
-XBUFFER_RECORD(ptouch::Heal, hp)
 XBUFFER_RECORD(ptouch::Player, id, level, name, items, rank, tag, last)
 XBUFFER_RECORD(ptouch::Root, ints, bag, players, notes, scores, names, by_name, ids, words, title, counter, best, ev)
 XBUFFER_REGISTER_SCHEMA_NAME(ptouch::Root, "test.proxy_touch.Root")
 
 namespace {
-using ptouch::Heal;
 using ptouch::Hit;
 using ptouch::Item;
 using ptouch::Player;
@@ -315,7 +310,7 @@ private:
         for (std::uint32_t k = pick(20); k > 0; --k) (void)items.push_back(value());
         if (chance(50)) (void)p.rank().set(value());
         if (chance(40)) (void)p.tag().emplace().assign(text(rng_));
-        if (chance(50)) (void)p.last().emplace<Hit>(value(), value());
+        if (chance(50)) (void)p.last().set(Hit{value(), value()});
     }
 
     void op_player_change() {
@@ -356,11 +351,7 @@ private:
             case 7: {
                 auto last = p.last();
                 if (chance(25)) last.reset();
-                else if (chance(50)) (void)last.emplace<Heal>(std::int64_t(value()));
-                else {
-                    auto hit = last.emplace<Hit>();
-                    (void)hit.dmg().set(value());
-                }
+                else (void)last.emplace().dmg().set(value());
                 break;
             }
             case 8: p.level() = value(); break;
@@ -368,8 +359,8 @@ private:
             case 10: p.items().clear(); break;
             default: {
                 auto last = p.last();
-                if (last.holds<Hit>()) last.get<Hit>().src() += 1;
-                else (void)last.emplace<Hit>();
+                if (last.has_value()) last.value().src() += 1;
+                else (void)last.emplace();
                 break;
             }
         }
@@ -532,8 +523,8 @@ private:
             case 1: (void)r.counter().update([&](std::int64_t& c) { c ^= 0x5a5a; }); break;
             case 2: (void)r.best().set(std::int64_t(value())); break;
             case 3: r.best().reset(); break;
-            case 4: (void)r.ev().emplace<Heal>(std::int64_t(value())); break;
-            default: if (r.ev().holds<Heal>()) r.ev().get<Heal>().hp() += 1; else r.ev().reset(); break;
+            case 4: (void)r.ev().emplace().src().set(value()); break;
+            default: if (r.ev().has_value()) r.ev().value().dmg() += 1; else r.ev().reset(); break;
         }
     }
 

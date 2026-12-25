@@ -1,5 +1,5 @@
 // Whole objects through proxies: `=` and set() copy records, containers,
-// optionals, variants and arrays, rebind() re-aims; containers take std ranges
+// optionals and arrays, rebind() re-aims; containers take std ranges
 // and give copies; XVector's own operations; iteration over sets and maps; the
 // proxies of optionals and strings as values. And the writes that have nowhere
 // to go: a missing key, an alternative that is not held, a buffer without a
@@ -27,9 +27,6 @@
 namespace xo = xbuffer;
 
 namespace pc {
-struct Hit {
-    std::int32_t dmg{};
-};
 struct Heal {
     std::int32_t who{};
     std::int32_t left{};
@@ -49,7 +46,7 @@ struct Unit {
     xo::XMap<std::int32_t, Item> bag;
     xo::XOptional<xo::XString> note;
     xo::XOptional<Item> best;
-    xo::XVariant<Hit, Heal> last;
+    xo::XOptional<Heal> last;
     std::int32_t slots[3]{};
 };
 struct Root {
@@ -65,7 +62,6 @@ struct Other {
     std::int32_t x{};
 };
 } // namespace pc
-XBUFFER_RECORD(pc::Hit, dmg)
 XBUFFER_RECORD(pc::Heal, who, left)
 XBUFFER_RECORD(pc::Item, id, name, values)
 XBUFFER_RECORD(pc::Unit, id, name, items, tags, words, stats, bag, note, best, last, slots)
@@ -113,7 +109,7 @@ void fill(UnitRef u, int seed) {
     fill_item(u.bag()[seed], seed);
     u.note() = kLong + "note " + std::to_string(seed);
     fill_item(u.best().emplace(), seed + 7);
-    u.last().template emplace<pc::Heal>(seed, seed + 1);
+    u.last() = pc::Heal{seed, seed + 1};
     u.slots()[1] = seed;
 }
 std::string text(const pc::Item& i) {
@@ -130,8 +126,7 @@ std::string text(const pc::Unit& u) {
     for (const auto& [k, v] : u.bag) out += std::to_string(k) + "=" + text(v) + ";";
     if (u.note) out += "note " + std::string(*u.note);
     if (u.best) out += "best " + text(*u.best);
-    if (u.last.holds<pc::Hit>()) out += "hit";
-    if (const auto* h = u.last.get_if<pc::Heal>()) out += "heal " + std::to_string(h->who);
+    if (u.last) out += "heal " + std::to_string(u.last->who);
     for (int s : u.slots) out += "," + std::to_string(s);
     return out;
 }
@@ -514,24 +509,6 @@ void missing_keys() {
     whole(b, "missing keys");
 }
 
-void alternatives() {
-    Buffer b = Buffer::create();
-    auto last = b.root().hero().last();
-    auto heal = last.get<pc::Heal>();
-    check(!heal.valid() && heal.who() == 0, "a read of an alternative that is not held");
-    ok(b, "reads of an alternative");
-    heal.who() = 1;
-    recorded(b, xo::XErrc::out_of_range, "a write to an empty variant");
-    last.emplace<pc::Heal>(7, 8);
-    check(heal.valid() && heal.who() == 7, "the proxy follows the variant");
-    heal.left() = 9;
-    last.emplace<pc::Hit>().dmg() = 5;
-    heal.who() = 6;
-    recorded(b, xo::XErrc::out_of_range, "a write to the old alternative");
-    check(last.get<pc::Hit>().dmg() == 5, "the old alternative wrote into the new one");
-    whole(b, "alternatives");
-}
-
 // The value of an absent optional: reads give the T{} that is there, each write
 // records out_of_range and changes nothing.
 void absent_optionals() {
@@ -731,7 +708,6 @@ int main() {
     values();
     strings_of_a_buffer();
     missing_keys();
-    alternatives();
     absent_optionals();
     no_root();
     content_after_a_proxy();

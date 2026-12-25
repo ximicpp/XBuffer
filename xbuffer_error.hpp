@@ -122,7 +122,7 @@ XBUFFER_DETAIL_COLD inline const char* failure_advice(XErrc code) noexcept {
                    "delta); take a new proxy from root()";
         case XErrc::out_of_range:
             return "a write through a proxy that names no element; check the index against size(), the key with "
-                   "contains(), an XOptional with has_value() or an XVariant with holds<T>(), or add it first";
+                   "contains() or an XOptional with has_value(), or add it first";
         case XErrc::invalid_argument:
             return "the operation refuses its argument (a NaN key; assign_sorted() input that is not strictly "
                    "ascending); correct the input";

@@ -98,14 +98,12 @@ What converts:
 
 - The header's fields, the free directory and the first two words of each free block.
 - Every scalar and enum of 2, 4 or 8 bytes, array elements, the heads of strings and containers and
-  the elements of containers, the alternative an `XVariant` holds, the value of an `XOptional`
-  whatever its state.
+  the elements of containers, the value of an `XOptional` whatever its state.
 - A container's capacity slack, as elements: `erase` and `pop_back` leave the old elements' bytes
   there, and both byte orders must send the same wire. Their heads are reversed but not followed.
-- Nothing else: characters, one-byte values, `std::byte`, `XSpare` and `XVariantSpare` room,
-  padding, the bodies of free blocks, and an `XVariant` whose index this program does not know (a
-  later version's alternative, kept as the sender wrote it). An `XString`'s capacity word is
-  little-endian on every host, so an inline string is the same 12 bytes everywhere.
+- Nothing else: characters, one-byte values, `std::byte`, `XSpare` room, padding and the bodies of
+  free blocks. An `XString`'s capacity word is little-endian on every host, so an inline string is the
+  same 12 bytes everywhere.
 
 Limits of big-endian hosts:
 

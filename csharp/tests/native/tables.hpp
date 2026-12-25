@@ -100,7 +100,7 @@ const Table& build() {
         t.type.elem = &table_of<E>();
         t.head();
         return t;
-    } else if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T> || xd::is_spare_v<T> || xd::is_xvariant_v<T>) {
+    } else if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T> || xd::is_spare_v<T>) {
         static Table t(kind, sizeof(T), alignof(T));
         t.type.order = kind == XK_Bool ? std::int32_t(XS_U8) : order_of<T>();
         t.type.check = kind == XK_Bool;

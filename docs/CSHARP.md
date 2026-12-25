@@ -47,7 +47,6 @@ Commit the file it writes, and run the program in the C++ build, so that a type 
 | Record without containers | A struct: read it, change the copy, assign it back |
 | Record with strings or containers, and every root | A view: its properties read and write the buffer |
 | `XString`, `XVector`, `XSet`, `XMap`, `XOptional` | The same names; `XVectorOf`, `XMapOf` and `XOptionalOf` hold views, `XStringSet` and `XStringMap` have string keys |
-| `XVariant<Ts...>` | A struct with `IsHeal` and `AsHeal` for an alternative `Heal` |
 | Array of `N` | `XArray<T>` or `XArrayOf<V>`; `int_x4` in a struct |
 | `XSpare<N>` | Nothing; the bytes are kept |
 

@@ -206,8 +206,8 @@ if (rx.apply_delta(held, d, cursor)) {
   a container that moved to another block, bytes that were sent unchanged.
 - `everything()` is true when nothing more exact is known: after a key delta, after the first `read()`, after a
   delta that was not read, and when `read()` returned false (damaged bytes, another delta, no memory).
-- Removed elements are not reported: compare `size()`. Ask an `XOptional`, an `XVariant`, each element of a fixed
-  array and each entry of an `XHashMap` with `touches()`.
+- Removed elements are not reported: compare `size()`. Ask an `XOptional`, each element of a fixed array
+  and each entry of an `XHashMap` with `touches()`.
 - Pass references into the buffer, not copies.
 
 For 30 changed units of 1,000 it takes about a fifth of the time of comparing them all, for 300 a little under

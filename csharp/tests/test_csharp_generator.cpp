@@ -30,7 +30,6 @@ namespace bad {
         first::Same same1;
         second::Same same2;
         Speed speed;
-        XVariant<char, std::uint8_t> bytes;
     };
 }
 namespace fresh {
@@ -45,7 +44,7 @@ XBUFFER_RECORD(first::Same, x)
 XBUFFER_RECORD(second::Same, y)
 XBUFFER_RECORD(bad::Pair<std::int32_t>, a, b)
 XBUFFER_RECORD(bad::Speed, Speed)
-XBUFFER_RECORD(bad::Root, fine, table, letter, backwards, bits, names, pair, same1, same2, speed, bytes)
+XBUFFER_RECORD(bad::Root, fine, table, letter, backwards, bits, names, pair, same1, same2, speed)
 XBUFFER_REGISTER_SCHEMA_NAME(bad::Root, "bad.Root")
 
 namespace {
@@ -88,7 +87,6 @@ namespace {
             {"bad::Root::backwards: ", "comparison operator of its own"},
             {"bad::Root::bits: ", "a key must be a number, an enum or an XString"},
             {"bad::Root::names: ", "put the array into a record"},
-            {"bad::Root::bytes: ", "two alternatives"},
             {"bad::Pair<int>: ", "XBUFFER_CSHARP_NAME"},
             {"second::Same: ", "the same C# name as first::Same"},
             {"bad::Speed::Speed: ", "the name of its type"},

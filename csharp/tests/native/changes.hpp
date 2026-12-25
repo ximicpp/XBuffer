@@ -20,7 +20,7 @@ void nodes(const T& v, const std::string& path, F& f) {
         for (const auto& e : v) nodes(e, path + "[" + std::to_string(i++) + "]", f);
     } else if constexpr (detail::is_xoptional_v<T>) {
         if (v.has_value()) nodes(*v, path + "?", f);
-    } else if constexpr (std::is_same_v<T, XString> || detail::is_xvariant_v<T> || detail::is_spare_v<T>) {
+    } else if constexpr (std::is_same_v<T, XString> || detail::is_spare_v<T>) {
     } else if constexpr (requires { v.first; v.second; }) {
         nodes(v.first, path + ".key", f);
         nodes(v.second, path + ".value", f);

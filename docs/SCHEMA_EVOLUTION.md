@@ -72,10 +72,7 @@ XBUFFER_SCHEMA_FAMILY(game::Player, game_v1::Player)
   fingerprint. The check covers nested records and container elements.
 - Declare it on root types.
 - A version that breaks the rule does not compile, and the message names the rule and the field.
-- An `XOptional<T>` without containers can be taken from spare bytes, and so can an `XVariant`: zero bytes
-  read as absent and empty.
-- A later version may append alternatives to an `XVariant` within its storage; reserve room with
-  `XVariant<Damage, Heal, XVariantSpare<16>>`.
+- An `XOptional<T>` without containers can be taken from spare bytes: zero bytes read as absent.
 
 ## 4. What follows from the declaration
 
@@ -88,7 +85,6 @@ and the handshake carry it. The declaration costs nothing at run time.
    zero there. Where 0 is an ordinary value, use an `XOptional<T>`.
 2. **An earlier program that replaces a whole record resets the newer fields.** Editing fields, resending and
    compacting keep them; assigning a new record writes zeros.
-3. **An earlier program must handle an `XVariant` alternative it does not know** (`unknown()`).
 
 ## 6. A new generation
 
@@ -128,6 +124,5 @@ array           [element]   (also std::array)
 vector, set     <element>
 map             <key,value>
 optional        ?value      (`hp:4?`, `stat:0?{hp:0,mp:4}`)
-variant         (a|b|...)   (reserves not listed)
 scalar, enum, string: empty
 ```

@@ -3,12 +3,11 @@
 //
 //   layout:   a wire of every kind of field, reversed: each multi-byte value
 //             has its bytes reversed (header words, scalars and enums, array
-//             elements, container heads and their elements, the held
-//             alternative of an XVariant, the value of an XOptional whatever
-//             its state, the free directory and each free block's first
-//             two words) and every other byte is the same (one-byte values,
-//             characters, inline strings, a string's capacity word, an
-//             XVariant of an unknown index, padding, free block bodies);
+//             elements, container heads and their elements, the value
+//             of an XOptional whatever its state, the free directory and
+//             each free block's first two words) and every other byte is the
+//             same (one-byte values, characters, inline strings, a string's
+//             capacity word, padding, free block bodies);
 //             capacity slack is reversed as elements whose heads are not
 //             followed;
 //   identity: reversed and reversed back is the wire, for churned images
@@ -80,7 +79,6 @@ struct Item {
     xo::XString name;
     xo::XVector<std::uint16_t> stats;
 };
-using Event = xo::XVariant<std::uint16_t, std::uint64_t, Vec3, xo::XVariantSpare<16, 8>>;
 struct Root {
     Scalars s;
     xo::XString inline_text;
@@ -96,10 +94,7 @@ struct Root {
     xo::XOptional<std::uint32_t> present;
     xo::XOptional<std::uint32_t> absent;
     xo::XOptional<xo::XString> opt_text;
-    Event held;
-    Event unknown;
-    Event empty_event;
-    xo::XVector<Event> log;
+    xo::XOptional<Vec3> opt_record;
     xo::XSpare<8> spare;
     std::uint32_t tail{};
 };
@@ -114,7 +109,7 @@ XBUFFER_RECORD(pt::Vec3, x, y, z)
 XBUFFER_RECORD(pt::Scalars, u8, u16, u32, u64, i16, i32, i64, f32, f64, flag, raw, ch, small, wide, big, arr, grid)
 XBUFFER_RECORD(pt::Item, id, name, stats)
 XBUFFER_RECORD(pt::Root, s, inline_text, heap_text, empty_text, words, bytes, labels, keys, names, nested, items,
-               present, absent, opt_text, held, unknown, empty_event, log, spare, tail)
+               present, absent, opt_text, opt_record, spare, tail)
 XBUFFER_RECORD(pt::Plain, a, text, blob)
 XBUFFER_REGISTER_SCHEMA_NAME(pt::Root, "test.portable.root")
 XBUFFER_REGISTER_SCHEMA_NAME(pt::Plain, "test.portable.plain")
@@ -216,12 +211,7 @@ void fill(pt::Root& r, std::mt19937_64& rng, int round) {
     r.present = 0xCAFEBABEu;
     r.absent.reset();
     r.opt_text = text(rng, 20);
-    r.held.emplace<pt::Vec3>(pt::Vec3{1.0f, 2.0f, 3.0f});
-    r.empty_event = pt::Event{};
-    r.log.push_back(pt::Event{});
-    r.log.back().emplace<std::uint64_t>(0x1122334455667788ull);
-    r.log.push_back(pt::Event{});
-    r.log.back().emplace<std::uint16_t>(static_cast<std::uint16_t>(0xBEEF));
+    r.opt_record = pt::Vec3{1.0f, 2.0f, 3.0f};
     r.tail = 0xDEADBEEFu;
 }
 
@@ -246,21 +236,11 @@ xo::XBuffer<pt::Root> churned(std::uint64_t seed) {
     return buffer;
 }
 
-// An unknown index (a later version's alternative) in r.unknown: set in the
-// wire's bytes, since no program here writes one.
-std::size_t unknown_event_at() {
-    return xo::XWIRE_PAYLOAD_BEGIN + offsetof(pt::Root, unknown);
-}
-
 void test_layout() {
     auto buffer = churned(11);
     auto saved = portable::try_save_verified(buffer, xo::XSaveOptions{xo::XWireEmission::dense});
     CHECK(saved);
-    Bytes w = bytes_of(*saved);
-    // The unknown alternative: index 9, bytes 01..10 in the storage.
-    const std::size_t ev = unknown_event_at();
-    for (std::size_t i = 0; i < 16; ++i) w[ev + i] = std::byte(static_cast<std::uint8_t>(i + 1));
-    w[ev + pt::Event::storage_size] = std::byte{9};
+    const Bytes w = bytes_of(*saved);
     const Bytes r = reverse_copy<pt::Root>(w, std::endian::little);
     CHECK(r != w);
 
@@ -364,17 +344,9 @@ void test_layout() {
     CHECK(same(w, r, present, 4) && reversed(w, r, present + 4, 4));
     const std::size_t absent = root + offsetof(pt::Root, absent);
     CHECK(same(w, r, absent, 4) && reversed(w, r, absent + 4, 4));
-    // Variants: the held Vec3's floats reversed, the index kept; an unknown
-    // index and an empty one leave the storage alone.
-    const std::size_t held = root + offsetof(pt::Root, held);
-    for (std::size_t k = 0; k < 3; ++k) CHECK(reversed(w, r, held + 4 * k, 4));
-    CHECK(same(w, r, held + 12, sizeof(pt::Event) - 12));
-    CHECK(same(w, r, ev, sizeof(pt::Event)));
-    CHECK(same(w, r, root + offsetof(pt::Root, empty_event), sizeof(pt::Event)));
-    const std::size_t log = block_of(w, root + offsetof(pt::Root, log));
-    CHECK(reversed(w, r, log, 8) && same(w, r, log + 8, sizeof(pt::Event) - 8));
-    CHECK(reversed(w, r, log + sizeof(pt::Event), 2) &&
-          same(w, r, log + sizeof(pt::Event) + 2, sizeof(pt::Event) - 2));
+    const std::size_t record = root + offsetof(pt::Root, opt_record);
+    CHECK(same(w, r, record, 4));
+    for (std::size_t k = 1; k < 4; ++k) CHECK(reversed(w, r, record + 4 * k, 4));
     // Spare bytes kept; the u32 after them reversed.
     CHECK(same(w, r, root + offsetof(pt::Root, spare), 8));
     CHECK(reversed(w, r, root + offsetof(pt::Root, tail), 4));
@@ -464,7 +436,7 @@ void test_api() {
         CHECK(a.words.size() == b.words.size() && a.words.back() == b.words.back());
         CHECK(a.names.size() == b.names.size() && a.keys.size() == b.keys.size());
         CHECK(*b.present == 0xCAFEBABEu && !b.absent.has_value());
-        CHECK(b.held.get_if<pt::Vec3>() && b.held.get_if<pt::Vec3>()->z == 3.0f);
+        CHECK(b.opt_record && b.opt_record->z == 3.0f);
         CHECK(a.tail == b.tail);
     }
     auto compact = portable::try_save_compact(buffer);
@@ -513,15 +485,15 @@ void test_densify() {
     auto dense = portable::try_save_verified(buffer, xo::XSaveOptions{xo::XWireEmission::dense});
     CHECK(dense);
     const Bytes w = bytes_of(*dense);
-    // A sparse wire made by hand: the body of the largest free block left
-    // out (it loads as zeros).
+    // A sparse wire made by hand: the body of the largest free block that
+    // does not end the image left out (it loads as zeros).
     const std::uint32_t dir = le32(w, 32), used = le32(w, 24);
     CHECK(dir != 0);
     if (dir == 0) return;
     std::uint32_t best = 0, best_size = 0;
     for (std::uint32_t i = 0; i < le32(w, dir); ++i) {
         const std::uint32_t size = le32(w, dir + 8 + 8 * i), head = le32(w, dir + 12 + 8 * i);
-        if (head != 0 && size > best_size) { best = head; best_size = size; }
+        if (head != 0 && head + size < used && size > best_size) { best = head; best_size = size; }
     }
     CHECK(best_size >= 16);
     if (best_size < 16) return;

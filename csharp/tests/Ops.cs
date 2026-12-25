@@ -10,13 +10,6 @@ internal static class Ops {
     static Mode ModeOf(int v) => v % 3 == 0 ? Mode.run : v % 3 == 1 ? Mode.attack : Mode.dead;
     static Level LevelOf(int v) => v % 3 == 0 ? Level.low : v % 3 == 1 ? Level.zero : Level.high;
     static Pos PosOf(int v) => new Pos { x = v * 0.5f, y = -v };
-    static Event EventOf(int v) => (v % 5) switch {
-        0 => default,
-        1 => new Damage { amount = v, source = -v },
-        2 => new Heal { amount = v },
-        3 => ModeOf(v),
-        _ => v * -1000003L,
-    };
     static Item ItemOf(int v) {
         var item = new Item { id = (uint)v, count = (ushort)(v * 7), locked = v % 2 != 0, star = (byte)(v % 200) };
         item.rolls[0] = v;
@@ -30,7 +23,6 @@ internal static class Ops {
         if (v % 4 == 0) item.last = ModeOf(v);
         item.mark.kind = (ushort)v;
         item.mark.@is = (byte)(v % 99);
-        item.@event = EventOf(v);
         item.seen[1] = v % 5 == 0;
         return item;
     }
@@ -79,10 +71,7 @@ internal static class Ops {
                 k.pos = PosOf(v);
                 break;
             case 2: k.item = ItemOf(v); break;
-            case 3:
-                k.mark = ItemOf(v).mark;
-                k.@event = EventOf(v);
-                break;
+            case 3: k.mark = ItemOf(v).mark; break;
             case 4: k.title.Set(t); break;
             case 5: k.tags[i % 2].Set(t); break;
             case 6:
@@ -97,8 +86,7 @@ internal static class Ops {
             case 8: k.maybe_name.Emplace().Set(t); break;
             case 9: k.maybe_name.Reset(); break;
             case 10: Fill(k.maybe_hero.Emplace(), v, t); break;
-            case 11: k.maybe_hero.Reset(); break;
-            case 12: k.shape = v % 4 != 0 ? PosOf(v) : default(Kitchen_shape); break;
+            case 11: case 12: k.maybe_hero.Reset(); break;
             case 13: Fill(k.hero, v, t); break;
             case 14: k.scores.Add(v); break;
             case 15: k.scores.Insert(i % (k.scores.Count + 1), v); break;
@@ -119,8 +107,7 @@ internal static class Ops {
             case 25: k.items.Insert(i % (k.items.Count + 1), ItemOf(v)); break;
             case 26: if (k.items.Count != 0) k.items.RemoveAt(i % k.items.Count); break;
             case 27: if (k.items.Count != 0) k.items.Set(i % k.items.Count, ItemOf(v)); break;
-            case 28: k.maybes.Add(v % 2 != 0 ? v : default(XOptional<int>)); break;
-            case 29: k.events.Add(EventOf(v)); break;
+            case 28: case 29: k.maybes.Add(v % 2 != 0 ? v : default(XOptional<int>)); break;
             case 30: {
                 var triple = new int_x3();
                 triple[0] = v;
@@ -129,7 +116,7 @@ internal static class Ops {
                 k.triples.Add(triple);
                 break;
             }
-            case 31: if (k.events.Count != 0) k.events.RemoveAt(i % k.events.Count); break;
+            case 31: if (k.maybes.Count != 0) k.maybes.RemoveAt(i % k.maybes.Count); break;
             case 32: case 33: k.lines.Add().Set(t); break;
             case 34: k.lines.Insert(i % (k.lines.Count + 1)).Set(t); break;
             case 35: if (k.lines.Count != 0) k.lines.RemoveAt(i % k.lines.Count); break;
@@ -226,9 +213,6 @@ internal static class Ops {
         if (k.maybe_name.HasValue) d.S(k.maybe_name.Value.Utf8);
         d.U(k.maybe_hero.HasValue);
         if (k.maybe_hero.TryGetValue(out Hero held)) Add(ref d, held);
-        Add(ref d, k.@event);
-        d.U(k.shape.Index);
-        if (k.shape.IsPos) Add(ref d, k.shape.AsPos);
 
         d.U(k.scores.Count);
         foreach (int x in k.scores) d.U(x);
@@ -243,8 +227,6 @@ internal static class Ops {
         foreach (Item x in k.items) Add(ref d, x);
         d.U(k.maybes.Count);
         foreach (var x in k.maybes) Add(ref d, x);
-        d.U(k.events.Count);
-        foreach (Event x in k.events) Add(ref d, x);
         d.U(k.triples.Count);
         foreach (int_x3 x in k.triples) d.U(x[0]).U(x[1]).U(x[2]);
         d.U(k.lines.Count);
@@ -320,13 +302,6 @@ internal static class Ops {
         d.U(x.HasValue);
         if (x.HasValue) d.U(x.Value);
     }
-    static void Add(ref Fnv d, Event e) {
-        d.U(e.Index);
-        if (e.IsDamage) d.U(e.AsDamage.amount).U(e.AsDamage.source);
-        else if (e.IsHeal) d.U(e.AsHeal.amount);
-        else if (e.IsMode) d.U((byte)e.AsMode);
-        else if (e.IsLong) d.U(e.AsLong);
-    }
     static void Add(ref Fnv d, Item x) {
         d.U(x.id).U(x.count).U(x.locked).U(x.star);
         for (int i = 0; i < x.rolls.Length; ++i) d.U(x.rolls[i]);
@@ -337,7 +312,6 @@ internal static class Ops {
         d.U(x.last.HasValue);
         if (x.last.HasValue) d.U((byte)x.last.Value);
         Add(ref d, x.mark);
-        Add(ref d, x.@event);
         d.U(x.seen[0]).U(x.seen[1]);
     }
     static void Add(ref Fnv d, Hero h) {
