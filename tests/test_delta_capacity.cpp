@@ -7,6 +7,7 @@
 // as it was, and never ends the program. Not in NO_EXCEPTIONS_TESTS: the hook on operator new throws.
 #include <cstdint>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <new>
 #include <string>
@@ -169,6 +170,39 @@ void run(const std::string& name, bool runs) {
     }
 }
 
+// The memory the process holds, in bytes (0 where there is no /proc).
+std::size_t resident() {
+    std::ifstream file("/proc/self/statm");
+    std::size_t length = 0, held = 0;  // pages, taken as 4 KiB
+    return file >> length >> held ? held * 4096u : 0u;
+}
+
+// The digest is the honest payload's, so it refuses the announced size after the delta was written.
+void refused_by_digest(const std::string& name, bool runs) {
+    constexpr std::size_t announced = std::size_t(1) << 28;
+    auto src = Buffer::create(4096, xo::XUntypedBuffer::maximum_capacity(kReplicaCap));
+    fill(src.plain_root(), 20);
+    xo::XDeltaBaseline base(runs ? xo::XDeltaRecord::touches : xo::XDeltaRecord::copy);
+    std::string key, d;
+    (void)xo::save_delta_into(src, key, base);
+    fill(src.plain_root(), 20);  // past the replica's used size
+    src.touch(src.plain_root().items);
+    xo::XDeltaOptions with_digest;
+    with_digest.digest = true;
+    (void)xo::save_delta_into(src, d, base, with_digest);
+    Buffer rep{xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(announced))};
+    xo::XDeltaCursor cur;
+    need(bool(apply(rep, key, cur)), name + ": key delta");
+    const std::size_t before = resident();
+    const xo::XStatus r = apply(rep, announce(d, announced), cur);
+    const std::size_t after = resident();
+    need(r.code() == xo::XErrc::digest_mismatch || r.code() == xo::XErrc::capacity_exceeded ||
+             r.code() == xo::XErrc::out_of_storage,
+         name + ": the announced size was not refused");
+    need(after < before + announced / 2, name + ": " + std::to_string(after - before) + " bytes written for a refused delta");
+    need(bool(apply(rep, d, cur)) && rep.save_compact() == src.save_compact(), name + ": the good delta afterwards");
+}
+
 // The delta gives `longer` items a name that no longer fits inline (a new
 // block) and adds `added` items that own blocks. Returns how many of the
 // allocations, refused, refused the delta.
@@ -226,6 +260,8 @@ int failed_allocations(int items, int longer, int added) {
 int main() {
     run("blocks", false);
     run("runs", true);
+    refused_by_digest("blocks refused by digest", false);
+    refused_by_digest("runs refused by digest", true);
     int refused = 0;
     for (int items = 1; items <= 24; ++items)
         for (const int added : {0, 1, 5}) refused += failed_allocations(items, (items + 1) / 2, added);

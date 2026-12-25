@@ -12,7 +12,8 @@
 //             followed;
 //   identity: reversed and reversed back is the wire, for churned images
 //             (free blocks of several sizes), compact wires and every root
-//             type here;
+//             type here, and for blocks longer than a piece of the claim map,
+//             where two heads on one block are refused too;
 //   api:      try_save_verified / try_save_compact give little-endian wires
 //             that try_load reads back to the same bytes; to_host and to_wire
 //             do nothing on a little-endian host; peek and the handshake agree
@@ -406,6 +407,30 @@ void test_identity() {
     }
 }
 
+// The claim map comes in pieces of 256 KiB of image: a block over several of them, one at each
+// side of a piece's end, and a second head on the last bytes of the long block.
+void test_large() {
+    auto buffer = xo::XBuffer<pt::Root>::create(1 << 20, xo::XUntypedBuffer::maximum_capacity(std::size_t(1) << 22));
+    pt::Root& root = buffer.plain_root();
+    root.words.resize(200000);
+    for (std::uint32_t i = 0; i < root.words.size(); ++i) root.words[i] = i * 0x01010101u + 1;
+    for (int i = 0; i < 3000; ++i) root.items.emplace_back().stats.resize(40, std::uint16_t(i));
+    auto dense = portable::try_save_verified(buffer, xo::XSaveOptions{xo::XWireEmission::dense});
+    CHECK(dense);
+    const Bytes w = bytes_of(*dense);
+    CHECK(w.size() > (std::size_t(1) << 20));
+    check_identity<pt::Root>(w);
+
+    Bytes b = w;
+    const std::size_t words = xo::XWIRE_PAYLOAD_BEGIN + offsetof(pt::Root, words);
+    const std::size_t stats = block_of(w, xo::XWIRE_PAYLOAD_BEGIN + offsetof(pt::Root, items)) + offsetof(pt::Item, stats);
+    const std::size_t last = block_of(w, words) + 4 * std::size_t(200000) - 8;
+    put_le32(b, stats, std::uint32_t(std::int32_t(last) - std::int32_t(stats)));
+    put_le32(b, stats + 4, 4);
+    put_le32(b, stats + 8, 4);
+    CHECK(portable::detail::reverse_image<pt::Root>(b, std::endian::little).code() == xo::XErrc::invalid_payload);
+}
+
 void test_api() {
     auto buffer = churned(5);
     for (auto emission : {xo::XWireEmission::dense, xo::XWireEmission::automatic, xo::XWireEmission::free_runs}) {
@@ -666,6 +691,7 @@ void test_reject() {
 int main() {
     test_layout();
     test_identity();
+    test_large();
     test_api();
     test_densify();
     test_reject();
