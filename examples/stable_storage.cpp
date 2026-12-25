@@ -42,13 +42,8 @@ int main() {
               << ", reserved=" << buffer.reserved_bytes()
               << "; snapshot copied " << snapshot.size() << " bytes\n";
 
-    // A mapping reserves its maximum capacity rounded up to whole pages, a
-    // little more than `limit` (reserved_bytes() of a buffer with the same
-    // limit), so size the pool's byte limits from that, not from `limit`.
-    const std::size_t per_mapping = buffer.reserved_bytes();
-    XBufferPool pool({2, 2 * per_mapping, 2 * per_mapping});
-    const auto options = maximum_capacity(limit)
-        .with_growth(XGrowPolicy::Automatic).with_pool(pool);
+    // Automatic growth reserves the whole maximum: the address stays while the content grows.
+    const auto options = maximum_capacity(limit).with_growth(XGrowPolicy::Automatic);
     {
         auto automatic = XBuffer<StableExample>::create(256, options);
         const auto* address = &automatic.plain_root();
@@ -59,7 +54,4 @@ int main() {
         auto copy = XBuffer<StableExample>::load(wire, options);
         assert(copy.root().values().back().get() == 19'999);
     }
-    assert(pool.stats().cached_blocks == 2);
-    pool.clear();
-    assert(pool.stats().cached_blocks == 0);
 }

@@ -43,7 +43,7 @@ struct WireCatalogRoot {
     WireState state{WireState::offline};
     std::int32_t matrix[2][3] = {};
     xbuffer::XString title;
-    xbuffer::XBlob payload;
+    xbuffer::XVector<std::byte> payload;
     xbuffer::XVector<std::int32_t> values;
     xbuffer::XVector<NestedValue> nested;
     xbuffer::XSet<std::int32_t> ids;

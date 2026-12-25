@@ -245,7 +245,6 @@ void stream(std::uint64_t seed, int steps) {
         }
         xo::XDeltaOptions options;
         options.digest = rng() % 16 == 0;
-        options.whole_blocks = rng() % 16 == 0;
         std::string da = "stale a", db = "stale b";
         const auto sa = save(false, src_a, da, *base_a, options);
         const auto sb = save(true, src_b, db, *base_b, options);

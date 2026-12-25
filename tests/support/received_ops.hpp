@@ -517,7 +517,7 @@ inline void apply(Op op, const Args& a, xo::XRef<Root> r) {
             }
             break;
         }
-        case Op::rows_resize: (void)r.rows().emplace_n(a.count); break;
+        case Op::rows_resize: (void)r.rows().resize(r.rows().size() + a.count); break;
         case Op::rows_reserve: (void)r.rows().reserve(r.rows().size() + a.count); break;
         case Op::names_reserve: (void)r.names().reserve(r.names().size() + a.count); break;
         case Op::lines_insert: (void)r.lines().insert(place(r.lines().size()), a.line()); break;

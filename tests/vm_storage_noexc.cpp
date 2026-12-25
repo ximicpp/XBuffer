@@ -42,14 +42,14 @@ int main() {
     }
     {
         VirtualMemoryStorage owner;
-        need(refused(VirtualMemoryStorage::from_bytes_v(owner, bytes.data(), bytes.size(), 1024, {}),
+        need(refused(VirtualMemoryStorage::from_bytes_v(owner, bytes.data(), bytes.size(), 1024),
                      XErrc::invalid_argument, "VM input length exceeds maximum capacity"),
              "from_bytes_v over the maximum");
         need(owner.empty(), "owner after a refused from_bytes_v");
-        need(refused(VirtualMemoryStorage::from_bytes_v(owner, nullptr, 64, 1024, {}), XErrc::invalid_argument,
+        need(refused(VirtualMemoryStorage::from_bytes_v(owner, nullptr, 64, 1024), XErrc::invalid_argument,
                      "VM input is null"),
              "from_bytes_v of null input");
-        need(bool(VirtualMemoryStorage::from_bytes_v(owner, bytes.data(), bytes.size(), 1u << 20, {})),
+        need(bool(VirtualMemoryStorage::from_bytes_v(owner, bytes.data(), bytes.size(), 1u << 20)),
              "from_bytes_v");
         need(owner.size() == bytes.size() && std::memcmp(owner.data(), bytes.data(), bytes.size()) == 0,
              "from_bytes_v content");

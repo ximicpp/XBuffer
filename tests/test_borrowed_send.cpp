@@ -371,11 +371,9 @@ bool allowed_operations() {
                      (void)b.get_size();
                      (void)b.maximum_capacity();
                      (void)b.growth_policy();
-                     (void)b.address_stable();
                      (void)b.reserved_bytes();
                      (void)b.accessible_bytes();
                      (void)b.relayout_advised();
-                     b.prefetch_for_update();
                  }},
             };
             for (const auto& [name, run] : list) {

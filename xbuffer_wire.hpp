@@ -1339,8 +1339,6 @@ namespace xbuffer {
         // size: a change without a touch is not sent. The first such delta of a baseline, and any after
         // the content was replaced, compares everything.
         bool touched_only = false;
-        // Send each changed 64-byte block whole: a larger delta, applied with one copy per block.
-        bool whole_blocks = false;
     };
     struct XDeltaStats {
         bool key = false;                 // a key delta: the receiver starts from an empty payload

@@ -448,7 +448,7 @@ bool grows_in_place(const XUntypedBuffer::MaximumCapacity& cap, XStorageKind kin
     auto b = batch_target(cap, loaded);
     CHECK(b.raw().storage_kind() == kind && b.growth_policy() == XGrowPolicy::InPlace);
     CHECK(!loaded || b.raw().get_size() < 4096u);
-    const bool stays = b.address_stable();
+    const bool stays = b.raw().address_stable();
     const char* where = b.raw().data();
     CHECK(b.edit(append_batch) && b.ok() && batch_size(b) == std::size_t(kBatch));
     CHECK((b.raw().data() == where) == stays);
@@ -651,9 +651,7 @@ bool test_batch_operations() {
     CHECK(ints.assign(std::span<const std::int32_t>(now + 1, 100)) && ints.size() == 100u && ints.get(0) == 3);
 
     auto players = r.field<&Root::players>();
-    const auto at = players.emplace_n(500);
-    CHECK(at == 0u && players.size() == 500u);
-    CHECK(players.emplace_n(10) == 500u && players.size() == 510u);
+    CHECK(players.resize(510) && players.size() == 510u);
     CHECK(players[509].field<&Player::id>().get() == 0);
     // Batch scope over one container: plain references, resolved once.
     CHECK(players.batch([&](XVector<Player>& v) {

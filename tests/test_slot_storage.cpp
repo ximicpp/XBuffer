@@ -110,9 +110,6 @@ void storage_rule() {
     need(automatic.storage_kind() == XStorageKind::Vm, "Automatic, large maximum -> VM");
     XUntypedBuffer large_initial(kSlotMax + 1);
     need(large_initial.storage_kind() == XStorageKind::Vm, "initial > SLOT_MAX -> VM");
-    XBufferPool pool(XBufferPool::Limits{2, 1u << 26, 1u << 26});
-    XUntypedBuffer pooled(4096, XUntypedBuffer::maximum_capacity(1024 * 1024).with_pool(pool));
-    need(pooled.storage_kind() == XStorageKind::Vm, "pool -> VM");
     XUntypedBuffer pinned_small(4096, pinned(64 * 1024));
     need(pinned_small.storage_kind() == XStorageKind::Vm, "Pinned -> VM");
 
@@ -121,7 +118,6 @@ void storage_rule() {
     need(explicit_movable.storage_kind() == XStorageKind::MovableSlot, "Movable request");
     need(throws_invalid([&] { XUntypedBuffer b(4096, movable.with_growth(XGrowPolicy::Automatic)); }),
          "Movable + Automatic + large maximum refused");
-    need(throws_invalid([&] { XUntypedBuffer b(4096, movable.with_pool(pool)); }), "Movable + pool refused");
     need(throws_invalid([&] { XUntypedBuffer b(kSlotMax + 1, movable); }), "Movable + large initial refused");
 
     // Loads take the rule with the used size as the initial size.
@@ -294,7 +290,6 @@ void need_zero_past_header(const XUntypedBuffer& b, const char* what) {
 // content that reached the slot's end, after content that used part of it
 // (only that part is cleared), after a reset that left the old content past
 // the new used_end, and after a load that ended below what the slot held.
-// A pooled mapping handed to the pool's next taker reads zero the same way.
 void reused_slots_read_zero() {
     const void* slot = nullptr;
     auto take = [&](const char* what) {
@@ -328,26 +323,6 @@ void reused_slots_read_zero() {
         b.reload_verified<SlotRoot>(small_wire);
     }
     { XUntypedBuffer b = take("slot reloaded with less content cleared"); }
-
-    XBufferPool pool(XBufferPool::Limits{2, 1u << 26, 1u << 26});
-    const auto pooled = XUntypedBuffer::maximum_capacity(1024 * 1024).with_pool(pool);
-    {
-        XUntypedBuffer b(16384, pooled);
-        dirty_with_block(b, 16384 - 48);
-    }
-    {
-        XUntypedBuffer b(4096, pooled);
-        need(pool.stats().hits == 1, "pooled mapping reused");
-        need_zero_past_header(b, "pooled mapping cleared");
-        need(b.grow(16384 - b.get_size()), "grow the pooled mapping");
-        need_zero_past_header(b, "pooled mapping grown range cleared");
-        dirty_with_block(b, 3000);
-    }
-    {
-        XUntypedBuffer b(16384, pooled);
-        need(pool.stats().hits == 2, "pooled mapping reused again");
-        need_zero_past_header(b, "partly used pooled mapping cleared");
-    }
 }
 
 void growth_policy_switch_pins() {

@@ -352,14 +352,6 @@ void test_invalid_requests() {
         threw = true;
     }
     need(threw, "Pinned is refused");
-    threw = false;
-    try {
-        XBufferPool pool({4, 4u << 26, 64u << 20});
-        auto b = XUntypedBuffer::create<RelocRoot>(256, XUntypedBuffer::relocating(64u << 20).with_pool(pool));
-    } catch (const std::invalid_argument&) {
-        threw = true;
-    }
-    need(threw, "a pool is refused");
 #endif
     // Other policies: make_room grows in place within the storage.
     auto e = XUntypedBuffer::create<RelocRoot>(4096, XUntypedBuffer::maximum_capacity(64u << 20).with_growth(XGrowPolicy::Automatic));

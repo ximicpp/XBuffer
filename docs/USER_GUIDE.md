@@ -255,7 +255,7 @@ You can write correct code without this section. It has the cases with other rul
 | --- | --- | --- |
 | Movable slot | The default: the smallest slot that holds the content, whatever the limit | Changes when it outgrows the slot; above `SLOT_MAX` (256 KiB − 64 B) it moves to VM and stays there |
 | Pinned slot | `Automatic` or `Explicit` growth with a limit of at most `SLOT_MAX` | Fixed |
-| VM | `XStorage::Pinned`, an `XBufferPool`, `Automatic` growth with a limit above `SLOT_MAX`, or an initial size above it | Fixed |
+| VM | `XStorage::Pinned`, `Automatic` growth with a limit above `SLOT_MAX`, or an initial size above it | Fixed |
 
 A limit costs no memory. The content never moves while a scope runs. Freed blocks are reused but not joined;
 when longer storage is needed and at least half of the used bytes are free, or when a proxy write would pass
@@ -263,7 +263,7 @@ the maximum, the library lays the content out again (`relayout()`, section 4.4).
 stays at about two to three times its content however long it is edited.
 
 `set_maximum_capacity(bytes)` changes the limit (experimental). It is refused inside a scope, below the
-current size and for a pooled buffer.
+current size.
 
 ### 3.5 Proxies, field accessors, pinned scopes
 
@@ -305,8 +305,8 @@ if (!world.ok()) { /* world.error(), world.error_message() */ }
 
 One buffer, with its proxies, delta baselines and scopes, is used by one thread at a time, reads included:
 the library does not lock, and reading updates the buffer's bookkeeping. Another thread may take it over
-when the hand-over synchronizes. Different buffers can be used on different threads; an `XBufferPool` and an
-`XReceiver` can be shared.
+when the hand-over synchronizes. Different buffers can be used on different threads; an `XReceiver` can
+be shared.
 
 **Several threads that read the same state**, while none changes it:
 
@@ -448,9 +448,8 @@ after a failed reload.
 
 ### 4.2 Smaller savings
 
-`reserve(n)` avoids repeated growth, but spare capacity is sent with the image. `prefetch_for_update()` on
-buffers that are about to be changed, while the data for the change is still arriving, only issues cache
-prefetches. Many small structures that one thread updates at a high rate belong in one buffer
+`reserve(n)` avoids repeated growth, but spare capacity is sent with the image. Many small structures that one
+thread updates at a high rate belong in one buffer
 ([DEPLOYMENT.md](DEPLOYMENT.md#5-capacity-and-resource-limits)).
 
 ### 4.3 Delta sync: send only the changed bytes
@@ -656,7 +655,7 @@ handshake functions, the fixed-size messages, the version macros, and `XBuffer<T
 | Group | Members |
 | --- | --- |
 | Create | `create`, `try_create`, default construction, move, `swap` |
-| Limits | `maximum_capacity`, `growth_policy`, `set_growth_policy`, `grow`, `shrink_to_fit`, `get_size`, `address_stable`, `prefetch_for_update` |
+| Limits | `maximum_capacity`, `growth_policy`, `set_growth_policy`, `grow`, `shrink_to_fit`, `get_size` |
 | Access | `root`, `edit`, `read`, `plain_root`, `reset`, `has_root` |
 | Errors | `ok`, `error`, `error_message`, `clear_error` |
 | Send | `save_verified`, `save_verified_into`, `save_compact`, `save_compact_into`, `borrow_wire`, and their `try_` forms |
@@ -679,9 +678,7 @@ They may change or go in any 2.x release. Headers in `experimental/` are not par
 | C# | [CSHARP.md](CSHARP.md) |
 | Storage tuning, composing, compact wires into caller storage | Below |
 
-**Storage tuning.** Buffers with `Automatic` growth and a large limit map memory one by one; an
-`XBufferPool`, given with `maximum_capacity(n).with_pool(pool)`, reuses those mappings between messages of
-the same limit. `reserved_bytes()` and `accessible_bytes()` report what a buffer holds.
+**Storage tuning.** `reserved_bytes()` and `accessible_bytes()` report what a buffer holds.
 
 **Composing a message from existing state.** The parts are read where they are, and the draft is not
 changed:

@@ -1,8 +1,7 @@
 // V2.1 owner lookup (detail::OwnerMap): a head names no owner; its binding
 // is the payload it lies in, read from a byte table with one entry per 4 MiB
 // granule. Covers VM payloads (2^k aligned, entries only for the mapped
-// span), pinned and movable slots, pool reuse, unmapping, and heads outside
-// every payload.
+// span), pinned and movable slots, unmapping, and heads outside every payload.
 #include "xbuffer.hpp"
 
 #include <bit>
@@ -136,19 +135,8 @@ void slot_payloads() {
     ++cases;
 }
 
-void reuse_and_unmap() {
-    // A pooled mapping keeps its entries; whoever reuses it is bound at once.
-    constexpr std::size_t maximum = 8u << 20;
-    xo::XBufferPool pool(xo::XBufferPool::Limits{2, 2 * maximum, 2 * maximum});
-    const auto pooled = xo::XUntypedBuffer::maximum_capacity(maximum).with_storage(xo::XStorage::Pinned).with_pool(pool);
-    char* first = nullptr;
-    { auto b = xo::XUntypedBuffer::create<OwnerRoot>(1u << 20, pooled); first = base_of(b); }
-    need(pool.stats().cached_blocks == 1 && OwnerMap::payload_of(first) == first, "pooled mapping lost its entries");
-    auto again = xo::XUntypedBuffer::create<OwnerRoot>(1u << 20, pooled);
-    need(base_of(again) == first && pool.stats().hits == 1, "pool did not reuse the mapping");
-    require_maps(first, maximum, "reused mapping granules");
-    need(again.root<OwnerRoot>().name.binding().segment == again.arena(), "reused mapping head unbound");
-    // An unpooled mapping is unmapped and its entries cleared. 1 GiB on a
+void unmap() {
+    // The mapping of a large maximum is unmapped and its entries cleared. 1 GiB on a
     // 64-bit host; 64 MiB on a 32-bit one, whose address space may not hold
     // the aligned reservation of 1 GiB.
     constexpr std::size_t large = sizeof(void*) == 8 ? std::size_t(1) << 30 : std::size_t(64) << 20;
@@ -197,7 +185,7 @@ int main() {
     vm_payload();
     vm_power_of_two_maximum();
     slot_payloads();
-    reuse_and_unmap();
+    unmap();
     heads_outside();
     std::cout << "test_owner_map: " << cases << " cases passed\n";
     return 0;

@@ -2150,22 +2150,6 @@ public:
     bool assign(std::initializer_list<E> values) noexcept requires plain {
         return assign(std::span<const E>(values.begin(), values.size()));
     }
-    // Appends `count` value-initialized elements: the index of the first, or npos on
-    // failure.
-    static constexpr std::uint32_t npos = ~std::uint32_t(0);
-    std::uint32_t emplace_n(std::uint32_t count) noexcept {
-        const T* v = Base::get_ptr();
-        if (!v) {
-            missing();
-            return npos;
-        }
-        const std::uint32_t first = v->size_;
-        if (std::size_t(first) + count > proxy_detail::max_elements<E>) {
-            Base::a.fail(XErrc::capacity_exceeded);
-            return npos;
-        }
-        return resize(first + count) ? first : npos;
-    }
 
 private:
     char32_t csize_ = 0;

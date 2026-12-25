@@ -14,7 +14,7 @@ using namespace xbuffer;
 struct WireRoot {
     std::int32_t id{0};
     XString title;
-    XBlob blob;
+    XVector<std::byte> blob;
     XVector<std::uint32_t> values;
     XSet<std::int32_t> ids;
     XMap<std::int32_t, XString> names;
@@ -22,7 +22,7 @@ struct WireRoot {
 struct SameMembers {
     std::int32_t id{0};
     XString title;
-    XBlob blob;
+    XVector<std::byte> blob;
     XVector<std::uint32_t> values;
     XSet<std::int32_t> ids;
     XMap<std::int32_t, XString> names;
@@ -40,7 +40,7 @@ XBUFFER_RECORD_DERIVED(HasPointer, (), ptr)
 XBUFFER_REGISTER_SCHEMA_NAME(WireRoot, "test.WireRoot")
 XBUFFER_REGISTER_SCHEMA_NAME(SameMembers, "test.SameMembers")
 
-static_assert(is_wire_admitted_v<XBlob> && is_wire_admitted_v<WireRoot> && is_wire_admitted_v<SameMembers>);
+static_assert(is_wire_admitted_v<XVector<std::byte>> && is_wire_admitted_v<WireRoot> && is_wire_admitted_v<SameMembers>);
 // long is std::int64_t on 64-bit Linux, another type of the same size on macOS, and 32 bits on Windows.
 static_assert(is_wire_admitted_v<HasLong> == (std::is_same_v<long, std::int32_t> || std::is_same_v<long, std::int64_t>));
 static_assert(!is_wire_admitted_v<HasWchar> && !is_wire_admitted_v<HasLongDouble> && !is_wire_admitted_v<HasPointer>);

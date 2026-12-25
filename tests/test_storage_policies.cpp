@@ -241,11 +241,8 @@ void nested_mutation_failure_after_successful_growth() {
     assert(roundtrip.plain_root().rows[1].second == std::string(8192, 'b'));
 }
 
-void pooled_verified_lifecycle() {
-    XBufferPool pool(XBufferPool::Limits{4, 4 * limit, 4 * limit});
-    const auto options = XUntypedBuffer::maximum_capacity(limit)
-        .with_pool(pool).with_growth(XGrowPolicy::Automatic);
-    const void* first = nullptr;
+void verified_lifecycle() {
+    const auto options = XUntypedBuffer::maximum_capacity(limit).with_growth(XGrowPolicy::Automatic);
     std::string wire;
     {
         auto buffer = XBuffer<PolicyRoot>::create(4096, options);
@@ -253,34 +250,26 @@ void pooled_verified_lifecycle() {
         root->marker = 123;
         root->text = std::string(50'000, 'a');
         root->values.push_back(42);
-        first = buffer.raw().get_address();
         wire = buffer.save_verified();
     }
-    assert(pool.stats().cached_blocks == 1);
     {
         auto buffer = XBuffer<PolicyRoot>::load(wire, options);
-        assert(buffer.raw().get_address() == first && pool.stats().cached_blocks == 0);
         assert(buffer.plain_root().marker == 123 && buffer.plain_root().values[0] == 42);
         auto moved = std::move(buffer);
-        moved.plain_root().values.push_back(43); // owner index follows pooled storage
+        moved.plain_root().values.push_back(43);
         assert(moved.plain_root().values[1] == 43);
     }
-    assert(pool.stats().cached_blocks == 1 && pool.stats().hits >= 1);
     {
-        // Empty construction must clear reused logical bytes and prior graph.
         auto clean = XBuffer<PolicyRoot>::create(4096, options);
-        assert(clean.raw().get_address() == first);
         assert(clean.plain_root().marker == 0 && clean.plain_root().text.empty() && clean.plain_root().values.empty());
         const auto offset = clean.raw().arena()->used_end;
         const auto n = clean.get_size();
         for (auto i = offset; i < n; ++i) assert(clean.raw().data()[i] == 0);
     }
-    // A load makes no owner record (one is made on its first use), and a
-    // graph failure must not leave cached addresses registered.
+    // A load makes no owner record: one is made on its first use.
     detail::fail_next_registry_registration();
     { auto loaded = XBuffer<PolicyRoot>::load(wire, options); }
     assert(detail::pending_registry_failure);
-    assert(pool.stats().cached_blocks == 1);
     detail::clear_registry_failures();
     auto malformed = wire;
     XWireHeader header;
@@ -296,12 +285,11 @@ void pooled_verified_lifecycle() {
     bool rejected = false;
     try { (void)XBuffer<PolicyRoot>::load(malformed, options); }
     catch (const XException&) { rejected = true; }
-    assert(rejected && pool.stats().cached_blocks == 1);
+    assert(rejected);
     auto retry = XBuffer<PolicyRoot>::load(wire, options);
     assert(retry.plain_root().values[0] == 42);
-    pool.clear(); // live reservation is unaffected
     retry.plain_root().values.push_back(44);
-    assert(retry.plain_root().values.back() == 44 && pool.stats().cached_blocks == 0);
+    assert(retry.plain_root().values.back() == 44);
 }
 } // namespace
 
@@ -310,7 +298,7 @@ int main() {
     automatic_growth_and_limits();
     failures_and_ownership();
     nested_mutation_failure_after_successful_growth();
-    pooled_verified_lifecycle();
+    verified_lifecycle();
     automatic_reuses_before_growing();
     std::cout << "Storage policies passed\n";
 }

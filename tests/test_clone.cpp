@@ -360,19 +360,6 @@ void failure_leaves_empty_arena() {
     need(ok.save_verified<CloneRoot>() == wire, "clone after failures");
 }
 
-void pooled_source_clones_through_its_pool() {
-    XBufferPool pool(XBufferPool::Limits{4, 4 * kMax, 4 * kMax});
-    auto src = XUntypedBuffer::create<CloneRoot>(4096, cap().with_pool(pool));
-    src.root<CloneRoot>().id = 12;
-    { auto warm = XUntypedBuffer::create<CloneRoot>(4096, cap().with_pool(pool)); }
-    const auto before = pool.stats();
-    auto c = src.clone();
-    const auto after = pool.stats();
-    need(after.hits + after.misses == before.hits + before.misses + 1, "clone did not acquire through the pool");
-    need(after.hits == before.hits + 1, "clone did not reuse the pooled mapping");
-    need(c.root<CloneRoot>().id == 12, "pooled clone content");
-}
-
 // R1 slot storage: clone() keeps the source's maximum, growth policy and
 // XStorage::Pinned, which choose its storage as at creation, and
 // clone_into() relocates a movable destination slot that is too small.
@@ -458,7 +445,6 @@ int main() {
         explicit_growth_keeps_room();
         self_copy_is_refused();
         failure_leaves_empty_arena();
-        pooled_source_clones_through_its_pool();
         clone_keeps_storage_kind();
         clone_into_after_shorter_reload();
         std::cout << "test_clone passed\n";

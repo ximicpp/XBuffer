@@ -596,7 +596,6 @@ void between() {
                     case 15: { xo::XDeltaCursor cursor; need(!rx.apply_delta(b, key.substr(0, key.size() - 8 * (r() % 6)  - 1), cursor) && !b.has_root(), what); open = b.get_size() == 0; break; }
                     case 16: { auto root = b.root(); need(!root.valid(), what); root.x() = 4; break; }
                     case 17: (void)b.relayout(); need(!b.relayout_advised(), what); break;
-                    case 19: b.prefetch_for_update(); break;
                     case 20: b.set_growth_policy(XGrowPolicy::Automatic); open = b.raw().data() == at; break;
                     case 21: (void)b.raw().get_free_memory(); (void)b.raw().free_region_count(); (void)b.raw().stats(); break;
                     case 22: b.raw().touch(space->data(), 8); break;

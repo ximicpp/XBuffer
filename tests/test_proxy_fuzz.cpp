@@ -372,11 +372,7 @@ private:
         }
         if (chance(15)) {
             const std::uint32_t count = pick(40);
-            const std::uint32_t first = players.emplace_n(count);
-            if (first != PlayersRef::npos) {
-                REQUIRE(first == m->players.size());
-                m->players.resize(m->players.size() + count);
-            }
+            if (players.resize(players.size() + count)) m->players.resize(m->players.size() + count);
             REQUIRE(players.size() == m->players.size());
             return;
         }
@@ -899,7 +895,7 @@ private:
             if (model_of(h.lin)) continue;
             REQUIRE(!h.ref.valid() && h.ref.size() == 0u && h.ref.get(0) == 0);
             REQUIRE(!h.ref.push_back(1) && !h.ref.append({1, 2}) && !h.ref.assign({3}));
-            REQUIRE(h.ref.emplace_n(2) == IntsRef::npos && !h.ref.erase(0) && !h.ref.insert(0, 1));
+            REQUIRE(!h.ref.resize(2) && !h.ref.erase(0) && !h.ref.insert(0, 1));
             REQUIRE(!h.ref.batch([](XVector<std::int32_t>& v) { v.push_back(1); }));
             REQUIRE(h.ref.error() == XErrc::stale);
         }

@@ -4,7 +4,7 @@
 //
 //   - One element at a time to 10,000, in edit() and through proxies: records
 //     with names, plain records, two scalar vectors in turn, fills with an
-//     element of the vector and with a text, emplace_n() and append() of a
+//     element of the vector and with a text, resize() and append() of a
 //     proxy. The blocks taken, the content, and the received copy.
 //   - Where the rule starts: the capacity after a resize to c + k elements.
 //   - Near the maximum: a vector fills the buffer in steps of one, and the
@@ -154,7 +154,7 @@ void one_at_a_time_through_proxies() {
     Blocks units, words, numbers;
     for (std::uint32_t i = 0; i < kCount && b.ok(); ++i) {
         auto r = b.root();
-        need(i % 2 == 0 ? r.units().resize(i + 1) : r.units().emplace_n(1) == i, "a proxy's resize()", b.error_message());
+        need(r.units().resize(i + 1), "a proxy's resize()", b.error_message());
         r.units()[i].id() = std::int32_t(i);
         r.units()[i].name() = kName;
         r.a().resize(i + 1);

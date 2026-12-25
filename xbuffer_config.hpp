@@ -115,16 +115,13 @@
 
 // A prefetch hint for reading (rw 0) or writing (rw 1).
 #if defined(__GNUC__) || defined(__clang__)
-#define XBUFFER_DETAIL_PREFETCH(p, rw) __builtin_prefetch((p), (rw))
 #define XBUFFER_DETAIL_PREFETCH_WITH_MSVC(p, rw) __builtin_prefetch((p), (rw))
 #elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_AMD64))
 #include <intrin.h>
-#define XBUFFER_DETAIL_PREFETCH(p, rw) ((void)(p))
 #define XBUFFER_DETAIL_PREFETCH_WITH_MSVC(p, rw) \
     ((rw) ? _m_prefetchw(const_cast<void*>(static_cast<const void*>(p))) \
           : _mm_prefetch(reinterpret_cast<const char*>(p), _MM_HINT_T0))
 #else
-#define XBUFFER_DETAIL_PREFETCH(p, rw) ((void)(p))
 #define XBUFFER_DETAIL_PREFETCH_WITH_MSVC(p, rw) ((void)(p))
 #endif
 

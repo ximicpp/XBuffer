@@ -52,7 +52,6 @@ larger than the span is not written; the baseline keeps it for the next call.
 | --- | --- |
 | `touched_only` | Compare only what was touched, below |
 | `digest` | The delta carries a hash of the result, so the receiver notices a copy that was changed locally and a change the sender did not touch. One hash pass on each side |
-| `whole_blocks` | Send changed 64-byte blocks whole: larger, faster to apply |
 
 `save_delta_into` returns `XDeltaStats` (`key`, `empty`, `blocks`, `changed_bytes`, `compared_bytes`,
 `delta_bytes`).

@@ -370,21 +370,12 @@ void pinned_content() {
     Buffer chosen = make(1);
     fill_with_holes(chosen);
     Buffer copy = chosen.clone();
-    need(chosen.address_stable() && copy.address_stable(), "chosen: address");
+    need(chosen.raw().address_stable() && copy.raw().address_stable(), "chosen: address");
     need(!refused_in_place(chosen, "chosen") && !refused_in_place(copy, "chosen clone"), "chosen: refused");
-
-    // Not left in a pool's idle mapping.
-    const xo::XBufferPool pool({.max_cached_blocks = 1, .max_reserved_bytes = 1 << 20, .max_accessible_bytes = 1 << 20});
-    { Buffer b = Buffer::create(4096, pinned(kMax).with_pool(pool)); }
-    const auto automatic = xo::maximum_capacity(kMax).with_growth(xo::XGrowPolicy::Automatic).with_pool(pool);
-    Buffer reused = Buffer::create(4096, automatic);
-    need(pool.stats().hits == 1, "pool: not reused");
-    fill_with_holes(reused);
-    need(!refused_in_place(reused, "pool"), "pool: the request outlived its buffer");
 
     // A higher maximum moves the content (it asks for it) and keeps the request.
     Buffer grown = Buffer::create(4096, pinned(kMax / 2));
-    need(bool(grown.set_maximum_capacity(kMax)) && grown.maximum_capacity() == kMax && grown.address_stable(),
+    need(bool(grown.set_maximum_capacity(kMax)) && grown.maximum_capacity() == kMax && grown.raw().address_stable(),
          "new maximum: refused");
     fill_with_holes(grown);
     need(refused_in_place(grown, "new maximum"), "new maximum: relayouted");

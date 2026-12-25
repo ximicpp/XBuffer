@@ -111,8 +111,6 @@ struct OwnerMap {
     // False when the table cannot be allocated (only on Windows, where that happens at run time).
     static bool ready() noexcept;
     static std::uint8_t entry(std::uintptr_t address) noexcept;
-    // For a prefetch hint only: it is not an atomic access. Null while no table exists.
-    static const std::uint8_t* entry_address(std::uintptr_t address) noexcept;
     XBUFFER_DETAIL_INLINE static std::uint8_t load(const std::uint8_t& e) noexcept {
 #if defined(__GNUC__) || defined(__clang__)
         return __atomic_load_n(&e, __ATOMIC_RELAXED);
@@ -171,11 +169,6 @@ XBUFFER_DETAIL_INLINE std::uint8_t OwnerMap::entry(std::uintptr_t address) noexc
     const std::uint8_t* table = owner_map_table.load(std::memory_order_relaxed);
     return table ? load(table[index(address)]) : std::uint8_t(0);
 }
-
-XBUFFER_DETAIL_INLINE const std::uint8_t* OwnerMap::entry_address(std::uintptr_t address) noexcept {
-    const std::uint8_t* table = owner_map_table.load(std::memory_order_relaxed);
-    return table ? table + index(address) : nullptr;
-}
 #else
 // Mach-O puts a weak zero-initialized variable in __DATA,__data, all 64 MiB in the file; the
 // zero-fill section keeps it out.
@@ -188,10 +181,6 @@ inline bool OwnerMap::ready() noexcept { return true; }
 
 XBUFFER_DETAIL_INLINE std::uint8_t OwnerMap::entry(std::uintptr_t address) noexcept {
     return load(owner_map_table[index(address)]);
-}
-
-XBUFFER_DETAIL_INLINE const std::uint8_t* OwnerMap::entry_address(std::uintptr_t address) noexcept {
-    return owner_map_table + index(address);
 }
 #endif
 

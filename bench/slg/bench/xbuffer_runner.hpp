@@ -312,9 +312,7 @@ public:
         for (int q = 0; q < sc.report_reads && !wires.empty(); ++q) {
             const std::string& w = wires[std::size_t(q) % wires.size()];
             timed(st, "D.read", [&] {
-                XUntypedBuffer b = use_pool()
-                    ? XUntypedBuffer::load_verified<Report>(w, XUntypedBuffer::maximum_capacity(XUntypedBuffer::DEFAULT_MAXIMUM_CAPACITY).with_pool(pool()))
-                    : XUntypedBuffer::load_verified<Report>(w);
+                XUntypedBuffer b = XUntypedBuffer::load_verified<Report>(w);
                 st.report_sum += query_report(b.root<Report>());
             });
         }
@@ -1029,7 +1027,7 @@ private:
     // 13.1 -> 5.6 MiB at scale M with kHeldMax). Their maximum is
     // 256 MiB, or SLG_XBUFFER_CAP_MIB=N MiB (an iPhone gives a process about
     // 3.4 GiB of address space, docs/DEPLOYMENT.md, SC-12). The shard keeps a
-    // 256 MiB reservation of its own (Automatic, pooled under reuse).
+    // 256 MiB reservation of its own (Automatic).
     static xbuffer::XUntypedBuffer::MaximumCapacity cap(bool shard = false) {
         using xbuffer::XUntypedBuffer;
         static const std::size_t small = [] {
@@ -1038,9 +1036,7 @@ private:
             return mib > 0 ? std::size_t(mib) << 20 : std::size_t(256) << 20;
         }();
         if (!shard) return XUntypedBuffer::relocating(small);
-        auto c = XUntypedBuffer::maximum_capacity(std::size_t(256) << 20)
-                     .with_growth(xbuffer::XGrowPolicy::Automatic);
-        return use_pool() || reuse_mode() ? c.with_pool(pool()) : c;
+        return XUntypedBuffer::maximum_capacity(std::size_t(256) << 20).with_growth(xbuffer::XGrowPolicy::Automatic);
     }
     // Growth policy (3.6): a buffer a sender builds its messages in is
     // Relocating (1 MiB reserved, moved only when a message outgrows it) and
@@ -1066,14 +1062,6 @@ private:
     [[gnu::always_inline]] static inline void edit_in(xbuffer::XUntypedBuffer& b, Fill&& fill) {
         if (!b.template edit<T>([&](T& m) { fill(m); })) [[unlikely]]
             throw std::runtime_error(std::string("message edit failed: ") + xbuffer::to_string(b.error()));
-    }
-    // Diagnostic only (small-message probe): SLG_XBUFFER_POOL=1 reuses idle VM
-    // owners through the public XBufferPool. Every load is still load_verified.
-    static bool use_pool() { static const bool on = std::getenv("SLG_XBUFFER_POOL") != nullptr; return on; }
-    static xbuffer::XBufferPool& pool() {
-        static xbuffer::XBufferPool p(xbuffer::XBufferPool::Limits{
-            16, 16 * (std::size_t(256) << 20), std::size_t(256) << 20});
-        return p;
     }
     PlayerState& player(int i) { return players_[std::size_t(i)].template root<PlayerState>(); }
     // Receive in the reuse protocol: reload_verified copies the wire into the slot's
