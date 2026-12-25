@@ -2,7 +2,7 @@
 // hello and ack round trips, every outcome of read_schema_ack, the limits of
 // a handshake message, and the field-name digest telling apart two versions
 // whose schema_hash is the same.
-#include "../xbuffer_handshake.hpp"
+#include "../contrib/handshake/xbuffer_handshake.hpp"
 
 #include <cstdio>
 #include <cstring>

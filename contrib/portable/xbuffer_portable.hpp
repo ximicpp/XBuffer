@@ -57,7 +57,7 @@
 #endif
 
 #include "xbuffer.hpp"
-#include "xbuffer_handshake.hpp"
+#include "contrib/handshake/xbuffer_handshake.hpp"
 
 #include <bit>
 #include <cstddef>

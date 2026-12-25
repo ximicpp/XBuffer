@@ -28,7 +28,7 @@
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer.hpp"
 #include "../xbuffer_receiver.hpp"
-#include "../xbuffer_handshake.hpp"
+#include "../contrib/handshake/xbuffer_handshake.hpp"
 #include "../xbuffer_fixed_message.hpp"
 #include "../experimental/xbuffer_hash_map.hpp"
 #include "../experimental/xbuffer_delta_changes.hpp"

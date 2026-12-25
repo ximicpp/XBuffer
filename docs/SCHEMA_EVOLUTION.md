@@ -9,7 +9,7 @@ A type changes over releases in one of two ways:
   not talk: the handshake refuses the peer, and both ends update together.
 
 The library never converts messages per peer. `XSpare` and `XBUFFER_SCHEMA_FAMILY` come with `xbuffer.hpp`,
-the handshake with `xbuffer_handshake.hpp`.
+the handshake with `contrib/handshake/xbuffer_handshake.hpp`.
 
 ## 1. The rule
 
@@ -31,6 +31,8 @@ spare members.
 ([`examples/schema_handshake.cpp`](../examples/schema_handshake.cpp)). None of these calls throws.
 
 ```cpp
+#include "contrib/handshake/xbuffer_handshake.hpp"
+
 // Client
 send(make_schema_hello<game::Player, game::Chat>("client-1.4.2"));
 XSchemaAckResult r = read_schema_ack<game::Player, game::Chat>(receive());

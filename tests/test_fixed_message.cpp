@@ -6,7 +6,7 @@
 // records as elements of an ordinary XBuffer root, and the bytes themselves
 // (the batch header, a pinned tag, one tag for an add-only family).
 #include "../xbuffer_fixed_message.hpp"
-#include "../xbuffer_handshake.hpp"
+#include "../contrib/handshake/xbuffer_handshake.hpp"
 
 #include <array>
 #include <cstdio>

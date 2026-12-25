@@ -18,7 +18,11 @@
 // Every in_family row must equal its same row (perf_gate fails otherwise).
 #include "rows.hpp"
 #include "xbuffer_receiver.hpp"
-#include "xbuffer_handshake.hpp"
+#if __has_include("contrib/handshake/xbuffer_handshake.hpp")
+#  include "contrib/handshake/xbuffer_handshake.hpp"
+#else   // the base of a comparison may be 2.5
+#  include "xbuffer_handshake.hpp"
+#endif
 #include "slg/model_xbuffer.hpp"
 
 #include <cstdint>

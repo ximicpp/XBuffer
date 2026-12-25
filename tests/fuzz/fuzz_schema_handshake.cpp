@@ -12,7 +12,7 @@
 // The handshake is both ends' code, so the client build (C++20 field lists)
 // runs it too.
 #include "v2_fuzz_core.hpp"
-#include "../../xbuffer_handshake.hpp"
+#include "../../contrib/handshake/xbuffer_handshake.hpp"
 #include "../schema_family/player_versions.hpp"
 
 #include <filesystem>

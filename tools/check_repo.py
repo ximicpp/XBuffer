@@ -6,7 +6,7 @@ usage: check_repo.py      (the `meta` step of tools/local_validate.sh)
 - Tracked text files are English: no Chinese, Japanese or Korean characters,
   which compilers and terminals with another code page garble. Test data that
   needs such bytes writes them as escapes.
-- Of the headers in the repository root and in experimental/ only
+- Of the headers in the repository root, contrib/ and experimental/ only
   xbuffer_schema_reflect.hpp uses reflection (std::meta, ^^), so the field-list
   builds see the same code.
 - The examples stay on the public interface: they never name XUntypedBuffer or
@@ -71,7 +71,7 @@ def main():
         if text is None:
             continue
         report(name, text.split("\n"), CJK, "not English")
-        if (name.endswith(".hpp") and posixpath.dirname(name) in ("", "experimental") and
+        if (name.endswith(".hpp") and name.partition("/")[0] in (name, "contrib", "experimental") and
                 name != "xbuffer_schema_reflect.hpp"):
             report(name, code_lines(text), REFLECTION, "reflection outside xbuffer_schema_reflect.hpp")
         if name.startswith("examples/") and name.endswith((".cpp", ".hpp")):

@@ -21,7 +21,7 @@
 //     by itself, up to its maximum_capacity.
 //   - edit() for a batch of changes that allocate; check its result.
 #include "game_protocol.hpp"
-#include "../xbuffer_handshake.hpp"
+#include "../contrib/handshake/xbuffer_handshake.hpp"
 #include "../xbuffer_receiver.hpp"
 
 #include <cstddef>
