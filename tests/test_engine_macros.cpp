@@ -157,7 +157,7 @@
 #include "../xbuffer.hpp"
 #include "xbuffer_compactor.hpp"   // the tests' oracle (tests/support)
 #include "../xbuffer_fixed_message.hpp"
-#include "../xbuffer_handshake.hpp"
+#include "../contrib/handshake/xbuffer_handshake.hpp"
 #include "../experimental/xbuffer_hash_map.hpp"
 #include "../experimental/xbuffer_delta_changes.hpp"
 #include "../csharp/xbuffer_csharp.hpp"

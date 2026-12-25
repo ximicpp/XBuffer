@@ -6,7 +6,7 @@
 // The first frame each way is the handshake (hello, then ack); every later
 // frame is one message. Compression, if any, goes inside a frame. The
 // "connection" here is two in-memory byte queues so the example runs alone.
-#include "../xbuffer_handshake.hpp"
+#include "../contrib/handshake/xbuffer_handshake.hpp"
 
 #include <cstdint>
 #include <cstdio>

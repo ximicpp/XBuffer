@@ -6,8 +6,8 @@
 // programs talk when they work in the same version of each root type or in versions of one
 // add-only family.
 
-#include "xbuffer.hpp"
-#include "xbuffer_schema_names.hpp"
+#include "../../xbuffer.hpp"
+#include "../../xbuffer_schema_names.hpp"
 
 #include <cstddef>
 #include <cstdint>

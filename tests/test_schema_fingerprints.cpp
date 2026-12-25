@@ -6,7 +6,7 @@
 // field lists and with C++26 reflection, computes the same numbers.
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "../xbuffer.hpp"
-#include "../xbuffer_handshake.hpp"
+#include "../contrib/handshake/xbuffer_handshake.hpp"
 #include "../xbuffer_schema_family.hpp"
 
 #include <array>

@@ -48,7 +48,11 @@
 // Exit status 0 when every check passed.
 #define XBUFFER_FORCE_FULL_CHECK 0   // admit is the real admit path; full is asked for explicitly
 #include "xbuffer.hpp"
-#include "xbuffer_handshake.hpp"
+#if __has_include("contrib/handshake/xbuffer_handshake.hpp")
+#  include "contrib/handshake/xbuffer_handshake.hpp"
+#else   // up to 2.5
+#  include "xbuffer_handshake.hpp"
+#endif
 #include "xbuffer_receiver.hpp"
 #if __has_include("xbuffer_fixed_message.hpp")
 #  include "xbuffer_fixed_message.hpp"

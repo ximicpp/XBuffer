@@ -26,7 +26,7 @@ This needs only a C++20 compiler ([docs/BUILD_AND_PLATFORMS.md](docs/BUILD_AND_P
 ## Code
 
 - PascalCase classes, snake_case functions, `mPascalCase` members, UPPER_SNAKE_CASE constants, namespace `xbuffer`.
-- A new experimental add-on goes into `experimental/`, and no header in the root includes it.
+- A new experimental add-on goes into `experimental/`. No header in the root includes `experimental/` or `contrib/`.
 - English only, in code, comments and documents, with no CJK characters in text files.
 - A file header says in at most 10 lines what the header provides and which document has the details. Usage examples belong
   in the documents.

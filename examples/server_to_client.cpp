@@ -22,7 +22,7 @@
 //             message), XStatus instead of exceptions (the client may be
 //             built with -fno-exceptions or MSVC /EHs-c-), read in place.
 #include "game_protocol.hpp"
-#include "../xbuffer_handshake.hpp"
+#include "../contrib/handshake/xbuffer_handshake.hpp"
 #include "../xbuffer_receiver.hpp"
 
 #include <cstddef>

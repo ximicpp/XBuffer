@@ -643,7 +643,7 @@ versions is never promised.
 | K7 | The same object representation on every verified compiler and platform |
 | K8 | Clients build as C++20 with their native compilers and use the same wire as servers |
 | K9 | Whole-state deltas (format 2.0) |
-| K10 | Versions of one add-only family interoperate without conversion; other generations are refused at connect time |
+| K10 | Versions of one add-only family interoperate without conversion; other generations are refused at connect time (`contrib/handshake`) |
 | K11 | Records without containers are sent as their own bytes and read in place |
 
 **The stable interface**: the containers, `XOptional`, the `XRef` proxies and field accessors, the
@@ -666,9 +666,15 @@ handshake functions, the fixed-size messages, the version macros, and `XBuffer<T
 `xbuffer_version.hpp` has `XBUFFER_VERSION_MAJOR`, `_MINOR`, `_PATCH`, `_PRERELEASE`, `_STRING` and
 `XBUFFER_VERSION_AT_LEAST(major, minor, patch)`.
 
-## 9. Add-ons (experimental)
+## 9. Add-ons
 
-They may change or go in any 2.x release. Headers in `experimental/` are not part of `xbuffer.hpp`.
+`xbuffer.hpp` includes no header of `contrib/` or `experimental/`. Under the promise of section 8:
+
+| Add-on | Header |
+| --- | --- |
+| The schema handshake | `contrib/handshake/xbuffer_handshake.hpp`: [SCHEMA_EVOLUTION.md](SCHEMA_EVOLUTION.md#2-the-first-release-reserve-and-handshake) |
+
+Experimental, may change or go in any release:
 
 | Add-on | Interface |
 | --- | --- |

@@ -24,7 +24,7 @@
 #include "gs/auth.hpp"
 #include "gs/game.hpp"  // the schema, the protocol
 #include "gs/wire.hpp"
-#include "xbuffer_handshake.hpp"
+#include "contrib/handshake/xbuffer_handshake.hpp"
 #include "xbuffer_receiver.hpp"
 
 #include <algorithm>

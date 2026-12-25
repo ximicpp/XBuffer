@@ -20,7 +20,7 @@
 // a dense wire (view() needs one; wires below 4 KiB always are), small
 // per-link limits on the server.
 #include "game_protocol.hpp"
-#include "../xbuffer_handshake.hpp"
+#include "../contrib/handshake/xbuffer_handshake.hpp"
 #include "../xbuffer_receiver.hpp"
 
 #include <array>

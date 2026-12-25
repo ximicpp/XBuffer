@@ -22,7 +22,7 @@
 #define XBUFFER_FORCE_FULL_CHECK 0
 #include "support/portable_first.hpp"  // contrib/portable first on a big-endian host
 #include "schema_family/player_versions.hpp"
-#include "../xbuffer_handshake.hpp"
+#include "../contrib/handshake/xbuffer_handshake.hpp"
 #include "../xbuffer_receiver.hpp"
 #include "support/checked_delta.hpp"
 #include "zero_run_wire.hpp"

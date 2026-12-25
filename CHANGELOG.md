@@ -39,6 +39,8 @@ This will be 3.0.0: the entries marked **Incompatible** change the stable interf
 - **Incompatible: `a = b` does not compile for a named proxy `a` of a record or container.** Since 2.3 it gave a warning and
   made `a` name another object. Write `a.rebind(b)` for that (`emplace(b)` for a proxy in a
   `std::optional`), or `a.set(b)` to copy the data.
+- **Incompatible: the handshake header moved.** Write `#include "contrib/handshake/xbuffer_handshake.hpp"`, in a checkout and
+  in an installed package. The functions and messages are the same.
 - **Incompatible: small parts without a use are gone.** Write instead:
   - `XBufferPool` and `with_pool`: keep a buffer and `reload` into it, or use the default storage, which keeps freed slots.
   - `XDeltaOptions::whole_blocks`: leave it out. Deltas with whole blocks are still read.

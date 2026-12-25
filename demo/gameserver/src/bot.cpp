@@ -52,7 +52,7 @@
 #include "gs/metrics.hpp"
 #include "gs/net.hpp"
 #include "gs/redis.hpp"
-#include "xbuffer_handshake.hpp"
+#include "contrib/handshake/xbuffer_handshake.hpp"
 #include "xbuffer_receiver.hpp"
 
 #include <algorithm>
