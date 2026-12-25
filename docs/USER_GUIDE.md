@@ -70,9 +70,8 @@ XBUFFER_RECORD(March, id, eta, troops)
 
 - List every data member in declaration order. A missing, repeated or misordered member does not compile.
   C++26 builds check the list against reflection and may omit it; both builds write the same bytes.
-- Records are aggregates: no constructors, private members or virtual functions.
-  `XBUFFER_RECORD_DERIVED(Player, (Entity), level, items)` lists bases, for local buffers only: a type that
-  is sent has none.
+- Records are aggregates: no constructors, private members, virtual functions or base classes. Make a base
+  class a member.
 - The list also declares the record *ordinary*: no destructor, copy or move operation of its own. That lets
   `XVector` move such elements with one `memmove`. A C++26 record without a list is declared with
   `XBUFFER_ORDINARY_RECORDS(A, B)` instead (never both). A wrong promise is undefined behavior; list a record
@@ -93,7 +92,7 @@ XBUFFER_RECORD(March, id, eta, troops)
 
 Peers built from the same schema source exchange every wire type byte for byte on every supported platform,
 whichever compiler each side uses and whether it builds with field lists or reflection. A type that could
-break this does not compile: a record that is sent has no bases, no bit-fields, alignment at most 8 and the
+break this does not compile: a record that is sent has no bit-fields, alignment at most 8 and the
 natural layout (no `#pragma pack`, `[[no_unique_address]]`, or `alignas` on a member). At run time every
 wire carries the root type's fingerprint (name and layout), and a mismatch is refused with
 `XErrc::schema_mismatch` before anything is read. Big-endian hosts convert at the boundary through an
@@ -286,8 +285,8 @@ if (!world.ok()) { /* world.error(), world.error_message() */ }
 - **A proxy** (`XRef<T>`) remembers the buffer and a path to the object, and stays valid when the buffer
   moves. After the content is replaced it is stale: reads give empty values, writes return false and record
   `stale`.
-- **`=` writes data; `rebind()` changes what the proxy names.** On a named proxy of a record or container,
-  `u = other` still means `rebind`, with a compiler warning; 3.0 removes it.
+- **`=` writes data; `rebind()` changes what the proxy names.** `u = other` does not compile for a named proxy
+  of a record or container: write `u.set(other)` to copy the data, or `u.rebind(other)`.
 - **Field accessors** come from `XBUFFER_RECORD`. A field named like a function of the proxy (`get`, `set`,
   `rebind`, `field`, `member`, `valid`, `error`), or of a record without a list, is reached with
   `u.field<&Unit::hp>()`.

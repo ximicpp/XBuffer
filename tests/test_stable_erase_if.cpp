@@ -138,12 +138,9 @@ static_assert(offsetof(ImplicitRecord,name)+sizeof(ImplicitRecord::name)<=offset
 static_assert(offsetof(ImplicitRecord,values)+sizeof(ImplicitRecord::values)<=offsetof(ImplicitRecord,nested));
 static_assert(offsetof(ImplicitRecord,nested)+sizeof(ImplicitRecord::nested)<=offsetof(ImplicitRecord,raw));
 struct VolatileRecord { volatile std::uint32_t value; };
-struct OwningBase { xo::XString value; };
-struct DerivedOwning : OwningBase { std::uint32_t id; };
 struct OverlapUnapproved { [[no_unique_address]] xo::XString value; };
 namespace xbuffer {
 template<> struct StableEraseOrdinaryMembers<VolatileRecord> : std::true_type {};
-template<> struct StableEraseOrdinaryMembers<DerivedOwning> : std::true_type {};
 }
 struct UncustomizedRecord { xo::XString name; ~UncustomizedRecord() noexcept {} };
 struct OptedUserDestructor { xo::XString name; ~OptedUserDestructor() noexcept {} };
@@ -156,9 +153,7 @@ template<> struct is_byte_copy_safe<OptedUserDestructor> : std::true_type {};
 }
 struct EraseRoot { xo::XVector<EraseRecord> records; xo::XVector<std::uint32_t> numbers;
                    xo::XVector<ImplicitRecord> implicit_records; };
-XBUFFER_RECORD_DERIVED(OwningBase, (), value)
 XBUFFER_RECORD_DERIVED(VolatileRecord, (), value)
-XBUFFER_RECORD_DERIVED(DerivedOwning, (OwningBase), id)
 XBUFFER_RECORD_DERIVED(OverlapUnapproved, (), value)
 XBUFFER_RECORD_DERIVED(UncustomizedRecord, (), name)
 XBUFFER_RECORD_DERIVED(OptedUserDestructor, (), name)
@@ -177,7 +172,6 @@ static_assert(!Erasable<xo::XVector<OptedUserDestructor>>);
 #endif
 static_assert(!fd::stable_erase_supported<volatile std::uint32_t>());
 static_assert(!fd::stable_erase_supported<VolatileRecord>());
-static_assert(!fd::stable_erase_supported<DerivedOwning>());
 static_assert(!fd::stable_erase_supported<OverlapUnapproved>());
 #if defined(__cpp_lib_is_implicit_lifetime) // C++23 library trait; GCC 13/Clang 18 C++20 lack it
 static_assert(!std::is_implicit_lifetime_v<EraseRecord>);

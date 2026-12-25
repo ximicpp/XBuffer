@@ -1714,16 +1714,10 @@ namespace xbuffer {
                     if constexpr (wire_value_needs_validation_v<Elem>)
                         for (std::uint32_t i = 0; i < v.size_; ++i) save_reached(base, tx, data[i]);
                 } else if constexpr (std::is_class_v<CleanT>) {
-                    (void)for_each_reflected_subobject_v<CleanT>(
-                        [&](auto index) {
-                            save_reached(base, tx, static_cast<const schema::base_t<CleanT, decltype(index)::value>&>(value));
-                            return vok();
-                        },
-                        [&](auto index) {
-                            using member = schema::member_t<CleanT, decltype(index)::value>;
-                            save_reached(base, tx, member::get(value));
-                            return vok();
-                        });
+                    for_each_member<CleanT>([&](auto index) {
+                        using member = schema::member_t<CleanT, decltype(index)::value>;
+                        save_reached(base, tx, member::get(value));
+                    });
                 }
             }
             static void touch_owned(XBufferCore& core, const void* p, std::size_t bytes) noexcept {
@@ -1791,16 +1785,10 @@ namespace xbuffer {
                     if constexpr (wire_value_needs_validation_v<Elem>)
                         for (std::uint32_t i = 0; i < v.size_; ++i) touch_reached(core, log, data[i]);
                 } else if constexpr (std::is_class_v<CleanT>) {
-                    (void)for_each_reflected_subobject_v<CleanT>(
-                        [&](auto index) {
-                            touch_reached(core, log, static_cast<const schema::base_t<CleanT, decltype(index)::value>&>(value));
-                            return vok();
-                        },
-                        [&](auto index) {
-                            using member = schema::member_t<CleanT, decltype(index)::value>;
-                            touch_reached(core, log, member::get(value));
-                            return vok();
-                        });
+                    for_each_member<CleanT>([&](auto index) {
+                        using member = schema::member_t<CleanT, decltype(index)::value>;
+                        touch_reached(core, log, member::get(value));
+                    });
                 }
             }
             // The baseline holds the buffer as of the log's current period. A touches baseline pairing alone

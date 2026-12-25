@@ -7,8 +7,8 @@
 
 // Field-list backend of xbuffer_schema.hpp and the macros that write the lists (rules:
 // docs/USER_GUIDE.md section 2.1). XBUFFER_RECORD also declares T ordinary (shift path, stable
-// erase, raw receive); XBUFFER_RECORD_DERIVED does not, so an XVector of it moves elements one
-// at a time. Under C++26 reflection a written list is checked against it.
+// erase, raw receive); XBUFFER_RECORD_DERIVED(T, (), ...) does not, so an XVector of it moves
+// elements one at a time. Under C++26 reflection a written list is checked against it.
 
 #include <array>
 #include <cstddef>
@@ -96,6 +96,7 @@ namespace xbuffer::schema {
         using type_at = std::tuple_element_t<I, std::tuple<Ts...>>;
 #endif
 
+        // Of the library's containers; a record has none.
         template <class... Bases> struct bases {};
 
         template <class T, bool Ordinary, class Bases, class... Fields> struct record;
@@ -196,8 +197,8 @@ namespace xbuffer::schema {
 } // namespace xbuffer::schema
 
 namespace xbuffer {
-    // The named accessors of a record proxy: `u.hp()` is `u.field<&T::hp>()`. Each level derives
-    // from Next, so a nearer name hides a farther one.
+    // The named accessors of a record proxy: `u.hp()` is `u.field<&T::hp>()`. Next is the proxy's
+    // state, whose names a field's name hides.
     template <class T, class Self, class Next>
     struct XRecordAccess;
 } // namespace xbuffer
@@ -282,6 +283,8 @@ namespace xbuffer {
               XBUFFER_SCHEMA_DETAIL_FOR_EACH(XBUFFER_SCHEMA_DETAIL_FIELD_OF, T, __VA_ARGS__)> {}; \
     XBUFFER_SCHEMA_DETAIL_ACCESSORS(T, __VA_ARGS__)
 
+#define XBUFFER_DETAIL_NO_BASES "a record cannot have a base class, make it a member"
+
 #define XBUFFER_SCHEMA_DETAIL_COMPLETE(macro, T)                               \
     static_assert(::std::is_class_v<T> && !::std::is_union_v<T>,              \
         macro "(" #T ", ...): " #T " must be a class type, not a union");      \
@@ -290,13 +293,14 @@ namespace xbuffer {
         "constructors, no private or protected members, no virtual functions)"); \
     static_assert(::xbuffer::schema::describe_detail::fields_belong_to<T>(), \
         macro "(" #T ", ...): list only members declared in " #T " itself; "   \
-        "name base classes in XBUFFER_RECORD_DERIVED(" #T ", (Base...), ...)"); \
+        XBUFFER_DETAIL_NO_BASES);                                              \
     static_assert(::xbuffer::schema::describe_detail::offsets_ascending<T>(), \
         macro "(" #T ", ...): list every member once, in declaration order "   \
         "(members must not overlap)");                                         \
     static_assert(::xbuffer::schema::describe_detail::covers_all_members<T>(), \
         macro "(" #T ", ...): the list does not name every non-static data "   \
-        "member of " #T ", or " #T " has a base class (XBUFFER_RECORD_DERIVED)");
+        "member of " #T ", or " #T " has a base class: "                       \
+        XBUFFER_DETAIL_NO_BASES);
 
 // REFLECTION_CHECK comes from the active backend, ORDINARY from xbuffer_registration.hpp.
 #define XBUFFER_RECORD(T, ...)                                                 \
@@ -306,9 +310,12 @@ namespace xbuffer {
     XBUFFER_SCHEMA_DETAIL_REFLECTION_CHECK("XBUFFER_RECORD", T)                \
     XBUFFER_SCHEMA_DETAIL_ORDINARY(T)
 
+// For a record that declares a destructor or a copy or move member. BASES is ().
 #define XBUFFER_RECORD_DERIVED(T, BASES, ...)                                  \
     XBUFFER_CHECK_GLOBAL_NAMESPACE_("XBUFFER_RECORD_DERIVED")                  \
     XBUFFER_SCHEMA_DETAIL_DESCRIPTION(T, false, BASES, __VA_ARGS__)            \
+    static_assert(::xbuffer::schema::description<T>::base_count == 0,          \
+        "XBUFFER_RECORD_DERIVED(" #T ", ...): " XBUFFER_DETAIL_NO_BASES);     \
     XBUFFER_SCHEMA_DETAIL_COMPLETE("XBUFFER_RECORD_DERIVED", T)                \
     XBUFFER_SCHEMA_DETAIL_REFLECTION_CHECK("XBUFFER_RECORD_DERIVED", T)
 

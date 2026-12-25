@@ -211,21 +211,10 @@ void rebinding() {
     id.rebind(units[1].id());
     id = 10;
     check(units[0].id() == 0 && units[1].id() == 10 && units[2].id() == 20, "rebind");
-#if defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#elif defined(_MSC_VER)
-#pragma warning(push)
-#pragma warning(disable : 4996)
-#endif
-    u = units[1];
-#if defined(__GNUC__)
-#pragma GCC diagnostic pop
-#elif defined(_MSC_VER)
-#pragma warning(pop)
-#endif
-    u.id() = 11;
-    check(units[1].id() == 11 && units[2].id() == 20, "a named record proxy still re-aims");
+    // Not `u = units[1]`: it could mean either.
+    static_assert(!std::is_assignable_v<decltype(u)&, decltype(units[1])>);
+    static_assert(!std::is_assignable_v<decltype(units)&, decltype(units)&>);
+    static_assert(std::is_assignable_v<decltype(units[0]), decltype(units[1])>);
     whole(b, "rebinding");
 }
 

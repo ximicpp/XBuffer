@@ -17,11 +17,6 @@ XBUFFER_RECORD(Mesh, id, points)
 #elif defined(CASE_pointer)        // a pointer member
 struct Mesh { std::int32_t id; const char* label; };
 XBUFFER_RECORD(Mesh, id, label)
-#elif defined(CASE_base)           // a base class
-struct Shape { std::int32_t id; };
-XBUFFER_RECORD(Shape, id)
-struct Mesh : Shape { std::int32_t points; };
-XBUFFER_RECORD_DERIVED(Mesh, (Shape), points)
 #elif defined(CASE_recursive) || defined(CASE_recursive_load)  // a record in it holds itself
 struct Part { std::int32_t id; XVector<Part> parts; };
 XBUFFER_RECORD(Part, id, parts)

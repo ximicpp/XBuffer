@@ -36,22 +36,8 @@ struct Root {
 XBUFFER_RECORD(Root, ints, players, map, set, title, named, counter)
 XBUFFER_REGISTER_SCHEMA_NAME(Root, "test.proxy.Root")
 
-struct PartA {
-    std::int32_t a{0};
-};
-XBUFFER_RECORD(PartA, a)
-struct PartB {
-    std::int64_t b{0};
-};
-XBUFFER_RECORD(PartB, b)
-struct Both : PartA, PartB {
-    std::int32_t c{0};
-};
-XBUFFER_RECORD_DERIVED(Both, (PartA, PartB), c)
-
 // Part 3: named accessors. Field names that are also names of the proxy's
-// state (a, path) or functions (get, error), bases at a nonzero offset, and
-// C arrays.
+// state (a, path) or functions (get, error), and C arrays.
 struct Odd {
     std::int32_t get{0};
     std::int32_t error{0};
@@ -59,21 +45,12 @@ struct Odd {
     std::int32_t a{0};
 };
 XBUFFER_RECORD(Odd, get, error, path, a)
-struct BaseA {
-    std::int64_t x{0};
-};
-XBUFFER_RECORD(BaseA, x)
-struct BaseB {
-    std::int32_t y{0};
-    XString tag;
-};
-XBUFFER_RECORD(BaseB, y, tag)
-struct Derived : BaseA, BaseB {
+struct Named {
     std::int32_t z{0};
     std::int32_t grid[2][3]{};
     XVector<Odd> odds;
 };
-XBUFFER_RECORD_DERIVED(Derived, (BaseA, BaseB), z, grid, odds)
+XBUFFER_RECORD(Named, z, grid, odds)
 
 #define CHECK(c)                                                                     \
     do {                                                                             \
@@ -208,18 +185,6 @@ bool test_records_and_elements() {
     CHECK(players.push_back(players[0]));
     CHECK(players.back().field<&Player::name>().copy() == "player-name-long-0");
     CHECK(players.back().field<&Player::items>().size() == 4u);
-    return true;
-}
-
-// A member of a base at a nonzero offset is found at that offset.
-bool test_base_members() {
-    auto b = XUntypedBuffer::create<Both>(256, XUntypedBuffer::relocating());
-    auto r = b.ref<Both>();
-    r.field<&PartA::a>() = 1;
-    r.field<&PartB::b>() = 2;
-    r.field<&Both::c>() = 3;
-    const Both& raw = b.root<Both>();
-    CHECK(raw.a == 1 && raw.b == 2 && raw.c == 3);
     return true;
 }
 
@@ -606,13 +571,9 @@ bool test_named_accessors() {
     CHECK(fresh.counter().get() == 0 && fresh.players().size() == 0u);
     CHECK(t.ok());
 
-    auto d = XBuffer<Derived>::create(256, XUntypedBuffer::relocating());
+    auto d = XBuffer<Named>::create(256, XUntypedBuffer::relocating());
     auto v = d.root();
-    v.x() = 11;                               // BaseA, at offset 0
-    v.y() = 22;                               // BaseB, at a nonzero offset
-    v.tag() = "tagged";
     v.z() = 33;
-    CHECK(v.field<&BaseB::y>().get() == 22);  // a base member through field<>
     v.grid()[1][2] = 5;
     v.grid()[0][0] += 1;
     CHECK(v.grid().size() == 2u && v.grid()[1].size() == 3u);
@@ -631,7 +592,7 @@ bool test_named_accessors() {
     CHECK(odd.error() == XErrc::ok && odd.valid());
     CHECK(odd.get().get == 3 && odd.get().error == 4 && odd.get().path == 2 && odd.get().a == 1);
     const auto& dr = d.plain_root();
-    CHECK(dr.x == 11 && dr.y == 22 && dr.tag.view() == "tagged" && dr.z == 33);
+    CHECK(dr.z == 33);
     CHECK(dr.grid[1][2] == 5 && dr.grid[0][0] == 1 && dr.odds[0].path == 2);
     // A loaded buffer: the same accessors.
     auto back = XBuffer<Root>::load(XBuffer<Root>::create().save_verified());
@@ -904,7 +865,6 @@ int main() {
     ok = test_proxy_survives_moves() && ok;
     ok = test_reserved_proxy_writes() && ok;
     ok = test_records_and_elements() && ok;
-    ok = test_base_members() && ok;
     ok = test_maps_sets_strings() && ok;
     ok = test_xbuffer_moves_and_lifetime() && ok;
     ok = test_pin_scopes() && ok;

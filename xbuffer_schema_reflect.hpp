@@ -122,7 +122,7 @@ namespace xbuffer::schema {
 
 #define XBUFFER_SCHEMA_DETAIL_REFLECTION_CHECK(macro, T)                       \
     static_assert(::xbuffer::schema::reflect_detail::description_bases_match<T>(), \
-        macro "(" #T ", ...): the base classes differ from what reflection sees"); \
+        macro "(" #T ", ...): " #T " has a base class: " XBUFFER_DETAIL_NO_BASES); \
     static_assert(::xbuffer::schema::reflect_detail::description_members_match<T>(), \
         macro "(" #T ", ...): the members differ from what reflection sees "  \
         "(names, order, offsets or types)");                                   \

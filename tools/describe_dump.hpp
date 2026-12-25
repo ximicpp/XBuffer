@@ -4,7 +4,7 @@
 //
 //   std::vector<std::string> lines = xbuffer_describe_dump::lines<Root1, Root2>();
 //
-// Records are visited through members, bases, C arrays, std::array and
+// Records are visited through members, C arrays, std::array and
 // XBuffer containers, and listed dependencies first (a record's line comes
 // after the lines of the records it contains), which is the order the lines
 // must appear in. XBuffer's own types are described by the library and are
@@ -33,8 +33,7 @@ namespace xbuffer_describe_dump {
     template <class T> struct is_key_value : std::false_type {};
     template <class K, class V> struct is_key_value<xo::XKeyValue<K, V>> : std::true_type {};
 
-    // XBuffer's own heads, by exact type: a user record derived from one (a
-    // struct with an XString base, say) still needs its own line.
+    // XBuffer's own heads, by exact type.
     template <class T> struct is_library_head : std::false_type {};
     template <> struct is_library_head<xo::XString> : std::true_type {};
     template <class E> struct is_library_head<xo::XVector<E>> : std::true_type {};
@@ -82,6 +81,8 @@ namespace xbuffer_describe_dump {
         if (!std::is_aggregate_v<T>) return "not an aggregate (user-declared constructor, private member or virtual function)";
         if (std::meta::has_template_arguments(^^T) && qualified_name(^^T).find(',') != std::string::npos)
             return "a template specialization whose name has commas: describe it through an alias";
+        if (!std::meta::bases_of(^^T, std::meta::access_context::unchecked()).empty())
+            return "a base class: make it a member";
         for (auto member : std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked())) {
             if (!std::meta::has_identifier(member)) return "an anonymous member";
             if (std::meta::is_bit_field(member)) return "a bit-field";
@@ -146,31 +147,17 @@ namespace xbuffer_describe_dump {
 
         template <class T>
         void describable(const char* name) {
-            static constexpr auto bases = std::define_static_array(
-                std::meta::bases_of(^^T, std::meta::access_context::unchecked()));
             static constexpr auto members = std::define_static_array(
                 std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()));
-            std::string base_list;
-            template for (constexpr auto base : bases) {
-                visit<typename [:std::meta::type_of(base):]>();
-                base_list += (base_list.empty() ? "" : ", ") + qualified_name_of<typename [:std::meta::type_of(base):]>();
-            }
             std::string member_list;
             template for (constexpr auto member : members) {
                 visit<typename [:std::meta::type_of(member):]>();
                 member_list += std::string(", ") + std::string(std::meta::identifier_of(member));
             }
-            constexpr bool ordinary = bases.size() == 0 && xo::schema::implicit_lifetime_aggregate<T>() &&
+            constexpr bool ordinary = xo::schema::implicit_lifetime_aggregate<T>() &&
                                       xo::schema::only_implicit_special_members<T>();
             if (ordinary) lines.push_back(std::string("XBUFFER_RECORD(") + name + member_list + ")");
-            else lines.push_back(std::string("XBUFFER_RECORD_DERIVED(") + name + ", (" + base_list + ")" +
-                                 member_list + ")");
-        }
-
-        template <class T>
-        static std::string qualified_name_of() {
-            static constexpr const char* name = std::define_static_string(qualified_name(^^T));
-            return name;
+            else lines.push_back(std::string("XBUFFER_RECORD_DERIVED(") + name + ", ()" + member_list + ")");
         }
     };
 

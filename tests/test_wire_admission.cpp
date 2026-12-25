@@ -31,20 +31,12 @@ struct HasLong { long value; };
 struct HasWchar { wchar_t value; };
 struct HasLongDouble { long double value; };
 struct HasPointer { std::int32_t* ptr; };
-struct BaseRecord { std::int32_t base; };
-struct DerivedRecord : BaseRecord { std::int32_t extra; };
-struct ExtendedString : XString { std::int32_t extra; };
-struct ExtendedMap : XMap<std::int32_t, std::int32_t> { std::int32_t extra; };
 XBUFFER_RECORD_DERIVED(WireRoot, (), id, title, blob, values, ids, names)
 XBUFFER_RECORD_DERIVED(SameMembers, (), id, title, blob, values, ids, names)
 XBUFFER_RECORD_DERIVED(HasLong, (), value)
 XBUFFER_RECORD_DERIVED(HasWchar, (), value)
 XBUFFER_RECORD_DERIVED(HasLongDouble, (), value)
 XBUFFER_RECORD_DERIVED(HasPointer, (), ptr)
-XBUFFER_RECORD_DERIVED(BaseRecord, (), base)
-XBUFFER_RECORD_DERIVED(DerivedRecord, (BaseRecord), extra)
-XBUFFER_RECORD_DERIVED(ExtendedString, (xbuffer::XString), extra)
-XBUFFER_RECORD_DERIVED(ExtendedMap, (xbuffer::XMap<int, int>), extra)
 XBUFFER_REGISTER_SCHEMA_NAME(WireRoot, "test.WireRoot")
 XBUFFER_REGISTER_SCHEMA_NAME(SameMembers, "test.SameMembers")
 
@@ -52,7 +44,6 @@ static_assert(is_wire_admitted_v<XBlob> && is_wire_admitted_v<WireRoot> && is_wi
 // long is std::int64_t on 64-bit Linux, another type of the same size on macOS, and 32 bits on Windows.
 static_assert(is_wire_admitted_v<HasLong> == (std::is_same_v<long, std::int32_t> || std::is_same_v<long, std::int64_t>));
 static_assert(!is_wire_admitted_v<HasWchar> && !is_wire_admitted_v<HasLongDouble> && !is_wire_admitted_v<HasPointer>);
-static_assert(!is_wire_admitted_v<DerivedRecord> && !is_wire_admitted_v<ExtendedString> && !is_wire_admitted_v<ExtendedMap>);
 
 static_assert(wire_schema_hash_v<WireRoot>() != wire_schema_hash_v<SameMembers>());
 static_assert(wire_root_type_id_v<WireRoot>() != wire_root_type_id_v<SameMembers>());

@@ -1019,26 +1019,6 @@ namespace proxy_detail {
 } // namespace proxy_detail
 
 namespace proxy_detail {
-    // T's accessors, then those of T's bases (depth first), then the proxy state.
-    template <class T, class Self, class Next>
-    struct access_chain;
-    template <class T, class Self, class Next, std::size_t I, std::size_t N>
-    struct base_access_chain {
-        using B = schema::base_t<T, I>;
-        using rest = typename base_access_chain<T, Self, Next, I + 1, N>::type;
-        using type = std::conditional_t<schema::is_described_v<B>,
-                                        typename access_chain<B, Self, rest>::type, rest>;
-    };
-    template <class T, class Self, class Next, std::size_t N>
-    struct base_access_chain<T, Self, Next, N, N> {
-        using type = Next;
-    };
-    template <class T, class Self, class Next>
-    struct access_chain {
-        using type = XRecordAccess<
-            T, Self, typename base_access_chain<T, Self, Next, 0, schema::base_count_v<T>>::type>;
-    };
-
     // Through the proxy's state, never a field accessor of the same name.
     template <class T, class Path, Kind K>
     XBUFFER_DETAIL_INLINE const T* ptr_of(const XRef<T, Path, K>& ref) noexcept {
@@ -1195,12 +1175,11 @@ namespace proxy_detail {
         std::destroy_at(this);                                                                             \
         return *std::construct_at(this, std::move(other));                                                 \
     }
-// set(other) is `=` with a result. On a named proxy `=` used to name the other object;
-// it still does, with a warning, until 3.0.
+// set(other) is `=` with a result. `a = b` does not compile for a named proxy a, which could
+// mean either: write a.set(b) or a.rebind(b).
 #define XBUFFER_PROXY_ASSIGN                                                                               \
     XBUFFER_PROXY_REBIND                                                                                   \
-    [[deprecated("makes the proxy name another object: write a.rebind(b), or a.set(b) to copy the data")]] \
-    XRef& operator=(const XRef& other) & noexcept { return rebind(other); }                                \
+    XRef& operator=(const XRef&) & = delete;                                                               \
     XRef&& operator=(const XRef& other) && { (void)set(other); return std::move(*this); }                  \
     template <class P2>                                                                                    \
     XRef&& operator=(const XRef<T, P2>& other) && { (void)set(other); return std::move(*this); }           \
@@ -1329,14 +1308,13 @@ private:
 // field named like one is reached with field<&T::m>().
 template <class T, class Path>
 class XRef<T, Path, proxy_detail::Kind::record>
-    : public proxy_detail::access_chain<T, XRef<T, Path, proxy_detail::Kind::record>,
-                                        proxy_detail::RefBase<T, Path>>::type {
+    : public XRecordAccess<T, XRef<T, Path, proxy_detail::Kind::record>, proxy_detail::RefBase<T, Path>> {
     using Base = proxy_detail::RefBase<T, Path>;
-    using Chain = typename proxy_detail::access_chain<T, XRef, Base>::type;
+    using Access = XRecordAccess<T, XRef, Base>;
 
 public:
     using value_type = T;
-    using Chain::Chain;
+    using Access::Access;
     XRef() noexcept = default;
     XBUFFER_PROXY_ASSIGN
     using Base::valid;
@@ -1345,10 +1323,9 @@ public:
     template <auto MP>
     XBUFFER_DETAIL_INLINE auto field() const noexcept {
         using Traits = proxy_detail::member_traits<decltype(MP)>;
-        static_assert(std::is_base_of_v<typename Traits::class_type, T>, "field<MP>: not a member of this record");
+        static_assert(std::is_same_v<typename Traits::class_type, std::remove_cv_t<T>>, "field<MP>: not a member of this record");
         using M = typename Traits::type;
-        // As a member of T: a member of a base sits at the base's offset.
-        return Base::template member_at<M>(proxy_detail::member_offset(static_cast<M T::*>(MP)));
+        return Base::template member_at<M>(proxy_detail::member_offset(MP));
     }
     // Member I of the schema (declaration order).
     template <std::size_t I>

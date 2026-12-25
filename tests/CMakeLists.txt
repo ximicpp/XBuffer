@@ -58,7 +58,7 @@ foreach(test
         test_container_ranges test_control_blocks test_dangling_reports test_delta_changes test_delta_format
         test_delta_small test_delta_sync test_delta_touch_levels test_element_order test_engine_macros
         test_enum_support test_error_message test_fixed_message test_free_directory_room test_free_directory_size
-        test_free_run_emission test_fresh_fast_paths test_hash_map test_implicit_padding test_inheritance
+        test_free_run_emission test_fresh_fast_paths test_hash_map test_implicit_padding
         test_inplace_receive test_layout_before_growth test_lower_bound_index test_no_exceptions
         test_ordinary_records test_pin_quarantine test_pin_scope_emit test_portable test_proxy_copy
         test_proxy_first_write test_proxy_fuzz test_proxy_host_memory test_proxy_limit test_proxy_records
@@ -231,9 +231,14 @@ set(field_list
     "std_string|is a std::string or std::string_view: use XString"
     "std_element|container's element is a std::string or std::string_view: use XString"
     "std_set|std::set and std::unordered_set cannot be in a buffer: use XSet"
-    "pointer|holds a pointer or smart pointer")
+    "pointer|holds a pointer or smart pointer"
+    "base|a record cannot have a base class, make it a member"
+    "base_unnamed|a record cannot have a base class, make it a member")
 if(reflection)
-    list(APPEND field_list "promise|declares a destructor, copy/move constructor or assignment")
+    list(APPEND field_list
+        "promise|declares a destructor, copy/move constructor or assignment"
+        "base_reflected|a record cannot have a base class, make it a member"
+        "base_nested|a record cannot have a base class, make it a member")
     xbuffer_refuses(ordinary_records
         "overlap|has overlapping members"
         "base|must not have base classes"
@@ -250,7 +255,6 @@ xbuffer_refuses(records
 xbuffer_refuses(wire_admission
     "align|alignment above 8"
     "pointer|a pointer, member pointer or reference is not a wire value"
-    "base|a wire record has no base classes"
     "recursive|this type contains itself"
     "recursive_load|this type contains itself")
 set(plain_char "a set or map key orders by plain char")
