@@ -20,7 +20,6 @@
 
 using xbuffer::detail::VirtualMemoryStorage;
 using xbuffer::detail::VmOperation;
-using xbuffer::detail::VmStoragePool;
 using xbuffer::detail::checked_vm_round_up;
 using xbuffer::detail::checked_vm_payload_round_up;
 using xbuffer::detail::clear_vm_failures;
@@ -349,19 +348,6 @@ void test_full_capacity_from_bytes(std::size_t page) {
     auto same_page = VirtualMemoryStorage::from_bytes(input.data(), input.size(), input.size() + 1);
     check(same_page.grow_to(input.size() + 1) && same_page.data()[input.size()] == 0,
           "a nonexact hard cap preserves ordinary zero-initialized growth within the last page");
-
-    VmStoragePool pool({1, page * 4, page * 4});
-    const void* pooled_base = nullptr;
-    {
-        VirtualMemoryStorage dirty(input.size(), input.size(), pool);
-        pooled_base = dirty.data();
-        std::memset(dirty.data(), 'd', dirty.size());
-    }
-    auto pooled = VirtualMemoryStorage::from_bytes(input.data(), input.size(), input.size(), pool);
-    check(pooled.data() == pooled_base && pool.stats().hits == 1,
-          "exact-capacity loads preserve pool acquisition instead of creating a fresh mapping");
-    check(std::memcmp(pooled.data(), input.data(), input.size()) == 0,
-          "exact-capacity pooled loads overwrite all dirty logical bytes");
 }
 
 void test_from_bytes_failure_and_live_input(std::size_t page) {
@@ -458,7 +444,7 @@ void test_move_swap_and_release(std::size_t page) {
 }
 
 // G1: growth zeroes only bytes that may be dirty; everything newly exposed
-// must still read as zero (shrink/regrow, pool reuse, from_bytes partial and
+// must still read as zero (shrink/regrow, from_bytes partial and
 // full copies, tail reclamation). Receive storage keeps full zeroing.
 bool all_zero(const char* p, std::size_t n) {
     for (std::size_t i = 0; i < n; ++i) if (p[i] != 0) return false;
@@ -474,21 +460,6 @@ void test_g1_zeroing() {
         check(s.grow_to(n) && all_zero(s.data() + small_bytes, n - small_bytes) && s.data()[small_bytes - 1] == 0x5a,
               "G1 shrink+regrow exposed stale bytes");
         check(s.grow_to(max_bytes) && all_zero(s.data() + small_bytes, max_bytes - small_bytes), "G1 growth beyond high-water not zero");
-    }
-    {
-        VmStoragePool pool({2, 4 * max_bytes, 4 * max_bytes});
-        {
-            VirtualMemoryStorage a(0, max_bytes, pool);
-            check(a.grow_to(n), "G1 pooled grow failed");
-            std::memset(a.data(), 0x6b, n);
-        }
-        check(pool.stats().cached_blocks == 1, "G1 pooled owner not cached");
-        VirtualMemoryStorage b(0, max_bytes, pool);
-        check(pool.stats().hits == 1, "G1 pool reuse not exercised");
-        check(b.grow_to(n) && all_zero(b.data(), n), "G1 pool reuse exposed stale bytes");
-        std::memset(b.data(), 0x6c, 64);
-        b.resize_logical(0);
-        check(b.grow_to(64) && all_zero(b.data(), 64), "G1 pooled regrow exposed stale bytes");
     }
     {
         std::vector<char> input(5000, 'x');

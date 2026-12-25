@@ -1217,7 +1217,7 @@ namespace xbuffer {
             const std::size_t size = data.size_bytes();
             const auto capacity = cap ? *cap : MaximumCapacity{DEFAULT_MAXIMUM_CAPACITY};
             if (admit_image<T>(data) && size <= capacity.value && capacity.value <= MAX_PAYLOAD &&
-                capacity.growth == XGrowPolicy::InPlace && !capacity.pool.enabled() &&
+                capacity.growth == XGrowPolicy::InPlace &&
                 capacity.storage != XStorage::Pinned && detail::SlotGeometry::enabled &&
                 size <= SLOT_MAX) [[likely]] {
                 if (!this->init_slot_image_direct(detail::SlotGeometry::class_for(size), capacity.value,
@@ -1358,7 +1358,7 @@ namespace xbuffer {
 
     public:
         /// An independent copy in the same process: one copy of the used payload into a new owner
-        /// with this buffer's size, maximum capacity, growth policy and pool. No verification.
+        /// with this buffer's size, maximum capacity and growth policy. No verification.
         /// Throws XException without an arena and XBadAlloc when the owner cannot be created.
         XUntypedBuffer clone() const {
             this->refuse_pinned_emit("clone()");
@@ -1770,7 +1770,7 @@ namespace xbuffer {
         XBUFFER_DETAIL_INLINE detail::vstatus load_admit_v(std::span<const std::byte> data, MaximumCapacity cap) {
             const std::size_t size = data.size_bytes();
             if (admit_image<T>(data) && size <= cap.value && cap.value <= MAX_PAYLOAD &&
-                cap.growth == XGrowPolicy::InPlace && !cap.pool.enabled() &&
+                cap.growth == XGrowPolicy::InPlace &&
                 cap.storage != XStorage::Pinned && detail::SlotGeometry::enabled &&
                 size <= SLOT_MAX) [[likely]] {
                 if (!this->init_slot_image_direct(detail::SlotGeometry::class_for(size), cap.value,
@@ -1958,7 +1958,7 @@ namespace xbuffer {
     } // namespace detail
 
     // xbuffer::maximum_capacity(bytes) and xbuffer::relocating(maximum), each with
-    // .with_growth / .with_pool / .with_storage / .with_reserve.
+    // .with_growth / .with_storage / .with_reserve.
     using MaximumCapacity = XBufferCore::MaximumCapacity;
     inline MaximumCapacity maximum_capacity(std::size_t bytes) noexcept { return XBufferCore::maximum_capacity(bytes); }
     inline MaximumCapacity relocating(std::size_t maximum = XBufferCore::MAX_PAYLOAD) noexcept {
@@ -2025,8 +2025,6 @@ namespace xbuffer {
         using XUntypedBuffer::grow;
         using XUntypedBuffer::shrink_to_fit;
         using XUntypedBuffer::get_size;
-        using XUntypedBuffer::address_stable;
-        using XUntypedBuffer::prefetch_for_update;
         /// Storage tuning (experimental, USER_GUIDE section 9).
         using XUntypedBuffer::reserved_bytes;
         using XUntypedBuffer::accessible_bytes;

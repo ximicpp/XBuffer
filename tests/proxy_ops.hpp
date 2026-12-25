@@ -294,7 +294,7 @@ private:
             case 1: if (n) (void)bag.set(pick(n), Item{value(), value()}); break;
             case 2: if (n) (void)bag.erase(pick(n)); break;
             case 3: (void)bag.push_back(Item{value(), 1}); break;
-            default: (void)bag.emplace_n(pick(30)); break;
+            default: (void)bag.resize(n + pick(30)); break;
         }
     }
 

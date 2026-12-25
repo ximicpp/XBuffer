@@ -39,6 +39,13 @@ This will be 3.0.0: the entries marked **Incompatible** change the stable interf
 - **Incompatible: `a = b` does not compile for a named proxy `a` of a record or container.** Since 2.3 it gave a warning and
   made `a` name another object. Write `a.rebind(b)` for that (`emplace(b)` for a proxy in a
   `std::optional`), or `a.set(b)` to copy the data.
+- **Incompatible: small parts without a use are gone.** Write instead:
+  - `XBufferPool` and `with_pool`: keep a buffer and `reload` into it, or use the default storage, which keeps freed slots.
+  - `XDeltaOptions::whole_blocks`: leave it out. Deltas with whole blocks are still read.
+  - `emplace_n(n)` of a vector proxy: `resize(size() + n)`.
+  - `XBlob`: `XVector<std::byte>`, the same type.
+  - `prefetch_for_update()`: leave it out.
+  - `address_stable()` of `XBuffer<T>`: `b.raw().address_stable()`, without a compatibility promise.
 - Moved: the headers of experimental add-ons are in `experimental/`. Write `#include "experimental/xbuffer_hash_map.hpp"` or
   `"experimental/xbuffer_delta_changes.hpp"`, in a checkout and in an installed package. `xbuffer_csharp.hpp` is in `csharp/`; an installed package has it beside `xbuffer.hpp`, as before.
 - Changed: the storage part alone, `XBuffer::storage`, needs C++20. It was C++17.

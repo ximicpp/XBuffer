@@ -454,11 +454,10 @@ namespace xbuffer {
         }
         // `mask`: of bytes in [from, n). `next`: the index after the last block appended.
         inline void delta_append_block(DeltaBlock*& w, DeltaBlockTotals& totals, std::size_t& next, std::size_t index,
-                                       std::uint64_t mask, std::size_t from, std::size_t n, bool whole_blocks) noexcept {
+                                       std::uint64_t mask, std::size_t from, std::size_t n) noexcept {
             const std::size_t start = index * delta_block;
             const bool inside = start >= from && start + delta_block <= n;
-            const DeltaBlockForm form = whole_blocks && inside ? DeltaBlockForm{true, 1u + delta_block, delta_block}
-                                                               : delta_block_form(mask, inside);
+            const DeltaBlockForm form = delta_block_form(mask, inside);
             totals.encoded += delta_varint_size(static_cast<std::uint32_t>(index - next)) + form.size;
             totals.changed += form.changed;
             *w++ = {static_cast<std::uint32_t>(start), form.whole ? 1u : 0u, mask};
@@ -470,7 +469,7 @@ namespace xbuffer {
         // first >= k, or first past the blocks when none is left.
         template <bool Update, typename NextRun>
         DeltaBlockTotals delta_scan(const char* cur, char* base, std::size_t from, std::size_t n,
-                                    DeltaBlockBuffer& blocks, NextRun&& next_run, bool whole_blocks = false) {
+                                    DeltaBlockBuffer& blocks, NextRun&& next_run) {
             alignas(64) static constexpr char zeros[64] = {};
             DeltaBlockTotals totals;
             const std::size_t count = (n + delta_block - 1) / delta_block;
@@ -480,7 +479,7 @@ namespace xbuffer {
             DeltaBlock* w = blocks.reset_for(count - std::min(first, count));
             std::size_t next = 0;
             const auto record = [&](std::size_t index, std::uint64_t mask) {
-                delta_append_block(w, totals, next, index, mask, from, n, whole_blocks);
+                delta_append_block(w, totals, next, index, mask, from, n);
             };
             for (std::pair<std::size_t, std::size_t> run = next_run(first); run.first < count;
                  run = next_run(std::min(run.second, count))) {
@@ -541,13 +540,13 @@ namespace xbuffer {
         };
 
         inline DeltaBlockTotals delta_diff_update(const char* cur, char* base, std::size_t from, std::size_t n,
-                                                  DeltaBlockBuffer& blocks, bool whole_blocks = false) {
-            return delta_scan<true>(cur, base, from, n, blocks, DeltaEveryBlock{}, whole_blocks);
+                                                  DeltaBlockBuffer& blocks) {
+            return delta_scan<true>(cur, base, from, n, blocks, DeltaEveryBlock{});
         }
 
         inline DeltaBlockTotals delta_nonzero_blocks(const char* p, std::size_t from, std::size_t n,
-                                                     DeltaBlockBuffer& blocks, bool whole_blocks = false) {
-            return delta_scan<false>(p, nullptr, from, n, blocks, DeltaEveryBlock{}, whole_blocks);
+                                                     DeltaBlockBuffer& blocks) {
+            return delta_scan<false>(p, nullptr, from, n, blocks, DeltaEveryBlock{});
         }
 
         // Byte shuffles per mask byte m: `gather` byte i is the position of the i-th set bit (0x80 past
@@ -1227,13 +1226,13 @@ namespace xbuffer {
             // One word for the fallback calls: some compilers build an aggregate argument in memory ahead of
             // the short path.
             XBUFFER_DETAIL_INLINE static std::uint32_t options_word(XDeltaOptions o) noexcept {
-                return std::uint32_t(o.digest) | std::uint32_t(o.touched_only) << 1 | std::uint32_t(o.whole_blocks) << 2;
+                return std::uint32_t(o.digest) | std::uint32_t(o.touched_only) << 1;
             }
             template <typename T>
             XBUFFER_DETAIL_NOINLINE static vstatus save_into_span_v(XUntypedBuffer& xbuf, std::span<char> out,
                                                                     XDeltaBaseline& b, std::uint32_t word,
                                                                     std::size_t& out_size) {
-                const XDeltaOptions options{(word & 1u) != 0, (word & 2u) != 0, (word & 4u) != 0};
+                const XDeltaOptions options{(word & 1u) != 0, (word & 2u) != 0};
                 std::string& delta = b.pending_;
                 if (delta.empty()) {
                     XDeltaStats stats{};
@@ -1263,7 +1262,7 @@ namespace xbuffer {
             template <typename T>
             XBUFFER_DETAIL_NOINLINE static std::size_t save_into_span(XUntypedBuffer& xbuf, std::span<char> out,
                                                                       XDeltaBaseline& b, std::uint32_t word) {
-                const XDeltaOptions options{(word & 1u) != 0, (word & 2u) != 0, (word & 4u) != 0};
+                const XDeltaOptions options{(word & 1u) != 0, (word & 2u) != 0};
                 std::string& delta = b.pending_;
                 if (delta.empty()) {
                     b.pending_stats_ = xbuf.template save_delta_into<T>(delta, b, options);
@@ -1287,15 +1286,11 @@ namespace xbuffer {
             // Bytes touched since b's last delta and the nonzero bytes past its used size, sorted, merged,
             // inside [32, used). Returns the bytes.
             static std::uint64_t touched_runs(const XDeltaBaseline& b, const DeltaTouchLog& log, const char* cur,
-                                              std::size_t base_used, std::size_t used, bool whole_blocks,
+                                              std::size_t base_used, std::size_t used,
                                               std::vector<DeltaTouchRun>& runs) {
                 runs.clear();
                 const std::size_t below = std::min(base_used, used);
                 const auto add = [&](std::size_t at, std::size_t end, std::size_t limit) {
-                    if (whole_blocks) {
-                        at = at / delta_block * delta_block;
-                        end = (end + delta_block - 1) / delta_block * delta_block;
-                    }
                     at = std::max(at, delta_begin);
                     end = std::min(end, limit);
                     if (at < end) runs.push_back({static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(end - at)});
@@ -1494,7 +1489,7 @@ namespace xbuffer {
                 if (touches && !key) {
                     auto& runs = scratch.runs;
                     const std::uint64_t bytes =
-                        touched_runs(b, *log, cur, base_used, used, options.whole_blocks, runs);
+                        touched_runs(b, *log, cur, base_used, used, runs);
                     if (runs.empty() && used == base_used) {
                         pair_touch_log(core, b, type_mix<T>(core));
                         drop.b = nullptr;
@@ -1511,7 +1506,7 @@ namespace xbuffer {
                     auto& blocks = scratch.blocks;
                     DeltaBlockTotals totals;
                     if (touches) {
-                        totals = delta_nonzero_blocks(cur, delta_begin, used, blocks, options.whole_blocks);
+                        totals = delta_nonzero_blocks(cur, delta_begin, used, blocks);
                     } else if (options.touched_only && !key && touches_known(core, b)) {
                         const std::size_t count = (used + delta_block - 1) / delta_block;
                         const std::size_t grown =
@@ -1531,8 +1526,7 @@ namespace xbuffer {
                                     while (k < n && r[k].second <= i) ++k;
                                     if (k < n) return std::pair<std::size_t, std::size_t>(std::max(r[k].first, i), r[k].second);
                                     return std::pair<std::size_t, std::size_t>(grown, SIZE_MAX);
-                                },
-                                options.whole_blocks);
+                                });
                         } else {
                             // Blocks stamped since the last delta, in the scratch's run list.
                             auto& runs = scratch.runs;
@@ -1554,11 +1548,10 @@ namespace xbuffer {
                                         return std::pair<std::size_t, std::size_t>(std::max<std::size_t>(r[k].at, i),
                                                                                    std::size_t(r[k].at) + r[k].bytes);
                                     return std::pair<std::size_t, std::size_t>(grown, SIZE_MAX);
-                                },
-                                options.whole_blocks);
+                                });
                         }
                     } else {
-                        totals = delta_diff_update(cur, base.data(), delta_begin, used, blocks, options.whole_blocks);
+                        totals = delta_diff_update(cur, base.data(), delta_begin, used, blocks);
                     }
                     stats.compared_bytes = totals.compared;
                     if (!key && blocks.empty() && used == base_used) {
@@ -1572,7 +1565,7 @@ namespace xbuffer {
                     // One changed block whose changes are one run goes as a run frame. Adding a one-run mask's lowest
                     // bit carries through it and leaves no bit set.
                     std::uint64_t one = 0;
-                    if (blocks.size() == 1u && !key && used == base_used && !options.digest && !options.whole_blocks)
+                    if (blocks.size() == 1u && !key && used == base_used && !options.digest)
                         one = blocks[0].whole ? ~std::uint64_t(0) : blocks[0].mask;
                     if (one != 0 && ((one + (one & (~one + 1u))) & one) == 0) {
                         const unsigned lo = unsigned(std::countr_zero(one));
@@ -1915,7 +1908,7 @@ namespace xbuffer {
                 const std::size_t used = b.payload_.size();
                 DeltaBlockBuffer blocks;
                 const DeltaBlockTotals totals =
-                    delta_nonzero_blocks(b.payload_.data(), delta_begin, used, blocks, options.whole_blocks);
+                    delta_nonzero_blocks(b.payload_.data(), delta_begin, used, blocks);
                 DeltaHeader header{};
                 header.flags = XDELTA_FLAG_KEY | XDELTA_FLAG_EXTENT | (options.digest ? XDELTA_FLAG_DIGEST : 0u);
                 header.stream = b.stream_;
@@ -2852,7 +2845,7 @@ namespace xbuffer {
         refuse_pinned_emit("save_delta<T>()", &out);
         // The token holds only for this content and a root of T that passed the general checks when the
         // baseline paired; a recorded failure drops it.
-        if (!options.digest && !options.whole_blocks) [[likely]] {
+        if (!options.digest) [[likely]] {
             if (XDeltaStats stats; detail::DeltaAccess::publish_touches<T>(*this, baseline, out, stats)) [[likely]]
                 return stats;
         }
@@ -2916,7 +2909,7 @@ namespace xbuffer {
         XDeltaStats stats{};
         return detail::try_v_into(stats, [&]() -> detail::vstatus {
             XBUFFER_VTRY(refuse_pinned_emit_v("save_delta<T>()", &out));
-            if (!options.digest && !options.whole_blocks) [[likely]] {
+            if (!options.digest) [[likely]] {
                 if (detail::DeltaAccess::publish_touches<T>(*this, baseline, out, stats)) [[likely]]
                     return detail::vok();
             }
@@ -2933,7 +2926,7 @@ namespace xbuffer {
         // The general path refuses after a recorded failure.
         refuse_pinned_emit("save_delta<T>()");
         std::size_t n = 0;
-        if (!options.digest && !options.whole_blocks &&
+        if (!options.digest &&
             detail::DeltaAccess::publish_touches<T>(*this, baseline, out.data(), out.size(), n)) [[likely]]
             return n;
         return detail::DeltaAccess::save_into_span<T>(*this, out, baseline, detail::DeltaAccess::options_word(options));
@@ -2948,7 +2941,7 @@ namespace xbuffer {
         std::size_t n = 0;
         return detail::try_v_into(n, [&]() -> detail::vstatus {
             XBUFFER_VTRY(refuse_pinned_emit_v("save_delta<T>()"));
-            if (!options.digest && !options.whole_blocks &&
+            if (!options.digest &&
                 detail::DeltaAccess::publish_touches<T>(*this, baseline, out.data(), out.size(), n)) [[likely]]
                 return detail::vok();
             return detail::DeltaAccess::save_into_span_v<T>(

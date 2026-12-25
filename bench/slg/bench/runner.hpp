@@ -100,10 +100,9 @@ template <class R, class T> void store_check(R& rz, std::span<const uint8_t> in,
     else rz.decode(in, scratch);
 }
 
-// The counterpart of XBuffer's prefetch_for_update() hint before A.apply for
-// the other runners (fairness review 2026-11-03): when the battle result is
-// arriving, the scene starts loading the two armies it will write (the army
-// and its hero and troop arrays). Timed in A.res_decode, as XBuffer's hint.
+// The same hint for every runner: when the battle result is arriving, the scene
+// starts loading the two armies it will write (the army and its hero and troop
+// arrays). Timed in A.res_decode.
 template <class A> void prefetch_army_for_apply(const A& a) {
 #if defined(__GNUC__) || defined(__clang__)
     __builtin_prefetch(&a, 1);

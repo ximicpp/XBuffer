@@ -96,7 +96,7 @@ Record padding is still copied, so put `XBUFFER_REQUIRE_NO_PADDING(ChatMsg)` on 
 | A client | What it needs, instead of the 64 MiB default |
 
 - **iOS** gives a process about 3.4 GiB of address space, which is about 50 VM-backed buffers of 64 MiB. Use
-  limits sized to the data, small buffers (they sit in slots), an `XBufferPool` or `relocating(max)`.
+  limits sized to the data, small buffers (they sit in slots) or `relocating(max)`.
 - **Linux** allows about 32,700 VM-backed buffers per process (`vm.max_map_count`). Buffers on slots do not
   count.
 - **Hot state of one thread belongs in one buffer**: many hot buffers evict each other from the cache and take 1.7 to

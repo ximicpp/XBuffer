@@ -219,14 +219,9 @@ void random_stream(std::uint64_t seed, int steps) {
         }
         xo::XDeltaOptions options;
         options.digest = rng() % 2;
-        options.whole_blocks = rng() % 4 == 0;
         std::string d = "stale bytes from an earlier delta";
         const auto stats = src.save_delta_into(d, base, options);
         need(stats.delta_bytes == d.size(), where + ": stats disagree with the delta size");
-        // Whole blocks: every block but block 0 (it starts in the arena
-        // header) and one ending past used_end carries 64 bytes.
-        need(!options.whole_blocks || stats.blocks <= 1 || stats.changed_bytes > (stats.blocks - 2u) * 64u,
-             where + ": whole_blocks sent masked blocks");
         if (stats.empty) {
             need(d.empty() && !stats.key, where + ": an empty delta wrote bytes");
             need(payload_of(src) == payload_of(rep), where + ": empty delta although the payload changed");
@@ -640,11 +635,9 @@ void block_section_case() {
     Buffer rep{xo::XUntypedBuffer(4096, xo::XUntypedBuffer::maximum_capacity(kLimit))};
     xo::XDeltaCursor cur;
     need(bool(apply_entry(rep, delta_of(src, base), cur)), "block section: key delta rejected");
-    src.plain_root().epoch += 1;
-    // Whole blocks: a scan delta of few changed blocks is a run frame otherwise.
-    xo::XDeltaOptions whole;
-    whole.whole_blocks = true;
-    const std::string good = delta_of(src, base, whole);
+    // Two runs in one block: a delta of a single run is a run frame.
+    src.plain_root().epoch ^= 0x10001;
+    const std::string good = delta_of(src, base);
     const std::size_t used = std::size_t(rep.raw().arena()->used_end);
     const std::size_t last = (used - 1) / 64; // index of the last block (block k: bytes [64k, 64k + 64))
     const auto make = [&](std::uint32_t count, std::string section) {
@@ -1001,7 +994,6 @@ void touches_stream(std::uint64_t seed, int steps) {
         }
         xo::XDeltaOptions options;
         options.digest = rng() % 2;
-        options.whole_blocks = rng() % 8 == 0;
         std::string d = "stale";
         const auto st = src.save_delta_into(d, xb, options);
         need(xb.recorded_bytes() == 0 && xb.record() == xo::XDeltaRecord::touches, where + ": a touches baseline kept a copy");

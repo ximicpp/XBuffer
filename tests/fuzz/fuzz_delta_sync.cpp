@@ -456,7 +456,6 @@ void run_stream(std::uint8_t seed, In& in) {
         }
         xo::XDeltaOptions o;
         o.digest = op & 0x20;
-        o.whole_blocks = (op & 0xc0) == 0xc0;
         std::string d;
         const auto stats = f.src.save_delta_into(d, f.base, o);
         if (stats.empty) {
@@ -568,7 +567,6 @@ extern "C" int XBufferFuzzWriteSeeds(const char* dir) {
                 mutate(f.src.plain_root(), f.rng, seed);
                 xo::XDeltaOptions o;
                 o.digest = seed & 1;
-                o.whole_blocks = seed & 2;
                 std::string d;
                 (void)f.src.save_delta_into(d, f.base, o);
                 if (d.empty()) return;

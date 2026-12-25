@@ -3,7 +3,7 @@
 // Random streams over a model with every kind of field a delta can change:
 // inline and heap strings, vectors in vectors (three deep), a set, maps with
 // containers in keys and values, optionals, fixed arrays of vectors. The sender compares with a copy, compares what was touched, or
-// sends what was touched; with and without digest and whole_blocks; it
+// sends what was touched; with and without digest; it
 // relayouts, grows, swaps and moves containers, removes and adds again what
 // was there, and resets its baseline. The receiver now and then skips a
 // read() or loses a delta. After every read() each node of the held object
@@ -477,9 +477,9 @@ std::string damaged(const std::string& delta, Rng& r) {
 
 enum class Send { copy, touched_only, touches };
 
-void stream(std::uint64_t seed, Send how, bool digest, bool whole_blocks, bool exact) {
+void stream(std::uint64_t seed, Send how, bool digest, bool exact) {
     const std::string name = "seed " + std::to_string(seed) + " send " + std::to_string(int(how)) +
-                             (digest ? " digest" : "") + (whole_blocks ? " whole_blocks" : "") + (exact ? " exact" : "");
+                             (digest ? " digest" : "") + (exact ? " exact" : "");
     Rng r(seed);
     auto b = xo::XBuffer<World>::create(1024);
     need(b.edit([&](World& w) {
@@ -500,7 +500,6 @@ void stream(std::uint64_t seed, Send how, bool digest, bool whole_blocks, bool e
     xo::XDeltaOptions options;
     options.digest = digest;
     options.touched_only = how == Send::touched_only;
-    options.whole_blocks = whole_blocks;
     xo::XReceiver<xo::XLink::from_server> rx(xo::maximum_capacity(1 << 20));
     auto held = xo::XBuffer<World>::create(1024, xo::maximum_capacity(1 << 20));
     xo::XDeltaCursor cursor;
@@ -698,10 +697,10 @@ int main() {
     without_memory();
     for (std::uint64_t seed = 1; seed <= 24; ++seed) {
         const Send how = seed % 3 == 0 ? Send::copy : seed % 3 == 1 ? Send::touched_only : Send::touches;
-        stream(seed, how, seed % 4 == 0, seed % 5 == 0, false);
+        stream(seed, how, seed % 4 == 0, false);
     }
     for (std::uint64_t seed = 1; seed <= 8; ++seed)
-        stream(100 + seed, seed % 2 ? Send::copy : Send::touched_only, seed % 4 == 0, false, true);
+        stream(100 + seed, seed % 2 ? Send::copy : Send::touched_only, seed % 4 == 0, true);
     std::cout << "test_delta_changes: " << totals.reads << " reads (" << totals.whole << " everything, " << totals.exact
               << " exact, " << totals.skipped << " skipped, " << totals.lost << " lost), " << totals.nodes << " nodes, "
               << totals.changed << " changed, " << totals.reported << " reported; damaged: " << totals.refused

@@ -4311,8 +4311,6 @@ namespace xbuffer {
 
     static_assert(sizeof(XVector<int>) == sizeof(XVectorCore<int>),
         "XVector ABI must stay frozen at 12 bytes");
-
-    using XBlob = XVector<std::byte>;
 } // namespace xbuffer
 
 // Field lists of the library's own types (C++26 compares them with reflection in

@@ -17,21 +17,25 @@
 namespace host {
 std::atomic<std::size_t> live{0};
 thread_local bool refuse = false;               // the next operator new fails
-thread_local bool capture = false;              // keep the address of the next block of this size
-thread_local std::size_t capture_size = 0;
+thread_local bool capture = false;              // keep the address of the next block
 thread_local void* watched = nullptr;           // call on_delete when this block is released
 thread_local void (*on_delete)() noexcept = nullptr;
 }  // namespace host
 
-void* operator new(std::size_t bytes) {
+// Sanitizers have their own form of each operator, so the program replaces this one too.
+void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
     void* p = std::exchange(host::refuse, false) ? nullptr : std::malloc(bytes ? bytes : 1);
-    if (!p) throw std::bad_alloc();
+    if (!p) return nullptr;
     ++host::live;
-    if (host::capture && bytes == host::capture_size) {
+    if (host::capture) {
         host::watched = p;
         host::capture = false;
     }
     return p;
+}
+void* operator new(std::size_t bytes) {
+    if (void* p = ::operator new(bytes, std::nothrow)) return p;
+    throw std::bad_alloc();
 }
 void operator delete(void* p) noexcept {
     if (!p) return;
@@ -202,39 +206,30 @@ void moves_and_swaps() {
     check(target, 32);
 }
 
-// A maximum of 4 MiB reserves a little more, so the pool may keep more.
-constexpr std::size_t pooled_maximum = 4u << 20;
-XBufferPool one_mapping() { return XBufferPool({1, 2 * pooled_maximum, 2 * pooled_maximum}); }
-
 void reused_addresses() {
     std::vector<XUntypedBuffer> many;
     for (int i = 0; i < 1000; ++i) many.push_back(make(i));   // (and the vector moves them)
     for (int i = 0; i < 1000; ++i) check(many[i * 593 % 1000], i * 593 % 1000);
     many.clear();
-    auto pool = one_mapping();
-    const auto pooled = XUntypedBuffer::maximum_capacity(pooled_maximum).with_storage(XStorage::Pinned).with_pool(pool);
-    auto buffer = XUntypedBuffer::create<Owned>(4096, pooled);
+    auto buffer = make(1);
     auto* base = buffer.data();
-    check(buffer, 0);
+    check(buffer, 1);
     buffer = XUntypedBuffer{};
     assert(XBufferCore::owner_from_arena_noexcept(base) == nullptr);
-    buffer = XUntypedBuffer::create<Owned>(4096, pooled);
-    assert(buffer.data() == base);
-    check(buffer, 0);
+    buffer = make(2);
+    if (buffer.storage_kind() != XStorageKind::Vm) assert(buffer.data() == base);
+    check(buffer, 2);
 }
 
-// The last handle of a pool goes with the buffer that a move replaces. By then the move is complete.
+// The list of vectors with much spare room goes with the buffer that a move replaces. By then the move is complete.
 XUntypedBuffer* replaced = nullptr;
 bool move_was_complete = false;
-void replace_a_pooled_buffer() {
+void replace_a_buffer_with_a_list() {
     auto from = make(419);
-    XUntypedBuffer to;
-    host::capture_size = sizeof(detail::VirtualMemoryStorage);
+    auto to = make(1);
+    to.root<Owned>().numbers.resize(4000);
     host::capture = true;
-    {
-        auto pool = one_mapping();
-        to = XUntypedBuffer::create<Owned>(4096, XUntypedBuffer::maximum_capacity(pooled_maximum).with_pool(pool));
-    }
+    to.root<Owned>().numbers.resize(1);
     assert(!host::capture && host::watched);
     replaced = &to;
     host::on_delete = [] () noexcept { check(*replaced, 419); move_was_complete = true; };
@@ -276,7 +271,7 @@ int main() {
     record_fails();
     moves_and_swaps();
     reused_addresses();
-    replace_a_pooled_buffer();
+    replace_a_buffer_with_a_list();
     threads();
     global = make(617);
     static AtExit at_exit;

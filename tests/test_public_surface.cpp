@@ -74,8 +74,6 @@ static_assert(requires(B& b, const B& cb, std::size_t n) {
     { b.grow(n) } -> std::same_as<bool>;
     b.shrink_to_fit();
     { b.get_size() } -> std::convertible_to<std::size_t>;
-    { b.address_stable() } -> std::same_as<bool>;
-    b.prefetch_for_update();
 });
 
 // ---- Access ---------------------------------------------------------------------

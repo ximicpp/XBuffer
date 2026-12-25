@@ -97,14 +97,14 @@ void creation() {
         auto b = Buffer::create(256, xo::maximum_capacity(maximum));
         need(b.growth_policy() == xo::XGrowPolicy::InPlace, "policy");
         need(fits(b), "create: slot of " + std::to_string(reach(b)) + " for max " + std::to_string(maximum));
-        need(!b.address_stable(), "a slot by content is movable");
+        need(!b.raw().address_stable(), "a slot by content is movable");
         // Pinned: a fixed address, for every maximum.
         auto p = Buffer::create(256, xo::maximum_capacity(maximum).with_storage(xo::XStorage::Pinned));
-        need(p.raw().storage_kind() == xo::XStorageKind::Vm && p.address_stable() && reach(p) == maximum, "Pinned");
+        need(p.raw().storage_kind() == xo::XStorageKind::Vm && p.raw().address_stable() && reach(p) == maximum, "Pinned");
     }
     for (const auto policy : {xo::XGrowPolicy::Automatic, xo::XGrowPolicy::Explicit}) {
         auto d = Buffer::create(256, xo::maximum_capacity(16 * kKiB).with_growth(policy));
-        need(d.raw().storage_kind() == xo::XStorageKind::PinnedSlot && reach(d) == 16 * kKiB && d.address_stable(),
+        need(d.raw().storage_kind() == xo::XStorageKind::PinnedSlot && reach(d) == 16 * kKiB && d.raw().address_stable(),
              "Automatic and Explicit with a small maximum: a pinned slot of the maximum");
     }
     // Above SLOT_MAX: a reservation of the maximum, growing in place.
@@ -290,7 +290,7 @@ void policy_switches() {
         auto b = Buffer::create(4096, xo::maximum_capacity(maximum));
         need(set_name(b, 5000, 's'), "grow");
         b.set_growth_policy(xo::XGrowPolicy::Automatic);
-        need(b.address_stable() && reach(b) == maximum && b.root().name().size() == 5000, "switched to Automatic");
+        need(b.raw().address_stable() && reach(b) == maximum && b.root().name().size() == 5000, "switched to Automatic");
         need(b.raw().storage_kind() == (maximum <= Core::SLOT_MAX ? xo::XStorageKind::PinnedSlot : xo::XStorageKind::Vm),
              "Automatic: the kind of storage");
     }
@@ -303,10 +303,10 @@ void policy_switches() {
     // Pinned and Automatic: the whole new maximum; Explicit, past SLOT_MAX: by
     // content.
     auto p = Buffer::create(256, xo::maximum_capacity(16 * kKiB).with_storage(xo::XStorage::Pinned));
-    need(p.set_maximum_capacity(MiB).has_value() && p.address_stable() && reach(p) == MiB, "Pinned raised");
+    need(p.set_maximum_capacity(MiB).has_value() && p.raw().address_stable() && reach(p) == MiB, "Pinned raised");
     auto a = Buffer::create(256, xo::maximum_capacity(16 * kKiB).with_growth(xo::XGrowPolicy::Automatic));
     need(a.set_maximum_capacity(64 * kKiB).has_value() && reach(a) == 64 * kKiB, "Automatic raised");
-    need(a.set_maximum_capacity(MiB).has_value() && a.address_stable() && reach(a) == MiB, "Automatic raised past SLOT_MAX");
+    need(a.set_maximum_capacity(MiB).has_value() && a.raw().address_stable() && reach(a) == MiB, "Automatic raised past SLOT_MAX");
     auto e = Buffer::create(256, xo::maximum_capacity(16 * kKiB).with_growth(xo::XGrowPolicy::Explicit));
     need(e.set_maximum_capacity(MiB).has_value() && fits(e), "Explicit raised past SLOT_MAX");
     // Movable: nothing moves until the content grows.

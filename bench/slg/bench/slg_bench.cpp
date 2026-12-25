@@ -266,8 +266,7 @@ int main(int argc, char** argv) {
         jsonl.open(out);
         jsonl << "{\"meta\":{\"scale\":\"" << sc->name << "\",\"seed\":" << seed << ",\"cycles\":" << cycles
               << ",\"formats\":\"" << formats << "\",\"cases\":\"" << (demo_cases() ? "demo" : "abcd")
-              << "\",\"protocol\":\"" << (reuse_mode() ? "reuse" : "per_message")
-              << "\",\"xbuffer_pool\":" << (std::getenv("SLG_XBUFFER_POOL") || reuse_mode() ? "true" : "false") << "}}\n";
+              << "\",\"protocol\":\"" << (reuse_mode() ? "reuse" : "per_message") << "\"}}\n";
     } else if (mode == "mem") {
         if (out.empty()) { std::cerr << "--out is required in mem mode\n"; return 2; }
         if (mem_live() < 0) { std::cerr << "--mode mem needs a -DSLG_MEMCOUNT=1 build\n"; return 2; }
