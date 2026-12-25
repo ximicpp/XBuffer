@@ -36,8 +36,8 @@
 // checked inside the image (8-aligned, at or after offset 40), each block it
 // reverses is claimed in a map of 8-byte granules (a block met twice is
 // refused, so nothing is reversed twice and a cycle ends), and the walk keeps
-// its own work list (no recursion). It allocates that map and that list and
-// nothing else. On failure the bytes are left partly converted: discard
+// its own work list (no recursion). It allocates that map, in pieces where
+// blocks are, and that list and nothing else. On failure the bytes are left partly converted: discard
 // them. What it lets through is checked again by the core receive that
 // follows, on host-order bytes.
 //
@@ -172,7 +172,10 @@ namespace xbuffer::portable {
             std::byte* base = nullptr;
             std::uint32_t used = 0;
             std::endian from = std::endian::little;   // the byte order the image is in now
-            std::vector<std::uint64_t> claimed;       // one bit per 8-byte granule
+            // One bit per 8-byte granule. A piece covers 256 KiB of the image and is allocated at the first
+            // claim there: the map costs what the image holds, not what its header announces.
+            static constexpr std::size_t piece_words = 512, piece_covers = piece_words * 64u * 8u;
+            std::vector<std::vector<std::uint64_t>> claimed;
             struct Job {
                 bool (*run)(ReverseWalk&, std::uint32_t, std::uint32_t, std::uint32_t);
                 std::uint32_t at;
@@ -202,7 +205,9 @@ namespace xbuffer::portable {
                     const unsigned hi = (last >> 6) == word ? static_cast<unsigned>(last & 63u) : 63u;
                     const std::uint64_t mask = (hi - lo == 63u ? ~std::uint64_t(0)
                                                                : ((std::uint64_t(1) << (hi - lo + 1)) - 1)) << lo;
-                    std::uint64_t& bits = claimed[static_cast<std::size_t>(word)];
+                    auto& piece = claimed[static_cast<std::size_t>(word / piece_words)];
+                    if (piece.empty()) piece.resize(piece_words);
+                    std::uint64_t& bits = piece[static_cast<std::size_t>(word % piece_words)];
                     if (bits & mask) return fail("portable: a block is reached twice or overlaps another");
                     bits |= mask;
                     g = (word + 1) << 6;
@@ -373,7 +378,7 @@ namespace xbuffer::portable {
             w.base = b;
             w.used = used;
             w.from = from;
-            w.claimed.assign((std::size_t(used) / 8u + 63u) / 64u, 0);
+            w.claimed.resize(std::size_t(used) / ReverseWalk::piece_covers + 1u);
             for (std::uint32_t at : {0u, 8u, 16u}) reverse_bytes<8>(b + at);
             for (std::uint32_t at : {24u, 28u, 32u, 36u}) reverse_bytes<4>(b + at);
             bool ok = reverse_free_state(w, free_dir) &&

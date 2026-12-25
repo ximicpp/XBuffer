@@ -2237,12 +2237,26 @@ namespace xbuffer {
                 }
                 return codec_status(portable_codec<T>::to_host(image_span(base, used)), who);
             }
-            // The bytes the delta wrote past old_used are zero again.
+            // The bytes the delta wrote past old_used are zero again, in whole blocks: the conversion moves a byte
+            // only within its value. The rest of a large announced size is left alone.
             static void restore_image(XBufferCore& core, const char* saved, std::size_t old_used,
-                                      std::size_t used) noexcept {
+                                      const Parsed& parsed) noexcept {
                 char* const base = core.data();
+                const std::size_t used = parsed.header.used_bytes;
                 std::memcpy(base, saved, old_used);
-                if (used > old_used) std::memset(base + old_used, 0, used - old_used);
+                const auto clear = [&](std::size_t from, std::size_t end) {
+                    from = std::max(from & ~(delta_block - 1), old_used);
+                    end = std::min((end + delta_block - 1) & ~(delta_block - 1), used);
+                    if (end > from) std::memset(base + from, 0, end - from);
+                };
+                if (parsed.run_frame) {
+                    for (std::size_t k = 0; k < parsed.run_count; ++k)
+                        clear(parsed.runs[k].offset, std::size_t(parsed.runs[k].offset) + parsed.runs[k].bytes);
+                } else {
+                    for_each_block(parsed, [&](std::size_t offset, const char*, std::uint64_t) {
+                        clear(offset, offset + delta_block);
+                    });
+                }
             }
             // A non-key delta on a big-endian replica: all or nothing, the image is copied first.
             template <typename T>
@@ -2274,7 +2288,7 @@ namespace xbuffer {
                     delta_store_le(base + offsetof(XBufferCore::arena_header, used_end), static_cast<std::uint32_t>(used));
                     XBUFFER_VTRY(check_digest<T>(core, parsed, who));
                     XBUFFER_VTRY(codec_status(portable_codec<T>::to_host(image_span(base, used)), who));
-                XBUFFER_ROLLBACK_END(restore_image(core, saved.data(), old_used, used))
+                XBUFFER_ROLLBACK_END(restore_image(core, saved.data(), old_used, parsed))
 
                 core.advance_epoch();
                 core.note_delta_applied();

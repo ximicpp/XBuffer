@@ -60,6 +60,7 @@ This will be 3.0.0: the entries marked **Incompatible** change the stable interf
 - Fixed on a big-endian sender: a delta of a baseline with `XDeltaRecord::touches` missed leftover bytes in the padding of a
   container that then grew in place. The replica differed from the sender there, in unused capacity only, and with
   `digest = true` it refused a good delta.
+- Fixed on a big-endian receiver: a delta that announces a large size and is refused no longer takes memory for that size.
 - Removed, low-level: `XBUFFER_USE_CHECK` (ThreadSanitizer finds a buffer that two threads use, and AddressSanitizer builds
   report a reference kept too long); the build error for switches spelled `XOFFSET_*`; `max_capacity(bytes)` of
   `XUntypedBuffer` and its constructors that took it (use `maximum_capacity(bytes)`); `release_reload_scratch()`,
