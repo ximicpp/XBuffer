@@ -582,11 +582,12 @@ XBUFFER_NOINLINE void copy_and_set_flags(std::byte* to, XBytes message, std::uin
     object_at<Header>(to)->flags = flags;
 }
 // The message replaces the content, of which nothing is left behind it that has to become 0. The bytes are copied last: so
-// nothing has to be kept in registers meanwhile.
-XBUFFER_INLINE void write_message(Buffer& buffer, XBytes message, std::uint8_t flags, std::uint64_t change) noexcept {
+// nothing has to be kept in registers meanwhile. `same`: the message is known to have these flags.
+XBUFFER_INLINE void write_message(Buffer& buffer, XBytes message, std::uint8_t flags, std::uint64_t change,
+                                  bool same = false) noexcept {
     set_used(buffer, static_cast<std::uint32_t>(message.size()), free_blocks_at(message.data()));
     buffer.change = change;
-    if (flags_at(message.data()) != flags) {
+    if (!same && flags_at(message.data()) != flags) {
         return copy_and_set_flags(buffer.data, message, flags);
     }
     std::memcpy(buffer.data, message.data(), message.size());

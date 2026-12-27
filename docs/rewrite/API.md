@@ -6,7 +6,7 @@ every call does in every state, what every code means, and the rules that hold a
 
 The library is being written on the branch `rewrite/core`. It shares neither the message format nor the interface with the
 headers in the root of the repository. The core works: everything that `<xbuffer/xbuffer.hpp>` includes. So do the handshake,
-type evolution and fixed messages. The hooks of `image.hpp`, transactions and deltas are only declared so far.
+type evolution, fixed messages and big-endian hosts. The hooks of `image.hpp`, transactions and deltas are only declared so far.
 
 ## Headers and targets
 
@@ -21,10 +21,9 @@ A program includes `<xbuffer/xbuffer.hpp>` and, for each extension it uses, one 
 | `xbuffer/ext/handshake.hpp` | `XBuffer::handshake` | `handshake_hello()`, `handshake_check()` | core |
 | `xbuffer/ext/evolution.hpp` | `XBuffer::evolution` | `XBUFFER_EVOLVES` | core |
 | `xbuffer/ext/fixed.hpp` | `XBuffer::fixed` | `write_fixed()`, `view_fixed()` | core |
+| `xbuffer/ext/big_endian.hpp` | `XBuffer::big_endian` | `to_little_endian()`, `to_host_order()` for [hosts with the highest byte first](#big-endian-hosts) | core |
 | `xbuffer/ext/untyped.hpp`, `xbuffer/ext/untyped_content.hpp` | `XBuffer::untyped` | nothing for a program: C# is built on it | core |
 | `xbuffer/ext/reflection.hpp` | `XBuffer::reflection` | records without `XBUFFER_RECORD` lines | core, C++26 |
-
-The name `xbuffer/ext/big_endian.hpp` with `XBuffer::big_endian` is taken by an extension that comes later.
 
 `XBuffer::core` includes the other headers of `include/xbuffer/` except `image.hpp`, which holds the [hooks](#hooks) and which
 no application includes.
@@ -360,11 +359,45 @@ header. On an untrusted link it also returns null if a `bool` is neither 0 nor 1
 there is something in the padding: it takes only what `write_fixed()` can write. Versions of a record read each other's messages
 by the rules of [Evolution](#evolution). There is no conversion for big-endian hosts; both functions do not compile there.
 
+## Big-endian hosts
+
+The numbers of a message have their lowest byte first. A host with the highest byte first, such as IBM Z, keeps the numbers in
+its buffers in its own order, so a program reads and writes them as anywhere, and what `pack()` and `borrow()` give it has that
+order too. Such a program links `XBuffer::big_endian`, without which nothing compiles there, and converts on the way:
+
+```cpp
+std::string message;
+if (buffer.pack(message) && xbuffer::to_little_endian<Unit>(message)) {
+    send(message);
+}
+
+const xbuffer::XReceiver<xbuffer::XLink::untrusted> receiver(limit);
+xbuffer::XStatus status = xbuffer::to_host_order<Unit>(receiver, message);
+if (status) {
+    status = receiver.load(buffer, message);
+}
+```
+
+- Both calls convert the bytes where they are, at any address and without memory. On all other hosts they do nothing and return
+  `ok`, so one source serves both.
+- What `borrow()` gives lies in the buffer. It is copied, and the copy is converted.
+- `to_host_order()` comes before `load()`, `view()` and `commit()`, with the same receiver. It writes nothing outside the message,
+  whatever has arrived. If it does not return `ok`, the message is refused with the code that `load()` has for it on other hosts,
+  and its bytes are of no use any more; otherwise the receiver goes on with its checks. On a trusted link it returns `damaged` for
+  an image in which a block or a free block is not inside the message.
+- A message that was not converted is one of another type: `wrong_type` from the receiver, and from the conversion if it is
+  called twice.
+- Converted are the numbers of the content and what the library needs to find it. The bytes of an `XSpare`, of padding and of free
+  blocks stay as they are. So an older version of a type hands on fields that it does not know, and two programs on such hosts
+  that exchange messages without the conversion need the same version. Messages are stored after `to_little_endian()`.
+- Fingerprints and the [handshake](#handshake) are the same on all hosts. [Fixed messages](#fixed-messages) are not converted.
+
 ## Platforms
 
 GCC 13, Clang 18, Apple clang 21 and MSVC 19.44 or newer, clang-cl, MinGW-w64 GCC and the NDK's Clang, as C++20 or later; 64-bit
-and 32-bit hosts with the lowest byte first; with or without exceptions and RTTI. `pack()` writes the same bytes on all of them,
-and each takes what `borrow()` sends on any other.
+and 32-bit hosts with the lowest byte first, and [others](#big-endian-hosts) with GCC or Clang (tested on s390x); with or
+without exceptions and RTTI. `pack()` writes the same bytes on all of them, there after the conversion, and each takes what
+`borrow()` sends on any other.
 
 - 32-bit x86 on Linux needs `-malign-double`; `-msse2 -mfpmath=sse` keeps the results of floating-point sums the same as
   elsewhere.
@@ -381,7 +414,7 @@ and each takes what `borrow()` sends on any other.
 | --- | --- | --- |
 | `XBUFFER_DEBUG` | 0, 1 | wrong use is reported where it happens. 1 by default without `NDEBUG` or with AddressSanitizer |
 | `XBUFFER_SHARED_SCOPES` | 0, 1, 2 | for an `edit()` that is opened in one shared library and grows containers in another: 2 in the library that exports the list of open scopes and has `XBUFFER_DEFINE_SHARED_SCOPES` in one source file, 1 in the others |
-| `XBUFFER_BIG_ENDIAN` | defined by `XBuffer::big_endian` | |
+| `XBUFFER_BIG_ENDIAN` | defined by `XBuffer::big_endian` | the program converts its messages, so the headers compile on a [big-endian host](#big-endian-hosts) |
 
 All files of a program or library use the same values. Different ones do not link, except with Apple's linker, which does not
 notice.
@@ -418,13 +451,13 @@ What the core offers to extensions, in `image.hpp`, `type.hpp`, `format.hpp` and
 | --- | --- |
 | `Type`, `Field`, `Message` and `type_of<T>()`: the description, a constant in C++ | reflection fills it; big endian, C#, fixed messages, the handshake, evolution, debuggers read it |
 | `EVOLVES_FROM<T>`: which fields the fingerprint covers | evolution |
-| `buffer_of()`, `bytes_of()`, `lay_out()`, `open_image()`: the image, to read and to write | delta, big endian |
+| `buffer_of()`, `bytes_of()`, `lay_out()`, `open_image()`: the image, to read and to write | delta |
 | `message_of()`, `fingerprint_of()`: which message a buffer holds | delta, C# |
 | `change_of()`: the same number means the same bytes; every change gives a new one, unique in the process | delta |
-| `load()`, `prepare()`, `commit()`, `clear()`, `reserve()`, `copy()`, `pack_to()`, `pack_into()` without a C++ type | C# |
+| `load()`, `prepare()`, `commit()`, `clear()`, `reserve()`, `copy()`, `pack_into()` without a C++ type | C# |
 | `begin()`, `end()`, `give_up()`: a scope without a C++ function around it, with a `Held` for one that can be put back. `EndReport` says which old bytes the core wrote at the end, and whether it laid the content out again | transactions, delta, C# |
 | `place_of()`, `compact_size()` | transactions |
-| `Head`, `State`, `Room`, `Header` in `format.hpp` | big endian |
+| `Head`, `State`, `Room`, `Header`, signposts and free blocks in `format.hpp`; `inspect_header()`, `inspect_head()` in `walk.hpp` | big endian |
 | `inspect_flag()`, `inspect_gap()` in `walk.hpp` | fixed messages |
 | `Edit`, `Transaction`, `DeltaSender`, `DeltaReceiver`: the calls without the type of the message | the headers themselves, C# |
 
