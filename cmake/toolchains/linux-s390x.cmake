@@ -1,5 +1,6 @@
 # Big-endian Linux (IBM Z, 64-bit) with the distribution's GCC (g++-s390x-linux-gnu), C++20 or C++23. The programs are
-# static, and CTest runs them through qemu-s390x. Messages are read and written through contrib/portable.
+# static, and CTest runs them through qemu-s390x. Messages are converted: by contrib/portable, and those of include/xbuffer by
+# XBuffer::big_endian (docs/rewrite/API.md, "Big-endian hosts").
 #
 #   cmake -S . -B build/s390x -G Ninja -DXBUFFER_CXX_STANDARD=20 \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-s390x.cmake

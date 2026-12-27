@@ -64,18 +64,20 @@ void run(std::uint64_t& packed, std::string& written, std::string_view* theirs) 
             }
         }));
         test::verify(buffer, model);
-        const std::string message = test::packed(buffer);
+        const std::string message = test::to_wire<Message>(test::packed(buffer));
         packed = hash_of(message, packed);
         append(written, message);
-        append(written, test::text_of(buffer.borrow()));
+        append(written, test::to_wire<Message>(std::string(test::text_of(buffer.borrow()))));
         if (theirs != nullptr) {
-            const std::string_view their_message = take(*theirs), their_image = take(*theirs);
+            std::string their_message(take(*theirs)), their_image(take(*theirs));
             EXPECT(their_message == message);
             lib::XBuffer<Message> other(test::LARGE_LIMIT);
-            for (const std::string_view each : {their_message, their_image}) {
-                EXPECT(lib::XReceiver<lib::XLink::trusted>(test::LARGE_LIMIT).load(other, each));
+            for (std::string* const each : {&their_message, &their_image}) {
+                const lib::XReceiver<lib::XLink::trusted> receiver(test::LARGE_LIMIT);
+                EXPECT(test::from_wire<Message>(receiver, *each));
+                EXPECT(receiver.load(other, *each));
                 test::verify(other, model);
-                EXPECT(test::packed(other) == message);
+                EXPECT(test::to_wire<Message>(test::packed(other)) == message);
             }
             EXPECT(lib::XReceiver<lib::XLink::untrusted>(test::LARGE_LIMIT).load(i % 2 == 0 ? buffer : other, their_message));
             if (i % 2 != 0) {

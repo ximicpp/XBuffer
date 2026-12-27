@@ -1,6 +1,6 @@
 # The interface of include/xbuffer/: every header by itself, programs written against it, the fingerprints of
 # docs/rewrite/FINGERPRINT.md, and what must not compile. Everything here is compiled and nothing is linked.
-set(extensions XBuffer::transact XBuffer::delta XBuffer::handshake XBuffer::evolution XBuffer::fixed)
+set(extensions XBuffer::transact XBuffer::delta XBuffer::handshake XBuffer::evolution XBuffer::fixed XBuffer::big_endian)
 
 function(xbuffer_api_objects name)
     add_library(${name} OBJECT ${ARGN})
@@ -22,10 +22,14 @@ foreach(header IN LISTS headers)
     list(APPEND alone ${CMAKE_CURRENT_BINARY_DIR}/${name}.cpp)
 endforeach()
 xbuffer_api_objects(api_headers ${alone})
-xbuffer_api_objects(api_samples samples/gameserver.cpp samples/map_server.cpp names.cpp types.cpp)
+set(samples samples/gameserver.cpp)
+if(NOT CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
+    list(APPEND samples samples/map_server.cpp)   # with fixed messages, see `refused` below
+endif()
+xbuffer_api_objects(api_samples ${samples} names.cpp types.cpp)
 xbuffer_api_objects(api_fingerprints ../format/fingerprints.cpp)
 # Every header once more as many clients build, without exceptions and without RTTI.
-xbuffer_api_objects(api_bare ${alone} samples/gameserver.cpp samples/map_server.cpp)
+xbuffer_api_objects(api_bare ${alone} ${samples})
 xbuffer_disable_exceptions(api_bare)
 target_compile_options(api_bare PRIVATE $<IF:$<BOOL:${MSVC}>,/GR-,-fno-rtti>)
 # The same types without their XBUFFER_RECORD lines, and records with a line that C++26 reflection sees the same way.
@@ -35,7 +39,7 @@ function(xbuffer_reflected target)
 endfunction()
 if(TARGET XBuffer::reflection)
     xbuffer_api_objects(api_reflected
-        samples/gameserver.cpp samples/map_server.cpp names.cpp types.cpp ../format/fingerprints.cpp)
+        ${samples} names.cpp types.cpp ../format/fingerprints.cpp)
     xbuffer_reflected(api_reflected)
     xbuffer_api_objects(api_reflection reflection.cpp)
     target_link_libraries(api_reflection PRIVATE XBuffer::reflection)
@@ -105,6 +109,11 @@ set(refused
     "transact_temporary|deleted"
     "transact_erase_index|deleted"
     "ignored_status|nodiscard")
+if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
+    list(APPEND refused
+        "without_big_endian|a big-endian host needs the target XBuffer::big_endian"
+        "fixed_on_big_endian|fixed messages are not converted")
+endif()
 function(xbuffer_refused name case error)
     add_library(${name} OBJECT EXCLUDE_FROM_ALL refused.cpp)
     target_link_libraries(${name} PRIVATE ${extensions})

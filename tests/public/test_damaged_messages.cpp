@@ -5,6 +5,7 @@
 //
 //   test_damaged_messages [SEED [MESSAGES]]     best with the address and undefined behaviour sanitizers
 #include "../format/random_messages.hpp"
+#include "byte_order.hpp"
 #include "game.hpp"
 #include "support.hpp"
 
@@ -56,7 +57,7 @@ template <class Message>
 std::string packed(const lib::XBuffer<Message>& buffer) {
     std::string out;
     EXPECT(buffer.pack(out));
-    return out;
+    return test::to_wire<Message>(out);
 }
 
 template <class Message>
@@ -95,7 +96,7 @@ public:
 
 private:
     void taken(const std::string& message, const checker::Value& content) {
-        const Bytes bytes(message);
+        const Bytes bytes(test::from_wire<Message>(message));
         lib::XBuffer<Message> buffer;
         EXPECT(UNTRUSTED.load(buffer, bytes));
         EXPECT(buffer.read([](const Message& unit) { return test::content_of(unit); }) == content);
@@ -113,20 +114,35 @@ private:
     void compare(const std::string& damaged) {
         const checker::Result expected = checker::check_compact(TYPE, FINGERPRINT, damaged);
         ++mCounts[expected.verdict];
-        const Bytes bytes(damaged);
         const auto check = [&](const char* call, lib::XErrc code) {
             const std::string more = std::string(call) + " returns " + std::to_string(static_cast<int>(code)) +
                                      ", the checker says " + name_of(expected.verdict) + ": " + expected.reason;
             EXPECT_THAT(same(code, expected.verdict), more);
         };
+        // The trusted link looks at the header alone.
+        std::string received = damaged;
+        const lib::XStatus trusted = test::from_wire<Message>(TRUSTED, received);
+        if (const Verdict header = checker::check_header(TYPE, FINGERPRINT, damaged); header != Verdict::ok) {
+            const Bytes bytes(received);
+            EXPECT(same(trusted ? TRUSTED.load(mTarget, bytes).code() : trusted.code(), header));
+            EXPECT(same(trusted ? TRUSTED.template view<Message>(bytes).status().code() : trusted.code(), header));
+            EXPECT(packed(mTarget) == mBefore);
+        }
+        received = damaged;
+        if (const lib::XStatus status = test::from_wire<Message>(UNTRUSTED, received); !status) {
+            EXPECT(expected.verdict != Verdict::ok);
+            check("the first step", status.code());
+            return;
+        }
+        const Bytes bytes(received);
         look_at(bytes, expected);
         check("load", UNTRUSTED.load(mTarget, bytes).code());
         lib::XBuffer<Message> arrived;
         {
             lib::XBuffer<Message> reused;
-            auto incoming = UNTRUSTED.prepare(reused, damaged.size());
+            auto incoming = UNTRUSTED.prepare(reused, received.size());
             REQUIRE(incoming);
-            std::copy_n(reinterpret_cast<const std::byte*>(damaged.data()), damaged.size(), incoming.data());
+            std::copy_n(reinterpret_cast<const std::byte*>(received.data()), received.size(), incoming.data());
             check("commit", incoming.commit(arrived).code());
         }
         if (expected.verdict == Verdict::ok) {
@@ -136,12 +152,6 @@ private:
         } else {
             EXPECT(packed(mTarget) == mBefore);
             EXPECT(packed(arrived) == packed(lib::XBuffer<Message>()));
-        }
-        // The trusted link looks at the header alone.
-        if (const Verdict header = checker::check_header(TYPE, FINGERPRINT, damaged); header != Verdict::ok) {
-            EXPECT(same(TRUSTED.load(mTarget, bytes).code(), header));
-            EXPECT(same(TRUSTED.template view<Message>(bytes).status().code(), header));
-            EXPECT(packed(mTarget) == mBefore);
         }
     }
 
@@ -201,8 +211,9 @@ void one_block_for_many_strings() {
         const std::size_t head = message.find(line(i)) - 1;  // these lie in their heads
         checker::write_exact_head(message, head, block, static_cast<std::uint32_t>(text.size()));
     }
-    EXPECT(UNTRUSTED.load(buffer, Bytes(message)).code() == lib::XErrc::damaged);
-    EXPECT(UNTRUSTED.template view<Message>(Bytes(message)).status().code() == lib::XErrc::damaged);
+    const lib::XStatus status = test::from_wire<Message>(UNTRUSTED, message);
+    EXPECT((status ? UNTRUSTED.load(buffer, Bytes(message)).code() : status.code()) == lib::XErrc::damaged);
+    EXPECT((status ? UNTRUSTED.template view<Message>(Bytes(message)).status().code() : status.code()) == lib::XErrc::damaged);
 }
 
 }  // namespace

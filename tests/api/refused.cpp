@@ -1,5 +1,8 @@
 // What must not compile. Each case is one build with -DCASE_<name>; CMakeLists.txt has the error it must print.
 // -DCASE_none builds, which shows that the other cases fail for their reason only.
+#ifdef CASE_without_big_endian
+#undef XBUFFER_BIG_ENDIAN
+#endif
 #include <xbuffer/ext/delta.hpp>
 #include <xbuffer/ext/evolution.hpp>
 #include <xbuffer/ext/fixed.hpp>
@@ -274,6 +277,10 @@ XBUFFER_EVOLVES(GapInside, Stats1)
 std::size_t write_hero(std::span<std::byte> out, const Hero& hero) { return write_fixed(out, hero); }
 #endif
 #ifdef CASE_fixed_no_message
+std::size_t write_stats(std::span<std::byte> out, const Stats1& stats) { return write_fixed(out, stats); }
+#endif
+#ifdef CASE_fixed_on_big_endian
+XBUFFER_MESSAGE(Stats1, "test.Stats")
 std::size_t write_stats(std::span<std::byte> out, const Stats1& stats) { return write_fixed(out, stats); }
 #endif
 #ifdef CASE_fixed_temporary
