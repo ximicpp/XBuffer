@@ -5,7 +5,7 @@
     compare.py BASE count [CELL ...]     instructions, with callgrind
 
 BASE is a checkout of 2.x at the commit that limits.toml names. A CELL may have wildcards: 'flat.*'; without one all are
-measured. README.md says how the numbers are taken.
+measured. ../README.md says how the numbers are taken.
 """
 import argparse
 import concurrent.futures
@@ -118,12 +118,18 @@ def run(command, environment):
     return result
 
 
+def ratios(times):
+    """Those of the pairs. The machine is up to 1.5 times faster or slower for seconds, which mostly meets both of a pair."""
+    return [new / old for old, new in zip(*times)]
+
+
 def ratio(times):
-    return statistics.median(times[1]) / statistics.median(times[0])
+    return statistics.median(ratios(times))
 
 
-def spread(values):
-    """The distance of the quartiles as a part of the median."""
+def spread(times):
+    """The distance of the quartiles of the ratios as a part of their median."""
+    values = ratios(times)
     if len(values) < 4:
         return 0.0
     low, middle, high = statistics.quantiles(values, n=4)
@@ -131,7 +137,8 @@ def spread(values):
 
 
 def time_cell(cell, files, runs, cores, generator):
-    """The times of both programs, which take turns; each pair of processes has its data at another place, see frame.hpp."""
+    """The times of both programs, which run in pairs; each pair has its data at another place, see frame.hpp. Of a process it is
+    the fastest of its measurements, which are 25 and of 2 ms each: what disturbs them only makes them longer."""
     times = [[], []]
     core = cores.get()
     try:
@@ -141,8 +148,8 @@ def time_cell(cell, files, runs, cores, generator):
                 for i in random.sample(range(2), 2):
                     out = run(["taskset", "-c", str(core), files[i], cell],
                               {"PLACE": place, "GLIBC_TUNABLES": tunables(cell)}).stdout.split()
-                    times[i].append(float(out[1]))
-            if max(map(spread, times)) <= 0.10:
+                    times[i].append(float(out[2]))
+            if spread(times) <= 0.10:
                 break
     finally:
         cores.put(core)
@@ -152,13 +159,12 @@ def time_cell(cell, files, runs, cores, generator):
 def show_time(cell, times, lowest):
     """Prints a row. Is the cell over its limit? `lowest` is the lowest ratio of all runs."""
     old, new = map(statistics.median, times)
-    spreads = [spread(t) for t in times]
     allowed = limit(cell)
-    over = bool(allowed) and new > old * allowed
-    sure = max(spreads) <= 0.10 or lowest > allowed
+    over = bool(allowed) and ratio(times) > allowed
+    sure = spread(times) <= 0.10 or lowest > allowed
     verdict = "" if not over else "  OVER" if sure else "  over, but too unsteady to tell"
-    print(f"{cell:34}{old:12.1f}{new:12.1f}{new / old:8.2f}{f'{allowed:.2f}' if allowed else '-':>7}   "
-          f"{spreads[0]:.0%} {spreads[1]:.0%}{verdict}", flush=True)
+    print(f"{cell:34}{old:12.1f}{new:12.1f}{ratio(times):8.2f}{f'{allowed:.2f}' if allowed else '-':>7}"
+          f"{spread(times):9.0%}{verdict}", flush=True)
     return over and sure
 
 
@@ -166,7 +172,7 @@ def show_times(options, build, cells):
     cores = queue.Queue()
     for core in range(1, 1 + options.cores):
         cores.put(core)
-    print(f"\n{build.name:34}{'2.x ns':>12}{'new ns':>12}{'ratio':>8}{'limit':>7}   spread")
+    print(f"\n{build.name:34}{'2.x ns':>12}{'new ns':>12}{'ratio':>8}{'limit':>7}{'spread':>9}")
 
     def measure(cells, layout):
         def one(cell):

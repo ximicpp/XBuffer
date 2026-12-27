@@ -7,7 +7,7 @@
 //   PROGRAM CELL --count      a fixed number of operations for callgrind; prints how many
 //
 // PLACE=n puts the data at other addresses. A bare memmove of 2 KB takes 22 ns, but 30 where its last bytes cross the border
-// of a page, and the two libraries have their data at different ones. compare.py takes the median of many places for both.
+// of a page, and the two libraries have their data at different ones. compare.py runs both at many places.
 #pragma once
 
 #include <algorithm>
