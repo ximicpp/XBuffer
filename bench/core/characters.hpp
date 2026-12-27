@@ -25,8 +25,11 @@ namespace model {
 using String = xbuffer::XString;
 template <class T>
 using Vector = xbuffer::XVector<T>;
+#ifndef BENCH_MAP
+#define BENCH_MAP xbuffer::XMap   // explore/native measures another one
+#endif
 template <class K, class V>
-using Map = xbuffer::XMap<K, V>;
+using Map = BENCH_MAP<K, V>;
 #include "rich_records.inc"
 
 struct Item {
@@ -66,6 +69,9 @@ XBUFFER_RECORD(model::Effect, id, magnitude, duration, tag)
 XBUFFER_RECORD(model::RichSkill, id, level, cooldown, name, effects)
 XBUFFER_RECORD(model::Objective, target, current, required, text)
 XBUFFER_RECORD(model::Quest, id, status, accepted_at, title, objectives)
+#ifdef BENCH_MAP_RECORDS
+BENCH_MAP_RECORDS
+#endif
 XBUFFER_RECORD(model::RichCharacter, id, name, guild, title, level, health, mana, speed, position, items, path, attributes,
                equips, skills, quests)
 XBUFFER_RECORD(model::Item, id, number, uuid, timestamp)
