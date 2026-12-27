@@ -606,6 +606,59 @@ void inside_a_scope() {
 }
 
 #if !TEST_ON_2X
+#if !TEST_ON_2X
+// Two buffers change together or not at all, each with a transaction of its sender: the example in API.md.
+template <class Message>
+void two_buffers() {
+    lib::XBuffer<Message> player(LIMIT), city(LIMIT);
+    Model player_now{}, city_now{};
+    set(player, player_now, 40);
+    set(city, city_now, 90);
+    lib::XDeltaSender<Message> player_sender, city_sender;
+    Copy<Message> player_copy, city_copy;
+    player_copy.takes(next(player_sender, player), player_now);
+    city_copy.takes(next(city_sender, city), city_now);
+    constexpr int MORE = 400;  // also with the content tidied up they are more than the limit below
+    XErrc inner = XErrc::ok;
+    const auto change = [&](bool agrees) {
+        return player_sender.transact(player, [&](const Message& unit, lib::XWriter& writer) {
+            writer.write(unit.level) += 1;
+            inner = city_sender.transact(city, [&](const Message& place, lib::XWriter& builder) {
+                for (int i = 0; i != MORE; ++i) {
+                    builder.append(place.items).id = 4000;
+                }
+                builder.write(place.items[7].id) = 70;
+                return agrees;
+            }).code();
+            return inner == XErrc::ok;
+        }).code();
+    };
+    const auto both = [&] {
+        test::verify(player, player_now);
+        test::verify(city, city_now);
+        player_copy.takes(next(player_sender, player), player_now);
+        city_copy.takes(next(city_sender, city), city_now);
+    };
+    for (int round = 0; round != 3; ++round) {
+        test::gWhere = "round " + std::to_string(round);
+        EXPECT(change(false) == XErrc::refused && inner == XErrc::refused);
+        both();
+        city.set_limit(city.size_bytes());
+        EXPECT(change(true) == XErrc::refused && inner == XErrc::over_limit);
+        both();
+        city.set_limit(LIMIT);
+        EXPECT(change(true) == XErrc::ok && inner == XErrc::ok);
+        player_now.level += 1;
+        for (int i = 0; i != MORE; ++i) {
+            city_now.items.emplace_back().id = 4000;
+        }
+        city_now.items[7].id = 70;
+        both();
+    }
+    test::gWhere.clear();
+}
+#endif
+
 // A server without the mark sends to one with it, which sends to players: nothing that was removed goes along.
 void rolling_upgrade() {
     lib::XBuffer<Unmarked> old(LIMIT);
@@ -696,6 +749,9 @@ void all(std::uint64_t seed, int rounds) {
     other_changes<Message>();
     refused_frames<Message>();
     inside_a_scope<Message>();
+#if !TEST_ON_2X
+    two_buffers<Message>();
+#endif
 #if TEST_HEAP && !TEST_ON_2X
     no_memory<Message>();
 #endif

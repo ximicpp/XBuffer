@@ -471,7 +471,8 @@ XBUFFER_INLINE bool zero_more(Scope& scope, std::uint64_t bytes) noexcept {
         return false;
     }
     const std::uint64_t zeroed = buffer.zeroed;
-    const std::uint64_t target = std::min(std::max({buffer.used + bytes, zeroed + zeroed / 4, zeroed + 256}), room);
+    const std::uint64_t step = std::clamp<std::uint64_t>(zeroed / 4, 256, 1024);
+    const std::uint64_t target = std::min(std::max(buffer.used + bytes, zeroed + step), room);
     std::memset(scope.start + zeroed, 0, static_cast<std::size_t>(target - zeroed));
     buffer.zeroed = static_cast<std::uint32_t>(target);
     return true;

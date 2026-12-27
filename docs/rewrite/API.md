@@ -58,7 +58,18 @@ Where this page says that a call **ends the program**, it writes one line to `st
 `XStatus::applied()` says whether the work of the call is in the buffer: yes for `ok`, and for `over_limit` of `edit()`.
 
 **A change that may not fit and then has to be refused as a whole is a `transact()`. An `edit()` is for changes that are never
-refused.** With two buffers, the one that can fail goes first, as a transaction, and the other follows with an `edit()`.
+refused.** With two buffers, the one that can fail goes first, as a transaction, and the other follows with an `edit()`. If
+receivers get deltas of both, nest two transactions instead, so that `next()` compares only what was named in each:
+
+```cpp
+player_sender.transact(player, [&](const Player& p, XWriter& w) {
+    w.write(p.gold) -= cost;  // put back if the inner one fails
+    return bool(city_sender.transact(city, build));
+});
+```
+
+Put the one that only writes numbers outside. It cannot fail at its end while its message is within the limit, for this takes no
+memory and the content stays as large as it was. So both are changed or none.
 
 ### Limits
 
@@ -97,7 +108,7 @@ The other calls work in every state:
 | --- | --- |
 | `size_bytes()` | the bytes of the image. Inside an open `edit()` or `transact()`, and in pieces, an upper bound |
 | `pack_room()` | `size_bytes() + 32`: always enough for `pack_into()` |
-| `memory_bytes()` | what the buffer has from the heap: 0 when empty |
+| `memory_bytes()` | the size of a message that fits without new memory, 0 when empty: `prepare()` for so many bytes takes nothing from the heap. In pieces, the room of all of them together. The heap gives about 100 bytes more for each buffer |
 | `limit()`, `set_limit()` | inside an open `edit()` or `transact()` the new limit counts at its end |
 
 And the calls that take a second object:
@@ -179,6 +190,12 @@ is laid out again when more than three quarters of the message are not in use at
 do it when more than a quarter is not in use, or an eighth that is at least 1 KB, because these bytes would be sent. A buffer
 that has grown gets a little more than it needs; `reserve(bytes)` gives a message exactly this room. A list that is emptied keeps
 a small block, and one that is full gets no extra room when the content is laid out again.
+
+The first `edit()` of an empty buffer takes about 1 KB, or what the record needs if that is more. A program with very many
+smaller objects calls `reserve()` before it, with their usual size.
+
+In the image each list that an `edit()` made has 8 bytes in front of it, for the number of elements that it has room for. An
+object with many small lists that is sent often as an image is smaller after `pack()` and `load()`, once, when it is complete.
 
 Only containers that grow inside the function of an `edit()` or `transact()`, and what `XWriter` saves, ask the handler. All
 other calls report `no_memory`: the first block of an empty buffer, before the function runs; `borrow()`, `next()`, receiving,

@@ -75,12 +75,14 @@ using Inspect = XErrc (*)(XBytes message, std::size_t limit) noexcept;
 
 // A view leaves the message where it arrived, often in no cache of this processor. The program then goes from one part to the
 // next and waits for each of them, longer than a copy would have taken. A small message is mostly read as a whole: the
-// processor starts to load all of it at once.
+// processor starts to load all of it at once. The header comes first, because the program waits for it, and a processor
+// loads only 10 to 16 lines at the same time.
 XBUFFER_INLINE void start_to_load(XBytes message) noexcept {
     constexpr std::size_t LINE = 64, SMALL = 32 * LINE;
     if (message.size() <= SMALL) {
-        for (std::size_t at = LINE; at < message.size(); at += LINE) {
-            XBUFFER_PREFETCH(message.data() + at);
+        const std::byte* const end = message.data() + message.size();
+        for (const std::byte* line = message.data() - address_of(message.data()) % LINE; line < end; line += LINE) {
+            XBUFFER_PREFETCH(line);
         }
     }
 }
@@ -152,10 +154,8 @@ XBUFFER_NOINLINE XErrc commit(Incoming& incoming, Buffer& target, std::size_t ac
     if (const XErrc error = incoming.inspect(message, memory.limit); error != XErrc::ok) {
         return error;
     }
-    // The network can have written more than the message.
-    std::memset(memory.data + actual, 0, incoming.size - actual);
-    memory.zeroed = std::max(memory.zeroed, incoming.size);
-    memory.used = static_cast<std::uint32_t>(actual);
+    // The network can have written more than the message, so what lies behind it is not zeroed. An edit() does so as it needs.
+    memory.used = memory.zeroed = static_cast<std::uint32_t>(actual);
     memory.free = free_blocks_of(memory.header());
     if (memory.clean && (memory.header().flags & CLEAN) == 0) [[unlikely]] {
         // From a program without the mark: it can have removed content between the blocks.

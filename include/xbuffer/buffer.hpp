@@ -130,7 +130,7 @@ public:
         mBuffer.limit = static_cast<std::uint32_t>(std::min<std::size_t>(limit, image::MAX_USED));
     }
     std::size_t size_bytes() const noexcept { return image::size_bytes(mBuffer); }      // of the image
-    std::size_t memory_bytes() const noexcept { return image::memory_bytes(mBuffer); }  // taken from the heap
+    std::size_t memory_bytes() const noexcept { return image::memory_bytes(mBuffer); }  // room for a message of this size
 
 private:
     template <class U>
