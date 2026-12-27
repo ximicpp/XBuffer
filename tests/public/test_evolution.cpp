@@ -301,7 +301,7 @@ void fields_an_old_program_does_not_know() {
 // What a program leaves in an XSpare is a field for a later one, which checks it on an untrusted link.
 void bytes_in_a_spare() {
     lib::XBuffer<City1> old;
-    EXPECT(old.edit([](City1& city) { city.stats.rest.bytes[2] = std::byte{7}; }));  // where Stats2 has `ready`
+    EXPECT(old.edit([](City1& city) { city.stats.rest.bytes[2] = XSpare<12>::Byte{7}; }));  // where Stats2 has `ready`
     const Aligned message(packed(old));
     EXPECT(UNTRUSTED.load(old, message.bytes()));
     lib::XBuffer<City2> later;

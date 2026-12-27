@@ -108,7 +108,7 @@ Hit some_hit() {
     hit.combo = 9;
     hit.places = {Place{1, 2, 3}, Place{4, 5, 6}};
     hit.thrown_to = Place{7, 8, 9};
-    hit.rest.bytes[4] = std::byte{10};
+    hit.rest.bytes[4] = xbuffer::XSpare<5>::Byte{10};
     return hit;
 }
 
@@ -138,7 +138,7 @@ void round_trip() {
         EXPECT(hit->kind == 3 && hit->target == 0x0102'0304'0506'0708 && hit->critical && hit->weapon == Weapon::sword);
         EXPECT(hit->damage == 2.5F && hit->effects[0] && !hit->effects[1] && hit->effects[2] && hit->grade == 'A');
         EXPECT(hit->combo && *hit->combo == 9 && hit->places[1].floor == 4 && hit->places[1].x == 5);
-        EXPECT(hit->thrown_to && hit->thrown_to->y == 9 && hit->rest.bytes[4] == std::byte{10});
+        EXPECT(hit->thrown_to && hit->thrown_to->y == 9 && hit->rest.bytes[4] == xbuffer::XSpare<5>::Byte{10});
     }
     EXPECT(Message<Hit>(Hit{}).taken());
     EXPECT(Message<Emote>(Emote{5, true}).taken());
