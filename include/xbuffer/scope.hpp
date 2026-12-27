@@ -470,7 +470,7 @@ XBUFFER_INLINE bool zero_more(Scope& scope, std::uint64_t bytes) noexcept {
         return false;
     }
     const std::uint64_t zeroed = buffer.zeroed;
-    const std::uint64_t target = std::min(std::max({buffer.used + bytes, zeroed + zeroed / 2, zeroed + 256}), room);
+    const std::uint64_t target = std::min(std::max({buffer.used + bytes, zeroed + zeroed / 4, zeroed + 256}), room);
     std::memset(scope.start + zeroed, 0, static_cast<std::size_t>(target - zeroed));
     buffer.zeroed = static_cast<std::uint32_t>(target);
     return true;
@@ -577,17 +577,18 @@ XBUFFER_NOINLINE std::byte* allocate_slowly(Scope& scope, std::uint32_t bytes, N
 }
 
 // A block of so many bytes, a multiple of 8 and not 0. Its bytes can have any value, but they never come from elsewhere in the
-// process, and in a message of a marked type all but the first 8 are 0.
-XBUFFER_INLINE std::byte* allocate(Scope& scope, std::uint32_t bytes, Need need = Need::must) {
+// process, and in a message of a marked type all but the first 8 are 0. try_allocate() calls nothing, so that a function which
+// has nothing else to do needs no registers to be saved: null if it takes more than that.
+XBUFFER_INLINE std::byte* try_allocate(Scope& scope, std::uint32_t bytes) noexcept {
     if (!may_have_free(scope, bytes)) [[likely]] {
-        if (std::byte* const block = take_from_end(scope, bytes)) [[likely]] {
-            return block;
-        }
-    } else if (const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;
-               chain < CHAINS && ((scope.buffer->free.sizes & scope.known) >> chain & 1) != 0) {
-        return take_first(scope, chain);
+        return take_from_end(scope, bytes);
     }
-    return allocate_slowly(scope, bytes, need);
+    const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;
+    return chain < CHAINS && ((scope.buffer->free.sizes & scope.known) >> chain & 1) != 0 ? take_first(scope, chain) : nullptr;
+}
+XBUFFER_INLINE std::byte* allocate(Scope& scope, std::uint32_t bytes, Need need = Need::must) {
+    std::byte* const block = try_allocate(scope, bytes);
+    return block != nullptr ? block : allocate_slowly(scope, bytes, need);
 }
 
 XBUFFER_INLINE bool is_last(const Scope& scope, const std::byte* block_end) noexcept {
@@ -665,7 +666,7 @@ XBUFFER_INLINE bool poison(Scope&, std::byte*, std::uint32_t) noexcept { return 
 #endif
 
 // Before a block becomes free. False if it has to stay as it is; then it counts as free already.
-XBUFFER_NOINLINE bool release_carefully(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept {
+XBUFFER_NOINLINE bool release_later(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept {
     if (is_held(scope, block)) {
         scope.held->lost |= !note(*scope.held, block, bytes);
         scope.buffer->free.bytes += bytes;
@@ -677,6 +678,15 @@ XBUFFER_NOINLINE bool release_carefully(Scope& scope, std::byte* block, std::uin
     }
     return !poison(scope, block, bytes);
 }
+// Can a block of this buffer have to stay?
+XBUFFER_INLINE bool may_stay(const Buffer& buffer) noexcept { return buffer.held || XBUFFER_POISON; }
+XBUFFER_INLINE bool release_carefully(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept {
+    if (may_stay(*scope.buffer)) [[unlikely]] {
+        return release_later(scope, block, bytes);
+    }
+    fill_zero(block, block + bytes);
+    return true;
+}
 
 XBUFFER_INLINE void release(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept {
     if (scope.buffer->careful && !release_carefully(scope, block, bytes)) [[unlikely]] {
@@ -684,8 +694,8 @@ XBUFFER_INLINE void release(Scope& scope, std::byte* block, std::uint32_t bytes)
     }
     use_again(scope, block, bytes);
 }
-XBUFFER_NOINLINE void release_block(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept {
-    release(scope, block, bytes);
+XBUFFER_NOINLINE void use_block_again(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept {
+    use_again(scope, block, bytes);
 }
 // The end of a block that stays. A few bytes are not worth a place in a chain: to find it costs a look at one free block of
 // each smaller size, which are seldom in the cache. So they are lost until the message is laid out again.

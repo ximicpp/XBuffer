@@ -73,6 +73,18 @@ XErrc inspect(XBytes message, std::size_t limit) noexcept {
 
 using Inspect = XErrc (*)(XBytes message, std::size_t limit) noexcept;
 
+// A view leaves the message where it arrived, often in no cache of this processor. The program then goes from one part to the
+// next and waits for each of them, longer than a copy would have taken. A small message is mostly read as a whole: the
+// processor starts to load all of it at once.
+XBUFFER_INLINE void start_to_load(XBytes message) noexcept {
+    constexpr std::size_t LINE = 64, SMALL = 32 * LINE;
+    if (message.size() <= SMALL) {
+        for (std::size_t at = LINE; at < message.size(); at += LINE) {
+            XBUFFER_PREFETCH(message.data() + at);
+        }
+    }
+}
+
 // The buffer takes over an image or a compact message, whose bytes can start anywhere.
 XBUFFER_NOINLINE XErrc load(Buffer& buffer, XBytes message, std::size_t limit, Inspect inspect) noexcept {
     if (is_busy(buffer)) {
@@ -230,6 +242,7 @@ XStatus XReceiver<L>::load(XBuffer<T>& target, XBytes message) const noexcept {
 template <XLink L>
 template <class T>
 XView<T> XReceiver<L>::view(XBytes message) const noexcept {
+    image::start_to_load(message);
     XView<T> result;
     result.mStatus = image::address_of(message.data()) % image::BLOCK_ALIGN != 0 ? XErrc::misaligned
                                                                                  : image::inspect<L, T, true>(message, mLimit);

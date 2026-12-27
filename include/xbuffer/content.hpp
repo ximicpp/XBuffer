@@ -109,13 +109,16 @@ XBUFFER_NOINLINE void release_container_slowly(Head& head, const Slot& slot) noe
 XBUFFER_NOINLINE void release_container(Head& head, const Slot& slot) noexcept {
     // Often the last block goes, which was the last one to come. Calls nothing, so no registers have to be saved.
     Scope* const scope = near_scope(&head);
-    if (scope != nullptr && !scope->buffer->careful && slot.element->slot_count == 0) {
+    if (scope != nullptr && slot.element->slot_count == 0 && !may_stay(*scope->buffer)) {
         const Extent block = extent_of(head, slot.stride, slot.text);
+        if (scope->buffer->clean) {
+            fill_zero(block.start, block.start + block.bytes);
+        }
         if (is_last(*scope, block.start + block.bytes)) {
             scope->buffer->used -= block.bytes;
             return;
         }
-        return release_block(*scope, block.start, block.bytes);
+        return use_block_again(*scope, block.start, block.bytes);
     }
     release_container_slowly(head, slot);
 }
@@ -333,13 +336,16 @@ XBUFFER_NOINLINE void append_block(Head& head, const Table& element, const void*
     std::memcpy(head.data() + std::size_t{size} * element.size, from, static_cast<std::size_t>(count) * element.size);
 }
 // Exactly this room: the caller knows how much is coming.
+XBUFFER_NOINLINE void grow_exactly(Head& head, const Table& element, std::size_t count) {
+    Outgrown old;
+    static_cast<void>(grow(head, element, count, head.size, old, Need::exact));
+}
 XBUFFER_NOINLINE void reserve(Head& head, const Table& element, std::size_t count) {
     if (!head.in_block()) {
         return count != 0 ? make_room(head, element, count) : void();
     }
     if (count > capacity_of(head, head.data())) {
-        Outgrown old;
-        static_cast<void>(grow(head, element, count, head.size, old, Need::exact));
+        grow_exactly(head, element, count);
     }
 }
 // What the head and its Room are after a list has grown.
@@ -469,11 +475,13 @@ XBUFFER_INLINE void after_removal(Head& head, std::byte* data, const Table& elem
         give_back(head, element, before);
     }
 }
+XBUFFER_NOINLINE void wipe(std::byte* from, std::byte* to) noexcept { fill_zero(from, to); }
 // The places that removed elements had at the end become 0 in a message of a marked type.
 XBUFFER_INLINE void wipe_tail(Head& head, const Table& element, std::uint32_t before) noexcept {
     const std::size_t bytes = std::size_t{before - head.size} * element.size;
     if (bytes != 0 && gives_up_zeros(&head)) {
-        std::memset(head.data() + std::size_t{head.size} * element.size, 0, bytes);
+        std::byte* const from = head.data() + std::size_t{head.size} * element.size;
+        fill_zero(from, from + bytes);
     }
 }
 XBUFFER_NOINLINE void remove_tail_slowly(Head& head, const Table& element, std::uint32_t size) noexcept {
@@ -489,8 +497,13 @@ template <const Table& TABLE>
 XBUFFER_INLINE void remove_tail(Head& head, std::uint32_t size) noexcept {
     // Mostly nothing goes back. Without a call, no registers have to be saved.
     const Scope* const scope = TABLE.slot_count == 0 ? near_scope(&head) : nullptr;
-    if (scope != nullptr && !scope->buffer->clean && !holds_too_much(head, head.data(), TABLE, size)) [[likely]] {
+    std::byte* const data = head.data();
+    if (scope != nullptr && !holds_too_much(head, data, TABLE, size)) [[likely]] {
+        const std::uint32_t before = head.size;
         head.size = size;
+        if (scope->buffer->clean) {
+            wipe(data + std::size_t{size} * TABLE.size, data + std::size_t{before} * TABLE.size);
+        }
         return;
     }
     remove_tail_slowly(head, TABLE, size);
