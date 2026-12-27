@@ -226,6 +226,13 @@ void order_of_checks() {
     for (const std::size_t field : std::initializer_list<std::size_t>{DEAD, FREE}) {
         EXPECT(lib::XReceiver<XLink::untrusted>(enough).load(buffer, with({{field, 8}})).code() == XErrc::not_compact);
     }
+    // Bits that mean nothing are not sent on, also when the target has the room already.
+    lib::XBuffer<Message> target;
+    for (const int flags : {1, 1, 0, 2, 3, 0x81, 0xfe, 1}) {
+        EXPECT(lib::XReceiver<XLink::trusted>(enough).load(target, with({{FLAGS, flags}})));
+        EXPECT(image_of(target)[FLAGS] == (test::IS_MARKED<Message> ? 1 : 0));
+        test::verify(target, model);
+    }
     // 1: before all of them, for view() only.
     const test::Aligned aligned("12345678" + with({{MARK, 'Y'}}));
     const lib::XBytes shifted = lib::XBytes(aligned.bytes().subspan(4));
