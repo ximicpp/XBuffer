@@ -20,7 +20,6 @@ struct Table {
     xbuffer::XVector<std::uint32_t> log;
     xbuffer::XMap<std::uint32_t, std::int32_t> numbers;
     xbuffer::XMap<xbuffer::XString, std::int32_t> texts;
-    std::uint32_t reserved;
 };
 struct Padded {
     std::uint64_t id;
@@ -33,7 +32,7 @@ struct PaddedList {
 
 XBUFFER_RECORD(model::Unit, id, hp, name)
 XBUFFER_RECORD(model::World, tick, units, reserved)
-XBUFFER_RECORD(model::Table, id, units, log, numbers, texts, reserved)
+XBUFFER_RECORD(model::Table, id, units, log, numbers, texts)
 XBUFFER_RECORD(model::Padded, id, number)
 XBUFFER_RECORD(model::PaddedList, list)
 #if BENCH_MARKED
