@@ -111,6 +111,11 @@ namespace game {
 GAME_FIELDS(Place, a, b)
 GAME_FIELDS(Item, a, b, c, d, e, f)
 GAME_FIELDS(Unit, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r)
+
+template <class In>
+checker::Message describe(const Unit<In>*) {
+    return unit_type();
+}
 }  // namespace game
 
 GAME_RECORD(game::Place, x, y)
@@ -179,6 +184,16 @@ void assign(V& to, const R& range) {
         to = std::move(copy);
     } else {
         to.assign(range);
+    }
+}
+template <class V, class R>
+void insert(V& to, std::size_t at, const R& range) {
+    const auto place = to.begin() + static_cast<std::ptrdiff_t>(at);
+    if constexpr (IS_STD<V>) {
+        const V copy(range.begin(), range.end());
+        to.insert(place, copy.begin(), copy.end());
+    } else {
+        to.insert(place, range.begin(), range.end());
     }
 }
 template <class V>
