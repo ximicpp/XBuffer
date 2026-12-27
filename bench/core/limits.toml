@@ -1,29 +1,39 @@
 # What the new library may cost at most, against 2.x at the commit `base`: the limits of the rewrite's design, section 9.2.
-# A cell that is not listed has the limit `default`. compare.py reads this file.
+# They are the same for GCC and Clang, and for messages that players exchange, which run against 2.x built with
+# XBUFFER_SCRUB=1. compare.py reads this file and takes the first pattern that fits.
 base = "afee66e2"
 
-# Time of the new library divided by that of 2.x. GCC and Clang where they differ.
+# Time of the new library divided by that of 2.x.
 [time]
-default = 1.05
-"rich.new_fill_send" = 1.0
-"flat.new_fill_send" = 1.0
-"flat.fill" = { gcc = 1.25, clang = 1.05 }
-"flat.fill_grow" = { gcc = 1.25, clang = 1.05 }
-"flat.rw" = 1.15
-"flat.pack" = { gcc = 1.05, clang = 1.20 }
-"small.edit_push_pop" = 1.10
-"small.rename_long" = { gcc = 1.15, clang = 1.05 }
-"small.grow_100k" = { gcc = 1.05, clang = 1.50 }
-"keys.find_[0-9]*" = 1.0
-"read.texts_*" = { gcc = 1.05, clang = 1.30 }
-"one.numbers_*" = 1.0
-"one.records_*" = 1.10
-"one.up_down_1k" = 1.50
-"padded.pack" = 1.0
-
-# The same for messages that players exchange, against 2.x built with XBUFFER_SCRUB=1. What is not listed is as above.
-[time_marked]
-"small.edit_push_pop" = 1.25
-"flat.fill" = 1.35
-"flat.fill_grow" = 1.35
-"flat.rw" = 1.35
+# A message on its way must not get slower; 0.02 is for the noise of the measurement.
+"rich.hop" = 1.02
+"rich.new_fill_send" = 1.02
+"flat.new_fill_send" = 1.02
+# Sending, receiving, reading and writing in place.
+"*.send_recv" = 1.05
+"*.pack" = 1.05
+"*.recv_full" = 1.05
+"*.rw" = 1.05
+"small.edit_scalar" = 1.05
+"small.edit_push_pop" = 1.05
+"small.rename_long" = 1.05
+"keys.find*" = 1.05
+"read.*" = 1.05
+"map.walk*" = 1.05
+"nested.walk" = 1.05
+"message.view*" = 1.05
+# What takes memory or moves elements.
+"*.fill" = 1.10
+"*.fill_grow" = 1.10
+"small.create" = 1.10
+"small.load_new" = 1.10
+"small.grow_100k" = 1.10
+"keys.add_*" = 1.10
+"one.*" = 1.10
+"vector.*" = 1.10
+"string.*" = 1.10
+"map.erase_*" = 1.10
+"nested.refill" = 1.10
+"buffer.*" = 1.10
+# Everything else.
+"*" = 1.05

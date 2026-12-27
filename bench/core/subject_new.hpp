@@ -30,6 +30,7 @@ public:
         return mBuffer.read(std::forward<F>(f));
     }
     void clear() { check(bool(mBuffer.clear())); }
+    void copy_from(const Object& other) { check(bool(mBuffer.copy_from(other.mBuffer))); }
     std::size_t image_bytes() const { return mBuffer.size_bytes(); }
 
     // Between servers: the image, which the receiver goes on changing.
@@ -56,6 +57,25 @@ private:
 
     xbuffer::XBuffer<T> mBuffer;
 };
+
+template <class T, class R>
+void append(xbuffer::XVector<T>& vector, R&& elements) {
+    vector.append(std::forward<R>(elements));
+}
+
+// Reads a message where it lies: from a server, and packed from anywhere.
+template <class T, class F>
+auto view_image(const std::string& message, F&& f) {
+    const auto view = xbuffer::XReceiver<xbuffer::XLink::trusted>(LIMIT).template view<T>(message);
+    need(bool(view), "view");
+    return f(*view);
+}
+template <class T, class F>
+auto view_packed(const std::string& message, F&& f) {
+    const auto view = xbuffer::XReceiver<xbuffer::XLink::untrusted>(LIMIT).template view<T>(message);
+    need(bool(view), "view");
+    return f(*view);
+}
 
 }  // namespace bench
 
