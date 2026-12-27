@@ -203,6 +203,7 @@ XBUFFER_NOINLINE void move_in_order(const std::byte* from, std::byte* to, std::u
 // has them, first becomes a quarter larger: most of them get one or two elements more, and the room travels with the message.
 // The first `kept` elements come along; the old block stays readable as long as `old` lives. False only if it was a wish.
 // The new block of a map has place for signposts if it had some, which come along, or `with_signs`: then the caller writes them.
+// Such a map grows by half: each entry of its room costs a signpost too, and all of the room travels with the message.
 constexpr std::uint32_t MIN_BYTES_FOR_QUARTER = 256;
 XBUFFER_NOINLINE bool grow(Head& head, const Table& element, std::uint64_t needed, std::uint32_t kept, Outgrown& old,
                            Need need = Need::must, bool with_signs = false) {
@@ -224,7 +225,7 @@ XBUFFER_NOINLINE bool grow(Head& head, const Table& element, std::uint64_t neede
     const bool first = head.state() == State::exact && std::uint64_t{capacity} * element.size >= MIN_BYTES_FOR_QUARTER;
     std::uint64_t wanted = needed;
     if (!exact) {
-        wanted = std::max(std::uint64_t{capacity} + (first ? capacity / 4 : capacity), needed);
+        wanted = std::max(std::uint64_t{capacity} + (first ? capacity / 4 : signpost != 0 ? capacity / 2 : capacity), needed);
     }
     if (scope.emptied == &head) [[unlikely]] {
         wanted = std::max<std::uint64_t>(wanted, scope.emptied_bytes / element.size);
