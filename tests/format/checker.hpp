@@ -446,6 +446,17 @@ struct Block {
     u32 at, bytes;
 };
 
+// What a map with a front has for each entry: the first 8 characters of a string or the bytes of another key, and the
+// place of the entry. Only for values with containers.
+inline u32 sign_size(const Type& map) {
+    const auto has_container = [](const auto& self, const Type& t) -> bool {
+        return t.kind == Kind::string || t.kind == Kind::vector || t.kind == Kind::map || (t.element && self(self, *t.element)) ||
+               std::any_of(t.fields.begin(), t.fields.end(), [&](const Field& f) { return self(self, *f.type); });
+    };
+    const u32 copy = map.key->kind == Kind::string ? 8 : static_cast<u32>(round_up(map.key->size, 4));
+    return has_container(has_container, *map.element) ? copy + PLACE : 0;
+}
+
 // Reads the content of a message whose header is right. The memory of a buffer may have its blocks anywhere and with room;
 // the compact form has every block where pack() puts it. What is wrong is collected in `faults`; after the first fault
 // that makes the rest unreadable the walk stops. No byte outside the message is read, however damaged it is.
@@ -691,16 +702,6 @@ private:
         }
     }
 
-    // What a map with a front has for each entry: the first 8 characters of a string or the bytes of another key, and the
-    // place of the entry. Only for values with containers.
-    static u32 sign_size(const Type& map) {
-        const auto has_container = [](const auto& self, const Type& t) -> bool {
-            return t.kind == Kind::string || t.kind == Kind::vector || t.kind == Kind::map || (t.element && self(self, *t.element)) ||
-                   std::any_of(t.fields.begin(), t.fields.end(), [&](const Field& f) { return self(self, *f.type); });
-        };
-        const u32 copy = map.key->kind == Kind::string ? 8 : static_cast<u32>(round_up(map.key->size, 4));
-        return has_container(has_container, *map.element) ? copy + PLACE : 0;
-    }
     void put_in_order(const Type& map, Value& v, u32 data, u32 size, u32 sign) {
         std::vector<Value> ordered;
         std::vector<bool> seen(v.parts.size());

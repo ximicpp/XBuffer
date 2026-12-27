@@ -263,7 +263,7 @@ XBUFFER_INLINE auto XMap<K, V>::search(key_argument key) const noexcept -> Place
                 return order(first_highest(load<std::uint64_t>(sign)), [&] { return data + entry_of(sign, signpost()); });
             });
         }
-        return look([&](const std::byte* entry) { return order(start_of(*object_at<Head>(entry)), [&] { return entry; }); });
+        return look([&](const std::byte* entry) { return order(start_of(entry), [&] { return entry; }); });
     } else if constexpr (std::is_class_v<K>) {
         const auto order = [&](const std::byte* stored) {
             return compare_keys<Described<K>::type>(stored, bytes_at(&key));
@@ -351,7 +351,7 @@ XBUFFER_INLINE void XMap<K, V>::write_sign(std::byte* data, std::uint32_t index,
     using namespace image;
     std::byte* const sign = signpost_at(data, index, signpost());
     if constexpr (std::is_same_v<K, XString>) {
-        store(sign, load<std::uint64_t>(bytes_at(text_at(data + entry).data())));
+        store(sign, first_highest(start_of(data + entry)));
     } else {
         std::memcpy(sign, data + entry, signpost() - 4);
     }

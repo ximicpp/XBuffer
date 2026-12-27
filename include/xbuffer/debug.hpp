@@ -49,8 +49,9 @@ XBUFFER_COLD bool signs_are_sound(const std::byte* data, std::uint32_t size, con
             return false;
         }
         const std::byte* const at = data + place;
-        const std::byte* const copied = key.kind == Kind::string ? bytes_at(text_at(at).data()) : at;
-        if (std::memcmp(sign, copied, entry.signpost - 4) != 0 || (before != nullptr && compare_keys(key, before, at) >= 0)) {
+        const bool copied = key.kind == Kind::string ? first_highest(load<std::uint64_t>(sign)) == start_of(at)
+                                                     : std::memcmp(sign, at, entry.signpost - 4) == 0;
+        if (!copied || (before != nullptr && compare_keys(key, before, at) >= 0)) {
             return false;
         }
         before = at;

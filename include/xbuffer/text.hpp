@@ -226,11 +226,8 @@ XBUFFER_NOINLINE void append_string(Head& head, std::string_view text) {
         const std::uint32_t before = head.size;
         const std::uint32_t size = before + static_cast<std::uint32_t>(text.size());
         if (size < room_at(data)) [[likely]] {
-            const std::uint32_t last = size & ~7u;   // the word with the final zero. All behind the old one is 0 up to its end
-            if (last > before) {
-                store(data + last, std::uint64_t{0});
-            }
             copy_short(data + before, reinterpret_cast<const std::byte*>(text.data()), text.size());
+            data[size] = std::byte{0};
             head.size = size;
             return;
         }

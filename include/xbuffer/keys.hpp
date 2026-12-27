@@ -88,9 +88,14 @@ XBUFFER_INLINE int compare_texts(std::string_view a, std::string_view b, std::si
     }
     return (a.size() > b.size()) - (a.size() < b.size());
 }
-// A stored string has zeros behind its end, up to the 8th byte at least.
-XBUFFER_INLINE std::uint64_t start_of(const Head& head) noexcept {
-    return first_highest(load<std::uint64_t>(bytes_at(text_at(bytes_at(&head)).data())));
+// Of a stored string. In its head there are zeros behind it. In a block, where another program may have put a short one too,
+// anything can follow its final zero.
+XBUFFER_INLINE std::uint64_t start_of(const std::byte* head) noexcept {
+    const std::string_view text = text_at(head);
+    if (text.size() < 8 && (Head::word_at(head) & 1) != 0) [[unlikely]] {
+        return start_of(text);
+    }
+    return first_highest(load<std::uint64_t>(bytes_at(text.data())));
 }
 
 template <std::uint32_t SIZE, bool SIGNED>
