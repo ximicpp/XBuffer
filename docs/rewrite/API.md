@@ -328,7 +328,7 @@ What the core offers to extensions, in `image.hpp`, `type.hpp` and `format.hpp`,
 | `message_of()`, `fingerprint_of()`: which message a buffer holds | delta, C# |
 | `change_of()`: the same number means the same bytes; every change gives a new one, unique in the process | delta |
 | `load()`, `prepare()`, `commit()`, `clear()`, `reserve()`, `copy()`, `pack()` without a C++ type | C# |
-| `begin()`, `end()`, `give_up()`: a scope without a C++ function around it, with `hold` for one that can be put back. `EndReport` says which old bytes the core wrote at the end, and whether it laid the content out again | transactions, delta, C# |
+| `begin()`, `end()`, `give_up()`: a scope without a C++ function around it, with a `Held` for one that can be put back. `EndReport` says which old bytes the core wrote at the end, and whether it laid the content out again | transactions, delta, C# |
 | `place_of()`, `compact_size()` | transactions |
 | `insert()`, `erase()`, `reserve()`, `find_key()`, `set_string()`, `assign()`, `clear()` for content described by a table | C# |
 | `Head`, `State`, `Room`, `Header` in `format.hpp` | big endian |
@@ -336,3 +336,16 @@ What the core offers to extensions, in `image.hpp`, `type.hpp` and `format.hpp`,
 | `Edit`, `Transaction`, `DeltaSender`, `DeltaReceiver`: the calls without the type of the message | the headers themselves, C# |
 
 The containers have no hook that runs on a write.
+
+A scope with a `Held` can be put back:
+
+- Until `end()` the core writes no byte that was in the message before, except in the containers that the caller changes: their
+  heads, their elements, and the 8 bytes with the capacity in front of the elements. The caller keeps a copy of what it is going
+  to change, puts it back, and calls `give_up()`: then every byte, the free blocks and the number of the last change are as they
+  were.
+- What the scope gives up stays as it is until `end()`. So such a scope needs more memory than an `edit()`.
+- If the content is in pieces at the end, it is laid out in another block. Without memory for that `end()` returns `no_memory`,
+  the scope stays open, and the caller has to put it back.
+- `edit()`, `borrow()`, `load()` and all other calls that change the buffer return `busy` as long as it is open.
+
+`open_image()` gives the memory for a message of a known size. Whoever writes it, the header too, calls `image_written()`.

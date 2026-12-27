@@ -75,11 +75,22 @@ XBUFFER_NOINLINE void slide(std::byte* elements, std::uint32_t count, std::uint3
         constexpr std::ptrdiff_t NEXT = UP ? -std::ptrdiff_t{TABLE.size} : std::ptrdiff_t{TABLE.size};
         std::byte* from = UP ? elements + std::uint64_t{count} * TABLE.size + NEXT : elements;
         for (; count != 0; --count, from += NEXT) {
-            [&]<std::size_t... I>(std::index_sequence<I...>) {
-                const std::uint64_t words[]{Head::moved(Head::word_at(from + TABLE.slots[I].offset), moved)...};
+            if constexpr (TABLE.slot_count > MANY) {
+                std::uint64_t words[TABLE.slot_count];
+                for (std::uint32_t i = 0; i != TABLE.slot_count; ++i) {
+                    words[i] = Head::moved(Head::word_at(from + TABLE.slots[i].offset), moved);
+                }
                 std::memcpy(from + moved, from, TABLE.size);
-                (Head::store_word(from + moved + TABLE.slots[I].offset, words[I]), ...);
-            }(std::make_index_sequence<TABLE.slot_count>{});
+                for (std::uint32_t i = 0; i != TABLE.slot_count; ++i) {
+                    Head::store_word(from + moved + TABLE.slots[i].offset, words[i]);
+                }
+            } else {
+                [&]<std::size_t... I>(std::index_sequence<I...>) {
+                    const std::uint64_t words[]{Head::moved(Head::word_at(from + TABLE.slots[I].offset), moved)...};
+                    std::memcpy(from + moved, from, TABLE.size);
+                    (Head::store_word(from + moved + TABLE.slots[I].offset, words[I]), ...);
+                }(std::make_index_sequence<TABLE.slot_count>{});
+            }
         }
     }
 }
@@ -99,7 +110,7 @@ XBUFFER_NOINLINE void release_container_slowly(Head& head, const Slot& slot) noe
 XBUFFER_NOINLINE void release_container(Head& head, const Slot& slot) noexcept {
     // Often the last block goes, which was the last one to come. Calls nothing, so no registers have to be saved.
     Scope* const scope = near_scope(&head);
-    if (scope != nullptr && !scope->buffer->clean && slot.element->slot_count == 0) {
+    if (scope != nullptr && !scope->buffer->careful && slot.element->slot_count == 0) {
         const Extent block = extent_of(head, slot.stride, slot.text);
         if (is_last(*scope, block.start + block.bytes)) {
             scope->buffer->used -= block.bytes;
@@ -111,12 +122,16 @@ XBUFFER_NOINLINE void release_container(Head& head, const Slot& slot) noexcept {
 }
 template <const Table& TABLE>
 XBUFFER_INLINE void release_below_one(std::byte* element) noexcept {
-    [&]<std::size_t... I>(std::index_sequence<I...>) {
-        (void(object_at<Head>(element + TABLE.slots[I].offset)->in_block()
-                  ? release_container(*object_at<Head>(element + TABLE.slots[I].offset), TABLE.slots[I])
-                  : void()),
-         ...);
-    }(std::make_index_sequence<TABLE.slot_count>{});
+    if constexpr (TABLE.slot_count > MANY) {
+        release_below(scope_of(element), element, 1, TABLE);
+    } else {
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (void(object_at<Head>(element + TABLE.slots[I].offset)->in_block()
+                      ? release_container(*object_at<Head>(element + TABLE.slots[I].offset), TABLE.slots[I])
+                      : void()),
+             ...);
+        }(std::make_index_sequence<TABLE.slot_count>{});
+    }
 }
 
 XBUFFER_NOINLINE void release_below(Scope& scope, std::byte* elements, std::uint32_t count, const Table& table) noexcept {
@@ -323,7 +338,7 @@ XBUFFER_NOINLINE Grown grow_for_one(Head& head, const Table& element, std::uint6
         const std::uint64_t capacity = 2 * std::uint64_t{room_at(data)};
         const std::uint64_t had = round_up(capacity / 2 * element.size);
         const std::uint64_t more = round_up(capacity * element.size) - had;
-        if (capacity != 0 && is_last(*scope, data + had) && take_from_end(*scope, more) != nullptr) {
+        if (capacity != 0 && is_last(*scope, data + had) && !is_held(*scope, data) && take_from_end(*scope, more) != nullptr) {
             set_room(data, static_cast<std::uint32_t>(capacity));
             return {word, static_cast<std::uint32_t>(capacity)};
         }

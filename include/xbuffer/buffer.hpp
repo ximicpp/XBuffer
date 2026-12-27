@@ -45,6 +45,8 @@ public:
         }
     }
 
+    XBUFFER_INLINE bool is_part_of_another() const noexcept { return mScope == nullptr; }
+
     XBUFFER_INLINE XErrc close() noexcept {
         Scope* const scope = std::exchange(mScope, nullptr);
         return scope != nullptr ? close_scope(*scope) : XErrc::ok;
@@ -81,6 +83,9 @@ public:
         }
         image::Scope memory;
         image::Edit scope(mBuffer, memory);
+        if (scope.is_part_of_another() && mBuffer.held) [[unlikely]] {   // a transaction cannot have edit() in it
+            return XErrc::busy;
+        }
         std::forward<F>(f)(*image::object_at<T>(mBuffer.data + sizeof(image::Header)));
         return XStatus(scope.close(), true);
     }
