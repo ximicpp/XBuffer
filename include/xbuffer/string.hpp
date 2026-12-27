@@ -2,9 +2,9 @@
 // docs/rewrite/API.md, "Containers", has the rules that all four containers share.
 #pragma once
 
-#include <xbuffer/content.hpp>
 #include <xbuffer/format.hpp>
 #include <xbuffer/keys.hpp>
+#include <xbuffer/text.hpp>
 #include <xbuffer/type.hpp>
 
 #include <compare>
