@@ -84,13 +84,18 @@ inline constexpr std::uint8_t CLEAN = 1;
 constexpr Header make_header(std::uint64_t type, std::uint32_t used, bool clean) noexcept {
     return {{'X', 'B'}, FORMAT_VERSION, clean ? CLEAN : std::uint8_t{0}, used, type, 0, 0, 0};
 }
+// The first four bytes of it as a number.
+constexpr std::uint32_t start_of_header(std::uint8_t flags) noexcept {
+    return std::bit_cast<std::uint32_t>(std::array<std::uint8_t, 4>{'X', 'B', FORMAT_VERSION, flags});
+}
+XBUFFER_INLINE bool has_mark(const std::byte* header) noexcept {
+    constexpr std::uint32_t ALL_BUT_FLAGS = ~(start_of_header(0) ^ start_of_header(0xff));
+    return (load<std::uint32_t>(header) & ALL_BUT_FLAGS) == start_of_header(0);
+}
 // The same, written in whole words. Copying a Header that was just put together from bytes costs as much as packing a few
 // strings, because the processor has to wait for the bytes.
 XBUFFER_INLINE void write_header(std::byte* to, std::uint64_t type, std::uint32_t used, bool clean) noexcept {
-    using Start = std::array<std::uint8_t, 4>;
-    constexpr std::uint32_t CLEAN_START = std::bit_cast<std::uint32_t>(Start{'X', 'B', FORMAT_VERSION, CLEAN});
-    constexpr std::uint32_t OTHER_START = std::bit_cast<std::uint32_t>(Start{'X', 'B', FORMAT_VERSION, 0});
-    store(to, clean ? CLEAN_START : OTHER_START);
+    store(to, clean ? start_of_header(CLEAN) : start_of_header(0));
     store(to + offsetof(Header, used), used);
     store(to + offsetof(Header, type), type);
     store(to + offsetof(Header, dead), std::uint64_t{0});   // and `free`

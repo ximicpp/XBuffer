@@ -162,9 +162,7 @@ XBUFFER_INLINE XErrc inspect_header(XBytes message, const Table& table, std::siz
         return XErrc::damaged;
     }
     const Header header = load<Header>(message.data());
-    const Header expected = make_header(table.fingerprint, 0, false);
-    if (header.mark[0] != expected.mark[0] || header.mark[1] != expected.mark[1] || header.version != expected.version ||
-        header.type != expected.type) {
+    if (!has_mark(message.data()) || header.type != table.fingerprint) {
         return XErrc::wrong_type;
     }
     if (header.used != message.size() || header.used % BLOCK_ALIGN != 0 || header.used < root_end(table) ||

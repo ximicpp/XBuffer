@@ -157,6 +157,12 @@ private:
     Extent mBlock{nullptr, 0};
 };
 
+constexpr std::uint64_t LARGE_BLOCK = 64u << 10;
+// Would a new block of this size lie in a piece and not in the message?
+XBUFFER_INLINE bool is_temporary(const Scope& scope, std::uint64_t bytes) noexcept {
+    return scope.buffer->pieces != nullptr || bytes > scope.room - static_cast<std::uint64_t>(scope.top - scope.message);
+}
+
 // Room for `needed` elements, and usually for twice as many as there was. The first `kept` elements come along; the old block
 // stays readable as long as `old` lives. False only if it was a wish.
 XBUFFER_NOINLINE bool grow(Head& head, const Table& element, std::uint64_t needed, std::uint32_t kept, Outgrown& old,
@@ -173,6 +179,12 @@ XBUFFER_NOINLINE bool grow(Head& head, const Table& element, std::uint64_t neede
     }
     std::uint64_t wanted = std::max(2 * std::uint64_t{capacity}, needed);
     std::uint64_t bytes = round_up(wanted * element.size);
+    if (bytes >= LARGE_BLOCK && is_temporary(scope, bytes)) {
+        // It is left behind at the end of the scope. So room that is not used costs no memory, but every copy on the way to
+        // the final size does.
+        wanted = std::max(4 * std::uint64_t{capacity}, needed);
+        bytes = round_up(wanted * element.size);
+    }
     if (bytes > MAX_BLOCK) [[unlikely]] {
         wanted = needed;
         bytes = least;
@@ -384,16 +396,61 @@ XBUFFER_NOINLINE void copy_elements(Head& to, const Head& from, const Table& ele
 // ---------------------------------------------------------------- strings
 
 XBUFFER_INLINE std::string_view string_at(const Head& head) noexcept {
-    if (head.in_block()) {
-        return {reinterpret_cast<const char*>(head.data()), head.size};
+    // The word in one access: Clang makes two of Head::data(), which a loop over texts notices.
+    const std::uint64_t word = Head::word_at(bytes_at(&head));
+    if ((word & 1) != 0) [[likely]] {
+        return {reinterpret_cast<const char*>(place_at(address_of(&head) + static_cast<std::uintptr_t>(word & ~std::uint64_t{3}))), head.size};
     }
-    return {head.inline_text(), head.inline_length()};   // of an empty one 0
+    return {head.inline_text(), static_cast<std::uint32_t>(word) >> 2 & 0x3f};
 }
 
 // Room for a string that has outgrown its block: it will do so again.
 constexpr std::uint64_t string_room(std::uint64_t size) noexcept {
     return round_up((size <= KEPT_ROOM ? size : size + size / 4) + 1);
 }
+constexpr std::uint32_t SHORT_TEXT = 64;
+// Writes up to SHORT_TEXT characters into the block of a string, with zeros up to a multiple of 8. The text can be a part of
+// this very string: all of it is read before any of it is written.
+XBUFFER_INLINE void write_short_text(std::byte* to, const char* text, std::uint32_t size) noexcept {
+    struct Pair {
+        std::uint64_t first, second;
+    };
+    const std::byte* const from = reinterpret_cast<const std::byte*>(text);
+    std::byte* const last = to + (size & ~7u);   // the word with the final zero
+    if (size > 32) {
+        const Pair a = load<Pair>(from);
+        const Pair b = load<Pair>(from + 16);
+        const Pair c = load<Pair>(from + size - 32);
+        const Pair d = load<Pair>(from + size - 16);
+        store(last, std::uint64_t{0});
+        store(to, a);
+        store(to + 16, b);
+        store(to + size - 32, c);
+        store(to + size - 16, d);
+    } else if (size >= 16) {
+        const Pair a = load<Pair>(from);
+        const Pair b = load<Pair>(from + size - 16);
+        store(last, std::uint64_t{0});
+        store(to, a);
+        store(to + size - 16, b);
+    } else if (size >= 8) {
+        const std::uint64_t a = load<std::uint64_t>(from);
+        const std::uint64_t b = load<std::uint64_t>(from + size - 8);
+        store(last, std::uint64_t{0});
+        store(to, a);
+        store(to + size - 8, b);
+    } else {
+        std::uint64_t word = 0;
+        if (size >= 4) {
+            word = load<std::uint32_t>(from) | std::uint64_t{load<std::uint32_t>(from + size - 4)} << 8 * (size - 4);
+        } else if (size != 0) {
+            word = load<std::uint8_t>(from) | std::uint64_t{load<std::uint8_t>(from + size / 2)} << 8 * (size / 2) |
+                   std::uint64_t{load<std::uint8_t>(from + size - 1)} << 8 * (size - 1);
+        }
+        store(to, word);
+    }
+}
+
 [[noreturn]] XBUFFER_COLD void fail_long_string() noexcept { fail("a string of more than 2 GiB"); }
 
 XBUFFER_INLINE Head short_string(std::string_view text) noexcept {
@@ -411,7 +468,7 @@ XBUFFER_INLINE std::byte* new_text(Scope& scope, std::string_view text) {
     return block;
 }
 
-XBUFFER_NOINLINE void set_string(Head& head, std::string_view text) {
+XBUFFER_NOINLINE void replace_string(Head& head, std::string_view text) {
     if (!head.in_block() && text.size() <= INLINE_LENGTH) {
         require_scope(&head);
         head = short_string(text);
@@ -455,6 +512,26 @@ XBUFFER_NOINLINE void set_string(Head& head, std::string_view text) {
     head.point(block, State::roomy);
     head.size = size;
     release(scope, old.start, old.bytes);
+}
+
+XBUFFER_NOINLINE void set_string(Head& head, std::string_view text) {
+    // A short text in a block that stays: what happens again and again to a name that changes. Calls nothing, so it needs no
+    // registers to be saved.
+    if (head.state() == State::roomy && text.size() <= SHORT_TEXT) [[likely]] {
+        std::byte* const data = head.data(State::roomy);
+        const std::uint32_t room = room_at(data);
+        const std::uint32_t size = static_cast<std::uint32_t>(text.size());
+        const std::uint32_t before = head.size;
+        if (size < room && 2 * size + KEPT_ROOM >= room) [[likely]] {
+            write_short_text(data, text.data(), size);
+            for (std::uint32_t at = (size & ~7u) + 8; at < before; at += 8) {
+                store(data + at, std::uint64_t{0});
+            }
+            head.size = size;
+            return;
+        }
+    }
+    return replace_string(head, text);
 }
 
 XBUFFER_NOINLINE void append_string(Head& head, std::string_view text) {

@@ -72,21 +72,8 @@ XBUFFER_THREAD Scope* current_scope = nullptr;
 
 // ---------------------------------------------------------------- which scope
 
-inline void wake(Scope& scope) noexcept {
-    const Buffer& buffer = *scope.buffer;
-    const Header& header = buffer.header();
-    scope.clean = (header.flags & CLEAN) != 0;
-    scope.chained = 0;
-    scope.large = 0;
-    if (Piece* const piece = buffer.pieces) {
-        scope.top = piece->memory() + piece->used;
-        scope.end = piece->memory() + piece->bytes;
-        scope.dead = piece->dead;
-        return;
-    }
-    scope.top = scope.message + header.used;
-    scope.end = scope.message + buffer.zeroed;
-    scope.dead = header.dead;
+// The chains of free blocks that the scope before this one has left in the message.
+XBUFFER_NOINLINE void read_chains(Scope& scope, const Header& header) noexcept {
     std::uint32_t larger = CHAINS;
     for (std::uint64_t first = header.free; first != 0;) {
         const std::uint64_t at = first * BLOCK_ALIGN;
@@ -105,36 +92,57 @@ inline void wake(Scope& scope) noexcept {
         first = next_chain(link);
     }
 }
+XBUFFER_INLINE void wake(Scope& scope) noexcept {
+    const Buffer& buffer = *scope.buffer;
+    const Header& header = buffer.header();
+    scope.clean = (header.flags & CLEAN) != 0;
+    scope.chained = 0;
+    scope.large = 0;
+    if (Piece* const piece = buffer.pieces) [[unlikely]] {
+        scope.top = piece->memory() + piece->used;
+        scope.end = piece->memory() + piece->bytes;
+        scope.dead = piece->dead;
+        return;
+    }
+    scope.top = scope.message + header.used;
+    scope.end = scope.message + buffer.zeroed;
+    scope.dead = header.dead;
+    if (header.free != 0) {
+        read_chains(scope, header);
+    }
+}
 
 XBUFFER_INLINE bool is_within(const void* place, const std::byte* start, std::size_t bytes) noexcept {
     return address_of(place) - address_of(start) < bytes;
 }
-struct Area {
-    Scope* scope;
-    std::byte* start;
-    std::uint32_t bytes;
-};
-XBUFFER_NOINLINE Area find_area(const void* place) noexcept {
+// `bytes` at `start` are the message or the piece that the container is in.
+XBUFFER_INLINE Scope* found(Scope* scope, std::byte* start, std::uint32_t bytes) noexcept {
+    if (scope->reach == 0) {
+        wake(*scope);
+    }
+    scope->near = start;
+    scope->reach = bytes;
+    return scope;
+}
+XBUFFER_NOINLINE Scope* search_scopes(const void* container) noexcept {
     for (Scope* scope = current_scope; scope != nullptr; scope = scope->outer) {
-        if (is_within(place, scope->message, scope->room)) [[likely]] {
-            return {scope, scope->message, scope->room};
+        if (is_within(container, scope->message, scope->room)) {
+            return found(scope, scope->message, scope->room);
         }
         for (Piece* piece = scope->buffer->pieces; piece != nullptr; piece = piece->before) {
-            if (is_within(place, piece->memory(), piece->bytes)) {
-                return {scope, piece->memory(), piece->bytes};
+            if (is_within(container, piece->memory(), piece->bytes)) {
+                return found(scope, piece->memory(), piece->bytes);
             }
         }
     }
     fail("a container is changed outside the edit() of its buffer; new elements are made in place, with emplace_back()");
 }
 XBUFFER_NOINLINE Scope* find_scope(const void* container) noexcept {
-    const Area area = find_area(container);
-    if (area.scope->reach == 0) {
-        wake(*area.scope);
+    Scope* const scope = current_scope;
+    if (scope != nullptr && is_within(container, scope->message, scope->room)) [[likely]] {
+        return found(scope, scope->message, scope->room);
     }
-    area.scope->near = area.start;
-    area.scope->reach = area.bytes;
-    return area.scope;
+    return search_scopes(container);
 }
 // The scope of the buffer that this container is in.
 XBUFFER_INLINE Scope& scope_of(const void* container) noexcept {
@@ -416,8 +424,8 @@ XBUFFER_INLINE void release(Scope& scope, std::byte* block, std::uint32_t bytes)
 
 // ---------------------------------------------------------------- the end
 
-// All content is in the message: writes down for the next scope what is free.
-XBUFFER_INLINE void write_back(Scope& scope) noexcept {
+// All content is in the message: writes down for the next scope what is free. Returns Header::used.
+XBUFFER_INLINE std::uint32_t write_back(Scope& scope) noexcept {
     if (scope.large != 0) [[unlikely]] {
         take_all_free(scope, false, [](std::byte*, std::uint32_t) {});
     }
@@ -429,11 +437,13 @@ XBUFFER_INLINE void write_back(Scope& scope) noexcept {
         store(block, chain_link(load<std::uint64_t>(block), first, chain));
         first = at;
     }
+    const std::uint32_t used = static_cast<std::uint32_t>(scope.top - scope.message);
     Header& header = scope.buffer->header();
-    header.used = static_cast<std::uint32_t>(scope.top - scope.message);
+    header.used = used;
     header.dead = scope.dead;
     header.free = static_cast<std::uint32_t>(first);
     scope.buffer->zeroed = static_cast<std::uint32_t>(scope.end - scope.message);
+    return used;
 }
 
 }  // namespace xbuffer::image

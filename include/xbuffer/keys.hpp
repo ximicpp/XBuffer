@@ -5,13 +5,27 @@
 #include <xbuffer/format.hpp>
 #include <xbuffer/type.hpp>
 
+#include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <string_view>
 #include <type_traits>
 #include <utility>
 
 namespace xbuffer::image {
+
+// The value or 0, without a branch: a search takes either way half of the time, and a wrong guess of the processor costs more
+// than the step. Each compiler makes a branch of what the other one needs.
+XBUFFER_INLINE std::size_t value_if(bool yes, std::size_t value) noexcept {
+#if defined(__clang__)
+    return __builtin_unpredictable(yes) ? value : 0;
+#else
+    return value & (0 - std::size_t{yes});
+#endif
+}
 
 // The text of a string whose head is here.
 XBUFFER_INLINE std::string_view text_at(const std::byte* head) noexcept {
@@ -21,6 +35,59 @@ XBUFFER_INLINE std::string_view text_at(const std::byte* head) noexcept {
         return {text, static_cast<std::size_t>(word >> 2 & 0x3f)};   // 0 for an empty one
     }
     return {reinterpret_cast<const char*>(head + (word & ~std::uint64_t{3})), Head::size_at(head)};
+}
+
+// The first 8 bytes of a text as a number, 0 for those behind its end. Different numbers have the order of the texts, equal
+// ones say nothing. The first byte is the highest.
+XBUFFER_INLINE std::uint64_t first_highest(std::uint64_t bytes) noexcept {
+    if constexpr (std::endian::native == std::endian::big) {
+        return bytes;
+    } else {
+#if defined(_MSC_VER) && !defined(__clang__)
+        return _byteswap_uint64(bytes);
+#else
+        return __builtin_bswap64(bytes);
+#endif
+    }
+}
+XBUFFER_INLINE std::uint64_t start_of(std::string_view text) noexcept {
+    const std::byte* const first = bytes_at(text.data());
+    const std::size_t size = text.size();
+    if (size >= 8) [[likely]] {
+        return first_highest(load<std::uint64_t>(first));
+    }
+    std::uint64_t start = 0;
+    for (std::size_t i = 0; i != size; ++i) {
+        start |= std::to_integer<std::uint64_t>(first[i]) << (56 - 8 * i);
+    }
+    return start;
+}
+// Below 0, 0 or above 0. Keys are short and many start alike: a call of memcmp takes longer than this.
+XBUFFER_INLINE int compare_texts(std::string_view a, std::string_view b) noexcept {
+    const std::size_t common = std::min(a.size(), b.size());
+    if (common >= 8) [[likely]] {
+        const std::size_t last = common - 8;   // the last 8 bytes that both have
+        for (std::size_t at = 0;; at = std::min(at + 8, last)) {
+            const std::uint64_t x = load<std::uint64_t>(bytes_at(a.data()) + at);
+            const std::uint64_t y = load<std::uint64_t>(bytes_at(b.data()) + at);
+            if (x != y) {
+                return first_highest(x) < first_highest(y) ? -1 : 1;
+            }
+            if (at == last) {
+                break;
+            }
+        }
+    } else {
+        const int order = std::memcmp(a.data(), b.data(), common);
+        if (order != 0) {
+            return order;
+        }
+    }
+    return (a.size() > b.size()) - (a.size() < b.size());
+}
+// A stored string has zeros behind its end, up to the 8th byte at least.
+XBUFFER_INLINE std::uint64_t start_of(const Head& head) noexcept {
+    return first_highest(load<std::uint64_t>(head.in_block() ? head.data() : bytes_at(head.inline_text())));
 }
 
 template <std::uint32_t SIZE, bool SIGNED>
@@ -40,7 +107,7 @@ constexpr bool is_signed(const Type& number) {
 template <const Type& KEY>
 XBUFFER_INLINE int compare_keys(const std::byte* a, const std::byte* b) noexcept {
     if constexpr (KEY.kind == Kind::string) {
-        return text_at(a).compare(text_at(b));
+        return compare_texts(text_at(a), text_at(b));
     } else if constexpr (KEY.kind == Kind::record) {
         int result = 0;
         [&]<std::size_t... I>(std::index_sequence<I...>) {

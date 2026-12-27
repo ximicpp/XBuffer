@@ -279,24 +279,17 @@ constexpr bool is_untidy(std::uint32_t used, std::uint32_t dead) noexcept {
     return dead > used / 4 || (dead >= 256 && dead >= used / 8);
 }
 
-// Containers have taken or given back memory.
-XBUFFER_NOINLINE XErrc finish_scope(Scope& scope) noexcept {
+// The content is in pieces, or much of the message is not in use, or it is over the limit.
+XBUFFER_NOINLINE XErrc settle(Scope& scope) noexcept {
     Buffer& buffer = *scope.buffer;
-    if (scope.reach == 0) {
-        wake(scope);
-    }
-    if (buffer.pieces == nullptr) [[likely]] {
-        write_back(scope);
-        const std::uint32_t used = buffer.header().used;
-        if (is_untidy(used, scope.dead)) {
-            static_cast<void>(tidy(buffer, Form::growing));   // without memory a later edit() does it
-        } else if (used <= buffer.limit) [[likely]] {
-            return XErrc::ok;
+    if (buffer.pieces != nullptr) {
+        if (scope.reach != 0) {
+            buffer.pieces->used = static_cast<std::uint32_t>(scope.top - buffer.pieces->memory());
+            buffer.pieces->dead = scope.dead;
         }
-    } else {
-        buffer.pieces->used = static_cast<std::uint32_t>(scope.top - buffer.pieces->memory());
-        buffer.pieces->dead = scope.dead;
         static_cast<void>(move_content(buffer, Form::growing, buffer.reserved ? buffer.room : 0));   // or it stays in pieces
+    } else if (is_untidy(buffer.header().used, buffer.header().dead)) {
+        static_cast<void>(tidy(buffer, Form::growing));   // without memory a later edit() does it
     }
     if (buffer.pieces == nullptr && buffer.header().used <= buffer.limit) [[likely]] {
         return XErrc::ok;
@@ -309,6 +302,17 @@ XBUFFER_NOINLINE XErrc finish_scope(Scope& scope) noexcept {
         static_cast<void>(tidy(buffer, Form::compact));
     }
     return XErrc::ok;
+}
+// Containers have taken or given back memory, or there is something else to do.
+XBUFFER_NOINLINE XErrc finish_scope(Scope& scope) noexcept {
+    const Buffer& buffer = *scope.buffer;
+    if (buffer.pieces == nullptr && scope.reach != 0) [[likely]] {
+        const std::uint32_t used = write_back(scope);
+        if (!is_untidy(used, scope.dead) && used <= buffer.limit) [[likely]] {
+            return XErrc::ok;
+        }
+    }
+    return settle(scope);
 }
 XBUFFER_INLINE XErrc close_scope(Scope& scope) noexcept {
     current_scope = scope.outer;
@@ -415,12 +419,16 @@ XBUFFER_INLINE void write_message(Buffer& buffer, XBytes message, const Table& t
     const bool clean = table.message->to_players;
     const std::uint32_t size = static_cast<std::uint32_t>(message.size());
     const std::uint32_t before = clean ? static_cast<std::uint32_t>(buffer.header().used) : 0;
-    std::memcpy(buffer.data, message.data(), message.size());
+    const bool same_flags = load<Header>(message.data()).flags == (clean ? CLEAN : 0);
+    std::byte* const data = buffer.data;
+    std::memcpy(data, message.data(), message.size());
     if (size < before) {
-        std::memset(buffer.data + size, 0, before - size);
+        std::memset(data + size, 0, before - size);
+    }
+    if (!same_flags) {
+        object_at<Header>(data)->flags = clean ? CLEAN : std::uint8_t{0};
     }
     buffer.zeroed = std::max(buffer.zeroed, size);
-    set_flags(buffer, clean);
     buffer.change = next_change();
 }
 XBUFFER_NOINLINE XErrc replace_with_message(Buffer& buffer, XBytes message) noexcept {
