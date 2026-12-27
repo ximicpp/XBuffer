@@ -55,6 +55,11 @@ struct Order {
     xbuffer::XVector<std::array<Item, 2>> pairs;
     xbuffer::XMap<std::uint32_t, Item> gifts;
 };
+// A record that has no XSpare left can be a key, and then the keys and the values have added the same fields.
+template <class Item>
+struct Exchange {
+    xbuffer::XMap<OtherItem3, Item> offers;
+};
 struct Login {
     xbuffer::XString name;
 };
@@ -91,6 +96,15 @@ ORDER(shop::Item2)
 ORDER(shop::Item3)
 ORDER(shop::OtherItem2)
 ORDER(shop::OtherItem3)
+
+#define EXCHANGE(ITEM)                            \
+    XBUFFER_RECORD(shop::Exchange<ITEM>, offers)  \
+    XBUFFER_MESSAGE(shop::Exchange<ITEM>, "shop.Exchange")
+EXCHANGE(shop::Item1)
+EXCHANGE(shop::Item2)
+EXCHANGE(shop::Item3)
+EXCHANGE(shop::OtherItem2)
+EXCHANGE(shop::OtherItem3)
 
 XBUFFER_RECORD(shop::Login, name)
 XBUFFER_RECORD(shop::LoginWithToken, name, token)
@@ -372,6 +386,7 @@ int main(int argc, char** argv) {
     two_programs();
     versions<Itself>({"shop.Item"});
     versions<Order>({"shop.Order"});
+    versions<Exchange>({"shop.Exchange"});
     bytes_of_a_hello();
     damaged_hellos(random, hellos);
     far_too_many();
