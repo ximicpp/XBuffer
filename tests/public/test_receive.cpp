@@ -238,7 +238,7 @@ void order_of_checks() {
     // Bits that mean nothing are not sent on, also when the target has the room already.
     lib::XBuffer<Message> target;
     for (const int flags : {1, 1, 0, 2, 3, 0x81, 0xfe, 1}) {
-        EXPECT(lib::XReceiver<XLink::trusted>(enough).load(target, with({{FLAGS, flags}})));
+        EXPECT(lib::XReceiver<XLink::trusted>(enough).load(target, test::from_wire<Message>(with({{FLAGS, flags}}))));
         EXPECT(image_of(target)[FLAGS] == (test::IS_MARKED<Message> ? 1 : 0));
         test::verify(target, model);
     }
