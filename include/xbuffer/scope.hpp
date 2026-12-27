@@ -1,0 +1,408 @@
+// The state of one edit(): which memory its containers take and give back. Old content is never moved while it is open.
+// docs/rewrite/API.md, "Memory", has the rules that a program can see.
+#pragma once
+
+#include <xbuffer/format.hpp>
+#include <xbuffer/memory.hpp>
+
+#include <algorithm>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+
+namespace xbuffer::image {
+
+struct Table;
+
+// XBuffer<T> without its type. All code that does not need the type works on this. The members belong to the core;
+// extensions go through xbuffer/image.hpp.
+struct Buffer {
+    Buffer(const Table& table, std::size_t limit) noexcept;  // allocates nothing
+    Buffer(Buffer&& other) noexcept;                         // an open edit() goes along
+    Buffer& operator=(Buffer&& other) noexcept;
+    ~Buffer();
+
+    const Table* table;
+    std::byte* data = nullptr;     // the message, with COPY_SLACK bytes behind it
+    Release release = nullptr;     // of the library that allocated `data`
+    Piece* pieces = nullptr;       // not null: the content is in pieces, because it has grown or there was no memory to join it
+    std::uint64_t change = 0;      // the same number: the same bytes. Unique in the process
+    std::uint32_t room = 0;
+    std::uint32_t zeroed = 0;      // bytes behind this have not been used since they were allocated
+    std::uint32_t limit = MAX_USED;
+    bool grown = false;            // it has been given a larger block before
+    bool reserved = false;         // reserve() decided its size
+
+    XBUFFER_INLINE Header& header() noexcept { return *object_at<Header>(data); }
+    XBUFFER_INLINE const Header& header() const noexcept { return *object_at<Header>(data); }
+};
+
+// Opening it writes a few words. The rest is set when the first container takes or gives back a block.
+struct Scope {
+    Scope() noexcept {}
+
+    static constexpr std::uint32_t LARGE_SIZES = 22;
+
+    std::byte* message;
+    Scope* outer;              // of the same thread
+    Buffer* buffer;            // which can be moved while the scope is open
+    std::uint32_t room;        // of the message
+    std::uint32_t reach;       // the same once the rest is set, 0 before
+
+    std::byte* top;            // the next new block starts here, in the message or in the last piece,
+    std::byte* end;            // and has to end here
+    std::uint32_t dead;        // bytes in blocks that are not in use
+    bool clean;                // bytes that are given up become 0 at once
+    // Blocks that can be used again. Offsets from the message, divided by 8: such a chain can stay in the message.
+    std::uint64_t chained;     // bit i: there is a block of 8 * (i + 1) bytes, and chains[i] is the first one
+    std::int64_t chains[CHAINS];
+    // Larger ones by powers of two. They hold addresses, and only this scope knows them.
+    std::uint32_t large;       // bit i: there is a block of 2^(i + 9) bytes or more, and larger[i] is the first one
+    std::byte* larger[LARGE_SIZES];
+};
+struct LargeBlock {
+    std::byte* next;
+    std::uint64_t bytes;
+};
+
+XBUFFER_THREAD Scope* current_scope = nullptr;
+
+// ---------------------------------------------------------------- which scope
+
+inline void wake(Scope& scope) noexcept {
+    const Buffer& buffer = *scope.buffer;
+    const Header& header = buffer.header();
+    scope.reach = scope.room;
+    scope.clean = (header.flags & CLEAN) != 0;
+    scope.chained = 0;
+    scope.large = 0;
+    if (Piece* const piece = buffer.pieces) {
+        scope.top = piece->memory() + piece->used;
+        scope.end = piece->memory() + piece->bytes;
+        scope.dead = piece->dead;
+        return;
+    }
+    scope.top = scope.message + header.used;
+    scope.end = scope.message + buffer.zeroed;
+    scope.dead = header.dead;
+    std::uint32_t larger = CHAINS;
+    for (std::uint64_t first = header.free; first != 0;) {
+        const std::uint64_t at = first * BLOCK_ALIGN;
+        if (at + BLOCK_ALIGN > header.used) [[unlikely]] {
+            break;
+        }
+        const std::uint64_t link = load<std::uint64_t>(scope.message + at);
+        const std::uint32_t chain = chain_of(link);
+        if (chain >= larger || at + (chain + 1) * BLOCK_ALIGN > header.used) [[unlikely]] {
+            break;   // not a chain that this library wrote. Forgetting it is always allowed
+        }
+        store(scope.message + at, next_in_chain(link));
+        scope.chains[chain] = static_cast<std::int64_t>(first);
+        scope.chained |= std::uint64_t{1} << chain;
+        larger = chain;
+        first = next_chain(link);
+    }
+}
+
+XBUFFER_NOINLINE Scope* find_scope(const void* place) noexcept {
+    for (Scope* scope = current_scope; scope != nullptr; scope = scope->outer) {
+        bool here = static_cast<std::size_t>(static_cast<const std::byte*>(place) - scope->message) < scope->room;
+        for (Piece* piece = scope->buffer->pieces; piece != nullptr && !here; piece = piece->before) {
+            here = piece->has(place);
+        }
+        if (here) {
+            return scope;
+        }
+    }
+    fail("a container is changed outside the edit() of its buffer; new elements are made in place, with emplace_back()");
+}
+XBUFFER_NOINLINE Scope* find_and_wake(const void* container) noexcept {
+    Scope* scope = current_scope;
+    if (scope == nullptr || static_cast<std::size_t>(static_cast<const std::byte*>(container) - scope->message) >= scope->room) {
+        scope = find_scope(container);
+    }
+    if (scope->reach == 0) {
+        wake(*scope);
+    }
+    return scope;
+}
+// The scope of the buffer that this container is in.
+XBUFFER_INLINE Scope& scope_of(const void* container) noexcept {
+    Scope* scope = current_scope;
+    if (scope == nullptr || static_cast<std::size_t>(static_cast<const std::byte*>(container) - scope->message) >= scope->reach)
+        [[unlikely]] {
+        scope = find_and_wake(container);
+    }
+    return *scope;
+}
+// For a change that needs no memory: ends the program all the same if the container is not in the buffer of an open edit().
+XBUFFER_INLINE void require_scope(const void* container) noexcept {
+    const Scope* const scope = current_scope;
+    if (scope == nullptr || static_cast<std::size_t>(static_cast<const std::byte*>(container) - scope->message) >= scope->room)
+        [[unlikely]] {
+        static_cast<void>(find_scope(container));
+    }
+}
+
+XBUFFER_NOINLINE Scope* scope_of_buffer(const Buffer& buffer) noexcept {
+    Scope* scope = current_scope;
+    while (scope != nullptr && scope->buffer != &buffer) {
+        scope = scope->outer;
+    }
+    return scope;
+}
+XBUFFER_INLINE bool is_open(const Buffer& buffer) noexcept {
+    return current_scope != nullptr && scope_of_buffer(buffer) != nullptr;
+}
+
+// ---------------------------------------------------------------- free blocks
+
+// 0 for 513 to 1023 bytes, 1 up to 2047, and so on.
+XBUFFER_INLINE std::uint32_t large_size(std::uint32_t bytes) noexcept {
+    const std::uint32_t size = static_cast<std::uint32_t>(std::bit_width(bytes));
+    return size < 10 ? 0 : size - 10;
+}
+
+XBUFFER_INLINE void add_free(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept {
+    if (bytes <= MAX_CHAINED) {
+        const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;
+        const std::uint64_t bit = std::uint64_t{1} << chain;
+        store(block, (scope.chained & bit) != 0 ? scope.chains[chain] : std::int64_t{0});
+        scope.chains[chain] = (block - scope.message) / BLOCK_ALIGN;
+        scope.chained |= bit;
+    } else {
+        const std::uint32_t size = large_size(bytes);
+        const std::uint32_t bit = 1u << size;
+        store(block, LargeBlock{(scope.large & bit) != 0 ? scope.larger[size] : nullptr, bytes});
+        scope.larger[size] = block;
+        scope.large |= bit;
+    }
+}
+
+// From a larger block, and what is left of it becomes a free block again. Null: there is none.
+XBUFFER_NOINLINE std::byte* take_large(Scope& scope, std::uint32_t bytes) noexcept {
+    constexpr int TRIES = 8;   // of each size, so that a long list costs no time
+    for (std::uint32_t sizes = scope.large >> large_size(bytes) << large_size(bytes); sizes != 0; sizes &= sizes - 1) {
+        const std::uint32_t size = static_cast<std::uint32_t>(std::countr_zero(sizes));
+        std::byte* before = nullptr;
+        std::byte* block = scope.larger[size];
+        for (int i = 0; i != TRIES && block != nullptr; ++i) {
+            const LargeBlock found = load<LargeBlock>(block);
+            if (found.bytes >= bytes) {
+                if (before != nullptr) {
+                    store(before, found.next);
+                } else {
+                    scope.larger[size] = found.next;
+                    scope.large &= ~(std::uint32_t{found.next == nullptr} << size);
+                }
+                store(block, LargeBlock{});
+                scope.dead -= bytes;
+                if (found.bytes != bytes) {
+                    add_free(scope, block + bytes, static_cast<std::uint32_t>(found.bytes) - bytes);
+                }
+                return block;
+            }
+            before = block;
+            block = found.next;
+        }
+    }
+    return nullptr;
+}
+
+// Takes all blocks out of the lists, with zeros where their links were, and shows them: use(block, bytes).
+template <class F>
+void take_all_free(Scope& scope, bool chains, F use) noexcept {
+    for (; scope.large != 0; scope.large &= scope.large - 1) {
+        for (std::byte* block = scope.larger[std::countr_zero(scope.large)]; block != nullptr;) {
+            const LargeBlock found = load<LargeBlock>(block);
+            store(block, LargeBlock{});
+            use(block, static_cast<std::uint32_t>(found.bytes));
+            block = found.next;
+        }
+    }
+    for (; chains && scope.chained != 0; scope.chained &= scope.chained - 1) {
+        const std::uint32_t chain = static_cast<std::uint32_t>(std::countr_zero(scope.chained));
+        for (std::int64_t next = scope.chains[chain]; next != 0;) {
+            std::byte* const block = scope.message + next * BLOCK_ALIGN;
+            next = load<std::int64_t>(block);
+            store(block, std::uint64_t{0});
+            use(block, (chain + 1) * BLOCK_ALIGN);
+        }
+    }
+}
+
+// Makes one block of neighbors. For a scope that is mostly free blocks, none of which has the right size.
+XBUFFER_COLD void join_free(Scope& scope) noexcept {
+    struct Free {
+        std::byte* block;
+        std::uint32_t bytes;
+    };
+    // At most one for every 8 bytes, but then there is no point in it: half as many are looked at.
+    const std::size_t most = scope.dead / (2 * BLOCK_ALIGN);
+    Free* const all = static_cast<Free*>(std::malloc(most * sizeof(Free)));
+    if (all == nullptr) {
+        return;
+    }
+    std::size_t count = 0;
+    take_all_free(scope, true, [&](std::byte* block, std::uint32_t bytes) {
+        if (count != most) {
+            all[count++] = {block, bytes};
+        }
+    });
+    std::sort(all, all + count, [](const Free& a, const Free& b) { return a.block < b.block; });
+    for (std::size_t i = 0; i != count;) {
+        Free joined = all[i];
+        while (++i != count && all[i].block == joined.block + joined.bytes) {
+            joined.bytes += all[i].bytes;
+        }
+        add_free(scope, joined.block, joined.bytes);
+    }
+    std::free(all);
+}
+
+// ---------------------------------------------------------------- taking and giving back
+
+// must: the program ends if there is no memory. wish: null then, and nothing has happened.
+enum class Need { must, wish };
+
+// Moves the end of the usable part of the message. Memory from the heap becomes 0 piece by piece, shortly before it is used,
+// so a small message does not pay for a large block.
+XBUFFER_INLINE bool extend_message(Scope& scope, std::uint64_t bytes) noexcept {
+    const std::uint64_t used = static_cast<std::uint64_t>(scope.top - scope.message);
+    if (scope.buffer->pieces != nullptr || bytes > scope.room - used) {
+        return false;
+    }
+    const std::uint64_t zeroed = static_cast<std::uint64_t>(scope.end - scope.message);
+    std::uint64_t target = std::max({used + bytes, zeroed + zeroed / 2, zeroed + 256});
+    target = std::min<std::uint64_t>(target, scope.room);
+    std::memset(scope.end, 0, target - zeroed);
+    scope.end = scope.message + target;
+    return true;
+}
+
+XBUFFER_NOINLINE std::byte* allocate_new(Scope& scope, std::uint32_t bytes, Need need) {
+    if (extend_message(scope, bytes)) {
+        std::byte* const block = scope.top;
+        scope.top += bytes;
+        return block;
+    }
+    Buffer& buffer = *scope.buffer;
+    std::uint64_t all = scope.room;
+    for (Piece* piece = buffer.pieces; piece != nullptr; piece = piece->before) {
+        all += piece->bytes;
+    }
+    // Block sizes that change a little each time would never be used again.
+    if (all > (256u << 10) && scope.dead > all / 4 * 3) {
+        join_free(scope);
+        if (std::byte* const block = take_large(scope, bytes)) {
+            return block;
+        }
+    }
+    // Together they stay below 2 GiB, so that 32 bits are enough for every size and 28 for every place in a chain.
+    const std::uint64_t left = all < MAX_USED ? MAX_USED - all : 0;
+    if (bytes > left) [[unlikely]] {
+        if (need == Need::wish) {
+            return nullptr;
+        }
+        fail("the content of one edit() would take more than 2 GiB");
+    }
+    std::uint64_t wanted = std::max<std::uint64_t>(1024, 2 * std::uint64_t{buffer.pieces ? buffer.pieces->bytes : scope.room});
+    wanted = std::min(std::max<std::uint64_t>(wanted, std::bit_ceil(bytes)), left) / BLOCK_ALIGN * BLOCK_ALIGN;
+    Piece* piece = take_spare(wanted);
+    if (piece == nullptr) {
+        piece = take_piece(wanted);
+    }
+    if (piece == nullptr) [[unlikely]] {
+        piece = need == Need::wish ? take_piece(bytes) : insist_on_piece(bytes);
+        if (piece == nullptr) {
+            return nullptr;
+        }
+    }
+    // From now on the content is packed into new memory at the end, so the rest of the message can be used as it is.
+    std::byte* const end = buffer.pieces != nullptr ? scope.end : scope.message + scope.room;
+    if (const std::uint32_t rest = static_cast<std::uint32_t>(end - scope.top)) {
+        scope.dead += rest;
+        add_free(scope, scope.top, rest);
+    }
+    piece->before = buffer.pieces;
+    buffer.pieces = piece;
+    scope.top = piece->memory() + bytes;
+    scope.end = piece->memory() + piece->bytes;
+    return piece->memory();
+}
+
+// A block of so many bytes, a multiple of 8 and not 0. Its first 8 bytes can have any value, and the others too if it is in a
+// piece. In the message they never come from elsewhere in the process, and in one of a marked type they are 0.
+XBUFFER_INLINE std::byte* allocate(Scope& scope, std::uint32_t bytes, Need need = Need::must) {
+    if (bytes <= MAX_CHAINED) {
+        const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;
+        if ((scope.chained >> chain & 1) != 0) {
+            std::byte* const block = scope.message + scope.chains[chain] * BLOCK_ALIGN;
+            const std::int64_t next = load<std::int64_t>(block);
+            scope.chains[chain] = next;
+            scope.chained &= ~(std::uint64_t{next == 0} << chain);
+            scope.dead -= bytes;
+            return block;
+        }
+    } else if (scope.large != 0) [[unlikely]] {
+        if (std::byte* const block = take_large(scope, bytes)) {
+            return block;
+        }
+    }
+    if (bytes <= static_cast<std::size_t>(scope.end - scope.top)) [[likely]] {
+        std::byte* const block = scope.top;
+        scope.top += bytes;
+        return block;
+    }
+    return allocate_new(scope, bytes, need);
+}
+
+// Makes the last block longer where it lies.
+XBUFFER_INLINE bool extend_block(Scope& scope, const std::byte* block_end, std::uint32_t bytes) noexcept {
+    if (block_end != scope.top) {
+        return false;
+    }
+    if (bytes > static_cast<std::size_t>(scope.end - scope.top) && !extend_message(scope, bytes)) {
+        return false;
+    }
+    scope.top += bytes;
+    return true;
+}
+
+XBUFFER_INLINE void release(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept {
+    if (scope.clean) [[unlikely]] {
+        std::memset(block, 0, bytes);
+    }
+    if (block + bytes == scope.top) {
+        scope.top = block;
+        return;
+    }
+    scope.dead += bytes;
+    add_free(scope, block, bytes);
+}
+
+// ---------------------------------------------------------------- the end
+
+// All content is in the message: writes down for the next scope what is free.
+XBUFFER_INLINE void write_back(Scope& scope) noexcept {
+    if (scope.large != 0) [[unlikely]] {
+        take_all_free(scope, false, [](std::byte*, std::uint32_t) {});
+    }
+    std::uint64_t first = 0;
+    for (std::uint64_t left = scope.chained; left != 0; left &= left - 1) {
+        const std::uint32_t chain = static_cast<std::uint32_t>(std::countr_zero(left));
+        const std::uint64_t at = static_cast<std::uint64_t>(scope.chains[chain]);
+        std::byte* const block = scope.message + at * BLOCK_ALIGN;
+        store(block, chain_link(load<std::uint64_t>(block), first, chain));
+        first = at;
+    }
+    Header& header = scope.buffer->header();
+    header.used = static_cast<std::uint32_t>(scope.top - scope.message);
+    header.dead = scope.dead;
+    header.free = static_cast<std::uint32_t>(first);
+    scope.buffer->zeroed = static_cast<std::uint32_t>(scope.end - scope.message);
+}
+
+}  // namespace xbuffer::image

@@ -2,13 +2,17 @@
 // docs/rewrite/API.md, "Containers", has the rules that all four containers share.
 #pragma once
 
+#include <xbuffer/content.hpp>
 #include <xbuffer/format.hpp>
+#include <xbuffer/keys.hpp>
+#include <xbuffer/layout.hpp>
 #include <xbuffer/string.hpp>
 #include <xbuffer/type.hpp>
 
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string_view>
 #include <type_traits>
 
@@ -47,7 +51,11 @@ public:
     bool erase(key_argument key) noexcept;  // was there an entry?
     template <class P>
         requires(std::is_same_v<P, Entry*> || std::is_same_v<P, const Entry*>)
-    Entry* erase(P at) noexcept;  // the entry behind it
+    Entry* erase(P at) noexcept {  // the entry behind it
+        const std::uint32_t index = static_cast<std::uint32_t>(at - begin());
+        image::erase_elements<image::elements_of<XMap>()>(mHead, index, 1);
+        return begin() + index;
+    }
 
     Entry* begin() noexcept;
     const Entry* begin() const noexcept;
@@ -62,7 +70,183 @@ public:
 private:
     XMap(const XMap&) noexcept = default;  // private: a container cannot leave its buffer
 
+    static constexpr const image::Table& table() { return image::elements_of<XMap>(); }
+    static bool is_before(const Entry& entry, key_argument key) noexcept;
+    static bool has_key(const Entry& entry, key_argument key) noexcept;
+    static V& make_entry(std::byte* at, const void* key) noexcept;
+    std::uint32_t lower_bound(key_argument key) const noexcept;
+    V& find_or_insert(key_argument key);
+    V& insert(std::uint32_t index, key_argument key);
+
     image::Head mHead;
 };
+
+// ---------------------------------------------------------------- access
+
+template <class K, class V>
+XBUFFER_INLINE auto XMap<K, V>::begin() noexcept -> Entry* {
+    return image::object_at<Entry>(mHead.data());
+}
+template <class K, class V>
+XBUFFER_INLINE auto XMap<K, V>::begin() const noexcept -> const Entry* {
+    return image::object_at<Entry>(mHead.data());
+}
+template <class K, class V>
+XBUFFER_INLINE auto XMap<K, V>::end() noexcept -> Entry* {
+    return begin() + mHead.size;
+}
+template <class K, class V>
+XBUFFER_INLINE auto XMap<K, V>::end() const noexcept -> const Entry* {
+    return begin() + mHead.size;
+}
+template <class K, class V>
+XBUFFER_INLINE std::uint32_t XMap<K, V>::size() const noexcept {
+    return mHead.size;
+}
+template <class K, class V>
+XBUFFER_INLINE bool XMap<K, V>::empty() const noexcept {
+    return mHead.size == 0;
+}
+
+// ---------------------------------------------------------------- finding a key
+
+template <class K, class V>
+XBUFFER_INLINE bool XMap<K, V>::is_before(const Entry& entry, key_argument key) noexcept {
+    if constexpr (std::is_same_v<K, XString>) {
+        return entry.first.view() < key;
+    } else if constexpr (std::is_class_v<K>) {
+        return image::compare_keys<image::Described<K>::type>(image::bytes_at(&entry.first), image::bytes_at(&key)) < 0;
+    } else {
+        return entry.first < key;
+    }
+}
+template <class K, class V>
+XBUFFER_INLINE bool XMap<K, V>::has_key(const Entry& entry, key_argument key) noexcept {
+    if constexpr (std::is_same_v<K, XString>) {
+        return entry.first.view() == key;
+    } else if constexpr (std::is_class_v<K>) {
+        return image::compare_keys<image::Described<K>::type>(image::bytes_at(&entry.first), image::bytes_at(&key)) == 0;
+    } else {
+        return entry.first == key;
+    }
+}
+// Where the key is, or where it belongs. The multiplication keeps it free of branches that depend on the keys; for a
+// conditional expression GCC writes one, and it is wrong half of the time.
+template <class K, class V>
+std::uint32_t XMap<K, V>::lower_bound(key_argument key) const noexcept {
+    std::uint32_t left = mHead.size;
+    if (left == 0) {
+        return 0;
+    }
+    const Entry* const entries = begin();
+    const Entry* first = entries;
+    while (left > 1) {
+        const std::uint32_t half = left / 2;
+        first += std::size_t{is_before(first[half - 1], key)} * half;
+        left -= half;
+    }
+    return static_cast<std::uint32_t>(first - entries) + is_before(*first, key);
+}
+template <class K, class V>
+auto XMap<K, V>::find(key_argument key) const noexcept -> const Entry* {
+    const std::uint32_t index = lower_bound(key);
+    return index != mHead.size && has_key(begin()[index], key) ? begin() + index : end();
+}
+template <class K, class V>
+auto XMap<K, V>::find(key_argument key) noexcept -> Entry* {
+    return const_cast<Entry*>(static_cast<const XMap&>(*this).find(key));
+}
+template <class K, class V>
+bool XMap<K, V>::contains(key_argument key) const noexcept {
+    return find(key) != end();
+}
+
+// ---------------------------------------------------------------- changing entries
+
+// `key` points to the bytes of a K.
+template <class K, class V>
+XBUFFER_INLINE V& XMap<K, V>::make_entry(std::byte* at, const void* key) noexcept {
+    if constexpr (sizeof(Entry) != sizeof(K) + sizeof(V)) {
+        std::memset(at, 0, sizeof(Entry));
+    }
+    std::memcpy(at, key, sizeof(K));
+    return image::make_new<V>(at + offsetof(Entry, second));
+}
+template <class K, class V>
+XBUFFER_INLINE V& XMap<K, V>::operator[](key_argument key) {
+    using namespace image;
+    if constexpr (!std::is_same_v<K, XString>) {
+        // Keys that come in ascending order go to the end.
+        if (mHead.has_room()) [[likely]] {
+            std::byte* const data = mHead.data(State::roomy);
+            const std::uint32_t size = mHead.size;
+            if (size < room_at(data) && (size == 0 || is_before(object_at<Entry>(data)[size - 1], key))) {
+                mHead.size = size + 1;
+                return make_entry(data + std::size_t{size} * sizeof(Entry), &key);
+            }
+        }
+    }
+    return find_or_insert(key);
+}
+template <class K, class V>
+XBUFFER_NOINLINE V& XMap<K, V>::find_or_insert(key_argument key) {
+    const std::uint32_t index = lower_bound(key);
+    if (index != mHead.size && has_key(begin()[index], key)) {
+        return begin()[index].second;
+    }
+    return insert(index, key);
+}
+template <class K, class V>
+V& XMap<K, V>::insert(std::uint32_t index, key_argument key) {
+    using namespace image;
+    Outgrown old;   // the key can lie in it, or in an entry that moves
+    if constexpr (std::is_same_v<K, XString>) {
+        if (mHead.size == (mHead.in_block() ? capacity_of(mHead, mHead.data()) : 0)) {
+            const std::uint64_t needed = mHead.in_block() ? std::uint64_t{mHead.size} + 1 : table().first_count;
+            static_cast<void>(grow(mHead, table(), needed, mHead.size, old));
+        }
+        Head text;
+        std::byte* block = nullptr;
+        if (key.size() <= INLINE_LENGTH) {
+            text = short_string(key);
+        } else {
+            block = new_text(scope_of(this), key);
+            text.size = static_cast<std::uint32_t>(key.size());
+        }
+        std::byte* const place = open_gap<elements_of<XMap>()>(mHead, index, 1, old);
+        V& value = make_entry(place, &text);
+        if (block != nullptr) {
+            object_at<Head>(place)->point(block, State::exact);
+        }
+        return value;
+    } else {
+        const K copy = key;
+        return make_entry(open_gap<elements_of<XMap>()>(mHead, index, 1, old), &copy);
+    }
+}
+template <class K, class V>
+bool XMap<K, V>::erase(key_argument key) noexcept {
+    const std::uint32_t index = lower_bound(key);
+    if (index == mHead.size || !has_key(begin()[index], key)) {
+        return false;
+    }
+    image::erase_elements<image::elements_of<XMap>()>(mHead, index, 1);
+    return true;
+}
+template <class K, class V>
+void XMap<K, V>::reserve(std::size_t count) {
+    if (count > (mHead.in_block() ? image::capacity_of(mHead, mHead.data()) : 0)) {
+        image::make_room(mHead, table(), count);
+    }
+}
+template <class K, class V>
+void XMap<K, V>::clear() noexcept {
+    image::clear_elements(mHead, table());
+}
+template <class K, class V>
+XMap<K, V>& XMap<K, V>::operator=(const XMap& other) {
+    image::copy_elements(mHead, other.mHead, table());
+    return *this;
+}
 
 }  // namespace xbuffer

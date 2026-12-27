@@ -2,7 +2,9 @@
 // docs/rewrite/API.md, "Containers", has the rules that all four containers share.
 #pragma once
 
+#include <xbuffer/content.hpp>
 #include <xbuffer/format.hpp>
+#include <xbuffer/keys.hpp>
 #include <xbuffer/type.hpp>
 
 #include <compare>
@@ -39,5 +41,28 @@ private:
 
     image::Head mHead;
 };
+
+inline XString& XString::operator=(const XString& other) {
+    image::set_string(mHead, other.view());
+    return *this;
+}
+inline XString& XString::operator=(std::string_view text) {
+    image::set_string(mHead, text);
+    return *this;
+}
+inline void XString::assign(std::string_view text) { image::set_string(mHead, text); }
+inline void XString::append(std::string_view text) { image::append_string(mHead, text); }
+inline void XString::clear() noexcept { image::clear_string(mHead); }
+
+XBUFFER_INLINE std::string_view XString::view() const noexcept { return image::string_at(mHead); }
+XBUFFER_INLINE XString::operator std::string_view() const noexcept { return view(); }
+XBUFFER_INLINE const char* XString::c_str() const noexcept { return view().data(); }
+XBUFFER_INLINE std::uint32_t XString::size() const noexcept { return mHead.in_block() ? mHead.size : mHead.inline_length(); }
+XBUFFER_INLINE bool XString::empty() const noexcept { return size() == 0; }
+
+inline bool operator==(const XString& a, const XString& b) noexcept { return a.view() == b.view(); }
+inline bool operator==(const XString& a, std::string_view b) noexcept { return a.view() == b; }
+inline std::strong_ordering operator<=>(const XString& a, const XString& b) noexcept { return a.view() <=> b.view(); }
+inline std::strong_ordering operator<=>(const XString& a, std::string_view b) noexcept { return a.view() <=> b; }
 
 }  // namespace xbuffer
