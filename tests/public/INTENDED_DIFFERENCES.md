@@ -13,7 +13,7 @@ difference is a mistake in the new library or in the test.
 | Limit of a trusted receiver | raised by a larger message | never raised | adapter |
 | Another name for a field | the same type | `wrong_type` | `test_receive` |
 | `edit()` inside `transact()` | joins it | `busy` | `test_buffer` |
-| Bytes of a message that belong to nothing | not looked at | have to be 0 on the untrusted link: `damaged` | `test_receive` |
+| Bytes of a message that belong to nothing | not looked at | have to be 0 on the untrusted link, or it is `damaged`; only the padding of records is not looked at | `test_receive` |
 | Ranges that can be read only once | not taken | taken by `insert()`, `append()`, `assign()` | `test_operations` |
 | Moving a buffer inside its own `edit()` | reads freed memory at the end | the open `edit()` goes along | `test_buffer` |
 | Reasons for refusing a message | one code per cause | `wrong_type`, `damaged`, `not_compact`, `over_limit`, `misaligned` | adapter |
