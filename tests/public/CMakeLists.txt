@@ -191,5 +191,5 @@ if(MSVC OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME test_settings_differ
              COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG> --target test_settings_differ)
     set_tests_properties(test_settings_differ PROPERTIES
-                         PASS_REGULAR_EXPRESSION "XBUFFER_settings_differ_between_files|LNK2038.*XBUFFER_DEBUG")
+                         PASS_REGULAR_EXPRESSION "XBUFFER_settings_differ_between_files|mismatch detected for 'XBUFFER_DEBUG'")
 endif()
