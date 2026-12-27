@@ -36,6 +36,7 @@ constexpr void each_added_field(const Type& type, Fingerprint path, Found& found
             each_added_field(*type.element, path, found);
         }
         if (type.has_value()) {
+            path.number(0, 1);   // a map can have the same field in its keys and in its values
             each_added_field(*type.value, path, found);
         }
         return;

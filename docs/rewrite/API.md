@@ -1,8 +1,9 @@
 # The interface of the rewritten XBuffer
 
 The headers in [include/xbuffer](../../include/xbuffer) are the interface; this page has what a declaration cannot say: what
-every call does in every state, what every code means, and the rules that hold across types. The fingerprint has its own page,
-[FINGERPRINT.md](FINGERPRINT.md). Programs written against the interface are in [tests/api/samples](../../tests/api/samples).
+every call does in every state, what every code means, and the rules that hold across types. The bytes of messages, frames and
+hellos are in [FORMAT.md](FORMAT.md), the fingerprint in [FINGERPRINT.md](FINGERPRINT.md). Programs written against the
+interface are in [tests/api/samples](../../tests/api/samples).
 
 The library is being written on the branch `rewrite/core`. It shares neither the message format nor the interface with the
 headers in the root of the repository. The core works: everything that `<xbuffer/xbuffer.hpp>` includes. So do transactions,
@@ -275,8 +276,8 @@ The receiver trusts the sender, but writes nothing before the whole frame was ch
 
 | Step | Check | Otherwise |
 | --- | --- | --- |
-| 1 | the frame has a complete header | `damaged` |
-| 2 | its mark and version are those of a delta; in a whole frame the fingerprint is that of the type | `wrong_type` |
+| 1 | the frame has a complete header, and a whole one says its size | `damaged` |
+| 2 | its mark, version and flags are those of a delta; in a whole frame the fingerprint is that of the type | `wrong_type` |
 | 3 | not in a whole frame: stream, number and the change number of the buffer are the expected ones | `need_whole` |
 | 4 | the new size of the message is within the limit | `over_limit` |
 | 5 | the new size has room for the header and the root, every place lies inside it, and the frame ends where its last one does | `damaged` |
@@ -295,18 +296,7 @@ what they get to `handshake_check<Messages...>()`:
 
 Both ends come to the same result. The hello may come from anybody. Checking one takes time in proportion to its size, which the
 program has to limit, as for everything that arrives. It has 8 bytes, and for each message 13 bytes, the name, and 8 bytes for
-each field that a later version added:
-
-| Bytes | What |
-| --- | --- |
-| 4 | `X`, `H`, the version of the hello (1), the version of the message format (1) |
-| 4 | the number of messages |
-| for each message: 1, n | the length of its name, and the name |
-| 8 | its fingerprint |
-| 4, 8 each | the number of fields that `XBUFFER_EVOLVES` brought into the message and the records in it, and a hash of each, ascending |
-
-All integers have their lowest byte first. The hash is that of [FINGERPRINT.md](FINGERPRINT.md) over the name, kind, offset and
-size of every field around the new one, from the message inwards, then its own, and what the fingerprint contains of its type.
+each field that a later version added. [FORMAT.md](FORMAT.md#the-hello) has the bytes.
 
 ## Evolution
 
@@ -348,15 +338,8 @@ handshake.
 ## Fixed messages
 
 A record without containers (`XOptional` is allowed) can be sent without a buffer. `write_fixed(out, value)` writes exactly
-`fixed_size<T>` bytes and returns their number, or returns 0 and writes nothing if `out` is smaller. `view_fixed<Link, T>(message)`
-returns the value where it lies in the message.
-
-| Bytes | What |
-| --- | --- |
-| 4 | `X`, `F`, the version of the message format (1), 0 |
-| 4 | the size of the record |
-| 8 | the fingerprint, with the lowest byte first |
-| the size of the record | the record as it is in memory, with zeros in its padding |
+`fixed_size<T>` bytes, 16 more than the record has, and returns their number, or returns 0 and writes nothing if `out` is smaller.
+`view_fixed<Link, T>(message)` returns the value where it lies in the message. [FORMAT.md](FORMAT.md#fixed-messages) has the bytes.
 
 `view_fixed()` returns null if the message does not have `fixed_size<T>` bytes, does not start at a multiple of 8, or has another
 header. On an untrusted link it also returns null if a `bool` is neither 0 nor 1, an `XOptional` without a value is not all 0, or
