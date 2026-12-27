@@ -3,8 +3,12 @@
 // one byte, as if something else had been there before.
 //
 // The linker replaces malloc() and its relatives in this program (--wrap), so it works on Linux only: CMakeLists.txt sets
-// TEST_HEAP where it does.
+// TEST_HEAP to 1 where it does.
 #pragma once
+
+#ifndef TEST_HEAP
+#define TEST_HEAP 0
+#endif
 
 #include <cstddef>
 #include <cstdlib>
