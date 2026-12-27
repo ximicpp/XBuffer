@@ -29,7 +29,7 @@ with an error when a cell is over its limit. It needs Python 3.11.
 
 - `time` runs 9 processes per cell and library in turns, each pair with another place on the heap, and compares the medians.
   Where the quartiles are more than 10% of the median apart it runs up to 18 more; a cell that stays unsteady is never a
-  verdict. Use as many cores as the machine has to itself, less one.
+  verdict. A cell over its limit is measured two more times, and the middle one counts. Use as many cores as the machine has to itself, less one.
 - Functions and loops start at multiples of 64 bytes in both programs: otherwise the time of a short loop depends on the place
   that the linker finds for it.
 - `count` switches `rep movsb` off, which callgrind would count as one instruction per byte.
