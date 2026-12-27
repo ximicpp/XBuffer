@@ -39,8 +39,11 @@ struct Flag {
     std::uint32_t rest;
 };
 
-// Bytes of the first block of a container that grows element by element, unless one element is larger.
-inline constexpr std::uint32_t FIRST_BLOCK = 32;
+// Elements in the first block of a container that grows element by element: 32 bytes of small ones, 4 of others, fewer of
+// large ones. Most lists have more than one element, and each step on the way costs a copy and leaves a hole.
+constexpr std::uint32_t first_count_of(std::uint32_t stride) noexcept {
+    return stride < 8 ? 32 / stride : stride <= 64 ? 4 : stride < 256 ? 256 / stride : 1;
+}
 
 struct Table {
     std::uint32_t size;
@@ -211,9 +214,8 @@ struct Layout {
     }(std::make_index_sequence<SIZE.slots>{});
 
     static constexpr std::uint32_t STRIDE = ENTRIES ? entry_size(TYPE) : TYPE.size;
-    static constexpr std::uint32_t FIRST_COUNT = STRIDE < FIRST_BLOCK ? FIRST_BLOCK / STRIDE : 1;
-    static constexpr Table TABLE{STRIDE,     FIRST_COUNT,  SIZE.slots,        SIZE.gaps,
-                                 SIZE.flags, SLOTS.data(), PARTS.gaps.data(), PARTS.flags.data()};
+    static constexpr Table TABLE{STRIDE,     first_count_of(STRIDE), SIZE.slots,        SIZE.gaps,
+                                 SIZE.flags, SLOTS.data(),           PARTS.gaps.data(), PARTS.flags.data()};
 };
 
 // The table of the elements of a container of this C++ type, for a map that of its entries.

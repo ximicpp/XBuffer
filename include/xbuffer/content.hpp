@@ -33,6 +33,14 @@ XBUFFER_INLINE T& make_new(std::byte* at) noexcept {
     return *object_at<T>(at);
 }
 
+// `count` new elements one behind the other. The compilers make a memset of it if T{} is all zeros.
+template <class T>
+XBUFFER_INLINE void make_new_ones(std::byte* at, std::size_t count) noexcept {
+    for (std::byte* const end = at + count * sizeof(T); at != end; at += sizeof(T)) {
+        std::memcpy(at, &NewValue<T>::VALUE, sizeof(T));
+    }
+}
+
 // value = argument, where the program would write the conversion of a number itself.
 template <class T, class A>
 XBUFFER_INLINE void set_value(T& value, A&& argument) {
@@ -43,14 +51,15 @@ XBUFFER_INLINE void set_value(T& value, A&& argument) {
     }
 }
 
-// Elements were copied to a place `moved` bytes further on, and the blocks below them stayed.
+// Elements were copied to a place `moved` bytes further on, and the blocks below them stayed. The heads are read in the old
+// place: the processor has to wait for bytes that were just written in another width.
 XBUFFER_INLINE void follow_move(std::byte* elements, std::uint32_t count, const Table& table, std::ptrdiff_t moved) noexcept {
     const Slot* const slots = table.slots;
     const Slot* const slots_end = slots + table.slot_count;
     for (; count != 0; --count, elements += table.size) {
         for (const Slot* slot = slots; slot != slots_end; ++slot) {
             std::byte* const head = elements + slot->offset;
-            Head::store_word(head, Head::moved(Head::word_at(head), moved));
+            Head::store_word(head, Head::moved(Head::word_at(head - moved), moved));
         }
     }
 }
@@ -163,6 +172,10 @@ XBUFFER_NOINLINE bool grow(Head& head, const Table& element, std::uint64_t neede
     }
     const bool first = head.state() == State::exact && std::uint64_t{capacity} * element.size >= MIN_BYTES_FOR_QUARTER;
     std::uint64_t wanted = std::max(std::uint64_t{capacity} + (first ? capacity / 4 : capacity), needed);
+    if (scope.emptied == &head) [[unlikely]] {
+        wanted = std::max<std::uint64_t>(wanted, scope.emptied_room);
+        scope.emptied = nullptr;
+    }
     std::uint64_t bytes = round_up(wanted * element.size);
     if (bytes >= LARGE_BLOCK && is_temporary(scope, bytes)) {
         // It is left behind at the end of the scope. So room that is not used costs no memory, but every copy on the way to
@@ -274,6 +287,8 @@ XBUFFER_NOINLINE void clear_elements(Head& head, const Table& element) noexcept 
         release_below(scope, head.data(), head.size, element);
     }
     const Extent block = extent_of(head, element.size, 0);
+    scope.emptied = &head;
+    scope.emptied_room = capacity_of(head, head.data());
     release(scope, block.start, block.bytes);
     head = Head{};
 }
@@ -312,7 +327,7 @@ XBUFFER_INLINE void after_removal(Head& head, std::byte* data, const Table& elem
 // The places that removed elements had at the end become 0 in a message of a marked type.
 XBUFFER_INLINE void wipe_tail(Head& head, const Table& element, std::uint32_t before) noexcept {
     const std::size_t bytes = std::size_t{before - head.size} * element.size;
-    if (bytes != 0 && scope_of(&head).clean) {
+    if (bytes != 0 && gives_up_zeros(&head)) {
         std::memset(head.data() + std::size_t{head.size} * element.size, 0, bytes);
     }
 }
@@ -350,13 +365,50 @@ XBUFFER_INLINE void erase_elements(Head& head, std::uint32_t index, std::uint32_
     }
     slide<TABLE, false>(place + std::size_t{count} * TABLE.size, before - index - count, count);
     head.size = before - count;
-    if (std::uint64_t{count} * TABLE.size <= KEPT_ROOM) {
-        // Cheaper than to find out whether the message needs it.
-        fill_zero(head.data() + std::size_t{head.size} * TABLE.size, head.data() + std::size_t{before} * TABLE.size);
-    } else {
-        wipe_tail(head, TABLE, before);
-    }
+    wipe_tail(head, TABLE, before);
     after_removal(head, head.data(), TABLE, before);
+}
+
+// Removes the elements for which the predicate is true, in one pass. If the predicate throws, those it has not seen stay.
+template <const Table& TABLE, class T, class P>
+std::uint32_t erase_elements_if(Head& head, P& predicate) {
+    struct Rest {
+        Head& head;
+        std::byte* data;
+        std::uint32_t before;
+        std::uint32_t read = 0;
+        std::uint32_t written = 0;
+        ~Rest() {
+            if (read == written) {
+                return;   // nothing was removed
+            }
+            slide<TABLE, false>(data + std::size_t{read} * TABLE.size, before - read, read - written);
+            head.size = before - (read - written);
+            wipe_tail(head, TABLE, before);
+            after_removal(head, data, TABLE, before);
+        }
+    };
+    Rest rest{head, head.data(), head.size};
+    std::byte* const data = rest.data;
+    const std::uint32_t before = rest.before;
+    std::uint32_t read = 0;
+    std::uint32_t written = 0;
+    for (; read != before; ++read) {
+        std::byte* const element = data + std::size_t{read} * TABLE.size;
+        rest.read = read;
+        rest.written = written;
+        if (predicate(std::as_const(*object_at<T>(element)))) {
+            release_below_one<TABLE>(element);
+        } else {
+            if (read != written) {
+                slide<TABLE, false>(element, 1, read - written);
+            }
+            ++written;
+        }
+    }
+    rest.read = read;
+    rest.written = written;
+    return read - written;
 }
 
 // A deep copy, from this or another message. The new content is one block for all, in the compact form.
@@ -398,20 +450,45 @@ XBUFFER_NOINLINE void copy_elements(Head& to, const Head& from, const Table& ele
 
 // ---------------------------------------------------------------- strings
 
-XBUFFER_INLINE std::string_view string_at(const Head& head) noexcept {
-    // The word in one access: Clang makes two of Head::data(), which a loop over texts notices.
-    const std::uint64_t word = Head::word_at(bytes_at(&head));
-    if ((word & 1) != 0) [[likely]] {
-        return {reinterpret_cast<const char*>(place_at(address_of(&head) + static_cast<std::uintptr_t>(word & ~std::uint64_t{3}))), head.size};
-    }
-    return {head.inline_text(), static_cast<std::uint32_t>(word) >> 2 & 0x3f};
-}
+XBUFFER_INLINE std::string_view string_at(const Head& head) noexcept { return text_at(bytes_at(&head)); }
 
 // Room for a string that has outgrown its block: it will do so again.
 constexpr std::uint64_t string_room(std::uint64_t size) noexcept {
     return round_up((size <= KEPT_ROOM ? size : size + size / 4) + 1);
 }
+// The same for one that grew at its end.
+constexpr std::uint64_t string_room_to_append(std::uint64_t size) noexcept {
+    return round_up(size + std::min<std::uint64_t>(size, 4096) + 1);
+}
 constexpr std::uint32_t SHORT_TEXT = 64;
+constexpr std::uint32_t KEPT_TEXT = 512;   // room that a string never gives back while it has characters
+// 1 to SHORT_TEXT characters. The places can overlap: all is read before any of it is written.
+XBUFFER_INLINE void copy_short_text(std::byte* to, const char* text, std::uint32_t size) noexcept {
+    struct Pair {
+        std::uint64_t first, second;
+    };
+    const auto both_ends = [&]<class Part>(Part) {
+        const Part a = load<Part>(reinterpret_cast<const std::byte*>(text));
+        const Part b = load<Part>(reinterpret_cast<const std::byte*>(text) + size - sizeof(Part));
+        store(to, a);
+        store(to + size - sizeof(Part), b);
+    };
+    if (size >= 8) {
+        if (size <= 16) {
+            both_ends(std::uint64_t{});
+        } else if (size <= 32) {
+            both_ends(Pair{});
+        } else {
+            both_ends(std::array<Pair, 2>{});
+        }
+    } else if (size >= 4) {
+        both_ends(std::uint32_t{});
+    } else {
+        const char middle = text[size / 2];
+        both_ends(char{});
+        to[size / 2] = static_cast<std::byte>(middle);
+    }
+}
 // Writes up to SHORT_TEXT characters into the block of a string, with zeros up to a multiple of 8. The text can be a part of
 // this very string: all of it is read before any of it is written.
 XBUFFER_INLINE void write_short_text(std::byte* to, const char* text, std::uint32_t size) noexcept {
@@ -443,14 +520,7 @@ XBUFFER_INLINE void write_short_text(std::byte* to, const char* text, std::uint3
         store(to, a);
         store(to + size - 8, b);
     } else {
-        std::uint64_t word = 0;
-        if (size >= 4) {
-            word = load<std::uint32_t>(from) | std::uint64_t{load<std::uint32_t>(from + size - 4)} << 8 * (size - 4);
-        } else if (size != 0) {
-            word = load<std::uint8_t>(from) | std::uint64_t{load<std::uint8_t>(from + size / 2)} << 8 * (size / 2) |
-                   std::uint64_t{load<std::uint8_t>(from + size - 1)} << 8 * (size - 1);
-        }
-        store(to, word);
+        store(to, word_of_text(text, size));
     }
 }
 
@@ -496,7 +566,7 @@ XBUFFER_NOINLINE void replace_string(Head& head, std::string_view text) {
         fill_zero(data + size, data + std::max(kept, roomy ? before : 0u));
         head.size = size;
         if (roomy) {
-            kept = 2 * size + KEPT_ROOM < had ? static_cast<std::uint32_t>(string_room(size + size / 4)) : had;
+            kept = 4 * std::uint64_t{size} + KEPT_TEXT < had ? static_cast<std::uint32_t>(string_room_to_append(size)) : had;
         }
         if (kept < had) {
             if (roomy) {
@@ -518,55 +588,57 @@ XBUFFER_NOINLINE void replace_string(Head& head, std::string_view text) {
 }
 
 XBUFFER_NOINLINE void set_string(Head& head, std::string_view text) {
-    // A short text in a block that stays: what happens again and again to a name that changes. Calls nothing, so it needs no
-    // registers to be saved.
-    if (head.state() == State::roomy && text.size() <= SHORT_TEXT) [[likely]] {
-        std::byte* const data = head.data(State::roomy);
-        const std::uint32_t room = room_at(data);
-        const std::uint32_t size = static_cast<std::uint32_t>(text.size());
-        const std::uint32_t before = head.size;
-        if (size < room && 2 * size + KEPT_ROOM >= room) [[likely]] {
-            write_short_text(data, text.data(), size);
-            for (std::uint32_t at = (size & ~7u) + 8; at < before; at += 8) {
-                store(data + at, std::uint64_t{0});
+    // What happens again and again to a name that changes: a short text in a block that stays, or in the head. Calls nothing,
+    // so it needs no registers to be saved.
+    if (head.in_block()) {
+        if (text.size() <= SHORT_TEXT) [[likely]] {
+            const bool roomy = head.has_room();
+            std::byte* const data = head.data();
+            const std::uint32_t size = static_cast<std::uint32_t>(text.size());
+            const std::uint32_t before = head.size;
+            const std::uint32_t room = roomy ? room_at(data) : before | 7;
+            if (size <= room && (roomy ? size != room && 4 * size + KEPT_TEXT >= room : (size | 7) == room)) [[likely]] {
+                write_short_text(data, text.data(), size);
+                for (std::uint32_t at = (size & ~7u) + 8; at < before; at += 8) {
+                    store(data + at, std::uint64_t{0});
+                }
+                head.size = size;
+                return;
             }
-            head.size = size;
-            return;
         }
+    } else if (text.size() <= INLINE_LENGTH && is_in_scope(&head)) {
+        head = short_string(text);
+        return;
     }
     return replace_string(head, text);
 }
 
-XBUFFER_NOINLINE void append_string(Head& head, std::string_view text) {
+XBUFFER_NOINLINE void append_long(Head& head, std::string_view text) {
+    require_scope(&head);
     if (text.empty()) {
-        require_scope(&head);
         return;
     }
     const std::string_view before = string_at(head);
     const std::uint64_t all = std::uint64_t{before.size()} + text.size();
-    if (text.size() > MAX_BLOCK || string_room(all) > MAX_BLOCK) [[unlikely]] {
+    if (text.size() > MAX_BLOCK || string_room_to_append(all) > MAX_BLOCK) [[unlikely]] {
         fail_long_string();
     }
     const std::uint32_t size = static_cast<std::uint32_t>(all);
     if (!head.in_block() && size <= INLINE_LENGTH) {
-        require_scope(&head);
         char joined[INLINE_LENGTH];
         std::memcpy(joined, before.data(), before.size());
         std::memcpy(joined + before.size(), text.data(), text.size());
         head = inline_head(joined, size);
         return;
     }
-    Scope& scope = scope_of(&head);
+    const std::uint32_t room = static_cast<std::uint32_t>(string_room_to_append(size));
     if (head.in_block()) {
         std::byte* const data = head.data();
         const bool roomy = head.state() == State::roomy;
         std::uint32_t had = roomy ? room_at(data) : static_cast<std::uint32_t>(round_up(head.size + 1));
-        if (roomy && size >= had) {
-            const std::uint32_t room = static_cast<std::uint32_t>(string_room(size));
-            if (extend_block(scope, data + had, room - had)) {
-                set_room(data, room);
-                had = room;
-            }
+        if (roomy && size >= had && extend_block(scope_of(&head), data + had, room - had)) {
+            set_room(data, room);
+            had = room;
         }
         if (size < had) {
             std::memcpy(data + head.size, text.data(), text.size());
@@ -575,7 +647,7 @@ XBUFFER_NOINLINE void append_string(Head& head, std::string_view text) {
             return;
         }
     }
-    const std::uint32_t room = static_cast<std::uint32_t>(string_room(size));
+    Scope& scope = scope_of(&head);
     std::byte* const block = allocate(scope, room + sizeof(Room)) + sizeof(Room);
     std::memcpy(block, before.data(), before.size());
     std::memcpy(block + before.size(), text.data(), text.size());
@@ -587,6 +659,24 @@ XBUFFER_NOINLINE void append_string(Head& head, std::string_view text) {
     if (old.bytes != 0) {
         release(scope, old.start, old.bytes);
     }
+}
+XBUFFER_NOINLINE void append_string(Head& head, std::string_view text) {
+    // A few characters where there is room for them, as in set_string().
+    if (head.state() == State::roomy && text.size() - 1 < SHORT_TEXT) [[likely]] {
+        std::byte* const data = head.data(State::roomy);
+        const std::uint32_t before = head.size;
+        const std::uint32_t size = before + static_cast<std::uint32_t>(text.size());
+        if (size < room_at(data)) [[likely]] {
+            const std::uint32_t last = size & ~7u;   // the word with the final zero. All behind the old one is 0 up to its end
+            if (last > before) {
+                store(data + last, std::uint64_t{0});
+            }
+            copy_short_text(data + before, text.data(), static_cast<std::uint32_t>(text.size()));
+            head.size = size;
+            return;
+        }
+    }
+    return append_long(head, text);
 }
 
 XBUFFER_NOINLINE void clear_string(Head& head) noexcept {

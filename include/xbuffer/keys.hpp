@@ -29,12 +29,12 @@ XBUFFER_INLINE std::size_t value_if(bool yes, std::size_t value) noexcept {
 
 // The text of a string whose head is here.
 XBUFFER_INLINE std::string_view text_at(const std::byte* head) noexcept {
+    // The word in one access and all from one pointer: a loop over texts notices every step that a compiler makes twice.
     const std::uint64_t word = Head::word_at(head);
-    if ((word & 1) == 0) {
-        const char* const text = reinterpret_cast<const char*>(head) + 1;
-        return {text, static_cast<std::size_t>(word >> 2 & 0x3f)};   // 0 for an empty one
+    if ((word & 1) != 0) [[likely]] {
+        return {reinterpret_cast<const char*>(head + static_cast<std::int64_t>(word & ~std::uint64_t{3})), Head::size_at(head)};
     }
-    return {reinterpret_cast<const char*>(head + (word & ~std::uint64_t{3})), Head::size_at(head)};
+    return {reinterpret_cast<const char*>(head) + 1, static_cast<std::uint32_t>(word) >> 2 & 0x3f};   // 0 for an empty one
 }
 
 // The first 8 bytes of a text as a number, 0 for those behind its end. Different numbers have the order of the texts, equal

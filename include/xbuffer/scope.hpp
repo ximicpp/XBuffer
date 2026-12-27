@@ -59,6 +59,9 @@ struct Scope {
     std::uint32_t unread;      // the first chain in the message that is not in `chains` yet, as an offset / 8, or 0
     std::uint32_t known;       // `chains` has all that are smaller than this one
     bool clean;                // bytes that are given up become 0 at once
+    // The list that was emptied last, and the elements it had room for. It gets this room again when it is filled.
+    std::uint32_t emptied_room;
+    const void* emptied;
     // Blocks that can be used again. Offsets from the message, divided by 8: such a chain can stay in the message.
     std::uint64_t chained;     // bit i: there is a block of 8 * (i + 1) bytes, and chains[i] is the first one
     std::int64_t chains[CHAINS];
@@ -108,6 +111,7 @@ XBUFFER_INLINE void wake(Scope& scope) noexcept {
     scope.clean = (header.flags & CLEAN) != 0;
     scope.chained = 0;
     scope.large = 0;
+    scope.emptied = nullptr;
     if (Piece* const piece = buffer.pieces) [[unlikely]] {
         scope.top = piece->memory() + piece->used;
         scope.end = scope.top;
@@ -163,13 +167,25 @@ XBUFFER_INLINE Scope& scope_of(const void* container) noexcept {
     }
     return *scope;
 }
+XBUFFER_INLINE bool is_in_scope(const void* container) noexcept {
+    const Scope* const scope = current_scope;
+    return scope != nullptr && (is_within(container, scope->message, scope->room) ||
+                                is_within(container, scope->near, scope->reach));
+}
 // For a change that needs no memory: ends the program all the same if the container is not in the buffer of an open edit().
 XBUFFER_INLINE void require_scope(const void* container) noexcept {
-    const Scope* const scope = current_scope;
-    if (scope == nullptr || (!is_within(container, scope->message, scope->room) &&
-                             !is_within(container, scope->near, scope->reach))) [[unlikely]] {
+    if (!is_in_scope(container)) [[unlikely]] {
         static_cast<void>(find_scope(container));
     }
+}
+
+// Do places that are given up become 0 here? Does not wake the scope.
+XBUFFER_INLINE bool gives_up_zeros(const void* container) noexcept {
+    const Scope* const scope = current_scope;
+    if (scope != nullptr && is_within(container, scope->message, scope->room)) [[likely]] {
+        return (object_at<Header>(scope->message)->flags & CLEAN) != 0;
+    }
+    return find_scope(container)->clean;
 }
 
 XBUFFER_NOINLINE Scope* scope_of_buffer(const Buffer& buffer) noexcept {

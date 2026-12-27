@@ -88,8 +88,24 @@ private:
     static constexpr const image::Table& table() { return image::elements_of<XVector>(); }
     static constexpr bool is_plain() { return table().slot_count == 0; }  // its elements can be copied as bytes
 
+    // Can they be copied as they lie there?
+    template <class R>
+    static constexpr bool is_block_of_elements() {
+        if constexpr (std::ranges::contiguous_range<R> && std::ranges::sized_range<R>) {
+            return is_plain() && std::is_trivially_copyable_v<T> && std::is_same_v<std::ranges::range_value_t<R>, T>;
+        } else {
+            return false;
+        }
+    }
+
     std::byte* place(std::size_t index) noexcept { return mHead.data() + index * sizeof(T); }
     void take_room_for_one(image::Outgrown& old);
+    template <class P>
+    std::uint32_t remove_if(P& predicate) {
+        return image::erase_elements_if<image::elements_of<XVector>(), T>(mHead, predicate);
+    }
+    template <class U, std::predicate<const U&> P>
+    friend std::size_t erase_if(XVector<U>& vector, P predicate);
 
     image::Head mHead;
 };
@@ -205,8 +221,9 @@ XBUFFER_INLINE void XVector<T>::push_back(const T& value) {
     using namespace image;
     if constexpr (is_plain() && std::is_trivially_copyable_v<T>) {
         const std::uint32_t size = mHead.size;
-        if (mHead.has_room()) [[likely]] {
-            std::byte* const data = mHead.data(State::roomy);
+        const std::uint64_t word = mHead.word();
+        if ((word & 2) != 0) [[likely]] {
+            std::byte* const data = place_at(address_of(&mHead) + static_cast<std::uintptr_t>(word - 3));
             if (size < room_at(data)) [[likely]] {
                 object_at<T>(data)[size] = value;
                 mHead.size = size + 1;
@@ -242,8 +259,7 @@ template <std::ranges::input_range R>
 void XVector<T>::append(R&& elements) {
     using namespace image;
     Outgrown old;   // the elements can lie in it
-    if constexpr (std::ranges::contiguous_range<R> && std::ranges::sized_range<R> && is_plain() &&
-                  std::is_trivially_copyable_v<T> && std::is_same_v<std::ranges::range_value_t<R>, T>) {
+    if constexpr (is_block_of_elements<R>()) {
         const T* const from = std::ranges::data(elements);
         const std::uint64_t count = std::ranges::size(elements);
         if (count == 0) {
@@ -274,6 +290,25 @@ template <std::ranges::input_range R>
 void XVector<T>::assign(R&& elements) {
     using namespace image;
     const std::uint32_t before = mHead.size;
+    if constexpr (is_block_of_elements<R>()) {
+        const T* const from = std::ranges::data(elements);
+        const std::uint64_t count = std::ranges::size(elements);
+        if (count == 0) {
+            clear();
+            return;
+        }
+        Outgrown old;   // the elements can lie in it
+        if (count > capacity()) {
+            static_cast<void>(grow(mHead, table(), count, 0, old));
+        }
+        std::memmove(mHead.data(), from, static_cast<std::size_t>(count) * sizeof(T));
+        mHead.size = static_cast<std::uint32_t>(count);
+        if (count < before) {
+            wipe_tail(mHead, table(), before);
+            after_removal(mHead, mHead.data(), table(), before);
+        }
+        return;
+    }
     append(std::forward<R>(elements));   // the old elements stay until all new ones are there, some of which can be parts of them
     if (before != 0) {
         erase_elements<elements_of<XVector>()>(mHead, 0, before);
@@ -290,9 +325,7 @@ void XVector<T>::resize(std::size_t count) {
     if (count > capacity()) {
         make_room(mHead, table(), count);
     }
-    for (std::uint32_t i = mHead.size; i != count; ++i) {
-        make_new<T>(place(i));
-    }
+    make_new_ones<T>(place(mHead.size), count - mHead.size);
     mHead.size = static_cast<std::uint32_t>(count);
 }
 template <class T>
@@ -385,11 +418,7 @@ T* XVector<T>::erase(const T* at) noexcept {
 // Removes the elements for which the predicate is true and keeps the order of the others. Returns how many were removed.
 template <class T, std::predicate<const T&> P>
 std::size_t erase_if(XVector<T>& vector, P predicate) {
-    const std::size_t before = vector.size();
-    for (const T* at = vector.begin(); at != vector.end();) {
-        at = predicate(*at) ? vector.erase(at) : at + 1;
-    }
-    return before - vector.size();
+    return vector.remove_if(predicate);
 }
 
 }  // namespace xbuffer

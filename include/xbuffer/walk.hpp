@@ -41,22 +41,46 @@ XBUFFER_INLINE void copy_block(std::byte* to, const std::byte* from, std::uint64
     }
 }
 
-// A string that has become short moves from its block into its head.
-XBUFFER_INLINE Head inline_head(const char* text, std::uint32_t length) noexcept {
-    std::byte bytes[sizeof(Head)]{};
-    bytes[0] = static_cast<std::byte>(static_cast<std::uint32_t>(State::inline_string) | length << 2);
-    if (length >= 4) {
-        std::memcpy(bytes + 1, text, 4);
-        if (length > 8) {
-            std::memcpy(bytes + 5, text + 4, 4);
-        }
-        std::memcpy(bytes + length - 3, text + length - 4, 4);
-    } else {
-        bytes[1] = static_cast<std::byte>(text[0]);
-        bytes[length / 2 + 1] = static_cast<std::byte>(text[length / 2]);
-        bytes[length] = static_cast<std::byte>(text[length - 1]);
+// Up to 7 characters as a word that is stored as it is; the bytes behind them are 0.
+XBUFFER_INLINE std::uint64_t word_of_text(const char* text, std::uint32_t length) noexcept {
+    if constexpr (std::endian::native != std::endian::little) {
+        std::uint64_t word = 0;
+        std::memcpy(&word, text, length);
+        return word;
     }
-    return load<Head>(bytes);
+    const std::byte* const from = reinterpret_cast<const std::byte*>(text);
+    if (length >= 4) {
+        return load<std::uint32_t>(from) | std::uint64_t{load<std::uint32_t>(from + length - 4)} << 8 * (length - 4);
+    }
+    if (length != 0) {
+        return load<std::uint8_t>(from) | std::uint64_t{load<std::uint8_t>(from + length / 2)} << 8 * (length / 2) |
+               std::uint64_t{load<std::uint8_t>(from + length - 1)} << 8 * (length - 1);
+    }
+    return 0;
+}
+
+// The head of a string of 1 to INLINE_LENGTH characters.
+XBUFFER_INLINE Head inline_head(const char* text, std::uint32_t length) noexcept {
+    const std::uint32_t first = static_cast<std::uint32_t>(State::inline_string) | length << 2;
+    if constexpr (std::endian::native != std::endian::little) {
+        std::byte bytes[sizeof(Head)]{static_cast<std::byte>(first)};
+        std::memcpy(bytes + 1, text, length);
+        return load<Head>(bytes);
+    }
+    // In registers: reading back single bytes that were just written takes longer than all the rest.
+    std::uint64_t start;
+    std::uint64_t rest = 0;
+    if (length >= 8) {
+        const std::byte* const from = reinterpret_cast<const std::byte*>(text);
+        start = load<std::uint64_t>(from);
+        rest = load<std::uint64_t>(from + length - 8) >> 8 * (15 - length) >> 8;
+    } else {
+        start = word_of_text(text, length);
+    }
+    Head head;
+    head.set_word(first | start << 8);
+    head.size = static_cast<std::uint32_t>(start >> 56 | rest << 8);
+    return head;
 }
 
 // Room behind `size` elements in the growing form, in elements; for a string in bytes. 0: a block of exact size.
