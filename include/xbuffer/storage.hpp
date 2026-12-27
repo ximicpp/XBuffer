@@ -334,11 +334,11 @@ void join_below(const Buffer& buffer, const std::byte* to, const Part& part, con
         for (const Slot* slot = table.slots; slot != slots_end; ++slot) {
             const Head& head = *object_at<Head>(from + slot->offset);
             const std::uint64_t word = head.word();
-            const std::byte* const data = place_at(address_of(&head) + (word & ~std::uint64_t{3}));
-            const bool elsewhere = !is_within(data, part.start, part.bytes);
+            const std::byte* const data = place_at(address_of(&head) + static_cast<std::uintptr_t>(word & ~std::uint64_t{3}));
+            const bool elsewhere = !is_within(data, part.start, static_cast<std::size_t>(part.bytes));
             if ((word & 1 & std::uint64_t{elsewhere}) != 0) [[unlikely]] {
                 const Part other = part_of(buffer, to, data);
-                Head::store_word(place_at(address_of(&head) + part.moved), word + other.moved - part.moved);
+                Head::store_word(place_at(address_of(&head) + static_cast<std::uintptr_t>(part.moved)), word + other.moved - part.moved);
                 if (!slot->plain) {
                     join_below(buffer, to, other, data, head.size, *slot->element);
                 }
@@ -384,7 +384,7 @@ XBUFFER_NOINLINE bool join_pieces(Scope& scope) noexcept {
     blocks.buffer = &joined;
     blocks.known = 0;
     take_all_free(scope, true, [&](std::byte* block, std::uint32_t bytes) {
-        std::byte* const moved = place_at(address_of(block) + part_of(buffer, to, block).moved);
+        std::byte* const moved = place_at(address_of(block) + static_cast<std::uintptr_t>(part_of(buffer, to, block).moved));
         fill_zero(moved, moved + std::min<std::uint32_t>(bytes, sizeof(LargeBlock)));
         if (bytes <= MAX_CHAINED) {
             add_free(blocks, moved, bytes);

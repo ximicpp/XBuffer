@@ -549,7 +549,7 @@ XBUFFER_NOINLINE void copy_elements(Head& to, const Head& from, const Table& ele
     const std::uint64_t content = std::uint64_t{size} * element.size;
     if (element.slot_count == 0 && to.in_block() && size <= capacity_of(to, to.data())) {
         const std::uint32_t before = to.size;
-        std::memcpy(to.data(), source, content);
+        std::memcpy(to.data(), source, static_cast<std::size_t>(content));
         to.size = size;
         if (size < before) {
             wipe_tail(to, element, before);
