@@ -77,7 +77,9 @@ function(xbuffer_public_test name)
         target_include_directories(${name}_on_2x SYSTEM PRIVATE ${XBUFFER_2X_DIR})
         # A type for players needs XBUFFER_SCRUB in 2.x.
         target_compile_definitions(${name}_on_2x PRIVATE TEST_ON_2X=1 XBUFFER_SCRUB=1)
-        if(NOT MSVC)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+            target_compile_options(${name}_on_2x PRIVATE /Zc:preprocessor /Zc:__cplusplus /permissive-)
+        elseif(NOT MSVC)
             target_compile_options(${name}_on_2x PRIVATE -O1)  # 2.x takes minutes with more
         endif()
         add_test(NAME ${name}_on_2x COMMAND ${name}_on_2x ${test_ARGUMENTS})
