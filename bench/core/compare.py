@@ -24,6 +24,7 @@ import tomllib
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+SUBJECTS = ("2x", "new")
 PROGRAMS = ("characters", "small", "operations")
 # changes.cpp, transactions and deltas, joins them when the new library has these two.
 LIMITS = tomllib.loads((HERE / "limits.toml").read_text())
@@ -35,6 +36,8 @@ COUNT_TUNABLES = "glibc.cpu.x86_rep_movsb_threshold=100000000:glibc.cpu.x86_rep_
 KEEP_HEAP = "glibc.malloc.trim_threshold=1000000000:glibc.malloc.mmap_threshold=1000000000"
 # Without this the time of a short loop depends on the place that the linker finds for it, by up to 1.5 times.
 ALIGNED = ("-falign-functions=64", "-falign-loops=64")
+# Some of that is left. So a cell that is over its limit gets two more runs, with the code laid out in other ways.
+LAYOUTS = (ALIGNED, ("-falign-functions=64", "-falign-loops=32"), ("-falign-functions=128", "-falign-loops=64"))
 
 
 def tunables(cell):
@@ -54,23 +57,28 @@ class Build:
     """The programs of one compiler: 2.x and the new library, for unmarked or marked messages."""
 
     def __init__(self, options, compiler, marked):
-        self.compiler, self.marked = compiler, marked
+        self.options, self.compiler, self.marked = options, compiler, marked
         self.name = family(compiler) + (" marked" if marked else "")
-        self.files = {}
-        self.jobs = []
-        for subject, program in itertools.product(("2x", "new"), PROGRAMS):
-            flags = ["-std=c++20", "-O3", "-DNDEBUG", *ALIGNED, f'-DBENCH_SUBJECT="subject_{subject}.hpp"']
-            if marked:
-                flags += ["-DBENCH_MARKED=1"] + (["-DXBUFFER_SCRUB=1"] if subject == "2x" else [])
-            tree = options.base if subject == "2x" else options.new
-            flags += ["-I" + str(tree if subject == "2x" else tree / "include")]
-            file = options.out / f"{program}-{subject}-{pathlib.Path(compiler).name}{'-marked' if marked else ''}"
-            self.files[program, subject] = file
-            self.jobs.append(([compiler, *flags, str(HERE / f"{program}.cpp"), "-o", str(file)], file, tree))
 
-    def cell_files(self, cell):
-        program = next(p for p in PROGRAMS if cell in cells_of(self.files[p, "2x"]))
-        return self.files[program, "2x"], self.files[program, "new"]
+    def file(self, program, subject, layout=0):
+        parts = (program, subject, pathlib.Path(self.compiler).name, *(["marked"] if self.marked else []),
+                 *([f"layout{layout}"] if layout else []))
+        return self.options.out / "-".join(parts)
+
+    def job(self, program, subject, layout=0):
+        flags = ["-std=c++20", "-O3", "-DNDEBUG", *LAYOUTS[layout], f'-DBENCH_SUBJECT="subject_{subject}.hpp"']
+        if self.marked:
+            flags += ["-DBENCH_MARKED=1"] + (["-DXBUFFER_SCRUB=1"] if subject == "2x" else [])
+        tree = self.options.base if subject == "2x" else self.options.new
+        flags += ["-I" + str(tree if subject == "2x" else tree / "include")]
+        file = self.file(program, subject, layout)
+        return [self.compiler, *flags, str(HERE / f"{program}.cpp"), "-o", str(file)], file, tree
+
+    def program_of(self, cell):
+        return next(p for p in PROGRAMS if cell in cells_of(self.file(p, "2x")))
+
+    def cell_files(self, cell, layout=0):
+        return [self.file(self.program_of(cell), subject, layout) for subject in SUBJECTS]
 
 
 def newest(tree):
@@ -86,6 +94,13 @@ def compile_one(job):
         return None
     result = subprocess.run(command, capture_output=True, text=True)
     return None if result.returncode == 0 else " ".join(command) + "\n" + result.stderr[:4000]
+
+
+def compile_all(jobs):
+    with concurrent.futures.ThreadPoolExecutor(max(1, os.cpu_count() // 2)) as pool:
+        errors = [error for error in pool.map(compile_one, jobs) if error]
+    if errors:
+        sys.exit("\n".join(errors))
 
 
 CELLS = {}
@@ -135,35 +150,48 @@ def time_cell(cell, files, runs, cores, generator):
     return times
 
 
+def show_time(cell, times, lowest):
+    """Prints a row. Is the cell over its limit? `lowest` is the lowest ratio of all runs."""
+    old, new = map(statistics.median, times)
+    spreads = [spread(t) for t in times]
+    allowed = limit(cell)
+    over = bool(allowed) and new > old * allowed
+    sure = max(spreads) <= 0.10 or lowest > allowed
+    verdict = "" if not over else "  OVER" if sure else "  over, but too unsteady to tell"
+    print(f"{cell:24}{old:12.1f}{new:12.1f}{new / old:8.2f}{f'{allowed:.2f}' if allowed else '-':>7}   "
+          f"{spreads[0]:.0%} {spreads[1]:.0%}{verdict}", flush=True)
+    return over and sure
+
+
 def show_times(options, build, cells):
     cores = queue.Queue()
     for core in range(1, 1 + options.cores):
         cores.put(core)
     print(f"\n{build.name:24}{'2.x ns':>12}{'new ns':>12}{'ratio':>8}{'limit':>7}   spread")
-    over = 0
 
-    def measure(cell):
-        """One run, or three if that is over the limit: one alone can be off by 7%, the middle one of three by 1%.
-        The middle one, and the lowest ratio."""
-        generator = random.Random(cell)
-        runs = [time_cell(cell, build.cell_files(cell), options.runs, cores, generator)]
-        if ratio(runs[0]) > (limit(cell) or 1e9):
-            runs += [time_cell(cell, build.cell_files(cell), options.runs, cores, generator) for _ in range(2)]
-        return sorted(runs, key=ratio)[len(runs) // 2], min(map(ratio, runs))
+    def measure(cells, layout):
+        def one(cell):
+            generator = random.Random(f"{cell} {layout}")
+            return time_cell(cell, build.cell_files(cell, layout), options.runs, cores, generator)
 
-    with concurrent.futures.ThreadPoolExecutor(options.cores) as pool:
-        for cell, (times, lowest) in zip(cells, pool.map(measure, cells)):
-            old, new = map(statistics.median, times)
-            spreads = [spread(t) for t in times]
-            allowed = limit(cell)
-            unsteady = max(spreads) > 0.10 and lowest <= allowed
-            verdict = "" if not allowed or new <= old * allowed else "  OVER"
-            if verdict and unsteady:
-                verdict = "  over, but too unsteady to tell"
-            over += verdict == "  OVER"
-            print(f"{cell:24}{old:12.1f}{new:12.1f}{new / old:8.2f}{f'{allowed:.2f}' if allowed else '-':>7}   "
-                  f"{spreads[0]:.0%} {spreads[1]:.0%}{verdict}", flush=True)
-    return over
+        with concurrent.futures.ThreadPoolExecutor(options.cores) as pool:
+            yield from zip(cells, pool.map(one, cells))
+
+    # One run, or three if that is over the limit: one alone can be off by 7%. The middle one counts.
+    again = {}
+    for cell, times in measure(cells, 0):
+        if ratio(times) <= (limit(cell) or float("inf")):
+            show_time(cell, times, ratio(times))
+        else:
+            again[cell] = [times]
+    layouts = range(1, len(LAYOUTS))
+    compile_all([build.job(program, subject, layout) for program in sorted({build.program_of(cell) for cell in again})
+                 for subject in SUBJECTS for layout in layouts])
+    for layout in layouts:
+        for cell, times in measure(list(again), layout):
+            again[cell].append(times)
+    return sum(show_time(cell, sorted(runs, key=ratio)[len(runs) // 2], min(map(ratio, runs)))
+               for cell, runs in again.items())
 
 
 def count_cell(job):
@@ -209,14 +237,11 @@ def main():
     options = resolved(parser.parse_args())
 
     builds = [Build(options, compiler, options.marked) for compiler in options.cxx]
-    with concurrent.futures.ThreadPoolExecutor(max(1, os.cpu_count() // 2)) as pool:
-        errors = [e for e in pool.map(compile_one, [job for build in builds for job in build.jobs]) if e]
-    if errors:
-        sys.exit("\n".join(errors))
+    compile_all([build.job(program, subject) for build in builds for program in PROGRAMS for subject in SUBJECTS])
 
     over = 0
     for build in builds:
-        cells = [c for p in PROGRAMS for c in cells_of(build.files[p, "2x"])
+        cells = [c for p in PROGRAMS for c in cells_of(build.file(p, "2x"))
                  if not options.cells or any(fnmatch.fnmatchcase(c, pattern) for pattern in options.cells)]
         if not cells:
             sys.exit("no such cell; the programs list theirs with --list")

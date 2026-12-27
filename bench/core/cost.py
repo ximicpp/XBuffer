@@ -10,7 +10,6 @@ BASE is a checkout of 2.x as for compare.py, which this script shares its progra
 """
 import argparse
 import concurrent.futures
-import itertools
 import pathlib
 import queue
 import random
@@ -125,13 +124,13 @@ def memory(options, report):
 
 def bytes_of(options, report):
     build = compare.Build(options, options.cxx[0], False)
-    build_all([build])
+    compare.compile_all([build.job(program, subject) for program in compare.PROGRAMS for subject in compare.SUBJECTS])
     limits = LIMITS["bytes"]
     report.head("bytes", "2.x", "new", "ratio")
     sizes = {}
     for program in compare.PROGRAMS:
-        old, new = (dict(line.split() for line in execute([build.files[program, s], "--sizes"]).splitlines())
-                    for s in ("2x", "new"))
+        old, new = (dict(line.split() for line in execute([build.file(program, subject), "--sizes"]).splitlines())
+                    for subject in compare.SUBJECTS)
         for name in new:
             was, now = int(old[name]), int(new[name])
             sizes[name] = now
@@ -199,13 +198,6 @@ def shared(options, report):
             alone, inside = map(statistics.median, compare.time_cell(cell, (program, start), 9, cores, random.Random(cell)))
             report.row(cell, f"{alone:.1f}", f"{inside:.1f}", f"{inside / alone:.2f}", f"{LIMITS['shared']['ratio']:.2f}",
                        value=inside / alone, limit=LIMITS["shared"]["ratio"])
-
-
-def build_all(builds):
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        errors = [e for e in pool.map(compare.compile_one, itertools.chain(*(b.jobs for b in builds))) if e]
-    if errors:
-        sys.exit("\n".join(errors))
 
 
 def main():
