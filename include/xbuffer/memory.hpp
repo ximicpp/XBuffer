@@ -42,15 +42,35 @@ XBUFFER_COLD void hint(std::atomic<bool>& said, const char* text) noexcept {
 using Release = void (*)(void*) noexcept;
 XBUFFER_NOINLINE void release_to_heap(void* memory) noexcept { std::free(memory); }
 
-// The memory of a message, with COPY_SLACK bytes behind it. Null: there is none.
+// The memory of a message starts on a cache line and has COPY_SLACK bytes behind it. Copying a short message to a place that is
+// not on a line takes a quarter longer, and twice as long if a page ends inside it. What the heap returned is noted in front.
+inline constexpr std::uint32_t MESSAGE_ALIGN = 64;
+inline constexpr std::uint32_t MESSAGE_EXTRA = MESSAGE_ALIGN + COPY_SLACK;   // that a message takes besides its room
+XBUFFER_INLINE std::byte* message_in(void* memory) noexcept {
+    // At least the pointer fits in front, for memory from the heap is aligned like one.
+    std::byte* const message = bytes_at(memory) + (MESSAGE_ALIGN - address_of(memory) % MESSAGE_ALIGN);
+    store(message - sizeof(void*), memory);
+    return message;
+}
+XBUFFER_INLINE void* memory_of(const std::byte* message) noexcept { return load<void*>(message - sizeof(void*)); }
+XBUFFER_NOINLINE void release_message(void* message) noexcept { std::free(memory_of(bytes_at(message))); }
+
+// Null: there is none.
 XBUFFER_INLINE std::byte* take_message(std::uint64_t bytes) noexcept {
-    return static_cast<std::byte*>(std::malloc(static_cast<std::size_t>(bytes + COPY_SLACK)));
+    void* const memory = std::malloc(static_cast<std::size_t>(bytes + MESSAGE_EXTRA));
+    return memory != nullptr ? message_in(memory) : nullptr;
 }
 // Gives back what is behind `bytes`. The memory may move; if the heap cannot do it, nothing changes.
 XBUFFER_INLINE bool shorten_message(std::byte*& message, std::uint64_t bytes) noexcept {
-    void* const shorter = std::realloc(message, static_cast<std::size_t>(bytes + COPY_SLACK));
-    message = shorter != nullptr ? static_cast<std::byte*>(shorter) : message;
-    return shorter != nullptr;
+    void* const before = memory_of(message);
+    const std::ptrdiff_t place = message - bytes_at(before);
+    void* const shorter = std::realloc(before, static_cast<std::size_t>(bytes + MESSAGE_EXTRA));
+    if (shorter == nullptr) {
+        return false;
+    }
+    message = bytes_at(shorter) + place;   // off its line if the memory has moved, which only makes it slower
+    store(message - sizeof(void*), shorter);
+    return true;
 }
 
 // ---------------------------------------------------------------- pieces
