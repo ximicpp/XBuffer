@@ -90,14 +90,9 @@ private:
     static void write_sign(std::byte* data, std::uint32_t index, std::uint32_t entry) noexcept;
     void write_signs() noexcept;
     V& find_or_insert(key_argument key);
+    // XWriter::save_for_insert() and save_for_erase() name what these two overwrite.
     V& insert(std::uint32_t index, key_argument key);
     void erase_at(std::uint32_t index) noexcept;
-    // Before one of the two: save(address, bytes) for all that it writes to the blocks that are there. A place can be named twice,
-    // and one that does not change.
-    template <class SAVE>
-    void before_insert(std::uint32_t index, SAVE save) const;
-    template <class SAVE>
-    void before_erase(std::uint32_t index, SAVE save) const;
     std::uint32_t index_of(const_iterator at) const noexcept { return static_cast<std::uint32_t>(at - this->at(0)); }
 
     image::Head mHead;
@@ -417,32 +412,6 @@ XBUFFER_NOINLINE V& XMap<K, V>::insert(std::uint32_t index, key_argument key) {
     return value;
 }
 
-template <class K, class V>
-template <class SAVE>
-void XMap<K, V>::before_insert(std::uint32_t index, SAVE save) const {
-    using namespace image;
-    const std::uint32_t size = mHead.size;
-    save(&mHead, std::uint32_t{sizeof(mHead)});
-    if (!mHead.in_block() || size == capacity_of(mHead, mHead.data())) {
-        return;   // it gets another block
-    }
-    const std::byte* const data = mHead.data();
-    if constexpr (signpost() != 0) {
-        const bool had_signs = has_signs();
-        if (had_signs || size - index > FEW_TO_MOVE) {
-            if (front_at(data) != 0) {
-                // The signposts from `index` on move by one. If there were none, all of them are written, and the Room says so.
-                const std::uint32_t first = had_signs ? index : 0;
-                save(signpost_at(data, size, signpost()),
-                     (size + 1 - first) * signpost() + (had_signs ? 0 : std::uint32_t{sizeof(Room)}));
-                save(data + std::size_t{size} * sizeof(Entry), std::uint32_t{sizeof(Entry)});
-            }
-            return;
-        }
-    }
-    save(data + std::size_t{index} * sizeof(Entry), (size + 1 - index) * std::uint32_t{sizeof(Entry)});
-}
-
 // ---------------------------------------------------------------- an entry that goes
 
 template <class K, class V>
@@ -492,40 +461,6 @@ XBUFFER_NOINLINE void XMap<K, V>::erase_at(std::uint32_t index) noexcept {
         }
     }
     erase_elements<TABLE>(mHead, index, 1);
-}
-template <class K, class V>
-template <class SAVE>
-void XMap<K, V>::before_erase(std::uint32_t index, SAVE save) const {
-    using namespace image;
-    const std::uint32_t size = mHead.size;
-    const std::byte* const data = mHead.data();
-    save(&mHead, std::uint32_t{sizeof(mHead)});
-    if (mHead.has_room()) {
-        save(data - sizeof(Room), std::uint32_t{sizeof(Room)});   // a block that is mostly empty gives back a part
-    }
-    if constexpr (signpost() != 0) {
-        const bool had_signs = has_signs();
-        if (had_signs || (size - 1 - index > FEW_TO_MOVE && mHead.has_room() && front_at(data) != 0)) {
-            const std::byte* const last = data + std::size_t{size - 1} * sizeof(Entry);
-            std::uint32_t first = 0;
-            std::size_t gap = std::size_t{index} * sizeof(Entry);
-            if (had_signs) {
-                // Those from `index` on move by one, and that of the last entry gets the place of the gap.
-                first = index;
-                gap = entry_of(signpost_at(data, index, signpost()), signpost());
-                if constexpr (std::is_same_v<K, XString>) {
-                    save(search(text_at(last)).at.mPlace, signpost());
-                } else {
-                    save(search(object_at<Entry>(last)->first).at.mPlace, signpost());
-                }
-            }
-            save(signpost_at(data, size - 1, signpost()), (size - first) * signpost());
-            save(data + gap, std::uint32_t{sizeof(Entry)});
-            save(last, std::uint32_t{sizeof(Entry)});
-            return;
-        }
-    }
-    save(data + std::size_t{index} * sizeof(Entry), (size - index) * std::uint32_t{sizeof(Entry)});
 }
 template <class K, class V>
 bool XMap<K, V>::erase(key_argument key) noexcept {

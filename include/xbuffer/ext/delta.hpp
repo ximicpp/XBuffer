@@ -365,7 +365,7 @@ XBUFFER_NOINLINE bool DeltaSender::provide(std::uint32_t used) noexcept {
         stream->number = 0;
     }
     stream->room = static_cast<std::uint32_t>(room);
-    stream->release = &release_to_heap;
+    stream->release = &release_message;
     std::memset(stream->image() + kept, 0, static_cast<std::size_t>(room + DELTA_BLOCK + bits - kept));
     stream->changed.blocks = object_at<std::uint64_t>(stream->image() + room + DELTA_BLOCK);
     if (before != nullptr) {

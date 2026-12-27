@@ -358,7 +358,7 @@ public:
             return write(place.at->second);
         }
         const std::uint32_t index = map.index_of(place.at) + place.below;
-        map.before_insert(index, [this](const void* at, std::uint32_t bytes) { mTransaction->save(at, bytes); });
+        save_for_insert(map, index);
         return const_cast<XMap<K, V>&>(map).insert(index, key);
     }
     template <class K, class V>
@@ -366,7 +366,7 @@ public:
         const auto place = map.search(key);
         if (place.found) {
             const std::uint32_t index = map.index_of(place.at);
-            map.before_erase(index, [this](const void* at, std::uint32_t bytes) { mTransaction->save(at, bytes); });
+            save_for_erase(map, index);
             const_cast<XMap<K, V>&>(map).erase_at(index);
         }
         return place.found;
@@ -382,9 +382,83 @@ private:
     static std::uint32_t index_of(const XVector<X>& vector, const X* at) noexcept {
         return static_cast<std::uint32_t>(at - vector.begin());
     }
+    // What XMap::insert() and erase_at() write to the blocks that are there. A place can be saved twice, and one that does not
+    // change.
+    template <class K, class V>
+    void save_for_insert(const XMap<K, V>& map, std::uint32_t index);
+    template <class K, class V>
+    void save_for_erase(const XMap<K, V>& map, std::uint32_t index);
 
     image::Transaction* mTransaction;
 };
+
+template <class K, class V>
+void XWriter::save_for_insert(const XMap<K, V>& map, std::uint32_t index) {
+    using namespace image;
+    using Map = XMap<K, V>;
+    using Entry = typename Map::Entry;
+    const Head& head = map.mHead;
+    const std::uint32_t size = head.size;
+    mTransaction->save(&head, sizeof(head));
+    if (!head.in_block() || size == capacity_of(head, head.data())) {
+        return;   // it gets another block
+    }
+    const std::byte* const data = head.data();
+    if constexpr (constexpr std::uint32_t SIGN = Map::signpost(); SIGN != 0) {
+        const bool had_signs = map.has_signs();
+        if (had_signs || size - index > Map::FEW_TO_MOVE) {
+            if (front_at(data) != 0) {
+                // The signposts from `index` on move by one. If there were none, all of them are written, and the Room says so.
+                const std::uint32_t first = had_signs ? index : 0;
+                mTransaction->save(signpost_at(data, size, SIGN),
+                                   (size + 1 - first) * SIGN + (had_signs ? 0 : std::uint32_t{sizeof(Room)}));
+                mTransaction->save(data + std::size_t{size} * sizeof(Entry), sizeof(Entry));
+            }
+            return;
+        }
+    }
+    mTransaction->save(data + std::size_t{index} * sizeof(Entry), (size + 1 - index) * std::uint32_t{sizeof(Entry)});
+}
+
+template <class K, class V>
+void XWriter::save_for_erase(const XMap<K, V>& map, std::uint32_t index) {
+    using namespace image;
+    using Map = XMap<K, V>;
+    using Entry = typename Map::Entry;
+    const Head& head = map.mHead;
+    const std::uint32_t size = head.size;
+    const std::byte* const data = head.data();
+    mTransaction->save(&head, sizeof(head));
+    if (head.has_room()) {
+        mTransaction->save(data - sizeof(Room), sizeof(Room));   // a block that is mostly empty gives back a part
+    }
+    if constexpr (constexpr std::uint32_t SIGN = Map::signpost(); SIGN != 0) {
+        const bool had_signs = map.has_signs();
+        if (had_signs || (size - 1 - index > Map::FEW_TO_MOVE && head.has_room() && front_at(data) != 0)) {
+            const std::byte* const last = data + std::size_t{size - 1} * sizeof(Entry);
+            std::uint32_t first = 0;
+            std::size_t gap = std::size_t{index} * sizeof(Entry);
+            if (had_signs) {
+                // Those from `index` on move by one, and that of the last entry gets the place of the gap.
+                first = index;
+                gap = entry_of(signpost_at(data, index, SIGN), SIGN);
+                const auto sign_of = [&](typename Map::key_argument key) {
+                    return signpost_at(data, map.index_of(map.search(key).at), SIGN);
+                };
+                if constexpr (std::is_same_v<K, XString>) {
+                    mTransaction->save(sign_of(text_at(last)), SIGN);
+                } else {
+                    mTransaction->save(sign_of(object_at<Entry>(last)->first), SIGN);
+                }
+            }
+            mTransaction->save(signpost_at(data, size - 1, SIGN), (size - first) * SIGN);
+            mTransaction->save(data + gap, sizeof(Entry));
+            mTransaction->save(last, sizeof(Entry));
+            return;
+        }
+    }
+    mTransaction->save(data + std::size_t{index} * sizeof(Entry), (size - index) * std::uint32_t{sizeof(Entry)});
+}
 
 namespace image {
 
