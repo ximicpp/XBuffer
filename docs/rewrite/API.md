@@ -117,7 +117,7 @@ Every buffer with content has a number that stands for its bytes: the same numbe
 
 | The number | Calls |
 | --- | --- |
-| is new | `edit()` that ran its function, also if the function wrote nothing or threw; `transact()` that returns `ok`; `load()`, `commit()`, `apply()` and `clear()` that return `ok`; `borrow()`, `next()`, `transact()` and `reserve()` that joined pieces |
+| is new | `edit()` that ran its function, also if the function wrote nothing or threw; `transact()` that returns `ok`; `load()`, `commit()`, `apply()` and `clear()` that return `ok`; `borrow()`, `next()`, `transact()` and `reserve()` that joined pieces or laid the content out again |
 | is that of the source | `copy_from()`, see above |
 | goes along | moving the buffer |
 | stays | everything else: `busy`, a transaction that was put back, `reserve()`, `set_limit()`, `read()`, `pack()`, `borrow()` |
@@ -177,7 +177,7 @@ Types that come from players are marked too, because they may be sent on.
 
 Two programs understand each other when only one of them has the mark, so a type can get it later. An image from a program
 without the mark can still contain removed content. A program with the mark therefore lays the content out again in `load()` and
-`commit()`: `size_bytes()` is then smaller than the message, and `no_memory` is possible. After an `apply()` it is `borrow()` or
+`commit()`: `size_bytes()` can then be smaller than the message, and `no_memory` is possible. After an `apply()` it is `borrow()` or
 `next()` that does so. `view()` only reads.
 
 ## Receiving
@@ -202,8 +202,8 @@ The first check that fails decides the result:
 | 3 | mark, format version and fingerprint are those of the type | `wrong_type` |
 | 4 | `used` is the number of bytes, a multiple of 8, and has room for the header and the root | `damaged` |
 | 5 | `used` is within the limit of the receiver | `over_limit` |
-| 6 | only untrusted: not an image, which has the bit `CLEAN` clear, `dead` not 0, or a block with room to spare | `not_compact` |
-| 7 | only untrusted: all the rest | `damaged` |
+| 6 | only untrusted: in the header the bit `CLEAN` is set, and `dead` and `free` are 0 | `not_compact` |
+| 7 | only untrusted: all the rest, by walking through the content | `damaged`, or `not_compact` for a block with room to spare. With several faults either is right |
 | 8 | there is memory for the content | `no_memory` |
 
 `load()` copies, so its bytes can start anywhere. An untrusted message is checked as a whole before the target changes.
@@ -252,7 +252,7 @@ The receiver trusts the sender, but writes nothing before the whole frame was ch
 | 2 | its mark and version are those of a delta; in a whole frame the fingerprint is that of the type | `wrong_type` |
 | 3 | not in a whole frame: stream, number and the change number of the buffer are the expected ones | `need_whole` |
 | 4 | the new size of the message is within the limit | `over_limit` |
-| 5 | every place lies inside the message, and the frame ends where its last one does | `damaged` |
+| 5 | the new size has room for the header and the root, every place lies inside it, and the frame ends where its last one does | `damaged` |
 | 6 | there is memory for the content | `no_memory` |
 
 ## Handshake

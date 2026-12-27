@@ -58,7 +58,7 @@ std::size_t compact_size(const Buffer& buffer) noexcept;
 XErrc begin(Scope& scope, Buffer& buffer, bool hold) noexcept;
 // What end() did to the image on its own. For XDeltaSender, which otherwise compares only what the program named.
 struct EndReport {
-    bool laid_out = false;  // the whole content was laid out again: any byte may differ, and wrote() was not called
+    bool laid_out = false;  // the whole content was laid out again: any byte may differ, and what wrote() got means nothing
     // Called for each range of bytes from before the scope that end() wrote: the zeros in what a marked type gave up, and the
     // chains of free blocks. Not for the header and not for what lies behind the old end.
     void (*wrote)(void* context, std::uint32_t offset, std::uint32_t size) noexcept = nullptr;
