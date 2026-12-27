@@ -3,7 +3,7 @@
 #
 # Each test is a program test_NAME on the new library and test_NAME_on_2x. As long as the library is being written, a test
 # only runs once it is in `linking`; the others are compiled, so that they follow the interface.
-set(linking "")
+set(linking test_model test_damaged_messages)
 set(XBUFFER_2X_DIR ${PROJECT_SOURCE_DIR} CACHE PATH "The checkout of 2.x that the tests of the public interface also run on")
 
 function(xbuffer_public_options target)
