@@ -6,7 +6,7 @@
 set(linking test_buffer test_buffer_bare test_damaged_messages test_debug test_ends_program test_evolution test_fixed
     test_handshake test_held_scopes test_libraries test_maps test_model test_no_memory test_operations test_operations_bare
     test_operations_reflected test_receive test_receive_bare test_same_bytes test_same_bytes_reflected test_scopes
-    test_threads test_traces test_wide_records)
+    test_threads test_traces test_untyped test_wide_records)
 set(XBUFFER_2X_DIR ${PROJECT_SOURCE_DIR} CACHE PATH "The checkout of 2.x that the tests of the public interface also run on")
 option(XBUFFER_TEST_2X "Run the tests of the public interface on 2.x too" ON)
 
@@ -138,6 +138,7 @@ xbuffer_public_test(test_threads)
 xbuffer_public_test(test_traces HEAP)
 xbuffer_public_test(test_traces_transact SOURCE test_traces.cpp TRANSACT HEAP)
 xbuffer_public_test(test_transactions TRANSACT HEAP)
+xbuffer_public_test(test_untyped NEW_ONLY EXTENSIONS untyped evolution)
 xbuffer_public_test(test_wide_records NEW_ONLY)
 
 # test_libraries: a program and two shared libraries, with hidden symbols and each with its own heap.
@@ -199,7 +200,7 @@ target_compile_definitions(test_two_files PRIVATE FUNCTION=main)
 target_compile_definitions(test_settings_differ PRIVATE FUNCTION=main XBUFFER_DEBUG=2)
 foreach(target IN ITEMS test_second_file test_two_files test_settings_differ)
     xbuffer_public_options(${target})
-    target_link_libraries(${target} PRIVATE XBuffer::core XBuffer::evolution XBuffer::fixed XBuffer::handshake)
+    target_link_libraries(${target} PRIVATE XBuffer::core XBuffer::evolution XBuffer::fixed XBuffer::handshake XBuffer::untyped)
 endforeach()
 add_test(NAME test_two_files COMMAND test_two_files)
 if(MSVC OR CMAKE_SYSTEM_NAME STREQUAL "Linux")

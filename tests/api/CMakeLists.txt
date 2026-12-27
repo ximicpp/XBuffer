@@ -1,6 +1,6 @@
 # The interface of include/xbuffer/: every header by itself, programs written against it, the fingerprints of
 # docs/rewrite/FINGERPRINT.md, and what must not compile. Everything here is compiled and nothing is linked.
-set(extensions XBuffer::transact XBuffer::delta XBuffer::handshake XBuffer::evolution XBuffer::fixed)
+set(extensions XBuffer::transact XBuffer::delta XBuffer::handshake XBuffer::evolution XBuffer::fixed XBuffer::untyped)
 
 function(xbuffer_api_objects name)
     add_library(${name} OBJECT ${ARGN})

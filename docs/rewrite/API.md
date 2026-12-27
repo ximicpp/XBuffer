@@ -21,10 +21,10 @@ A program includes `<xbuffer/xbuffer.hpp>` and, for each extension it uses, one 
 | `xbuffer/ext/handshake.hpp` | `XBuffer::handshake` | `handshake_hello()`, `handshake_check()` | core |
 | `xbuffer/ext/evolution.hpp` | `XBuffer::evolution` | `XBUFFER_EVOLVES` | core |
 | `xbuffer/ext/fixed.hpp` | `XBuffer::fixed` | `write_fixed()`, `view_fixed()` | core |
+| `xbuffer/ext/untyped.hpp`, `xbuffer/ext/untyped_content.hpp` | `XBuffer::untyped` | nothing for a program: C# is built on it | core |
 | `xbuffer/ext/reflection.hpp` | `XBuffer::reflection` | records without `XBUFFER_RECORD` lines | core, C++26 |
 
-These names are taken by extensions that come later: `xbuffer/ext/c_api.hpp` with `XBuffer::c_api` (C#), and
-`xbuffer/ext/big_endian.hpp` with `XBuffer::big_endian`.
+The name `xbuffer/ext/big_endian.hpp` with `XBuffer::big_endian` is taken by an extension that comes later.
 
 `XBuffer::core` includes the other headers of `include/xbuffer/` except `image.hpp`, which holds the [hooks](#hooks) and which
 no application includes.
@@ -417,21 +417,25 @@ What the core offers to extensions, in `image.hpp`, `type.hpp`, `format.hpp` and
 | Hook | Used by |
 | --- | --- |
 | `Type`, `Field`, `Message` and `type_of<T>()`: the description, a constant in C++ | reflection fills it; big endian, C#, fixed messages, the handshake, evolution, debuggers read it |
-| `make_table()`, `element_table()`: the same types at run time | C# |
 | `EVOLVES_FROM<T>`: which fields the fingerprint covers | evolution |
 | `buffer_of()`, `bytes_of()`, `lay_out()`, `open_image()`: the image, to read and to write | delta, big endian |
 | `message_of()`, `fingerprint_of()`: which message a buffer holds | delta, C# |
 | `change_of()`: the same number means the same bytes; every change gives a new one, unique in the process | delta |
-| `load()`, `prepare()`, `commit()`, `clear()`, `reserve()`, `copy()`, `pack()` without a C++ type | C# |
+| `load()`, `prepare()`, `commit()`, `clear()`, `reserve()`, `copy()`, `pack_to()`, `pack_into()` without a C++ type | C# |
 | `begin()`, `end()`, `give_up()`: a scope without a C++ function around it, with a `Held` for one that can be put back. `EndReport` says which old bytes the core wrote at the end, and whether it laid the content out again | transactions, delta, C# |
 | `place_of()`, `compact_size()` | transactions |
-| `insert()`, `erase()`, `reserve()`, `find_key()`, `set_string()`, `assign()`, `clear()` for content described by a table | C# |
 | `Head`, `State`, `Room`, `Header` in `format.hpp` | big endian |
-| `inspect()`, `inspect_value()` | C# |
 | `inspect_flag()`, `inspect_gap()` in `walk.hpp` | fixed messages |
 | `Edit`, `Transaction`, `DeltaSender`, `DeltaReceiver`: the calls without the type of the message | the headers themselves, C# |
 
 The containers have no hook that runs on a write.
+
+A program whose types the C++ compiler never sees, as a client in C#, describes them at run time. `ext/untyped.hpp` makes from
+a `Type` the tables that the compiler makes from a C++ type: `make_type()` for each type, `make_message()` for a message. With
+such a table a `Buffer` is packed, copied, laid out and compared by the same functions as any other; `load()` and `commit()` with
+a `Care` say how much of a message is looked at. `ext/untyped_content.hpp` changes the containers. It follows the templates in
+`content.hpp`, `vector.hpp` and `map.hpp` step by step, and `tests/public/test_untyped.cpp` holds the two against each other:
+**whoever changes when a container grows, gives back or gets signposts changes it in both places**.
 
 A scope with a `Held` can be put back:
 
