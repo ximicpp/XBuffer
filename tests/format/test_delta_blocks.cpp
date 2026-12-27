@@ -38,16 +38,14 @@ std::size_t exchange(const Block& before, const Block& now, int round) {
     fast.fill(NOT_WRITTEN);
     const std::size_t size = packed_size(masks);
     const auto put = [&]<bool FAST>(std::array<std::byte, ROOM>& to, std::size_t room, std::bool_constant<FAST>) {
-        expect(put_block<FAST>(to.data(), to.data() + room, now.data(), masks) == to.data() + size, "another size", round);
+        expect(put_block<FAST>(to.data(), now.data(), masks) == to.data() + size, "another size", round);
         expect(std::all_of(to.begin() + static_cast<std::ptrdiff_t>(room), to.end(), [](std::byte b) { return b == NOT_WRITTEN; }),
-               "written behind the end", round);
+               "written behind its room", round);
     };
     put(plain, size, std::false_type{});
     if (can_shuffle()) {
-        for (const std::size_t room : {size, ROOM}) {
-            put(fast, room, std::bool_constant<HAS_SHUFFLE>{});
-            expect(std::memcmp(plain.data(), fast.data(), size) == 0, "other bytes", round);
-        }
+        put(fast, PUT_ROOM, std::bool_constant<HAS_SHUFFLE>{});
+        expect(std::memcmp(plain.data(), fast.data(), size) == 0, "other bytes", round);
     }
     // The last bytes of a frame, which has at least 8 in front of them.
     std::array<std::byte, ROOM> frame{};

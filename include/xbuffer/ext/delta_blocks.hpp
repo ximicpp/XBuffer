@@ -327,9 +327,11 @@ std::uint64_t scatter(std::uint64_t bytes, std::uint64_t word, std::uint32_t mas
 
 // ---------------------------------------------------------------- a block
 
-// Writes a block with these masks, packed_size() bytes, and returns the end. Nothing from `end` on is touched.
+// Writes a block with these masks and returns its end: packed_size() bytes, and FAST touches up to 8 more, for each step then
+// writes 8 bytes.
+inline constexpr std::size_t PUT_ROOM = 1 + DELTA_BLOCK + 8;
 template <bool FAST>
-XBUFFER_INLINE std::byte* put_block(std::byte* to, const std::byte* end, const std::byte* block, std::uint64_t masks) noexcept {
+XBUFFER_INLINE std::byte* put_block(std::byte* to, const std::byte* block, std::uint64_t masks) noexcept {
     const std::uint32_t words = bytes_in(masks);
     if (count_bits<FAST>(words) + count_bits<FAST>(masks) >= DELTA_BLOCK) [[unlikely]] {
         *to = std::byte{0};
@@ -338,25 +340,23 @@ XBUFFER_INLINE std::byte* put_block(std::byte* to, const std::byte* end, const s
     }
     *to++ = static_cast<std::byte>(words);
     if constexpr (FAST) {
-        if (end - to >= static_cast<std::ptrdiff_t>(DELTA_BLOCK + 8)) [[likely]] {   // each step writes 8 bytes
-            store(to, gather(masks, words));
-            to += count_bits<FAST>(words);
-            for (std::uint32_t left = words; left != 0; left &= left - 1) {
-                const std::uint32_t word = static_cast<std::uint32_t>(std::countr_zero(left));
-                const std::uint32_t mask = masks >> 8 * word & 0xff;
-                store(to, gather(load<std::uint64_t>(block + 8 * word), MASKS.sent[mask]));
-                to += count_bits<FAST>(mask);
-            }
-            return to;
+        store(to, gather(masks, words));
+        to += count_bits<FAST>(words);
+        for (std::uint32_t left = words; left != 0; left &= left - 1) {
+            const std::uint32_t word = static_cast<std::uint32_t>(std::countr_zero(left));
+            const std::uint32_t mask = masks >> 8 * word & 0xff;
+            store(to, gather(load<std::uint64_t>(block + 8 * word), MASKS.sent[mask]));
+            to += count_bits<FAST>(mask);
         }
-    }
-    for (std::uint32_t left = words; left != 0; left &= left - 1) {
-        *to++ = static_cast<std::byte>(masks >> 8 * std::countr_zero(left));
-    }
-    for (std::uint32_t left = words; left != 0; left &= left - 1) {
-        const std::uint32_t word = static_cast<std::uint32_t>(std::countr_zero(left));
-        for (std::uint32_t bytes = MASKS.sent[masks >> 8 * word & 0xff]; bytes != 0; bytes &= bytes - 1) {
-            *to++ = block[8 * word + static_cast<std::uint32_t>(std::countr_zero(bytes))];
+    } else {
+        for (std::uint32_t left = words; left != 0; left &= left - 1) {
+            *to++ = static_cast<std::byte>(masks >> 8 * std::countr_zero(left));
+        }
+        for (std::uint32_t left = words; left != 0; left &= left - 1) {
+            const std::uint32_t word = static_cast<std::uint32_t>(std::countr_zero(left));
+            for (std::uint32_t bytes = MASKS.sent[masks >> 8 * word & 0xff]; bytes != 0; bytes &= bytes - 1) {
+                *to++ = block[8 * word + static_cast<std::uint32_t>(std::countr_zero(bytes))];
+            }
         }
     }
     return to;

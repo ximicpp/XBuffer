@@ -65,6 +65,7 @@ inline constexpr std::uint8_t DELTA_CLEAN = 8;   // the image has CLEAN
 inline constexpr std::uint32_t DELTA_SKIPPED = 16;
 static_assert(DELTA_BLOCK == ChangedRanges::BLOCK && DELTA_SKIPPED == offsetof(Header, dead));
 
+inline constexpr std::uint32_t NUMBER_ROOM = 5;   // for any number
 constexpr std::uint32_t number_size(std::uint32_t number) noexcept {
     return number < 0x80 ? 1 : (static_cast<std::uint32_t>(std::bit_width(number)) + 6) / 7;
 }
@@ -440,15 +441,23 @@ XBUFFER_NOINLINE XErrc DeltaSender::compare_with_nothing(DeltaPlan& plan) const 
 // The frame, with the bytes of this image. `copy` is an image that gets the same bytes, or null.
 template <bool FAST>
 XBUFFER_INLINE void write_frame_with(const DeltaPlan& plan, std::byte* to, const std::byte* image, std::byte* copy) noexcept {
-    const std::byte* const end = to + plan.size();
+    constexpr std::size_t ROOM = NUMBER_ROOM + PUT_ROOM;   // for a block
+    std::size_t rest = plan.blocks.bytes();   // of the frame, not yet written
+    std::byte end[ROOM + 8];                  // its last bytes, when there is no more room for a whole block
+    std::byte* place_of_end = nullptr;
     to = plan.header.write(to);
     std::uint32_t next = 0;
     std::byte* last = nullptr;
     for (const ChangedBlocks::Block& block : plan.blocks) {
+        if (FAST && rest < ROOM && place_of_end == nullptr) {
+            place_of_end = to;
+            to = end;
+        }
         last = to;
         const std::size_t at = std::size_t{block.index} * DELTA_BLOCK;
         to = put_number(to, 2 * (block.index - next) + 1);
-        to = put_block<FAST>(to, end, image + at, block.differ);
+        to = put_block<FAST>(to, image + at, block.differ);
+        rest -= static_cast<std::size_t>(to - last);
         next = block.index + 1;
         if (copy != nullptr) {
             if (at + DELTA_BLOCK <= plan.header.used) [[likely]] {
@@ -460,6 +469,9 @@ XBUFFER_INLINE void write_frame_with(const DeltaPlan& plan, std::byte* to, const
     }
     if (last != nullptr) {
         *last &= std::byte{0xfe};
+    }
+    if (place_of_end != nullptr) {
+        std::memcpy(place_of_end, end, static_cast<std::size_t>(to - end));
     }
 }
 XBUFFER_FAST XBUFFER_NOINLINE void write_frame_fast(const DeltaPlan& plan, std::byte* to, const std::byte* image, std::byte* copy) noexcept {
