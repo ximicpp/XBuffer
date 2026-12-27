@@ -3,7 +3,7 @@
 #
 # Each test is a program test_NAME on the new library and test_NAME_on_2x. As long as the library is being written, a test
 # only runs once it is in `linking`; the others are compiled, so that they follow the interface.
-set(linking test_buffer test_buffer_transact test_damaged_messages test_debug test_debug_transact test_ends_program
+set(linking test_buffer test_buffer_transact test_damaged_messages test_debug test_debug_transact test_deltas test_ends_program
     test_ends_program_transact test_held_scopes test_libraries test_model test_no_memory test_operations test_receive test_scopes
     test_scopes_transact test_threads test_traces test_traces_transact test_transactions test_wide_records)
 set(XBUFFER_2X_DIR ${PROJECT_SOURCE_DIR} CACHE PATH "The checkout of 2.x that the tests of the public interface also run on")
@@ -103,16 +103,24 @@ xbuffer_public_test(test_traces_transact SOURCE test_traces.cpp TRANSACT HEAP)
 xbuffer_public_test(test_transactions TRANSACT HEAP)
 xbuffer_public_test(test_wide_records NEW_ONLY)
 
-# test_libraries: a program and two shared libraries, with hidden symbols and each with its own heap.
+# test_libraries: a program and two shared libraries, with hidden symbols and each with its own heap. test_libraries_deltas is
+# the same with transactions and deltas.
 if(test_libraries IN_LIST linking)
-    set(targets test_libraries test_libraries_side_a test_libraries_side_b)
-    foreach(side IN ITEMS side_a side_b)
-        add_library(test_libraries_${side} SHARED library_side.cpp)
-        target_compile_definitions(test_libraries_${side} PRIVATE SIDE_NAME=${side})
+    set(targets)
+    foreach(test IN ITEMS test_libraries test_libraries_deltas)
+        foreach(side IN ITEMS side_a side_b)
+            add_library(${test}_${side} SHARED library_side.cpp)
+            target_compile_definitions(${test}_${side} PRIVATE SIDE_NAME=${side})
+        endforeach()
+        add_executable(${test} test_libraries.cpp)
+        target_link_libraries(${test} PRIVATE ${test}_side_a ${test}_side_b Threads::Threads ${CMAKE_DL_LIBS})
+        add_test(NAME ${test} COMMAND ${test})
+        list(APPEND targets ${test} ${test}_side_a ${test}_side_b)
     endforeach()
-    add_executable(test_libraries test_libraries.cpp)
-    target_link_libraries(test_libraries PRIVATE test_libraries_side_a test_libraries_side_b)
-    add_test(NAME test_libraries COMMAND test_libraries)
+    foreach(target IN ITEMS test_libraries_deltas test_libraries_deltas_side_a test_libraries_deltas_side_b)
+        target_link_libraries(${target} PRIVATE XBuffer::transact XBuffer::delta)
+        target_compile_definitions(${target} PRIVATE TEST_WITH_TRANSACT=1 TEST_WITH_DELTA=1)
+    endforeach()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_FLAGS MATCHES "fsanitize")
         # The same library again, which the program does not know when it starts. It needs its own heap, see below.
         add_library(test_libraries_unload MODULE library_side.cpp)
@@ -120,7 +128,6 @@ if(test_libraries IN_LIST linking)
         add_test(NAME test_libraries_unload COMMAND test_libraries unload $<TARGET_FILE:test_libraries_unload>)
         list(APPEND targets test_libraries_unload)
         add_dependencies(test_libraries test_libraries_unload)
-        target_link_libraries(test_libraries PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
     endif()
     add_test(NAME test_libraries_grow COMMAND test_libraries grow)
     set_tests_properties(test_libraries_grow PROPERTIES PASS_REGULAR_EXPRESSION "XBuffer: a container is changed outside")

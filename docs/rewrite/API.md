@@ -5,8 +5,9 @@ every call does in every state, what every code means, and the rules that hold a
 [FINGERPRINT.md](FINGERPRINT.md). Programs written against the interface are in [tests/api/samples](../../tests/api/samples).
 
 The library is being written on the branch `rewrite/core`. It shares neither the message format nor the interface with the
-headers in the root of the repository. The core works: everything that `<xbuffer/xbuffer.hpp>` includes. The hooks of `image.hpp`
-and the extensions are only declared so far, except the fingerprints.
+headers in the root of the repository. The core works: everything that `<xbuffer/xbuffer.hpp>` includes. So do `transact.hpp`,
+`delta.hpp` and the hooks they use. The other hooks of `image.hpp` and the other extensions are only declared so far, except the
+fingerprints.
 
 ## Headers and targets
 
@@ -241,7 +242,7 @@ Not checked are the values of enums, the bytes in an `XSpare`, and whether text 
 
 - Every call checks the address, in release builds too: old content is saved, content that this transaction added is not, and a
   value of another buffer ends the program.
-- `write(root)` is always right and saves everything. Debug builds say so once if one call saves more than 16 KB.
+- `write(root)` is always right and saves everything.
 - If the result is not `ok`, or the function throws, the image is byte for byte the one before.
 - Transactions on different buffers can nest. The result of the inner one stands, whatever becomes of the outer one.
 - Without memory inside the function, for new content or for what is saved, the [memory handler](#memory) is asked.
@@ -260,6 +261,8 @@ named. `XDeltaReceiver` applies the frames in order.
   not. A receiver that is up to date returns `ok` for it and changes nothing; one that missed a frame returns `need_whole`.
 - An `XDeltaReceiver` belongs to one buffer. Anything else that gives this buffer a new [change number](#change-numbers) makes
   the next `apply()` return `need_whole`, unless the frame is whole.
+- A frame has 13 to 17 bytes besides the changes, and for each block of 64 bytes with a change 2 or more besides the bytes that
+  changed. Elements that move in a list or a map count as changed.
 
 The receiver trusts the sender, but writes nothing before the whole frame was checked, in this order:
 
@@ -311,12 +314,13 @@ notice.
 With `XBUFFER_DEBUG` the program ends with a message on:
 
 - a buffer that is changed inside its own `read()`, and `load()` of bytes that lie in the target;
-- `edit()` calls that end in another order than they began: `longjmp()` out of one, or a coroutine that went on in another thread.
+- `edit()` calls that end in another order than they began: `longjmp()` out of one, or a coroutine that went on in another thread;
+- a `transact()` that leaves a map out of order, or a list that a write to an element that is gone has damaged.
 
 An image from a trusted link in which a block, a flag, a final zero or the order of the keys is wrong is `damaged`: otherwise
-nobody looks at that. And two things are said once, on stderr, because they need not be a mistake: a container that takes 16 times
-the limit of its buffer, for which `try_resize()` is the better call if the count came from outside, and `pack()` of records with
-padding.
+nobody looks at that. And three things are said once, on stderr, because they need not be a mistake: a container that takes 16
+times the limit of its buffer, for which `try_resize()` is the better call if the count came from outside, `pack()` of records with
+padding, and a call of `XWriter::write()` that saves more than 16 KB.
 
 With AddressSanitizer in addition, references that a change has ended are reported in the line that uses them: into what a
 container gave up, to entries of a map after an insert, and all references after the `edit()` and the bytes of `borrow()` after the
@@ -340,7 +344,7 @@ What the core offers to extensions, in `image.hpp`, `type.hpp` and `format.hpp`,
 | `Type`, `Field`, `Message` and `type_of<T>()`: the description, a constant in C++ | reflection fills it; big endian, C#, fixed messages, debuggers read it |
 | `make_table()`, `element_table()`: the same types at run time | C# |
 | `EVOLVES_FROM<T>`: which fields the fingerprint covers | evolution |
-| `buffer_of()`, `bytes_of()`, `lay_out()`, `open_image()`: the image, to read and to write | delta, big endian |
+| `buffer_of()`, `bytes_of()`, `lay_out()`, `open_image()`, `open_same_image()`, `image_written()`: the image, to read and to write | delta, big endian |
 | `message_of()`, `fingerprint_of()`: which message a buffer holds | delta, C# |
 | `change_of()`: the same number means the same bytes; every change gives a new one, unique in the process | delta |
 | `load()`, `prepare()`, `commit()`, `clear()`, `reserve()`, `copy()`, `pack()` without a C++ type | C# |
@@ -364,4 +368,6 @@ A scope with a `Held` can be put back:
   the scope stays open, and the caller has to put it back.
 - `edit()`, `borrow()`, `load()` and all other calls that change the buffer return `busy` as long as it is open.
 
-`open_image()` gives the memory for a message of a known size. Whoever writes it, the header too, calls `image_written()`.
+`open_image()` gives the memory for a message of a known size. Whoever writes it, the header too, calls `image_written()`, and
+says there whether the header has the flag `CLEAN`: a marked type without it is laid out again before it is sent. For a message
+that keeps its size `open_same_image()` does it without a check, and `image_written()` is only needed if the header changed.
