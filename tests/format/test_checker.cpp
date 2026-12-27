@@ -152,6 +152,9 @@ void test_padding() {
         const Result result = check_compact(message, fingerprint(message), other);
         expect((result.verdict == Verdict::ok) == right, "a byte that is no content at " + std::to_string(at));
         expect(!right || (result.content == content && without_padding(result, other) == bytes), "the content without it");
+        other[3] = 0;   // the same bytes as an image
+        expect(check_image(message, fingerprint(message), other, false).faults.empty() == right,
+               "a byte that is no content in an image at " + std::to_string(at));
     }
 }
 
@@ -186,6 +189,25 @@ void test_image_by_hand() {
     changed("an old byte in a free block", 145, 1, 1, true);
     changed("an old byte in the room of a vector", 126, 1, 1, true);
     changed("a head that points into the root", 48, ~u64{7} | 1, 8, true);
+
+    // Three free blocks of one size. Only the first one says more than where the next one is.
+    std::string chain = image;
+    chain[3] = 0;
+    write(chain, 88, 136 / 8, 8);
+    write(chain, 136, 144 / 8, 8);
+    const auto chained = [&](const char* what, std::size_t at, u64 value, u32 bytes, bool right) {
+        std::string other = chain;
+        write(other, at, value, bytes);
+        expect(check_image(HAND, type, other, false).faults.empty() == right, what);
+    };
+    chained("a chain of three blocks", 0, 'X', 1, true);
+    chained("the size of blocks in the second one", 143, 1, 1, false);
+    chained("the next chain in the third one", 144, u64{1} << 28, 8, false);
+    // What an image may have where a compact message has zeros, and where not.
+    chained("behind the root", 84, 1, 1, true);
+    chained("padding of the record", 77, 1, 1, true);
+    chained("the room of a vector", 126, 1, 1, true);
+    chained("behind has", 75, 1, 1, false);
 }
 
 void test_with_itself(int rounds) {

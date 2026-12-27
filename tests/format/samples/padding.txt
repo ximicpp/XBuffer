@@ -1,0 +1,2 @@
+sample.Gaps {kind u8, id u64, list [{kind u8, id u32, end u16}]}
+{kind 1, id 2, list [{kind 3, id 4, end 5}, {kind 6, id 7, end 8}]}

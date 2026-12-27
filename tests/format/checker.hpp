@@ -4,9 +4,9 @@
 //   game.Unit {id u64, pos {x f32, y f32}, names [string], items <u32 i32>, march ?{target u64}, rgb 3*u16, rest spare16}
 //
 // Padding inside the records of a program is not looked at; pack() writes zeros there, the library copies what it finds.
-// fingerprint() is that of docs/rewrite/FINGERPRINT.md, check_compact() decides what the untrusted link of
-// docs/rewrite/API.md takes, check_image() finds what is wrong with the memory of a buffer, decode() reads the content of
-// either form, and pack() writes the compact form of a content.
+// fingerprint() is that of docs/rewrite/FINGERPRINT.md, the rest is docs/rewrite/FORMAT.md: check_compact() decides what the
+// untrusted link of docs/rewrite/API.md takes, check_image() finds what is wrong with the memory of a buffer, both read the
+// content, and pack() writes the compact form of a content. frames.hpp has fixed messages, the hello and the frames of deltas.
 #pragma once
 
 #include <algorithm>
@@ -266,58 +266,70 @@ inline Message parse(std::string_view text) { return Parser(text).message(); }
 
 // ---------------------------------------------------------------- the fingerprint
 
-inline u64 fingerprint(const Message& message) {
+inline const Type& first_version(const Type& record) { return record.older ? first_version(*record.older) : record; }
+
+// The bytes that describe types, in the words of docs/rewrite/FINGERPRINT.md.
+struct Description {
     std::string bytes;
-    const auto number = [&](u64 value, u32 size) {
+
+    void number(u64 value, u32 size) {
         bytes.resize(bytes.size() + size);
         write(bytes, bytes.size() - size, value, size);
-    };
-    const auto name = [&](const std::string& text) {
+    }
+    void name(const std::string& text) {
         number(text.size(), 2);
         bytes += text;
-    };
-    const auto fields = [&](const auto& self, const Type* record) -> void {
-        const auto detail = [&](const auto& again, const Type& t) -> void {
-            const auto element = [&](const Type& e) {
-                number(static_cast<u64>(e.kind), 1);
-                number(e.size, 4);
-                again(again, e);
-            };
-            if (t.kind == Kind::array) {
-                number(t.count, 4);
-            }
-            if (t.key) {
-                element(*t.key);
-            }
-            if (t.element) {
-                element(*t.element);
-            }
-            if (t.kind == Kind::record) {
-                self(self, &t);
-            }
-        };
-        while (record->older) {
-            record = record->older.get();
-        }
-        for (const Field& f : record->fields) {
+    }
+    void field(const Field& f) {
+        name(f.name);
+        number(static_cast<u64>(f.type->kind), 1);
+        number(f.offset, 4);
+        number(f.type->size, 4);
+    }
+    void fields(const Type& record) {
+        const Type& first = first_version(record);
+        for (const Field& f : first.fields) {
             if (f.type->kind != Kind::spare) {
-                name(f.name);
-                number(static_cast<u64>(f.type->kind), 1);
-                number(f.offset, 4);
-                number(f.type->size, 4);
-                detail(detail, *f.type);
+                field(f);
+                detail(*f.type);
             }
         }
         number(0, 1);
-        number(record->size, 4);
-    };
-    name(message.name);
-    fields(fields, message.root.get());
-    u64 hash = 0xcbf29ce484222325;
-    for (const char c : bytes) {
-        hash = (hash ^ static_cast<unsigned char>(c)) * 0x100000001b3;
+        number(first.size, 4);
     }
-    return hash;
+    void element(const Type& t) {
+        number(static_cast<u64>(t.kind), 1);
+        number(t.size, 4);
+        detail(t);
+    }
+    void detail(const Type& t) {
+        if (t.kind == Kind::array) {
+            number(t.count, 4);
+        }
+        if (t.key) {
+            element(*t.key);
+        }
+        if (t.element) {
+            element(*t.element);
+        }
+        if (t.kind == Kind::record) {
+            fields(t);
+        }
+    }
+    u64 hash() const {
+        u64 result = 0xcbf29ce484222325;
+        for (const char c : bytes) {
+            result = (result ^ static_cast<unsigned char>(c)) * 0x100000001b3;
+        }
+        return result;
+    }
+};
+
+inline u64 fingerprint(const Message& message) {
+    Description all;
+    all.name(message.name);
+    all.fields(*message.root);
+    return all.hash();
 }
 
 // ---------------------------------------------------------------- content
@@ -362,8 +374,14 @@ inline int compare_keys(const Type& t, const Value& a, const Value& b) {
     return x < y ? -1 : x > y;
 }
 
+// The content in one line. Numbers are decimal; the bytes of a floating point number and of an XSpare are hexadecimal, in the
+// order in which they lie; in a string so are characters below a space, `"` and `\`, after a `\x`.
 inline std::string dump(const Type& t, const Value& v) {
     std::string out;
+    const auto hex = [](std::string& to, char c) {
+        to += "0123456789abcdef"[static_cast<unsigned char>(c) >> 4];
+        to += "0123456789abcdef"[c & 15];
+    };
     const auto list = [&](char open, char close, const auto& each) {
         out += open;
         for (std::size_t i = 0; i != v.parts.size(); ++i) {
@@ -387,7 +405,15 @@ inline std::string dump(const Type& t, const Value& v) {
             });
             break;
         case Kind::string:
-            out = '"' + v.bytes + '"';
+            out = '"';
+            for (const char c : v.bytes) {
+                if (static_cast<unsigned char>(c) < ' ' || c == '"' || c == '\\') {
+                    hex(out += "\\x", c);
+                } else {
+                    out += c;
+                }
+            }
+            out += '"';
             break;
         case Kind::signed_integer:
         case Kind::signed_enum: {
@@ -399,8 +425,7 @@ inline std::string dump(const Type& t, const Value& v) {
         case Kind::floating:
         case Kind::spare:
             for (const char c : v.bytes) {
-                out += "0123456789abcdef"[static_cast<unsigned char>(c) >> 4];
-                out += "0123456789abcdef"[c & 15];
+                hex(out, c);
             }
             break;
         default:
@@ -431,7 +456,9 @@ public:
           mCompact(compact), mContent(message.size()) {}
 
     std::vector<std::string> faults;  // but not roomy blocks
-    bool roomy = false;               // a block with room was found
+    u32 rooms = 0;                    // blocks with room
+    u32 signposts = 0;                // maps that have a place for them in front of their entries
+    u32 signposts_in_use = 0;         // and those of them that need them, because the entries are not in order
     std::vector<Spot> spots;          // heads, bools, `has`, keys
     std::vector<Block> blocks;
     std::vector<Spot> padding;        // inside the records of the program, and empty ones
@@ -440,7 +467,7 @@ public:
         mNext = mFirst = static_cast<u32>(HEADER + round_up(t.size, 8));
         mark(0, HEADER);
         Value value = element(t, HEADER);
-        zero(HEADER + t.size, mFirst, "padding behind the root");
+        zero_if_compact(HEADER + t.size, mFirst, "padding behind the root");
         children(t, HEADER, value);
         return value;
     }
@@ -459,8 +486,13 @@ private:
     }
     void mark(u32 at, u32 bytes) { std::fill_n(mContent.begin() + at, bytes, true); }
     void zero(u32 from, u32 to, const char* what) {
-        if (mCompact && !all_zero(mData + from, to - from)) {
+        if (!all_zero(mData + from, to - from)) {
             fault(from, what);
+        }
+    }
+    void zero_if_compact(u32 from, u32 to, const char* what) {
+        if (mCompact) {
+            zero(from, to, what);
         }
     }
 
@@ -593,7 +625,7 @@ private:
         bool ordered = true;
         const u32 sign = t.key ? sign_size(t) : 0;
         if (room_bytes != 0) {
-            roomy = true;
+            rooms += 1;
             const u64 capacity = read(mData + start, 4);
             u64 signs = read(mData + start + 4, 4);
             ordered = (signs & 1) == 0;
@@ -606,6 +638,8 @@ private:
             if ((signs != 0 || !ordered) && (sign == 0 || signs != round_up(capacity * sign, 8) || signs > static_cast<u64>(start - mFirst))) {
                 return stop(static_cast<u32>(start), "the front of a block");
             }
+            signposts += signs != 0;
+            signposts_in_use += !ordered;
             front += signs;
             start -= static_cast<std::int64_t>(signs);
         } else if (head.size == 0 && !string) {
@@ -631,7 +665,7 @@ private:
         const u32 data = static_cast<u32>(first);
         blocks.push_back({static_cast<u32>(start), static_cast<u32>(bytes)});
         mark(data, static_cast<u32>(used));
-        zero(static_cast<u32>(data + used), static_cast<u32>(static_cast<u64>(start) + bytes), "bytes behind the elements");
+        zero_if_compact(static_cast<u32>(data + used), static_cast<u32>(static_cast<u64>(start) + bytes), "bytes behind the elements");
         if (string) {
             v.bytes.assign(reinterpret_cast<const char*>(mData + data), head.size);
             if (mData[data + head.size] != 0) {
@@ -766,9 +800,9 @@ inline Result check_compact(const Message& message, u64 type, std::string_view b
         walk.faults.push_back("bytes behind the last block");
     }
     if (!walk.faults.empty()) {
-        result.verdict = walk.roomy ? Verdict::damaged_or_not_compact : Verdict::damaged;
+        result.verdict = walk.rooms != 0 ? Verdict::damaged_or_not_compact : Verdict::damaged;
         result.reason = walk.faults.front();
-    } else if (walk.roomy) {
+    } else if (walk.rooms != 0) {
         result.verdict = Verdict::not_compact;
         result.reason = "a block with room";
     }
@@ -787,6 +821,10 @@ struct Image {
     std::vector<std::string> faults;  // empty: all is as it has to be
     Value content;
     u32 dead = 0;                     // as the header says
+    std::vector<Block> free = {};     // the blocks in the chains, one chain after the other
+    u32 roomy = 0;                    // blocks with room
+    u32 signposts = 0;                // see Walk
+    u32 signposts_in_use = 0;
 };
 
 // What is wrong with the memory of a buffer. `marked`: the type is one of messages exchanged with players.
@@ -801,6 +839,9 @@ inline Image check_image(const Message& message, u64 type, std::string_view byte
     image.content = walk.root(*message.root);
     image.faults = walk.faults;
     image.dead = static_cast<u32>(read(p + 16, 4));
+    image.roomy = walk.rooms;
+    image.signposts = walk.signposts;
+    image.signposts_in_use = walk.signposts_in_use;
     const auto fault = [&](const std::string& what) { image.faults.push_back(what); };
     if (walk.stopped()) {
         return image;
@@ -839,16 +880,20 @@ inline Image check_image(const Message& message, u64 type, std::string_view byte
         levels = level + 1;
         for (u64 at = chain; at != 0; at = read(p + at * 8, 8) & OFFSET) {
             const u64 size = (level + 1) * 8;
+            if (at * 8 + size <= bytes.size() && at != chain && read(p + at * 8, 8) > OFFSET) {
+                fault("a free block that is not the first of its chain and has more than the next one");
+            }
             chained += size;
             if (at * 8 + size > bytes.size() || chained > image.dead) {
                 fault("a chain that is longer than the dead blocks");
                 return image;
             }
-            blocks.push_back({static_cast<u32>(at * 8), static_cast<u32>(size)});
+            image.free.push_back({static_cast<u32>(at * 8), static_cast<u32>(size)});
             std::fill_n(content.begin() + static_cast<std::ptrdiff_t>(at * 8), 8, true);
         }
         chain = first >> 28 & OFFSET;
     }
+    blocks.insert(blocks.end(), image.free.begin(), image.free.end());
     std::sort(blocks.begin(), blocks.end(), [](const Block& a, const Block& b) { return a.at < b.at; });
     u64 end = HEADER + round_up(message.root->size, 8);
     for (const Block& b : blocks) {
