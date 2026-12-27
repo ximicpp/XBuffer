@@ -3,6 +3,7 @@
 #pragma once
 
 #include <xbuffer/content.hpp>
+#include <xbuffer/debug.hpp>
 #include <xbuffer/format.hpp>
 #include <xbuffer/layout.hpp>
 #include <xbuffer/memory.hpp>
@@ -97,7 +98,7 @@ XBUFFER_INLINE void set_written(Buffer& buffer, std::uint32_t used, const FreeBl
 }
 
 inline Buffer::Buffer(const Table& type, std::size_t most) noexcept
-    : limit(static_cast<std::uint32_t>(std::min<std::size_t>(most, MAX_USED))), clean(type.message->to_players), careful(clean), table(&type) {}
+    : limit(static_cast<std::uint32_t>(std::min<std::size_t>(most, MAX_USED))), clean(type.message->to_players), careful(clean || XBUFFER_POISON), table(&type) {}
 XBUFFER_COLD void scope_follows(const Buffer& from, Buffer& to) noexcept {
     if (Scope* const scope = scope_of_buffer(from)) {
         scope->buffer = &to;
@@ -115,14 +116,13 @@ XBUFFER_INLINE void take_content(Buffer& from, Buffer& to) noexcept {
     to.limit = from.limit;
     to.grown = std::exchange(from.grown, false);
     to.reserved = std::exchange(from.reserved, false);
-    if (current_scope != nullptr) [[unlikely]] {
+    if (current_scope() != nullptr) [[unlikely]] {
         scope_follows(from, to);
-        to.held = std::exchange(from.held, false);
-        to.careful = to.clean || to.held;
-        from.careful = from.clean;
+        to.set_held(from.held);
+        from.set_held(false);
     }
 }
-inline Buffer::Buffer(Buffer&& other) noexcept : clean(other.clean), careful(clean), table(other.table) { take_content(other, *this); }
+inline Buffer::Buffer(Buffer&& other) noexcept : clean(other.clean), careful(clean || XBUFFER_POISON), table(other.table) { take_content(other, *this); }
 inline Buffer& Buffer::operator=(Buffer&& other) noexcept {
     if (this != &other) {
         if (is_open(*this)) [[unlikely]] {
@@ -289,7 +289,7 @@ XBUFFER_NOINLINE bool tidy(Buffer& buffer, Form form, bool reduce) noexcept {
 #pragma GCC diagnostic ignored "-Wdangling-pointer"
 #endif
 XBUFFER_INLINE void open_scope(Scope& scope, Buffer& buffer) noexcept {
-    scope.outer = current_scope;
+    scope.outer = current_scope();
     scope.buffer = &buffer;
     scope.start = buffer.pieces == nullptr ? buffer.data : buffer.pieces->memory();
     scope.near = buffer.data;
@@ -299,11 +299,32 @@ XBUFFER_INLINE void open_scope(Scope& scope, Buffer& buffer) noexcept {
     scope.known = 0;
     scope.large = 0;
     scope.emptied = nullptr;
-    current_scope = &scope;
+    current_scope() = &scope;
 }
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
 #pragma GCC diagnostic pop
 #endif
+
+#if XBUFFER_DEBUG
+// A coroutine that goes on in another thread, or longjmp() out of an edit(), leaves the list of open scopes in disorder.
+XBUFFER_NOINLINE void require_last(const Scope& scope) noexcept {
+    if (current_scope() != &scope) {
+        fail("an edit() ends in another order than it began: its function was left with longjmp(), or a coroutine went on elsewhere");
+    }
+}
+#endif
+// What refers to the content from before the end of the scope, refers to nothing now. So that AddressSanitizer sees it, the
+// message moves to other memory.
+XBUFFER_NOINLINE void leave_memory([[maybe_unused]] Buffer& buffer) noexcept {
+#if XBUFFER_POISON
+    if (buffer.data != nullptr && buffer.pieces == nullptr) {
+        if (std::byte* const data = take_message(buffer.room)) {
+            std::memcpy(data, buffer.data, buffer.zeroed);
+            replace_memory(buffer, data, buffer.room, buffer.zeroed);
+        }
+    }
+#endif
+}
 
 // So much is not in use that it pays to lay the content out again before it is sent.
 constexpr bool is_untidy(std::uint32_t used, std::uint32_t dead) noexcept {
@@ -439,20 +460,31 @@ XBUFFER_NOINLINE XErrc finish_scope(Scope& scope) noexcept {
     return XErrc::ok;
 }
 // Most scopes only change values, and then there is nothing to do. Not even the header has to be read.
-XBUFFER_INLINE XErrc close_scope(Scope& scope) noexcept {
-    current_scope = scope.outer;
+XBUFFER_INLINE XErrc close_plainly(Scope& scope) noexcept {
+    current_scope() = scope.outer;
     const Buffer& buffer = *scope.buffer;
     if (buffer.used == scope.used && !scope.other_free && buffer.pieces == nullptr && buffer.used <= buffer.limit) {
-        if constexpr (XBUFFER_DEBUG != 0) {
-            const Header& header = buffer.header();
-            if (header.used != buffer.used || header.dead != buffer.free.bytes || header.free != buffer.free.first) {
-                fail("internal error: the header was not written");
-            }
-        }
         return XErrc::ok;
     }
     return finish_scope(scope);
 }
+#if XBUFFER_DEBUG
+XBUFFER_NOINLINE XErrc close_scope(Scope& scope) noexcept {
+    require_last(scope);
+    use_poisoned_again(scope);
+    const XErrc result = close_plainly(scope);
+    Buffer& buffer = *scope.buffer;
+    const Header& header = buffer.header();
+    if (buffer.pieces == nullptr &&
+        (header.used != buffer.used || header.dead != buffer.free.bytes || header.free != buffer.free.first)) {
+        fail("internal error: the header was not written");
+    }
+    leave_memory(buffer);
+    return result;
+}
+#else
+XBUFFER_INLINE XErrc close_scope(Scope& scope) noexcept { return close_plainly(scope); }
+#endif
 
 // ---------------------------------------------------------------- changing a buffer as a whole
 
@@ -634,7 +666,7 @@ XBUFFER_NOINLINE XWire lay_out_and_borrow(Buffer& buffer) noexcept {
     return XWire(XBytes(buffer.data, buffer.used));
 }
 XBUFFER_INLINE XWire borrow(Buffer& buffer) noexcept {
-    if (current_scope == nullptr && buffer.data != nullptr && is_laid_out(buffer)) [[likely]] {
+    if (current_scope() == nullptr && buffer.data != nullptr && is_laid_out(buffer)) [[likely]] {
         return XWire(XBytes(buffer.data, buffer.used));
     }
     return lay_out_and_borrow(buffer);
@@ -646,6 +678,13 @@ XBUFFER_INLINE std::size_t pack_bound(const Buffer& buffer) noexcept {
     return static_cast<std::size_t>(live + COPY_SLACK);
 }
 XBUFFER_INLINE std::uint32_t pack(const Buffer& buffer, std::byte* out) noexcept {
+    if constexpr (XBUFFER_DEBUG != 0) {
+        static constinit std::atomic<bool> said{false};
+        if (!said.load(std::memory_order_relaxed) && has_padding(*buffer.table->message->type)) {
+            hint(said, "pack() copies the bytes between the fields of a record as they are, and this type has some; "
+                       "XBUFFER_CLIENT_MESSAGE refuses such types");
+        }
+    }
     return pack_message<Form::compact>(root_of(buffer), out, *buffer.table, true);
 }
 // Into a string or a vector of the program, which can throw when it grows.

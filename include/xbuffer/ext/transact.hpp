@@ -282,6 +282,7 @@ public:
 
     template <class X>
     X& write(const X& value) {  // the value and everything below it
+        const image::SaveIsSmall small(*mTransaction);
         mTransaction->save(&value, sizeof(X));
         if constexpr (!std::is_arithmetic_v<X> && !std::is_enum_v<X>) {
             if constexpr (constexpr const image::Table& TABLE = image::Layout<image::Described<X>::type>::TABLE; TABLE.slot_count != 0) {
