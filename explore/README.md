@@ -86,8 +86,8 @@ One item for another in a map of N items with a text and a list each:
   objects.
 - **Version stamps for many receivers** (`increments/stamps.hpp`). One copy instead of one per receiver, and lost frames do no
   harm. But the frames are 2 to 5 times as long as those of a delta. With stamps for every 8 bytes there is no gain in time
-  even with 64 receivers; with one for every 64 bytes there is from 4 receivers on, with the longest frames. A delta with one
-  baseline for all receivers of the same rate stays the better way.
+  even with 64 receivers; with one for every 64 bytes there is, from 4 receivers on for images of 3 and 13 KB and from 16 on
+  for one of 65 KB, with the longest frames. A delta with one baseline for all receivers of the same rate stays the better way.
 
 ## Limits of this comparison
 
