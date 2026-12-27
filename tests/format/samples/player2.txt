@@ -1,0 +1,2 @@
+sample.Player {id u64, name string, stats [{attack i32, defense i16, ready bool, rest spare1} from {attack i32, rest spare4}], guild u32, rest spare12} from {id u64, name string, stats [{attack i32, rest spare4}], rest spare16}
+{id 2, name "of version 2", stats [{attack 21, defense -22, ready 1, rest 00}], guild 23, rest 000000000000000000000000}

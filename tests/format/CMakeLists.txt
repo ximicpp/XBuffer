@@ -1,6 +1,6 @@
 # The message format of include/xbuffer/, seen by a second implementation: checker.hpp, its test, and a program that checks
-# a file of messages. fingerprints.cpp is compiled in tests/api. And the bytes of deltas, which the library writes and reads
-# in two ways.
+# a file of messages. fingerprints.cpp is compiled in tests/api; test_samples and test_format in tests/public hold samples/ and
+# frames.hpp against the library. And the bytes of deltas, which the library writes and reads in two ways.
 function(xbuffer_format_program name)
     add_executable(${name} ${name}.cpp)
     target_compile_features(${name} PRIVATE cxx_std_20)
