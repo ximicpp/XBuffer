@@ -263,12 +263,13 @@ void padded() {
             p.list.push_back({i, i});
         }
     });
-    std::string out;
-    object.pack(out);
-    bench::size("padded.packed", out.size());
-    cell("padded.pack", [&](std::size_t) {
-        object.pack(out);
-        keep(out.data());
+    bench::Messages out(8256);  // no larger than the message: 2.x fills the whole capacity with zeros
+    object.pack(out.of_run(0));
+    bench::size("padded.packed", out.of_run(0).size());
+    cell("padded.pack", [&](std::size_t i) {
+        std::string& message = out.of_run(i);
+        object.pack(message);
+        keep(message.data());
     });
 }
 
