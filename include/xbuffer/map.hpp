@@ -7,6 +7,7 @@
 #include <xbuffer/keys.hpp>
 #include <xbuffer/layout.hpp>
 #include <xbuffer/string.hpp>
+#include <xbuffer/text.hpp>
 #include <xbuffer/type.hpp>
 
 #include <concepts>
@@ -236,6 +237,7 @@ template <class K, class V>
 XBUFFER_NOINLINE V& XMap<K, V>::insert(std::uint32_t index, key_argument key) {
     using namespace image;
     Outgrown old;   // the key can lie in it, or in an entry that moves
+    leave_block(mHead, table(), old);
     if constexpr (std::is_same_v<K, XString>) {
         if (mHead.size == (mHead.in_block() ? capacity_of(mHead, mHead.data()) : 0)) {
             const std::uint64_t needed = mHead.in_block() ? std::uint64_t{mHead.size} + 1 : table().first_count;

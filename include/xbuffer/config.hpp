@@ -8,24 +8,44 @@
 #include <cstdint>
 #include <cstdlib>   // __GLIBC__
 
-// 1: wrong use is reported where it happens. Without a setting: builds without NDEBUG, and builds with AddressSanitizer.
-#ifndef XBUFFER_DEBUG
-#if !defined(NDEBUG) || defined(__SANITIZE_ADDRESS__)
-#define XBUFFER_DEBUG 1
+#if defined(__SANITIZE_ADDRESS__)
+#define XBUFFER_ASAN 1
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer)
-#define XBUFFER_DEBUG 1
+#define XBUFFER_ASAN 1
 #endif
 #endif
+#ifndef XBUFFER_ASAN
+#define XBUFFER_ASAN 0
 #endif
+
+// 1: wrong use is reported where it happens. Without a setting: builds without NDEBUG, and builds with AddressSanitizer.
 #ifndef XBUFFER_DEBUG
+#if !defined(NDEBUG) || XBUFFER_ASAN
+#define XBUFFER_DEBUG 1
+#else
 #define XBUFFER_DEBUG 0
+#endif
+#endif
+// Then AddressSanitizer also finds references that a change has ended: what they lead to is not used again for a while.
+#if XBUFFER_ASAN && XBUFFER_DEBUG
+#define XBUFFER_POISON 1
+#include <sanitizer/asan_interface.h>
+#else
+#define XBUFFER_POISON 0
 #endif
 
 // Shared libraries that hide their symbols each have their own list of open scopes, so a container grows only in the
 // library that opened the edit(). 2 in the library that exports one list for all, 1 in those that use it, 0 otherwise.
 #ifndef XBUFFER_SHARED_SCOPES
 #define XBUFFER_SHARED_SCOPES 0
+#endif
+#if !defined(_WIN32)
+#define XBUFFER_SCOPES_API [[gnu::visibility("default")]]
+#elif XBUFFER_SHARED_SCOPES == 2
+#define XBUFFER_SCOPES_API __declspec(dllexport)
+#else
+#define XBUFFER_SCOPES_API __declspec(dllimport)
 #endif
 
 // Functions of a few instructions on the paths that a program calls all the time, and functions that are rarely called.
@@ -49,6 +69,25 @@
 #define XBUFFER_THREAD [[gnu::tls_model("initial-exec")]] inline constinit thread_local
 #else
 #define XBUFFER_THREAD inline constinit thread_local
+#endif
+
+// Files that were compiled with different values do not link: LNK2038, or a symbol that is there twice. Apple's linker does not
+// notice it.
+#if defined(_MSC_VER)
+#define XBUFFER_AS_TEXT(X) #X
+#define XBUFFER_VALUE(X) XBUFFER_AS_TEXT(X)
+#pragma detect_mismatch("XBUFFER_DEBUG", XBUFFER_VALUE(XBUFFER_DEBUG))
+#pragma detect_mismatch("XBUFFER_POISON", XBUFFER_VALUE(XBUFFER_POISON))
+#pragma detect_mismatch("XBUFFER_SHARED_SCOPES", XBUFFER_VALUE(XBUFFER_SHARED_SCOPES))
+#elif defined(__ELF__)
+namespace xbuffer::image {
+template <int DEBUG, int POISON, int SHARED_SCOPES>
+[[gnu::used, gnu::noinline]] inline void settings() noexcept {
+    __asm__(".globl XBUFFER_settings_differ_between_files\n.hidden XBUFFER_settings_differ_between_files\n"
+            "XBUFFER_settings_differ_between_files:");
+}
+[[gnu::used]] inline void (*const same_settings)() noexcept = &settings<XBUFFER_DEBUG, XBUFFER_POISON, XBUFFER_SHARED_SCOPES>;
+}  // namespace xbuffer::image
 #endif
 
 namespace xbuffer::image {
