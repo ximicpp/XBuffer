@@ -211,6 +211,10 @@ constexpr std::uint32_t room_after_growth(std::uint32_t used, bool grown_before)
 // Packs the content into a new block of its own. False: there is no memory, and nothing has changed.
 XBUFFER_NOINLINE bool move_content(Buffer& buffer, Form form, std::uint32_t least) noexcept {
     const std::uint64_t live = live_bytes(buffer);
+    if (buffer.pieces != nullptr && buffer.grown && live > buffer.room / 2) {
+        // It has grown for about as much before, and that was not enough. A larger block, or this happens again and again.
+        least = std::max(least, static_cast<std::uint32_t>(std::min<std::uint64_t>(round_up(buffer.room / 4 * 5ull), MAX_USED)));
+    }
     const std::uint64_t bound = std::max<std::uint64_t>(form == Form::growing ? growing_bound(live) : live, least);
     std::byte* data = take_message(bound);
     if (data == nullptr) [[unlikely]] {
@@ -228,11 +232,12 @@ XBUFFER_NOINLINE bool move_content(Buffer& buffer, Form form, std::uint32_t leas
     return true;
 }
 
-// Lays the content of a message out again where it is. Without memory for that it stays as it is, and the result is false.
-XBUFFER_NOINLINE bool tidy(Buffer& buffer, Form form) noexcept {
+// Lays the content of a message out again where it is, or in a smaller block if it is much too large and `reduce` allows it.
+// Without memory for that it stays as it is, and the result is false.
+XBUFFER_NOINLINE bool tidy(Buffer& buffer, Form form, bool reduce) noexcept {
     const std::uint64_t live = live_bytes(buffer);
     const std::uint64_t bound = form == Form::growing ? growing_bound(live) : live;
-    const bool too_large = buffer.room >= MIN_ROOM_TO_REDUCE && !buffer.reserved && bound <= buffer.room / 4;
+    const bool too_large = reduce && buffer.room >= MIN_ROOM_TO_REDUCE && !buffer.reserved && bound <= buffer.room / 4;
     if (buffer.pieces != nullptr || bound > std::min(buffer.room, MAX_SPARE) || too_large) {
         return move_content(buffer, form, buffer.reserved ? buffer.room : 0);
     }
@@ -274,22 +279,28 @@ XBUFFER_INLINE void open_scope(Scope& scope, Buffer& buffer) noexcept {
 #pragma GCC diagnostic pop
 #endif
 
-// So much is not in use that it pays to lay the content out again.
+// So much is not in use that it pays to lay the content out again before it is sent.
 constexpr bool is_untidy(std::uint32_t used, std::uint32_t dead) noexcept {
     return dead > used / 4 || (dead >= 256 && dead >= used / 8);
 }
+// The same for a message that may not be sent before the next change, which can use the free blocks again.
+constexpr bool is_mostly_free(std::uint32_t used, std::uint32_t dead) noexcept { return dead > used / 4 * 3; }
 
 // The content is in pieces, or much of the message is not in use, or it is over the limit.
 XBUFFER_NOINLINE XErrc settle(Scope& scope) noexcept {
     Buffer& buffer = *scope.buffer;
+    if (buffer.pieces == nullptr && scope.reach != 0 && scope.large != 0) {
+        take_all_free(scope, false, [](std::byte*, std::uint32_t) {});   // they count as dead, and nobody can use them again
+        static_cast<void>(write_back(scope));
+    }
     if (buffer.pieces != nullptr) {
         if (scope.reach != 0) {
             buffer.pieces->used = static_cast<std::uint32_t>(scope.top - buffer.pieces->memory());
             buffer.pieces->dead = scope.dead;
         }
         static_cast<void>(move_content(buffer, Form::growing, buffer.reserved ? buffer.room : 0));   // or it stays in pieces
-    } else if (is_untidy(buffer.header().used, buffer.header().dead)) {
-        static_cast<void>(tidy(buffer, Form::growing));   // without memory a later edit() does it
+    } else if (is_mostly_free(buffer.header().used, buffer.header().dead)) {
+        static_cast<void>(tidy(buffer, Form::growing, false));   // without memory a later edit() does it
     }
     if (buffer.pieces == nullptr && buffer.header().used <= buffer.limit) [[likely]] {
         return XErrc::ok;
@@ -299,16 +310,16 @@ XBUFFER_NOINLINE XErrc settle(Scope& scope) noexcept {
         return XErrc::over_limit;
     }
     if (buffer.pieces == nullptr) {
-        static_cast<void>(tidy(buffer, Form::compact));
+        static_cast<void>(tidy(buffer, Form::compact, false));
     }
     return XErrc::ok;
 }
 // Containers have taken or given back memory, or there is something else to do.
 XBUFFER_NOINLINE XErrc finish_scope(Scope& scope) noexcept {
     const Buffer& buffer = *scope.buffer;
-    if (buffer.pieces == nullptr && scope.reach != 0) [[likely]] {
+    if (buffer.pieces == nullptr && scope.reach != 0 && scope.large == 0) [[likely]] {
         const std::uint32_t used = write_back(scope);
-        if (!is_untidy(used, scope.dead) && used <= buffer.limit) [[likely]] {
+        if (!is_mostly_free(used, scope.dead) && used <= buffer.limit) [[likely]] {
             return XErrc::ok;
         }
     }
@@ -489,17 +500,24 @@ XBUFFER_NOINLINE XErrc copy(Buffer& target, const Buffer& source) noexcept {
 
 // ---------------------------------------------------------------- sending
 
-// Joins the content if it is in pieces, and removes old content that came with an image of a program without the mark.
+// Can the message be sent as it lies there?
+XBUFFER_INLINE bool is_laid_out(const Buffer& buffer, const Table& table) noexcept {
+    const Header& header = buffer.header();
+    return buffer.pieces == nullptr && (!table.message->to_players || (header.flags & CLEAN) != 0) &&
+           !is_untidy(header.used, header.dead);
+}
+// Joins the content if it is in pieces, removes old content that came with an image of a program without the mark, and leaves
+// out the free blocks if there are many. Only this last step can fail without a consequence.
 XBUFFER_NOINLINE XErrc lay_out(Buffer& buffer) noexcept {
     if (is_open(buffer)) {
         return XErrc::busy;
     }
-    const bool dirty = buffer.data != nullptr && buffer.table->message->to_players && (buffer.header().flags & CLEAN) == 0;
-    if (buffer.pieces != nullptr || dirty) {
-        if (!tidy(buffer, Form::growing)) {
+    if (buffer.data != nullptr && !is_laid_out(buffer, *buffer.table)) {
+        if (tidy(buffer, Form::growing, true)) {
+            buffer.change = next_change();
+        } else if (buffer.pieces != nullptr || (buffer.table->message->to_players && (buffer.header().flags & CLEAN) == 0)) {
             return XErrc::no_memory;
         }
-        buffer.change = next_change();
     }
     return XErrc::ok;
 }
@@ -513,8 +531,7 @@ XBUFFER_NOINLINE XWire lay_out_and_borrow(Buffer& buffer) noexcept {
     return XWire(XBytes(buffer.data, buffer.header().used));
 }
 XBUFFER_INLINE XWire borrow(Buffer& buffer, const Table& table) noexcept {
-    if (current_scope == nullptr && buffer.data != nullptr && buffer.pieces == nullptr &&
-        (!table.message->to_players || (buffer.header().flags & CLEAN) != 0)) [[likely]] {
+    if (current_scope == nullptr && buffer.data != nullptr && is_laid_out(buffer, table)) [[likely]] {
         return XWire(XBytes(buffer.data, buffer.header().used));
     }
     return lay_out_and_borrow(buffer);

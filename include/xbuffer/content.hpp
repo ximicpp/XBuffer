@@ -163,7 +163,10 @@ XBUFFER_INLINE bool is_temporary(const Scope& scope, std::uint64_t bytes) noexce
     return scope.buffer->pieces != nullptr || bytes > scope.room - static_cast<std::uint64_t>(scope.top - scope.message);
 }
 
-// Room for `needed` elements, and usually for twice as many as there was. The first `kept` elements come along; the old block
+// Room for `needed` elements, and usually for twice as many as there was. A block of exact size, as a message from elsewhere
+// has them, first becomes a quarter larger: most of them get one or two elements more, and the room travels with the message.
+constexpr std::uint32_t MIN_BYTES_FOR_QUARTER = 256;
+// The first `kept` elements come along; the old block
 // stays readable as long as `old` lives. False only if it was a wish.
 XBUFFER_NOINLINE bool grow(Head& head, const Table& element, std::uint64_t needed, std::uint32_t kept, Outgrown& old,
                            Need need = Need::must) {
@@ -177,7 +180,8 @@ XBUFFER_NOINLINE bool grow(Head& head, const Table& element, std::uint64_t neede
         }
         fail_large_container();
     }
-    std::uint64_t wanted = std::max(2 * std::uint64_t{capacity}, needed);
+    const bool first = head.state() == State::exact && std::uint64_t{capacity} * element.size >= MIN_BYTES_FOR_QUARTER;
+    std::uint64_t wanted = std::max(std::uint64_t{capacity} + (first ? capacity / 4 : capacity), needed);
     std::uint64_t bytes = round_up(wanted * element.size);
     if (bytes >= LARGE_BLOCK && is_temporary(scope, bytes)) {
         // It is left behind at the end of the scope. So room that is not used costs no memory, but every copy on the way to
@@ -277,7 +281,8 @@ XBUFFER_NOINLINE void clear_elements(Head& head, const Table& element) noexcept 
 }
 
 // Elements have gone from the end: `before` were there, head.size are left. A block of exact size ends where its elements
-// end. One with room gives back what is over 5/4 of its elements when less than half of it is in use.
+// end. One with room gives back what is over twice its elements when less than a quarter of it is in use: going down to half
+// and up again moves nothing.
 XBUFFER_NOINLINE void give_back(Head& head, const Table& element, std::uint32_t before) noexcept {
     Scope& scope = scope_of(&head);
     std::byte* const data = head.data();
@@ -290,7 +295,7 @@ XBUFFER_NOINLINE void give_back(Head& head, const Table& element, std::uint32_t 
         return;
     }
     const bool roomy = head.state() == State::roomy;
-    const std::uint32_t kept = !roomy ? size : std::max(size + size / 4, element.first_count);
+    const std::uint32_t kept = !roomy ? size : std::max(2 * size, element.first_count);
     const std::uint32_t had = static_cast<std::uint32_t>(round_up(std::uint64_t{roomy ? room_at(data) : before} * element.size));
     const std::uint32_t rest = static_cast<std::uint32_t>(round_up(std::uint64_t{kept} * element.size));
     if (rest < had) {
@@ -302,7 +307,7 @@ XBUFFER_NOINLINE void give_back(Head& head, const Table& element, std::uint32_t 
 }
 constexpr std::uint32_t KEPT_ROOM = 64;   // bytes that a container never gives back while it has elements
 XBUFFER_INLINE void after_removal(Head& head, std::byte* data, const Table& element, std::uint32_t before) noexcept {
-    if (!head.has_room() || 2 * std::uint64_t{head.size} + KEPT_ROOM / element.size < room_at(data)) [[unlikely]] {
+    if (!head.has_room() || 4 * std::uint64_t{head.size} + KEPT_ROOM / element.size < room_at(data)) [[unlikely]] {
         give_back(head, element, before);
     }
 }

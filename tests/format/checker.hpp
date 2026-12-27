@@ -762,24 +762,25 @@ inline Image check_image(const Message& message, u64 type, std::string_view byte
         fault("the live blocks have " + std::to_string(total) + " bytes, the dead ones " + std::to_string(image.dead) +
               ", the message " + std::to_string(bytes.size()));
     }
-    // The chains of free blocks: levels descend, and no chain leads to a block that is in use or in another chain.
+    // The chains of free blocks: levels ascend, and no chain leads to a block that is in use or in another chain.
     std::vector<bool> content = walk.content();
     constexpr u64 OFFSET = (u64{1} << 28) - 1;
     u64 chained = 0;
-    u32 level = 64;
+    u64 levels = 0;   // the lowest one that may follow
     for (u64 chain = read(p + 20, 4); chain != 0;) {
         if (chain * 8 + 8 > bytes.size()) {
             fault("a chain that leads outside");
             return image;
         }
         const u64 first = read(p + chain * 8, 8);
-        if (first >> 56 >= level) {
-            fault("the levels of the chains do not descend");
+        const u64 level = first >> 56;
+        if (level < levels || level >= 64) {
+            fault("the levels of the chains do not ascend");
             return image;
         }
-        level = static_cast<u32>(first >> 56);
+        levels = level + 1;
         for (u64 at = chain; at != 0; at = read(p + at * 8, 8) & OFFSET) {
-            const u64 size = (u64{level} + 1) * 8;
+            const u64 size = (level + 1) * 8;
             chained += size;
             if (at * 8 + size > bytes.size() || chained > image.dead) {
                 fault("a chain that is longer than the dead blocks");

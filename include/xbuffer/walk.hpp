@@ -61,19 +61,17 @@ XBUFFER_INLINE Head inline_head(const char* text, std::uint32_t length) noexcept
 
 // Room behind `size` elements in the growing form, in elements; for a string in bytes. 0: a block of exact size.
 constexpr std::uint32_t MIN_BYTES_WITH_ROOM = 64;
+constexpr std::uint32_t MIN_BYTES_FOR_DOUBLE = 4096;
 inline std::uint32_t growing_capacity(const Slot& slot, std::uint32_t size, std::uint32_t capacity) noexcept {
-    // What has grown keeps its room, up to half its size. Taking all of it away would make the next change grow it again,
-    // which leaves a free block behind, which soon calls for the next tidying up.
-    std::uint64_t least = std::uint64_t{size} + size / 8;
-    if (slot.text != 0) {
-        if (capacity == 0) {
-            return 0;
-        }
-        least = std::uint64_t{size} + 1;
-    } else if (std::uint64_t{size} * slot.stride < MIN_BYTES_WITH_ROOM) {
+    // What has grown keeps its room, up to half its size, and a long list up to its size. Taking all of it away would make the
+    // next change grow it again, which leaves a free block behind, which soon calls for the next tidying up. All others get
+    // none: the room travels with the message, and most lists of a message that came from elsewhere never change.
+    const std::uint64_t bytes = std::uint64_t{size} * slot.stride;
+    if (capacity == 0 || (slot.text == 0 && bytes < MIN_BYTES_WITH_ROOM)) {
         return 0;
     }
-    const std::uint64_t most = std::uint64_t{size} + size / 2;
+    const std::uint64_t least = std::uint64_t{size} + (slot.text != 0 ? 1 : size / 8);
+    const std::uint64_t most = std::uint64_t{size} + (slot.text == 0 && bytes >= MIN_BYTES_FOR_DOUBLE ? size : size / 2);
     std::uint64_t kept = capacity < most ? capacity : most;
     kept = kept > least ? kept : least;
     return static_cast<std::uint32_t>(slot.text != 0 ? round_up(kept) : kept);

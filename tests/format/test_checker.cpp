@@ -164,9 +164,10 @@ void test_image_by_hand() {
                       "00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00");                         // 136
     write(image, 4, image.size(), 4);
     write(image, 16, 24, 4);
-    write(image, 20, 136 / 8, 4);
+    write(image, 20, 88 / 8, 4);
     write(image, 48, (120 - 48) | 3, 8);
-    write(image, 136, u64{1} << 56 | u64{88 / 8} << 28, 8);  // the chain of 16 bytes leads to that of 8 bytes
+    write(image, 88, u64{136 / 8} << 28, 8);  // the chain of 8 bytes leads to that of 16 bytes
+    write(image, 136, u64{1} << 56, 8);
     const Image good = check_image(HAND, type, image, true);
     expect(good.faults.empty(), "the image by hand: " + (good.faults.empty() ? "" : good.faults[0]));
     expect(good.content == HAND_CONTENT, "the content of the image");
@@ -178,8 +179,8 @@ void test_image_by_hand() {
     };
     changed("not marked", 0, 'X', 1, false);
     changed("dead bytes that are missing", 16, 16, 4, true);
-    changed("a chain through a live block", 136, u64{1} << 56 | u64{96 / 8} << 28, 8, true);
-    changed("levels that do not descend", 136, u64{1} << 56 | u64{88 / 8} << 28 | 88 / 8, 8, true);
+    changed("a chain through a live block", 136, u64{1} << 56 | 96 / 8, 8, true);
+    changed("levels that do not ascend", 136, u64{1} << 56 | u64{88 / 8} << 28, 8, true);
     changed("capacity below the size", 112, 2, 4, true);
     changed("a block over another one", 60, (112 - 60) | 1, 4, true);
     changed("an old byte in a free block", 145, 1, 1, true);

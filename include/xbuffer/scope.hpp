@@ -55,6 +55,8 @@ struct Scope {
     std::byte* top;            // the next new block starts here, in the message or in the last piece,
     std::byte* end;            // and has to end here
     std::uint32_t dead;        // bytes in blocks that are not in use
+    std::uint32_t unread;      // the first chain in the message that is not in `chains` yet, as an offset / 8, or 0
+    std::uint32_t known;       // `chains` has all that are smaller than this one
     bool clean;                // bytes that are given up become 0 at once
     // Blocks that can be used again. Offsets from the message, divided by 8: such a chain can stay in the message.
     std::uint64_t chained;     // bit i: there is a block of 8 * (i + 1) bytes, and chains[i] is the first one
@@ -72,25 +74,32 @@ XBUFFER_THREAD Scope* current_scope = nullptr;
 
 // ---------------------------------------------------------------- which scope
 
-// The chains of free blocks that the scope before this one has left in the message.
-XBUFFER_NOINLINE void read_chains(Scope& scope, const Header& header) noexcept {
-    std::uint32_t larger = CHAINS;
-    for (std::uint64_t first = header.free; first != 0;) {
-        const std::uint64_t at = first * BLOCK_ALIGN;
-        if (at + BLOCK_ALIGN > header.used) [[unlikely]] {
+// Takes over chains of free blocks that the scope before this one has left in the message, up to the one of this size: most
+// scopes need one or two small ones.
+XBUFFER_NOINLINE void read_chains(Scope& scope, std::uint32_t wanted) noexcept {
+    const std::uint64_t used = scope.buffer->header().used;
+    while (scope.unread != 0) {
+        const std::uint64_t at = std::uint64_t{scope.unread} * BLOCK_ALIGN;
+        if (at + BLOCK_ALIGN > used) [[unlikely]] {
             break;
         }
         const std::uint64_t link = load<std::uint64_t>(scope.message + at);
         const std::uint32_t chain = chain_of(link);
-        if (chain >= larger || at + (chain + 1) * BLOCK_ALIGN > header.used) [[unlikely]] {
+        if (chain < scope.known || chain >= CHAINS || at + (chain + 1) * BLOCK_ALIGN > used) [[unlikely]] {
             break;   // not a chain that this library wrote. Forgetting it is always allowed
         }
+        if (chain > wanted) {
+            scope.known = chain;
+            return;
+        }
         store(scope.message + at, next_in_chain(link));
-        scope.chains[chain] = static_cast<std::int64_t>(first);
+        scope.chains[chain] = static_cast<std::int64_t>(scope.unread);
         scope.chained |= std::uint64_t{1} << chain;
-        larger = chain;
-        first = next_chain(link);
+        scope.known = chain + 1;
+        scope.unread = static_cast<std::uint32_t>(next_chain(link));
     }
+    scope.unread = 0;
+    scope.known = CHAINS;
 }
 XBUFFER_INLINE void wake(Scope& scope) noexcept {
     const Buffer& buffer = *scope.buffer;
@@ -102,14 +111,15 @@ XBUFFER_INLINE void wake(Scope& scope) noexcept {
         scope.top = piece->memory() + piece->used;
         scope.end = piece->memory() + piece->bytes;
         scope.dead = piece->dead;
+        scope.unread = 0;
+        scope.known = CHAINS;
         return;
     }
     scope.top = scope.message + header.used;
     scope.end = scope.message + buffer.zeroed;
     scope.dead = header.dead;
-    if (header.free != 0) {
-        read_chains(scope, header);
-    }
+    scope.unread = header.free;
+    scope.known = header.free != 0 ? 0 : CHAINS;
 }
 
 XBUFFER_INLINE bool is_within(const void* place, const std::byte* start, std::size_t bytes) noexcept {
@@ -118,7 +128,7 @@ XBUFFER_INLINE bool is_within(const void* place, const std::byte* start, std::si
 // `bytes` at `start` are the message or the piece that the container is in.
 XBUFFER_INLINE Scope* found(Scope* scope, std::byte* start, std::uint32_t bytes) noexcept {
     if (scope->reach == 0) {
-        wake(*scope);
+        wake(*scope);   // calls nothing, so find_scope() needs no registers to be saved
     }
     scope->near = start;
     scope->reach = bytes;
@@ -207,6 +217,9 @@ XBUFFER_INLINE std::uint32_t large_size(std::uint32_t bytes) noexcept {
 XBUFFER_INLINE void add_free(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept {
     if (bytes <= MAX_CHAINED) {
         const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;
+        if (chain >= scope.known) [[unlikely]] {
+            read_chains(scope, chain);
+        }
         const std::uint64_t bit = std::uint64_t{1} << chain;
         store(block, (scope.chained & bit) != 0 ? scope.chains[chain] : std::int64_t{0});
         scope.chains[chain] = (block - scope.message) / BLOCK_ALIGN;
@@ -260,6 +273,9 @@ void take_all_free(Scope& scope, bool chains, F use) noexcept {
             use(block, static_cast<std::uint32_t>(found.bytes));
             block = found.next;
         }
+    }
+    if (chains) {
+        read_chains(scope, CHAINS);
     }
     for (; chains && scope.chained != 0; scope.chained &= scope.chained - 1) {
         const std::uint32_t chain = static_cast<std::uint32_t>(std::countr_zero(scope.chained));
@@ -377,6 +393,9 @@ XBUFFER_NOINLINE std::byte* allocate_new(Scope& scope, std::uint32_t bytes, Need
 XBUFFER_INLINE std::byte* allocate(Scope& scope, std::uint32_t bytes, Need need = Need::must) {
     if (bytes <= MAX_CHAINED) {
         const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;
+        if (chain >= scope.known) [[unlikely]] {
+            read_chains(scope, chain);
+        }
         if ((scope.chained >> chain & 1) != 0) {
             std::byte* const block = scope.message + scope.chains[chain] * BLOCK_ALIGN;
             const std::int64_t next = load<std::int64_t>(block);
@@ -424,14 +443,12 @@ XBUFFER_INLINE void release(Scope& scope, std::byte* block, std::uint32_t bytes)
 
 // ---------------------------------------------------------------- the end
 
-// All content is in the message: writes down for the next scope what is free. Returns Header::used.
+// All content is in the message, and no large block is free: writes down for the next scope what is. Returns Header::used.
 XBUFFER_INLINE std::uint32_t write_back(Scope& scope) noexcept {
-    if (scope.large != 0) [[unlikely]] {
-        take_all_free(scope, false, [](std::byte*, std::uint32_t) {});
-    }
-    std::uint64_t first = 0;
-    for (std::uint64_t left = scope.chained; left != 0; left &= left - 1) {
-        const std::uint32_t chain = static_cast<std::uint32_t>(std::countr_zero(left));
+    std::uint64_t first = scope.unread;
+    for (std::uint64_t left = scope.chained; left != 0;) {
+        const std::uint32_t chain = 63 - static_cast<std::uint32_t>(std::countl_zero(left));
+        left ^= std::uint64_t{1} << chain;
         const std::uint64_t at = static_cast<std::uint64_t>(scope.chains[chain]);
         std::byte* const block = scope.message + at * BLOCK_ALIGN;
         store(block, chain_link(load<std::uint64_t>(block), first, chain));

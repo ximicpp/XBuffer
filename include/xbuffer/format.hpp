@@ -228,7 +228,7 @@ XBUFFER_INLINE Extent extent_of(Head& head, std::uint32_t stride, std::uint32_t 
 // ---------------------------------------------------------------- free blocks
 
 // The first word of a free block of up to 512 bytes. Blocks of one size form a chain; its first block also leads to the
-// chain of the next smaller size, and Header::free leads to the chain of the largest.
+// chain of the next larger size, and Header::free leads to the chain of the smallest.
 //   bits 0-27   offset / 8 of the next block of this size, or 0
 //   bits 28-55  first block of a chain only: offset / 8 of the first block of the next chain, or 0
 //   bits 56-63  first block of a chain only: size / 8 - 1

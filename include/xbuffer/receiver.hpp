@@ -106,7 +106,7 @@ XBUFFER_NOINLINE XErrc commit(Incoming& incoming, Buffer& target, std::size_t ac
     const bool clean = memory.table->message->to_players;
     if (clean && (memory.header().flags & CLEAN) == 0) [[unlikely]] {
         // From a program without the mark: it can have removed content between the blocks.
-        if (!tidy(memory, Form::growing)) {
+        if (!tidy(memory, Form::growing, true)) {
             return XErrc::no_memory;
         }
     }
