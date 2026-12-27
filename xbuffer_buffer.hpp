@@ -335,10 +335,13 @@ namespace xbuffer {
         // An open pin scope of edit, build or read. Bare (the pin flag,
         // XBufferCore::pin_bare_free): a block made while it is open takes it over and the close
         // exits that block. Counted: entered on the lineage's block (ctl; null when the entry
-        // failed), which follows the content if this object moves.
+        // failed), which follows the content if this object moves. The object may also be destroyed
+        // inside after its content moved on (a std::vector of buffers that grows), so the end reads
+        // nothing of it before it knows better.
         struct PinScope {
             XBufferCore* core;
             detail::XCtl* ctl;
+            const unsigned made = detail::OrphanScopes::made;
             bool bare;
             bool open = true;
             XBUFFER_DETAIL_INLINE PinScope(XBufferCore& owner, detail::XCtl* entered, bool is_bare) noexcept
@@ -348,16 +351,11 @@ namespace xbuffer {
             }
             PinScope(const PinScope&) = delete;
             PinScope& operator=(const PinScope&) = delete;
-            // False: a failure was recorded inside it.
-            XBUFFER_DETAIL_INLINE bool close() noexcept {
+            XBUFFER_DETAIL_INLINE detail::ScopeEnd close() noexcept {
                 open = false;
-                if (bare) [[likely]] return core->pin_close_bare();
-                return close_counted(core, ctl);
-            }
-            XBUFFER_DETAIL_NOINLINE static bool close_counted(XBufferCore* core, detail::XCtl* ctl) noexcept {
-                const bool ok = core->ok();
-                XBufferCore::pin_exit(ctl);
-                return ok;
+                if (!bare) [[unlikely]] return XBufferCore::pin_close_counted(core, ctl);
+                if (XBufferCore::pin_close_quick(core, made)) [[likely]] return detail::ScopeEnd::ok;
+                return XBufferCore::pin_close_bare(core);
             }
         };
         template<typename T>
@@ -514,7 +512,8 @@ namespace xbuffer {
             return {};
         }
         XBUFFER_DETAIL_NOINLINE XStatus tx_leave(detail::TxLog& log, bool keep) {
-            if (this->tx_log() != &log) {
+            // The log knows: this object may be gone when its content moved on inside f.
+            if (log.owner != static_cast<const XBufferCore*>(this)) {
                 tx_free(&log);
                 return detail::failure(XErrc::invalid_state,
                                        "transact(): the content was replaced or moved inside f; its writes stay");
@@ -537,7 +536,7 @@ namespace xbuffer {
         }
         // f threw: roll back, when the transaction is still this buffer's.
         XBUFFER_DETAIL_COLD void tx_unwind(detail::TxLog& log) noexcept {
-            if (this->tx_log() == &log) this->tx_rollback();
+            if (log.owner == static_cast<const XBufferCore*>(this)) this->tx_rollback();
             tx_free(&log);
         }
         static void tx_free(detail::TxLog* log) noexcept {
@@ -572,36 +571,44 @@ namespace xbuffer {
             }
 #if XBUFFER_NO_EXCEPTIONS
             PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
-            detail::run_fail_soft([&] { f(*entry.root); },
-                                  [&](XErrc code, const char* text) { record_error(code, text); });
-            return scope.close();
+            detail::run_fail_soft([&] { f(*entry.root); }, [&](XErrc code, const char* text) {
+                XBufferCore::record_in_scope(scope.core, scope.ctl, code, text);
+            });
+            return scope.close() == detail::ScopeEnd::ok;
 #else
+            const unsigned made = detail::OrphanScopes::made;
             try {
                 f(*entry.root);
             } catch (...) {
-                return edit_catch_and_close(entry.ctl);
+                return edit_catch_and_close(this, entry.ctl);
             }
-            if (entry.ctl == nullptr) [[likely]] return this->pin_close_bare();
-            return PinScope::close_counted(this, entry.ctl);
+            if (entry.ctl != nullptr) [[unlikely]]
+                return XBufferCore::pin_close_counted(this, entry.ctl) == detail::ScopeEnd::ok;
+            if (XBufferCore::pin_close_quick(this, made)) [[likely]] return true;
+            return XBufferCore::pin_close_bare(this) == detail::ScopeEnd::ok;
 #endif
         }
 
     private:
 #if !XBUFFER_NO_EXCEPTIONS
-        XBUFFER_DETAIL_COLD bool edit_catch_and_close(detail::XCtl* ctl) {
+        XBUFFER_DETAIL_COLD static bool edit_catch_and_close(XBufferCore* core, detail::XCtl* ctl) {
+            const auto close = [&] {
+                if (ctl == nullptr) (void)XBufferCore::pin_close_bare(core);
+                else (void)XBufferCore::pin_close_counted(core, ctl);
+            };
             try {
                 throw;
             } catch (const XException& e) {
-                record_error(e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code(), e.what());
+                XBufferCore::record_in_scope(core, ctl,
+                                             e.code() == XErrc::unspecified ? XErrc::out_of_storage : e.code(), e.what());
             } catch (const std::bad_alloc&) {
-                record_error(XErrc::host_allocation_failed);
+                XBufferCore::record_in_scope(core, ctl, XErrc::host_allocation_failed, nullptr);
             } catch (...) {
-                if (ctl == nullptr) (void)this->pin_close_bare();
-                else (void)PinScope::close_counted(this, ctl);
+                close();
                 throw;
             }
-            if (ctl == nullptr) return this->pin_close_bare();
-            return PinScope::close_counted(this, ctl);
+            close();
+            return false;
         }
 #endif
         // The root (null: nothing entered) and the block the scope counts on (null: a bare scope).
@@ -647,10 +654,12 @@ namespace xbuffer {
                 if (!entry.root) return build_again<T>(f);
             }
             PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
-            detail::run_fail_soft([&] { f(*entry.root); },
-                                  [&](XErrc code, const char* text) { record_error(code, text); });
-            if (scope.close()) [[likely]] return true;
-            return build_again<T>(f);
+            detail::run_fail_soft([&] { f(*entry.root); }, [&](XErrc code, const char* text) {
+                XBufferCore::record_in_scope(scope.core, scope.ctl, code, text);
+            });
+            const detail::ScopeEnd end = scope.close();
+            if (end == detail::ScopeEnd::ok) [[likely]] return true;
+            return end == detail::ScopeEnd::failed && build_again<T>(f);
         }
 
     private:
@@ -702,9 +711,11 @@ namespace xbuffer {
                 const ScopeEntry<T> entry = build_enter<T>(0);
                 if (!entry.root) continue;
                 PinScope scope(*this, entry.ctl, entry.ctl == nullptr);
-                detail::run_fail_soft([&] { f(*entry.root); },
-                                      [&](XErrc code, const char* text) { record_error(code, text); });
-                if (scope.close()) return true;
+                detail::run_fail_soft([&] { f(*entry.root); }, [&](XErrc code, const char* text) {
+                    XBufferCore::record_in_scope(scope.core, scope.ctl, code, text);
+                });
+                const detail::ScopeEnd end = scope.close();
+                if (end != detail::ScopeEnd::failed) return end == detail::ScopeEnd::ok;
             }
             return false;
         }

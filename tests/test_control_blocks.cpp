@@ -365,6 +365,23 @@ static void refused_and_moved() {
     need(usable(none), "which then gets some");
 }
 
+// The content leaves its open scope with no block for it, and then the object
+// goes: the scope reports a failure and reads nothing of the object.
+static void refused_and_gone() {
+    std::optional<World> a(world());
+    World kept;
+    need(!a->edit([&](cb::World& w) {
+        {
+            const NoBlocks none;
+            kept = std::move(*a);
+        }
+        a.reset();
+        w.tick = 9;
+    }), "a scope that lost its block failed");
+    need(!xo::detail::OrphanScopes::any(), "its entry stayed behind");
+    need(kept.plain_root().tick == 9 && kept.edit([](cb::World& w) { ++w.tick; }), "the content stays usable");
+}
+
 // The pool asks for memory without its lock: a handler that builds and
 // destroys buffers while it does neither hangs nor loses a block.
 static void used_by_the_handler() {
@@ -391,6 +408,7 @@ int main() {
     refused_blocks();
     refused_transaction();
     refused_and_moved();
+    refused_and_gone();
     used_by_the_handler();
     need(is_unit(*g_late, 1), "a buffer that outlives the thread's cache");
     std::puts("test_control_blocks: all checks passed");

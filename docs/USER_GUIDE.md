@@ -227,6 +227,9 @@ What changes the whole buffer ends every plain reference into it. Proxies surviv
 | `reload`, `prepare`, `reset()`, `clone_into` with this buffer as the destination, a key delta | Invalid | Stale |
 | Moving or swapping the `XBuffer` object | Valid; they belong to the other object | Valid |
 
+The last row holds inside a scope too, and the old object may then be destroyed: a `std::vector` of buffers may grow in the
+`edit()` of one of them. The scope ends at the content's new place.
+
 ### 3.3 Checking references in tests
 
 Build your tests with `-fsanitize=address` (MSVC `/fsanitize=address`): a reference to an element whose

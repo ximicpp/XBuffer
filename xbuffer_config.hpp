@@ -72,6 +72,13 @@
 #define XBUFFER_DETAIL_OPAQUE(value) ((void)0)
 #endif
 
+// Whether the compiler knows the value, asked after inlining; never where it cannot be asked.
+#if defined(__GNUC__) || defined(__clang__)
+#define XBUFFER_DETAIL_CONSTANT_P(value) __builtin_constant_p(value)
+#else
+#define XBUFFER_DETAIL_CONSTANT_P(value) false
+#endif
+
 // GCC keeps these out of line below C++26 (push_back +7% instructions).
 #if __cplusplus <= 202302L && defined(__GNUC__) && !defined(__clang__)
 #define XBUFFER_DETAIL_INLINE_GCC_BELOW_26 XBUFFER_DETAIL_INLINE

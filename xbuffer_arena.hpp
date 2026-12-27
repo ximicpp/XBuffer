@@ -435,6 +435,59 @@ namespace xbuffer {
             }
         };
 
+        // How a pin scope ended. failed_elsewhere: a failure was recorded, and the content is no longer in
+        // the object the scope was opened on, which may be gone.
+        enum class ScopeEnd : std::uint8_t { ok, failed, failed_elsewhere };
+
+        // Bare pin scopes whose object was destroyed inside them, after its content had moved on: a
+        // std::vector of buffers that grew in the edit() of one of them. A bare scope is known by its
+        // object's address, so its end asks here before it reads the object. No bare scope opens on
+        // another object at an address listed here (XBufferCore::publish_host_owner).
+        class OrphanScopes {
+        public:
+            static bool any() noexcept { return first.load(std::memory_order_relaxed) != nullptr; }
+            // `block` took the scope over (XBufferCore::handoff_).
+            XBUFFER_DETAIL_COLD static void add(const void* object, XCtl* block) noexcept {
+                void* const memory = std::malloc(sizeof(Scope));
+                if (!memory) fatal(XErrc::host_allocation_failed, "no memory for a buffer destroyed inside its own pin scope");
+                ++made;
+                const std::lock_guard<std::mutex> lock(mutex());
+                first.store(::new (memory) Scope{object, block, first.load(std::memory_order_relaxed)}, std::memory_order_relaxed);
+            }
+            // The block of the scope that was opened on `object`, or null. `take`: the scope ends.
+            XBUFFER_DETAIL_COLD static XCtl* find(const void* object, bool take = false) noexcept {
+                const std::lock_guard<std::mutex> lock(mutex());
+                Scope* before = nullptr;
+                for (Scope* s = first.load(std::memory_order_relaxed); s; before = s, s = s->next) {
+                    if (s->object != object) continue;
+                    XCtl* const block = s->block;
+                    if (take) {
+                        if (before) before->next = s->next;
+                        else first.store(s->next, std::memory_order_relaxed);
+                        std::free(s);
+                    }
+                    return block;
+                }
+                return nullptr;
+            }
+            // How many this thread made. Read only at compile time: when it is known to be the same before
+            // and after f, f was seen whole and destroyed no buffer, and the end of its scope does not ask.
+            static constinit inline thread_local unsigned made = 0;
+
+        private:
+            struct Scope {
+                const void* object;
+                XCtl* block;
+                Scope* next;
+            };
+            static std::mutex& mutex() noexcept {
+                alignas(std::mutex) static unsigned char storage[sizeof(std::mutex)];
+                static std::mutex* const lock = ::new (static_cast<void*>(storage)) std::mutex;
+                return *lock;
+            }
+            static constinit inline std::atomic<Scope*> first{nullptr};
+        };
+
         // A delta sender's touch marks (read by contrib/delta). A buffer keeps one once a delta
         // from it paired with a baseline; each delta ends a period. The current period's ranges are
         // runs in touch order, up to run_capacity. Stamps per 64-byte block (the period of its last
@@ -1070,7 +1123,10 @@ namespace xbuffer {
 
         XBufferCore() = default;
         ~XBufferCore() {
-            retire_ctl();
+            if (scope_marks() != 0) [[unlikely]] {
+                if (handoff_ && handoff_ != ctl_) detail::OrphanScopes::add(this, handoff_);
+                retire_ctl();
+            }
             unregister_registry();
             // A settled owner dirtied only [0, tail_clean_from()) (N2): the storage's next owner clears
             // only that much.
@@ -1666,11 +1722,51 @@ namespace xbuffer {
         void pin_open_bare() noexcept {
             packed_.pinned = true;
         }
-        // False: a failure was recorded inside it.
-        XBUFFER_DETAIL_INLINE bool pin_close_bare() noexcept {
-            if (scope_marks() != 0) [[unlikely]] return pin_close_bare_slow();
-            packed_.pinned = false;
+        // Ends a bare scope that was opened on `core` when OrphanScopes::made was `made`, if nothing has to
+        // be done but to clear the pin flag. False: nothing done, pin_close_bare ends it.
+        XBUFFER_DETAIL_INLINE static bool pin_close_quick(XBufferCore* core, unsigned made) noexcept {
+            const bool none_made = made == detail::OrphanScopes::made;
+            if (!(XBUFFER_DETAIL_CONSTANT_P(none_made) && none_made) && detail::OrphanScopes::any()) [[unlikely]] return false;
+            if (core->scope_marks() != 0) [[unlikely]] return false;
+            core->packed_.pinned = false;
             return true;
+        }
+        // Any bare scope's end: `core` may be destroyed by now, or a block took the scope over, or blocks
+        // wait in the quarantine.
+        XBUFFER_DETAIL_NOINLINE static detail::ScopeEnd pin_close_bare(XBufferCore* core) noexcept {
+            if (detail::OrphanScopes::any()) [[unlikely]]
+                if (detail::XCtl* const block = detail::OrphanScopes::find(core, true)) return pin_close_counted(core, block);
+            if (detail::XCtl* const taken = core->handoff_) {
+                core->handoff_ = nullptr;
+                core->sync_blocked();
+                return pin_close_counted(core, taken);
+            }
+            core->release_held();
+            core->packed_.pinned = false;
+            core->release_quarantine();
+            return core->ctl_refused() ? detail::ScopeEnd::failed : detail::ScopeEnd::ok;  // it opened without a failure
+        }
+        // Ends a scope counted on `ctl` (null: the entry failed). `core` is where it was opened, and may
+        // be destroyed when the content is not there any more.
+        XBUFFER_DETAIL_NOINLINE static detail::ScopeEnd pin_close_counted(const XBufferCore* core, detail::XCtl* ctl) noexcept {
+            if (!ctl) return detail::ScopeEnd::failed;
+            using detail::ScopeEnd;
+            const ScopeEnd end = ctl->sticky == XErrc::ok ? ScopeEnd::ok
+                                 : ctl->core == core      ? ScopeEnd::failed
+                                                          : ScopeEnd::failed_elsewhere;
+            pin_exit(ctl);
+            return end;
+        }
+        // A failure in a scope that is still open, for the content, wherever it is now. `ctl` null: a bare
+        // scope.
+        XBUFFER_DETAIL_COLD static void record_in_scope(XBufferCore* core, detail::XCtl* ctl, XErrc code,
+                                                        const char* text) noexcept {
+            if (!ctl) {
+                ctl = detail::OrphanScopes::any() ? detail::OrphanScopes::find(core) : nullptr;
+                if (!ctl) ctl = core->handoff_;
+                if (!ctl) return core->record_error(code, text);
+            }
+            if (ctl->borrow != 0) record_in(*ctl, code, text);
         }
         // `ctl` is pin_enter's block: it follows the content to its current owner. The caller ends the
         // thread hold on the object it entered on: thread_leave.
@@ -1685,20 +1781,6 @@ namespace xbuffer {
         }
 
     private:
-        // A bare scope's close with work: a block took the scope over, or blocks wait in the quarantine.
-        XBUFFER_DETAIL_NOINLINE bool pin_close_bare_slow() noexcept {
-            if (detail::XCtl* const taken = handoff_) {
-                handoff_ = nullptr;
-                sync_blocked();
-                const bool ok = taken->sticky == XErrc::ok;
-                pin_exit(taken);
-                return ok;
-            }
-            release_held();
-            packed_.pinned = false;
-            release_quarantine();
-            return !ctl_refused();  // a scope that opened bare had no failure
-        }
         // The lineage's first block, published with a compare-and-swap: when two threads make it at once
         // (which USER_GUIDE 3.6 forbids), no proxy holds a block the buffer does not retire.
         XBUFFER_DETAIL_NOINLINE void make_ctl() noexcept {
@@ -1785,7 +1867,12 @@ namespace xbuffer {
         }
         // A bare scope that the content may leave (move, swap) gets its block first.
         void promote_bare_pin() noexcept {
-            if (packed_.pinned && !ctl_) [[unlikely]] make_ctl();
+            if (!packed_.pinned || ctl_) [[likely]] return;
+            make_ctl();
+            if (ctl_) return;
+            // No block: this one, never written, tells the scope's end that the content left.
+            static constinit detail::XCtl refused{.sticky = XErrc::host_allocation_failed};
+            handoff_ = &refused;
         }
         // The payload has a new address: proxies resolve again.
         void move_ctl() noexcept {
@@ -3621,7 +3708,15 @@ namespace xbuffer {
             return result;
         }
 
-        void publish_host_owner() noexcept { buffer_.set_host_owner(this); }
+        // Every object with content comes here first. At the address of an orphan scope it gets a control
+        // block, so that no bare scope opens on it (OrphanScopes).
+        void publish_host_owner() noexcept {
+            buffer_.set_host_owner(this);
+            if (detail::OrphanScopes::any()) [[unlikely]] publish_beside_orphans();
+        }
+        XBUFFER_DETAIL_COLD void publish_beside_orphans() noexcept {
+            if (detail::OrphanScopes::find(this)) (void)control();
+        }
 
         // Host-only lease that host-callback revalidation reads. A record follows one payload reservation, not a
         // Core object's address, and is never revived after release.
@@ -3878,7 +3973,6 @@ namespace xbuffer {
                 flags_ = other.flags_;
                 other.flags_ = std::bit_cast<Flags>((mine & flags_hooks_bits) | flags_moved_from_bits);
                 touch_log_.swap(other.touch_log_);
-                publish_host_owner();
                 if (ctl_ || other.ctl_ || packed_.pinned || other.packed_.pinned || handoff_ || other.handoff_)
                     [[unlikely]] {
                     if (tx_ || other.tx_) [[unlikely]] {
@@ -3904,6 +3998,7 @@ namespace xbuffer {
                     other.set_packed_bits(0);
                     set_packed_bits(theirs);
                 }
+                publish_host_owner();  // after the control blocks
                 root_key_ = std::exchange(other.root_key_, nullptr);
                 advance_epoch();
                 other.advance_epoch();
