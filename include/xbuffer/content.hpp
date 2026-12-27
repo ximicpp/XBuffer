@@ -156,6 +156,7 @@ XBUFFER_NOINLINE void release_below(Scope& scope, std::byte* elements, std::uint
 constexpr std::uint64_t MAX_BLOCK = MAX_USED - sizeof(Room);
 [[noreturn]] XBUFFER_COLD void fail_large_container() noexcept { fail("a container of more than 2 GiB"); }
 
+XBUFFER_NOINLINE void release_outgrown(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept { release(scope, block, bytes); }
 // The block a container had before it got a larger one.
 class Outgrown {
 public:
@@ -164,7 +165,7 @@ public:
     Outgrown& operator=(const Outgrown&) = delete;
     XBUFFER_INLINE ~Outgrown() {
         if (mBlock.bytes != 0) {
-            release(*mScope, mBlock.start, mBlock.bytes);
+            release_outgrown(*mScope, mBlock.start, mBlock.bytes);
         }
     }
     XBUFFER_INLINE void hold(Scope& scope, Extent block) noexcept {

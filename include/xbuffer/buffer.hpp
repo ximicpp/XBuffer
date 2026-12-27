@@ -4,6 +4,7 @@
 
 #include <xbuffer/layout.hpp>
 #include <xbuffer/memory.hpp>
+#include <xbuffer/pack.hpp>
 #include <xbuffer/scope.hpp>
 #include <xbuffer/status.hpp>
 #include <xbuffer/storage.hpp>
@@ -112,11 +113,11 @@ public:
 
     // The compact form: the smallest, and the same bytes for the same content if its records have no padding. For players,
     // for storage and for most other machines. Never changes the buffer. The earlier content of `out` is replaced.
-    XStatus pack(std::string& out) const { return image::pack_to(mBuffer, out); }
-    XStatus pack(std::vector<std::byte>& out) const { return image::pack_to(mBuffer, out); }
+    XStatus pack(std::string& out) const { return image::pack_to<TABLE>(mBuffer, out); }
+    XStatus pack(std::vector<std::byte>& out) const { return image::pack_to<TABLE>(mBuffer, out); }
     // Returns the part of `out` that was written. pack_room() bytes are enough in every state; with less the result can be
     // no_space, and size() is what to provide.
-    XWire pack_into(std::span<std::byte> out) const noexcept { return image::pack_into(mBuffer, out.data(), out.size()); }
+    XWire pack_into(std::span<std::byte> out) const noexcept { return image::pack_into<TABLE>(mBuffer, out.data(), out.size()); }
     std::size_t pack_room() const noexcept { return size_bytes() + image::COPY_SLACK; }
 
     // The limit stays.
