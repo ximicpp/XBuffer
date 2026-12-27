@@ -89,9 +89,10 @@ constexpr std::uint32_t MIN_BYTES_FOR_DOUBLE = 4096;
 inline std::uint32_t growing_capacity(const Slot& slot, std::uint32_t size, std::uint32_t capacity) noexcept {
     // What has grown keeps its room, up to half its size, and a long list up to its size. Taking all of it away would make the
     // next change grow it again, which leaves a free block behind, which soon calls for the next tidying up. All others get
-    // none: the room travels with the message, and most lists of a message that came from elsewhere never change.
+    // none, also a list that is full: the room travels with the message, and most lists of a message that came from elsewhere
+    // or was filled once never change.
     const std::uint64_t bytes = std::uint64_t{size} * slot.stride;
-    if (capacity == 0 || (slot.text == 0 && bytes < MIN_BYTES_WITH_ROOM)) {
+    if (capacity == 0 || (slot.text == 0 && (capacity == size || bytes < MIN_BYTES_WITH_ROOM))) {
         return 0;
     }
     const std::uint64_t least = std::uint64_t{size} + (slot.text != 0 ? 1 : size / 8);

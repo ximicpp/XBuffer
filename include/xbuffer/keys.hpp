@@ -62,12 +62,13 @@ XBUFFER_INLINE std::uint64_t start_of(std::string_view text) noexcept {
     }
     return start;
 }
-// Below 0, 0 or above 0. Keys are short and many start alike: a call of memcmp takes longer than this.
-XBUFFER_INLINE int compare_texts(std::string_view a, std::string_view b) noexcept {
+// Below 0, 0 or above 0. Keys are short and many start alike: a call of memcmp takes longer than this. The first `known` bytes
+// are the same if both have that many.
+XBUFFER_INLINE int compare_texts(std::string_view a, std::string_view b, std::size_t known = 0) noexcept {
     const std::size_t common = std::min(a.size(), b.size());
     if (common >= 8) [[likely]] {
         const std::size_t last = common - 8;   // the last 8 bytes that both have
-        for (std::size_t at = 0;; at = std::min(at + 8, last)) {
+        for (std::size_t at = std::min(known, last);; at = std::min(at + 8, last)) {
             const std::uint64_t x = load<std::uint64_t>(bytes_at(a.data()) + at);
             const std::uint64_t y = load<std::uint64_t>(bytes_at(b.data()) + at);
             if (x != y) {
@@ -87,7 +88,7 @@ XBUFFER_INLINE int compare_texts(std::string_view a, std::string_view b) noexcep
 }
 // A stored string has zeros behind its end, up to the 8th byte at least.
 XBUFFER_INLINE std::uint64_t start_of(const Head& head) noexcept {
-    return first_highest(load<std::uint64_t>(head.in_block() ? head.data() : bytes_at(head.inline_text())));
+    return first_highest(load<std::uint64_t>(bytes_at(text_at(bytes_at(&head)).data())));
 }
 
 template <std::uint32_t SIZE, bool SIGNED>

@@ -193,17 +193,13 @@ XBUFFER_NOINLINE std::size_t compact_size(const Buffer& buffer) noexcept {
 // or more.
 constexpr std::uint64_t growing_bound(std::uint64_t live) noexcept { return round_up(live + live / 8 * 3 + 64); }
 
-// The room of a buffer that has just grown to this size: a quarter more, and then one of the sizes that heaps hand out,
-// {4, 5, 6, 7} * 2^n. The first time the smaller one if some room is left, because many objects grow once. After that the
-// larger one, because this one keeps growing and its block takes that much anyway.
+// The room of a buffer that has just grown to this size. The first time a sixteenth more, because many objects grow once. After
+// that at least a quarter, because this one keeps growing, and up to a size that heaps hand out, {4, 5, 6, 7} * 2^n.
 constexpr std::uint32_t room_after_growth(std::uint32_t used, bool grown_before) noexcept {
-    const std::uint64_t wanted = std::uint64_t{used} + used / 4 + 64 + COPY_SLACK;
-    const std::uint64_t unit = std::bit_floor(wanted) / 4;
-    std::uint64_t block = wanted / unit * unit;
+    std::uint64_t block = std::uint64_t{used} + used / (grown_before ? 4 : 16) + 64 + COPY_SLACK;
     if (grown_before) {
-        block = (wanted + unit - 1) / unit * unit;
-    } else if (block < std::uint64_t{used} + used / 16 + 64 + COPY_SLACK) {
-        block = wanted;
+        const std::uint64_t unit = std::bit_floor(block) / 4;
+        block = (block + unit - 1) / unit * unit;
     }
     return static_cast<std::uint32_t>(std::min<std::uint64_t>(round_up(block) - COPY_SLACK, MAX_USED));
 }

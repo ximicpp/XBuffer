@@ -27,28 +27,31 @@ class XBuffer;
 namespace image {
 
 // One edit(): opened before the program's function runs and closed after it, also when the function throws. Inside another
-// edit() of the same buffer it does nothing.
+// edit() of the same buffer it does nothing. The scope is an object of its own, because containers know its address: so the
+// compiler keeps in a register whether it is open.
 class Edit {
 public:
-    XBUFFER_INLINE explicit Edit(Buffer& buffer) noexcept : mOpen(!is_busy(buffer)) {
-        if (mOpen) [[likely]] {
+    XBUFFER_INLINE Edit(Buffer& buffer, Scope& scope) noexcept : mScope(is_busy(buffer) ? nullptr : &scope) {
+        if (mScope != nullptr) [[likely]] {
             buffer.change = next_change();
-            open_scope(mScope, buffer);
+            open_scope(scope, buffer);
         }
     }
     Edit(const Edit&) = delete;
     Edit& operator=(const Edit&) = delete;
     XBUFFER_INLINE ~Edit() {
-        if (mOpen) {
-            static_cast<void>(close_scope(mScope));
+        if (mScope != nullptr) {
+            static_cast<void>(close_scope(*mScope));
         }
     }
 
-    XBUFFER_INLINE XErrc close() noexcept { return std::exchange(mOpen, false) ? close_scope(mScope) : XErrc::ok; }
+    XBUFFER_INLINE XErrc close() noexcept {
+        Scope* const scope = std::exchange(mScope, nullptr);
+        return scope != nullptr ? close_scope(*scope) : XErrc::ok;
+    }
 
 private:
-    Scope mScope;
-    bool mOpen;
+    Scope* mScope;
 };
 
 template <class T>
@@ -76,7 +79,8 @@ public:
         if (mBuffer.data == nullptr && !image::take_first_block(mBuffer, TABLE, image::first_room(TABLE))) [[unlikely]] {
             return XErrc::no_memory;
         }
-        image::Edit scope(mBuffer);
+        image::Scope memory;
+        image::Edit scope(mBuffer, memory);
         std::forward<F>(f)(*image::object_at<T>(mBuffer.data + sizeof(image::Header)));
         return XStatus(scope.close(), true);
     }

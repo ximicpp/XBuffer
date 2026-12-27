@@ -188,6 +188,13 @@ XBUFFER_INLINE bool gives_up_zeros(const void* container) noexcept {
     return find_scope(container)->clean;
 }
 
+// False also if that takes a search.
+XBUFFER_INLINE bool is_in_unmarked(const void* container) noexcept {
+    const Scope* const scope = current_scope;
+    return scope != nullptr && is_within(container, scope->message, scope->room) &&
+           (object_at<Header>(scope->message)->flags & CLEAN) == 0;
+}
+
 XBUFFER_NOINLINE Scope* scope_of_buffer(const Buffer& buffer) noexcept {
     Scope* scope = current_scope;
     while (scope != nullptr && scope->buffer != &buffer) {
@@ -280,6 +287,15 @@ XBUFFER_NOINLINE std::byte* take_large(Scope& scope, std::uint32_t bytes) noexce
     return nullptr;
 }
 
+// False if there is certainly no free block of this size.
+XBUFFER_INLINE bool may_have_free(const Scope& scope, std::uint64_t bytes) noexcept {
+    if (bytes > MAX_CHAINED) {
+        return scope.large != 0;
+    }
+    const std::uint32_t chain = static_cast<std::uint32_t>(bytes / BLOCK_ALIGN - 1);
+    return chain >= scope.known || (scope.chained >> chain & 1) != 0;
+}
+
 // Takes all blocks out of the lists, with zeros where their links were, and shows them: use(block, bytes).
 template <class F>
 void take_all_free(Scope& scope, bool chains, F use) noexcept {
@@ -336,8 +352,8 @@ XBUFFER_COLD void join_free(Scope& scope) noexcept {
 
 // ---------------------------------------------------------------- taking and giving back
 
-// must: the program ends if there is no memory. wish: null then, and nothing has happened.
-enum class Need { must, wish };
+// must: the program ends if there is no memory. wish: null then, and nothing has happened. exact: must, and no more than that.
+enum class Need { must, wish, exact };
 
 // Moves the end of the usable part of the message or piece. Memory from the heap becomes 0 step by step, shortly before it is
 // used, so a small message does not pay for a large block, and nothing that is sent comes from elsewhere in the process.

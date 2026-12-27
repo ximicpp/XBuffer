@@ -196,7 +196,8 @@ struct Head {
 
     // The rest needs a block. The first element:
     XBUFFER_INLINE std::byte* data() noexcept { return at_distance(word() & ~std::uint64_t{3}); }
-    XBUFFER_INLINE const std::byte* data() const noexcept { return at_distance(word() & ~std::uint64_t{3}); }
+    // A head is aligned to 4. The mask at the end keeps Clang from adding up the two halves of the word one by one.
+    XBUFFER_INLINE const std::byte* data() const noexcept { return place_at((address_of(this) + word()) & ~std::uintptr_t{3}); }
     // The same if the state is known, which saves the mask.
     XBUFFER_INLINE std::byte* data(State known) noexcept { return at_distance(word() - static_cast<std::uint32_t>(known)); }
     XBUFFER_INLINE void point(const std::byte* data, State state) noexcept {

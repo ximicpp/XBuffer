@@ -100,6 +100,7 @@ private:
 
     std::byte* place(std::size_t index) noexcept { return mHead.data() + index * sizeof(T); }
     void take_room_for_one(image::Outgrown& old);
+    void add_new_ones(std::size_t count);
     template <class P>
     std::uint32_t remove_if(P& predicate) {
         return image::erase_elements_if<image::elements_of<XVector>(), T>(mHead, predicate);
@@ -221,9 +222,8 @@ XBUFFER_INLINE void XVector<T>::push_back(const T& value) {
     using namespace image;
     if constexpr (is_plain() && std::is_trivially_copyable_v<T>) {
         const std::uint32_t size = mHead.size;
-        const std::uint64_t word = mHead.word();
-        if ((word & 2) != 0) [[likely]] {
-            std::byte* const data = place_at(address_of(&mHead) + static_cast<std::uintptr_t>(word - 3));
+        if (mHead.has_room()) [[likely]] {
+            std::byte* const data = mHead.data(State::roomy);
             if (size < room_at(data)) [[likely]] {
                 object_at<T>(data)[size] = value;
                 mHead.size = size + 1;
@@ -240,17 +240,18 @@ XBUFFER_INLINE void XVector<T>::push_back(const T& value) {
 template <class T>
 XBUFFER_INLINE void XVector<T>::pop_back() noexcept {
     using namespace image;
-    const std::uint32_t before = mHead.size;
+    const std::uint32_t size = mHead.size - 1;
     std::byte* const data = mHead.data();
-    std::byte* const last = data + std::size_t{before - 1} * sizeof(T);
-    mHead.size = before - 1;
+    std::byte* const last = data + std::size_t{size} * sizeof(T);
     release_below_one<elements_of<XVector>()>(last);
-    if constexpr (sizeof(T) <= KEPT_ROOM) {
-        std::memset(last, 0, sizeof(T));   // cheaper than to find out whether the message needs it
-    } else {
-        wipe_tail(mHead, table(), before);
+    if (sizeof(T) <= 64 || gives_up_zeros(&mHead)) {   // up to 64 bytes it is cheaper than to find out
+        std::memset(last, 0, sizeof(T));
     }
-    after_removal(mHead, data, table(), before);
+    if (holds_too_much(mHead, data, table(), size)) [[unlikely]] {
+        mHead.size = size;
+        give_back(mHead, table(), size + 1);
+    }
+    mHead.size = size;   // last, as in emplace_back()
 }
 
 template <class T>
@@ -258,19 +259,10 @@ template <std::ranges::input_range R>
     requires std::is_assignable_v<T&, std::ranges::range_reference_t<R>>
 void XVector<T>::append(R&& elements) {
     using namespace image;
-    Outgrown old;   // the elements can lie in it
     if constexpr (is_block_of_elements<R>()) {
-        const T* const from = std::ranges::data(elements);
-        const std::uint64_t count = std::ranges::size(elements);
-        if (count == 0) {
-            return;
-        }
-        if (count > capacity() - mHead.size) {
-            static_cast<void>(grow(mHead, table(), mHead.size + count, mHead.size, old));
-        }
-        std::memcpy(place(mHead.size), from, static_cast<std::size_t>(count) * sizeof(T));
-        mHead.size += static_cast<std::uint32_t>(count);
+        append_block(mHead, table(), std::ranges::data(elements), std::ranges::size(elements));
     } else {
+        Outgrown old;   // the elements can lie in it
         auto at = std::ranges::begin(elements);
         const auto last = std::ranges::end(elements);
         if constexpr (std::ranges::sized_range<R> || std::ranges::forward_range<R>) {
@@ -317,15 +309,17 @@ void XVector<T>::assign(R&& elements) {
 
 template <class T>
 void XVector<T>::resize(std::size_t count) {
-    using namespace image;
     if (count < mHead.size) {
-        remove_tail(mHead, table(), static_cast<std::uint32_t>(count));
-        return;
+        return image::remove_tail<image::elements_of<XVector>()>(mHead, static_cast<std::uint32_t>(count));
     }
+    add_new_ones(count);
+}
+template <class T>
+XBUFFER_NOINLINE void XVector<T>::add_new_ones(std::size_t count) {
     if (count > capacity()) {
-        make_room(mHead, table(), count);
+        image::make_room(mHead, table(), count);
     }
-    make_new_ones<T>(place(mHead.size), count - mHead.size);
+    image::make_new_ones<T>(place(mHead.size), count - mHead.size);
     mHead.size = static_cast<std::uint32_t>(count);
 }
 template <class T>
@@ -343,13 +337,15 @@ bool XVector<T>::try_resize(std::size_t count) {
 }
 template <class T>
 void XVector<T>::reserve(std::size_t count) {
-    if (count > capacity()) {
-        image::make_room(mHead, table(), count);
+    if (count > mHead.size) {
+        image::reserve(mHead, table(), count);
     }
 }
 template <class T>
 void XVector<T>::clear() noexcept {
-    image::clear_elements(mHead, table());
+    if (mHead.in_block()) {
+        image::clear_elements(mHead, table());
+    }
 }
 template <class T>
 XVector<T>& XVector<T>::operator=(const XVector& other) {

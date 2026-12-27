@@ -115,23 +115,27 @@ template <class K, class V>
 XBUFFER_INLINE int XMap<K, V>::compare(const Entry& entry, key_argument key, std::uint64_t start) noexcept {
     if constexpr (std::is_same_v<K, XString>) {
         const std::uint64_t stored = image::start_of(*image::object_at<image::Head>(image::bytes_at(&entry.first)));
-        return stored != start ? (stored > start) - (stored < start) : image::compare_texts(entry.first.view(), key);
+        return stored != start ? (stored > start) - (stored < start) : image::compare_texts(entry.first.view(), key, sizeof(start));
     } else if constexpr (std::is_class_v<K>) {
         return image::compare_keys<image::Described<K>::type>(image::bytes_at(&entry.first), image::bytes_at(&key));
     } else {
         return (entry.first > key) - (entry.first < key);
     }
 }
-// The first entry whose key is not below this one, for keys that are numbers. There is at least one entry.
+// The searches go in steps of a power of two entries, counted in bytes: halving one is a single shift. The first step makes the
+// number of places that are left a power of two.
+//
+// The first entry whose key is not below this one, for keys that are numbers.
 template <class K, class V>
 XBUFFER_INLINE auto XMap<K, V>::lower_bound(key_argument key) const noexcept -> const Entry* {
-    const Entry* at = begin();
-    for (std::uint32_t left = mHead.size; left > 1;) {
-        const std::uint32_t half = left / 2;
-        at += image::value_if(at[half - 1].first < key, half);   // "below" is one flag of the processor, "not above" is two
-        left -= half;
+    const auto below = [key](const std::byte* end) { return image::object_at<Entry>(end)[-1].first < key; };
+    const std::byte* at = mHead.data();
+    std::size_t step = sizeof(Entry) << (std::bit_width(mHead.size | 1u) - 1);
+    at += image::value_if(below(at + step), (mHead.size + std::size_t{1}) * sizeof(Entry) - step);
+    while ((step /= 2) >= sizeof(Entry)) {
+        at += image::value_if(below(at + step), step);
     }
-    return at + (at->first < key);
+    return image::object_at<Entry>(at);
 }
 // Is there an entry with this key? `at` is where it is, or where it belongs.
 template <class K, class V>
@@ -146,12 +150,17 @@ XBUFFER_INLINE bool XMap<K, V>::search(key_argument key, const Entry*& at) const
         if constexpr (std::is_same_v<K, XString>) {
             start = image::start_of(key);
         }
-        at = begin();
-        for (std::uint32_t left = mHead.size; left > 1;) {
-            const std::uint32_t half = left / 2;
-            at += image::value_if(compare(at[half], key, start) <= 0, half);
-            left -= half;
+        const auto not_above = [&](const std::byte* place) {
+            return compare(*image::object_at<Entry>(place), key, start) <= 0;
+        };
+        const std::byte* place = mHead.data();
+        std::size_t step = sizeof(Entry) << (std::bit_width((mHead.size - 1) | 1u) - 1);
+        const std::size_t first = mHead.size * sizeof(Entry) - step;
+        place += image::value_if(not_above(place + first), first);
+        while ((step /= 2) >= sizeof(Entry)) {
+            place += image::value_if(not_above(place + step), step);
         }
+        at = image::object_at<Entry>(place);
         const int order = compare(*at, key, start);
         at += order < 0;
         return order == 0;
@@ -195,26 +204,22 @@ XBUFFER_INLINE V& XMap<K, V>::operator[](key_argument key) {
         // waits for what the turn before has stored.
         const K wanted = key;
         const std::uint32_t size = mHead.size;
-        std::uint32_t index = size;
-        if (size != 0) [[likely]] {
-            std::byte* const data = mHead.data();
-            std::byte* const end = data + std::size_t{size} * sizeof(Entry);
-            if (object_at<Entry>(end)[-1].first < wanted) [[likely]] {
-                // Keys that come in ascending order go to the end.
-                if (mHead.has_room() && size < room_at(data)) [[likely]] {
-                    V& value = make_entry(end, &wanted);
-                    mHead.size = size + 1;
-                    return value;
-                }
-            } else {
-                const Entry* const at = lower_bound(key);
-                if (at->first == wanted) [[likely]] {
-                    return const_cast<Entry*>(at)->second;
-                }
-                index = static_cast<std::uint32_t>(at - begin());
+        const std::size_t bytes = std::size_t{size} * sizeof(Entry);
+        std::byte* data = mHead.data();
+        if (size != 0 && !(object_at<Entry>(data + bytes)[-1].first < wanted)) {
+            const Entry* const at = lower_bound(key);
+            if (at->first == wanted) [[likely]] {
+                return const_cast<Entry*>(at)->second;
             }
+            V& value = insert(static_cast<std::uint32_t>(at - begin()), key);
+            mHead.size = size + 1;
+            return value;
         }
-        V& value = insert(index, key);
+        // Keys that come in ascending order go to the end.
+        if (!mHead.has_room() || size == room_at(data)) [[unlikely]] {
+            data = make_room_for_one(mHead, table());
+        }
+        V& value = make_entry(data + bytes, &wanted);
         mHead.size = size + 1;
         return value;
     }
@@ -266,13 +271,15 @@ bool XMap<K, V>::erase(key_argument key) noexcept {
 }
 template <class K, class V>
 void XMap<K, V>::reserve(std::size_t count) {
-    if (count > (mHead.in_block() ? image::capacity_of(mHead, mHead.data()) : 0)) {
-        image::make_room(mHead, table(), count);
+    if (count > mHead.size) {
+        image::reserve(mHead, table(), count);
     }
 }
 template <class K, class V>
 void XMap<K, V>::clear() noexcept {
-    image::clear_elements(mHead, table());
+    if (mHead.in_block()) {
+        image::clear_elements(mHead, table());
+    }
 }
 template <class K, class V>
 XMap<K, V>& XMap<K, V>::operator=(const XMap& other) {
