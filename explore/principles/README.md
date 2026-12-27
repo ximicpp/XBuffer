@@ -1,9 +1,9 @@
 # Why the designs are as fast as they are
 
-The programs of `explore/` say which design is faster. The ones here say why: what one step costs the processor, how many such
-steps an operation takes, and how much memory it touches. They also try three ideas that came out of it, as patches for the
-library of the rewrite. Measured on a cloud machine (Xeon at 2.3 GHz nominal, 48 KB and 2 MB of cache for each core, pages of
-4 KB), for comparison only. Not measured on Apple M4.
+The programs of `explore/` say which design is faster. The ones here say why: what one step costs the processor, how many
+such steps an operation takes, and how much memory it touches. They also try three ideas that came out of it, as patches for
+the library of the rewrite. Measured on a cloud machine (Xeon at 2.3 GHz nominal, 48 KB and 2 MB of cache for each core,
+pages of 4 KB), for comparison only. Not measured on Apple M4.
 
 ## The three rules
 
@@ -16,8 +16,8 @@ library of the rewrite. Measured on a cloud machine (Xeon at 2.3 GHz nominal, 48
 | the distance from the start of the message | nothing | nothing | 0 to 1 cycle, but someone has to know the start |
 | the number of a slot | one entry of the directory | nothing | a second load: 5 cycles in the first cache, 11 in the second, 150 and more behind it |
 
-There is no row with nothing in the middle columns and nothing in the last one. The third row is the best one, and its price is
-the way to the start: a handle that the program carries along (no native syntax), or a rule for where messages may lie.
+There is no row with nothing in the middle columns and nothing in the last one. The third row is the best one, and its price
+is the way to the start: a handle that the program carries along (no native syntax), or a rule for where messages may lie.
 
 **2. Behind the second cache, instructions hardly count. Lines do, and even more which of them wait for each other.** Finding
 an item takes 149 to 197 instructions in every design, and 25 to 80 ns.
@@ -63,12 +63,12 @@ them. So a dereference is not where the designs differ.
 | let the processor report the pages that were written: one page, four pages | 3,100, 9,000 |
 | 16 KB through a local socket: one piece, 8 pieces, 128 pieces | 940, 1,040, 2,940 |
 
-So for messages of this size: growing by a new block and one copy is right, comparing beats page protection by 20 times, and a
-message in many pieces costs more in the system call than putting it together.
+So for messages of this size: growing by a new block and one copy is right, comparing beats page protection by 20 times, and
+a message in many pieces costs more in the system call than putting it together.
 
 ## Where the time of a hop goes
 
-`hop.py time BASE NEW`: receive, change, send, for a rich character, GCC, ns. Each line is what this step adds.
+`hop.py time BASE NEW`: receive, change, send, for a rich character of 17 KB, GCC, ns. Each line is what this step adds.
 
 | | 2.x | rewrite | indexed | stable | aligned |
 | --- | --- | --- | --- | --- | --- |
@@ -85,7 +85,7 @@ most of the rest is one item for another. `indexed` and `stable` do not move rec
 
 ## A server that holds many
 
-2,048 characters, 27 MB, one of them at random. ns with GCC / Clang, and the cache lines an operation touches:
+2,048 characters, 35 MB, one of them at random. ns with GCC / Clang, and the cache lines an operation touches:
 
 | | 2.x | rewrite | indexed | stable | aligned | coloured |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -96,26 +96,28 @@ most of the rest is one item for another. `indexed` and `stable` do not move rec
 | lines | 43 | 37 | 21 | 17 | 39 | 39 |
 | walk over the items | 175 / 165 | 179 / 168 | 195 / 194 | 193 / 198 | 173 / 166 | 184 / 180 |
 
-- **An index alone makes a search slower.** Every step of the search reads a place and then the record that it names: two loads
-  that wait for each other, and records in no order. `stable` searches in the keys alone, which lie side by side in 3 lines.
-- **`rewrite` is 1.2 to 1.3 times as slow as 2.x at exchanging an item here**, with fewer instructions and fewer lines, although
-  it is faster when everything is in the cache. All of it comes from moving records: with a key behind all others the two take
-  the same time (238 and 233 ns). 2.x copies the records in one go and changes the references afterwards; the rewrite handles one record
-  after the other. Probably the longer loop fills the window in which the processor can wait for several lines at once. That
-  part is a guess; there are no hardware counters on this machine.
+- **An index alone makes a search slower.** Every step of the search reads a place and then the record that it names: two
+  loads that wait for each other, and records in no order. `stable` searches in the keys alone, which lie side by side in 3
+  lines.
+- **`rewrite` is 1.2 to 1.3 times as slow as 2.x at exchanging an item here**, with fewer instructions and fewer lines,
+  although it is faster when everything is in the cache. All of it comes from moving records: with a key behind all others
+  the two take the same time (238 and 233 ns). 2.x copies the records in one go and changes the references afterwards; the
+  rewrite handles one record after the other. Probably the longer loop fills the window in which the processor can wait for
+  several lines at once. That part is a guess; there are no hardware counters on this machine.
 - **`aligned` finds an item with the same instructions and lines as the rewrite in three times the time.** See below.
 
 ## Three ideas, as patches for the rewrite
 
-**`patches/aligned.patch`: native syntax and offsets from the start.** Every message starts at a multiple of 1 MB. A container
-finds the start of its message by clearing the low bits of its own address, as V8 can find the base of its heap. A record then
-moves as bytes. `rich.hop` 0.79 / 0.78 of 2.x (rewrite 0.93 / 0.91), `rich.rw` 0.60 / 0.59 (rewrite 0.91 / 0.84). Six programs of `tests/public` pass. **Not adopted**, because of what the alignment does to everything else:
+**`patches/aligned.patch`: native syntax and offsets from the start.** Every message starts at a multiple of 1 MB. A
+container finds the start of its message by clearing the low bits of its own address, as V8 can find the base of its heap. A
+record then moves as bytes. `rich.hop` 0.79 / 0.78 of 2.x (rewrite 0.93 / 0.91), `rich.rw` 0.60 / 0.59 (rewrite 0.91 / 0.84).
+Six programs of `tests/public` pass. **Not adopted**, because of what the alignment does to everything else:
 
 - All messages begin at the same place of a page, so the same few sets of the caches and of the page table cache serve all of
   them. `patches/coloured.patch` is the proof: it shifts the start by one of 32 steps, and most of the loss is gone, with the
   same instructions but for the shift.
-- Memory: an object of 144 bytes takes 4.2 KB and 2 KB of page tables, against 1.1 KB (`many.cpp`), and changing a number in one
-  of 4,000 takes 15 ns against 3.5, 9 with the shift.
+- Memory: an object of 144 bytes takes 4.2 KB and 2 KB of page tables, against 1.1 KB (`many.cpp`), and changing a number in
+  one of 4,000 takes 15 ns against 3.5, 9 with the shift.
 - A message can only be read where it lies if it was received to such an address, and none can be larger than the region.
 
 **Addresses, set on arrival.** A rich character has 359 references that lead to a block. Giving each one a new value takes
@@ -123,17 +125,17 @@ moves as bytes. `rich.hop` 0.79 / 0.78 of 2.x (rewrite 0.93 / 0.91), `rich.rw` 0
 for each other, and no server takes so many between two hops. Buffer managers of databases do this, because their pages stay
 in memory for long.
 
-**`patches/slide.patch`: change the references of moved records four fields at once.** No new format: inside one block of memory
-the high half of a distance cannot change, so the low half is a field like the others. `rich.hop` 0.91 / 0.87, `rich.rw`
-0.80 / 0.78, one item for another among many 0.93 / 1.00 of the rewrite. Three programs of `tests/public` pass. Worth having for vectors and
-small maps, which go on moving their records.
+**`patches/slide.patch`: change the references of moved records four fields at once.** No new format: inside one block of
+memory the high half of a distance cannot change, so the low half is a field like the others. `rich.hop` 0.91 / 0.87,
+`rich.rw` 0.80 / 0.78, one item for another among many 0.93 / 1.00 of the rewrite. Three programs of `tests/public` pass.
+Worth having for vectors and small maps, which go on moving their records.
 
 ## What follows for the decision
 
 The approach stays: one block, native records, distances from the container itself. So does the change of the map, with a
-correction. **The index needs a copy of the keys beside it.** With places alone, a search among many characters takes twice as
-long as today; with the keys it takes about the same time, and exchanging an item takes less than half. `stable` has this layout but
-no whole entries; the map for the library keeps whole entries and has both, which no prototype has measured yet.
+correction. **The index needs a copy of the keys beside it.** With places alone, a search among many characters takes twice
+as long as today; with the keys it takes about the same time, and exchanging an item takes less than half. `stable` has this
+layout but no whole entries; the map for the library keeps whole entries and has both, which no prototype has measured yet.
 
 ## Running it
 
