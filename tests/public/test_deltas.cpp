@@ -34,7 +34,8 @@ struct Copy {
 
     XErrc apply(std::string_view frame, std::size_t limit = LIMIT) {
         const std::string image(test::text_of(buffer.borrow()));
-        const XErrc code = receiver.apply(buffer, frame, limit).code();
+        const std::vector<char> exact(frame.begin(), frame.end());   // ASan sees a read behind it
+        const XErrc code = receiver.apply(buffer, std::string_view(exact.data(), exact.size()), limit).code();
         EXPECT(code == XErrc::ok || test::ON_2X || test::text_of(buffer.borrow()) == image);
         return code;
     }

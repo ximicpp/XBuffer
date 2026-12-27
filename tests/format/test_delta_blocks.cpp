@@ -1,6 +1,7 @@
 // The body of a delta frame, include/xbuffer/ext/delta_blocks.hpp: the code for this processor and the one for any other write
-// the same bytes and read them, and a distance that changes its sign takes as many bytes as one that does not.
-#include <xbuffer/ext/delta_blocks.hpp>
+// the same bytes and read them, and a distance that changes its sign takes as many bytes as one that does not. And the numbers
+// of the blocks in delta.hpp, which are read in two ways.
+#include <xbuffer/ext/delta.hpp>
 
 #include <algorithm>
 #include <array>
@@ -10,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <vector>
 
 namespace {
 
@@ -131,12 +133,47 @@ void changed_signs() {
     }
 }
 
+// Any bytes, with nothing behind them that could be read.
+void numbers() {
+    constexpr std::uint8_t LATER[][4] = {{0, 0, 0, 0},       {1, 0x80, 0, 0},          {0x7f, 0xff, 0xff, 0xff},
+                                         {0x80, 1, 0, 0},    {0xff, 0x7f, 0x80, 0x80}, {0x80, 0x80, 0, 0},
+                                         {0xff, 0xff, 1, 0}, {0xff, 0xff, 0x0f, 0},    {0xff, 0xff, 0x10, 0},
+                                         {0xff, 0xff, 0x7f, 0}};
+    for (std::size_t size = 0; size != 7; ++size) {
+        std::vector<std::byte> bytes(size);
+        for (std::uint32_t first = 0; first != 0x10000; ++first) {
+            for (const auto& later : LATER) {
+                for (std::size_t i = 0; i != size; ++i) {
+                    bytes[i] = static_cast<std::byte>(i == 0 ? first : i == 1 ? first >> 8 : later[i - 2]);
+                }
+                // The definition: seven bits in each byte, the low ones first, 32 at most.
+                std::uint64_t number = 0;
+                std::size_t taken = 0;
+                bool ok = false;
+                while (!ok && taken != size && taken != 5) {
+                    number |= static_cast<std::uint64_t>(bytes[taken] & std::byte{0x7f}) << 7 * taken;
+                    ok = bytes[taken++] < std::byte{0x80};
+                }
+                ok = ok && number >> 32 == 0;
+                for (const auto get : {&get_number, &get_number_of_random_width}) {
+                    const std::byte* from = bytes.data();
+                    std::uint32_t got = 0;
+                    const bool found = get(from, bytes.data() + size, got);
+                    expect(found == ok, "a number is taken or refused by mistake", static_cast<int>(first));
+                    expect(!ok || (got == number && from == bytes.data() + taken), "another number", static_cast<int>(first));
+                }
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
     random_blocks();
     every_mask();
     changed_signs();
+    numbers();
     std::puts(gFailures == 0 ? "test_delta_blocks: ok" : "test_delta_blocks: FAILED");
     return gFailures == 0 ? 0 : 1;
 }

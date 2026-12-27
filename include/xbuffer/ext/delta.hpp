@@ -82,6 +82,11 @@ XBUFFER_INLINE bool get_number(const std::byte*& from, const std::byte* end, std
         number = std::to_integer<std::uint32_t>(*from++);
         return true;
     }
+    if (end - from >= 2 && from[1] < std::byte{0x80}) [[likely]] {
+        number = (std::to_integer<std::uint32_t>(from[0]) & 0x7f) | std::to_integer<std::uint32_t>(from[1]) << 7;
+        from += 2;
+        return true;
+    }
     number = 0;
     for (std::uint32_t shift = 0; from != end && shift != 35; shift += 7) {
         const std::uint32_t byte = std::to_integer<std::uint32_t>(*from++);
@@ -509,14 +514,45 @@ XBUFFER_NOINLINE XDeltaFrame DeltaSender::repeat(const DeltaPlan& plan, std::byt
 
 // ---------------------------------------------------------------- the receiver
 
+// In a message of 4 KB to 16 KB the next changed block is as likely less than 64 blocks away, which takes a number of one
+// byte, as more. The processor can't guess that, and a wrong guess costs more than reading both bytes without a branch.
+XBUFFER_INLINE bool is_width_random(std::uint32_t used) noexcept {
+    return used / DELTA_BLOCK - 64 < 192;
+}
+XBUFFER_INLINE bool get_number_of_random_width(const std::byte*& from, const std::byte* end, std::uint32_t& number) noexcept {
+    if (end - from >= 2) [[likely]] {
+        const std::uint32_t low = std::to_integer<std::uint32_t>(from[0]);
+        const std::uint32_t high = std::to_integer<std::uint32_t>(from[1]);
+        const std::uint32_t more = low >> 7;
+        if ((more & high >> 7) == 0) [[likely]] {
+            number = (low & 0x7f) | (high << 7 & (0 - more));
+            from += 1 + more;
+            return true;
+        }
+    }
+    return get_number(from, end, number);
+}
+
+// The blocks of a frame that was checked. The numbers of the first ones are not read again.
+struct BlocksOfFrame {
+    static constexpr std::uint32_t FEW = 8;
+
+    std::uint32_t count = 0;
+    std::uint32_t index[FEW];
+    const std::byte* from[FEW];   // behind the number
+};
+
 // Does every block lie in an image of this size, and does the frame end with the last one?
 template <bool FAST>
-XBUFFER_INLINE bool check_blocks(const std::byte* from, const std::byte* end, std::uint32_t used) noexcept {
+XBUFFER_INLINE bool check_blocks(const std::byte* from, const std::byte* end, std::uint32_t used,
+                                 BlocksOfFrame& blocks) noexcept {
     const std::uint32_t full = used / DELTA_BLOCK;
+    const bool random_width = is_width_random(used);
     std::uint32_t forbidden = (1u << DELTA_SKIPPED / DELTA_WORDS) - 1;   // words of the block, here of the first one
     for (std::uint64_t index = 0;; ++index) {
         std::uint32_t number;
-        if (!get_number(from, end, number) || from == end) [[unlikely]] {
+        if (!(random_width ? get_number_of_random_width(from, end, number) : get_number(from, end, number)) || from == end)
+            [[unlikely]] {
             return false;
         }
         index += number / 2;
@@ -524,6 +560,11 @@ XBUFFER_INLINE bool check_blocks(const std::byte* from, const std::byte* end, st
         if (index >= full) [[unlikely]] {
             forbidden |= index == full ? 0xffu << used % DELTA_BLOCK / DELTA_WORDS : 0xffu;
         }
+        if (blocks.count < BlocksOfFrame::FEW) {
+            blocks.index[blocks.count] = static_cast<std::uint32_t>(index);
+            blocks.from[blocks.count] = from;
+        }
+        ++blocks.count;
         const std::uint32_t words = std::to_integer<std::uint32_t>(*from++);
         const std::size_t left = static_cast<std::size_t>(end - from);
         std::size_t bytes = DELTA_BLOCK;
@@ -542,21 +583,23 @@ XBUFFER_INLINE bool check_blocks(const std::byte* from, const std::byte* end, st
         }
     }
 }
-// Writes the blocks of a frame that was checked. Is the one with the header of the image among them?
+// Writes the blocks. Is the one with the header of the image among them?
 template <bool FAST>
-XBUFFER_INLINE bool put_blocks(std::byte* image, const std::byte* from, const std::byte* end) noexcept {
-    std::uint32_t number;
-    static_cast<void>(get_number(from, end, number));
-    const bool with_header = number < 2;
-    for (;;) {
-        image += std::size_t{number / 2} * DELTA_BLOCK;
-        from = get_block<FAST>(image, from, end);
-        if (number % 2 == 0) {
-            return with_header;
+XBUFFER_INLINE bool put_blocks(std::byte* image, const BlocksOfFrame& blocks, const std::byte* end) noexcept {
+    const std::byte* from = nullptr;
+    std::uint32_t index = 0;
+    for (std::uint32_t i = 0; i != blocks.count; ++i) {
+        if (i < BlocksOfFrame::FEW) [[likely]] {
+            index = blocks.index[i];
+            from = blocks.from[i];
+        } else {
+            std::uint32_t number;
+            static_cast<void>(get_number(from, end, number));
+            index += 1 + number / 2;
         }
-        image += DELTA_BLOCK;
-        static_cast<void>(get_number(from, end, number));
+        from = get_block<FAST>(image + std::size_t{index} * DELTA_BLOCK, from, end);
     }
+    return blocks.index[0] == 0;
 }
 
 struct DeltaReceiver {
@@ -583,7 +626,9 @@ XBUFFER_INLINE XErrc write_resized(Buffer& buffer, const DeltaHeader& header, co
         return XErrc::over_limit;
     }
     const std::uint32_t used = static_cast<std::uint32_t>(header.used);
-    if (used < root_end(*buffer.table) || !(header.has(DELTA_BLOCKS) ? check_blocks<FAST>(from, end, used) : from == end)) {
+    BlocksOfFrame blocks;
+    if (used < root_end(*buffer.table) ||
+        !(header.has(DELTA_BLOCKS) ? check_blocks<FAST>(from, end, used, blocks) : from == end)) {
         return XErrc::damaged;
     }
     std::byte* image;
@@ -594,7 +639,7 @@ XBUFFER_INLINE XErrc write_resized(Buffer& buffer, const DeltaHeader& header, co
         std::memset(image, 0, used);
     }
     if (header.has(DELTA_BLOCKS)) {
-        static_cast<void>(put_blocks<FAST>(image, from, end));
+        static_cast<void>(put_blocks<FAST>(image, blocks, end));
     }
     const bool clean = buffer.clean && header.has(DELTA_CLEAN);
     store(image, start_of_header(clean ? CLEAN : std::uint8_t{0}));
@@ -630,10 +675,11 @@ XBUFFER_INLINE XErrc DeltaReceiver::apply_with(Buffer& buffer, XBytes frame, std
         if (!header.has(DELTA_BLOCKS)) {
             return from == end ? XErrc::ok : XErrc::damaged;
         }
-        if (!check_blocks<FAST>(from, end, buffer.used)) [[unlikely]] {
+        BlocksOfFrame blocks;
+        if (!check_blocks<FAST>(from, end, buffer.used, blocks)) [[unlikely]] {
             return XErrc::damaged;
         }
-        if (put_blocks<FAST>(open_same_image(buffer), from, end)) {
+        if (put_blocks<FAST>(open_same_image(buffer), blocks, end)) {
             image_written(buffer, !buffer.unclean);
         }
     }
