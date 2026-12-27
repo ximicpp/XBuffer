@@ -155,7 +155,7 @@ const Case STALE[] = {
              fill_crowd(crowd);
              const Named& one = crowd.named[50];
              crowd.named[1000].name = "one more";
-             use(one.name.size());
+             use(reinterpret_cast<const char&>(one));   // one.name.size() would read it in the library
          });
      }},
     {"entry_after_erase_with_signposts",
@@ -165,7 +165,7 @@ const Case STALE[] = {
              fill_crowd(crowd);
              const Named& last = crowd.named[0];
              crowd.named.erase(50);
-             use(last.name.size());
+             use(reinterpret_cast<const char&>(last));
          });
      }},
     {"reference_after_edit",
