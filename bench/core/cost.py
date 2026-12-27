@@ -126,17 +126,20 @@ def memory(options, report):
 def bytes_of(options, report):
     build = compare.Build(options, options.cxx[0], False)
     build_all([build])
+    limits = LIMITS["bytes"]
     report.head("bytes", "2.x", "new", "ratio")
     sizes = {}
     for program in compare.PROGRAMS:
         old, new = (dict(line.split() for line in execute([build.files[program, s], "--sizes"]).splitlines())
                     for s in ("2x", "new"))
         for name in new:
-            sizes[name] = int(new[name])
-            report.row(name, old[name], new[name], f"{int(new[name]) / int(old[name]):.3f}")
+            was, now = int(old[name]), int(new[name])
+            sizes[name] = now
+            allowed = was * limits["delta"] + (limits["declared_more"] if "declared" in name else 0)
+            report.row(name, was, now, f"{now / was:.3f}", value=now, limit=allowed if name.startswith("delta.send") else None)
     slack = sizes["rich.hop_image"] / sizes["rich.packed"]
-    report.row("rich.hop_image / rich.packed", "", f"{slack:.2f}", "", f"{LIMITS['bytes']['edited']:.2f}", value=slack,
-               limit=LIMITS["bytes"]["edited"])
+    report.row("rich.hop_image / rich.packed", "", f"{slack:.2f}", "", f"{limits['edited']:.2f}", value=slack,
+               limit=limits["edited"])
 
 
 def code_of(options, compiler, subject):

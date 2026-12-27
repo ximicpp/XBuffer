@@ -24,7 +24,7 @@ bench/core/cost.py ../xbuffer-2x memory bytes code shared     # what it costs be
 ```
 
 `characters.cpp` has whole messages, `small.cpp` small ones, lookups and one change per `edit()`, `operations.cpp` the
-operations of the containers one by one. All are compiled twice, with `subject_new.hpp` and
+operations of the containers one by one, `changes.cpp` transactions and deltas. All are compiled twice, with `subject_new.hpp` and
 `subject_2x.hpp`, so that both libraries run the same source. `new` is what `limits.toml` holds against 2.x; the script ends
 with an error when a cell is over its limit. It needs Python 3.11.
 
