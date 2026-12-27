@@ -7,6 +7,7 @@
 #include <xbuffer/keys.hpp>
 #include <xbuffer/layout.hpp>
 #include <xbuffer/string.hpp>
+#include <xbuffer/text.hpp>
 #include <xbuffer/type.hpp>
 
 #include <concepts>
