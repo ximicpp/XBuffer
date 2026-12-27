@@ -27,13 +27,12 @@ struct Army {
     xbuffer::XMap<xbuffer::XString, std::int32_t> texts;  // 100
     xbuffer::XVector<Squad> squads;                // 20 with 8 members and 4 units
     xbuffer::XString text;
-    std::uint32_t reserved;  // no padding, as marked types need it
 };
 }  // namespace model
 
 XBUFFER_RECORD(model::Unit, id, hp, name)
 XBUFFER_RECORD(model::Squad, id, members, units)
-XBUFFER_RECORD(model::Army, id, lead, units, log, numbers, bag, texts, squads, text, reserved)
+XBUFFER_RECORD(model::Army, id, lead, units, log, numbers, bag, texts, squads, text)
 #if BENCH_MARKED
 BENCH_CLIENT_MESSAGE(model::Army, "bench.Army")
 #else
