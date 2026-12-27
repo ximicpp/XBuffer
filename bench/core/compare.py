@@ -117,16 +117,16 @@ def spread(values):
 
 
 def time_cell(cell, files, runs, cores, generator):
-    """The times of both programs, which take turns; each pair of processes gets another place on the heap."""
+    """The times of both programs, which take turns; each pair of processes has its data at another place, see frame.hpp."""
     times = [[], []]
     core = cores.get()
     try:
         for attempt in range(3):
             for _ in range(runs):
-                shift = str(generator.randrange(256))
+                place = str(generator.randrange(2**16))
                 for i in random.sample(range(2), 2):
                     out = run(["taskset", "-c", str(core), files[i], cell],
-                              {"HEAP_SHIFT": shift, "GLIBC_TUNABLES": tunables(cell)}).stdout.split()
+                              {"PLACE": place, "GLIBC_TUNABLES": tunables(cell)}).stdout.split()
                     times[i].append(float(out[1]))
             if max(map(spread, times)) <= 0.10:
                 break
@@ -143,19 +143,20 @@ def show_times(options, build, cells):
     over = 0
 
     def measure(cell):
-        """One run, or three if that is over the limit: one alone can be off by 7%, the middle one of three by 1%."""
+        """One run, or three if that is over the limit: one alone can be off by 7%, the middle one of three by 1%.
+        The middle one, and the lowest ratio."""
         generator = random.Random(cell)
         runs = [time_cell(cell, build.cell_files(cell), options.runs, cores, generator)]
         if ratio(runs[0]) > (limit(cell) or 1e9):
             runs += [time_cell(cell, build.cell_files(cell), options.runs, cores, generator) for _ in range(2)]
-        return sorted(runs, key=ratio)[len(runs) // 2]
+        return sorted(runs, key=ratio)[len(runs) // 2], min(map(ratio, runs))
 
     with concurrent.futures.ThreadPoolExecutor(options.cores) as pool:
-        for cell, times in zip(cells, pool.map(measure, cells)):
+        for cell, (times, lowest) in zip(cells, pool.map(measure, cells)):
             old, new = map(statistics.median, times)
             spreads = [spread(t) for t in times]
             allowed = limit(cell)
-            unsteady = max(spreads) > 0.10
+            unsteady = max(spreads) > 0.10 and lowest <= allowed
             verdict = "" if not allowed or new <= old * allowed else "  OVER"
             if verdict and unsteady:
                 verdict = "  over, but too unsteady to tell"
