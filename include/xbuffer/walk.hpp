@@ -27,29 +27,25 @@ enum class Copies { wide, tight };
 
 // 1 to SHORT_COPY bytes. The places can overlap: all is read before any of it is written.
 constexpr std::uint32_t SHORT_COPY = 64;
+template <class Part>
+XBUFFER_INLINE void copy_both_ends(std::byte* to, const std::byte* from, std::size_t size) noexcept {
+    const Part a = load<Part>(from);
+    const Part b = load<Part>(from + size - sizeof(Part));
+    store(to, a);
+    store(to + size - sizeof(Part), b);
+}
 XBUFFER_INLINE void copy_short(std::byte* to, const std::byte* from, std::size_t size) noexcept {
-    struct Pair {
-        std::uint64_t first, second;
-    };
-    const auto both_ends = [&]<class Part>(Part) {
-        const Part a = load<Part>(from);
-        const Part b = load<Part>(from + size - sizeof(Part));
-        store(to, a);
-        store(to + size - sizeof(Part), b);
-    };
-    if (size >= 8) {
-        if (size <= 16) {
-            both_ends(std::uint64_t{});
-        } else if (size <= 32) {
-            both_ends(Pair{});
-        } else {
-            both_ends(std::array<Pair, 2>{});
-        }
+    if (size > 32) {
+        copy_both_ends<std::array<std::uint64_t, 4>>(to, from, size);
+    } else if (size > 16) {
+        copy_both_ends<std::array<std::uint64_t, 2>>(to, from, size);
+    } else if (size >= 8) {
+        copy_both_ends<std::uint64_t>(to, from, size);
     } else if (size >= 4) {
-        both_ends(std::uint32_t{});
+        copy_both_ends<std::uint32_t>(to, from, size);
     } else {
         const std::byte middle = from[size / 2];
-        both_ends(std::byte{});
+        copy_both_ends<std::byte>(to, from, size);
         to[size / 2] = middle;
     }
 }
@@ -206,15 +202,14 @@ inline std::uint64_t compact_below(const std::byte* elements, std::uint32_t coun
     return result;
 }
 
-// Writes a whole message: header, root and blocks. `root` is where the content lies now. Returns the size. A tight copy ends at
-// `limit`, and the message has to fit.
+// Writes a whole message: header, root and blocks. `root` is where the content lies now, with COPY_SLACK bytes behind it. Returns
+// the size. A tight copy ends at `limit`, and the message has to fit.
 template <Form FORM, Copies COPIES = Copies::wide>
 std::uint32_t pack_message(const std::byte* root, std::byte* out, const Table& table, bool clean,
                            const std::byte* limit = nullptr) noexcept {
     std::byte* const to = out + sizeof(Header);
     const std::uint64_t bytes = round_up(table.size);
-    std::memcpy(to, root, table.size);
-    std::memset(to + table.size, 0, bytes - table.size);
+    copy_block<COPIES>(to, root, bytes, table.size);
     const std::byte* const end = pack_below<FORM, COPIES>(root, to, 1, table, to + bytes, limit);
     const std::uint32_t used = static_cast<std::uint32_t>(end - out);
     write_header(out, table.fingerprint, used, clean);

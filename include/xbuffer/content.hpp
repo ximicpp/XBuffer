@@ -98,13 +98,14 @@ XBUFFER_NOINLINE void release_container_slowly(Head& head, const Slot& slot) noe
 }
 XBUFFER_NOINLINE void release_container(Head& head, const Slot& slot) noexcept {
     // Often the last block goes, which was the last one to come. Calls nothing, so no registers have to be saved.
-    Scope* const scope = current_scope;
-    if (scope != nullptr && is_within(&head, scope->near, scope->reach) && !scope->clean && slot.element->slot_count == 0) {
+    Scope* const scope = near_scope(&head);
+    if (scope != nullptr && !scope->buffer->clean && slot.element->slot_count == 0) {
         const Extent block = extent_of(head, slot.stride, slot.text);
-        if (block.start + block.bytes == scope->top) {
-            scope->top = block.start;
+        if (is_last(*scope, block.start + block.bytes)) {
+            scope->buffer->used -= block.bytes;
             return;
         }
+        return release_block(*scope, block.start, block.bytes);
     }
     release_container_slowly(head, slot);
 }
@@ -162,7 +163,7 @@ private:
 constexpr std::uint64_t LARGE_BLOCK = 64u << 10;
 // Would a new block of this size lie in a piece and not in the message?
 XBUFFER_INLINE bool is_temporary(const Scope& scope, std::uint64_t bytes) noexcept {
-    return scope.buffer->pieces != nullptr || bytes > scope.room - static_cast<std::uint64_t>(scope.top - scope.message);
+    return scope.buffer->pieces != nullptr || bytes > scope.buffer->room - scope.buffer->used;
 }
 
 // Room for `needed` elements, and usually for twice as many as there was. A block of exact size, as a message from elsewhere
@@ -250,16 +251,15 @@ XBUFFER_NOINLINE void make_room_slowly(Head& head, const Table& element, std::ui
 }
 // The first block of an empty container, if that is simple: it comes from the end of the message. Calls nothing, so the
 // functions below need no registers to be saved. Null if it takes more than that.
-XBUFFER_INLINE std::byte* take_from_end(Head& head, std::uint64_t bytes, std::uint32_t count) noexcept {
-    Scope* const scope = current_scope;
-    if (scope == nullptr || !is_within(&head, scope->near, scope->reach) || (scope->dead != 0 && may_have_free(*scope, bytes))) {
+XBUFFER_INLINE std::byte* try_first_block(Head& head, std::uint64_t bytes, std::uint32_t count) noexcept {
+    Scope* const scope = near_scope(&head);
+    if (scope == nullptr || may_have_free(*scope, bytes)) {
         return nullptr;
     }
-    std::byte* const block = scope->top;
-    if (bytes > static_cast<std::size_t>(scope->end - block)) [[unlikely]] {
+    std::byte* const block = take_from_end(*scope, bytes);
+    if (block == nullptr) [[unlikely]] {
         return nullptr;
     }
-    scope->top = block + bytes;
     set_room(block + sizeof(Room), count);
     head.point(block + sizeof(Room), State::roomy);
     return block + sizeof(Room);
@@ -267,7 +267,7 @@ XBUFFER_INLINE std::byte* take_from_end(Head& head, std::uint64_t bytes, std::ui
 // Room for `needed` elements, where nothing that the caller still needs lies in the old block.
 XBUFFER_NOINLINE void make_room(Head& head, const Table& element, std::uint64_t needed) {
     if (!head.in_block() && needed <= MAX_BLOCK) [[likely]] {
-        if (take_from_end(head, round_up(needed * element.size) + sizeof(Room), static_cast<std::uint32_t>(needed)) != nullptr) {
+        if (try_first_block(head, round_up(needed * element.size) + sizeof(Room), static_cast<std::uint32_t>(needed)) != nullptr) {
             return;
         }
     }
@@ -313,19 +313,17 @@ XBUFFER_NOINLINE Grown grow_for_one_slowly(Head& head, const Table& element) {
 }
 // The simple cases of a message that is being filled: a first block, and the last block, which becomes twice as large.
 XBUFFER_NOINLINE Grown grow_for_one(Head& head, const Table& element, std::uint64_t word) {
-    Scope* const scope = current_scope;
     if ((word & 1) == 0) {
         const std::uint64_t bytes = round_up(std::uint64_t{element.first_count} * element.size) + sizeof(Room);
-        if (take_from_end(head, bytes, element.first_count) != nullptr) [[likely]] {
+        if (try_first_block(head, bytes, element.first_count) != nullptr) [[likely]] {
             return {head.word(), element.first_count};
         }
-    } else if (Head::has_room(word) && scope != nullptr && is_within(&head, scope->near, scope->reach)) {
+    } else if (Scope* const scope = near_scope(&head); scope != nullptr && Head::has_room(word)) {
         std::byte* const data = head.roomy_data(word);
         const std::uint64_t capacity = 2 * std::uint64_t{room_at(data)};
         const std::uint64_t had = round_up(capacity / 2 * element.size);
         const std::uint64_t more = round_up(capacity * element.size) - had;
-        if (capacity != 0 && data + had == scope->top && more <= static_cast<std::size_t>(scope->end - scope->top)) {
-            scope->top += more;
+        if (capacity != 0 && is_last(*scope, data + had) && take_from_end(*scope, more) != nullptr) {
             set_room(data, static_cast<std::uint32_t>(capacity));
             return {word, static_cast<std::uint32_t>(capacity)};
         }
@@ -440,7 +438,8 @@ XBUFFER_NOINLINE void remove_tail_slowly(Head& head, const Table& element, std::
 template <const Table& TABLE>
 XBUFFER_INLINE void remove_tail(Head& head, std::uint32_t size) noexcept {
     // Mostly nothing goes back. Without a call, no registers have to be saved.
-    if (TABLE.slot_count == 0 && is_in_unmarked(&head) && !holds_too_much(head, head.data(), TABLE, size)) [[likely]] {
+    const Scope* const scope = TABLE.slot_count == 0 ? near_scope(&head) : nullptr;
+    if (scope != nullptr && !scope->buffer->clean && !holds_too_much(head, head.data(), TABLE, size)) [[likely]] {
         head.size = size;
         return;
     }
@@ -521,17 +520,19 @@ std::uint32_t erase_elements_if(Head& head, P& predicate) {
 // composed from parts of others. So the content is walked through once, not first for its size. Null: no room.
 XBUFFER_NOINLINE std::byte* pack_at_top(Scope& scope, const std::byte* source, std::uint32_t size, const Table& element,
                                         std::uint64_t bytes) noexcept {
-    std::byte* const block = scope.top;
-    if (scope.dead != 0 || bytes > static_cast<std::size_t>(scope.end - block)) {
+    Buffer& buffer = *scope.buffer;
+    std::byte* const block = scope.start + buffer.used;
+    std::byte* const limit = scope.start + buffer.zeroed;
+    if (buffer.free.bytes != 0 || bytes > buffer.zeroed - buffer.used) {
         return nullptr;
     }
     copy_block<Copies::tight>(block, source, bytes, std::uint64_t{size} * element.size);
-    std::byte* const end = pack_below<Form::compact, Copies::tight>(source, block, size, element, block + bytes, scope.end);
+    std::byte* const end = pack_below<Form::compact, Copies::tight>(source, block, size, element, block + bytes, limit);
     if (end == nullptr) {
-        std::memset(block, 0, static_cast<std::size_t>(scope.end - block));   // it may be of another message
+        std::memset(block, 0, static_cast<std::size_t>(limit - block));   // it may be of another message
         return nullptr;
     }
-    scope.top = end;
+    buffer.used = static_cast<std::uint32_t>(end - scope.start);
     return block;
 }
 // A deep copy, from this or another message. The new content is one block for all, in the compact form.
@@ -717,7 +718,7 @@ XBUFFER_NOINLINE void set_string(Head& head, std::string_view text) {
                 return;
             }
         }
-    } else if (text.size() <= INLINE_LENGTH && is_in_scope(&head)) {
+    } else if (text.size() <= INLINE_LENGTH && near_scope(&head) != nullptr) {
         head = short_string(text);
         return;
     }

@@ -53,8 +53,6 @@ struct alignas(8) Piece {
     Piece* before;         // the one that was full before this one
     Release release;
     std::uint32_t bytes;   // of the usable part
-    std::uint32_t used;    // between two scopes: how far it is in use, and
-    std::uint32_t dead;    // the free bytes in it, in all pieces before it, and in the message
     std::uint32_t place;   // while they are joined: where it goes in the new message
 
     XBUFFER_INLINE std::byte* memory() noexcept { return bytes_at(this + 1); }
@@ -90,7 +88,7 @@ XBUFFER_NOINLINE Piece* take_piece(std::uint64_t bytes) noexcept {
     if (memory == nullptr) {
         return nullptr;
     }
-    return ::new (memory) Piece{nullptr, &release_to_heap, static_cast<std::uint32_t>(bytes), 0, 0, 0};
+    return ::new (memory) Piece{nullptr, &release_to_heap, static_cast<std::uint32_t>(bytes), 0};
 }
 // The thread's own piece if it is large enough.
 XBUFFER_INLINE Piece* take_spare(std::uint64_t bytes) noexcept {
@@ -134,7 +132,7 @@ XBUFFER_COLD Piece* take_reserve() noexcept {
         return nullptr;
     }
     const Release release = [](void*) noexcept { reserve_piece.taken.store(false, std::memory_order_release); };
-    return ::new (reserve_piece.memory) Piece{nullptr, release, RESERVE, 0, 0, 0};
+    return ::new (reserve_piece.memory) Piece{nullptr, release, RESERVE, 0};
 }
 
 inline constinit std::atomic<XMemoryHandler> memory_handler{nullptr};

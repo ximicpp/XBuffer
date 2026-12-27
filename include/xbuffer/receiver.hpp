@@ -112,7 +112,7 @@ XBUFFER_NOINLINE XErrc commit(Incoming& incoming, Buffer& target, std::size_t ac
     std::memset(memory.data + actual, 0, incoming.size - actual);
     memory.zeroed = std::max(memory.zeroed, incoming.size);
     memory.used = static_cast<std::uint32_t>(actual);
-    memory.dead = memory.header().dead;
+    memory.free = free_blocks_of(memory.header());
     if (memory.clean && (memory.header().flags & CLEAN) == 0) [[unlikely]] {
         // From a program without the mark: it can have removed content between the blocks.
         if (!tidy(memory, Form::growing, true)) {
