@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 namespace xbuffer::image {
 
@@ -109,7 +110,7 @@ XBUFFER_INLINE void wake(Scope& scope) noexcept {
     scope.large = 0;
     if (Piece* const piece = buffer.pieces) [[unlikely]] {
         scope.top = piece->memory() + piece->used;
-        scope.end = piece->memory() + piece->bytes;
+        scope.end = scope.top;
         scope.dead = piece->dead;
         scope.unread = 0;
         scope.known = CHAINS;
@@ -322,18 +323,21 @@ XBUFFER_COLD void join_free(Scope& scope) noexcept {
 // must: the program ends if there is no memory. wish: null then, and nothing has happened.
 enum class Need { must, wish };
 
-// Moves the end of the usable part of the message. Memory from the heap becomes 0 piece by piece, shortly before it is used,
-// so a small message does not pay for a large block.
+// Moves the end of the usable part of the message or piece. Memory from the heap becomes 0 step by step, shortly before it is
+// used, so a small message does not pay for a large block, and nothing that is sent comes from elsewhere in the process.
 XBUFFER_INLINE bool extend_message(Scope& scope, std::uint64_t bytes) noexcept {
-    const std::uint64_t used = static_cast<std::uint64_t>(scope.top - scope.message);
-    if (scope.buffer->pieces != nullptr || bytes > scope.room - used) {
+    Piece* const piece = scope.buffer->pieces;
+    std::byte* const start = piece != nullptr ? piece->memory() : scope.message;
+    const std::uint64_t room = piece != nullptr ? piece->bytes : scope.room;
+    const std::uint64_t used = static_cast<std::uint64_t>(scope.top - start);
+    if (bytes > room - used) {
         return false;
     }
-    const std::uint64_t zeroed = static_cast<std::uint64_t>(scope.end - scope.message);
+    const std::uint64_t zeroed = static_cast<std::uint64_t>(scope.end - start);
     std::uint64_t target = std::max({used + bytes, zeroed + zeroed / 2, zeroed + 256});
-    target = std::min<std::uint64_t>(target, scope.room);
+    target = std::min<std::uint64_t>(target, room);
     std::memset(scope.end, 0, target - zeroed);
-    scope.end = scope.message + target;
+    scope.end = start + target;
     return true;
 }
 
@@ -375,21 +379,22 @@ XBUFFER_NOINLINE std::byte* allocate_new(Scope& scope, std::uint32_t bytes, Need
             return nullptr;
         }
     }
-    // From now on the content is packed into new memory at the end, so the rest of the message can be used as it is.
-    std::byte* const end = buffer.pieces != nullptr ? scope.end : scope.message + scope.room;
+    std::byte* const end = buffer.pieces != nullptr ? buffer.pieces->memory() + buffer.pieces->bytes : scope.message + scope.room;
     if (const std::uint32_t rest = static_cast<std::uint32_t>(end - scope.top)) {
+        std::memset(scope.end, 0, static_cast<std::size_t>(end - scope.end));
         scope.dead += rest;
         add_free(scope, scope.top, rest);
     }
     piece->before = buffer.pieces;
     buffer.pieces = piece;
-    scope.top = piece->memory() + bytes;
-    scope.end = piece->memory() + piece->bytes;
-    return piece->memory();
+    scope.end = piece->memory();
+    scope.top = scope.end;
+    static_cast<void>(extend_message(scope, bytes));   // it fits
+    return std::exchange(scope.top, scope.top + bytes);
 }
 
-// A block of so many bytes, a multiple of 8 and not 0. Its first 8 bytes can have any value, and the others too if it is in a
-// piece. In the message they never come from elsewhere in the process, and in one of a marked type they are 0.
+// A block of so many bytes, a multiple of 8 and not 0. Its bytes can have any value, but they never come from elsewhere in the
+// process, and in a message of a marked type all but the first 8 are 0.
 XBUFFER_INLINE std::byte* allocate(Scope& scope, std::uint32_t bytes, Need need = Need::must) {
     if (bytes <= MAX_CHAINED) {
         const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;

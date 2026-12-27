@@ -208,13 +208,20 @@ constexpr std::uint32_t room_after_growth(std::uint32_t used, bool grown_before)
     return static_cast<std::uint32_t>(std::min<std::uint64_t>(round_up(block) - COPY_SLACK, MAX_USED));
 }
 
-// Packs the content into a new block of its own. False: there is no memory, and nothing has changed.
-XBUFFER_NOINLINE bool move_content(Buffer& buffer, Form form, std::uint32_t least) noexcept {
-    const std::uint64_t live = live_bytes(buffer);
-    if (buffer.pieces != nullptr && buffer.grown && live > buffer.room / 2) {
-        // It has grown for about as much before, and that was not enough. A larger block, or this happens again and again.
-        least = std::max(least, static_cast<std::uint32_t>(std::min<std::uint64_t>(round_up(buffer.room / 4 * 5ull), MAX_USED)));
+// The room that a buffer gets at least when its content was in pieces: it has grown for about as much before, and that was not
+// enough. A larger block, or this happens again and again.
+XBUFFER_INLINE std::uint32_t least_room(const Buffer& buffer, std::uint64_t live) noexcept {
+    const std::uint32_t least = buffer.reserved ? buffer.room : 0;
+    if (buffer.pieces == nullptr || !buffer.grown || live <= buffer.room / 2) {
+        return least;
     }
+    return std::max(least, static_cast<std::uint32_t>(std::min<std::uint64_t>(round_up(buffer.room / 4 * 5ull), MAX_USED)));
+}
+
+// Packs the content into a new block of its own. False: there is no memory, and nothing has changed.
+XBUFFER_NOINLINE bool move_content(Buffer& buffer, Form form, std::uint32_t least = 0) noexcept {
+    const std::uint64_t live = live_bytes(buffer);
+    least = std::max(least, least_room(buffer, live));
     const std::uint64_t bound = std::max<std::uint64_t>(form == Form::growing ? growing_bound(live) : live, least);
     std::byte* data = take_message(bound);
     if (data == nullptr) [[unlikely]] {
@@ -239,7 +246,7 @@ XBUFFER_NOINLINE bool tidy(Buffer& buffer, Form form, bool reduce) noexcept {
     const std::uint64_t bound = form == Form::growing ? growing_bound(live) : live;
     const bool too_large = reduce && buffer.room >= MIN_ROOM_TO_REDUCE && !buffer.reserved && bound <= buffer.room / 4;
     if (buffer.pieces != nullptr || bound > std::min(buffer.room, MAX_SPARE) || too_large) {
-        return move_content(buffer, form, buffer.reserved ? buffer.room : 0);
+        return move_content(buffer, form);
     }
     Piece* piece = take_spare(bound);
     if (piece == nullptr) {
@@ -286,6 +293,93 @@ constexpr bool is_untidy(std::uint32_t used, std::uint32_t dead) noexcept {
 // The same for a message that may not be sent before the next change, which can use the free blocks again.
 constexpr bool is_mostly_free(std::uint32_t used, std::uint32_t dead) noexcept { return dead > used / 4 * 3; }
 
+// ---------------------------------------------------------------- joining the pieces
+
+// The message or one of its pieces, and how far it moves.
+struct Part {
+    const std::byte* start;
+    std::uint64_t bytes;
+    std::uint64_t moved;
+};
+XBUFFER_NOINLINE Part part_of(const Buffer& buffer, const std::byte* to, const std::byte* block) noexcept {
+    for (Piece* piece = buffer.pieces; piece != nullptr; piece = piece->before) {
+        if (is_within(block, piece->memory(), piece->bytes)) {
+            return {piece->memory(), piece->bytes, address_of(to) + piece->place - address_of(piece->memory())};
+        }
+    }
+    return {buffer.data, buffer.room, address_of(to) - address_of(buffer.data)};
+}
+
+// The elements and all that is below them have been copied with their parts. Changes the heads whose block is in another part.
+void join_below(const Buffer& buffer, const std::byte* to, const Part& part, const std::byte* from, std::uint32_t count,
+                const Table& table) noexcept {
+    const Slot* const slots_end = table.slots + table.slot_count;
+    for (; count != 0; --count, from += table.size) {
+        for (const Slot* slot = table.slots; slot != slots_end; ++slot) {
+            const Head& head = *object_at<Head>(from + slot->offset);
+            const std::uint64_t word = head.word();
+            const std::byte* const data = place_at(address_of(&head) + (word & ~std::uint64_t{3}));
+            const bool elsewhere = !is_within(data, part.start, part.bytes);
+            if ((word & 1 & std::uint64_t{elsewhere}) != 0) [[unlikely]] {
+                const Part other = part_of(buffer, to, data);
+                Head::store_word(place_at(address_of(&head) + part.moved), word + other.moved - part.moved);
+                if (!slot->plain) {
+                    join_below(buffer, to, other, data, head.size, *slot->element);
+                }
+            } else if (!slot->plain) {
+                join_below(buffer, to, part, data, head.size, *slot->element);
+            }
+        }
+    }
+}
+
+// Puts the message and its pieces into one new block, one behind the other. That is much less work than to pack the content.
+// False: so much is free that packing is better, or there is no memory. Then nothing has changed.
+XBUFFER_NOINLINE bool join_pieces(Scope& scope) noexcept {
+    Buffer& buffer = *scope.buffer;
+    const std::uint64_t live = live_bytes(buffer);
+    const std::uint64_t used = live + scope.dead;
+    if (used > MAX_USED || is_untidy(static_cast<std::uint32_t>(used), scope.dead)) {
+        return false;
+    }
+    const std::uint32_t room =
+        std::max(room_after_growth(static_cast<std::uint32_t>(used), buffer.grown), least_room(buffer, live));
+    std::byte* const to = take_message(room);
+    if (to == nullptr) [[unlikely]] {
+        return false;
+    }
+    std::uint64_t end = used;
+    for (Piece* piece = buffer.pieces; piece != nullptr; piece = piece->before) {
+        const std::uint32_t bytes = piece == buffer.pieces ? piece->used : piece->bytes;
+        end -= bytes;
+        piece->place = static_cast<std::uint32_t>(end);
+        std::memcpy(to + end, piece->memory(), bytes);
+    }
+    std::memcpy(to, buffer.data, buffer.room);
+    join_below(buffer, to, part_of(buffer, to, buffer.data), root_of(buffer), 1, *buffer.table);
+
+    Scope joined;
+    joined.message = to;
+    joined.buffer = &buffer;
+    joined.top = to + used;
+    joined.end = joined.top;
+    joined.dead = scope.dead;
+    joined.unread = 0;
+    joined.known = CHAINS;
+    joined.chained = 0;
+    take_all_free(scope, true, [&](std::byte* block, std::uint32_t bytes) {
+        std::byte* const moved = place_at(address_of(block) + part_of(buffer, to, block).moved);
+        fill_zero(moved, moved + std::min<std::uint32_t>(bytes, sizeof(LargeBlock)));
+        if (bytes <= MAX_CHAINED) {
+            add_free(joined, moved, bytes);
+        }
+    });
+    replace_memory(buffer, to, room, static_cast<std::uint32_t>(used));
+    static_cast<void>(write_back(joined));
+    buffer.grown = true;
+    return true;
+}
+
 // The content is in pieces, or much of the message is not in use, or it is over the limit.
 XBUFFER_NOINLINE XErrc settle(Scope& scope) noexcept {
     Buffer& buffer = *scope.buffer;
@@ -298,7 +392,12 @@ XBUFFER_NOINLINE XErrc settle(Scope& scope) noexcept {
             buffer.pieces->used = static_cast<std::uint32_t>(scope.top - buffer.pieces->memory());
             buffer.pieces->dead = scope.dead;
         }
-        static_cast<void>(move_content(buffer, Form::growing, buffer.reserved ? buffer.room : 0));   // or it stays in pieces
+        if (scope.reach == 0 || !join_pieces(scope)) {
+            if (!move_content(buffer, Form::growing) && scope.reach != 0) {
+                // It stays in pieces, and nobody will know these blocks any more.
+                take_all_free(scope, true, [](std::byte*, std::uint32_t) {});
+            }
+        }
     } else if (is_mostly_free(buffer.header().used, buffer.header().dead)) {
         static_cast<void>(tidy(buffer, Form::growing, false));   // without memory a later edit() does it
     }

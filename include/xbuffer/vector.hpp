@@ -168,17 +168,19 @@ void XVector<T>::take_room_for_one(image::Outgrown& old) {
 template <class T>
 XBUFFER_INLINE T& XVector<T>::emplace_back() {
     using namespace image;
+    // The size is stored last: then a loop has it in a register.
     const std::uint32_t size = mHead.size;
     if (mHead.has_room()) [[likely]] {
         std::byte* const data = mHead.data(State::roomy);
         if (size < room_at(data)) [[likely]] {
+            T& element = make_new<T>(data + std::size_t{size} * sizeof(T));
             mHead.size = size + 1;
-            return make_new<T>(data + std::size_t{size} * sizeof(T));
+            return element;
         }
     }
-    std::byte* const data = make_room_for_one(mHead, table());
+    T& element = make_new<T>(make_room_for_one(mHead, table()) + std::size_t{size} * sizeof(T));
     mHead.size = size + 1;
-    return make_new<T>(data + std::size_t{size} * sizeof(T));
+    return element;
 }
 template <class T>
 template <class A>

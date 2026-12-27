@@ -191,24 +191,32 @@ XBUFFER_INLINE V& XMap<K, V>::operator[](key_argument key) {
     if constexpr (std::is_class_v<K>) {
         return find_or_insert(key);
     } else {
+        // The size is stored behind the new entry, and once more behind a call. So a loop has it in a register, and no turn
+        // waits for what the turn before has stored.
+        const K wanted = key;
         const std::uint32_t size = mHead.size;
-        if (size == 0) [[unlikely]] {
-            return insert(0, key);
-        }
-        std::byte* const data = mHead.data();
-        if (object_at<Entry>(data)[size - 1].first < key) {
-            // Keys that come in ascending order go to the end.
-            if (mHead.has_room() && size < room_at(data)) [[likely]] {
-                mHead.size = size + 1;
-                return make_entry(data + std::size_t{size} * sizeof(Entry), &key);
+        std::uint32_t index = size;
+        if (size != 0) [[likely]] {
+            std::byte* const data = mHead.data();
+            std::byte* const end = data + std::size_t{size} * sizeof(Entry);
+            if (object_at<Entry>(end)[-1].first < wanted) [[likely]] {
+                // Keys that come in ascending order go to the end.
+                if (mHead.has_room() && size < room_at(data)) [[likely]] {
+                    V& value = make_entry(end, &wanted);
+                    mHead.size = size + 1;
+                    return value;
+                }
+            } else {
+                const Entry* const at = lower_bound(key);
+                if (at->first == wanted) [[likely]] {
+                    return const_cast<Entry*>(at)->second;
+                }
+                index = static_cast<std::uint32_t>(at - begin());
             }
-            return insert(size, key);
         }
-        const Entry* const at = lower_bound(key);
-        if (at->first == key) [[likely]] {
-            return const_cast<Entry*>(at)->second;
-        }
-        return insert(static_cast<std::uint32_t>(at - begin()), key);
+        V& value = insert(index, key);
+        mHead.size = size + 1;
+        return value;
     }
 }
 template <class K, class V>

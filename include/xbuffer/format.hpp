@@ -62,6 +62,25 @@ XBUFFER_INLINE std::uint64_t tail_of(const std::byte* end, std::uint64_t padding
     return load<std::uint64_t>(end - 8) & last_bytes(padding);
 }
 
+XBUFFER_INLINE void fill_zero(std::byte* from, std::byte* to) noexcept {
+    const std::size_t bytes = static_cast<std::size_t>(to - from);
+    if (bytes > 64) {
+        std::memset(from, 0, bytes);
+    } else if (bytes >= 8) {
+        for (std::byte* at = from; at < to - 8; at += 8) {
+            store(at, std::uint64_t{0});
+        }
+        store(to - 8, std::uint64_t{0});
+    } else if (bytes >= 4) {
+        store(from, std::uint32_t{0});
+        store(to - 4, std::uint32_t{0});
+    } else if (bytes != 0) {
+        from[0] = std::byte{0};
+        from[bytes / 2] = std::byte{0};
+        to[-1] = std::byte{0};
+    }
+}
+
 // ---------------------------------------------------------------- the header
 
 // The first 32 bytes. The root object follows at offset 32, then the blocks, which have no header of their own.

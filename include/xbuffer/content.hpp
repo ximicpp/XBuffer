@@ -43,25 +43,6 @@ XBUFFER_INLINE void set_value(T& value, A&& argument) {
     }
 }
 
-XBUFFER_INLINE void fill_zero(std::byte* from, std::byte* to) noexcept {
-    const std::size_t bytes = static_cast<std::size_t>(to - from);
-    if (bytes > 64) {
-        std::memset(from, 0, bytes);
-    } else if (bytes >= 8) {
-        for (std::byte* at = from; at < to - 8; at += 8) {
-            store(at, std::uint64_t{0});
-        }
-        store(to - 8, std::uint64_t{0});
-    } else if (bytes >= 4) {
-        store(from, std::uint32_t{0});
-        store(to - 4, std::uint32_t{0});
-    } else if (bytes != 0) {
-        from[0] = std::byte{0};
-        from[bytes / 2] = std::byte{0};
-        to[-1] = std::byte{0};
-    }
-}
-
 // Elements were copied to a place `moved` bytes further on, and the blocks below them stayed.
 XBUFFER_INLINE void follow_move(std::byte* elements, std::uint32_t count, const Table& table, std::ptrdiff_t moved) noexcept {
     const Slot* const slots = table.slots;
@@ -234,12 +215,29 @@ XBUFFER_NOINLINE void grow_block(Head& head, const Table& element, std::uint64_t
     Outgrown old;
     static_cast<void>(grow(head, element, needed, head.size, old));
 }
-// Room for `needed` elements, where nothing that the caller still needs lies in the old block.
-XBUFFER_NOINLINE void make_room(Head& head, const Table& element, std::uint64_t needed) {
+XBUFFER_NOINLINE void make_room_slowly(Head& head, const Table& element, std::uint64_t needed) {
     if (head.in_block()) {
         return grow_block(head, element, needed);
     }
     take_first_block(head, element.size, needed);
+}
+// Room for `needed` elements, where nothing that the caller still needs lies in the old block.
+XBUFFER_NOINLINE void make_room(Head& head, const Table& element, std::uint64_t needed) {
+    // The first block, while nothing in the message is free: that is how a new message is filled. Calls nothing, so it needs
+    // no registers to be saved.
+    Scope* const scope = current_scope;
+    if (!head.in_block() && scope != nullptr && is_within(&head, scope->near, scope->reach) && scope->dead == 0 &&
+        needed <= MAX_BLOCK) [[likely]] {
+        const std::uint64_t bytes = round_up(needed * element.size) + sizeof(Room);
+        std::byte* const block = scope->top;
+        if (bytes <= static_cast<std::size_t>(scope->end - block)) [[likely]] {
+            scope->top = block + bytes;
+            set_room(block + sizeof(Room), static_cast<std::uint32_t>(needed));
+            head.point(block + sizeof(Room), State::roomy);
+            return;
+        }
+    }
+    make_room_slowly(head, element, needed);
 }
 // What the head and its Room are after a list has grown.
 struct Grown {
