@@ -1,6 +1,7 @@
 // The untrusted link against the checker of tests/format, which shares no code with the library: both take the same
 // messages and refuse the same ones with the same code, a refused message changes nothing, and what is taken packs to the
-// same bytes again.
+// same bytes again. view() only makes sure that the content can be read: it takes every message that load() takes, and
+// what it takes besides can be read to its end and searched.
 //
 //   test_damaged_messages [SEED [MESSAGES]]     best with the address and undefined behaviour sanitizers
 #include "../format/random_messages.hpp"
@@ -89,6 +90,7 @@ public:
         for (const auto& [verdict, count] : mCounts) {
             std::printf("%8d %s\n", count, name_of(verdict));
         }
+        std::printf("%8d damaged ones that view() takes\n", mViews[0]);
     }
 
 private:
@@ -117,7 +119,7 @@ private:
                                      ", the checker says " + name_of(expected.verdict) + ": " + expected.reason;
             EXPECT_THAT(same(code, expected.verdict), more);
         };
-        check("view", UNTRUSTED.template view<Message>(bytes).status().code());
+        look_at(bytes, expected);
         check("load", UNTRUSTED.load(mTarget, bytes).code());
         lib::XBuffer<Message> arrived;
         {
@@ -143,6 +145,26 @@ private:
         }
     }
 
+    void look_at(const Bytes& bytes, const checker::Result& expected) {
+        const auto view = UNTRUSTED.template view<Message>(bytes);
+        if (!view) {
+            const std::string more = std::string("view refuses, the checker says ") + name_of(expected.verdict);
+            EXPECT_THAT(same(view.status().code(), expected.verdict), more + ": " + expected.reason);
+            return;
+        }
+        ++mViews[expected.verdict == Verdict::ok];
+        const checker::Value content = test::content_of(*view);
+        if (expected.verdict == Verdict::ok) {
+            EXPECT(content == expected.content);
+        }
+        // Keys in the wrong order may not be found, but nobody looks for them outside the message.
+        std::size_t found = 0;
+        for (const auto& note : view->notes) {
+            found += view->notes.contains(note.first);
+        }
+        EXPECT(found <= view->notes.size() && (found == view->notes.size() || expected.verdict != Verdict::ok));
+    }
+
     static constexpr std::uint64_t FINGERPRINT = lib::fingerprint<Message>();
     const checker::Message TYPE = game::unit_type();
 
@@ -150,7 +172,31 @@ private:
     lib::XBuffer<Message> mTarget;
     std::string mBefore;
     std::map<Verdict, int> mCounts;
+    int mViews[2] = {};  // taken by view(): damaged ones, and those without a fault
 };
+
+// Many heads that name the block of one long string would turn a short message into a very large content. view() does not
+// look for blocks that share bytes, but takes no more of them than the message is long.
+template <class Message>
+void one_block_for_many_strings() {
+    const std::string text(5000, 'n');
+    const auto line = [](int i) { return "line " + std::to_string(100 + i); };
+    lib::XBuffer<Message> buffer;
+    EXPECT(buffer.edit([&](Message& unit) {
+        unit.name = text;
+        for (int i = 0; i != 100; ++i) {
+            unit.lines.emplace_back() = line(i);
+        }
+    }));
+    std::string message = packed(buffer);
+    const std::size_t block = message.find(text);
+    for (int i = 0; i != 100; ++i) {
+        const std::size_t head = message.find(line(i)) - 1;  // these lie in their heads
+        checker::write_exact_head(message, head, block, static_cast<std::uint32_t>(text.size()));
+    }
+    EXPECT(UNTRUSTED.load(buffer, Bytes(message)).code() == lib::XErrc::damaged);
+    EXPECT(UNTRUSTED.template view<Message>(Bytes(message)).status().code() == lib::XErrc::damaged);
+}
 
 }  // namespace
 
@@ -159,5 +205,7 @@ int main(int argc, char** argv) {
     const int messages = static_cast<int>(test::argument(argc, argv, 2, 400));
     Test<game::Unit<game::Lib>>(seed).run(messages);
     Test<game::Unit<game::Marked>>(seed).run(messages);
+    one_block_for_many_strings<game::Unit<game::Lib>>();
+    one_block_for_many_strings<game::Unit<game::Marked>>();
     return test::finish("test_damaged_messages");
 }

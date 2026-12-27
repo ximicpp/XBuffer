@@ -29,9 +29,11 @@ operations of the containers one by one, `changes.cpp` transactions and deltas. 
 `subject_2x.hpp`, so that both libraries run the same source. `new` is what `limits.toml` holds against 2.x; the script ends
 with an error when a cell is over its limit. It needs Python 3.11.
 
-- `time` runs 9 processes per cell and library in turns, each pair with another place on the heap, and compares the medians.
-  Where the quartiles are more than 10% of the median apart it runs up to 18 more; a cell that stays unsteady is never a
-  verdict. A cell over its limit is measured two more times, and the middle one counts. Use as many cores as the machine has to itself, less one.
+- `time` runs 9 processes per cell and library in turns and compares the medians. Each pair has its data at another place:
+  a bare `memmove` of 2 KB takes 22 ns, but 30 where its last bytes cross the border of a page. Where the quartiles are
+  more than 10% of the median apart it runs up to 18 more. A cell over its limit is measured two more times, and the
+  middle one counts; if the cell stays unsteady, only when all three are over. Use as many cores as the machine has to
+  itself, less one.
 - Functions and loops start at multiples of 64 bytes in both programs: otherwise the time of a short loop depends on the place
   that the linker finds for it.
 - `count` switches `rep movsb` off, which callgrind would count as one instruction per byte.
@@ -40,10 +42,12 @@ with an error when a cell is over its limit. It needs Python 3.11.
 - `cost.py memory` runs `memory.cpp`: 60,000 objects that all grow for the first time, and 40,000 with 50 random changes each,
   in a process that holds nothing else, with glibc and with jemalloc. `code` compiles files with one and with six message
   types: the difference is what one more type adds. `shared` runs two cells in a shared library and in a program.
-- `server.py` runs `slg` with `xbuffer_new_runner.hpp`; DEPS has the rivals as `repro_scorecard.sh` leaves them. `score` wants a
-  win in all 15 cells, a ratio below 0.95 to the faster of zpp::bits and unchecked cista; the ratio to 2.x is only shown.
-  Players get marked messages as they lie in their buffer; the format `xbuffer_new_packed` packs them. `memory` runs the whole
-  server as one process, which may take 1.10 of the most frugal library.
+- `server.py` runs `slg` with `xbuffer_new_runner.hpp`; DEPS has the rivals as `repro_scorecard.sh` leaves them. `score`
+  wants a win in all 15 cells, a ratio below 0.95 to the faster of zpp::bits and unchecked cista, and at most 1.05 of 2.x.
+  That is built with `XBUFFER_SCRUB=1`, as a server that sends players its buffers needs it, except for the cells A and B,
+  whose messages stay between servers. One batch can be off by a half, so the medians of nine count; that takes three
+  minutes. Players get marked messages as they lie in their buffer; the format `xbuffer_new_packed` packs them. `memory`
+  runs the whole server as one process, which may take 1.10 of the most frugal library.
 - `rich.hop` receives, changes and sends images of characters that have come through eight servers, `*.new_fill_send` starts
   with a buffer that does not know how large it gets.
 

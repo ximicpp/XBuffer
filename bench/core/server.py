@@ -2,7 +2,8 @@
 """The strategy game server of bench/slg with the new library, against 2.x and against other libraries.
 
     server.py BASE DEPS verify     every format ends in the same state of the game
-    server.py BASE DEPS score      the 15 cells of tools/perf_gate/scorecard.py, all of which the new library has to win
+    server.py BASE DEPS score      the 15 cells of tools/perf_gate/scorecard.py: the new library has to win all of them
+                                   against its rivals, and may take little more than 2.x in any
     server.py BASE DEPS memory     what the whole run takes as one process, with glibc and with jemalloc
 
 BASE is a checkout of 2.x as for compare.py. DEPS has zpp_bits and cista, at the commits that repro_scorecard.sh in
@@ -14,7 +15,9 @@ import concurrent.futures
 import json
 import os
 import pathlib
+import queue
 import shutil
+import statistics
 import sys
 
 import compare
@@ -25,19 +28,24 @@ sys.path.insert(0, str(compare.ROOT / "tools" / "perf_gate"))
 import scorecard  # noqa: E402
 
 LIMITS = compare.LIMITS["server"]
-NEW, BASE = "xbuffer_new", "xbuffer_trusted"
 RIVALS = ("zpp_bits", "cista_unchecked")
+# What is compared: the program and its format. 2.x is there twice, because the new library clears removed content in marked
+# messages, which players get, and in no others. A program with 2.x clears it in all messages or in none.
+NEW, BASE, CLEARING = "xbuffer_new", "2.x", "2.x clearing"
+CONTENDERS = {NEW: ("new", NEW), BASE: ("2x", "xbuffer_trusted"), CLEARING: ("2x-scrub", "xbuffer_trusted"),
+              **{form: ("new", form) for form in (NEW + "_packed", *RIVALS, "protobuf")}}
+UNMARKED_CELLS = ("A", "B")  # battles and migrations, which stay between servers
 CASES = {"SLG_REUSE": "1", "SLG_CASES": "demo", "SLG_NATIVE_OFF": "1"}
 
 
 def build(options):
-    """slg_bench for the new library and its rivals, and that of BASE for 2.x. One command each, as in repro_scorecard.sh."""
+    """slg_bench for the new library and its rivals, and that of 2.x. One command each, as in repro_scorecard.sh."""
     commands = []
-    for name, tree in (("new", compare.ROOT), ("2x", options.base)):
+    for name, tree in (("new", compare.ROOT), ("2x", options.base), ("2x-scrub", options.base)):
         slg = tree / "bench" / "slg"
         sources, libraries = [slg / "bench" / "slg_bench.cpp"], ["-pthread"]
-        if name == "2x":
-            library = ["-DSLG_WITH_XBUFFER=1", f"-I{tree}"]
+        if name != "new":
+            library = ["-DSLG_WITH_XBUFFER=1", f"-I{tree}", f"-DXBUFFER_SCRUB={int(name == '2x-scrub')}"]
         else:
             library = ["-DSLG_WITH_XBUFFER_NEW=1", f"-I{options.new / 'include'}", "-DSLG_WITH_ZPP_BITS=1", "-isystem",
                        options.deps / "zpp_bits", "-DSLG_WITH_CISTA=1", "-isystem", options.deps / "cista" / "include"]
@@ -49,53 +57,72 @@ def build(options):
         includes = [f"-I{slg / part}" for part in ("include", "adapters", "bench")]
         commands.append([options.cxx[0], "-std=c++20", "-O3", "-DNDEBUG", *compare.ALIGNED, *library, *includes, *sources,
                          "-o", options.out / f"slg-{name}", *libraries])
-    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
         list(pool.map(cost.execute, commands))
 
 
-def start(options, form, mode, *arguments, core=None, heap=None):
-    program = options.out / ("slg-2x" if form == BASE else "slg-new")
+def start(options, contenders, mode, *arguments, core=None, heap=None):
+    programs, forms = zip(*(CONTENDERS[name] for name in contenders))
+    program = options.out / f"slg-{programs[0]}"
     environment = {**os.environ, **CASES, **({"LD_PRELOAD": str(heap)} if heap else {})}
     pin = [] if core is None else ["taskset", "-c", core]
-    return cost.execute([*pin, program, "--mode", mode, "--formats", form, *arguments], env=environment)
+    return cost.execute([*pin, program, "--mode", mode, "--formats", ",".join(forms), *arguments], env=environment)
 
 
-def measured(options, form, mode, file, **place):
+def measured(options, contender, mode, file, **place):
     """The rows of a run at scale M."""
-    start(options, form, mode, "--scale", "M", "--cycles", options.cycles, "--out", file, **place)
+    start(options, [contender], mode, "--scale", "M", "--cycles", options.cycles, "--out", file, **place)
     return [json.loads(line) for line in file.read_text().splitlines()]
 
 
 def verify(options, report):
     """The program itself compares the formats that it has. 2.x is in another one."""
-    lines = [line for form in (",".join((*RIVALS, NEW, NEW + "_packed")), BASE)
-             for line in start(options, form, "verify", "--scale", "S").splitlines() if line.startswith("cycle ")]
+    lines = [line for contenders in ((*RIVALS, NEW, NEW + "_packed"), (BASE,), (CLEARING,))
+             for line in start(options, contenders, "verify", "--scale", "S").splitlines() if line.startswith("cycle ")]
     states = {(line.split()[1], line.split("state=")[1]) for line in lines}
     cycles = len({cycle for cycle, _ in states})
     report.head("verify", "formats", "cycles")
     report.row("the state of the game", len(lines) // cycles, cycles, value=len(states), limit=cycles)
 
 
+def ratio(new, other, keys):
+    """The median over the cycles of all batches, in each of which both had the same messages. One batch alone can be off by
+    a half: a cell is the time of things that happen seldom, with nothing of them in the caches."""
+    return statistics.median(
+        scorecard.cycle_sum(new[batch][0], keys, cycle) / scorecard.cycle_sum(other[batch][0], keys, cycle)
+        for batch in new for cycle in new[batch][0][keys[0]])
+
+
 def score(options, report):
     raw = options.out / "slg-raw"
     shutil.rmtree(raw, ignore_errors=True)
     raw.mkdir()
-    # Two at a time, each on a core of its own, and every batch begins with another format.
-    formats = (NEW, BASE, *RIVALS)
-    with concurrent.futures.ThreadPoolExecutor(2) as pool:
-        for batch in range(1, options.batches + 1):
-            order = [formats[(batch + i) % len(formats)] for i in range(len(formats))]
-            for pair in (order[:2], order[2:]):
-                files = [raw / f"head_{form}_{batch}.jsonl" for form in pair]
-                list(pool.map(lambda job: measured(options, job[0], "bench", job[1], core=job[2]), zip(pair, files, (1, 2))))
-    runs = {form: scorecard.load(str(raw), "head", form) for form in formats}
-    report.head("score", "best rival", "ratio", "limit", "to 2.x")
+    contenders = (NEW, BASE, CLEARING, *RIVALS)
+    cores = queue.Queue()
+    for core in range(1, 1 + options.cores):
+        cores.put(core)
+
+    def measure(job):
+        batch, contender = job
+        core = cores.get()
+        measured(options, contender, "bench", raw / f"{contender}_time_{batch}.jsonl", core=core)
+        cores.put(core)
+
+    # Those of a batch run side by side or one soon after the other, and every batch begins with another one.
+    jobs = [(batch, contenders[(batch + i) % len(contenders)]) for batch in range(options.batches)
+            for i in range(len(contenders))]
+    with concurrent.futures.ThreadPoolExecutor(options.cores) as pool:
+        list(pool.map(measure, jobs))
+    runs = {contender: scorecard.load(str(raw), contender, "time") for contender in contenders}
+    report.head("score", "best rival", "ratio", "limit", "to 2.x", "limit")
     for _, cell, _, keys, kind in scorecard.CELLS:
-        ratios = {form: scorecard.ratio(runs[NEW], keys, runs[form], keys)["gm"] for form in formats[1:]}
+        ratios = {name: ratio(runs[NEW], runs[name], keys) for name in contenders[1:]}
         rival = max(RIVALS, key=ratios.get)
         judged = kind == "main"
-        report.row(cell, rival.split("_")[0], f"{ratios[rival]:.2f}", f"{scorecard.WIN:.2f}" if judged else "-",
-                   f"{ratios[BASE]:.2f}", value=ratios[rival], limit=scorecard.WIN if judged else None)
+        limits = {rival: scorecard.WIN, BASE if cell in UNMARKED_CELLS else CLEARING: LIMITS["time"]}
+        report.row(cell, rival.split("_")[0], *(text for name, limit in limits.items()
+                                                for text in (f"{ratios[name]:.2f}", f"{limit:.2f}" if judged else "-")),
+                   value=max(ratios[name] / limit for name, limit in limits.items()), limit=1 if judged else None)
 
 
 def memory(options, report):
@@ -128,7 +155,8 @@ def main():
     parts = {"verify": verify, "score": score, "memory": memory}
     parser.add_argument("what", nargs="+", choices=parts)
     compare.add_options(parser)
-    parser.add_argument("--batches", type=int, default=3, help="processes per format")
+    parser.add_argument("--batches", type=int, default=9, help="processes per format")
+    parser.add_argument("--cores", type=int, default=2, help="processes at the same time")
     parser.add_argument("--cycles", type=int, default=5, help="of the game, the first of which is not counted")
     options = compare.resolved(parser.parse_args())
     options.deps = options.deps.resolve()
