@@ -12,6 +12,7 @@ using bench::Object;
 
 constexpr std::size_t COUNT = 16;           // different characters, so that no cell measures a single layout
 constexpr std::size_t ROOM = 256 * 1024;    // more than any of them needs
+constexpr std::size_t MESSAGE = 32 * 1024;  // and than any of their messages takes
 
 template <class Message>
 std::uint64_t sum_in(const Object<Message>& object) {
@@ -22,20 +23,21 @@ std::uint64_t sum_in(const Object<Message>& object) {
 template <class Message, class Data>
 void whole(const std::string& name, const std::vector<Data>& data) {
     std::vector<Object<Message>> objects;
-    std::vector<std::string> packed(COUNT);
+    std::vector<std::string> packed;
     objects.reserve(COUNT);
     Object<Message> held(ROOM);
-    std::string out;
+    bench::Messages outs(MESSAGE);
     std::size_t image_bytes = 0, packed_bytes = 0;
     for (std::size_t i = 0; i != COUNT; ++i) {
         const std::uint64_t sum = bench::sum_of(data[i]);
         Object<Message>& object = objects.emplace_back(ROOM);
         object.edit([&](Message& c) { bench::fill(c, data[i], true); });
         need(sum_in(object) == sum, "the filled character");
-        object.pack(packed[i]);
+        object.pack(packed.emplace_back(bench::message_at(MESSAGE, i % 4 * 16)));
         need(held.load_checked(packed[i]) && sum_in(held) == sum, "the packed character");
         // From here on the image is that of a character that has been received.
         need(object.load(packed[i]) && sum_in(object) == sum, "the received character");
+        std::string& out = outs.of_run(0);
         object.send(out);
         need(held.load(out) && sum_in(held) == sum, "the image");
         image_bytes += out.size();
@@ -45,11 +47,13 @@ void whole(const std::string& name, const std::vector<Data>& data) {
     bench::size(name + ".packed", packed_bytes / COUNT);
 
     cell(name + ".send_recv", [&](std::size_t i) {
+        std::string& out = outs.of_run(i);
         objects[i % COUNT].send(out);
         need(held.load(out), "load");
         keep(&held);
     });
     cell(name + ".pack", [&](std::size_t i) {
+        std::string& out = outs.of_run(i);
         objects[i % COUNT].pack(out);
         keep(out.data());
     });
@@ -69,6 +73,7 @@ void whole(const std::string& name, const std::vector<Data>& data) {
     cell(name + ".new_fill_send", [&](std::size_t i) {
         Object<Message> object;
         object.edit([&](Message& c) { bench::fill(c, data[i % COUNT], true); });
+        std::string& out = outs.of_run(i);
         object.send(out);
         keep(out.data());
     });
@@ -156,16 +161,16 @@ std::uint64_t change_and_restore(model::RichCharacter& c, std::size_t step, cons
 void rich_edits(const std::vector<plain::RichCharacter>& data) {
     using Message = model::RichCharacter;
     Object<Message> held(ROOM);
-    std::string out;
+    bench::Messages outs(MESSAGE);
     {
         // The images of characters that have come through eight servers already, with the room and the free blocks that the
         // edits there have left. A character that was only just filled in has neither.
-        std::vector<std::string> images(COUNT);
+        std::vector<std::string> images;
         std::size_t bytes = 0;
         for (std::size_t i = 0; i != COUNT; ++i) {
             held.clear();
             held.edit([&](Message& c) { bench::fill(c, data[i], true); });
-            held.pack(images[i]);
+            held.pack(images.emplace_back(bench::message_at(MESSAGE, i % 4 * 16)));
             std::uint64_t gone = data[i].items[0].first;
             for (std::size_t round = 0; round != 8; ++round) {
                 const std::uint64_t key = dropped_key(0) - 1 - round;
@@ -181,14 +186,15 @@ void rich_edits(const std::vector<plain::RichCharacter>& data) {
             const std::size_t k = i % COUNT;
             need(held.load(images[k]), "load");
             held.edit([&](Message& c) { change(c, i, dropped_key(i), data[k].items[1].first); });
+            std::string& out = outs.of_run(i);
             held.send(out);
             keep(out.data());
         });
     }
     Object<Message> object(ROOM);
     object.edit([&](Message& c) { bench::fill(c, data[0], true); });
-    object.pack(out);
-    need(held.load(out), "load");
+    object.pack(outs.of_run(0));
+    need(held.load(outs.of_run(0)), "load");
     const std::string title = data[0].title, text = data[0].quests[0].second.objectives[0].text;
     std::uint64_t seen = 0;
     cell("rich.rw", [&](std::size_t i) {
