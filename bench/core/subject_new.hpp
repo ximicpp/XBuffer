@@ -48,6 +48,8 @@ public:
         return bool(xbuffer::XReceiver<xbuffer::XLink::untrusted>(LIMIT).load(mBuffer, message));
     }
 
+    xbuffer::XBuffer<T>& buffer() { return mBuffer; }
+
 private:
     static void check(bool ok) {
         if (!ok) [[unlikely]] {

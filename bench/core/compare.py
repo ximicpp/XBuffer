@@ -25,6 +25,7 @@ import tomllib
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 PROGRAMS = ("characters", "small", "operations")
+# changes.cpp, transactions and deltas, joins them when the new library has these two.
 LIMITS = tomllib.loads((HERE / "limits.toml").read_text())
 
 # glibc copies long blocks with `rep movsb`, which callgrind counts as one instruction per byte.

@@ -24,6 +24,9 @@ base = "afee66e2"
 "nested.walk" = 1.05
 "message.view_checked" = 0  # no limit: 2.x checks less there
 "message.view" = 1.05
+# Several changes as one, and deltas: the change, comparing and sending together, and what a receiver does.
+"transact.*" = 1.05
+"delta.*" = 1.05
 # What takes memory or moves elements.
 "*.fill" = 1.10
 "*.fill_grow" = 1.10
@@ -49,6 +52,10 @@ page_tables = 0.01
 # A message that was edited many times, divided by the packed one.
 [bytes]
 edited = 1.35
+# The bytes of a delta divided by those of 2.x. When only the places named by a transaction are compared, a frame may have
+# this many bytes more on top, a quarter of what one exchanged item may add: every fourth frame exchanges one.
+delta = 1.05
+declared_more = 22.5
 
 # What one more message type adds, and the lines of include/xbuffer without its extensions.
 [code]
