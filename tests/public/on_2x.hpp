@@ -350,16 +350,22 @@ XStatus transact(XBuffer<T>& buffer, F&& f) {
     if (buffer.open()) {
         return XErrc::busy;
     }
-    auto before = buffer.inner().clone();
+    struct PutBack {  // also when the function throws
+        XBuffer<T>& buffer;
+        typename XBuffer<T>::Inner before;
+        bool keep = false;
+        ~PutBack() {
+            if (!keep) {
+                buffer.inner() = std::move(before);
+            }
+        }
+    } change{buffer, buffer.inner().clone()};
     bool keep = false;
     const XStatus status = buffer.edit([&](T& root) {
         XWriter writer;
         keep = f(std::as_const(root), writer);
     });
-    if (status && keep) {
-        return status;
-    }
-    buffer.inner() = std::move(before);
+    change.keep = keep && status;
     return keep ? status : XStatus(XErrc::refused);
 }
 

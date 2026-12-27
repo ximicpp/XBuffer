@@ -125,7 +125,7 @@ void test_by_hand() {
     changed("has", 74, 2, Verdict::damaged);
     changed("a value without has", 74, 0, Verdict::damaged);
     changed("padding of an optional", 75, 1, Verdict::damaged);
-    changed("padding of the record", 77, 1, Verdict::damaged);
+    changed("padding of the record", 77, 1, Verdict::ok);
     changed("padding behind the root", 84, 1, Verdict::damaged);
     changed("padding of a block", 94, 1, Verdict::damaged);
     changed("the final zero", 107, 1, Verdict::damaged);
@@ -136,6 +136,23 @@ void test_by_hand() {
     std::string longer = message + std::string(8, '\0');
     write(longer, 4, longer.size(), 4);
     expect(check_compact(HAND, type, longer).verdict == Verdict::damaged, "bytes behind the last block");
+}
+
+// The entry of a map belongs to the library: only the padding inside the program's records may have any value.
+void test_padding() {
+    const Message message = parse("test.Padding {records <u8 {a u8, b u16, c u8}>, bytes <u32 u8>}");
+    const Value content = parts({parts({parts({number(1, 1), parts({number(2, 1), number(3, 2), number(4, 1)})})}),
+                                 parts({parts({number(5, 4), number(6, 1)})})});
+    const std::string bytes = pack(message, fingerprint(message), content);
+    const std::size_t entries = HEADER + 2 * HEAD;  // of eight bytes, one behind the other
+    for (const auto& [at, right] : std::map<std::size_t, bool>
+             {{1, false}, {3, true}, {7, true}, {8 + 5, false}, {8 + 7, false}}) {
+        std::string other = bytes;
+        other[entries + at] = 1;
+        const Result result = check_compact(message, fingerprint(message), other);
+        expect((result.verdict == Verdict::ok) == right, "a byte that is no content at " + std::to_string(at));
+        expect(!right || (result.content == content && without_padding(result, other) == bytes), "the content without it");
+    }
 }
 
 void test_image_by_hand() {
@@ -188,7 +205,8 @@ void test_with_itself(int rounds) {
                 const Result r = check_compact(message, type, other);
                 if (r.verdict == Verdict::ok) {
                     ++accepted;
-                    expect(pack(message, type, r.content) == other, name + ": an accepted message packs to the same bytes");
+                    expect(pack(message, type, r.content) == without_padding(r, other),
+                           name + ": an accepted message packs to the same bytes");
                 } else {
                     ++damaged;
                 }
@@ -206,6 +224,7 @@ void test_with_itself(int rounds) {
 int main() {
     test_fingerprints();
     test_by_hand();
+    test_padding();
     test_image_by_hand();
     test_with_itself(100);
     std::printf(gFailures == 0 ? "ok\n" : "%d failures\n", gFailures);

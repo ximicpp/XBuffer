@@ -1,7 +1,7 @@
 // What every call does in every state of a buffer: the table "States" of docs/rewrite/API.md, one case for each cell. Then the
 // limits, moving, and the sizes a buffer tells. What ends the program is in test_ends_program.cpp.
 // The row and the column about transact() are there with TEST_WITH_TRANSACT; without it the program needs only the core.
-#include "failing_memory.hpp"
+#include "heap.hpp"
 #include "verify.hpp"
 
 #include <functional>
@@ -64,7 +64,7 @@ constexpr Row TABLE[] = {
 #if TEST_WITH_TRANSACT
     {"inside transact()", State::in_transact, ON_2X ? ok : busy, busy, busy, busy, busy},
 #endif
-#if TEST_FAILING_MEMORY
+#if TEST_HEAP && !TEST_ON_2X
     {"in pieces", State::in_pieces, ok, ok, ok, ok, ok},
     {"in pieces, no memory", State::without_memory, ok, XErrc::no_memory, ok, XErrc::no_memory, std::nullopt},
 #endif
@@ -140,7 +140,7 @@ void in_state(State state, Subject<Message>& subject, const std::function<void()
             return;
         case State::in_pieces:
         case State::without_memory: {
-            const auto grow = [](auto& unit) { unit.steps.resize(200000); };
+            const auto grow = [](auto& unit) { unit.title.emplace() = std::string(400000, 'g'); };
             grow(subject.model);
             EXPECT(buffer.edit([&](Message& unit) {
                 grow(unit);
