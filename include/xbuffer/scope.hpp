@@ -240,6 +240,7 @@ constexpr std::uint64_t up_to(std::uint32_t chain) noexcept { return (std::uint6
 XBUFFER_NOINLINE void read_chains(Scope& scope, std::uint32_t wanted) noexcept {
     Buffer& buffer = *scope.buffer;
     FreeBlocks& free = buffer.free;
+    ++scope.free_changes;   // the end of the scope has to write them back, even if none of their blocks is taken
     while (free.first != 0) {
         const std::uint64_t at = std::uint64_t{free.first} * BLOCK_ALIGN;
         if (at + BLOCK_ALIGN > buffer.room) [[unlikely]] {
@@ -261,7 +262,7 @@ XBUFFER_NOINLINE void read_chains(Scope& scope, std::uint32_t wanted) noexcept {
         scope.known = up_to(chain);
         free.sizes |= std::uint64_t{1} << chain;
         free.first = static_cast<std::uint32_t>(next_chain(link));
-        if (chain == wanted) {
+        if (chain == wanted && free.first != 0) {
             return;
         }
     }
@@ -314,7 +315,7 @@ XBUFFER_INLINE std::byte* take_from_message(Scope& scope, std::uint32_t chain) n
         std::byte* const second = buffer.data + next * BLOCK_ALIGN;
         store(second, chain_link(load<std::uint64_t>(second), next_chain(link), chain));
     } else {
-        free.sizes ^= bit;
+        free.sizes = next_chain(link) != 0 ? free.sizes ^ bit : 0;   // the bits of larger blocks can be there for no reason
     }
     free.first = static_cast<std::uint32_t>(next != 0 ? next : next_chain(link));
     free.bytes -= (chain + 1) * BLOCK_ALIGN;
@@ -521,6 +522,7 @@ XBUFFER_NOINLINE std::byte* allocate_new(Scope& scope, std::uint32_t bytes, Need
             return nullptr;
         }
     }
+    piece->bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(piece->bytes, left));
     if (const std::uint32_t rest = room - buffer.used; rest != 0) {
         std::memset(scope.start + buffer.zeroed, 0, room - buffer.zeroed);
         buffer.free.bytes += rest;
