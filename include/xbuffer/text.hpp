@@ -80,17 +80,33 @@ XBUFFER_INLINE std::byte* new_text(Scope& scope, std::string_view text) {
     return block;
 }
 
-XBUFFER_NOINLINE void replace_string(Head& head, std::string_view text) {
-    if (!head.in_block() && text.size() <= INLINE_LENGTH) {
+// A string that has no block yet.
+XBUFFER_NOINLINE void first_text_slowly(Head& head, std::string_view text) {
+    if (text.size() <= INLINE_LENGTH) {
         require_scope(&head);
         head = short_string(text);
         return;
     }
-    if (!head.in_block()) {
-        head.point(new_text(scope_of(&head), text), State::exact);
-        head.size = static_cast<std::uint32_t>(text.size());
-        return;
+    head.point(new_text(scope_of(&head), text), State::exact);
+    head.size = static_cast<std::uint32_t>(text.size());
+}
+XBUFFER_NOINLINE void first_text(Head& head, std::string_view text) {
+    // Most names. Calls nothing, so no registers have to be saved.
+    Scope* const scope = near_scope(&head);
+    if (scope != nullptr && text.size() > INLINE_LENGTH && text.size() <= SHORT_COPY) [[likely]] {
+        const std::uint32_t size = static_cast<std::uint32_t>(text.size());
+        const std::uint32_t bytes = static_cast<std::uint32_t>(round_up(size + 1));
+        if (std::byte* const block = try_allocate(*scope, bytes)) [[likely]] {
+            copy_block<Copies::tight>(block, reinterpret_cast<const std::byte*>(text.data()), bytes, size);
+            head.point(block, State::exact);
+            head.size = size;
+            return;
+        }
     }
+    first_text_slowly(head, text);
+}
+
+XBUFFER_NOINLINE void replace_text(Head& head, std::string_view text) {
     if (text.size() > MAX_BLOCK || string_room(text.size()) > MAX_BLOCK) [[unlikely]] {
         fail_long_string();
     }
@@ -150,8 +166,10 @@ XBUFFER_NOINLINE void set_string(Head& head, std::string_view text) {
     } else if (text.size() <= INLINE_LENGTH && near_scope(&head) != nullptr) {
         head = short_string(text);
         return;
+    } else {
+        return first_text(head, text);
     }
-    return replace_string(head, text);
+    return replace_text(head, text);
 }
 
 XBUFFER_NOINLINE void append_long(Head& head, std::string_view text) {

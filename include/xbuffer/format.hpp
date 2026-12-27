@@ -66,10 +66,16 @@ XBUFFER_INLINE void fill_zero(std::byte* from, std::byte* to) noexcept {
     const std::size_t bytes = static_cast<std::size_t>(to - from);
     if (bytes > 64) {
         std::memset(from, 0, bytes);
-    } else if (bytes >= 8) {
-        for (std::byte* at = from; at < to - 8; at += 8) {
-            store(at, std::uint64_t{0});
+    } else if (bytes >= 16) {
+        // Two or four stores, which may overlap. The compilers would make a call of a loop.
+        std::memset(from, 0, 16);
+        std::memset(to - 16, 0, 16);
+        if (bytes > 32) {
+            std::memset(from + 16, 0, 16);
+            std::memset(to - 32, 0, 16);
         }
+    } else if (bytes >= 8) {
+        store(from, std::uint64_t{0});
         store(to - 8, std::uint64_t{0});
     } else if (bytes >= 4) {
         store(from, std::uint32_t{0});

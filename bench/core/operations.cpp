@@ -218,7 +218,12 @@ void rosters(std::uint32_t count) {
             }
         });
     };
-    const auto any = [count](std::uint32_t i) { return scattered(i * 7919u % count); };
+    // Without a pattern: the branches of a search among 20 keys that take turns are soon all guessed.
+    const auto any = [count](std::uint32_t i) {
+        i *= 2654435761u;
+        i = (i ^ i >> 15) * 2246822519u;
+        return scattered((i ^ i >> 13) % count);
+    };
     const auto find = [&](const Roster& r, std::uint32_t i) {
         return static_cast<std::uint64_t>(r.units.find(any(i))->second.hp);
     };
