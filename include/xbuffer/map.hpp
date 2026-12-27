@@ -149,7 +149,12 @@ public:
     XBUFFER_INLINE friend Iterator operator+(Iterator at, difference_type n) noexcept { return at += n; }
     XBUFFER_INLINE friend Iterator operator+(difference_type n, Iterator at) noexcept { return at += n; }
     XBUFFER_INLINE friend Iterator operator-(Iterator at, difference_type n) noexcept { return at -= n; }
-    XBUFFER_INLINE friend difference_type operator-(const Iterator& a, const Iterator& b) noexcept { return a.minus(b); }
+    XBUFFER_INLINE friend difference_type operator-(const Iterator& a, const Iterator& b) noexcept {
+        // Two constants to divide by: a division by stride() takes as long as half a search.
+        const difference_type bytes = a.mPlace - b.mPlace;
+        constexpr difference_type ENTRY = sizeof(Entry), SIGN = -sign_bytes();
+        return a.at_sign() ? bytes / SIGN : bytes / ENTRY;
+    }
     XBUFFER_INLINE friend bool operator==(const Iterator& a, const Iterator& b) noexcept { return a.mPlace == b.mPlace; }
     XBUFFER_INLINE friend std::strong_ordering operator<=>(const Iterator& a, const Iterator& b) noexcept { return a - b <=> 0; }
 
@@ -158,13 +163,9 @@ private:
     template <bool>
     friend class Iterator;
     XBUFFER_INLINE Iterator(std::uintptr_t start, std::byte* place) noexcept : mStart(start), mPlace(place) {}
+    // For operator-, which as a friend of this class only may not call signpost(). 1 instead of 0: it divides by it.
+    static constexpr difference_type sign_bytes() noexcept { return std::max<difference_type>(signpost(), 1); }
     XBUFFER_INLINE bool at_sign() const noexcept { return signpost() != 0 && (mStart & 1) != 0; }
-    XBUFFER_INLINE difference_type minus(const Iterator& before) const noexcept {
-        // Two constants to divide by: a division by stride() takes as long as half a search.
-        const difference_type bytes = mPlace - before.mPlace;
-        constexpr difference_type ENTRY = sizeof(Entry), SIGN = -std::max<difference_type>(signpost(), 1);
-        return at_sign() ? bytes / SIGN : bytes / ENTRY;
-    }
     XBUFFER_INLINE difference_type stride() const noexcept {
         // Not with ?: because GCC then writes `sbb reg, reg`, for which Intel processors wait until the old value of
         // that register is there: here it comes from the search before, and each search would wait for the last one.
@@ -193,13 +194,14 @@ XBUFFER_INLINE auto XMap<K, V>::at(std::uint32_t index) const noexcept -> iterat
 // there on the processor sees how it goes on.
 template <class K, class V>
 XBUFFER_INLINE auto XMap<K, V>::begin() noexcept -> iterator {
-    const iterator first = at(0);
-    if (first.at_sign()) {
+    std::byte* const data = const_cast<std::byte*>(std::as_const(mHead).data());  // as in end(): computed once for both
+    if (has_signs()) [[unlikely]] {
         for (int line = 0; line != 8; ++line) {
-            XBUFFER_PREFETCH(mHead.data() + 64 * line);
+            XBUFFER_PREFETCH(data + 64 * line);
         }
+        return at(0);
     }
-    return first;
+    return {image::address_of(data), data};
 }
 template <class K, class V>
 XBUFFER_INLINE auto XMap<K, V>::begin() const noexcept -> const_iterator {

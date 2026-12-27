@@ -30,9 +30,12 @@ transactions and deltas. All are compiled twice, with `subject_new.hpp` and
 `subject_2x.hpp`, so that both libraries run the same source. `new` is what `limits.toml` holds against 2.x; the script ends
 with an error when a cell is over its limit. It needs Python 3.11.
 
-- `time` runs 9 processes per cell and library in turns and compares the medians. Each pair has its data at another place:
-  a bare `memmove` of 2 KB takes 22 ns, but 30 where its last bytes cross the border of a page. Where the quartiles are
-  more than 10% of the median apart it runs up to 18 more. Use as many cores as the machine has to itself, less one.
+- `time` runs 9 pairs of processes per cell, one of each library right after the other. Of a process the fastest of its 25
+  measurements counts, of a cell the median of the ratios of its pairs. Machines in the cloud are up to 1.5 times faster or
+  slower for seconds: that mostly meets both of a pair, while the medians of the two libraries can come from different times.
+  Two runs of a cell differ by 0.02 at most as a rule. Each pair has its data at another place: a bare `memmove` of 2 KB
+  takes 22 ns, but 30 where its last bytes cross the border of a page. Where the quartiles of the ratios are more than 10%
+  of the median apart it runs up to 18 more pairs. Use as many cores as the machine has to itself, less one.
 - Functions and loops start at multiples of 64 bytes in both programs: otherwise the time of a short loop depends on the
   place that the linker finds for it. A cell over its limit is measured two more times, with two other alignments, and the
   middle one of the three counts; if the cell stays unsteady, only when all three are over. These cells come last in the

@@ -193,13 +193,19 @@ void maps(Object<Army>& object) {
 // Maps of records with containers, small to large: as they are after changes in the middle, and `ordered`, as they arrive.
 // The new library does not move such records, so that the first kind has them in no order.
 // A function of its own: within the loop of a cell the compilers have too few registers left, for one library or the other.
-[[gnu::noinline, gnu::hot]] std::uint64_t walk_units(const model::Roster& r) {
+// And four times, at different places within a cache line: two loops of the same instructions differ by up to 1.6 there.
+[[gnu::always_inline]] inline std::uint64_t walk_units_here(const model::Roster& r) {
     std::uint64_t sum = 0;
     for (const auto& [key, unit] : r.units) {
         sum += key + static_cast<std::uint32_t>(unit.hp) + unit.name.size();
     }
     return sum;
 }
+#define WALK_AT(place) gnu::noinline, gnu::hot, gnu::patchable_function_entry(place, place)
+[[WALK_AT(0)]] std::uint64_t walk_units_0(const model::Roster& r) { return walk_units_here(r); }
+[[WALK_AT(16)]] std::uint64_t walk_units_16(const model::Roster& r) { return walk_units_here(r); }
+[[WALK_AT(32)]] std::uint64_t walk_units_32(const model::Roster& r) { return walk_units_here(r); }
+[[WALK_AT(48)]] std::uint64_t walk_units_48(const model::Roster& r) { return walk_units_here(r); }
 
 void rosters(std::uint32_t count) {
     using model::Roster;
@@ -227,7 +233,14 @@ void rosters(std::uint32_t count) {
     const auto find = [&](const Roster& r, std::uint32_t i) {
         return static_cast<std::uint64_t>(r.units.find(any(i))->second.hp);
     };
-    const auto walk = [](const Roster& r, std::uint32_t) { return walk_units(r); };
+    const auto walk = [](const Roster& r, std::uint32_t i) {
+        switch (i % 4) {
+        case 0: return walk_units_0(r);
+        case 1: return walk_units_16(r);
+        case 2: return walk_units_32(r);
+        default: return walk_units_48(r);
+        }
+    };
     Object<Roster> changed;
     fill(changed);
     read(changed, "records.find" + size, find);
