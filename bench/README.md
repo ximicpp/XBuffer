@@ -20,6 +20,7 @@ git worktree add ../xbuffer-2x afee66e2                       # the 2.x that lim
 bench/core/compare.py ../xbuffer-2x time 'flat.*'             # --cxx g++ for one compiler, --cores 3 for three cells at a time
 bench/core/compare.py ../xbuffer-2x time --marked             # messages exchanged with players, against XBUFFER_SCRUB=1
 bench/core/compare.py ../xbuffer-2x count                     # instructions, with valgrind
+bench/core/cost.py ../xbuffer-2x memory bytes code shared     # what it costs besides time
 ```
 
 `characters.cpp` has whole messages, `small.cpp` small ones, lookups and one change per `edit()`, `operations.cpp` the
@@ -35,6 +36,9 @@ with an error when a cell is over its limit. It needs Python 3.11.
 - `count` switches `rep movsb` off, which callgrind would count as one instruction per byte.
 - The cells `one.*` make one change per `edit()`. For them glibc keeps the heap it has: a program that has nothing else on
   its heap otherwise measures the page faults of returning its end to the system.
+- `cost.py memory` runs `memory.cpp`: 60,000 objects that all grow for the first time, and 40,000 with 50 random changes each,
+  in a process that holds nothing else, with glibc and with jemalloc. `code` compiles files with one and with six message
+  types: the difference is what one more type adds. `shared` runs two cells in a shared library and in a program.
 - `rich.hop` receives, changes and sends images of characters that have come through eight servers, `*.new_fill_send` starts
   with a buffer that does not know how large it gets.
 

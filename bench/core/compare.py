@@ -183,20 +183,28 @@ def show_counts(options, build, cells):
     return 0
 
 
+def add_options(parser):
+    parser.add_argument("--new", type=pathlib.Path, default=ROOT, help="the tree of the new library (this one)")
+    parser.add_argument("--out", type=pathlib.Path, default=ROOT / "build" / "bench-core", help="where the programs go")
+    parser.add_argument("--cxx", nargs="+", default=["g++", "clang++"])
+
+
+def resolved(options):
+    options.base, options.new, options.out = (p.resolve() for p in (options.base, options.new, options.out))
+    options.out.mkdir(parents=True, exist_ok=True)
+    return options
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("base", type=pathlib.Path)
     parser.add_argument("what", choices=("time", "count"))
     parser.add_argument("cells", nargs="*", metavar="CELL")
-    parser.add_argument("--new", type=pathlib.Path, default=ROOT, help="the tree of the new library (this one)")
-    parser.add_argument("--out", type=pathlib.Path, default=ROOT / "build" / "bench-core", help="where the programs go")
-    parser.add_argument("--cxx", nargs="+", default=["g++", "clang++"])
+    add_options(parser)
     parser.add_argument("--marked", action="store_true", help="messages exchanged with players, against XBUFFER_SCRUB=1")
     parser.add_argument("--runs", type=int, default=9, help="processes per cell and program")
     parser.add_argument("--cores", type=int, default=1, help="cells measured at the same time")
-    options = parser.parse_args()
-    options.base, options.new = options.base.resolve(), options.new.resolve()
-    options.out.mkdir(parents=True, exist_ok=True)
+    options = resolved(parser.parse_args())
 
     builds = [Build(options, compiler, options.marked) for compiler in options.cxx]
     with concurrent.futures.ThreadPoolExecutor(max(1, os.cpu_count() // 2)) as pool:
