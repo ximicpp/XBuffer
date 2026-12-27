@@ -26,7 +26,7 @@ largest one of its fields.
 | `bool` | 1 | 1 | 0 or 1 |
 | `char` | 1 | 1 | the character |
 | `XString`, `XVector<T>`, `XMap<K, V>` | 12 | 4 | a [head](#heads) |
-| `XOptional<T>` | that of `T` + its alignment | that of `T` | the value, one byte that says whether there is one (0 or 1), zeros. Without a value all bytes are 0 |
+| `XOptional<T>` | that of `T` + its alignment | that of `T` | the value, one byte that says whether there is one, zeros: see C5 |
 | `std::array<T, N>` | N times that of `T` | that of `T` | the elements |
 | `XSpare<N>` | N | 1 | any; kept for fields of a later version, see [Versions of a record](#versions-of-a-record) |
 | record | see above | see above | its fields |
@@ -163,9 +163,9 @@ every free block has to be in a chain. The first 8 bytes of a block in a chain a
 | 28 to 55 | only in the first block of a chain: the first block of the next chain, as its offset / 8, or 0 |
 | 56 to 63 | only in the first block of a chain: the size of its blocks / 8, minus 1 |
 
-`free` in the header leads to the first block of the first chain. In the other blocks of a chain the bits from 28 on are 0.
+`free` in the header leads to the first block of the first chain.
 
-- **F2** From chain to chain the size of the blocks grows.
+- **F2** From chain to chain the size of the blocks grows. In every block but the first one of a chain the bits from 28 on are 0.
 - **F3** The blocks of the chains lie behind the root and inside the message, are not in use, share no byte, and each stands in
   one chain only once.
 
@@ -196,7 +196,7 @@ place(record):    for each field in order, elements of a std::array one by one, 
   So the blocks below the first element of a list come before those below its second one, and all of them before the block of
   the next field.
 - **C5** Every `bool` and the byte of every `XOptional` that says whether there is a value is 0 or 1. An `XOptional` without a
-  value is 0 as a whole.
+  value is 0 as a whole. The bytes behind that byte are 0 in every one.
 
 C5 holds in images too. In a compact message every head has only one right value, so a receiver can check the place of a block
 with one comparison.
@@ -308,10 +308,14 @@ way      = for each field from the message to the record:
 
 An element of a vector, an array or an optional, and a key of a map, add nothing to the way.
 
-- **H1** Nothing is missing and nothing follows. Names are 1 to 255 ASCII characters without spaces. The hashes of a message are
-  all different.
+The fields on the way are those of the version of each record that the program uses, while `detail(type)` describes every record
+by its first version, as in the fingerprint. An `XSpare` that only a later version has is not an added field.
+
+- **H1** Nothing is missing and nothing follows. Names are 1 to 255 characters from `!` to `~` (0x21 to 0x7e). The hashes of a
+  message are all different.
 - **H2** Both ends can exchange a message if the versions of the format are equal, the fingerprints are equal, and the added
-  fields of one end are all among those of the other. A message that only one end names does not matter.
+  fields of one end are all among those of the other. A message that only one end names does not matter. The messages can have any
+  order; if a name occurs twice, this has to hold for each of the two.
 
 The hello of a program with the message above and the one before it:
 
@@ -391,14 +395,14 @@ bytes    those that the masks name, of the first word, then of the second one, a
 
 A receiver checks a frame completely before it changes anything.
 
-The image of the example above, in which the second number of the path has become `0x0405`:
+A receiver has the message of the example above, and the second number of the path becomes `0x0405`:
 
 ```text
  0  58 44 01 04                    X D, version 1, BLOCKS
  4  a1 31 40 3f 59 2a 29 b6        the stream
 12  01                             frame 1
 13  02                             one block did not change, none follows
-14  08                             word 3, bytes 88 to 95 of the image
+14  04                             word 2, bytes 80 to 87 of the image
 15  0c                             its bytes 2 and 3
 16  05 04
 ```

@@ -276,8 +276,8 @@ The receiver trusts the sender, but writes nothing before the whole frame was ch
 
 | Step | Check | Otherwise |
 | --- | --- | --- |
-| 1 | the frame has a complete header | `damaged` |
-| 2 | its mark and version are those of a delta; in a whole frame the fingerprint is that of the type | `wrong_type` |
+| 1 | the frame has a complete header, and a whole one says its size | `damaged` |
+| 2 | its mark, version and flags are those of a delta; in a whole frame the fingerprint is that of the type | `wrong_type` |
 | 3 | not in a whole frame: stream, number and the change number of the buffer are the expected ones | `need_whole` |
 | 4 | the new size of the message is within the limit | `over_limit` |
 | 5 | the new size has room for the header and the root, every place lies inside it, and the frame ends where its last one does | `damaged` |

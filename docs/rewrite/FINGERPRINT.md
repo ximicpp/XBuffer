@@ -73,7 +73,7 @@ The description of a type in `type.hpp` uses the number 0 for `XSpare`, which is
 - `XSpare`, as a field of the record itself, not as an element, a key or a value.
 
 A record has at least one field and is a plain struct with the natural layout of C++: no base class, bit-field, packing or
-`alignas`, and no `const` or `volatile` field. Names of messages and fields are 1 to 255 ASCII characters without spaces.
+`alignas`, and no `const` or `volatile` field. Names of messages and fields are 1 to 255 characters from `!` to `~`.
 
 ## Examples
 
