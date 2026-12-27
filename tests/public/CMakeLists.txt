@@ -106,8 +106,8 @@ if(test_libraries IN_LIST linking)
     add_executable(test_libraries test_libraries.cpp)
     target_link_libraries(test_libraries PRIVATE test_libraries_side_a test_libraries_side_b)
     add_test(NAME test_libraries COMMAND test_libraries)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        # The same library again, which the program does not know when it starts.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_FLAGS MATCHES "fsanitize")
+        # The same library again, which the program does not know when it starts. It needs its own heap, see below.
         add_library(test_libraries_unload MODULE library_side.cpp)
         target_compile_definitions(test_libraries_unload PRIVATE SIDE_NAME=side_a)
         add_test(NAME test_libraries_unload COMMAND test_libraries unload $<TARGET_FILE:test_libraries_unload>)

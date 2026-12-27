@@ -21,16 +21,16 @@ using Model = game::Unit<game::Std>;
 using Trusted = lib::XReceiver<lib::XLink::trusted>;
 using Untrusted = lib::XReceiver<lib::XLink::untrusted>;
 
-// Handlers of set_memory_handler().
+// Handlers of set_memory_handler(). Not used where the heap cannot be replaced.
 int gCalls = 0;
-bool gives_memory(std::size_t bytes) {
+[[maybe_unused]] bool gives_memory(std::size_t bytes) {
     EXPECT(bytes != 0);
     ++gCalls;
     test::gNoMemory = false;
     return true;
 }
 struct Thrown {};
-bool throws(std::size_t) {
+[[maybe_unused]] bool throws(std::size_t) {
     ++gCalls;
     throw Thrown{};
 }
