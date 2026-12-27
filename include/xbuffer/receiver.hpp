@@ -86,7 +86,7 @@ XBUFFER_INLINE void start_to_load(XBytes message) noexcept {
 }
 
 // The buffer takes over an image or a compact message, whose bytes can start anywhere.
-XBUFFER_NOINLINE XErrc load(Buffer& buffer, XBytes message, std::size_t limit, Inspect inspect) noexcept {
+XBUFFER_NOINLINE XStatus load(Buffer& buffer, XBytes message, std::size_t limit, Inspect inspect) noexcept {
     if (is_busy(buffer)) {
         return XErrc::busy;
     }
@@ -104,10 +104,10 @@ XBUFFER_INLINE bool load_in_place(Buffer& buffer, XBytes message, const Table& t
     const bool clean = table.message->to_players;
     if (XBUFFER_DEBUG != 0 || current_scope() != nullptr || message.size() > buffer.room || buffer.pieces != nullptr ||
         !has_numbers() || inspect_header(message, table, limit) != XErrc::ok ||
-        (clean && ((flags_at(message.data()) & CLEAN) == 0 || message.size() < buffer.used))) [[unlikely]] {
+        (clean && (flags_at(message.data()) != CLEAN || message.size() < buffer.used))) [[unlikely]] {
         return false;
     }
-    write_message(buffer, message, clean ? CLEAN : std::uint8_t{0}, ++last_change);  // has_numbers()
+    write_message(buffer, message, clean ? CLEAN : std::uint8_t{0}, ++last_change, clean);  // has_numbers()
     return true;
 }
 
