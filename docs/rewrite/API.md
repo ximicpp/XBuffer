@@ -327,8 +327,8 @@ What the versions make of each other's messages:
 - In a message from an older version the new fields are 0, not their C++ default. Choose them so that 0 means "not set".
 - An older program keeps the new fields of a message that it changes and sends on. Where it writes a whole record, they are 0.
 - An older version does not look into its `XSpare`. A program that takes the message from an untrusted link checks the fields of
-  its own version; one that gets it over a trusted link from an older server checks nothing, and a new `bool` or `XOptional`
-  that a player has written can then have any bytes.
+  its own version; one that gets it over a trusted link from an older server checks nothing, except in
+  [debug builds](#settings), and a new `bool` or `XOptional` that a player has written can then have any bytes.
 
 **All versions of a record follow each other in one line, and bytes that were once a field are never given to another one.** Two
 versions that take different fields from the same `XSpare` have the same fingerprint, and each would read the other's as its own.

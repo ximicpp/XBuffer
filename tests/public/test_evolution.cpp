@@ -210,7 +210,7 @@ void exchange(test::Random& random, int messages) {
         EXPECT(incoming.commit(arrived).code() == code);
         refused += code != lib::XErrc::ok;
         if (code != lib::XErrc::ok) {
-            EXPECT(TRUSTED.load(receiver, bytes.bytes()));
+            EXPECT(XBUFFER_DEBUG != 0 || TRUSTED.load(receiver, bytes.bytes()));
             continue;
         }
         const auto view = UNTRUSTED.template view<TO>(bytes.bytes());
@@ -306,7 +306,8 @@ void bytes_in_a_spare() {
     EXPECT(UNTRUSTED.load(old, message.bytes()));
     lib::XBuffer<City2> later;
     EXPECT(UNTRUSTED.load(later, message.bytes()).code() == lib::XErrc::damaged);
-    EXPECT(TRUSTED.load(later, message.bytes()));
+    // On a trusted one only debug builds look at it.
+    EXPECT(TRUSTED.load(later, message.bytes()).code() == (XBUFFER_DEBUG != 0 ? lib::XErrc::damaged : lib::XErrc::ok));
 }
 
 }  // namespace
