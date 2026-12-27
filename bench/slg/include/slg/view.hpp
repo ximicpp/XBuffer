@@ -806,7 +806,7 @@ template <class V, class D> void apply_delta(V& v, HeldIndex& at, const D& d) {
 //   std::string_view snap_wire(int b)
 //   void snap_recv(int c, int k, int b)        receive slot b's wire into client c's held view (k = 0);
 //                                              c = clients is the warm view (EBW), so held views are clients + 1
-//   auto& held(int c, int k)                   the held view (model object)
+//   auto& held(int c, int k)                   the held view, or its buffer (look_at() and change() in generic.hpp)
 //   std::size_t delta_encode(auto fill)        fill(model&) then encode the delta
 //   std::string_view delta_wire()
 //   void delta_recv()                          receive the delta into the reused receive object
@@ -834,9 +834,9 @@ struct ViewKeys {
     std::string ewin, ereq, ezstd, ecomp, ecompz, udelta, umsg, uzstd, uunits, umarch, utiles;
     std::string nsend, ndiff, nrecv, ndelta;
     std::string esendz, usendz, uwrecv, uwmsg, nsendz, nzstd, nwrecv;   // scoring V3 (2026-11-04)
-    std::string uname, nname, eb_zs, u_zs, n_zs;   // streaming compression prefixes (EBZS, UPZS, NPZS)
+    std::string ename, uname, nname, eb_zs, u_zs, n_zs;   // streaming compression prefixes (EBZS, UPZS, NPZS)
     std::string nmsg, nwmsg;   // NB.deliveries, NBW.deliveries (browse native, 2026-11-05)
-    ViewKeys(const char* e, const char* u, const char* n) : uname(u), nname(n) {
+    ViewKeys(const char* e, const char* u, const char* n) : ename(e), uname(u), nname(n) {
         const std::string E(e), U(u), N(n);
         esend = E + ".send"; erecv = E + ".recv"; ewrecv = E + "W.recv";
         ewin = E + ".window"; ereq = E + ".requests"; ezstd = E + ".window_zstd";
@@ -946,6 +946,7 @@ template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys
     MapWorld& w = s.world;
     const ViewScale& vs = w.scale();
     constexpr bool native = requires { ops.n_diff(0); };
+    const auto query = [](const auto& view) { return query_view(view); };
     if (s.browse) {
         // NB (XBuffer native, report only): before the first round, every client's
         // server-side view is laid out at its current rectangle and sent once as a
@@ -985,7 +986,7 @@ template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys
                 uint64_t q = 0;
                 timed(st, k.erecv.c_str(), [&] {
                     ops.snap_recv(c, 0, 0);
-                    q = query_view(ops.held(c, 0));
+                    q = look_at(ops.held(c, 0), query);
                 });
                 st.report_sum += q;
                 // The same pull received by one device that holds one view (EBW):
@@ -996,7 +997,7 @@ template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys
                 uint64_t qw = 0;
                 timed(st, k.ewrecv.c_str(), [&] {
                     ops.snap_recv(vs.clients, 0, 0);
-                    qw = query_view(ops.held(vs.clients, 0));
+                    qw = look_at(ops.held(vs.clients, 0), query);
                 });
                 if (qw != q) throw std::runtime_error("warm view differs from the client's view");
                 st.bytes[k.ereq] += 1;
@@ -1040,7 +1041,7 @@ template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys
                     timed(st, k.nsend.c_str(), [&] { ops.n_plan(c, w, s.plan); ops.n_update(c, w, s.plan, base + c); ops.n_move(c, w, rect, nbtiles); });
                     timed(st, k.ndiff.c_str(), [&] { nd = ops.n_diff(c); });
                     timed(st, k.nrecv.c_str(), [&] { ops.n_apply(c, 0); });
-                    if (query_view(ops.n_held(c, 0)) != query_view(ops.held(c, 0))) throw std::runtime_error("native browse delta: view differs from the client's pull");
+                    if (look_at(ops.n_held(c, 0), query) != look_at(ops.held(c, 0), query)) throw std::runtime_error("native browse delta: view differs from the client's pull");
                     st.bytes[k.ndelta] += nd;
                     st.bytes[k.nmsg] += 1;
                     const auto nw = ops.n_wire();
@@ -1062,11 +1063,11 @@ template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys
         if constexpr (native) if (nb_on()) {
             for (int d = 0; d < nb_dev; ++d) {
                 for (const std::string& nw : nbwq[std::size_t(d)]) {
-                    warm_sink = query_view(ops.n_held(vs.clients + d, 0));
+                    warm_sink = look_at(ops.n_held(vs.clients + d, 0), query);
                     timed(st, k.nwrecv.c_str(), [&] { ops.n_apply_from(vs.clients + d, nw); });
                     st.bytes[k.nwmsg] += 1;
                 }
-                if (query_view(ops.n_held(vs.clients + d, 0)) != query_view(ops.held(d, 0))) throw std::runtime_error("warm native browse view differs from the client's pull");
+                if (look_at(ops.n_held(vs.clients + d, 0), query) != look_at(ops.held(d, 0), query)) throw std::runtime_error("warm native browse view differs from the client's pull");
                 ZStream& nzs = zstreams<Ops>(k.n_zs).at(std::size_t(d));
                 for (const std::string& nw : nbwq[std::size_t(d)]) zstream_timed(st, nzs, k.n_zs + ".send", k.nname + ".delta_zs", nw);
             }
@@ -1075,6 +1076,10 @@ template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys
         return;
     }
     if (!s.primed) {
+        const auto make_room = [](auto& view) {
+            view.units.reserve(view.units.size() * 3 / 2 + 16);
+            view.marches.reserve(view.marches.size() * 3 / 2 + 16);
+        };
         // Class 3, before the first timed tick: every client pulls its view once
         // (untimed: that is a class 2 pull) and the server records what it holds.
         for (int c = 0; c < vs.clients; ++c) {
@@ -1085,17 +1090,15 @@ template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys
             ops.snap_recv(c, 0, 0);
             // The client keeps this view and edits it: room for the records
             // that come and go (every format the same).
-            auto& h = ops.held(c, 0);
-            h.units.reserve(h.units.size() * 3 / 2 + 16);
-            h.marches.reserve(h.marches.size() * 3 / 2 + 16);
-            build_index(h, s.index[std::size_t(c)]);
+            change(ops.held(c, 0), make_room);
+            look_at(ops.held(c, 0), [&](const auto& view) { build_index(view, s.index[std::size_t(c)]); });
             if constexpr (native) if (native_on()) {
                 ops.n_view(c, w, rect);
                 ops.n_plan(c, w, s.plan);
                 ops.n_update(c, w, s.plan, 0);
                 ops.n_key(c);
                 ops.n_key_recv(c, 0, c);
-                if (query_view(ops.n_held(c, 0)) != query_view(ops.held(c, 0))) throw std::runtime_error("native key delta: view differs from the snapshot");
+                if (look_at(ops.n_held(c, 0), query) != look_at(ops.held(c, 0), query)) throw std::runtime_error("native key delta: view differs from the snapshot");
             }
         }
         // Warm single devices (U*W, N*W): client c's view again (the same tick, so the
@@ -1107,10 +1110,9 @@ template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys
             ops.snap_encode(0, [&](auto& v) { fill_view(v, w, rect, s.query, 0, w.tick_no()); });
             ops.snap_recv(vs.clients + c, 0, 0);
             auto& hw = ops.held(vs.clients + c, 0);
-            hw.units.reserve(hw.units.size() * 3 / 2 + 16);
-            hw.marches.reserve(hw.marches.size() * 3 / 2 + 16);
-            build_index(hw, s.windex[std::size_t(c)]);
-            if (query_view(hw) != query_view(ops.held(c, 0))) throw std::runtime_error("warm view differs from the client's first pull");
+            change(hw, make_room);
+            look_at(hw, [&](const auto& view) { build_index(view, s.windex[std::size_t(c)]); });
+            if (look_at(hw, query) != look_at(ops.held(c, 0), query)) throw std::runtime_error("warm view differs from the client's first pull");
             if constexpr (native) if (native_on()) ops.n_key_recv(vs.clients + c, 0, c);
         }
         s.primed = true;
@@ -1141,12 +1143,12 @@ template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys
             if (keep_delta && c == 0) *keep_delta = std::string(ops.delta_wire());
             timed(st, k.urecv.c_str(), [&] { ops.delta_recv(); });
             HeldIndex& at = s.index[std::size_t(c)];
-            timed(st, k.uapply.c_str(), [&] { apply_delta(ops.held(c, 0), at, ops.delta()); });
-            const uint64_t q = query_view(ops.held(c, 0));
+            timed(st, k.uapply.c_str(), [&] { change(ops.held(c, 0), [&](auto& view) { apply_delta(view, at, ops.delta()); }); });
+            const uint64_t q = look_at(ops.held(c, 0), query);
             st.report_sum += q;
             if constexpr (native) if (native_on()) {
                 timed(st, k.nrecv.c_str(), [&] { ops.n_apply(c, 0); });
-                if (query_view(ops.n_held(c, 0)) != q) throw std::runtime_error("native delta: view differs from the application-level one");
+                if (look_at(ops.n_held(c, 0), query) != q) throw std::runtime_error("native delta: view differs from the application-level one");
                 st.bytes[k.ndelta] += nd;
                 const auto nw = ops.n_wire();
                 nzoff.push_back(nzbuf.size()); nzbuf.append(nw.data(), nw.size());
@@ -1183,20 +1185,23 @@ template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys
     for (int d = 0; d < nw_dev; ++d) {
         auto& hw = ops.held(vs.clients + d, 0);
         for (const std::string& dw : wq[std::size_t(d)]) {
-            warm_sink = query_view(hw);
-            timed(st, k.uwrecv.c_str(), [&] { ops.delta_recv_from(dw); apply_delta(hw, s.windex[std::size_t(d)], ops.delta()); });
+            warm_sink = look_at(hw, query);
+            timed(st, k.uwrecv.c_str(), [&] {
+                ops.delta_recv_from(dw);
+                change(hw, [&](auto& view) { apply_delta(view, s.windex[std::size_t(d)], ops.delta()); });
+            });
             st.bytes[k.uwmsg] += 1;
         }
-        if (query_view(ops.held(vs.clients + d, 0)) != query_view(ops.held(d, 0))) throw std::runtime_error("warm view differs from the client's view");
+        if (look_at(ops.held(vs.clients + d, 0), query) != look_at(ops.held(d, 0), query)) throw std::runtime_error("warm view differs from the client's view");
         // The same connection's deliveries through its streaming compressor (report only).
         ZStream& zs = zstreams<Ops>(k.u_zs).at(std::size_t(d));
         for (const std::string& dw : wq[std::size_t(d)]) zstream_timed(st, zs, k.u_zs + ".send", k.uname + ".delta_zs", dw);
         if constexpr (native) if (native_on()) {
             for (const std::string& nw : nwq[std::size_t(d)]) {
-                warm_sink = query_view(ops.n_held(vs.clients + d, 0));
+                warm_sink = look_at(ops.n_held(vs.clients + d, 0), query);
                 timed(st, k.nwrecv.c_str(), [&] { ops.n_apply_from(vs.clients + d, nw); });
             }
-            if (query_view(ops.n_held(vs.clients + d, 0)) != query_view(ops.held(d, 0))) throw std::runtime_error("warm native view differs from the client's view");
+            if (look_at(ops.n_held(vs.clients + d, 0), query) != look_at(ops.held(d, 0), query)) throw std::runtime_error("warm native view differs from the client's view");
             ZStream& nzs = zstreams<Ops>(k.n_zs).at(std::size_t(d));
             for (const std::string& nw : nwq[std::size_t(d)]) zstream_timed(st, nzs, k.n_zs + ".send", k.nname + ".delta_zs", nw);
         }
