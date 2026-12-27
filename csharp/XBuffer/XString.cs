@@ -7,34 +7,49 @@ namespace XBufferNet {
     // XString: UTF-8 text in the buffer.
     public readonly unsafe struct XString : IXView<XString> {
         readonly XCtl* c;
-        readonly uint o, v;
+        readonly byte* p;
+        readonly uint v;
         [MethodImpl(XT.Inline)]
-        public XString(XCtl* c, uint offset, uint version) { this.c = c; o = offset; v = version; }
-        XString IXView<XString>.At(XCtl* c, uint offset, uint version) => new XString(c, offset, version);
+        public XString(XCtl* c, byte* place, uint version) { this.c = c; p = place; v = version; }
+        [MethodImpl(XT.Inline)]
+        XString IXView<XString>.At(XCtl* c, byte* place, uint version) => new XString(c, place, version);
         int IXView<XString>.Stride { [MethodImpl(XT.Inline)] get => sizeof(XHead); }
-        int IXView<XString>.Align => 4;
+        int IXView<XString>.Align { [MethodImpl(XT.Inline)] get => 4; }
         XTypeRef IXView<XString>.Type => XT.String;
 
         // The bytes in the buffer: valid until the buffer changes. No allocation.
-        public ReadOnlySpan<byte> Utf8 { [MethodImpl(XT.Inline)] get => XCtl.Text(XCtl.At(c, o, v)); }
+        public ReadOnlySpan<byte> Utf8 { [MethodImpl(XT.Inline)] get => XHead.Text(XCtl.Read(c, p, v)); }
         public int Length => Utf8.Length;   // in bytes
         // Allocates the string.
         public override string ToString() => Encoding.UTF8.GetString(Utf8);
 
-        public void Set(ReadOnlySpan<byte> utf8) => XCtl.SetText(c, XCtl.Offset(c, o, v), utf8);
-        public void Set(string text) {
-            var utf8 = new XUtf8(text, stackalloc byte[XUtf8.OnStack]);
-            Set(utf8.Bytes);
-            utf8.Dispose();
+        // The text can be a part of this buffer, also of this string.
+        public void Set(ReadOnlySpan<byte> utf8) {
+            byte* head = XCtl.Write(c, p, v);
+            fixed (byte* t = utf8) Native.xc_set_text(c, head, t, (uint)utf8.Length);
         }
+        public void Append(ReadOnlySpan<byte> utf8) {
+            byte* head = XCtl.Write(c, p, v);
+            fixed (byte* t = utf8) Native.xc_append_text(c, head, t, (uint)utf8.Length);
+        }
+        public void Set(string text) {
+            using var utf8 = new XUtf8(text, stackalloc byte[XUtf8.OnStack]);
+            Set(utf8.Bytes);
+        }
+        public void Append(string text) {
+            using var utf8 = new XUtf8(text, stackalloc byte[XUtf8.OnStack]);
+            Append(utf8.Bytes);
+        }
+        public void Clear() => Native.xc_clear_text(c, XCtl.Write(c, p, v));
     }
 
-    // A string that orders a set or a map: it can be read, not changed.
+    // The key of a map: it can be read, not changed.
     public readonly unsafe struct XKeyString {
         readonly XCtl* c;
-        readonly uint o, v;
-        internal XKeyString(XCtl* c, uint offset, uint version) { this.c = c; o = offset; v = version; }
-        public ReadOnlySpan<byte> Utf8 { [MethodImpl(XT.Inline)] get => XCtl.Text(XCtl.At(c, o, v)); }
+        readonly byte* p;
+        readonly uint v;
+        internal XKeyString(XCtl* c, byte* place, uint version) { this.c = c; p = place; v = version; }
+        public ReadOnlySpan<byte> Utf8 { [MethodImpl(XT.Inline)] get => XHead.Text(XCtl.Read(c, p, v)); }
         public int Length => Utf8.Length;
         public override string ToString() => Encoding.UTF8.GetString(Utf8);
     }

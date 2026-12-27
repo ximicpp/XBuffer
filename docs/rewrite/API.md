@@ -22,6 +22,7 @@ A program includes `<xbuffer/xbuffer.hpp>` and, for each extension it uses, one 
 | `xbuffer/ext/handshake.hpp` | `XBuffer::handshake` | `handshake_hello()`, `handshake_check()` | core |
 | `xbuffer/ext/evolution.hpp` | `XBuffer::evolution` | `XBUFFER_EVOLVES` | core |
 | `xbuffer/ext/fixed.hpp` | `XBuffer::fixed` | `write_fixed()`, `view_fixed()` | core |
+| `xbuffer/ext/csharp.hpp` | `XBuffer::csharp` | for a small program of the build: it writes the C# code of the messages ([C#](../CSHARP.md)) | core |
 | `xbuffer/ext/big_endian.hpp` | `XBuffer::big_endian` | `to_little_endian()`, `to_host_order()` for [hosts with the highest byte first](#big-endian-hosts) | core |
 | `xbuffer/ext/untyped.hpp`, `xbuffer/ext/untyped_content.hpp` | `XBuffer::untyped` | nothing for a program: C# is built on it | core |
 | `xbuffer/ext/reflection.hpp` | `XBuffer::reflection` | records without `XBUFFER_RECORD` lines | core, C++26 |

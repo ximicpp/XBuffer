@@ -4,12 +4,18 @@ Reads and changes XBuffer messages in place from C#: .NET programs exchange the 
 serialization step and no garbage.
 
 ```csharp
-using var buffer = new XBuffer<WorldView>(XLink.FromServer);   // keep it, use it for every message
+static readonly XReceiver FromServer = new XReceiver(XLink.Trusted, limit: 1 << 20);
 
-if (buffer.Load(bytes) != XError.Ok) return;                   // checked; nothing is decoded
-foreach (Unit unit in buffer.Root.units)
-    if (unit.hp < 10) unit.hp += 5;                            // writes into the message
-socket.Send(buffer.Wire);                                      // ready to send as it lies there
+using var buffer = new XBuffer<WorldView>();                    // keep it, use it for every message
+
+if (FromServer.Load(buffer, bytes) != XError.Ok) return;        // nothing is decoded
+foreach (Unit unit in buffer.Root.units) Show(unit);
+
+buffer.Edit(world => {                                          // the only place where the content changes
+    var unit = world.units.Add();
+    unit.name.Set("Archer");
+});
+socket.Send(buffer.Borrow());                                   // the message as it lies there
 ```
 
 `WorldView` and `Unit` are C++ types; the C++ library writes their C# code. The guide:

@@ -4,13 +4,20 @@ The guide for users is [docs/CSHARP.md](../docs/CSHARP.md). This page is for wor
 
 | Part | Where |
 | --- | --- |
-| The generator of the C# message types | [`xbuffer_csharp.hpp`](xbuffer_csharp.hpp) |
+| The generator of the C# message types | [`include/xbuffer/ext/csharp.hpp`](../include/xbuffer/ext/csharp.hpp) |
 | The C# library, NuGet package `XBuffer` (netstandard2.1, C# 9) | [`XBuffer`](XBuffer) |
-| The native core: allocates, checks, moves, makes deltas, for all message types | [`native`](native) |
+| The native library: one for all message types | [`native`](native) |
 | An example | [`examples/world`](examples/world) |
 
-The C# code reads and writes fields itself and calls the core for the rest. Both must come from one release: raise
-`XC_INTERFACE` (`native/xbuffer_core.h`) and `Interface` (`XBuffer/Native.cs`) with every change of what they share.
+The generated code says how each type lies in memory. From that the C# library describes the types to the native one when they
+are first used, which makes their tables ([`untyped.hpp`](../include/xbuffer/ext/untyped.hpp)), and compares the fingerprint.
+C# reads and writes fields, finds keys, and adds to a list that has room; the C++ core does everything else, with the same code
+as for C++ programs. Both libraries must come from one release: raise `XC_INTERFACE` (`native/xbuffer_core.h`) and `Interface`
+(`XBuffer/Native.cs`) with every change of what they share.
+
+A view is `{control block, place, version}`. The control block (`XCtl`) is shared with the native library and never freed, so a
+view of a disposed buffer still finds it. Each change of a buffer raises the version; inside an `Edit` views keep the version
+with which it began, and the native library writes down which places have ended if `XChecks` is on.
 
 ## Tests
 
@@ -20,12 +27,12 @@ dotnet run --project csharp/tests/Tests.csproj -c Release      # against the C++
 dotnet run --project csharp/tests/bench -c Release             # time, next to MemoryPack
 ```
 
-The tests make the same random edits in C# and C++ and compare the results. CTest covers the generator
-(`test_csharp_generator`, `test_csharp_corpus_types`; `--write` updates the committed files) and the core
-(`test_native_core`, `test_native_corpus`).
+The tests make the same random changes in C# and C++ and compare the images, the messages and the deltas byte by byte;
+`Tests SEEDS DAMAGED` says how many. CTest covers the generator (`test_csharp_generator`; `--write` updates the committed files)
+and the native library (`test_native_core`).
 
 For NativeAOT, publish a project of your own with `<PublishAot>true</PublishAot>` that compiles `tests/*.cs` and refers to
 `tests/Messages/Messages.csproj`; `-p:PublishAot=true` on the command line does not work.
 
-`.github/workflows/native.yml` builds and tests the core for every platform and makes the package, for pull requests that
-change the core and by hand for a release ([RELEASING.md](../docs/RELEASING.md)).
+`.github/workflows/native.yml` builds and tests the native library for every platform and makes the package, for pull requests
+that change it and by hand for a release ([RELEASING.md](../docs/RELEASING.md)).

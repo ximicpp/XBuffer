@@ -1,134 +1,193 @@
-#ifndef XBUFFER_CSHARP_TESTS_MESSAGES_HPP
-#define XBUFFER_CSHARP_TESTS_MESSAGES_HPP
+// The messages of the C# tests. Kitchen holds every kind of field that C# can read. It is a message for players, whose images
+// have no byte that is left to chance: the tests compare them as a whole.
+#pragma once
 
-// The message types of the C# tests: the ones of the examples, and Kitchen,
-// which holds every kind of field that C# can read.
+#include "../examples/world/protocol.hpp"
 
-#include "../../examples/game_protocol.hpp"
-#include "../xbuffer_csharp.hpp"
-#include "../../xbuffer_schema_family.hpp"
+#include <xbuffer/ext/csharp.hpp>
+#include <xbuffer/ext/evolution.hpp>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 
 namespace kitchen {
-    enum class Mode : std::uint8_t { idle = 0, run = 1, attack = 2, dead = 7 };
-    enum class Level : std::int32_t { low = -5, zero = 0, high = 100 };
-    enum class Region : std::uint32_t { none = 0, east = 1000, west = 0x80000001u };
-    enum Old : std::int16_t { old_a = 3, old_b = 4 };
 
-    struct Pos { float x; float y; };
-    struct alignas(8) Mark { std::uint16_t kind; std::uint8_t is; };    // `is`: a C# keyword; padding inside
+using xbuffer::XMap;
+using xbuffer::XOptional;
+using xbuffer::XSpare;
+using xbuffer::XString;
+using xbuffer::XVector;
 
-    // Without containers: C# values.
-    struct Item {
-        std::uint32_t id;
-        std::uint16_t count;
-        bool locked;
-        std::byte star;
-        std::array<std::int32_t, 3> rolls;
-        std::array<Pos, 2> path;
-        std::int16_t table[2][3];
-        XOptional<std::int32_t> price;
-        XOptional<Mode> last;
-        Mark mark;
-        std::array<bool, 2> seen;
-        XSpare<8> spare{};
-    };
-    struct Hero {
-        std::uint32_t id;
-        bool alive;
-        XString name;
-        XVector<Item> bag;
-        double power;
-        std::array<std::uint16_t, 4> marks;
-        XSpare<8> spare{};
-    };
+enum class Mode : std::uint8_t { idle = 0, run = 1, attack = 2, dead = 7 };
+enum class Level : std::int32_t { low = -5, zero = 0, high = 100 };
+enum class Region : std::uint32_t { none = 0, east = 1000, west = 0x80000001u };
+enum Old : std::int16_t { old_a = 3, old_b = 4 };
 
-    struct Kitchen {
-        std::int8_t i8; std::uint8_t u8; std::int16_t i16; std::uint16_t u16;
-        std::int32_t i32; std::uint32_t u32; std::int64_t i64; std::uint64_t u64;
-        float f32; double f64;
-        bool flag; char letter; std::byte raw;
-        Mode mode; Level level; Region region; Old old;
-        Pos pos;
-        Item item;
-        Mark mark;
-        Hero hero;
-        XString title;
-        std::array<std::int32_t, 4> quad;
-        std::array<Pos, 2> path;
-        std::array<XString, 2> tags;
-        bool switches[3];
-        XOptional<std::int32_t> maybe;
-        XOptional<Pos> maybe_pos;
-        XOptional<XString> maybe_name;
-        XOptional<Hero> maybe_hero;
-        XVector<std::int32_t> scores;
-        XVector<double> doubles;
-        XVector<char> letters;
-        XVector<bool> bits;
-        XVector<Mode> modes;
-        XVector<Item> items;
-        XVector<XOptional<std::int32_t>> maybes;
-        XVector<std::array<std::int32_t, 3>> triples;
-        XVector<XString> lines;
-        XVector<XVector<std::int32_t>> grid;
-        XVector<Hero> heroes;
-        XSet<std::uint32_t> ids;
-        XSet<Mode> mode_set;
-        XSet<std::int8_t> small;
-        XSet<std::uint16_t> ports;
-        XSet<std::int64_t> ledger;
-        XSet<std::uint64_t> guids;
-        XSet<double> points;
-        XSet<XString> words;
-        XMap<std::uint32_t, std::int32_t> quests;
-        XMap<std::uint8_t, double> weights;
-        XMap<float, std::int32_t> by_price;
-        XMap<Level, Item> by_level;
-        XMap<std::uint32_t, Hero> by_id;
-        XMap<std::int16_t, XVector<std::int64_t>> groups;
-        XMap<XString, std::int32_t> stats;
-        XMap<XString, std::int64_t> totals;
-        XMap<XString, Hero> by_name;
-        XMap<XString, XString> aliases;
-        XSpare<16> spare{};
-    };
+struct Pos {
+    float x;
+    float y;
+};
+struct Mark {
+    std::uint16_t kind;
+    std::uint8_t is;    // a C# keyword
+    std::uint8_t more;
+};
 
-    // Two versions of one type: C# gets the newer one, which reads both.
-    struct Profile1 { std::uint64_t id; XString name; XSpare<20> spare{}; };
-    struct Profile2 { std::uint64_t id; XString name; std::int32_t rank; bool vip; XSpare<15> spare{}; };
+// Without containers: C# values.
+struct Item {
+    std::uint32_t id;
+    std::uint16_t count = 1;
+    bool locked;
+    std::byte star;
+    std::array<std::int32_t, 3> rolls;
+    std::array<Pos, 2> path;
+    std::array<std::array<std::int16_t, 3>, 2> table;
+    XOptional<std::int32_t> price;
+    XOptional<Mode> last;
+    Mark mark{.kind = 7, .is = 0, .more = 0};
+    std::array<bool, 2> seen;
+    std::array<char, 5> code;
+    XSpare<11> spare;
+};
+struct Hero {
+    std::uint32_t id;
+    bool alive = true;
+    std::array<char, 3> initials;
+    XString name;
+    XVector<Item> bag;
+    double power = 1.5;
+    std::array<std::uint16_t, 4> marks{0, 0, 9, 0};
+    XSpare<8> spare;
+};
 
-    // A root without containers.
-    struct Tick { std::uint64_t frame; bool paused; XSpare<7> spare{}; };
-}
+struct Kitchen {
+    std::int8_t i8;
+    std::uint8_t u8;
+    std::int16_t i16;
+    std::uint16_t u16;
+    Old old;
+    std::int32_t i32 = -5;
+    std::uint32_t u32;
+    std::int64_t i64;
+    std::uint64_t u64;
+    float f32;
+    Region region;
+    double f64;
+    bool flag;
+    char letter;
+    std::byte raw;
+    Mode mode = Mode::run;
+    Level level;
+    Pos pos;
+    Item item;
+    Mark mark;
+    std::array<bool, 4> switches;
+    Hero hero;
+    std::array<Hero, 2> pair;
+    XOptional<Hero> maybe_hero;
+    XOptional<std::int32_t> maybe;
+    XOptional<Pos> maybe_pos;
+    XOptional<XString> maybe_name;
+    XString title;
+    std::array<XString, 2> tags;
+    std::array<std::int32_t, 4> quad;
+    std::array<Pos, 2> path;
+    XVector<std::int32_t> scores;
+    XVector<double> doubles;
+    XVector<char> letters;
+    XVector<bool> bits;
+    XVector<Mode> modes;
+    XVector<Item> items;
+    XVector<XOptional<std::int32_t>> maybes;
+    XVector<std::array<std::int32_t, 3>> triples;
+    XVector<XString> lines;
+    XVector<XVector<std::int32_t>> grid;
+    XVector<Hero> heroes;
+    XMap<std::uint32_t, std::int32_t> quests;
+    XMap<std::uint8_t, double> weights;
+    XMap<std::int64_t, std::uint16_t> ledger;
+    XMap<std::uint64_t, bool> guids;
+    XMap<Level, Item> by_level;
+    XMap<std::uint32_t, Hero> by_id;
+    XMap<std::int16_t, XVector<std::int64_t>> groups;
+    XMap<std::int8_t, XString> small;
+    XMap<XString, std::int32_t> stats;
+    XMap<XString, std::int64_t> totals;
+    XMap<XString, Hero> by_name;
+    XMap<XString, XString> aliases;
+    XSpare<20> spare;
+};
+
+// Two versions of one message, with a record in them that has two versions as well: C# gets the later ones.
+struct Badge1 {
+    std::uint32_t id;
+    XSpare<12> spare;
+};
+struct Badge2 {
+    std::uint32_t id;
+    std::uint32_t color;
+    XSpare<8> spare;
+};
+struct Profile1 {
+    std::uint64_t id;
+    XString name;
+    Badge1 badge;
+    XSpare<20> spare;
+};
+struct Profile2 {
+    std::uint64_t id;
+    XString name;
+    Badge2 badge;
+    std::int32_t rank;
+    bool vip;
+    XSpare<15> spare;
+};
+
+// A message of a server, with padding.
+struct Report {
+    std::uint8_t kind;
+    std::uint64_t time;
+    XVector<Mark> marks;
+};
+
+// A message without containers.
+struct Tick {
+    std::uint64_t frame;
+    bool paused;
+    XSpare<7> spare;
+};
+
+}  // namespace kitchen
 
 XBUFFER_RECORD(kitchen::Pos, x, y)
-XBUFFER_RECORD(kitchen::Mark, kind, is)
-XBUFFER_RECORD(kitchen::Item, id, count, locked, star, rolls, path, table, price, last, mark, seen, spare)
-XBUFFER_RECORD(kitchen::Hero, id, alive, name, bag, power, marks, spare)
-XBUFFER_RECORD(kitchen::Kitchen, i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, flag, letter, raw, mode, level,
-    region, old, pos, item, mark, hero, title, quad, path, tags, switches, maybe, maybe_pos, maybe_name,
-    maybe_hero, scores, doubles, letters, bits, modes, items, maybes, triples, lines, grid, heroes, ids, mode_set, small, ports, ledger, guids, points, words, quests, weights, by_price, by_level, by_id,
-    groups, stats, totals, by_name, aliases, spare)
-XBUFFER_RECORD(kitchen::Profile1, id, name, spare)
-XBUFFER_RECORD(kitchen::Profile2, id, name, rank, vip, spare)
+XBUFFER_RECORD(kitchen::Mark, kind, is, more)
+XBUFFER_RECORD(kitchen::Item, id, count, locked, star, rolls, path, table, price, last, mark, seen, code, spare)
+XBUFFER_RECORD(kitchen::Hero, id, alive, initials, name, bag, power, marks, spare)
+XBUFFER_RECORD(kitchen::Kitchen, i8, u8, i16, u16, old, i32, u32, i64, u64, f32, region, f64, flag, letter, raw, mode, level, pos,
+               item, mark, switches, hero, pair, maybe_hero, maybe, maybe_pos, maybe_name, title, tags, quad, path, scores, doubles,
+               letters, bits, modes, items, maybes, triples, lines, grid, heroes, quests, weights, ledger, guids, by_level, by_id,
+               groups, small, stats, totals, by_name, aliases, spare)
+XBUFFER_RECORD(kitchen::Badge1, id, spare)
+XBUFFER_RECORD(kitchen::Badge2, id, color, spare)
+XBUFFER_RECORD(kitchen::Profile1, id, name, badge, spare)
+XBUFFER_RECORD(kitchen::Profile2, id, name, badge, rank, vip, spare)
+XBUFFER_RECORD(kitchen::Report, kind, time, marks)
 XBUFFER_RECORD(kitchen::Tick, frame, paused, spare)
-XBUFFER_REGISTER_SCHEMA_NAME(kitchen::Kitchen, "kitchen.Kitchen")
-XBUFFER_REGISTER_SCHEMA_NAME(kitchen::Profile1, "kitchen.Profile")
-XBUFFER_REGISTER_SCHEMA_NAME(kitchen::Profile2, "kitchen.Profile")
-XBUFFER_REGISTER_SCHEMA_NAME(kitchen::Tick, "kitchen.Tick")
-XBUFFER_SCHEMA_FAMILY(kitchen::Profile2, kitchen::Profile1)
+XBUFFER_CLIENT_MESSAGE(kitchen::Kitchen, "kitchen.Kitchen")
+XBUFFER_MESSAGE(kitchen::Profile1, "kitchen.Profile")
+XBUFFER_MESSAGE(kitchen::Profile2, "kitchen.Profile")
+XBUFFER_MESSAGE(kitchen::Report, "kitchen.Report")
+XBUFFER_MESSAGE(kitchen::Tick, "kitchen.Tick")
+XBUFFER_EVOLVES(kitchen::Badge2, kitchen::Badge1)
+XBUFFER_EVOLVES(kitchen::Profile2, kitchen::Profile1)
 
+XBUFFER_CSHARP_NAME(kitchen::Badge2, "Badge")
 XBUFFER_CSHARP_NAME(kitchen::Profile2, "Profile")
 XBUFFER_CSHARP_ENUM(kitchen::Region, none, east, west)
 
 // Messages/Messages.g.cs.
 inline int generate_messages(const char* path) {
-    return xbuffer::csharp::generate<kitchen::Kitchen, kitchen::Profile2, kitchen::Tick, WorldView, MoveOrder, PlayerState>(
+    return xbuffer::csharp::generate<kitchen::Kitchen, kitchen::Profile2, kitchen::Report, kitchen::Tick, WorldView, MoveOrder>(
         path, {.name_space = "Game"});
 }
-
-#endif
