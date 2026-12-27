@@ -59,8 +59,8 @@ struct Scope {
     std::uint32_t unread;      // the first chain in the message that is not in `chains` yet, as an offset / 8, or 0
     std::uint32_t known;       // `chains` has all that are smaller than this one
     bool clean;                // bytes that are given up become 0 at once
-    // The list that was emptied last, and the elements it had room for. It gets this room again when it is filled.
-    std::uint32_t emptied_room;
+    // The list that was emptied last, and the bytes it had. It gets as many again when it is filled.
+    std::uint32_t emptied_bytes;
     const void* emptied;
     // Blocks that can be used again. Offsets from the message, divided by 8: such a chain can stay in the message.
     std::uint64_t chained;     // bit i: there is a block of 8 * (i + 1) bytes, and chains[i] is the first one

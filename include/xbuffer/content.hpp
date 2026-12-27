@@ -173,7 +173,7 @@ XBUFFER_NOINLINE bool grow(Head& head, const Table& element, std::uint64_t neede
     const bool first = head.state() == State::exact && std::uint64_t{capacity} * element.size >= MIN_BYTES_FOR_QUARTER;
     std::uint64_t wanted = std::max(std::uint64_t{capacity} + (first ? capacity / 4 : capacity), needed);
     if (scope.emptied == &head) [[unlikely]] {
-        wanted = std::max<std::uint64_t>(wanted, scope.emptied_room);
+        wanted = std::max<std::uint64_t>(wanted, scope.emptied_bytes / element.size);
         scope.emptied = nullptr;
     }
     std::uint64_t bytes = round_up(wanted * element.size);
@@ -288,7 +288,7 @@ XBUFFER_NOINLINE void clear_elements(Head& head, const Table& element) noexcept 
     }
     const Extent block = extent_of(head, element.size, 0);
     scope.emptied = &head;
-    scope.emptied_room = capacity_of(head, head.data());
+    scope.emptied_bytes = capacity_of(head, head.data()) * element.size;
     release(scope, block.start, block.bytes);
     head = Head{};
 }
