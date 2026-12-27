@@ -6,9 +6,14 @@
 #   demo/gameserver/tools/perf_ab.sh A_BIN_DIR B_BIN_DIR [RUNS]
 #
 # Both sets play against the bots of B_BIN_DIR, so only the servers differ.
-# Prints, per set, the median of the logic nodes' and the gateway's CPU per
-# command, p50, p99, throughput and the nodes' RSS, and B / A. On a shared machine compare only the ratios.
-# Env: OUT_DIR (default a new temporary directory), and run_faults.sh's.
+# With OWN_BOTS=1 each set plays against its own bots: for two versions that
+# cannot talk to each other. Then p50 and p99 contain the bots' part too.
+# Prints, per set, the median of the logic nodes' CPU per command, of the
+# shard time in it (view, rules, change, delta), of the gateway's CPU, p50,
+# p99, throughput and the nodes' RSS, and B / A. On a shared machine compare
+# only the ratios.
+# Env: OUT_DIR (default a new temporary directory), OWN_BOTS, and
+# run_faults.sh's.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -19,13 +24,15 @@ OUT=${OUT_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/gsperf.XXXXXX")}
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 
-# Each set's servers with B's bots.
+# Each set's servers, with B's bots or its own.
 for side in A B; do
     src=$A
     [[ $side == B ]] && src=$B
     mkdir -p "$OUT/bin$side"
     for f in gs_logic gs_logic_v1 gs_gateway; do ln -sf "$src/$f" "$OUT/bin$side/$f"; done
-    ln -sf "$B/gs_bot" "$OUT/bin$side/gs_bot"
+    bots=$B
+    [[ ${OWN_BOTS:-0} == 1 ]] && bots=$src
+    ln -sf "$bots/gs_bot" "$OUT/bin$side/gs_bot"
 done
 
 for ((r = 1; r <= RUNS; r++)); do
@@ -39,7 +46,7 @@ done
 python3 - "$OUT" "$RUNS" <<'PY'
 import statistics, sys
 out, runs = sys.argv[1], int(sys.argv[2])
-cols = ["cpu_us_per_command", "gateway_cpu_us_per_command", "p50_us", "p99_us", "cmd_per_s", "node_rss_mib"]
+cols = ["cpu_us_per_command", "shard_us_per_command", "gateway_cpu_us_per_command", "p50_us", "p99_us", "cmd_per_s", "node_rss_mib"]
 med = {}
 for side in "AB":
     rows = []

@@ -13,6 +13,12 @@
 // Windows build runs the no-exception one under MSVC.
 #include "gs/client_core.hpp"
 
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+#define GS_BUILD ""
+#else
+#define GS_BUILD " (no exceptions)"
+#endif
+
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -61,36 +67,31 @@ std::string frame(std::uint8_t type, std::string_view body) {
 // The server side of one player: its state and what the client holds.
 struct FakeServer {
     FakeServer() {
-        auto p = XBuffer<game::Player>::try_create(1024, maximum_capacity(kPlayerLimit));
-        auto c = XBuffer<game::City>::try_create(512, maximum_capacity(kCityLimit));
-        CHECK(bool(p) && bool(c));
-        player.emplace(std::move(*p));
-        city.emplace(std::move(*c));
-        CHECK(player->edit([](game::Player& v) {
+        CHECK(player.edit([](game::Player& v) {
             v.player_id = kPlayer;
             v.city_id = kPlayer;
             v.gold = 500;
             v.level = 1;
-            v.name.assign("p");
+            v.name = "p";
             v.heroes.emplace_back().id = 1;
             v.items[7] = 3;
-        }, 256));
-        CHECK(city->edit([](game::City& v) {
+        }));
+        CHECK(city.edit([](game::City& v) {
             v.city_id = kPlayer;
             v.owner_id = kPlayer;
             v.buildings[std::uint32_t(game::Building::farm)] = 2;
-        }, 64));
+        }));
     }
     static constexpr std::uint64_t kPlayer = 100123;
 
     // g_downlink of one stream: u8 stream, u8 flags, [u32 seq], delta. Empty: no change.
     template <typename T>
-    std::string downlink(XBuffer<T>& b, XDeltaBaseline& base, Stream s, std::uint8_t flags, std::uint32_t seq) {
+    std::string downlink(XBuffer<T>& b, XDeltaSender<T>& sender, Stream s, std::uint8_t flags, std::uint32_t seq) {
         std::string delta;
-        auto made = xbuffer::try_save_delta_into(b, delta, base);
+        const XDeltaFrame made = sender.next(b, delta);
         CHECK(bool(made));
-        if (!made || made->empty) return {};
-        if (made->key) flags |= delta_key;
+        if (!made || made.empty()) return {};
+        if (made.whole()) flags |= delta_key;
         std::string body;
         put_u8(body, std::uint8_t(s));
         put_u8(body, flags);
@@ -99,15 +100,15 @@ struct FakeServer {
         return frame(g_downlink, body);
     }
     std::string player_delta(std::uint8_t flags = 0, std::uint32_t seq = 0) {
-        return downlink(*player, player_base, Stream::player, flags, seq);
+        return downlink(player, player_sender, Stream::player, flags, seq);
     }
     std::string city_delta(std::uint8_t flags = 0, std::uint32_t seq = 0) {
-        return downlink(*city, city_base, Stream::city, flags, seq);
+        return downlink(city, city_sender, Stream::city, flags, seq);
     }
-    // Both key deltas, as after a login (baselines reset).
+    // Both key deltas, as after a login (both senders restarted).
     std::string key_deltas(std::uint32_t last_seq, std::uint8_t flags = 0) {
-        player_base.reset();
-        city_base.reset();
+        player_sender.restart();
+        city_sender.restart();
         return player_delta(flags, last_seq) + city_delta(flags, last_seq);
     }
     static std::string result(std::uint32_t seq, Result r) {
@@ -128,18 +129,23 @@ struct FakeServer {
     static bool answer_hello(const Frame& hello, std::string& reply) {
         Reader r{hello.body};
         if (r.u32() != kProtocolVersion) return false;
-        std::string ack;
-        const XSchemaHelloResult h = accept_schema_hello<game::Player, game::City, game::Command>(r.rest(), ack, "test");
-        reply = frame(g_ack, ack);
-        return h.accepted();
+        reply = frame(g_ack, handshake_hello<game::Player, game::City, game::Command>());
+        return bool(handshake_check<game::Player, game::City, game::Command>(r.rest()));
     }
     void add_gold(std::int64_t n) {
-        CHECK(player->edit([&](game::Player& v) { v.gold += n; }));
+        CHECK(player.edit([&](game::Player& v) { v.gold += n; }));
     }
 
-    std::optional<XBuffer<game::Player>> player;
-    std::optional<XBuffer<game::City>> city;
-    XDeltaBaseline player_base, city_base;
+    // The next player delta is written and never arrives.
+    void lose_player_delta() {
+        std::string lost;
+        CHECK(bool(player_sender.next(player, lost)));
+    }
+
+    XBuffer<game::Player> player{kPlayerLimit};
+    XBuffer<game::City> city{kCityLimit};
+    XDeltaSender<game::Player> player_sender;
+    XDeltaSender<game::City> city_sender;
 };
 
 std::uint32_t seq_of(const Frame& f) {
@@ -178,7 +184,6 @@ std::uint64_t log_in(ClientCore<PlayerT>& c, FakeServer& s, std::uint64_t now, s
 void test_session() {
     ClientCounters counters;
     ClientCore<game::Player> c(counters);
-    CHECK(c.ok());
     c.set_ticket(sign_login_ticket("0123456789abcdef", FakeServer::kPlayer, 2'000'000'000));
     std::vector<CommandDone> done;
     c.on_done([&](const CommandDone& d) { done.push_back(d); });
@@ -190,14 +195,14 @@ void test_session() {
     ReplicaSummary r = c.summary();
     CHECK(r.gold == 500 && r.farm == 2 && r.name == "p" && r.vip == 0);
     CHECK(counters.key_deltas == 2);
-    CHECK(s.player->read([&](const game::Player& p) {
-        return s.city->read([&](const game::City& v) { return c.same_as(p, v); });
+    CHECK(s.player.read([&](const game::Player& p) {
+        return s.city.read([&](const game::City& v) { return c.same_as(p, v); });
     }));
 
     // Applied: the small delta carries the ack.
     CommandWriter w;
     std::string wire;
-    CHECK(w.ok() && bool(w.write(FakeServer::kPlayer, game::CommandKind::collect, 0, 0, {}, wire)));
+    CHECK(bool(w.write(FakeServer::kPlayer, game::CommandKind::collect, 0, 0, {}, wire)));
     CHECK(c.send_command(wire, now, 11) == 1);
     auto out = frames_of(c);
     CHECK(out.size() == 1 && out[0].type == c_command && seq_of(out[0]) == 1);
@@ -273,9 +278,8 @@ void test_session() {
     CHECK(c.receive(FakeServer::result(11, Result::accepted), now));
 
     // A delta that does not follow the replica: the core asks for key deltas.
-    std::string skipped;
     s.add_gold(5);
-    (void)xbuffer::try_save_delta_into(*s.player, skipped, s.player_base);  // never sent
+    s.lose_player_delta();
     s.add_gold(5);
     CHECK(c.receive(s.player_delta(), now));
     out = frames_of(c);
@@ -311,7 +315,7 @@ void test_key_settles() {
     log_in(c, s, now, 0, 0);
     CommandWriter w;
     std::string wire;
-    CHECK(w.ok() && bool(w.write(FakeServer::kPlayer, game::CommandKind::collect, 0, 0, {}, wire)));
+    CHECK(bool(w.write(FakeServer::kPlayer, game::CommandKind::collect, 0, 0, {}, wire)));
 
     // 1 ran (its ack delta is lost), 2 was turned away (sent again later),
     // 3 ran (ack lost), 4 is not handled yet.
@@ -319,10 +323,9 @@ void test_key_settles() {
     frames_of(c);
     CHECK(c.receive(FakeServer::result(2, Result::retry_later), now));
     s.add_gold(10);
-    std::string lost;
-    (void)xbuffer::try_save_delta_into(*s.player, lost, s.player_base);  // seq 1's ack: never arrives
+    s.lose_player_delta();  // seq 1's ack
     s.add_gold(10);
-    (void)xbuffer::try_save_delta_into(*s.player, lost, s.player_base);  // seq 3's ack: never arrives
+    s.lose_player_delta();  // seq 3's ack
     CHECK(done.empty() && c.in_flight_count() == 4);
     CHECK(c.receive(s.key_deltas(3), now + 100));  // the new owner's keys, last_seq 3
     CHECK(done.size() == 2 && done[0].tag == 31 && done[1].tag == 33);
@@ -344,9 +347,9 @@ void test_key_settles() {
     c.send_command(wire, now, 37);  // 7
     frames_of(c);
     s.add_gold(1);
-    (void)xbuffer::try_save_delta_into(*s.player, lost, s.player_base);  // seq 6's ack: never arrives
+    s.lose_player_delta();  // seq 6's ack
     s.add_gold(1);
-    s.player_base.reset();
+    s.player_sender.restart();
     CHECK(c.receive(s.player_delta(delta_ack, 7), now + 400));
     CHECK(done.size() == 2 && done[0].tag == 37 && done[0].outcome == Outcome::applied);
     CHECK(done.size() == 2 && done[1].tag == 36 && done[1].outcome == Outcome::handled);
@@ -368,21 +371,21 @@ void test_previous_release() {
     // in its spare bytes, everything else in its replica.
     ClientCounters counters;
     ClientCore<game_v1::Player> c(counters);
-    CHECK(c.ok() && c.previous_release());
+    CHECK(c.previous_release());
     c.set_ticket(sign_login_ticket("0123456789abcdef", FakeServer::kPlayer, 2'000'000'000));
     FakeServer s;
-    CHECK(s.player->edit([](game::Player& p) { p.vip_level = 3; }));
+    CHECK(s.player.edit([](game::Player& p) { p.vip_level = 3; }));
     log_in(c, s, 1'000'000, 0, 0);
     ReplicaSummary r = c.summary();
     CHECK(r.gold == 500 && r.vip == -1);
-    CHECK(s.player->edit([](game::Player& p) {
+    CHECK(s.player.edit([](game::Player& p) {
         p.vip_level = 4;
         p.gold = 777;
     }));
     CHECK(c.receive(s.player_delta(), 1'000'000));
     CHECK(c.summary().gold == 777 && counters.apply_failures == 0);
-    CHECK(s.player->read([&](const game::Player& p) {
-        return s.city->read([&](const game::City& v) { return c.same_as(p, v); });
+    CHECK(s.player.read([&](const game::Player& p) {
+        return s.city.read([&](const game::City& v) { return c.same_as(p, v); });
     }));
     std::string pw, cw;
     CHECK(bool(c.save_replicas(pw, cw)) && !pw.empty() && !cw.empty());
@@ -437,23 +440,22 @@ void test_writer_and_compare() {
     CommandWriter w;
     std::string wire;
     CHECK(bool(w.write(42, game::CommandKind::rename, 0, 0, "a new name", wire)));
-    XReceiver<XLink::from_client> rx(maximum_capacity(kCommandLimit));
-    auto cmd = rx.load<game::Command>(wire);
-    CHECK(bool(cmd));
-    if (cmd)
-        CHECK(cmd->read([](const game::Command& c) {
-            return c.player_id == 42 && c.kind == std::uint32_t(game::CommandKind::rename) && c.text.view() == "a new name";
-        }));
+    const XReceiver<XLink::untrusted> rx(kCommandLimit);
+    XBuffer<game::Command> cmd;
+    CHECK(bool(rx.load(cmd, wire)));
+    CHECK(cmd.read([](const game::Command& c) {
+        return c.player_id == 42 && c.kind == std::uint32_t(game::CommandKind::rename) && c.text == "a new name";
+    }));
     CHECK(bool(w.write(42, game::CommandKind::collect, 0, 0, {}, wire)));  // the buffer is reused
-    auto again = rx.load<game::Command>(wire);
-    CHECK(again && again->read([](const game::Command& c) { return c.text.view().empty(); }));
+    CHECK(bool(rx.load(cmd, wire)));
+    CHECK(cmd.read([](const game::Command& c) { return c.text.empty(); }));
 
     FakeServer s, t;
-    CHECK(t.player->edit([](game::Player& p) { p.items[7] = 4; }));
-    CHECK(s.player->read([&](const game::Player& a) {
-        return t.player->read([&](const game::Player& b) { return !same_player(a, b); });
+    CHECK(t.player.edit([](game::Player& p) { p.items[7] = 4; }));
+    CHECK(s.player.read([&](const game::Player& a) {
+        return t.player.read([&](const game::Player& b) { return !same_player(a, b); });
     }));
-    CHECK(s.city->read([&](const game::City& a) { return same_city(a, a); }));
+    CHECK(s.city.read([&](const game::City& a) { return same_city(a, a); }));
 }
 
 }  // namespace
@@ -464,7 +466,6 @@ int main() {
     test_previous_release();
     test_bytes_and_limits();
     test_writer_and_compare();
-    std::printf("client core%s: %d of %d checks passed\n", XBUFFER_NO_EXCEPTIONS ? " (no exceptions)" : "",
-                g_checks - g_failed, g_checks);
+    std::printf("client core" GS_BUILD ": %d of %d checks passed\n", g_checks - g_failed, g_checks);
     return g_failed ? 1 : 0;
 }
