@@ -96,6 +96,7 @@ function(xbuffer_refused name case error)
     add_library(${name} OBJECT EXCLUDE_FROM_ALL refused.cpp)
     target_link_libraries(${name} PRIVATE ${extensions})
     target_compile_definitions(${name} PRIVATE CASE_${case})
+    set_target_properties(${name} PROPERTIES COMPILE_WARNING_AS_ERROR ON)  # or the second run finds the file compiled
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target ${name} --config $<CONFIG>)
     if(error)
         set_tests_properties(${name} PROPERTIES PASS_REGULAR_EXPRESSION "${error}")
