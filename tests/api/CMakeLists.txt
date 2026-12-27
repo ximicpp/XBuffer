@@ -51,7 +51,7 @@ set(refused
     "const_edit|discards qualifiers|no matching member function|no matching overloaded function|cannot convert 'this' pointer"
     "temporary_view|deleted"
     "erase_index|deleted"
-    "const_key|read-only member|with const-qualified type|that is const"
+    "const_key|read-only member|with const-qualified type|const-qualified data member|that is const"
     "transact_undeclared|read-only object|with const-qualified type|const object|that is const"
     "transact_result|the function returns bool"
     "transact_temporary|deleted"
